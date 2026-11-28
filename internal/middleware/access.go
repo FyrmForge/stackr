@@ -448,7 +448,7 @@ func JSONErrors() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			err := next(c)
-			if err == nil || Committed(c) {
+			if err == nil || hamrmw.ResponseCommitted(c) {
 				return err
 			}
 			body := APIError{Status: http.StatusInternalServerError, Error: "internal error"}
@@ -498,11 +498,4 @@ func APICSRF(cookie string, secure bool) echo.MiddlewareFunc {
 			return checked(c)
 		}
 	}
-}
-
-// Committed reports whether the response has started. Echo v5's c.Response()
-// is a plain http.ResponseWriter, so the *echo.Response is unwrapped.
-func Committed(c *echo.Context) bool {
-	r, err := echo.UnwrapResponse(c.Response())
-	return err == nil && r.Committed
 }

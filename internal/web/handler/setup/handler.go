@@ -102,7 +102,7 @@ func Pending(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		err := next(c)
 		var sp middleware.SetupPending
-		if !errors.As(err, &sp) || middleware.Committed(c) {
+		if !errors.As(err, &sp) || hamrmw.ResponseCommitted(c) {
 			return err
 		}
 		if sp.Owner {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
@@ -392,7 +393,7 @@ func (h *handler) orgAction(tab string, do func(*echo.Context, *service.Org) (st
 		c.Set(openKey, row)
 		cd, _ := h.cardOf(c, "org")
 		note, err := do(c, cd.s.Org)
-		if err == nil && middleware.Committed(c) {
+		if err == nil && hamrmw.ResponseCommitted(c) {
 			return nil
 		}
 		return h.after(c, cd, tab, note, err)

@@ -164,7 +164,7 @@ func (h *handler) stackAction(tab string, do func(*echo.Context, card) (string, 
 	return func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "stack")
 		note, err := do(c, cd)
-		if err == nil && middleware.Committed(c) {
+		if err == nil && hamrmw.ResponseCommitted(c) {
 			return nil
 		}
 		return h.after(c, cd, tab, note, err)

@@ -24,14 +24,14 @@ var Heartbeat = 15 * time.Second
 // PollEvery is how often a job follow re-reads the job.
 var PollEvery = 500 * time.Millisecond
 
-// detach runs the stream past the server's per-request timeout: the hamr
-// timeout is a deadline on the request context, a client that leaves
-// cancels it. Only the second ends the stream.
+// detach keeps the stream's own work running past request-context errors so
+// it can finish its last write; gone reports any such error (the client left,
+// a HEAD or a timeout ended the request), which ends the loop.
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
 func detach(c *echo.Context) (ctx context.Context, gone func() bool) {
 	req := c.Request().Context()
-	return context.WithoutCancel(req), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() }
+	return context.WithoutCancel(req), func() bool { return req.Err() != nil || stopped() }
 }
 
 var (
@@ -237,9 +237,7 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 	go func() {
 		select {
 		case <-req.Done():
-			if errors.Is(req.Err(), context.Canceled) {
-				cancel()
-			}
+			cancel()
 		case <-ctx.Done():
 		}
 	}()
