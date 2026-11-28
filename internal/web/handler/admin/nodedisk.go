@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/hostdisk"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -30,7 +30,7 @@ import (
 const diskRows = 8
 
 // nodeDisk is the node drawer's Node disk section.
-func (h *handler) nodeDisk(c echo.Context, d service.NodeDetail, base string, live service.NodeLive) (ui.NodeDisk, error) {
+func (h *handler) nodeDisk(c *echo.Context, d service.NodeDetail, base string, live service.NodeLive) (ui.NodeDisk, error) {
 	p, err := h.orch.NodeDiskPanel(c.Request().Context(), d.ID)
 	if err != nil {
 		return ui.NodeDisk{}, err
@@ -141,7 +141,7 @@ func (h *handler) nodeDisk(c echo.Context, d service.NodeDetail, base string, li
 var kindsAdd = []string{"disk-add", "disk-add-device"}
 
 // jobActive is whether a job of one of kinds for the node is queued or running.
-func (h *handler) jobActive(c echo.Context, nodeID string, kinds ...string) (bool, error) {
+func (h *handler) jobActive(c *echo.Context, nodeID string, kinds ...string) (bool, error) {
 	js, err := h.orch.Jobs(c.Request().Context(), 0, "queued", "waiting", "running")
 	if err != nil {
 		return false, err
@@ -158,7 +158,7 @@ func (h *handler) jobActive(c echo.Context, nodeID string, kinds ...string) (boo
 func diskSize(b int64) string { return render.DiskSize(b) }
 
 // diskDialog is the dialog's fields as posted.
-func diskDialog(c echo.Context) ui.DiskDialog {
+func diskDialog(c *echo.Context) ui.DiskDialog {
 	base := nodesBase + "/" + c.Param("node")
 	return ui.DiskDialog{
 		Probe: base + "/disk/probe", State: base + "/disk/state", Add: base + "/disk/add",
@@ -194,7 +194,7 @@ func probeText(code, msg string) string {
 
 // POST …/nodes/:node/disk/probe: Check. The helper runs here and nowhere
 // else; the answer is the dialog's result, always 200.
-func (h *handler) diskProbe(c echo.Context) error {
+func (h *handler) diskProbe(c *echo.Context) error {
 	ctx := c.Request().Context()
 	d := diskDialog(c)
 	d.Input, d.Tone, d.Invalid = true, "err", true
@@ -238,7 +238,7 @@ func (h *handler) diskProbe(c echo.Context) error {
 // POST …/nodes/:node/disk/state: the path or the network box changed. No
 // helper runs: an edited path drops the answer, a ticked box only moves
 // Use folder.
-func (h *handler) diskState(c echo.Context) error {
+func (h *handler) diskState(c *echo.Context) error {
 	d := diskDialog(c)
 	if d.Checked != "" && d.Path == d.Checked {
 		d.Tone = "ok"
@@ -250,7 +250,7 @@ func (h *handler) diskState(c echo.Context) error {
 
 // POST …/nodes/:node/disk/add: Use folder. Only the path Check passed is
 // added; a refusal lands in the dialog, a queued add answers the drawer.
-func (h *handler) diskAdd(c echo.Context) error {
+func (h *handler) diskAdd(c *echo.Context) error {
 	d := diskDialog(c)
 	fail := func(msg string) error {
 		d.Msg, d.Tone, d.Invalid, d.Input = msg, "err", true, true
@@ -277,7 +277,7 @@ func (h *handler) diskAdd(c echo.Context) error {
 
 // diskActions fills the forget, resume and move-all parts of the section. Rows
 // and the job table only: a poll never reaches Docker or a helper.
-func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDiskPanel, d service.NodeDetail, base string, online bool) error {
+func (h *handler) diskActions(c *echo.Context, dk *ui.NodeDisk, p service.NodeDiskPanel, d service.NodeDetail, base string, online bool) error {
 	forgetRun, err := h.jobActive(c, d.ID, "disk-forget")
 	if err != nil {
 		return err
@@ -370,7 +370,7 @@ func inDockerNote(n int) string {
 
 // forgetDialog is the Forget dialog's data for a disk: the volumes the forget
 // restores, and what it would refuse with now. node is the typed word.
-func (h *handler) forgetDialog(c echo.Context, diskID, node string) (ui.DiskForget, error) {
+func (h *handler) forgetDialog(c *echo.Context, diskID, node string) (ui.DiskForget, error) {
 	fp, err := h.orch.PlanDiskForget(c.Request().Context(), diskID)
 	if err != nil {
 		return ui.DiskForget{}, err
@@ -392,7 +392,7 @@ func (h *handler) forgetDialog(c echo.Context, diskID, node string) (ui.DiskForg
 
 // moveJobs are the volume-to-disk jobs of the node: the live ones, and those
 // that ended in the last ten minutes, newest first.
-func (h *handler) moveJobs(c echo.Context, nodeID string) ([]ui.MoveJobRow, error) {
+func (h *handler) moveJobs(c *echo.Context, nodeID string) ([]ui.MoveJobRow, error) {
 	ctx := c.Request().Context()
 	js, err := h.orch.Jobs(ctx, 100)
 	if err != nil {
@@ -437,7 +437,7 @@ func (h *handler) moveJobs(c echo.Context, nodeID string) ([]ui.MoveJobRow, erro
 // xfsDisk fills what only a disk made from a whole device has: the device, a
 // device that changed, and new space to grow into. Rows and the job table
 // only: a poll never reaches Docker or a helper.
-func (h *handler) xfsDisk(c echo.Context, dk *ui.NodeDisk, p service.NodeDiskPanel, d service.NodeDetail, base string, online bool) error {
+func (h *handler) xfsDisk(c *echo.Context, dk *ui.NodeDisk, p service.NodeDiskPanel, d service.NodeDetail, base string, online bool) error {
 	xfsView(dk, p, base, online)
 	if dk.Grow == "" {
 		return nil

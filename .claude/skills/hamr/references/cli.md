@@ -224,13 +224,13 @@ Download and checksum frontend JS dependencies into `frontend/static/js/`, track
 ```bash
 hamr vendor                        # all deps at pinned versions
 hamr vendor htmx                   # just htmx
-hamr vendor alpine@3.14.9          # pin a specific version
-hamr vendor --update               # re-download at latest
+hamr vendor htmx@2.0.11            # pin a specific version
+hamr vendor --update               # re-download at the default versions built into this hamr
 hamr vendor --verify               # check checksums
 hamr vendor --url <url> --out <path>  # custom dep
 ```
 
-Built-in deps: `htmx`, `alpine`, `idiomorph`. This project was scaffolded without Alpine — `alpine` is available via `hamr vendor alpine` if you later opt in. Never check vendored JS in by hand — always go through `hamr vendor`.
+Built-in deps: `htmx`, `idiomorph` (morph swaps). Never check vendored JS in by hand — always go through `hamr vendor`.
 
 ## hamr rename-module <new-path>
 

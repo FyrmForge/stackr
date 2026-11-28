@@ -20,7 +20,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/authz"
@@ -58,7 +58,7 @@ type level struct {
 	newEnv []ui.Create
 }
 
-func where(c echo.Context) level {
+func where(c *echo.Context) level {
 	sc := middleware.ScopeOf(c)
 	switch {
 	case sc.Env != nil:
@@ -110,7 +110,7 @@ func where(c echo.Context) level {
 
 // show reads the query params: "<name>=0" turns a kind off; operated is
 // off unless "operated=1".
-func show(c echo.Context) service.GraphShow {
+func show(c *echo.Context) service.GraphShow {
 	on := func(k string) bool { return c.QueryParam(k) != "0" }
 	return service.GraphShow{
 		System:   on("system"),
@@ -121,7 +121,7 @@ func show(c echo.Context) service.GraphShow {
 	}
 }
 
-func (h *handler) view(c echo.Context) (ui.View, error) {
+func (h *handler) view(c *echo.Context) (ui.View, error) {
 	q := syncOf(c)
 	if c.QueryParam("job") != "" { // a deploy's page: sync= names the drawer's source, no review
 		q = syncQ{}
@@ -230,7 +230,7 @@ func lanes(es []service.Edge) []cards.Lane {
 
 // GET /, /:org, /:org/:stack, /:org/:stack/:env. A fresh load of
 // ?drawer=<node id>&tab= comes with that card's drawer open.
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	if to, err := h.carryOn(c); err != nil || to != "" {
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -314,7 +314,7 @@ func (h *handler) openSoleEnv(c echo.Context) []ui.Create {
 
 // carryOn is v0's home rule: someone whose only org is the one they are
 // setting up is here to carry on, not to look at a canvas of one card.
-func (h *handler) carryOn(c echo.Context) (string, error) {
+func (h *handler) carryOn(c *echo.Context) (string, error) {
 	p := middleware.Principal(c)
 	if where(c).scope.Kind != service.CanvasHome || p == nil {
 		return "", nil
@@ -329,13 +329,13 @@ func (h *handler) carryOn(c echo.Context) (string, error) {
 	return "/" + orgs[0].Slug + "/-/setup/done", nil
 }
 
-func isHTMX(c echo.Context) bool {
+func isHTMX(c *echo.Context) bool {
 	return c.Request().Header.Get("HX-Request") == "true" &&
 		c.Request().Header.Get("HX-History-Restore-Request") != "true"
 }
 
 // POST …/-/positions (node_id, x, y): a card or note was dropped.
-func (h *handler) Positions(c echo.Context) error {
+func (h *handler) Positions(c *echo.Context) error {
 	x, errX := strconv.Atoi(c.FormValue("x"))
 	y, errY := strconv.Atoi(c.FormValue("y"))
 	if errX != nil || errY != nil {
@@ -350,7 +350,7 @@ func (h *handler) Positions(c echo.Context) error {
 
 // POST …/-/reset: forget this canvas's positions, answer the re-arranged
 // canvas into #graph.
-func (h *handler) Reset(c echo.Context) error {
+func (h *handler) Reset(c *echo.Context) error {
 	if err := h.orch.ResetPositions(c.Request().Context(), where(c).scope); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -359,7 +359,7 @@ func (h *handler) Reset(c echo.Context) error {
 
 // POST …/-/notes (id?, kind, text, x, y, w, h): create or save a note or
 // box; an emptied note is deleted. Answers the canvas.
-func (h *handler) Notes(c echo.Context) error {
+func (h *handler) Notes(c *echo.Context) error {
 	var n [4]int
 	for i, k := range []string{"x", "y", "w", "h"} {
 		if v := c.FormValue(k); v != "" {
@@ -385,14 +385,14 @@ func (h *handler) Notes(c echo.Context) error {
 }
 
 // POST …/-/notes/delete (id).
-func (h *handler) DeleteNote(c echo.Context) error {
+func (h *handler) DeleteNote(c *echo.Context) error {
 	if err := h.orch.DeleteAnnotation(c.Request().Context(), where(c).scope, c.FormValue("id")); err != nil {
 		return middleware.HTTPError(err)
 	}
 	return h.canvas(c)
 }
 
-func (h *handler) canvas(c echo.Context) error {
+func (h *handler) canvas(c *echo.Context) error {
 	v, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -405,7 +405,7 @@ func (h *handler) canvas(c echo.Context) error {
 // canvas when the set of cards, edges or notes moves away from the one
 // the page drew (n); on the env canvas also "traffic", the lanes after
 // each sample.
-func (h *handler) Events(c echo.Context) error {
+func (h *handler) Events(c *echo.Context) error {
 	poll := h.Poll(c)
 	if l := where(c); l.scope.Kind == service.CanvasEnv && show(c).Traffic {
 		poll = both(poll, h.traffic(l.scope.ID))
@@ -450,7 +450,7 @@ const foldQ = "&fold=1"
 
 // Poll is the canvas stream's producer: its cards' footers and the whole
 // canvas when its shape moves.
-func (h *handler) Poll(c echo.Context) producer {
+func (h *handler) Poll(c *echo.Context) producer {
 	l, sh, drawn := where(c), show(c), c.QueryParam("n")
 	fold := c.QueryParam("fold") == "1" // a stack's page that shows its sole env
 	sent := map[string]stream.HTML{}

@@ -12,6 +12,12 @@
       "out": "ui/static/js/vendor/sse.min.js",
       "sha256": "98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136"
     },
+    "idiomorph.min": {
+      "version": "",
+      "url": "https://unpkg.com/idiomorph@0.8.0/dist/idiomorph.min.js",
+      "out": "ui/static/js/vendor/idiomorph.min.js",
+      "sha256": "4cbd535caf7663a51eda9bce6595371c384fc430d54b8d414e29a61167f19f96"
+    },
     "uplot": {
       "version": "1.6.32",
       "url": "https://unpkg.com/uplot@1.6.32/dist/uPlot.iife.min.js",
@@ -24,6 +30,12 @@
       "out": "ui/static/css/uplot.min.css",
       "sha256": "df630c6a8d6f8eeaff264b50f73ce5b114f646ffd9a0bb74f049b0a00135fa04"
     },
+    "xterm": {
+      "version": "6.0.0",
+      "url": "https://unpkg.com/@xterm/xterm@6.0.0/lib/xterm.js",
+      "out": "ui/static/js/vendor/xterm.js",
+      "sha256": "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972"
+    },
     "xterm-addon-fit": {
       "version": "0.11.0",
       "url": "https://unpkg.com/@xterm/addon-fit@0.11.0/lib/addon-fit.js",
@@ -35,12 +47,6 @@
       "url": "https://unpkg.com/@xterm/xterm@6.0.0/css/xterm.css",
       "out": "ui/static/css/xterm.css",
       "sha256": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6"
-    },
-    "xterm": {
-      "version": "6.0.0",
-      "url": "https://unpkg.com/@xterm/xterm@6.0.0/lib/xterm.js",
-      "out": "ui/static/js/vendor/xterm.js",
-      "sha256": "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972"
     }
   }
 }

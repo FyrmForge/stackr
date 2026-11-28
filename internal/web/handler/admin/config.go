@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -23,11 +23,11 @@ import (
 func (h *handler) mountConfig(g *echo.Group, a *middleware.Access) {
 	b := ui.Base + "/config"
 	bind, approve := a.Require("serverconfig.bind"), a.Require("serverplan.approve")
-	unbind := func(c echo.Context) (string, *service.Job, error) {
+	unbind := func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.BindServerConfig(c.Request().Context(), "", "", "", "", false)
 		return "Unbound: the server is managed from the UI.", nil, err
 	}
-	g.POST(b, h.act("config", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b, h.act("config", func(c *echo.Context) (string, *service.Job, error) {
 		f := c.FormValue
 		if f("connector") == "" { // the select's "None"
 			return unbind(c)
@@ -38,18 +38,18 @@ func (h *handler) mountConfig(g *echo.Group, a *middleware.Access) {
 		return "Config file saved and planned.", nil, err
 	}), bind)
 	g.POST(b+"/unbind", h.act("config", unbind), bind)
-	g.POST(b+"/plan", h.act("config", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/plan", h.act("config", func(c *echo.Context) (string, *service.Job, error) {
 		p, err := h.orch.PlanServerConfig(c.Request().Context())
 		return "Planned: " + p.Summary + ".", nil, err
 	}), bind)
-	g.POST(b+"/plans/:plan/approve", h.act("config", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/plans/:plan/approve", h.act("config", func(c *echo.Context) (string, *service.Job, error) {
 		opts := render.ApproveOpts(c)
 		opts.ApproverID = middleware.Principal(c).User.ID // owns the orgs the apply creates
 		j, err := h.orch.ApproveServerPlan(c.Request().Context(), c.Param("plan"), opts)
 		return "Approved: the apply is queued.", &j, err
 	}), approve)
 	g.POST(b+"/gaps/secret", h.fillSecret, a.Require("serverparams.write"))
-	g.POST(b+"/plans/:plan/reject", h.act("config", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/plans/:plan/reject", h.act("config", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.RejectServerPlan(c.Request().Context(), c.Param("plan"))
 		return "Plan rejected.", nil, err
 	}), approve)
@@ -57,7 +57,7 @@ func (h *handler) mountConfig(g *echo.Group, a *middleware.Access) {
 
 // configTab is the server file: the binding, the latest plan with its
 // answers, the plans before it.
-func (h *handler) configTab(c echo.Context, job *comp.JobStatusView) (templ.Component, error) {
+func (h *handler) configTab(c *echo.Context, job *comp.JobStatusView) (templ.Component, error) {
 	ctx := c.Request().Context()
 	bd, err := h.orch.ServerConfigBinding(ctx)
 	if err != nil {
@@ -187,8 +187,8 @@ func gapView(kind, key string, tags []string) comp.GapView {
 // POST /-/admin/config/gaps/secret (secret.<collection>.<name>): saves the
 // value on the server scope, then plans the bound file again so the gap
 // closes. A panel with no bound file only saves.
-func (h *handler) fillSecret(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) fillSecret(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}

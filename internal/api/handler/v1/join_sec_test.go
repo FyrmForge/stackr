@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
@@ -70,7 +70,7 @@ func TestJoinBudgetDoesNotBlockRecover(t *testing.T) {
 func TestIsHTTPSTrustsTheHeaderOnlyFromTheProxy(t *testing.T) {
 	e := echo.New()
 	e.IPExtractor = echo.ExtractIPFromXFFHeader(echo.TrustIPRange(mustCIDR(t, "172.17.0.0/16")))
-	ctx := func(remote string, hdr map[string]string) echo.Context {
+	ctx := func(remote string, hdr map[string]string) *echo.Context {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.RemoteAddr = remote
 		for k, v := range hdr {

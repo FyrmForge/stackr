@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -19,11 +19,11 @@ type (
 // ---- tiers ----
 
 func (h *H) Tiers() Endpoint {
-	return Get(func(c echo.Context) ([]service.Tier, error) { return list(h.Orch.Tiers(rc(c), orgID(c))) })
+	return Get(func(c *echo.Context) ([]service.Tier, error) { return list(h.Orch.Tiers(rc(c), orgID(c))) })
 }
 
 func (h *H) CreateTier() Endpoint {
-	return JSON(201, func(c echo.Context, in SlugIn) (service.Tier, error) {
+	return JSON(201, func(c *echo.Context, in SlugIn) (service.Tier, error) {
 		return h.Orch.CreateTier(rc(c), orgID(c), in.Slug)
 	})
 }
@@ -36,7 +36,7 @@ type TierPatch struct {
 }
 
 func (h *H) UpdateTier() Endpoint {
-	return JSON(200, func(c echo.Context, in TierPatch) (service.Tier, error) {
+	return JSON(200, func(c *echo.Context, in TierPatch) (service.Tier, error) {
 		slug := c.Param("tier")
 		if in.Slug == nil && in.Locked == nil {
 			return service.Tier{}, errs.Invalidf("", "send slug, locked or both")
@@ -57,9 +57,9 @@ func (h *H) UpdateTier() Endpoint {
 }
 
 func (h *H) ReorderTiers() Endpoint {
-	return Done(func(c echo.Context, in SlugsIn) error { return h.Orch.ReorderTiers(rc(c), orgID(c), in.Slugs) })
+	return Done(func(c *echo.Context, in SlugsIn) error { return h.Orch.ReorderTiers(rc(c), orgID(c), in.Slugs) })
 }
 
 func (h *H) DeleteTier() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DeleteTier(rc(c), orgID(c), c.Param("tier")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DeleteTier(rc(c), orgID(c), c.Param("tier")) })
 }

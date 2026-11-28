@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -22,7 +22,7 @@ import (
 
 // moveAllDialog is the plan as the dialog shows it. msg is a refusal; a plan
 // that is itself refused is only that message.
-func (h *handler) moveAllDialog(c echo.Context, msg string) (ui.MoveAllDialog, error) {
+func (h *handler) moveAllDialog(c *echo.Context, msg string) (ui.MoveAllDialog, error) {
 	base := nodesBase + "/" + c.Param("node")
 	m := ui.MoveAllDialog{Plan: base + "/disk/move-all/plan", Move: base + "/disk/move-all", Msg: msg}
 	if n, err := h.orch.NodeDetail(c.Request().Context(), c.Param("node")); err == nil {
@@ -80,7 +80,7 @@ func skipText(r string) string {
 }
 
 // POST …/nodes/:node/disk/move-all/plan: what Move all would do.
-func (h *handler) diskMoveAllPlan(c echo.Context) error {
+func (h *handler) diskMoveAllPlan(c *echo.Context) error {
 	m, err := h.moveAllDialog(c, "")
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -89,7 +89,7 @@ func (h *handler) diskMoveAllPlan(c echo.Context) error {
 }
 
 // POST …/nodes/:node/disk/move-all: one volume-to-disk job per group.
-func (h *handler) diskMoveAll(c echo.Context) error {
+func (h *handler) diskMoveAll(c *echo.Context) error {
 	js, err := h.orch.MoveAllToDisk(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	if err == nil || len(js) > 0 {
 		return h.nodeAnswer(c, "overview", "Moving the volumes to the disk.", err)

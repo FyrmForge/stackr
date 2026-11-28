@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -53,30 +53,30 @@ type (
 	}
 )
 
-func stackID(c echo.Context) string {
+func stackID(c *echo.Context) string {
 	return scope(c).Stack.ID
 }
 
-func envID(c echo.Context) string {
+func envID(c *echo.Context) string {
 	return scope(c).Env.ID
 }
 
 // ---- stacks ----
 
 func (h *H) Stacks() Endpoint {
-	return Get(func(c echo.Context) ([]service.Stack, error) {
+	return Get(func(c *echo.Context) ([]service.Stack, error) {
 		return paged[service.Stack](c)(h.Orch.Stacks(rc(c), orgID(c)))
 	}).Paged()
 }
 
 func (h *H) CreateStack() Endpoint {
-	return JSON(201, func(c echo.Context, in StackIn) (service.Stack, error) {
+	return JSON(201, func(c *echo.Context, in StackIn) (service.Stack, error) {
 		return h.Orch.CreateStack(rc(c), orgID(c), in.Name, in.Description)
 	})
 }
 
 func (h *H) GetStack() Endpoint {
-	return Get(func(c echo.Context) (service.Stack, error) { return *scope(c).Stack, nil })
+	return Get(func(c *echo.Context) (service.Stack, error) { return *scope(c).Stack, nil })
 }
 
 // StackPatch is the fields of a stack that PATCH changes; a field left out stays.
@@ -85,7 +85,7 @@ type StackPatch struct {
 }
 
 func (h *H) UpdateStack() Endpoint {
-	return JSON(200, func(c echo.Context, in StackPatch) (service.Stack, error) {
+	return JSON(200, func(c *echo.Context, in StackPatch) (service.Stack, error) {
 		st := *scope(c).Stack
 		if in.Name == nil {
 			return st, nil
@@ -96,19 +96,19 @@ func (h *H) UpdateStack() Endpoint {
 }
 
 func (h *H) SetConfigRepo() Endpoint {
-	return JSON(200, func(c echo.Context, in ConfigRepoIn) (service.Stack, error) {
+	return JSON(200, func(c *echo.Context, in ConfigRepoIn) (service.Stack, error) {
 		return h.Orch.SetConfigRepo(rc(c), stackID(c), in.ConnectorID, in.Repo, in.Branch, in.Path)
 	})
 }
 
 func (h *H) SetStackSettings() Endpoint {
-	return JSON(200, func(c echo.Context, in Blob) (service.Stack, error) {
+	return JSON(200, func(c *echo.Context, in Blob) (service.Stack, error) {
 		return h.Orch.SetStackSettings(rc(c), stackID(c), string(in))
 	}).Describe("A settings rung: a JSON object of knob names to values, checked by the service (GET /settings lists the knobs).")
 }
 
 func (h *H) DeleteStack() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DeleteStack(rc(c), stackID(c)) }).Describe(
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DeleteStack(rc(c), stackID(c)) }).Describe(
 		"Deletes the stack row at once (204), refused with 409 while it has environments. " +
 			"POST .../teardown removes the environments and tiles first, in a job.")
 }
@@ -121,13 +121,13 @@ type TeardownIn struct {
 // TeardownStack queues one job that removes the stack's tiles, its envs and
 // the stack.
 func (h *H) TeardownStack() Endpoint {
-	return Job(func(c echo.Context, in TeardownIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in TeardownIn) (service.Job, error) {
 		return h.Orch.TeardownStack(rc(c), stackID(c), in.Confirm)
 	})
 }
 
 func (h *H) CheckStackImages() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) { return h.Orch.CheckImages(rc(c), stackID(c), "") })
+	return Job(func(c *echo.Context, _ None) (service.Job, error) { return h.Orch.CheckImages(rc(c), stackID(c), "") })
 }
 
 // ---- releases and promote ----
@@ -143,7 +143,7 @@ type ReleaseRow struct {
 // Releases lists the stack's releases, newest first, with each one's state
 // and source. ?env=<slug> reads them as that env sees them.
 func (h *H) Releases() Endpoint {
-	return Get(func(c echo.Context) ([]ReleaseRow, error) {
+	return Get(func(c *echo.Context) ([]ReleaseRow, error) {
 		ctx, stack := rc(c), stackID(c)
 		rs, err := h.Orch.Releases(ctx, stack)
 		if err != nil {
@@ -189,7 +189,7 @@ func (h *H) Releases() Endpoint {
 }
 
 func (h *H) Release() Endpoint {
-	return Get(func(c echo.Context) (ReleaseOut, error) {
+	return Get(func(c *echo.Context) (ReleaseOut, error) {
 		r, pins, err := h.Orch.Release(rc(c), c.Param("release"))
 		return ReleaseOut{r, pins}, err
 	})
@@ -198,7 +198,7 @@ func (h *H) Release() Endpoint {
 // PlanPromote is the dry run; its blockers are the ones Promote and
 // Rollback refuse with (B2, B20).
 func (h *H) PlanPromote() Endpoint {
-	return Get(func(c echo.Context) (service.PromotePlan, error) {
+	return Get(func(c *echo.Context) (service.PromotePlan, error) {
 		return h.Orch.PlanPromote(rc(c), middleware.Principal(c), envID(c), c.Param("release"))
 	})
 }
@@ -212,13 +212,13 @@ type PromoteIn struct {
 func (PromoteIn) BodyOptional() {}
 
 func (h *H) Promote() Endpoint {
-	return Job(func(c echo.Context, in PromoteIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
 		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked)
 	})
 }
 
 func (h *H) Rollback() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.Rollback(rc(c), middleware.Principal(c), envID(c), c.Param("release"))
 	})
 }
@@ -226,7 +226,7 @@ func (h *H) Rollback() Endpoint {
 // PlanEnvSync is the dry run of syncing the env from :from (a slug in the
 // stack); drop is a comma list of tagged slugs left out.
 func (h *H) PlanEnvSync() Endpoint {
-	return Get(func(c echo.Context) (service.EnvSyncPlan, error) {
+	return Get(func(c *echo.Context) (service.EnvSyncPlan, error) {
 		var drop []string
 		for _, s := range strings.Split(c.QueryParam("drop"), ",") {
 			if s = strings.TrimSpace(s); s != "" {
@@ -238,7 +238,7 @@ func (h *H) PlanEnvSync() Endpoint {
 }
 
 func (h *H) EnvSync() Endpoint {
-	return Job(func(c echo.Context, in SyncIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in SyncIn) (service.Job, error) {
 		return h.Orch.EnvSync(rc(c), envID(c), c.Param("from"), in.Keep, in.Sig)
 	})
 }
@@ -254,13 +254,13 @@ type EnvOut struct {
 }
 
 // envOut wraps a service answer: h.envOut(c)(h.Orch.X(...)).
-func (h *H) envOut(c echo.Context) func(service.Environment, error) (EnvOut, error) {
+func (h *H) envOut(c *echo.Context) func(service.Environment, error) (EnvOut, error) {
 	return func(e service.Environment, err error) (EnvOut, error) {
 		return EnvOut{Environment: e, Placement: h.Orch.PlacementName(rc(c), e.PlacementID)}, err
 	}
 }
 
-func (h *H) envOuts(c echo.Context, es []service.Environment, err error) ([]EnvOut, error) {
+func (h *H) envOuts(c *echo.Context, es []service.Environment, err error) ([]EnvOut, error) {
 	out := make([]EnvOut, 0, len(es))
 	for _, e := range es {
 		o, _ := h.envOut(c)(e, nil)
@@ -270,21 +270,21 @@ func (h *H) envOuts(c echo.Context, es []service.Environment, err error) ([]EnvO
 }
 
 func (h *H) Envs() Endpoint {
-	return Get(func(c echo.Context) ([]EnvOut, error) {
+	return Get(func(c *echo.Context) ([]EnvOut, error) {
 		es, err := h.Orch.Envs(rc(c), stackID(c))
 		return h.envOuts(c, es, err)
 	})
 }
 
 func (h *H) Ladder() Endpoint {
-	return Get(func(c echo.Context) ([]EnvOut, error) {
+	return Get(func(c *echo.Context) ([]EnvOut, error) {
 		es, err := h.Orch.Ladder(rc(c), stackID(c))
 		return h.envOuts(c, es, err)
 	})
 }
 
 func (h *H) CreateEnv() Endpoint {
-	return JSON(201, func(c echo.Context, in EnvIn) (EnvOut, error) {
+	return JSON(201, func(c *echo.Context, in EnvIn) (EnvOut, error) {
 		if in.Type != "ephemeral" {
 			if err := h.Orch.JoinsLockedTier(rc(c), middleware.Principal(c), stackID(c), in.Name, ""); err != nil {
 				return EnvOut{}, err
@@ -310,7 +310,7 @@ func (h *H) CreateEnv() Endpoint {
 }
 
 func (h *H) ReorderEnvs() Endpoint {
-	return Done(func(c echo.Context, in SlugsIn) error {
+	return Done(func(c *echo.Context, in SlugsIn) error {
 		envs, err := h.Orch.Envs(rc(c), stackID(c))
 		if err != nil {
 			return err
@@ -332,12 +332,12 @@ func (h *H) ReorderEnvs() Endpoint {
 }
 
 func (h *H) GetEnv() Endpoint {
-	return Get(func(c echo.Context) (EnvOut, error) { return h.envOut(c)(*scope(c).Env, nil) })
+	return Get(func(c *echo.Context) (EnvOut, error) { return h.envOut(c)(*scope(c).Env, nil) })
 }
 
 // Traffic is the env's tile-to-tile lanes at the last sample.
 func (h *H) Traffic() Endpoint {
-	return Get(func(c echo.Context) ([]service.Edge, error) { return list(h.Orch.Traffic(rc(c), envID(c))) })
+	return Get(func(c *echo.Context) ([]service.Edge, error) { return list(h.Orch.Traffic(rc(c), envID(c))) })
 }
 
 // EnvPatch is the fields of an env that PATCH changes; a field left out
@@ -349,7 +349,7 @@ type EnvPatch struct {
 }
 
 func (h *H) UpdateEnv() Endpoint {
-	return JSON(200, func(c echo.Context, in EnvPatch) (EnvOut, error) {
+	return JSON(200, func(c *echo.Context, in EnvPatch) (EnvOut, error) {
 		e := *scope(c).Env
 		var err error
 		if in.Name != nil {
@@ -375,18 +375,18 @@ func (h *H) UpdateEnv() Endpoint {
 }
 
 func (h *H) SetEnvFrom() Endpoint {
-	return JSON(200, func(c echo.Context, in FromIn) (EnvOut, error) {
+	return JSON(200, func(c *echo.Context, in FromIn) (EnvOut, error) {
 		return h.envOut(c)(h.Orch.SetEnvFrom(rc(c), envID(c), in.Kind, in.Branch, in.Auto))
 	})
 }
 
 func (h *H) SetEnvSettings() Endpoint {
-	return JSON(200, func(c echo.Context, in Blob) (EnvOut, error) {
+	return JSON(200, func(c *echo.Context, in Blob) (EnvOut, error) {
 		return h.envOut(c)(h.Orch.SetEnvSettings(rc(c), envID(c), string(in)))
 	}).Describe("A settings rung: a JSON object of knob names to values, checked by the service (GET /settings lists the knobs).")
 }
 
 func (h *H) DeleteEnv() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DeleteEnv(rc(c), envID(c)) }).Describe(
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DeleteEnv(rc(c), envID(c)) }).Describe(
 		"Deletes the environment row at once (204), refused with 409 while it has tiles; a tile is removed by DELETE on the tile, which queues a job (202).")
 }

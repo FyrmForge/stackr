@@ -15,7 +15,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -36,14 +36,14 @@ import (
 // connector drawer).
 type Panel struct {
 	Orch    *service.Orchestrator
-	Org     func(c echo.Context) *string
-	Base    func(c echo.Context) string
-	DNSBase func(c echo.Context) string
-	Back    func(c echo.Context) string
-	Refresh func(c echo.Context) string
-	Return  func(c echo.Context) string
-	Delete  func(c echo.Context, conn service.Connector) comp.ConfirmView
-	Drawer  func(c echo.Context, conn service.Connector) string
+	Org     func(c *echo.Context) *string
+	Base    func(c *echo.Context) string
+	DNSBase func(c *echo.Context) string
+	Back    func(c *echo.Context) string
+	Refresh func(c *echo.Context) string
+	Return  func(c *echo.Context) string
+	Delete  func(c *echo.Context, conn service.Connector) comp.ConfirmView
+	Drawer  func(c *echo.Context, conn service.Connector) string
 	Only    string // the capability the level lists ("" = every connector)
 }
 
@@ -76,7 +76,7 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 
 // Kinds is the add dialog's picker entries for the registered kinds, those
 // with capability cp ("" = every kind).
-func (p Panel) Kinds(c echo.Context, cp string) []connectors.Kind {
+func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	var out []connectors.Kind
 	for _, k := range p.Orch.ConnectorKinds() {
 		if cp == "" || slices.Contains(k.Caps, cp) {
@@ -128,7 +128,7 @@ func total(k service.ConnectorKind, alt bool) int {
 
 // ret is where a redirect setup begun from this request comes back to: the
 // page that opened the dialog (?return=, a panel path), else the level's.
-func (p Panel) ret(c echo.Context) string {
+func (p Panel) ret(c *echo.Context) string {
 	if r := c.QueryParam("return"); r != "" {
 		return r
 	}
@@ -145,7 +145,7 @@ func (p Panel) ret(c echo.Context) string {
 // prefill); a secret is never filled. vals set without errs is a saved
 // connection's form: its secrets are stored, shown as dots. A field with a
 // fact to prefill and a value is read-only until the admin asks to type it.
-func (p Panel) fieldsOf(c echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
+func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
 	var out []connectors.Field
 	for _, f := range fs {
 		fv := comp.FieldView{
@@ -174,7 +174,7 @@ func (p Panel) fieldsOf(c echo.Context, fs []service.ConnectorField, vals, errs 
 
 // view is k's screens with vals in the fields (nil = each one's prefill)
 // and the refusals in errs.
-func (p Panel) view(c echo.Context, k service.ConnectorKind, alt bool, vals, errs map[string]string) connectors.SetupView {
+func (p Panel) view(c *echo.Context, k service.ConnectorKind, alt bool, vals, errs map[string]string) connectors.SetupView {
 	post := p.Base(c) + "/new/" + k.Name
 	v := connectors.SetupView{
 		Post: post, Total: total(k, alt), Errors: errs, Connect: "Connect",
@@ -205,7 +205,7 @@ func (p Panel) view(c echo.Context, k service.ConnectorKind, alt bool, vals, err
 
 // outView is the screen that sends the browser to the provider for pending
 // connection id; closing the dialog before the provider answered cancels it.
-func (p Panel) outView(c echo.Context, k service.ConnectorKind, id string, out service.ConnectorOut) *connectors.OutView {
+func (p Panel) outView(c *echo.Context, k service.ConnectorKind, id string, out service.ConnectorOut) *connectors.OutView {
 	i := len(formSteps(k, false)) - 1
 	return &connectors.OutView{
 		Step: i + 1, Title: k.Steps[i].Title, Intro: k.Steps[i].Intro,
@@ -216,7 +216,7 @@ func (p Panel) outView(c echo.Context, k service.ConnectorKind, id string, out s
 
 // GET <base>/:connector/resume: the screen that sends the browser to the
 // provider again, for a setup that was left unfinished.
-func (p Panel) resume(c echo.Context) error {
+func (p Panel) resume(c *echo.Context) error {
 	id := c.Param("connector")
 	out, k, err := p.Orch.ResumeConnector(c.Request().Context(), p.Org(c), middleware.Principal(c).User.ID, id)
 	if err != nil {
@@ -228,7 +228,7 @@ func (p Panel) resume(c echo.Context) error {
 
 // POST <base>/:connector/cancel: drop a setup the provider never answered,
 // then reload the page so the list is as it is.
-func (p Panel) cancel(c echo.Context) error {
+func (p Panel) cancel(c *echo.Context) error {
 	if err := p.Orch.CancelConnectorSetup(c.Request().Context(), p.Org(c), c.Param("connector")); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -236,14 +236,14 @@ func (p Panel) cancel(c echo.Context) error {
 }
 
 // Open is the add dialog opened straight on kind (a wizard's, the canvas's).
-func (p Panel) Open(c echo.Context, k service.ConnectorKind) templ.Component {
+func (p Panel) Open(c *echo.Context, k service.ConnectorKind) templ.Component {
 	return connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), connectors.Setup(p.view(c, k, false, nil, nil)))
 }
 
 // GET <base>/new/<kind> (?alt=1 its second way, ?modal=1 a whole dialog,
 // ?return= where a redirect setup comes back to): the kind's screens.
 func (p Panel) form(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		k, err := p.Orch.ConnectorKindOf(kind)
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -261,12 +261,12 @@ func (p Panel) form(kind string) echo.HandlerFunc {
 // that sends the browser to the provider. A refusal shows the screens
 // again on the step with the first error, every value kept but a secret's.
 func (p Panel) add(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		k, err := p.Orch.ConnectorKindOf(kind)
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		form, err := c.FormParams()
+		form, err := c.FormValues()
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 		}
@@ -346,7 +346,7 @@ func (p Panel) label(k service.Connector) string {
 
 // Rows is the level's connectors in the list, each summed up by its
 // capabilities: a pending one waits, one whose last check failed says so.
-func (p Panel) Rows(c echo.Context) ([]connectors.Row, error) {
+func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 	ctx, org := c.Request().Context(), p.Org(c)
 	cs, err := p.Orch.ConnectorRows(ctx, org)
 	if err != nil {

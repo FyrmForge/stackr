@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -38,11 +38,11 @@ func list[T any](xs []T, err error) ([]T, error) {
 // ?cursor= (the X-Next-Cursor of the page before) picks up after it. The
 // next cursor is an offset, so a row added between pages can shift one;
 // good enough for lists a person reads. No limit is the whole list.
-func paged[T any](c echo.Context) func([]T, error) ([]T, error) {
+func paged[T any](c *echo.Context) func([]T, error) ([]T, error) {
 	return func(xs []T, err error) ([]T, error) { return pageOf(c, xs, err) }
 }
 
-func pageOf[T any](c echo.Context, xs []T, err error) ([]T, error) {
+func pageOf[T any](c *echo.Context, xs []T, err error) ([]T, error) {
 	xs, err = list(xs, err)
 	if err != nil {
 		return xs, err
@@ -116,7 +116,7 @@ func (e Endpoint) Q(names ...string) Endpoint {
 // Limit caps the request body at n bytes; a longer one is a 413.
 func (e Endpoint) Limit(n int64) Endpoint {
 	next := e.Handle
-	e.Handle = func(c echo.Context) error {
+	e.Handle = func(c *echo.Context) error {
 		c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, n)
 		return next(c)
 	}
@@ -128,10 +128,10 @@ type None struct{}
 
 // JSON makes an endpoint that decodes In strictly (an unknown field is a
 // 400, so a typo never silently sets nothing), calls f and renders Out.
-func JSON[In, Out any](status int, f func(c echo.Context, in In) (Out, error)) Endpoint {
+func JSON[In, Out any](status int, f func(c *echo.Context, in In) (Out, error)) Endpoint {
 	e := Endpoint{
 		Status: status,
-		Handle: func(c echo.Context) error {
+		Handle: func(c *echo.Context) error {
 			var in In
 			if err := decode(c, &in); err != nil {
 				return err
@@ -156,8 +156,8 @@ func JSON[In, Out any](status int, f func(c echo.Context, in In) (Out, error)) E
 }
 
 // Get is JSON for a read without a body.
-func Get[Out any](f func(c echo.Context) (Out, error)) Endpoint {
-	return JSON(http.StatusOK, func(c echo.Context, _ None) (Out, error) { return f(c) })
+func Get[Out any](f func(c *echo.Context) (Out, error)) Endpoint {
+	return JSON(http.StatusOK, func(c *echo.Context, _ None) (Out, error) { return f(c) })
 }
 
 // Streamed is an endpoint whose response is a stream of mediaType, not
@@ -167,16 +167,16 @@ func Streamed(mediaType string, f echo.HandlerFunc) Endpoint {
 }
 
 // Job answers 202 with the queued job: the caller follows it with PollJob.
-func Job[In any](f func(c echo.Context, in In) (service.Job, error)) Endpoint {
+func Job[In any](f func(c *echo.Context, in In) (service.Job, error)) Endpoint {
 	return JSON(http.StatusAccepted, f).Idempotent()
 }
 
 // Done answers 204 after a verb that returns only an error.
-func Done[In any](f func(c echo.Context, in In) error) Endpoint {
-	return JSON(http.StatusNoContent, func(c echo.Context, in In) (None, error) { return None{}, f(c, in) })
+func Done[In any](f func(c *echo.Context, in In) error) Endpoint {
+	return JSON(http.StatusNoContent, func(c *echo.Context, in In) (None, error) { return None{}, f(c, in) })
 }
 
-func decode(c echo.Context, v any) error {
+func decode(c *echo.Context, v any) error {
 	if _, none := v.(*None); none {
 		return nil
 	}
@@ -237,15 +237,15 @@ func jsonKind(t reflect.Type) string {
 }
 
 // scope and who read what the middleware resolved.
-func scope(c echo.Context) service.Scope {
+func scope(c *echo.Context) service.Scope {
 	return middleware.ScopeOf(c)
 }
 
-func who(c echo.Context) string {
+func who(c *echo.Context) string {
 	return middleware.Principal(c).User.ID
 }
 
-func rc(c echo.Context) context.Context {
+func rc(c *echo.Context) context.Context {
 	return c.Request().Context()
 }
 

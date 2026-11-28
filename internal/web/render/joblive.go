@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -22,19 +22,19 @@ import (
 // kind is one of kinds, as a status line with the stream that follows it. nil
 // = none runs. A tab uses it when it was handed no job, so a job started
 // elsewhere shows up, and JobLive answers the slot's poll with it.
-func ActiveJob(c echo.Context, orch *service.Orchestrator, kinds ...string) (*components.JobStatusView, error) {
+func ActiveJob(c *echo.Context, orch *service.Orchestrator, kinds ...string) (*components.JobStatusView, error) {
 	return activeJob(c, orch, nil, kinds)
 }
 
 // activeJob is ActiveJob narrowed to the jobs whose payload holds every pair
 // of where (tile_id, node_id); no kinds = any kind.
-func activeJob(c echo.Context, orch *service.Orchestrator, where map[string]string, kinds []string) (*components.JobStatusView, error) {
+func activeJob(c *echo.Context, orch *service.Orchestrator, where map[string]string, kinds []string) (*components.JobStatusView, error) {
 	return scopeJob(c, orch, where, kinds, nil, time.Time{})
 }
 
 // scopeJob is activeJob over states (nil = the active ones, empty = any); a
 // non-zero since keeps only the jobs created at or after it.
-func scopeJob(c echo.Context, orch *service.Orchestrator, where map[string]string, kinds, states []string, since time.Time) (*components.JobStatusView, error) {
+func scopeJob(c *echo.Context, orch *service.Orchestrator, where map[string]string, kinds, states []string, since time.Time) (*components.JobStatusView, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	active := states
 	if states == nil {
@@ -91,7 +91,7 @@ func inPayload(j service.Job, where map[string]string) bool {
 // is picked up. With ?since=<unix ms> (the slot's render time) a job created
 // since in any state answers too, so a sub-second job still shows.
 func JobLive(orch *service.Orchestrator) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		var kinds []string
 		if k := c.QueryParam("kind"); k != "" {
 			kinds = strings.Split(k, ",")

@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -16,7 +16,7 @@ import (
 func (h *handler) mountAlerts(g *echo.Group, a *middleware.Access) {
 	b, set := ui.Base, a.Require("serverdefaults.set")
 	// POST /-/admin/alerts: a blank URL or secret keeps the stored one.
-	g.POST(b+"/alerts", h.act("alerts", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/alerts", h.act("alerts", func(c *echo.Context) (string, *service.Job, error) {
 		var secret *string
 		if s := c.FormValue("secret"); s != "" {
 			secret = &s
@@ -25,15 +25,15 @@ func (h *handler) mountAlerts(g *echo.Group, a *middleware.Access) {
 		return "Saved.", nil, render.AsFields(err, map[string]string{"alert_webhook_url": "url"})
 	}), set)
 	// POST /-/admin/alerts/test
-	g.POST(b+"/alerts/test", h.act("alerts", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/alerts/test", h.act("alerts", func(c *echo.Context) (string, *service.Job, error) {
 		return "Test alert delivered.", nil, h.orch.TestAlert(c.Request().Context())
 	}), set)
 	// POST /-/admin/alerts/clear
-	g.POST(b+"/alerts/clear", h.act("alerts", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/alerts/clear", h.act("alerts", func(c *echo.Context) (string, *service.Job, error) {
 		return "Alerts are off.", nil, h.orch.ClearAlerts(c.Request().Context())
 	}), set)
 	// POST /-/admin/alerts/heartbeat: a blank URL keeps the stored one.
-	g.POST(b+"/alerts/heartbeat", h.act("alerts", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/alerts/heartbeat", h.act("alerts", func(c *echo.Context) (string, *service.Job, error) {
 		u := strings.TrimSpace(c.FormValue("heartbeat_url"))
 		if u == "" {
 			return "Saved.", nil, nil
@@ -41,12 +41,12 @@ func (h *handler) mountAlerts(g *echo.Group, a *middleware.Access) {
 		return "Saved.", nil, render.AsFields(h.orch.SetHeartbeat(c.Request().Context(), u), map[string]string{"heartbeat": "heartbeat_url"})
 	}), set)
 	// POST /-/admin/alerts/heartbeat/clear
-	g.POST(b+"/alerts/heartbeat/clear", h.act("alerts", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/alerts/heartbeat/clear", h.act("alerts", func(c *echo.Context) (string, *service.Job, error) {
 		return "Heartbeat is off.", nil, h.orch.SetHeartbeat(c.Request().Context(), "")
 	}), set)
 }
 
-func (h *handler) alertsTab(c echo.Context) (templ.Component, error) {
+func (h *handler) alertsTab(c *echo.Context) (templ.Component, error) {
 	s, err := h.orch.AlertSettings(c.Request().Context())
 	v := ui.AlertsView{Action: ui.Base + "/alerts", URL: s.URL, SecretSet: s.SecretSet}
 	v.Heartbeat, v.HeartbeatSave = s.Heartbeat, ui.Base+"/alerts/heartbeat"

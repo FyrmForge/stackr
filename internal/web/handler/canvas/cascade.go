@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -76,7 +76,7 @@ func limitWord(key, v string) string {
 // cascadeForm is the card's own rung as the settings form (cascadeRows).
 // Resolve's pair rule holds: the rung that sets the user or the password
 // decides both. A stored password never leaves.
-func (h *handler) cascadeForm(c echo.Context, cd card, own string) (comp.SettingsFormView, error) {
+func (h *handler) cascadeForm(c *echo.Context, cd card, own string) (comp.SettingsFormView, error) {
 	s := cd.s
 	v := comp.SettingsFormView{
 		ID:     cd.kind + "-cascade",
@@ -270,9 +270,9 @@ func limit[T int | float64](key, raw string, parse func(string) (T, error)) (*T,
 // saveRung is POST <card>/-/drawer/settings: the form answers itself, a
 // refusal on the row it names.
 func (h *handler) saveRung(kind string, own func(service.Scope) string, set func(context.Context, service.Scope, string) error) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, kind)
-		form, err := c.FormParams()
+		form, err := c.FormValues()
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 		}

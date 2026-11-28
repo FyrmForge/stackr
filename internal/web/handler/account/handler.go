@@ -8,7 +8,7 @@ import (
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -22,12 +22,12 @@ func NewHandler(orch *service.Orchestrator) *handler {
 	return &handler{orch: orch}
 }
 
-func me(c echo.Context) service.User {
+func me(c *echo.Context) service.User {
 	return middleware.Principal(c).User
 }
 
 // GET /account?tab=profile|keys|appearance
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	v := PageView{Tab: "profile", Name: me(c).Name, Email: me(c).Email}
 	switch c.QueryParam("tab") {
 	case "appearance":
@@ -44,7 +44,7 @@ func (h *handler) Page(c echo.Context) error {
 
 // POST /account/appearance (theme) saves and reloads the page, so the new
 // class lands on <html>.
-func (h *handler) Appearance(c echo.Context) error {
+func (h *handler) Appearance(c *echo.Context) error {
 	if err := h.orch.SetTheme(c.Request().Context(), me(c).ID, c.FormValue("theme")); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -54,7 +54,7 @@ func (h *handler) Appearance(c echo.Context) error {
 
 // POST /account/time-zone (time_zone) saves and reloads the page, so the
 // new zone lands on <body data-tz>.
-func (h *handler) TimeZone(c echo.Context) error {
+func (h *handler) TimeZone(c *echo.Context) error {
 	if err := h.orch.SetTimeZone(c.Request().Context(), me(c).ID, c.FormValue("time_zone")); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -63,7 +63,7 @@ func (h *handler) TimeZone(c echo.Context) error {
 }
 
 // POST /account/password (current_password, password, confirm_password)
-func (h *handler) Password(c echo.Context) error {
+func (h *handler) Password(c *echo.Context) error {
 	if c.FormValue("confirm_password") != c.FormValue("password") {
 		v := PasswordView{Errors: map[string]string{"confirm_password": "The two passwords do not match."}}
 		return respond.HTML(c, http.StatusUnprocessableEntity, password(v))
@@ -89,7 +89,7 @@ func (h *handler) Password(c echo.Context) error {
 }
 
 // POST /account/keys/:key/revoke answers the key list.
-func (h *handler) Revoke(c echo.Context) error {
+func (h *handler) Revoke(c *echo.Context) error {
 	err := h.orch.RevokeKey(c.Request().Context(), middleware.Principal(c), c.Param("key"))
 	msg, ok := render.Refused(err)
 	if err != nil && !ok {
@@ -103,7 +103,7 @@ func (h *handler) Revoke(c echo.Context) error {
 	return respond.HTML(c, http.StatusOK, keyList(v))
 }
 
-func (h *handler) keys(c echo.Context) (KeysView, error) {
+func (h *handler) keys(c *echo.Context) (KeysView, error) {
 	ctx, u := c.Request().Context(), me(c)
 	ks, err := h.orch.Keys(ctx, u.ID)
 	if err != nil {

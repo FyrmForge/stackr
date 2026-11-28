@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
@@ -39,7 +39,7 @@ func TestRegistryToken(t *testing.T) {
 
 	srv := echo.New()
 	srv.Pre(e.Orch.RegistryMiddleware())
-	srv.GET("/token", func(c echo.Context) error { return c.String(200, "panel") })
+	srv.GET("/token", func(c *echo.Context) error { return c.String(200, "panel") })
 	do := func(r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)

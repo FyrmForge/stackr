@@ -10,7 +10,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -41,11 +41,11 @@ func (h *handler) mountPlacements(g *echo.Group, a *middleware.Access) {
 }
 
 // plAnswer answers the Placements section: a refusal over it (422), or the note.
-func (h *handler) plAnswer(c echo.Context, note string, x plOpen, actErr error) error {
+func (h *handler) plAnswer(c *echo.Context, note string, x plOpen, actErr error) error {
 	return h.answer(c, "placements", note, extra{placements: x}, actErr)
 }
 
-func (h *handler) placementsTab(c echo.Context, x plOpen) (templ.Component, error) {
+func (h *handler) placementsTab(c *echo.Context, x plOpen) (templ.Component, error) {
 	ctx := c.Request().Context()
 	ps, err := h.orch.Placements(ctx)
 	if err != nil {
@@ -125,8 +125,8 @@ func placementState(p service.Placement) (word, tone string) {
 }
 
 // POST /-/admin/placements
-func (h *handler) createPlacement(c echo.Context) error {
-	f, err := c.FormParams()
+func (h *handler) createPlacement(c *echo.Context) error {
+	f, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -147,7 +147,7 @@ func openOrgs(f url.Values) []string {
 }
 
 // refillPlacement draws a refused placement form as posted.
-func refillPlacement(c echo.Context, f *ui.PlacementFormView) {
+func refillPlacement(c *echo.Context, f *ui.PlacementFormView) {
 	p := refill(c, f.Action)
 	if p == nil {
 		return
@@ -163,8 +163,8 @@ func refillPlacement(c echo.Context, f *ui.PlacementFormView) {
 }
 
 // POST /-/admin/placements/:placement/open
-func (h *handler) openPlacement(c echo.Context) error {
-	f, err := c.FormParams()
+func (h *handler) openPlacement(c *echo.Context) error {
+	f, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -173,14 +173,14 @@ func (h *handler) openPlacement(c echo.Context) error {
 }
 
 // POST /-/admin/placements/:placement/delete
-func (h *handler) deletePlacement(c echo.Context) error {
+func (h *handler) deletePlacement(c *echo.Context) error {
 	err := h.orch.DeletePlacement(c.Request().Context(), middleware.Principal(c), c.Param("placement"))
 	return h.plAnswer(c, "Placement deleted.", plOpen{}, err)
 }
 
 // GET /-/admin/placements/:placement/move?to=: step 1 without to, the checks
 // with it. Re-check is the same GET.
-func (h *handler) moveWizard(c echo.Context) error {
+func (h *handler) moveWizard(c *echo.Context) error {
 	ctx, name, to := c.Request().Context(), c.Param("placement"), c.QueryParam("to")
 	p, err := h.orch.PlacementByName(ctx, name)
 	if err != nil {
@@ -274,7 +274,7 @@ func moveChecksView(w *ui.MoveWizardView, plan service.PlacementMovePlan) *ui.Mo
 
 // POST /-/admin/placements/:placement/move (to, confirm): starts the move
 // and answers its progress; the job is not awaited.
-func (h *handler) startMove(c echo.Context) error {
+func (h *handler) startMove(c *echo.Context) error {
 	ctx, name := c.Request().Context(), c.Param("placement")
 	_, err := h.orch.MovePlacement(ctx, middleware.Principal(c), name, c.FormValue("to"), c.FormValue("confirm"), c.FormValue("start_empty") == "1")
 	if err != nil {
@@ -284,7 +284,7 @@ func (h *handler) startMove(c echo.Context) error {
 }
 
 // POST /-/admin/placements/:placement/retry
-func (h *handler) retryMove(c echo.Context) error {
+func (h *handler) retryMove(c *echo.Context) error {
 	_, err := h.orch.RetryPlacementMove(c.Request().Context(), middleware.Principal(c), c.Param("placement"))
 	if err != nil {
 		return h.plAnswer(c, "", plOpen{}, err)
@@ -294,7 +294,7 @@ func (h *handler) retryMove(c echo.Context) error {
 
 // GET /-/admin/placements/:placement/progress; with ?poll=1 only the box,
 // which swaps itself while the move runs.
-func (h *handler) moveProgress(c echo.Context) error {
+func (h *handler) moveProgress(c *echo.Context) error {
 	if c.QueryParam("poll") == "" {
 		return h.progressAnswer(c, "")
 	}
@@ -308,7 +308,7 @@ func (h *handler) moveProgress(c echo.Context) error {
 	return respond.HTML(c, http.StatusOK, ui.MoveProgress(*v))
 }
 
-func (h *handler) progressAnswer(c echo.Context, note string) error {
+func (h *handler) progressAnswer(c *echo.Context, note string) error {
 	v, err := h.progressView(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -317,7 +317,7 @@ func (h *handler) progressAnswer(c echo.Context, note string) error {
 }
 
 // progressView is the placement's latest move; nil = it never moved.
-func (h *handler) progressView(c echo.Context) (*ui.MoveProgressView, error) {
+func (h *handler) progressView(c *echo.Context) (*ui.MoveProgressView, error) {
 	name := c.Param("placement")
 	st, err := h.orch.PlacementMove(c.Request().Context(), name)
 	if err != nil || st == nil {

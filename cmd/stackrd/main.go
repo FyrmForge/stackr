@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -16,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	_ "time/tzdata" // CRON_TZ and --tz beyond UTC, on hosts without zoneinfo
 
@@ -205,17 +205,14 @@ func run(log *slog.Logger, generate bool) error {
 		// "cloudflare" trusts Cloudflare's edge ranges, refreshed every 24h.
 		server.WithTrustedProxies(envTrustedProxies...),
 		server.WithGzipConfig(api.Gzip),
+		// open event streams end on shutdown instead of holding it to its
+		// timeout. hamr's default ReadHeaderTimeout 10s / IdleTimeout 120s
+		// are what stackr set by hand before.
+		server.WithHTTPServer(func(s *http.Server) { s.RegisterOnShutdown(stream.Stop) }),
 	)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
-	// open event streams end on shutdown instead of holding it to its timeout
-	srv.Echo().Server.RegisterOnShutdown(stream.Stop)
-	// hamr sets no timeouts of its own. Header and idle cut slow-loris
-	// clients; no Read/WriteTimeout, since dump uploads and event streams
-	// are long on purpose.
-	srv.Echo().Server.ReadHeaderTimeout = 10 * time.Second
-	srv.Echo().Server.IdleTimeout = 2 * time.Minute
 	srv.Echo().Use(selfmetrics.Middleware(api.Gzip.Skipper))
 
 	if baseOrigin != "" {

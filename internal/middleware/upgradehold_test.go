@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // While held, changes are refused with the upgrade line; reads and the
@@ -28,7 +28,7 @@ func TestUpgradeHold(t *testing.T) {
 		{false, http.MethodPost, "/acme/-/positions", false},
 	} {
 		c := e.NewContext(httptest.NewRequest(tc.method, tc.path, nil), httptest.NewRecorder())
-		h := UpgradeHold(func() bool { return tc.held }, "/login", "/api/v1/join")(func(echo.Context) error { return nil })
+		h := UpgradeHold(func() bool { return tc.held }, "/login", "/api/v1/join")(func(*echo.Context) error { return nil })
 		err := h(c)
 		var he *echo.HTTPError
 		refused := errors.As(err, &he) && he.Code == http.StatusServiceUnavailable && he.Message == UpgradeHeldMsg

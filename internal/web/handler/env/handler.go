@@ -22,7 +22,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -48,7 +48,7 @@ func NewHandler(orch *service.Orchestrator) *handler {
 	return &handler{orch: orch}
 }
 
-func scope(c echo.Context) service.Scope {
+func scope(c *echo.Context) service.Scope {
 	return middleware.ScopeOf(c)
 }
 
@@ -57,7 +57,7 @@ func scope(c echo.Context) service.Scope {
 func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	e := "/:org/:stack/:env/-"
 	g.GET(e+"/jobs/:job/events", h.JobEvents, a.Require("deployment.read"))
-	logPage := func(c echo.Context) error { return render.JobLogPage(c, h.orch, render.EnvURL(c)) }
+	logPage := func(c *echo.Context) error { return render.JobLogPage(c, h.orch, render.EnvURL(c)) }
 	g.GET(e+"/jobs/:job", logPage, a.Require("deployment.read"))
 	g.GET(e+"/jobs/:job/log", logPage, a.Require("deployment.read"))
 	g.POST(e+"/rollback/:release", h.Rollback, a.Require("env.write"))
@@ -141,13 +141,13 @@ func refused(err error) (msg string, status int, fail error) {
 }
 
 // GET …/-/jobs/:job/events
-func (h *handler) JobEvents(c echo.Context) error {
+func (h *handler) JobEvents(c *echo.Context) error {
 	return render.JobStream(c, h.orch, render.EnvURL(c))
 }
 
 // POST …/-/rollback/:release answers with the job's live status for
 // the caller's target.
-func (h *handler) Rollback(c echo.Context) error {
+func (h *handler) Rollback(c *echo.Context) error {
 	j, err := h.orch.Rollback(c.Request().Context(), middleware.Principal(c), scope(c).Env.ID, c.Param("release"))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -157,7 +157,7 @@ func (h *handler) Rollback(c echo.Context) error {
 
 // ---- create tile ----
 
-func createView(c echo.Context) dialog.CreateTileView {
+func createView(c *echo.Context) dialog.CreateTileView {
 	v := dialog.CreateTileView{
 		Action:     render.EnvURL(c) + "/-/new-tile",
 		What:       c.FormValue("what"),
@@ -212,7 +212,7 @@ func createView(c echo.Context) dialog.CreateTileView {
 
 // GET …/-/new-tile: the form, or it again on another step or answer (the
 // dialog re-sends what was typed).
-func (h *handler) NewTile(c echo.Context) error {
+func (h *handler) NewTile(c *echo.Context) error {
 	if ok, err := render.ToShellTab(c, "", "", ""); ok { // no link of its own: the env page
 		return err
 	}
@@ -234,7 +234,7 @@ func (h *handler) NewTile(c echo.Context) error {
 // POST …/-/new-tile creates the tile and opens its drawer on the env
 // page; a refusal re-renders the form with the field marked (422). A
 // operated tile may carry a dump (multipart "dump"), past the body limit.
-func (h *handler) CreateTile(c echo.Context) error {
+func (h *handler) CreateTile(c *echo.Context) error {
 	lim, err := h.orch.SeedLimit(c.Request().Context())
 	if err != nil {
 		lim = 0 // no room: a dump is refused below; the other kinds carry only form fields
@@ -353,7 +353,7 @@ func atoiOr(s string, d int) int {
 
 // createFromDump is an operated tile seeded from the uploaded dump; the
 // upload outlives the request timeout, so the verb runs without it.
-func (h *handler) createFromDump(c echo.Context, t service.Tile, engine string, major int, fh *multipart.FileHeader) (service.Tile, error) {
+func (h *handler) createFromDump(c *echo.Context, t service.Tile, engine string, major int, fh *multipart.FileHeader) (service.Tile, error) {
 	f, err := fh.Open()
 	if err != nil {
 		return t, err
@@ -385,7 +385,7 @@ var createFields = []string{
 // ---- operated instance ----
 
 // GET …/-/instances/:tile?tab=
-func (h *handler) Instance(c echo.Context) error {
+func (h *handler) Instance(c *echo.Context) error {
 	if ok, err := render.ToShell(c, scope(c).Tile.ID); ok {
 		return err
 	}
@@ -395,14 +395,14 @@ func (h *handler) Instance(c echo.Context) error {
 // instanceJob is a header action (deploy, stop, delete) answered with
 // the instance's Overview.
 func (h *handler) instanceJob(note string, f func(context.Context, string) (service.Job, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		_, err := f(c.Request().Context(), scope(c).Tile.ID)
 		return h.instance(c, "slices", note, err, instance.SettingsView{})
 	}
 }
 
 // POST …/-/instances/:tile/delete: queued, the drawer goes back to its env.
-func (h *handler) InstanceDelete(c echo.Context) error {
+func (h *handler) InstanceDelete(c *echo.Context) error {
 	if _, err := h.orch.DeleteTile(c.Request().Context(), scope(c).Tile.ID); err != nil {
 		// the refusal under the Delete row, the drawer kept open on it
 		if msg, ok := render.Refused(err); ok {
@@ -414,20 +414,20 @@ func (h *handler) InstanceDelete(c echo.Context) error {
 }
 
 // POST …/-/instances/:tile/rename: the new name; its slices follow.
-func (h *handler) InstanceRename(c echo.Context) error {
+func (h *handler) InstanceRename(c *echo.Context) error {
 	note, err := h.rename(c)
 	typed := strings.TrimSpace(c.FormValue("name"))
 	return h.savedNote(c, "name", note, err, instance.SettingsView{Name: &typed})
 }
 
 // POST …/-/slices/:tile/rename
-func (h *handler) SliceRename(c echo.Context) error {
+func (h *handler) SliceRename(c *echo.Context) error {
 	note, err := h.rename(c)
 	return h.slice(c, note, err)
 }
 
 // rename renames the scope's tile; the drawer then reads it by its new slug.
-func (h *handler) rename(c echo.Context) (string, error) {
+func (h *handler) rename(c *echo.Context) (string, error) {
 	t, warn, err := h.orch.RenameTile(c.Request().Context(), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("name")))
 	if err != nil {
 		return "", err
@@ -437,7 +437,7 @@ func (h *handler) rename(c echo.Context) (string, error) {
 }
 
 // POST …/-/instances/:tile/pitr: days, 0 = off. One restart of the database.
-func (h *handler) PITR(c echo.Context) error {
+func (h *handler) PITR(c *echo.Context) error {
 	days, err := strconv.Atoi(strings.TrimSpace(c.FormValue("days")))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "days is a number")
@@ -465,7 +465,7 @@ func atUTC(s string) string {
 
 // POST …/-/instances/:tile/restore: at, a time or latest. A new instance next
 // to this one, which is not touched.
-func (h *handler) InstanceRestore(c echo.Context) error {
+func (h *handler) InstanceRestore(c *echo.Context) error {
 	at := c.FormValue("at") // the Latest button
 	if strings.TrimSpace(at) == "" {
 		at = c.FormValue("time")
@@ -476,15 +476,15 @@ func (h *handler) InstanceRestore(c echo.Context) error {
 
 // POST …/-/instances/:tile/accept-restore: this restored copy's data goes
 // under the instance it was restored from.
-func (h *handler) InstancePromote(c echo.Context) error {
+func (h *handler) InstancePromote(c *echo.Context) error {
 	_, err := h.orch.PromoteRestore(c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID)
 	return h.instance(c, "backups", "promoting: the instance restarts on the restored data", err, instance.SettingsView{})
 }
 
 // POST …/-/instances/:tile/allow: the whole list (allow, repeated) plus
 // add, one more pattern. Blank entries are dropped.
-func (h *handler) Allow(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) Allow(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -496,8 +496,8 @@ func (h *handler) Allow(c echo.Context) error {
 
 // POST …/-/instances/:tile/env-pairs: the whole map (from and to,
 // repeated in step) plus add_from → add_to, one more pair.
-func (h *handler) EnvPairs(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) EnvPairs(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -525,12 +525,12 @@ func (h *handler) EnvPairs(c echo.Context) error {
 
 // saved answers a Settings form: a refusal of its own field shows under
 // the form with what was typed (422), any other over the drawer.
-func (h *handler) saved(c echo.Context, field string, err error, typed instance.SettingsView) error {
+func (h *handler) saved(c *echo.Context, field string, err error, typed instance.SettingsView) error {
 	return h.savedNote(c, field, "Saved.", err, typed)
 }
 
 // savedNote is saved with its own note.
-func (h *handler) savedNote(c echo.Context, field, note string, err error, typed instance.SettingsView) error {
+func (h *handler) savedNote(c *echo.Context, field, note string, err error, typed instance.SettingsView) error {
 	var form instance.SettingsView
 	if err != nil {
 		form = typed
@@ -555,7 +555,7 @@ func nonBlank(list []string) []string {
 
 // instance is the operated instance drawer on tab; each tab is one read.
 // form is a Settings save's answer: what was typed and why it was refused.
-func (h *handler) instance(c echo.Context, tab, note string, actErr error, form instance.SettingsView) error {
+func (h *handler) instance(c *echo.Context, tab, note string, actErr error, form instance.SettingsView) error {
 	msg, status, fail := refused(actErr)
 	if fail != nil {
 		return fail
@@ -668,7 +668,7 @@ func (h *handler) instance(c echo.Context, tab, note string, actErr error, form 
 }
 
 // GET …/-/instances/:tile/metrics/events: the Database tab's new points.
-func (h *handler) InstanceMetricsEvents(c echo.Context) error {
+func (h *handler) InstanceMetricsEvents(c *echo.Context) error {
 	s, err := h.orch.PGScope(c.Request().Context(), scope(c).Tile.ID)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -712,8 +712,8 @@ func databaseView(p service.PGMonitor, m comp.MetricsView) instance.DatabaseView
 
 // POST …/-/instances/:tile/settings: a v_<name> field per listed setting
 // (empty = no override of yours) and add_name/add_value, one more.
-func (h *handler) PGSettings(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) PGSettings(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -744,7 +744,7 @@ func (h *handler) PGSettings(c echo.Context) error {
 
 // POST …/-/instances/:tile/version: the instance moves to the current minor
 // of its major and restarts there.
-func (h *handler) PGUpdate(c echo.Context) error {
+func (h *handler) PGUpdate(c *echo.Context) error {
 	_, j, err := h.orch.UpdatePGVersion(c.Request().Context(), scope(c).Tile.ID)
 	note := "Saved. Applies on the next deploy."
 	if j != nil {
@@ -755,7 +755,7 @@ func (h *handler) PGUpdate(c echo.Context) error {
 
 // POST …/-/instances/:tile/major: the instance moves to another postgres
 // major ("to"), or with action=check only asks whether it can.
-func (h *handler) PGMajor(c echo.Context) error {
+func (h *handler) PGMajor(c *echo.Context) error {
 	ctx, by, id := c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID
 	to, err := strconv.Atoi(strings.TrimSpace(c.FormValue("to")))
 	if err != nil {
@@ -771,7 +771,7 @@ func (h *handler) PGMajor(c echo.Context) error {
 
 // POST …/-/instances/:tile/rollback-upgrade: back to the major before the last
 // change. The instance's name must be typed: what was written since is lost.
-func (h *handler) PGMajorRollback(c echo.Context) error {
+func (h *handler) PGMajorRollback(c *echo.Context) error {
 	if strings.TrimSpace(c.FormValue("confirm")) != scope(c).Tile.Name {
 		return h.instance(c, "slices", "", errs.Conflictf("Type %s to confirm.", scope(c).Tile.Name), instance.SettingsView{})
 	}
@@ -781,8 +781,8 @@ func (h *handler) PGMajorRollback(c echo.Context) error {
 
 // POST …/-/instances/:tile/sync: the synchronous replication form: prefer,
 // required, limit_ms and a mode_<standby id> per standby.
-func (h *handler) PGSync(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) PGSync(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -809,21 +809,21 @@ func (h *handler) PGSync(c echo.Context) error {
 
 // POST …/-/instances/:tile/switchover: the primary moves to the standby on
 // node "to" (empty = the one that replayed the most).
-func (h *handler) Switchover(c echo.Context) error {
+func (h *handler) Switchover(c *echo.Context) error {
 	_, err := h.orch.Switchover(c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("to")))
 	return h.instance(c, "slices", "Switching over. The steps show under Last job.", err, instance.SettingsView{})
 }
 
 // POST …/-/instances/:tile/switchover-abort: give up a switchover stuck
 // before its promote.
-func (h *handler) AbortSwitchover(c echo.Context) error {
+func (h *handler) AbortSwitchover(c *echo.Context) error {
 	err := h.orch.AbortSwitchover(c.Request().Context(), scope(c).Tile.ID)
 	return h.instance(c, "slices", "Switchover aborted. The old primary starts again.", err, instance.SettingsView{})
 }
 
 // POST …/-/instances/:tile/standby-fence: fence ("fenced" = 1) or unfence the
 // standby "id".
-func (h *handler) FenceStandby(c echo.Context) error {
+func (h *handler) FenceStandby(c *echo.Context) error {
 	fenced := c.FormValue("fenced") == "1"
 	_, err := h.orch.FenceStandbyOf(c.Request().Context(), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("id")), fenced)
 	note := "Standby unfenced."
@@ -834,21 +834,21 @@ func (h *handler) FenceStandby(c echo.Context) error {
 }
 
 // POST …/-/instances/:tile/standby-add: a standby on node "node".
-func (h *handler) AddStandby(c echo.Context) error {
+func (h *handler) AddStandby(c *echo.Context) error {
 	node := strings.TrimSpace(c.FormValue("node"))
 	_, err := h.orch.AddStandbyView(c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID, node)
 	return h.instance(c, "slices", "Adding a standby on "+node+". It shows streaming once the copy is done.", err, instance.SettingsView{})
 }
 
 // POST …/-/instances/:tile/standby-remove: remove the standby "id".
-func (h *handler) RemoveStandby(c echo.Context) error {
+func (h *handler) RemoveStandby(c *echo.Context) error {
 	err := h.orch.RemoveStandbyOf(c.Request().Context(), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("id")))
 	return h.instance(c, "slices", "Standby removed.", err, instance.SettingsView{})
 }
 
 // POST …/-/instances/:tile/standby-rebuild: copy the standby "id" again from
 // the primary.
-func (h *handler) RebuildStandby(c echo.Context) error {
+func (h *handler) RebuildStandby(c *echo.Context) error {
 	v, err := h.orch.RebuildStandbyOf(c.Request().Context(), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("id")))
 	return h.instance(c, "slices", "Rebuilding the standby on "+v.Node+".", err, instance.SettingsView{})
 }
@@ -856,7 +856,7 @@ func (h *handler) RebuildStandby(c echo.Context) error {
 // POST …/-/instances/:tile/failover: promote the standby on node "to".
 // When the primary's node does not answer, "confirm" must be that node's name:
 // the admin's word that it is gone.
-func (h *handler) PromoteStandby(c echo.Context) error {
+func (h *handler) PromoteStandby(c *echo.Context) error {
 	ctx := c.Request().Context()
 	gone := false
 	if fo, ok, err := h.orch.FailoverOptionsOf(ctx, scope(c).Tile.ID); err == nil && ok && fo.Unreachable {
@@ -875,7 +875,7 @@ func (h *handler) PromoteStandby(c echo.Context) error {
 
 // POST …/-/instances/:tile/memory: the tile's memory limit in MB, empty =
 // none. The instance restarts under it.
-func (h *handler) PGMemory(c echo.Context) error {
+func (h *handler) PGMemory(c *echo.Context) error {
 	mb := 0
 	if s := strings.TrimSpace(c.FormValue("memory_mb")); s != "" {
 		var err error
@@ -896,8 +896,8 @@ func (h *handler) PGMemory(c echo.Context) error {
 // POST …/-/instances/:tile/extensions: image (a custom image only), preload
 // and extensions (one name per line); a field not posted stays as it is.
 // A refusal of one of the three shows under it (422), what was typed kept.
-func (h *handler) PGExt(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) PGExt(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -930,8 +930,8 @@ func (h *handler) PGExt(c echo.Context) error {
 // POST …/-/instances/:tile/extensions/plan: Check. Queues the plan job for the
 // extensions as typed; the plan lands in the drawer's plan region when the
 // job ends (the stream sends it). A refusal shows over the row (422).
-func (h *handler) PGExtPlan(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) PGExtPlan(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -955,7 +955,7 @@ func (h *handler) PGExtPlan(c echo.Context) error {
 // restart tick). A stale plan is refused with its message and a new plan is
 // on its way (422); a plan that restarts without the tick is refused, not
 // replanned.
-func (h *handler) PGExtApply(c echo.Context) error {
+func (h *handler) PGExtApply(c *echo.Context) error {
 	opts := service.ApproveOpts{Confirm: c.FormValue("confirm") == "true"}
 	_, j, err := h.orch.ApplyPGExtPlan(c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID, strings.TrimSpace(c.FormValue("plan")), opts)
 	if err != nil {
@@ -1096,7 +1096,7 @@ func pgView(p service.PGSettings, typed *instance.PGView) *instance.PGView {
 
 // settingsView is the instance's allow list and env pairs over what a
 // refused save typed.
-func settingsView(c echo.Context, m service.OperatedInstance, form instance.SettingsView) instance.SettingsView {
+func settingsView(c *echo.Context, m service.OperatedInstance, form instance.SettingsView) instance.SettingsView {
 	s := scope(c)
 	form.Allow = m.Allow
 	form.CanAllow = can(c, s, "operated.allow")
@@ -1117,7 +1117,7 @@ func settingsView(c echo.Context, m service.OperatedInstance, form instance.Sett
 }
 
 // can asks the one gate about another verb on the scope's org.
-func can(c echo.Context, s service.Scope, v authz.Verb) bool {
+func can(c *echo.Context, s service.Scope, v authz.Verb) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, v, authz.Resource{OrgID: s.Org.ID}) == nil
 }
@@ -1130,7 +1130,7 @@ func drawerURL(org, stack, env, node, tab string) string {
 
 // logPane streams a tile's first container through the tile drawer's
 // log route; false = no container yet.
-func (h *handler) logPane(c echo.Context, slug string, st service.TileStatus) (comp.LogPaneView, bool) {
+func (h *handler) logPane(c *echo.Context, slug string, st service.TileStatus) (comp.LogPaneView, bool) {
 	pane := comp.LogPaneView{Level: c.QueryParam("level"), Search: c.QueryParam("q")}
 	if len(st.Replicas) == 0 {
 		return pane, false
@@ -1140,7 +1140,7 @@ func (h *handler) logPane(c echo.Context, slug string, st service.TileStatus) (c
 }
 
 // instanceVolumes are the volumes an instance mounts or owns, once each.
-func (h *handler) instanceVolumes(c echo.Context, tileID, instanceID string) ([]service.Volume, error) {
+func (h *handler) instanceVolumes(c *echo.Context, tileID, instanceID string) ([]service.Volume, error) {
 	ctx := c.Request().Context()
 	vols, err := h.orch.TileVolumes(ctx, tileID)
 	if err != nil {
@@ -1165,7 +1165,7 @@ func (h *handler) instanceVolumes(c echo.Context, tileID, instanceID string) ([]
 // ---- slice tile ----
 
 // GET …/-/slices/:tile
-func (h *handler) Slice(c echo.Context) error {
+func (h *handler) Slice(c *echo.Context) error {
 	if ok, err := render.ToShell(c, scope(c).Tile.ID); ok {
 		return err
 	}
@@ -1173,14 +1173,14 @@ func (h *handler) Slice(c echo.Context) error {
 }
 
 // POST …/-/slices/:tile/default-access
-func (h *handler) SliceDefaultAccess(c echo.Context) error {
+func (h *handler) SliceDefaultAccess(c *echo.Context) error {
 	_, err := h.orch.SetSliceDefaultAccess(c.Request().Context(), scope(c).Tile.ID, c.FormValue("access"))
 	return h.slice(c, "Saved.", err)
 }
 
 // POST …/-/slices/:tile/access: consumer (a tile slug of this env) and
 // access.
-func (h *handler) SliceAccess(c echo.Context) error {
+func (h *handler) SliceAccess(c *echo.Context) error {
 	ctx := c.Request().Context()
 	s := scope(c)
 	ts, err := h.orch.Tiles(ctx, s.Env.ID)
@@ -1198,20 +1198,20 @@ func (h *handler) SliceAccess(c echo.Context) error {
 }
 
 // POST …/-/slices/:tile/url
-func (h *handler) SliceURL(c echo.Context) error {
+func (h *handler) SliceURL(c *echo.Context) error {
 	_, err := h.orch.SetSliceURL(c.Request().Context(), scope(c).Tile.ID, c.FormValue("url"))
 	return h.slice(c, "Saved.", err)
 }
 
 // POST …/-/slices/:tile/on-remove
-func (h *handler) SliceOnRemove(c echo.Context) error {
+func (h *handler) SliceOnRemove(c *echo.Context) error {
 	_, err := h.orch.SetSliceOnRemove(c.Request().Context(), scope(c).Tile.ID, c.FormValue("on_remove"))
 	return h.slice(c, "Saved.", err)
 }
 
 // POST …/-/slices/:tile/bucket: version_days, quota_gb (a number or empty)
 // and cors (origins, comma separated).
-func (h *handler) SliceBucket(c echo.Context) error {
+func (h *handler) SliceBucket(c *echo.Context) error {
 	in := service.BucketSettings{CORSOrigins: []string{}}
 	for _, f := range []struct {
 		name string
@@ -1237,7 +1237,7 @@ func (h *handler) SliceBucket(c echo.Context) error {
 }
 
 // POST …/-/slices/:tile/restore: at (UTC), and one key or a prefix.
-func (h *handler) SliceRestore(c echo.Context) error {
+func (h *handler) SliceRestore(c *echo.Context) error {
 	at, perr := time.Parse(time.RFC3339, atUTC(c.FormValue("at")))
 	if perr != nil {
 		return h.slice(c, "", errs.Invalidf("at", "pick the time to restore to"))
@@ -1251,7 +1251,7 @@ func (h *handler) SliceRestore(c echo.Context) error {
 }
 
 // GET …/-/slices/:tile/usage: the Overview's lazy size facts.
-func (h *handler) SliceUsage(c echo.Context) error {
+func (h *handler) SliceUsage(c *echo.Context) error {
 	u, err := h.orch.SliceUsage(c.Request().Context(), scope(c).Tile.ID)
 	if err != nil {
 		return respond.HTML(c, http.StatusOK, slice.Usage(0, 0, "Could not read the size: "+err.Error()))
@@ -1261,8 +1261,8 @@ func (h *handler) SliceUsage(c echo.Context) error {
 
 // POST …/-/slices/:tile/extensions: the ticked names (extension, repeated),
 // the whole list; none ticked empties it. A refusal shows in the row (422).
-func (h *handler) SliceExtensions(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) SliceExtensions(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -1291,7 +1291,7 @@ func sliceExtView(ev service.SliceExtView, err error) *slice.ExtView {
 }
 
 // POST …/-/slices/:tile/branch: env, instance, expires and at, each optional.
-func (h *handler) SliceBranch(c echo.Context) error {
+func (h *handler) SliceBranch(c *echo.Context) error {
 	br, _, err := h.orch.BranchSlice(c.Request().Context(), middleware.Principal(c), scope(c).Tile.ID, service.BranchIn{
 		Env:      strings.TrimSpace(c.FormValue("env")),
 		Instance: strings.TrimSpace(c.FormValue("instance")),
@@ -1302,7 +1302,7 @@ func (h *handler) SliceBranch(c echo.Context) error {
 }
 
 // POST …/-/slices/:tile/delete
-func (h *handler) SliceDelete(c echo.Context) error {
+func (h *handler) SliceDelete(c *echo.Context) error {
 	if _, err := h.orch.DeleteTile(c.Request().Context(), scope(c).Tile.ID); err != nil {
 		return h.slice(c, "", err)
 	}
@@ -1312,7 +1312,7 @@ func (h *handler) SliceDelete(c echo.Context) error {
 // deleting sends a drawer whose tile is queued for removal back to its
 // env's canvas, as a tile's own delete does: the drawer would read a tile
 // that is about to be gone.
-func deleting(c echo.Context) error {
+func deleting(c *echo.Context) error {
 	hamrmw.SetFlash(c, "Deleting "+scope(c).Tile.Name+".", hamrmw.FlashInfo)
 	c.Response().Header().Set("HX-Redirect", render.EnvURL(c))
 	return c.NoContent(http.StatusOK)
@@ -1320,7 +1320,7 @@ func deleting(c echo.Context) error {
 
 // slice is the slice tile drawer: SliceOf and Bindings. A GET opens ?tab=;
 // a save answers Settings with its row open, a refusal in that row.
-func (h *handler) slice(c echo.Context, note string, actErr error) error {
+func (h *handler) slice(c *echo.Context, note string, actErr error) error {
 	status, msg := http.StatusOK, ""
 	tab := c.QueryParam("tab")
 	if c.Request().Method == http.MethodPost {
@@ -1418,7 +1418,7 @@ func (h *handler) slice(c echo.Context, note string, actErr error) error {
 
 // GET …/-/logs: the log viewer over the kept lines (tile.read); with
 // ?before= only the next page of lines. Absent while log history is off.
-func (h *handler) Logs(c echo.Context) error {
+func (h *handler) Logs(c *echo.Context) error {
 	if !h.orch.LogsOn() {
 		return echo.ErrNotFound
 	}
@@ -1437,7 +1437,7 @@ func (h *handler) Logs(c echo.Context) error {
 
 // logsToShell sends a plain load of the log viewer to the drawer it sits
 // in: the tile's Logs tab for one tile's (?from=tile), else the env's.
-func (h *handler) logsToShell(c echo.Context) (bool, error) {
+func (h *handler) logsToShell(c *echo.Context) (bool, error) {
 	s := scope(c)
 	node := "env:" + s.Env.ID
 	if c.QueryParam("from") == "tile" {
@@ -1456,7 +1456,7 @@ func (h *handler) logsToShell(c echo.Context) (bool, error) {
 
 // GET …/-/dns-banner: the hosts that still resolve away from their ingress
 // node (tile.read); empty once DNS matches.
-func (h *handler) DNSBanner(c echo.Context) error {
+func (h *handler) DNSBanner(c *echo.Context) error {
 	m, err := h.orch.EnvDNSBanner(c.Request().Context(), scope(c).Env.ID)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -1486,7 +1486,7 @@ func dnsBannerView(url string, m service.DNSMove) envui.DNSBannerView {
 }
 
 // GET …/-/proxy
-func (h *handler) Proxy(c echo.Context) error {
+func (h *handler) Proxy(c *echo.Context) error {
 	if ok, err := render.ToShell(c, "proxy"); ok {
 		return err
 	}
@@ -1498,7 +1498,7 @@ func (h *handler) Proxy(c echo.Context) error {
 }
 
 // POST …/-/proxy/recheck (tile, host): probe one route's certificate now.
-func (h *handler) ProxyRecheck(c echo.Context) error {
+func (h *handler) ProxyRecheck(c *echo.Context) error {
 	ctx := c.Request().Context()
 	rs, err := h.orch.Routes(ctx, scope(c).Env.ID)
 	if err != nil {
@@ -1513,7 +1513,7 @@ func (h *handler) ProxyRecheck(c echo.Context) error {
 	return respond.HTML(c, http.StatusOK, proxy.Routes(h.proxyView(c, rs)))
 }
 
-func (h *handler) proxyView(c echo.Context, rs []service.Route) proxy.View {
+func (h *handler) proxyView(c *echo.Context, rs []service.Route) proxy.View {
 	ids := make([]string, len(rs))
 	for i, r := range rs {
 		ids[i] = r.ID
@@ -1543,7 +1543,7 @@ func (h *handler) proxyView(c echo.Context, rs []service.Route) proxy.View {
 }
 
 // GET …/-/internet
-func (h *handler) Internet(c echo.Context) error {
+func (h *handler) Internet(c *echo.Context) error {
 	if ok, err := render.ToShell(c, "internet"); ok {
 		return err
 	}
@@ -1562,7 +1562,7 @@ func (h *handler) Internet(c echo.Context) error {
 // ---- volume ----
 
 // GET …/-/volumes/:volume?tab=
-func (h *handler) Volume(c echo.Context) error {
+func (h *handler) Volume(c *echo.Context) error {
 	if ok, err := render.ToShell(c, c.Param("volume")); ok {
 		return err
 	}
@@ -1570,7 +1570,7 @@ func (h *handler) Volume(c echo.Context) error {
 }
 
 // MountVolume is the Overview's Mount form: the tile, the path, read-only or not.
-func (h *handler) MountVolume(c echo.Context) error {
+func (h *handler) MountVolume(c *echo.Context) error {
 	_, j, err := h.orch.MountVolume(c.Request().Context(), c.Param("volume"), c.FormValue("tile"), c.FormValue("path"), c.FormValue("mode") == "ro")
 	note := "Mounted."
 	if j != nil {
@@ -1579,12 +1579,12 @@ func (h *handler) MountVolume(c echo.Context) error {
 	return h.volume(c, "overview", note, err)
 }
 
-func (h *handler) BackupNow(c echo.Context) error {
+func (h *handler) BackupNow(c *echo.Context) error {
 	_, err := h.orch.BackupNow(c.Request().Context(), c.Param("volume"), c.FormValue("dest"), c.FormValue("method"), c.FormValue("mode"))
 	return h.volume(c, "backups", "backup queued", err)
 }
 
-func (h *handler) Restore(c echo.Context) error {
+func (h *handler) Restore(c *echo.Context) error {
 	id := c.Param("volume")
 	_, err := h.orch.RestoreBackup(c.Request().Context(), middleware.Principal(c), c.QueryParam("run"), id, id)
 	return h.volume(c, "backups", "restore queued", err)
@@ -1592,7 +1592,7 @@ func (h *handler) Restore(c echo.Context) error {
 
 // AddSchedule takes the add form: method, dest, repeat, at, tz, keep, mode. An
 // empty field takes its default (local disk, 03:00, UTC, keep 7, pause).
-func (h *handler) AddSchedule(c echo.Context) error {
+func (h *handler) AddSchedule(c *echo.Context) error {
 	cron, err := volume.CronOf(c.FormValue("repeat"), c.FormValue("at"))
 	if err != nil {
 		return h.volume(c, "backups", "", errs.Invalidf("repeat", "%s", err))
@@ -1618,7 +1618,7 @@ func (h *handler) AddSchedule(c echo.Context) error {
 }
 
 // SaveSchedule is a schedule's Apply: its keep and mode, the rest as it was.
-func (h *handler) SaveSchedule(c echo.Context) error {
+func (h *handler) SaveSchedule(c *echo.Context) error {
 	ctx := c.Request().Context()
 	ss, err := h.orch.BackupSchedules(ctx, c.Param("volume"))
 	if err != nil {
@@ -1643,7 +1643,7 @@ func (h *handler) SaveSchedule(c echo.Context) error {
 }
 
 // DeleteSchedule only deletes a schedule of this volume.
-func (h *handler) DeleteSchedule(c echo.Context) error {
+func (h *handler) DeleteSchedule(c *echo.Context) error {
 	ctx := c.Request().Context()
 	ss, err := h.orch.BackupSchedules(ctx, c.Param("volume"))
 	if err != nil {
@@ -1656,7 +1656,7 @@ func (h *handler) DeleteSchedule(c echo.Context) error {
 }
 
 // volume is the volume drawer on tab.
-func (h *handler) volume(c echo.Context, tab, note string, actErr error) error {
+func (h *handler) volume(c *echo.Context, tab, note string, actErr error) error {
 	msg, status, fail := refused(actErr)
 	if fail != nil {
 		return fail
@@ -1760,7 +1760,7 @@ func (h *handler) volume(c echo.Context, tab, note string, actErr error) error {
 // storage is where the volume lives, from the disk's cache (a read never
 // runs a helper). nil when it cannot be told: the drawer then says nothing.
 // The node's name and link are a node admin's (members never get the node).
-func (h *handler) storage(c echo.Context, volumeID string) *volume.Storage {
+func (h *handler) storage(c *echo.Context, volumeID string) *volume.Storage {
 	st, err := h.orch.VolumeStorage(c.Request().Context(), volumeID)
 	if err != nil {
 		return nil
@@ -1785,7 +1785,7 @@ func (h *handler) storage(c echo.Context, volumeID string) *volume.Storage {
 
 // mountForm is the Mount button: for a writer, on a live env volume that no
 // instance owns and a stack file does not declare, with a tile to mount on.
-func (h *handler) mountForm(c echo.Context, vol service.Volume, base string) (*volume.MountForm, error) {
+func (h *handler) mountForm(c *echo.Context, vol service.Volume, base string) (*volume.MountForm, error) {
 	if vol.ScopeKind != "env" || vol.OrphanedAt != nil || vol.InstanceID != nil || scope(c).Stack.ConfigRepo != "" || !can(c, scope(c), "tile.write") {
 		return nil, nil
 	}
@@ -1807,7 +1807,7 @@ func (h *handler) mountForm(c echo.Context, vol service.Volume, base string) (*v
 
 // polls is how many times History re-reads after an action queued a
 // job: five (10 s) on the action's answer, then what ?poll= counts down.
-func polls(c echo.Context, note, msg string) int {
+func polls(c *echo.Context, note, msg string) int {
 	if note != "" && msg == "" {
 		return 5
 	}
@@ -1829,7 +1829,7 @@ func blocked(vol service.Volume, ms []volume.Mount) string {
 // mounts are the env tiles whose volume lines ("slug:/path") name slug.
 // ponytail: mirrors the service's unexported mounter check; a verb when a
 // second caller needs it.
-func (h *handler) mounts(c echo.Context, slug string) ([]volume.Mount, error) {
+func (h *handler) mounts(c *echo.Context, slug string) ([]volume.Mount, error) {
 	ts, err := h.orch.Tiles(c.Request().Context(), scope(c).Env.ID)
 	if err != nil {
 		return nil, err
@@ -1855,7 +1855,7 @@ func keepOf(s service.BackupSchedule) string {
 }
 
 // pitr is the instance's point-in-time recovery health for its Backups tab.
-func (h *handler) pitr(c echo.Context, tileID string) (instance.PITRView, error) {
+func (h *handler) pitr(c *echo.Context, tileID string) (instance.PITRView, error) {
 	s, err := h.orch.PITRStatus(c.Request().Context(), tileID)
 	if err != nil {
 		return instance.PITRView{}, err
@@ -1885,7 +1885,7 @@ func (h *handler) pitr(c echo.Context, tileID string) (instance.PITRView, error)
 
 // backups is one volume's schedules, runs, and what a backup can go to
 // and with.
-func (h *handler) backups(c echo.Context, vol service.Volume) (volume.BackupsView, error) {
+func (h *handler) backups(c *echo.Context, vol service.Volume) (volume.BackupsView, error) {
 	ctx := c.Request().Context()
 	b := volume.BackupsView{
 		ID:    vol.ID,

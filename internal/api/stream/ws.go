@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // PingEvery probes an open websocket; a laptop that went away without a
@@ -21,7 +21,7 @@ var PingEvery = 30 * time.Second
 // verifyClientRequest) or a cross-origin one (an Origin whose host is not the
 // Host, its own rule; Origin is judged before the version and key). Both are plain statuses, so a cross-site GET with the
 // session cookie cannot start an exec or a dial.
-func Check(c echo.Context) error {
+func Check(c *echo.Context) error {
 	r := c.Request()
 	if !r.ProtoAtLeast(1, 1) || !hasToken(r.Header, "Connection", "upgrade") || !hasToken(r.Header, "Upgrade", "websocket") {
 		return echo.NewHTTPError(http.StatusUpgradeRequired, "websocket upgrade required")
@@ -68,7 +68,7 @@ func hasToken(h http.Header, key, token string) bool {
 // the caller returns nil.
 // Origin: coder/websocket's default refuses a cross-origin upgrade, which
 // keeps another site from opening a shell with the user's cookie.
-func Socket(c echo.Context) (ws *websocket.Conn, ctx context.Context, done func(), err error) {
+func Socket(c *echo.Context) (ws *websocket.Conn, ctx context.Context, done func(), err error) {
 	ws, err = websocket.Accept(c.Response(), c.Request(), nil)
 	if err != nil {
 		return nil, nil, nil, err

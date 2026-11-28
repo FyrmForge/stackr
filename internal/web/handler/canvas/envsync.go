@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -25,7 +25,7 @@ type syncQ struct {
 	drop []string
 }
 
-func syncOf(c echo.Context) syncQ {
+func syncOf(c *echo.Context) syncQ {
 	return syncQ{from: c.QueryParam("sync"), drop: dropList(c.QueryParam("drop"))}
 }
 
@@ -104,7 +104,7 @@ func count(n int) string {
 
 // syncButton is the env page's Sync action: for anyone who can read the
 // page, on a stack that can sync at all.
-func (h *handler) syncButton(c echo.Context, l level) ([]ui.Create, error) {
+func (h *handler) syncButton(c *echo.Context, l level) ([]ui.Create, error) {
 	if l.scope.Kind != service.CanvasEnv {
 		return nil, nil
 	}
@@ -117,7 +117,7 @@ func (h *handler) syncButton(c echo.Context, l level) ([]ui.Create, error) {
 
 // reviewOpen says an htmx request moves the review under an open drawer:
 // the env page, a review on it and its own sync tab named by ?drawer=.
-func reviewOpen(c echo.Context, q syncQ) bool {
+func reviewOpen(c *echo.Context, q syncQ) bool {
 	s := middleware.ScopeOf(c)
 	return isHTMX(c) && q.from != "" && s.Env != nil && c.QueryParam("tab") == "sync" &&
 		c.QueryParam("drawer") == "env:"+s.Env.ID
@@ -126,7 +126,7 @@ func reviewOpen(c echo.Context, q syncQ) bool {
 // syncTab is the env drawer's sync tab: the job of a deploy (?job=), else
 // the source (?sync=, or the default), its plan minus ?drop= and Deploy for
 // whoever may write.
-func (h *handler) syncTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) syncTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, e := c.Request().Context(), cd.s.Env
 	src, err := h.orch.EnvSyncSources(ctx, e.ID)
 	if err != nil {

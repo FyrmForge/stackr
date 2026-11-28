@@ -14,7 +14,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/FyrmForge/hamr/pkg/validate"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/auth"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -54,7 +54,7 @@ func NewHandler(orch *service.Orchestrator) *handler {
 }
 
 // GET /login
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	return render.Page(
 		c,
 		http.StatusOK,
@@ -64,12 +64,12 @@ func (h *handler) Page(c echo.Context) error {
 }
 
 // meta is what the security log keeps of a login request.
-func meta(c echo.Context) service.RequestMeta {
+func meta(c *echo.Context) service.RequestMeta {
 	return service.RequestMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent()}
 }
 
 // POST /login
-func (h *handler) Submit(c echo.Context) error {
+func (h *handler) Submit(c *echo.Context) error {
 	var f LoginForm
 	if err := c.Bind(&f); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
@@ -102,7 +102,7 @@ func (h *handler) Submit(c echo.Context) error {
 }
 
 // POST /logout
-func (h *handler) Logout(c echo.Context) error {
+func (h *handler) Logout(c *echo.Context) error {
 	sm := h.orch.Sessions()
 	if cookie, err := c.Cookie(sm.CookieName()); err == nil {
 		_ = h.orch.Logout(c.Request().Context(), cookie.Value)
@@ -210,7 +210,7 @@ func (t *tries) give(key string) {
 func (h *handler) Limit() echo.MiddlewareFunc {
 	t := &tries{m: map[string]window{}}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			ip := bucket(c.RealIP())
 			email := strings.ToLower(strings.TrimSpace(c.FormValue("email")))
 			// The address first: a blocked address adds no key per email.

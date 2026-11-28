@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -24,7 +24,7 @@ var LiveEvery = 3 * time.Second
 // header's is "actions" (the buttons), plus "word" when the status word or
 // pause changes, which draws the drawer again for its badge; with tab=status
 // the Status tab's (status, lastjob, urls, access) ride along.
-func (h *handler) Live(c echo.Context) error {
+func (h *handler) Live(c *echo.Context) error {
 	t, env, b := *tileOf(c), render.EnvURL(c), base(c)
 	withStatus := c.QueryParam("tab") == "status"
 	v := ui.View{Kind: t.Kind, Name: t.Name, Base: b, ReadOnly: !can(c, "tile.write"), Rebuild: service.Rebuildable(t)}

@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -27,16 +27,16 @@ func (h *handler) mountExtensions(g *echo.Group, a *middleware.Access) {
 	g.POST(extBase, h.act("extensions", h.saveRecipe(false)), w)
 	g.POST(extBase+"/:name", h.act("extensions", h.saveRecipe(true)), w)
 	g.POST(extBase+"/:name/enabled", h.act("extensions", h.switchRecipe), w)
-	g.POST(extBase+"/:name/delete", h.act("extensions", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(extBase+"/:name/delete", h.act("extensions", func(c *echo.Context) (string, *service.Job, error) {
 		return "Recipe removed.", nil, h.orch.DeletePGRecipe(c.Request().Context(), middleware.Principal(c), c.Param("name"))
 	}), w)
 }
 
 // saveRecipe adds a recipe (edit false, the name is posted) or rewrites the
 // one named in the path.
-func (h *handler) saveRecipe(edit bool) func(echo.Context) (string, *service.Job, error) {
-	return func(c echo.Context) (string, *service.Job, error) {
-		f, err := c.FormParams()
+func (h *handler) saveRecipe(edit bool) func(*echo.Context) (string, *service.Job, error) {
+	return func(c *echo.Context) (string, *service.Job, error) {
+		f, err := c.FormValues()
 		if err != nil {
 			return "", nil, errs.Invalidf("name", "bad form")
 		}
@@ -66,7 +66,7 @@ func (h *handler) saveRecipe(edit bool) func(echo.Context) (string, *service.Job
 
 // switchRecipe flips a recipe's switch (?on=true or false); the recipe is
 // otherwise written back as it is.
-func (h *handler) switchRecipe(c echo.Context) (string, *service.Job, error) {
+func (h *handler) switchRecipe(c *echo.Context) (string, *service.Job, error) {
 	ctx := c.Request().Context()
 	rs, err := h.orch.PGRecipes(ctx)
 	if err != nil {
@@ -137,7 +137,7 @@ func lines(s string) []string {
 }
 
 // extensionsTab is the built-in recipes, the admin's own, and the add form.
-func (h *handler) extensionsTab(c echo.Context) (templ.Component, error) {
+func (h *handler) extensionsTab(c *echo.Context) (templ.Component, error) {
 	ctx := c.Request().Context()
 	rs, err := h.orch.PGRecipes(ctx)
 	if err != nil {
@@ -176,7 +176,7 @@ func (h *handler) extensionsTab(c echo.Context) (templ.Component, error) {
 }
 
 // fillRecipeForm draws a refused post of this form's own action as typed.
-func fillRecipeForm(c echo.Context, f *ui.RecipeForm) {
+func fillRecipeForm(c *echo.Context, f *ui.RecipeForm) {
 	p := refill(c, f.Action)
 	if p == nil {
 		return

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/clusterca"
@@ -144,7 +144,7 @@ func (o *Orchestrator) registryWGAddr() (string, bool) {
 func (o *Orchestrator) RegistryMiddleware() echo.MiddlewareFunc {
 	h := o.RegistryHandler()
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if r := c.Request(); o.isRegistryHost(r) {
 				h.ServeHTTP(c.Response(), r)
 				return nil

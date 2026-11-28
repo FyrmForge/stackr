@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 const rawBodyKey = "stackr.raw-body"
@@ -16,7 +16,7 @@ const rawBodyKey = "stackr.raw-body"
 // before the handler, so an unauthenticated caller never gets it read.
 func LiftBodyLimit(suffixes ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			r := c.Request()
 			if r.Method == http.MethodPost && hasSuffix(r.URL.Path, suffixes) {
 				c.Set(rawBodyKey, r.Body)
@@ -39,7 +39,7 @@ func hasSuffix(path string, suffixes []string) bool {
 // Body is the request body without the server-wide limit when
 // LiftBodyLimit took it off, else the (limited) body. A handler reads it
 // only after the route's auth ran.
-func Body(c echo.Context) io.Reader {
+func Body(c *echo.Context) io.Reader {
 	if b, ok := c.Get(rawBodyKey).(io.ReadCloser); ok {
 		return b
 	}
@@ -49,7 +49,7 @@ func Body(c echo.Context) io.Reader {
 // UnlimitBody puts the raw body back on the request, for a handler that
 // parses a multipart form (c.FormFile) rather than reading Body, capped at
 // max bytes (a longer one fails the form read with *http.MaxBytesError).
-func UnlimitBody(c echo.Context, max int64) {
+func UnlimitBody(c *echo.Context, max int64) {
 	if b, ok := c.Get(rawBodyKey).(io.ReadCloser); ok {
 		c.Request().Body = http.MaxBytesReader(c.Response(), b, max)
 	}

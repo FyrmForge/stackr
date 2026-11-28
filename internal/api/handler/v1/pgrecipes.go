@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -34,7 +34,7 @@ func pgRecipeBody(v service.PGRecipeView) PGRecipeBody {
 
 // PGRecipes lists the built-in and the admin-added recipes.
 func (h *H) PGRecipes() Endpoint {
-	return Get(func(c echo.Context) ([]PGRecipeBody, error) {
+	return Get(func(c *echo.Context) ([]PGRecipeBody, error) {
 		vs, err := h.Orch.PGRecipes(rc(c))
 		out := make([]PGRecipeBody, 0, len(vs))
 		for _, v := range vs {
@@ -46,7 +46,7 @@ func (h *H) PGRecipes() Endpoint {
 
 // SetPGRecipe adds or rewrites a recipe, or switches a built-in on or off.
 func (h *H) SetPGRecipe() Endpoint {
-	return JSON(200, func(c echo.Context, in PGRecipeBody) (PGRecipeBody, error) {
+	return JSON(200, func(c *echo.Context, in PGRecipeBody) (PGRecipeBody, error) {
 		if in.Name != "" && in.Name != c.Param("name") {
 			return PGRecipeBody{}, errs.Invalidf("name", "name in the body must match the one in the path")
 		}
@@ -60,7 +60,7 @@ func (h *H) SetPGRecipe() Endpoint {
 
 // DeletePGRecipe removes an admin recipe, or a built-in's switch-off row.
 func (h *H) DeletePGRecipe() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.DeletePGRecipe(rc(c), middleware.Principal(c), c.Param("name"))
 	})
 }
@@ -96,7 +96,7 @@ type PGExtApplyIn struct {
 // PlanPGExtensions queues the plan job of a recipe change; the plan is read
 // from GET .../extensions/plan once the job is done.
 func (h *H) PlanPGExtensions() Endpoint {
-	return JSON(200, func(c echo.Context, in PGExtIn) (service.Job, error) {
+	return JSON(200, func(c *echo.Context, in PGExtIn) (service.Job, error) {
 		return h.Orch.PlanPGExtensions(rc(c), middleware.Principal(c), tileID(c),
 			service.PGExtIn{Image: in.Image, Preload: in.Preload, Extensions: in.Extensions})
 	})
@@ -104,7 +104,7 @@ func (h *H) PlanPGExtensions() Endpoint {
 
 // PGExtPlanOf reads the instance's last plan; 404 when it has none.
 func (h *H) PGExtPlanOf() Endpoint {
-	return Get(func(c echo.Context) (PGExtPlanBody, error) {
+	return Get(func(c *echo.Context) (PGExtPlanBody, error) {
 		ms, err := h.Orch.OperatedInstances(rc(c), envID(c))
 		if err != nil {
 			return PGExtPlanBody{}, err
@@ -141,7 +141,7 @@ func orEmpty(xs []string) []string {
 
 // ApplyPGExtPlan applies a reviewed plan by id; a stale plan is refused.
 func (h *H) ApplyPGExtPlan() Endpoint {
-	return JSON(200, func(c echo.Context, in PGExtApplyIn) (PGExtOut, error) {
+	return JSON(200, func(c *echo.Context, in PGExtApplyIn) (PGExtOut, error) {
 		v, j, err := h.Orch.ApplyPGExtPlan(rc(c), middleware.Principal(c), tileID(c), in.Plan,
 			service.ApproveOpts{Confirm: in.Confirm})
 		return pgExtOut(v, j), err

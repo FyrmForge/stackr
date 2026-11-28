@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	comp "github.com/FyrmForge/stackr/internal/ui/components"
@@ -33,7 +33,7 @@ type findEntry struct {
 
 // GET /-/admin/find?q=: the hits for the Find a setting box, as the
 // fragment that fills its results.
-func (h *handler) Find(c echo.Context) error {
+func (h *handler) Find(c *echo.Context) error {
 	q := strings.TrimSpace(c.QueryParam("q"))
 	if r := []rune(q); len(r) > findMaxQuery {
 		q = string(r[:findMaxQuery])
@@ -51,7 +51,7 @@ func (h *handler) Find(c echo.Context) error {
 
 // findEntries is every catalogue knob a section's form shows (knobForms),
 // then every section.
-func (h *handler) findEntries(c echo.Context) ([]findEntry, error) {
+func (h *handler) findEntries(c *echo.Context) ([]findEntry, error) {
 	ss, err := h.orch.ServerSettings(c.Request().Context())
 	if err != nil {
 		return nil, err

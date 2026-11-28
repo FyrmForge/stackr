@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -18,7 +18,7 @@ import (
 
 // varsReplyMsg answers one editor state into #vars-editor, with a refusal
 // shown above it. It may carry a secret, so it is never cached.
-func (h *handler) varsReplyMsg(c echo.Context, s service.Scope, msg string, mods ...func(*vars.Grid)) error {
+func (h *handler) varsReplyMsg(c *echo.Context, s service.Scope, msg string, mods ...func(*vars.Grid)) error {
 	body, err := h.vars(c, s, msg, "", mods...)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -59,7 +59,7 @@ func entriesOf(form url.Values) []service.ParamEntry {
 // edited) merged over them, and open as the one cell with an input. A change
 // for another column than the held ones is refused: they are applied or
 // cancelled first.
-func (h *handler) heldReply(c echo.Context, s service.Scope, cs []col, form url.Values, scope string, add []service.ParamEntry, open *vars.CellRef, openSecret bool, mods ...func(*vars.Grid)) error {
+func (h *handler) heldReply(c *echo.Context, s service.Scope, cs []col, form url.Values, scope string, add []service.ParamEntry, open *vars.CellRef, openSecret bool, mods ...func(*vars.Grid)) error {
 	held := heldIn(form)
 	hs, msg := form.Get("held_scope"), ""
 	// an open input's typed value rides along on any redraw (typed_scope names
@@ -79,7 +79,7 @@ func (h *handler) heldReply(c echo.Context, s service.Scope, cs []col, form url.
 	}
 	cl, ok := pick(cs, scope)
 	if !ok {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	es := held
 	for _, e := range add {
@@ -103,11 +103,11 @@ func (h *handler) heldReply(c echo.Context, s service.Scope, cs []col, form url.
 // GET or POST <level>/-/vars/edit (scope, group, name): the editor with that
 // cell open as an input; with no cell, with nothing open (Cancel, Hide). A
 // POST carries the held changes along.
-func (h *handler) EditVar(c echo.Context) error {
+func (h *handler) EditVar(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
-	form, err := c.FormParams()
+	form, err := c.FormValues()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	cs, _, err := h.cols(c.Request().Context(), s)
 	if err != nil {
@@ -124,12 +124,12 @@ func (h *handler) EditVar(c echo.Context) error {
 // POST <level>/-/vars/reveal (scope, collection, name): the editor with that
 // one secret shown. The route needs the right that editing needs; the value
 // is read for this call only and the reveal is logged by name.
-func (h *handler) RevealVar(c echo.Context) error {
+func (h *handler) RevealVar(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	ctx := c.Request().Context()
-	form, err := c.FormParams()
+	form, err := c.FormValues()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	cs, _, err := h.cols(ctx, s)
 	if err != nil {
@@ -137,7 +137,7 @@ func (h *handler) RevealVar(c echo.Context) error {
 	}
 	cl, ok := pick(cs, c.FormValue("scope"))
 	if !ok {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	group, name := c.FormValue("collection"), c.FormValue("name")
 	val, err := h.orch.RevealParam(ctx, middleware.Principal(c), cl.ps, group, name)
@@ -152,10 +152,10 @@ func (h *handler) RevealVar(c echo.Context) error {
 // POST <level>/-/vars/preview: the held changes (held.*) plus one edited cell
 // (scope + param./secret. field), or one to drop (Undo). Each is shown with what
 // applying would do to the running tiles. Nothing is written.
-func (h *handler) PreviewVar(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) PreviewVar(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	s := middleware.ScopeOf(c)
 	cs, _, err := h.cols(c.Request().Context(), s)
@@ -164,7 +164,7 @@ func (h *handler) PreviewVar(c echo.Context) error {
 	}
 	es := render.ParamEntries(form)
 	if len(es) > 1 || (len(es) == 0 && form.Get("drop") == "") {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	return h.heldReply(c, s, cs, form, form.Get("scope"), es, nil, false)
 }

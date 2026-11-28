@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -21,7 +21,7 @@ import (
 
 func (h *handler) mountAccess(g *echo.Group, a *middleware.Access) {
 	approve := a.Require("hostgrant.approve")
-	g.POST(ui.Base+"/access/approve", h.act("host-access", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/access/approve", h.act("host-access", func(c *echo.Context) (string, *service.Job, error) {
 		ctx := c.Request().Context()
 		stacks, err := h.stackNames(ctx)
 		if err != nil {
@@ -31,7 +31,7 @@ func (h *handler) mountAccess(g *echo.Group, a *middleware.Access) {
 		if !ok {
 			return "", nil, errs.ErrNotFound
 		}
-		f, _ := c.FormParams()
+		f, _ := c.FormValues()
 		pending, grant, msg := access.Read(f, st.name)
 		if msg != "" {
 			return "", nil, errs.Invalidf("grant", "%s", msg)
@@ -39,18 +39,18 @@ func (h *handler) mountAccess(g *echo.Group, a *middleware.Access) {
 		_, err = h.orch.ApproveHostGrant(ctx, st.id, middleware.Principal(c).User.ID, pending, grant)
 		return "Host access approved.", nil, err
 	}), approve)
-	g.POST(ui.Base+"/access/revoke", h.act("host-access", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/access/revoke", h.act("host-access", func(c *echo.Context) (string, *service.Job, error) {
 		if c.QueryParam("tile") == "" { // "" would revoke the whole stack
 			return "", nil, errs.Invalidf("tile", "name a tile")
 		}
 		err := h.orch.RevokeHostGrant(c.Request().Context(), c.QueryParam("stack"), c.QueryParam("tile"), middleware.Principal(c).User.ID)
 		return "Access revoked.", nil, err
 	}), approve)
-	g.POST(ui.Base+"/access/dest-approve", h.act("host-access", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/access/dest-approve", h.act("host-access", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.ApproveDestGrant(c.Request().Context(), c.QueryParam("dest"), middleware.Principal(c).User.ID, c.QueryParam("addr"))
 		return "Destination approved.", nil, err
 	}), approve)
-	g.POST(ui.Base+"/access/dest-revoke", h.act("host-access", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/access/dest-revoke", h.act("host-access", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.RevokeDestGrant(c.Request().Context(), c.QueryParam("dest"))
 		return "Destination revoked.", nil, err
 	}), approve)
@@ -94,7 +94,7 @@ var permFilters = []ui.AccessOption{
 
 // accessTab lists the stacks with a request open and every grant per tile,
 // filtered by ?org= (id), ?perm= (kind) and ?q= (any word of the row).
-func (h *handler) accessTab(c echo.Context) (templ.Component, error) {
+func (h *handler) accessTab(c *echo.Context) (templ.Component, error) {
 	ctx := c.Request().Context()
 	gs, err := h.orch.ListHostGrants(ctx)
 	if err != nil {

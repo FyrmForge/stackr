@@ -11,7 +11,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/ctx"
 	"github.com/FyrmForge/hamr/pkg/logging"
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -66,7 +66,7 @@ func (a *Access) load(keys bool) echo.MiddlewareFunc {
 	session := a.browser.Load()
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		viaSession := session(next)
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			token, ok := strings.CutPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ")
 			if !ok {
 				return viaSession(c)
@@ -91,10 +91,10 @@ func (a *Access) load(keys bool) echo.MiddlewareFunc {
 // Require gates a route on one verb. Mount after Load.
 func (a *Access) Require(v authz.Verb) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			p := Principal(c)
 			if p == nil {
-				return echo.NewHTTPError(http.StatusUnauthorized)
+				return echo.NewHTTPError(http.StatusUnauthorized, "")
 			}
 			s, err := a.orch.Resolve(
 				c.Request().Context(),
@@ -153,14 +153,14 @@ func (SetupPending) Error() string { return "organization setup is not finished"
 // pattern so no slug can look like one: the wizard, and the API.
 // ponytail: the API is not gated (v0 answered it 409), because its org
 // create walks a draft through rename and finish on routes this gates.
-func setupOpen(c echo.Context) bool {
+func setupOpen(c *echo.Context) bool {
 	p := c.Path()
 	return strings.HasPrefix(p, "/:org/-/setup") || strings.HasPrefix(p, "/api/")
 }
 
 // acting puts the principal's user in the request context, so the jobs the
 // request queues record who asked.
-func acting(c echo.Context, p *service.Principal) {
+func acting(c *echo.Context, p *service.Principal) {
 	r := c.Request()
 	c.SetRequest(r.WithContext(service.WithActor(r.Context(), p.User.ID, p.KeyID)))
 }
@@ -168,10 +168,10 @@ func acting(c echo.Context, p *service.Principal) {
 // Authed gates the routes about the caller alone: /me, the org list.
 func (a *Access) Authed() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			p := Principal(c)
 			if p == nil {
-				return echo.NewHTTPError(http.StatusUnauthorized)
+				return echo.NewHTTPError(http.StatusUnauthorized, "")
 			}
 			if err := authz.Self(p.Access); err != nil {
 				return HTTPError(err)
@@ -187,7 +187,7 @@ func (a *Access) Authed() echo.MiddlewareFunc {
 // only a full GET is a page. Mount before Require/Authed.
 func (a *Access) LoginFirst() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			r := c.Request()
 			if Principal(c) != nil || r.Method != http.MethodGet || r.Header.Get("HX-Request") != "" {
 				return next(c)
@@ -270,9 +270,10 @@ func KnownParam(name string) bool {
 // or tile than the route names, with the same 404 as a missing one. An
 // unlisted param fails closed. It returns the stack the children sit in, for
 // an org-level route that names none.
-func (a *Access) children(c echo.Context, s service.Scope) (string, error) {
+func (a *Access) children(c *echo.Context, s service.Scope) (string, error) {
 	var stack string
-	for _, name := range c.ParamNames() {
+	for _, pv := range c.PathValues() {
+		name := pv.Name
 		kind, child := childKinds[name]
 		if !child {
 			if byVerb[name] {
@@ -292,7 +293,7 @@ func (a *Access) children(c echo.Context, s service.Scope) (string, error) {
 			differs(ch.Env, s.Env, func(x *service.Environment) string { return x.ID }) ||
 			differs(ch.Tile, s.Tile, func(x *service.Tile) string { return x.ID }) ||
 			(stack != "" && ch.Stack != "" && ch.Stack != stack) {
-			return "", echo.NewHTTPError(http.StatusNotFound)
+			return "", echo.NewHTTPError(http.StatusNotFound, "")
 		}
 		if ch.Stack != "" {
 			stack = ch.Stack
@@ -307,13 +308,13 @@ func differs[T any](row string, route *T, id func(*T) string) bool {
 }
 
 // Principal is the loaded principal, nil for an anonymous request.
-func Principal(c echo.Context) *service.Principal {
+func Principal(c *echo.Context) *service.Principal {
 	p, _ := hamrmw.GetSubject(c).(*service.Principal)
 	return p
 }
 
 // ScopeOf is what Require resolved.
-func ScopeOf(c echo.Context) service.Scope {
+func ScopeOf(c *echo.Context) service.Scope {
 	s, _ := ctx.Get(c, scopeKey)
 	return s
 }
@@ -332,14 +333,14 @@ func HTTPError(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, errs.ErrNotFound):
-		return echo.NewHTTPError(http.StatusNotFound)
+		return echo.NewHTTPError(http.StatusNotFound, "")
 	case errors.Is(err, errs.ErrRefused):
 		return echo.NewHTTPError(http.StatusForbidden, err.Error())
 	case errors.As(err, &down):
 		// the node's name is for admins; apiError puts it back for them
-		return echo.NewHTTPError(http.StatusServiceUnavailable, NodeOfflineMsg).SetInternal(down)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, NodeOfflineMsg).Wrap(down)
 	case errors.Is(err, errs.ErrBusy):
-		return echo.NewHTTPError(http.StatusServiceUnavailable)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "")
 	case errors.As(err, new(errs.NeedsApproval)):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case service.DockerUnreachable(err):
@@ -369,6 +370,14 @@ func HTTPError(err error) error {
 	}
 	if v, ok := errs.IsUnset(err); ok {
 		return echo.NewHTTPError(http.StatusConflict, v.Error())
+	}
+	// echo v5's router errors (echo.ErrNotFound, ErrMethodNotAllowed) are not
+	// *echo.HTTPError, only status coders.
+	if code := echo.StatusCode(err); code != 0 {
+		var he *echo.HTTPError
+		if !errors.As(err, &he) {
+			return echo.NewHTTPError(code, "").Wrap(err)
+		}
 	}
 	return err
 }
@@ -437,9 +446,9 @@ func codeOf(err error, status int) string {
 // HTTPError, so the CLI prints the service's typed message.
 func JSONErrors() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			err := next(c)
-			if err == nil || c.Response().Committed {
+			if err == nil || Committed(c) {
 				return err
 			}
 			body := APIError{Status: http.StatusInternalServerError, Error: "internal error"}
@@ -455,11 +464,11 @@ func JSONErrors() echo.MiddlewareFunc {
 			if errors.As(HTTPError(err), &he) {
 				body.Status = he.Code
 				body.Error = http.StatusText(he.Code)
-				if m, ok := he.Message.(string); ok && m != "" {
+				if m := he.Message; m != "" {
 					body.Error = m
 				}
 				var down *service.NodeDownError
-				if p := Principal(c); p != nil && errors.As(he.Internal, &down) && authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
+				if p := Principal(c); p != nil && errors.As(he, &down) && authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
 					body.Error = down.Detail()
 				}
 			} else {
@@ -482,11 +491,18 @@ func APICSRF(cookie string, secure bool) echo.MiddlewareFunc {
 	csrf := hamrmw.CSRFWithConfig(hamrmw.CSRFConfig{CookieName: cookie, Secure: secure, TokenLookup: "header:X-CSRF-Token"})
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		checked := csrf(next)
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if Principal(c) == nil || strings.HasPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ") {
 				return next(c)
 			}
 			return checked(c)
 		}
 	}
+}
+
+// Committed reports whether the response has started. Echo v5's c.Response()
+// is a plain http.ResponseWriter, so the *echo.Response is unwrapped.
+func Committed(c *echo.Context) bool {
+	r, err := echo.UnwrapResponse(c.Response())
+	return err == nil && r.Committed
 }

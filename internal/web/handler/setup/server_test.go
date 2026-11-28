@@ -17,7 +17,7 @@ import (
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/server"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -47,8 +47,8 @@ func newSrvSite(t *testing.T) srvSite {
 	site.Use(a.LoadSession())
 	site.Use(render.Theme)
 	site.Use(setup.ServerPending(env.Orch))
-	site.GET("/", func(c echo.Context) error { return c.String(http.StatusOK, "home") })
-	site.GET("/settings/github/installed/:id", func(c echo.Context) error { return c.String(http.StatusOK, "installed") })
+	site.GET("/", func(c *echo.Context) error { return c.String(http.StatusOK, "home") })
+	site.GET("/settings/github/installed/:id", func(c *echo.Context) error { return c.String(http.StatusOK, "installed") })
 	setup.NewHandler(env.Orch).MountServer(site, a)
 	return srvSite{env, srv.Echo()}
 }

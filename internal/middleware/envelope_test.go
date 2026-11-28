@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -18,7 +18,7 @@ func envelope(t *testing.T, err error) (*httptest.ResponseRecorder, middleware.A
 	e := echo.New()
 	rec := httptest.NewRecorder()
 	c := e.NewContext(httptest.NewRequest(http.MethodPost, "/", nil), rec)
-	if got := middleware.JSONErrors()(func(echo.Context) error { return err })(c); got != nil {
+	if got := middleware.JSONErrors()(func(*echo.Context) error { return err })(c); got != nil {
 		t.Fatal(got)
 	}
 	var body middleware.APIError

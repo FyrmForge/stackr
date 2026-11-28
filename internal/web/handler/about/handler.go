@@ -3,7 +3,7 @@ package about
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
@@ -17,6 +17,6 @@ func NewHandler() *handler {
 }
 
 // GET /about
-func (h *handler) About(c echo.Context) error {
+func (h *handler) About(c *echo.Context) error {
 	return render.Page(c, http.StatusOK, "About", aboutPage())
 }

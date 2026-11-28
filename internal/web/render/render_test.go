@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/FyrmForge/hamr/pkg/server"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -81,7 +81,7 @@ func TestPageRendersBothWays(t *testing.T) {
 // pushed URL the tab links carry; a request without the node pushes none.
 func TestDrawerTabPushesURL(t *testing.T) {
 	e := echo.New()
-	h := render.DrawerTab(func(c echo.Context) error { return c.NoContent(http.StatusOK) })
+	h := render.DrawerTab(func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
 	for query, want := range map[string]string{
 		"tab=vars&drawer=org:1": "?drawer=org%3A1&tab=vars",
 		"tab=vars":              "",

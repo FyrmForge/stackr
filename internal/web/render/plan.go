@@ -3,7 +3,7 @@ package render
 import (
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
@@ -54,7 +54,7 @@ func PlanOrigin(source string) string {
 
 // ApproveOpts reads an approve form: ticked is the removal keys (one field
 // each), confirm is set once the approver said yes to the impact lines.
-func ApproveOpts(c echo.Context) service.ApproveOpts {
-	vals, _ := c.FormParams()
+func ApproveOpts(c *echo.Context) service.ApproveOpts {
+	vals, _ := c.FormValues()
 	return service.ApproveOpts{Ticked: vals["ticked"], Confirm: c.FormValue("confirm") != "", Keep: c.FormValue("keep") != ""}
 }

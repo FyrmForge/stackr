@@ -12,7 +12,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -26,7 +26,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-func (h *handler) envTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) envTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, e, write := c.Request().Context(), cd.s.Env, can(c, cd.s, "env.write")
 	// a move that ran or runs shows its progress as the last tab
 	if ms, err := h.orch.EnvMoveStatus(ctx, e.ID); err == nil && ms != nil && (ms.Active || f.Tab == "moving") {
@@ -65,7 +65,7 @@ func (h *handler) envTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Com
 // open on load.
 // canvasLink is the env's canvas for the drawer's "open the canvas" link, ""
 // when the drawer is already on it.
-func canvasLink(c echo.Context, canvas string) string {
+func canvasLink(c *echo.Context, canvas string) string {
 	path := c.Request().URL.Path
 	if cur := c.Request().Header.Get("HX-Current-URL"); cur != "" {
 		u, err := neturl.Parse(cur)
@@ -80,7 +80,7 @@ func canvasLink(c echo.Context, canvas string) string {
 	return canvas
 }
 
-func (h *handler) envSettings(c echo.Context, cd card, f *comp.DrawerView, write bool) (templ.Component, error) {
+func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, write bool) (templ.Component, error) {
 	ctx, e := c.Request().Context(), cd.s.Env
 	ts, err := h.orch.Tiles(ctx, e.ID)
 	if err != nil {
@@ -149,7 +149,7 @@ func (h *handler) envSettings(c echo.Context, cd card, f *comp.DrawerView, write
 
 // backupDests is where each volume's Back up first writes, by volume id. A
 // volume whose destination cannot be told has none: its confirm lacks the tick.
-func (h *handler) backupDests(c echo.Context, vs service.EnvVolumes) map[string]string {
+func (h *handler) backupDests(c *echo.Context, vs service.EnvVolumes) map[string]string {
 	out := map[string]string{}
 	for _, ev := range vs.Volumes {
 		if d, err := h.orch.BackupFirstDest(c.Request().Context(), ev.ID); err == nil {
@@ -161,7 +161,7 @@ func (h *handler) backupDests(c echo.Context, vs service.EnvVolumes) map[string]
 
 // volumesView is the Volumes row: Add and each Remove only for a writer on
 // an env the panel may change (a stack file declares a managed one's).
-func (h *handler) volumesView(c echo.Context, page string, vs service.EnvVolumes, base string, write bool) envui.VolumesView {
+func (h *handler) volumesView(c *echo.Context, page string, vs service.EnvVolumes, base string, write bool) envui.VolumesView {
 	ctx, dests := c.Request().Context(), h.backupDests(c, vs)
 	edit := write && !vs.Managed
 	v := envui.VolumesView{Live: base + "?tab=settings"}
@@ -228,7 +228,7 @@ func exitOf(rs []service.PlacementRung) string {
 // of them are secret.
 // ponytail: reads the grid a second time beside h.vars; share it if the
 // Settings tab gets slow.
-func (h *handler) varCounts(c echo.Context, s service.Scope, es []service.Environment) (set, secret int, err error) {
+func (h *handler) varCounts(c *echo.Context, s service.Scope, es []service.Environment) (set, secret int, err error) {
 	ctx := c.Request().Context()
 	cs, _, err := h.colsIn(ctx, s, es)
 	if err != nil {
@@ -253,7 +253,7 @@ func (h *handler) varCounts(c echo.Context, s service.Scope, es []service.Enviro
 }
 
 // lockView: a PR env has no lock; a tiered env shows its tier's.
-func (h *handler) lockView(c echo.Context, cd card, base string) (envui.LockView, error) {
+func (h *handler) lockView(c *echo.Context, cd card, base string) (envui.LockView, error) {
 	e := cd.s.Env
 	v := envui.LockView{Show: e.Type == "static", Locked: e.Locked, Name: e.Slug, Tiers: "/" + cd.s.Org.Slug + "?drawer=org:" + cd.s.Org.ID}
 	if !v.Show {
@@ -271,11 +271,11 @@ func (h *handler) lockView(c echo.Context, cd card, base string) (envui.LockView
 	return v, err
 }
 
-func (h *handler) envAction(tab string, do func(echo.Context, card) (string, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) envAction(tab string, do func(*echo.Context, card) (string, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "env")
 		note, err := do(c, cd)
-		if err == nil && c.Response().Committed {
+		if err == nil && middleware.Committed(c) {
 			return nil
 		}
 		return h.after(c, cd, tab, note, err)
@@ -287,7 +287,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 	site.GET(e, h.drawerRoute("env"), a.Require("org.read"))
 	write := a.Require("env.write")
 	stackURL := func(cd card) string { return "/" + cd.s.Org.Slug + "/" + cd.s.Stack.Slug }
-	site.POST(e+"/rename", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/rename", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		ctx := c.Request().Context()
 		err := h.orch.JoinsLockedTier(ctx, middleware.Principal(c), cd.s.Stack.ID, c.FormValue("name"), cd.s.Env.Slug)
 		if err != nil {
@@ -299,7 +299,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		}
 		return renamed(c, en.Name, warn, urlOf(cd.s), stackURL(cd)+"/"+en.Slug, stackURL(cd), "drawer=env:"+en.ID+"&tab=settings&open=general")
 	}), write)
-	site.POST(e+"/from", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/from", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		_, err := h.orch.SetEnvFrom(
 			c.Request().Context(),
 			cd.s.Env.ID,
@@ -309,23 +309,23 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		)
 		return "Saved.", err
 	}), write)
-	site.POST(e+"/color", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/color", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		_, err := h.orch.SetEnvColor(c.Request().Context(), cd.s.Env.ID, c.FormValue("color"))
 		return "Saved.", err
 	}), write)
-	site.POST(e+"/lock", func(c echo.Context) error {
+	site.POST(e+"/lock", func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "env")
 		_, err := h.orch.SetEnvLock(c.Request().Context(), cd.s.Env.ID, c.FormValue("locked") != "")
 		return h.after(c, cd, cmp.Or(c.FormValue("tab"), "settings"), "Saved.", err)
 	}, a.Require("env.lock"))
-	site.POST(e+"/order", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
-		form, _ := c.FormParams()
+	site.POST(e+"/order", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
+		form, _ := c.FormValues()
 		return "Saved.", h.orch.ReorderEnvs(c.Request().Context(), cd.s.Stack.ID, form["ids"])
 	}), write)
 	// the review of one release for this env as a page of its own: the
 	// drawer's own builder and actions (they swap #drawer-view, which the
 	// page holds), on a page of their own
-	site.GET("/:org/:stack/:env/-/releases/:release", func(c echo.Context) error {
+	site.GET("/:org/:stack/:env/-/releases/:release", func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "env")
 		d, err := h.render(c, cd, cd.frame("releases"))
 		if err != nil {
@@ -336,7 +336,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 	// the release as a dialog over the page (the release modal): the env's
 	// own plan for it, Promote when it waits and is clean. The route above
 	// stays the full review.
-	site.GET("/:org/:stack/:env/-/releases/:release/dialog", func(c echo.Context) error {
+	site.GET("/:org/:stack/:env/-/releases/:release/dialog", func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "env")
 		d, err := h.orch.ReleaseDetail(c.Request().Context(), middleware.Principal(c), cd.s.Stack.ID, cd.s.Env.ID, c.Param("release"))
 		if err != nil {
@@ -345,7 +345,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		who, _ := h.who(c.Request().Context(), cd.s.Org.ID)
 		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)))
 	}, a.LoginFirst(), a.Require("org.read"))
-	site.POST(e+"/promote/:release", h.envAction("releases", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/promote/:release", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
 		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID, c.Param("release"), render.ApproveOpts(c).Ticked)
 		if err != nil {
 			return "", err
@@ -353,11 +353,11 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		c.Set(jobKey, queued{job: j, page: urlOf(cd.s)})
 		return "Queued: the job below follows it.", nil
 	}), write)
-	site.POST(e+"/promote/:release/secret", h.envAction("releases", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/promote/:release/secret", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
 		return "Saved.", h.fillPromoteGap(c, cd.s.Env.ID, c.Param("release"))
 	}), write)
-	site.POST(e+"/sync/:from", h.envAction("sync", func(c echo.Context, cd card) (string, error) {
-		form, _ := c.FormParams()
+	site.POST(e+"/sync/:from", h.envAction("sync", func(c *echo.Context, cd card) (string, error) {
+		form, _ := c.FormValues()
 		j, err := h.orch.EnvSync(c.Request().Context(), cd.s.Env.ID, c.Param("from"), form["keep"], c.FormValue("sig"))
 		if msg, ok := refused(err); err != nil && ok && c.FormValue("bar") != "" {
 			// the bar has no drawer to show the refusal in: back to the
@@ -372,7 +372,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		// ghosts or bar, the stream back); sync= only names the drawer's source
 		return redirect(c, urlOf(cd.s)+"?drawer=env:"+cd.s.Env.ID+"&tab=sync&sync="+c.Param("from")+"&job="+j.ID)
 	}), write)
-	site.POST(e+"/volumes", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/volumes", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		sp := service.EnvVolumeSpec{Name: c.FormValue("volume"), Cron: c.FormValue("schedule")}
 		var err error
 		if sp.CapMB, err = optInt64(c.FormValue("max_size_mb"), "max_size_mb"); err != nil {
@@ -393,7 +393,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		}
 		return "Added " + v.Slug + ".", err
 	}), write)
-	site.POST(e+"/volumes/:volume/remove", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/volumes/:volume/remove", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		j, err := h.orch.RemoveEnvVolume(c.Request().Context(), cd.s.Env.ID, c.Param("volume"), c.FormValue("backup") == "on")
 		if j.ID != "" {
 			return "Backing up, then deleting the volume.", err
@@ -408,10 +408,10 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 			return err
 		},
 	), write)
-	site.POST(e+"/logs/purge", h.envAction("logs", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/logs/purge", h.envAction("logs", func(c *echo.Context, cd card) (string, error) {
 		return "Logs deleted.", h.orch.PurgeLogs(c.Request().Context(), cd.s)
 	}), a.Require("env.logs.purge"))
-	site.POST(e+"/delete", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(e+"/delete", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		if err := h.orch.DeleteEnv(c.Request().Context(), cd.s.Env.ID); err != nil {
 			return "", err
 		}

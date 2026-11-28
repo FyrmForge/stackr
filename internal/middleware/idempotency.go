@@ -7,7 +7,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -27,7 +28,7 @@ const maxIdempotentBody = 1 << 20
 // request frees its key to be retried. Mount after the route's gate.
 func (a *Access) Idempotent() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			req, p := c.Request(), Principal(c)
 			key := req.Header.Get(IdempotencyHeader)
 			if key == "" || p == nil {
@@ -54,10 +55,10 @@ func (a *Access) Idempotent() echo.MiddlewareFunc {
 				}
 				return c.JSONBlob(ans.Status, ans.Body)
 			}
-			rec := &recorder{ResponseWriter: c.Response().Writer}
-			c.Response().Writer = rec
+			rec := &recorder{ResponseWriter: c.Response()}
+			c.SetResponse(rec)
 			err = next(c)
-			status := c.Response().Status
+			status := hamrmw.ResponseStatus(c, err)
 			ctx := req.Context()
 			if err == nil && status >= 200 && status < 300 {
 				if a.orch.IdempotencyFinish(ctx, id, reqHash, service.Answer{Status: status, Body: rec.buf.Bytes()}) == nil {
@@ -90,3 +91,6 @@ func (r *recorder) Write(b []byte) (int, error) {
 	r.buf.Write(b)
 	return r.ResponseWriter.Write(b)
 }
+
+// Unwrap lets http.ResponseController and echo.UnwrapResponse reach the real writer.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

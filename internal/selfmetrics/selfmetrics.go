@@ -6,13 +6,13 @@
 package selfmetrics
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
+	"github.com/labstack/echo/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -51,9 +51,9 @@ func Handler() http.Handler {
 
 // Middleware times each request by its route pattern; skip leaves out the
 // long-lived ones (event streams, terminals), which would swamp the latency.
-func Middleware(skip func(echo.Context) bool) echo.MiddlewareFunc {
+func Middleware(skip func(*echo.Context) bool) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if skip(c) {
 				return next(c)
 			}
@@ -61,14 +61,7 @@ func Middleware(skip func(echo.Context) bool) echo.MiddlewareFunc {
 			err := next(c)
 			// An error is written after the middleware returns, so its
 			// status comes from the error.
-			code := c.Response().Status
-			if err != nil {
-				code = http.StatusInternalServerError
-				var he *echo.HTTPError
-				if errors.As(err, &he) {
-					code = he.Code
-				}
-			}
+			code := hamrmw.ResponseStatus(c, err)
 			route := c.Path()
 			if route == "" {
 				route = "other"

@@ -19,7 +19,7 @@ func renderLive(t *testing.T, c templ.Component) string {
 
 func TestLiveTabPollsAndGuards(t *testing.T) {
 	got := renderLive(t, LiveTab("/x?tab=a", "tab-a"))
-	for _, want := range []string{`hx-get="/x?tab=a"`, `every 3s`, `hx-select="#tab-a"`, `hx-target="#tab-a"`, `outerHTML`, `data-poll-guard=`} {
+	for _, want := range []string{`hx-get="/x?tab=a"`, `every 3s`, `hx-select="#tab-a"`, `hx-target="#tab-a"`, `hx-swap="morph"`, `data-poll-guard=`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
 		}

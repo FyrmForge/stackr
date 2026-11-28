@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -35,7 +35,7 @@ var creates = map[string][]struct {
 	service.CanvasEnv:   {{"tile", "+ Create", "tile.write"}, {"volume", "+ Create volume", "tile.write"}}, // the env package serves the tile dialog; the volume form is the env drawer's Settings
 }
 
-func createButtons(c echo.Context, l level) []ui.Create {
+func createButtons(c *echo.Context, l level) []ui.Create {
 	p := middleware.Principal(c)
 	var out []ui.Create
 	for _, cr := range creates[l.scope.Kind] {
@@ -65,7 +65,7 @@ func createButtons(c echo.Context, l level) []ui.Create {
 	return out
 }
 
-func (h *handler) levelForm(c echo.Context, kind string) dialog.CreateLevelView {
+func (h *handler) levelForm(c *echo.Context, kind string) dialog.CreateLevelView {
 	v := dialog.CreateLevelView{
 		Kind:   kind,
 		Action: where(c).base + "/-/new-" + kind,
@@ -86,13 +86,13 @@ func (h *handler) levelForm(c echo.Context, kind string) dialog.CreateLevelView 
 }
 
 // GET <page>/-/new-env: the empty form into the drawer.
-func (h *handler) newEnv(c echo.Context) error {
+func (h *handler) newEnv(c *echo.Context) error {
 	return respond.HTML(c, http.StatusOK, dialog.CreateLevel(h.levelForm(c, "env")))
 }
 
 // POST <page>/-/new-env: create, then go to the new env's page; a refusal
 // re-renders the form with the field marked (422).
-func (h *handler) createEnv(c echo.Context) error {
+func (h *handler) createEnv(c *echo.Context) error {
 	v, s, ctx := h.levelForm(c, "env"), middleware.ScopeOf(c), c.Request().Context()
 	var e service.Environment
 	err := h.orch.JoinsLockedTier(ctx, middleware.Principal(c), s.Stack.ID, v.Name, "")
@@ -120,7 +120,7 @@ func (h *handler) createEnv(c echo.Context) error {
 	return err
 }
 
-func (h *handler) stackForm(c echo.Context) dialog.CreateStackView {
+func (h *handler) stackForm(c *echo.Context) dialog.CreateStackView {
 	v := dialog.CreateStackView{
 		Action:    where(c).base + "/-/new-stack",
 		Name:      c.FormValue("name"),
@@ -151,14 +151,14 @@ func (h *handler) stackForm(c echo.Context) dialog.CreateStackView {
 }
 
 // GET <page>/-/new-stack: the guided dialog, or it again on another answer.
-func (h *handler) newStack(c echo.Context) error {
+func (h *handler) newStack(c *echo.Context) error {
 	return respond.HTML(c, http.StatusOK, dialog.CreateStack(h.stackForm(c)))
 }
 
 // POST <page>/-/new-stack: create the stack and its first step, then open
 // its page (a bound repo opens the stack's config section); a refusal
 // re-renders the dialog on the step holding the field (422).
-func (h *handler) createStack(c echo.Context) error {
+func (h *handler) createStack(c *echo.Context) error {
 	v, s := h.stackForm(c), middleware.ScopeOf(c)
 	st, err := h.orch.CreateStackSetup(c.Request().Context(), middleware.Principal(c), s.Org.ID, service.StackSetup{
 		Name:      v.Name,
@@ -194,7 +194,7 @@ func (h *handler) createStack(c echo.Context) error {
 // GET /:org/-/new-connector: a writer's add dialog, on the git kinds (an
 // owner's opens the Connectors tab's, every kind): straight on the one
 // there is, else its picker. A redirect setup comes back to the org page.
-func (h *handler) newConnector(c echo.Context) error {
+func (h *handler) newConnector(c *echo.Context) error {
 	p := h.panel()
 	p.Back = nil
 	p.Return = orgSlug
@@ -210,7 +210,7 @@ func (h *handler) newConnector(c echo.Context) error {
 // unfinished, else Admin's Connectors tab, for a server connection; the
 // setup wizard's connector step while the org is unfinished, else the
 // connector drawer's Repos tab. An org the user is not in goes home.
-func (h *handler) installedBack(c echo.Context, orgID *string, id string) (string, error) {
+func (h *handler) installedBack(c *echo.Context, orgID *string, id string) (string, error) {
 	ctx := c.Request().Context()
 	if orgID == nil {
 		s, err := h.orch.ServerSetupState(ctx)

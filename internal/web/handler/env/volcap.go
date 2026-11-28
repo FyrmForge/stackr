@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/volume"
@@ -95,7 +95,7 @@ func (h *handler) capNote(vol service.Volume, enforced bool, st *volume.Storage)
 }
 
 // capFact is the Overview's cap fact.
-func (h *handler) capFact(c echo.Context, vol service.Volume, st *volume.Storage, enforced bool) *volume.CapFact {
+func (h *handler) capFact(c *echo.Context, vol service.Volume, st *volume.Storage, enforced bool) *volume.CapFact {
 	f := &volume.CapFact{Set: vol.MaxSizeMB != nil, Value: capText(vol.MaxSizeMB), Note: h.capNote(vol, enforced, st)}
 	if st != nil && st.SizeBytes >= 0 {
 		f.Used, f.Tone = render.Size(st.SizeBytes), "accent"
@@ -117,7 +117,7 @@ func (h *handler) capFact(c echo.Context, vol service.Volume, st *volume.Storage
 }
 
 // capCard is the Settings tab's cap card; req is what an action left.
-func (h *handler) capCard(c echo.Context, vol service.Volume, st *volume.Storage, enforced bool) *volume.CapCard {
+func (h *handler) capCard(c *echo.Context, vol service.Volume, st *volume.Storage, enforced bool) *volume.CapCard {
 	req, _ := c.Get(capKey).(capReq)
 	base := render.EnvURL(c) + "/-/volumes/" + vol.ID
 	k := &volume.CapCard{Mode: "read", Value: capText(vol.MaxSizeMB), Can: can(c, scope(c), "tile.write"), Base: base, Note: h.capNote(vol, enforced, st)}
@@ -154,7 +154,7 @@ func (h *handler) capCard(c echo.Context, vol service.Volume, st *volume.Storage
 // POST …/-/volumes/:volume/cap/stage: the field changed. A refusal keeps the
 // field open; a new cap shows its footer; the saved cap shows the card as it
 // was. Nothing is saved.
-func (h *handler) CapStage(c echo.Context) error {
+func (h *handler) CapStage(c *echo.Context) error {
 	vol, err := h.orch.Volume(c.Request().Context(), c.Param("volume"))
 	if err != nil {
 		return h.volume(c, "settings", "", err)
@@ -174,7 +174,7 @@ func (h *handler) CapStage(c echo.Context) error {
 
 // POST …/-/volumes/:volume/cap: Apply. A refusal (a cap under what the volume
 // holds) leaves the staged cap with the reason in its footer; nothing changed.
-func (h *handler) SetCap(c echo.Context) error {
+func (h *handler) SetCap(c *echo.Context) error {
 	var mb *int64
 	if raw := strings.TrimSpace(c.FormValue("max_size_mb")); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)

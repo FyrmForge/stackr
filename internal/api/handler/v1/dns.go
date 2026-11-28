@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -48,7 +48,7 @@ const (
 	OrgLevel    Level = false
 )
 
-func (l Level) org(c echo.Context) *string {
+func (l Level) org(c *echo.Context) *string {
 	if l == ServerLevel {
 		return nil
 	}
@@ -57,19 +57,19 @@ func (l Level) org(c echo.Context) *string {
 }
 
 func (h *H) DNSConnectors(l Level) Endpoint {
-	return Get(func(c echo.Context) ([]service.Connector, error) {
+	return Get(func(c *echo.Context) ([]service.Connector, error) {
 		return list(h.Orch.DNSConnectors(rc(c), l.org(c)))
 	})
 }
 
 func (h *H) DNSDomains(l Level) Endpoint {
-	return Get(func(c echo.Context) ([]service.DNSDomain, error) {
+	return Get(func(c *echo.Context) ([]service.DNSDomain, error) {
 		return list(h.Orch.DNSDomains(rc(c), l.org(c), c.Param("connector")))
 	})
 }
 
 func (h *H) ManageDNSDomain(l Level) Endpoint {
-	return JSON(200, func(c echo.Context, in ManageIn) (service.DNSDomain, error) {
+	return JSON(200, func(c *echo.Context, in ManageIn) (service.DNSDomain, error) {
 		return h.Orch.ManageDNSDomainAdopting(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
 	})
 }
@@ -78,7 +78,7 @@ func (h *H) ManageDNSDomain(l Level) Endpoint {
 // records it may adopt and the ones it leaves alone (?org_id=, repeated,
 // as org_ids in the body; ?under= as under).
 func (h *H) PlanDNSDomain(l Level) Endpoint {
-	return Get(func(c echo.Context) (service.DNSManagePlan, error) {
+	return Get(func(c *echo.Context) (service.DNSManagePlan, error) {
 		under := service.DNSScope(c.Param("zone"), c.QueryParam("under"))
 		return h.Orch.PlanManageDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), under, c.QueryParams()["org_id"])
 	}).Q("org_id", "under")
@@ -88,14 +88,14 @@ func (h *H) PlanDNSDomain(l Level) Endpoint {
 // ("" = the whole domain) would do: the records handed back, written and
 // adoptable, or the refusal.
 func (h *H) PlanRescopeDNSDomain(l Level) Endpoint {
-	return Get(func(c echo.Context) (service.DNSRescopePlan, error) {
+	return Get(func(c *echo.Context) (service.DNSRescopePlan, error) {
 		under := service.DNSScope(c.Param("zone"), c.QueryParam("under"))
 		return h.Orch.PlanRescopeDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), under)
 	}).Q("under")
 }
 
 func (h *H) RescopeDNSDomain(l Level) Endpoint {
-	return JSON(200, func(c echo.Context, in RescopeIn) (service.DNSDomain, error) {
+	return JSON(200, func(c *echo.Context, in RescopeIn) (service.DNSDomain, error) {
 		if in.From == nil {
 			return service.DNSDomain{}, errs.Invalidf("from", "from is required: the from of the rescope plan this confirms")
 		}
@@ -106,31 +106,31 @@ func (h *H) RescopeDNSDomain(l Level) Endpoint {
 // DNSDomainRecords is the custom records declared on a managed domain
 // itself.
 func (h *H) DNSDomainRecords(l Level) Endpoint {
-	return Get(func(c echo.Context) (service.CustomRecords, error) {
+	return Get(func(c *echo.Context) (service.CustomRecords, error) {
 		return h.Orch.DNSDomainRecords(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
 	})
 }
 
 func (h *H) AddDNSDomainRecord(l Level) Endpoint {
-	return JSON(201, func(c echo.Context, in service.CustomRecordIn) (service.CustomRecord, error) {
+	return JSON(201, func(c *echo.Context, in service.CustomRecordIn) (service.CustomRecord, error) {
 		return h.Orch.AddDNSDomainRecord(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), in)
 	})
 }
 
 func (h *H) RemoveDNSDomainRecord(l Level) Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RemoveDNSDomainRecord(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), c.Param("record"))
 	})
 }
 
 func (h *H) UnmanageDNSDomain(l Level) Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.UnmanageDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
 	})
 }
 
 func (h *H) TakeOverDNSDomain(l Level) Endpoint {
-	return Done(func(c echo.Context, in TakeOverIn) error {
+	return Done(func(c *echo.Context, in TakeOverIn) error {
 		return h.Orch.TakeOverDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), in.Confirm)
 	})
 }
@@ -138,7 +138,7 @@ func (h *H) TakeOverDNSDomain(l Level) Endpoint {
 // RemoveConnector removes an org's connector of a registered kind, each
 // capability cleaning up first.
 func (h *H) RemoveConnector(l Level) Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RemoveConnector(rc(c), l.org(c), c.Param("connector"))
 	})
 }
@@ -146,13 +146,13 @@ func (h *H) RemoveConnector(l Level) Endpoint {
 // ManagedDomains is every managed domain the level sees and the records
 // stackr wrote on it (the Domains page); an org only its own tiles'.
 func (h *H) ManagedDomains(l Level) Endpoint {
-	return Get(func(c echo.Context) ([]service.ManagedDomain, error) {
+	return Get(func(c *echo.Context) ([]service.ManagedDomain, error) {
 		return list(h.Orch.ManagedDomains(rc(c), l.org(c)))
 	})
 }
 
 func (h *H) ManagedDomain(l Level) Endpoint {
-	return Get(func(c echo.Context) (service.ManagedDomain, error) {
+	return Get(func(c *echo.Context) (service.ManagedDomain, error) {
 		return h.Orch.ManagedDomainNamed(rc(c), l.org(c), c.Param("zone"))
 	})
 }

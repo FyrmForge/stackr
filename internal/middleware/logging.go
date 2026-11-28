@@ -8,8 +8,9 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/ctx"
 	"github.com/FyrmForge/hamr/pkg/logging"
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // HeaderRequestID is the HTTP header used to propagate request IDs.
@@ -34,7 +35,7 @@ func validRequestID(s string) bool {
 // to the request context, and logs request completion.
 func Logging() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			reqID := c.Request().Header.Get(HeaderRequestID)
 			if !validRequestID(reqID) { // echoed into logs and the response: bound it
 				reqID = uuid.New().String()
@@ -55,7 +56,7 @@ func Logging() echo.MiddlewareFunc {
 			err := next(c)
 
 			if !strings.HasPrefix(c.Request().URL.Path, "/static") {
-				status := c.Response().Status
+				status := hamrmw.ResponseStatus(c, err)
 				duration := time.Since(start)
 				method := c.Request().Method
 				path := c.Request().URL.Path

@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -36,63 +36,63 @@ type (
 )
 
 func (h *H) AllOrgs() Endpoint {
-	return Get(func(c echo.Context) ([]service.Org, error) { return list(h.Orch.AllOrgs(rc(c))) })
+	return Get(func(c *echo.Context) ([]service.Org, error) { return list(h.Orch.AllOrgs(rc(c))) })
 }
 
 func (h *H) Users() Endpoint {
-	return Get(func(c echo.Context) ([]service.User, error) { return list(h.Orch.Users(rc(c))) })
+	return Get(func(c *echo.Context) ([]service.User, error) { return list(h.Orch.Users(rc(c))) })
 }
 
 func (h *H) SetAdmin() Endpoint {
-	return Done(func(c echo.Context, in AdminIn) error { return h.Orch.SetAdmin(rc(c), c.Param("user"), in.Admin) })
+	return Done(func(c *echo.Context, in AdminIn) error { return h.Orch.SetAdmin(rc(c), c.Param("user"), in.Admin) })
 }
 
 func (h *H) EnableUser() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.EnableUser(rc(c), c.Param("user")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.EnableUser(rc(c), c.Param("user")) })
 }
 
 func (h *H) DisableUser() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DisableUser(rc(c), c.Param("user")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DisableUser(rc(c), c.Param("user")) })
 }
 
 func (h *H) SetPassword() Endpoint {
-	return Done(func(c echo.Context, in SetPassIn) error {
+	return Done(func(c *echo.Context, in SetPassIn) error {
 		return h.Orch.SetPassword(rc(c), c.Param("user"), in.Password)
 	})
 }
 
 func (h *H) Images() Endpoint {
-	return Get(func(c echo.Context) ([]service.Image, error) { return list(h.Orch.Images(rc(c))) })
+	return Get(func(c *echo.Context) ([]service.Image, error) { return list(h.Orch.Images(rc(c))) })
 }
 
 func (h *H) CheckAllImages() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) { return h.Orch.CheckImages(rc(c), "", "") })
+	return Job(func(c *echo.Context, _ None) (service.Job, error) { return h.Orch.CheckImages(rc(c), "", "") })
 }
 
 func (h *H) Version() Endpoint {
-	return Get(func(c echo.Context) (VersionOut, error) { return VersionOut{h.Orch.Version()}, nil })
+	return Get(func(c *echo.Context) (VersionOut, error) { return VersionOut{h.Orch.Version()}, nil })
 }
 
 func (h *H) CheckUpgrade() Endpoint {
-	return Get(func(c echo.Context) (UpgradeOut, error) {
+	return Get(func(c *echo.Context) (UpgradeOut, error) {
 		latest, newer, err := h.Orch.CheckUpgrade(rc(c))
 		return UpgradeOut{latest, newer}, err
 	})
 }
 
 func (h *H) Upgrade() Endpoint {
-	return Job(func(c echo.Context, in TagIn) (service.Job, error) { return h.Orch.Upgrade(rc(c), in.Tag) })
+	return Job(func(c *echo.Context, in TagIn) (service.Job, error) { return h.Orch.Upgrade(rc(c), in.Tag) })
 }
 
 // UpgradeWorkers (server admin) rolls every worker to the panel's build, one at a time.
 func (h *H) UpgradeWorkers() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.UpdateWorkers(rc(c), middleware.Principal(c))
 	})
 }
 
 func (h *H) PanelBackups() Endpoint {
-	return Get(func(c echo.Context) ([]service.BackupRun, error) { return list(h.Orch.PanelBackups(rc(c))) })
+	return Get(func(c *echo.Context) ([]service.BackupRun, error) { return list(h.Orch.PanelBackups(rc(c))) })
 }
 
 // PanelBackupIn picks where a run-now panel backup goes: a server
@@ -104,72 +104,72 @@ type PanelBackupIn struct {
 func (PanelBackupIn) BodyOptional() {}
 
 func (h *H) PanelBackupNow() Endpoint {
-	return Job(func(c echo.Context, in PanelBackupIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in PanelBackupIn) (service.Job, error) {
 		return h.Orch.PanelBackupNow(rc(c), in.Dest)
 	})
 }
 
 func (h *H) SyncProxy() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.SyncProxy(rc(c)) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.SyncProxy(rc(c)) })
 }
 
 func (h *H) Alerts() Endpoint {
-	return Get(func(c echo.Context) (service.AlertSettings, error) { return h.Orch.AlertSettings(rc(c)) })
+	return Get(func(c *echo.Context) (service.AlertSettings, error) { return h.Orch.AlertSettings(rc(c)) })
 }
 
 func (h *H) SetAlerts() Endpoint {
-	return Done(func(c echo.Context, in AlertsIn) error { return h.Orch.SetAlerts(rc(c), in.URL, in.Secret) })
+	return Done(func(c *echo.Context, in AlertsIn) error { return h.Orch.SetAlerts(rc(c), in.URL, in.Secret) })
 }
 
 func (h *H) ClearAlerts() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.ClearAlerts(rc(c)) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.ClearAlerts(rc(c)) })
 }
 
 // TestAlert posts a test alert now; a failed delivery is a 409 that says why.
 func (h *H) TestAlert() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.TestAlert(rc(c)) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.TestAlert(rc(c)) })
 }
 
 func (h *H) Setting() Endpoint {
-	return Get(func(c echo.Context) (ValueIn, error) {
+	return Get(func(c *echo.Context) (ValueIn, error) {
 		v, err := h.Orch.Setting(rc(c), c.Param("setting"))
 		return ValueIn{v}, err
 	})
 }
 
 func (h *H) SetSetting() Endpoint {
-	return Done(func(c echo.Context, in ValueIn) error {
+	return Done(func(c *echo.Context, in ValueIn) error {
 		return h.Orch.SetSetting(rc(c), c.Param("setting"), in.Value)
 	})
 }
 
 func (h *H) SettingDefaults() Endpoint {
-	return Get(func(c echo.Context) (service.SettingsBlob, error) { return h.Orch.SettingDefaults(rc(c)) })
+	return Get(func(c *echo.Context) (service.SettingsBlob, error) { return h.Orch.SettingDefaults(rc(c)) })
 }
 
 // SetSettingDefaults merges the sent knobs into the server rung.
 func (h *H) SetSettingDefaults() Endpoint {
-	return Done(func(c echo.Context, in map[string]string) error { return h.Orch.SetSettingDefaults(rc(c), in) })
+	return Done(func(c *echo.Context, in map[string]string) error { return h.Orch.SetSettingDefaults(rc(c), in) })
 }
 
 func (h *H) GlobalBackupDests() Endpoint {
-	return Get(func(c echo.Context) ([]service.BackupDest, error) { return list(h.Orch.GlobalBackupDests(rc(c))) })
+	return Get(func(c *echo.Context) ([]service.BackupDest, error) { return list(h.Orch.GlobalBackupDests(rc(c))) })
 }
 
 func (h *H) CreateGlobalBackupDest() Endpoint {
-	return JSON(201, func(c echo.Context, in DestIn) (service.BackupDest, error) {
+	return JSON(201, func(c *echo.Context, in DestIn) (service.BackupDest, error) {
 		return h.Orch.CreateBackupDest(rc(c), nil, in.spec())
 	})
 }
 
 func (h *H) UpdateGlobalBackupDest() Endpoint {
-	return JSON(200, func(c echo.Context, in DestIn) (service.BackupDest, error) {
+	return JSON(200, func(c *echo.Context, in DestIn) (service.BackupDest, error) {
 		return h.Orch.UpdateBackupDest(rc(c), "", c.Param("dest"), in.spec())
 	})
 }
 
 func (h *H) DeleteGlobalBackupDest() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		if c.QueryParam("force") == "true" { // objects untouched: bucket or credentials gone
 			return h.Orch.ForceDeleteBackupDest(rc(c), c.Param("dest"))
 		}

@@ -17,7 +17,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/authz"
@@ -31,26 +31,26 @@ import (
 // Page renders body inside the layout for a plain request, and as the #main
 // fragment (title, rail, top bar and flash out of band) for an htmx
 // navigation. A history restore asks for the whole page, so it gets one.
-func Page(c echo.Context, status int, title string, body templ.Component) error {
+func Page(c *echo.Context, status int, title string, body templ.Component) error {
 	return PageWith(c, status, title, body, nil, nil)
 }
 
 // PageWith is Page with the top bar's actions (nil = none; they show only
 // where the bar does) and the drawer a fresh load of ?drawer=&tab= opens
 // (nil = none). An htmx navigation leaves the drawer to its own GET.
-func PageWith(c echo.Context, status int, title string, body, actions, drawer templ.Component) error {
+func PageWith(c *echo.Context, status int, title string, body, actions, drawer templ.Component) error {
 	return page(c, status, Shell(c, title), body, actions, drawer)
 }
 
 // PageBar is PageWith for a page with no crumbs: the top bar shows title,
 // sub and actions, so the admin problem banner sits below it.
-func PageBar(c echo.Context, status int, title, sub string, body, actions, drawer templ.Component) error {
+func PageBar(c *echo.Context, status int, title, sub string, body, actions, drawer templ.Component) error {
 	s := Shell(c, title)
 	s.Heading, s.Sub = title, sub
 	return page(c, status, s, body, actions, drawer)
 }
 
-func page(c echo.Context, status int, s components.Shell, body, actions, drawer templ.Component) error {
+func page(c *echo.Context, status int, s components.Shell, body, actions, drawer templ.Component) error {
 	s.Actions = actions
 	// a node's drawer opens over any page
 	if d := c.QueryParam("drawer"); drawer == nil && s.Admin {
@@ -72,7 +72,7 @@ func page(c echo.Context, status int, s components.Shell, body, actions, drawer 
 
 // Banners answers a page's header-banner poll: just #banners, read from the
 // same Shell the page was drawn with (the route sits under the page's scope).
-func Banners(c echo.Context) error {
+func Banners(c *echo.Context) error {
 	s := Shell(c, "")
 	s.PollBanners = true
 	return respond.HTML(c, http.StatusOK, components.Banners(s))
@@ -80,7 +80,7 @@ func Banners(c echo.Context) error {
 
 // Bare is a page with no rail and no top bar, the setup wizard's (v0's
 // chromeless Layout), full page even for htmx: its links navigate.
-func Bare(c echo.Context, status int, title string, body templ.Component) error {
+func Bare(c *echo.Context, status int, title string, body templ.Component) error {
 	s := Shell(c, title)
 	s.User, s.Nav, s.Crumbs, s.Envs, s.Settings, s.Problems = "", nil, nil, nil, "", nil
 	return respond.HTML(c, status, components.Layout(s, body))
@@ -88,7 +88,7 @@ func Bare(c echo.Context, status int, title string, body templ.Component) error 
 
 // Shell reads what the layout shows off the request. Every read tolerates
 // its middleware being absent (static generation, tests).
-func Shell(c echo.Context, title string) components.Shell {
+func Shell(c *echo.Context, title string) components.Shell {
 	s := components.Shell{Title: title}
 	s.CSRF, _ = c.Get("csrf").(string)
 	if f := hamrmw.GetFlash(c); f != nil {
@@ -214,7 +214,7 @@ const stopKey = "env_promote_stopped"
 
 // RolloutStop is the line for the env's last promote when it failed, nil
 // when it did not (or the scope has no env).
-func RolloutStop(c echo.Context, orch *service.Orchestrator) *components.StopView {
+func RolloutStop(c *echo.Context, orch *service.Orchestrator) *components.StopView {
 	s := middleware.ScopeOf(c)
 	if s.Env == nil || s.Stack == nil || s.Org == nil {
 		return nil
@@ -229,7 +229,7 @@ func RolloutStop(c echo.Context, orch *service.Orchestrator) *components.StopVie
 
 // PushFailure is the line for the env's stack when its last push failed,
 // nil when it did not (or the scope has no env).
-func PushFailure(c echo.Context, orch *service.Orchestrator) *components.PushFailView {
+func PushFailure(c *echo.Context, orch *service.Orchestrator) *components.PushFailView {
 	s := middleware.ScopeOf(c)
 	if s.Env == nil || s.Stack == nil || s.Org == nil {
 		return nil
@@ -245,7 +245,7 @@ func PushFailure(c echo.Context, orch *service.Orchestrator) *components.PushFai
 // LiveLines are the lines for work in progress on the request's stack: its
 // push building, then each value a parked job waits for (of this env on an
 // env page). The Releases tab and the env page's banners share them.
-func LiveLines(c echo.Context, orch *service.Orchestrator) []components.LiveLine {
+func LiveLines(c *echo.Context, orch *service.Orchestrator) []components.LiveLine {
 	s := middleware.ScopeOf(c)
 	if s.Stack == nil || s.Org == nil {
 		return nil
@@ -271,7 +271,7 @@ func LiveLines(c echo.Context, orch *service.Orchestrator) []components.LiveLine
 // banner's lazy check, which every signed-in page reads.
 func NodeDown(orch *service.Orchestrator) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(upgradingKey, func() bool { return orch.UpgradeUnderway(c.Request().Context()) })
 			c.Set(nodeDownKey, func(envID string) string {
 				d, ok := orch.EnvNodeDown(c.Request().Context(), envID)
@@ -320,7 +320,7 @@ func NodeDown(orch *service.Orchestrator) echo.MiddlewareFunc {
 
 // WaitingCountIs lets a page that already listed what waits on the viewer give
 // the shell badge that number, not ask again.
-func WaitingCountIs(c echo.Context, n int) {
+func WaitingCountIs(c *echo.Context, n int) {
 	c.Set(waitingYouKey, func() int { return n })
 }
 
@@ -331,7 +331,7 @@ func WaitingCountIs(c echo.Context, n int) {
 // Mount after Access.Load.
 func Waiting(orch *service.Orchestrator) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if p := middleware.Principal(c); p != nil {
 				c.Set(waitingYouKey, func() int { return orch.WaitingCount(c.Request().Context(), p) })
 			}
@@ -355,11 +355,11 @@ func Waiting(orch *service.Orchestrator) echo.MiddlewareFunc {
 }
 
 // Theme puts the viewer's theme, the request id and the CSRF token on the
-// request context, so the error page (hamr renders it with no echo.Context)
+// request context, so the error page (hamr renders it with no *echo.Context)
 // draws in the theme, shows the id and can log out. Mount after Access.Load,
 // the CSRF and the logging middleware.
 func Theme(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		csrf, _ := c.Get("csrf").(string)
 		r := c.Request()
 		c.SetRequest(r.WithContext(components.WithPath(components.WithRequest(r.Context(), c.Response().Header().Get(middleware.HeaderRequestID), csrf), r.URL.Path)))
@@ -377,7 +377,7 @@ func Theme(next echo.HandlerFunc) echo.HandlerFunc {
 // Posted carries a POST's request URI to the components it draws
 // (components.WithPosted), so an answer sits by the form that posted it.
 func Posted(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if r := c.Request(); r.Method == http.MethodPost {
 			c.SetRequest(r.WithContext(components.WithPosted(r.Context(), r.URL.RequestURI())))
 		}
@@ -389,16 +389,17 @@ func Posted(next echo.HandlerFunc) echo.HandlerFunc {
 // select, as the tab links do: the select sends its node as ?drawer=, the
 // links do not. A reply that is not a 200 pushes nothing.
 func DrawerTab(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		r := c.Request()
 		node, tab := c.QueryParam("drawer"), c.QueryParam("tab")
 		if node != "" && tab != "" && r.Header.Get(htmx.HeaderTarget) == components.DrawerRoot {
-			res := c.Response()
-			res.Before(func() {
-				if res.Status == http.StatusOK {
-					res.Header().Set(htmx.HeaderPushURL, "?drawer="+url.QueryEscape(node)+"&tab="+url.QueryEscape(tab))
-				}
-			})
+			if res, err := echo.UnwrapResponse(c.Response()); err == nil {
+				res.Before(func() {
+					if res.Status == http.StatusOK {
+						res.Header().Set(htmx.HeaderPushURL, "?drawer="+url.QueryEscape(node)+"&tab="+url.QueryEscape(tab))
+					}
+				})
+			}
 		}
 		return next(c)
 	}
@@ -408,14 +409,14 @@ func DrawerTab(next echo.HandlerFunc) echo.HandlerFunc {
 // tab), which would be a bare fragment, with a redirect to the page under
 // "/-/" that opens drawer node there: ?drawer=&tab=&open=. ok false = an
 // htmx request, for the route itself.
-func ToShell(c echo.Context, node string) (ok bool, err error) {
+func ToShell(c *echo.Context, node string) (ok bool, err error) {
 	return ToShellTab(c, node, c.QueryParam("tab"), c.QueryParam("open"))
 }
 
 // ToShellTab is ToShell opening tab and its row open, for a route that is
 // one tab or row of a drawer (placement, log history). node "" is the page
 // alone: a dialog with no link of its own.
-func ToShellTab(c echo.Context, node, tab, open string) (ok bool, err error) {
+func ToShellTab(c *echo.Context, node, tab, open string) (ok bool, err error) {
 	if htmx.IsHTMX(c.Request()) {
 		return false, nil
 	}
@@ -528,7 +529,7 @@ func FieldErrs(err error) map[string]string {
 // sits in: the typed values kept, the reason under its field or over the
 // row (components.Refused). banner is what still goes over the whole
 // drawer: "" when a row takes it; ok false = a real failure.
-func Refuse(c echo.Context, row string, err error) (banner string, ok bool) {
+func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 	msg, ok := Refused(err)
 	if !ok {
 		return "", false
@@ -536,7 +537,7 @@ func Refuse(c echo.Context, row string, err error) (banner string, ok bool) {
 	if c.Request().Method != http.MethodPost {
 		return msg, true
 	}
-	form, _ := c.FormParams()
+	form, _ := c.FormValues()
 	r := &components.Refused{Row: row, Msg: msg, Vals: form}
 	if bad, invalid := errs.IsInvalid(err); invalid && row != "" {
 		r.Field = bad.Field
@@ -550,7 +551,7 @@ func Refuse(c echo.Context, row string, err error) (banner string, ok bool) {
 }
 
 // EnvURL is the env page's path from the request's scope: /org/stack/env.
-func EnvURL(c echo.Context) string {
+func EnvURL(c *echo.Context) string {
 	s := middleware.ScopeOf(c)
 	return "/" + s.Org.Slug + "/" + s.Stack.Slug + "/" + s.Env.Slug
 }
@@ -685,7 +686,7 @@ func OrgPlanView(p service.OrgConfigPlan) components.PlanView {
 
 // JobStream answers GET <page>/-/jobs/:job/events: the job's status body as
 // "update" whenever it changes, the final one included, then "end".
-func JobStream(c echo.Context, orch *service.Orchestrator, page string) error {
+func JobStream(c *echo.Context, orch *service.Orchestrator, page string) error {
 	id := c.Param("job")
 	last, seq, ended := stream.HTML(""), int64(0), false
 	return stream.PollAs(c, "update", func(ctx context.Context, _ int64) (any, int64, bool, error) {
@@ -711,7 +712,7 @@ func JobStream(c echo.Context, orch *service.Orchestrator, page string) error {
 // JobLogPage answers GET <page>/-/jobs/:job (the log so far, then polls for
 // more) and GET <page>/-/jobs/:job/log?offset= (the next chunk), from the
 // log the API and CLI follow.
-func JobLogPage(c echo.Context, orch *service.Orchestrator, page string) error {
+func JobLogPage(c *echo.Context, orch *service.Orchestrator, page string) error {
 	id := c.Param("job")
 	poll := c.QueryParam("offset") != ""
 	var off int64

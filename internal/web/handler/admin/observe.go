@@ -4,7 +4,7 @@ import (
 	"strconv"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -13,7 +13,7 @@ import (
 )
 
 func (h *handler) mountObserve(g *echo.Group, a *middleware.Access) {
-	g.POST(ui.Base+"/observe", h.act("metrics", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/observe", h.act("metrics", func(c *echo.Context) (string, *service.Job, error) {
 		flag := func(k string) string {
 			if c.FormValue(k) != "" {
 				return "true"
@@ -52,7 +52,7 @@ var observeParts = map[string][]string{
 }
 
 // observeTab is metrics history's knobs and what it holds.
-func (h *handler) observeTab(c echo.Context) (templ.Component, error) {
+func (h *handler) observeTab(c *echo.Context) (templ.Component, error) {
 	s, err := h.orch.ObserveStatus(c.Request().Context())
 	if err != nil {
 		return nil, err

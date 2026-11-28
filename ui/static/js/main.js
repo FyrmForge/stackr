@@ -509,3 +509,17 @@ document.addEventListener('graph-stale', function () {
     u.searchParams.delete('drawer');
     htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' });
 });
+
+htmx.defineExtension('morph', {
+    isInlineSwap: function(swapStyle) {
+        return swapStyle === 'morph' || swapStyle === 'morph:outerHTML';
+    },
+    handleSwap: function(swapStyle, target, fragment) {
+        if (swapStyle === 'morph' || swapStyle === 'morph:outerHTML') {
+            return Idiomorph.morph(target, fragment.children, { morphStyle: 'outerHTML' });
+        }
+        if (swapStyle === 'morph:innerHTML') {
+            return Idiomorph.morph(target, fragment.children, { morphStyle: 'innerHTML' });
+        }
+    }
+});

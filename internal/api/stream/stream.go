@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Heartbeat keeps idle proxies from closing a quiet stream.
@@ -29,7 +29,7 @@ var PollEvery = 500 * time.Millisecond
 // cancels it. Only the second ends the stream.
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
-func detach(c echo.Context) (ctx context.Context, gone func() bool) {
+func detach(c *echo.Context) (ctx context.Context, gone func() bool) {
 	req := c.Request().Context()
 	return context.WithoutCancel(req), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() }
 }
@@ -53,24 +53,24 @@ func stopped() bool {
 	}
 }
 
-func start(c echo.Context) {
+func start(c *echo.Context) {
 	h := c.Response().Header()
 	h.Set(echo.HeaderContentType, "text/event-stream")
 	h.Set(echo.HeaderCacheControl, "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	c.Response().WriteHeader(http.StatusOK)
-	c.Response().Flush()
+	flush(c)
 }
 
 // HTML is an event body sent as is, one data: line per line: the web's
 // streams send rendered templ for htmx to swap. Everything else is JSON.
 type HTML string
 
-func event(c echo.Context, name string, v any) error { return eventID(c, name, "", v) }
+func event(c *echo.Context, name string, v any) error { return eventID(c, name, "", v) }
 
 // eventID is event with an SSE id: line, so a reconnecting client sends it
 // back as Last-Event-ID.
-func eventID(c echo.Context, name, id string, v any) error {
+func eventID(c *echo.Context, name, id string, v any) error {
 	b, err := json.Marshal(v)
 	if h, ok := v.(HTML); ok {
 		b, err = []byte(strings.ReplaceAll(string(h), "\n", "\ndata: ")), nil
@@ -84,22 +84,22 @@ func eventID(c echo.Context, name, id string, v any) error {
 	if _, err := fmt.Fprintf(c.Response(), "%sevent: %s\ndata: %s\n\n", id, name, b); err != nil {
 		return err
 	}
-	c.Response().Flush()
+	flush(c)
 	return nil
 }
 
 // failed ends a stream that broke after its first byte with an "error"
 // event shaped like the API's error body (error, status, code), since the
 // 200 is long sent.
-func failed(c echo.Context, err error) error {
+func failed(c *echo.Context, err error) error {
 	return event(c, "error", map[string]any{"error": err.Error(), "status": http.StatusInternalServerError, "code": "internal"})
 }
 
-func ping(c echo.Context) error {
+func ping(c *echo.Context) error {
 	if _, err := io.WriteString(c.Response(), ": ping\n\n"); err != nil {
 		return err
 	}
-	c.Response().Flush()
+	flush(c)
 	return nil
 }
 
@@ -107,14 +107,14 @@ func ping(c echo.Context) error {
 // next offset and whether it has ended. An "update" event goes out whenever
 // the offset moves, and once more at the end ("end"). Each update carries
 // its offset as the SSE id; a client back with Last-Event-ID resumes there.
-func Poll(c echo.Context, poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error)) error {
+func Poll(c *echo.Context, poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error)) error {
 	return pollAs(c, "update", true, poll)
 }
 
 // PollAs is Poll with the moving event named name, and no ids: its offset
 // is a counter, not a place to resume from.
 func PollAs(
-	c echo.Context,
+	c *echo.Context,
 	name string,
 	poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error),
 ) error {
@@ -122,7 +122,7 @@ func PollAs(
 }
 
 func pollAs(
-	c echo.Context,
+	c *echo.Context,
 	name string,
 	resumable bool,
 	poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error),
@@ -170,7 +170,7 @@ func pollAs(
 
 // Lines sends each line as a "line" event until the source closes or the
 // client leaves; stop releases the source.
-func Lines[T string | HTML](c echo.Context, lines <-chan T, stop func()) error {
+func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error {
 	defer stop()
 	_, gone := detach(c)
 	start(c)
@@ -196,7 +196,7 @@ func Lines[T string | HTML](c echo.Context, lines <-chan T, stop func()) error {
 }
 
 // Pipe copies r to the response as it comes, flushing each read.
-func Pipe(c echo.Context, contentType string, r io.Reader) error {
+func Pipe(c *echo.Context, contentType string, r io.Reader) error {
 	c.Response().Header().Set(echo.HeaderContentType, contentType)
 	c.Response().WriteHeader(http.StatusOK)
 	buf := make([]byte, 32*1024)
@@ -206,7 +206,7 @@ func Pipe(c echo.Context, contentType string, r io.Reader) error {
 			if _, werr := c.Response().Write(buf[:n]); werr != nil {
 				return nil
 			}
-			c.Response().Flush()
+			flush(c)
 		}
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -229,7 +229,7 @@ type Msg struct {
 //
 // The poll's ctx ends when the client leaves (not at the server's request
 // timeout), so a read in flight for a gone viewer stops instead of finishing.
-func Watch(c echo.Context, poll func(ctx context.Context) ([]Msg, error)) error {
+func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error {
 	ctx, gone := detach(c)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -277,3 +277,7 @@ func Watch(c echo.Context, poll func(ctx context.Context) ([]Msg, error)) error 
 		}
 	}
 }
+
+// flush pushes buffered bytes to the client; echo v5's c.Response() is a plain
+// http.ResponseWriter, so the controller finds the Flusher through the wrappers.
+func flush(c *echo.Context) { _ = http.NewResponseController(c.Response()).Flush() }

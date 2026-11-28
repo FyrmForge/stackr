@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -20,7 +20,7 @@ import (
 // that queues the job answers the drawer.
 
 // moveDialog is the plan as the dialog shows it. msg is the refusal of a press.
-func (h *handler) moveDialog(c echo.Context, msg string) (volume.MoveDialog, error) {
+func (h *handler) moveDialog(c *echo.Context, msg string) (volume.MoveDialog, error) {
 	s := scope(c)
 	base := render.EnvURL(c) + "/-/volumes/" + c.Param("volume")
 	d := volume.MoveDialog{Where: s.Stack.Name + " / " + s.Env.Name, Move: base + "/move"}
@@ -86,7 +86,7 @@ func moveRefusal(msg string) string {
 }
 
 // POST …/-/volumes/:volume/move/plan: what the move needs.
-func (h *handler) MoveToDiskPlan(c echo.Context) error {
+func (h *handler) MoveToDiskPlan(c *echo.Context) error {
 	d, err := h.moveDialog(c, "")
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -97,7 +97,7 @@ func (h *handler) MoveToDiskPlan(c echo.Context) error {
 // POST …/-/volumes/:volume/move: queue the move, or finish a cut-off one. A
 // refusal of the dialog's press lands in the dialog; the strip's Finish move
 // answers the drawer.
-func (h *handler) MoveToDisk(c echo.Context) error {
+func (h *handler) MoveToDisk(c *echo.Context) error {
 	_, err := h.orch.MoveVolumeToDisk(c.Request().Context(), middleware.Principal(c), c.Param("volume"))
 	if err == nil || c.FormValue("finish") != "" {
 		return h.volume(c, "overview", "moving to the disk", err)
@@ -124,7 +124,7 @@ func diskSize(b int64) string { return render.DiskSize(b) }
 // diskScreens fills the overview's node disk parts: the two-copies banner, the
 // Move to disk button or the strip of a cut-off move, and the move's job. Rows
 // and memory only: the drawer polls, and a poll never asks Docker.
-func (h *handler) diskScreens(c echo.Context, vol service.Volume, o *volume.OverviewView) error {
+func (h *handler) diskScreens(c *echo.Context, vol service.Volume, o *volume.OverviewView) error {
 	ctx, s := c.Request().Context(), scope(c)
 	write := can(c, s, "tile.write")
 	o.Ghost = h.ghost(c, vol.ID, vol.Slug, write)

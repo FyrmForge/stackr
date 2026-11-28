@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // VarsSummary is a Variables row closed, worded as the canvas card:
@@ -34,7 +34,7 @@ func GetError(errors map[string]string, field string) string {
 
 // OOBValidator renders per-field validation errors as OOB HTML swaps.
 // Use with validate.WithOOBRenderer(components.OOBValidator).
-func OOBValidator(c echo.Context, field, errMsg string) error {
+func OOBValidator(c *echo.Context, field, errMsg string) error {
 	status := http.StatusOK
 	if errMsg != "" {
 		status = http.StatusUnprocessableEntity

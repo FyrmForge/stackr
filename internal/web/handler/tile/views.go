@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -88,7 +88,7 @@ func statusView(env string, t service.Tile, s service.TileStatus, ds []service.D
 
 // logsView follows a replica, or a run: the one asked for, else a run
 // kind's latest.
-func logsView(c echo.Context, base string, t service.Tile, s service.TileStatus, lastRun string) ui.LogsView {
+func logsView(c *echo.Context, base string, t service.Tile, s service.TileStatus, lastRun string) ui.LogsView {
 	v := ui.LogsView{
 		Replicas:  replicas(s),
 		Container: c.QueryParam("container"),
@@ -110,7 +110,7 @@ func logsView(c echo.Context, base string, t service.Tile, s service.TileStatus,
 }
 
 // terminalView shells into a replica: the one asked for, else the first.
-func terminalView(c echo.Context, s service.TileStatus) ui.TerminalView {
+func terminalView(c *echo.Context, s service.TileStatus) ui.TerminalView {
 	sc := middleware.ScopeOf(c)
 	v := ui.TerminalView{Replicas: replicas(s), Container: c.QueryParam("container")}
 	if v.Container == "" && len(v.Replicas) > 0 {

@@ -8,7 +8,7 @@ import (
 	"net/http"
 
 	"github.com/FyrmForge/hamr/pkg/email"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Handler renders a sample email through deps.EmailSender and redirects to
@@ -27,7 +27,7 @@ func NewHandler(sender email.Sender, devMode bool) *Handler {
 // SendTest dispatches a canned email. Refuses in production to prevent an
 // accidental route leak. Redirects to /__hamr/mail on success so the user
 // lands in the dev inbox.
-func (h *Handler) SendTest(c echo.Context) error {
+func (h *Handler) SendTest(c *echo.Context) error {
 	if !h.devMode {
 		return echo.NewHTTPError(http.StatusNotFound, "not found")
 	}

@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -16,12 +16,12 @@ type JobLogOut struct {
 }
 
 func (h *H) GetJob() Endpoint {
-	return Get(func(c echo.Context) (service.Job, error) { return h.Orch.GetJob(rc(c), c.Param("job")) })
+	return Get(func(c *echo.Context) (service.Job, error) { return h.Orch.GetJob(rc(c), c.Param("job")) })
 }
 
 // PollJob is the job plus its log from ?offset=.
 func (h *H) PollJob() Endpoint {
-	return Get(func(c echo.Context) (JobLogOut, error) {
+	return Get(func(c *echo.Context) (JobLogOut, error) {
 		var offset int64
 		if err := echo.QueryParamsBinder(c).Int64("offset", &offset).BindError(); err != nil {
 			return JobLogOut{}, err
@@ -32,12 +32,12 @@ func (h *H) PollJob() Endpoint {
 }
 
 func (h *H) CancelJob() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.CancelJob(rc(c), c.Param("job")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.CancelJob(rc(c), c.Param("job")) })
 }
 
 // Jobs is every job, newest first; ?state= repeated to filter, ?limit= caps.
 func (h *H) Jobs() Endpoint {
-	return Get(func(c echo.Context) ([]service.Job, error) {
+	return Get(func(c *echo.Context) ([]service.Job, error) {
 		var limit int
 		if err := echo.QueryParamsBinder(c).Int("limit", &limit).BindError(); err != nil {
 			return nil, err
@@ -49,7 +49,7 @@ func (h *H) Jobs() Endpoint {
 // ScopeJobs is the org's jobs, or one stack's or env's (the route's level);
 // ?state= repeated filters, ?limit= caps.
 func (h *H) ScopeJobs(atStack, atEnv bool) Endpoint {
-	return Get(func(c echo.Context) ([]service.Job, error) {
+	return Get(func(c *echo.Context) ([]service.Job, error) {
 		limit := 20
 		if err := echo.QueryParamsBinder(c).Int("limit", &limit).BindError(); err != nil {
 			return nil, err

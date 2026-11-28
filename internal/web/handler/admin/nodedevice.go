@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/hostdisk"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -79,7 +79,7 @@ func boolInt(b bool) int {
 }
 
 // postedDevice is the disk as the dialog posted it back.
-func postedDevice(c echo.Context) (service.DiskDevice, error) {
+func postedDevice(c *echo.Context) (service.DiskDevice, error) {
 	var d service.DiskDevice
 	if err := json.Unmarshal([]byte(c.FormValue("device")), &d); err != nil || d.ID == "" {
 		return d, echo.NewHTTPError(http.StatusBadRequest, "Pick a disk.")
@@ -90,7 +90,7 @@ func postedDevice(c echo.Context) (service.DiskDevice, error) {
 // POST …/nodes/:node/disk/choose: the Add disk dialog's choice, or Refresh.
 // how=folder draws the folder field (no helper); how=disk reads the node's
 // disks. open=1 answers the whole dialog, open (Try again).
-func (h *handler) diskChoose(c echo.Context) error {
+func (h *handler) diskChoose(c *echo.Context) error {
 	ctx := c.Request().Context()
 	d := diskDialog(c)
 	d.Open = c.FormValue("open") == "1"
@@ -125,7 +125,7 @@ func (h *handler) diskChoose(c echo.Context) error {
 
 // POST …/nodes/:node/disk/pick: a disk was picked. No helper: only Continue
 // moves, and only for a disk that can be used.
-func (h *handler) diskPick(c echo.Context) error {
+func (h *handler) diskPick(c *echo.Context) error {
 	d := diskDialog(c)
 	d.How = "disk"
 	if dev, err := postedDevice(c); err == nil && dev.Blocked == "" {
@@ -135,7 +135,7 @@ func (h *handler) diskPick(c echo.Context) error {
 }
 
 // formatOf is the Format dialog of a picked disk.
-func (h *handler) formatOf(c echo.Context, dev service.DiskDevice, value string) ui.DiskFormat {
+func (h *handler) formatOf(c *echo.Context, dev service.DiskDevice, value string) ui.DiskFormat {
 	f := ui.DiskFormat{
 		Add: nodesBase + "/" + c.Param("node") + "/disk/format", Node: c.Param("node"),
 		Name: deviceName(dev), Model: dev.Model, Size: diskSize(dev.Bytes), Serial: dev.Serial, ID: dev.ID,
@@ -160,7 +160,7 @@ func (h *handler) formatOf(c echo.Context, dev service.DiskDevice, value string)
 
 // POST …/nodes/:node/disk/format/plan: Continue. Draws the Format dialog of
 // the picked disk; a disk that cannot be formatted only says why.
-func (h *handler) diskFormatPlan(c echo.Context) error {
+func (h *handler) diskFormatPlan(c *echo.Context) error {
 	dev, err := postedDevice(c)
 	if err != nil {
 		return err
@@ -176,7 +176,7 @@ func (h *handler) diskFormatPlan(c echo.Context) error {
 // goes to the service, which refuses without it; force is only what the
 // Format anyway dialog posts. A refusal draws the dialog again with the
 // reason; a queued add answers the drawer.
-func (h *handler) diskFormat(c echo.Context) error {
+func (h *handler) diskFormat(c *echo.Context) error {
 	dev, err := postedDevice(c)
 	if err != nil {
 		return err

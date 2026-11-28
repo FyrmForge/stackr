@@ -9,7 +9,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -81,7 +81,7 @@ func (cd card) frame(tab string) comp.DrawerView {
 }
 
 // cardOf is the drawer a route names, from what the middleware resolved.
-func (h *handler) cardOf(c echo.Context, kind string) (card, error) {
+func (h *handler) cardOf(c *echo.Context, kind string) (card, error) {
 	cd := card{kind: kind, s: middleware.ScopeOf(c)}
 	if kind == "connector" {
 		return h.connectorByID(c, cd, c.Param("connector"))
@@ -90,14 +90,14 @@ func (h *handler) cardOf(c echo.Context, kind string) (card, error) {
 }
 
 // can asks the one gate about another verb on the card's org.
-func can(c echo.Context, s service.Scope, v authz.Verb) bool {
+func can(c *echo.Context, s service.Scope, v authz.Verb) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, v, authz.Resource{OrgID: s.Org.ID}) == nil
 }
 
 // canStack is can on the card's stack: a stack-scoped grant counts, as in the
 // service's own check.
-func canStack(c echo.Context, s service.Scope, v authz.Verb) bool {
+func canStack(c *echo.Context, s service.Scope, v authz.Verb) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, v, authz.Resource{OrgID: s.Org.ID, StackID: s.Stack.ID}) == nil
 }
@@ -107,7 +107,7 @@ func canStack(c echo.Context, s service.Scope, v authz.Verb) bool {
 func refused(err error) (string, bool) { return render.Refused(err) }
 
 // reload reads the scope's rows again after an action changed them.
-func (h *handler) reload(c echo.Context, s service.Scope) (service.Scope, error) {
+func (h *handler) reload(c *echo.Context, s service.Scope) (service.Scope, error) {
 	var st, en string
 	if s.Stack != nil {
 		st = s.Stack.Slug
@@ -120,7 +120,7 @@ func (h *handler) reload(c echo.Context, s service.Scope) (service.Scope, error)
 
 // drawerRoute is GET for one kind: the tab ?tab= names.
 func (h *handler) drawerRoute(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		cd, err := h.cardOf(c, kind)
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -141,7 +141,7 @@ func (h *handler) drawerRoute(kind string) echo.HandlerFunc {
 	}
 }
 
-func (h *handler) show(c echo.Context, status int, cd card, f comp.DrawerView) error {
+func (h *handler) show(c *echo.Context, status int, cd card, f comp.DrawerView) error {
 	d, err := h.render(c, cd, f)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -151,7 +151,7 @@ func (h *handler) show(c echo.Context, status int, cd card, f comp.DrawerView) e
 
 // render is the drawer with its tab: the route and a fresh load both come
 // here, so a tab's verb is checked in one place.
-func (h *handler) render(c echo.Context, cd card, f comp.DrawerView) (templ.Component, error) {
+func (h *handler) render(c *echo.Context, cd card, f comp.DrawerView) (templ.Component, error) {
 	var body templ.Component
 	var err error
 	switch cd.kind {
@@ -176,7 +176,7 @@ func (h *handler) render(c echo.Context, cd card, f comp.DrawerView) (templ.Comp
 // fixTabURL: a drawer opened on a tab the viewer may not see shows its
 // first tab; the page URL then names that tab, not the one asked for.
 // A fresh page load is redirected to that URL instead (shownTabKey).
-func fixTabURL(c echo.Context, shown string) {
+func fixTabURL(c *echo.Context, shown string) {
 	r := c.Request()
 	asked := c.QueryParam("tab")
 	if r.Method != http.MethodGet || asked == "" || asked == shown {
@@ -203,7 +203,7 @@ const shownTabKey = "drawer_shown_tab"
 
 // after answers an action with the tab it belongs to: a refusal shows over
 // it (422), a done action says what it did.
-func (h *handler) after(c echo.Context, cd card, tab, note string, err error) error {
+func (h *handler) after(c *echo.Context, cd card, tab, note string, err error) error {
 	f := cd.frame(tab)
 	if err != nil {
 		msg, ok := render.Refuse(c, openRow(c), err) // a settings row's form takes its own refusal
@@ -225,7 +225,7 @@ func (h *handler) after(c echo.Context, cd card, tab, note string, err error) er
 // page's own level (its top bar Settings), or a node from the canvas the
 // viewer was allowed to draw, its scope resolved from its slug. Nil (the
 // page alone) for a card with no drawer here or one the viewer may not open.
-func (h *handler) drawer(c echo.Context, v ui.View, id, tab string) (templ.Component, error) {
+func (h *handler) drawer(c *echo.Context, v ui.View, id, tab string) (templ.Component, error) {
 	cd, ok := own(middleware.ScopeOf(c), id)
 	if ok && can(c, cd.s, "org.read") {
 		return h.render(c, cd, cd.frame(tab))
@@ -294,7 +294,7 @@ func own(s service.Scope, id string) (card, bool) {
 	return cd, cd.frame("").Node == id
 }
 
-func (h *handler) connectorByID(c echo.Context, cd card, id string) (card, error) {
+func (h *handler) connectorByID(c *echo.Context, cd card, id string) (card, error) {
 	cs, err := h.orch.Connectors(c.Request().Context(), cd.s.Org.ID)
 	for _, k := range cs {
 		if k.ID == id {

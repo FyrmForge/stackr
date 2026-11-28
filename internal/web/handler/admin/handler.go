@@ -14,7 +14,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -35,50 +35,50 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(b+"/find", h.Find, a.Require("admin.read"))
 	g.GET(b+"/:section", h.Section, a.LoginFirst(), a.Require("admin.read"))
 	// the page's own root is its first section
-	overview := func(c echo.Context) error { return c.Redirect(http.StatusSeeOther, ui.Href("overview")) }
+	overview := func(c *echo.Context) error { return c.Redirect(http.StatusSeeOther, ui.Href("overview")) }
 	g.GET(b, overview, a.LoginFirst(), a.Require("admin.read"))
 	g.GET(b+"/", overview, a.LoginFirst(), a.Require("admin.read"))
 	g.GET(
 		"/-/jobs/:job/events",
-		func(c echo.Context) error { return render.JobStream(c, h.orch, "") },
+		func(c *echo.Context) error { return render.JobStream(c, h.orch, "") },
 		a.Require("admin.read"),
 	)
 	g.GET(b+"/job-live", render.JobLive(h.orch), a.Require("admin.read"))
-	jobLog := func(c echo.Context) error { return render.JobLogPage(c, h.orch, "") }
+	jobLog := func(c *echo.Context) error { return render.JobLogPage(c, h.orch, "") }
 	g.GET("/-/jobs/:job", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
-	g.POST(b+"/users/:user/admin", h.act("users", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "Saved.", nil, h.orch.SetAdmin(c.Request().Context(), c.Param("user"), c.QueryParam("admin") == "true")
 	}), a.Require("user.admin"))
-	g.POST(b+"/users/:user/disable", h.act("users", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/users/:user/disable", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "User disabled.", nil, h.orch.DisableUser(c.Request().Context(), c.Param("user"))
 	}), a.Require("user.admin"))
-	g.POST(b+"/users/:user/enable", h.act("users", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/users/:user/enable", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "User enabled.", nil, h.orch.EnableUser(c.Request().Context(), c.Param("user"))
 	}), a.Require("user.admin"))
 	g.POST(b+"/update/check", h.Check, a.Require("admin.read"))
 	g.POST(b+"/update/run", h.Upgrade, a.Require("container.admin"))
-	g.POST(b+"/update/workers", h.act("update", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/update/workers", h.act("update", func(c *echo.Context) (string, *service.Job, error) {
 		j, err := h.orch.UpdateWorkers(c.Request().Context(), middleware.Principal(c))
 		return "Worker rollout queued.", &j, err
 	}), a.Require("container.admin"))
-	g.POST(b+"/caddy", h.act("domains", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/caddy", h.act("domains", func(c *echo.Context) (string, *service.Job, error) {
 		return "Saved.", nil, h.orch.SetSetting(c.Request().Context(), "proxy_custom", c.FormValue("proxy_custom"))
 	}), a.Require("proxy.admin"))
-	g.POST(b+"/caddy/sync", h.act("domains", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/caddy/sync", h.act("domains", func(c *echo.Context) (string, *service.Job, error) {
 		return "Proxy config re-pushed.", nil, h.orch.SyncProxy(c.Request().Context())
 	}), a.Require("proxy.admin"))
-	g.POST(b+"/managed-dns/sync", h.act("managed-dns", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/managed-dns/sync", h.act("managed-dns", func(c *echo.Context) (string, *service.Job, error) {
 		return "Records synced.", nil, h.orch.SyncProxy(c.Request().Context())
 	}), a.Require("proxy.admin"))
-	g.POST(b+"/backups", h.act("backups", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/backups", h.act("backups", func(c *echo.Context) (string, *service.Job, error) {
 		j, err := h.orch.PanelBackupNow(c.Request().Context(), c.FormValue("dest"))
 		return "Backup queued.", &j, err
 	}), a.Require("container.admin"))
-	g.POST(b+"/backups/schedule", h.act("backups", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/backups/schedule", h.act("backups", func(c *echo.Context) (string, *service.Job, error) {
 		on := "false"
 		if c.FormValue("panel_backup_enabled") != "" {
 			on = "true"
@@ -97,7 +97,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(b+"/backups/recovery/rotate", h.RotateRecoveryKey, a.Require("container.admin"))
 	g.POST(b+"/security/master-key/rotate", h.RotateMasterKey, a.Require("container.admin"))
 	routes := a.Require("route.admin")
-	g.POST(b+"/routes", h.act("traffic", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/routes", h.act("traffic", func(c *echo.Context) (string, *service.Job, error) {
 		f := c.FormValue
 		_, err := h.orch.CreateExternalRoute(c.Request().Context(), service.ExternalRouteSpec{
 			Host:     f("route_host"),
@@ -109,13 +109,13 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 			"host": "route_host", "mode": "route_mode", "target": "route_target", "insecure": "route_insecure",
 		})
 	}), routes)
-	g.POST(b+"/routes/:route/delete", h.act("traffic", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/routes/:route/delete", h.act("traffic", func(c *echo.Context) (string, *service.Job, error) {
 		return "Route removed.", nil, h.orch.DeleteExternalRoute(c.Request().Context(), c.Param("route"))
 	}), routes)
 	h.mountConfig(g, a)
 	h.mountAlerts(g, a)
 	dests := a.Require("serverdefaults.set")
-	g.POST(b+"/dests", h.act("backups", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/dests", h.act("backups", func(c *echo.Context) (string, *service.Job, error) {
 		f := c.FormValue
 		d, err := h.orch.CreateBackupDest(c.Request().Context(), nil, service.BackupDestSpec{
 			Name:      f("dest_name"),
@@ -135,7 +135,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	h.mountRegistry(g, a)
 	h.mountObserve(g, a)
 	h.mountExtensions(g, a)
-	g.POST(b+"/dests/:dest/delete", h.act("backups", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(b+"/dests/:dest/delete", h.act("backups", func(c *echo.Context) (string, *service.Job, error) {
 		return "Destination removed.", nil, h.orch.DeleteBackupDest(c.Request().Context(), "", c.Param("dest"))
 	}), dests)
 }
@@ -146,7 +146,7 @@ const addedDestKey = "admin_added_dest"
 // share sets who may use a global destination: share=all offers it to every
 // org, anything else keeps it the server's. Blank keys keep the stored ones,
 // so no key leaves the service.
-func (h *handler) share(c echo.Context) (string, *service.Job, error) {
+func (h *handler) share(c *echo.Context) (string, *service.Job, error) {
 	ctx := c.Request().Context()
 	ds, err := h.orch.GlobalBackupDests(ctx)
 	if err != nil {
@@ -183,7 +183,7 @@ type extra struct {
 
 // GET /-/admin/:section: the page, or for an htmx request aimed anywhere
 // but #main (a filter, a poll, a refresh after a job) the view alone.
-func (h *handler) Section(c echo.Context) error {
+func (h *handler) Section(c *echo.Context) error {
 	key := c.Param("section")
 	if _, ok := ui.Find(key); !ok {
 		return echo.ErrNotFound
@@ -201,7 +201,7 @@ func (h *handler) Section(c echo.Context) error {
 
 // activeJob is the job a tab was handed, else the newest running one of kinds,
 // so a job started elsewhere shows. A read failure shows none.
-func (h *handler) activeJob(c echo.Context, job *comp.JobStatusView, kinds ...string) *comp.JobStatusView {
+func (h *handler) activeJob(c *echo.Context, job *comp.JobStatusView, kinds ...string) *comp.JobStatusView {
 	if job != nil {
 		return job
 	}
@@ -211,8 +211,8 @@ func (h *handler) activeJob(c echo.Context, job *comp.JobStatusView, kinds ...st
 
 // act runs one action and answers its section: a refusal over it (422), or
 // what it did, with the job it queued.
-func (h *handler) act(section string, do func(echo.Context) (string, *service.Job, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) act(section string, do func(*echo.Context) (string, *service.Job, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		note, j, err := do(c)
 		if err != nil {
 			j = nil
@@ -223,7 +223,7 @@ func (h *handler) act(section string, do func(echo.Context) (string, *service.Jo
 
 // POST /-/admin/update/check reaches the release host; a failure is the section's text,
 // not an error page (a panel may have no way out).
-func (h *handler) Check(c echo.Context) error {
+func (h *handler) Check(c *echo.Context) error {
 	v := ui.UpdateView{Checked: true}
 	var err error
 	if v.Latest, v.Newer, err = h.orch.CheckUpgrade(c.Request().Context()); err != nil {
@@ -234,7 +234,7 @@ func (h *handler) Check(c echo.Context) error {
 
 // POST /-/admin/update/run queues the upgrade; the section says it is under way
 // until the job's stream ends, then reloads.
-func (h *handler) Upgrade(c echo.Context) error {
+func (h *handler) Upgrade(c *echo.Context) error {
 	j, err := h.orch.Upgrade(c.Request().Context(), c.QueryParam("tag"))
 	if err != nil {
 		return h.answer(c, "update", "", extra{}, err)
@@ -245,7 +245,7 @@ func (h *handler) Upgrade(c echo.Context) error {
 }
 
 // answer is the view (side menu and section) with a refusal (422) or a note.
-func (h *handler) answer(c echo.Context, section, note string, x extra, actErr error) error {
+func (h *handler) answer(c *echo.Context, section, note string, x extra, actErr error) error {
 	status := http.StatusOK
 	var msg string
 	var ref *comp.Refused
@@ -279,12 +279,12 @@ const refusedKey = "admin_refused"
 // refill is what a refused POST to action carried, for its form to draw
 // again as typed; nil on any other answer, so every other form shows what
 // is stored. A box left unticked posts nothing: absent is off.
-func refill(c echo.Context, action string) url.Values {
+func refill(c *echo.Context, action string) url.Values {
 	r := c.Request()
 	if refused, _ := c.Get(refusedKey).(bool); !refused || r.Method != http.MethodPost || r.URL.Path != action {
 		return nil
 	}
-	f, err := c.FormParams()
+	f, err := c.FormValues()
 	if err != nil {
 		return nil
 	}
@@ -292,7 +292,7 @@ func refill(c echo.Context, action string) url.Values {
 }
 
 // view is the frame (with the side menu's badges) and the section's body.
-func (h *handler) view(c echo.Context, section string, x extra) (ui.ViewFrame, templ.Component, error) {
+func (h *handler) view(c *echo.Context, section string, x extra) (ui.ViewFrame, templ.Component, error) {
 	ps, err := h.orch.Problems(c.Request().Context())
 	if err != nil {
 		return ui.ViewFrame{}, nil, err
@@ -337,7 +337,7 @@ func badges(ps []service.Problem) map[string]ui.Badge {
 	return out
 }
 
-func (h *handler) section(c echo.Context, section string, x extra, ps []service.Problem) (templ.Component, error) {
+func (h *handler) section(c *echo.Context, section string, x extra, ps []service.Problem) (templ.Component, error) {
 	ctx := c.Request().Context()
 	var job *comp.JobStatusView
 	if x.job != nil {
@@ -427,7 +427,7 @@ func (h *handler) section(c echo.Context, section string, x extra, ps []service.
 
 // overview is the open problems, the version and update state, the nodes,
 // whether alerts go anywhere, and the setup guide.
-func (h *handler) overview(c echo.Context, ps []service.Problem) (templ.Component, error) {
+func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Component, error) {
 	ctx := c.Request().Context()
 	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains"}
 	for _, p := range ps {
@@ -458,7 +458,7 @@ func (h *handler) overview(c echo.Context, ps []service.Problem) (templ.Componen
 }
 
 // updateTab is the running version, the upgrade and the worker rollout.
-func (h *handler) updateTab(c echo.Context, x extra, job *comp.JobStatusView) (templ.Component, error) {
+func (h *handler) updateTab(c *echo.Context, x extra, job *comp.JobStatusView) (templ.Component, error) {
 	ctx := c.Request().Context()
 	v := ui.UpdateView{}
 	if x.check != nil {
@@ -529,7 +529,7 @@ func (h *handler) updateTab(c echo.Context, x extra, job *comp.JobStatusView) (t
 
 // backupsTab is the panel's own backup (schedule, last run, back up now),
 // the destinations and the history.
-func (h *handler) backupsTab(c echo.Context, job *comp.JobStatusView) (templ.Component, error) {
+func (h *handler) backupsTab(c *echo.Context, job *comp.JobStatusView) (templ.Component, error) {
 	ctx := c.Request().Context()
 	ds, err := h.orch.GlobalBackupDests(ctx)
 	if err != nil {
@@ -668,7 +668,7 @@ var ownSection = map[string]string{
 
 // settings is one section's knobs as a settings form; refused marks the
 // row it names, or the form.
-func (h *handler) settings(c echo.Context, form string, refused error) (comp.SettingsFormView, error) {
+func (h *handler) settings(c *echo.Context, form string, refused error) (comp.SettingsFormView, error) {
 	ss, err := h.orch.ServerSettings(c.Request().Context())
 	v := comp.SettingsFormView{
 		ID: "admin-" + form, Action: ui.Base + "/settings/" + form, Scope: "Server",
@@ -737,13 +737,13 @@ func (h *handler) settings(c echo.Context, form string, refused error) (comp.Set
 
 // POST /-/admin/settings/:form: the form's own knobs only; the service
 // writes the changed ones.
-func (h *handler) SaveSettings(c echo.Context) error {
+func (h *handler) SaveSettings(c *echo.Context) error {
 	form := c.Param("form")
 	keys, ok := knobForms[form]
 	if !ok {
 		return echo.ErrNotFound
 	}
-	f, err := c.FormParams()
+	f, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -799,7 +799,7 @@ func (h *handler) SaveSettings(c echo.Context) error {
 
 // workersView is the Update section's worker rows, with Update workers while any
 // worker is behind and no rollout runs, and Retry after a stop. nil = no workers.
-func (h *handler) workersView(c echo.Context) (*ui.WorkersView, error) {
+func (h *handler) workersView(c *echo.Context) (*ui.WorkersView, error) {
 	r, err := h.orch.WorkerRollout(c.Request().Context())
 	if err != nil || len(r.Nodes) == 0 {
 		return nil, err

@@ -28,6 +28,7 @@ templ Layout(s Shell, body templ.Component) {
 			<link rel="apple-touch-icon" href={ StaticURL("images/apple-touch-icon.png") }/>
 			<link rel="stylesheet" href={ StaticURL("css/output.css") }/>
 			<script src={ StaticURL("js/vendor/htmx.min.js") }></script>
+			<script src={ StaticURL("js/vendor/idiomorph.min.js") }></script>
 			<script src={ StaticURL("js/vendor/sse.min.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/confirm-dialog.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/flash-toast.js") }></script>
@@ -46,7 +47,7 @@ templ Layout(s Shell, body templ.Component) {
 			<script type="module" src={ StaticURL("js/elements/waiting-select.js") }></script>
 			<script src={ StaticURL("js/main.js") } defer></script>
 		</head>
-		<body class="bg-rw-bg text-rw-text min-h-screen font-sans antialiased" hx-headers={ csrfHeaders(s.CSRF) } data-tz={ s.TimeZone }>
+		<body class="bg-rw-bg text-rw-text min-h-screen font-sans antialiased" hx-ext="morph" hx-headers={ csrfHeaders(s.CSRF) } data-tz={ s.TimeZone }>
 			<a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-rw-surface focus:px-3 focus:py-2 focus:text-sm focus:text-rw-text">Skip to content</a>
 			@flash(s.Flash, false)
 			if s.User != "" {
