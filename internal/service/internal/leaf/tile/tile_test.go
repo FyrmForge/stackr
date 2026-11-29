@@ -704,6 +704,19 @@ func TestGateSilentCheck(t *testing.T) {
 	}
 }
 
+// A check still starting at the deadline is named too, not the app's log.
+func TestGateCheckNeverPassed(t *testing.T) {
+	l, fake, _, base := setup(t)
+	l.Gate.Deadline, l.Gate.Grace = time.Millisecond, time.Hour
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "starting"}}
+	fake.LogsOut = "server ready\n"
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &strings.Builder{})
+	if err == nil || !strings.Contains(err.Error(), "health check: no result before the deadline") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 // One guard over stop, restart, remove and the terminal.
 func TestGuard(t *testing.T) {
 	l, fake, _, _ := setup(t)

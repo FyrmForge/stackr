@@ -174,10 +174,10 @@ func (l *Leaf) lastWords(ctx context.Context, id string, err error, log io.Write
 	if out != "" && lerr == nil {
 		_, _ = io.WriteString(log, "its last output:\n"+out+"\n")
 	}
-	if d, ierr := l.docker.Inspect(ctx, id); ierr == nil && d.Running && d.RestartCount == 0 && (d.Health == "unhealthy" || strings.TrimSpace(d.HealthOutput) != "") {
+	if d, ierr := l.docker.Inspect(ctx, id); ierr == nil && d.Running && d.RestartCount == 0 && (d.Health == "unhealthy" || d.Health == "starting" || strings.TrimSpace(d.HealthOutput) != "") {
 		said := strings.TrimSpace(d.HealthOutput)
 		_, _ = io.WriteString(log, "its health check said:\n"+said+"\n")
-		reason := "health check: " + cmp.Or(reasonLine(said), "failed with no output")
+		reason := "health check: " + cmp.Or(reasonLine(said), map[bool]string{true: "no result before the deadline", false: "failed with no output"}[d.Health == "starting"])
 		return fmt.Errorf("%s (%w)", reason[:min(len(reason), 200)], err)
 	}
 	if lerr != nil || out == "" {
