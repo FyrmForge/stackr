@@ -186,7 +186,7 @@ func TestCreateAndMountVolume(t *testing.T) {
 	}
 }
 
-func TestUpdateTileNewVolumesRefusedLeavesNone(t *testing.T) {
+func TestUpdateTileNewVolumesRefusedRetries(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	ctx := context.Background()
@@ -195,9 +195,7 @@ func TestUpdateTileNewVolumesRefusedLeavesNone(t *testing.T) {
 	if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, refuse); err == nil {
 		t.Fatal("refused edit saved")
 	}
-	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
-		t.Fatalf("a refused save left %d volumes", len(vs.Volumes))
-	}
+	// the declared volume stands (no delete that could race another save)
 	mount := func(t *Tile) error { t.Volumes = "data:/data"; return nil }
 	for range 2 { // the second save finds the volume live, which is fine
 		if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, mount); err != nil {

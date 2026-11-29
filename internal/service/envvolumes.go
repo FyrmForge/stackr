@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
@@ -117,53 +117,31 @@ func (o *Orchestrator) CreateEnvVolume(ctx context.Context, envID string, sp Env
 	if v, adopted, err = o.DeclareEnvVolume(ctx, envID, sp.Name); err != nil {
 		return v, adopted, err
 	}
+	// ponytail: a cap or schedule refused after the declare leaves the volume
+	// standing (no rollback that could delete data); the refusal says so.
 	if sp.CapMB != nil {
 		if err = o.SetVolumeCap(ctx, v.ID, sp.CapMB); err != nil {
-			if !disk.Ambiguous(err) { // an unconfirmed cap is saved: the volume stands
-				o.undeclare(ctx, v, adopted)
-			}
-			return v, adopted, err
+			return v, adopted, fmt.Errorf("volume %s was made, but its cap was not set: %w", v.Slug, err)
 		}
 	}
 	if sp.Cron != "" {
 		if err = o.setVolumeBackup(ctx, v.ID, sp.Cron, sp.Keep); err != nil {
-			o.undeclare(ctx, v, adopted)
+			return v, adopted, fmt.Errorf("volume %s was made, but its backup was not set: %w", v.Slug, err)
 		}
 	}
-	return v, adopted, err
-}
-
-// undeclare takes back a volume CreateEnvVolume just declared, whose cap or
-// schedule was refused: a new one goes, a re-adopted orphan is orphaned again
-// with its data, so a refused create leaves the env as it was.
-func (o *Orchestrator) undeclare(ctx context.Context, v Volume, adopted bool) {
-	ctx = context.WithoutCancel(ctx)
-	if adopted {
-		_, _ = o.volumes.Orphan(ctx, v)
-		return
-	}
-	_ = o.deleteVolumeNow(ctx, v, nil, false)
+	return v, adopted, nil
 }
 
 // UpdateTileNewVolumes is UpdateTile for a save that also asks for new env
 // volumes (the "+ New volume" mount): each volume is declared (a live one of
 // that name is fine, an orphan is re-adopted), then the tile is saved, its
-// own checks being the ones that decide. A refused save takes back what it
-// declared, so a retry meets the same state.
+// own checks being the ones that decide. A refused save leaves the declared
+// volumes standing (never a delete that could race another save); a retry
+// finds them live and goes on.
 func (o *Orchestrator) UpdateTileNewVolumes(ctx context.Context, id string, names []string, edit func(*Tile) error) (Tile, *Job, error) {
 	old, err := o.tiles.Get(ctx, id)
 	if err != nil {
 		return old, nil, err
-	}
-	type made struct {
-		v       Volume
-		adopted bool
-	}
-	var did []made
-	undo := func() {
-		for _, m := range did {
-			o.undeclare(ctx, m.v, m.adopted)
-		}
 	}
 	sc := VolumeScope{Kind: "env", ID: old.EnvironmentID}
 	for _, name := range names {
@@ -171,21 +149,14 @@ func (o *Orchestrator) UpdateTileNewVolumes(ctx context.Context, id string, name
 		if cur, err := o.volumes.BySlug(ctx, sc, name); err == nil && cur.OrphanedAt == nil {
 			continue
 		}
-		dv, adopted, err := o.DeclareEnvVolume(ctx, old.EnvironmentID, name)
-		if err != nil {
-			undo()
+		if _, _, err := o.DeclareEnvVolume(ctx, old.EnvironmentID, name); err != nil {
 			if inv, ok := errs.IsInvalid(err); ok {
 				return old, nil, errs.Invalidf("volumes", "New volume %s: %s", name, inv.Msg)
 			}
 			return old, nil, err
 		}
-		did = append(did, made{dv, adopted})
 	}
-	t, j, err := o.UpdateTile(ctx, id, edit)
-	if err != nil {
-		undo()
-	}
-	return t, j, err
+	return o.UpdateTile(ctx, id, edit)
 }
 
 // MountVolume appends "<volume>:<path>[:ro]" to a tile's volumes, as a
