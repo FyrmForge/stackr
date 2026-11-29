@@ -4,7 +4,7 @@ package components
 
 // StaticManifest maps original asset paths to fingerprinted paths.
 var StaticManifest = map[string]string{
-	"css/output.css": "css/output.2e75b1608796.css",
+	"css/output.css": "css/output.e2d54db2970d.css",
 	"css/uplot.min.css": "css/uplot.min.df630c6a8d6f.css",
 	"css/xterm.css": "css/xterm.854a7c0fb70e.css",
 	"images/apple-touch-icon.png": "images/apple-touch-icon.bf7ad3fd7ca1.png",
@@ -18,6 +18,7 @@ var StaticManifest = map[string]string{
 	"js/elements/log-pane.js": "js/elements/log-pane.695cb2926c42.js",
 	"js/elements/metric-chart.js": "js/elements/metric-chart.f0ae4960333e.js",
 	"js/elements/password-toggle.js": "js/elements/password-toggle.cf296dcb046e.js",
+	"js/elements/ref-hint.js": "js/elements/ref-hint.b1d8dc8bc9ca.js",
 	"js/elements/save-bar.js": "js/elements/save-bar.ac88f6f6e5e1.js",
 	"js/elements/settings-find.js": "js/elements/settings-find.dcdfc09a00ac.js",
 	"js/elements/settings-read.js": "js/elements/settings-read.c40f2b1f672f.js",

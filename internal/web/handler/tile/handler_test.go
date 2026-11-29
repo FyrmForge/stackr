@@ -186,10 +186,12 @@ func TestSettingsRefusedInItsRow(t *testing.T) {
 	rec = s.Do(t, "POST", drawer+"/settings?open=storage", url.Values{"fields": {"files volumes"}, "volumes": {"data:/data"}})
 	body := rec.Body.String()
 	_, storage, _ := strings.Cut(body, `id="tile-settings-storage"`)
-	storage, _, _ = strings.Cut(storage, "</details>")
+	head, rest, _ := strings.Cut(storage, "</summary>") // the row's own id is in its summary
+	rest, _, _ = strings.Cut(rest, `id="tile-settings-`)
+	storage = head + rest
 	_, run, _ := strings.Cut(body, `id="tile-settings-run"`)
 	run, _, _ = strings.Cut(run, "</details>")
-	for _, w := range []string{`data-acc="storage" open`, `role="alert">A tile with a volume runs one replica`, `<option value="data" selected>data</option>`, `name="mount_path" value="/data"`, "no mounts · no files"} {
+	for _, w := range []string{`data-acc="storage" open`, `role="alert">A tile with a volume runs one replica`, `<option value="v:data" selected>data</option>`, `name="mount_path" value="/data"`, "no mounts · no files"} {
 		if !strings.Contains(storage, w) {
 			t.Errorf("storage row lacks %q\n%s", w, storage)
 		}
@@ -361,7 +363,7 @@ func TestViewerDrawerReadOnly(t *testing.T) {
 		}
 	}
 	body := s.As(t, vs, "GET", drawer+"?tab=settings", nil).Body.String()
-	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "Tiles mount the env's volumes.", "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
+	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "A new volume is made in this env when you save.", "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("viewer settings lacks %q\n%s", w, body)
 		}
@@ -453,29 +455,27 @@ func TestCancelJobLookup(t *testing.T) {
 	}
 }
 
-// Storage's volume rows fold into the volumes lines; a volume the env does
-// not declare is refused on the field, the rows kept as typed, and the row
-// links to the env's Volumes to declare one.
+// Storage's mount rows fold into the volumes lines; a volume the env does
+// not declare is refused on the field, the rows kept as typed. A "new
+// volume" row creates the volume first.
 func TestStorageMounts(t *testing.T) {
 	s := webtest.New(t)
 	if _, err := s.Orch.DeclareVolume(context.Background(), service.VolumeScope{Kind: "env", ID: s.Tile.Env}, "uploads"); err != nil {
 		t.Fatal(err)
 	}
 	form := url.Values{
-		"fields":       {"files volumes"},
-		"mount_volume": {"uploads", "ghost", ""},
-		"mount_path":   {"/data", "/ghost", ""},
-		"mount_mode":   {"ro", "", ""},
-		"mount_other":  {""},
+		"fields":     {"files volumes"},
+		"mount_src":  {"v:uploads", "v:ghost", ""},
+		"mount_path": {"/data", "/ghost", ""},
+		"mount_mode": {"ro", "", ""},
 	}
 	rec := s.Do(t, "POST", drawer+"/settings?open=storage", form)
 	b := rec.Body.String()
 	for _, w := range []string{
 		"does not declare ghost",
-		`<option value="ghost" selected>ghost</option>`,
+		`<option value="v:ghost" selected>ghost</option>`,
 		`name="mount_path" value="/ghost"`,
 		`aria-invalid="true"`,
-		`?drawer=env:` + s.Tile.Env + `&amp;tab=settings&amp;open=volumes`,
 	} {
 		if !strings.Contains(b, w) {
 			t.Errorf("refused mounts lack %q\n%s", w, b)
@@ -484,50 +484,51 @@ func TestStorageMounts(t *testing.T) {
 	if rec.Code != 422 {
 		t.Errorf("undeclared = %d", rec.Code)
 	}
-	if n := strings.Count(b, `aria-invalid="true"`); n != 2 || strings.Index(b, `aria-invalid="true"`) < strings.Index(b, `aria-label="Volume 2"`) {
+	if n := strings.Count(b, `aria-invalid="true"`); n != 2 || strings.Index(b, `aria-invalid="true"`) < strings.Index(b, `aria-label="Source 2"`) {
 		t.Errorf("want only the ghost row marked, got %d marks", n)
 	}
-	// "/", a doubled path (any spelling) and a missing share: each refused
-	// on its own row, the line kept where it was typed
+	// "/", a doubled path (any spelling), a missing share and a half row:
+	// each refused on its own row, kept where it was typed
 	for _, c := range []struct {
-		vols, paths, other, says, marked string
+		srcs, paths, says, marked string
 	}{
-		{"uploads", "/", "", "not at / itself", `aria-label="Volume 1"`},
-		{"uploads uploads", "/data /data/", "", "Two mounts use /data.", `aria-label="Volume 2"`},
-		{"uploads", "/data", "host:/srv/x:/data", "Two mounts use /data.", `id="set-mount_other"`},
-		{"uploads", "/data", "share:nope/x:/s", "no share nope", `id="set-mount_other"`},
-		{"", "/data", "", "Pick a volume for /data.", `aria-label="Volume 1"`},
-		{"uploads", "data", "", "Start the path for uploads with /.", `aria-label="Volume 1"`},
+		{"v:uploads", "/", "not at / itself", `aria-label="Source 1"`},
+		{"v:uploads v:uploads", "/data /data/", "Two mounts use /data.", `aria-label="Source 2"`},
+		{"v:uploads s:nope", "/data /s", "no share nope", `aria-label="Source 2"`},
+		{"-", "/data", "Pick a volume for /data.", `aria-label="Source 1"`},
+		{"v:uploads", "data", "Start the path for uploads with /.", `aria-label="Source 1"`},
+		{"v:uploads", "-", "Add a path for uploads", `aria-label="Source 1"`},
 	} {
-		f := url.Values{"fields": {"files volumes"}, "mount_volume": strings.Fields(c.vols), "mount_path": strings.Fields(c.paths), "mount_other": {c.other}}
-		if c.vols == "" {
-			f["mount_volume"] = []string{""}
+		f := url.Values{"fields": {"files volumes"}, "mount_src": strings.Fields(c.srcs), "mount_path": strings.Fields(c.paths)}
+		for _, k := range []string{"mount_src", "mount_path"} {
+			for i, v := range f[k] {
+				if v == "-" {
+					f[k][i] = ""
+				}
+			}
 		}
 		f["mount_mode"] = make([]string, len(f["mount_path"]))
+		f["mount_sub"] = make([]string, len(f["mount_path"]))
+		f["mount_sub"][len(f["mount_sub"])-1] = "x"
 		rec := s.Do(t, "POST", drawer+"/settings?open=storage", f)
 		b := rec.Body.String()
 		at := strings.Index(b, c.marked)
 		mark := strings.Index(b, `aria-invalid="true"`)
-		if rec.Code != 422 || !strings.Contains(b, c.says) || mark < at || (c.other != "" && !strings.Contains(b, c.other+"</textarea>")) {
-			t.Errorf("%v %v %q = %d, want %q marked from %s\n%s", c.vols, c.paths, c.other, rec.Code, c.says, c.marked, b)
+		if rec.Code != 422 || !strings.Contains(b, c.says) || at < 0 || mark < at {
+			t.Errorf("%v %v = %d, want %q marked from %s\n%s", c.srcs, c.paths, rec.Code, c.says, c.marked, b)
 		}
-		if c.marked != `aria-label="Volume 1"` && strings.Contains(b[:at], `aria-invalid="true"`) {
-			t.Errorf("%v %v %q: a row before the bad one is marked", c.vols, c.paths, c.other)
+		if c.marked != `aria-label="Source 1"` && at > 0 && strings.Contains(b[:at], `aria-invalid="true"`) {
+			t.Errorf("%v %v: a row before the bad one is marked", c.srcs, c.paths)
 		}
 	}
-	// a row with no path stays a row, refused, never moved to the other mounts
-	half := url.Values{"fields": {"files volumes"}, "mount_volume": {"uploads"}, "mount_path": {""}, "mount_mode": {""}, "mount_other": {""}}
-	rec = s.Do(t, "POST", drawer+"/settings?open=storage", half)
-	if b := rec.Body.String(); rec.Code != 422 || !strings.Contains(b, `<option value="uploads" selected>uploads</option>`) || !strings.Contains(b, `></textarea><span class="field-error" id="error-volumes" data-has-error="true"`) {
-		t.Errorf("half row = %d\n%s", rec.Code, b)
-	}
-	form["mount_volume"], form["mount_path"], form["mount_mode"] = []string{"uploads", ""}, []string{"/data", ""}, []string{"ro", ""}
-	form["mount_other"] = []string{"host:/srv/x:/x"}
+	// a new volume is declared, then mounted next to a host path
+	form["mount_src"], form["mount_path"], form["mount_mode"] = []string{"v:uploads", "+", "h"}, []string{"/data", "/cache", "/x"}, []string{"ro", "", ""}
+	form["mount_new"], form["mount_host"], form["mount_sub"] = []string{"", "cache", ""}, []string{"", "", "/srv/x"}, []string{"", "", ""}
 	if rec := s.Do(t, "POST", drawer+"/settings?open=storage", form); rec.Code != 200 {
 		t.Fatalf("declared = %d\n%s", rec.Code, rec.Body)
 	}
 	ts, err := s.Orch.Tiles(context.Background(), s.Tile.Env)
-	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\nhost:/srv/x:/x" {
+	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\ncache:/cache\nhost:/srv/x:/x" {
 		t.Errorf("stored = %+v %v", ts, err)
 	}
 }
@@ -587,5 +588,34 @@ func TestAddDomainGateNeedsUserAndInherits(t *testing.T) {
 	rec := s.Do(t, "POST", drawer+"/domains?open=network", url.Values{"host": {"app.acme.dev"}, "port": {"80"}, "gate_pw": {"${{ params.gate.inherited }}"}})
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add a gate user") || strings.Contains(rec.Body.String(), "org-s3cret") {
 		t.Fatalf("a password with no user = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// The Variables rows edit a value in place and add one; a credential-like
+// name shows hidden; Raw shows the text; refs lists names for the popup.
+func TestEnvRows(t *testing.T) {
+	s := webtest.New(t)
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"GREETING=hi\nAPI_TOKEN=abc123"}})
+	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"var.GREETING": {"hello"}, "var.API_TOKEN": {"abc123"}, "new_name": {"URL"}, "new_value": {"${{ tile.api.url }}"}})
+	b := rec.Body.String()
+	for _, w := range []string{`value="hello"`, `name="var.API_TOKEN" value="abc123"`, "••••••", `aria-label="Delete URL"`, "reference"} {
+		if rec.Code != 200 || !strings.Contains(b, w) {
+			t.Fatalf("rows save lacks %q (%d)\n%s", w, rec.Code, b)
+		}
+	}
+	if strings.Contains(b, `name="env"`) {
+		t.Error("the rows form drew the raw text too")
+	}
+	rec = s.Do(t, "GET", drawer+"?tab=settings&open=variables&raw=1", nil)
+	if b = rec.Body.String(); !strings.Contains(b, `name="env"`) || !strings.Contains(b, "GREETING=hello") {
+		t.Errorf("raw = %d\n%s", rec.Code, b)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"new_name": {"9bad"}, "new_value": {"x"}})
+	if rec.Code != 422 {
+		t.Errorf("bad name = %d", rec.Code)
+	}
+	rec = s.Do(t, "GET", drawer+"/refs", nil)
+	if b = rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `data-ref="stackr.PROXY_IP"`) || !strings.Contains(b, `data-ref="self.url"`) {
+		t.Errorf("refs = %d\n%s", rec.Code, b)
 	}
 }

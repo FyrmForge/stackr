@@ -150,6 +150,7 @@ type TerminalView struct {
 }
 
 type DomainsView struct {
+	Refs    string            // where the ${{ popup loads from, for a domain
 	Rows    []DomainRow
 	Admin   bool              // raw Caddy snippets are an admin's
 	Managed []string          // the managed domains the tile may use: the add form's list
@@ -228,11 +229,16 @@ type EnvView struct {
 	Rows []EnvRow
 	Text string   // KEY=VALUE per line, for the editor
 	Kept []string // multi-line values the editor cannot hold; they stay as they are
+	Raw  bool     // the KEY=VALUE text instead of the rows
+	// Refs is where the ${{ popup loads the references from.
+	Refs string
 }
 
 type EnvRow struct {
 	Name, Value string
 	Ref         bool // the value holds a ${{ }} reference
+	Masked      bool // the name reads like a credential: the value shows hidden
+	Multi       bool // the value is on more than one line: shown, edited in the raw text
 }
 
 // AccessView is the slices a tile reaches: the entries its slice_access
@@ -285,6 +291,7 @@ type ImageView struct {
 // access, ingress and exits) sits in its row.
 type SettingsView struct {
 	Name, Kind string
+	Refs       string            // where the ${{ popup loads the references from
 	Vals       map[string]string // form key → stored value; a key the kind does not carry is absent
 	From       map[string]string // an empty limit: the rung it inherits from ("org")
 	Inherit    map[string]string // an empty limit: the value it inherits ("2 cores")
@@ -676,36 +683,68 @@ type VolumeRow struct {
 	OnDisk                  bool // stored on the node disk
 }
 
-// Mounts is the Storage row's volumes field: one row per volume line, as
-// stored or as typed into a refused save; Other the host: and share: lines,
-// OtherLines their lines in the volumes value. Declared are the volumes the
-// env offers; Declare links to its Settings. Managed: the stack file
-// declares them, so there is nothing to link to.
+// Mounts is the Storage row's mounts: one row per volumes line, as stored
+// or as typed into a refused save. Declared are the env's volumes and
+// Shares the org's shares a row's source picker offers; Host: the viewer
+// may pick a host path. Declare links to env Settings. Managed: the stack
+// file declares the volumes, so a new one cannot be made here.
 type Mounts struct {
-	Rows       []MountRow
-	Other      string
-	OtherLines []int
-	Declared   []string
-	Declare    string
-	Managed    bool
+	Rows     []MountRow
+	Declared []string
+	Shares   []string
+	Host     bool
+	Declare  string
+	Managed  bool
 }
 
-// MountRow is one volume line; Line is its line in the volumes value
-// (1-based), 0 for the blank row.
+// MountRow is one volumes line; Line is its line in the volumes value
+// (1-based), 0 for the blank row. Kind is "vol", "share" or "host" ("" for
+// the blank row, "new" for a volume the save creates first). Src is the
+// volume or share name; Sub the share subfolder, the host path or the new
+// volume's name.
 type MountRow struct {
-	Volume, Path string
-	RO           bool
-	Line         int
+	Kind, Src, Sub, Path string
+	RO                   bool
+	Line                 int
 }
 
-// options are the volumes a row's select offers: the declared ones, and
+// Pick is the source select's value for the row.
+func (r MountRow) Pick() string {
+	switch r.Kind {
+	case "vol":
+		return "v:" + r.Src
+	case "share":
+		return "s:" + r.Src
+	case "host":
+		return "h"
+	case "new":
+		return "+"
+	}
+	return ""
+}
+
+// Volumes are the volumes the row's picker offers: the declared ones, and
 // the row's own when the env does not declare it, so it stays as saved.
-func (m Mounts) options(cur string) []string {
-	if cur == "" || slices.Contains(m.Declared, cur) {
+func (m Mounts) Volumes(r MountRow) []string {
+	if r.Kind != "vol" || r.Src == "" || slices.Contains(m.Declared, r.Src) {
 		return m.Declared
 	}
-	return append(slices.Clone(m.Declared), cur)
+	return append(slices.Clone(m.Declared), r.Src)
 }
+
+// ShareNames is the same for shares.
+func (m Mounts) ShareNames(r MountRow) []string {
+	if r.Kind != "share" || r.Src == "" || slices.Contains(m.Shares, r.Src) {
+		return m.Shares
+	}
+	return append(slices.Clone(m.Shares), r.Src)
+}
+
+// HostOK says the row may pick a host path: an admin, or a row that has one.
+func (m Mounts) HostOK(r MountRow) bool { return m.Host || r.Kind == "host" }
+
+// NewOK says the picker offers "New volume": the env's volumes are ours to add.
+func (m Mounts) NewOK() bool { return !m.Managed }
 
 // lineErr is the refusal on one line of the volumes value ("volumes.2").
 // A refusal that names no line marks every line, as it is about them all.
@@ -723,27 +762,29 @@ func lineErr(ctx context.Context, line int) string {
 	return keptErr(ctx, "volumes")
 }
 
-// mountErr is the refusal on a row: the blank one stays clean.
-func mountErr(ctx context.Context, m MountRow) string { return lineErr(ctx, m.Line) }
-
-// otherErr is the refusal on any of the host and share lines.
-func (m Mounts) otherErr(ctx context.Context) string {
-	for _, l := range m.OtherLines {
-		if e := lineErr(ctx, l); e != "" {
-			return e
-		}
+func shareSub(m MountRow) string {
+	if m.Kind == "share" {
+		return m.Sub
 	}
 	return ""
 }
 
-// withBlank is the rows plus an empty one to add a volume with; a reader
-// gets none.
-func (m Mounts) withBlank(readOnly bool) []MountRow {
-	if readOnly {
-		return m.Rows
+func hostPath(m MountRow) string {
+	if m.Kind == "host" {
+		return m.Sub
 	}
-	return append(slices.Clone(m.Rows), MountRow{})
+	return ""
 }
+
+func newName(m MountRow) string {
+	if m.Kind == "new" {
+		return m.Sub
+	}
+	return ""
+}
+
+// mountErr is the refusal on a row: the blank one stays clean.
+func mountErr(ctx context.Context, m MountRow) string { return lineErr(ctx, m.Line) }
 
 // portHint is the Container port's: what it is, and the image's own port.
 func portHint(exposed string) string {

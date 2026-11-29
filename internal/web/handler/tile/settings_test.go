@@ -3,6 +3,7 @@ package tile
 import (
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -180,5 +181,34 @@ func TestHealthFormKey(t *testing.T) {
 		if got := formKey(in); got != want {
 			t.Errorf("formKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Mount rows post back as the stored line formats, and stored lines read
+// back as the rows that post them.
+func TestMountRowsRoundTrip(t *testing.T) {
+	stored := "data:/data\nshare:media/photos:/p:ro\nshare:media:/m\nhost:/srv/x:/x"
+	form := url.Values{}
+	for _, r := range mountRows(stored).Rows {
+		pick := map[string]string{"vol": "v:" + r.Src, "share": "s:" + r.Src, "host": "h"}[r.Kind]
+		form.Add("mount_src", pick)
+		form.Add("mount_sub", r.Sub)
+		form.Add("mount_host", r.Sub)
+		form.Add("mount_new", "")
+		form.Add("mount_path", r.Path)
+		mode := ""
+		if r.RO {
+			mode = "ro"
+		}
+		form.Add("mount_mode", mode)
+	}
+	joinMounts(form)
+	if got := form.Get("volumes"); got != stored {
+		t.Errorf("got %q want %q", got, stored)
+	}
+	form = url.Values{"mount_src": {"+", ""}, "mount_new": {"cache", ""}, "mount_path": {"/c", ""}}
+	joinMounts(form)
+	if got := form.Get("volumes"); got != "cache:/c" || !slices.Equal(newVolumes(form), []string{"cache"}) {
+		t.Errorf("new volume: %q %v", got, newVolumes(form))
 	}
 }

@@ -75,7 +75,7 @@ func TestEveryTabRenders(t *testing.T) {
 		"env": {
 			v,
 			Env(v, EnvView{Rows: []EnvRow{{Name: "A", Value: "1"}}, Text: "A=1"}),
-			[]string{`name="env"`, "A=1", `aria-label="Delete A"`, "Variables"},
+			[]string{`name="var.A"`, `aria-label="Value of A"`, `aria-label="Delete A"`, `name="new_name"`, "Raw"},
 		},
 		"settings": {
 			v,
