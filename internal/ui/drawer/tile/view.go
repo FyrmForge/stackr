@@ -150,6 +150,7 @@ type TerminalView struct {
 }
 
 type DomainsView struct {
+	Refs    string            // where the ${{ popup loads from, for a domain
 	Rows    []DomainRow
 	Admin   bool              // raw Caddy snippets are an admin's
 	Managed []string          // the managed domains the tile may use: the add form's list
@@ -228,11 +229,16 @@ type EnvView struct {
 	Rows []EnvRow
 	Text string   // KEY=VALUE per line, for the editor
 	Kept []string // multi-line values the editor cannot hold; they stay as they are
+	Raw  bool     // the KEY=VALUE text instead of the rows
+	// Refs is where the ${{ popup loads the references from.
+	Refs string
 }
 
 type EnvRow struct {
 	Name, Value string
 	Ref         bool // the value holds a ${{ }} reference
+	Masked      bool // the name reads like a credential: the value shows hidden
+	Multi       bool // the value is on more than one line: shown, edited in the raw text
 }
 
 // AccessView is the slices a tile reaches: the entries its slice_access
@@ -285,6 +291,7 @@ type ImageView struct {
 // access, ingress and exits) sits in its row.
 type SettingsView struct {
 	Name, Kind string
+	Refs       string            // where the ${{ popup loads the references from
 	Vals       map[string]string // form key → stored value; a key the kind does not carry is absent
 	From       map[string]string // an empty limit: the rung it inherits from ("org")
 	Inherit    map[string]string // an empty limit: the value it inherits ("2 cores")

@@ -590,3 +590,32 @@ func TestAddDomainGateNeedsUserAndInherits(t *testing.T) {
 		t.Fatalf("a password with no user = %d\n%s", rec.Code, rec.Body)
 	}
 }
+
+// The Variables rows edit a value in place and add one; a credential-like
+// name shows hidden; Raw shows the text; refs lists names for the popup.
+func TestEnvRows(t *testing.T) {
+	s := webtest.New(t)
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"GREETING=hi\nAPI_TOKEN=abc123"}})
+	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"var.GREETING": {"hello"}, "var.API_TOKEN": {"abc123"}, "new_name": {"URL"}, "new_value": {"${{ tile.api.url }}"}})
+	b := rec.Body.String()
+	for _, w := range []string{`value="hello"`, `name="var.API_TOKEN" value="abc123"`, "••••••", `aria-label="Delete URL"`, "reference"} {
+		if rec.Code != 200 || !strings.Contains(b, w) {
+			t.Fatalf("rows save lacks %q (%d)\n%s", w, rec.Code, b)
+		}
+	}
+	if strings.Contains(b, `name="env"`) {
+		t.Error("the rows form drew the raw text too")
+	}
+	rec = s.Do(t, "GET", drawer+"?tab=settings&open=variables&raw=1", nil)
+	if b = rec.Body.String(); !strings.Contains(b, `name="env"`) || !strings.Contains(b, "GREETING=hello") {
+		t.Errorf("raw = %d\n%s", rec.Code, b)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"new_name": {"9bad"}, "new_value": {"x"}})
+	if rec.Code != 422 {
+		t.Errorf("bad name = %d", rec.Code)
+	}
+	rec = s.Do(t, "GET", drawer+"/refs", nil)
+	if b = rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `data-ref="stackr.PROXY_IP"`) || !strings.Contains(b, `data-ref="self.url"`) {
+		t.Errorf("refs = %d\n%s", rec.Code, b)
+	}
+}
