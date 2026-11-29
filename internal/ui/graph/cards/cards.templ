@@ -231,7 +231,7 @@ templ line(tone, text string) {
 // mark is line with the dot of a phase: hollow while it waits, a spinner
 // while it runs.
 templ mark(tone, text string, hollow, spin bool) {
-	<span class={ "node-status flex items-center gap-2 text-xs", toneText(tone) }>
+	<span class={ "node-status flex min-w-0 items-center gap-2 text-xs", toneText(tone) }>
 		if spin {
 			<span class={ "h-3 w-3 rounded-full shrink-0 border-2 border-t-transparent animate-spin", toneBorder(tone) } aria-hidden="true"></span>
 		} else if hollow {
