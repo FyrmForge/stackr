@@ -1332,7 +1332,7 @@ func mark(tone, text string, hollow, spin bool) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var62 = []any{"node-status flex items-center gap-2 text-xs", toneText(tone)}
+			var templ_7745c5c3_Var62 = []any{"node-status flex min-w-0 items-center gap-2 text-xs", toneText(tone)}
 			templ_7745c5c3_Err = templ.RenderCSSItems(ctx, templ_7745c5c3_ElementWriter, templ_7745c5c3_Var62...)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err

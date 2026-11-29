@@ -132,3 +132,11 @@ func TestPortRows(t *testing.T) {
 		t.Errorf("rest: %+v", rest)
 	}
 }
+
+// Two src: lines (the old and the new hash) read as one approved row.
+func TestPortRowsOneSourceRow(t *testing.T) {
+	perms := []access.Perm{access.Parse("web src:aaa"), access.Parse("web src:bbb")}
+	if _, rest := PortRows(nil, perms); len(rest) != 1 {
+		t.Fatalf("rest = %+v", rest)
+	}
+}
