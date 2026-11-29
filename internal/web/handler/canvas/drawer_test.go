@@ -262,7 +262,7 @@ func TestCreateDialogs(t *testing.T) {
 		strings.Contains(body, "new-org") {
 		t.Error("the org canvas offers the wrong create buttons")
 	}
-	rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"blog"}})
+	rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"blog"}, "env": {"dev"}})
 	if rec.Header().Get("HX-Redirect") != "/acme/blog" {
 		t.Fatalf("create stack = %d %q %s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
 	}
@@ -271,7 +271,7 @@ func TestCreateDialogs(t *testing.T) {
 		t.Errorf("stacks = %d", len(sts))
 	}
 	if rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{
-		"name": {"blog"},
+		"name": {"blog"}, "env": {"dev"},
 	}); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="create-stack"`) {
 		t.Errorf("a taken name = %d %s", rec.Code, rec.Body)
 	}
@@ -496,5 +496,17 @@ func TestCreateStackGuided(t *testing.T) {
 		if x.Slug == "docs" {
 			t.Error("a refused dialog left the stack")
 		}
+	}
+}
+
+func TestCreateStackNeedsItsFirstStep(t *testing.T) {
+	s := webtest.New(t)
+	for _, f := range []url.Values{{"name": {"bare"}}, {"name": {"bare"}, "config": {"yes"}}} {
+		if rec := s.Do(t, "POST", "/acme/-/new-stack", f); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%v = %d", f, rec.Code)
+		}
+	}
+	if sts, _ := s.Orch.Stacks(context.Background(), s.Org); len(sts) != 1 {
+		t.Errorf("stacks = %d, a bare one was made", len(sts))
 	}
 }

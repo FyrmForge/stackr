@@ -307,7 +307,13 @@ type StackSetup struct {
 // bound, or the first env made from a branch. A refusal after the stack
 // exists removes it again, so the dialog can be sent once more as it was.
 func (o *Orchestrator) CreateStackSetup(ctx context.Context, by *Principal, orgID string, in StackSetup) (Stack, error) {
-	if !in.Config && in.Env != "" {
+	switch {
+	case !in.Config && strings.TrimSpace(in.Env) == "":
+		return Stack{}, errs.Invalidf("env", "Name the first environment.")
+	case in.Config && strings.TrimSpace(in.Repo) == "":
+		return Stack{}, errs.Invalidf("repo", "Pick the repo that holds the config.")
+	}
+	if !in.Config {
 		st, err := o.CreateStack(ctx, orgID, in.Name, "")
 		if err != nil {
 			return Stack{}, err

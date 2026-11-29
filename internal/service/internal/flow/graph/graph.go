@@ -1409,7 +1409,7 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	for _, l := range tile.Lines(t.Volumes) {
 		m, err := tile.ParseMount(strings.TrimSpace(l))
 		if err == nil && m.Kind == tile.MountShare {
-			n.Subs = append(n.Subs, Sub{ID: t.ID + ":share:" + m.Share + ":" + m.Path, Kind: KindShare, Name: m.Share, Detail: m.Path})
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":share:" + m.Share + ":" + m.Path, Kind: KindShare, Name: strings.TrimSuffix(m.Share+"/"+m.Sub, "/"), Detail: m.Path})
 		}
 		if err != nil || m.Kind != tile.MountVolume {
 			continue // host: and share: lines are no env volume
@@ -1428,9 +1428,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 		})
 	}
 	for _, l := range tile.Lines(t.PublishedPorts) {
-		if h, _, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
+		if h, cont, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
 			name := strconv.Itoa(h) + "/" + proto
-			n.Subs = append(n.Subs, Sub{ID: t.ID + ":port:" + name, Kind: KindPort, Name: name, Detail: "-> " + t.Slug})
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":port:" + name, Kind: KindPort, Name: name, Detail: "-> " + strconv.Itoa(cont)})
 		}
 	}
 	if t.Kind == tile.Operated {

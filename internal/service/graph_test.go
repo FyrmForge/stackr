@@ -130,7 +130,11 @@ func seedWorld(t *testing.T) world {
 		t.DependsOn = "worker"
 	})
 	worker := tileRow(w.shop, w.dev, "worker", "image", nil)
-	web := tileRow(w.shop, w.dev, "web", "image", func(t *store.Tile) { t.DependsOn = "api:healthy" })
+	web := tileRow(w.shop, w.dev, "web", "image", func(t *store.Tile) {
+		t.DependsOn = "api:healthy"
+		t.PublishedPorts = "8443:8080"
+		t.Volumes = "share:media/movies:/m"
+	})
 	pg := tileRow(w.shop, w.dev, "pg", "operated", nil)
 	for _, tl := range []store.Tile{api, worker, web, pg} {
 		must(e.Store.Tiles.Create(ctx, tl))
@@ -394,6 +398,13 @@ func TestCanvasEnv(t *testing.T) {
 	// no schedule yet: the detached card and the mounted sub-tile both say so
 	if !old.NoBackup || old.Orphan {
 		t.Errorf("old: NoBackup %v Orphan %v, want a live volume with no backup", old.NoBackup, old.Orphan)
+	}
+	var rows []string // a share row names its folder, a port row maps host to container
+	for _, sub := range ns[w.web].Subs {
+		rows = append(rows, sub.Kind+" "+sub.Name+" "+sub.Detail)
+	}
+	if got := strings.Join(rows, "|"); got != "share media/movies /m|port 8443/tcp -> 8080" {
+		t.Errorf("web sub rows = %q", got)
 	}
 	for _, sub := range ns[w.api].Subs {
 		if sub.Kind == "volume" && !sub.NoBackup {
