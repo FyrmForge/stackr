@@ -73,3 +73,14 @@ test("another form's typed edit is back after a request elsewhere redraws", () =
   handlers["htmx:afterSettle"]({ detail: { xhr } });
   assert.equal(a.value, "typed");
 });
+
+test("an invalid field in a closed row opens its details first", () => {
+  const bad = input("", "x");
+  bad.valid = false;
+  const row = { open: false, parentElement: null };
+  bad.closest = (s: string) => (s === "details" ? row : null);
+  const el = bar([form("f", [bad])]);
+  el.save();
+  assert.equal(row.open, true);
+  assert.equal(bad.reported, true);
+});

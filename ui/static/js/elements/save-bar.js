@@ -144,8 +144,11 @@ class SaveBar extends HTMLElement {
             .filter((f) => controls(f).some(changedCtl))
             .sort((a, b) => Number(a.hasAttribute("data-bar-last")) - Number(b.hasAttribute("data-bar-last")));
         const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
-        if (bad)
+        if (bad) {
+            for (let d = bad.closest("details"); d; d = d.parentElement?.closest("details") ?? null)
+                d.open = true;
             return void bad.reportValidity();
+        }
         this.queue = edited.map((f) => this.snap(f));
         this.next();
     }
