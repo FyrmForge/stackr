@@ -524,8 +524,13 @@ func TestStorageMounts(t *testing.T) {
 	// a new volume is declared, then mounted next to a host path
 	form["mount_src"], form["mount_path"], form["mount_mode"] = []string{"v:uploads", "+", "h"}, []string{"/data", "/cache", "/x"}, []string{"ro", "", ""}
 	form["mount_new"], form["mount_host"], form["mount_sub"] = []string{"", "cache", ""}, []string{"", "", "/srv/x"}, []string{"", "", ""}
-	if rec := s.Do(t, "POST", drawer+"/settings?open=storage", form); rec.Code != 200 {
+	rec = s.Do(t, "POST", drawer+"/settings?open=storage", form)
+	if rec.Code != 200 {
 		t.Fatalf("declared = %d\n%s", rec.Code, rec.Body)
+	}
+	// saved, the new volume row reads as the volume it became, not "+ New volume"
+	if b := rec.Body.String(); strings.Contains(b, `value="+" data-k="n" selected`) {
+		t.Errorf("a saved new-volume row still shows +")
 	}
 	ts, err := s.Orch.Tiles(context.Background(), s.Tile.Env)
 	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\ncache:/cache\nhost:/srv/x:/x" {

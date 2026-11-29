@@ -313,7 +313,8 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 		// a save just posted shows as typed: refused, it was not stored
 		f, _ := c.FormParams()
 		switch post := c.Request().Method == http.MethodPost; {
-		case post && f.Has("mount_path"):
+		// (a saved post was stored: it shows as stored, its new volume now a real one)
+		case post && f.Has("mount_path") && f.Get("volumes") != t.Volumes:
 			sv.Mounts = typedMounts(f)
 		case post && f.Has("volumes"):
 			sv.Mounts = mountRows(f.Get("volumes"))
