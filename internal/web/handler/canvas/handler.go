@@ -500,7 +500,10 @@ func (h *handler) subjectGone(ctx context.Context, l level) (stream.HTML, bool, 
 func Sig(v ui.View) string {
 	var parts []string
 	for _, n := range v.Nodes {
-		parts = append(parts, "n "+n.ID+" "+n.Name+" "+n.Detail+" "+n.Color+" "+strconv.FormatBool(n.Pending)+" "+n.FailHref+" "+n.NoteHref)
+		parts = append(parts, "n "+n.ID+" "+n.Name+" "+n.Detail+" "+n.Color+" "+strconv.FormatBool(n.Pending)+" "+n.FailHref+" "+n.NoteHref+" "+n.Facts)
+		for _, s := range n.Subs {
+			parts = append(parts, "s "+n.ID+" "+s.ID+" "+s.Name+" "+s.Status)
+		}
 	}
 	parts = append(parts, "empty "+v.Empty+" "+v.EmptyHref+" "+v.EmptyNote+" "+v.EmptyLink+" "+v.EmptyAt.String()+" "+strconv.Itoa(len(v.Create)))
 	for _, e := range v.Edges {

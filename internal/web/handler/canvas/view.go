@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/a-h/templ"
@@ -256,6 +257,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.NewVersion = n.NewVersion
 	cv.Footer = f
 	u.Subs = u.Subs[:0]
+	u.Facts = "nb=" + strconv.FormatBool(n.NoBackup)
 	for _, s := range n.Subs {
 		sv := cards.SubView{
 			ID:     s.ID,
@@ -276,6 +278,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		if url != "" && !cv.Ghost {
 			sv.Drawer, sv.Tab = url+"?tab="+tab, tab
 		}
+		u.Facts += " " + s.ID + "=" + strconv.FormatBool(s.NoBackup)
 		cv.Subs = append(cv.Subs, sv)
 		u.Subs = append(u.Subs, ui.Sub{
 			ID:     s.ID,
