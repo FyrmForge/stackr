@@ -102,6 +102,8 @@ class RefHint extends HTMLElement {
     };
     onSwap = () => {
         this.ready = true;
+        if (this.contains(document.activeElement))
+            this.offer();
         this.warn();
     };
     connectedCallback() {

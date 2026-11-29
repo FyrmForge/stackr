@@ -113,8 +113,10 @@ class RefHint extends HTMLElement {
     this.pick(li);
   };
 
+  // the list may land after "${{" was typed: offer it then
   private onSwap = (): void => {
     this.ready = true;
+    if (this.contains(document.activeElement)) this.offer();
     this.warn();
   };
 

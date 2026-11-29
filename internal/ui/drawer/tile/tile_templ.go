@@ -4485,7 +4485,7 @@ func mounts(v View, s SettingsView) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 336, "A new volume is made in this env when you save.")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 336, "Pick \"+ New volume\" to make one in this env.")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
