@@ -40,7 +40,7 @@ type movePanelJob struct {
 }
 
 // The warning the plan dialog shows for a move onto the disk.
-const panelDBWarning = "After this, the whole control plane depends on this one disk. If the disk is missing the panel does not start, and nothing alerts you while it is down. To bring the disk back without a reboot, run stackr-install disk-check on the node."
+const panelDBWarning = "The panel does not start while this disk is missing."
 
 // PanelDBPlan is what the move dialog shows before the confirm.
 type PanelDBPlan struct {
@@ -63,6 +63,7 @@ type PanelDBView struct {
 	Reason        string // why not, when it is not
 	OnDisk        bool
 	Moving        bool // a move is queued or running, or the journal says one is unfinished
+	Stuck         bool // the journal shows a move that is not running and did not finish
 	DiskID        string
 	OldCopy       bool      // an old copy waits for Remove old copy
 	OldCopyOnDisk bool      // it is on the node disk (after a move back), else on the system disk
@@ -122,8 +123,8 @@ func (o *Orchestrator) moveLanded(p movePanelJob) bool {
 		return false
 	}
 	// the panel booting is the new one: its journal is at starting-new or gating
-	// of this move, or already at the end
-	trial := jr.Phase == paneldb.PhaseStartingNew || jr.Phase == paneldb.PhaseGating
+	// of this move, passed, or already at the end
+	trial := jr.Phase == paneldb.PhaseStartingNew || jr.Phase == paneldb.PhaseGating || jr.Phase == paneldb.PhasePassed
 	if p.Back {
 		return jr.Direction == paneldb.DirBack && (trial || jr.Phase == paneldb.PhaseNone)
 	}
@@ -147,8 +148,10 @@ func (o *Orchestrator) PanelDBState(ctx context.Context, nodeID string) (PanelDB
 	}
 	v.Applicable, v.DiskID = true, d.ID
 	v.OnDisk = j.Phase == paneldb.PhaseMoved || j.Moved
-	v.Moving = o.movePanelLive(ctx) || (j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
-		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack))
+	live := o.movePanelLive(ctx)
+	v.Stuck = !live && !o.UpgradeHeld() && j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
+		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack)
+	v.Moving = live || v.Stuck
 	if j.OldCopy != "" && (j.Phase == paneldb.PhaseMoved || (j.Phase == paneldb.PhaseNone && j.Direction == paneldb.DirBack)) {
 		v.OldCopy = true
 		v.OldCopyOnDisk = j.Direction == paneldb.DirBack
@@ -246,7 +249,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	case j.Phase != paneldb.PhaseMoved && back && j.Phase == paneldb.PhaseNone:
 		p.Refusal = "The panel database is on the system disk."
 	case j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved:
-		p.Refusal = "A move is unfinished or was interrupted. Run stackr-install on this node: it reads move.journal and finishes or rolls back."
+		p.Refusal = "A move did not finish. Rerun the installer on the node to finish it."
 	case back && j.OldCopy != "" && fileExists(filepath.Join(paneldb.Swap(o.cfg.DataDir), j.OldCopy)):
 		p.Refusal = "Remove the old copy of the database on the system disk first."
 	case o.UpgradeUnderway(ctx):
@@ -268,7 +271,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	if back {
 		// a disk that is not there cannot be moved back from: nothing is changed
 		if _, _, err := o.dataDiskOf(ctx, nodeID); err != nil {
-			p.Refusal = "The disk is not there. Bring it back first (stackr-install disk-check on the node)."
+			p.Refusal = "The disk is not there. Bring it back first."
 			return p, nil
 		}
 	}
@@ -282,7 +285,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	case herr != nil:
 		return p, herr
 	case !db.ChattrOK:
-		p.Refusal = "The system disk's filesystem does not support chattr +i, which protects the empty folder under the mount."
+		p.Refusal = "The system disk's filesystem does not support this move."
 	}
 	if p.Refusal != "" {
 		return p, nil
@@ -296,7 +299,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	// the archive and the kept copy land on the system disk; the copy on the disk
 	p.Fits = panelMoveFits(back, p.Need, p.DiskFree, p.SystemFree)
 	if !p.Fits {
-		p.Refusal = fmt.Sprintf("Not enough room: the database is %s. The disk has %s free and the system disk %s.", gb(uint64(p.SizeBytes)), gb(p.DiskFree), gb(p.SystemFree))
+		p.Refusal = "Not enough room for the move."
 	}
 	return p, nil
 }

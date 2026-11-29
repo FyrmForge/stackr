@@ -79,7 +79,7 @@ type FooterView struct {
 	Up, Want                 int       // replica roll-up, drawn when Want > 1
 	LastRun                  string    // cron/function: "ok · ", "never run", "running · since ", LastAt follows
 	LastAt                   time.Time // the last run's start; zero = none
-	LastFmt                  string    // LastAt's layout: "15:04" while running, else "Jan 2 15:04"
+	LastFmt                  string    // LastAt's layout: "15:04" while running, else "02-01 15:04"
 	NextRun                  time.Time // cron: the next tick; zero = paused
 	Trigger                  string    // function: "manual" / "on deploy", where a cron's next run goes
 	Domain                   string    // exposure: the first domain

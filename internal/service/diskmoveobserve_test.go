@@ -446,3 +446,17 @@ func TestObserveStatusReportsTheNodeDiskWhenObserveIsOnIt(t *testing.T) {
 		t.Fatalf("node disk: %+v %v", s, err)
 	}
 }
+
+// The shown cap never goes above the disk.
+func TestPlanMoveObserveCapIsClampedToTheDisk(t *testing.T) {
+	ctx := context.Background()
+	r := newObserveRig(t)
+	f := ctlDiskFacts(10 << 30)
+	f.Disks[0].Total = 2 << 30
+	r.ctlFacts(t, f)
+	p, err := r.orch.PlanMoveObserve(ctx, adminP(), r.ctl(), false)
+	must(t, err)
+	if p.Cap != 2<<30 {
+		t.Errorf("cap = %d, want clamped to %d", p.Cap, uint64(2<<30))
+	}
+}

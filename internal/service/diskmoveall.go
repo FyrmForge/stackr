@@ -135,7 +135,7 @@ func (o *Orchestrator) MoveAllToDisk(ctx context.Context, by *Principal, nodeID 
 		return nil, errs.Conflictf("Volumes are already moving to the disk.")
 	}
 	if !p.Fits {
-		return nil, errs.Conflictf("The disk has %s free and the moves need %s (the data and a tenth over).", gb(p.Free), gb(uint64(p.Need)))
+		return nil, errs.Conflictf("The disk has %s free and the moves need %s.", gb(p.Free), gb(uint64(p.Need)))
 	}
 	if len(p.Groups) == 0 {
 		return nil, errs.Refusedf("Nothing to move.")

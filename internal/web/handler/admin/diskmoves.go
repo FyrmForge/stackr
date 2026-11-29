@@ -26,22 +26,25 @@ const (
 // (installed panel, a ready whole disk); a worker passes none of this.
 func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.DiskMoves {
 	obs := ui.DiskMoveRow{
-		Name: "Logs and metrics", Button: "Move logs and metrics onto this disk", Busy: obsBusy,
+		Name: "Logs and metrics", Button: "Move to disk", Busy: obsBusy,
 		Plan: base + "/disk/move-observe/plan", Dlg: observeDlg,
 	}
 	if obsOn {
-		obs.State, obs.Button, obs.Vals = "On this disk", "Move back to the system disk", `{"back":"1"}`
+		obs.State, obs.Button, obs.Vals = "On this disk", "Move back", `{"back":"1"}`
 	}
 	m := &ui.DiskMoves{Rows: []ui.DiskMoveRow{obs}}
 	if !pv.Applicable {
 		return m
 	}
 	db := ui.DiskMoveRow{
-		Name: "Panel database", Button: "Move the panel database onto this disk", Busy: pv.Moving,
+		Name: "Panel database", Button: "Move to disk", Busy: pv.Moving,
 		Plan: base + "/disk/move-paneldb/plan", Dlg: paneldbDlg,
 	}
 	if pv.OnDisk {
-		db.State, db.Button, db.Vals = "On this disk", "Move back to the system disk", `{"back":"1"}`
+		db.State, db.Button, db.Vals = "On this disk", "Move back", `{"back":"1"}`
+	}
+	if pv.Stuck {
+		db.State, db.Button = "Move did not finish.", "" // the owner reruns the installer
 	}
 	if pv.OldCopy {
 		db.Old, db.Remove = "Old copy", base+"/disk/move-paneldb/remove-old"

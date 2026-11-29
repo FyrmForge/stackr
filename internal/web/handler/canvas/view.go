@@ -251,7 +251,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	case r != nil && r.Status == "running":
 		f.LastRun, f.LastAt, f.LastFmt = "running · since ", r.CreatedAt, "15:04"
 	case r != nil:
-		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "Jan 2 15:04"
+		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "02-01 15:04"
 	case n.Kind == "cron" || n.Kind == "function":
 		f.LastRun = "never run"
 	}

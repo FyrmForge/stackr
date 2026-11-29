@@ -11,12 +11,12 @@ const dbWarning = "After this, the whole control plane depends on this one disk.
 // the old copy with its confirmed Remove, and no box inside the card.
 func TestMovesRows(t *testing.T) {
 	out := render3(t, NodeDisk{State: "ready", Moves: &DiskMoves{Rows: []DiskMoveRow{
-		{Name: "Logs and metrics", Button: "Move logs and metrics onto this disk", Plan: "/o/plan", Dlg: "observe-dlg"},
-		{Name: "Panel database", State: "On this disk", Button: "Move back to the system disk", Plan: "/p/plan", Vals: `{"back":"1"}`, Dlg: "paneldb-dlg",
+		{Name: "Logs and metrics", Button: "Move to disk", Plan: "/o/plan", Dlg: "observe-dlg"},
+		{Name: "Panel database", State: "On this disk", Button: "Move back", Plan: "/p/plan", Vals: `{"back":"1"}`, Dlg: "paneldb-dlg",
 			Old: "Old copy, taken 26-11", Remove: "/p/rm", OldHint: "Deletes it."},
 	}}})
-	wants(t, "rows", out, ">Move logs and metrics onto this disk</button>", `hx-post="/o/plan"`, `hx-target="#observe-dlg"`,
-		">Move back to the system disk</button>", ">On this disk</span>", "Old copy, taken 26-11", ">Remove old copy</button>", `hx-post="/p/rm"`, `id="paneldb-dlg"`)
+	wants(t, "rows", out, ">Move to disk</button>", `hx-post="/o/plan"`, `hx-target="#observe-dlg"`,
+		">Move back</button>", ">On this disk</span>", "Old copy, taken 26-11", ">Remove old copy</button>", `hx-post="/p/rm"`, `id="paneldb-dlg"`)
 	noPanel(t, "rows", out)
 
 	busy := render3(t, NodeDisk{State: "ready", Moves: &DiskMoves{Rows: []DiskMoveRow{{Name: "Panel database", Button: "Move the panel database onto this disk", Plan: "/p/plan", Busy: true, Dlg: "paneldb-dlg"}}}})

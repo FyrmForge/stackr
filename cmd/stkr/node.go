@@ -833,7 +833,7 @@ func (a *app) adminAudit() *cobra.Command {
 			}
 			for _, r := range rows {
 				m := asMap(r)
-				m["time"] = a.stamp(cell(m["at"]), "Jan 02 15:04:05")
+				m["time"] = a.stamp(cell(m["at"]), "02-01 15:04:05")
 			}
 			return a.show(rows, "time", "actor", "action", "target", "outcome")
 		})
