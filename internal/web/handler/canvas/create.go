@@ -31,7 +31,7 @@ var creates = map[string][]struct {
 		{"connector", "+ Create connector", "connector.write"},
 	},
 	service.CanvasStack: {{"env", "+ Create environment", "env.write"}},
-	service.CanvasEnv:   {{"tile", "+ Create", "tile.write"}}, // the env package serves it
+	service.CanvasEnv:   {{"tile", "+ Create", "tile.write"}, {"volume", "+ Create volume", "tile.write"}}, // the env package serves the tile dialog; the volume form is the env drawer's Settings
 }
 
 func createButtons(c echo.Context, l level) []ui.Create {
@@ -53,6 +53,10 @@ func createButtons(c echo.Context, l level) []ui.Create {
 		// writer, who has no such tab, the git kinds' add dialog
 		if cr.kind == "connector" && authz.Can(p.Access, "dns.manage", r) == nil {
 			out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/drawer?tab=connectors&add=1"})
+			continue
+		}
+		if cr.kind == "volume" {
+			out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/drawer?tab=settings&open=volumes"})
 			continue
 		}
 		out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/new-" + cr.kind})

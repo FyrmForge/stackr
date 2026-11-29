@@ -119,3 +119,15 @@ func TestCapNeedsWriteAccess(t *testing.T) {
 		t.Errorf("anonymous Apply saved %v", *got)
 	}
 }
+
+// The Overview's Mount form lists the env's tiles and the POST adds the line.
+func TestMountFromVolumeDrawer(t *testing.T) {
+	s, root, base, vid := capSite(t)
+	hasAll(t, "form", s.As(t, root, "GET", base, nil).Body.String(), `hx-post="`+base+`/mount"`, "Read only")
+	s.As(t, root, "POST", base+"/mount", url.Values{"tile": {s.Tile.ID}, "path": {"/mnt/data"}, "mode": {"ro"}})
+	ts, err := s.Orch.Tiles(t.Context(), s.Tile.Env)
+	mustf(t, err)
+	if len(ts) == 0 || !strings.Contains(ts[0].Volumes, "pgdata:/mnt/data:ro") {
+		t.Errorf("tiles = %+v (volume %s)", ts, vid)
+	}
+}
