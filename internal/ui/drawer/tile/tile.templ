@@ -503,7 +503,8 @@ templ Env(v View, e EnvView) {
 					<div class="grid gap-3 sm:grid-cols-2" data-field>
 						<div>
 							<label class="label" for="env-new-name">Name</label>
-							<input id="env-new-name" name="new_name" value={ c.Kept(ctx, "new_name", "") } placeholder="API_URL" autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
+							<input id="env-new-name" name="new_name" value={ c.Kept(ctx, "new_name", "") } placeholder="API_URL" autocomplete="off" spellcheck="false" class="input font-mono text-sm" { c.Invalid("new_name", c.KeptErr(ctx, "new_name", ""))... }/>
+							@c.FieldError("new_name", c.KeptErr(ctx, "new_name", ""))
 						</div>
 						<div>
 							<label class="label" for="env-new-value">Value</label>
@@ -542,6 +543,7 @@ templ envValue(r EnvRow) {
 // with Edit, the body the value field. The name never changes.
 templ envEdit(e EnvView, r EnvRow) {
 	<details class="group/row flex-1 min-w-0" open?={ c.Kept(ctx, "var."+r.Name, r.Value) != r.Value }>
+		<input type="hidden" name={ "orig." + r.Name } value={ r.Value }/>
 		<summary class="flex cursor-pointer list-none items-start gap-3 select-none">
 			@envValue(r)
 			<span class="shrink-0 text-xs text-rw-faint group-open/row:hidden">Edit</span>

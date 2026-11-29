@@ -619,3 +619,25 @@ func TestEnvRows(t *testing.T) {
 		t.Errorf("refs = %d\n%s", rec.Code, b)
 	}
 }
+
+// A stale drawer writes back only the rows it changed, a new name that
+// exists is refused, and × keeps the other typed edits.
+func TestEnvRowsStaleDupAndDrop(t *testing.T) {
+	s := webtest.New(t)
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"A=1\nB=2\nC=3"}})
+	// the drawer drew A=1 B=2; another save has since made A=9
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"A=9\nB=2\nC=3"}})
+	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{
+		"var.A": {"1"}, "orig.A": {"1"}, "var.B": {"20"}, "orig.B": {"2"}})
+	if b := rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `name="var.A" value="9"`) || !strings.Contains(b, `name="var.B" value="20"`) {
+		t.Fatalf("stale save = %d\n%s", rec.Code, b)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"new_name": {"A"}, "new_value": {"x"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("duplicate new_name = %d", rec.Code)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"drop": {"C"}, "var.B": {"21"}, "orig.B": {"20"}})
+	if b := rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `name="var.B" value="21"`) || strings.Contains(b, `name="var.C"`) {
+		t.Fatalf("drop = %d\n%s", rec.Code, b)
+	}
+}

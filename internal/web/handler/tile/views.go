@@ -181,7 +181,9 @@ func rowLines(blob string, form url.Values) string {
 			continue
 		}
 		v := m[k]
-		if form.Has("var." + k) {
+		// only a row changed since the form was drawn (its orig. twin): a
+		// stale drawer never writes back what someone else has since changed
+		if form.Has("var."+k) && (!form.Has("orig."+k) || form.Get("var."+k) != form.Get("orig."+k)) {
 			v = form.Get("var." + k)
 		}
 		ls = append(ls, k+"="+v)
@@ -190,6 +192,16 @@ func rowLines(blob string, form url.Values) string {
 		ls = append(ls, n+"="+v)
 	}
 	return strings.Join(ls, "\n")
+}
+
+// newDup refuses a new_name the tile already has: the pair would overwrite
+// that variable without saying so.
+func newDup(blob string, form url.Values) error {
+	n := strings.TrimSpace(form.Get("new_name"))
+	if _, ok := envMap(blob)[n]; ok && n != "" {
+		return errs.Invalidf("new_name", "%s already exists. Edit its row instead.", n)
+	}
+	return nil
 }
 
 // envMap reads a tile's JSON map column; Validate keeps it a map of

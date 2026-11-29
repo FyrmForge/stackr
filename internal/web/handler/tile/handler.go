@@ -756,15 +756,18 @@ func (h *handler) SetEnv(c echo.Context) error {
 	}
 	drop := form.Get("drop")
 	return h.update(c, "settings", func(t *service.Tile) error {
-		if drop != "" {
-			t.EnvJSON = without(t.EnvJSON, drop)
-			return nil
-		}
+		// the typed rows first, then the drop: its × never loses the other edits
 		text := form.Get("env")
 		if !form.Has("env") {
+			if err := newDup(t.EnvJSON, form); err != nil {
+				return err
+			}
 			text = rowLines(t.EnvJSON, form)
 		}
 		blob, err := withLines("env", t.EnvJSON, text)
+		if drop != "" {
+			blob = without(blob, drop)
+		}
 		t.EnvJSON = blob
 		return err
 	})
