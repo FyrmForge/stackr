@@ -282,7 +282,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	case herr != nil:
 		return p, herr
 	case !db.ChattrOK:
-		p.Refusal = "This disk's filesystem cannot hold the panel database."
+		p.Refusal = "The system disk's filesystem does not support this move."
 	}
 	if p.Refusal != "" {
 		return p, nil
@@ -296,7 +296,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	// the archive and the kept copy land on the system disk; the copy on the disk
 	p.Fits = panelMoveFits(back, p.Need, p.DiskFree, p.SystemFree)
 	if !p.Fits {
-		p.Refusal = "Not enough room on the disk."
+		p.Refusal = "Not enough room for the move."
 	}
 	return p, nil
 }
