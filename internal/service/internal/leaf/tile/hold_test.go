@@ -176,3 +176,40 @@ func TestStartContainerHoldsPinned(t *testing.T) {
 		t.Fatalf("events %v", events)
 	}
 }
+
+// A tile with no internet keeps the drop of the addresses its containers were
+// made with while they are not running (Docker may start one by itself); the
+// VIP goes only when nothing is left to close. A tile with internet is as before.
+func TestRouteKeepsPinnedAddressesOfStoppedReplicas(t *testing.T) {
+	l, fake, v, base := setup(t)
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	fake.Containers = []docker.Container{
+		{ID: "pause", State: "running", Nets: map[string]string{"n": "10.0.0.2"}, Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "pause"}},
+		{ID: "r1", State: "exited", Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"}},
+	}
+	fake.Details = map[string]docker.Detail{
+		"pause": {Running: true, Networks: map[string]string{"n": "10.0.0.2"}},
+		"r1":    {Pinned: map[string]string{"n": "10.0.0.250", "shared": "10.9.0.250"}},
+	}
+	want := []string{"10.0.0.250", "10.9.0.250"}
+	must(t, l.Route(ctx, tl, "n", nil, true))
+	if r, ok := v.set["10.0.0.2"]; !ok || len(r) != 0 || !slices.Equal(v.closed["10.0.0.2"], want) {
+		t.Fatalf("Route: replicas %v closed %v", v.set, v.closed)
+	}
+	delete(v.set, "10.0.0.2")
+	must(t, l.RouteFrom(ctx, tl, "n", nil, true, fake.Containers))
+	if _, ok := v.set["10.0.0.2"]; !ok || !slices.Equal(v.closed["10.0.0.2"], want) {
+		t.Fatalf("RouteFrom: %v %v", v.set, v.closed)
+	}
+	// open tile: no replicas, no VIP
+	must(t, l.RouteFrom(ctx, tl, "n", nil, false, fake.Containers))
+	if _, ok := v.set["10.0.0.2"]; ok {
+		t.Fatalf("an open tile kept its VIP: %v", v.set)
+	}
+	// the container is removed: nothing left to close
+	must(t, l.RouteFrom(ctx, tl, "n", nil, true, fake.Containers[:1]))
+	if _, ok := v.set["10.0.0.2"]; ok {
+		t.Fatalf("removed container still closed: %v", v.set)
+	}
+}

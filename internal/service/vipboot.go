@@ -239,7 +239,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	}
 	// A tile with no replicas called Remove: partial or not, its VIP goes.
 	for v, e := range all {
-		if len(e.Replicas) == 0 {
+		if len(e.Replicas) == 0 && len(e.Close) == 0 { // no replica, and none to keep closed
 			drop = append(drop, v)
 			delete(all, v)
 		}

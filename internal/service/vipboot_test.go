@@ -1010,3 +1010,34 @@ func TestHoldSurvivesSweepWithinTTL(t *testing.T) {
 		t.Fatalf("an expired hold stayed:\n%s", lastScript(r))
 	}
 }
+
+// The minute rebuild keeps the drop of a none tile's container that is not
+// running, so one Docker restarts itself never runs open; removing it clears the drop.
+func TestRebuildKeepsDropOfStoppedNoneContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Containers[1].State = "exited"
+	r.fake.Containers[1].Nets = nil
+	r.fake.Details["ra"] = docker.Detail{Pinned: map[string]string{"n": "10.0.0.250"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.250/32 -j DROP") {
+		t.Fatalf("no drop for the stopped container:\n%s", lastScript(r))
+	}
+	a.Internet = "open"
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	if strings.Contains(lastScript(r), "10.0.0.250") {
+		t.Fatalf("an open tile's stopped container is closed:\n%s", lastScript(r))
+	}
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Containers = slices.DeleteFunc(r.fake.Containers, func(c docker.Container) bool { return c.ID == "ra" })
+	must(t, r.orch.rebuildVIPs(ctx))
+	if strings.Contains(lastScript(r), "10.0.0.250") {
+		t.Fatalf("the drop outlived the container:\n%s", lastScript(r))
+	}
+}

@@ -490,9 +490,11 @@ func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []st
 			if noInternet {
 				closed = append(closed, addrsOf(d.Networks)...)
 			}
+		} else if noInternet {
+			closed = append(closed, addrsOf(d.Pinned)...) // Docker may start it again by itself
 		}
 	}
-	if len(ips) == 0 {
+	if len(ips) == 0 && len(closed) == 0 {
 		return l.vip.Remove(ctx, ip)
 	}
 	return l.vip.Set(ctx, ip, ips, lan, closed)
@@ -516,6 +518,13 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 				if noInternet {
 					closed = append(closed, addrsOf(c.Nets)...)
 				}
+			} else if noInternet {
+				// Not up (exited, restarting, created): Docker may start it by
+				// itself, so the addresses it was made with stay dropped.
+				// The one Docker call here, for tiles with no internet only.
+				if d, err := l.docker.Inspect(ctx, c.ID); err == nil {
+					closed = append(closed, addrsOf(d.Pinned)...)
+				}
 			}
 		}
 	}
@@ -523,7 +532,7 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 		return fmt.Errorf("%s: the pause container has no address on %s", t.Slug, network)
 	}
 	slices.Sort(ips)
-	if len(ips) == 0 {
+	if len(ips) == 0 && len(closed) == 0 {
 		return l.vip.Remove(ctx, v)
 	}
 	return l.vip.Set(ctx, v, ips, lan, closed)
