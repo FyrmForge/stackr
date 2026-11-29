@@ -734,3 +734,22 @@ func TestCreateTileGuided(t *testing.T) {
 		t.Errorf("bad port = %d\n%s", rec.Code, rec.Body)
 	}
 }
+
+// Enter on a step before the review, and Next, redraw the dialog: nothing
+// is created and nothing typed rides in a URL.
+func TestCreateTileStepsDoNotCreate(t *testing.T) {
+	s := webtest.New(t)
+	for _, f := range []url.Values{
+		{"what": {"database"}, "name": {"pg1"}, "step": {"1"}},
+		{"what": {"database"}, "name": {"pg1"}, "step": {"2"}, "to": {"3"}},
+	} {
+		rec := s.Do(t, "POST", "/acme/shop/dev/-/new-tile", f)
+		if rec.Code != 200 || rec.Header().Get("HX-Redirect") != "" || !strings.Contains(rec.Body.String(), `id="create-tile"`) {
+			t.Fatalf("step %v = %d %q", f, rec.Code, rec.Header().Get("HX-Redirect"))
+		}
+	}
+	rec := s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{"what": {"database"}, "name": {"pg1"}, "step": {"3"}})
+	if rec.Header().Get("HX-Redirect") == "" {
+		t.Fatalf("the review's post did not create: %d", rec.Code)
+	}
+}

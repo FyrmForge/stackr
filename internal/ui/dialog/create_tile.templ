@@ -12,13 +12,13 @@ import (
 // from (an image or a repo) and what it runs as (always on, on a schedule,
 // once or on demand), then the optional basics, then a review that makes it
 // and, with Deploy now, runs it. Each step is the server's: Next and Back
-// re-GET the form on another Step with every typed value kept, the other
+// POST the form (typed values stay out of the URL) on another Step with every typed value kept, the other
 // steps' fields riding as hidden inputs. A refusal re-renders it (422) on the
 // step holding the field. ponytail: the repo pick is a URL field (a private
 // repo goes through the connector for its host); no verb lists a
 // connector's repos yet.
 type CreateTileView struct {
-	Action     string // POST, and the GET that steps
+	Action     string // POST: the create, and a step (to=) that redraws without creating
 	What       string // app | database | slice
 	From       string // app: image | repo
 	Runs       string // app: service | cron | function
@@ -89,6 +89,9 @@ func (v CreateTileView) at() int {
 	}
 	return n
 }
+
+// Final is true for the review's step number: only a post from there creates.
+func (v CreateTileView) Final(step int) bool { return step >= v.last() }
 
 func (v CreateTileView) prev() string { return strconv.Itoa(max(v.at()-1, 1)) }
 func (v CreateTileView) next() string { return strconv.Itoa(min(v.at()+1, v.last())) }
@@ -179,9 +182,9 @@ templ hid(name, val string) {
 	<input type="hidden" name={ name } value={ val }/>
 }
 
-// pick is a radio group that re-GETs the form on its own step.
+// pick is a radio group that re-POSTs the form on its own step.
 templ pick(v CreateTileView, legend, name, cur string, opts []Option) {
-	<fieldset class="space-y-2 text-sm" hx-get={ v.Action } hx-trigger="change" hx-include="#create-tile" hx-vals={ `{"step":"` + strconv.Itoa(v.at()) + `"}` } hx-target="#create-tile" hx-swap="outerHTML">
+	<fieldset class="space-y-2 text-sm" hx-post={ v.Action } hx-trigger="change" hx-vals={ `{"to":"` + strconv.Itoa(v.at()) + `"}` } hx-target="#create-tile" hx-swap="outerHTML">
 		<legend class="label">{ legend }</legend>
 		for _, o := range opts {
 			<label class="flex items-center gap-2"><input type="radio" name={ name } value={ o.Value } checked?={ o.Value == cur }/> { o.Label }</label>
@@ -196,12 +199,12 @@ var runss = []Option{{Value: "service", Label: "Always on"}, {Value: "cron", Lab
 templ stepNav(v CreateTileView, foot templ.Component) {
 	<div class="modal-foot">
 		if v.at() > 1 {
-			<button type="button" class="btn btn-ghost btn-sm mr-auto" hx-get={ v.Action } hx-include="#create-tile" hx-vals={ `{"step":"` + v.prev() + `"}` } hx-target="#create-tile" hx-swap="outerHTML">Back</button>
+			<button type="button" class="btn btn-ghost btn-sm mr-auto" hx-post={ v.Action } hx-vals={ `{"to":"` + v.prev() + `"}` } hx-target="#create-tile" hx-swap="outerHTML">Back</button>
 		}
 		if foot != nil {
 			@foot
 		} else {
-			<button type="button" class="btn btn-primary btn-sm" hx-get={ v.Action } hx-include="#create-tile" hx-vals={ `{"step":"` + v.next() + `"}` } hx-target="#create-tile" hx-swap="outerHTML">Next</button>
+			<button type="button" class="btn btn-primary btn-sm" hx-post={ v.Action } hx-vals={ `{"to":"` + v.next() + `"}` } hx-target="#create-tile" hx-swap="outerHTML">Next</button>
 		}
 	</div>
 }
@@ -216,6 +219,8 @@ templ reviewFoot(v CreateTileView) {
 templ CreateTile(v CreateTileView) {
 	@Wizard("New tile") {
 		<form id="create-tile" hx-post={ v.Action } hx-target="#create-tile" hx-swap="outerHTML" hx-encoding="multipart/form-data" novalidate>
+			// the step shown: Enter on a step before the review moves on, never creates
+			@hid("step", strconv.Itoa(v.at()))
 			// the steps not shown keep their answers
 			if v.at() != 1 {
 				@hid("what", v.What)
@@ -332,7 +337,7 @@ templ databaseSource(v CreateTileView) {
 	<p class="text-xs text-rw-faint" data-hint>stackr runs it, you own it: backups and upgrades are yours to schedule.</p>
 	<div>
 		<label for="engine" class="label">Engine</label>
-		<select id="engine" name="engine" class="input" hx-get={ v.Action } hx-trigger="change" hx-include="#create-tile" hx-vals={ `{"step":"2"}` } hx-target="#create-tile" hx-swap="outerHTML" { c.Invalid("engine", v.Errors["engine"])... }>
+		<select id="engine" name="engine" class="input" hx-post={ v.Action } hx-trigger="change" hx-vals={ `{"to":"2"}` } hx-target="#create-tile" hx-swap="outerHTML" { c.Invalid("engine", v.Errors["engine"])... }>
 			<option value="postgres" selected?={ v.Engine != "s3" }>postgres</option>
 			<option value="s3" selected?={ v.Engine == "s3" }>s3</option>
 		</select>

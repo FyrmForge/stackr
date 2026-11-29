@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -248,6 +249,11 @@ func (h *handler) CreateTile(c echo.Context) error {
 		return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateTile(v))
 	}
 	v, s := createView(c), scope(c)
+	// a step (Next, Back, a pick, Enter before the review) redraws and creates nothing
+	if to, step := c.FormValue("to"), c.FormValue("step"); to != "" || (step != "" && !v.Final(atoiOr(step, 1))) {
+		v.Step = atoiOr(to, atoiOr(step, 1)+1)
+		return respond.HTML(c, http.StatusOK, dialog.CreateTile(v))
+	}
 	kind := service.TileKindFor(v.What, v.From, v.Runs)
 	t := service.Tile{
 		StackID:       s.Stack.ID,
@@ -326,11 +332,23 @@ func (h *handler) CreateTile(c echo.Context) error {
 		tab = slice.Tabs[0]
 	}
 	if err := h.orch.FinishTile(c.Request().Context(), t, basics); err != nil { // the tile exists: say what did not follow
-		msg, _ := render.Refused(err)
-		hamrmw.SetFlash(c, "Created "+t.Name+", but "+strings.ToLower(strings.TrimRight(msg, "."))+".", hamrmw.FlashInfo)
+		said := "Created " + t.Name + ", but the domain or first deploy did not go through."
+		if msg, ok := render.Refused(err); ok {
+			said = "Created " + t.Name + ", but " + strings.ToLower(strings.TrimRight(msg, ".")) + "."
+		} else {
+			slog.WarnContext(c.Request().Context(), "finish tile", "tile", t.ID, "err", err)
+		}
+		hamrmw.SetFlash(c, said, hamrmw.FlashInfo)
 	}
 	c.Response().Header().Set("HX-Redirect", render.EnvURL(c)+"?drawer="+t.ID+"&tab="+tab)
 	return c.NoContent(http.StatusOK)
+}
+
+func atoiOr(s string, d int) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return d
 }
 
 // createFromDump is an operated tile seeded from the uploaded dump; the
