@@ -23,7 +23,7 @@ func TestDiskMovesFollowTheState(t *testing.T) {
 	pv.OnDisk, pv.OldCopy, pv.OldCopyAt = true, true, time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
 	m = diskMoves("/n", true, true, pv)
 	o, d := m.Rows[0], m.Rows[1]
-	if o.State != "On this disk" || o.Button != "Move back" || !o.Busy || o.Vals != `{"back":"1"}` {
+	if o.State != "Moving back" || o.Button != "Move back" || !o.Busy || o.Vals != `{"back":"1"}` {
 		t.Errorf("observe on disk: %+v", o)
 	}
 	if m = diskMoves("/n", false, false, service.PanelDBView{Applicable: true, Moving: true, Stuck: true}); m.Rows[1].State != "Move did not finish." || m.Rows[1].Button != "" {
@@ -31,5 +31,13 @@ func TestDiskMovesFollowTheState(t *testing.T) {
 	}
 	if d.State != "On this disk" || d.Old != "Old copy, taken 26-11" || d.Remove != "/n/disk/move-paneldb/remove-old" || d.Busy {
 		t.Errorf("panel on disk: %+v", d)
+	}
+}
+
+// A running move says so on its row, in both directions.
+func TestDiskMovesSayMoving(t *testing.T) {
+	m := diskMoves("/n", false, true, service.PanelDBView{Applicable: true, Moving: true})
+	if m.Rows[0].State != "Moving to this disk" || !m.Rows[0].Busy || m.Rows[1].State != "Moving" || !m.Rows[1].Busy {
+		t.Errorf("moving: %+v", m.Rows)
 	}
 }
