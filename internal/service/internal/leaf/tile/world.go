@@ -109,7 +109,7 @@ func (l *Leaf) StartRole(ctx context.Context, t store.Tile, role string, spec do
 	}
 	spec = replica(t, spec)
 	spec.Labels[LabelRole] = role
-	id, err := l.docker.Run(ctx, spec)
+	id, err := l.held(ctx, t, spec, func(s docker.ContainerSpec) (string, error) { return l.docker.Run(ctx, s) })
 	if err != nil {
 		return "", err
 	}
@@ -127,7 +127,9 @@ func (l *Leaf) CreateReplica(ctx context.Context, t store.Tile, spec docker.Cont
 	if err != nil {
 		return "", err
 	}
-	return l.docker.Create(ctx, replica(t, spec))
+	return l.held(ctx, t, spec, func(s docker.ContainerSpec) (string, error) {
+		return l.docker.Create(ctx, replica(t, s))
+	})
 }
 
 // Launch starts a replica CreateReplica made and gates it; one that fails to start
@@ -142,6 +144,7 @@ func (l *Leaf) Launch(ctx context.Context, t store.Tile, id string, log io.Write
 		return err
 	}
 	if err := l.docker.Start(ctx, id); err != nil {
+		_ = l.early(context.WithoutCancel(ctx), t, id, false) // before the removal: it reads the name
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
@@ -246,7 +249,7 @@ func (l *Leaf) RunOnce(
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
-	id, err := l.docker.Run(ctx, spec)
+	id, err := l.held(ctx, t, spec, func(s docker.ContainerSpec) (string, error) { return l.docker.Run(ctx, s) })
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
@@ -487,9 +490,11 @@ func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []st
 			if noInternet {
 				closed = append(closed, addrsOf(d.Networks)...)
 			}
+		} else if noInternet {
+			closed = append(closed, addrsOf(d.Pinned)...) // Docker may start it again by itself
 		}
 	}
-	if len(ips) == 0 {
+	if len(ips) == 0 && len(closed) == 0 {
 		return l.vip.Remove(ctx, ip)
 	}
 	return l.vip.Set(ctx, ip, ips, lan, closed)
@@ -513,6 +518,13 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 				if noInternet {
 					closed = append(closed, addrsOf(c.Nets)...)
 				}
+			} else if noInternet {
+				// Not up (exited, restarting, created): Docker may start it by
+				// itself, so the addresses it was made with stay dropped.
+				// The one Docker call here, for tiles with no internet only.
+				if d, err := l.docker.Inspect(ctx, c.ID); err == nil {
+					closed = append(closed, addrsOf(d.Pinned)...)
+				}
 			}
 		}
 	}
@@ -520,7 +532,7 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 		return fmt.Errorf("%s: the pause container has no address on %s", t.Slug, network)
 	}
 	slices.Sort(ips)
-	if len(ips) == 0 {
+	if len(ips) == 0 && len(closed) == 0 {
 		return l.vip.Remove(ctx, v)
 	}
 	return l.vip.Set(ctx, v, ips, lan, closed)
@@ -656,7 +668,7 @@ func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
 	if err := l.guard(ctx, tileID, id, "started"); err != nil {
 		return err
 	}
-	if tileID == "" || (l.Rules == nil && l.Early == nil) {
+	if tileID == "" || (l.Rules == nil && l.Early == nil && l.Hold == nil) {
 		return l.docker.Start(ctx, id)
 	}
 	// A tile that cannot be read cannot be checked: the start aborts.
@@ -667,14 +679,36 @@ func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
 	if err := l.rules(ctx, t); err != nil {
 		return err
 	}
+	// A container made with pinned addresses (a tile with no internet) gets
+	// its drop back before it starts: the rule goes when it stops.
+	held := false
+	if d, err := l.docker.Inspect(ctx, id); err == nil && l.Hold != nil && !d.HostNetwork && len(d.Pinned) > 0 && len(d.Pinned) == len(d.Networks) {
+		var nets []docker.NetAttach
+		for n, ip := range d.Pinned {
+			nets = append(nets, docker.NetAttach{Name: n, IPv4: ip})
+		}
+		if _, err := l.Hold(ctx, t, d.Name, nets); err != nil {
+			return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+		}
+		held = true
+		defer func() {
+			if held {
+				l.unhold(ctx, t, d.Name)
+			}
+		}()
+	}
 	if err := l.docker.Start(ctx, id); err != nil {
 		return err
 	}
+	held = false
 	// As Launch: the early entry (lan lines, the internet drop) goes in with
 	// the container's addresses, which exist only once it runs. If it cannot
 	// be declared the container goes down again.
 	if err := l.early(ctx, t, id, true); err != nil {
 		_ = l.docker.Stop(context.WithoutCancel(ctx), id)
+		if d, ierr := l.docker.Inspect(context.WithoutCancel(ctx), id); ierr == nil {
+			l.unhold(ctx, t, d.Name)
+		}
 		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
 	}
 	return nil

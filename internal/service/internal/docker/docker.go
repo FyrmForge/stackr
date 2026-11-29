@@ -148,6 +148,7 @@ type Detail struct {
 	Bound       []string
 	Env         []string          // KEY=VALUE, as created
 	Networks    map[string]string // network name -> IP
+	Pinned      map[string]string // network name -> the IPv4 the container was created with, whatever its state
 	HostNetwork bool              // runs in the host's network namespace
 }
 

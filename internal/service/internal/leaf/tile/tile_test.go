@@ -24,10 +24,17 @@ import (
 
 var ctx = context.Background()
 
-type vipStub struct{ set map[string][]string }
+type vipStub struct {
+	set    map[string][]string
+	closed map[string][]string
+}
 
-func (v *vipStub) Set(_ context.Context, ip string, rs, _, _ []string) error {
+func (v *vipStub) Set(_ context.Context, ip string, rs, _, closed []string) error {
 	v.set[ip] = rs
+	if v.closed == nil {
+		v.closed = map[string][]string{}
+	}
+	v.closed[ip] = closed
 	return nil
 }
 

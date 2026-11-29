@@ -914,3 +914,130 @@ func TestPortRulesCoverStoppedContainer(t *testing.T) {
 		t.Fatalf("the stopped container's port is open:\n%s", lastScript(r))
 	}
 }
+
+// A tile with no internet gets addresses it picked itself and their drops
+// before the container exists: clear of used ones, one per network, taken over
+// by the container once it is up, gone with a failed start; an open tile's
+// networks come back untouched.
+func TestHoldNoneDropsBeforeCreate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "shared": {"", "10.9.0.0/24"}}
+	// .254 is a running container's, .253 a stopped one's pinned address.
+	r.fake.Containers = append(r.fake.Containers,
+		docker.Container{ID: "busy", State: "running", Nets: map[string]string{"n": "10.0.0.254"}},
+		docker.Container{ID: "idle", State: "exited"})
+	r.fake.Details["idle"] = docker.Detail{Pinned: map[string]string{"n": "10.0.0.253"}}
+	nets := []docker.NetAttach{{Name: "n"}, {Name: "shared", Aliases: []string{"x"}}}
+	got, err := r.orch.holdNone(ctx, a, "api-1", nets)
+	must(t, err)
+	if got[0].IPv4 != "10.0.0.252" || got[1].IPv4 != "10.9.0.254" || got[1].Aliases[0] != "x" {
+		t.Fatalf("picked %+v", got)
+	}
+	for _, ip := range []string{"10.0.0.252", "10.9.0.254"} {
+		if !strings.Contains(lastScript(r), "-s "+ip+"/32 -j DROP") {
+			t.Fatalf("no drop for %s before the container exists:\n%s", ip, lastScript(r))
+		}
+	}
+	// a second pick, at once, takes other addresses
+	got2, err := r.orch.holdNone(ctx, a, "api-2", nets)
+	must(t, err)
+	if got2[0].IPv4 == got[0].IPv4 || got2[1].IPv4 == got[1].IPv4 {
+		t.Fatalf("two holds picked the same address: %+v %+v", got, got2)
+	}
+	// the container is up: the entry is its own now, the drops stay
+	r.fake.Details["c1"] = docker.Detail{Name: "api-1", Running: true,
+		Networks: map[string]string{"n": got[0].IPv4, "shared": got[1].IPv4}}
+	must(t, r.orch.earlyLan(ctx, a, "c1", true))
+	if _, held := r.orch.earlyIPs[earlyKey("", "api-1")]; held || len(r.orch.earlyIPs) != 2 {
+		t.Fatalf("early entries: %+v", r.orch.earlyIPs)
+	}
+	if !strings.Contains(lastScript(r), "-s "+got[1].IPv4+"/32 -j DROP") {
+		t.Fatalf("the drop went at the handover:\n%s", lastScript(r))
+	}
+	// the other one never started: its drops go, the first one's stay
+	r.orch.unholdNone(ctx, a, "api-2")
+	if s := lastScript(r); strings.Contains(s, got2[0].IPv4+"/32") || !strings.Contains(s, got[0].IPv4+"/32") {
+		t.Fatalf("release:\n%s", s)
+	}
+	// a failed start of a created container: Early(off) by id finds the hold by name
+	got3, err := r.orch.holdNone(ctx, a, "api-3", nets)
+	must(t, err)
+	r.fake.Details["c3"] = docker.Detail{Name: "api-3"}
+	must(t, r.orch.earlyLan(ctx, a, "c3", false))
+	if strings.Contains(lastScript(r), got3[0].IPv4+"/32") {
+		t.Fatalf("a failed start left its drop:\n%s", lastScript(r))
+	}
+	// an open tile keeps what Docker gives
+	b := r.tiles["b"]
+	b.Internet = "open"
+	must(t, r.st.Tiles.Update(ctx, b))
+	n := len(*r.scripts)
+	same, err := r.orch.holdNone(ctx, b, "b-1", nets)
+	must(t, err)
+	if same[0].IPv4 != "" || same[1].IPv4 != "" || len(*r.scripts) != n {
+		t.Fatalf("open tile held: %+v", same)
+	}
+}
+
+// The hold is the entry's only guard until the container takes it over: a
+// sweep inside holdTTL leaves it, one after it clears it.
+func TestHoldSurvivesSweepWithinTTL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}}
+	got, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	node := ctlNode(t, r.orch)
+	r.orch.sweepEarly(ctx, node.ID)
+	if !strings.Contains(lastScript(r), got[0].IPv4+"/32 -j DROP") {
+		t.Fatalf("sweep dropped a fresh hold:\n%s", lastScript(r))
+	}
+	for k, e := range r.orch.earlyIPs {
+		e.pre = e.pre.Add(-2 * holdTTL)
+		r.orch.earlyIPs[k] = e
+	}
+	r.orch.sweepEarly(ctx, node.ID)
+	if strings.Contains(lastScript(r), got[0].IPv4+"/32") || len(r.orch.earlyIPs) != 0 {
+		t.Fatalf("an expired hold stayed:\n%s", lastScript(r))
+	}
+}
+
+// The minute rebuild keeps the drop of a none tile's container that is not
+// running, so one Docker restarts itself never runs open; removing it clears the drop.
+func TestRebuildKeepsDropOfStoppedNoneContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Containers[1].State = "exited"
+	r.fake.Containers[1].Nets = nil
+	r.fake.Details["ra"] = docker.Detail{Pinned: map[string]string{"n": "10.0.0.250"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.250/32 -j DROP") {
+		t.Fatalf("no drop for the stopped container:\n%s", lastScript(r))
+	}
+	a.Internet = "open"
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	if strings.Contains(lastScript(r), "10.0.0.250") {
+		t.Fatalf("an open tile's stopped container is closed:\n%s", lastScript(r))
+	}
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Containers = slices.DeleteFunc(r.fake.Containers, func(c docker.Container) bool { return c.ID == "ra" })
+	must(t, r.orch.rebuildVIPs(ctx))
+	if strings.Contains(lastScript(r), "10.0.0.250") {
+		t.Fatalf("the drop outlived the container:\n%s", lastScript(r))
+	}
+}

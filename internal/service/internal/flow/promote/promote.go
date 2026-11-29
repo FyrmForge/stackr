@@ -315,6 +315,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		return err
 	}
 	dns01 := func(host string) bool { return f.DNS01 != nil && f.DNS01(ctx, host) }
+	reroute := false
 	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
 		t, err := d.Tiles.GetBySlug(ctx, e.ID, name)
 		if err != nil {
@@ -349,6 +350,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
 				return fmt.Errorf("%s: domain %s: %w", name, sp.Host, err)
 			}
+			// the replicas joined an ingress network after they started: the
+			// rules of a tile with no internet must name that address now
+			reroute = reroute || len(reps) > 0
 		}
 	}
 	if err := f.deleteTiles(ctx, w, e, log); err != nil {
@@ -363,7 +367,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			return err
 		}
 	}
-	if w.rules && f.Reroute != nil {
+	if (w.rules || reroute) && f.Reroute != nil {
 		f.Reroute(ctx)
 	}
 	if err := f.rollout(ctx, w, e, log, swap); err != nil {

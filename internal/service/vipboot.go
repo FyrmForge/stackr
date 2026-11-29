@@ -239,7 +239,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	}
 	// A tile with no replicas called Remove: partial or not, its VIP goes.
 	for v, e := range all {
-		if len(e.Replicas) == 0 {
+		if len(e.Replicas) == 0 && len(e.Close) == 0 { // no replica, and none to keep closed
 			drop = append(drop, v)
 			delete(all, v)
 		}
@@ -472,12 +472,19 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 		return nil
 	}
 	if !on {
+		// A hold made for this container (by name) goes with it.
+		keys := []string{key}
+		if d, err := o.docker.Inspect(ctx, id); err == nil {
+			keys = append(keys, earlyKey(node, d.Name))
+		}
 		o.earlyMu.Lock()
 		defer o.earlyMu.Unlock()
-		if ent, ok := o.earlyIPs[key]; ok {
-			delete(o.earlyIPs, key)
-			if err := a.Allow(ctx, ent.ip, nil, nil); err != nil {
-				slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+		for _, k := range keys {
+			if ent, ok := o.earlyIPs[k]; ok {
+				delete(o.earlyIPs, k)
+				if err := a.Allow(ctx, ent.ip, nil, nil); err != nil {
+					slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+				}
 			}
 		}
 		return nil
@@ -486,7 +493,16 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 	if err != nil {
 		return err
 	}
+	// The container is up: its hold (made before it existed, by name) hands
+	// over to the entry below, which names the same addresses.
+	hold, held := earlyEnt{}, false
+	o.earlyMu.Lock()
+	if hold, held = o.earlyIPs[earlyKey(node, d.Name)]; held {
+		delete(o.earlyIPs, earlyKey(node, d.Name))
+	}
+	o.earlyMu.Unlock()
 	if d.Networks[e.Network] == "" {
+		o.releaseHold(ctx, a, hold, held)
 		return nil
 	}
 	ip := d.Networks[e.Network]
@@ -511,6 +527,7 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 		closed = tile.AddrsOf(d.Networks)
 	}
 	if len(lan) == 0 && len(closed) == 0 {
+		o.releaseHold(ctx, a, hold, held)
 		return nil
 	}
 	o.earlyIPs[key] = earlyEnt{node: node, id: id, tile: t.ID, ip: ip}
@@ -522,7 +539,13 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 }
 
 // earlyEnt is one container holding early lan rules, on one node.
-type earlyEnt struct{ node, id, tile, ip string }
+// pre is set while the entry is a hold (holdNone): id is then the container's
+// name, the container does not exist yet, and all are its addresses on every
+// network, comma-joined.
+type earlyEnt struct {
+	node, id, tile, ip, all string
+	pre                     time.Time
+}
 
 // earlyKey keys earlyIPs by node as well as container: a container id is
 // only unique on its own daemon.
@@ -550,8 +573,8 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 	snap := maps.Clone(o.earlyIPs)
 	o.earlyMu.Unlock()
 	for key, ent := range snap {
-		if ent.node != node {
-			continue
+		if ent.node != node || (!ent.pre.IsZero() && time.Since(ent.pre) < holdTTL) {
+			continue // a hold lives until its container takes it over, or holdTTL
 		}
 		var lan, closed []string
 		d, err := o.docker.Inspect(ctx, ent.id)

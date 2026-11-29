@@ -9,6 +9,7 @@ package tile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,6 +33,14 @@ type Leaf struct {
 	// when it is gone or failed its gate (!on), so the tile's lan rules can
 	// exist before the replica is routed.
 	Early func(ctx context.Context, t store.Tile, id string, on bool) error
+	// Hold, when set, is told before a container of t is created or started:
+	// for a tile with no internet it picks the address on every network in
+	// nets that has none, puts the container's drop in place, and returns nets
+	// with the addresses pinned. name is the container's name. Anything else
+	// comes back unchanged. A failure aborts the start. Unhold takes the entry
+	// away again when the container did not come up (Early(on) takes it over).
+	Hold   func(ctx context.Context, t store.Tile, name string, nets []docker.NetAttach) ([]docker.NetAttach, error)
+	Unhold func(ctx context.Context, t store.Tile, name string)
 	// Rules, when set, rebuilds the firewall rules of the node in ctx. It runs
 	// before every start of a tile with server ports and a port source list,
 	// so the list holds from the first packet; a failure aborts the start.
@@ -98,6 +107,43 @@ func (l *Leaf) atTile(ctx context.Context, tileID, id string) (context.Context, 
 		}
 	}
 	return rctx, nil
+}
+
+// holdTries bounds the re-picks when Docker says the picked address is taken.
+const holdTries = 5
+
+// held runs do over spec with Hold's pinned addresses, so the drop exists
+// before the container does. "address already in use" (Docker's dynamic
+// allocation raced the pick) drops the entry and picks again; only the Run
+// paths (Start, StartRole, RunOnce) can see it: Docker takes a static address
+// at start, so Create never fails with it and a CreateReplica replica that
+// loses the race fails in Launch's Start instead (the deploy fails closed).
+func (l *Leaf) held(ctx context.Context, t store.Tile, spec docker.ContainerSpec, do func(docker.ContainerSpec) (string, error)) (string, error) {
+	if l.Hold == nil || t.HostNetwork || spec.HostNetwork {
+		return do(spec)
+	}
+	for i := 1; ; i++ {
+		nets, err := l.Hold(ctx, t, spec.Name, spec.Networks)
+		if err != nil {
+			return "", fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+		}
+		s := spec
+		s.Networks = nets
+		id, err := do(s)
+		if err == nil {
+			return id, nil
+		}
+		l.unhold(ctx, t, spec.Name)
+		if i >= holdTries || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+			return "", err
+		}
+	}
+}
+
+func (l *Leaf) unhold(ctx context.Context, t store.Tile, name string) {
+	if l.Unhold != nil {
+		l.Unhold(context.WithoutCancel(ctx), t, name)
+	}
 }
 
 func (l *Leaf) early(ctx context.Context, t store.Tile, id string, on bool) error {

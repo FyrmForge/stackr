@@ -695,6 +695,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		return err
 	}
+	orch.tiles.Hold = orch.holdNone
+	orch.tiles.Unhold = orch.unholdNone
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
