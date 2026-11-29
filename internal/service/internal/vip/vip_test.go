@@ -2,6 +2,8 @@ package vip
 
 import (
 	"context"
+	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -87,5 +89,34 @@ func TestTable(t *testing.T) {
 	}
 	if last := scripts[len(scripts)-1]; !strings.Contains(last, "-X STKR-10.0.0.9") {
 		t.Fatalf("rebuild did not clear:\n%s", last)
+	}
+}
+
+// The real apply declares STACKR-FWD, which flushes the boot fallback in it:
+// no separate removal step exists to skip.
+func TestFilterFlushesBootFallback(t *testing.T) {
+	got := Render(nil, nil, Base{Range: netip.MustParsePrefix("10.208.0.0/12")})
+	if !strings.Contains(got, ":STACKR-FWD - [0:0]\n") {
+		t.Fatalf("the apply does not declare STACKR-FWD:\n%s", got)
+	}
+}
+
+func TestSaveAfterApply(t *testing.T) {
+	var saved []string
+	tb := &Table{vips: map[string]Entry{}}
+	tb.Restore = func(context.Context, string) error { return nil }
+	tb.Exec = func(context.Context, ...string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Save = func(s string) error { saved = append(saved, s); return nil }
+	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 1 || !strings.Contains(saved[0], "10.208.0.3") {
+		t.Fatalf("saved = %q", saved)
+	}
+	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
+	_ = tb.Set(context.Background(), "10.208.0.4", []string{"10.208.0.5"}, nil, nil)
+	if len(saved) != 1 {
+		t.Fatal("a failed apply was saved")
 	}
 }

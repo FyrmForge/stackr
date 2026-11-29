@@ -214,14 +214,14 @@ func TestHostRunLogCap(t *testing.T) {
 		got = argv
 		return nil
 	}}
-	if err := h.logCap(context.Background()); err != nil {
+	if err := h.logCap(context.Background(), "/var/lib/stackr/keys/applied.json"); err != nil {
 		t.Fatal(err)
 	}
 	if b := read(t, filepath.Join(host, "usr/local/bin/stackr-install")); b != "new stackr-install" {
 		t.Fatalf("host installer = %q, want the image's", b)
 	}
 	want := []string{"chroot", host, "systemd-run", "--collect", "--wait", "--unit", "stackr-docker-logcap",
-		"/usr/local/bin/stackr-install", "docker-logcap"}
+		"/usr/local/bin/stackr-install", "docker-logcap", "--state", "/var/lib/stackr/keys/applied.json"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("command = %v, want %v", got, want)
 	}

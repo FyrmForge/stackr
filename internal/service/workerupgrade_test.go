@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -821,7 +822,7 @@ func TestControllerLogCap(t *testing.T) {
 	if len(f.Specs) != 1 {
 		t.Fatalf("helper runs = %d, want 1", len(f.Specs))
 	}
-	if s := f.Specs[0]; s.Image != panel.Image || !slices.Equal(s.Cmd, []string{"host-run", "docker-logcap"}) || !s.Privileged {
+	if s := f.Specs[0]; s.Image != panel.Image || !slices.Equal(s.Cmd, []string{"host-run", "docker-logcap", filepath.Join(n.orch.cfg.DataDir, "keys", worker.StateFile)}) || !s.Privileged {
 		t.Fatalf("helper spec = %+v", s)
 	}
 	if !sawCall(f, "Wait(cap") || !sawCall(f, "StopRemove(cap") {

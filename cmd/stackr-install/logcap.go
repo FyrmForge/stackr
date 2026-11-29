@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -167,14 +168,30 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
-// dockerLogCap is `stackr-install docker-logcap`: what a worker upgrade runs
-// on the node once the new worker is committed (stackrd worker-swap starts
-// it in a transient unit, which outlives the helper container a Docker
-// restart kills).
-func dockerLogCap(ctx context.Context, out io.Writer) error {
+// dockerLogCap is `stackr-install docker-logcap [--state <applied.json>]`:
+// what a worker upgrade runs on the node once the new worker is committed
+// (stackrd worker-swap starts it in a transient unit, which outlives the
+// helper container a Docker restart kills). It also installs the boot
+// firewall unit, so an upgraded node gets it with no step of its own: the
+// state file is the worker's (read from its unit) or, on the controller, the
+// one the panel names.
+func dockerLogCap(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("stackr-install docker-logcap", flag.ContinueOnError)
+	state := fs.String("state", "", "the applied state file of this node (default: its worker's)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("run as root")
 	}
-	_, err := runner{out: out}.ensureLogCap(ctx)
-	return err
+	r := runner{out: out}
+	if *state == "" {
+		*state = workerStateFile()
+	}
+	var ferr error
+	if *state != "" {
+		ferr = r.ensureFirewallBoot(ctx, *state)
+	}
+	_, err := r.ensureLogCap(ctx)
+	return errors.Join(err, ferr)
 }

@@ -162,6 +162,12 @@ func (e uninstallEnv) run(ctx context.Context, purge bool) error {
 		try("systemctl", "daemon-reload")
 	}
 
+	if _, err := os.Stat(fwUnitPath); err == nil {
+		try("systemctl", "disable", fwUnitName)
+		fail(r.run(ctx, "rm", "-f", fwUnitPath))
+		try("systemctl", "daemon-reload")
+	}
+
 	r.say("Removing stackr's containers and networks")
 	e.removeAll(ctx, "docker", []string{"ps", "-aq", "--filter", roleLabel}, rmc, fail)
 	e.removeAll(ctx, "docker", []string{"ps", "-aq", "--filter", managedLabel}, rmc, fail)

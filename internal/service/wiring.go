@@ -24,6 +24,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/worker"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -759,7 +760,7 @@ func (o *Orchestrator) controllerLogCap(ctx context.Context) {
 // waits for it: the helper waits for the cap's unit, Docker's restart included.
 func (o *Orchestrator) runLogCap(ctx context.Context, image string) error {
 	_ = o.docker.StopRemove(ctx, hostHelperName) // a leftover of an earlier run
-	id, err := o.docker.Run(ctx, hostHelperSpec(image, "host-run", "docker-logcap"))
+	id, err := o.docker.Run(ctx, hostHelperSpec(image, "host-run", "docker-logcap", filepath.Join(o.cfg.DataDir, "keys", worker.StateFile)))
 	if err != nil {
 		return err
 	}
