@@ -713,12 +713,12 @@ func (h *handler) nodeView(c echo.Context, d service.NodeDetail, base, tab strin
 		}
 		v.Certs = append(v.Certs, ui.CertRow{
 			Serial: ce.Serial, State: st,
-			Issued: ce.IssuedAt, Expires: ce.NotAfter.Format("Jan 2, 2006"),
+			Issued: ce.IssuedAt, Expires: ce.NotAfter.Format("2006-01-02"),
 			RenewFrom: ce.RenewFrom.Format("02-01"),
 		})
 	}
 	if !newest.IsZero() {
-		v.CertExpiry = newest.Format("Jan 2, 2006")
+		v.CertExpiry = newest.Format("2006-01-02")
 	}
 	v.Rotate = base + "/rotate"
 	if !d.Controller {

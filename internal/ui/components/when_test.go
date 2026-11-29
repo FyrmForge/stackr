@@ -19,7 +19,7 @@ func TestReleaseRowRendersDate(t *testing.T) {
 	if err := Releases(v).Render(context.Background(), &b); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(b.String(), "@When") || !strings.Contains(b.String(), "3d ago via GitHub") || !strings.Contains(b.String(), `title="Oct 24 2026, 18:02 UTC"`) {
+	if strings.Contains(b.String(), "@When") || !strings.Contains(b.String(), "3d ago via GitHub") || !strings.Contains(b.String(), `title="2026-10-24, 18:02 UTC"`) {
 		t.Errorf("release row date not rendered:\n%s", b.String())
 	}
 }

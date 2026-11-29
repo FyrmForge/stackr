@@ -16,7 +16,7 @@ func TestReleaseModal(t *testing.T) {
 	if err := ReleaseModal(v).Render(context.Background(), &b); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{">immich<", "Release 4", "modal-grab", `aria-labelledby="rel-modal-title rel-modal-num"`, "api port", `hx-post="/-/waiting/promote"`, `r4:e1`, `hx-swap="none"`, "Open full review", `id="rel-modal"`, "3d ago via GitHub", `title="Nov 20 2026, 07:20 UTC"`, ">ann<"} {
+	for _, want := range []string{">immich<", "Release 4", "modal-grab", `aria-labelledby="rel-modal-title rel-modal-num"`, "api port", `hx-post="/-/waiting/promote"`, `r4:e1`, `hx-swap="none"`, "Open full review", `id="rel-modal"`, "3d ago via GitHub", `title="2026-11-20, 07:20 UTC"`, ">ann<"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("modal lacks %q", want)
 		}
@@ -155,7 +155,7 @@ func TestAvatarMark(t *testing.T) {
 func TestReleaseLineSecondLine(t *testing.T) {
 	out := renderLive(t, ReleaseLine(ReleaseLineView{Stack: "s", Number: "3", Commit: "abc1234", Message: "fix header", Who: "Ada", Via: "GitHub", Age: "3d ago",
 		At: time.Date(2026, 11, 20, 7, 20, 0, 0, time.UTC), Waited: "waiting 3d", From: "staging", To: "prod"}))
-	want := []string{`font-mono" title="">abc1234`, ">Ada<", `title="Nov 20 2026, 07:20 UTC">3d ago via GitHub<`, ">waiting 3d<", ">from staging -&gt; prod<"}
+	want := []string{`font-mono" title="">abc1234`, ">Ada<", `title="2026-11-20, 07:20 UTC">3d ago via GitHub<`, ">waiting 3d<", ">from staging -&gt; prod<"}
 	last := -1
 	for _, w := range want {
 		i := strings.Index(out, w)
