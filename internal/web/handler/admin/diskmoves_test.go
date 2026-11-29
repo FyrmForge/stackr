@@ -25,7 +25,7 @@ func TestMovesRowsOnTheCard(t *testing.T) {
 	body := s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String()
 	card = section(t, body)
 	base := "/-/admin/nodes/" + id + "/disk/move-observe"
-	has(t, "rows", card, ">Move logs and metrics onto this disk</button>", `hx-post="`+base+`/plan"`, `id="observe-dlg"`)
+	has(t, "rows", card, ">Move to disk</button>", `hx-post="`+base+`/plan"`, `id="observe-dlg"`)
 	if strings.Contains(card, "Move the panel database") {
 		t.Errorf("the panel database row on a panel that is not installed\n%s", card)
 	}
@@ -43,7 +43,7 @@ func TestMovesRowsOnTheCard(t *testing.T) {
 
 	seedJob(t, s, "j-obs", "observe-move", "running", []string{"todisk:" + id}, `{"node_id":"`+id+`"}`)
 	card = section(t, s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String())
-	if !regexp.MustCompile(`<button[^>]*\sdisabled(\s[^>]*)?>Move logs and metrics onto this disk</button>`).MatchString(card) {
+	if !regexp.MustCompile(`<button[^>]*\sdisabled(\s[^>]*)?>Move to disk</button>`).MatchString(card) {
 		t.Errorf("the button is on while the move runs\n%s", card)
 	}
 }

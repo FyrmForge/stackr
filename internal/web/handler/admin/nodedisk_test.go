@@ -395,10 +395,10 @@ func TestNodeDiskErroringOffersNoMoves(t *testing.T) {
 	must(t, err)
 	s.Volume(t, "env", s.Tile.Env, "uploads")
 	card := section(t, s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String())
-	has(t, "healthy", card, "Move all to disk", "Move logs and metrics onto this disk")
+	has(t, "healthy", card, "Move all to disk", ">Move to disk</button>")
 	must(t, s.Store.Settings.Set(t.Context(), "diskerroring."+d.ID, "1"))
 	card = section(t, s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String())
-	for _, no := range []string{"Move all to disk", "Move logs and metrics onto this disk"} {
+	for _, no := range []string{"Move all to disk", ">Move to disk</button>"} {
 		if strings.Contains(card, no) {
 			t.Errorf("failing disk offers %q", no)
 		}

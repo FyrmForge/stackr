@@ -58,7 +58,7 @@ func TestObserveMoveBackUnreadableSizeText(t *testing.T) {
 	must(t, r.st.Settings.Set(ctx, observeDataDiskKey, "1"))
 	r.ctlFake.Volumes = nil
 	_, err := r.orch.PlanMoveObserve(ctx, adminP(), r.ctl(), true)
-	if !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Unmount it on the node") {
+	if !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "cannot be read") {
 		t.Errorf("back: %v", err)
 	}
 	must(t, r.st.Settings.Delete(ctx, observeDataDiskKey))
