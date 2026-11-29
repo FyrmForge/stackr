@@ -21,10 +21,10 @@ func TestUpgradeWaitsForVersion(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/admin/upgrade"):
 			_, _ = w.Write([]byte(`{"id":"j1","state":"done"}`))
 		case strings.HasSuffix(r.URL.Path, "/admin/version"):
-			switch n := polls.Add(1); {
-			case n == 1:
+			switch polls.Add(1) {
+			case 1:
 				http.Error(w, "restarting", http.StatusBadGateway)
-			case n == 2:
+			case 2:
 				_, _ = w.Write([]byte(`{"version":"v1.0.0"}`))
 			default:
 				_, _ = w.Write([]byte(`{"version":"v1.1.0"}`))

@@ -637,7 +637,7 @@ func (o *Orchestrator) runDiskCheck(ctx context.Context, r *jobs.Run, p diskJob)
 	if d.State == disk.StateMissing && d.Kind == disk.KindXFS {
 		// a missing xfs disk is mounted again first (idempotent); no device
 		// on the node falls through to verify's "still not there"
-		if merr := o.diskLeaf.MountXFS(ctx, d.NodeID, d, d.MountPath); merr != nil && !(errors.As(merr, &he) && he.Code == hostdisk.CodeNoDevice) {
+		if merr := o.diskLeaf.MountXFS(ctx, d.NodeID, d, d.MountPath); merr != nil && (!errors.As(merr, &he) || he.Code != hostdisk.CodeNoDevice) {
 			g.mu.Unlock()
 			if he != nil {
 				_, _ = fmt.Fprintf(r.Log, "%v\n", he)
