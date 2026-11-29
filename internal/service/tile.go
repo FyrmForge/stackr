@@ -20,10 +20,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
-	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
@@ -56,8 +56,8 @@ type TileStatus struct {
 	Paused     bool              `json:"paused"`
 	// PausedFor is the volume whose running backup holds the tile paused,
 	// since PausedSince; "" = none.
-	PausedFor   string    `json:"paused_for,omitempty"`
-	PausedSince time.Time `json:"paused_since,omitzero"`
+	PausedFor   string     `json:"paused_for,omitempty"`
+	PausedSince *time.Time `json:"paused_since,omitempty"`
 }
 
 func (o *Orchestrator) Tiles(ctx context.Context, envID string) ([]Tile, error) {
@@ -82,7 +82,9 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
 	if out.Word == "paused" {
-		out.PausedFor, out.PausedSince, _ = o.PausedFor(ctx, t)
+		if vol, since, ok := o.PausedFor(ctx, t); ok {
+			out.PausedFor, out.PausedSince = vol, &since
+		}
 	}
 	if t.Kind == tile.Slice {
 		// No containers of its own: it is up when its instance is.

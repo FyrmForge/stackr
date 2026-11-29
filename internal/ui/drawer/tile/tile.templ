@@ -961,7 +961,7 @@ templ mounts(v View, s SettingsView) {
 			<p class="text-xs text-rw-faint" data-hint>
 				if s.Mounts.Managed {
 					The stack file declares this env's volumes.
-				} else {
+				} else if !v.ReadOnly {
 					Pick "+ New volume" to make one in this env.
 				}
 			</p>

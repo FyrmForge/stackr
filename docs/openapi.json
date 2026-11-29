@@ -9950,6 +9950,20 @@
           "paused": {
             "type": "boolean"
           },
+          "paused_for": {
+            "type": "string"
+          },
+          "paused_since": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "replicas": {
             "items": {
               "$ref": "#/components/schemas/Container"

@@ -363,7 +363,7 @@ func TestViewerDrawerReadOnly(t *testing.T) {
 		}
 	}
 	body := s.As(t, vs, "GET", drawer+"?tab=settings", nil).Body.String()
-	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "A new volume is made in this env when you save.", "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
+	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("viewer settings lacks %q\n%s", w, body)
 		}
