@@ -83,7 +83,7 @@ templ Settings(v SettingsView) {
 }
 
 templ general(v SettingsView) {
-	<form novalidate if v.Base != "" { hx-post={ v.Base + "/rename" } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+	<form id="bar-stack-stack-0" data-bar novalidate if v.Base != "" { hx-post={ v.Base + "/rename" } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 		@c.KeepOpen("general")
 		@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name, Required: true, Disabled: v.Base == "", Why: "Only members and owners can rename it."})
 		<div data-field>
@@ -91,9 +91,6 @@ templ general(v SettingsView) {
 			<input id="stack-slug" type="text" value={ v.Slug } class="input font-mono" disabled/>
 			<p class="mt-1.5 text-xs text-rw-faint" data-hint>Set from the name on rename, which moves every URL under this stack.</p>
 		</div>
-		if v.Base != "" {
-			<button type="submit" class="btn btn-primary btn-sm">Rename</button>
-		}
 	</form>
 }
 
@@ -141,7 +138,7 @@ templ move(icon, label, action string, ids []string, moved string, focus bool) {
 
 templ config(v SettingsView) {
 	<p class="text-xs text-rw-faint" data-hint>Bind a repository holding stackr-compose.yml and deploys read the stack from it.</p>
-	<form novalidate if v.Base != "" { hx-post={ v.Base + "/config" } } hx-target={ target() } hx-swap="outerHTML">
+	<form id="bar-stack-stack-1" data-bar novalidate if v.Base != "" { hx-post={ v.Base + "/config" } } hx-target={ target() } hx-swap="outerHTML">
 		@c.KeepOpen("config")
 		<fieldset disabled?={ v.Base == "" } class="space-y-4">
 			<legend class="sr-only">Config repository</legend>
@@ -149,9 +146,6 @@ templ config(v SettingsView) {
 				<p class="text-xs text-rw-faint" data-hint>Only members and owners can bind a repository.</p>
 			}
 			@c.ConfigRepoFields(c.ConfigRepoView{ID: "stack-config", Connectors: v.Connectors, Connector: v.Connector, Repo: v.Repo, Branch: v.Branch, Path: v.Path, File: "stackr-compose.yml", Placeholder: "acme/infra"})
-			if v.Base != "" {
-				<button type="submit" class="btn btn-primary btn-sm">Save</button>
-			}
 		</fieldset>
 	</form>
 	if v.Unbind.Action != "" {

@@ -244,11 +244,8 @@ templ Settings(v SettingsView) {
 }
 
 templ nameBody(v SettingsView) {
-	<form novalidate if v.Rename != "" { hx-post={ v.Rename } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+	<form novalidate id="org-set-name" data-bar if v.Rename != "" { hx-post={ v.Rename } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 		@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name, Required: true, Help: "Renaming breaks old links.", Disabled: v.Rename == "", Why: "Only an owner can rename this organization."})
-		if v.Rename != "" {
-			<button type="submit" class="btn btn-primary btn-sm">Rename</button>
-		}
 	</form>
 }
 
@@ -305,9 +302,8 @@ templ Tiers(v TiersView) {
 							</form>
 							<details class="contents">
 								<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Rename</summary>
-								<form novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1 border-t border-rw-border">
+								<form id={ "bar-tier-" + t.Slug } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1 border-t border-rw-border">
 									<input name="name" value={ t.Slug } required class="input font-mono flex-1 min-w-32" aria-label={ "New name for " + t.Slug }/>
-									<button type="submit" class="btn btn-primary btn-sm">Save</button>
 									<p class="basis-full text-xs text-rw-faint" data-hint>Envs keep the old name until renamed to match.</p>
 								</form>
 							</details>
@@ -372,6 +368,7 @@ templ Members(v MembersView) {
 		@c.LiveTab(v.Base+"?tab=people", "org-members")
 		if v.Manage {
 			@c.Section("Add people", "organization", "Everyone gets an invite link to accept, and that link is a credential.") {
+				@c.AddFold("Invite someone") {
 				<form novalidate hx-post={ v.Base + "/invite" } hx-target={ target() } hx-swap="outerHTML" class="people-add space-y-4">
 					<div>
 						<label for="people-email" class="label">Email address</label>
@@ -384,6 +381,7 @@ templ Members(v MembersView) {
 					</div>
 					<button type="submit" class="btn btn-ghost btn-sm people-add-submit">Add to organization</button>
 				</form>
+				}
 			}
 		}
 		@c.Section("People", "organization", "Viewers see everything. Members deploy and edit stacks. Owners also manage people and settings.") {
@@ -465,6 +463,7 @@ templ Keys(v KeysView) {
 			@c.LiveTab(v.Base+"?tab=people", "org-keys")
 		}
 		@c.Section("Mint a key", "organization", "An API key for the stackr CLI, scoped to this organization. It is shown once, when minted.") {
+			@c.AddFold("Mint a key") {
 			<form novalidate hx-post={ v.Base + "/keys" } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 				@c.Field(c.FieldView{Name: "key_name", Label: "Name", Placeholder: "laptop", Required: true})
 				if len(v.Roles) > 0 {
@@ -489,6 +488,7 @@ templ Keys(v KeysView) {
 				<p class="text-xs text-rw-faint" data-hint>A key never has more access than you do.</p>
 				<button type="submit" class="btn btn-primary btn-sm">Mint key</button>
 			</form>
+			}
 			if v.Minted != "" {
 				// a one-time token: keep it out of htmx's history cache
 				<div class="rounded bg-rw-inset p-4 mt-4 space-y-2" role="status" hx-history="false">
@@ -575,6 +575,7 @@ templ Domains(v DomainsView) {
 				<p class="text-xs text-rw-faint mb-5" data-hint>No wildcard certificates: each host gets its own, and Let's Encrypt allows about 50 a week per domain.</p>
 			}
 			if v.Add != "" {
+				@c.AddFold("Add domain") {
 				<form novalidate hx-post={ v.Add } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 					<div>
 						<label for="domain-host" class="label">Host</label>
@@ -588,6 +589,7 @@ templ Domains(v DomainsView) {
 					@c.Field(c.FieldView{Name: "acme_email", Label: "ACME email", Type: "email", Placeholder: "ops@example.com", Help: "Certificates under this host are issued on this account. Empty uses the server's."})
 					<button type="submit" class="btn btn-primary btn-sm">Add domain</button>
 				</form>
+				}
 			}
 		}
 	</div>
@@ -703,8 +705,9 @@ templ Shares(v SharesView) {
 			<p class="text-sm text-rw-faint mb-5">No shares yet.</p>
 		}
 		if v.Add != "" {
+			@c.AddFold("Add share") {
 			<form novalidate hx-post={ v.Add } hx-target={ target() } hx-swap="outerHTML" class="space-y-4 [&:has(option[value=nfs]:checked)_[data-smb]]:hidden">
-				@c.Field(c.FieldView{Name: "slug", Label: "Name", Placeholder: "media", Required: true})
+				@c.Field(c.FieldView{Name: "slug", Label: "Name", Required: true, Help: "Tiles mount it as share:<name>."})
 				<div>
 					<label for="share-kind" class="label">Kind</label>
 					<select id="share-kind" name="kind" class="input">
@@ -712,14 +715,15 @@ templ Shares(v SharesView) {
 						<option value="smb">smb</option>
 					</select>
 				</div>
-				@c.Field(c.FieldView{Name: "source", Label: "Source", Placeholder: "nas.lan:/export", Help: "nfs: host:/path. smb: //host/share.", Required: true})
-				@c.Field(c.FieldView{Name: "options", Label: "Options", Placeholder: "nfsvers=4", Help: "Use nfsvers=4 if the server only speaks NFS v4."})
+				@c.Field(c.FieldView{Name: "source", Label: "Source", Help: "nfs: host:/path. smb: //host/share.", Required: true})
+				@c.Field(c.FieldView{Name: "options", Label: "Options", Help: "Use nfsvers=4 if the server only speaks NFS v4."})
 				<div data-smb class="space-y-4">
-					@c.Field(c.FieldView{Name: "user", Label: "SMB user", Placeholder: "bob"})
-					@c.Field(c.FieldView{Name: "password", Label: "SMB password ref", Placeholder: "${{ org.params.nas.password }}", Help: "A param ref, never the password."})
+					@c.Field(c.FieldView{Name: "user", Label: "SMB user"})
+					@c.Field(c.FieldView{Name: "password", Label: "SMB password ref", Help: "A param ref such as ${{ org.params.nas.password }}, never the password."})
 				</div>
 				<button type="submit" class="btn btn-primary btn-sm">Add share</button>
 			</form>
+			}
 		} else {
 			<p class="text-xs text-rw-faint" data-hint>Only an owner can add shares.</p>
 		}

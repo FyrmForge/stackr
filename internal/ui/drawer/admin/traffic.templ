@@ -24,7 +24,7 @@ templ Traffic(v TrafficView) {
 				</form>
 			}
 			@c.Section("Default exit", "instance", "Where outbound traffic leaves when a node picks none.") {
-				<form hx-post={ d.ExitAction } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-end gap-2">
+				<form id="bar-admin-traffic-0" data-bar hx-post={ d.ExitAction } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-end gap-2">
 					<div>
 						<label for="default-exit" class="label">Default exit</label>
 						<select id="default-exit" name="node" class="input">
@@ -34,7 +34,6 @@ templ Traffic(v TrafficView) {
 							}
 						</select>
 					</div>
-					<button type="submit" class="btn btn-primary btn-sm">Save</button>
 				</form>
 			}
 		} else {

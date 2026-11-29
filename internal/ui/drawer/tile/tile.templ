@@ -689,7 +689,7 @@ templ volumes(rows []VolumeRow) {
 	</div>
 }
 
-// Settings is the tab: one accordion row per group, each its own Save.
+// Settings is the tab: one accordion row per group; the drawer's save bar saves them.
 templ Settings(v View, s SettingsView) {
 	<div id="tab-settings">
 		@c.SettingsAccordion(c.SettingsAcc{ID: "tile-settings", Rows: settingsRows(v, s), Open: s.Open, Refresh: v.Base + "?tab=settings"})
@@ -697,8 +697,8 @@ templ Settings(v View, s SettingsView) {
 }
 
 // rowForm is one row's own form: it posts only its keys, so the others
-// keep their stored values, and the answer keeps the row open. A reader
-// gets the fields disabled, no form and no Save.
+// keep their stored values, and the answer keeps the row open. The save
+// bar posts it. A reader gets the fields disabled and no form.
 templ rowForm(v View, s SettingsView, row string, keys []string) {
 	if v.ReadOnly {
 		<fieldset disabled class="space-y-4">
@@ -706,10 +706,9 @@ templ rowForm(v View, s SettingsView, row string, keys []string) {
 		</fieldset>
 		@readOnlyWhy()
 	} else {
-		<form novalidate hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form novalidate id={ "tile-set-" + row } data-bar hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			<input type="hidden" name="fields" value={ s.Keys(keys...) }/>
 			{ children... }
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -731,9 +730,8 @@ templ general(v View, s SettingsView) {
 		</fieldset>
 		@readOnlyWhy()
 	} else {
-		<form novalidate hx-post={ v.Base + "/rename?open=general" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form novalidate id="tile-set-general" data-bar hx-post={ v.Base + "/rename?open=general" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			@generalFields(s)
-			<button type="submit" class="btn btn-primary btn-sm">Rename</button>
 		</form>
 	}
 }
@@ -1200,10 +1198,9 @@ templ domainRowsList(v View, d DomainsView) {
 					if d.Admin && !v.ReadOnly {
 						<details class="mt-1" open?={ r.Raw != "" }>
 							<summary class="text-xs text-rw-faint hover:text-rw-text cursor-pointer select-none">Raw Caddy route (admin)</summary>
-							<form novalidate hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
+							<form id={ "bar-raw-" + r.ID } data-bar novalidate hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
 								<label class="settings-help" for={ "raw-" + r.ID }>Replaces the generated route verbatim (empty = generated).</label>
 								<textarea id={ "raw-" + r.ID } name="raw_caddy" rows="3" class="input font-mono text-xs">{ r.Raw }</textarea>
-								<button type="submit" class="btn btn-primary btn-sm">Save</button>
 							</form>
 						</details>
 					}

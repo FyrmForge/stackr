@@ -126,13 +126,10 @@ templ Domains(v DomainsView) {
 			@c.SettingsForm(v.Settings)
 		}
 		@c.Section("Custom Caddy config", "instance", "A JSON array of Caddy routes, added after stackr's own.") {
-			<form hx-post={ v.Caddy.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
+			<form id="bar-admin-overview-0" data-bar hx-post={ v.Caddy.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
 				<label for="proxy_custom" class="label">Custom Caddy config</label>
 				<textarea id="proxy_custom" name="proxy_custom" rows="12" class="input font-mono text-xs" placeholder="[]" disabled?={ v.Caddy.Action == "" }>{ v.Caddy.Value }</textarea>
 				<p class="text-xs text-rw-faint">Raw Caddy for one domain is in its tile's Settings, under Network.</p>
-				if v.Caddy.Action != "" {
-					<button type="submit" class="btn btn-primary btn-sm">Save</button>
-				}
 			</form>
 			if v.Caddy.Sync != "" {
 				<div class="mt-5 pt-5 border-t border-rw-border">

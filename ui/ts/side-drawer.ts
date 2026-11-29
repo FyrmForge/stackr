@@ -140,6 +140,12 @@ class SideDrawer extends HTMLElement {
     }
   };
 
+  // A discard (the save bar's) resets its forms: they are clean again.
+  private onReset = (e: Event): void => {
+    this.edited.delete(e.target as Element);
+    this.dirty = this.edited.size > 0;
+  };
+
   // An error aimed into the open drawer is the drawer's to show, so the
   // toast stands down (defaultPrevented). A 404 means what it showed is
   // gone (a deleted tile's refresh after its job): close, quietly.
@@ -186,6 +192,7 @@ class SideDrawer extends HTMLElement {
     this.addEventListener("click", this.onClick);
     this.addEventListener("input", this.onEdit);
     this.addEventListener("change", this.onEdit);
+    this.addEventListener("reset", this.onReset);
   }
 
   disconnectedCallback(): void {
@@ -200,6 +207,7 @@ class SideDrawer extends HTMLElement {
     this.removeEventListener("click", this.onClick);
     this.removeEventListener("input", this.onEdit);
     this.removeEventListener("change", this.onEdit);
+    this.removeEventListener("reset", this.onReset);
   }
 
   private body(): HTMLElement | null {

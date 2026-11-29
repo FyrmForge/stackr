@@ -111,6 +111,10 @@ class SideDrawer extends HTMLElement {
             this.dirty = true;
         }
     };
+    onReset = (e) => {
+        this.edited.delete(e.target);
+        this.dirty = this.edited.size > 0;
+    };
     onError = (e) => {
         const d = e.detail;
         const body = this.body();
@@ -157,6 +161,7 @@ class SideDrawer extends HTMLElement {
         this.addEventListener("click", this.onClick);
         this.addEventListener("input", this.onEdit);
         this.addEventListener("change", this.onEdit);
+        this.addEventListener("reset", this.onReset);
     }
     disconnectedCallback() {
         document.removeEventListener("htmx:beforeRequest", this.onBefore);
@@ -170,6 +175,7 @@ class SideDrawer extends HTMLElement {
         this.removeEventListener("click", this.onClick);
         this.removeEventListener("input", this.onEdit);
         this.removeEventListener("change", this.onEdit);
+        this.removeEventListener("reset", this.onReset);
     }
     body() {
         return this.querySelector("#drawer-body");

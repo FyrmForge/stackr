@@ -28,6 +28,7 @@ templ SideDrawer(body templ.Component, tab string) {
 					@body
 				}
 			</div>
+			@SaveBar()
 		</aside>
 		<dialog class="modal-panel text-rw-text" data-discard aria-labelledby="discard-title">
 			<div class="modal-head">
@@ -53,4 +54,15 @@ templ DrawerHead(title, kind string) {
 // ?drawer= for a card whose drawer another handler serves.
 templ DrawerLoad(url string) {
 	<div hx-get={ url } hx-trigger="load" hx-target="this" hx-swap="outerHTML" hx-push-url="false" aria-busy="true" class="p-6 text-sm text-rw-muted">Loading…</div>
+}
+
+// SaveBar is the one save for the form[data-bar] forms of what holds it
+// (the drawer panel, a settings page): hidden until a field differs from
+// what the server sent; <save-bar> names them.
+templ SaveBar() {
+	<save-bar hidden class="sticky bottom-0 z-20 flex items-center gap-3 border-t border-rw-border bg-rw-inset px-4 py-3 sm:px-6" role="region" aria-label="Unsaved changes">
+		<p class="flex-1 min-w-0 truncate text-sm text-rw-text"><span class="text-rw-muted">Unsaved:</span> <span data-bar-list></span></p>
+		<button type="button" class="btn btn-ghost btn-sm" data-bar-discard>Discard</button>
+		<button type="button" class="btn btn-primary btn-sm" data-bar-save>Save</button>
+	</save-bar>
 }
