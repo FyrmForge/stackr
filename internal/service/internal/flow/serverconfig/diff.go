@@ -468,6 +468,19 @@ func norm(key, v string) string {
 // settings compares each key the file names with its effective value. An
 // omitted key is not touched. Risky ones carry an impact line.
 func (d *differ) settings() {
+	// the pair is checked on the values as the apply leaves them
+	after := func(k string) string {
+		if _, in := d.f.Settings[k]; in {
+			w, _ := d.f.setting(k)
+			return w
+		}
+		return d.live.eff(k)
+	}
+	_, a := d.f.Settings["sites_through"]
+	_, b := d.f.Settings["trusted_proxies"]
+	if (a || b) && after("sites_through") == "proxy" && len(strings.FieldsFunc(after("trusted_proxies"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })) == 0 {
+		d.block("settings.sites_through: proxy needs trusted_proxies, which is empty")
+	}
 	for _, key := range slices.Sorted(maps.Keys(d.f.Settings)) {
 		want, _ := d.f.setting(key)
 		have := d.live.eff(key)
@@ -556,6 +569,11 @@ func (d *differ) settingImpact(key, have, want string) string {
 		return d.renameImpact("the root domain", from, rootHost(want), n)
 	case "proxy_custom":
 		return "replaces the extra Caddy routes"
+	case "sites_through":
+		if want == "proxy" {
+			return "sites answer 403 to direct visits, except those set to direct"
+		}
+		return "sites answer direct visits again, except those set to proxy"
 	case "trusted_proxies":
 		return "X-Forwarded-For is trusted from these addresses; a wrong list lets clients spoof their IP"
 	case "acme_email":
@@ -604,6 +622,7 @@ func (d *differ) defaults() {
 	field("mem_limit_mb", intText(have.MemLimitMB), intText(want.MemLimitMB), !eqPtr(have.MemLimitMB, want.MemLimitMB))
 	field("protect", boolText(have.Protect), boolText(want.Protect), !eqPtr(have.Protect, want.Protect))
 	field("protect_user", strText(have.ProtectUser), strText(want.ProtectUser), !eqPtr(have.ProtectUser, want.ProtectUser))
+	field("internet", strText(have.Internet), strText(want.Internet), !eqPtr(have.Internet, want.Internet))
 	// values never shown: protect_password is a credential
 	field("protect_password", "", "", !eqPtr(have.ProtectPassword, want.ProtectPassword))
 	if len(rows) == 0 {
@@ -615,7 +634,10 @@ func (d *differ) defaults() {
 		}
 	}
 	var parts []string
-	if d.live.Tiles > 0 {
+	// internet alone rewrites the firewall rules; the tiles keep running
+	if internetOnly := !slices.ContainsFunc(rows, func(c Change) bool { return c.Field != "internet" }); internetOnly {
+		parts = append(parts, "rewrites the firewall rules, no redeploy")
+	} else if d.live.Tiles > 0 {
 		parts = append(parts, "redeploys "+plural(d.live.Tiles, "tile"))
 	}
 	if slices.ContainsFunc(rows, func(c Change) bool { return strings.HasPrefix(c.Field, "protect") }) {

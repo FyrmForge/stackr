@@ -134,6 +134,54 @@ func domainRows(ds []service.Domain) []ui.DomainRow {
 	return out
 }
 
+// accessView is a domain's stored access as the drawer reads it; the caller
+// adds the editor's URL.
+func accessView(a service.DomainAccess) *ui.DomainAccessView {
+	v := &ui.DomainAccessView{Through: a.Through, Mode: "anyone", Addresses: a.Allow, Default: a.Default, NoDirect: a.NoDirect, Problem: a.Problem}
+	if a.Allow != nil {
+		v.Mode = "only"
+	}
+	return v
+}
+
+// portsView is the tile's stored port sources as the drawer reads them: the
+// word anyone, an empty value and no list are all Anyone.
+func portsView(t service.Tile, problem string) *ui.DomainAccessView {
+	v := &ui.DomainAccessView{Mode: "anyone", Problem: problem}
+	var l []string
+	for e := range strings.SplitSeq(t.PublishedAllow, "\n") {
+		if e = strings.TrimSpace(e); e != "" {
+			l = append(l, e)
+		}
+	}
+	if len(l) > 0 && (len(l) != 1 || l[0] != "anyone") {
+		v.Mode, v.Addresses = "only", l
+	}
+	return v
+}
+
+// drawPorts puts the editor's staged form over the stored sources, open.
+func (st *accessStage) drawPorts(v *ui.DomainAccessView) {
+	if st == nil || v == nil {
+		return
+	}
+	v.Mode, v.Addresses, v.Error, v.Open = st.mode, st.addrs, st.err, true
+}
+
+// draw puts the editor's staged form over its row and opens it.
+func (st *accessStage) draw(rows []ui.DomainRow) {
+	if st == nil {
+		return
+	}
+	for i := range rows {
+		if rows[i].ID != st.id || rows[i].Access == nil {
+			continue
+		}
+		a := rows[i].Access
+		a.Through, a.Mode, a.Addresses, a.Error, a.Open = st.through, st.mode, st.addrs, st.err, true
+	}
+}
+
 // envView is the tile's env as rows and as the editor's lines.
 func envView(blob string) ui.EnvView {
 	m := envMap(blob)
@@ -328,6 +376,9 @@ func inherit(sv *ui.SettingsView, rungs []rung) error {
 			if _, done := sv.Inherit[key]; !done && sv.Vals[key] == "" {
 				sv.From[key], sv.Inherit[key] = r.name, val
 			}
+		}
+		if b.Internet != nil && *b.Internet != "" {
+			set("internet", *b.Internet)
 		}
 		if b.CPULimit != nil {
 			set("cpu_limit", strconv.FormatFloat(*b.CPULimit, 'f', -1, 64))

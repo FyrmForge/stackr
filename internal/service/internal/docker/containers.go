@@ -353,6 +353,11 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		}
 	}
 	if info.HostConfig != nil {
+		for port, binds := range info.HostConfig.PortBindings {
+			for _, b := range binds {
+				det.Bound = append(det.Bound, b.HostIP+":"+b.HostPort+" -> "+string(port))
+			}
+		}
 		det.HostNetwork = info.HostConfig.NetworkMode == "host"
 	}
 	for _, m := range info.Mounts {

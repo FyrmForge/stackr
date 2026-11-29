@@ -425,6 +425,9 @@ type caddyAccess struct {
 	// UserAgent is added by Caddy's log_append; request.headers is absent
 	// unless observe_access_headers is on.
 	UserAgent string `json:"user_agent"`
+	// BlockedBy is added by a domain guard's log_append: through or visitors
+	// for a 403 the firewall answered, absent for every other 403.
+	BlockedBy string `json:"blocked_by"`
 	Request   struct {
 		RemoteIP string              `json:"remote_ip"`
 		ClientIP string              `json:"client_ip"`
@@ -467,6 +470,7 @@ func parseAccess(msg string) (host string, f map[string]string, ok bool) {
 		set("ip", a.Request.ClientIP)
 	}
 	set("ua", a.UserAgent)
+	set("blocked_by", a.BlockedBy)
 	for k, v := range a.Request.Headers {
 		if a.UserAgent != "" {
 			break

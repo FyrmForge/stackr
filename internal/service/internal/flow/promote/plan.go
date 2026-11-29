@@ -128,7 +128,9 @@ var shownValues = map[string]func(store.Tile) string{
 	"replicas":        func(t store.Tile) string { return strconv.Itoa(t.Replicas) },
 	"port":            func(t store.Tile) string { return strconv.Itoa(t.ContainerPort) },
 	"published_ports": func(t store.Tile) string { return t.PublishedPorts },
+	"published_allow": func(t store.Tile) string { return t.PublishedAllow },
 	"lan":             func(t store.Tile) string { return t.Lan },
+	"internet":        func(t store.Tile) string { return t.Internet },
 	"host_network":    func(t store.Tile) string { return strconv.FormatBool(t.HostNetwork) },
 	"update_policy":   func(t store.Tile) string { return t.UpdatePolicy },
 	"tag_policy":      func(t store.Tile) string { return t.TagPolicy },
@@ -215,16 +217,18 @@ type work struct {
 	creates     []store.Tile
 	updates     [][2]store.Tile // old, new
 	deletes     []store.Tile
-	domains     map[string]domainWork   // by tile slug
-	hosts       []string                // the file's literal hostnames, for the records checks
-	instances   map[string]instanceWork // operated tiles whose allow or env_pairs moved, by slug
-	newStandbys map[string]StandbyDiff  // new instances' standbys, added once the primary runs
-	list        Lister                  // reads the config repo's tree at the pinned commit
-	sliced      []string                // slice tiles created or moved: their consumers redeploy
-	base        string                  // a PR env's base env slug; "" on a static env
+	domains     map[string]domainWork          // by tile slug
+	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	hosts       []string                       // the file's literal hostnames, for the records checks
+	instances   map[string]instanceWork        // operated tiles whose allow or env_pairs moved, by slug
+	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
+	list        Lister                         // reads the config repo's tree at the pinned commit
+	sliced      []string                       // slice tiles created or moved: their consumers redeploy
+	base        string                         // a PR env's base env slug; "" on a static env
 	redeploy    map[string]bool
 	unpin       map[string]bool // image tiles whose tag moved: run the tag, pin again
 	sync        bool
+	rules       bool           // port sources moved: the nodes' firewall rules are rebuilt
 	place       *PlacementLive // the placement facts, when the file names a pin, ingress or exits
 	placing     []placeStep    // the pin, ingress and exits changes apply hands to place.Set
 	deployed    []string       // tile ids rolled out, filled by apply
@@ -698,6 +702,8 @@ func (f *Flow) planUpdate(ctx context.Context, p *Plan, w *work, old, row store.
 			w.redeploy[name] = true
 		case tile.Route:
 			w.sync = true
+		case tile.Rules:
+			w.rules = true
 		}
 	}
 	if c["image"] && tile.Pulls(row) {
@@ -868,6 +874,13 @@ func (f *Flow) planDomains(
 		sp.Auto = dc.Auto
 		sp.ResourceID = resID
 		warnGate(p, rr, name, host, sp.Extras.BasicAuth)
+		if err := domain.CheckGuard(sp.Extras, false); err != nil {
+			p.block("tile %s: %s: %v", name, host, err)
+		}
+		if w.wants == nil {
+			w.wants = map[string][]deploy.DomainWant{}
+		}
+		w.wants[name] = append(w.wants[name], deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through})
 		key := strings.ToLower(host) + normPath(dc.Path)
 		want[key] = true
 		for _, o := range all {
@@ -2042,12 +2055,14 @@ func toRow(name string, tc TileConf, st store.Stack, e store.Environment) store.
 		Command:          tc.Command,
 		ContainerPort:    tc.Port,
 		PublishedPorts:   lines(tc.PublishedPorts),
+		PublishedAllow:   lines(allowEntries(tc)),
 		EndpointProtocol: tc.EndpointProtocol,
 		User:             tc.User,
 		ShmSizeMB:        tc.ShmSizeMB,
 		Privileged:       tc.Privileged,
 		Devices:          lines(tc.Devices),
 		Lan:              lines(tc.LAN),
+		Internet:         tc.Internet,
 		HostNetwork:      tc.Network == "host",
 		RestartPolicy:    tc.Restart,
 		DependsOn:        lines(tc.DependsOn),
@@ -2122,6 +2137,8 @@ func specOf(dc DomainConf, host string, port int) domain.Spec {
 			Methods:     x.Methods,
 			StripPrefix: x.StripPrefix,
 			SecHeaders:  x.SecHeaders,
+			Through:     domain.ThroughOf(x.Through),
+			Allow:       x.Allow,
 		}
 		if x.BasicAuth != nil {
 			sp.Extras.BasicAuth = &domain.BasicAuth{User: x.BasicAuth.User, Password: x.BasicAuth.Password}
@@ -2213,6 +2230,14 @@ func jsonMap(m map[string]string) string {
 		return ""
 	}
 	return jsonOf(m)
+}
+
+// allowEntries is the file's published_allow, nil when the key is missing.
+func allowEntries(tc TileConf) []string {
+	if tc.PublishedAllow == nil {
+		return nil
+	}
+	return *tc.PublishedAllow
 }
 
 func lines(l []string) string { return strings.Join(l, "\n") }

@@ -58,6 +58,9 @@ type Config struct {
 	// RenewCertNow renews the node cert once at start even when not due.
 	RenewCertNow bool
 	Conntrack    string // conntrack table for /v1/traffic ("" = /proc/net/nf_conntrack)
+	// Cut deletes conntrack flows for /v1/conntrack-cut; nil = the kernel's,
+	// over netlink (tests swap it).
+	Cut func([]Cut) error
 	// HostRoot prefixes /proc and /sys/fs/cgroup for /v1/metrics ("" on a
 	// worker; the panel container's read-only binds of the host's).
 	HostRoot string
@@ -143,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/facts", s.facts)
 	mux.HandleFunc("POST /v1/iptables", s.iptables)
 	mux.HandleFunc("POST /v1/allow-tcp", s.allowTCP)
+	mux.HandleFunc("POST /v1/conntrack-cut", s.cut)
 	mux.HandleFunc("POST /v1/wg", s.wg)
 	mux.HandleFunc("POST /v1/mesh", s.postMesh)
 	mux.HandleFunc("GET /v1/mesh", s.getMesh)

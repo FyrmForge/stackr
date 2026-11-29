@@ -500,7 +500,11 @@ func (w *serverWalk) settings() error {
 	if len(vals) == 0 {
 		return nil
 	}
-	return w.o.SetSettings(w.ctx, vals)
+	ctx := w.ctx
+	if w.approver != "" {
+		ctx = WithActor(ctx, w.approver, "") // a server admin's approval grants a widening, as a panel save does
+	}
+	return w.o.SetSettings(ctx, vals)
 }
 
 // defaults writes the server rung of the cascade from the file's block; a
@@ -521,6 +525,7 @@ func (w *serverWalk) defaults() error {
 		"protect":          "",
 		"protect_user":     "",
 		"protect_password": "",
+		"internet":         "",
 	}
 	if d.CPULimit != nil {
 		vals["cpu_limit"] = strconv.FormatFloat(*d.CPULimit, 'f', -1, 64)
@@ -536,6 +541,9 @@ func (w *serverWalk) defaults() error {
 	}
 	if d.ProtectPassword != nil {
 		vals["protect_password"] = *d.ProtectPassword
+	}
+	if d.Internet != nil {
+		vals["internet"] = *d.Internet
 	}
 	return w.o.SetSettingDefaults(w.ctx, vals)
 }

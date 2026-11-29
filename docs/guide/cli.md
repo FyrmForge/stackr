@@ -1839,6 +1839,7 @@ stkr operated create <name> [flags]
       --from-dump string    load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin
       --host-network        use the server's network (needs admin approval)
       --image string        image ref (image tiles)
+      --internet string     internet access: open or none (empty inherits the cascade)
       --lan string          LAN access, one ip|cidr[:port] per line (needs admin approval)
       --major int           postgres major, 14 to 18 (default: the newest still supported)
       --memory int          memory limit, MB
@@ -3880,12 +3881,14 @@ stkr tile create <name> [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network                   use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
+      --internet string                internet access: open or none (empty inherits the cascade)
       --kind string                    image, service (built from git), cron or function (default "image")
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port
       --privileged                     run privileged (needs admin approval)
       --protocol string                endpoint protocol
+      --published-allow string         who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)
       --published-ports string         ports published on the host, one per line: host:container[/udp]
       --replicas int                   replica count
       --restart string                 restart policy
@@ -3937,6 +3940,7 @@ stkr tile domain add [host] [flags]
 ```
 
 ```
+      --allow stringArray    who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
       --auto                 take the generated name under the nearest domain resource, like the panel's Add auto domain
       --domain string        a managed domain (stkr tile domain managed lists them); stackr sets its DNS
       --env string           the environment (default: the linked one)
@@ -3948,6 +3952,7 @@ stkr tile domain add [host] [flags]
       --replace              take over a DNS record stackr did not create on the name
       --stack string         the stack (default: the linked one)
       --sub string           the subdomain in --domain (none: the domain itself)
+      --through string       server, direct or proxy: whether visitors must come through the trusted proxies
       --tile string          the tile (default: the linked one)
 ```
 
@@ -4064,6 +4069,7 @@ stkr tile domain set <host> [flags]
 ```
 
 ```
+      --allow stringArray    who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
       --env string           the environment (default: the linked one)
       --force-https          redirect HTTP to HTTPS (default true)
       --host string          move the domain to this host
@@ -4073,6 +4079,7 @@ stkr tile domain set <host> [flags]
       --redirect-to string   redirect every request here
       --replace              take over a DNS record stackr did not create on the new host's name
       --stack string         the stack (default: the linked one)
+      --through string       server, direct or proxy: whether visitors must come through the trusted proxies
       --tile string          the tile (default: the linked one)
 ```
 
@@ -4356,11 +4363,13 @@ stkr tile set [tile] [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network                   use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
+      --internet string                internet access: open or none (empty inherits the cascade)
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port
       --privileged                     run privileged (needs admin approval)
       --protocol string                endpoint protocol
+      --published-allow string         who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)
       --published-ports string         ports published on the host, one per line: host:container[/udp]
       --replicas int                   replica count
       --restart string                 restart policy

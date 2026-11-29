@@ -154,6 +154,7 @@ func TestParseRefuses(t *testing.T) {
 		{"bad email", v1 + "settings:\n  acme_email: nope\n", "email"},
 		{"dns_provider is gone", v1 + "settings:\n  dns_provider: cloudflare\n", "dns_provider"},
 		{"bad cidr", v1 + "settings:\n  trusted_proxies: 10.0.0.0/99\n", "not an IP, a CIDR or cloudflare"},
+		{"bad sites_through", v1 + "settings:\n  sites_through: both\n", "Use direct or proxy"},
 		{"proxy_custom not an array", v1 + "settings:\n  proxy_custom: '{}'\n", "JSON array"},
 		{"wildcard panel", v1 + "settings:\n  panel_domain: '*.example.com'\n", "wildcard"},
 		{"literal protect password", v1 + "defaults:\n  protect_user: bob\n  protect_password: hunter2\n", "reference"},
@@ -272,6 +273,11 @@ func TestDiffSettings(t *testing.T) {
 			name: "trusted proxies", file: "settings:\n  trusted_proxies: 10.0.0.0/8, 127.0.0.1\n",
 			changes: []string{"settings:trusted_proxies"}, impact: "spoof",
 		},
+		{name: "sites_through proxy needs trusted proxies", file: "settings:\n  sites_through: proxy\n", changes: []string{"settings:sites_through"}, impact: "403", blocker: "needs trusted_proxies"},
+		{name: "sites_through proxy with the proxies in the same file", file: "settings:\n  sites_through: proxy\n  trusted_proxies: 10.0.0.0/8\n", changes: []string{"settings:sites_through", "settings:trusted_proxies"}, impact: "403"},
+		{name: "emptying the proxies while proxy is set", file: "settings:\n  trusted_proxies:\n", mut: func(l *serverconfig.Live) {
+			l.Settings["sites_through"], l.Settings["trusted_proxies"] = "proxy", "10.0.0.0/8"
+		}, changes: []string{"settings:trusted_proxies"}, impact: "spoof", blocker: "needs trusted_proxies"},
 		{
 			name: "acme email", file: "settings:\n  acme_email: new@example.com\n",
 			changes: []string{"settings:acme_email"}, impact: "contact address",
@@ -343,6 +349,14 @@ func TestDiffDefaults(t *testing.T) {
 		{
 			name: "no tiles, no redeploy: a plain change", file: "defaults:\n  cpu_limit: 2\n", mut: func(l *serverconfig.Live) { l.Tiles = 0 },
 			changes: []string{"defaults:cpu_limit"},
+		},
+		{
+			name: "internet alone rewrites the rules and redeploys nothing", file: "defaults:\n  cpu_limit: 1\n  internet: none\n",
+			changes: []string{"defaults:internet"}, impact: "rewrites the firewall rules, no redeploy",
+		},
+		{
+			name: "internet beside a limit still redeploys", file: "defaults:\n  cpu_limit: 2\n  internet: none\n",
+			changes: []string{"defaults:cpu_limit", "defaults:internet"}, impact: "redeploys 4 tiles",
 		},
 		{
 			name: "protect changes basic auth", file: "defaults:\n  cpu_limit: 1\n  protect: true\n  protect_user: bob\n  protect_password: \"${{ server.params.a.b }}\"\n",
@@ -917,6 +931,7 @@ func TestSummary(t *testing.T) {
 func full() serverconfig.Live {
 	l := live()
 	l.Settings["trusted_proxies"] = "10.0.0.0/8,127.0.0.1"
+	l.Settings["sites_through"] = "proxy"
 	l.Managed = []string{"ops.net"}
 	l.Settings["proxy_custom"] = `[{"handle":[]}]`
 	l.Settings["panel_backup_keep"] = "7"
@@ -951,6 +966,7 @@ func TestExportThenDiffIsClean(t *testing.T) {
 		"cleanup_enabled: false",
 		"panel_backup_dest: offsite",
 		"panel_domain: panel.ops.net",
+		"sites_through: proxy",
 		"cpu_limit: 1.5",
 		"share: all",
 		"- globex\n",

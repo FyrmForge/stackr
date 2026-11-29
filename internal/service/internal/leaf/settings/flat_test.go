@@ -209,3 +209,15 @@ func TestTrustedProxiesClear(t *testing.T) {
 		t.Errorf("after clearing = %q, want empty", v)
 	}
 }
+
+// sites_through is direct or proxy; empty is the default.
+func TestSitesThroughValues(t *testing.T) {
+	for v, ok := range map[string]bool{"direct": true, "proxy": true, "": true, "Proxy": false, "both": false} {
+		if err := settings.Check("sites_through", v); (err == nil) != ok {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	if settings.Default("sites_through") != "direct" {
+		t.Error("the default is direct")
+	}
+}

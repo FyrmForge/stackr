@@ -243,6 +243,21 @@ func TestTilePatch(t *testing.T) {
 			t.Errorf("after %s: %s", in, body)
 		}
 	}
+	// port sources go in as the stored lines and come out as written; one
+	// that does not parse is a 400
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"203.0.113.0/24\n198.51.100.7"}`); code != 200 || !strings.Contains(body, `"published_allow":"203.0.113.0/24\n198.51.100.7"`) {
+		t.Errorf("published_allow patch = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"office"}`); code != 400 || !strings.Contains(body, "published_allow") {
+		t.Errorf("bad published_allow = %d %s", code, body)
+	}
+	// clearing a list to nothing is refused; anyone is the way to open it
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":""}`); code != 400 || !strings.Contains(body, "published_allow") || !strings.Contains(body, "anyone") {
+		t.Errorf("empty published_allow = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"anyone"}`); code != 200 || !strings.Contains(body, `"published_allow":"anyone"`) {
+		t.Errorf("anyone published_allow = %d %s", code, body)
+	}
 	var e middleware.APIError
 	code, body := w.do(t, w.owner, "PATCH", path, `{"kind":"git"}`)
 	if err := json.Unmarshal([]byte(body), &e); err != nil || code != 400 || e.Status != 400 || e.Error == "" {

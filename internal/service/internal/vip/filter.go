@@ -1,6 +1,7 @@
 package vip
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -32,6 +33,10 @@ const (
 	// each at rule 1. Empty for now: the mesh (step 3) fills them (the mesh
 	// accept for the supernet, the no-SNAT accept into the mesh interface).
 	RawChain = "STACKR-RAW"
+	// PubChain is jumped to from FwdChain for connections DNAT'd from outside
+	// the pool (published ports), and holds the port source rules. It falls
+	// through, so a port with no rule stays open.
+	PubChain = "STACKR-PUB"
 	NATChain = "STACKR-NAT"
 )
 
@@ -45,10 +50,23 @@ const (
 
 // Entry is one VIP's state: the live replica IPs and the lan grants of its
 // tile (a grant line, "lan:192.168.1.0/24", "lan:192.168.1.10:8123"; the
-// "lan:" prefix is optional).
+// "lan:" prefix is optional). Close, set only for a tile with no internet, is
+// every IPv4 address its containers hold on any network: each one is dropped
+// in FwdOwnChain after the lan grants, whatever network it sends from.
 type Entry struct {
 	Replicas []string
 	Lan      []string
+	Close    []string
+}
+
+// checkClose refuses what is not an IPv4 address: it reaches the script as text.
+func checkClose(addrs []string) error {
+	for _, ip := range addrs {
+		if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
+			return fmt.Errorf("vip: %q is not an IPv4 address", ip)
+		}
+	}
+	return nil
 }
 
 // Base is what the filter rules need beyond the VIPs. The zero value (no
@@ -77,7 +95,21 @@ type Base struct {
 	// accept in STACKR-XN on the pre-NAT VIP and port.
 	Flows []Flow
 
-	early map[string][]string // set by Table: replica IP -> lan lines, before it is routed
+	// Ports limit who may reach a published port of this node: one rule per
+	// (protocol, host port). A port with no rule is open to anyone.
+	Ports []PortRule
+
+	early map[string]Entry // set by Table: replica IP -> its lan lines and addresses to close, before it is routed
+}
+
+// PortRule is the source list of one published host port. Closed drops every
+// source (a list that does not resolve); otherwise Sources are the IPv4
+// ranges let through, all others are dropped.
+type PortRule struct {
+	Proto   string // tcp or udp
+	Port    int
+	Sources []netip.Prefix
+	Closed  bool
 }
 
 // Flow is one cross-node connection: Src (a node's transit /32 or an env's
@@ -156,6 +188,16 @@ func (b Base) check() error {
 			return err
 		}
 	}
+	for _, r := range b.Ports {
+		if (r.Proto != "tcp" && r.Proto != "udp") || r.Port < 1 || r.Port > 65535 {
+			return fmt.Errorf("vip: port rule %s/%d is not a tcp or udp port", r.Proto, r.Port)
+		}
+		for _, p := range r.Sources {
+			if !p.Addr().Is4() {
+				return fmt.Errorf("vip: port source %s is not IPv4", p)
+			}
+		}
+	}
 	for _, f := range b.Front {
 		if _, err := target(f); err != nil {
 			return err
@@ -195,16 +237,17 @@ func (b Base) clusterNets() []string {
 
 // lanRules are the match specs of every replica's lan grants, shared by
 // STACKR-FWD and STACKR-IN.
-func lanRules(next map[string]Entry, early map[string][]string) []string {
+// want picks the entries: a tile with no internet has its lines in the block
+// that precedes its drops, the rest after the front proxy.
+func lanRules(next, early map[string]Entry, want func(Entry) bool) []string {
 	var out []string
 	// A replica still at its health gate has no VIP entry yet.
-	pending := map[string]Entry{}
-	for ip, lan := range early {
-		pending[ip] = Entry{Replicas: []string{ip}, Lan: lan}
-	}
-	next = merged(next, pending)
+	next = merged(next, early)
 	for _, v := range slices.Sorted(maps.Keys(next)) {
 		e := next[v]
+		if !want(e) {
+			continue
+		}
 		for _, rep := range e.Replicas {
 			for _, line := range e.Lan {
 				l, _ := parseLan(line)
@@ -221,12 +264,39 @@ func lanRules(next map[string]Entry, early map[string][]string) []string {
 	return out
 }
 
+// noneDrops are the addresses of every tile with no internet, sorted: the
+// ones inside an own network (drops in FwdOwnChain) and the rest (STACKR-FWD,
+// before the own jumps, so an address no jump covers still fails closed).
+func noneDrops(next, early map[string]Entry, own []netip.Prefix) (inOwn, outside []string) {
+	seen := map[string]bool{}
+	for _, e := range merged(next, early) {
+		for _, a := range e.Close {
+			if seen[a] {
+				continue
+			}
+			seen[a] = true
+			ad, _ := netip.ParseAddr(a)
+			if slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Contains(ad) }) {
+				inOwn = append(inOwn, a)
+			} else {
+				outside = append(outside, a)
+			}
+		}
+	}
+	slices.Sort(inOwn)
+	slices.Sort(outside)
+	return inOwn, outside
+}
+
 // renderFilter is the *filter section: both chains are declared (so
 // flushed) and rewritten whole. Addresses are already checked.
 func renderFilter(next map[string]Entry, b Base) string {
 	var w strings.Builder
 	w.WriteString("*filter\n:" + FwdChain + " - [0:0]\n:" + InChain + " - [0:0]\n:" + XNChain + " - [0:0]\n")
 	w.WriteString(":" + FwdOwnChain + " - [0:0]\n:" + InOwnChain + " - [0:0]\n")
+	if len(b.Ports) > 0 {
+		w.WriteString(":" + PubChain + " - [0:0]\n") // declared only when used: the jump goes with it
+	}
 	own := make([]string, len(b.Own))
 	for i, o := range b.Own {
 		own[i] = o.Masked().String()
@@ -243,12 +313,23 @@ func renderFilter(next map[string]Entry, b Base) string {
 		}
 	}
 	f("-m conntrack ! --ctstate NEW -j RETURN")
+	if len(b.Ports) > 0 {
+		// A published port: a connection DNAT'd from outside the pool. A
+		// tile's own internal traffic (its VIP, the proxy) was addressed in
+		// the pool and never enters.
+		f("-m conntrack --ctstate DNAT ! --ctorigdst %s -j %s", b.Range.Masked(), PubChain)
+	}
 	if b.meshOn() {
 		// from the mesh, the per-flow accepts are the only way in: the raw
 		// accept for the supernet skips Docker's per-container drop, so
 		// whatever XN does not accept is dropped here
 		f("-i %s -j %s", b.WGIface, XNChain)
 		f("-i %s -j DROP", b.WGIface)
+	}
+	// A tile with no internet whose address no own jump covers: dropped here.
+	_, outside := noneDrops(next, b.early, b.Own)
+	for _, a := range outside {
+		f("-s %s/32 -j DROP", a)
 	}
 	// A source outside this node's networks is not a container of this node;
 	// what it may reach is the mesh's business (STACKR-XN, the mesh
@@ -279,11 +360,21 @@ func renderFilter(next map[string]Entry, b Base) string {
 	if b.ProxyIP != "" {
 		f("-d %s -p tcp -m multiport --dports 80,443 -j ACCEPT", b.ProxyIP+"/32")
 	}
+	// A tile with no internet: its lan grants, then every address it has is
+	// dropped. Before the front proxy, whose ranges would let it out on 80/443.
+	noneLan := lanRules(next, b.early, func(e Entry) bool { return len(e.Close) > 0 })
+	for _, r := range noneLan {
+		f("%s", r)
+	}
+	inOwn, _ := noneDrops(next, b.early, b.Own)
+	for _, a := range inOwn {
+		f("-s %s/32 -j DROP", a)
+	}
 	for _, fr := range b.Front {
 		d, _ := target(fr)
 		f("-d %s -p tcp -m multiport --dports 80,443 -j RETURN", d)
 	}
-	lans := lanRules(next, b.early)
+	lans := lanRules(next, b.early, func(e Entry) bool { return len(e.Close) == 0 })
 	for _, r := range lans {
 		f("%s", r)
 	}
@@ -324,7 +415,7 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range clusterDrops {
 		in("-d %s -j DROP", c)
 	}
-	for _, r := range lans { // a lan grant to the server's own address opens INPUT too
+	for _, r := range append(noneLan, lans...) { // a lan grant to the server's own address opens INPUT too
 		in("%s", r)
 	}
 	// After the lan returns: an admin-approved range that covers the panel
@@ -343,6 +434,17 @@ func renderFilter(next map[string]Entry, b Base) string {
 		}
 		fmt.Fprintf(&w, "-A %s -i %s -s %s -p tcp -m conntrack --ctstate NEW --ctorigdst %s --ctorigdstport %d -j ACCEPT\n",
 			XNChain, b.WGIface, fl.Src.Masked(), fl.VIP, fl.Port)
+	}
+	for _, r := range slices.SortedFunc(slices.Values(b.Ports), func(a, c PortRule) int {
+		return cmp.Or(cmp.Compare(a.Port, c.Port), cmp.Compare(a.Proto, c.Proto))
+	}) {
+		m := fmt.Sprintf("-p %s -m conntrack --ctorigdstport %d", r.Proto, r.Port)
+		if !r.Closed {
+			for _, src := range r.Sources {
+				fmt.Fprintf(&w, "-A %s %s -s %s -j RETURN\n", PubChain, m, src.Masked())
+			}
+		}
+		fmt.Fprintf(&w, "-A %s %s -j DROP\n", PubChain, m)
 	}
 	w.WriteString("COMMIT\n")
 	return w.String()

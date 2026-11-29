@@ -432,6 +432,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 	str("command", t.Command)
 	num("port", t.ContainerPort)
 	list("published_ports", t.PublishedPorts)
+	list("published_allow", t.PublishedAllow)
 	str("endpoint_protocol", t.EndpointProtocol)
 	if h := exportHealth(t); len(h) > 0 {
 		b.put("health", h)
@@ -453,6 +454,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 	}
 	list("devices", t.Devices)
 	list("lan", t.Lan)
+	str("internet", t.Internet)
 	if t.HostNetwork {
 		b.put("network", "host")
 	}
@@ -607,6 +609,12 @@ func exportDomain(row store.Domain, t store.Tile, res []store.DomainResource) (o
 	}
 	if ex.SecHeaders {
 		p.put("security_headers", true)
+	}
+	if ex.Through != "" {
+		p.put("through", ex.Through)
+	}
+	if len(ex.Allow) > 0 {
+		p.put("allow", ex.Allow)
 	}
 	if fa := ex.ForwardAuth; fa != nil {
 		w := omap{{"url", fa.URL}}

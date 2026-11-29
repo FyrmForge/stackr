@@ -16,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -57,6 +58,7 @@ type Defaults struct {
 	Protect         *bool    `yaml:"protect" json:"protect,omitempty"`
 	ProtectUser     *string  `yaml:"protect_user" json:"protect_user,omitempty"`
 	ProtectPassword *string  `yaml:"protect_password" json:"protect_password,omitempty"`
+	Internet        *string  `yaml:"internet" json:"internet,omitempty"`
 }
 
 // check refuses half a basic-auth pair: a user with no password locks every
@@ -64,6 +66,9 @@ type Defaults struct {
 func (d Defaults) check() error {
 	if (d.ProtectUser == nil) != (d.ProtectPassword == nil) {
 		return fmt.Errorf("protect_user and protect_password go together")
+	}
+	if err := settings.Settings(d).CheckInternet(); err != nil {
+		return err
 	}
 	if d.ProtectPassword != nil {
 		return planfile.CheckSecretRef("protect_password", *d.ProtectPassword)
@@ -341,6 +346,7 @@ type TileConf struct {
 	Command          string            `yaml:"command"`
 	Port             int               `yaml:"port"`
 	PublishedPorts   []string          `yaml:"published_ports"`
+	PublishedAllow   *[]string         `yaml:"published_allow"` // who may reach the published ports: addresses, ranges, a ${{ }} ref or anyone; nil = not set, empty is refused
 	EndpointProtocol string            `yaml:"endpoint_protocol"`
 	Health           *HealthConf       `yaml:"health"`
 	Limits           *struct {
@@ -351,8 +357,9 @@ type TileConf struct {
 	ShmSizeMB  int          `yaml:"shm_size_mb"`
 	Privileged bool         `yaml:"privileged"`
 	Devices    []string     `yaml:"devices"`
-	LAN        []string     `yaml:"lan"`     // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
-	Network    string       `yaml:"network"` // "" or host; needs an admin's approval
+	LAN        []string     `yaml:"lan"`      // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
+	Network    string       `yaml:"network"`  // "" or host; needs an admin's approval
+	Internet   string       `yaml:"internet"` // "" inherit | open | none
 	Restart    string       `yaml:"restart"`
 	DependsOn  []string     `yaml:"depends_on"`
 	Files      []string     `yaml:"files"`
@@ -469,6 +476,8 @@ type ProxyConf struct {
 		URL         string   `yaml:"url"`
 		CopyHeaders []string `yaml:"copy_headers"`
 	} `yaml:"forward_auth"`
+	Through string   `yaml:"through"` // server | direct | proxy; "" = server
+	Allow   []string `yaml:"allow"`   // addresses, ranges, ${{ }} refs or "anyone"; absent = anyone
 }
 
 // SliceAccessConf is one slice_access entry: a slice tile of the env and
@@ -931,8 +940,18 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 		return fmt.Errorf("tile %s: network: host runs one replica", name)
 	case len(tc.PublishedPorts) > 0:
 		return fmt.Errorf("tile %s: network: host binds the server's ports itself; drop published_ports", name)
+	case tc.PublishedAllow != nil:
+		return fmt.Errorf("tile %s: network: host binds the server's ports itself; drop published_allow", name)
 	case len(tc.LAN) > 0:
 		return fmt.Errorf("tile %s: network: host already reaches the whole LAN; drop lan", name)
+	case tc.Internet != "":
+		return fmt.Errorf("tile %s: network: host is outside the firewall rules; drop internet", name)
+	}
+	if tc.Internet != "" && tc.Internet != settings.InternetOpen && tc.Internet != settings.InternetNone {
+		return fmt.Errorf("tile %s: internet %q must be open or none (or left out)", name, tc.Internet)
+	}
+	if tc.PublishedAllow != nil && len(tile.Lines(lines(*tc.PublishedAllow))) == 0 {
+		return fmt.Errorf("tile %s: published_allow is empty; list who may reach the ports, or write anyone (or drop the key)", name)
 	}
 	for _, a := range tc.SliceAccess {
 		switch {

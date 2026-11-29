@@ -20,10 +20,12 @@ import (
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -147,6 +149,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 			return Tile{}, err
 		}
 	}
+	if err := o.checkTileInternet(ctx, Tile{StackID: t.StackID}, t.Internet); err != nil {
+		return Tile{}, err
+	}
 	return o.tiles.Create(ctx, t)
 }
 
@@ -210,6 +215,9 @@ func refuseServerRefs(t Tile) error {
 	if err := params.RefuseServerRefs(params.InCommand, t.Command); err != nil {
 		return errs.Invalidf("command", "%s", err.Error())
 	}
+	if err := params.RefuseServerRefs(params.InAllowList, t.PublishedAllow); err != nil {
+		return errs.Invalidf("published_allow", "%s", err.Error())
+	}
 	return nil
 }
 
@@ -249,6 +257,10 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// every refusal at once: an edit's own (a line that does not parse)
 	// and each check here come back with the row's Validate, none written
 	bad := []error{edit(&cur), refuseServerRefs(cur)}
+	// a list is never cleared to nothing: "anyone" is the way to open the ports
+	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" {
+		bad = append(bad, errs.Invalidf("published_allow", "Add an address, or write anyone."))
+	}
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))
 	}
@@ -260,6 +272,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	if cur.Volumes != old.Volumes {
 		bad = append(bad, o.checkTileVolumes(ctx, cur))
+	}
+	if cur.Internet != old.Internet {
+		bad = append(bad, o.checkTileInternet(ctx, old, cur.Internet))
 	}
 	for _, err := range bad {
 		if _, ok := errs.IsInvalid(err); err != nil && !ok {
@@ -304,6 +319,11 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	if err != nil {
 		return t, nil, err
 	}
+	if cur.Internet != old.Internet && cur.Internet == settings.InternetOpen {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, t); err != nil { // a server admin's open is approved with it
+			return t, nil, err
+		}
+	}
 	var j *Job
 	for _, e := range effects {
 		switch e {
@@ -313,6 +333,8 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 			j, err = o.redeployIfRunning(ctx, t)
 		case tile.CronReload:
 			o.sched.Reload(ctx)
+		case tile.Rules:
+			o.rerouteVIPsAsync(ctx) // new port sources, no redeploy
 		}
 		if err != nil {
 			return t, j, err

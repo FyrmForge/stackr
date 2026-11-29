@@ -179,6 +179,42 @@ func TestAttachRules(t *testing.T) {
 // the last one disconnects every member and removes it.
 // A recreated proxy rejoins every tile's ingress network once, whatever the
 // number of domain rows the tile has.
+// through and allow are checked at write: a value outside the three, an
+// empty or bad list, and either field on a raw Caddy row are refused.
+func TestGuardFieldRules(t *testing.T) {
+	l, _, web, _ := setup(t)
+	for _, c := range []struct {
+		name string
+		e    domain.Extras
+		raw  string
+		want string // "" = accepted
+	}{
+		{"proxy and list", domain.Extras{Through: "proxy", Allow: []string{"10.0.0.0/8", "${{ params.net.office }}"}}, "", ""},
+		{"server is the default", domain.Extras{Through: "server"}, "", ""},
+		{"anyone", domain.Extras{Allow: []string{"anyone"}}, "", ""},
+		{"bad through", domain.Extras{Through: "both"}, "", "proxy.through"},
+		{"empty list", domain.Extras{Allow: []string{}}, "", "proxy.allow"},
+		{"bad entry", domain.Extras{Allow: []string{"nope"}}, "", "proxy.allow"},
+		{"half ref", domain.Extras{Allow: []string{"10.${{ params.a.b }}"}}, "", "proxy.allow"},
+		{"raw with through", domain.Extras{Through: "proxy"}, `{"handle":[]}`, "proxy.through"},
+		{"raw with allow", domain.Extras{Allow: []string{"10.0.0.1"}}, `{"handle":[]}`, "proxy.through"},
+	} {
+		_, err := l.Attach(ctx, web, domain.Spec{Host: strings.ReplaceAll(c.name, " ", "-") + ".example.com", Port: 80, Extras: c.e, RawCaddy: c.raw}, false, nil)
+		inv, isInv := errs.IsInvalid(err)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want != "" && (!isInv || inv.Field != c.want):
+			t.Errorf("%s: %v, want a refusal on %s", c.name, err, c.want)
+		}
+	}
+	d, err := l.Attach(ctx, web, domain.Spec{Host: "norm.example.com", Port: 80, Extras: domain.Extras{Through: "server"}}, false, nil)
+	must(t, err)
+	if strings.Contains(d.ProxyJSON, "through") {
+		t.Errorf("server stored as written: %s", d.ProxyJSON)
+	}
+}
+
 func TestReopenIngress(t *testing.T) {
 	l, fake, web, _ := setup(t)
 	net := domain.Ingress(web)

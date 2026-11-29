@@ -926,7 +926,12 @@ templ resourcesRow(v View, s SettingsView) {
 }
 
 templ hostRow(v View, s SettingsView) {
-	@rowForm(v, s, "host", hostKeys) {
+	if s.Internet != nil {
+		<div class="mb-4">
+			@internetAccess(v, *s.Internet)
+		</div>
+	}
+	@rowForm(v, s, "host", hostFormKeys) {
 		<p class="text-xs text-rw-faint" data-hint>A server admin approves these before the deploy goes on.</p>
 		@check(s, "privileged", "Privileged", "can do anything root on the host can")
 		@area(s, "devices", "Devices", "/dev/kmsg", "")
@@ -934,6 +939,144 @@ templ hostRow(v View, s SettingsView) {
 		@area(s, "published_ports", "Server ports", "8443:8443", "Bypasses the proxy.")
 		@check(s, "host_network", "Host network", "uses the server's network, no isolation; one replica")
 	}
+	if s.Ports != nil {
+		<div class="mt-4">
+			@portAccess(v, *s.Ports)
+		</div>
+	}
+}
+
+// internetAccess is "Internet access": the value as text with a pencil, the
+// editor opening in place. A save is a normal tile change and redeploys.
+templ internetAccess(v View, a InternetView) {
+	if a.Edit == "" {
+		@internetRead(a, false)
+	} else {
+		<details class="group/acc" data-find-key="internet">
+			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+				@internetRead(a, true)
+			</summary>
+			<form novalidate hx-post={ a.Edit } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4 py-1">
+				<input type="hidden" name="fields" value="internet"/>
+				<span class="settings-label">Internet access</span>
+				<div data-field>
+					<div role="radiogroup" aria-label="Internet access" class="space-y-2">
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="internet" value="" checked?={ a.Own == "" } class="accent-rw-accent"/> Inherit ({ a.InheritWord() })</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="internet" value="open" checked?={ a.Own == "open" } disabled?={ a.NoOpen } class="accent-rw-accent"/> Open</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="internet" value="none" checked?={ a.Own == "none" } class="accent-rw-accent"/> None</label>
+					</div>
+					if a.NoOpen {
+						<span class="settings-help">A server admin sets Open.</span>
+					}
+				</div>
+				<div class="flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+					<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=host" } hx-target={ "#" + Root } hx-swap="outerHTML">Discard</button>
+				</div>
+			</form>
+		</details>
+	}
+}
+
+templ internetRead(a InternetView, pen bool) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">
+			Internet access
+			@c.FieldMarks(a.Own != "", a.Tag())
+		</span>
+		<div class="min-w-0 text-rw-text">
+			if a.Own == "" && a.From == "" {
+				<span class="text-rw-faint">{ a.Word() }</span>
+			} else {
+				<span>{ a.Word() }</span>
+			}
+		</div>
+		<span class="flex items-center justify-end">
+			if pen {
+				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Internet access">
+					@c.PenIcon()
+				</span>
+			}
+		</span>
+	</div>
+}
+
+// portAccess is "Allowed sources" of the server ports, built as domainAccess
+// is: text with a pencil, the editor opening in place. Saving reroutes the
+// firewall at once; no deploy runs.
+templ portAccess(v View, a DomainAccessView) {
+	if a.Problem != "" {
+		<p class="mb-1 text-xs text-rw-danger">Nobody can reach the ports: { a.Problem }.</p>
+	}
+	if a.Edit == "" {
+		@portRead(a, false)
+	} else {
+		<details class="group/acc" open?={ a.Open } data-find-key="published_allow">
+			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+				@portRead(a, true)
+			</summary>
+			<form novalidate hx-post={ a.Edit } hx-target={ "#" + Root } hx-swap="outerHTML" class="group/vis space-y-4 py-1">
+				<span class="settings-label">Allowed sources</span>
+				<div data-field>
+					<div role="radiogroup" aria-label="Allowed sources" class="space-y-2">
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="visitors_mode" value="anyone" checked?={ a.Mode != "only" } class="acc-anyone accent-rw-accent"/> Anyone</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="visitors_mode" value="only" checked?={ a.Mode == "only" } class="accent-rw-accent"/> Only these</label>
+					</div>
+					<span class="settings-help">For all server ports of this tile.</span>
+				</div>
+				<div data-field class="group-has-[.acc-anyone:checked]/vis:hidden">
+					<span class="settings-label">Addresses</span>
+					<span class="settings-help">An address, a range or a param ref.</span>
+					if len(a.Addresses) > 0 {
+						<ul class="divide-y divide-rw-border mt-2">
+							for i, ad := range a.Addresses {
+								<li class="flex items-center gap-2 py-2 text-sm">
+									<input type="hidden" name="address" value={ ad }/>
+									<span class="min-w-0 font-mono text-xs text-rw-text [overflow-wrap:anywhere]">{ ad }</span>
+									<span class="ml-auto"><button type="button" class="btn btn-sm btn-danger" hx-post={ a.Edit } hx-vals={ `{"op":"remove","at":"` + strconv.Itoa(i) + `"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Remove</button></span>
+								</li>
+							}
+						</ul>
+					}
+					if len(a.Addresses) == 0 {
+						@addressRow(a)
+					} else {
+						<details class="mt-2">
+							<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
+								<span class="text-rw-accentHi">+</span> Add address
+							</summary>
+							@addressRow(a)
+						</details>
+					}
+				</div>
+				@c.FieldError("published_allow", a.Error)
+				<div class="flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+					<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=host" } hx-target={ "#" + Root } hx-swap="outerHTML">Discard</button>
+				</div>
+			</form>
+		</details>
+	}
+}
+
+templ portRead(a DomainAccessView, pen bool) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">Allowed sources</span>
+		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
+			if a.Mode != "only" {
+				<span class="text-rw-faint">{ a.PortsRead() }</span>
+			} else {
+				<span>{ a.PortsRead() }</span>
+			}
+		</div>
+		<span class="flex items-center justify-end">
+			if pen {
+				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Allowed sources">
+					@c.PenIcon()
+				</span>
+			}
+		</span>
+	</div>
 }
 
 templ deleteRow(v View) {
@@ -1132,7 +1275,10 @@ templ addDomain(v View, d DomainsView) {
 
 templ domainList(v View, d DomainsView) {
 	<div id="live-domains">
-		@pollRegion(v, "live-domains", "settings")
+		// rows: an open "Who can reach it" editor holds the poll, so a redraw never closes it
+		if v.Live != "" {
+			<span hidden data-poll-guard="region rows" hx-get={ v.Base + "?tab=settings" } hx-trigger="every 4s" hx-select="#live-domains" hx-target="#live-domains" hx-swap="outerHTML"></span>
+		}
 		@domainRowsList(v, d)
 	</div>
 }
@@ -1179,8 +1325,14 @@ templ domainRowsList(v View, d DomainsView) {
 					if r.Locked != "" {
 						<p class="mt-1 text-xs text-rw-danger">Locked for everyone: { r.Locked }.</p>
 					}
+					if r.Access != nil && r.Access.Problem != "" {
+						<p class="mt-1 text-xs text-rw-danger">Nobody can reach it: { r.Access.Problem }.</p>
+					}
 					if r.HTTPS {
 						<div class="mt-1">@c.Cert(r.Cert)</div>
+					}
+					if r.Access != nil {
+						<div class="mt-1">@domainAccess(v, r.ID, *r.Access)</div>
 					}
 					if r.Records != nil {
 						<details class="mt-1" open?={ len(r.Records.Rows) > 0 }>
@@ -1204,6 +1356,98 @@ templ domainRowsList(v View, d DomainsView) {
 			}
 		</ul>
 	}
+}
+
+// domainAccess is "Who can reach it": the values as text with a pencil; the
+// editor opens in place (a <details>, which also holds the region's poll).
+templ domainAccess(v View, id string, a DomainAccessView) {
+	if a.Edit == "" {
+		@accessRead(a, false)
+	} else {
+		<details class="group/acc" open?={ a.Open } data-find-key={ "access-" + id }>
+			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+				@accessRead(a, true)
+			</summary>
+			<form novalidate hx-post={ a.Edit } hx-target={ "#" + Root } hx-swap="outerHTML" class="group/vis space-y-4 py-1">
+				<span class="settings-label">Who can reach it</span>
+				<div data-field>
+					<span id={ "lbl-through-" + id } class="settings-label">Reached through</span>
+					<div role="radiogroup" aria-labelledby={ "lbl-through-" + id } class="space-y-2 mt-2">
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="" checked?={ a.Through == "" } class="accent-rw-accent"/> { a.DefaultWord() }</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="direct" checked?={ a.Through == "direct" } disabled?={ a.NoDirect } class="accent-rw-accent"/> Direct</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="proxy" checked?={ a.Through == "proxy" } class="accent-rw-accent"/> Trusted proxies</label>
+					</div>
+					if a.NoDirect {
+						<span class="settings-help">A server admin sets Direct.</span>
+					}
+				</div>
+				<div data-field>
+					<span id={ "lbl-mode-" + id } class="settings-label">Visitors allowed</span>
+					<div role="radiogroup" aria-labelledby={ "lbl-mode-" + id } class="space-y-2 mt-2">
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="visitors_mode" value="anyone" checked?={ a.Mode != "only" } class="acc-anyone accent-rw-accent"/> Anyone</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="visitors_mode" value="only" checked?={ a.Mode == "only" } class="accent-rw-accent"/> Only these</label>
+					</div>
+				</div>
+				<div data-field class="group-has-[.acc-anyone:checked]/vis:hidden">
+					<span class="settings-label">Addresses</span>
+					<span class="settings-help">An address, a range or a param ref.</span>
+					if len(a.Addresses) > 0 {
+						<ul class="divide-y divide-rw-border mt-2">
+							for i, ad := range a.Addresses {
+								<li class="flex items-center gap-2 py-2 text-sm">
+									<input type="hidden" name="address" value={ ad }/>
+									<span class="min-w-0 font-mono text-xs text-rw-text [overflow-wrap:anywhere]">{ ad }</span>
+									<span class="ml-auto"><button type="button" class="btn btn-sm btn-danger" hx-post={ a.Edit } hx-vals={ `{"op":"remove","at":"` + strconv.Itoa(i) + `"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Remove</button></span>
+								</li>
+							}
+						</ul>
+					}
+					if len(a.Addresses) == 0 {
+						@addressRow(a)
+					} else {
+						<details class="mt-2">
+							<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
+								<span class="text-rw-accentHi">+</span> Add address
+							</summary>
+							@addressRow(a)
+						</details>
+					}
+				</div>
+				@c.FieldError("access", a.Error)
+				<div class="flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+					<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=network" } hx-target={ "#" + Root } hx-swap="outerHTML">Discard</button>
+				</div>
+			</form>
+		</details>
+	}
+}
+
+templ addressRow(a DomainAccessView) {
+	<div class="flex items-center gap-2 mt-2">
+		<input type="text" name="new_address" aria-label="Address" placeholder="address, range or param" class="input font-mono min-w-0 flex-1" style="height:36px"/>
+		<button type="button" class="btn btn-ghost btn-sm shrink-0" style="height:36px" hx-post={ a.Edit } hx-vals={ `{"op":"add"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Add address</button>
+	</div>
+}
+
+templ accessRead(a DomainAccessView, pen bool) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">Who can reach it</span>
+		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
+			if a.Quiet() {
+				<span class="text-rw-faint">{ a.Read() }</span>
+			} else {
+				<span>{ a.Read() }</span>
+			}
+		</div>
+		<span class="flex items-center justify-end">
+			if pen {
+				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Who can reach it">
+					@c.PenIcon()
+				</span>
+			}
+		</span>
+	</div>
 }
 
 // pollRegion, put first in a region with the id, reads the tab again every

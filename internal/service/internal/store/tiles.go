@@ -69,8 +69,10 @@ type Tile struct {
 	Extensions             NameList        `db:"extensions" json:"extensions"`           // postgres slice: the extensions its database lists
 	CreatedAt              time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt              time.Time       `db:"updated_at" json:"updated_at"`
-	ExpiresAt              *time.Time      `db:"expires_at" json:"expires_at"` // a branch slice: swept after this; nil = never
-	BranchOf               *string         `db:"branch_of" json:"branch_of"`   // a branch slice: the slice tile id it was copied from
+	ExpiresAt              *time.Time      `db:"expires_at" json:"expires_at"`           // a branch slice: swept after this; nil = never
+	BranchOf               *string         `db:"branch_of" json:"branch_of"`             // a branch slice: the slice tile id it was copied from
+	PublishedAllow         string          `db:"published_allow" json:"published_allow"` // who may reach the published ports, one entry per line; "" = anyone
+	Internet               string          `db:"internet" json:"internet"`               // "" inherit | open | none
 }
 
 // SliceAccess is one consumer's access to a slice tile of its env.

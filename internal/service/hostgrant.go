@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -185,9 +186,23 @@ func (o *Orchestrator) grantLines(ctx context.Context, stackID, userID string, a
 		})
 	})
 	if err == nil {
-		o.rerouteVIPsAsync(ctx) // lan access starts now
+		_ = o.grantTook(ctx) // a loosening: the next sync repairs a failed push
 	}
 	return err
+}
+
+// grantTook pushes what a grant or a revoke changes: the host rules (lan and
+// internet lines) and the proxy (direct domains), now and not at the next
+// deploy. The proxy sync error is returned (and logged): the grant change
+// stays stored and the next sync repairs it, but a tightening caller must not
+// report success while the proxy still serves the old rules.
+func (o *Orchestrator) grantTook(ctx context.Context) error {
+	o.rerouteVIPsAsync(ctx)
+	if err := o.sync.Sync(ctx); err != nil {
+		slog.Warn("proxy sync after a grant change", "error", err.Error())
+		return fmt.Errorf("the grant changed but the proxy was not updated: %w", err)
+	}
+	return nil
 }
 
 // adminActor reports whether the user (and API key, "" for a session) is a
@@ -224,8 +239,7 @@ func (o *Orchestrator) RevokeHostGrant(ctx context.Context, stackID, tileSlug, a
 	if err != nil {
 		return err
 	}
-	o.rerouteVIPsAsync(ctx) // cut LAN access now, not at the next deploy
-	return nil
+	return o.grantTook(ctx) // cut access now, not at the next deploy
 }
 
 // ListHostGrants (server admin) is every stack's grant, with what its waiting

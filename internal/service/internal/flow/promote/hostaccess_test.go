@@ -270,3 +270,52 @@ environments:
 		t.Errorf("warnings = %q", p.Warnings)
 	}
 }
+
+// A file that loosens a server rule parks the whole apply: open over a server
+// none asks for internet:open, a direct domain under the proxy setting asks
+// for its host and path, and the stack and env rungs of the file do not ask
+// on their own. A PR env asks for nothing.
+func TestPlanWidensParksWhole(t *testing.T) {
+	w := setup(t)
+	w.f.D.HostGrants = hostgrant.New(w.s.HostGrants)
+	must(t, w.f.D.Settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	must(t, w.f.D.Settings.Set(ctx, "sites_through", "proxy"))
+	const head = "version: 1\nstack: shop\nladder: [dev, prd]\nhead: main\n"
+	tile := "base:\n  tiles:\n    web:\n      image: nginx:1\n      port: 80\n"
+	plan := func(name, file string) *Plan {
+		t.Helper()
+		w.files[name] = file
+		p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, name).ID, io.Discard)
+		must(t, err)
+		return p
+	}
+
+	// open on the tile over the server's none
+	p := plan("c1", head+tile+"      internet: open\nenvironments:\n  dev: {}\n  prd: {}\n")
+	if len(p.Blockers) != 1 || p.Blockers[0] != "elevated access: web internet:open" || !p.OnlyHostAccess() {
+		t.Fatalf("open tile: %q", p.Blockers)
+	}
+	// the same value from the file's own env rung is asked as well
+	p = plan("c2", head+tile+"environments:\n  dev:\n    defaults: {internet: open}\n  prd: {}\n")
+	if len(p.Blockers) != 1 || p.Blockers[0] != "elevated access: web internet:open" {
+		t.Fatalf("open env rung: %q", p.Blockers)
+	}
+	// none stays quiet, and so does a tile that says nothing under the server's none
+	if p = plan("c3", head+tile+"      internet: none\nenvironments:\n  dev: {}\n  prd: {}\n"); p.Blocked() {
+		t.Fatalf("none asks: %q", p.Blockers)
+	}
+	// a direct domain under proxy asks, naming host and path
+	dom := tile + "      domains:\n        - host: ops.acme.dev\n          path: /hooks\n          proxy: {through: direct}\n"
+	p = plan("c4", head+dom+"environments:\n  dev: {}\n  prd: {}\n")
+	if len(p.Blockers) != 1 || p.Blockers[0] != "elevated access: web direct:ops.acme.dev/hooks" {
+		t.Fatalf("direct domain: %q", p.Blockers)
+	}
+	// granted lines let the same file through
+	now := time.Now()
+	must(t, w.s.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	_, err := w.f.D.HostGrants.Approve(ctx, w.st.ID, "adm", hostgrant.Set{Lines: []string{"web direct:ops.acme.dev/hooks"}})
+	must(t, err)
+	if p = plan("c5", head+dom+"environments:\n  dev: {}\n  prd: {}\n"); p.Blocked() {
+		t.Fatalf("granted direct domain still blocks: %q", p.Blockers)
+	}
+}

@@ -63,3 +63,22 @@ func TestLockLogLocksACreatedTile(t *testing.T) {
 		t.Fatalf("lock set = %v, want the created tile %s", r.Job.LockSet, id)
 	}
 }
+
+// An admin's own job that asks for the firewall kinds is approved on the spot.
+func TestParkOnApprovalGrantsFirewallKinds(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon direct:ops.acme.dev/x, mon internet:open"}
+	r := &jobs.Run{Job: store.Job{ActorID: "adm", Payload: "{}"}}
+	if err := w.orch.parkOnApproval(ctx, r, n); err == nil || !strings.Contains(err.Error(), "approved by you") {
+		t.Fatalf("err = %v", err)
+	}
+	g, err := w.orch.HostGrant(ctx, w.stack)
+	must(t, err)
+	if !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/x", "mon internet:open"}) {
+		t.Fatalf("lines = %v", g.Lines)
+	}
+}

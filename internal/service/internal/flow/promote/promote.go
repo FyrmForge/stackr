@@ -58,6 +58,9 @@ type Flow struct {
 	// DNS01 reports whether a wildcard host can get its certificate: it
 	// is under a managed DNS domain.
 	DNS01 func(ctx context.Context, host string) bool
+	// Reroute rebuilds every node's firewall rules, off the request (port
+	// source changes need no redeploy). Nil = nothing to rebuild.
+	Reroute func(ctx context.Context)
 	// RouteHeld reports whether an external route holds a host: a stack
 	// file domain on it is blocked, as a UI domain is refused.
 	RouteHeld func(ctx context.Context, host string) (bool, error)
@@ -353,6 +356,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		if err := d.Sync(ctx); err != nil {
 			return err
 		}
+	}
+	if w.rules && f.Reroute != nil {
+		f.Reroute(ctx)
 	}
 	if err := f.rollout(ctx, w, e, log, swap); err != nil {
 		return err

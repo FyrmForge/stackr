@@ -6,15 +6,18 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -48,6 +51,9 @@ func (o *Orchestrator) SetParams(ctx context.Context, s ParamScope, es []ParamEn
 	if err := o.refuseTieredOrg(ctx, s); err != nil {
 		return nil, err
 	}
+	if err := o.checkAllowEdit(ctx, s, es, nil); err != nil {
+		return nil, err
+	}
 	rs, err := o.changeParams(ctx, s, func() error {
 		return o.store.Tx(ctx, func(tx store.Tx) error { return params.New(tx.Params).Merge(ctx, s, es) })
 	})
@@ -68,8 +74,36 @@ func (o *Orchestrator) DeleteParam(ctx context.Context, s ParamScope, collection
 	if err := o.refuseTieredOrg(ctx, s); err != nil {
 		return nil, err
 	}
+	if err := o.checkAllowEdit(ctx, s, nil, []string{collection + "." + name}); err != nil {
+		return nil, err
+	}
 	rs, err := o.changeParams(ctx, s, func() error { return o.params.Delete(ctx, s, collection, name) })
 	return rs, o.noted(ctx, err, securitylog.ParamDelete, s.Kind, s.ID, "deleted "+collection+"/"+name)
+}
+
+// checkAllowEdit is refuseBadAllowValue for the entries a save writes and the
+// keys it deletes; an unchanged value is no change.
+func (o *Orchestrator) checkAllowEdit(ctx context.Context, s ParamScope, es []ParamEntry, deleted []string) error {
+	have, err := o.params.Values(ctx, s, true)
+	if err != nil {
+		return err
+	}
+	set, secret, del := map[string]string{}, map[string]bool{}, map[string]bool{}
+	for _, k := range deleted {
+		del[k] = true
+	}
+	for _, e := range es {
+		k := e.Collection + "." + e.Name
+		switch b, ok := have[k]; {
+		case e.Kind == params.Secret:
+			if !ok || !b.Secret {
+				secret[k] = true
+			}
+		case !ok || b.Secret || b.V != e.Value:
+			set[k] = e.Value
+		}
+	}
+	return o.refuseBadAllowValue(ctx, s, set, secret, del)
 }
 
 // refuseTieredOrg: a tiered org's org-scope values are read by no env, so a
@@ -193,31 +227,49 @@ func (o *Orchestrator) syncGateReaders(ctx context.Context, s ParamScope, ts []T
 
 func (o *Orchestrator) syncGates(ctx context.Context, s ParamScope, ts []Tile, keys map[string]bool) error {
 	hit, err := o.gateHits(ctx, s, ts, keys)
-	if err != nil || len(hit) == 0 {
+	if err != nil {
 		return err
+	}
+	ports, err := o.portHits(ctx, s, ts, keys)
+	if err != nil {
+		return err
+	}
+	if len(ports) > 0 {
+		o.rerouteVIPsAsync(ctx) // the port rules read the new value; nothing restarts
+	}
+	if len(hit) == 0 {
+		return nil
 	}
 	return o.sync.Sync(ctx)
 }
 
 // gateHits is the hosts, sorted, of the domains of ts whose basic-auth login
-// reads a key of keys.
+// or allow list reads a key of keys.
 func (o *Orchestrator) gateHits(ctx context.Context, s ParamScope, ts []Tile, keys map[string]bool) ([]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	gates := map[string][]string{}
-	hosts := map[string][]string{}
-	for _, d := range ds {
-		if x, err := domain.ExtrasOf(d); err == nil && x.BasicAuth != nil {
-			gates[d.TileID] = append(gates[d.TileID], x.BasicAuth.User, x.BasicAuth.Password)
-			hosts[d.TileID] = append(hosts[d.TileID], d.Host)
-		}
-	}
-	var fakes []Tile
+	byTile := map[string]Tile{}
 	for _, t := range ts {
-		if g := gates[t.ID]; len(g) > 0 {
-			fakes = append(fakes, Tile{ID: t.ID, EnvironmentID: t.EnvironmentID, StackID: t.StackID, EnvJSON: strings.Join(g, "\n")})
+		byTile[t.ID] = t
+	}
+	hosts := map[string]string{} // domain id -> host
+	var fakes []Tile
+	for _, d := range ds {
+		t, ok := byTile[d.TileID]
+		x, err := domain.ExtrasOf(d)
+		if !ok || err != nil {
+			continue
+		}
+		var refs []string
+		if x.BasicAuth != nil {
+			refs = append(refs, x.BasicAuth.User, x.BasicAuth.Password)
+		}
+		refs = append(refs, x.Allow...)
+		if len(refs) > 0 {
+			hosts[d.ID] = d.Host
+			fakes = append(fakes, Tile{ID: d.ID, EnvironmentID: t.EnvironmentID, StackID: t.StackID, EnvJSON: strings.Join(refs, "\n")})
 		}
 	}
 	hit, err := o.readers(ctx, s, fakes, keys, false)
@@ -226,10 +278,160 @@ func (o *Orchestrator) gateHits(ctx context.Context, s ParamScope, ts []Tile, ke
 	}
 	var out []string
 	for _, t := range hit {
-		out = append(out, hosts[t.ID]...)
+		out = append(out, hosts[t.ID])
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// portHits is the tiles of ts whose published_allow list reads a key of keys.
+func (o *Orchestrator) portHits(ctx context.Context, s ParamScope, ts []Tile, keys map[string]bool) ([]Tile, error) {
+	var fakes []Tile
+	byID := map[string]Tile{}
+	for _, t := range ts {
+		if refs := allowRefs(t.PublishedAllow); len(refs) > 0 {
+			byID[t.ID] = t
+			fakes = append(fakes, Tile{ID: t.ID, EnvironmentID: t.EnvironmentID, StackID: t.StackID, EnvJSON: strings.Join(refs, "\n")})
+		}
+	}
+	hit, err := o.readers(ctx, s, fakes, keys, false)
+	out := make([]Tile, len(hit))
+	for i, h := range hit {
+		out[i] = byID[h.ID]
+	}
+	return out, err
+}
+
+// allowRefs is the whole-ref entries of a published_allow column.
+func allowRefs(col string) []string {
+	var out []string
+	for _, l := range tile.Lines(col) {
+		if planfile.IsRef(strings.TrimSpace(l)) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// resyncAllows rebuilds what the allow lists of the tiles in scope s read,
+// after a lock, rename or tier change moved what their refs resolve to: the
+// proxy for a domain list, the port rules for a port list. Failures are
+// logged; the change stands.
+func (o *Orchestrator) resyncAllows(ctx context.Context, s ParamScope) {
+	ts, err := o.scopeTiles(ctx, s)
+	if err == nil {
+		var ds []Domain
+		if ds, err = o.domains.List(ctx); err == nil {
+			err = o.resyncAllowsOf(ctx, ts, ds)
+		}
+	}
+	if err != nil {
+		slog.Warn("allow list sync", "scope", s.Kind, "id", s.ID, "err", err)
+	}
+}
+
+func (o *Orchestrator) resyncAllowsOf(ctx context.Context, ts []Tile, ds []Domain) error {
+	byTile := map[string]bool{}
+	var ports bool
+	for _, t := range ts {
+		byTile[t.ID] = true
+		ports = ports || len(allowRefs(t.PublishedAllow)) > 0
+	}
+	if ports {
+		o.rerouteVIPsAsync(ctx)
+	}
+	for _, d := range ds {
+		if x, err := domain.ExtrasOf(d); err == nil && byTile[d.TileID] && len(allowRefs(strings.Join(x.Allow, "\n"))) > 0 {
+			return o.sync.Sync(ctx)
+		}
+	}
+	return nil
+}
+
+// refuseBadAllowValue refuses a write that would leave an allow list reading
+// something it cannot resolve: a changed param whose new value is not an
+// address list (per allowlist.Resolve), a param turned secret, or a delete.
+// It names the lists, in every env and tier the ref resolves in. del are the
+// keys deleted; set the new values of plain params.
+func (o *Orchestrator) refuseBadAllowValue(ctx context.Context, s ParamScope, set map[string]string, secret map[string]bool, del map[string]bool) error {
+	keys := map[string]bool{}
+	for k := range set {
+		keys[k] = true
+	}
+	for k := range secret {
+		keys[k] = true
+	}
+	for k := range del {
+		keys[k] = true
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	ts, err := o.scopeTiles(ctx, s)
+	if err != nil {
+		return err
+	}
+	ds, err := o.domains.List(ctx)
+	if err != nil {
+		return err
+	}
+	byTile := map[string]Tile{}
+	for _, t := range ts {
+		byTile[t.ID] = t
+	}
+	type owner struct{ name, ref string }
+	var owners []owner
+	var fakes []Tile
+	add := func(name string, t Tile, ref string) {
+		fakes = append(fakes, Tile{ID: strconv.Itoa(len(owners)), EnvironmentID: t.EnvironmentID, StackID: t.StackID, EnvJSON: ref})
+		owners = append(owners, owner{name, ref})
+	}
+	for _, t := range ts {
+		for _, r := range allowRefs(t.PublishedAllow) {
+			add(t.Name+" (port sources)", t, r)
+		}
+	}
+	for _, d := range ds {
+		if t, ok := byTile[d.TileID]; ok {
+			if x, err := domain.ExtrasOf(d); err == nil {
+				for _, r := range allowRefs(strings.Join(x.Allow, "\n")) {
+					add(d.Host+" (allow list)", t, r)
+				}
+			}
+		}
+	}
+	if len(fakes) == 0 {
+		return nil
+	}
+	var bad []string
+	for k := range keys {
+		hit, err := o.readers(ctx, s, fakes, map[string]bool{k: true}, false)
+		if err != nil {
+			return err
+		}
+		for _, h := range hit {
+			i, _ := strconv.Atoi(h.ID)
+			var why string
+			switch v, isSet := set[k]; {
+			case del[k]:
+				why = "it is deleted"
+			case secret[k]:
+				why = "a secret cannot be read by a list"
+			case isSet:
+				if _, err := allowlist.Resolve([]string{owners[i].ref}, func(string) (string, error) { return v, nil }); err != nil {
+					why = err.Error()
+				}
+			}
+			if why != "" {
+				bad = append(bad, owners[i].name+" reads "+k+": "+why)
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	slices.Sort(bad)
+	return errs.Conflictf("not an address list for %s", strings.Join(slices.Compact(bad), "; "))
 }
 
 // pushPRSecrets copies a changed secret of the stack's pr block into every

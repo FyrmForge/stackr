@@ -637,10 +637,10 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "ipv6"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
-	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit"},
+	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
 	"jobs":         {"workers", "seed_max_gb"},
 	"update":       {"update_check"},
 }
@@ -705,6 +705,14 @@ func (h *handler) settings(c echo.Context, form string, refused error) (comp.Set
 		if s.Key == "update_check" {
 			for _, o := range service.UpdateCheckChoices() {
 				r.Options = append(r.Options, comp.Option{Value: o, Label: o})
+			}
+		}
+		if s.Key == "internet" {
+			r.Options = comp.InternetOptions
+		}
+		if s.Key == "sites_through" {
+			for _, o := range service.SitesThroughChoices() {
+				r.Options = append(r.Options, comp.Option{Value: o, Label: map[string]string{"direct": "Direct", "proxy": "Trusted proxies"}[o]})
 			}
 		}
 		if s.Key == "update_check" {

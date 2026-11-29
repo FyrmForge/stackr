@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/org"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -135,13 +136,26 @@ func (o *Orchestrator) SetOrgSettings(ctx context.Context, orgID, blob string) (
 	if err != nil {
 		return og, err
 	}
-	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, og.Settings, blob)); err != nil {
+	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, og.Settings, blob),
+		o.checkInternetRung(ctx, above, og.Settings, blob)); err != nil {
 		return og, err
 	}
+	was := og.Settings
 	if og, err = o.orgs.SetSettings(ctx, og, blob); err != nil {
 		return og, err
 	}
-	return og, o.redeployScope(ctx, ParamScope{Kind: "org", ID: orgID})
+	if opensInternet(was, blob) {
+		ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: orgID})
+		if err == nil {
+			err = o.grantWidened(ctx, hostgrant.InternetOpen, ts...)
+		}
+		if err != nil {
+			return og, err
+		}
+	}
+	return og, o.afterRungSave(ctx, was, blob, func() error {
+		return o.redeployScope(ctx, ParamScope{Kind: "org", ID: orgID})
+	})
 }
 
 // SetOrgEnvColors writes the org's env colours (a JSON object of env slug

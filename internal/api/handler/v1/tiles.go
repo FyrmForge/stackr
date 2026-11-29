@@ -32,6 +32,7 @@ type TilePatch struct {
 	Command                *string          `json:"command,omitempty"`
 	ContainerPort          *int             `json:"container_port,omitempty"`
 	PublishedPorts         *json.RawMessage `json:"published_ports,omitempty"`
+	PublishedAllow         *string          `json:"published_allow,omitempty"` // who may reach the published ports, one entry per line
 	EndpointProtocol       *string          `json:"endpoint_protocol,omitempty"`
 	HealthHTTPPath         *string          `json:"health_http_path,omitempty"`
 	HealthHTTPStatus       *int             `json:"health_http_status,omitempty"`
@@ -50,6 +51,7 @@ type TilePatch struct {
 	Privileged             *bool            `json:"privileged,omitempty"`
 	Devices                *string          `json:"devices,omitempty"`
 	Lan                    *string          `json:"lan,omitempty"`
+	Internet               *string          `json:"internet,omitempty"` // "" inherit | open | none
 	HostNetwork            *bool            `json:"host_network,omitempty"`
 	RestartPolicy          *string          `json:"restart_policy,omitempty"`
 	DependsOn              *json.RawMessage `json:"depends_on,omitempty"`

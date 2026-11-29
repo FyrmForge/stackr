@@ -31,7 +31,11 @@ type Leaf struct {
 	// Early, when set, is told when a replica or run container is up (on) and
 	// when it is gone or failed its gate (!on), so the tile's lan rules can
 	// exist before the replica is routed.
-	Early func(ctx context.Context, t store.Tile, id string, on bool)
+	Early func(ctx context.Context, t store.Tile, id string, on bool) error
+	// Rules, when set, rebuilds the firewall rules of the node in ctx. It runs
+	// before every start of a tile with server ports and a port source list,
+	// so the list holds from the first packet; a failure aborts the start.
+	Rules func(ctx context.Context) error
 	// Node, when set, is the node an env runs on ("" = the controller): every
 	// Docker call the leaf makes for a tile goes to its env's node.
 	Node func(ctx context.Context, envID string) (nodeID string, err error)
@@ -96,10 +100,11 @@ func (l *Leaf) atTile(ctx context.Context, tileID, id string) (context.Context, 
 	return rctx, nil
 }
 
-func (l *Leaf) early(ctx context.Context, t store.Tile, id string, on bool) {
+func (l *Leaf) early(ctx context.Context, t store.Tile, id string, on bool) error {
 	if l.Early != nil {
-		l.Early(ctx, t, id, on)
+		return l.Early(ctx, t, id, on)
 	}
+	return nil
 }
 
 func New(tiles store.TileStore, d Docker, v VIP) *Leaf {

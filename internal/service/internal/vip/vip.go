@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // Chain is the one chain PREROUTING and OUTPUT jump to; each VIP gets its own
@@ -30,24 +32,32 @@ type Table struct {
 	base Base
 	// early are replicas at their health gate: their lan rules exist before
 	// the VIP routes to them (Allow); apply drops one once a VIP lists it.
-	early map[string][]string
+	// Replicas is the one address, Close the addresses of a none tile.
+	early map[string]Entry
 	// Restore applies a restore script, Exec runs an argv, Read runs one and
 	// returns its output; tests swap all three.
 	Restore func(ctx context.Context, script string) error
 	Exec    func(ctx context.Context, argv ...string) error
 	Read    func(ctx context.Context, argv ...string) (string, error)
+	// Flush deletes the established flows a tightening leaves alive (nil =
+	// none): the filter returns every non-NEW packet before the port and
+	// internet drops. Cuts that fail stay pending and are retried by the next
+	// apply.
+	Flush func(ctx context.Context, cuts []worker.Cut) error
+	cuts  []worker.Cut
 }
 
 func New() *Table {
 	return &Table{vips: map[string]Entry{}, Restore: restore, Exec: run, Read: read}
 }
 
-// Set rewrites the rules for one VIP; lan are the tile's lan grant lines.
-func (t *Table) Set(ctx context.Context, vip string, replicas, lan []string) error {
+// Set rewrites the rules for one VIP; lan are the tile's lan grant lines,
+// closed every IPv4 address of its containers when the tile has no internet.
+func (t *Table) Set(ctx context.Context, vip string, replicas, lan, closed []string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	next := clone(t.vips)
-	next[vip] = Entry{slices.Clone(replicas), slices.Clone(lan)}
+	next[vip] = Entry{Replicas: slices.Clone(replicas), Lan: slices.Clone(lan), Close: slices.Clone(closed)}
 	return t.apply(ctx, next, t.base)
 }
 
@@ -99,24 +109,26 @@ func (t *Table) Full() string {
 
 // Allow opens a tile's lan grants to one replica address before the VIP
 // routes to it, so an app that needs the LAN at start passes its health gate.
-// No lan clears it. Route's Set takes over once the replica is routed.
-func (t *Table) Allow(ctx context.Context, ip string, lan []string) error {
+// No lan and nothing to close clears it. closed are the container's addresses
+// when its tile has no internet. Route's Set takes over once the replica is
+// routed.
+func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
 		return fmt.Errorf("vip: %q is not an IPv4 address", ip)
 	}
 	old, had := t.early[ip]
-	if len(lan) == 0 && !had {
+	if len(lan) == 0 && len(closed) == 0 && !had {
 		return nil
 	}
 	if t.early == nil {
-		t.early = map[string][]string{}
+		t.early = map[string]Entry{}
 	}
-	if len(lan) == 0 {
+	if len(lan) == 0 && len(closed) == 0 {
 		delete(t.early, ip)
 	} else {
-		t.early[ip] = slices.Clone(lan)
+		t.early[ip] = Entry{Replicas: []string{ip}, Lan: slices.Clone(lan), Close: slices.Clone(closed)}
 	}
 	if err := t.apply(ctx, clone(t.vips), t.base); err != nil {
 		if had {
@@ -169,7 +181,7 @@ func (t *Table) Merge(ctx context.Context, all map[string]Entry, drop []string, 
 	return t.apply(ctx, next, b)
 }
 
-func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) error {
+func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (err error) {
 	// The script is text: an address that is not one must never reach it.
 	for v, e := range next {
 		for _, ip := range append([]string{v}, e.Replicas...) {
@@ -182,22 +194,28 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) err
 				return err
 			}
 		}
+		if err := checkClose(e.Close); err != nil {
+			return err
+		}
 	}
 	// Replicas a VIP routes to are no longer early.
 	early := maps.Clone(t.early)
 	if early == nil {
-		early = map[string][]string{}
+		early = map[string]Entry{}
 	}
 	for _, e := range next {
 		for _, ip := range e.Replicas {
 			delete(early, ip)
 		}
 	}
-	for _, l := range early {
-		for _, line := range l {
+	for _, e := range early {
+		for _, line := range e.Lan {
 			if _, err := parseLan(line); err != nil {
 				return err
 			}
+		}
+		if err := checkClose(e.Close); err != nil {
+			return err
 		}
 	}
 	if err := base.check(); err != nil {
@@ -208,7 +226,14 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) err
 	if err := t.Restore(ctx, Render(t.vips, next, withEarly)); err != nil {
 		return err
 	}
+	t.cuts = append(t.cuts, tightened(t.vips, t.early, t.base, next, early, base)...)
 	t.vips, t.base, t.early = next, base, early
+	// Rules are in place whatever happens next; the flush reports its own failure.
+	defer func() {
+		if ferr := t.flush(ctx); err == nil {
+			err = ferr
+		}
+	}()
 	for _, hook := range []string{"PREROUTING", "OUTPUT"} {
 		// -C fails when the jump is missing; only then insert it.
 		if t.Exec(ctx, "iptables", "-t", "nat", "-C", hook, "-j", Chain) != nil {
@@ -323,6 +348,62 @@ func Render(prev, next map[string]Entry, base Base) string {
 	return b.String()
 }
 
+func (t *Table) flush(ctx context.Context) error {
+	if t.Flush == nil || len(t.cuts) == 0 {
+		return nil
+	}
+	if err := t.Flush(ctx, t.cuts); err != nil {
+		return fmt.Errorf("vip: rules are in, established flows were not cut: %w", err)
+	}
+	t.cuts = nil
+	return nil
+}
+
+// tightened are the cuts a change from the old rules to the new ones needs:
+// a port rule that is new or changed cuts the flows from sources it no longer
+// admits; an address that has no internet now cuts its flows leaving the own
+// networks.
+func tightened(oldV, oldE map[string]Entry, old Base, nextV, nextE map[string]Entry, base Base) []worker.Cut {
+	var out []worker.Cut
+	type key struct {
+		proto string
+		port  int
+	}
+	was := map[key]PortRule{}
+	for _, r := range old.Ports {
+		was[key{r.Proto, r.Port}] = r
+	}
+	for _, r := range base.Ports {
+		o, had := was[key{r.Proto, r.Port}]
+		if had && (o.Closed || (!r.Closed && slices.Equal(o.Sources, r.Sources))) {
+			continue
+		}
+		c := worker.Cut{Proto: r.Proto, Port: r.Port, NotDst: []string{base.Range.String()}}
+		if !r.Closed {
+			for _, p := range r.Sources {
+				c.Keep = append(c.Keep, p.String())
+			}
+		}
+		out = append(out, c)
+	}
+	in, outside := noneDrops(oldV, oldE, old.Own)
+	had := map[string]bool{}
+	for _, a := range append(in, outside...) {
+		had[a] = true
+	}
+	in, outside = noneDrops(nextV, nextE, base.Own)
+	var own []string
+	for _, o := range base.Own {
+		own = append(own, o.Masked().String())
+	}
+	for _, a := range append(in, outside...) {
+		if !had[a] {
+			out = append(out, worker.Cut{Src: a, Own: own})
+		}
+	}
+	return out
+}
+
 func restore(ctx context.Context, script string) error {
 	cmd := exec.CommandContext(ctx, "iptables-restore", "--noflush")
 	cmd.Stdin = strings.NewReader(script)
@@ -347,7 +428,7 @@ func read(ctx context.Context, argv ...string) (string, error) {
 func clone(m map[string]Entry) map[string]Entry {
 	out := make(map[string]Entry, len(m))
 	for k, v := range m {
-		out[k] = Entry{slices.Clone(v.Replicas), slices.Clone(v.Lan)}
+		out[k] = Entry{Replicas: slices.Clone(v.Replicas), Lan: slices.Clone(v.Lan), Close: slices.Clone(v.Close)}
 	}
 	return out
 }

@@ -31,6 +31,25 @@ func (f *Flow) checkHostAccess(ctx context.Context, p *Plan, w *work) error {
 		return err
 	}
 	want, _ := f.D.PinnedHostSet(ctx, w.st, rows...) // a share that does not resolve keeps its bare line; the deploy reports it
+	// Loosening a server or org rule asks as well, over the file's own stack
+	// and env rungs; a PR env skips the ask (it runs with the tighter value).
+	if w.e.Type != environment.Ephemeral {
+		stackBlob, envBlob := w.st.Settings, w.e.Settings
+		if w.stackBlob != nil {
+			stackBlob = *w.stackBlob
+		}
+		if w.envBlob != "" {
+			envBlob = w.envBlob
+		}
+		lv, err := f.D.Levels(ctx, w.st, stackBlob, envBlob)
+		if err != nil {
+			return err
+		}
+		through, _ := f.D.Settings.Get(ctx, "sites_through")
+		for _, r := range rows {
+			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...))
+		}
+	}
 	if m := want.Missing(have); len(m) > 0 {
 		p.block("%s", hostgrant.Text(m))
 	}

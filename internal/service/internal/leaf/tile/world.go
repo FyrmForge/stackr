@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,7 +68,7 @@ type Docker interface {
 
 // VIP is the slice of internal/vip this leaf needs.
 type VIP interface {
-	Set(ctx context.Context, vip string, replicas, lan []string) error
+	Set(ctx context.Context, vip string, replicas, lan, closed []string) error
 	Remove(ctx context.Context, vip string) error
 }
 
@@ -99,6 +100,11 @@ func (l *Leaf) StartRole(ctx context.Context, t store.Tile, role string, spec do
 	if err != nil {
 		return "", err
 	}
+	if role == "replica" {
+		if err := l.rules(ctx, t); err != nil {
+			return "", err
+		}
+	}
 	spec = replica(t, spec)
 	spec.Labels[LabelRole] = role
 	id, err := l.docker.Run(ctx, spec)
@@ -129,11 +135,27 @@ func (l *Leaf) Launch(ctx context.Context, t store.Tile, id string, log io.Write
 	if err != nil {
 		return err
 	}
+	if err := l.rules(ctx, t); err != nil {
+		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
+		return err
+	}
 	if err := l.docker.Start(ctx, id); err != nil {
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
 	return l.gated(ctx, t, id, log)
+}
+
+// rules runs the Rules step for a tile whose published ports have a source
+// list; ctx names the node the container starts on.
+func (l *Leaf) rules(ctx context.Context, t store.Tile) error {
+	if l.Rules == nil || t.HostNetwork || strings.TrimSpace(t.PublishedAllow) == "" || strings.TrimSpace(t.PublishedPorts) == "" {
+		return nil
+	}
+	if err := l.Rules(ctx); err != nil {
+		return fmt.Errorf("%s: the port source rules are not in place: %w", t.Slug, err)
+	}
+	return nil
 }
 
 // replica is spec with the labels that make it t's replica.
@@ -149,12 +171,12 @@ func replica(t store.Tile, spec docker.ContainerSpec) docker.ContainerSpec {
 // gated waits for the replica to pass the health gate; one that does not is
 // removed, its last output copied into log first.
 func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer) error {
-	l.early(ctx, t, id, true)
+	_ = l.early(ctx, t, id, true)
 	if err := l.gate(ctx, id, time.Duration(t.HealthExecStartPeriodS)*time.Second); err != nil {
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
 		}
-		l.early(context.WithoutCancel(ctx), t, id, false)
+		_ = l.early(context.WithoutCancel(ctx), t, id, false)
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
@@ -217,8 +239,8 @@ func (l *Leaf) RunOnce(
 		return -1, docker.Usage{}, err
 	}
 	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
-	l.early(ctx, t, id, true)
-	defer l.early(context.WithoutCancel(ctx), t, id, false)
+	_ = l.early(ctx, t, id, true)
+	defer func() { _ = l.early(context.WithoutCancel(ctx), t, id, false) }()
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err
@@ -407,10 +429,11 @@ func (l *Leaf) Pause(ctx context.Context, t store.Tile, network string) (string,
 }
 
 // Route points the VIP at the running replicas' addresses on network. lan is
-// the tile's granted "lan:..." perms.
+// the tile's granted "lan:..." perms. noInternet makes the VIP carry every
+// IPv4 address the running replicas hold, on all their networks, to be closed.
 // ponytail: stackrd rebuilds every VIP on boot (service.rebuildVIPs) from these same
 // reads; that loop is the orchestrator's, not here.
-func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []string) error {
+func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []string, noInternet bool) error {
 	ctx, err := l.at(ctx, t.EnvironmentID)
 	if err != nil {
 		return err
@@ -423,7 +446,7 @@ func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []st
 	if err != nil {
 		return err
 	}
-	var ips []string
+	var ips, closed []string
 	for _, c := range cs {
 		d, err := l.docker.Inspect(ctx, c.ID)
 		if err != nil {
@@ -431,19 +454,22 @@ func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []st
 		}
 		if d.Running && d.Networks[network] != "" {
 			ips = append(ips, d.Networks[network])
+			if noInternet {
+				closed = append(closed, addrsOf(d.Networks)...)
+			}
 		}
 	}
 	if len(ips) == 0 {
 		return l.vip.Remove(ctx, ip)
 	}
-	return l.vip.Set(ctx, ip, ips, lan)
+	return l.vip.Set(ctx, ip, ips, lan, closed)
 }
 
 // RouteFrom is Route from rows, one container list of the tile's node (with
 // Nets): no Docker call, so the minute rebuild costs one list per node.
-func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan []string, rows []docker.Container) error {
+func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan []string, noInternet bool, rows []docker.Container) error {
 	var v string
-	var ips []string
+	var ips, closed []string
 	for _, c := range rows {
 		if c.Labels[LabelTile] != t.ID {
 			continue
@@ -454,6 +480,9 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 		case "replica":
 			if c.State == "running" && c.Nets[network] != "" {
 				ips = append(ips, c.Nets[network])
+				if noInternet {
+					closed = append(closed, addrsOf(c.Nets)...)
+				}
 			}
 		}
 	}
@@ -464,7 +493,21 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 	if len(ips) == 0 {
 		return l.vip.Remove(ctx, v)
 	}
-	return l.vip.Set(ctx, v, ips, lan)
+	return l.vip.Set(ctx, v, ips, lan, closed)
+}
+
+// AddrsOf is every address of a container: one per network it joined.
+func AddrsOf(nets map[string]string) []string { return addrsOf(nets) }
+
+func addrsOf(nets map[string]string) []string {
+	var out []string
+	for _, ip := range nets {
+		if a, err := netip.ParseAddr(ip); err == nil && a.Is4() { // the script takes IPv4 only
+			out = append(out, ip)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Teardown removes every container of the tile and its VIP rules.
@@ -575,7 +618,28 @@ func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
 	if err := l.guard(ctx, tileID, id, "started"); err != nil {
 		return err
 	}
-	return l.docker.Start(ctx, id)
+	if tileID == "" || (l.Rules == nil && l.Early == nil) {
+		return l.docker.Start(ctx, id)
+	}
+	// A tile that cannot be read cannot be checked: the start aborts.
+	t, err := l.tiles.Get(ctx, tileID)
+	if err != nil {
+		return err
+	}
+	if err := l.rules(ctx, t); err != nil {
+		return err
+	}
+	if err := l.docker.Start(ctx, id); err != nil {
+		return err
+	}
+	// As Launch: the early entry (lan lines, the internet drop) goes in with
+	// the container's addresses, which exist only once it runs. If it cannot
+	// be declared the container goes down again.
+	if err := l.early(ctx, t, id, true); err != nil {
+		_ = l.docker.Stop(context.WithoutCancel(ctx), id)
+		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
+	return nil
 }
 
 func (l *Leaf) Restart(ctx context.Context, tileID, id string) error {
@@ -678,7 +742,7 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 		return err
 	}
 	// A gated replica not yet routed still holds early lan rules.
-	l.early(context.WithoutCancel(ctx), store.Tile{ID: tileID}, c.ID, false)
+	_ = l.early(context.WithoutCancel(ctx), store.Tile{ID: tileID}, c.ID, false)
 	return l.docker.StopRemove(ctx, c.ID)
 }
 

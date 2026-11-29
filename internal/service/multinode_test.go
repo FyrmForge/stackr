@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/vip"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -146,14 +148,14 @@ func TestWorkerVIPTable(t *testing.T) {
 	wctx := WithNode(ctx, "w1")
 	tbl, err := o.vipFor(wctx)
 	must(t, err)
-	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.3"}, nil))
+	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.3"}, nil, nil))
 	if rr.count("--to-destination 10.208.1.3") != 1 {
 		t.Fatalf("the DNAT did not reach the worker: %q", rr.restores)
 	}
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Fatalf("jump sent %d times, want 1: %q", rr.count("-I PREROUTING 1 -j STACKR-VIP"), rr.restores)
 	}
-	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.4"}, nil))
+	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.4"}, nil, nil))
 	must(t, tbl.Remove(wctx, "10.208.9.9"))
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Error("a later change sent the jump again")
@@ -169,9 +171,41 @@ func TestWorkerVIPTable(t *testing.T) {
 	}
 
 	again := newWorkerVIP(ctx, ext)
-	must(t, again.Set(ctx, "10.208.2.2", []string{"10.208.2.3"}, nil))
+	must(t, again.Set(ctx, "10.208.2.2", []string{"10.208.2.3"}, nil, nil))
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Error("a table made after a restart inserted the jump again")
+	}
+}
+
+// Port source rules ride the same restore as the rest of a worker's filter.
+func TestWorkerVIPPortRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := newClusterPanel(t)
+	rr := &recRunner{}
+	workerNodeWith(t, o, "w1", node.StatusOnline, workerWith(rr, t.TempDir()))
+	must(t, o.refreshNodeClients(ctx))
+	wctx := WithNode(ctx, "w1")
+	tbl, err := o.vipFor(wctx)
+	must(t, err)
+	r, ok := tbl.(interface {
+		Rebuild(context.Context, map[string]vip.Entry, vip.Base) error
+	})
+	if !ok {
+		t.Fatal("a worker's table has no Rebuild")
+	}
+	must(t, r.Rebuild(wctx, nil, vip.Base{
+		Range: netip.MustParsePrefix("10.208.0.0/12"),
+		Ports: []vip.PortRule{{Proto: "tcp", Port: 5432, Sources: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}},
+	}))
+	for _, want := range []string{
+		"-j STACKR-PUB",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
+	} {
+		if rr.count(want) != 1 {
+			t.Errorf("the worker's restore lacks %q: %q", want, rr.restores)
+		}
 	}
 }
 
@@ -256,8 +290,10 @@ func TestDailyChores(t *testing.T) {
 	}
 }
 
-func worker0() worker.Config { return worker.Config{} }
+func noCut([]worker.Cut) error { return nil }
+
+func worker0() worker.Config { return worker.Config{Cut: noCut} }
 
 func workerWith(r worker.Runner, stateDir string) worker.Config {
-	return worker.Config{Runner: r, StateDir: stateDir}
+	return worker.Config{Runner: r, StateDir: stateDir, Cut: noCut}
 }

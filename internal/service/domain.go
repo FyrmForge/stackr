@@ -12,6 +12,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -70,6 +71,9 @@ func (o *Orchestrator) AttachDomain(ctx context.Context, tileID string, s Domain
 func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s DomainSpec, replace bool) (Domain, error) {
 	s.RawCaddy = ""
 	s.ResourceID = nil
+	if err := o.checkLoosen(ctx, s.Extras, DomainExtras{}); err != nil {
+		return Domain{}, err
+	}
 	t, err := o.tiles.Get(ctx, tileID)
 	if err != nil {
 		return Domain{}, err
@@ -115,6 +119,9 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	}
 	d, err := o.domains.Attach(ctx, tileID, s, o.dns01(ctx, s.Host), ids)
 	if err != nil {
+		return d, err
+	}
+	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
 	err = o.syncWithDNS(ctx, zone, d.Host, replace)
@@ -225,6 +232,23 @@ func dnsErrFor(err error, zone, host string) error {
 	return errors.Join(out...)
 }
 
+// checkLoosen refuses "direct" on a site to anyone but a server admin while
+// the server sends sites through the proxy: it opens the site to visitors the
+// server rule keeps out. A row already direct may be saved again. The stack
+// file is the way to ask.
+func (o *Orchestrator) checkLoosen(ctx context.Context, now, was DomainExtras) error {
+	if now.Through != domain.ThroughDirect || was.Through == domain.ThroughDirect {
+		return nil
+	}
+	if v, _ := o.settings.Get(ctx, "sites_through"); v != domain.ThroughProxy {
+		return nil
+	}
+	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {
+		return nil
+	}
+	return errs.Refusedf("The server sends sites through the proxy. Only a server admin can set a site to direct; ask in the stack file.")
+}
+
 // UpdateDomain replaces the domain's spec; the stored raw Caddy route stays
 // (only SetRawCaddy, an admin verb, writes it), and so do the resource that
 // named the host and its auto mark while the host stays. Only a new host
@@ -242,6 +266,11 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	}
 	t, err := o.tiles.Get(ctx, d.TileID)
 	if err != nil {
+		return d, err
+	}
+	was, _ := domain.ExtrasOf(d)
+	before := d
+	if err := o.checkLoosen(ctx, s.Extras, was); err != nil {
 		return d, err
 	}
 	sameHost := strings.EqualFold(strings.TrimSpace(s.Host), d.Host)
@@ -279,6 +308,9 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		}
 	}
 	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+		return d, err
+	}
+	if err := errors.Join(o.followDomain(ctx, t, before, d), o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
 		return d, err
 	}
 	return redact(d), o.noted(ctx, o.syncWithDNS(ctx, zone, d.Host, replace), securitylog.DomainUpdate, "domain", d.ID, "host="+d.Host)
@@ -364,7 +396,11 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
-			if _, err := o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+			nd, err := o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+			if err != nil {
+				return err
+			}
+			if err := o.followDomain(ctx, t, d, nd); err != nil {
 				return err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
@@ -410,6 +446,11 @@ func (o *Orchestrator) DetachDomain(ctx context.Context, id string) error {
 	}
 	if err := o.domains.Detach(ctx, d); err != nil {
 		return err
+	}
+	if t, err := o.tiles.Get(ctx, d.TileID); err == nil {
+		if err := o.retainGrant(ctx, t, true); err != nil { // its direct line goes with it
+			return err
+		}
 	}
 	return o.noted(ctx, o.sync.Sync(ctx), securitylog.DomainDetach, "domain", id, "host="+d.Host)
 }

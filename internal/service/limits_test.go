@@ -336,3 +336,90 @@ func TestDependsOnUnknownTileRefused(t *testing.T) {
 		t.Errorf("depends_on nosuchtile = %v, want a depends_on refusal", err)
 	}
 }
+
+// A change to the internet default alone rewrites the firewall rules and
+// restarts nothing, at the server, org and stack rungs; a value that is not
+// open or none is refused at every rung; only a server admin sets open over a
+// none the server holds.
+func TestInternetDefaultRulesOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newLimitRig(t)
+	o := r.env.Orch
+	seedDeploy(t, r.env, r.tile.ID, "done", time.Now().Add(-time.Hour))
+	seedDeploy(t, r.env, r.tile.ID, "failed", time.Now().Add(-time.Minute)) // nothing runs: a cascade change redeploys it
+	jobs := func() int {
+		js, err := o.TileJobs(ctx, []string{r.tile.ID}, 20)
+		must(t, err)
+		return len(js)
+	}
+	base := jobs()
+
+	must(t, o.SetSettingDefaults(ctx, map[string]string{"internet": "none"}))
+	_, err := o.SetOrgSettings(ctx, r.org, `{"internet":"none"}`)
+	must(t, err)
+	_, err = o.SetStackSettings(ctx, r.tile.Stack, `{"internet":"none"}`)
+	must(t, err)
+	if n := jobs(); n != base {
+		t.Fatalf("an internet default queued %d deploys, want none", n-base)
+	}
+	// control: another knob still redeploys
+	_, err = o.SetStackSettings(ctx, r.tile.Stack, `{"internet":"none","cpu_limit":0.5}`)
+	must(t, err)
+	if n := jobs(); n != base+1 {
+		t.Fatalf("a limit change queued %d deploys, want 1", n-base)
+	}
+
+	for what, err := range map[string]error{
+		"server": o.SetSettingDefaults(ctx, map[string]string{"internet": "closed"}),
+		"org":    func() error { _, err := o.SetOrgSettings(ctx, r.org, `{"internet":"closed"}`); return err }(),
+		"stack":  func() error { _, err := o.SetStackSettings(ctx, r.tile.Stack, `{"internet":"x"}`); return err }(),
+	} {
+		if !invalidWith(err, "open or none") {
+			t.Errorf("%s: a bad value gave %v", what, err)
+		}
+	}
+
+	// the server says none: a member opens nothing, an admin does
+	member := store.WithActor(ctx, r.env.User(t, "dev@acme.test", false), "")
+	if _, err := o.SetOrgSettings(member, r.org, `{"internet":"open"}`); !errors.Is(err, errs.ErrRefused) {
+		t.Errorf("a non-admin opened the org over a server none: %v", err)
+	}
+	if _, err := o.SetStackSettings(member, r.tile.Stack, `{"internet":"open"}`); !errors.Is(err, errs.ErrRefused) {
+		t.Errorf("a non-admin opened the stack over a server none: %v", err)
+	}
+	admin := store.WithActor(ctx, r.env.User(t, "root@acme.test", true), "")
+	if _, err := o.SetOrgSettings(admin, r.org, `{"internet":"open"}`); err != nil {
+		t.Errorf("an admin was refused: %v", err)
+	}
+}
+
+// The env rung and a tile's own value follow the same rule: a non-admin opens
+// nothing over a server none; an admin does.
+func TestInternetEnvAndTileRung(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newLimitRig(t)
+	o := r.env.Orch
+	must(t, o.SetSettingDefaults(ctx, map[string]string{"internet": "none"}))
+
+	member := store.WithActor(ctx, r.env.User(t, "dev@acme.test", false), "")
+	admin := store.WithActor(ctx, r.env.User(t, "root@acme.test", true), "")
+	if _, err := o.SetEnvSettings(ctx, r.tile.Env, `{"internet":"x"}`); !invalidWith(err, "open or none") {
+		t.Errorf("env: a bad value gave %v", err)
+	}
+	if _, err := o.SetEnvSettings(member, r.tile.Env, `{"internet":"open"}`); !errors.Is(err, errs.ErrRefused) {
+		t.Errorf("a non-admin opened the env over a server none: %v", err)
+	}
+	if _, err := o.SetEnvSettings(admin, r.tile.Env, `{"internet":"open"}`); err != nil {
+		t.Errorf("an admin was refused at the env: %v", err)
+	}
+
+	open := func(t *service.Tile) error { t.Internet = "open"; return nil }
+	if _, _, err := o.UpdateTile(member, r.tile.ID, open); !errors.Is(err, errs.ErrRefused) {
+		t.Errorf("a non-admin opened a tile over a server none: %v", err)
+	}
+	if _, _, err := o.UpdateTile(admin, r.tile.ID, open); err != nil {
+		t.Errorf("an admin was refused at the tile: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package tile_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"slices"
@@ -24,7 +25,7 @@ var ctx = context.Background()
 
 type vipStub struct{ set map[string][]string }
 
-func (v *vipStub) Set(_ context.Context, ip string, rs, _ []string) error {
+func (v *vipStub) Set(_ context.Context, ip string, rs, _, _ []string) error {
 	v.set[ip] = rs
 	return nil
 }
@@ -178,6 +179,19 @@ func TestKindWhitelist(t *testing.T) {
 		{"host network ok", func(t *store.Tile) { t.HostNetwork = true }, ""},
 		{"host network with replicas", func(t *store.Tile) { t.HostNetwork, t.Replicas = true, 2 }, "replicas"},
 		{"host network with ports", func(t *store.Tile) { t.HostNetwork, t.PublishedPorts = true, "80:80" }, "published_ports"},
+		{"allow ok", func(t *store.Tile) {
+			t.PublishedPorts, t.PublishedAllow = "5432:5432", "203.0.113.0/24\n198.51.100.7\n${{ params.net.office }}"
+		}, ""},
+		{"allow anyone", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "anyone" }, ""},
+		{"allow anyone mixed", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "anyone\n10.0.0.1" }, "published_allow"},
+		{"allow bad entry", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "office" }, "published_allow"},
+		{"allow half a ref", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "10.${{ params.a.b }}" }, "published_allow"},
+		{"allow ipv6", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "2001:db8::/32" }, "published_allow"},
+		{"allow without server ports", func(t *store.Tile) { t.PublishedAllow = "10.0.0.1" }, "published_allow"},
+		{"allow with host network", func(t *store.Tile) { t.HostNetwork, t.PublishedAllow = true, "10.0.0.1" }, "published_allow"},
+		{"allow on a cron", func(t *store.Tile) {
+			t.Kind, t.GitURL, t.Schedule, t.PublishedAllow = tile.Cron, "https://github.com/a/b", "* * * * *", "10.0.0.1"
+		}, "published_allow"},
 		{"host network with lan", func(t *store.Tile) { t.HostNetwork, t.Lan = true, "10.0.0.0/8" }, "lan"},
 		{"operated with host network", func(t *store.Tile) { t.Kind, t.GitURL, t.HostNetwork = tile.Operated, "", true }, "host_network"},
 	} {
@@ -713,7 +727,7 @@ func TestRouteAndTeardown(t *testing.T) {
 		"r1": {Running: true, Networks: map[string]string{"n": "10.0.0.3"}},
 		"r2": {Networks: map[string]string{"n": "10.0.0.4"}},
 	}
-	must(t, l.Route(ctx, api, "n", nil))
+	must(t, l.Route(ctx, api, "n", nil, false))
 	if got := v.set["10.0.0.2"]; !slices.Equal(got, []string{"10.0.0.3"}) {
 		t.Errorf("vip = %v, want only the running replica", got)
 	}
@@ -728,12 +742,13 @@ func TestRouteAndTeardown(t *testing.T) {
 func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	l, fake, _, base := setup(t)
 	var on, off []string
-	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) {
+	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
 		if v {
 			on = append(on, id)
 		} else {
 			off = append(off, id)
 		}
+		return nil
 	}
 	fake.RunID = "bad"
 	fake.Details = map[string]docker.Detail{"bad": {Running: true, Health: "unhealthy"}}
@@ -749,6 +764,43 @@ func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	must(t, l.Remove(ctx, tl.ID, "ok"))
 	if !slices.Equal(off, []string{"bad", "ok"}) {
 		t.Fatalf("remove: off %v", off)
+	}
+}
+
+// The rules step runs before a start only for a tile with server ports and a
+// port source list; a failure aborts the start before the container exists.
+func TestRulesBeforeStart(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy"}}
+	calls := 0
+	var fail error
+	l.Rules = func(context.Context) error { calls++; return fail }
+	n := 0
+	start := func(allow string) error {
+		n++
+		row := svc(base, fmt.Sprintf("api%d", n))
+		row.PublishedPorts, row.PublishedAllow = "5432:5432", allow
+		tl, err := l.Create(ctx, row)
+		must(t, err)
+		_, err = l.Start(ctx, tl, docker.ContainerSpec{Name: "api-1"}, io.Discard)
+		return err
+	}
+	must(t, start(""))
+	if calls != 0 {
+		t.Fatalf("no list: rules ran %d times", calls)
+	}
+	must(t, start("10.0.0.1"))
+	if calls != 1 {
+		t.Fatalf("list: rules ran %d times", calls)
+	}
+	fail = errors.New("restore failed")
+	runs := len(fake.Calls())
+	if err := start("10.0.0.2"); err == nil || !strings.Contains(err.Error(), "restore failed") {
+		t.Fatalf("a failed rules step did not abort the start: %v", err)
+	}
+	if slices.ContainsFunc(fake.Calls()[runs:], func(k dockerfake.Call) bool { return k.Method == "Run" }) {
+		t.Error("a container was started despite the failed rules step")
 	}
 }
 
@@ -856,6 +908,22 @@ func TestValidateTrimsHealth(t *testing.T) {
 	}
 }
 
+// Port sources are rules, not a container setting: alone they rewrite the
+// node's rules; with anything else the tile redeploys as usual.
+func TestPublishedAllowEffect(t *testing.T) {
+	old, cur := store.Tile{PublishedPorts: "80:80"}, store.Tile{PublishedPorts: "80:80", PublishedAllow: "10.0.0.1"}
+	c := tile.Diff(old, cur)
+	for _, kind := range []string{tile.Service, tile.Image, tile.Operated} {
+		if fx := tile.Effects(kind, c); len(fx) != 1 || fx[0] != tile.Rules {
+			t.Errorf("%s: effects = %v, want rules only", kind, fx)
+		}
+	}
+	c["port"] = true
+	if fx := tile.Effects(tile.Service, c); !slices.Contains(fx, tile.Redeploy) || slices.Contains(fx, tile.Rules) {
+		t.Errorf("with a port change: %v", fx)
+	}
+}
+
 // A slice has no container, so only a moved bucket setting redeploys it (to
 // re-sync its bucket); a moved default access does not.
 func TestSliceBucketEffects(t *testing.T) {
@@ -864,5 +932,48 @@ func TestSliceBucketEffects(t *testing.T) {
 	}
 	if fx := tile.Effects(tile.Slice, tile.Changed{"default_access": true}); len(fx) != 0 {
 		t.Errorf("default_access = %v", fx)
+	}
+}
+
+func called(fake *dockerfake.Fake, method string) bool {
+	return slices.ContainsFunc(fake.Calls(), func(k dockerfake.Call) bool { return k.Method == method })
+}
+
+// A start of a container whose tile cannot be read aborts: the rules and the
+// early entry cannot be checked.
+func TestStartContainerAbortsWithoutTile(t *testing.T) {
+	l, fake, _, _ := setup(t)
+	l.Rules = func(context.Context) error { return nil }
+	fake.Containers = []docker.Container{{ID: "c1", Labels: map[string]string{tile.LabelTile: "ghost"}}}
+	if err := l.StartContainer(ctx, "ghost", "c1"); err == nil {
+		t.Fatal("a start with an unreadable tile went through")
+	}
+	if called(fake, "Start") {
+		t.Error("the container was started")
+	}
+}
+
+// A started container gets its early entry as Launch does; one that cannot
+// be declared goes down again.
+func TestStartContainerEarlyEntry(t *testing.T) {
+	l, fake, _, base := setup(t)
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	fake.Containers = []docker.Container{{ID: "c1", Labels: map[string]string{tile.LabelTile: tl.ID}}}
+	var on []string
+	var fail error
+	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
+		if v {
+			on = append(on, id)
+		}
+		return fail
+	}
+	must(t, l.StartContainer(ctx, tl.ID, "c1"))
+	if !slices.Equal(on, []string{"c1"}) {
+		t.Fatalf("early entries: %v", on)
+	}
+	fail = errors.New("no rules")
+	if err := l.StartContainer(ctx, tl.ID, "c1"); err == nil || !called(fake, "Stop") {
+		t.Fatalf("a failed early entry left the container up: %v", err)
 	}
 }

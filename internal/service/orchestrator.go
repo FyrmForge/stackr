@@ -514,7 +514,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.docker = c
 	}
 	if o.vip == nil {
-		o.vip = vip.New()
+		t := vip.New()
+		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
+		o.vip = t
 	}
 	if o.push == nil {
 		admin := cfg.ProxyAdmin
@@ -683,11 +685,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.routes = build("leaf/route", func() *route.Leaf { return route.New(st.Routes) })
 	orch.hostgrant = build("leaf/hostgrant", func() *hostgrant.Leaf { return hostgrant.New(st.HostGrants) })
 	orch.earlyIPs = map[string]earlyEnt{}
-	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) {
-		orch.earlyLan(ctx, t, id, on)
+	orch.tiles.Rules = orch.filterBuildNode
+	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) error {
+		err := orch.earlyLan(ctx, t, id, on)
 		if on {
 			orch.leaseOnPrimaryUp(ctx, t, id) // a replaced primary with standbys is leased before it is trusted
 		}
+		return err
 	}
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
@@ -807,6 +811,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Build:          b,
 			DNS01:          orch.dns01,
 			RouteHeld:      orch.routes.Covers,
+			Reroute:        orch.rerouteVIPsAsync,
 			CheckDNS:       orch.CheckFileRecords,
 			WriteParams:    orch.writeParams,
 			Placements:     orch.stackPlacements,

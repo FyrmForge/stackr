@@ -51,6 +51,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"volumes", "mounts, one per line: volume:/path[:ro], host:/host/path:/path[:ro] (needs admin approval) or share:name/sub:/path[:ro]"},
 		{"command", "the command, split like a shell would (quotes work, nothing expands)"},
 		{"published-ports", "ports published on the host, one per line: host:container[/udp]"},
+		{"published-allow", "who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)"},
 		{"protocol", "endpoint protocol"},
 		{"health-http-path", "HTTP health check path"},
 		{"health-http-status", "HTTP health check expected status: a code like 200 or a class like 2xx"},
@@ -58,6 +59,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"user", "run as user"},
 		{"devices", "devices, one per line: host[:container[:perms]] (needs admin approval)"},
 		{"lan", "LAN access, one ip|cidr[:port] per line (needs admin approval)"},
+		{"internet", "internet access: open or none (empty inherits the cascade)"},
 		{"restart", "restart policy"},
 		{"depends-on", "tiles to start first, one per line: tile[:started|healthy|completed]"},
 		{"files", "files from the repo to mount, one per line: repo/path:/container/path[:template]"},
@@ -100,6 +102,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		"volumes":                  "volumes",
 		"command":                  "command",
 		"published-ports":          "published_ports",
+		"published-allow":          "published_allow",
 		"protocol":                 "endpoint_protocol",
 		"health-http-path":         "health_http_path",
 		"health-http-status":       "health_http_status",
@@ -107,6 +110,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		"user":                     "user",
 		"devices":                  "devices",
 		"lan":                      "lan",
+		"internet":                 "internet",
 		"host-network":             "host_network",
 		"restart":                  "restart_policy",
 		"depends-on":               "depends_on",
@@ -1154,6 +1158,26 @@ func (a *app) tiles() *cobra.Command {
 	), true)
 }
 
+// guardFlags writes --through and --allow under the body's proxy object, the
+// rest of it kept.
+func guardFlags(c *cobra.Command, body map[string]any) {
+	th, al := c.Flags().Changed("through"), c.Flags().Changed("allow")
+	if !th && !al {
+		return
+	}
+	px, _ := body["proxy"].(map[string]any)
+	if px == nil {
+		px = map[string]any{}
+	}
+	if th {
+		px["through"], _ = c.Flags().GetString("through")
+	}
+	if al {
+		px["allow"], _ = c.Flags().GetStringArray("allow")
+	}
+	body["proxy"] = px
+}
+
 func (a *app) domains() *cobra.Command {
 	domainFlags := func(c *cobra.Command) map[string]string {
 		c.Flags().String("path", "", "a path prefix")
@@ -1161,6 +1185,8 @@ func (a *app) domains() *cobra.Command {
 		c.Flags().Bool("https", true, "serve HTTPS")
 		c.Flags().Bool("force-https", true, "redirect HTTP to HTTPS")
 		c.Flags().String("redirect-to", "", "redirect every request here")
+		c.Flags().String("through", "", "server, direct or proxy: whether visitors must come through the trusted proxies")
+		c.Flags().StringArray("allow", nil, "who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more")
 		return map[string]string{
 			"path":        "path",
 			"port":        "port",
@@ -1203,6 +1229,7 @@ func (a *app) domains() *cobra.Command {
 		default:
 			body["host"] = args[0]
 		}
+		guardFlags(c, body)
 		v, err := a.call(POST, p+"/domains", body)
 		if err != nil {
 			return err
@@ -1222,7 +1249,8 @@ func (a *app) domains() *cobra.Command {
 	setKeys["host"], setKeys["replace"] = "host", "replace"
 	set.RunE = a.at(atTile, func(c *cobra.Command, p string, args []string) error {
 		ch, err := changed(c, setKeys)
-		if err != nil || ch == nil {
+		guard := c.Flags().Changed("through") || c.Flags().Changed("allow")
+		if err != nil || ch == nil && !guard {
 			if err == nil {
 				err = usage("nothing to set; pass a flag (stkr tile domain set --help)")
 			}
@@ -1249,6 +1277,7 @@ func (a *app) domains() *cobra.Command {
 		for k, v := range ch {
 			body[k] = v
 		}
+		guardFlags(c, body)
 		v, err := a.call(PUT, p+"/domains/"+cell(cur["id"]), body)
 		if err != nil {
 			return err
@@ -1909,7 +1938,7 @@ func (a *app) operated() *cobra.Command {
 	create := waits(leaf("create <name>", "operated.create,operated.from-dump", "Make an operated tile (postgres, s3) in --env", exact(1), nil))
 	keys := tileFlags(create)
 	// ponytail: the flags stay accepted (changed() reads them); they are only hidden from help.
-	for _, n := range []string{"git", "branch", "dockerfile", "context", "watch-paths", "build-args", "schedule", "trigger", "timeout", "command", "files", "protocol", "health-http-path", "health-http-status", "health-http-interval", "health-http-timeout", "health-http-retries", "health-exec-cmd", "health-exec-interval", "health-exec-timeout", "health-exec-retries", "health-exec-start-period", "published-ports", "depends-on", "update-policy", "tag-policy"} {
+	for _, n := range []string{"git", "branch", "dockerfile", "context", "watch-paths", "build-args", "schedule", "trigger", "timeout", "command", "files", "protocol", "health-http-path", "health-http-status", "health-http-interval", "health-http-timeout", "health-http-retries", "health-exec-cmd", "health-exec-interval", "health-exec-timeout", "health-exec-retries", "health-exec-start-period", "published-ports", "published-allow", "depends-on", "update-policy", "tag-policy"} {
 		_ = create.Flags().MarkHidden(n)
 	}
 	create.Flags().StringVar(&engine, "engine", "", "postgres or s3")

@@ -137,9 +137,12 @@ type Detail struct {
 	HealthInterval, HealthStartPeriod time.Duration
 	HealthRetries                     int
 	Ports, Mounts                     []string
-	Env                               []string          // KEY=VALUE, as created
-	Networks                          map[string]string // network name -> IP
-	HostNetwork                       bool              // runs in the host's network namespace
+	// Bound are the host port bindings the container is configured with, in
+	// Ports' format, whatever its state: a stopped container has no Ports.
+	Bound       []string
+	Env         []string          // KEY=VALUE, as created
+	Networks    map[string]string // network name -> IP
+	HostNetwork bool              // runs in the host's network namespace
 }
 
 type VolumeInfo struct {

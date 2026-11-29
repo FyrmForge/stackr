@@ -167,7 +167,7 @@ func TestNodeVIPsRouteByNode(t *testing.T) {
 	v.Attach("n2", b)
 	ctx := context.Background()
 
-	must(t, v.Set(WithNode(ctx, "n1"), "10.213.1.2", []string{"10.213.1.3"}, nil))
+	must(t, v.Set(WithNode(ctx, "n1"), "10.213.1.2", []string{"10.213.1.3"}, nil, nil))
 	must(t, v.Remove(WithNode(ctx, "n2"), "10.209.1.2"))
 	if !slices.Equal(a.set, []string{"10.213.1.2"}) || len(a.removed) != 0 {
 		t.Errorf("n1 table: %+v", a)
@@ -175,7 +175,7 @@ func TestNodeVIPsRouteByNode(t *testing.T) {
 	if !slices.Equal(b.removed, []string{"10.209.1.2"}) || len(b.set) != 0 {
 		t.Errorf("n2 table: %+v", b)
 	}
-	if err := v.Set(ctx, "10.213.1.2", nil, nil); !errors.Is(err, docker.ErrNoNode) {
+	if err := v.Set(ctx, "10.213.1.2", nil, nil, nil); !errors.Is(err, docker.ErrNoNode) {
 		t.Errorf("Set without a node = %v", err)
 	}
 	if err := v.Remove(WithNode(ctx, "gone"), "10.213.1.2"); !errors.Is(err, errs.ErrBusy) {
@@ -185,7 +185,7 @@ func TestNodeVIPsRouteByNode(t *testing.T) {
 
 type recVIP struct{ set, removed []string }
 
-func (r *recVIP) Set(_ context.Context, v string, _, _ []string) error {
+func (r *recVIP) Set(_ context.Context, v string, _, _, _ []string) error {
 	r.set = append(r.set, v)
 	return nil
 }

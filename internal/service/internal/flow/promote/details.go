@@ -121,6 +121,10 @@ func domainDiff(row store.Domain, sp domain.Spec) (details, note string) {
 			say("forward_auth copy_headers: changed", "forward_auth changed")
 		}
 	}
+	val("through", domain.ThroughOf(o.Through), domain.ThroughOf(n.Through))
+	if !slices.Equal(o.Allow, n.Allow) {
+		say("allow: "+strings.Join(o.Allow, ",")+" to "+strings.Join(n.Allow, ","), "allow changed")
+	}
 	flag("websockets", o.Websockets, n.Websockets)
 	flag("strip_prefix", o.StripPrefix, n.StripPrefix)
 	flag("sec_headers", o.SecHeaders, n.SecHeaders)

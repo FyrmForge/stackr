@@ -55,6 +55,7 @@ const (
 	Route      Effect = "route"       // rewrite the proxy route only
 	Redeploy   Effect = "redeploy"    // recreate the containers from the image on disk
 	CronReload Effect = "cron-reload" // rebuild the schedule table
+	Rules      Effect = "rules"       // rewrite the node's firewall rules only (port sources)
 )
 
 // Effects: nothing moved (or only watcher keys) → nothing. A serving tile
@@ -93,6 +94,8 @@ func Effects(kind string, c Changed) []Effect {
 	switch {
 	case !rest.Any():
 		return out
+	case len(rest) == 1 && rest["published_allow"]:
+		return append(out, Rules)
 	case kind == Operated:
 		return append(out, Redeploy)
 	case rest.ProxyOnly():
@@ -127,6 +130,8 @@ func Diff(old, cur store.Tile) Changed {
 	mark("command", old.Command == cur.Command)
 	mark("port", old.ContainerPort == cur.ContainerPort)
 	mark("published_ports", old.PublishedPorts == cur.PublishedPorts)
+	mark("published_allow", old.PublishedAllow == cur.PublishedAllow)
+	mark("internet", old.Internet == cur.Internet)
 	mark("endpoint_protocol", old.EndpointProtocol == cur.EndpointProtocol)
 	mark("health.http", old.HealthHTTPPath == cur.HealthHTTPPath &&
 		old.HealthHTTPStatus == cur.HealthHTTPStatus &&

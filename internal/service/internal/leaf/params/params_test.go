@@ -230,6 +230,11 @@ func TestResolve(t *testing.T) {
 		{params.InDomain, "api.${{ params.domains.base }}", "api.x.io", ""},
 		{params.InDomain, "${{ params.db.pass }}", "", "is a secret"},
 		{params.InDomain, "${{ tile.api.host }}", "", "not allowed in domain"},
+		{params.InAllowList, "${{ params.email.host }}", "smtp", ""},
+		{params.InAllowList, "${{ org.params.email.org_only }}", "org", ""},
+		{params.InAllowList, "${{ params.db.pass }}", "", "is a secret"},
+		{params.InAllowList, "${{ server.params.s3.region }}", "", "only in the server file"},
+		{params.InAllowList, "${{ tile.api.host }}", "", "not allowed in allow_list"},
 		// a gate login takes a secret or a variable, never a tile output
 		{params.InGate, "${{ params.db.pass }}", "s3", ""},
 		{params.InGate, "${{ params.email.sender }}", "env@x.io", ""},

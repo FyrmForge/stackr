@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,4 +504,342 @@ func askNoSrc(s string) string {
 		return s
 	}
 	return "elevated access: " + strings.Join(noSrc(strings.Split(rest, ", ")), ", ")
+}
+
+// widenRig is a world with an admin, a running fake and a tile "mon".
+func widenRig(t *testing.T) (*world, Tile) {
+	t.Helper()
+	w := newWorld(t)
+	ctx := context.Background()
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	w.fake.RunID = "c1"
+	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.5"}}}
+	return w, w.tile(t, "mon", false)
+}
+
+// noInternet reads the rule input the firewall is built from.
+func (w *world) noInternet(t *testing.T, tl Tile) bool {
+	t.Helper()
+	ctx := context.Background()
+	tl, err := w.orch.tiles.Get(ctx, tl.ID)
+	must(t, err)
+	e, err := w.orch.envs.Get(ctx, tl.EnvironmentID)
+	must(t, err)
+	g, err := w.orch.hostgrant.Of(ctx, tl.StackID)
+	must(t, err)
+	none, err := w.orch.tileNoInternet(ctx, tl, e, g)
+	must(t, err)
+	return none
+}
+
+// A new tile may not be created open over a none default by a non-admin; an
+// admin may.
+func TestCreateTileOpenOverNone(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := context.Background()
+	must(t, w.orch.settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	n := Tile{StackID: tl.StackID, EnvironmentID: tl.EnvironmentID, Name: "new", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80, Internet: "open"}
+	if _, err := w.orch.CreateTile(WithActor(ctx, "", ""), n); !errors.Is(err, errs.ErrRefused) {
+		t.Fatalf("non-admin create open = %v, want refused", err)
+	}
+	if _, err := w.orch.CreateTile(WithActor(ctx, "adm", ""), n); err != nil {
+		t.Fatalf("admin create open: %v", err)
+	}
+}
+
+// A tile open over the server's none parks its deploy on internet:open; the
+// approval releases it and lifts the rule, a revoke closes it again at once.
+func TestInternetOpenParksApprovesRevokes(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := context.Background()
+	must(t, w.orch.settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	tl.Internet = "open"
+	must(t, w.st.Tiles.Update(ctx, tl)) // a file or an old row; the panel refuses a non-admin
+	if !w.noInternet(t, tl) {
+		t.Fatal("open over none is open before approval")
+	}
+
+	j, err := w.orch.Deploy(ctx, tl.ID)
+	must(t, err)
+	if j = w.waiting(t, j.ID); j.State != job.Waiting || j.WaitingParam == nil || *j.WaitingParam != "elevated access: mon internet:open" {
+		t.Fatalf("deploy = %s %v %q", j.State, j.WaitingParam, j.Error)
+	}
+	if len(w.fake.Specs) != 0 {
+		t.Fatal("a container started before approval")
+	}
+	g, err := w.orch.HostGrant(ctx, w.stack)
+	must(t, err)
+	if _, err = w.orch.ApproveHostGrant(ctx, w.stack, "adm", g.Pending, nil); err != nil {
+		t.Fatal(err)
+	}
+	if j = w.wait(t, j.ID); j.State != job.Done {
+		t.Fatalf("approved deploy = %s %q", j.State, j.Error)
+	}
+	if w.noInternet(t, tl) {
+		t.Fatal("approved open is still cut off")
+	}
+	must(t, w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm"))
+	if !w.noInternet(t, tl) {
+		t.Fatal("revoked open is not cut off")
+	}
+}
+
+// A server admin's own open is granted in the same call: the deploy it starts
+// does not park. A default that opens tiles grants them too.
+func TestAdminOpenIsGrantedOnTheSpot(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := WithActor(context.Background(), "adm", "")
+	must(t, w.orch.settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	_, _, err := w.orch.UpdateTile(ctx, tl.ID, func(t *Tile) error { t.Internet = "open"; return nil })
+	must(t, err)
+	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon internet:open"}) || g.ApprovedBy != "adm" {
+		t.Fatalf("grant = %+v", g)
+	}
+	if w.noInternet(t, tl) {
+		t.Fatal("the admin's open is cut off")
+	}
+
+	// the other way: the server default is none, the stack opens its tiles
+	other := w.tile(t, "web", false)
+	if !w.noInternet(t, other) {
+		t.Fatal("a silent tile under server none is open")
+	}
+	_, err = w.orch.SetStackSettings(ctx, w.stack, `{"internet":"open"}`)
+	must(t, err)
+	if w.noInternet(t, other) {
+		t.Fatal("a stack default an admin opened is cut off")
+	}
+	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon internet:open", "web internet:open"}) {
+		t.Fatalf("grant = %v", g.Lines)
+	}
+}
+
+// A domain set to direct under the proxy setting parks the deploy on its host
+// and path. Until it is approved the proxy builds it as proxy; approved, as
+// direct; revoked, as proxy at once. The line follows a rename and goes with a
+// removal.
+func TestDirectDomainParksApprovesRevokes(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := context.Background()
+	d, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Path: "/hooks", Extras: DomainExtras{Through: "direct"}})
+	must(t, err) // the server still sends sites direct: no ask
+	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
+	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
+	guarded := func() bool {
+		t.Helper()
+		must(t, w.orch.SyncProxy(ctx))
+		return strings.Contains(w.lastPush(), "remote_ip")
+	}
+	if !guarded() {
+		t.Fatal("an unapproved direct domain is served direct")
+	}
+
+	j, err := w.orch.Deploy(ctx, tl.ID)
+	must(t, err)
+	if j = w.waiting(t, j.ID); j.State != job.Waiting || j.WaitingParam == nil || *j.WaitingParam != "elevated access: mon direct:ops.acme.dev/hooks" {
+		t.Fatalf("deploy = %s %v %q", j.State, j.WaitingParam, j.Error)
+	}
+	g, err := w.orch.HostGrant(ctx, w.stack)
+	must(t, err)
+	if _, err = w.orch.ApproveHostGrant(ctx, w.stack, "adm", g.Pending, nil); err != nil {
+		t.Fatal(err)
+	}
+	if j = w.wait(t, j.ID); j.State != job.Done {
+		t.Fatalf("approved deploy = %s %q", j.State, j.Error)
+	}
+	if strings.Contains(w.lastPush(), "remote_ip") {
+		t.Fatal("approving did not push the proxy")
+	}
+	if guarded() {
+		t.Fatal("an approved direct domain is still guarded")
+	}
+
+	// a path change carries the line along
+	s, err := specOf(d)
+	must(t, err)
+	s.Path = "/hooks2"
+	d, err = w.orch.UpdateDomain(ctx, d.ID, s)
+	must(t, err)
+	if g, _ = w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/hooks2"}) {
+		t.Fatalf("lines after the path change = %v", g.Lines)
+	}
+	if guarded() {
+		t.Fatal("the moved line does not cover the row")
+	}
+
+	must(t, w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm"))
+	if !strings.Contains(w.lastPush(), "remote_ip") {
+		t.Fatal("a revoke did not push the proxy")
+	}
+	// granted again by a server admin's own save; removing the row drops it
+	adm := WithActor(ctx, "adm", "")
+	s.Path = "/hooks3"
+	d, err = w.orch.UpdateDomain(adm, d.ID, s)
+	must(t, err)
+	if g, _ = w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/hooks3"}) || g.ApprovedBy != "adm" {
+		t.Fatalf("an admin's save did not grant: %+v", g)
+	}
+	must(t, w.orch.DetachDomain(ctx, d.ID))
+	if g, _ = w.orch.HostGrant(ctx, w.stack); g.Granted {
+		t.Fatalf("a removed domain kept its line: %v", g.Lines)
+	}
+}
+
+// Flipping sites_through to proxy as an admin grants the rows already set to
+// direct, in the admin's name.
+func TestSitesThroughProxyGrantsDirectRows(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := WithActor(context.Background(), "adm", "")
+	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Extras: DomainExtras{Through: "direct"}})
+	must(t, err)
+	must(t, w.orch.SetSettings(ctx, map[string]string{"trusted_proxies": "10.0.0.0/8", "sites_through": "proxy"}))
+	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev"}) || g.ApprovedBy != "adm" {
+		t.Fatalf("grant = %+v", g)
+	}
+	if strings.Contains(w.lastPush(), "remote_ip") {
+		t.Fatal("the granted row is guarded after the flip")
+	}
+}
+
+// A PR env asks for nothing and runs with the tighter value: a tile open over
+// the server's none stays cut off even when the stack's grant holds the line.
+func TestPREnvInternetStaysTight(t *testing.T) {
+	t.Parallel()
+	w, _ := widenRig(t)
+	ctx := context.Background()
+	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n7": "10.0.0.6"}}}
+	must(t, w.orch.settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	must(t, w.st.Environments.Create(ctx, store.Environment{
+		NodeID: storetest.Controller(t, w.st).ID,
+		ID:     "pr7", StackID: w.stack, Name: "pr-7", Slug: "pr-7", Type: "ephemeral", Settings: "{}",
+		Network: "n7", FromKind: "branch", FromBranch: "feat", CreatedAt: time.Now(),
+	}))
+	tl, err := w.orch.CreateTile(ctx, Tile{StackID: w.stack, EnvironmentID: "pr7", Name: "mon", Kind: tile.Image, ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	tl.Internet = "open"
+	must(t, w.st.Tiles.Update(ctx, tl))
+	_, err = w.orch.hostgrant.Approve(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon internet:open"}})
+	must(t, err)
+	if !w.noInternet(t, tl) {
+		t.Fatal("a PR env tile runs open on the stack's grant")
+	}
+	j, err := w.orch.Deploy(ctx, tl.ID)
+	must(t, err)
+	if j = w.wait(t, j.ID); j.State != job.Done {
+		t.Fatalf("a PR env deploy = %s %q, want it to run, not park or fail", j.State, j.Error)
+	}
+}
+
+// A server file that sets sites_through=proxy, applied on an admin's approval,
+// grants the rows already set to direct, as the panel save does.
+func TestServerFileSitesThroughProxyGrantsDirectRows(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := WithActor(context.Background(), "adm", "")
+	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Extras: DomainExtras{Through: "direct"}})
+	must(t, err)
+	pl, err := w.orch.PlanServerFile(ctx, []byte("version: 1\nsettings:\n  trusted_proxies: 10.0.0.0/8\n  sites_through: proxy\n"))
+	must(t, err)
+	j, err := w.orch.ApproveServerPlan(ctx, pl.ID, ApproveOpts{ApproverID: "adm", Confirm: true})
+	must(t, err)
+	if j = w.wait(t, j.ID); j.State != job.Done {
+		t.Fatalf("apply = %s %q", j.State, j.Error)
+	}
+	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev"}) || g.ApprovedBy != "adm" {
+		t.Fatalf("grant = %+v", g)
+	}
+}
+
+// A stack-file apply that renames or removes a domain takes its direct line
+// with it in the same apply.
+func TestPromoteDomainChangeTrimsDirectLine(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	w.fake.RunID = "c1"
+	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.5"}}}
+	w.fake.Digests = map[string]string{"nginx:1": "sha256:n1"}
+	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
+	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
+	st, err := w.st.Stacks.Get(ctx, w.stack)
+	must(t, err)
+	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
+	must(t, w.st.Stacks.Update(ctx, st))
+	w.orch.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
+		dom := map[string]string{
+			"c1": "      domains:\n        - host: a.acme.dev\n          proxy:\n            through: direct\n",
+			"c2": "      domains:\n        - host: b.acme.dev\n          proxy:\n            through: direct\n",
+			"c3": "",
+		}[sha]
+		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n" + dom), nil, nil
+	}
+	run := func(sha string) {
+		t.Helper()
+		r, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: sha}})
+		must(t, err)
+		j, err := w.orch.Promote(ctx, nil, w.env, r.ID)
+		must(t, err)
+		if j = w.waiting(t, j.ID); j.State == job.Waiting {
+			pg, err := w.orch.HostGrant(ctx, w.stack)
+			must(t, err)
+			_, err = w.orch.ApproveHostGrant(ctx, w.stack, "adm", pg.Pending, nil)
+			must(t, err)
+		}
+		if j = w.wait(t, j.ID); j.State != job.Done {
+			t.Fatalf("promote %s = %s %q", sha, j.State, j.Error)
+		}
+	}
+	lines := func() []string {
+		g, err := w.orch.HostGrant(ctx, w.stack)
+		must(t, err)
+		return g.Lines
+	}
+	run("c1")
+	if l := lines(); !slices.Equal(l, []string{"mon direct:a.acme.dev"}) {
+		t.Fatalf("after c1 = %v", l)
+	}
+	run("c2")
+	if l := lines(); !slices.Equal(l, []string{"mon direct:b.acme.dev"}) {
+		t.Fatalf("after the rename = %v", l)
+	}
+	run("c3")
+	if l := lines(); len(l) != 0 {
+		t.Fatalf("after the removal = %v", l)
+	}
+}
+
+// A revoke whose proxy push fails says so: the grant is gone, but the proxy
+// may still serve the old direct rule until the next sync repairs it.
+func TestRevokeReportsProxySyncFailure(t *testing.T) {
+	t.Parallel()
+	var fail atomic.Bool
+	w := newWorld(t, WithProxy(func(context.Context, json.RawMessage) error {
+		if fail.Load() {
+			return errors.New("proxy down")
+		}
+		return nil
+	}))
+	ctx := context.Background()
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	tl := w.tile(t, "mon", false)
+	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Path: "/hooks", Extras: DomainExtras{Through: "direct"}})
+	must(t, err)
+	must(t, w.orch.grantLines(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon direct:ops.acme.dev/hooks"}}))
+	fail.Store(true)
+	err = w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm")
+	if err == nil || !strings.Contains(err.Error(), "proxy down") {
+		t.Fatalf("revoke = %v, want the proxy failure", err)
+	}
+	if g, _ := w.orch.HostGrant(ctx, w.stack); len(g.Lines) != 0 {
+		t.Errorf("the grant stayed: %v", g.Lines)
+	}
 }

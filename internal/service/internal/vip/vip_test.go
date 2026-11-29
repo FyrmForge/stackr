@@ -54,10 +54,10 @@ func TestTable(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.0.0.9", []string{"10.0.0.10"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.9", []string{"10.0.0.10"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.Remove(ctx, "10.0.0.5"); err != nil {
@@ -79,7 +79,7 @@ func TestTable(t *testing.T) {
 	if strings.Join(argvs[:6], "\n") != strings.Join(wantArgv, "\n") {
 		t.Fatalf("argv:\n%s", strings.Join(argvs, "\n"))
 	}
-	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6\n-F"}, nil); err == nil {
+	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6\n-F"}, nil, nil); err == nil {
 		t.Fatal("non-IP accepted")
 	}
 	if err := tb.Rebuild(ctx, map[string]Entry{}, Base{}); err != nil {

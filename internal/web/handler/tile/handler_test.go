@@ -2,6 +2,7 @@ package tile_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -587,5 +588,197 @@ func TestAddDomainGateNeedsUserAndInherits(t *testing.T) {
 	rec := s.Do(t, "POST", drawer+"/domains?open=network", url.Values{"host": {"app.acme.dev"}, "port": {"80"}, "gate_pw": {"${{ params.gate.inherited }}"}})
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add a gate user") || strings.Contains(rec.Body.String(), "org-s3cret") {
 		t.Fatalf("a password with no user = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Who can reach it": the row reads as text, a save writes through and allow,
+// an address is staged without saving, an empty list is refused, and a
+// non-admin cannot pick Direct while the server sends sites through the proxy.
+func TestDomainAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	d, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "app.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := drawer + "/domains/" + d.ID + "/access?open=network"
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "Server default, anyone") || !strings.Contains(body, `hx-post="`+at+`"`) {
+		t.Fatalf("read state\n%s", body)
+	}
+	stored := func() service.DomainExtras {
+		ds, err := s.Orch.Domains(ctx, s.Tile.ID)
+		if err != nil || len(ds) != 1 {
+			t.Fatalf("domains = %v %v", ds, err)
+		}
+		var x service.DomainExtras
+		if err := json.Unmarshal([]byte(ds[0].ProxyJSON), &x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	// staging an address changes nothing stored and keeps the editor open
+	rec := s.Do(t, "POST", at, url.Values{"op": {"add"}, "visitors_mode": {"only"}, "new_address": {"198.51.100.0/24"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="address" value="198.51.100.0/24"`) || !strings.Contains(rec.Body.String(), "<details class=\"group/acc\" open") {
+		t.Fatalf("stage = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Allow != nil {
+		t.Fatalf("staging wrote %v", x.Allow)
+	}
+	// save
+	rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}})
+	if rec.Code != 200 {
+		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Through != "proxy" || len(x.Allow) != 2 {
+		t.Fatalf("stored = %+v", x)
+	}
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "Trusted proxies, 2 addresses") {
+		t.Errorf("read after save\n%s", body)
+	}
+	// a ref that names nothing shows on the row: the site answers nobody
+	if rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"${{ org.params.net.nope }}"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nobody can reach it:") {
+		t.Fatalf("unresolved ref = %d\n%s", rec.Code, rec.Body)
+	}
+	if rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}}); rec.Code != 200 {
+		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)
+	}
+	// an empty list is refused, in the editor, and stores nothing
+	rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add an address, or pick Anyone.") || stored().Allow == nil {
+		t.Fatalf("empty list = %d\n%s", rec.Code, rec.Body)
+	}
+	// anyone clears the list
+	if rec = s.Do(t, "POST", at, url.Values{"through": {""}, "visitors_mode": {"anyone"}, "address": {"1.2.3.4"}}); rec.Code != 200 {
+		t.Fatalf("anyone = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Through != "" || x.Allow != nil {
+		t.Fatalf("stored = %+v", x)
+	}
+	// the owner is no server admin: Direct is out under a proxy default
+	if err := s.Orch.SetSettings(ctx, map[string]string{"sites_through": "proxy", "trusted_proxies": "10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
+		t.Errorf("no direct hint\n%s", body)
+	}
+	rec = s.Do(t, "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Only a server admin can set a site to direct") || stored().Through != "" {
+		t.Fatalf("direct by a non-admin = %d\n%s", rec.Code, rec.Body)
+	}
+	// a server admin may
+	adm := s.User(t, "root@acme.test", true)
+	if rec = s.As(t, s.Session(t, adm), "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}}); rec.Code != 200 || stored().Through != "direct" {
+		t.Fatalf("direct by an admin = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Allowed sources": the editor shows only where a tile has server ports,
+// saves the stored list with no job, refuses an empty list or an IPv6 entry,
+// and never clears a list by way of the host row's own form.
+func TestPortAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	at := drawer + "/ports/access?open=host"
+	stored := func() string {
+		ts, err := s.Orch.Tiles(ctx, s.Tile.Env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range ts {
+			if tl.ID == s.Tile.ID {
+				return tl.PublishedAllow
+			}
+		}
+		t.Fatal("tile gone")
+		return ""
+	}
+	// no server ports: nothing to limit, no editor
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); strings.Contains(body, "Allowed sources") {
+		t.Fatalf("editor without ports\n%s", body)
+	}
+	if _, _, err := s.Orch.UpdateTile(ctx, s.Tile.ID, func(x *service.Tile) error { x.PublishedPorts = "5432:5432"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Allowed sources") || !strings.Contains(body, `hx-post="`+at+`"`) || !strings.Contains(body, ">Anyone<") {
+		t.Fatalf("read state\n%s", body)
+	}
+	// the host row's form never posts the list
+	if strings.Contains(body, `name="fields" value="host_network lan`) && strings.Contains(body, "published_allow published_ports") {
+		t.Errorf("host form carries published_allow")
+	}
+	// staging stores nothing
+	rec := s.Do(t, "POST", at, url.Values{"op": {"add"}, "visitors_mode": {"only"}, "new_address": {"198.51.100.0/24"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="address" value="198.51.100.0/24"`) || stored() != "" {
+		t.Fatalf("stage = %d stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	// save
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}})
+	if rec.Code != 200 || stored() != "198.51.100.0/24\n${{ org.params.net.office }}" || strings.Contains(rec.Body.String(), "redeploy") {
+		t.Fatalf("save = %d stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "2 addresses") || !strings.Contains(body, "2 allowed sources") {
+		t.Errorf("read after save\n%s", body)
+	}
+	// an empty list and an IPv6 entry are refused, in the editor
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add an address or pick Anyone.") || stored() == "" {
+		t.Fatalf("empty = %d\n%s", rec.Code, rec.Body)
+	}
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"2001:db8::1"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "IPv6") || !strings.Contains(rec.Body.String(), "2001:db8::1") || stored() != "198.51.100.0/24\n${{ org.params.net.office }}" {
+		t.Fatalf("ipv6 = %d\n%s", rec.Code, rec.Body)
+	}
+	// anyone is the word
+	if rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"anyone"}}); rec.Code != 200 || stored() != "anyone" {
+		t.Fatalf("anyone = %d stored %q", rec.Code, stored())
+	}
+	// a list that names nothing closes the ports, and the row says so
+	if rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"${{ org.params.net.nope }}"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nobody can reach the ports:") {
+		t.Fatalf("closed = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Internet access": read as text naming where an inherited value comes
+// from, saved by the settings route, and Open is out for a non-admin under a
+// server none (disabled, and refused if posted anyway).
+func TestInternetAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	at := drawer + "/settings?open=host"
+	stored := func() string {
+		ts, err := s.Orch.Tiles(ctx, s.Tile.Env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range ts {
+			if tl.ID == s.Tile.ID {
+				return tl.Internet
+			}
+		}
+		t.Fatal("tile gone")
+		return ""
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Internet access") || !strings.Contains(body, "Inherit (Open)") {
+		t.Fatalf("read state\n%s", body)
+	}
+	if err := s.Orch.SetSettingDefaults(ctx, map[string]string{"internet": "none"}); err != nil {
+		t.Fatal(err)
+	}
+	body = s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Inherit (None)") || !strings.Contains(body, "from server") || !strings.Contains(body, "A server admin sets Open.") || !strings.Contains(body, "no internet") {
+		t.Errorf("inherited none\n%s", body)
+	}
+	if rec := s.Do(t, "POST", at, url.Values{"fields": {"internet"}, "internet": {"open"}}); rec.Code != 422 || stored() != "" {
+		t.Fatalf("open by a non-admin = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	if rec := s.Do(t, "POST", at, url.Values{"fields": {"internet"}, "internet": {"none"}}); rec.Code != 200 || stored() != "none" {
+		t.Fatalf("none = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	adm := s.User(t, "root@acme.test", true)
+	if rec := s.As(t, s.Session(t, adm), "POST", at, url.Values{"fields": {"internet"}, "internet": {"open"}}); rec.Code != 200 || stored() != "open" {
+		t.Fatalf("open by an admin = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
 	}
 }

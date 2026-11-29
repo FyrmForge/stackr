@@ -31,11 +31,11 @@ func TestIptables(t *testing.T) {
 		_ = run(ctx, "iptables", "-t", "nat", "-X", Chain)
 	})
 
-	if err := tb.Set(ctx, "10.99.0.1", []string{"10.99.0.2", "10.99.0.3"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.99.0.1", []string{"10.99.0.2", "10.99.0.3"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A second Set must replace, not append: declaring the chain flushes it.
-	if err := tb.Set(ctx, "10.99.0.1", []string{"10.99.0.4"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.99.0.1", []string{"10.99.0.4"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := rules(vipChain("10.99.0.1")); strings.Contains(got, "10.99.0.2") || !strings.Contains(got, "10.99.0.4") {

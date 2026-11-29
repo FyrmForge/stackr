@@ -19,6 +19,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -119,6 +120,28 @@ type Extras struct {
 	StripPrefix bool              `json:"strip_prefix,omitempty"`
 	SecHeaders  bool              `json:"sec_headers,omitempty"`
 	ForwardAuth *ForwardAuth      `json:"forward_auth,omitempty"`
+	// Through says whether the site must come through the trusted proxies:
+	// "" or "server" follows the sites_through setting, "direct" opts out,
+	// "proxy" requires them.
+	Through string `json:"through,omitempty"`
+	// Allow is who may visit: addresses, ranges and whole ${{ }} refs, stored
+	// as written. nil = anyone; a written-out empty list is refused.
+	Allow []string `json:"allow,omitempty"`
+}
+
+// Through values.
+const (
+	ThroughServer = "server"
+	ThroughDirect = "direct"
+	ThroughProxy  = "proxy"
+)
+
+// ThroughOf is Through with "server" folded to "" (the stored form).
+func ThroughOf(s string) string {
+	if s == ThroughServer {
+		return ""
+	}
+	return s
 }
 
 // ForwardAuth hands each request to an auth provider by its public URL first;
@@ -352,10 +375,11 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 			}
 		}
 	}
-	if err := checkExtras(s.Extras, names); err != nil {
+	raw := strings.TrimSpace(s.RawCaddy)
+	if err := checkExtras(s.Extras, names, raw != ""); err != nil {
 		return err
 	}
-	raw := strings.TrimSpace(s.RawCaddy)
+	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
 		var route map[string]any
 		if json.Unmarshal([]byte(raw), &route) != nil {
@@ -387,7 +411,34 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	return nil
 }
 
-func checkExtras(e Extras, orgNames []string) error {
+func checkExtras(e Extras, orgNames []string, raw bool) error {
+	if err := CheckGuard(e, raw); err != nil {
+		return err
+	}
+	return checkRest(e, orgNames)
+}
+
+// CheckGuard validates through and allow; raw says the row carries raw Caddy
+// config, which takes neither. The plan calls it too, so a bad file is
+// refused at plan time.
+func CheckGuard(e Extras, raw bool) error {
+	switch e.Through {
+	case "", ThroughServer, ThroughDirect, ThroughProxy:
+	default:
+		return errs.Invalidf("proxy.through", "must be server, direct or proxy")
+	}
+	if e.Allow != nil {
+		if _, _, _, err := allowlist.Parse(e.Allow); err != nil {
+			return errs.Invalidf("proxy.allow", "%s", err.Error())
+		}
+	}
+	if raw && (e.Through != "" || e.Allow != nil) {
+		return errs.Invalidf("proxy.through", "a raw Caddy route cannot take through or allow; its matcher may not be the host and path")
+	}
+	return nil
+}
+
+func checkRest(e Extras, orgNames []string) error {
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
 	}

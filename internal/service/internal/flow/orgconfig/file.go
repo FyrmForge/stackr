@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -365,6 +366,9 @@ func Parse(data []byte) (*File, error) {
 	}
 	if f.Defaults != nil {
 		if err := f.Defaults.CheckProtect(); err != nil {
+			return nil, fmt.Errorf("defaults: %w", err)
+		}
+		if err := settings.Settings(*f.Defaults).CheckInternet(); err != nil {
 			return nil, fmt.Errorf("defaults: %w", err)
 		}
 	}

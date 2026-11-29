@@ -8,6 +8,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/slug"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
@@ -127,6 +128,7 @@ func (o *Orchestrator) RenameEnv(ctx context.Context, id, name string) (e Enviro
 	} else if t.ID != was.ID { // joined, left or moved between tiers
 		now = append(now, ts...)
 	}
+	o.resyncAllows(ctx, sc)
 	return e, warn, o.redeployUnion(ctx, old, now)
 }
 
@@ -165,7 +167,9 @@ func (o *Orchestrator) SetEnvColor(ctx context.Context, id, color string) (Envir
 // SetEnvSettings writes the env's settings blob and redeploys its running
 // tiles (B34).
 func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Environment, error) {
+	var was string
 	e, err := o.onEnv(ctx, id, func(e Environment) (Environment, error) {
+		was = e.Settings
 		st, err := o.stacks.Get(ctx, e.StackID)
 		if err != nil {
 			return e, err
@@ -178,7 +182,8 @@ func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Env
 		if err != nil {
 			return e, err
 		}
-		if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, e.Settings, blob)); err != nil {
+		if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, e.Settings, blob),
+			o.checkInternetRung(ctx, above, e.Settings, blob)); err != nil {
 			return e, err
 		}
 		return o.envs.SetSettings(ctx, e, blob)
@@ -190,7 +195,12 @@ func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Env
 	if err != nil {
 		return e, err
 	}
-	return e, o.redeployRunning(ctx, ts)
+	if opensInternet(was, blob) {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
+			return e, err
+		}
+	}
+	return e, o.afterRungSave(ctx, was, blob, func() error { return o.redeployRunning(ctx, ts) })
 }
 
 // CanBeBottom: e may be the ladder's bottom rung, which builds from a

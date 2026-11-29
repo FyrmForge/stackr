@@ -68,7 +68,8 @@ type Flow struct {
 	// VIP, or the network of a standby on the consumer's node. nil = none.
 	ReadTarget func(ctx context.Context, e store.Environment, instanceID string) (host, network string, err error)
 
-	gateCache sync.Map // domain id -> gateVerdict (Gates)
+	gateCache  sync.Map // domain id -> gateVerdict (Gates)
+	allowCache sync.Map // domain id -> allowVerdict (AllowProblems)
 
 	Tiles    *tile.Leaf
 	Envs     *environment.Leaf
@@ -721,14 +722,41 @@ func (f *Flow) routeVIP(ctx context.Context, t store.Tile, e store.Environment) 
 		defer l.Unlock()
 	}
 	var lan []string
+	var g hostgrant.Set
 	if f.HostGrants != nil {
-		g, err := f.HostGrants.Of(ctx, t.StackID)
-		if err != nil {
+		var err error
+		if g, err = f.HostGrants.Of(ctx, t.StackID); err != nil {
 			return err
 		}
 		lan = LanLines(g, t)
 	}
-	return f.Tiles.Route(ctx, t, e.Network, lan)
+	none, err := f.noInternet(ctx, t, e, g)
+	if err != nil {
+		return err
+	}
+	return f.Tiles.Route(ctx, t, e.Network, lan, none)
+}
+
+// noInternet is whether t has no internet access: its own value over the env,
+// stack, org and server rungs, and open over a server or org none only once
+// g holds internet:open (a PR env holds no grants). A tile on the host
+// network is never cut off.
+func (f *Flow) noInternet(ctx context.Context, t store.Tile, e store.Environment, g hostgrant.Set) (bool, error) {
+	if t.HostNetwork {
+		return false, nil
+	}
+	st, err := f.Stacks.Get(ctx, t.StackID)
+	if err != nil {
+		return false, err
+	}
+	if e.Type == environment.Ephemeral {
+		g = hostgrant.Set{}
+	}
+	lv, err := f.Levels(ctx, st, st.Settings, e.Settings)
+	if err != nil {
+		return false, err
+	}
+	return NoInternet(t, g, lv...), nil
 }
 
 // LanLines are the "lan:..." perms (slug stripped) t asks for and g holds.
@@ -768,7 +796,7 @@ func (f *Flow) resolve(
 
 	// Host access first: a tile the grant does not cover parks before
 	// anything else is read or changed.
-	g, err := f.checkAccess(ctx, st, t)
+	g, err := f.checkAccess(ctx, st, e, t)
 	if err != nil {
 		return r, err
 	}

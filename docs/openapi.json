@@ -2570,6 +2570,12 @@
       },
       "Extras": {
         "properties": {
+          "allow": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "basic_auth": {
             "oneOf": [
               {
@@ -2610,6 +2616,9 @@
           },
           "strip_prefix": {
             "type": "boolean"
+          },
+          "through": {
+            "type": "string"
           },
           "timeouts": {
             "oneOf": [
@@ -5391,6 +5400,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lan": {
             "oneOf": [
               {
@@ -5421,6 +5440,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -8399,6 +8428,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "mem_limit_mb": {
             "oneOf": [
               {
@@ -9666,6 +9705,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "type": "string"
           },
@@ -9696,6 +9745,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10170,6 +10229,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lan": {
             "oneOf": [
               {
@@ -10204,6 +10273,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10499,6 +10578,9 @@
           "image_ref": {
             "type": "string"
           },
+          "internet": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },
@@ -10536,6 +10618,9 @@
                 "type": "null"
               }
             ]
+          },
+          "published_allow": {
+            "type": "string"
           },
           "published_ports": {
             "items": {
@@ -10682,7 +10767,9 @@
           "cors_origins",
           "extensions",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "published_allow",
+          "internet"
         ],
         "type": "object"
       },
