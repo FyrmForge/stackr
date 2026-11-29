@@ -384,3 +384,23 @@ func TestNodeDiskReadyOffersCheckWhileQuarantineSettles(t *testing.T) {
 	body = s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String()
 	has(t, "settling", body, check)
 }
+
+// A failing disk offers no new move: not Move all, not the logs row.
+func TestNodeDiskErroringOffersNoMoves(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	id := diskNode(t, s)
+	addedDisk(t, s, root, id, "/data")
+	d, err := s.Store.NodeDisks.GetByNode(t.Context(), id)
+	must(t, err)
+	s.Volume(t, "env", s.Tile.Env, "uploads")
+	card := section(t, s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String())
+	has(t, "healthy", card, "Move all to disk", "Move logs and metrics onto this disk")
+	must(t, s.Store.Settings.Set(t.Context(), "diskerroring."+d.ID, "1"))
+	card = section(t, s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String())
+	for _, no := range []string{"Move all to disk", "Move logs and metrics onto this disk"} {
+		if strings.Contains(card, no) {
+			t.Errorf("failing disk offers %q", no)
+		}
+	}
+}

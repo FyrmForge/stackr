@@ -329,7 +329,9 @@ func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDis
 		if !online {
 			break
 		}
+		bad := p.Erroring || p.Damaged != ""
 		switch {
+		case bad:
 		case p.MoveLive:
 			dk.MoveAll = &ui.DiskMoveAll{Disabled: true, Note: "A move is running."}
 		case p.InDocker > 0:
@@ -342,6 +344,9 @@ func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDis
 		if d.Controller {
 			if err := h.movesCard(c, dk, d, base); err != nil {
 				return err
+			}
+			if bad { // a failing disk takes nothing new: only the way back stays
+				dk.Moves.Rows = slices.DeleteFunc(dk.Moves.Rows, func(r ui.DiskMoveRow) bool { return r.State == "" && r.Old == "" })
 			}
 
 		}
