@@ -84,9 +84,9 @@ export function yScale(max, unit) {
 }
 export function when(ts, zone, step = 3 * 3600) {
     const p = {};
-    for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts * 1e3)))
+    for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts * 1e3)))
         p[x.type] = x.value;
-    return step >= 86400 ? `${p.month} ${p.day}` : step >= 3 * 3600 ? `${p.month} ${p.day} ${p.hour}:${p.minute}` : `${p.hour}:${p.minute}`;
+    return step >= 86400 ? `${p.day}-${p.month}` : step >= 3 * 3600 ? `${p.day}-${p.month} ${p.hour}:${p.minute}` : `${p.hour}:${p.minute}`;
 }
 function token(name) {
     const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();

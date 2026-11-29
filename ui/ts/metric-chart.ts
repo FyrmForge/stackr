@@ -110,11 +110,11 @@ export function yScale(max: number, unit: string): { step: number; top: number }
 }
 
 // when is unix seconds in zone ("" = the browser's), 24-hour like <local-time>, for a tick step in
-// seconds: "15:04", from 3 h "Jan 2 15:04" (the legend's), from a day "Jan 2".
+// seconds: "15:04", from 3 h "02-01 15:04" (the legend's), from a day "02-01".
 export function when(ts: number, zone: string, step = 3 * 3600): string {
   const p: Record<string, string> = {};
-  for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts * 1e3))) p[x.type] = x.value;
-  return step >= 86400 ? `${p.month} ${p.day}` : step >= 3 * 3600 ? `${p.month} ${p.day} ${p.hour}:${p.minute}` : `${p.hour}:${p.minute}`;
+  for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts * 1e3))) p[x.type] = x.value;
+  return step >= 86400 ? `${p.day}-${p.month}` : step >= 3 * 3600 ? `${p.day}-${p.month} ${p.hour}:${p.minute}` : `${p.hour}:${p.minute}`;
 }
 
 // A theme token is "R G B" or a hex colour.
@@ -157,7 +157,7 @@ function draw(el: HTMLElement, ls: Line[], unit: string, xs: number[], ys: (numb
       // one time alone spans the picked range (uPlot pads it by 1000 days)
       scales: { x: { time: true, range: (u: { data: number[][] }, min: number, max: number) => { const x = u.data[0]; return x.length && x[0] === x[x.length - 1] ? [x[0] - Number(el.getAttribute("range") ?? 3600), x[0]] : [min, max]; } }, y: { range: (_: unknown, _min: number, max: number) => { y = yScale(max, unit); return [0, y.top]; } } },
       series: [{ label: `Time (${zoneName})`, value: (_: unknown, ts: number | null) => (ts == null ? "" : when(ts, zone)) }, ...ls.map((l, i) => ({ label: l.label, stroke: token(PALETTE[i % PALETTE.length]), width: 1.5, spanGaps: false, points: { show: sparse, size: 6, fill: token(PALETTE[i % PALETTE.length]) }, value: (_: unknown, v: number | null) => fmt(v, unit) }))],
-      // space: px between time ticks, room for "Jan 2 15:04" (uPlot's 50 let labels touch)
+      // space: px between time ticks, room for "02-01 15:04" (uPlot's 50 let labels touch)
       axes: [{ ...axis, space: 80, values: (_: unknown, vs: number[], _a: number, _s: number, incr: number) => vs.map((v) => when(v, zone, incr)) }, { ...axis, size: 70, splits: () => Array.from({ length: Math.round(y.top / y.step) + 1 }, (_, i) => i * y.step), values: (_: unknown, vs: number[]) => ticks(vs, unit) }],
     },
     [xs, ...ys],
