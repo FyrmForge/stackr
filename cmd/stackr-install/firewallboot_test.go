@@ -126,6 +126,16 @@ func TestFirewallBootDeadlineFallsBack(t *testing.T) {
 	}
 }
 
+func TestFirewallBootMissingStateLogs(t *testing.T) {
+	var logs bytes.Buffer
+	if err := firewallBoot(context.Background(), filepath.Join(t.TempDir(), "applied.json"), fakeRun(new([]call), nil), &logs); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "missing") {
+		t.Fatalf("log = %q", logs.String())
+	}
+}
+
 func TestFirewallBootEveryCallWaits(t *testing.T) {
 	var calls []call
 	_ = firewallBoot(context.Background(), saveState(t, savedChains), fakeRun(&calls, func(c call) bool { return strings.Contains(c.cmd, " -C ") }), &bytes.Buffer{})

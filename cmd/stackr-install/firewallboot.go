@@ -163,7 +163,9 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 		return nil
 	}
 	switch {
-	case why != nil && !errors.Is(why, os.ErrNotExist):
+	case errors.Is(why, os.ErrNotExist):
+		_, _ = fmt.Fprintln(out, "state file", state, "is missing: closing published ports with the fail-closed fallback until stackr applies its own rules")
+	case why != nil:
 		_, _ = fmt.Fprintln(out, "saved rules not usable, closing published ports until stackr applies its own:", why)
 	}
 	err := applyBoot(rctx, script, run)
