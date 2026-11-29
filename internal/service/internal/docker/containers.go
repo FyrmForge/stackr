@@ -377,6 +377,12 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		for name, n := range ns.Networks {
 			if n != nil {
 				det.Networks[name] = n.IPAddress
+				if n.IPAMConfig != nil && n.IPAMConfig.IPv4Address != "" {
+					if det.Pinned == nil {
+						det.Pinned = map[string]string{}
+					}
+					det.Pinned[name] = n.IPAMConfig.IPv4Address
+				}
 			}
 		}
 	}

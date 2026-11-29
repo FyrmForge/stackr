@@ -1,0 +1,227 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// holdTTL is how long a hold (the drop of a container that is not up yet)
+// outlives its container's creation before sweepEarly may clear it: a rolling
+// deploy creates every replica first and starts them one by one.
+const holdTTL = 10 * time.Minute
+
+type allower interface {
+	Allow(context.Context, string, []string, []string) error
+}
+
+// holdNone is tile.Leaf.Hold: a tile with no internet gets an address it
+// chose itself on every network of the container, and the drop for those
+// addresses, before the container is created. The rule then holds from the
+// container's first instruction. The pick is in the upper half of the
+// network (Docker's dynamic range; the lower half is the VIPs'), from the top
+// down, clear of every address any container on the node has or was made
+// with, and of every other hold; it runs under earlyMu, so two deploys never
+// pick the same address. Docker's own dynamic allocation can still take it
+// first: the start then fails "address already in use" and the leaf asks again.
+// The entry is the early entry of the container's env address, keyed by the
+// container's name; earlyLan takes it over once the container is up.
+// ponytail: earlyMu is node-wide, picks serialize (a docker list per pick); per-network if it shows.
+func (o *Orchestrator) holdNone(ctx context.Context, t store.Tile, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
+	if t.HostNetwork || len(nets) == 0 {
+		return nets, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	if ctx, err = o.withEnvNode(ctx, e); err != nil {
+		return nil, err
+	}
+	node, _ := docker.NodeFrom(ctx)
+	tbl, err := o.vipFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a, ok := tbl.(allower)
+	if !ok {
+		return nets, nil
+	}
+	// As earlyLan: a grant read that fails closes the tile.
+	var lan []string
+	none := true
+	if g, gerr := o.hostgrant.Of(ctx, t.StackID); gerr != nil {
+		slog.Warn("vip: hold rules", "tile", t.Slug, "err", gerr)
+	} else {
+		lan = deploy.LanLines(g, t)
+		if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
+			slog.Warn("vip: hold rules", "tile", t.Slug, "err", err)
+			none = true
+		}
+	}
+	if !none {
+		return nets, nil
+	}
+	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
+	used, err := o.usedAddrs(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(nets)
+	for i := range out {
+		if out[i].IPv4 == "" {
+			_, cidr, err := o.docker.MemberAddr(ctx, out[i].Name, "-") // no such member: the subnet only
+			if err != nil {
+				return nil, err
+			}
+			sub, err := netip.ParsePrefix(cidr)
+			if err != nil {
+				return nil, fmt.Errorf("network %s: no subnet to pick an address in", out[i].Name)
+			}
+			ip, ok := pickAddr(sub, used)
+			if !ok {
+				return nil, fmt.Errorf("network %s: no free address for a container with no internet", out[i].Name)
+			}
+			out[i].IPv4 = ip.String()
+			used[ip] = true
+		}
+	}
+	env := out[0].IPv4
+	var closed []string
+	for _, n := range out {
+		if n.Name == e.Network {
+			env = n.IPv4
+		}
+		closed = append(closed, n.IPv4)
+	}
+	slices.Sort(closed)
+	if err := a.Allow(ctx, env, lan, closed); err != nil {
+		return nil, err
+	}
+	o.earlyIPs[earlyKey(node, name)] = earlyEnt{node: node, id: name, tile: t.ID, ip: env, all: strings.Join(closed, ","), pre: time.Now()}
+	return out, nil
+}
+
+// unholdNone is tile.Leaf.Unhold: the container named name did not come up.
+func (o *Orchestrator) unholdNone(ctx context.Context, t store.Tile, name string) {
+	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if ctx, err = o.withEnvNode(ctx, e); err != nil {
+		return
+	}
+	node, _ := docker.NodeFrom(ctx)
+	tbl, err := o.vipFor(ctx)
+	if err != nil {
+		return
+	}
+	a, ok := tbl.(allower)
+	if !ok {
+		return
+	}
+	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
+	key := earlyKey(node, name)
+	if ent, ok := o.earlyIPs[key]; ok && !ent.pre.IsZero() {
+		delete(o.earlyIPs, key)
+		if err := a.Allow(ctx, ent.ip, nil, nil); err != nil {
+			slog.Warn("vip: hold release", "tile", t.Slug, "err", err)
+		}
+	}
+}
+
+// releaseHold clears a hold that earlyLan took out of the map and does not
+// replace with an entry of the container (its tile is no longer closed).
+func (o *Orchestrator) releaseHold(ctx context.Context, a allower, h earlyEnt, held bool) {
+	if held {
+		if err := a.Allow(ctx, h.ip, nil, nil); err != nil {
+			slog.Warn("vip: hold release", "ip", h.ip, "err", err)
+		}
+	}
+}
+
+// usedAddrs is every address taken on node: the containers' own, the ones
+// stopped containers were made with (they keep them), and the holds.
+// ponytail: inspects each stopped container; fine for hundreds, a label if it hurts.
+func (o *Orchestrator) usedAddrs(ctx context.Context, node string) (map[netip.Addr]bool, error) {
+	used := map[netip.Addr]bool{}
+	add := func(s string) {
+		if a, err := netip.ParseAddr(s); err == nil {
+			used[a] = true
+		}
+	}
+	cs, err := o.docker.List(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		for _, ip := range c.IPs {
+			add(ip)
+		}
+		for _, ip := range c.Nets {
+			add(ip)
+		}
+		if c.State == "running" {
+			continue
+		}
+		d, err := o.docker.Inspect(ctx, c.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, ip := range d.Pinned {
+			add(ip)
+		}
+	}
+	for _, ent := range o.earlyIPs {
+		if ent.node == node {
+			add(ent.ip)
+			for _, ip := range strings.Split(ent.all, ",") {
+				add(ip)
+			}
+		}
+	}
+	return used, nil
+}
+
+// pickAddr is the highest free address in the dynamic upper half of sub,
+// leaving the broadcast address alone.
+func pickAddr(sub netip.Prefix, used map[netip.Addr]bool) (netip.Addr, bool) {
+	if !sub.Addr().Is4() || sub.Bits() > 29 {
+		return netip.Addr{}, false
+	}
+	rng := docker.DynamicRange(sub)
+	last := lastAddr(rng).Prev() // not the broadcast
+	for a := last; rng.Contains(a); a = a.Prev() {
+		if !used[a] {
+			return a, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func lastAddr(p netip.Prefix) netip.Addr {
+	a := p.Masked().Addr().As4()
+	for bit := p.Bits(); bit < 32; bit++ {
+		a[bit/8] |= 0x80 >> (bit % 8)
+	}
+	return netip.AddrFrom4(a)
+}
