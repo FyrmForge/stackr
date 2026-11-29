@@ -266,7 +266,10 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.NewVersion = n.NewVersion
 	cv.Footer = f
 	u.Subs = u.Subs[:0]
-	u.Facts = "nb=" + strconv.FormatBool(n.NoBackup)
+	u.Facts = "nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
+	if n.LastBackup != nil {
+		u.Facts += " lb=" + n.LastBackup.Format("02-01")
+	}
 	for _, s := range n.Subs {
 		sv := cards.SubView{
 			ID:     s.ID,
@@ -287,7 +290,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		if url != "" && !cv.Ghost {
 			sv.Drawer, sv.Tab = url+"?tab="+tab, tab
 		}
-		u.Facts += " " + s.ID + "=" + strconv.FormatBool(s.NoBackup)
+		u.Facts += " [" + s.ID + "|" + s.Kind + "|" + s.Name + "|" + s.Detail + "|" + s.Status + "|" + strconv.FormatBool(s.NoBackup) + "]"
 		cv.Subs = append(cv.Subs, sv)
 		u.Subs = append(u.Subs, ui.Sub{
 			ID:     s.ID,
