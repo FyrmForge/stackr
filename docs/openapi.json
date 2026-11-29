@@ -6797,6 +6797,9 @@
           },
           "reason": {
             "type": "string"
+          },
+          "stuck": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -6804,6 +6807,7 @@
           "reason",
           "on_disk",
           "moving",
+          "stuck",
           "disk_id",
           "old_copy",
           "old_copy_on_disk",

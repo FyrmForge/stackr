@@ -566,6 +566,7 @@ type PanelDBOut struct {
 	Reason        string    `json:"reason"`
 	OnDisk        bool      `json:"on_disk"`
 	Moving        bool      `json:"moving"`
+	Stuck         bool      `json:"stuck"`
 	DiskID        string    `json:"disk_id"`
 	OldCopy       bool      `json:"old_copy"`
 	OldCopyOnDisk bool      `json:"old_copy_on_disk"`
