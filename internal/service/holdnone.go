@@ -36,7 +36,10 @@ type allower interface {
 // first: the start then fails "address already in use" and the leaf asks again.
 // The entry is the early entry of the container's env address, keyed by the
 // container's name; earlyLan takes it over once the container is up.
-// ponytail: earlyMu is node-wide, picks serialize (a docker list per pick); per-network if it shows.
+// ponytail: earlyMu is one lock for every node, and Allow runs inside it: for a
+// worker that is a remote push (30 s timeout), so one slow worker stalls
+// earlyLan for every tile on every node; picks also serialize (a docker list
+// each). Upgrade: a lock per node.
 func (o *Orchestrator) holdNone(ctx context.Context, t store.Tile, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
 	if t.HostNetwork || len(nets) == 0 {
 		return nets, nil

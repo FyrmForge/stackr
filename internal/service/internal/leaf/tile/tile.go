@@ -114,7 +114,10 @@ const holdTries = 5
 
 // held runs do over spec with Hold's pinned addresses, so the drop exists
 // before the container does. "address already in use" (Docker's dynamic
-// allocation raced the pick) drops the entry and picks again.
+// allocation raced the pick) drops the entry and picks again; only the Run
+// paths (Start, StartRole, RunOnce) can see it: Docker takes a static address
+// at start, so Create never fails with it and a CreateReplica replica that
+// loses the race fails in Launch's Start instead (the deploy fails closed).
 func (l *Leaf) held(ctx context.Context, t store.Tile, spec docker.ContainerSpec, do func(docker.ContainerSpec) (string, error)) (string, error) {
 	if l.Hold == nil || t.HostNetwork || spec.HostNetwork {
 		return do(spec)
