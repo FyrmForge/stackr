@@ -227,7 +227,7 @@ func rows(v SettingsView) []c.AccRow {
 		{Key: "deploys", Title: "Deploys", Summary: v.Sums.Deploys, Changed: deploysMoved(v.From, v.Auto), Body: deploys(v)},
 		{Key: "resources", Title: "Resources", Summary: v.Sums.Resources, Changed: v.Sums.ResourcesChanged, Body: resources(v.Cascade)},
 		{Key: "volumes", Title: "Volumes", Summary: v.Sums.Volumes, Changed: len(v.Volumes.Rows) > 0, Body: volumes(v.Volumes)},
-		{Key: "variables", Title: "Variables", Summary: v.Sums.Variables, Changed: v.Sums.VariablesChanged, Body: v.Vars},
+		{Key: "variables", Title: "Params", Summary: v.Sums.Variables, Changed: v.Sums.VariablesChanged, Body: v.Vars},
 		{Key: "placement", Title: "Placement", Summary: v.Sums.Placement, Changed: v.Sums.PlacementChanged, Body: v.Placement},
 	}
 	if v.Base != "" {
@@ -1638,7 +1638,7 @@ func Sync(v SyncView) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if len(v.Other) > 0 {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 150, "<h3 class=\"section-title\">Variables and volumes</h3>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 150, "<h3 class=\"section-title\">Params and volumes</h3>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

@@ -24,9 +24,9 @@ templ Editor(v View) {
 		if v.Lead != "" {
 			<p class="text-sm text-rw-muted">{ v.Lead }</p>
 		} else if v.Grid != nil {
-			<p class="text-sm text-rw-muted">Variables of { v.Scope }. A save can redeploy the running tiles that read them.</p>
+			<p class="text-sm text-rw-muted">Params of { v.Scope }, read as { "${{ params.<group>.<name> }}" }. A save can redeploy the running tiles that read them.</p>
 		} else {
-			<p class="text-sm text-rw-muted">Variables of { v.Scope }. A save redeploys the running tiles that read them.</p>
+			<p class="text-sm text-rw-muted">Params of { v.Scope }, read as { "${{ params.<group>.<name> }}" }. A save redeploys the running tiles that read them.</p>
 		}
 		if v.Grid != nil {
 			// values change under the viewer (a tile parks, a save lands): look again,

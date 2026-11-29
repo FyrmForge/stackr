@@ -14,7 +14,7 @@ func VarsSummary(set, secret int) string {
 	if set == 0 {
 		return "none set"
 	}
-	return count(set, "variable") + " · " + count(secret, "secret")
+	return count(set, "param") + " · " + count(secret, "secret")
 }
 
 func count(n int, one string) string {

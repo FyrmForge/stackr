@@ -78,7 +78,7 @@ func TestVarsAddAnswers(t *testing.T) {
 	}
 	rec = s.Do(t, "POST", "/acme/shop/-/vars", url.Values{"add_form": {""}, "add_group": {"app"}, "add_name": {"greeting"}, "add_value.stack_pr": {"hi"}})
 	body = rec.Body.String()
-	form, note := strings.LastIndex(body, "+ Add group"), strings.Index(body, "data-acted")
+	form, note := strings.LastIndex(body, "+ New group"), strings.Index(body, "data-acted")
 	if rec.Code != 200 || note < form || !strings.Contains(body[note:], "Saved.") {
 		t.Errorf("saved add = %d, note at %d, add form at %d\n%s", rec.Code, note, form, body)
 	}
