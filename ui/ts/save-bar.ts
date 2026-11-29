@@ -6,7 +6,7 @@
 // values put back before they post. A refusal stops there; what is left stays
 // typed and edited. The forms keep their own hx-post; no Save of their own.
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-type Snap = { el: HTMLFormElement; id: string; vals: (string | boolean)[] };
+type Snap = { el: HTMLFormElement; id: string; vals: (string | boolean)[]; raw: boolean };
 
 const changedCtl = (c: Control): boolean => {
   if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio")) return c.checked !== c.defaultChecked;
@@ -28,6 +28,7 @@ class SaveBar extends HTMLElement {
   private waiting: HTMLFormElement | null = null; // the bar form whose post is out: only its answer moves the queue on
   private xhr: object | null = null;
   private drawer: Element | null = null; // its scope: the drawer panel or the page
+  private failed = false; // a queued form could not be found again: the bar stays and says so
 
   private forms(): HTMLFormElement[] {
     return [...(this.drawer?.querySelectorAll<HTMLFormElement>("form[data-bar]") ?? [])];
@@ -55,12 +56,12 @@ class SaveBar extends HTMLElement {
       }
     }
     const list = this.querySelector<HTMLElement>("[data-bar-list]");
-    if (list) list.textContent = names.join(", ");
-    this.hidden = names.length === 0 && this.queue.length === 0;
+    if (list) list.textContent = this.failed ? "Some changes were not saved" : names.join(", ");
+    this.hidden = names.length === 0 && this.queue.length === 0 && !this.failed;
   };
 
   private snap(f: HTMLFormElement): Snap {
-    return { el: f, id: f.id, vals: controls(f).map(valueOf) };
+    return { el: f, id: f.id, vals: controls(f).map(valueOf), raw: f.hasAttribute("data-raw") };
   }
 
   private restore(s: Snap): HTMLFormElement | null {
@@ -82,10 +83,21 @@ class SaveBar extends HTMLElement {
     const s = this.queue.shift();
     if (!s) return this.paint();
     const f = this.restore(s);
-    if (!f) return this.next();
+    if (!f) {
+      // the form changed shape under its queued edit: stop, never drop it silently
+      this.queue = [];
+      this.failed = true;
+      return this.paint();
+    }
     this.waiting = f;
     f.requestSubmit();
   }
+
+  // a queued raw Variables form must find its raw text again after the answer redraws the drawer
+  private onConfig = (e: Event): void => {
+    const d = (e as CustomEvent<{ elt?: Element; parameters?: Record<string, unknown> }>).detail;
+    if (this.waiting && d?.elt === this.waiting && d.parameters && this.queue.some((s) => s.raw)) d.parameters.raw = "1";
+  };
 
   private onBefore = (e: Event): void => {
     const d = (e as CustomEvent<{ elt?: Element; xhr?: object }>).detail;
@@ -102,7 +114,10 @@ class SaveBar extends HTMLElement {
       // refused: its form came back with the reason; the rest stay typed
       const left = this.queue;
       this.queue = [];
-      queueMicrotask(() => left.forEach((s) => this.restore(s)));
+      queueMicrotask(() => {
+        if (left.map((s) => this.restore(s)).includes(null)) this.failed = true;
+        this.paint();
+      });
     }
   };
 
@@ -122,7 +137,11 @@ class SaveBar extends HTMLElement {
   };
 
   private save(): void {
-    const edited = this.forms().filter((f) => controls(f).some(changedCtl));
+    this.failed = false;
+    // a rename answers with a redirect, so it posts last and no later edit is lost
+    const edited = this.forms()
+      .filter((f) => controls(f).some(changedCtl))
+      .sort((a, b) => Number(a.hasAttribute("data-bar-last")) - Number(b.hasAttribute("data-bar-last")));
     const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
     if (bad) return void bad.reportValidity();
     this.queue = edited.map((f) => this.snap(f));
@@ -132,6 +151,7 @@ class SaveBar extends HTMLElement {
   private onClick = (e: Event): void => {
     const el = e.target as Element;
     if (el.closest("[data-bar-discard]")) {
+      this.failed = false;
       for (const f of this.forms()) f.reset(); // the drawer hears its reset event
       this.paint();
     } else if (el.closest("[data-bar-save]")) this.save();
@@ -142,6 +162,7 @@ class SaveBar extends HTMLElement {
     this.drawer?.addEventListener("input", this.paint);
     this.drawer?.addEventListener("change", this.paint);
     this.drawer?.addEventListener("submit", this.onSubmit, true);
+    document.addEventListener("htmx:configRequest", this.onConfig);
     document.addEventListener("htmx:beforeRequest", this.onBefore);
     document.addEventListener("htmx:afterRequest", this.onDone);
     document.addEventListener("htmx:afterSettle", this.onSettle);
@@ -154,6 +175,7 @@ class SaveBar extends HTMLElement {
     this.drawer?.removeEventListener("input", this.paint);
     this.drawer?.removeEventListener("change", this.paint);
     this.drawer?.removeEventListener("submit", this.onSubmit, true);
+    document.removeEventListener("htmx:configRequest", this.onConfig);
     document.removeEventListener("htmx:beforeRequest", this.onBefore);
     document.removeEventListener("htmx:afterRequest", this.onDone);
     document.removeEventListener("htmx:afterSettle", this.onSettle);

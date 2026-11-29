@@ -468,7 +468,7 @@ templ Env(v View, e EnvView) {
 			</ul>
 			@readOnlyWhy()
 		case e.Raw:
-			<form novalidate id="tile-set-variables" data-bar hx-post={ v.Base + "/env?open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+			<form novalidate id="tile-set-variables" data-bar data-raw hx-post={ v.Base + "/env?open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 				<div data-field>
 					<label class="label" for="env-text">Variables</label>
 					@c.RefHint(e.Refs) {

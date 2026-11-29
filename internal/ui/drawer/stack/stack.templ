@@ -83,7 +83,7 @@ templ Settings(v SettingsView) {
 }
 
 templ general(v SettingsView) {
-	<form id="bar-stack-stack-0" data-bar novalidate if v.Base != "" { hx-post={ v.Base + "/rename" } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
+	<form id="bar-stack-stack-0" data-bar data-bar-last novalidate if v.Base != "" { hx-post={ v.Base + "/rename" } } hx-target={ target() } hx-swap="outerHTML" class="space-y-4">
 		@c.KeepOpen("general")
 		@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name, Required: true, Disabled: v.Base == "", Why: "Only members and owners can rename it."})
 		<div data-field>

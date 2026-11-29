@@ -14,6 +14,7 @@ class SaveBar extends HTMLElement {
     waiting = null;
     xhr = null;
     drawer = null;
+    failed = false;
     forms() {
         return [...(this.drawer?.querySelectorAll("form[data-bar]") ?? [])];
     }
@@ -42,11 +43,11 @@ class SaveBar extends HTMLElement {
         }
         const list = this.querySelector("[data-bar-list]");
         if (list)
-            list.textContent = names.join(", ");
-        this.hidden = names.length === 0 && this.queue.length === 0;
+            list.textContent = this.failed ? "Some changes were not saved" : names.join(", ");
+        this.hidden = names.length === 0 && this.queue.length === 0 && !this.failed;
     };
     snap(f) {
-        return { el: f, id: f.id, vals: controls(f).map(valueOf) };
+        return { el: f, id: f.id, vals: controls(f).map(valueOf), raw: f.hasAttribute("data-raw") };
     }
     restore(s) {
         const f = s.el.isConnected ? s.el : s.id ? document.getElementById(s.id) : null;
@@ -70,11 +71,19 @@ class SaveBar extends HTMLElement {
         if (!s)
             return this.paint();
         const f = this.restore(s);
-        if (!f)
-            return this.next();
+        if (!f) {
+            this.queue = [];
+            this.failed = true;
+            return this.paint();
+        }
         this.waiting = f;
         f.requestSubmit();
     }
+    onConfig = (e) => {
+        const d = e.detail;
+        if (this.waiting && d?.elt === this.waiting && d.parameters && this.queue.some((s) => s.raw))
+            d.parameters.raw = "1";
+    };
     onBefore = (e) => {
         const d = e.detail;
         if (this.waiting && d?.elt === this.waiting)
@@ -89,7 +98,11 @@ class SaveBar extends HTMLElement {
         if (!d.successful || (d.xhr?.status ?? 0) >= 400) {
             const left = this.queue;
             this.queue = [];
-            queueMicrotask(() => left.forEach((s) => this.restore(s)));
+            queueMicrotask(() => {
+                if (left.map((s) => this.restore(s)).includes(null))
+                    this.failed = true;
+                this.paint();
+            });
         }
     };
     onSettle = () => {
@@ -107,7 +120,10 @@ class SaveBar extends HTMLElement {
         this.save();
     };
     save() {
-        const edited = this.forms().filter((f) => controls(f).some(changedCtl));
+        this.failed = false;
+        const edited = this.forms()
+            .filter((f) => controls(f).some(changedCtl))
+            .sort((a, b) => Number(a.hasAttribute("data-bar-last")) - Number(b.hasAttribute("data-bar-last")));
         const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
         if (bad)
             return void bad.reportValidity();
@@ -117,6 +133,7 @@ class SaveBar extends HTMLElement {
     onClick = (e) => {
         const el = e.target;
         if (el.closest("[data-bar-discard]")) {
+            this.failed = false;
             for (const f of this.forms())
                 f.reset();
             this.paint();
@@ -129,6 +146,7 @@ class SaveBar extends HTMLElement {
         this.drawer?.addEventListener("input", this.paint);
         this.drawer?.addEventListener("change", this.paint);
         this.drawer?.addEventListener("submit", this.onSubmit, true);
+        document.addEventListener("htmx:configRequest", this.onConfig);
         document.addEventListener("htmx:beforeRequest", this.onBefore);
         document.addEventListener("htmx:afterRequest", this.onDone);
         document.addEventListener("htmx:afterSettle", this.onSettle);
@@ -140,6 +158,7 @@ class SaveBar extends HTMLElement {
         this.drawer?.removeEventListener("input", this.paint);
         this.drawer?.removeEventListener("change", this.paint);
         this.drawer?.removeEventListener("submit", this.onSubmit, true);
+        document.removeEventListener("htmx:configRequest", this.onConfig);
         document.removeEventListener("htmx:beforeRequest", this.onBefore);
         document.removeEventListener("htmx:afterRequest", this.onDone);
         document.removeEventListener("htmx:afterSettle", this.onSettle);
