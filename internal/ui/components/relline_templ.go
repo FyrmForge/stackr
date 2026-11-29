@@ -615,7 +615,7 @@ type ReleaseModalView struct {
 	Who, Via, Age string
 	Avatar        Avatar
 	At            time.Time
-	// Commit is the config commit ("Config at <sha>"), CommitURL its page.
+	// Commit is the commit the release was cut from ("Commit <sha>"), CommitURL its page.
 	Commit, CommitURL, Message string
 	// Problems are the plan's reasons for the full review; set = risky, and
 	// the modal offers no Promote. The groups below are the same facts apart.
@@ -780,7 +780,7 @@ func ReleaseModal(v ReleaseModalView) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if v.Commit != "" {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 56, "<p class=\"text-xs text-rw-muted\">Config at ")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 56, "<p class=\"text-xs text-rw-muted\">Commit ")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
