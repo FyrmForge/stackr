@@ -1,5 +1,5 @@
 const changedCtl = (c) => {
-    if (c.getAttribute("aria-invalid") === "true")
+    if (c.getAttribute("aria-invalid") === "true" || c.form?.hasAttribute("data-refused"))
         return true;
     if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio"))
         return c.checked !== c.defaultChecked;
@@ -143,8 +143,10 @@ class SaveBar extends HTMLElement {
         const el = e.target;
         if (el.closest("[data-bar-discard]")) {
             this.failed = false;
-            for (const f of this.forms())
+            for (const f of this.forms()) {
                 f.reset();
+                f.removeAttribute("data-refused");
+            }
             this.paint();
         }
         else if (el.closest("[data-bar-save]"))

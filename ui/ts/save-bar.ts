@@ -8,9 +8,10 @@
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 type Snap = { el: HTMLFormElement; id: string; vals: (string | boolean)[]; raw: boolean };
 
-// a refused field stays to save, whatever its value now
+// a refused field stays to save, whatever its value now; so does every field
+// of a refused form (the server redrew it with the typed values as its own)
 const changedCtl = (c: Control): boolean => {
-  if (c.getAttribute("aria-invalid") === "true") return true;
+  if (c.getAttribute("aria-invalid") === "true" || c.form?.hasAttribute("data-refused")) return true;
   if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio")) return c.checked !== c.defaultChecked;
   if (c instanceof HTMLSelectElement) {
     // with no option marked selected the browser shows the first one
@@ -164,7 +165,10 @@ class SaveBar extends HTMLElement {
     const el = e.target as Element;
     if (el.closest("[data-bar-discard]")) {
       this.failed = false;
-      for (const f of this.forms()) f.reset(); // the drawer hears its reset event
+      for (const f of this.forms()) {
+        f.reset(); // the drawer hears its reset event
+        f.removeAttribute("data-refused"); // ponytail: a refused form resets to its typed values, not the stored ones
+      }
       this.paint();
     } else if (el.closest("[data-bar-save]")) this.save();
   };
