@@ -58,9 +58,9 @@ type Leaf struct {
 	ghosts *sync.Map
 
 	// orphanMu orders the orphan job's data removal against anything that
-	// takes an orphan back (Restore, a re-declare).
+	// takes an orphan back (Restore, a re-declare); a pointer, so InTx copies share it.
 	// ponytail: one lock for all volumes; the hold is one data removal, per-volume keys if that ever queues.
-	orphanMu sync.Mutex
+	orphanMu *sync.Mutex
 }
 
 // WithNode sets how the leaf finds the node a scope's volumes live on.
@@ -104,7 +104,7 @@ func (l *Leaf) orController(ctx context.Context) (context.Context, error) {
 }
 
 func New(volumes store.VolumeStore, d Docker) *Leaf {
-	return &Leaf{volumes: volumes, docker: d, ghosts: new(sync.Map)}
+	return &Leaf{volumes: volumes, docker: d, ghosts: new(sync.Map), orphanMu: new(sync.Mutex)}
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.Volume, error) {
