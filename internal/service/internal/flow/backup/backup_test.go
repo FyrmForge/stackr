@@ -481,6 +481,39 @@ func TestDeleteOrphanKeepsRestored(t *testing.T) {
 	}
 }
 
+// A failed data removal leaves the row alone: its schedules and the link of
+// its backup history stay, and the next run retries.
+func TestDeleteOrphanFailedRemovalKeepsRow(t *testing.T) {
+	w := setup(t)
+	sch := store.BackupSchedule{ID: "s1", VolumeID: w.vol.ID, Method: "stop", Cron: "0 3 * * *", Keep: 3, Mode: "full", CreatedAt: time.Now().UTC()}
+	must(t, w.st.BackupSchedules.Create(ctx, sch))
+	run := store.BackupRun{ID: "r1", Kind: "volume", VolumeID: &w.vol.ID, DestID: w.dest.ID, Trigger: "manual", Status: "done", CreatedAt: time.Now().UTC()}
+	must(t, w.st.BackupRuns.Create(ctx, run))
+	snap, err := w.f.Volumes.Orphan(ctx, w.vol)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"RemoveVolume": errors.New("busy")} })
+	if _, err := w.f.Volumes.DeleteOrphan(ctx, snap); err == nil {
+		t.Fatal("a failed removal reported success")
+	}
+	if _, err := w.f.Volumes.Get(ctx, w.vol.ID); err != nil {
+		t.Errorf("row gone: %v", err)
+	}
+	if ss, _ := w.st.BackupSchedules.ListByVolume(ctx, w.vol.ID); len(ss) != 1 {
+		t.Errorf("schedules = %d, want 1", len(ss))
+	}
+	got, err := w.st.BackupRuns.Get(ctx, "r1")
+	must(t, err)
+	if got.VolumeID == nil || *got.VolumeID != w.vol.ID {
+		t.Errorf("run lost its volume link: %v", got.VolumeID)
+	}
+	w.fake.Edit(func() { w.fake.Err = nil })
+	ok, err := w.f.Volumes.DeleteOrphan(ctx, snap)
+	must(t, err)
+	if !ok {
+		t.Error("retry did not delete")
+	}
+}
+
 func newTestKey(t *testing.T) *age.X25519Identity {
 	t.Helper()
 	id, err := age.GenerateX25519Identity()

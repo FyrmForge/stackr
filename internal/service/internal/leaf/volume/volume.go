@@ -56,6 +56,11 @@ type Leaf struct {
 	// ghosts remembers what the last route decision found per node and name,
 	// so a drawer can say "two copies" without asking Docker (see GhostSeen).
 	ghosts *sync.Map
+
+	// orphanMu orders the orphan job's data removal against anything that
+	// takes an orphan back (Restore, a re-declare).
+	// ponytail: one lock for all volumes; the hold is one data removal, per-volume keys if that ever queues.
+	orphanMu sync.Mutex
 }
 
 // WithNode sets how the leaf finds the node a scope's volumes live on.
@@ -175,6 +180,8 @@ func (l *Leaf) Declare(
 	}
 	adopted = v.OrphanedAt != nil
 	v.OrphanedAt, v.InstanceID, v.FromInstance = nil, instanceID, false
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
 	return v, adopted, l.volumes.Update(ctx, v)
 }
 
@@ -282,10 +289,11 @@ func (l *Leaf) Delete(ctx context.Context, v store.Volume, mountedBy []string) e
 	return l.volumes.Delete(ctx, v.ID)
 }
 
-// DeleteOrphan is Delete for the orphan job: the row goes first, and only
-// while it is still orphaned since v.OrphanedAt, so a Restore that lands
-// meanwhile keeps the volume and its data (false). When the data cannot be
-// removed the row is put back so the next run retries.
+// DeleteOrphan is Delete for the orphan job. Under the lock a Restore takes,
+// it re-reads the row and only goes on while it is still orphaned since
+// v.OrphanedAt (a Restore that landed meanwhile keeps the volume: false).
+// The data goes before the row: a failed removal leaves the row, its
+// schedules and its backup history as they were, for the next run.
 func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	if v.OrphanedAt == nil {
 		return false, nil
@@ -294,15 +302,23 @@ func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ok, err := l.volumes.DeleteIfOrphaned(ctx, v.ID, *v.OrphanedAt)
-	if err != nil || !ok {
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
+	cur, err := l.volumes.Get(ctx, v.ID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
+	if cur.OrphanedAt == nil || !cur.OrphanedAt.Truncate(time.Second).Equal(v.OrphanedAt.Truncate(time.Second)) {
+		return false, nil
+	}
 	if err := l.RemoveNamed(ctx, node, v.Name); err != nil {
-		_ = l.volumes.Create(context.WithoutCancel(ctx), v)
 		return true, err
 	}
-	return true, nil
+	ok, err := l.volumes.DeleteIfOrphaned(ctx, v.ID, *v.OrphanedAt)
+	return ok, err
 }
 
 // DeleteRow is Delete for a volume whose node is gone: the row only. The
@@ -507,6 +523,8 @@ func (l *Leaf) Wipe(ctx context.Context, v store.Volume) error {
 // the same slug does the same.
 func (l *Leaf) Restore(ctx context.Context, v store.Volume) (store.Volume, error) {
 	v.OrphanedAt = nil
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
 	return v, l.volumes.Update(ctx, v)
 }
 
