@@ -862,45 +862,74 @@ templ storageRow(v View, s SettingsView) {
 	}
 }
 
-// mounts is the volumes field: per line a declared volume, its path and
-// its access, one blank line to add, then the host and share lines.
+// mounts is the volumes field: one row per mount (source, subfolder or
+// path, container path, access); "+ Add mount" opens a blank one. The rows
+// post back as the stored volumes lines.
 templ mounts(v View, s SettingsView) {
 	if s.Has("volumes") {
 		<fieldset class="space-y-2" data-field data-changed?={ s.Changed("volumes") }>
 			<legend class="label">
-				Volumes
+				Mounts
 				@c.FieldMarks(s.Changed("volumes"), "")
 			</legend>
-			for i, m := range s.Mounts.withBlank(v.ReadOnly) {
-				<div class="flex flex-wrap items-center gap-2">
-					<select name="mount_volume" aria-label={ "Volume " + strconv.Itoa(i+1) } class="input !w-40" { c.Invalid("volumes", mountErr(ctx, m))... }>
-						<option value="">No volume</option>
-						for _, n := range s.Mounts.options(m.Volume) {
-							<option value={ n } selected?={ n == m.Volume }>{ n }</option>
-						}
-					</select>
-					<input type="text" name="mount_path" value={ m.Path } placeholder="/data" aria-label={ "Mount path " + strconv.Itoa(i+1) } class="input flex-1 font-mono text-sm" { c.Invalid("volumes", mountErr(ctx, m))... }/>
-					<select name="mount_mode" aria-label={ "Access " + strconv.Itoa(i+1) } class="input !w-32">
-						<option value="">read-write</option>
-						<option value="ro" selected?={ m.RO }>read-only</option>
-					</select>
-				</div>
+			for i, m := range s.Mounts.Rows {
+				@mountRow(v, s, m, strconv.Itoa(i+1))
+			}
+			if !v.ReadOnly {
+				@c.AddFold("Add mount") {
+					@mountRow(v, s, MountRow{}, "new")
+				}
 			}
 			<p class="text-xs text-rw-faint" data-hint>
 				if s.Mounts.Managed {
 					The stack file declares this env's volumes.
 				} else {
-					Tiles mount the env's volumes.
-					if !v.ReadOnly {
-						<a href={ templ.SafeURL(s.Mounts.Declare) } class="link">Declare one in env Settings</a>
-					}
+					A new volume is made in this env when you save.
 				}
 			</p>
-			<label class="label" for="set-mount_other">Host and share mounts</label>
-			<textarea id="set-mount_other" name="mount_other" rows="2" placeholder="share:media/photos:/data" class="input font-mono text-sm" { c.Invalid("volumes", s.Mounts.otherErr(ctx))... }>{ s.Mounts.Other }</textarea>
 			@c.FieldError("volumes", keptErr(ctx, "volumes"))
 		</fieldset>
 	}
+}
+
+// mountRow is one mount: the source picker (env volumes, org shares, host
+// paths for admins, a new volume), the field its choice needs, the container
+// path and the access. The three extra inputs always post so the lists stay
+// level; CSS shows the one the picked option wants.
+templ mountRow(v View, s SettingsView, m MountRow, n string) {
+	<div class="group/m flex flex-wrap items-center gap-2">
+		<select name="mount_src" aria-label={ "Source " + n } class="input !w-44" { c.Invalid("volumes", mountErr(ctx, m))... }>
+			<option value="">Pick a source</option>
+			if len(s.Mounts.Volumes(m)) > 0 {
+				<optgroup label="Volumes">
+					for _, x := range s.Mounts.Volumes(m) {
+						<option value={ "v:" + x } selected?={ m.Kind == "vol" && x == m.Src }>{ x }</option>
+					}
+				</optgroup>
+			}
+			if len(s.Mounts.ShareNames(m)) > 0 {
+				<optgroup label="Shares">
+					for _, x := range s.Mounts.ShareNames(m) {
+						<option value={ "s:" + x } data-k="s" selected?={ m.Kind == "share" && x == m.Src }>{ x }</option>
+					}
+				</optgroup>
+			}
+			if s.Mounts.HostOK(m) {
+				<option value="h" data-k="h" selected?={ m.Kind == "host" }>Host path</option>
+			}
+			if s.Mounts.NewOK() {
+				<option value="+" data-k="n" selected?={ m.Kind == "new" }>+ New volume</option>
+			}
+		</select>
+		<input type="text" name="mount_sub" value={ shareSub(m) } placeholder="subfolder" aria-label={ "Subfolder " + n } class="input hidden !w-32 font-mono text-sm group-has-[option[data-k=s]:checked]/m:block"/>
+		<input type="text" name="mount_host" value={ hostPath(m) } placeholder="/srv/data" aria-label={ "Host path " + n } class="input hidden !w-40 font-mono text-sm group-has-[option[data-k=h]:checked]/m:block"/>
+		<input type="text" name="mount_new" value={ newName(m) } placeholder="volume name" aria-label={ "New volume " + n } class="input hidden !w-36 font-mono text-sm group-has-[option[data-k=n]:checked]/m:block"/>
+		<input type="text" name="mount_path" value={ m.Path } placeholder="/data" aria-label={ "Mount path " + n } class="input min-w-0 flex-1 font-mono text-sm" { c.Invalid("volumes", mountErr(ctx, m))... }/>
+		<select name="mount_mode" aria-label={ "Access " + n } class="input !w-32">
+			<option value="">read-write</option>
+			<option value="ro" selected?={ m.RO }>read-only</option>
+		</select>
+	</div>
 }
 
 templ healthRow(v View, s SettingsView) {
