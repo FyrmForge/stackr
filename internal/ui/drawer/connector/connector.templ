@@ -58,11 +58,8 @@ templ Settings(v SettingsView) {
 			if v.InstallURL != "" && !v.Shared {
 				<p class="text-sm text-rw-muted mb-4">It must be installed on your { v.Label } account or org before a repo can be cloned through it. Manage installation opens { v.Label }'s page for that; pick the repos there, then Check installation.</p>
 			}
-			<form hx-post={ v.Base + "/rename" } hx-target={ "#" + c.DrawerRoot } hx-swap="outerHTML" class="space-y-4">
+			<form id="bar-connector-connector-0" data-bar hx-post={ v.Base + "/rename" } hx-target={ "#" + c.DrawerRoot } hx-swap="outerHTML" class="space-y-4">
 				@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name, Required: true, Help: v.Label + " connector on " + v.Host + ".", Disabled: v.Base == "", Why: renameWhy(v)})
-				if v.Base != "" {
-					<button type="submit" class="btn btn-primary btn-sm">Rename</button>
-				}
 			</form>
 			if v.Shared && v.Admin {
 				<a href="/-/admin/connectors" class="link text-sm mt-3 inline-block">Open Server settings, Connectors</a>

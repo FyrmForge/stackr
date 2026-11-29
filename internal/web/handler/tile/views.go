@@ -66,10 +66,14 @@ func replicas(s service.TileStatus) []ui.ReplicaView {
 
 func statusView(env string, t service.Tile, s service.TileStatus, ds []service.Domain) ui.StatusView {
 	v := ui.StatusView{
-		Word:     s.Word,
-		Replicas: replicas(s),
-		URLs:     domainRows(ds),
-		Ports:    strings.Fields(t.PublishedPorts),
+		Word:      s.Word,
+		Replicas:  replicas(s),
+		PausedFor: s.PausedFor,
+		URLs:      domainRows(ds),
+		Ports:     strings.Fields(t.PublishedPorts),
+	}
+	if s.PausedSince != nil {
+		v.PausedSince = *s.PausedSince
 	}
 	if t.ContainerPort != 0 {
 		v.Port = strconv.Itoa(t.ContainerPort)
@@ -141,7 +145,8 @@ func envView(blob string) ui.EnvView {
 	var lines []string
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		val := m[k]
-		v.Rows = append(v.Rows, ui.EnvRow{Name: k, Value: val, Ref: strings.Contains(val, "${{")})
+		ref := strings.Contains(val, "${{")
+		v.Rows = append(v.Rows, ui.EnvRow{Name: k, Value: val, Ref: ref, Multi: strings.Contains(val, "\n")})
 		if strings.Contains(val, "\n") {
 			v.Kept = append(v.Kept, k)
 			continue
@@ -150,6 +155,40 @@ func envView(blob string) ui.EnvView {
 	}
 	v.Text = strings.Join(lines, "\n")
 	return v
+}
+
+// rowLines is the KEY=VALUE text of the rows form: every stored variable
+// with the value its var.NAME field posted, then the new_name, new_value
+// pair. A value on more than one line has no field and stays as stored.
+func rowLines(blob string, form url.Values) string {
+	m := envMap(blob)
+	var ls []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if strings.Contains(m[k], "\n") {
+			continue
+		}
+		v := m[k]
+		// only a row changed since the form was drawn (its orig. twin): a
+		// stale drawer never writes back what someone else has since changed
+		if form.Has("var."+k) && (!form.Has("orig."+k) || form.Get("var."+k) != form.Get("orig."+k)) {
+			v = form.Get("var." + k)
+		}
+		ls = append(ls, k+"="+v)
+	}
+	if n, v := strings.TrimSpace(form.Get("new_name")), form.Get("new_value"); n != "" || v != "" {
+		ls = append(ls, n+"="+v)
+	}
+	return strings.Join(ls, "\n")
+}
+
+// newDup refuses a new_name the tile already has: the pair would overwrite
+// that variable without saying so.
+func newDup(blob string, form url.Values) error {
+	n := strings.TrimSpace(form.Get("new_name"))
+	if _, ok := envMap(blob)[n]; ok && n != "" {
+		return errs.Invalidf("new_name", "%s already exists. Edit its row instead.", n)
+	}
+	return nil
 }
 
 // envMap reads a tile's JSON map column; Validate keeps it a map of
@@ -297,8 +336,12 @@ func volumeRows(env string, vs []service.Volume) []ui.VolumeRow {
 	var out []ui.VolumeRow
 	for _, x := range vs {
 		state := "in use"
-		if x.OrphanedAt != nil {
-			state = "orphaned"
+		switch {
+		case x.OrphanedAt == nil:
+		case service.OldCopy(x):
+			state = "old copy from a move"
+		default:
+			state = "removed on " + x.OrphanedAt.Format("02-01")
 		}
 		out = append(out, ui.VolumeRow{
 			ID:     x.ID,

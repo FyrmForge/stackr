@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,21 +39,25 @@ import (
 )
 
 type Flow struct {
-	Orgs     *org.Leaf
-	Stacks   *stack.Leaf
-	Envs     *environment.Leaf
-	Tiles    *tile.Leaf
-	Params   *params.Leaf
-	Tiers    *tier.Leaf
-	Volumes  *volume.Leaf
-	Domains  *domain.Leaf
-	Operated *operated.Leaf
-	Conns    *connector.Leaf
-	Releases *release.Leaf
-	Jobs     *job.Leaf
-	Runs     *lrun.Leaf
-	Canvas   *canvas.Leaf
-	Images   *image.Leaf
+	// NoBackup marks live, non-archive volumes with no schedule; nil = none asked.
+	NoBackup func(ctx context.Context, vs []store.Volume) map[string]bool
+	// LastBackup is when the volume's newest finished backup began; false = none.
+	LastBackup func(ctx context.Context, volumeID string) (time.Time, bool)
+	Orgs       *org.Leaf
+	Stacks     *stack.Leaf
+	Envs       *environment.Leaf
+	Tiles      *tile.Leaf
+	Params     *params.Leaf
+	Tiers      *tier.Leaf
+	Volumes    *volume.Leaf
+	Domains    *domain.Leaf
+	Operated   *operated.Leaf
+	Conns      *connector.Leaf
+	Releases   *release.Leaf
+	Jobs       *job.Leaf
+	Runs       *lrun.Leaf
+	Canvas     *canvas.Leaf
+	Images     *image.Leaf
 	// Target is a slice tile's instance tile as a deploy resolves it
 	// (flow/deploy); an error is why it does not resolve.
 	Target func(ctx context.Context, s store.Tile) (store.Tile, error)
@@ -64,6 +69,9 @@ type Flow struct {
 	// RestartPending says a saved change waits for the tile's next restart;
 	// nil = none.
 	RestartPending func(tileID string) bool
+	// PausedFor is the volume whose running backup holds a tile paused, and
+	// since when; nil = none asked.
+	PausedFor func(ctx context.Context, t store.Tile) (string, time.Time, bool)
 	// Phase is the step a live job of a tile is at ("Pulling image");
 	// "" = no word beyond the job's own. nil = none asked.
 	Phase func(ctx context.Context, j store.Job, tileSlug string) string
@@ -90,6 +98,8 @@ const (
 	KindRef       = "ref" // ghost: lives up the tree or in another env
 	KindVolume    = "volume"
 	KindReplica   = "replica" // sub-tile only
+	KindPort      = "port"    // sub-tile only: a published host port
+	KindShare     = "share"   // sub-tile only: a share mount
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
 )
@@ -106,13 +116,13 @@ const (
 
 // Card sizes and gaps in world pixels, v0's geometry (graph-ref §6).
 const (
-	CardW  = 220
-	CardH  = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
-	ShortH = 62  // a detached volume
-	SubH   = 30  // the room each sub-tile strip takes when placing (never drawn height)
-	Grid   = 22
-	GapX   = 40 // clear space a placement keeps around a card
-	GapY   = 30
+	CardW = 220
+	CardH = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
+	VolH  = 96  // a detached volume card: wrapped name, state, cap, last backup
+	SubH  = 30  // the room each sub-tile strip takes when placing (never drawn height)
+	Grid  = 22
+	GapX  = 40 // clear space a placement keeps around a card
+	GapY  = 30
 
 	colSystemX = -280
 	colGap     = 360
@@ -177,6 +187,12 @@ type Node struct {
 	// Vars card counts; never a value.
 	Params, Secrets int
 	Consumers       int // slice: the tiles that ref it, name it in slice_access or hold a cred on it
+
+	// Volume card facts.
+	NoBackup   bool       // live volume with no schedule
+	CapMB      int64      // size cap in MB; 0 = uncapped
+	LastBackup *time.Time // newest finished backup; nil = none
+	Orphan     bool       // removed by a stack file or a move: drawn faded
 }
 
 // note puts the stack's build in flight, or else the value a parked job
@@ -205,7 +221,10 @@ func (f *Flow) note(ctx context.Context, n *Node, stackID string) {
 
 // Sub is a sub-tile (an attached volume, a replica); Detail is the strip's
 // right-hand word.
-type Sub struct{ ID, Kind, Name, Status, Detail string }
+type Sub struct {
+	ID, Kind, Name, Status, Detail string
+	NoBackup                       bool // a volume with no schedule
+}
 
 type Edge struct{ Kind, From, To string }
 
@@ -730,6 +749,7 @@ var rank = map[string]int{
 	"degraded":  4,
 	"failed":    4,
 	"stopped":   3,
+	"paused":    3,
 	"running":   2,
 	"done":      1,
 	"none":      0,
@@ -866,6 +886,12 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 		// only a tile that reads the value waits; the rest keep their word
 		if param, _, ok := f.Parked(ctx, t.StackID, t.EnvironmentID); ok && readsParam(t, param) {
 			s.word, s.waiting = "waiting", param
+		}
+	}
+	// a backup holds it paused: say whose, and for how long
+	if s.word == "paused" && f.PausedFor != nil {
+		if vol, since, ok := f.PausedFor(ctx, t); ok {
+			s.phase, s.since = "Paused for backup of "+vol, since
 		}
 	}
 	return s, nil
@@ -1031,6 +1057,10 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	for _, vol := range vs {
 		vols[vol.Slug] = vol.ID
 	}
+	var noBackup map[string]bool // nil = unknown, reads as "has one"
+	if f.NoBackup != nil {
+		noBackup = f.NoBackup(ctx, vs)
+	}
 
 	mounted := map[string]bool{}
 	proxied := false
@@ -1133,16 +1163,38 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 			continue
 		}
 		n := card(vol.ID, KindVolume, vol.Slug)
-		n.Slug, n.H, n.Detail = vol.Slug, ShortH, "detached"
-		if vol.OrphanedAt != nil {
-			n.Detail = "orphaned"
+		n.Slug, n.H, n.Detail = vol.Slug, VolH, "detached"
+		n.NoBackup = noBackup[vol.ID]
+		if vol.MaxSizeMB != nil {
+			n.CapMB = *vol.MaxSizeMB
 		}
-		if f.Volumes.OnDisk(ctx, vol) {
-			n.Detail += " · node disk"
-		} else {
-			n.Detail += " · Docker storage"
+		if f.LastBackup != nil {
+			if at, ok := f.LastBackup(ctx, vol.ID); ok {
+				n.LastBackup = &at
+			}
+		}
+		switch {
+		case vol.OrphanedAt == nil:
+		case volume.OldCopy(vol): // a move's old copy, held or released: not a removal
+			n.Detail, n.Orphan = "Old copy from a move", true
+		default:
+			n.Detail, n.Orphan = "Removed on "+vol.OrphanedAt.Format("02-01"), true
+		}
+		if !n.Orphan {
+			if f.Volumes.OnDisk(ctx, vol) {
+				n.Detail += " · node disk"
+			} else {
+				n.Detail += " · Docker storage"
+			}
 		}
 		v.Nodes = append(v.Nodes, n)
+	}
+	for i := range v.Nodes {
+		for j, s := range v.Nodes[i].Subs {
+			if s.Kind == KindVolume {
+				v.Nodes[i].Subs[j].NoBackup = noBackup[s.ID]
+			}
+		}
 	}
 
 	// The system column: the proxy when anything is proxied, the internet
@@ -1356,6 +1408,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	}
 	for _, l := range tile.Lines(t.Volumes) {
 		m, err := tile.ParseMount(strings.TrimSpace(l))
+		if err == nil && m.Kind == tile.MountShare {
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":share:" + m.Share + ":" + m.Path, Kind: KindShare, Name: strings.TrimSuffix(m.Share+"/"+m.Sub, "/"), Detail: m.Path})
+		}
 		if err != nil || m.Kind != tile.MountVolume {
 			continue // host: and share: lines are no env volume
 		}
@@ -1371,6 +1426,12 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 			Name:   sl,
 			Detail: path,
 		})
+	}
+	for _, l := range tile.Lines(t.PublishedPorts) {
+		if h, cont, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
+			name := strconv.Itoa(h) + "/" + proto
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":port:" + name, Kind: KindPort, Name: name, Detail: "-> " + strconv.Itoa(cont)})
+		}
 	}
 	if t.Kind == tile.Operated {
 		if in, err := f.Operated.GetByTile(ctx, t.ID); err == nil {

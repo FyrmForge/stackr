@@ -75,7 +75,7 @@ func TestEveryTabRenders(t *testing.T) {
 		"env": {
 			v,
 			Env(v, EnvView{Rows: []EnvRow{{Name: "A", Value: "1"}}, Text: "A=1"}),
-			[]string{`name="env"`, "A=1", `aria-label="Delete A"`, "Variables"},
+			[]string{`name="var.A"`, `aria-label="Value of A"`, `aria-label="Delete A"`, `name="new_name"`, "Raw"},
 		},
 		"settings": {
 			v,
@@ -413,6 +413,20 @@ func TestMetricsRunKinds(t *testing.T) {
 			if strings.Contains(got, not) {
 				t.Errorf("%s: metrics tab has %q", kind, not)
 			}
+		}
+	}
+}
+
+// Entrypoint sits in the run row of every kind that shows Command.
+func TestEntrypointFieldRenders(t *testing.T) {
+	for _, kind := range []string{"image", "service", "cron", "function"} {
+		s := SettingsView{Kind: kind, Vals: map[string]string{"image": "alpine:3", "entrypoint": "sh -c", "command": "echo"}}
+		var b strings.Builder
+		for _, r := range settingsRows(View{}, s) {
+			_ = r.Body.Render(context.Background(), &b)
+		}
+		if !strings.Contains(b.String(), `data-find-key="entrypoint"`) {
+			t.Errorf("%s: no entrypoint field", kind)
 		}
 	}
 }

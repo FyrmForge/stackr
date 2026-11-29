@@ -30,3 +30,11 @@ func TestRenamedStaysOnPage(t *testing.T) {
 		}
 	}
 }
+
+func TestStackOwns(t *testing.T) {
+	for id, want := range map[string]bool{"": false, "vars": true, "stack:1": true, "env:2": true, "connector:3": true, "tileid": false} {
+		if stackOwns(id) != want {
+			t.Errorf("stackOwns(%q) = %v", id, !want)
+		}
+	}
+}

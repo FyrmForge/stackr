@@ -81,8 +81,8 @@ func (o *Orchestrator) ReleaseDetail(ctx context.Context, by *Principal, stackID
 	if d.Cause == "" {
 		d.Cause = o.releases.CauseOf(ctx, r.ID)
 	}
-	if base := o.commitBase(ctx, o.stackConnector(ctx, st), st.ConfigRepo); r.Commit != "" && base != "" {
-		d.CommitURL = base + r.Commit
+	if r.Commit != "" {
+		d.CommitURL = o.releaseCommitURL(ctx, st, r, o.commitBase(ctx, o.stackConnector(ctx, st), st.ConfigRepo))
 	}
 	d.fill(pp.Plan)
 	d.Problems = PlanProblems(pp.Plan)

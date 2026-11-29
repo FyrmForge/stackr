@@ -12,7 +12,7 @@ import (
 // opens it on click and pushes ?drawer=&tab=.
 templ Card(v CardView) {
 	<div
-		class={ Class(v.Kind), templ.KV("border-dashed opacity-70", v.Ghost) }
+		class={ Class(v.Kind), templ.KV("border-dashed opacity-70", v.Ghost), templ.KV("opacity-70", v.Faded) }
 		data-kind={ v.Kind }
 		if v.Drawer != "" {
 			hx-get={ v.Drawer }
@@ -23,12 +23,15 @@ templ Card(v CardView) {
 		}
 	>
 		if v.Kind == "volume" {
-			<div class="absolute inset-x-0 bottom-0 flex items-center gap-2 px-3.5 py-1.5 min-w-0 text-rw-muted">
-				<span class="shrink-0">
-					@Icon(v.Kind)
-				</span>
-				<span class="text-xs font-medium text-rw-text truncate">{ v.Name }</span>
-				<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ v.Detail }</span>
+			<div class="flex h-full flex-col gap-1 p-3 min-w-0 text-rw-muted">
+				<div class="flex items-start gap-2 min-w-0">
+					<span class="shrink-0 pt-px">
+						@Icon(v.Kind)
+					</span>
+					<span class="text-xs font-medium text-rw-text break-words min-w-0 leading-tight">{ v.Name }</span>
+				</div>
+				<span class="text-[11px] text-rw-faint">{ v.Detail }</span>
+				<span class="text-[11px] text-rw-faint">{ VolFacts(v) }</span>
 			</div>
 		} else {
 			<div class="flex h-full flex-col p-3.5">
@@ -287,8 +290,13 @@ templ Subs(v CardView) {
 							@glyph(s.Kind)
 						</svg>
 					}
-					<span class="text-xs font-medium text-rw-text truncate">{ s.Label }</span>
-					<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ s.Detail }</span>
+					<span class="text-xs font-medium text-rw-text truncate shrink-0 max-w-[65%]">{ s.Label }</span>
+					if s.NoBackup {
+						<span class="text-[10px] text-rw-faint truncate ml-auto">No backup</span>
+						<span class="text-[10px] text-rw-faint font-mono truncate">{ s.Detail }</span>
+					} else {
+						<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ s.Detail }</span>
+					}
 				</div>
 			</div>
 		</graph-node>
@@ -308,6 +316,11 @@ templ glyph(kind string) {
 			<path d="M22 12H2"></path>
 			<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
 			<line x1="6" x2="6.01" y1="16" y2="16"></line>
+		case "port":
+			<path d="M5 12h14"></path>
+			<path d="m13 6 6 6-6 6"></path>
+		case "share":
+			<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path>
 		case "cron":
 			<circle cx="12" cy="12" r="10"></circle>
 			<path d="M12 6v6l4 2"></path>

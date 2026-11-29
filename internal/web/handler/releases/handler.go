@@ -157,6 +157,7 @@ func row(r service.ScreenRow, who map[string]string) components.ReleaseLineView 
 			out.Link = components.RelLink{Label: verb + " plan", Href: "/-/admin/config?plan=" + url.QueryEscape(r.ID)}
 			if r.Org != "" {
 				out.Link.Href = "/" + r.Org + "?drawer=" + url.QueryEscape("org:"+r.OrgID) + "&tab=config&plan=" + url.QueryEscape(r.ID)
+				out.Link.Ask = "/" + r.Org + "/-/drawer?tab=config&plan=" + url.QueryEscape(r.ID)
 			}
 		}
 	}

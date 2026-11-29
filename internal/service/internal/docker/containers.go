@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,9 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
+// startCleanup bounds Run's removal of a container that failed to start.
+const startCleanup = 30 * time.Second
+
 // Run creates and starts a container from a resolved spec and returns its id.
 func (d *Client) Run(ctx context.Context, spec ContainerSpec) (string, error) {
 	id, err := d.Create(ctx, spec)
@@ -27,8 +32,11 @@ func (d *Client) Run(ctx context.Context, spec ContainerSpec) (string, error) {
 	// A container that cannot start is not left lying around under a name the
 	// retry will collide with.
 	if err := d.cli.ContainerStart(ctx, id, container.StartOptions{}); err != nil {
-		_ = d.cli.ContainerRemove(context.WithoutCancel(ctx), id, container.RemoveOptions{Force: true, RemoveVolumes: true})
-		return "", err
+		// Bounded: a hung mount must not hold the caller past its budget.
+		c, stop := context.WithTimeout(context.WithoutCancel(ctx), startCleanup)
+		defer stop()
+		_ = d.cli.ContainerRemove(c, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+		return "", mountDenied(err, specVolumes(spec))
 	}
 	return id, nil
 }
@@ -51,9 +59,12 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		User:   spec.User,
 		Labels: labels,
 	}
+	if len(spec.Entrypoint) > 0 {
+		cfg.Entrypoint = spec.Entrypoint
+	}
 	if spec.HealthCmd != "" {
 		cfg.Healthcheck = &container.HealthConfig{
-			Test:        []string{"CMD-SHELL", spec.HealthCmd},
+			Test:        healthTest(spec.HealthCmd),
 			Interval:    time.Duration(spec.HealthIntervalS) * time.Second,
 			Timeout:     time.Duration(spec.HealthTimeoutS) * time.Second,
 			Retries:     spec.HealthRetries,
@@ -109,7 +120,7 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 
 	resp, err := d.cli.ContainerCreate(ctx, cfg, hostCfg, netCfg, nil, spec.Name)
 	if err != nil {
-		return "", wrap(err)
+		return "", maskErr(wrap(err))
 	}
 	return resp.ID, nil
 }
@@ -211,12 +222,22 @@ func (d *Client) Stop(ctx context.Context, id string) error {
 }
 
 func (d *Client) Start(ctx context.Context, id string) error {
-	return wrap(d.cli.ContainerStart(ctx, id, container.StartOptions{}))
+	err := wrap(d.cli.ContainerStart(ctx, id, container.StartOptions{}))
+	// Start has no spec: any stackr-share volume the text names is the one.
+	if err != nil {
+		if i := strings.Index(err.Error(), "stackr-share-"); i >= 0 {
+			name, _, _ := strings.Cut(strings.FieldsFunc(err.Error()[i:], func(r rune) bool {
+				return r == ' ' || r == '/' || r == ':' || r == '"' || r == '\'' || r == ',' || r == '(' || r == ')'
+			})[0], ":")
+			return mountDenied(err, []string{name})
+		}
+	}
+	return maskErr(err)
 }
 
 // Restart keeps networks and addresses, unlike a recreate.
 func (d *Client) Restart(ctx context.Context, id string) error {
-	return wrap(d.cli.ContainerRestart(ctx, id, container.StopOptions{}))
+	return maskErr(wrap(d.cli.ContainerRestart(ctx, id, container.StopOptions{})))
 }
 
 // UpdateRestart changes a container's restart policy in place (docker update
@@ -329,6 +350,10 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 	}
 	if info.Config != nil {
 		det.Image, det.Env = info.Config.Image, info.Config.Env
+		for p := range info.Config.ExposedPorts {
+			det.Exposed = append(det.Exposed, string(p))
+		}
+		slices.Sort(det.Exposed)
 		if h := info.Config.Healthcheck; h != nil {
 			det.HealthInterval, det.HealthStartPeriod, det.HealthRetries = h.Interval, h.StartPeriod, h.Retries
 		}
@@ -338,6 +363,9 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		det.OOMKilled = st.OOMKilled
 		if st.Health != nil {
 			det.Health = st.Health.Status
+			if n := len(st.Health.Log); n > 0 {
+				det.HealthOutput = strings.TrimSpace(st.Health.Log[n-1].Output)
+			}
 		}
 	}
 	if ns := info.NetworkSettings; ns != nil {
@@ -405,4 +433,33 @@ func pids(n int64) *int64 {
 		n = -1
 	}
 	return &n
+}
+
+var (
+	plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+	// shellFirst are the words a shell reads itself, so no program of that
+	// name runs when exec'd.
+	shellFirst = []string{":", ".", "true", "false", "echo", "test", "[", "printf", "cd", "exit", "exec", "kill",
+		"wait", "set", "export", "eval", "source", "read", "trap", "ulimit", "umask", "alias", "command", "type",
+		"if", "for", "while", "case", "until", "do", "then", "pwd", "unset", "hash", "times", "shift", "return", "time"}
+)
+
+// healthTest is the HEALTHCHECK test for cmd: CMD (argv, no shell in the
+// image needed) only when the raw string is single-spaced plain words and the
+// first is a program, anything else CMD-SHELL byte for byte. Any newline, tab
+// or other character, a first word with "=" (an env assignment) or a shell
+// builtin or keyword means shell. A tool that only exists as a busybox applet
+// would fail exec, so exec is opt-in by shape.
+func healthTest(cmd string) []string {
+	words := strings.Split(cmd, " ")
+	for _, w := range words {
+		if !plainWord.MatchString(w) {
+			return []string{"CMD-SHELL", cmd}
+		}
+	}
+	// a script with no shebang fails exec, a shell runs it
+	if strings.Contains(words[0], "=") || slices.Contains(shellFirst, words[0]) || strings.HasSuffix(words[0], ".sh") {
+		return []string{"CMD-SHELL", cmd}
+	}
+	return append([]string{"CMD"}, words...)
 }

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
+
+	"github.com/FyrmForge/stackr/internal/ui/access"
 )
 
 // Lists that change under the viewer poll themselves: jobs and runs every
@@ -82,5 +84,51 @@ func TestStatusRegions(t *testing.T) {
 	v.Tab = "terminal"
 	if strings.Contains(render(Drawer(v, Status(v, s))), "sse-connect") {
 		t.Error("the Terminal tab opens a stream")
+	}
+}
+
+// The Access line names the domains only when there are some; Files stays
+// out of the form (and its Keys) without a config repo or files lines.
+func TestAccessAndFilesFact(t *testing.T) {
+	var b strings.Builder
+	if err := LiveAccess(StatusView{Port: "80"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "container port") || strings.Contains(b.String(), "proxied") {
+		t.Errorf("no domains: %s", b.String())
+	}
+	b.Reset()
+	if err := LiveAccess(StatusView{Port: "80", URLs: []DomainRow{{}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "proxied via domains above") {
+		t.Errorf("domains: %s", b.String())
+	}
+	for _, tc := range []struct {
+		s    SettingsView
+		keys string
+	}{
+		{SettingsView{Vals: map[string]string{"files": "", "volumes": ""}}, "volumes"},
+		{SettingsView{Vals: map[string]string{"files": "", "volumes": ""}, ConfigRepo: true}, "files volumes"},
+		{SettingsView{Vals: map[string]string{"files": "a:/b", "volumes": ""}}, "files volumes"},
+	} {
+		if got := tc.s.Keys(storageKeys...); got != tc.keys {
+			t.Errorf("Keys = %q, want %q", got, tc.keys)
+		}
+	}
+}
+
+// A published port and its grant are one row; other perms stay.
+func TestPortRows(t *testing.T) {
+	perms := []access.Perm{
+		{Kind: access.KindPort, Detail: "53/udp", Waiting: true},
+		{Kind: access.KindFolder, Detail: "/x"},
+	}
+	rows, rest := PortRows([]string{"53:53/udp"}, perms)
+	if len(rows) != 1 || rows[0].Map != "53 to 53" || rows[0].Proto != "udp" || rows[0].Grant == nil || !rows[0].Grant.Waiting {
+		t.Errorf("rows: %+v", rows)
+	}
+	if len(rest) != 1 || rest[0].Kind != access.KindFolder {
+		t.Errorf("rest: %+v", rest)
 	}
 }

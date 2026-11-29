@@ -52,7 +52,7 @@ templ actionButtons(v View) {
 			default:
 				if v.Stopped {
 					@c.PostButton("Start", v.Base+"/start")
-				} else if v.Status != "none" {
+				} else if v.Status != "none" && v.Status != "paused" {
 					@c.Confirm(quiet(dialog.Stop(v.Name, v.Base+"/stop", "#"+Root)))
 					@c.PostButton("Restart", v.Base+"/restart")
 				}
@@ -170,6 +170,12 @@ templ liveRegion(v View, name string) {
 templ LiveStatus(v View, s StatusView) {
 	<div class="label">Status</div>
 	@c.TileBadge(s.Word)
+	if s.PausedFor != "" {
+		<div class="text-xs text-rw-muted mt-1.5">
+			{ "for the backup of " + s.PausedFor + ", since " }
+			@c.When(s.PausedSince)
+		</div>
+	}
 	for _, r := range s.Replicas {
 		<div class="text-xs text-rw-faint mt-1.5">
 			<span class="font-mono">{ r.Name }</span> { r.State }
@@ -228,12 +234,28 @@ templ LiveAccess(s StatusView) {
 	} else {
 		<ul class="space-y-1 text-sm text-rw-muted">
 			if s.Port != "" {
-				<li>container port <span class="font-mono text-rw-text">{ s.Port }</span> (proxied via domains above)</li>
+				<li>container port <span class="font-mono text-rw-text">{ s.Port }</span>
+					if len(s.URLs) > 0 {
+						(proxied via domains above)
+					}
+				</li>
 			}
-			for _, p := range s.Ports {
-				<li>host port <span class="font-mono text-rw-text">{ p }</span> published directly</li>
+			{{ rows, rest := PortRows(s.Ports, s.Access) }}
+			for _, r := range rows {
+				<li class="flex flex-wrap items-center gap-2">
+					<span>host port</span>
+					<span class="font-mono text-rw-text">{ r.Map }</span>
+					<span class="text-xs">{ r.Proto }</span>
+					if r.Grant != nil {
+						if r.Grant.Waiting {
+							@c.Chip("waiting", "warn")
+						} else {
+							@c.Chip("approved", "success")
+						}
+					}
+				</li>
 			}
-			for _, p := range s.Access {
+			for _, p := range rest {
 				<li class="flex flex-wrap items-center gap-2">
 					<span class="text-rw-text">{ p.Label }</span>
 					if p.Detail != "" {
@@ -420,57 +442,116 @@ templ Jobs(v View, j JobsView) {
 	</div>
 }
 
-// Env is the Variables row: the rows, each with its ×, then the
-// KEY=VALUE editor behind "Edit variables".
+// Env is the Variables row: a row per variable, each with Edit and ×, an
+// Add row, and a Raw switch to the KEY=VALUE text. The rows are one bar
+// form; the raw text is another, never both on the page.
 templ Env(v View, e EnvView) {
 	<div id="tab-env">
 		<p class="text-xs text-rw-faint mb-3" data-hint>
-			Values may reference params or another tile:
+			Values may reference params, other tiles or this one:
 			<span class="font-mono text-rw-muted">{ "${{ params.app.key }}" }</span>,
-			<span class="font-mono text-rw-muted">{ "${{ tile.api.url }}" }</span>.
-			References resolve at deploy time.
+			<span class="font-mono text-rw-muted">{ "${{ tile.api.url }}" }</span>,
+			<span class="font-mono text-rw-muted">{ "${{ self.port }}" }</span>.
+			Type <span class="font-mono text-rw-muted">{ "${{" }</span> to pick one. They resolve at deploy time.
 		</p>
-		if len(e.Rows) == 0 {
-			<p class="text-rw-muted text-sm">No variables set yet.</p>
-		} else {
+		<p class="text-xs text-rw-faint mb-3" data-hint>
+			Not secret. For a secret, add a secret param and use <span class="font-mono text-rw-muted">{ "${{ params.<group>.<name> }}" }</span>.
+		</p>
+		switch {
+		case v.ReadOnly:
+			if len(e.Rows) == 0 {
+				<p class="text-rw-muted text-sm">No variables set yet.</p>
+			}
 			<ul class="divide-y divide-rw-border">
 				for _, r := range e.Rows {
-					<li class="py-2.5 flex items-start gap-3 text-sm font-mono" data-field data-changed>
-						<span class="text-rw-accentHi shrink-0">{ r.Name }</span>
-						<span class="text-rw-faint">=</span>
-						<span class="flex-1 break-all text-rw-text">{ r.Value }</span>
-						if r.Ref {
-							@c.Chip("reference", "accent")
-						}
-						if !v.ReadOnly {
-							<button type="button" class="text-rw-faint hover:text-rw-danger shrink-0" aria-label={ "Delete " + r.Name } hx-post={ v.Base + "/env?open=variables" } hx-vals={ dropVals(r.Name) } hx-target={ "#" + Root } hx-swap="outerHTML">×</button>
-						}
+					<li class="py-2.5 flex items-start gap-3 text-sm font-mono">
+						@envValue(r)
 					</li>
 				}
 			</ul>
-		}
-		if !v.ReadOnly {
-			<details class="group/edit mt-4" open?={ c.Kept(ctx, "env", "") != "" }>
-				<summary class="btn btn-ghost btn-sm cursor-pointer list-none select-none group-open/edit:hidden">Edit variables</summary>
-				<form novalidate hx-post={ v.Base + "/env?open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
-					<div>
-						<label class="label" for="env-text">Variables</label>
-						<textarea id="env-text" name="env" rows="10" placeholder={ "KEY=value\nAPI=${{ tile.api.url }}" } class="input font-mono text-sm" { c.Invalid("env", c.KeptErr(ctx, "env", ""))... }>{ c.Kept(ctx, "env", e.Text) }</textarea>
-						@c.FieldError("env", c.KeptErr(ctx, "env", ""))
-						if len(e.Kept) > 0 {
-							<p class="settings-help">Kept as they are, a value on more than one line: { strings.Join(e.Kept, ", ") }.</p>
-						}
-					</div>
-					<div class="flex gap-2">
-						<button type="submit" class="btn btn-primary">Save variables</button>
-						<button type="button" class="btn btn-ghost" hx-get={ v.Base + "?tab=settings&open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
-					</div>
-				</form>
-			</details>
-		} else {
 			@readOnlyWhy()
+		case e.Raw:
+			<form novalidate id="tile-set-variables" data-bar data-raw hx-post={ v.Base + "/env?open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+				<div data-field>
+					<label class="label" for="env-text">Variables</label>
+					@c.RefHint(e.Refs) {
+						<textarea id="env-text" name="env" rows="10" placeholder={ "KEY=value\nAPI=${{ tile.api.url }}" } class="input font-mono text-sm" { c.Invalid("env", c.KeptErr(ctx, "env", ""))... }>{ c.Kept(ctx, "env", e.Text) }</textarea>
+					}
+					@c.FieldError("env", c.KeptErr(ctx, "env", ""))
+					if len(e.Kept) > 0 {
+						<p class="settings-help">Kept as they are, a value on more than one line: { strings.Join(e.Kept, ", ") }.</p>
+					}
+				</div>
+				<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML">Rows</button>
+			</form>
+		default:
+			<form novalidate id="tile-set-variables" data-bar hx-post={ v.Base + "/env?open=variables" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+				if len(e.Rows) == 0 {
+					<p class="text-rw-muted text-sm">No variables set yet.</p>
+				} else {
+					<ul class="divide-y divide-rw-border">
+						for _, r := range e.Rows {
+							<li class="py-2.5 flex items-start gap-3 text-sm font-mono" data-field data-changed>
+								if r.Multi {
+									@envValue(r)
+								} else {
+									@envEdit(e, r)
+								}
+								<button type="button" class="text-rw-faint hover:text-rw-danger shrink-0" aria-label={ "Delete " + r.Name } hx-post={ v.Base + "/env?open=variables" } hx-vals={ dropVals(r.Name) } hx-target={ "#" + Root } hx-swap="outerHTML">×</button>
+							</li>
+						}
+					</ul>
+				}
+				@c.AddFold("Add variable") {
+					<div class="grid gap-3 sm:grid-cols-2" data-field>
+						<div>
+							<label class="label" for="env-new-name">Name</label>
+							<input id="env-new-name" name="new_name" value={ c.Kept(ctx, "new_name", "") } placeholder="API_URL" autocomplete="off" spellcheck="false" class="input font-mono text-sm" { c.Invalid("new_name", c.KeptErr(ctx, "new_name", ""))... }/>
+							@c.FieldError("new_name", c.KeptErr(ctx, "new_name", ""))
+						</div>
+						<div>
+							<label class="label" for="env-new-value">Value</label>
+							@c.RefHint(e.Refs) {
+								<input id="env-new-value" name="new_value" value={ c.Kept(ctx, "new_value", "") } placeholder={ "${{ tile.api.url }}" } autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
+							}
+						</div>
+					</div>
+				}
+				@c.FieldError("env", c.KeptErr(ctx, "env", ""))
+				if len(e.Kept) > 0 {
+					<p class="settings-help">A value on more than one line is edited in Raw: { strings.Join(e.Kept, ", ") }.</p>
+				}
+				<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=variables&raw=1" } hx-target={ "#" + Root } hx-swap="outerHTML">Raw</button>
+			</form>
 		}
 	</div>
+}
+
+// envValue is a variable as text: name, value, a chip for a reference.
+templ envValue(r EnvRow) {
+	<span class="text-rw-accentHi shrink-0">{ r.Name }</span>
+	<span class="text-rw-faint">=</span>
+	<span class="flex-1 break-all text-rw-text">{ r.Value }</span>
+	if r.Ref {
+		@c.Chip("reference", "accent")
+	}
+}
+
+// envEdit is a variable that opens in place: the summary is the text row
+// with Edit, the body the value field. The name never changes.
+templ envEdit(e EnvView, r EnvRow) {
+	<details class="group/row flex-1 min-w-0" open?={ c.Kept(ctx, "var."+r.Name, r.Value) != r.Value }>
+		<input type="hidden" name={ "orig." + r.Name } value={ r.Value }/>
+		<summary class="flex cursor-pointer list-none items-start gap-3 select-none">
+			@envValue(r)
+			<span class="shrink-0 text-xs text-rw-faint group-open/row:hidden">Edit</span>
+		</summary>
+		<div class="mt-2">
+			@c.RefHint(e.Refs) {
+				<input type="text" name={ "var." + r.Name } value={ c.Kept(ctx, "var."+r.Name, r.Value) } aria-label={ "Value of " + r.Name } autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
+			}
+		</div>
+	</details>
 }
 
 // Access is the Database access row: each slice_access entry's
@@ -685,7 +766,7 @@ templ volumes(rows []VolumeRow) {
 	</div>
 }
 
-// Settings is the tab: one accordion row per group, each its own Save.
+// Settings is the tab: one accordion row per group; the drawer's save bar saves them.
 templ Settings(v View, s SettingsView) {
 	<div id="tab-settings">
 		@c.SettingsAccordion(c.SettingsAcc{ID: "tile-settings", Rows: settingsRows(v, s), Open: s.Open, Refresh: v.Base + "?tab=settings"})
@@ -693,8 +774,8 @@ templ Settings(v View, s SettingsView) {
 }
 
 // rowForm is one row's own form: it posts only its keys, so the others
-// keep their stored values, and the answer keeps the row open. A reader
-// gets the fields disabled, no form and no Save.
+// keep their stored values, and the answer keeps the row open. The save
+// bar posts it. A reader gets the fields disabled and no form.
 templ rowForm(v View, s SettingsView, row string, keys []string) {
 	if v.ReadOnly {
 		<fieldset disabled class="space-y-4">
@@ -702,10 +783,9 @@ templ rowForm(v View, s SettingsView, row string, keys []string) {
 		</fieldset>
 		@readOnlyWhy()
 	} else {
-		<form novalidate hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form novalidate id={ "tile-set-" + row } data-bar hx-post={ v.Base + "/settings?open=" + row } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			<input type="hidden" name="fields" value={ s.Keys(keys...) }/>
 			{ children... }
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -727,9 +807,8 @@ templ general(v View, s SettingsView) {
 		</fieldset>
 		@readOnlyWhy()
 	} else {
-		<form novalidate hx-post={ v.Base + "/rename?open=general" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form novalidate id="tile-set-general" data-bar hx-post={ v.Base + "/rename?open=general" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			@generalFields(s)
-			<button type="submit" class="btn btn-primary btn-sm">Rename</button>
 		</form>
 	}
 }
@@ -791,13 +870,14 @@ templ buildRow(v View, s SettingsView) {
 templ scheduleRow(v View, s SettingsView) {
 	@rowForm(v, s, "schedule", scheduleKeys) {
 		@text(s, "schedule", "Schedule", "0 3 * * *", "Five-field cron, in the server's time zone.", true)
-		@choice(s, "trigger", "Runs", []opt{{"manual", "manually"}, {"on_deploy", "on every deploy"}}, "")
+		@choice(s, "trigger", "Runs", []opt{{"manual", "manually"}, {"on_deploy", "on every deploy"}}, "Manually suits one-time setup; dependent tiles wait for its last good run.")
 		@number(s, "timeout_minutes", "Max runtime (minutes)", "30", "1", "Empty or 0 is 30 minutes.")
 	}
 }
 
 templ runRow(v View, s SettingsView) {
 	@rowForm(v, s, "run", runKeys) {
+		@text(s, "entrypoint", "Entrypoint", "", "Overrides the image's entrypoint.", true)
 		@text(s, "command", "Command", "", "Overrides the image's command.", true)
 		if s.Any("user", "restart_policy") {
 			<div class="grid grid-cols-2 gap-4">
@@ -819,7 +899,7 @@ templ networkRow(v View, s SettingsView) {
 	if s.Any(networkKeys...) {
 		@rowForm(v, s, "network", networkKeys) {
 			<div class="grid grid-cols-2 gap-4">
-				@number(s, "port", "Container port", "", "1", "")
+				@number(s, "port", "Container port", s.Exposed, "1", portHint(s.Exposed))
 				@text(s, "endpoint_protocol", "Protocol", "http", "How other tiles reach it: http, https or tcp.", true)
 			</div>
 		}
@@ -831,59 +911,96 @@ templ networkRow(v View, s SettingsView) {
 		</div>
 	}
 	if s.Placement != "" {
-		@placementui.Load(s.Placement)
+		// closed while it inherits: the row's summary already says from where
+		<details class="text-sm" open?={ s.PlacementSet }>
+			<summary class="cursor-pointer text-rw-muted select-none" data-hint>Ingress and exits{ placementWord(s.PlacementSet) }</summary>
+			<div class="mt-3">
+				@placementui.Load(s.Placement)
+			</div>
+		</details>
 	}
 }
 
 templ storageRow(v View, s SettingsView) {
 	@rowForm(v, s, "storage", storageKeys) {
 		@mounts(v, s)
-		@area(s, "files", "Files", "config/loki.yml:/etc/loki/config.yml", "Read-only from the repo; add :template to resolve references.")
+		if s.ShowFiles() {
+			@area(s, "files", "Files", "config/loki.yml:/etc/loki/config.yml", "Read-only from the stack's config repo; add :template to resolve references.")
+		}
 	}
 	if len(s.Volumes) > 0 {
 		@volumes(s.Volumes)
 	}
 }
 
-// mounts is the volumes field: per line a declared volume, its path and
-// its access, one blank line to add, then the host and share lines.
+// mounts is the volumes field: one row per mount (source, subfolder or
+// path, container path, access); "+ Add mount" opens a blank one. The rows
+// post back as the stored volumes lines.
 templ mounts(v View, s SettingsView) {
 	if s.Has("volumes") {
 		<fieldset class="space-y-2" data-field data-changed?={ s.Changed("volumes") }>
 			<legend class="label">
-				Volumes
+				Mounts
 				@c.FieldMarks(s.Changed("volumes"), "")
 			</legend>
-			for i, m := range s.Mounts.withBlank(v.ReadOnly) {
-				<div class="flex flex-wrap items-center gap-2">
-					<select name="mount_volume" aria-label={ "Volume " + strconv.Itoa(i+1) } class="input !w-40" { c.Invalid("volumes", mountErr(ctx, m))... }>
-						<option value="">No volume</option>
-						for _, n := range s.Mounts.options(m.Volume) {
-							<option value={ n } selected?={ n == m.Volume }>{ n }</option>
-						}
-					</select>
-					<input type="text" name="mount_path" value={ m.Path } placeholder="/data" aria-label={ "Mount path " + strconv.Itoa(i+1) } class="input flex-1 font-mono text-sm" { c.Invalid("volumes", mountErr(ctx, m))... }/>
-					<select name="mount_mode" aria-label={ "Access " + strconv.Itoa(i+1) } class="input !w-32">
-						<option value="">read-write</option>
-						<option value="ro" selected?={ m.RO }>read-only</option>
-					</select>
-				</div>
+			for i, m := range s.Mounts.Rows {
+				@mountRow(v, s, m, strconv.Itoa(i+1))
+			}
+			if !v.ReadOnly {
+				@c.AddFold("Add mount") {
+					@mountRow(v, s, MountRow{}, "new")
+				}
 			}
 			<p class="text-xs text-rw-faint" data-hint>
 				if s.Mounts.Managed {
 					The stack file declares this env's volumes.
-				} else {
-					Tiles mount the env's volumes.
-					if !v.ReadOnly {
-						<a href={ templ.SafeURL(s.Mounts.Declare) } class="link">Declare one in env Settings</a>
-					}
+				} else if !v.ReadOnly {
+					Pick "+ New volume" to make one in this env.
 				}
 			</p>
-			<label class="label" for="set-mount_other">Host and share mounts</label>
-			<textarea id="set-mount_other" name="mount_other" rows="2" placeholder="share:media/photos:/data" class="input font-mono text-sm" { c.Invalid("volumes", s.Mounts.otherErr(ctx))... }>{ s.Mounts.Other }</textarea>
 			@c.FieldError("volumes", keptErr(ctx, "volumes"))
 		</fieldset>
 	}
+}
+
+// mountRow is one mount: the source picker (env volumes, org shares, host
+// paths for admins, a new volume), the field its choice needs, the container
+// path and the access. The three extra inputs always post so the lists stay
+// level; CSS shows the one the picked option wants.
+templ mountRow(v View, s SettingsView, m MountRow, n string) {
+	<div class="group/m flex flex-wrap items-center gap-2">
+		<select name="mount_src" aria-label={ "Source " + n } class="input !w-44" { c.Invalid("volumes", mountErr(ctx, m))... }>
+			<option value="">Pick a source</option>
+			if len(s.Mounts.Volumes(m)) > 0 {
+				<optgroup label="Volumes">
+					for _, x := range s.Mounts.Volumes(m) {
+						<option value={ "v:" + x } selected?={ m.Kind == "vol" && x == m.Src }>{ x }</option>
+					}
+				</optgroup>
+			}
+			if len(s.Mounts.ShareNames(m)) > 0 {
+				<optgroup label="Shares">
+					for _, x := range s.Mounts.ShareNames(m) {
+						<option value={ "s:" + x } data-k="s" selected?={ m.Kind == "share" && x == m.Src }>{ x }</option>
+					}
+				</optgroup>
+			}
+			if s.Mounts.HostOK(m) {
+				<option value="h" data-k="h" selected?={ m.Kind == "host" }>Host path</option>
+			}
+			if s.Mounts.NewOK() {
+				<option value="+" data-k="n" selected?={ m.Kind == "new" }>+ New volume</option>
+			}
+		</select>
+		<input type="text" name="mount_sub" value={ shareSub(m) } placeholder="subfolder" aria-label={ "Subfolder " + n } class="input hidden !w-32 font-mono text-sm group-has-[option[data-k=s]:checked]/m:block"/>
+		<input type="text" name="mount_host" value={ hostPath(m) } placeholder="/srv/data" aria-label={ "Host path " + n } class="input hidden !w-40 font-mono text-sm group-has-[option[data-k=h]:checked]/m:block"/>
+		<input type="text" name="mount_new" value={ newName(m) } placeholder="volume name" aria-label={ "New volume " + n } class="input hidden !w-36 font-mono text-sm group-has-[option[data-k=n]:checked]/m:block"/>
+		<input type="text" name="mount_path" value={ m.Path } placeholder="/data" aria-label={ "Mount path " + n } class="input min-w-0 flex-1 font-mono text-sm" { c.Invalid("volumes", mountErr(ctx, m))... }/>
+		<select name="mount_mode" aria-label={ "Access " + n } class="input !w-32">
+			<option value="">read-write</option>
+			<option value="ro" selected?={ m.RO }>read-only</option>
+		</select>
+	</div>
 }
 
 templ healthRow(v View, s SettingsView) {
@@ -978,7 +1095,13 @@ templ area(s SettingsView, key, label, placeholder, hint string) {
 	if s.Has(key) {
 		<div data-field data-find-key={ key } data-changed?={ s.Changed(key) }>
 			@fieldLabel(s, key, label)
-			<textarea id={ "set-" + key } name={ key } rows="2" placeholder={ placeholder } class="input font-mono text-sm" { c.Invalid(key, keptErr(ctx, key))... }>{ s.kept(ctx, key) }</textarea>
+			if key == "files" {
+				@c.RefHint(s.Refs) {
+					<textarea id={ "set-" + key } name={ key } rows="2" placeholder={ placeholder } class="input font-mono text-sm" { c.Invalid(key, keptErr(ctx, key))... }>{ s.kept(ctx, key) }</textarea>
+				}
+			} else {
+				<textarea id={ "set-" + key } name={ key } rows="2" placeholder={ placeholder } class="input font-mono text-sm" { c.Invalid(key, keptErr(ctx, key))... }>{ s.kept(ctx, key) }</textarea>
+			}
 			@fieldFoot(s, key, hint)
 		</div>
 	}
@@ -1054,7 +1177,9 @@ templ addDomain(v View, d DomainsView) {
 					</select>
 					<input type="text" name="host" value={ d.typed("host") } aria-label="Host" placeholder="app.example.com" class="input !w-56 hidden group-has-[.dns-other:checked]/dom:block"/>
 				} else {
-					<input type="text" name="host" value={ d.typed("host") } aria-label="Host" placeholder="app.example.com" required class="input !w-56"/>
+					@c.RefHint(d.Refs) {
+						<input type="text" name="host" value={ d.typed("host") } aria-label="Host" placeholder="app.example.com" required class="input !w-56"/>
+					}
 				}
 				<input type="number" name="port" value={ cmp.Or(d.typed("port"), d.Port) } aria-label="Container port" placeholder="port" min="1" max="65535" class="input !w-24"/>
 			</div>
@@ -1082,7 +1207,7 @@ templ addDomain(v View, d DomainsView) {
 					</label>
 				</div>
 			</details>
-			<button type="submit" class="btn btn-primary">Add</button>
+			<button type="submit" class="btn btn-primary">Attach domain</button>
 		</form>
 		if d.Replace != nil && !d.Replace.Adopt {
 			<p class="mt-2 text-sm text-rw-muted">{ d.Replace.Host } already has a DNS record.</p>
@@ -1176,6 +1301,7 @@ templ domainRowsList(v View, d DomainsView) {
 							</span>
 						}
 					</div>
+					<p class="mt-0.5 text-xs text-rw-faint">{ domainSource(r) }</p>
 					if r.Locked != "" {
 						<p class="mt-1 text-xs text-rw-danger">Locked for everyone: { r.Locked }.</p>
 					}
@@ -1193,10 +1319,9 @@ templ domainRowsList(v View, d DomainsView) {
 					if d.Admin && !v.ReadOnly {
 						<details class="mt-1" open?={ r.Raw != "" }>
 							<summary class="text-xs text-rw-faint hover:text-rw-text cursor-pointer select-none">Raw Caddy route (admin)</summary>
-							<form novalidate hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
+							<form id={ "bar-raw-" + r.ID } data-bar novalidate hx-post={ v.Base + "/domains/" + r.ID + "/raw?open=network" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-2 mt-2">
 								<label class="settings-help" for={ "raw-" + r.ID }>Replaces the generated route verbatim (empty = generated).</label>
 								<textarea id={ "raw-" + r.ID } name="raw_caddy" rows="3" class="input font-mono text-xs">{ r.Raw }</textarea>
-								<button type="submit" class="btn btn-primary btn-sm">Save</button>
 							</form>
 						</details>
 					}

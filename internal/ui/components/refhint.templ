@@ -1,0 +1,32 @@
+package components
+
+// Ref is one reference a value may take, without the ${{ }}. Secret: the
+// name only, its value is never sent.
+type Ref struct {
+	Name   string
+	Secret bool
+}
+
+// RefHint wraps one input or textarea: typing ${{ offers the references src
+// lists (names only, loaded on first focus); a reference not in the list is
+// flagged under the field. The element is ref-hint.ts.
+templ RefHint(src string) {
+	<ref-hint class="relative block" hx-get={ src } hx-trigger="focusin once" hx-target="find [data-refs]" hx-swap="innerHTML">
+		{ children... }
+		<ul hidden data-refs></ul>
+		<ul hidden data-menu role="listbox" aria-label="References" class="absolute bottom-full left-0 right-0 z-30 mb-1 max-h-48 overflow-y-auto rounded-lg border border-rw-border bg-rw-surface py-1 text-sm shadow-lg"></ul>
+		<p hidden data-warn class="field-error" role="status"></p>
+	</ref-hint>
+}
+
+// RefList is the endpoint's answer: one item per reference.
+templ RefList(rs []Ref) {
+	for _, r := range rs {
+		<li role="option" data-ref={ r.Name } class="cursor-pointer px-3 py-1 font-mono text-xs text-rw-text hover:bg-rw-inset">
+			{ r.Name }
+			if r.Secret {
+				<span class="ml-2 text-rw-faint">secret</span>
+			}
+		</li>
+	}
+}
