@@ -365,3 +365,22 @@ func TestNodeDiskErroringOffersCheckDisk(t *testing.T) {
 	body := s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String()
 	has(t, "erroring", body, "The disk is failing.", `hx-post="/-/admin/nodes/`+id+`/disk/check"`)
 }
+
+// A ready disk offers Check disk only while a quarantine of it still waits
+// to bring things back; a failing disk offers no new move.
+func TestNodeDiskReadyOffersCheckWhileQuarantineSettles(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	id := diskNode(t, s)
+	addedDisk(t, s, root, id, "/data")
+	d, err := s.Store.NodeDisks.GetByNode(t.Context(), id)
+	must(t, err)
+	check := `hx-post="/-/admin/nodes/` + id + `/disk/check"`
+	body := s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String()
+	if strings.Contains(body, check) {
+		t.Error("Check disk offered on a healthy ready disk")
+	}
+	must(t, s.Store.Settings.Set(t.Context(), "diskquarantine."+d.ID, `{"tiles":["t1"],"done":true}`))
+	body = s.As(t, root, "GET", "/-/admin/nodes/"+id, nil).Body.String()
+	has(t, "settling", body, check)
+}

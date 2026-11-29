@@ -86,8 +86,8 @@ func (h *handler) nodeDisk(c echo.Context, d service.NodeDetail, base string, li
 	if !p.MissingSince.IsZero() {
 		dk.Since = ago(p.MissingSince)
 	}
-	dk.Erroring = p.Erroring
-	if (p.State != "ready" || p.Damaged != "" || p.Erroring) && online {
+	dk.Erroring, dk.Settling = p.Erroring, p.Settling
+	if (p.State != "ready" || p.Damaged != "" || p.Erroring || p.Settling) && online {
 		dk.Check = base + "/disk/check"
 		if dk.Whole && p.State == "adding" && !p.Formatted {
 			dk.Check = "" // nothing was formatted yet: there is nothing to check
@@ -343,6 +343,7 @@ func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDis
 			if err := h.movesCard(c, dk, d, base); err != nil {
 				return err
 			}
+
 		}
 	}
 	return nil

@@ -38,6 +38,9 @@ type NodeDiskPanel struct {
 	// ready disk; MoveLive is whether a volume-to-disk job holds the node.
 	InDocker int
 	MoveLive bool
+	// Settling: a quarantine of this disk still has stopped things to bring
+	// back, so a check is worth offering on a ready disk.
+	Settling bool
 }
 
 // NodeDiskPanel reads the node's disk, its volumes (largest first) and, with
@@ -73,6 +76,7 @@ func (o *Orchestrator) NodeDiskPanel(ctx context.Context, nodeID string) (NodeDi
 		if p.InDocker, err = o.inDockerCount(ctx, nodeID); err != nil {
 			return p, err
 		}
+		_, p.Settling, _ = o.quarLoad(ctx, d.ID)
 	}
 	p.Low = v.Total > 0 && v.Free*100 <= v.Total*(100-diskFullPct)
 	if v.State == disk.StateMissing {
