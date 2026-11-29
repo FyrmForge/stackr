@@ -58,11 +58,11 @@ type SyncBar struct {
 	Deploy         *c.ConfirmView
 }
 
-// Create opens a create dialog in the drawer, or with Nav goes to URL (the
-// setup wizard is a page).
+// Create opens a create dialog in the drawer, or with Modal as a modal
+// beside the button, or with Nav goes to URL (the setup wizard is a page).
 type Create struct {
 	Label, URL string
-	Nav        bool
+	Nav, Modal bool
 }
 
 // Show is what the server draws; each off flag is a "=0" query param,

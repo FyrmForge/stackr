@@ -156,34 +156,60 @@ func (h *handler) Rollback(c echo.Context) error {
 // ---- create tile ----
 
 func createView(c echo.Context) dialog.CreateTileView {
-	url := render.EnvURL(c) + "/-/new-tile"
 	v := dialog.CreateTileView{
-		Action:   url,
-		Switch:   url,
-		Source:   c.FormValue("source"),
-		Name:     c.FormValue("name"),
-		Image:    c.FormValue("image_ref"),
-		GitURL:   c.FormValue("git_url"),
-		Schedule: c.FormValue("schedule"),
-		Trigger:  c.FormValue("trigger"),
-		Engine:   c.FormValue("engine"),
-		Command:  c.FormValue("command"),
-		From:     c.FormValue("provision_from"),
-		Access:   c.FormValue("default_access"),
-		FromFile: scope(c).Stack.ConfigRepo != "",
-		Major:    c.FormValue("major"),
+		Action:     render.EnvURL(c) + "/-/new-tile",
+		What:       c.FormValue("what"),
+		From:       c.FormValue("from"),
+		Runs:       c.FormValue("runs"),
+		Name:       c.FormValue("name"),
+		Image:      c.FormValue("image_ref"),
+		GitURL:     c.FormValue("git_url"),
+		Schedule:   c.FormValue("schedule"),
+		Trigger:    c.FormValue("trigger"),
+		Engine:     c.FormValue("engine"),
+		Command:    c.FormValue("command"),
+		Provision:  c.FormValue("provision_from"),
+		Access:     c.FormValue("default_access"),
+		Port:       c.FormValue("port"),
+		AutoDomain: c.FormValue("auto_domain") != "",
+		Domain:     c.FormValue("domain"),
+		Volumes:    c.FormValue("volumes"),
+		Env:        c.FormValue("env"),
+		FromFile:   scope(c).Stack.ConfigRepo != "",
+		Major:      c.FormValue("major"),
+	}
+	if c.Request().Method == http.MethodGet { // a post lands on the step holding its refusal
+		v.Step, _ = strconv.Atoi(c.FormValue("step"))
+	}
+	// a link or script naming the kind itself (source=cron) answers the questions
+	switch src := c.FormValue("source"); src {
+	case "operated":
+		v.What = "database"
+	case "slice":
+		v.What = "slice"
+	case "image", "service", "cron", "function":
+		v.What, v.From, v.Runs = "app", "image", src
+		if src == "service" || v.GitURL != "" {
+			v.From = "repo"
+		}
+		if src == "image" || src == "service" {
+			v.Runs = "service"
+		}
+	}
+	if v.What != "database" && v.What != "slice" {
+		v.What = "app"
+	}
+	if v.Engine == "" {
+		v.Engine = "postgres"
 	}
 	for _, m := range slices.Backward(service.PGMajors()) { // newest first
 		v.Majors = append(v.Majors, dialog.Option{Value: strconv.Itoa(m), Label: strconv.Itoa(m)})
 	}
-	if !slices.ContainsFunc(dialog.Sources, func(o dialog.Option) bool { return o.Value == v.Source }) {
-		v.Source = "image"
-	}
 	return v
 }
 
-// GET …/-/new-tile: the form, or it again for another source (the
-// switch re-sends what was typed).
+// GET …/-/new-tile: the form, or it again on another step or answer (the
+// dialog re-sends what was typed).
 func (h *handler) NewTile(c echo.Context) error {
 	if ok, err := render.ToShellTab(c, "", "", ""); ok { // no link of its own: the env page
 		return err
@@ -216,19 +242,33 @@ func (h *handler) CreateTile(c echo.Context) error {
 		// Go drops every field of a form whose body overruns the cap, so the
 		// create below would read an empty name; say what went wrong instead.
 		v := createView(c)
-		v.Source = "operated"
+		v.What = "database"
 		v.Errors = map[string]string{"dump": "That dump is larger than this server takes."}
 		return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateTile(v))
 	}
 	v, s := createView(c), scope(c)
+	kind := service.TileKindFor(v.What, v.From, v.Runs)
 	t := service.Tile{
 		StackID:       s.Stack.ID,
 		EnvironmentID: s.Env.ID,
 		Name:          v.Name,
-		Kind:          v.Source,
+		Kind:          kind,
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(v.Port))
+	basics := service.TileBasics{
+		Port:       port,
+		Env:        v.Env,
+		Volumes:    v.Volumes,
+		AutoDomain: v.AutoDomain,
+		Domain:     v.Domain,
+		Deploy:     c.FormValue("deploy") != "",
+	}
+	err = nil // the seed limit's miss was handled above
+	if strings.TrimSpace(v.Port) != "" && port <= 0 {
+		err = errs.Invalidf("port", "Port is a number.")
 	}
 	major, _ := strconv.Atoi(v.Major) // empty or odd = the newest
-	switch v.Source {
+	switch kind {
 	case "operated":
 		fh, ferr := c.FormFile("dump")
 		switch {
@@ -240,19 +280,22 @@ func (h *handler) CreateTile(c echo.Context) error {
 			t, err = h.orch.CreateOperatedTile(c.Request().Context(), t, v.Engine, major)
 		}
 	case "slice":
-		t, err = h.orch.CreateSliceTile(c.Request().Context(), s.Env.ID, v.Name, v.From, v.Access, nil)
+		t, err = h.orch.CreateSliceTile(c.Request().Context(), s.Env.ID, v.Name, v.Provision, v.Access, nil)
 	default:
-		t.ImageRef = v.Image
-		t.GitURL = v.GitURL
+		if v.From == "repo" && kind != "image" {
+			t.GitURL = v.GitURL
+		} else {
+			t.ImageRef = v.Image
+		}
 		t.Schedule = v.Schedule
 		t.Trigger = v.Trigger
 		t.Command = v.Command
-		if v.Source == "service" {
-			t.ImageRef = ""
-		} else {
-			t.GitURL = ""
+		if err == nil {
+			err = basics.Apply(&t)
 		}
-		t, err = h.orch.CreateTile(c.Request().Context(), t)
+		if err == nil {
+			t, err = h.orch.CreateTile(c.Request().Context(), t)
+		}
 	}
 	if err != nil {
 		msg, ok := render.Refused(err)
@@ -281,6 +324,10 @@ func (h *handler) CreateTile(c echo.Context) error {
 	if t.Kind == "slice" {
 		tab = slice.Tabs[0]
 	}
+	if err := h.orch.FinishTile(c.Request().Context(), t, basics); err != nil { // the tile exists: say what did not follow
+		msg, _ := render.Refused(err)
+		hamrmw.SetFlash(c, "Created "+t.Name+", but "+strings.ToLower(strings.TrimRight(msg, "."))+".", hamrmw.FlashInfo)
+	}
 	c.Response().Header().Set("HX-Redirect", render.EnvURL(c)+"?drawer="+t.ID+"&tab="+tab)
 	return c.NoContent(http.StatusOK)
 }
@@ -305,6 +352,11 @@ var createFields = []string{
 	"image_ref",
 	"git_url",
 	"schedule",
+	"command",
+	"port",
+	"volumes",
+	"env",
+	"domains",
 	"engine",
 	"provision_from",
 	"default_access",

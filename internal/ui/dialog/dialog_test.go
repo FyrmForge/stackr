@@ -8,43 +8,57 @@ import (
 	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
 
-// The form shows the fields of its source; the confirms build (Delete and
-// Rollback are type-the-name, so they must say what is kept).
-func TestCreateTileBySource(t *testing.T) {
-	for src, want := range map[string]string{
-		"image":    `name="image_ref"`,
-		"service":  `name="git_url"`,
-		"cron":     `name="schedule"`,
-		"function": `name="trigger"`,
-		"operated": `name="engine"`,
-		"slice":    `placeholder="infra:${{ env.name }}:pg-db"`,
-	} {
+// Each step shows its own fields and carries the rest as hidden inputs; the
+// review lists what was typed and, for an app, offers Deploy now. The confirms
+// build (Delete and Rollback are type-the-name, so they must say what is kept).
+func TestCreateTileSteps(t *testing.T) {
+	render := func(v CreateTileView) string {
 		var b strings.Builder
-		v := CreateTileView{
-			Action: "/x",
-			Switch: "/x",
-			Source: src,
-			Hosts:  "github.com",
-			Errors: map[string]string{"name": "taken"},
-		}
+		v.Action = "/x"
 		if err := CreateTile(v).Render(context.Background(), &b); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), "taken") ||
-			!strings.Contains(b.String(), `value="`+src+`" checked`) {
-			t.Errorf("%s form:\n%s", src, b.String())
+		return b.String()
+	}
+	for name, tc := range map[string]struct {
+		v    CreateTileView
+		want []string
+		not  []string
+	}{
+		"what":         {CreateTileView{Step: 1, Errors: map[string]string{"name": "taken"}}, []string{`name="what"`, `value="app" checked`, "taken"}, []string{`id="image_ref"`}},
+		"image":        {CreateTileView{Step: 2}, []string{`id="image_ref"`, `value="service" checked`}, []string{`id="git_url"`}},
+		"repo":         {CreateTileView{Step: 2, From: "repo", Hosts: "github.com"}, []string{`id="git_url"`, "github.com"}, []string{`id="image_ref"`}},
+		"cron":         {CreateTileView{Step: 2, Runs: "cron"}, []string{`id="schedule"`}, nil},
+		"cron git":     {CreateTileView{Step: 2, Runs: "cron", From: "repo"}, []string{`id="schedule"`, `id="git_url"`}, nil},
+		"function":     {CreateTileView{Step: 2, Runs: "function"}, []string{`name="trigger"`}, nil},
+		"database":     {CreateTileView{Step: 2, What: "database"}, []string{`name="engine"`}, []string{`name="dump"`}},
+		"slice":        {CreateTileView{Step: 2, What: "slice"}, []string{`name="provision_from"`}, nil},
+		"basics":       {CreateTileView{Step: 3}, []string{`id="port"`, `name="volumes"`, `name="env"`, `name="auto_domain"`}, nil},
+		"basics cron":  {CreateTileView{Step: 3, Runs: "cron"}, []string{`name="volumes"`}, []string{`id="port"`}},
+		"review":       {CreateTileView{Step: 4, Name: "web", Image: "nginx:1", Env: "A=1\nB=2"}, []string{"Deploy now", "nginx:1", "2 variables"}, nil},
+		"db review":    {CreateTileView{What: "database", Engine: "postgres", Step: 3}, []string{"Deploy now", `name="dump"`}, nil},
+		"slice review": {CreateTileView{What: "slice", Step: 3}, nil, []string{"Deploy now"}},
+		"error step":   {CreateTileView{Runs: "cron", Errors: map[string]string{"schedule": "bad"}}, []string{`id="schedule"`, "bad"}, nil},
+	} {
+		got := render(tc.v)
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: no %s in\n%s", name, w, got)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(got, w) {
+				t.Errorf("%s: has %s in\n%s", name, w, got)
+			}
 		}
 	}
-	// the dump field is postgres only; the engine select re-renders the form
-	for engine, dump := range map[string]bool{"": true, "postgres": true, "s3": false} {
-		var b strings.Builder
-		if err := CreateTile(CreateTileView{Action: "/x", Switch: "/sw", Source: "operated", Engine: engine}).Render(context.Background(), &b); err != nil {
-			t.Fatal(err)
-		}
-		if got := b.String(); strings.Contains(got, `name="dump"`) != dump || !strings.Contains(got, `name="engine" class="input" hx-get="/sw"`) {
-			t.Errorf("operated %q: dump field %v, want %v:\n%s", engine, strings.Contains(got, `name="dump"`), dump, got)
-		}
+	// the answers of the steps not shown ride along
+	if got := render(CreateTileView{Step: 4, Name: "web", Image: "nginx:1", Port: "80"}); !strings.Contains(got, `name="image_ref" value="nginx:1"`) || !strings.Contains(got, `name="port" value="80"`) {
+		t.Errorf("review dropped an answer:\n%s", got)
 	}
+}
+
+func TestConfirmsBuild(t *testing.T) {
 	for _, v := range []c.ConfirmView{
 		Stop("api", "/s", "#d"),
 		Delete("api", "/d", "#d"),
