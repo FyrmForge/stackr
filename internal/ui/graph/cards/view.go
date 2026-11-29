@@ -38,7 +38,9 @@ type CardView struct {
 	Sync  string // env sync review: new | edited | removed; "" = none
 	Ghost bool   // a tile the sync would add: dashed, no drawer, nothing running
 
-	NoBackup bool // a volume with no schedule: the strip says so
+	NoBackup   bool      // a volume with no schedule: the strip says so
+	CapMB      int64     // a volume's size cap in MB; 0 = none
+	LastBackup time.Time // a volume's newest finished backup; zero = none
 	Faded    bool // a removed volume: drawn faded
 
 	Footer FooterView
@@ -389,4 +391,22 @@ func domains(n int) string {
 
 func itoa(n int) string {
 	return strconv.Itoa(n)
+}
+
+// VolFacts is a volume card's second line: its last backup and its cap.
+func VolFacts(v CardView) string {
+	cap := "no cap"
+	switch {
+	case v.CapMB > 0 && v.CapMB%1024 == 0:
+		cap = itoa(int(v.CapMB/1024)) + " GB cap"
+	case v.CapMB > 0:
+		cap = itoa(int(v.CapMB)) + " MB cap"
+	}
+	switch {
+	case v.NoBackup:
+		return "No backup · " + cap
+	case v.LastBackup.IsZero():
+		return "Not backed up yet · " + cap
+	}
+	return "Backup " + v.LastBackup.Format("02-01") + " · " + cap
 }

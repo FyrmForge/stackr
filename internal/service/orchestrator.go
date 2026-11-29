@@ -924,6 +924,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Jobs:           orch.jobRows,
 			Runs:           orch.runs,
 			NoBackup:       orch.noBackup,
+			LastBackup:     orch.lastBackup,
 			Canvas:         orch.canvas,
 			Images:         orch.images,
 			Target:         orch.deploy.Target,
