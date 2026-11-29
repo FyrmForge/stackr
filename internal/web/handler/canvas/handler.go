@@ -237,6 +237,7 @@ func (h *handler) Page(c echo.Context) error {
 		}
 		return respond.Redirect(c, to)
 	}
+	stackBar := h.openSoleEnv(c)
 	v, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -254,7 +255,7 @@ func (h *handler) Page(c echo.Context) error {
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		if cs = append(cs, sync...); len(cs) > 0 {
+		if cs = append(append(cs, sync...), stackBar...); len(cs) > 0 {
 			actions = ui.Actions(cs)
 		}
 	}
@@ -281,6 +282,29 @@ func (h *handler) Page(c echo.Context) error {
 		return render.PageBar(c, http.StatusOK, "Organizations", "", body, actions, drawer)
 	}
 	return render.PageWith(c, http.StatusOK, where(c).title, body, actions, drawer)
+}
+
+// openSoleEnv makes a stack's page the page of its only env (no redirect:
+// the address stays the stack's). The top bar then also carries what the
+// stack canvas had: the stack's settings and its add-env dialog. A drawer
+// link on the stack's own address keeps the stack canvas.
+func (h *handler) openSoleEnv(c echo.Context) []ui.Create {
+	s := middleware.ScopeOf(c)
+	if s.Stack == nil || s.Env != nil || c.QueryParam("drawer") != "" || c.QueryParam("job") != "" {
+		return nil
+	}
+	e, ok := h.orch.SoleEnv(c.Request().Context(), s.Stack.ID)
+	if !ok {
+		return nil
+	}
+	base := "/" + s.Org.Slug + "/" + s.Stack.Slug
+	bar := []ui.Create{{Label: "Stack settings", URL: base + "?drawer=stack:" + s.Stack.ID + "&tab=settings", Nav: true}}
+	if can(c, s, "env.write") {
+		bar = append(bar, ui.Create{Label: "+ Create environment", URL: base + "/-/new-env"})
+	}
+	s.Env, s.Envs = &e, []service.Environment{e}
+	middleware.SetScope(c, s)
+	return bar
 }
 
 // carryOn is v0's home rule: someone whose only org is the one they are
