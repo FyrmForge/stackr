@@ -158,10 +158,13 @@ func (f *Flow) Push(
 	if err != nil {
 		return store.Release{}, nil, err
 	}
-	if pinned { // the shown sha is the config pin's, so is its message
-		if r, err = d.Releases.SetMessage(ctx, r, ev.Message); err != nil {
-			return store.Release{}, nil, err
-		}
+	// the push commit, its repo and message show on the release, whether or
+	// not the config pin moved
+	if r, err = d.Releases.SetCommit(ctx, r, ev.Commit, ev.Repo); err != nil {
+		return store.Release{}, nil, err
+	}
+	if r, err = d.Releases.SetMessage(ctx, r, ev.Message); err != nil {
+		return store.Release{}, nil, err
 	}
 	if r, err = d.Releases.SetAuthor(ctx, r, ev.AuthorName, ev.AuthorLogin); err != nil {
 		return store.Release{}, nil, err

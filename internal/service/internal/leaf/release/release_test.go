@@ -146,6 +146,35 @@ func TestListCommits(t *testing.T) {
 	}
 }
 
+func TestSetCommit(t *testing.T) {
+	st := servicetest.Store(t)
+	org, stack := uuid.NewString(), uuid.NewString()
+	now := time.Now()
+	must(t, st.Orgs.Create(ctx, store.Org{ID: org, Name: "o", Slug: "o", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
+	must(t, st.Stacks.Create(ctx, store.Stack{ID: stack, OrgID: org, Name: "s", Slug: "s", Settings: "{}", CreatedAt: now}))
+	l := release.New(st.Releases, st.ReleaseTiles)
+	r1, err := l.Create(ctx, stack, "push", []release.Pin{{Slug: release.ConfigSlug, CommitSHA: "c1"}})
+	must(t, err)
+	// a tile-only push: inherits the config pin, shows its own commit
+	r2, err := l.Derive(ctx, stack, r1.ID, "push", release.BranchLine("main"), release.Pin{Slug: "api", CommitSHA: "a2"})
+	must(t, err)
+	_, err = l.SetCommit(ctx, r2, "a2", "https://github.com/acme/api")
+	must(t, err)
+	_, err = l.SetCommit(ctx, r1, "", "ignored")
+	must(t, err)
+	g, _ := l.Get(ctx, r2.ID)
+	if g.Commit != "a2" || g.CommitRepo != "https://github.com/acme/api" {
+		t.Errorf("tile push commit = %q in %q", g.Commit, g.CommitRepo)
+	}
+	if g, _ := l.Get(ctx, r1.ID); g.Commit != "c1" || g.CommitRepo != "" {
+		t.Errorf("config release commit = %q in %q", g.Commit, g.CommitRepo)
+	}
+	list, _ := l.List(ctx, stack)
+	if list[0].Commit != "a2" || list[1].Commit != "c1" {
+		t.Errorf("list commits = %q, %q", list[0].Commit, list[1].Commit)
+	}
+}
+
 func TestSetMessage(t *testing.T) {
 	st := servicetest.Store(t)
 	org, stack := uuid.NewString(), uuid.NewString()
@@ -269,6 +298,8 @@ func TestCarry(t *testing.T) {
 	must(t, err)
 	w, err = l.SetMessage(ctx, w, "waiting message")
 	must(t, err)
+	w, err = l.SetCommit(ctx, w, "a2", "acme/api")
+	must(t, err)
 	n = count()
 	must(t, l.Carry(ctx, stack, was.ID, now1.ID, main, release.EnvLine("e")))
 	if count() != n+1 {
@@ -278,7 +309,7 @@ func TestCarry(t *testing.T) {
 	must(t, err)
 	c := rs[0]
 	if c.Number != w.Number+1 || c.BuiltOn == nil || *c.BuiltOn != now1.ID || c.Line == nil || *c.Line != main ||
-		c.CreatedBy != "push" || c.Message != "waiting message" {
+		c.CreatedBy != "push" || c.Message != "waiting message" || c.Commit != "a2" || c.CommitRepo != "acme/api" {
 		t.Errorf("carried release = %+v", c)
 	}
 	pins, err := l.Pins(ctx, c.ID)

@@ -319,8 +319,8 @@ func (o *Orchestrator) releaseWindowOf(ctx context.Context, stackID, envID strin
 			Kind: RowRelease, ID: r.ID, Number: r.Number, Commit: r.Commit, Message: r.Message,
 			By: r.CreatedBy, AuthorName: r.AuthorName, AuthorLogin: r.AuthorLogin, At: r.CreatedAt, Runs: runs[r.Number], Jobs: byRelease[r.ID],
 		}
-		if r.Commit != "" && commitBase != "" {
-			row.CommitURL = commitBase + r.Commit
+		if r.Commit != "" {
+			row.CommitURL = o.releaseCommitURL(ctx, st, r, commitBase)
 		}
 		for _, id := range scoped {
 			if n := runsByEn[id]; n != r.Number {
@@ -416,6 +416,18 @@ func waitingCount(rows []WindowRow) int {
 		}
 	}
 	return len(envs)
+}
+
+// releaseCommitURL is r's commit on the git host: in the repo the push came
+// from when stored, else in the config repo (base, from commitBase).
+func (o *Orchestrator) releaseCommitURL(ctx context.Context, st store.Stack, r store.Release, base string) string {
+	if r.CommitRepo != "" && r.CommitRepo != st.ConfigRepo {
+		base = o.commitBase(ctx, o.stackConnector(ctx, st), r.CommitRepo)
+	}
+	if base == "" {
+		return ""
+	}
+	return base + r.Commit
 }
 
 // commitBase is the git host's commit URL up to the sha, "" when the stack

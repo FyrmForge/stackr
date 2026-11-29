@@ -6,6 +6,7 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sort"
@@ -68,7 +69,7 @@ func (l *Leaf) GetByNumber(ctx context.Context, stackID string, n int) (store.Re
 
 func (l *Leaf) withCommit(ctx context.Context, r store.Release) (store.Release, error) {
 	cs, err := l.tiles.ConfigCommits(ctx, []string{r.ID})
-	r.Commit = cs[r.ID]
+	r.Commit = cmp.Or(r.CommitSHA, cs[r.ID])
 	return r, err
 }
 
@@ -86,7 +87,7 @@ func (l *Leaf) List(ctx context.Context, stackID string) ([]store.Release, error
 	}
 	cs, err := l.tiles.ConfigCommits(ctx, ids)
 	for i := range rs {
-		rs[i].Commit = cs[rs[i].ID]
+		rs[i].Commit = cmp.Or(rs[i].CommitSHA, cs[rs[i].ID])
 	}
 	return rs, err
 }
@@ -105,7 +106,7 @@ func (l *Leaf) ListByOrg(ctx context.Context, orgID string) (map[string][]store.
 	cs, err := l.tiles.ConfigCommits(ctx, ids)
 	out := map[string][]store.Release{}
 	for _, r := range all {
-		r.Commit = cs[r.ID]
+		r.Commit = cmp.Or(r.CommitSHA, cs[r.ID])
 		out[r.StackID] = append(out[r.StackID], r)
 	}
 	return out, err
@@ -128,6 +129,16 @@ func (l *Leaf) SetMessage(ctx context.Context, r store.Release, msg string) (sto
 		return r, nil
 	}
 	r.Message = strings.TrimSpace(msg)
+	return r, l.releases.Update(ctx, r)
+}
+
+// SetCommit stores the push commit and its repo on r and returns r with them.
+// An empty sha is a no-op.
+func (l *Leaf) SetCommit(ctx context.Context, r store.Release, sha, repo string) (store.Release, error) {
+	if sha == "" {
+		return r, nil
+	}
+	r.CommitSHA, r.CommitRepo = sha, repo
 	return r, l.releases.Update(ctx, r)
 }
 
@@ -391,6 +402,10 @@ func (l *Leaf) Carry(ctx context.Context, stackID, was, now string, lines ...str
 		return err
 	}
 	r, err = l.SetMessage(ctx, r, w.Message)
+	if err != nil {
+		return err
+	}
+	r, err = l.SetCommit(ctx, r, w.CommitSHA, w.CommitRepo)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,11 @@ type Release struct {
 	// Commit is the commit its pins were cut from ("" = none); filled by the
 	// release leaf on List/Get, never stored here.
 	Commit string `db:"-" json:"commit,omitempty"`
+	// CommitSHA and CommitRepo are the push commit the release was cut from
+	// and its repo; "" on a release cut before migration 026 or of another
+	// kind. Commit shows CommitSHA when set, else the config pin's.
+	CommitSHA  string `db:"commit_sha" json:"-"`
+	CommitRepo string `db:"commit_repo" json:"-"`
 	// Message is the first line of that commit's message; "" when the cut had
 	// none (apply, image watch, manual deploy).
 	Message string `db:"message" json:"message,omitempty"`
