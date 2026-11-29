@@ -4135,7 +4135,7 @@ func scheduleRow(v View, s SettingsView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = choice(s, "trigger", "Runs", []opt{{"manual", "manually"}, {"on_deploy", "on every deploy"}}, "").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = choice(s, "trigger", "Runs", []opt{{"manual", "manually"}, {"on_deploy", "on every deploy"}}, "Manually suits one-time setup; dependent tiles wait for its last good run.").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
