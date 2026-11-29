@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/hostdisk"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -38,6 +39,13 @@ type NodeDiskPanel struct {
 	// ready disk; MoveLive is whether a volume-to-disk job holds the node.
 	InDocker int
 	MoveLive bool
+	// Settling: a quarantine of this disk still has stopped things to bring
+	// back, so a check is worth offering on a ready disk.
+	Settling bool
+	// LastCheckErr and LastCheckAt: the newest Check disk of this node failed,
+	// after the disk's problem began. "" = nothing to show.
+	LastCheckErr string
+	LastCheckAt  time.Time
 }
 
 // NodeDiskPanel reads the node's disk, its volumes (largest first) and, with
@@ -73,10 +81,14 @@ func (o *Orchestrator) NodeDiskPanel(ctx context.Context, nodeID string) (NodeDi
 		if p.InDocker, err = o.inDockerCount(ctx, nodeID); err != nil {
 			return p, err
 		}
+		_, p.Settling, _ = o.quarLoad(ctx, d.ID)
 	}
 	p.Low = v.Total > 0 && v.Free*100 <= v.Total*(100-diskFullPct)
 	if v.State == disk.StateMissing {
 		p.MissingSince = o.diskMissingSince(ctx, nodeID)
+	}
+	if v.State != disk.StateReady || v.Damaged != "" || v.Erroring || p.Settling {
+		p.LastCheckErr, p.LastCheckAt = o.lastCheckFailure(ctx, nodeID, p.MissingSince)
 	}
 	fs, err := o.diskLeaf.Folders(ctx, d)
 	if err != nil {
@@ -258,4 +270,25 @@ func (o *Orchestrator) inDockerCount(ctx context.Context, nodeID string) (int, e
 		}
 	}
 	return n, nil
+}
+
+// lastCheckFailure is the error of the node's newest Check disk when it failed
+// and ended after since (zero = any). A later pass, or a check still going,
+// gives "".
+func (o *Orchestrator) lastCheckFailure(ctx context.Context, nodeID string, since time.Time) (string, time.Time) {
+	js, err := o.jobRows.Recent(ctx, 200) // ponytail: older than 200 jobs shows nothing
+	if err != nil {
+		return "", time.Time{}
+	}
+	for _, j := range js {
+		var p diskJob
+		if jobs.Kind(j.Kind) != kindDiskCheck || json.Unmarshal([]byte(j.Payload), &p) != nil || p.NodeID != nodeID {
+			continue
+		}
+		if j.State != job.Failed || j.FinishedAt == nil || j.FinishedAt.Before(since) {
+			return "", time.Time{}
+		}
+		return j.Error, *j.FinishedAt
+	}
+	return "", time.Time{}
 }

@@ -41,7 +41,7 @@ func TestObserveMovePlanRefusesADiskUnderMinFree(t *testing.T) {
 	r := newObserveRig(t)
 	r.ctlFacts(t, ctlDiskFacts(3<<30))
 	_, err := r.orch.PlanMoveObserve(ctx, adminP(), r.ctl(), false)
-	if !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "free after the move") {
+	if !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "left with") {
 		t.Fatalf("3 GB disk: %v", err)
 	}
 	r.ctlFacts(t, ctlDiskFacts(50<<30))

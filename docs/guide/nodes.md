@@ -156,13 +156,15 @@ If a move stops half way, the volume's Stored on card says so and has Finish mov
 
 The controller's node disk can also hold the panel's own database. On the controller's Node disk card, Move the panel database onto this disk shows the plan first: the size, the free space on the disk and on the system disk, what restarts (the panel, for about a minute), and this warning:
 
-> After this, the whole control plane depends on this one disk. If the disk is missing the panel does not start, and nothing alerts you while it is down. To bring the disk back without a reboot, run `stackr-install disk-check` on the node.
+> The panel does not start while this disk is missing.
+
+To bring a missing disk back without a reboot, run `stackr-install disk-check` on the node.
 
 Only a whole disk can hold it, only on the controller, and only while no update or volume move runs. The plan refuses when the data folder path goes through a symbolic link or its filesystem cannot set `chattr +i`.
 
 The helper stops the panel, copies the database (checked by hash and an integrity check), mounts the disk folder on `/var/lib/stackr/db` with a systemd unit, starts the panel and waits for it to be healthy. If anything fails the panel starts again on the old database. The keys, local backups and `install.json` stay on the system disk, so a stolen disk holds the database but not the master key.
 
-When it is done the row says "On this disk", with Move back to the system disk. The old copy on the system disk shows as "Old copy, taken DD-MM". Remove old copy is the only thing that deletes it.
+When it is done the row says "On this disk", with Move back. The old copy on the system disk shows as "Old copy, taken DD-MM". Remove old copy is the only thing that deletes it.
 
 ```bash
 stkr node disk move-panel vps-fsn1

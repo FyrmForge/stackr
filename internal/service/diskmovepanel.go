@@ -40,7 +40,7 @@ type movePanelJob struct {
 }
 
 // The warning the plan dialog shows for a move onto the disk.
-const panelDBWarning = "After this, the whole control plane depends on this one disk. If the disk is missing the panel does not start, and nothing alerts you while it is down. To bring the disk back without a reboot, run stackr-install disk-check on the node."
+const panelDBWarning = "The panel does not start while this disk is missing."
 
 // PanelDBPlan is what the move dialog shows before the confirm.
 type PanelDBPlan struct {
@@ -246,7 +246,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	case j.Phase != paneldb.PhaseMoved && back && j.Phase == paneldb.PhaseNone:
 		p.Refusal = "The panel database is on the system disk."
 	case j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved:
-		p.Refusal = "A move is unfinished or was interrupted. Run stackr-install on this node: it reads move.journal and finishes or rolls back."
+		p.Refusal = "A move did not finish. Rerun the installer on the node to finish it."
 	case back && j.OldCopy != "" && fileExists(filepath.Join(paneldb.Swap(o.cfg.DataDir), j.OldCopy)):
 		p.Refusal = "Remove the old copy of the database on the system disk first."
 	case o.UpgradeUnderway(ctx):
@@ -268,7 +268,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	if back {
 		// a disk that is not there cannot be moved back from: nothing is changed
 		if _, _, err := o.dataDiskOf(ctx, nodeID); err != nil {
-			p.Refusal = "The disk is not there. Bring it back first (stackr-install disk-check on the node)."
+			p.Refusal = "The disk is not there. Bring it back first."
 			return p, nil
 		}
 	}
@@ -282,7 +282,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	case herr != nil:
 		return p, herr
 	case !db.ChattrOK:
-		p.Refusal = "The system disk's filesystem does not support chattr +i, which protects the empty folder under the mount."
+		p.Refusal = "The system disk's filesystem does not support this move."
 	}
 	if p.Refusal != "" {
 		return p, nil
@@ -296,7 +296,7 @@ func (o *Orchestrator) planWith(ctx context.Context, nodeID string, back, own bo
 	// the archive and the kept copy land on the system disk; the copy on the disk
 	p.Fits = panelMoveFits(back, p.Need, p.DiskFree, p.SystemFree)
 	if !p.Fits {
-		p.Refusal = fmt.Sprintf("Not enough room: the database is %s. The disk has %s free and the system disk %s.", gb(uint64(p.SizeBytes)), gb(p.DiskFree), gb(p.SystemFree))
+		p.Refusal = "Not enough room for the move."
 	}
 	return p, nil
 }

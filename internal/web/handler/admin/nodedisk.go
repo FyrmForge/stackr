@@ -86,14 +86,21 @@ func (h *handler) nodeDisk(c echo.Context, d service.NodeDetail, base string, li
 	if !p.MissingSince.IsZero() {
 		dk.Since = ago(p.MissingSince)
 	}
-	dk.Erroring = p.Erroring
-	if (p.State != "ready" || p.Damaged != "" || p.Erroring) && online {
+	dk.Erroring, dk.Settling = p.Erroring, p.Settling
+	if (p.State != "ready" || p.Damaged != "" || p.Erroring || p.Settling) && online {
 		dk.Check = base + "/disk/check"
 		if dk.Whole && p.State == "adding" && !p.Formatted {
 			dk.Check = "" // nothing was formatted yet: there is nothing to check
 		}
 		if dk.Checking, err = h.jobActive(c, d.ID, "disk-check"); err != nil {
 			return dk, err
+		}
+		if !dk.Checking && p.LastCheckErr != "" {
+			at := p.LastCheckAt.Format("15:04")
+			if !sameDay(p.LastCheckAt, time.Now()) {
+				at = p.LastCheckAt.Format("02-01 15:04")
+			}
+			dk.LastCheck = "Last check at " + at + ": " + p.LastCheckErr
 		}
 	}
 	if p.State == "adding" && online {
@@ -329,7 +336,9 @@ func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDis
 		if !online {
 			break
 		}
+		bad := p.Erroring || p.Damaged != ""
 		switch {
+		case bad:
 		case p.MoveLive:
 			dk.MoveAll = &ui.DiskMoveAll{Disabled: true, Note: "A move is running."}
 		case p.InDocker > 0:
@@ -343,6 +352,10 @@ func (h *handler) diskActions(c echo.Context, dk *ui.NodeDisk, p service.NodeDis
 			if err := h.movesCard(c, dk, d, base); err != nil {
 				return err
 			}
+			if bad { // a failing disk takes nothing new: only the way back stays
+				dk.Moves.Rows = slices.DeleteFunc(dk.Moves.Rows, func(r ui.DiskMoveRow) bool { return r.State == "" && r.Old == "" })
+			}
+
 		}
 	}
 	return nil
@@ -467,4 +480,10 @@ func devLabel(id string) string {
 		return strings.TrimPrefix(id, "/dev/")
 	}
 	return id
+}
+
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.In(b.Location()).Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }

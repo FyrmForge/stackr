@@ -190,7 +190,7 @@ func observeVolumeRow(name, nodeID string) Volume {
 // back the disk is the likely cause and retrying will not help.
 func observeUnreadable(back bool, forward string) string {
 	if back {
-		return "The disk cannot be read. Unmount it on the node, wait until it shows missing, then forget it. Logs and metrics start empty on the system disk."
+		return "The disk cannot be read, so logs and metrics on it are lost if you forget it."
 	}
 	return forward
 }
@@ -227,7 +227,7 @@ func (o *Orchestrator) PlanMoveObserve(ctx context.Context, by *Principal, nodeI
 			return p, err
 		}
 		if left := p.Free - uint64(p.Need); left < k.minFree {
-			return p, errs.Refusedf("The disk would have %s free after the move, under the %s that logs and metrics keep free.", gb(left), gb(k.minFree))
+			return p, errs.Refusedf("The disk would be left with %s free, below the %s logs and metrics need.", gb(left), gb(k.minFree))
 		}
 	}
 	if p.Busy, err = o.todiskLive(ctx, nodeID); err != nil {
@@ -306,7 +306,7 @@ func (o *Orchestrator) MoveObserve(ctx context.Context, by *Principal, nodeID st
 		return Job{}, errs.Conflictf("Data is already moving to the disk.")
 	}
 	if !p.Fits {
-		return Job{}, errs.Conflictf("%s has %s free and the move needs %s (the data and a tenth over).",
+		return Job{}, errs.Conflictf("%s has %s free and the move needs %s.",
 			map[bool]string{true: "The system disk", false: "The disk"}[back], gb(p.Free), gb(uint64(p.Need)))
 	}
 	d, _, err := o.nodeDisk(ctx, nodeID)
@@ -378,11 +378,11 @@ func (m *observeMove) run(ctx context.Context) error {
 		return m.fail(nctx, err)
 	}
 	if need := uint64(size + size/10); need > free {
-		return m.fail(nctx, errs.Conflictf("Only %s is free and the copy needs %s (the data and a tenth over).", gb(free), gb(need)))
+		return m.fail(nctx, errs.Conflictf("Only %s is free and the copy needs %s.", gb(free), gb(need)))
 	} else if k, err := o.observeKnobs(ctx); err != nil {
 		return m.fail(nctx, err)
 	} else if !p.Back && free-need < k.minFree {
-		return m.fail(nctx, errs.Conflictf("The disk would have %s free after the move, under the %s that logs and metrics keep free.", gb(free-need), gb(k.minFree)))
+		return m.fail(nctx, errs.Conflictf("The disk would be left with %s free, below the %s logs and metrics need.", gb(free-need), gb(k.minFree)))
 	}
 
 	// A retry starts clean: the destination goes first, every time.
@@ -411,7 +411,7 @@ func (m *observeMove) run(ctx context.Context) error {
 		if found, dev, err := o.docker.VolumeDevice(nctx, dstName); err != nil {
 			return m.fail(nctx, err)
 		} else if !found || dev != "" || has[dstName] {
-			return m.fail(nctx, errs.Conflictf("The plain volume came up on the disk."))
+			return m.fail(nctx, errs.Conflictf("Logs and metrics did not land on the system disk. Nothing was changed."))
 		}
 	} else if err := o.volumes.EnsureNamed(nctx, p.NodeID, dstName, nil); err != nil {
 		return m.fail(nctx, err)
@@ -424,7 +424,7 @@ func (m *observeMove) run(ctx context.Context) error {
 		if found, dev, err := o.docker.VolumeDevice(nctx, dstName); err != nil {
 			return m.fail(nctx, err)
 		} else if !found || dev == "" || !has[dstName] {
-			return m.fail(nctx, errs.Conflictf("The observe folder did not come up on the disk."))
+			return m.fail(nctx, errs.Conflictf("Logs and metrics did not start on the disk. Nothing was changed."))
 		}
 	}
 	m.step("ensure")

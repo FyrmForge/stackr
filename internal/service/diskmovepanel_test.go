@@ -41,7 +41,7 @@ func TestPlanMovePanelDBRefusals(t *testing.T) {
 	}
 	// the warning is part of the plan of a move onto the disk
 	p, _ = d.orch.PlanMovePanelDB(ctx, adminP(), "w1", false)
-	if !strings.Contains(p.Warning, "stackr-install disk-check") || strings.Contains(p.Warning, "—") {
+	if !strings.Contains(p.Warning, "does not start while this disk is missing") || strings.Contains(p.Warning, "—") {
 		t.Errorf("warning = %q", p.Warning)
 	}
 }
@@ -215,7 +215,7 @@ func TestMovedUpdateStateAndRefusal(t *testing.T) {
 	}
 	// a real unfinished move keeps its own text
 	movedJournal(t, r.orch, paneldb.Journal{Phase: paneldb.PhaseGating, Direction: paneldb.DirIn, DiskID: r.row.ID, InstallID: "i"})
-	if p, _ := r.orch.planWith(ctx, r.ctl(), false, false); !strings.Contains(p.Refusal, "unfinished") {
+	if p, _ := r.orch.planWith(ctx, r.ctl(), false, false); !strings.Contains(p.Refusal, "did not finish") {
 		t.Errorf("refusal = %q", p.Refusal)
 	}
 }

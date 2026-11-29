@@ -249,7 +249,9 @@ type NodeDisk struct {
 	Dialog              DiskDialog
 	Check               string // POST: check the disk
 	Checking            bool   // a check is running
+	LastCheck           string // "Last check at 10:02: ...": the newest check failed; "" = none
 	Erroring            bool   // reads fail with I/O errors; the panel latched it
+	Settling            bool   // a ready disk whose stopped tiles are not all back yet
 	AddFailed           bool   // adding, and no add job is running
 	Used, Pct, StaleAt  string // "278 GB of 460 GB", "60", "4 min ago"
 	Low, Stale, Network bool
@@ -1085,14 +1087,14 @@ templ NodeBody(tab string, v NodeView) {
 // diskStrip is the node's disk warning: missing, or an add that did not
 // finish. A persistent state, so status and not alert.
 templ diskStrip(d NodeDisk) {
-	if d.State == "missing" || d.AddFailed || d.Resume != nil || d.Damaged != "" || d.Erroring {
+	if d.State == "missing" || d.AddFailed || d.Resume != nil || d.Damaged != "" || d.Erroring || d.Settling {
 		<div class="node-warnings panel px-4 py-3 mb-4 text-sm flex flex-wrap items-center gap-3" role="status">
 			<ul class="space-y-1 flex-1 min-w-[16rem]">
 				if d.State == "missing" {
 					<li class="text-rw-danger font-medium">The disk is missing.</li>
 					<li class="text-rw-danger">
 						if d.Check != "" {
-							Tiles that use it do not start. Reattach it, run stackr-install disk-check on the node, then press Check disk.
+							Tiles that use it do not start. Reattach it, then press Check disk.
 						} else {
 							Tiles that use it do not start. The node is offline. Check it once it is back.
 						}
@@ -1111,8 +1113,13 @@ templ diskStrip(d NodeDisk) {
 					<li class="text-rw-danger">Tiles that use it do not start.</li>
 				} else if d.Resume != nil {
 					<li class="text-rw-warn font-medium">{ d.Resume.Text }</li>
+				} else if d.Settling {
+					<li class="text-rw-warn font-medium">Some tiles did not come back.</li>
 				} else {
 					<li class="text-rw-warn font-medium">Adding did not finish.</li>
+				}
+				if d.LastCheck != "" {
+					<li class="text-rw-muted">{ d.LastCheck }</li>
 				}
 			</ul>
 			<div class="ml-auto flex items-center gap-2">
