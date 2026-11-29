@@ -218,6 +218,10 @@ func (o *Orchestrator) PlanMoveObserve(ctx context.Context, by *Principal, nodeI
 		if p.Cap, err = o.observeCap(ctx, p.SizeBytes); err != nil {
 			return p, err
 		}
+		// shown, never above the disk (the stored cap is the floor VictoriaMetrics needs)
+		if _, total, err := o.dataDiskOf(ctx, nodeID); err == nil && total > 0 {
+			p.Cap = min(p.Cap, total)
+		}
 	}
 	p.Need = p.SizeBytes + p.SizeBytes/10
 	p.Fits = uint64(p.Need) <= p.Free

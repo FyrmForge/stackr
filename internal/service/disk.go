@@ -633,11 +633,24 @@ func (o *Orchestrator) runDiskCheck(ctx context.Context, r *jobs.Run, p diskJob)
 	// after a quarantine queued before it has finished.
 	g := o.diskGuard(d.NodeID)
 	g.mu.Lock() // the watch cannot latch the row missing from an old read while this verifies
+	var he *hostdisk.Error
+	if d.State == disk.StateMissing && d.Kind == disk.KindXFS {
+		// a missing xfs disk is mounted again first (idempotent); no device
+		// on the node falls through to verify's "still not there"
+		if merr := o.diskLeaf.MountXFS(ctx, d.NodeID, d, d.MountPath); merr != nil && !(errors.As(merr, &he) && he.Code == hostdisk.CodeNoDevice) {
+			g.mu.Unlock()
+			if he != nil {
+				_, _ = fmt.Fprintf(r.Log, "%v\n", he)
+				return errs.Refusedf("%s", merr.Error())
+			}
+			return merr
+		}
+		he = nil
+	}
 	d, err = o.diskLeaf.Verify(ctx, d)
 	g.epoch.Store(time.Now().UnixNano())
 	g.hw.Store(o.diskReadHW(ctx, d).UnixNano())
 	g.mu.Unlock()
-	var he *hostdisk.Error
 	if errors.As(err, &he) && he.Code == hostdisk.CodeIO {
 		_, _ = fmt.Fprintf(r.Log, "%v\n", err)
 		return errs.Refusedf("The disk still gives I/O errors. Fix it, then check again.")

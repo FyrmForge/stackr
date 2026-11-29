@@ -63,6 +63,7 @@ type PanelDBView struct {
 	Reason        string // why not, when it is not
 	OnDisk        bool
 	Moving        bool // a move is queued or running, or the journal says one is unfinished
+	Stuck         bool // the journal shows a move that is not running and did not finish
 	DiskID        string
 	OldCopy       bool      // an old copy waits for Remove old copy
 	OldCopyOnDisk bool      // it is on the node disk (after a move back), else on the system disk
@@ -122,8 +123,8 @@ func (o *Orchestrator) moveLanded(p movePanelJob) bool {
 		return false
 	}
 	// the panel booting is the new one: its journal is at starting-new or gating
-	// of this move, or already at the end
-	trial := jr.Phase == paneldb.PhaseStartingNew || jr.Phase == paneldb.PhaseGating
+	// of this move, passed, or already at the end
+	trial := jr.Phase == paneldb.PhaseStartingNew || jr.Phase == paneldb.PhaseGating || jr.Phase == paneldb.PhasePassed
 	if p.Back {
 		return jr.Direction == paneldb.DirBack && (trial || jr.Phase == paneldb.PhaseNone)
 	}
@@ -147,8 +148,10 @@ func (o *Orchestrator) PanelDBState(ctx context.Context, nodeID string) (PanelDB
 	}
 	v.Applicable, v.DiskID = true, d.ID
 	v.OnDisk = j.Phase == paneldb.PhaseMoved || j.Moved
-	v.Moving = o.movePanelLive(ctx) || (j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
-		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack))
+	live := o.movePanelLive(ctx)
+	v.Stuck = !live && j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
+		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack)
+	v.Moving = live || v.Stuck
 	if j.OldCopy != "" && (j.Phase == paneldb.PhaseMoved || (j.Phase == paneldb.PhaseNone && j.Direction == paneldb.DirBack)) {
 		v.OldCopy = true
 		v.OldCopyOnDisk = j.Direction == paneldb.DirBack

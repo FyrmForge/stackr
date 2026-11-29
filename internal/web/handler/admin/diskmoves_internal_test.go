@@ -26,6 +26,9 @@ func TestDiskMovesFollowTheState(t *testing.T) {
 	if o.State != "On this disk" || o.Button != "Move back" || !o.Busy || o.Vals != `{"back":"1"}` {
 		t.Errorf("observe on disk: %+v", o)
 	}
+	if m = diskMoves("/n", false, false, service.PanelDBView{Applicable: true, Moving: true, Stuck: true}); m.Rows[1].State != "Move did not finish." {
+		t.Errorf("stuck: %+v", m.Rows[1])
+	}
 	if d.State != "On this disk" || d.Old != "Old copy, taken 26-11" || d.Remove != "/n/disk/move-paneldb/remove-old" || d.Busy {
 		t.Errorf("panel on disk: %+v", d)
 	}
