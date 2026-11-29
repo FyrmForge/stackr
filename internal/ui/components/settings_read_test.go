@@ -40,6 +40,19 @@ func TestSettingsFormReadModeRefusedAndReadOnly(t *testing.T) {
 	}
 }
 
+// A search hit marks the row at rest; a refused one opens, found or not.
+func TestSettingsFormFoundStaysClosed(t *testing.T) {
+	row := SettingRowView{Key: "workers", Label: "Job workers", Type: "int", Value: "4", Found: true}
+	html := render(t, SettingsForm(SettingsFormView{ID: "f", Action: "/a", Rows: []SettingRowView{row}}))
+	if !strings.Contains(html, `class="is-found"`) || !strings.Contains(html, "data-editor hidden") || strings.Contains(html, "<div data-editor>") || strings.Contains(html, `class="input" autofocus`) {
+		t.Errorf("a found row opened:\n%s", html)
+	}
+	row.Error = "a number"
+	if html := render(t, SettingsForm(SettingsFormView{ID: "f", Action: "/a", Rows: []SettingRowView{row}})); !strings.Contains(html, "<div data-editor>") {
+		t.Errorf("a found, refused row stays closed:\n%s", html)
+	}
+}
+
 // A control carries the stored value, so a form redrawn after a refused save
 // (refused values as defaults) still tells a held edit from the stored value.
 func TestSettingsFormReadModeStoredValue(t *testing.T) {
