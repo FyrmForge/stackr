@@ -700,11 +700,11 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		if err != nil {
 			return nil, err
 		}
-		return orch.holdNone(ctx, t, name, nets)
+		return orch.holdIngress(ctx, t, name, nets)
 	}
-	orch.domains.Unhold = func(ctx context.Context, tileID, name string) {
+	orch.domains.Unhold = func(ctx context.Context, tileID, name, net string) {
 		if t, err := orch.store.Tiles.Get(ctx, tileID); err == nil {
-			orch.unholdNone(ctx, t, name)
+			orch.unhold(ctx, t, name, net)
 		}
 	}
 	orch.tiles.Hold = orch.holdNone

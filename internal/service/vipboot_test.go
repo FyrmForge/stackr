@@ -1041,3 +1041,68 @@ func TestRebuildKeepsDropOfStoppedNoneContainer(t *testing.T) {
 		t.Fatalf("the drop outlived the container:\n%s", lastScript(r))
 	}
 }
+
+// A running replica's hold on its ingress address has its own entry: the
+// create-time hold stays tracked beside it, earlyLan hands over only that one,
+// the ingress one declares the drop alone (no lan lines), and Early(off) or an
+// unhold of the network releases it.
+func TestIngressHoldHasItsOwnEntry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "ing": {"", "10.7.0.0/24"}}
+	own, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	ip1, ip2 := own[0].IPv4, ing[0].IPv4
+	if ip1 == "" || ip2 == "" || len(r.orch.earlyIPs) != 2 {
+		t.Fatalf("own %q ingress %q entries %+v", ip1, ip2, r.orch.earlyIPs)
+	}
+	script := lastScript(r)
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "-s "+ip2+"/32") && !strings.HasSuffix(l, "-j DROP") {
+			t.Fatalf("a lan line from the ingress address: %q", l)
+		}
+	}
+	// OpenIngress ran before earlyLan(on): the hand-over takes only the create hold
+	r.fake.Details["c1"] = docker.Detail{Name: "api-1", Running: true, Networks: map[string]string{"n": ip1, "ing": ip2}}
+	must(t, r.orch.earlyLan(ctx, a, "c1", true))
+	if _, ok := r.orch.earlyIPs[earlyKey(ctlNode(t, r.orch).ID, "api-1@ing")]; !ok || len(r.orch.earlyIPs) != 2 {
+		t.Fatalf("entries after the hand-over: %+v", r.orch.earlyIPs)
+	}
+	for _, ip := range []string{ip1, ip2} {
+		if !strings.Contains(lastScript(r), "-s "+ip+"/32 -j DROP") {
+			t.Fatalf("no drop for %s:\n%s", ip, lastScript(r))
+		}
+	}
+	// Early(off) clears both
+	must(t, r.orch.earlyLan(ctx, a, "c1", false))
+	if len(r.orch.earlyIPs) != 0 || strings.Contains(lastScript(r), ip1+"/32") || strings.Contains(lastScript(r), ip2+"/32") {
+		t.Fatalf("off left entries %+v:\n%s", r.orch.earlyIPs, lastScript(r))
+	}
+	// unhold of the network releases the ingress hold alone
+	own, err = r.orch.holdNone(ctx, a, "api-2", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	ing, err = r.orch.holdIngress(ctx, a, "api-2", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	r.orch.unhold(ctx, a, "api-2", "ing")
+	if s := lastScript(r); strings.Contains(s, ing[0].IPv4+"/32") || !strings.Contains(s, own[0].IPv4+"/32") {
+		t.Fatalf("unhold:\n%s", s)
+	}
+	// a sweep clears an ingress hold whose address the running container no longer has
+	ing, err = r.orch.holdIngress(ctx, a, "api-2", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	r.fake.Details["api-2"] = docker.Detail{Name: "api-2", Running: true, Networks: map[string]string{"n": own[0].IPv4}}
+	for k, e := range r.orch.earlyIPs {
+		e.pre = e.pre.Add(-2 * holdTTL)
+		r.orch.earlyIPs[k] = e
+	}
+	r.orch.sweepEarly(ctx, ctlNode(t, r.orch).ID)
+	if s := lastScript(r); strings.Contains(s, ing[0].IPv4+"/32") || !strings.Contains(s, own[0].IPv4+"/32") {
+		t.Fatalf("sweep:\n%s", s)
+	}
+}

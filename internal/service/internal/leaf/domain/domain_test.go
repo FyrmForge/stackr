@@ -323,7 +323,12 @@ func holdRig(t *testing.T, pick []string) (*domain.Leaf, *dockerfake.Fake, strin
 		}
 		return []docker.NetAttach{{Name: nets[0].Name, IPv4: ip}}, nil
 	}
-	l.Unhold = func(_ context.Context, _, name string) { ev = append(ev, "unhold "+name) }
+	l.Unhold = func(_ context.Context, _, name, net string) {
+		if net != domain.Ingress(web) {
+			t.Errorf("unhold net = %q", net)
+		}
+		ev = append(ev, "unhold "+name)
+	}
 	return l, fake, web, &ev
 }
 
@@ -395,5 +400,36 @@ func TestIngressRepicksOnAddressInUse(t *testing.T) {
 	}
 	if strings.Join(*ev, "|") != "hold web-r1 10.0.0.250|unhold web-r1|hold web-r1 10.0.0.249" {
 		t.Fatalf("events = %v", *ev)
+	}
+}
+
+func TestCloseIngressReleasesReplicaHolds(t *testing.T) {
+	l, fake, web, ev := holdRig(t, []string{"10.0.0.250", "10.0.0.250"})
+	net := domain.Ingress(web)
+	d, err := l.Attach(ctx, web, domain.Spec{Host: "a.io", Port: 80}, false, []string{"web-r1"})
+	must(t, err)
+	fake.Details["stackr-proxy"] = docker.Detail{Name: "stackr-proxy"}
+	fake.Members = map[string][]string{net: {"stackr-proxy", "web-r1"}}
+	l.Unhold = func(_ context.Context, _, name, n string) {
+		var gone bool
+		for _, c := range fake.Calls() {
+			gone = gone || c.String() == "Disconnect("+net+", "+name+")"
+		}
+		if !gone {
+			t.Errorf("unhold %s before its disconnect", name)
+		}
+		*ev = append(*ev, "unhold "+name+" "+n)
+	}
+	*ev = nil
+	must(t, l.Detach(ctx, d))
+	if strings.Join(*ev, "|") != "unhold web-r1 "+net {
+		t.Fatalf("events = %v", *ev)
+	}
+	// Re-adding a domain picks and holds again.
+	fake.Details["web-r1"] = docker.Detail{Name: "web-r1", Networks: map[string]string{}}
+	_, err = l.Attach(ctx, web, domain.Spec{Host: "b.io", Port: 80}, false, []string{"web-r1"})
+	must(t, err)
+	if got := connects(fake); !strings.HasSuffix(got[len(got)-1], ", 10.0.0.250)") {
+		t.Fatalf("connects = %v", got)
 	}
 }

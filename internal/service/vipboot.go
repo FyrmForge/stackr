@@ -474,11 +474,19 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 	if !on {
 		// A hold made for this container (by name) goes with it.
 		keys := []string{key}
+		name := id
 		if d, err := o.docker.Inspect(ctx, id); err == nil {
 			keys = append(keys, earlyKey(node, d.Name))
+			name = d.Name
 		}
 		o.earlyMu.Lock()
 		defer o.earlyMu.Unlock()
+		// ... and so do the holds it made on networks it joined while running.
+		for k, ent := range o.earlyIPs {
+			if ent.net != "" && ent.node == node && (ent.id == id || ent.id == name) {
+				keys = append(keys, k)
+			}
+		}
 		for _, k := range keys {
 			if ent, ok := o.earlyIPs[k]; ok {
 				delete(o.earlyIPs, k)
@@ -548,6 +556,7 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 type earlyEnt struct {
 	node, id, tile, ip, all string
 	pre                     time.Time
+	net                     string // set for a hold of an address joined while running: the network
 }
 
 // earlyKey keys earlyIPs by node as well as container: a container id is
@@ -606,6 +615,12 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 				}
 				if none {
 					closed = tile.AddrsOf(d.Networks)
+				}
+				if ent.net != "" { // a hold of one joined address: the drop only, and not once it is left
+					lan = nil
+					if !slices.Contains(closed, ent.ip) {
+						closed = nil
+					}
 				}
 			}
 		}

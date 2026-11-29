@@ -41,6 +41,31 @@ type allower interface {
 // earlyLan for every tile on every node; picks also serialize (a docker list
 // each). Upgrade: a lock per node.
 func (o *Orchestrator) holdNone(ctx context.Context, t store.Tile, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
+	return o.hold(ctx, t, name, "", nets)
+}
+
+// holdIngress is the hold of the address a running replica takes on its
+// tile's ingress network (domain.Leaf.Hold). It has its own entry, keyed by
+// name and network, so the replica's create-time hold stays tracked and
+// earlyLan hands over only that one; it declares the drop and nothing else
+// (the lan lines belong to the container's own address).
+func (o *Orchestrator) holdIngress(ctx context.Context, t store.Tile, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
+	if len(nets) != 1 {
+		return nets, nil
+	}
+	return o.hold(ctx, t, name, nets[0].Name, nets)
+}
+
+// holdKey is the earlyIPs key of a hold: the container's name for its
+// create-time hold, name@net for one on a network joined while running.
+func holdKey(node, name, net string) string {
+	if net != "" {
+		name += "@" + net
+	}
+	return earlyKey(node, name)
+}
+
+func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
 	if t.HostNetwork || len(nets) == 0 {
 		return nets, nil
 	}
@@ -76,6 +101,9 @@ func (o *Orchestrator) holdNone(ctx context.Context, t store.Tile, name string, 
 	}
 	if !none {
 		return nets, nil
+	}
+	if net != "" {
+		lan = nil
 	}
 	o.earlyMu.Lock()
 	defer o.earlyMu.Unlock()
@@ -114,12 +142,17 @@ func (o *Orchestrator) holdNone(ctx context.Context, t store.Tile, name string, 
 	if err := a.Allow(ctx, env, lan, closed); err != nil {
 		return nil, err
 	}
-	o.earlyIPs[earlyKey(node, name)] = earlyEnt{node: node, id: name, tile: t.ID, ip: env, all: strings.Join(closed, ","), pre: time.Now()}
+	o.earlyIPs[holdKey(node, name, net)] = earlyEnt{node: node, id: name, tile: t.ID, ip: env, all: strings.Join(closed, ","), pre: time.Now(), net: net}
 	return out, nil
 }
 
 // unholdNone is tile.Leaf.Unhold: the container named name did not come up.
 func (o *Orchestrator) unholdNone(ctx context.Context, t store.Tile, name string) {
+	o.unhold(ctx, t, name, "")
+}
+
+// unhold takes away the hold of name on net ("" = the create-time hold).
+func (o *Orchestrator) unhold(ctx context.Context, t store.Tile, name, net string) {
 	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return
@@ -140,7 +173,7 @@ func (o *Orchestrator) unholdNone(ctx context.Context, t store.Tile, name string
 	}
 	o.earlyMu.Lock()
 	defer o.earlyMu.Unlock()
-	key := earlyKey(node, name)
+	key := holdKey(node, name, net)
 	if ent, ok := o.earlyIPs[key]; ok && !ent.pre.IsZero() {
 		delete(o.earlyIPs, key)
 		if err := a.Allow(ctx, ent.ip, nil, nil); err != nil {

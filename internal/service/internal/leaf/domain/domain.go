@@ -52,7 +52,7 @@ type Leaf struct {
 	// other tile gets nets back unchanged. Unhold takes a hold away when the
 	// connect it was for failed. Set by the orchestrator; nil = no firewall.
 	Hold   func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error)
-	Unhold func(ctx context.Context, tileID, name string)
+	Unhold func(ctx context.Context, tileID, name, net string)
 }
 
 // holdTries bounds the re-picks when Docker says the picked address is taken
@@ -289,7 +289,7 @@ func (l *Leaf) connectReplica(ctx context.Context, tileID, net, c string) error 
 			return err
 		}
 		if l.Unhold != nil {
-			l.Unhold(context.WithoutCancel(ctx), tileID, d.Name)
+			l.Unhold(context.WithoutCancel(ctx), tileID, d.Name, net)
 		}
 		if i >= holdTries || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
 			return err
@@ -384,8 +384,19 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 		return err
 	}
 	for _, c := range members {
+		// A replica's hold on its ingress address goes once it is off the
+		// network (never before: the address would be open while attached).
+		var name string
+		if l.Unhold != nil {
+			if d, err := l.docker.Inspect(ctx, c); err == nil && d.Name != l.proxy {
+				name = d.Name
+			}
+		}
 		if err := l.docker.Disconnect(ctx, net, c); err != nil {
 			return err
+		}
+		if name != "" {
+			l.Unhold(context.WithoutCancel(ctx), tileID, name, net)
 		}
 	}
 	return l.docker.RemoveNetwork(ctx, net)
