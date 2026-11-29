@@ -771,3 +771,41 @@ func domainSource(r DomainRow) string {
 	}
 	return "DNS set by hand."
 }
+
+// PortRow is one published host port: the mapping, the protocol and its
+// grant (nil = none read).
+type PortRow struct {
+	Map, Proto string
+	Grant      *access.Perm
+}
+
+// PortRows pairs each published "host:container[/udp]" line with its port
+// grant, and returns the other perms untouched.
+func PortRows(ports []string, perms []access.Perm) (rows []PortRow, rest []access.Perm) {
+	used := map[int]bool{}
+	for _, l := range ports {
+		m, proto := l, "tcp"
+		if a, p, ok := strings.Cut(l, "/"); ok {
+			m, proto = a, p
+		}
+		host, _, _ := strings.Cut(m, ":")
+		want := host
+		if proto == "udp" {
+			want += "/udp"
+		}
+		r := PortRow{Map: strings.Replace(m, ":", " to ", 1), Proto: proto}
+		for i, p := range perms {
+			if p.Kind == access.KindPort && p.Detail == want && !used[i] {
+				used[i], r.Grant = true, &perms[i]
+				break
+			}
+		}
+		rows = append(rows, r)
+	}
+	for i, p := range perms {
+		if !used[i] {
+			rest = append(rest, p)
+		}
+	}
+	return rows, rest
+}

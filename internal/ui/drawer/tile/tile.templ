@@ -240,10 +240,22 @@ templ LiveAccess(s StatusView) {
 					}
 				</li>
 			}
-			for _, p := range s.Ports {
-				<li>host port <span class="font-mono text-rw-text">{ p }</span> published directly</li>
+			{{ rows, rest := PortRows(s.Ports, s.Access) }}
+			for _, r := range rows {
+				<li class="flex flex-wrap items-center gap-2">
+					<span>host port</span>
+					<span class="font-mono text-rw-text">{ r.Map }</span>
+					<span class="text-xs">{ r.Proto }</span>
+					if r.Grant != nil {
+						if r.Grant.Waiting {
+							@c.Chip("waiting", "warn")
+						} else {
+							@c.Chip("approved", "success")
+						}
+					}
+				</li>
 			}
-			for _, p := range s.Access {
+			for _, p := range rest {
 				<li class="flex flex-wrap items-center gap-2">
 					<span class="text-rw-text">{ p.Label }</span>
 					if p.Detail != "" {
