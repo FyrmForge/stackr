@@ -37,3 +37,20 @@ test("include posts every match, ticks only when checked", () => {
   fire(wrapper);
   assert.deepEqual(sent, [["stop", "on"], ["backup", "on"]]);
 });
+
+test("Enter in an early step moves on and does not post", () => {
+  let clicked = 0;
+  const next = { click: () => clicked++ };
+  const step = { hidden: false, querySelector: (s: string) => (s === "[data-next]" ? next : null) };
+  const el = Object.assign(new Ctor(), { querySelectorAll: () => [{ hidden: true, querySelector: () => null }, step] });
+  const e = { target: { closest: () => el }, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
+  (el.onStepSubmit as (e: unknown) => void)(e);
+  assert.equal(clicked, 1);
+  assert.ok(e.defaultPrevented && e.stopped);
+  // the last step has no Next: its submit goes through
+  const last = { hidden: false, querySelector: () => null };
+  const el2 = Object.assign(new Ctor(), { querySelectorAll: () => [last] });
+  const e2 = { target: { closest: () => el2 }, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} };
+  (el2.onStepSubmit as (e: unknown) => void)(e2);
+  assert.equal(e2.defaultPrevented, false);
+});

@@ -1,5 +1,5 @@
 const changedCtl = (c) => {
-    if (c.getAttribute("aria-invalid") === "true")
+    if (c.getAttribute("aria-invalid") === "true" || c.form?.hasAttribute("data-refused"))
         return true;
     if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio"))
         return c.checked !== c.defaultChecked;
@@ -16,6 +16,7 @@ class SaveBar extends HTMLElement {
     waiting = null;
     xhr = null;
     drawer = null;
+    held = null;
     failed = false;
     forms() {
         return [...(this.drawer?.querySelectorAll("form[data-bar]") ?? [])];
@@ -90,6 +91,10 @@ class SaveBar extends HTMLElement {
         const d = e.detail;
         if (this.waiting && d?.elt === this.waiting)
             this.xhr = d.xhr ?? null;
+        else if (!this.waiting && d?.xhr && d.elt && this.drawer?.contains(d.elt)) {
+            const own = d.elt.closest("form");
+            this.held = { xhr: d.xhr, snaps: this.forms().filter((f) => f !== own && controls(f).some(changedCtl)).map((f) => this.snap(f)) };
+        }
     };
     onDone = (e) => {
         const d = e.detail;
@@ -107,7 +112,12 @@ class SaveBar extends HTMLElement {
             });
         }
     };
-    onSettle = () => {
+    onSettle = (e) => {
+        const h = this.held;
+        if (h && e?.detail?.xhr === h.xhr) {
+            this.held = null;
+            h.snaps.forEach((s) => this.restore(s));
+        }
         if (this.queue.length && !this.waiting)
             queueMicrotask(() => this.next());
         else
@@ -134,8 +144,11 @@ class SaveBar extends HTMLElement {
             .filter((f) => controls(f).some(changedCtl))
             .sort((a, b) => Number(a.hasAttribute("data-bar-last")) - Number(b.hasAttribute("data-bar-last")));
         const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
-        if (bad)
+        if (bad) {
+            for (let d = bad.closest("details"); d; d = d.parentElement?.closest("details") ?? null)
+                d.open = true;
             return void bad.reportValidity();
+        }
         this.queue = edited.map((f) => this.snap(f));
         this.next();
     }
@@ -143,8 +156,10 @@ class SaveBar extends HTMLElement {
         const el = e.target;
         if (el.closest("[data-bar-discard]")) {
             this.failed = false;
-            for (const f of this.forms())
+            for (const f of this.forms()) {
                 f.reset();
+                f.removeAttribute("data-refused");
+            }
             this.paint();
         }
         else if (el.closest("[data-bar-save]"))

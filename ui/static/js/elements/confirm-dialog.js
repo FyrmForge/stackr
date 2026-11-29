@@ -42,6 +42,14 @@ class ConfirmDialog extends HTMLElement {
         e.preventDefault();
         this.querySelector("[data-open]")?.click();
     };
+    onStepSubmit = (e) => {
+        const next = [...this.querySelectorAll("[data-step]")].find((s) => !s.hidden)?.querySelector("[data-next]");
+        if (!next || e.target.closest("confirm-dialog") !== this)
+            return;
+        e.preventDefault();
+        e.stopPropagation();
+        next.click();
+    };
     onConfig = (e) => {
         const sel = this.getAttribute("include");
         if (!sel || e.target !== this.parentElement)
@@ -70,6 +78,7 @@ class ConfirmDialog extends HTMLElement {
         this.form = this.closest("form");
         this.form?.addEventListener("submit", this.onSubmit);
         this.addEventListener("click", this.onClick);
+        this.addEventListener("submit", this.onStepSubmit, true);
         this.addEventListener("input", this.onInput);
         this.addEventListener("cancel", this.onEscape, true);
         this.querySelectorAll("button[data-open]").forEach((b) => (b.disabled = false));
@@ -82,6 +91,7 @@ class ConfirmDialog extends HTMLElement {
         this.parentElement?.removeEventListener("htmx:configRequest", this.onConfig);
         this.form?.removeEventListener("submit", this.onSubmit);
         this.removeEventListener("click", this.onClick);
+        this.removeEventListener("submit", this.onStepSubmit, true);
         this.removeEventListener("input", this.onInput);
         this.removeEventListener("cancel", this.onEscape, true);
     }

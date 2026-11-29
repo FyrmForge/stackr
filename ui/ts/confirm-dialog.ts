@@ -50,6 +50,16 @@ class ConfirmDialog extends HTMLElement {
     this.querySelector<HTMLElement>("[data-open]")?.click();
   };
 
+  // Enter in a guided dialog's early step submits through the hidden last
+  // step's button: it moves on instead, so no later screen is skipped.
+  private onStepSubmit = (e: Event): void => {
+    const next = [...this.querySelectorAll<HTMLElement>("[data-step]")].find((s) => !s.hidden)?.querySelector<HTMLElement>("[data-next]");
+    if (!next || (e.target as Element).closest("confirm-dialog") !== this) return;
+    e.preventDefault();
+    e.stopPropagation();
+    next.click();
+  };
+
   // include="sel": the wrapper's request also carries every field inside this
   // element matching sel, as a form would (ticks only when checked). htmx's own
   // "find sel" returns only the first match.
@@ -76,6 +86,7 @@ class ConfirmDialog extends HTMLElement {
     this.form = this.closest("form");
     this.form?.addEventListener("submit", this.onSubmit);
     this.addEventListener("click", this.onClick);
+    this.addEventListener("submit", this.onStepSubmit, true);
     this.addEventListener("input", this.onInput);
     this.addEventListener("cancel", this.onEscape, true);
     // rendered disabled so a click before this element upgrades is not lost
@@ -91,6 +102,7 @@ class ConfirmDialog extends HTMLElement {
     this.parentElement?.removeEventListener("htmx:configRequest", this.onConfig);
     this.form?.removeEventListener("submit", this.onSubmit);
     this.removeEventListener("click", this.onClick);
+    this.removeEventListener("submit", this.onStepSubmit, true);
     this.removeEventListener("input", this.onInput);
     this.removeEventListener("cancel", this.onEscape, true);
   }
