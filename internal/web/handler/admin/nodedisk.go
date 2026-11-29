@@ -95,6 +95,13 @@ func (h *handler) nodeDisk(c echo.Context, d service.NodeDetail, base string, li
 		if dk.Checking, err = h.jobActive(c, d.ID, "disk-check"); err != nil {
 			return dk, err
 		}
+		if !dk.Checking && p.LastCheckErr != "" {
+			at := p.LastCheckAt.Format("15:04")
+			if !sameDay(p.LastCheckAt, time.Now()) {
+				at = p.LastCheckAt.Format("02-01 15:04")
+			}
+			dk.LastCheck = "Last check at " + at + ": " + p.LastCheckErr
+		}
 	}
 	if p.State == "adding" && online {
 		adding, err := h.jobActive(c, d.ID, kindsAdd...)
@@ -473,4 +480,10 @@ func devLabel(id string) string {
 		return strings.TrimPrefix(id, "/dev/")
 	}
 	return id
+}
+
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.In(b.Location()).Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
 }

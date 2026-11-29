@@ -249,6 +249,7 @@ type NodeDisk struct {
 	Dialog              DiskDialog
 	Check               string // POST: check the disk
 	Checking            bool   // a check is running
+	LastCheck           string // "Last check at 10:02: ...": the newest check failed; "" = none
 	Erroring            bool   // reads fail with I/O errors; the panel latched it
 	Settling            bool   // a ready disk whose stopped tiles are not all back yet
 	AddFailed           bool   // adding, and no add job is running
@@ -1116,6 +1117,9 @@ templ diskStrip(d NodeDisk) {
 					<li class="text-rw-warn font-medium">Some tiles did not come back.</li>
 				} else {
 					<li class="text-rw-warn font-medium">Adding did not finish.</li>
+				}
+				if d.LastCheck != "" {
+					<li class="text-rw-muted">{ d.LastCheck }</li>
 				}
 			</ul>
 			<div class="ml-auto flex items-center gap-2">
