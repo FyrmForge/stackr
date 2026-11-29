@@ -23,6 +23,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
+	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
@@ -800,6 +801,16 @@ func (o *Orchestrator) PausedFor(ctx context.Context, t store.Tile) (volume stri
 	for _, j := range js {
 		var p backupJob
 		if j.Kind != string(kindBackup) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+			continue
+		}
+		// only a pause backup pauses; a scheduled run's mode is its schedule's
+		mode := p.Mode
+		if p.ScheduleID != "" {
+			if sc, err := o.backups.GetSchedule(ctx, p.ScheduleID); err == nil {
+				mode = sc.Mode
+			}
+		}
+		if mode == lbackup.Live || mode == lbackup.Stop {
 			continue
 		}
 		v, err := o.volumes.Get(ctx, p.VolumeID)

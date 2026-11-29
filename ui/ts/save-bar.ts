@@ -112,24 +112,36 @@ class SaveBar extends HTMLElement {
     else this.paint();
   };
 
+  // Enter in a bar form submits through the bar, so no other edit is lost
+  private onSubmit = (e: Event): void => {
+    const f = e.target as HTMLFormElement;
+    if (!f.matches?.("form[data-bar]") || f === this.waiting) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.save();
+  };
+
+  private save(): void {
+    const edited = this.forms().filter((f) => controls(f).some(changedCtl));
+    const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
+    if (bad) return void bad.reportValidity();
+    this.queue = edited.map((f) => this.snap(f));
+    this.next();
+  }
+
   private onClick = (e: Event): void => {
     const el = e.target as Element;
     if (el.closest("[data-bar-discard]")) {
       for (const f of this.forms()) f.reset(); // the drawer hears its reset event
       this.paint();
-    } else if (el.closest("[data-bar-save]")) {
-      const edited = this.forms().filter((f) => controls(f).some(changedCtl));
-      const bad = edited.flatMap(controls).find((c) => !c.checkValidity());
-      if (bad) return void bad.reportValidity();
-      this.queue = edited.map((f) => this.snap(f));
-      this.next();
-    }
+    } else if (el.closest("[data-bar-save]")) this.save();
   };
 
   connectedCallback(): void {
     this.drawer = this.parentElement;
     this.drawer?.addEventListener("input", this.paint);
     this.drawer?.addEventListener("change", this.paint);
+    this.drawer?.addEventListener("submit", this.onSubmit, true);
     document.addEventListener("htmx:beforeRequest", this.onBefore);
     document.addEventListener("htmx:afterRequest", this.onDone);
     document.addEventListener("htmx:afterSettle", this.onSettle);
@@ -141,6 +153,7 @@ class SaveBar extends HTMLElement {
   disconnectedCallback(): void {
     this.drawer?.removeEventListener("input", this.paint);
     this.drawer?.removeEventListener("change", this.paint);
+    this.drawer?.removeEventListener("submit", this.onSubmit, true);
     document.removeEventListener("htmx:beforeRequest", this.onBefore);
     document.removeEventListener("htmx:afterRequest", this.onDone);
     document.removeEventListener("htmx:afterSettle", this.onSettle);

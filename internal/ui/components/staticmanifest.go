@@ -18,7 +18,7 @@ var StaticManifest = map[string]string{
 	"js/elements/log-pane.js": "js/elements/log-pane.695cb2926c42.js",
 	"js/elements/metric-chart.js": "js/elements/metric-chart.f0ae4960333e.js",
 	"js/elements/password-toggle.js": "js/elements/password-toggle.cf296dcb046e.js",
-	"js/elements/save-bar.js": "js/elements/save-bar.edfbcabf8219.js",
+	"js/elements/save-bar.js": "js/elements/save-bar.ac88f6f6e5e1.js",
 	"js/elements/settings-find.js": "js/elements/settings-find.dcdfc09a00ac.js",
 	"js/elements/settings-read.js": "js/elements/settings-read.c40f2b1f672f.js",
 	"js/elements/side-drawer.js": "js/elements/side-drawer.57e358158cda.js",

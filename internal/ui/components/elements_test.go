@@ -23,7 +23,7 @@ var elements = map[string]int{
 	"password-toggle": 150,
 	"settings-find":   170, // opens nested details on a hit, redraws row heads after an in-row save
 	"settings-read":   200, // read mode: rows are facts behind a pencil, edits held (against the stored value) until Apply
-	"save-bar":        160, // the posts in turn: each answer redraws the drawer, so the next form is found and refilled
+	"save-bar":        170, // the posts in turn: each answer redraws the drawer, so the next form is found and refilled
 	"side-drawer":     245, // dirty state: edited forms, filters and auto-saves skipped, recomputed on a child swap, a refused save keeps its form edited, a discard resets
 	"tab-strip":       150,
 	"term-pane":       150,

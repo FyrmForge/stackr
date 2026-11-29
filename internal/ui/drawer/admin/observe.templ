@@ -24,7 +24,7 @@ type ObserveView struct {
 // unticked box in another panel is never read as off. The part rides in the
 // URL too, so the answer's note lands on this panel.
 templ observeForm(action, part string) {
-	<form id="bar-admin-observe-0" data-bar hx-post={ action + "?part=" + part } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
+	<form id={ "bar-observe-" + part } data-bar hx-post={ action + "?part=" + part } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
 		{ children... }
 	</form>
 }
