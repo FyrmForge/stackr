@@ -592,13 +592,13 @@ func TestAddDomainGateNeedsUserAndInherits(t *testing.T) {
 }
 
 // The Variables rows edit a value in place and add one; a credential-like
-// name shows hidden; Raw shows the text; refs lists names for the popup.
+// name is plain; Raw shows the text; refs lists names for the popup.
 func TestEnvRows(t *testing.T) {
 	s := webtest.New(t)
 	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"GREETING=hi\nAPI_TOKEN=abc123"}})
 	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"var.GREETING": {"hello"}, "var.API_TOKEN": {"abc123"}, "new_name": {"URL"}, "new_value": {"${{ tile.api.url }}"}})
 	b := rec.Body.String()
-	for _, w := range []string{`value="hello"`, `name="var.API_TOKEN" value="abc123"`, "••••••", `aria-label="Delete URL"`, "reference"} {
+	for _, w := range []string{`value="hello"`, `name="var.API_TOKEN" value="abc123"`, "Not secret.", `aria-label="Delete URL"`, "reference"} {
 		if rec.Code != 200 || !strings.Contains(b, w) {
 			t.Fatalf("rows save lacks %q (%d)\n%s", w, rec.Code, b)
 		}

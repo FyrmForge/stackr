@@ -237,7 +237,6 @@ type EnvView struct {
 type EnvRow struct {
 	Name, Value string
 	Ref         bool // the value holds a ${{ }} reference
-	Masked      bool // the name reads like a credential: the value shows hidden
 	Multi       bool // the value is on more than one line: shown, edited in the raw text
 }
 

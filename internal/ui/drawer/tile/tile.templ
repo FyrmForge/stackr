@@ -454,6 +454,9 @@ templ Env(v View, e EnvView) {
 			<span class="font-mono text-rw-muted">{ "${{ self.port }}" }</span>.
 			Type <span class="font-mono text-rw-muted">{ "${{" }</span> to pick one. They resolve at deploy time.
 		</p>
+		<p class="text-xs text-rw-faint mb-3" data-hint>
+			Not secret. For a secret, add a secret param and use <span class="font-mono text-rw-muted">{ "${{ params.<group>.<name> }}" }</span>.
+		</p>
 		switch {
 		case v.ReadOnly:
 			if len(e.Rows) == 0 {
@@ -524,16 +527,11 @@ templ Env(v View, e EnvView) {
 	</div>
 }
 
-// envValue is a variable as text: name, value (hidden when it reads like a
-// credential), a chip for a reference.
+// envValue is a variable as text: name, value, a chip for a reference.
 templ envValue(r EnvRow) {
 	<span class="text-rw-accentHi shrink-0">{ r.Name }</span>
 	<span class="text-rw-faint">=</span>
-	if r.Masked {
-		<span class="flex-1 text-rw-muted" aria-label="hidden value">••••••</span>
-	} else {
-		<span class="flex-1 break-all text-rw-text">{ r.Value }</span>
-	}
+	<span class="flex-1 break-all text-rw-text">{ r.Value }</span>
 	if r.Ref {
 		@c.Chip("reference", "accent")
 	}
@@ -550,14 +548,7 @@ templ envEdit(e EnvView, r EnvRow) {
 		</summary>
 		<div class="mt-2">
 			@c.RefHint(e.Refs) {
-				if r.Masked {
-					<password-toggle class="relative block">
-						<input type="password" name={ "var." + r.Name } value={ c.Kept(ctx, "var."+r.Name, r.Value) } aria-label={ "Value of " + r.Name } autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
-						<button type="button" data-toggle aria-pressed="false" class="absolute inset-y-0 right-0 px-3 text-xs text-rw-faint hover:text-rw-text">Show</button>
-					</password-toggle>
-				} else {
-					<input type="text" name={ "var." + r.Name } value={ c.Kept(ctx, "var."+r.Name, r.Value) } aria-label={ "Value of " + r.Name } autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
-				}
+				<input type="text" name={ "var." + r.Name } value={ c.Kept(ctx, "var."+r.Name, r.Value) } aria-label={ "Value of " + r.Name } autocomplete="off" spellcheck="false" class="input font-mono text-sm"/>
 			}
 		</div>
 	</details>

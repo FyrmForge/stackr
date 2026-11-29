@@ -146,7 +146,7 @@ func envView(blob string) ui.EnvView {
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		val := m[k]
 		ref := strings.Contains(val, "${{")
-		v.Rows = append(v.Rows, ui.EnvRow{Name: k, Value: val, Ref: ref, Masked: !ref && secretish(k), Multi: strings.Contains(val, "\n")})
+		v.Rows = append(v.Rows, ui.EnvRow{Name: k, Value: val, Ref: ref, Multi: strings.Contains(val, "\n")})
 		if strings.Contains(val, "\n") {
 			v.Kept = append(v.Kept, k)
 			continue
@@ -155,19 +155,6 @@ func envView(blob string) ui.EnvView {
 	}
 	v.Text = strings.Join(lines, "\n")
 	return v
-}
-
-// secretish says a variable's name reads like a credential: its row shows
-// the value hidden until asked. Display only, the tile's env has no secret
-// kind; a real secret is a param, referenced.
-func secretish(name string) bool {
-	n := strings.ToUpper(name)
-	for _, w := range []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "KEY"} {
-		if strings.Contains(n, w) {
-			return true
-		}
-	}
-	return false
 }
 
 // rowLines is the KEY=VALUE text of the rows form: every stored variable
