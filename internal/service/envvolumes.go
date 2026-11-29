@@ -146,19 +146,13 @@ func (o *Orchestrator) undeclare(ctx context.Context, v Volume, adopted bool) {
 }
 
 // UpdateTileNewVolumes is UpdateTile for a save that also asks for new env
-// volumes (the "+ New volume" mount): the edit is checked first, then each
-// volume is declared (a live one of that name is fine, an orphan is
-// re-adopted), then the tile is saved. A refused save takes back what it
+// volumes (the "+ New volume" mount): each volume is declared (a live one of
+// that name is fine, an orphan is re-adopted), then the tile is saved, its
+// own checks being the ones that decide. A refused save takes back what it
 // declared, so a retry meets the same state.
 func (o *Orchestrator) UpdateTileNewVolumes(ctx context.Context, id string, names []string, edit func(*Tile) error) (Tile, *Job, error) {
 	old, err := o.tiles.Get(ctx, id)
 	if err != nil {
-		return old, nil, err
-	}
-	cur := old
-	bad := []error{edit(&cur), refuseServerRefs(cur)}
-	v := cur
-	if err := errors.Join(errors.Join(bad...), tile.Validate(&v)); err != nil {
 		return old, nil, err
 	}
 	type made struct {
