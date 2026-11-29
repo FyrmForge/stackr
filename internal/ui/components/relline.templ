@@ -154,7 +154,7 @@ func relSegs(v ReleaseLineView) []relSeg {
 	if v.Age != "" || via != "" {
 		g := relSeg{Text: strings.TrimSpace(v.Age + via)}
 		if !v.At.IsZero() {
-			g.Title = v.At.UTC().Format("Jan 2 2006, 15:04 UTC")
+			g.Title = v.At.UTC().Format("2006-01-02, 15:04 UTC")
 		}
 		out = append(out, g)
 	}

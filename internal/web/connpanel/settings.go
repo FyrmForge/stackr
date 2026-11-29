@@ -173,7 +173,7 @@ func ago(t time.Time) string {
 	case d < 48*time.Hour:
 		return itoa(int(d.Hours())) + " h ago"
 	}
-	return t.Local().Format("Jan 2 15:04")
+	return t.Local().Format("02-01 15:04")
 }
 
 func itoa(n int) string {

@@ -606,7 +606,7 @@ templ trustSection(t TrustView) {
 			<dt class="text-rw-muted">Created</dt>
 			<dd class="text-rw-text">@c.When(t.Created)</dd>
 			<dt class="text-rw-muted">Expires</dt>
-			<dd class="text-rw-text">@c.Time(t.Expires, "Jan 2, 2006")</dd>
+			<dd class="text-rw-text">@c.Time(t.Expires, "2006-01-02")</dd>
 			<dt class="text-rw-muted">Rollover</dt>
 			<dd class="text-rw-text">
 				if t.RollingOver {

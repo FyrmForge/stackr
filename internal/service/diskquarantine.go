@@ -600,6 +600,16 @@ func (o *Orchestrator) latchErroring(ctx context.Context, d store.NodeDisk) {
 	o.flushLatch(ctx, d)
 }
 
+// erroringSince is when the latch was written; zero = not written (or unreadable).
+func (o *Orchestrator) erroringSince(ctx context.Context, diskID string) time.Time {
+	v, ok, err := o.store.Settings.Get(ctx, erroringKey(diskID))
+	if err != nil || !ok {
+		return time.Time{}
+	}
+	t, _ := time.Parse(time.RFC3339, v)
+	return t
+}
+
 func (o *Orchestrator) flushLatch(ctx context.Context, d store.NodeDisk) {
 	if !o.latchInMemory(d.ID) {
 		return
