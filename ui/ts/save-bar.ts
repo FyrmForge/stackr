@@ -31,6 +31,7 @@ class SaveBar extends HTMLElement {
   private waiting: HTMLFormElement | null = null; // the bar form whose post is out: only its answer moves the queue on
   private xhr: object | null = null;
   private drawer: Element | null = null; // its scope: the drawer panel or the page
+  private held: { xhr: object; snaps: Snap[] } | null = null; // other forms' edits while a non-save request redraws the drawer
   private failed = false; // a queued form could not be found again: the bar stays and says so
 
   private forms(): HTMLFormElement[] {
@@ -105,6 +106,11 @@ class SaveBar extends HTMLElement {
   private onBefore = (e: Event): void => {
     const d = (e as CustomEvent<{ elt?: Element; xhr?: object }>).detail;
     if (this.waiting && d?.elt === this.waiting) this.xhr = d.xhr ?? null;
+    else if (!this.waiting && d?.xhr && d.elt && this.drawer?.contains(d.elt)) {
+      // a Raw or Rows switch, a variable's x: it redraws the drawer, so the edits of the other forms are put back after
+      const own = d.elt.closest("form");
+      this.held = { xhr: d.xhr, snaps: this.forms().filter((f) => f !== own && controls(f).some(changedCtl)).map((f) => this.snap(f)) };
+    }
   };
 
   // the answer is matched by its xhr: its form is gone from the page by now
@@ -125,7 +131,12 @@ class SaveBar extends HTMLElement {
   };
 
   // each answer settles before the next form posts, so it is found redrawn
-  private onSettle = (): void => {
+  private onSettle = (e?: Event): void => {
+    const h = this.held;
+    if (h && (e as CustomEvent<{ xhr?: object }> | undefined)?.detail?.xhr === h.xhr) {
+      this.held = null;
+      h.snaps.forEach((s) => this.restore(s));
+    }
     if (this.queue.length && !this.waiting) queueMicrotask(() => this.next());
     else this.paint();
   };

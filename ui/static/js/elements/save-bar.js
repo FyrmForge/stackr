@@ -16,6 +16,7 @@ class SaveBar extends HTMLElement {
     waiting = null;
     xhr = null;
     drawer = null;
+    held = null;
     failed = false;
     forms() {
         return [...(this.drawer?.querySelectorAll("form[data-bar]") ?? [])];
@@ -90,6 +91,10 @@ class SaveBar extends HTMLElement {
         const d = e.detail;
         if (this.waiting && d?.elt === this.waiting)
             this.xhr = d.xhr ?? null;
+        else if (!this.waiting && d?.xhr && d.elt && this.drawer?.contains(d.elt)) {
+            const own = d.elt.closest("form");
+            this.held = { xhr: d.xhr, snaps: this.forms().filter((f) => f !== own && controls(f).some(changedCtl)).map((f) => this.snap(f)) };
+        }
     };
     onDone = (e) => {
         const d = e.detail;
@@ -107,7 +112,12 @@ class SaveBar extends HTMLElement {
             });
         }
     };
-    onSettle = () => {
+    onSettle = (e) => {
+        const h = this.held;
+        if (h && e?.detail?.xhr === h.xhr) {
+            this.held = null;
+            h.snaps.forEach((s) => this.restore(s));
+        }
         if (this.queue.length && !this.waiting)
             queueMicrotask(() => this.next());
         else

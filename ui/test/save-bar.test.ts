@@ -61,3 +61,15 @@ test("an unchanged refused form keeps the bar and is posted by Save", () => {
   plain.paint();
   assert.equal(plain.hidden, true);
 });
+
+test("another form's typed edit is back after a request elsewhere redraws", () => {
+  const a = input("typed", "stored");
+  const fa = form("a", [a]);
+  const fb = form("b", [input("x", "x")]);
+  const el = bar([fa, fb]);
+  const xhr = {};
+  handlers["htmx:beforeRequest"]({ detail: { elt: { closest: () => fb }, xhr } });
+  a.value = "stored"; // the redraw
+  handlers["htmx:afterSettle"]({ detail: { xhr } });
+  assert.equal(a.value, "typed");
+});
