@@ -695,6 +695,18 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		return err
 	}
+	orch.domains.Hold = func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
+		t, err := orch.store.Tiles.Get(ctx, tileID)
+		if err != nil {
+			return nil, err
+		}
+		return orch.holdNone(ctx, t, name, nets)
+	}
+	orch.domains.Unhold = func(ctx context.Context, tileID, name string) {
+		if t, err := orch.store.Tiles.Get(ctx, tileID); err == nil {
+			orch.unholdNone(ctx, t, name)
+		}
+	}
 	orch.tiles.Hold = orch.holdNone
 	orch.tiles.Unhold = orch.unholdNone
 	orch.tiles.Node = orch.envNode

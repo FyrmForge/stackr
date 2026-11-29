@@ -268,13 +268,17 @@ func (d *Client) Gateways(ctx context.Context, labels map[string]string) ([]stri
 	return out, nil
 }
 
-// Connect joins a container to a network with optional DNS aliases.
-// Already-connected is not an error: treating it as one made a reattach
+// Connect joins a container to a network with optional DNS aliases and, when
+// ipv4 is set, that address (the endpoint's IPAMConfig, as a created
+// container's pinned address is). Already-connected is not an error: treating it as one made a reattach
 // abandon the rest of its networks halfway through.
-func (d *Client) Connect(ctx context.Context, netName, containerID string, aliases []string) error {
+func (d *Client) Connect(ctx context.Context, netName, containerID string, aliases []string, ipv4 string) error {
 	var cfg *network.EndpointSettings
-	if len(aliases) > 0 {
+	if len(aliases) > 0 || ipv4 != "" {
 		cfg = &network.EndpointSettings{Aliases: aliases}
+		if ipv4 != "" {
+			cfg.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ipv4}
+		}
 	}
 	err := d.cli.NetworkConnect(ctx, netName, containerID, cfg)
 	if err != nil && (strings.Contains(err.Error(), "already exists") ||

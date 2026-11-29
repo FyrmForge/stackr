@@ -704,7 +704,7 @@ func (d *Docker) Gateways(ctx context.Context, labels map[string]string) ([]stri
 	return out, nil
 }
 
-func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []string) error {
+func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []string, ipv4 string) error {
 	if err := d.chaos.hit(ctx, "networks", "Connect"); err != nil {
 		return err
 	}
@@ -722,6 +722,9 @@ func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []stri
 		return nil
 	}
 	ip, err := d.assign(n)
+	if ipv4 != "" {
+		ip, err = ipv4, nil
+	}
 	if err != nil {
 		return err
 	}

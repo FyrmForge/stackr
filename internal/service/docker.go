@@ -46,7 +46,7 @@ type Docker interface {
 	RemoveNetwork(ctx context.Context, name string) error
 	ListNetworks(ctx context.Context, labels map[string]string) ([]string, error)
 	Gateways(ctx context.Context, labels map[string]string) ([]string, error)
-	Connect(ctx context.Context, network, containerID string, aliases []string) error
+	Connect(ctx context.Context, network, containerID string, aliases []string, ipv4 string) error
 	Disconnect(ctx context.Context, network, containerID string) error
 	NetworkMembers(ctx context.Context, network string) ([]string, error)
 	MemberAddr(ctx context.Context, network, containerID string) (ip, cidr string, err error)

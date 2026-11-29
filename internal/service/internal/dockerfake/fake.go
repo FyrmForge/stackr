@@ -355,8 +355,12 @@ func (f *Fake) RemoveNetwork(_ context.Context, name string) error {
 	return f.rec("RemoveNetwork", name)
 }
 
-func (f *Fake) Connect(_ context.Context, network, id string, aliases []string) error {
-	return f.rec("Connect", network, id, strings.Join(aliases, ","))
+func (f *Fake) Connect(_ context.Context, network, id string, aliases []string, ipv4 string) error {
+	args := []string{network, id, strings.Join(aliases, ",")}
+	if ipv4 != "" { // plain connects keep their recorded shape
+		args = append(args, ipv4)
+	}
+	return f.rec("Connect", args...)
 }
 
 func (f *Fake) Disconnect(_ context.Context, network, id string) error {
