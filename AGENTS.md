@@ -656,8 +656,8 @@ and `serverconfig_apply.go`.
   ref; a literal is refused at parse. An export drops a stored literal
   instead of writing it, and the stack export swaps a secret-looking env or
   build arg value for a `params` ref and warns to create the param.
-- Migrations: everything through 026 is applied on dev boxes and frozen;
-  the next one is 027.
+- Migrations: everything through 027 is applied on dev boxes and frozen;
+  the next one is 028.
 - Generated files stay generated: `go run ./cmd/stackrd --dump-openapi >
   docs/openapi.json` after a route change, `go tool templ generate` after a `.templ`.
 

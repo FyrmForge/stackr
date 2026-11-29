@@ -16,8 +16,8 @@ func TestFirewallMigrationKeepsOldTiles(t *testing.T) {
 		}
 		return string(b)
 	}
-	execAll(t, db, []stmt{{read("026_firewall.down.sql"), nil}})
-	execAll(t, db, []stmt{{read("026_firewall.up.sql"), nil}})
+	execAll(t, db, []stmt{{read("027_firewall.down.sql"), nil}})
+	execAll(t, db, []stmt{{read("027_firewall.up.sql"), nil}})
 	var got struct {
 		PublishedAllow string `db:"published_allow"`
 		Internet       string `db:"internet"`
