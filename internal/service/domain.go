@@ -121,6 +121,11 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err != nil {
 		return d, err
 	}
+	if len(ids) > 0 {
+		// The replicas joined the ingress network after they started: a tile
+		// with no internet has that address dropped now, not at the minute tick.
+		o.rerouteVIPs(ctx)
+	}
 	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
