@@ -126,22 +126,23 @@ func bootScript(ctx context.Context, state string, run runFn) (script string, wh
 	return worker.BootFallback(mesh.Supernet.String()), err
 }
 
-// The unit's TimeoutStartSec is 20: the saved rules get bootDeadline, and when
-// they do not land in time the fallback gets fallbackDeadline of its own, so
-// the unit never ends with nothing applied. -w 5 on every call waits for the
-// xtables lock (Docker, ufw or a slow shutdown may hold it) instead of failing.
+// The unit's TimeoutStartSec is 20. One boot was seen to burn all 20 s of CPU
+// with nothing applied; the cause of that spin is unknown (it was not lock
+// waiting: iptables without -w fails at once and with -w sleeps), so the
+// code only bounds it. The saved rules get bootDeadline; the tiny fail-closed
+// fallback is applied first and under a deadline of its own, so a spin or a
+// kill inside the big restore leaves the fallback in place instead of
+// nothing. -w 5 on every call waits for the xtables lock (Docker, ufw or a
+// slow shutdown may hold it) instead of failing.
 const (
 	bootDeadline     = 12 * time.Second
 	fallbackDeadline = 6 * time.Second
 )
 
-// applyBoot restores script and hooks STACKR-FWD into DOCKER-USER, which it
-// creates when Docker has not yet: Docker adopts an existing DOCKER-USER and
-// leaves its rules alone.
-func applyBoot(ctx context.Context, script string, run runFn) error {
-	if err := run(ctx, script, "iptables-restore", "-w", "5", "--noflush"); err != nil {
-		return err
-	}
+// hookBoot puts the jump to STACKR-FWD into DOCKER-USER, which it creates when
+// Docker has not yet: Docker adopts an existing DOCKER-USER and leaves its
+// rules alone.
+func hookBoot(ctx context.Context, run runFn) error {
 	_ = run(ctx, "", "iptables", "-w", "5", "-N", "DOCKER-USER") // exists when Docker ran first
 	if run(ctx, "", "iptables", "-w", "5", "-C", "DOCKER-USER", "-j", fwChain) == nil {
 		return nil
@@ -149,12 +150,22 @@ func applyBoot(ctx context.Context, script string, run runFn) error {
 	return run(ctx, "", "iptables", "-w", "5", "-I", "DOCKER-USER", "1", "-j", fwChain)
 }
 
+// applyBoot restores script and hooks STACKR-FWD into DOCKER-USER.
+func applyBoot(ctx context.Context, script string, run runFn) error {
+	if err := run(ctx, script, "iptables-restore", "-w", "5", "--noflush"); err != nil {
+		return err
+	}
+	return hookBoot(ctx, run)
+}
+
 // firewallBoot puts the filter chains in place and hooks them into
-// DOCKER-USER. The saved script goes in whole or, when it is missing or
-// broken, the fallback does; when the saved script cannot be applied within
-// bootDeadline (or at all) the fallback is applied under its own deadline.
-// The worker's first real apply declares STACKR-FWD again, which flushes the
-// fallback.
+// DOCKER-USER. When the saved script is usable, the fail-closed fallback goes
+// in and is hooked first and the saved script is restored over it (it
+// declares STACKR-FWD again, which flushes the fallback): a restore that
+// spins or is killed leaves the fallback. When the file is missing or broken
+// the fallback is all that goes in; one that cannot be applied within
+// bootDeadline is tried again under its own deadline. The worker's first real
+// apply also flushes the fallback.
 func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) error {
 	rctx, cancel := context.WithTimeout(ctx, bootDeadline)
 	defer cancel()
@@ -162,20 +173,37 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 	if script == "" && why == nil {
 		return nil
 	}
-	switch {
-	case errors.Is(why, os.ErrNotExist):
+	fallback := worker.BootFallback(mesh.Supernet.String())
+	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackDeadline)
+	defer fcancel()
+	if why == nil {
+		ferr := applyBoot(fctx, fallback, run)
+		if ferr != nil {
+			_, _ = fmt.Fprintln(out, "applying the fail-closed fallback failed:", ferr)
+		}
+		err := run(rctx, script, "iptables-restore", "-w", "5", "--noflush")
+		switch {
+		case err == nil && ferr == nil:
+			return nil
+		case err == nil: // the saved rules are in: only the jump may be missing
+			return hookBoot(rctx, run)
+		case ferr == nil:
+			return err // the fallback holds
+		}
+		_, _ = fmt.Fprintln(out, "applying the saved rules failed:", err)
+		return ferr
+	}
+	if errors.Is(why, os.ErrNotExist) {
 		_, _ = fmt.Fprintln(out, "state file", state, "is missing: closing published ports with the fail-closed fallback until stackr applies its own rules")
-	case why != nil:
+	} else {
 		_, _ = fmt.Fprintln(out, "saved rules not usable, closing published ports until stackr applies its own:", why)
 	}
-	err := applyBoot(rctx, script, run)
+	err := applyBoot(rctx, fallback, run)
 	if err == nil {
 		return nil
 	}
-	_, _ = fmt.Fprintln(out, "applying boot rules failed, applying the fail-closed fallback:", err)
-	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackDeadline)
-	defer fcancel()
-	return applyBoot(fctx, worker.BootFallback(mesh.Supernet.String()), run)
+	_, _ = fmt.Fprintln(out, "applying the fallback failed, trying again:", err)
+	return applyBoot(fctx, fallback, run)
 }
 
 // firewallBootCmd is `stackr-install firewall-boot --state <applied.json>`,

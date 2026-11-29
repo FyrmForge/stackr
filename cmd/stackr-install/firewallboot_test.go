@@ -49,14 +49,20 @@ func TestFirewallBootRestoresSaved(t *testing.T) {
 		cmds = append(cmds, c.cmd)
 	}
 	want := []string{
-		"iptables-restore -w 5 --test --noflush", "iptables-restore -w 5 --noflush",
+		"iptables-restore -w 5 --test --noflush",
+		"iptables-restore -w 5 --noflush", // the fallback, first
 		"iptables -w 5 -N DOCKER-USER", "iptables -w 5 -C DOCKER-USER -j STACKR-FWD", "iptables -w 5 -I DOCKER-USER 1 -j STACKR-FWD",
+		"iptables-restore -w 5 --noflush", // the saved rules over it
 	}
 	if strings.Join(cmds, "|") != strings.Join(want, "|") {
 		t.Fatalf("commands = %q", cmds)
 	}
-	if got := calls[1].stdin; !strings.Contains(got, "STACKR-PUB") || strings.Contains(got, "STACKR-VIP") {
-		t.Fatalf("restored script = %q, want the filter table only", got)
+	if got := calls[1].stdin; !strings.Contains(got, "--ctorigdst 10.208.0.0/12 -j DROP") {
+		t.Fatalf("first restore = %q, want the fallback", got)
+	}
+	// the saved section goes last: it redeclares STACKR-FWD, which flushes the fallback
+	if got := calls[5].stdin; !strings.Contains(got, "STACKR-PUB") || !strings.Contains(got, ":STACKR-FWD - [0:0]") || strings.Contains(got, "STACKR-VIP") {
+		t.Fatalf("last restore = %q, want the filter table only", got)
 	}
 }
 
@@ -100,29 +106,55 @@ func TestFirewallBootNoFilterTable(t *testing.T) {
 	}
 }
 
-// A saved script that cannot be applied (the lock never frees, the deadline
-// hits) ends in the fallback, applied under a context of its own.
-func TestFirewallBootDeadlineFallsBack(t *testing.T) {
+// A big restore that never lands (killed at its deadline, spinning) leaves
+// the fallback applied and hooked, because it went in first.
+func TestFirewallBootKilledRestoreKeepsFallback(t *testing.T) {
 	var calls []call
 	run := func(ctx context.Context, stdin, name string, args ...string) error {
 		c := call{stdin, name + " " + strings.Join(args, " ")}
 		calls = append(calls, c)
 		if c.cmd == "iptables-restore -w 5 --noflush" && strings.Contains(stdin, "STACKR-PUB") {
-			return context.DeadlineExceeded // the saved script never lands
+			return context.DeadlineExceeded
 		}
 		return nil
 	}
-	if err := firewallBoot(context.Background(), saveState(t, savedChains), run, &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
+	if err := firewallBoot(context.Background(), saveState(t, savedChains), run, &bytes.Buffer{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
 	}
-	var applied string
-	for _, c := range calls {
-		if c.cmd == "iptables-restore -w 5 --noflush" {
-			applied = c.stdin
+	var fallback, hooked, saved = -1, -1, -1
+	for i, c := range calls {
+		switch {
+		case c.cmd == "iptables-restore -w 5 --noflush" && strings.Contains(c.stdin, "--ctorigdst 10.208.0.0/12 -j DROP"):
+			fallback = i
+		case strings.HasPrefix(c.cmd, "iptables -w 5 -I DOCKER-USER") || strings.HasPrefix(c.cmd, "iptables -w 5 -C DOCKER-USER"):
+			hooked = i
+		case strings.Contains(c.stdin, "STACKR-PUB") && !strings.Contains(c.cmd, "--test"):
+			saved = i
 		}
 	}
-	if !strings.Contains(applied, "--ctorigdst 10.208.0.0/12 -j DROP") || !strings.Contains(calls[len(calls)-1].cmd, "DOCKER-USER") {
-		t.Fatalf("calls = %v, want the fallback applied last", calls)
+	if fallback < 0 || hooked < fallback || saved < hooked {
+		t.Fatalf("order fallback=%d hook=%d saved=%d in %v", fallback, hooked, saved, calls)
+	}
+}
+
+// A broken file whose fallback cannot be applied in time is tried again.
+func TestFirewallBootFallbackRetried(t *testing.T) {
+	var calls []call
+	n := 0
+	run := func(ctx context.Context, stdin, name string, args ...string) error {
+		calls = append(calls, call{stdin, name + " " + strings.Join(args, " ")})
+		if name == "iptables-restore" {
+			if n++; n == 1 {
+				return context.DeadlineExceeded
+			}
+		}
+		return nil
+	}
+	if err := firewallBoot(context.Background(), filepath.Join(t.TempDir(), "applied.json"), run, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("restores = %d, want 2", n)
 	}
 }
 
