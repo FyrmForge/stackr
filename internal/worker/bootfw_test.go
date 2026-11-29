@@ -66,3 +66,20 @@ func TestBootFallback(t *testing.T) {
 		}
 	}
 }
+
+// A damaged applied.json is rewritten, not refused: the boot unit would
+// otherwise fall back on every reboot.
+func TestSaveChainsRewritesDamagedState(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, StateFile), []byte(`{"chains":"*fil`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveChains(dir, "*filter\nCOMMIT\n"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, StateFile))
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil || st.Chains != "*filter\nCOMMIT\n" {
+		t.Fatalf("state = %s, %v", b, err)
+	}
+}

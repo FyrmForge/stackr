@@ -27,7 +27,10 @@ func SaveChains(stateDir, chains string) error {
 		err = json.Unmarshal(b, &st)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		if _, serr := os.Stat(path); serr != nil {
+			return err // unreadable, not damaged
+		}
+		st = State{} // damaged: the boot unit falls back on it every reboot until it is rewritten
 	}
 	st.Chains = chains
 	if b, err = json.Marshal(st); err != nil {

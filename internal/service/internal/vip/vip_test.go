@@ -121,6 +121,26 @@ func TestSaveAfterApply(t *testing.T) {
 	}
 }
 
+// The first rebuild after start saves even when the rules are the ones already
+// applied, so a damaged saved file heals without a rule change.
+func TestRebuildSavesUnchangedRules(t *testing.T) {
+	var saved int
+	tb := &Table{vips: map[string]Entry{}}
+	tb.Restore = func(context.Context, string) error { return nil }
+	tb.Exec = func(context.Context, ...string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Save = func(string) error { saved++; return nil }
+	all := map[string]Entry{"10.208.0.2": {Replicas: []string{"10.208.0.3"}}}
+	for range 2 {
+		if err := tb.Rebuild(context.Background(), all, Base{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if saved != 2 {
+		t.Fatalf("saved %d times, want 2", saved)
+	}
+}
+
 // A table with no Range renders no filter table, yet its apply (and the saved
 // state a worker replays) still flushes STACKR-FWD, so a boot fallback does
 // not outlive a running stackr.
