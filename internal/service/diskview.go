@@ -89,6 +89,11 @@ func (o *Orchestrator) NodeDiskPanel(ctx context.Context, nodeID string) (NodeDi
 	}
 	if v.State != disk.StateReady || v.Damaged != "" || v.Erroring || p.Settling {
 		p.LastCheckErr, p.LastCheckAt = o.lastCheckFailure(ctx, nodeID, p.MissingSince)
+		if p.LastCheckErr != "" && v.Erroring { // the newer of the latch and the failed check
+			if t := o.erroringSince(ctx, d.ID); t.After(p.LastCheckAt) {
+				p.LastCheckAt = t
+			}
+		}
 	}
 	fs, err := o.diskLeaf.Folders(ctx, d)
 	if err != nil {

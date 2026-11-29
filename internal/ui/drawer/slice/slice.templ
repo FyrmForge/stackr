@@ -301,7 +301,7 @@ templ accessRow(v View) {
 			}
 		</div>
 	} else {
-		<form hx-post={ v.Base + "/default-access" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+		<form id="bar-slice-slice-0" data-bar hx-post={ v.Base + "/default-access" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
 			@c.KeepOpen("access")
 			<div data-field data-changed?={ v.DefaultAccess == "read" }>
 				<label for="slice-default" class="label">
@@ -310,7 +310,6 @@ templ accessRow(v View) {
 				</label>
 				@accessSelect("slice-default", "access", v.DefaultAccess)
 			</div>
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -332,7 +331,7 @@ templ extRow(v View) {
 	} else if len(extChoices(*v.Ext)) == 0 {
 		<p class="text-sm text-rw-muted">The instance allows none yet.</p>
 	} else {
-		<form hx-post={ v.Base + "/extensions" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+		<form id="bar-slice-slice-1" data-bar hx-post={ v.Base + "/extensions" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
 			@c.KeepOpen("extensions")
 			<div data-field data-changed?={ len(v.Ext.Listed) > 0 }>
 				<fieldset class="space-y-1.5">
@@ -346,7 +345,6 @@ templ extRow(v View) {
 				</fieldset>
 				@c.FieldError("extensions", c.KeptErr(ctx, "extensions", ""))
 			</div>
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -367,7 +365,7 @@ templ urlRow(v View) {
 			}
 		</div>
 	} else {
-		<form hx-post={ v.Base + "/url" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+		<form id="bar-slice-slice-2" data-bar hx-post={ v.Base + "/url" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
 			@c.KeepOpen("url")
 			<div data-field data-changed?={ v.URL == "pooled" }>
 				<label for="slice-url" class="label">
@@ -379,7 +377,6 @@ templ urlRow(v View) {
 					<option value="pooled" selected?={ v.URL == "pooled" }>pooled</option>
 				</select>
 			</div>
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -420,10 +417,9 @@ templ nameRow(v View) {
 			<p class="text-xs text-rw-faint" data-hint>Only members and owners can rename it.</p>
 		</div>
 	} else {
-		<form novalidate hx-post={ v.Base + "/rename" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form id="bar-slice-slice-3" data-bar novalidate hx-post={ v.Base + "/rename" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			@c.KeepOpen("general")
 			@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name})
-			<button type="submit" class="btn btn-primary btn-sm">Rename</button>
 		</form>
 	}
 }
@@ -468,12 +464,11 @@ templ bucketRow(v View) {
 			<p class="text-xs text-rw-faint" data-hint>Only members and owners can change this.</p>
 		}
 	} else {
-		<form novalidate hx-post={ v.Base + "/bucket" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+		<form id="bar-slice-slice-4" data-bar novalidate hx-post={ v.Base + "/bucket" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
 			@c.KeepOpen("bucket")
 			@c.Field(c.FieldView{Name: "version_days", Key: "version_days", Label: "Keep old versions (days)", Type: "number", Min: "0", Value: strconv.Itoa(v.VersionDays), Help: "0 turns versioning off."})
 			@c.Field(c.FieldView{Name: "quota_gb", Key: "quota_gb", Label: "Size cap (GB)", Type: "number", Min: "0", Value: strconv.Itoa(v.QuotaGB), Help: "0 means no cap."})
 			@c.Field(c.FieldView{Name: "cors", Key: "cors", Label: "CORS origins", Value: v.CORS, Placeholder: "https://app.example.com", Help: "Separate with commas."})
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }
@@ -525,7 +520,7 @@ templ removeRow(v View) {
 			<p class="text-xs text-rw-faint" data-hint>Only members and owners can change this.</p>
 		</div>
 	} else {
-		<form hx-post={ v.Base + "/on-remove" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
+		<form id="bar-slice-slice-5" data-bar hx-post={ v.Base + "/on-remove" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-3">
 			@c.KeepOpen("remove")
 			<div data-field data-changed?={ v.OnRemove == "drop" }>
 				<label for="slice-on-remove-select" class="label">
@@ -537,7 +532,6 @@ templ removeRow(v View) {
 					<option value="drop" selected?={ v.OnRemove == "drop" }>drop</option>
 				</select>
 			</div>
-			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</form>
 	}
 }

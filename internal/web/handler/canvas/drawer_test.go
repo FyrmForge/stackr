@@ -182,6 +182,7 @@ func TestDrawerTabs(t *testing.T) {
 		strings.Contains(body, `hx-get="/acme/-/vars"`) {
 		t.Error("the org canvas's Settings and cards do not open their drawers, or an empty vars card is drawn")
 	}
+	stagingOf(t, s) // one env would open the stack's page as that env's
 	if body := get(t, s, "/acme/shop"); !strings.Contains(body, `hx-get="/acme/shop/-/drawer?tab=settings" hx-target="#drawer-body" hx-push-url="?drawer=stack%3A`) || !strings.Contains(body, `&amp;tab=settings"`) {
 		t.Error("the stack canvas's Settings does not open the stack drawer")
 	}
@@ -261,7 +262,7 @@ func TestCreateDialogs(t *testing.T) {
 		strings.Contains(body, "new-org") {
 		t.Error("the org canvas offers the wrong create buttons")
 	}
-	rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"blog"}})
+	rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"blog"}, "env": {"dev"}})
 	if rec.Header().Get("HX-Redirect") != "/acme/blog" {
 		t.Fatalf("create stack = %d %q %s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
 	}
@@ -270,7 +271,7 @@ func TestCreateDialogs(t *testing.T) {
 		t.Errorf("stacks = %d", len(sts))
 	}
 	if rec := s.Do(t, "POST", "/acme/-/new-stack", url.Values{
-		"name": {"blog"},
+		"name": {"blog"}, "env": {"dev"},
 	}); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `id="create-stack"`) {
 		t.Errorf("a taken name = %d %s", rec.Code, rec.Body)
 	}
@@ -456,5 +457,56 @@ func TestFreshLoadHiddenTabRedirects(t *testing.T) {
 	}
 	if rec := b.do(t, "GET", "/acme?drawer=org:"+b.org+"&tab=general", nil, false); rec.Code != 200 {
 		t.Errorf("shown tab = %d", rec.Code)
+	}
+}
+
+// The guided new-stack dialog: no config repo makes the first env, a bound
+// repo opens the stack's config section, a refusal leaves no stack behind.
+func TestCreateStackGuided(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	rec := s.Do(t, "GET", "/acme/-/new-stack?config=yes&step=2", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="repo"`) || !strings.Contains(rec.Body.String(), "A stack is one app") {
+		t.Fatalf("form = %d\n%s", rec.Code, rec.Body)
+	}
+	rec = s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"blog"}, "config": {"no"}, "env": {"production"}, "env_branch": {"main"}})
+	if rec.Header().Get("HX-Redirect") != "/acme/blog" {
+		t.Fatalf("create = %d %q %s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	st, _ := s.Orch.Stacks(ctx, s.Org)
+	var blog service.Stack
+	for _, x := range st {
+		if x.Slug == "blog" {
+			blog = x
+		}
+	}
+	if es, _ := s.Orch.Envs(ctx, blog.ID); len(es) != 1 || es[0].Slug != "production" || es[0].FromBranch != "main" {
+		t.Errorf("envs = %+v", es)
+	}
+	rec = s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"wiki"}, "config": {"yes"}, "repo": {"acme/infra"}, "branch": {"main"}})
+	if want := "/acme/wiki?drawer=stack:"; !strings.HasPrefix(rec.Header().Get("HX-Redirect"), want) || !strings.HasSuffix(rec.Header().Get("HX-Redirect"), "&tab=settings&open=config") {
+		t.Fatalf("bind = %d %q %s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	// a refused env leaves no stack behind, so the same dialog can be sent again
+	rec = s.Do(t, "POST", "/acme/-/new-stack", url.Values{"name": {"docs"}, "config": {"no"}, "env": {"!!!"}, "env_branch": {"main"}})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("bad env = %d %s", rec.Code, rec.Body)
+	}
+	for _, x := range func() []service.Stack { v, _ := s.Orch.Stacks(ctx, s.Org); return v }() {
+		if x.Slug == "docs" {
+			t.Error("a refused dialog left the stack")
+		}
+	}
+}
+
+func TestCreateStackNeedsItsFirstStep(t *testing.T) {
+	s := webtest.New(t)
+	for _, f := range []url.Values{{"name": {"bare"}}, {"name": {"bare"}, "config": {"yes"}}} {
+		if rec := s.Do(t, "POST", "/acme/-/new-stack", f); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%v = %d", f, rec.Code)
+		}
+	}
+	if sts, _ := s.Orch.Stacks(context.Background(), s.Org); len(sts) != 1 {
+		t.Errorf("stacks = %d, a bare one was made", len(sts))
 	}
 }

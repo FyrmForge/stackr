@@ -125,6 +125,11 @@ func TestOldCopyTimeAndLanded(t *testing.T) {
 	if !d.orch.movePanelLanded(back) || d.orch.movePanelLanded(in) {
 		t.Error("move-back at starting-new landed wrong")
 	}
+	// a passed gate is a landing, so the job reads done
+	movedJournal(t, d.orch, paneldb.Journal{Phase: paneldb.PhasePassed, Direction: paneldb.DirIn, MoveID: "m1"})
+	if !d.orch.movePanelLanded(in) || d.orch.movePanelLanded(back) {
+		t.Error("move-in at passed landed wrong")
+	}
 	// a rolled back move-in is not a landing
 	movedJournal(t, d.orch, paneldb.Journal{Phase: paneldb.PhaseNone})
 	if d.orch.movePanelLanded(in) {
@@ -243,5 +248,20 @@ func TestPlanMovePanelDBLatchedErroringDiskRefusesInNotBack(t *testing.T) {
 	}
 	if p, _ := r.orch.PlanMovePanelDB(ctx, adminP(), r.ctl(), true); strings.Contains(p.Refusal, "failing") {
 		t.Errorf("plan back: %q", p.Refusal)
+	}
+}
+
+// While the upgrade hold is set the job queue is paused, so no move job is
+// live; that is not a stuck move.
+func TestPanelDBNotStuckUnderUpgradeHold(t *testing.T) {
+	ctx := context.Background()
+	r := installedRig(t)
+	movedJournal(t, r.orch, paneldb.Journal{Phase: paneldb.PhaseGating, Direction: paneldb.DirIn, DiskID: r.row.ID, InstallID: "i"})
+	if v, err := r.orch.PanelDBState(ctx, r.ctl()); err != nil || !v.Stuck {
+		t.Fatalf("no hold: %+v %v", v, err)
+	}
+	r.orch.upgrading.Store(true)
+	if v, err := r.orch.PanelDBState(ctx, r.ctl()); err != nil || v.Stuck {
+		t.Errorf("hold: %+v %v", v, err)
 	}
 }

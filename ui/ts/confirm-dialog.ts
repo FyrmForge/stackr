@@ -50,10 +50,43 @@ class ConfirmDialog extends HTMLElement {
     this.querySelector<HTMLElement>("[data-open]")?.click();
   };
 
+  // Enter in a guided dialog's early step submits through the hidden last
+  // step's button: it moves on instead, so no later screen is skipped.
+  private onStepSubmit = (e: Event): void => {
+    const next = [...this.querySelectorAll<HTMLElement>("[data-step]")].find((s) => !s.hidden)?.querySelector<HTMLElement>("[data-next]");
+    if (!next || (e.target as Element).closest("confirm-dialog") !== this) return;
+    e.preventDefault();
+    e.stopPropagation();
+    next.click();
+  };
+
+  // include="sel": the wrapper's request also carries every field inside this
+  // element matching sel, as a form would (ticks only when checked). htmx's own
+  // "find sel" returns only the first match.
+  private onConfig = (e: Event): void => {
+    const sel = this.getAttribute("include");
+    if (!sel || e.target !== this.parentElement) return;
+    const params = (e as CustomEvent).detail.parameters as FormData;
+    const fields = new Set<Element>();
+    this.querySelectorAll(sel).forEach((m) => {
+      if (m instanceof HTMLElement && "elements" in m) [...(m as HTMLFormElement).elements].forEach((f) => fields.add(f));
+      else if (m.hasAttribute("name")) fields.add(m);
+      else m.querySelectorAll("[name]").forEach((f) => fields.add(f));
+    });
+    fields.forEach((f) => {
+      const i = f as HTMLInputElement;
+      if (!i.name || i.disabled || i.type === "file") return;
+      if ((i.type === "checkbox" || i.type === "radio") && !i.checked) return;
+      params.append(i.name, i.value);
+    });
+  };
+
   connectedCallback(): void {
+    this.parentElement?.addEventListener("htmx:configRequest", this.onConfig);
     this.form = this.closest("form");
     this.form?.addEventListener("submit", this.onSubmit);
     this.addEventListener("click", this.onClick);
+    this.addEventListener("submit", this.onStepSubmit, true);
     this.addEventListener("input", this.onInput);
     this.addEventListener("cancel", this.onEscape, true);
     // rendered disabled so a click before this element upgrades is not lost
@@ -66,8 +99,10 @@ class ConfirmDialog extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.parentElement?.removeEventListener("htmx:configRequest", this.onConfig);
     this.form?.removeEventListener("submit", this.onSubmit);
     this.removeEventListener("click", this.onClick);
+    this.removeEventListener("submit", this.onStepSubmit, true);
     this.removeEventListener("input", this.onInput);
     this.removeEventListener("cancel", this.onEscape, true);
   }

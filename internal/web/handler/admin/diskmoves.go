@@ -43,6 +43,9 @@ func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.Dis
 	if pv.OnDisk {
 		db.State, db.Button, db.Vals = "On this disk", "Move back", `{"back":"1"}`
 	}
+	if pv.Stuck {
+		db.State, db.Button = "Move did not finish.", "" // the owner reruns the installer
+	}
 	if pv.OldCopy {
 		db.Old, db.Remove = "Old copy", base+"/disk/move-paneldb/remove-old"
 		if !pv.OldCopyAt.IsZero() {

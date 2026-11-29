@@ -111,6 +111,11 @@ func accBody(key string, open bool, body templ.Component) templ.Component {
 			}
 		}
 		html := buf.String()
+		if here { // the bar counts the redrawn form as still to save: its values are the typed ones
+			if _, f, ok := postForm(html, postedOf(ctx), false); ok && f >= 0 {
+				html = html[:f+len("<form")] + " data-refused" + html[f+len("<form"):]
+			}
+		}
 		var words templ.Component
 		top := false
 		if here && !r.used {
@@ -246,15 +251,22 @@ func (a *Acted) posted(html string) (at int, ok bool) {
 // after the posting <form>, so it sits by its button; len(html) when the
 // control is not a form.
 func postAt(html, path string, below bool) (at int, ok bool) {
+	at, _, ok = postForm(html, path, below)
+	return at, ok
+}
+
+// postForm is postAt that also says where the posting <form> starts (-1 when
+// the control is not a form).
+func postForm(html, path string, below bool) (at, formAt int, ok bool) {
 	if path == "" {
-		return 0, false
+		return 0, -1, false
 	}
 	attr := `hx-post="` + templ.EscapeString(path)
 	anyQuery := !strings.Contains(path, "?")
 	for off := 0; ; {
 		i := strings.Index(html[off:], attr)
 		if i < 0 {
-			return len(html), ok
+			return len(html), -1, ok
 		}
 		i += off
 		off = i + len(attr)
@@ -269,7 +281,7 @@ func postAt(html, path string, below bool) (at int, ok bool) {
 		lt := strings.LastIndex(html[:i], "<")
 		end := strings.Index(rest, "</form>")
 		if lt >= 0 && strings.HasPrefix(html[lt:], "<form") && end >= 0 {
-			return outside(html, off+end+len("</form>")), true
+			return outside(html, off+end+len("</form>")), lt, true
 		}
 	}
 }

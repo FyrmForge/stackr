@@ -133,6 +133,10 @@ func TestSummary(t *testing.T) {
 	if s := (&planfile.Plan{}).Summary(add); s != "no changes" {
 		t.Errorf("empty summary = %q", s)
 	}
+	rebind := planfile.Plan{Changes: []planfile.Change{{Kind: "rebind", Tile: "web", Field: "repo"}, {Kind: "rebind", Tile: "web", Field: "branch"}, {Kind: "rebind", Tile: "web", Field: "connector"}}}
+	if s := rebind.Summary(add); s != "1 to change" {
+		t.Errorf("one rebind = %q", s)
+	}
 	one := planfile.Plan{Changes: []planfile.Change{{Kind: "route-delete", Key: "route:x", Optional: true}}}
 	if s := one.Summary(add); s != "1 removal to review" {
 		t.Errorf("summary = %q", s)

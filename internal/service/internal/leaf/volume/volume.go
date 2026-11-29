@@ -2,11 +2,14 @@
 // scoped (env, or the scope of the operated instance that owns it) and is
 // never removed by a deploy, rollback, promote or tile delete. It is orphaned
 // (row and data stay) when its entry leaves the stack file or its instance
-// goes; declaring the same slug again re-adopts it. Only an explicit Delete
-// removes data.
+// goes; declaring the same slug again, or Restore, takes it back. A delete
+// from the panel, API or CLI removes row and data at once; an orphan's data
+// goes with the orphan job after the retention window.
 package volume
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -53,6 +56,11 @@ type Leaf struct {
 	// ghosts remembers what the last route decision found per node and name,
 	// so a drawer can say "two copies" without asking Docker (see GhostSeen).
 	ghosts *sync.Map
+
+	// orphanMu orders the orphan job's data removal against anything that
+	// takes an orphan back (Restore, a re-declare); a pointer, so InTx copies share it.
+	// ponytail: one lock for all volumes; the hold is one data removal, per-volume keys if that ever queues.
+	orphanMu *sync.Mutex
 }
 
 // WithNode sets how the leaf finds the node a scope's volumes live on.
@@ -96,7 +104,7 @@ func (l *Leaf) orController(ctx context.Context) (context.Context, error) {
 }
 
 func New(volumes store.VolumeStore, d Docker) *Leaf {
-	return &Leaf{volumes: volumes, docker: d, ghosts: new(sync.Map)}
+	return &Leaf{volumes: volumes, docker: d, ghosts: new(sync.Map), orphanMu: new(sync.Mutex)}
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.Volume, error) {
@@ -171,7 +179,9 @@ func (l *Leaf) Declare(
 		return v, false, err
 	}
 	adopted = v.OrphanedAt != nil
-	v.OrphanedAt, v.InstanceID = nil, instanceID
+	v.OrphanedAt, v.InstanceID, v.FromInstance = nil, instanceID, false
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
 	return v, adopted, l.volumes.Update(ctx, v)
 }
 
@@ -185,6 +195,18 @@ func (l *Leaf) Ensure(ctx context.Context, v store.Volume) (string, error) {
 	return v.Name, l.EnsureNamed(ctx, node, v.Name, map[string]string{"stackr.volume": v.ID})
 }
 
+// OldCopy is whether an orphaned volume is a disk move's old copy, held until
+// the deploy proves the new one, or released to the orphan job after it. A
+// move names the row after the moved volume plus its own id's first 8
+// characters (and holds it at year 9999), a mark no stack-file removal
+// carries. No column: the name rule is the record.
+func OldCopy(v store.Volume) bool {
+	if v.OrphanedAt == nil {
+		return false
+	}
+	return v.OrphanedAt.Year() >= 9999 || (len(v.ID) >= 8 && strings.HasSuffix(v.Slug, "-"+v.ID[:8]))
+}
+
 // Orphan flags the volume; row and data stay. Idempotent: the first
 // timestamp is the one retention counts from.
 func (l *Leaf) Orphan(ctx context.Context, v store.Volume) (store.Volume, error) {
@@ -193,6 +215,7 @@ func (l *Leaf) Orphan(ctx context.Context, v store.Volume) (store.Volume, error)
 	}
 	now := time.Now().UTC()
 	v.OrphanedAt = &now
+	v.FromInstance = v.FromInstance || v.InstanceID != nil
 	return v, l.volumes.Update(ctx, v)
 }
 
@@ -266,16 +289,36 @@ func (l *Leaf) Delete(ctx context.Context, v store.Volume, mountedBy []string) e
 	return l.volumes.Delete(ctx, v.ID)
 }
 
-// Retire is the user's delete: the volume leaves its scope as an orphan, its
-// data kept for the retention window and backed up once before the orphan job
-// removes it (flow/backup Orphans), so its runs stay restorable. mountedBy
-// are the tiles whose volumes lines still name it.
-func (l *Leaf) Retire(ctx context.Context, v store.Volume, mountedBy []string) error {
-	if err := detached(mountedBy); err != nil {
-		return err
+// DeleteOrphan is Delete for the orphan job. Under the lock a Restore takes,
+// it re-reads the row and only goes on while it is still orphaned since
+// v.OrphanedAt (a Restore that landed meanwhile keeps the volume: false).
+// The data goes before the row: a failed removal leaves the row, its
+// schedules and its backup history as they were, for the next run.
+func (l *Leaf) DeleteOrphan(ctx context.Context, v store.Volume) (bool, error) {
+	if v.OrphanedAt == nil {
+		return false, nil
 	}
-	_, err := l.Orphan(ctx, v)
-	return err
+	ctx, node, err := l.at(ctx, v)
+	if err != nil {
+		return false, err
+	}
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
+	cur, err := l.volumes.Get(ctx, v.ID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cur.OrphanedAt == nil || !cur.OrphanedAt.Truncate(time.Second).Equal(v.OrphanedAt.Truncate(time.Second)) {
+		return false, nil
+	}
+	if err := l.RemoveNamed(ctx, node, v.Name); err != nil {
+		return true, err
+	}
+	ok, err := l.volumes.DeleteIfOrphaned(ctx, v.ID, *v.OrphanedAt)
+	return ok, err
 }
 
 // DeleteRow is Delete for a volume whose node is gone: the row only. The
@@ -286,6 +329,10 @@ func (l *Leaf) DeleteRow(ctx context.Context, v store.Volume, mountedBy []string
 	}
 	return l.volumes.Delete(ctx, v.ID)
 }
+
+// CheckDetached is the refusal a delete gets while tiles still mount the
+// volume; the service asks it before it queues anything.
+func CheckDetached(mountedBy []string) error { return detached(mountedBy) }
 
 func detached(mountedBy []string) error {
 	if len(mountedBy) > 0 {
@@ -457,6 +504,28 @@ func (l *Leaf) Untar(ctx context.Context, v store.Volume, src io.Reader) error {
 		return err
 	}
 	return l.docker.UntarVolume(ctx, v.Name, src)
+}
+
+// Wipe empties the volume and keeps it: its row, mounts, cap and Docker
+// object stay. Same container, node and disk folder as Untar.
+// ponytail: an empty archive through the restore container; a WipeVolume on the Docker interface if busybox tar ever refuses it
+func (l *Leaf) Wipe(ctx context.Context, v store.Volume) error {
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	_, _ = zw.Write(make([]byte, 1024)) // the two zero blocks that end a tar
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	return l.Untar(ctx, v, &b)
+}
+
+// Restore takes an orphan back: it is live again with its data. Re-declaring
+// the same slug does the same.
+func (l *Leaf) Restore(ctx context.Context, v store.Volume) (store.Volume, error) {
+	v.OrphanedAt = nil
+	l.orphanMu.Lock()
+	defer l.orphanMu.Unlock()
+	return v, l.volumes.Update(ctx, v)
 }
 
 // ensureOnDisk is at, plus EnsureNamed when the node has a disk row (or the

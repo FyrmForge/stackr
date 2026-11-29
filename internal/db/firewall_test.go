@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 026 adds two text columns: tiles that exist read ” in both, and the down
+// 027 adds two text columns: tiles that exist read ” in both, and the down
 // migration takes the columns away again.
 func TestFirewallMigrationKeepsOldTiles(t *testing.T) {
 	db := sliceWorld(t)
@@ -26,7 +26,7 @@ func TestFirewallMigrationKeepsOldTiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.PublishedAllow != "" || got.Internet != "" {
-		t.Errorf("old tile after 026 = %+v", got)
+		t.Errorf("old tile after 027 = %+v", got)
 	}
 	execAll(t, db, []stmt{{`UPDATE tiles SET published_allow = '10.0.0.1' || char(10) || '10.0.0.0/8', internet = 'none' WHERE id = 'api'`, nil}})
 }

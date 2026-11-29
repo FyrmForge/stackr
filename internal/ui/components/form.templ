@@ -258,3 +258,14 @@ func scopeLabel(scope string) string {
 	}
 	return scope
 }
+
+// AddFold is a create form behind its "+ Add X" button: closed at rest,
+// open again when the form it holds was refused (the typed values show).
+templ AddFold(label string) {
+	<details class="group/add" open?={ RefusedHere(ctx) != nil }>
+		<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none group-open/add:hidden"><span class="text-rw-accentHi">+</span> { label }</summary>
+		<div class="mt-3">
+			{ children... }
+		</div>
+	</details>
+}

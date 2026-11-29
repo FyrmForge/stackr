@@ -38,6 +38,11 @@ type CardView struct {
 	Sync  string // env sync review: new | edited | removed; "" = none
 	Ghost bool   // a tile the sync would add: dashed, no drawer, nothing running
 
+	NoBackup   bool      // a volume with no schedule: the strip says so
+	CapMB      int64     // a volume's size cap in MB; 0 = none
+	LastBackup time.Time // a volume's newest finished backup; zero = none
+	Faded    bool // a removed volume: drawn faded
+
 	Footer FooterView
 	Subs   []SubView // attached volumes, replicas 2 to 4
 }
@@ -74,7 +79,7 @@ type FooterView struct {
 	Up, Want                 int       // replica roll-up, drawn when Want > 1
 	LastRun                  string    // cron/function: "ok · ", "never run", "running · since ", LastAt follows
 	LastAt                   time.Time // the last run's start; zero = none
-	LastFmt                  string    // LastAt's layout: "15:04" while running, else "Jan 2 15:04"
+	LastFmt                  string    // LastAt's layout: "15:04" while running, else "02-01 15:04"
 	NextRun                  time.Time // cron: the next tick; zero = paused
 	Trigger                  string    // function: "manual" / "on deploy", where a cron's next run goes
 	Domain                   string    // exposure: the first domain
@@ -96,6 +101,8 @@ type SubView struct {
 	Status string // replica state: the dot
 	Drawer string
 	Tab    string
+
+	NoBackup bool // a volume with no schedule
 }
 
 // Lane is one traffic direction at the last sample (the Traffic verb's
@@ -250,6 +257,8 @@ func word(status, waiting string) (tone, text string) {
 			return "warn", "Waiting for a value"
 		}
 		return "warn", "Waiting for " + waiting
+	case "paused":
+		return "warn", "Paused"
 	case "building":
 		return "warn", "Building"
 	case "queued":
@@ -382,4 +391,22 @@ func domains(n int) string {
 
 func itoa(n int) string {
 	return strconv.Itoa(n)
+}
+
+// VolFacts is a volume card's second line: its last backup and its cap.
+func VolFacts(v CardView) string {
+	cap := "no cap"
+	switch {
+	case v.CapMB > 0 && v.CapMB%1024 == 0:
+		cap = itoa(int(v.CapMB/1024)) + " GB cap"
+	case v.CapMB > 0:
+		cap = itoa(int(v.CapMB)) + " MB cap"
+	}
+	switch {
+	case v.NoBackup:
+		return "No backup · " + cap
+	case v.LastBackup.IsZero():
+		return "Not backed up yet · " + cap
+	}
+	return "Backup " + v.LastBackup.Format("02-01") + " · " + cap
 }

@@ -124,7 +124,7 @@ templ LogHistoryMore(v LogHistoryView) {
 }
 
 templ logRowCells(v LogHistoryView, l LogHistoryLine) {
-	<span class="shrink-0 w-[16ch] text-rw-faint">@Time(l.Time, "Jan 2, 15:04:05")</span>
+	<span class="shrink-0 w-[16ch] text-rw-faint">@Time(l.Time, "02-01 15:04:05")</span>
 	if len(v.Tiles) > 0 {
 		<span class="shrink-0 w-[14ch] truncate text-rw-muted" title={ l.Tile }>{ l.Tile }</span>
 	}

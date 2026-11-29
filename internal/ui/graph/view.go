@@ -58,11 +58,11 @@ type SyncBar struct {
 	Deploy         *c.ConfirmView
 }
 
-// Create opens a create dialog in the drawer, or with Nav goes to URL (the
-// setup wizard is a page).
+// Create opens a create dialog in the drawer, or with Modal as a modal
+// beside the button, or with Nav goes to URL (the setup wizard is a page).
 type Create struct {
 	Label, URL string
-	Nav        bool
+	Nav, Modal bool
 }
 
 // Show is what the server draws; each off flag is a "=0" query param,
@@ -97,6 +97,7 @@ type Node struct {
 	Drawer         string // drawer GET, with ?drawer=&tab=; "" = none
 	Push           string // the URL the drawer pushes: ?drawer=<id>&tab=<tab>
 	Subs           []Sub
+	Facts          string          // what Card draws beyond the generic fields (a volume's no-backup flag), so the stream redraws when it moves
 	Card           templ.Component // replaces the generic face and sub-tiles (env kinds)
 	Footer         templ.Component // replaces the generic footer; the stream sends it too
 }

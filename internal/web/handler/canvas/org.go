@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v4"
 
@@ -19,6 +21,7 @@ import (
 	orgui "github.com/FyrmForge/stackr/internal/ui/drawer/org"
 	placementui "github.com/FyrmForge/stackr/internal/ui/placement"
 	"github.com/FyrmForge/stackr/internal/web/connpanel"
+	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
 // panelURL is path on the panel's public address (comp.PanelURL with the
@@ -256,6 +259,9 @@ func (h *handler) orgDests(c echo.Context, cd card, base string) (comp.DestsView
 	return v, nil
 }
 
+// probeKey names the share just added: its row runs Test on load.
+const probeKey = "probe-share"
+
 // orgShares is the org's network shares; an owner adds and removes them.
 func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesView, error) {
 	ss, err := h.orch.Shares(c.Request().Context(), cd.s.Org.ID)
@@ -277,6 +283,8 @@ func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesV
 			Password: s.PasswordRef,
 		}
 		if owner {
+			row.Test = base + "/shares/" + s.ID + "/test"
+			row.Probe = c.Get(probeKey) == s.Slug
 			row.Delete = comp.ConfirmView{
 				Button:  "Remove",
 				Title:   "Remove share \"" + s.Slug + "\"?",
@@ -391,6 +399,34 @@ func (h *handler) orgAction(tab string, do func(echo.Context, *service.Org) (str
 	}
 }
 
+// shareTest answers the Test button of a share row with the line that
+// replaces the row's slot. A refusal is the line too, not the drawer's banner.
+func (h *handler) shareTest(c echo.Context) error {
+	cd, _ := h.cardOf(c, "org")
+	ctx := c.Request().Context()
+	ref := c.Param("share")
+	slug := ref
+	if ss, err := h.orch.Shares(ctx, cd.s.Org.ID); err == nil {
+		for _, s := range ss {
+			if s.ID == ref {
+				slug = s.Slug
+			}
+		}
+	}
+	v := orgui.ShareTestView{Slug: slug}
+	r, err := h.orch.TestShare(ctx, middleware.Principal(c), cd.s.Org.ID, ref)
+	if err != nil {
+		msg, ok := render.Refused(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		v.Msg = msg
+	} else {
+		v.OK, v.Msg, v.Raw = r.OK, r.Message, r.Raw
+	}
+	return respond.HTML(c, http.StatusOK, orgui.ShareTestLine(v))
+}
+
 func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 	o := "/:org/-/drawer"
 	site.GET(o, h.drawerRoute("org"), a.Require("org.read"))
@@ -464,19 +500,18 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 	shr := a.Require("share.write")
 	site.POST(o+"/shares", h.orgAction("storage/shares", func(c echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
-		s, err := h.orch.CreateShare(c.Request().Context(), og.ID, service.ShareSpec{
-			Slug:        f("slug"),
-			Kind:        f("kind"),
-			Source:      f("source"),
-			Options:     f("options"),
-			User:        f("user"),
-			PasswordRef: f("password"),
-		})
+		spec := service.ShareSpec{Slug: f("slug"), Kind: f("kind"), Source: f("source"), Options: f("options")}
+		if spec.Kind == "smb" { // the form hides these for nfs; a leftover must not refuse the share
+			spec.User, spec.PasswordRef = f("user"), f("password")
+		}
+		s, err := h.orch.CreateShare(c.Request().Context(), og.ID, spec)
+		c.Set(probeKey, s.Slug) // the redrawn row tests it at once (item 44)
 		return "Share " + s.Slug + " added.", err
 	}), shr)
 	site.POST(o+"/shares/:share/delete", h.orgAction("storage/shares", func(c echo.Context, og *service.Org) (string, error) {
 		return "Share removed.", h.orch.DeleteShare(c.Request().Context(), og.ID, c.Param("share"))
 	}), shr)
+	site.POST(o+"/shares/:share/test", h.shareTest, shr)
 	site.POST(o+"/backups", h.orgAction("storage/backups", func(c echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
 		_, err := h.orch.CreateBackupDest(c.Request().Context(), &og.ID, service.BackupDestSpec{

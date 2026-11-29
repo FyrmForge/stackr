@@ -54,22 +54,28 @@ func TestEnvVolumes(t *testing.T) {
 	if len(vs.Volumes) != 1 || vs.Managed || strings.Join(vs.Volumes[0].MountedBy, ",") != "api" {
 		t.Fatalf("list = %+v", vs)
 	}
-	if err := w.orch.RemoveEnvVolume(ctx, w.env, v.ID); err == nil || !strings.Contains(err.Error(), "mounted by api") {
+	if _, err := w.orch.RemoveEnvVolume(ctx, w.env, v.ID, false); err == nil || !strings.Contains(err.Error(), "mounted by api") {
 		t.Fatalf("remove in use = %v", err)
 	}
-	if err := w.orch.RemoveEnvVolume(ctx, "other-env", v.ID); err == nil {
+	if _, err := w.orch.RemoveEnvVolume(ctx, "other-env", v.ID, false); err == nil {
 		t.Error("removed through another env")
 	}
 
 	_, _, err = w.orch.UpdateTile(ctx, api.ID, func(t *Tile) error { t.Volumes = ""; return nil })
 	must(t, err)
-	must(t, w.orch.RemoveEnvVolume(ctx, w.env, v.ID))
+	_, err = w.orch.RemoveEnvVolume(ctx, w.env, v.ID, false)
+	must(t, err)
 	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
 		t.Errorf("orphan still listed: %+v", vs.Volumes)
 	}
-	if got, err := w.orch.Volume(ctx, v.ID); err != nil || got.OrphanedAt == nil {
-		t.Errorf("removed volume = %+v %v, want kept and orphaned", got, err)
+	if _, err := w.orch.Volume(ctx, v.ID); !errors.Is(err, errs.ErrNotFound) {
+		t.Errorf("removed volume = %v, want deleted at once", err)
 	}
+	// a stack file removal still orphans: the same name takes it back
+	v, _, err = w.orch.DeclareEnvVolume(ctx, w.env, "data")
+	must(t, err)
+	_, err = w.orch.volumes.Orphan(ctx, v)
+	must(t, err)
 	// an orphan is no longer declared for a tile
 	if _, _, err := w.orch.UpdateTile(ctx, api.ID, func(t *Tile) error { t.Volumes = "data:/data"; return nil }); !invalidOn(err, "volumes", "data") {
 		t.Errorf("orphan mount = %v", err)
@@ -86,7 +92,7 @@ func TestEnvVolumes(t *testing.T) {
 	if ts, err := w.orch.Tiles(ctx, w.env); err != nil || len(ts) != 1 {
 		t.Fatalf("tile gone before its delete ran: %d %v", len(ts), err)
 	}
-	if err := w.orch.RemoveEnvVolume(ctx, w.env, v.ID); err != nil {
+	if _, err := w.orch.RemoveEnvVolume(ctx, w.env, v.ID, false); err != nil {
 		t.Errorf("remove after the tile's delete = %v", err)
 	}
 }
@@ -107,7 +113,7 @@ func TestEnvVolumesOwnedAndOperated(t *testing.T) {
 	if len(vs.Volumes) != 1 || vs.Volumes[0].OwnedBy != "pg" {
 		t.Fatalf("instance volume = %+v", vs.Volumes)
 	}
-	if err := w.orch.RemoveEnvVolume(ctx, w.env, "v-pg"); err == nil {
+	if _, err := w.orch.RemoveEnvVolume(ctx, w.env, "v-pg", false); err == nil {
 		t.Error("removed an instance's volume")
 	}
 	if _, _, err := w.orch.DeclareEnvVolume(ctx, w.env, "pgdata"); err == nil {
@@ -141,4 +147,62 @@ func invalidOn(err error, field, words string) bool {
 func conflict(err error) bool {
 	_, ok := errs.IsConflict(err)
 	return ok && !errors.Is(err, errs.ErrNotFound)
+}
+
+// Create sets the cap and schedule with the volume, a bad one creates
+// nothing; Mount appends a line to a tile of the env and refuses the rest.
+func TestCreateAndMountVolume(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	two := int64(2048)
+	if _, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "bad", Cron: "nope"}); !invalidOn(err, "schedule", "not a cron") {
+		t.Fatalf("bad cron = %v", err)
+	}
+	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
+		t.Fatalf("a refusal left %d volumes", len(vs.Volumes))
+	}
+	v, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "data", CapMB: &two, Cron: "0 3 * * *", Keep: 3})
+	must(t, err)
+	if got, _ := w.orch.Volume(ctx, v.ID); got.MaxSizeMB == nil || *got.MaxSizeMB != 2048 {
+		t.Errorf("cap = %v", got.MaxSizeMB)
+	}
+	if c, k, n, _ := w.orch.volumeBackup(ctx, v.ID); c != "0 3 * * *" || k != 3 || n != 1 {
+		t.Errorf("schedule = %q %d %d", c, k, n)
+	}
+
+	api := w.tile(t, "api", false)
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "relative", false); !invalidOn(err, "path", "") {
+		t.Errorf("relative path = %v", err)
+	}
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "/data", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := w.orch.tiles.Get(ctx, api.ID); got.Volumes != "data:/data:ro" {
+		t.Errorf("volumes = %q", got.Volumes)
+	}
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "/data", false); err == nil {
+		t.Error("the same path twice was accepted")
+	}
+}
+
+func TestUpdateTileNewVolumesRefusedRetries(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	api := w.tile(t, "api", false)
+	refuse := func(*Tile) error { return errs.Invalidf("volumes", "no") }
+	if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, refuse); err == nil {
+		t.Fatal("refused edit saved")
+	}
+	// the declared volume stands (no delete that could race another save)
+	mount := func(t *Tile) error { t.Volumes = "data:/data"; return nil }
+	for range 2 { // the second save finds the volume live, which is fine
+		if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, mount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 1 {
+		t.Fatalf("volumes = %d", len(vs.Volumes))
+	}
 }

@@ -69,6 +69,11 @@ func (f *Flow) Push(
 		}
 	}
 	if len(from) == 0 {
+		// a push to the very branch the stack file is read from, that no env
+		// follows, is a mistake worth a failed push on the card (item 47)
+		if !ev.PR && st.ConfigRepo != "" && NormalizeRepo(st.ConfigRepo) == NormalizeRepo(ev.Repo) && st.ConfigBranch == ev.Branch {
+			return store.Release{}, nil, fmt.Errorf("no environment of %s follows branch %s, the branch its stack file is read from. Set an env's branch to %s in its Settings, Deploys", st.Slug, ev.Branch, ev.Branch)
+		}
 		logf(log, "no environment of %s follows branch %s; nothing to do\n", st.Slug, ev.Branch)
 		return store.Release{}, nil, nil
 	}
@@ -153,10 +158,13 @@ func (f *Flow) Push(
 	if err != nil {
 		return store.Release{}, nil, err
 	}
-	if pinned { // the shown sha is the config pin's, so is its message
-		if r, err = d.Releases.SetMessage(ctx, r, ev.Message); err != nil {
-			return store.Release{}, nil, err
-		}
+	// the push commit, its repo and message show on the release, whether or
+	// not the config pin moved
+	if r, err = d.Releases.SetCommit(ctx, r, ev.Commit, ev.Repo); err != nil {
+		return store.Release{}, nil, err
+	}
+	if r, err = d.Releases.SetMessage(ctx, r, ev.Message); err != nil {
+		return store.Release{}, nil, err
 	}
 	if r, err = d.Releases.SetAuthor(ctx, r, ev.AuthorName, ev.AuthorLogin); err != nil {
 		return store.Release{}, nil, err

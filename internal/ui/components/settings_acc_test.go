@@ -160,3 +160,17 @@ func TestFindKey(t *testing.T) {
 		t.Errorf("a field with no key carries one:\n%s", h)
 	}
 }
+
+// The refused row's form that posted is marked, so the save bar keeps it to save.
+func TestAccordionMarksRefusedForm(t *testing.T) {
+	form := templ.Raw(`<form id="f" data-bar hx-post="/x?open=b"><input name="n"></form>`)
+	v := SettingsAcc{ID: "s", Open: "b", Rows: []AccRow{{Key: "b", Title: "B", Body: form}}}
+	ctx := WithPosted(WithRefused(context.Background(), &Refused{Row: "b", Msg: "No.", Vals: url.Values{"n": {"t"}}}), "/x?open=b")
+	var b strings.Builder
+	if err := SettingsAccordion(v).Render(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `<form data-refused id="f"`) {
+		t.Errorf("form not marked\n%s", b.String())
+	}
+}

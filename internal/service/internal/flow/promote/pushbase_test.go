@@ -113,6 +113,32 @@ func TestSecondPushOnAnEnvWithNoReleaseBuildsOnTheFirst(t *testing.T) {
 	}
 }
 
+// A push that only rebuilds a tile moves no config pin: the release shows the
+// push commit and message, not the old config commit.
+func TestTileOnlyPushShowsThePushCommit(t *testing.T) {
+	w := setup(t)
+	w.files["c1"], w.files["c2"] = xyFile, xyFile
+	var built []string
+	w.fakeBuild(&built)
+	w.f.FileID = func(context.Context, store.Stack, string, string) (string, error) { return "same", nil }
+	r1, _, err := w.f.Push(ctx, w.st.ID, Event{Repo: pushRepo, Branch: "main", Commit: "c1", Message: "first"}, io.Discard)
+	must(t, err)
+	_, err = w.f.D.Envs.SetRelease(ctx, w.dev, r1.ID)
+	must(t, err)
+	r2, _, err := w.f.Push(ctx, w.st.ID, Event{Repo: pushRepo, Branch: "main", Commit: "c2", Message: "fix y\n\nbody", Changed: []string{"y/main.go"}}, io.Discard)
+	must(t, err)
+	pins, err := w.f.D.Releases.Pins(ctx, r2.ID)
+	must(t, err)
+	if pins[release.ConfigSlug].CommitSHA != "c1" {
+		t.Fatalf("config pin = %q, want it unmoved at c1", pins[release.ConfigSlug].CommitSHA)
+	}
+	g, err := w.f.D.Releases.Get(ctx, r2.ID)
+	must(t, err)
+	if g.Commit != "c2" || g.CommitRepo != pushRepo || g.Message != "fix y" {
+		t.Errorf("release shows %q in %q: %q", g.Commit, g.CommitRepo, g.Message)
+	}
+}
+
 // The fault itself: a waiting push release, then a cut that moves the env
 // (a rebuild); the next push still builds on the waiting release's config pin.
 func TestPushAfterAnEnvCutHoldsTheWaitingConfigPin(t *testing.T) {

@@ -71,7 +71,7 @@ templ Backups(v BackupsView) {
 					</p>
 				}
 				if v.Sched.Action != "" {
-					<form hx-post={ v.Sched.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
+					<form id="bar-admin-backups-0" data-bar hx-post={ v.Sched.Action } hx-target={ target() } hx-swap="outerHTML" class="space-y-3">
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="checkbox" id="panel_backup_enabled" name="panel_backup_enabled" value="1" checked?={ v.Sched.Enabled } class="accent-rw-accent"/> Back up on a schedule</label>
 						@c.Field(c.FieldView{Name: "panel_backup_schedule", Label: "When", Value: v.Sched.Schedule, Help: "Five-field cron. Empty is 3:00 daily."})
 						@c.Field(c.FieldView{Name: "panel_backup_keep", Label: "Keep", Type: "number", Value: v.Sched.Keep, Help: "Older copies are deleted."})
@@ -84,7 +84,6 @@ templ Backups(v BackupsView) {
 								}
 							</select>
 						</div>
-						<button type="submit" class="btn btn-primary btn-sm">Save</button>
 					</form>
 				}
 				<p class="text-xs text-rw-faint">

@@ -46,6 +46,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(d, h.Drawer, read)
 	g.GET(d+"/logs/stream", h.LogStream, read)
 	g.GET(d+"/live", h.Live, read)
+	g.GET(d+"/refs", h.Refs, read)
 	g.GET(d+"/metrics/events", h.MetricsEvents, read)
 	for verb, f := range map[string]func(context.Context, string) (service.Job, error){
 		"deploy":  h.orch.Deploy,
@@ -287,7 +288,19 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	sv := settingsView(t)
 	sv.Open = c.FormValue("open")
+	sv.ConfigRepo = s.Stack.ConfigRepo != ""
 	sv.Env = envView(t.EnvJSON)
+	sv.Env.Raw = c.FormValue("raw") == "1"
+	sv.Env.Refs = base(c) + "/refs"
+	sv.Refs = sv.Env.Refs
+	if t.ContainerPort == 0 && sv.Has("port") {
+		for _, p := range h.orch.TileExposed(ctx, t) {
+			if n, proto, _ := strings.Cut(p, "/"); proto != "udp" {
+				sv.Exposed = n
+				break
+			}
+		}
+	}
 	server, err := h.orch.SettingDefaults(ctx)
 	if err != nil {
 		return sv, err
@@ -322,6 +335,12 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			sv.Mounts = mountRows(t.Volumes)
 		}
 		sv.Mounts.Declared = declared
+		if ss, err := h.orch.Shares(ctx, s.Org.ID); err == nil {
+			for _, x := range ss {
+				sv.Mounts.Shares = append(sv.Mounts.Shares, x.Slug)
+			}
+		}
+		sv.Mounts.Host = middleware.Principal(c) != nil && middleware.Principal(c).Access.Admin
 		sv.Mounts.Managed = s.Stack.ConfigRepo != ""
 		sv.Mounts.Declare = render.EnvURL(c) + "?drawer=env:" + t.EnvironmentID + "&tab=settings&open=volumes"
 	}
@@ -390,6 +409,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			if rs.Source == "" {
 				continue // no managed domain covers the host: no records
 			}
+			rows[i].Source = rs.Source
 			at := base(c) + "/domains/" + rows[i].ID + "/records"
 			v := connpanel.Records(rs, rows[i].ID, at+"?open=network", at+"/remove?open=network", "#"+ui.Root)
 			if !can(c, "domain.write") {
@@ -401,7 +421,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 		if err != nil {
 			return sv, err
 		}
-		sv.Domains = &ui.DomainsView{GateRefs: refs, Rows: rows, Admin: p != nil && p.Access.Admin, Managed: managed, AutoHost: auto}
+		sv.Domains = &ui.DomainsView{Refs: base(c) + "/refs?for=domain", GateRefs: refs, Rows: rows, Admin: p != nil && p.Access.Admin, Managed: managed, AutoHost: auto}
 		if t.ContainerPort != 0 {
 			sv.Domains.Port = strconv.Itoa(t.ContainerPort)
 		}
@@ -854,15 +874,46 @@ func savedNote(j *service.Job) string {
 	return "Saved. A redeploy is queued."
 }
 
-// POST …/env: the editor's KEY=VALUE lines, or one row's × (drop).
+// GET …/refs: the references a value of this tile may take, for the
+// <ref-hint> popup. ?for=domain narrows it to what a domain may read. Names
+// only; a viewer who cannot read variables gets no param names.
+func (h *handler) Refs(c echo.Context) error {
+	t := tileOf(c)
+	all, err := h.orch.RefNames(c.Request().Context(), t.EnvironmentID, t.ID, c.QueryParam("for") == "domain")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	out := []comp.Ref{}
+	vars := can(c, "variable.write")
+	for _, r := range all {
+		if vars || !strings.Contains(r.Ref, "params.") {
+			out = append(out, comp.Ref{Name: r.Ref, Secret: r.Secret})
+		}
+	}
+	return respond.HTML(c, http.StatusOK, comp.RefList(out))
+}
+
+// POST …/env: the raw editor's KEY=VALUE lines, one row's × (drop), or the
+// rows form: var.NAME values and a new_name, new_value pair.
 func (h *handler) SetEnv(c echo.Context) error {
-	drop, text := c.FormValue("drop"), c.FormValue("env")
+	form, err := c.FormParams()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	drop := form.Get("drop")
 	return h.update(c, "settings", func(t *service.Tile) error {
-		if drop != "" {
-			t.EnvJSON = without(t.EnvJSON, drop)
-			return nil
+		// the typed rows first, then the drop: its × never loses the other edits
+		text := form.Get("env")
+		if !form.Has("env") {
+			if err := newDup(t.EnvJSON, form); err != nil {
+				return err
+			}
+			text = rowLines(t.EnvJSON, form)
 		}
 		blob, err := withLines("env", t.EnvJSON, text)
+		if drop != "" {
+			blob = without(blob, drop)
+		}
 		t.EnvJSON = blob
 		return err
 	})
@@ -903,7 +954,7 @@ func (h *handler) SetSettings(c echo.Context) error {
 	}
 	joinMounts(form)
 	keys := posted(form)
-	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, func(t *service.Tile) error {
+	t, j, err := h.orch.UpdateTileNewVolumes(c.Request().Context(), tileOf(c).ID, newVolumes(form), func(t *service.Tile) error {
 		return apply(t, keys, form)
 	})
 	if err == nil {

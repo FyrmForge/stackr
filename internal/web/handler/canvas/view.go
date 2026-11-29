@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/a-h/templ"
@@ -202,8 +203,20 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		Name:   n.Name,
 		Detail: n.Detail,
 		Host:   n.Host,
+
+		NoBackup: n.NoBackup,
+		CapMB:    n.CapMB,
+		Faded:    n.Orphan,
 	}
-	if p, ok := access.Strongest(g.Lines, n.Slug); ok {
+	if n.LastBackup != nil {
+		cv.LastBackup = *n.LastBackup
+	}
+	// a published port or share mount is a row under the card, never a red chip
+	lines := slices.DeleteFunc(slices.Clone(g.Lines), func(l string) bool {
+		p := access.Parse(l)
+		return p.Tile == n.Slug && (p.Kind == access.KindPort || p.Kind == access.KindShare)
+	})
+	if p, ok := access.Strongest(lines, n.Slug); ok {
 		cv.Access.Chip, cv.Access.Title = p.Chip, p.Hint()
 	}
 	cv.Access.Waiting = access.Waits(g.Pending, n.Slug)
@@ -238,7 +251,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	case r != nil && r.Status == "running":
 		f.LastRun, f.LastAt, f.LastFmt = "running · since ", r.CreatedAt, "15:04"
 	case r != nil:
-		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "Jan 2 15:04"
+		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "02-01 15:04"
 	case n.Kind == "cron" || n.Kind == "function":
 		f.LastRun = "never run"
 	}
@@ -253,6 +266,10 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.NewVersion = n.NewVersion
 	cv.Footer = f
 	u.Subs = u.Subs[:0]
+	u.Facts = "nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
+	if n.LastBackup != nil {
+		u.Facts += " lb=" + n.LastBackup.Format("02-01")
+	}
 	for _, s := range n.Subs {
 		sv := cards.SubView{
 			ID:     s.ID,
@@ -260,6 +277,8 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 			Label:  s.Name,
 			Detail: s.Detail,
 			Status: s.Status,
+
+			NoBackup: s.NoBackup,
 		}
 		var url, tab string
 		switch s.Kind {
@@ -271,6 +290,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		if url != "" && !cv.Ghost {
 			sv.Drawer, sv.Tab = url+"?tab="+tab, tab
 		}
+		u.Facts += " [" + s.ID + "|" + s.Kind + "|" + s.Name + "|" + s.Detail + "|" + s.Status + "|" + strconv.FormatBool(s.NoBackup) + "]"
 		cv.Subs = append(cv.Subs, sv)
 		u.Subs = append(u.Subs, ui.Sub{
 			ID:     s.ID,

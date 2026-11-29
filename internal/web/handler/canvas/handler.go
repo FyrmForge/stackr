@@ -53,6 +53,9 @@ type level struct {
 	// viewOnly: the viewer cannot promote here, so the window's links read
 	// "View plan".
 	viewOnly bool
+	// newEnv: a stack's "+ Create environment" button for the viewer, drawn
+	// on the empty page (the same dialog as the top bar's).
+	newEnv []ui.Create
 }
 
 func where(c echo.Context) level {
@@ -70,7 +73,7 @@ func where(c echo.Context) level {
 			viewOnly: !can(c, sc, "env.write"),
 		}
 	case sc.Stack != nil:
-		return level{
+		l := level{
 			scope: service.CanvasScope{Kind: service.CanvasStack, ID: sc.Stack.ID},
 			org:   sc.Org.ID,
 			base:  "/" + sc.Org.Slug + "/" + sc.Stack.Slug,
@@ -79,6 +82,8 @@ func where(c echo.Context) level {
 
 			viewOnly: !can(c, sc, "env.write"),
 		}
+		l.newEnv = createButtons(c, l)
+		return l
 	case sc.Org != nil:
 		return level{
 			scope: service.CanvasScope{Kind: service.CanvasOrg, ID: sc.Org.ID},
@@ -174,6 +179,9 @@ func (h *handler) build(ctx context.Context, l level, sh service.GraphShow, focu
 	}
 	if v.Empty != "" && l.scope.Kind == service.CanvasStack {
 		h.pushWhy(ctx, &v, l)
+		if v.Empty == l.empty { // the plain state, not a build or a failed push
+			v.Create = l.newEnv
+		}
 	}
 	if v.Lanes != nil {
 		es, err := h.orch.Traffic(ctx, l.scope.ID)
@@ -229,9 +237,13 @@ func (h *handler) Page(c echo.Context) error {
 		}
 		return respond.Redirect(c, to)
 	}
+	stackBar := h.openSoleEnv(c)
 	v, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
+	}
+	if stackBar != nil && v.Events != "" {
+		v.Events += foldQ // the stream watches the fold
 	}
 	// The top bar holds the create buttons.
 	var actions templ.Component
@@ -246,7 +258,7 @@ func (h *handler) Page(c echo.Context) error {
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		if cs = append(cs, sync...); len(cs) > 0 {
+		if cs = append(append(cs, sync...), stackBar...); len(cs) > 0 {
 			actions = ui.Actions(cs)
 		}
 	}
@@ -273,6 +285,31 @@ func (h *handler) Page(c echo.Context) error {
 		return render.PageBar(c, http.StatusOK, "Organizations", "", body, actions, drawer)
 	}
 	return render.PageWith(c, http.StatusOK, where(c).title, body, actions, drawer)
+}
+
+// openSoleEnv makes a stack's page the page of its only env (no redirect:
+// the address stays the stack's). The top bar then also carries what the
+// stack canvas had: the stack's settings and its add-env dialog. A drawer
+// link for a card the stack canvas owns (the stack, its envs, a connector,
+// Variables) keeps the stack canvas; any other id is a tile of the env, so
+// the page folds and its drawer opens.
+func (h *handler) openSoleEnv(c echo.Context) []ui.Create {
+	s := middleware.ScopeOf(c)
+	if s.Stack == nil || s.Env != nil || stackOwns(c.QueryParam("drawer")) || c.QueryParam("job") != "" {
+		return nil
+	}
+	e, ok := h.orch.SoleEnv(c.Request().Context(), s.Stack.ID)
+	if !ok {
+		return nil
+	}
+	base := "/" + s.Org.Slug + "/" + s.Stack.Slug
+	bar := []ui.Create{{Label: "Stack settings", URL: base + "?drawer=stack:" + s.Stack.ID + "&tab=settings", Nav: true}}
+	if can(c, s, "env.write") {
+		bar = append(bar, ui.Create{Label: "+ Create environment", URL: base + "/-/new-env"})
+	}
+	s.Env, s.Envs = &e, []service.Environment{e}
+	middleware.SetScope(c, s)
+	return bar
 }
 
 // carryOn is v0's home rule: someone whose only org is the one they are
@@ -408,10 +445,14 @@ func (h *handler) traffic(env string) producer {
 	}
 }
 
+// foldQ marks the events URL of a stack page folded into its sole env.
+const foldQ = "&fold=1"
+
 // Poll is the canvas stream's producer: its cards' footers and the whole
 // canvas when its shape moves.
 func (h *handler) Poll(c echo.Context) producer {
 	l, sh, drawn := where(c), show(c), c.QueryParam("n")
+	fold := c.QueryParam("fold") == "1" // a stack's page that shows its sole env
 	sent := map[string]stream.HTML{}
 	var last time.Time
 	over := false           // the page moved or its subject is gone: nothing more to draw
@@ -423,6 +464,13 @@ func (h *handler) Poll(c echo.Context) producer {
 		last = time.Now()
 		if over {
 			return nil, nil
+		}
+		if fold && l.scope.Kind == service.CanvasEnv {
+			if e, ok := h.orch.SoleEnv(ctx, l.stack); !ok || e.ID != l.scope.ID { // a second env, or none: the stack's own page
+				body, err := render.Event(ctx, ui.Moved(path.Dir(l.base)))
+				over = true
+				return []stream.Msg{{Name: "graph", Body: body}}, err
+			}
 		}
 		if body, ok, err := h.subjectGone(ctx, l); err != nil || ok {
 			over = ok
@@ -437,6 +485,9 @@ func (h *handler) Poll(c echo.Context) producer {
 			return nil, err
 		}
 		v.Releases = keep.Hold(v.Releases, last)
+		if fold {
+			v.Events += foldQ
+		}
 		if sig := Sig(v); sig != drawn {
 			drawn = sig
 			clear(sent)
@@ -492,9 +543,12 @@ func (h *handler) subjectGone(ctx context.Context, l level) (stream.HTML, bool, 
 func Sig(v ui.View) string {
 	var parts []string
 	for _, n := range v.Nodes {
-		parts = append(parts, "n "+n.ID+" "+n.Name+" "+n.Detail+" "+n.Color+" "+strconv.FormatBool(n.Pending)+" "+n.FailHref+" "+n.NoteHref)
+		parts = append(parts, "n "+n.ID+" "+n.Name+" "+n.Detail+" "+n.Color+" "+strconv.FormatBool(n.Pending)+" "+n.FailHref+" "+n.NoteHref+" "+n.Facts)
+		for _, s := range n.Subs {
+			parts = append(parts, "s "+n.ID+" "+s.ID+" "+s.Name+" "+s.Status)
+		}
 	}
-	parts = append(parts, "empty "+v.Empty+" "+v.EmptyHref+" "+v.EmptyNote+" "+v.EmptyLink+" "+v.EmptyAt.String())
+	parts = append(parts, "empty "+v.Empty+" "+v.EmptyHref+" "+v.EmptyNote+" "+v.EmptyLink+" "+v.EmptyAt.String()+" "+strconv.Itoa(len(v.Create)))
 	for _, e := range v.Edges {
 		parts = append(parts, "e "+e.Kind+" "+e.From+" "+e.To)
 	}
@@ -505,4 +559,9 @@ func Sig(v ui.View) string {
 	f := fnv.New64a()
 	_, _ = f.Write([]byte(strings.Join(parts, "\n")))
 	return strconv.FormatUint(f.Sum64(), 36)
+}
+
+// stackOwns is true for a drawer id the stack canvas draws itself.
+func stackOwns(id string) bool {
+	return id == "vars" || strings.HasPrefix(id, "stack:") || strings.HasPrefix(id, "env:") || strings.HasPrefix(id, "connector:")
 }

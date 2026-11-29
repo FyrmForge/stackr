@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,10 +15,12 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/graph"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
@@ -53,6 +56,10 @@ type TileStatus struct {
 	LastRun    *Run              `json:"last_run,omitempty"`
 	NextRun    *time.Time        `json:"next_run,omitempty"` // unpaused cron only
 	Paused     bool              `json:"paused"`
+	// PausedFor is the volume whose running backup holds the tile paused,
+	// since PausedSince; "" = none.
+	PausedFor   string     `json:"paused_for,omitempty"`
+	PausedSince *time.Time `json:"paused_since,omitempty"`
 }
 
 func (o *Orchestrator) Tiles(ctx context.Context, envID string) ([]Tile, error) {
@@ -76,6 +83,11 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 		return TileStatus{}, err
 	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
+	if out.Word == "paused" {
+		if vol, since, ok := o.PausedFor(ctx, t); ok {
+			out.PausedFor, out.PausedSince = vol, &since
+		}
+	}
 	if t.Kind == tile.Slice {
 		// No containers of its own: it is up when its instance is.
 		if out.Word, err = o.engines.SliceWord(ctx, t); errors.Is(err, errs.ErrBusy) {
@@ -217,6 +229,12 @@ func refuseServerRefs(t Tile) error {
 	}
 	if err := params.RefuseServerRefs(params.InAllowList, t.PublishedAllow); err != nil {
 		return errs.Invalidf("published_allow", "%s", err.Error())
+	}
+	if strings.Contains(t.Entrypoint, "${{") {
+		return errs.Invalidf("entrypoint", "Entrypoint takes no ${{ }} refs. Put them in Command or env.")
+	}
+	if _, err := deploy.SplitCommand(t.Entrypoint); err != nil {
+		return errs.Invalidf("entrypoint", "%s", err.Error())
 	}
 	return nil
 }
@@ -782,4 +800,52 @@ func (o *Orchestrator) checkDeps(ctx context.Context, t Tile) error {
 		}
 	}
 	return nil
+}
+
+// TileExposed is the EXPOSE ports of the tile's running image ("9200/tcp");
+// nil = none known. The Container port field offers them.
+func (o *Orchestrator) TileExposed(ctx context.Context, t store.Tile) []string {
+	return o.tiles.Exposed(ctx, t)
+}
+
+// PausedFor is the volume of t whose running backup holds t paused, and
+// when that backup started. ok=false: no backup of its volumes runs.
+// ponytail: reads every running job per call; fine while few run at once.
+func (o *Orchestrator) PausedFor(ctx context.Context, t store.Tile) (volume string, since time.Time, ok bool) {
+	js, err := o.jobRows.List(ctx, job.Running)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	mounted := map[string]bool{}
+	for l := range strings.SplitSeq(t.Volumes, "\n") {
+		if m, err := tile.ParseMount(strings.TrimSpace(l)); err == nil && m.Kind == tile.MountVolume {
+			mounted[m.Volume] = true
+		}
+	}
+	for _, j := range js {
+		var p backupJob
+		if j.Kind != string(kindBackup) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+			continue
+		}
+		// only a pause backup pauses; a scheduled run's mode is its schedule's
+		mode := p.Mode
+		if p.ScheduleID != "" {
+			if sc, err := o.backups.GetSchedule(ctx, p.ScheduleID); err == nil {
+				mode = sc.Mode
+			}
+		}
+		if mode == lbackup.Live || mode == lbackup.Stop {
+			continue
+		}
+		v, err := o.volumes.Get(ctx, p.VolumeID)
+		if err != nil || !mounted[v.Slug] || v.ScopeID != t.EnvironmentID {
+			continue
+		}
+		since = j.CreatedAt
+		if j.StartedAt != nil {
+			since = *j.StartedAt
+		}
+		return v.Slug, since, true
+	}
+	return "", time.Time{}, false
 }

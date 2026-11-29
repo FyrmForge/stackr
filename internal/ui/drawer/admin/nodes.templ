@@ -606,7 +606,7 @@ templ trustSection(t TrustView) {
 			<dt class="text-rw-muted">Created</dt>
 			<dd class="text-rw-text">@c.When(t.Created)</dd>
 			<dt class="text-rw-muted">Expires</dt>
-			<dd class="text-rw-text">@c.Time(t.Expires, "Jan 2, 2006")</dd>
+			<dd class="text-rw-text">@c.Time(t.Expires, "2006-01-02")</dd>
 			<dt class="text-rw-muted">Rollover</dt>
 			<dd class="text-rw-text">
 				if t.RollingOver {
@@ -842,7 +842,7 @@ templ NodeBody(tab string, v NodeView) {
 					if v.RoutesNote != "" {
 						<p class="text-sm text-rw-muted mb-3">{ v.RoutesNote } Tag another node as ingress before removing this tag.</p>
 					}
-					<form hx-post={ v.TagsAction } hx-target={ drawerTarget() } hx-swap="outerHTML" class="group space-y-2">
+					<form id="bar-admin-nodes-0" data-bar hx-post={ v.TagsAction } hx-target={ drawerTarget() } hx-swap="outerHTML" class="group space-y-2">
 						for _, t := range v.AllTags {
 							if t != "egress" {
 								<label class="flex items-center gap-2 text-rw-text"><input type="checkbox" name="tag" value={ t } checked?={ hasTag(v.Tags, t) } class="accent-rw-accent"/> { t } <span class="text-xs text-rw-faint">{ tagHelp(t) }</span></label>
@@ -867,7 +867,6 @@ templ NodeBody(tab string, v NodeView) {
 								}
 							</div>
 						</fieldset>
-						<button type="submit" class="btn btn-primary btn-sm">Save tags</button>
 					</form>
 				}
 			case "security":

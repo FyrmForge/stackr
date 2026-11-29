@@ -383,7 +383,7 @@ func (h *handler) forgetDialog(c echo.Context, diskID, node string) (ui.DiskForg
 	for _, v := range fp.Volumes {
 		r := ui.ForgetVolume{Name: v.Slug, Where: v.Where, Note: "starts empty", Empty: true}
 		if v.HasBackup {
-			r.Note, r.Empty = "backup of "+v.Backup.Format("Jan 2"), false
+			r.Note, r.Empty = "backup of "+v.Backup.Format("02-01"), false
 		}
 		f.Volumes = append(f.Volumes, r)
 	}

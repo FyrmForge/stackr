@@ -70,9 +70,9 @@ test("the value axis steps round and ends on a tick at or above the top value", 
 
 test("the time axis and legend read 24-hour in the viewer's zone, the day once ticks are hours apart", () => {
   const t = Date.UTC(2026, 9, 22, 15, 42) / 1000; // Oct 22 15:42 UTC
-  assert.equal(when(t, "UTC"), "Oct 22 15:42"); // the legend
+  assert.equal(when(t, "UTC"), "22-10 15:42"); // the legend
   assert.equal(when(t, "Europe/Berlin", 60), "17:42");
   assert.equal(when(Date.UTC(2026, 0, 5, 0, 30) / 1000, "UTC", 60), "00:30"); // never 24:30
-  assert.equal(when(t, "UTC", 6 * 3600), "Oct 22 15:42");
-  assert.equal(when(t, "UTC", 86400), "Oct 22");
+  assert.equal(when(t, "UTC", 6 * 3600), "22-10 15:42");
+  assert.equal(when(t, "UTC", 86400), "22-10");
 });

@@ -24,8 +24,8 @@ func TestTimesFollowTheLocalZone(t *testing.T) {
 		{append([]string{"tile", "runs", "nightly"}, at...), "2026-10-21 12:00:05 CEST\t(none)"},
 		{append([]string{"--utc", "tile", "runs", "nightly"}, at...), "2026-10-21 10:00:05 UTC\t(none)"},
 		{append([]string{"tile", "runs", "nightly", "--json"}, at...), `"created_at": "2026-10-21T10:00:05.5Z"`},
-		{append([]string{"logs", "search"}, at...), "Oct 21 12:00:05\tapi"},
-		{append([]string{"logs", "search", "--utc"}, at...), "Oct 21 10:00:05\tapi"},
+		{append([]string{"logs", "search"}, at...), "21-10 12:00:05\tapi"},
+		{append([]string{"logs", "search", "--utc"}, at...), "21-10 10:00:05\tapi"},
 	} {
 		fake(t, answers)
 		code, out, errw := cli(t, c.args...)

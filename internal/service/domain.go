@@ -603,3 +603,13 @@ func (o *Orchestrator) Routes(ctx context.Context, envID string) ([]Route, error
 	}
 	return out, nil
 }
+
+// RefName is one reference a value may take (names only, a secret's value
+// never leaves).
+type RefName = deploy.RefName
+
+// RefNames are the references a value in env envID may take, for the
+// autocomplete and the unknown-ref check; see deploy.Flow.RefNames.
+func (o *Orchestrator) RefNames(ctx context.Context, envID, tileID string, forDomain bool) ([]RefName, error) {
+	return o.deploy.RefNames(ctx, envID, tileID, forDomain)
+}

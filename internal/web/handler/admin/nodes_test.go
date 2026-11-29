@@ -66,7 +66,7 @@ func TestAdminNodes(t *testing.T) {
 	}
 	id := ns[0].ID
 	rec = s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=tags", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Save tags") ||
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="bar-admin-nodes-0" data-bar`) ||
 		strings.Contains(rec.Body.String(), "Open to orgs") {
 		t.Fatalf("tags tab = %d\n%s", rec.Code, rec.Body)
 	}
