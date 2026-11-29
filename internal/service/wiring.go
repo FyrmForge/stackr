@@ -764,7 +764,8 @@ func (o *Orchestrator) controllerLogCap(ctx context.Context) {
 		}
 	}
 	if capDone != o.cfg.Version {
-		if err := o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version); err == nil {
+		err := o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version)
+		if err == nil {
 			err = o.runHostHelper(ctx, image, "host-run", "docker-logcap")
 		}
 		if err != nil {

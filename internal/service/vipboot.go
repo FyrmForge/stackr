@@ -495,7 +495,10 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 	}
 	// The container is up: its hold (made before it existed, by name) hands
 	// over to the entry below, which names the same addresses.
-	hold, held := earlyEnt{}, false
+	var (
+		hold earlyEnt
+		held bool
+	)
 	o.earlyMu.Lock()
 	if hold, held = o.earlyIPs[earlyKey(node, d.Name)]; held {
 		delete(o.earlyIPs, earlyKey(node, d.Name))
