@@ -45,7 +45,8 @@ templ nodeDiskMoves(d NodeDisk) {
 						<span class="text-xs text-rw-muted">{ r.State }</span>
 					}
 					<span class="ml-auto">
-						if r.Busy {
+						if r.Button == "" {
+						} else if r.Busy {
 							<button type="button" class="btn btn-ghost btn-sm disabled:opacity-50 disabled:cursor-not-allowed" disabled>{ r.Button }</button>
 						} else {
 							<button type="button" class="btn btn-ghost btn-sm disabled:opacity-50 disabled:cursor-not-allowed" hx-post={ r.Plan } hx-vals={ r.Vals } hx-target={ "#" + r.Dlg } hx-swap="innerHTML" hx-disabled-elt="this">{ r.Button }</button>
