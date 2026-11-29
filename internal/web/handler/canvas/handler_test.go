@@ -34,6 +34,7 @@ func get(t *testing.T, s *webtest.Site, path string) string {
 // Every level renders its canvas with the cards the service decided.
 func TestCanvasLevels(t *testing.T) {
 	s := webtest.New(t)
+	stagingOf(t, s) // two envs: the stack page is its own canvas
 	for path, want := range map[string]string{
 		"/":              `node-id="org:` + s.Org + `"`,
 		"/acme":          `node-id="stack:` + s.Tile.Stack + `"`,
@@ -57,6 +58,7 @@ func TestCanvasLevels(t *testing.T) {
 // The env page loads the DNS banner on arrival; the stack page has no such slot.
 func TestEnvPageLoadsDNSBanner(t *testing.T) {
 	s := webtest.New(t)
+	stagingOf(t, s)
 	if body := get(t, s, "/acme/shop/dev"); !strings.Contains(body, `hx-get="/acme/shop/dev/-/dns-banner"`) {
 		t.Error("the env page does not load the DNS banner")
 	}
@@ -127,6 +129,7 @@ func TestCanvasPositionsAndNotes(t *testing.T) {
 func TestCanvasEventsSwapFooter(t *testing.T) {
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
 	s := webtest.New(t)
+	stagingOf(t, s)
 	events := html.UnescapeString(
 		regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop"))[1],
 	)
@@ -251,6 +254,9 @@ func TestCanvasEventsFollowRenameAndDelete(t *testing.T) {
 		{"/acme/blog", "This stack was deleted.", func(s *webtest.Site) string { st, _ := s.Orch.CreateStack(bg, s.Org, "blog", ""); return st.ID }, func(s *webtest.Site, id string) { _ = s.Orch.DeleteStack(bg, id) }},
 	} {
 		s := webtest.New(t)
+		if tc.page == "/acme/shop" {
+			stagingOf(t, s) // one env would open the stack's page as that env's
+		}
 		id := ""
 		if tc.add != nil {
 			id = tc.add(s)
@@ -263,5 +269,30 @@ func TestCanvasEventsFollowRenameAndDelete(t *testing.T) {
 		if !strings.Contains(body, "event: graph\n") || !strings.Contains(body, tc.want) {
 			t.Errorf("%s: want %q in\n%s", tc.page, tc.want, body)
 		}
+	}
+}
+
+// A stack with one env and no config repo opens straight into that env, at
+// the stack's own address; the top bar keeps the stack's settings and its
+// add-env dialog. A second env, or a drawer link, gives the stack canvas.
+func TestStackOpensIntoSoleEnv(t *testing.T) {
+	s := webtest.New(t)
+	body := get(t, s, "/acme/shop")
+	for _, w := range []string{
+		`node-id="` + s.Tile.ID + `"`,
+		`href="/acme/shop?drawer=stack:` + s.Tile.Stack + `&amp;tab=settings"`,
+		`hx-get="/acme/shop/-/new-env"`,
+		`hx-get="/acme/shop/dev/-/new-tile"`,
+	} {
+		if !strings.Contains(body, w) {
+			t.Errorf("no %s in\n%s", w, body)
+		}
+	}
+	if strings.Contains(body, `node-id="env:`) {
+		t.Error("the folded page also draws the env card")
+	}
+	stagingOf(t, s)
+	if body := get(t, s, "/acme/shop"); !strings.Contains(body, `node-id="env:`+s.Tile.Env+`"`) {
+		t.Error("two envs: the stack canvas")
 	}
 }

@@ -3,6 +3,7 @@ package canvas
 import (
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v4"
@@ -59,7 +60,7 @@ func createButtons(c echo.Context, l level) []ui.Create {
 			out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/drawer?tab=settings&open=volumes"})
 			continue
 		}
-		out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/new-" + cr.kind})
+		out = append(out, ui.Create{Label: cr.label, URL: l.base + "/-/new-" + cr.kind, Modal: cr.kind == "stack" || cr.kind == "tile"})
 	}
 	return out
 }
@@ -72,7 +73,7 @@ func (h *handler) levelForm(c echo.Context, kind string) dialog.CreateLevelView 
 		From:   c.FormValue("from"),
 		Branch: c.FormValue("branch"),
 	}
-	if s := middleware.ScopeOf(c); kind == "env" && s.Stack != nil {
+	if s := middleware.ScopeOf(c); s.Stack != nil {
 		// the bottom rung has nothing to promote from: offer only a branch
 		if l, err := h.orch.Ladder(c.Request().Context(), s.Stack.ID); err == nil && len(l) == 0 {
 			v.First = true
@@ -84,52 +85,110 @@ func (h *handler) levelForm(c echo.Context, kind string) dialog.CreateLevelView 
 	return v
 }
 
-// GET <page>/-/new-<stack|env>: the empty form into the drawer.
-func (h *handler) newLevel(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		return respond.HTML(c, http.StatusOK, dialog.CreateLevel(h.levelForm(c, kind)))
-	}
+// GET <page>/-/new-env: the empty form into the drawer.
+func (h *handler) newEnv(c echo.Context) error {
+	return respond.HTML(c, http.StatusOK, dialog.CreateLevel(h.levelForm(c, "env")))
 }
 
-// POST <page>/-/new-<kind>: create, then go to the new card's page; a
-// refusal re-renders the form with the field marked (422).
-func (h *handler) createLevel(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		v, s, ctx := h.levelForm(c, kind), middleware.ScopeOf(c), c.Request().Context()
-		var url string
-		var err error
-		switch kind {
-		case "stack":
-			var st service.Stack
-			st, err = h.orch.CreateStack(ctx, s.Org.ID, v.Name, "")
-			url = "/" + s.Org.Slug + "/" + st.Slug
-		case "env":
-			var e service.Environment
-			if err = h.orch.JoinsLockedTier(ctx, middleware.Principal(c), s.Stack.ID, v.Name, ""); err == nil {
-				e, err = h.orch.CreateEnv(
-					ctx,
-					s.Stack.ID,
-					v.Name,
-					service.EnvSpec{Type: "static", FromKind: v.From, FromBranch: v.Branch},
-				)
-			}
-			url = "/" + s.Org.Slug + "/" + s.Stack.Slug + "/" + e.Slug
-		}
-		if err != nil {
-			msg, ok := refused(err)
-			if !ok {
-				return middleware.HTTPError(err)
-			}
-			field := "general"
-			if inv, ok := errs.IsInvalid(err); ok && slices.Contains([]string{"name", "branch"}, inv.Field) {
-				field, msg = inv.Field, inv.Msg
-			}
-			v.Errors = map[string]string{field: msg}
-			return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateLevel(v))
-		}
-		_, err = redirect(c, url)
-		return err
+// POST <page>/-/new-env: create, then go to the new env's page; a refusal
+// re-renders the form with the field marked (422).
+func (h *handler) createEnv(c echo.Context) error {
+	v, s, ctx := h.levelForm(c, "env"), middleware.ScopeOf(c), c.Request().Context()
+	var e service.Environment
+	err := h.orch.JoinsLockedTier(ctx, middleware.Principal(c), s.Stack.ID, v.Name, "")
+	if err == nil {
+		e, err = h.orch.CreateEnv(
+			ctx,
+			s.Stack.ID,
+			v.Name,
+			service.EnvSpec{Type: "static", FromKind: v.From, FromBranch: v.Branch},
+		)
 	}
+	if err != nil {
+		msg, ok := refused(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		field := "general"
+		if inv, ok := errs.IsInvalid(err); ok && slices.Contains([]string{"name", "branch"}, inv.Field) {
+			field, msg = inv.Field, inv.Msg
+		}
+		v.Errors = map[string]string{field: msg}
+		return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateLevel(v))
+	}
+	_, err = redirect(c, "/"+s.Org.Slug+"/"+s.Stack.Slug+"/"+e.Slug)
+	return err
+}
+
+func (h *handler) stackForm(c echo.Context) dialog.CreateStackView {
+	v := dialog.CreateStackView{
+		Action:    where(c).base + "/-/new-stack",
+		Name:      c.FormValue("name"),
+		Config:    c.FormValue("config"),
+		Connector: c.FormValue("connector"),
+		Repo:      c.FormValue("repo"),
+		Branch:    c.FormValue("branch"),
+		Path:      c.FormValue("path"),
+		Env:       c.FormValue("env"),
+		EnvBranch: c.FormValue("env_branch"),
+	}
+	if c.Request().Method == http.MethodGet {
+		v.Step, _ = strconv.Atoi(c.FormValue("step"))
+	}
+	if c.Request().Method == http.MethodGet && c.FormValue("env") == "" && c.FormValue("env_branch") == "" {
+		v.Env, v.EnvBranch = "production", "main" // real values to take or change
+	}
+	if cs, err := h.orch.ConnectedConnectors(c.Request().Context(), middleware.ScopeOf(c).Org.ID); err == nil {
+		for _, k := range cs {
+			label := k.Name + " (" + k.Host + ")"
+			if k.OrgID == nil {
+				label += ", server"
+			}
+			v.Connectors = append(v.Connectors, dialog.Option{Value: k.ID, Label: label})
+		}
+	}
+	return v
+}
+
+// GET <page>/-/new-stack: the guided dialog, or it again on another answer.
+func (h *handler) newStack(c echo.Context) error {
+	return respond.HTML(c, http.StatusOK, dialog.CreateStack(h.stackForm(c)))
+}
+
+// POST <page>/-/new-stack: create the stack and its first step, then open
+// its page (a bound repo opens the stack's config section); a refusal
+// re-renders the dialog on the step holding the field (422).
+func (h *handler) createStack(c echo.Context) error {
+	v, s := h.stackForm(c), middleware.ScopeOf(c)
+	st, err := h.orch.CreateStackSetup(c.Request().Context(), middleware.Principal(c), s.Org.ID, service.StackSetup{
+		Name:      v.Name,
+		Config:    v.Config == "yes",
+		Connector: v.Connector,
+		Repo:      v.Repo,
+		Branch:    v.Branch,
+		Path:      v.Path,
+		Env:       v.Env,
+		EnvBranch: v.EnvBranch,
+	})
+	if err != nil {
+		msg, ok := refused(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		field := "general"
+		if inv, ok := errs.IsInvalid(err); ok && slices.Contains([]string{"name", "env", "env_branch"}, inv.Field) {
+			field, msg = inv.Field, inv.Msg
+		}
+		v.Step = 0
+		v.Errors = map[string]string{field: msg}
+		return respond.HTML(c, http.StatusUnprocessableEntity, dialog.CreateStack(v))
+	}
+	to := "/" + s.Org.Slug + "/" + st.Slug
+	if v.Config == "yes" {
+		to += "?drawer=stack:" + st.ID + "&tab=settings&open=config"
+	}
+	_, err = redirect(c, to)
+	return err
 }
 
 // GET /:org/-/new-connector: a writer's add dialog, on the git kinds (an
@@ -195,16 +254,10 @@ func (h *handler) Mount(site *echo.Group, a *middleware.Access) {
 		site.POST(l+"/-/vars/preview", h.PreviewVar, a.Require("variable.write"))
 		site.POST(l+"/-/vars/reveal", h.RevealVar, a.Require("variable.write"))
 	}
-	for _, cr := range []struct {
-		page, kind string
-		verb       authz.Verb
-	}{
-		{"/:org", "stack", "stack.create"},
-		{"/:org/:stack", "env", "env.write"},
-	} {
-		site.GET(cr.page+"/-/new-"+cr.kind, h.newLevel(cr.kind), a.Require(cr.verb))
-		site.POST(cr.page+"/-/new-"+cr.kind, h.createLevel(cr.kind), a.Require(cr.verb))
-	}
+	site.GET("/:org/-/new-stack", h.newStack, a.Require("stack.create"))
+	site.POST("/:org/-/new-stack", h.createStack, a.Require("stack.create"))
+	site.GET("/:org/:stack/-/new-env", h.newEnv, a.Require("env.write"))
+	site.POST("/:org/:stack/-/new-env", h.createEnv, a.Require("env.write"))
 	site.GET("/:org/-/new-connector", h.newConnector, a.Require("connector.write"))
 	// a provider's returns: the callback paths its apps were registered
 	// with before the core had one, and its later visits (an install)

@@ -410,7 +410,7 @@ func TestCreateSlice(t *testing.T) {
 	s := webtest.New(t)
 	rec := s.Do(t, "GET", "/acme/shop/dev/-/new-tile?source=slice", nil)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="provision_from"`) ||
-		strings.Contains(rec.Body.String(), `name="command"`) {
+		strings.Contains(rec.Body.String(), `id="command"`) {
 		t.Fatalf("form = %d\n%s", rec.Code, rec.Body)
 	}
 	rec = s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{
@@ -689,5 +689,48 @@ func TestInstanceLiveJobAppears(t *testing.T) {
 	body := s.DoCtx(ctx, t, "GET", d+"/live", nil).Body.String()
 	if !strings.Contains(body, "Last job") {
 		t.Errorf("the job region never arrived:\n%s", body)
+	}
+}
+
+// The guided dialog's answers make the tile: a cron from a repo (a run kind
+// may build from git), the basics on its row, and Deploy now queues the job.
+func TestCreateTileGuided(t *testing.T) {
+	s := webtest.New(t)
+	rec := s.Do(t, "GET", "/acme/shop/dev/-/new-tile?what=app&runs=cron&from=repo&step=2", nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="git_url"`) || !strings.Contains(rec.Body.String(), `id="schedule"`) {
+		t.Fatalf("step 2 = %d\n%s", rec.Code, rec.Body)
+	}
+	// a repo reaches a cron as a git build: the service asks for its connector
+	rec = s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{
+		"what": {"app"}, "from": {"repo"}, "runs": {"cron"}, "name": {"sweep"},
+		"git_url": {"https://git.example.com/acme/sweep"}, "schedule": {"0 3 * * *"},
+	})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), `id="error-git_url"`) {
+		t.Fatalf("repo cron = %d\n%s", rec.Code, rec.Body)
+	}
+	rec = s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{
+		"what": {"app"}, "from": {"image"}, "runs": {"cron"}, "name": {"sweep"},
+		"image_ref": {"busybox:1"}, "schedule": {"0 3 * * *"}, "env": {"A=1\nB=2"},
+	})
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("HX-Redirect"), "/acme/shop/dev?drawer=") {
+		t.Fatalf("create = %d %q\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	ts, _ := s.Orch.Tiles(context.Background(), s.Tile.Env)
+	var found bool
+	for _, x := range ts {
+		if x.Name == "sweep" {
+			found = true
+			if x.Kind != "cron" || x.ImageRef != "busybox:1" || !strings.Contains(x.EnvJSON, `"B":"2"`) {
+				t.Errorf("tile = %+v", x)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no sweep tile")
+	}
+	// a refusal on a step the viewer left comes back on that step
+	rec = s.Do(t, "POST", "/acme/shop/dev/-/new-tile", url.Values{"what": {"app"}, "name": {"web9"}, "image_ref": {"nginx:1"}, "port": {"abc"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), `id="error-port"`) {
+		t.Errorf("bad port = %d\n%s", rec.Code, rec.Body)
 	}
 }

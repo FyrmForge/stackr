@@ -11,10 +11,10 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import c "github.com/FyrmForge/stackr/internal/ui/components"
 
-// CreateLevelView is the create form of a stack or an env: a name and,
-// for an env, where its releases come from. A refusal re-renders it (422)
-// with the field marked; success redirects to the new card's page. An org
-// is the setup wizard's.
+// CreateLevelView is the create form of an env: a name and where its
+// releases come from. A refusal re-renders it (422) with the field marked;
+// success redirects to the new card's page. A stack has its own guided
+// dialog (CreateStack); an org is the setup wizard's.
 type CreateLevelView struct {
 	Kind   string // stack | env
 	Action string
