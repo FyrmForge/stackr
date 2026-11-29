@@ -287,10 +287,12 @@ func (h *handler) Page(c echo.Context) error {
 // openSoleEnv makes a stack's page the page of its only env (no redirect:
 // the address stays the stack's). The top bar then also carries what the
 // stack canvas had: the stack's settings and its add-env dialog. A drawer
-// link on the stack's own address keeps the stack canvas.
+// link for a card the stack canvas owns (the stack, its envs, a connector,
+// Variables) keeps the stack canvas; any other id is a tile of the env, so
+// the page folds and its drawer opens.
 func (h *handler) openSoleEnv(c echo.Context) []ui.Create {
 	s := middleware.ScopeOf(c)
-	if s.Stack == nil || s.Env != nil || c.QueryParam("drawer") != "" || c.QueryParam("job") != "" {
+	if s.Stack == nil || s.Env != nil || stackOwns(c.QueryParam("drawer")) || c.QueryParam("job") != "" {
 		return nil
 	}
 	e, ok := h.orch.SoleEnv(c.Request().Context(), s.Stack.ID)
@@ -537,4 +539,9 @@ func Sig(v ui.View) string {
 	f := fnv.New64a()
 	_, _ = f.Write([]byte(strings.Join(parts, "\n")))
 	return strconv.FormatUint(f.Sum64(), 36)
+}
+
+// stackOwns is true for a drawer id the stack canvas draws itself.
+func stackOwns(id string) bool {
+	return id == "vars" || strings.HasPrefix(id, "stack:") || strings.HasPrefix(id, "env:") || strings.HasPrefix(id, "connector:")
 }
