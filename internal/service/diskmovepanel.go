@@ -149,9 +149,12 @@ func (o *Orchestrator) PanelDBState(ctx context.Context, nodeID string) (PanelDB
 	v.Applicable, v.DiskID = true, d.ID
 	v.OnDisk = j.Phase == paneldb.PhaseMoved || j.Moved
 	live := o.movePanelLive(ctx)
-	v.Stuck = !live && !o.UpgradeHeld() && j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
+	// unfinished: the journal shows a move that has not reached moved (or, back, none).
+	// While the upgrade hold is set no job is live, yet the move is still going.
+	unfinished := j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
 		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack)
-	v.Moving = live || v.Stuck
+	v.Stuck = !live && !o.UpgradeHeld() && unfinished
+	v.Moving = live || unfinished
 	if j.OldCopy != "" && (j.Phase == paneldb.PhaseMoved || (j.Phase == paneldb.PhaseNone && j.Direction == paneldb.DirBack)) {
 		v.OldCopy = true
 		v.OldCopyOnDisk = j.Direction == paneldb.DirBack
