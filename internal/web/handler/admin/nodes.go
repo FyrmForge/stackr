@@ -209,11 +209,12 @@ func (h *handler) nodeJob(tab, note string, do func(echo.Context) (service.Job, 
 // nodeAct runs an action and answers the node drawer on a tab.
 func (h *handler) nodeAct(tab, note string, do func(echo.Context) error) echo.HandlerFunc {
 	return func(c echo.Context) error {
+		n := note
 		err := do(c)
 		if err != nil {
-			note = ""
+			n = ""
 		}
-		return h.nodeAnswer(c, tab, note, err)
+		return h.nodeAnswer(c, tab, n, err)
 	}
 }
 
@@ -713,7 +714,7 @@ func (h *handler) nodeView(c echo.Context, d service.NodeDetail, base, tab strin
 		v.Certs = append(v.Certs, ui.CertRow{
 			Serial: ce.Serial, State: st,
 			Issued: ce.IssuedAt, Expires: ce.NotAfter.Format("Jan 2, 2006"),
-			RenewFrom: ce.RenewFrom.Format("Jan 2"),
+			RenewFrom: ce.RenewFrom.Format("02-01"),
 		})
 	}
 	if !newest.IsZero() {
