@@ -97,6 +97,7 @@ type Node struct {
 	Drawer         string // drawer GET, with ?drawer=&tab=; "" = none
 	Push           string // the URL the drawer pushes: ?drawer=<id>&tab=<tab>
 	Subs           []Sub
+	Facts          string          // what Card draws beyond the generic fields (a volume's no-backup flag), so the stream redraws when it moves
 	Card           templ.Component // replaces the generic face and sub-tiles (env kinds)
 	Footer         templ.Component // replaces the generic footer; the stream sends it too
 }
