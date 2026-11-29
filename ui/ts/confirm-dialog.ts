@@ -13,6 +13,7 @@ class ConfirmDialog extends HTMLElement {
     if (!dialog || target.closest("confirm-dialog") !== this) return;
     const move = target.closest("[data-next], [data-back]");
     if (move) return this.step(move);
+    if (target.closest("[data-copy]")) return void navigator.clipboard?.writeText(this.word());
     if (target.closest("[data-open]")) {
       // a confirm inside a form asks only once the form's own fields are valid
       const bad = [...(this.closest("form")?.elements ?? [])].find(
