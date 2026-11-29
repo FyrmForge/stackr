@@ -9,6 +9,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
@@ -118,13 +119,30 @@ func (o *Orchestrator) CreateEnvVolume(ctx context.Context, envID string, sp Env
 	}
 	if sp.CapMB != nil {
 		if err = o.SetVolumeCap(ctx, v.ID, sp.CapMB); err != nil {
+			if !disk.Ambiguous(err) { // an unconfirmed cap is saved: the volume stands
+				o.undeclare(ctx, v, adopted)
+			}
 			return v, adopted, err
 		}
 	}
 	if sp.Cron != "" {
-		err = o.setVolumeBackup(ctx, v.ID, sp.Cron, sp.Keep)
+		if err = o.setVolumeBackup(ctx, v.ID, sp.Cron, sp.Keep); err != nil {
+			o.undeclare(ctx, v, adopted)
+		}
 	}
 	return v, adopted, err
+}
+
+// undeclare takes back a volume CreateEnvVolume just declared, whose cap or
+// schedule was refused: a new one goes, a re-adopted orphan is orphaned again
+// with its data, so a refused create leaves the env as it was.
+func (o *Orchestrator) undeclare(ctx context.Context, v Volume, adopted bool) {
+	ctx = context.WithoutCancel(ctx)
+	if adopted {
+		_, _ = o.volumes.Orphan(ctx, v)
+		return
+	}
+	_ = o.deleteVolumeNow(ctx, v, nil, false)
 }
 
 // MountVolume appends "<volume>:<path>[:ro]" to a tile's volumes, as a
