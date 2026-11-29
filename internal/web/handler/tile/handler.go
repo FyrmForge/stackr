@@ -4,7 +4,6 @@
 package tile
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -805,14 +804,8 @@ func (h *handler) SetSettings(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
 	joinMounts(form)
-	for _, name := range newVolumes(form) {
-		if _, _, err := h.orch.DeclareEnvVolume(c.Request().Context(), tileOf(c).EnvironmentID, name); err != nil {
-			inv, _ := errs.IsInvalid(err)
-			return h.after(c, "settings", "", errs.Invalidf("volumes", "New volume %s: %s", name, cmp.Or(inv.Msg, err.Error())))
-		}
-	}
 	keys := posted(form)
-	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, func(t *service.Tile) error {
+	t, j, err := h.orch.UpdateTileNewVolumes(c.Request().Context(), tileOf(c).ID, newVolumes(form), func(t *service.Tile) error {
 		return apply(t, keys, form)
 	})
 	if err == nil {

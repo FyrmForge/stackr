@@ -185,3 +185,26 @@ func TestCreateAndMountVolume(t *testing.T) {
 		t.Error("the same path twice was accepted")
 	}
 }
+
+func TestUpdateTileNewVolumesRefusedLeavesNone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	api := w.tile(t, "api", false)
+	refuse := func(*Tile) error { return errs.Invalidf("volumes", "no") }
+	if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, refuse); err == nil {
+		t.Fatal("refused edit saved")
+	}
+	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
+		t.Fatalf("a refused save left %d volumes", len(vs.Volumes))
+	}
+	mount := func(t *Tile) error { t.Volumes = "data:/data"; return nil }
+	for range 2 { // the second save finds the volume live, which is fine
+		if _, _, err := w.orch.UpdateTileNewVolumes(ctx, api.ID, []string{"data"}, mount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 1 {
+		t.Fatalf("volumes = %d", len(vs.Volumes))
+	}
+}

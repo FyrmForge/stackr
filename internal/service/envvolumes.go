@@ -145,6 +145,55 @@ func (o *Orchestrator) undeclare(ctx context.Context, v Volume, adopted bool) {
 	_ = o.deleteVolumeNow(ctx, v, nil, false)
 }
 
+// UpdateTileNewVolumes is UpdateTile for a save that also asks for new env
+// volumes (the "+ New volume" mount): the edit is checked first, then each
+// volume is declared (a live one of that name is fine, an orphan is
+// re-adopted), then the tile is saved. A refused save takes back what it
+// declared, so a retry meets the same state.
+func (o *Orchestrator) UpdateTileNewVolumes(ctx context.Context, id string, names []string, edit func(*Tile) error) (Tile, *Job, error) {
+	old, err := o.tiles.Get(ctx, id)
+	if err != nil {
+		return old, nil, err
+	}
+	cur := old
+	bad := []error{edit(&cur), refuseServerRefs(cur)}
+	v := cur
+	if err := errors.Join(errors.Join(bad...), tile.Validate(&v)); err != nil {
+		return old, nil, err
+	}
+	type made struct {
+		v       Volume
+		adopted bool
+	}
+	var did []made
+	undo := func() {
+		for _, m := range did {
+			o.undeclare(ctx, m.v, m.adopted)
+		}
+	}
+	sc := VolumeScope{Kind: "env", ID: old.EnvironmentID}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if cur, err := o.volumes.BySlug(ctx, sc, name); err == nil && cur.OrphanedAt == nil {
+			continue
+		}
+		dv, adopted, err := o.DeclareEnvVolume(ctx, old.EnvironmentID, name)
+		if err != nil {
+			undo()
+			if inv, ok := errs.IsInvalid(err); ok {
+				return old, nil, errs.Invalidf("volumes", "New volume %s: %s", name, inv.Msg)
+			}
+			return old, nil, err
+		}
+		did = append(did, made{dv, adopted})
+	}
+	t, j, err := o.UpdateTile(ctx, id, edit)
+	if err != nil {
+		undo()
+	}
+	return t, j, err
+}
+
 // MountVolume appends "<volume>:<path>[:ro]" to a tile's volumes, as a
 // settings save would (a running tile redeploys). The volume must be a live
 // env volume of the tile's env that no operated instance owns; the tile a
