@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -1237,6 +1238,17 @@ func (a *app) admin() *cobra.Command {
 		"Upgrade this stackr server? The panel restarts; tiles keep running.")
 	upgrade.Flags().String("tag", "", "the release tag (stkr admin upgrade-check names the newest)")
 	_ = upgrade.MarkFlagRequired("tag")
+	// the job ends as the panel restarts: wait until it serves the new tag
+	runUpgrade := upgrade.RunE
+	upgrade.RunE = func(c *cobra.Command, args []string) error {
+		if err := runUpgrade(c, args); err != nil {
+			return err
+		}
+		if nw, _ := c.Flags().GetBool("no-wait"); nw {
+			return nil
+		}
+		return a.awaitVersion(flag(c, "tag"))
+	}
 	panelBackup := adminJob("panel-backup", "admin.panel-backup", "Back up stackr's own database now", "/admin/panel-backups", "panel backup", "")
 	panelBackup.Flags().String("dest", "", "a server destination's name, or local (default: the scheduled destination)")
 	var set, clear []string
@@ -1520,4 +1532,28 @@ func errTail(log, e string) string {
 		return "\nerror: " + e + "\n"
 	}
 	return "error: " + e + "\n"
+}
+
+// Polling the server's version after an upgrade; vars so a test can shrink them.
+var (
+	versionPoll    = 2 * time.Second
+	versionPollCap = 3 * time.Minute
+)
+
+// awaitVersion polls GET /admin/version until it reports tag. The panel is
+// down while it restarts, so a failed call is just another wait.
+func (a *app) awaitVersion(tag string) error {
+	deadline := time.Now().Add(versionPollCap)
+	for {
+		if v, err := a.call(GET, "/admin/version", nil); err == nil && cell(asMap(v)["version"]) == tag {
+			if !a.json {
+				a.say("stackr is now %s", tag)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the upgrade job is done but the server does not report %s yet; check stkr admin version", tag)
+		}
+		time.Sleep(versionPoll)
+	}
 }

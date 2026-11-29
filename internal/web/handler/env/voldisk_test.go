@@ -300,7 +300,7 @@ func TestVolumeOldCopyShowsNoDate(t *testing.T) {
 	if strings.Contains(old, "Orphaned since") || strings.Contains(old, "9999") {
 		t.Errorf("the hold shows as a date\n%.2000s", old)
 	}
-	hasAll(t, "orphan", s.Do(t, "GET", "/acme/shop/dev/-/volumes/v-orph", nil).Body.String(), "Orphaned since", "Jul 2")
+	hasAll(t, "orphan", s.Do(t, "GET", "/acme/shop/dev/-/volumes/v-orph", nil).Body.String(), "Orphaned since", "02-07")
 }
 
 // The drawer polls: none of these states asks Docker about the volume.

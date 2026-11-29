@@ -90,7 +90,7 @@ func TestForgetDiskIsOfferedOnAMissingDiskOnly(t *testing.T) {
 		"controller, disk "+diskID, `word="controller"`, `data-word`,
 		"Its volumes come back from their newest backup. Tiles that use them restart.",
 		"Volumes without a backup start empty.", ">pgdata</span>", "starts empty", "shop / dev",
-		"Type <span class=\"font-mono text-rw-text\">controller</span> to confirm", `hx-post="/-/admin/nodes/`+id+`/disk/forget"`)
+		"data-copy aria-label=\"Copy\" title=\"Copy\">controller</button> to confirm", `hx-post="/-/admin/nodes/`+id+`/disk/forget"`)
 	if strings.Contains(card, "Move all to disk") {
 		t.Error("Move all is offered on a missing disk")
 	}
@@ -215,7 +215,7 @@ func TestAdoptEntryStepOneAndForgetRecord(t *testing.T) {
 	must(t, err)
 	_ = v
 	one = s.As(t, root, "POST", "/-/admin/nodes/"+id+"/disk/adopt/plan", url.Values{}).Body.String()
-	has(t, "free", one, "Forget this disk record", `word="`+diskID+`"`, ">Forget record</button>", "Type <span class=\"font-mono text-rw-text\">"+diskID+"</span> to confirm")
+	has(t, "free", one, "Forget this disk record", `word="`+diskID+`"`, ">Forget record</button>", "data-copy aria-label=\"Copy\" title=\"Copy\">"+diskID+"</button> to confirm")
 
 	rec := s.As(t, root, "POST", "/-/admin/nodes/"+id+"/disk/forget", url.Values{"disk": {diskID}, "confirm": {"nope"}})
 	if rec.Code != 422 {

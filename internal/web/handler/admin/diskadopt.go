@@ -79,7 +79,7 @@ func adoptPlanView(base, path string, p service.DiskAdoptPlan, msg string) *ui.A
 		where[x.ID] = x.Where
 		r := ui.DlgPair{Name: x.Slug, Where: x.Where, Note: "starts empty", Warn: true}
 		if x.HasBackup {
-			r.Note, r.Warn = "restored from backup of "+x.Backup.Format("Jan 2"), false
+			r.Note, r.Warn = "restored from backup of "+x.Backup.Format("02-01"), false
 		}
 		v.Elsewhere = append(v.Elsewhere, r)
 	}

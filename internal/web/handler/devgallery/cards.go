@@ -91,7 +91,7 @@ func envCards() []placed {
 		},
 		{
 			sample("t-nightly", "cron", "nightly", "0 3 * * *", "runs", cards.FooterView{
-				LastRun: "ok · ", LastAt: time.Date(2026, 7, 24, 3, 0, 0, 0, time.UTC), LastFmt: "Jan 2 15:04",
+				LastRun: "ok · ", LastAt: time.Date(2026, 7, 24, 3, 0, 0, 0, time.UTC), LastFmt: "02-01 15:04",
 				NextRun: time.Date(2026, 7, 25, 3, 0, 0, 0, time.UTC),
 			}),
 			"580",

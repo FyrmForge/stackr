@@ -60,7 +60,7 @@ templ DiskConfirm(v DiskConfirmView) {
 					}
 					if v.Word != "" {
 						<div>
-							<label class="label">Type <span class="font-mono text-rw-text">{ v.Word }</span> to confirm</label>
+							<label class="label">Type <button type="button" class="font-mono text-rw-text cursor-copy underline decoration-dotted" data-copy aria-label="Copy" title="Copy">{ v.Word }</button> to confirm</label>
 							<input type="text" class="input font-mono" data-word autocomplete="off" if v.Include != "" { name="typed" } aria-label={ "Type " + v.Word + " to confirm" }/>
 						</div>
 					}

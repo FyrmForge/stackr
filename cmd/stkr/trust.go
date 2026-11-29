@@ -29,10 +29,10 @@ func (a *app) clusterTrust() *cobra.Command {
 			}
 			m := asMap(v)
 			a.say("Root     %s", cell(m["fingerprint"]))
-			a.say("Created  %s", a.stamp(cell(m["created_at"]), "Jan 2, 2006"))
-			a.say("Expires  %s", a.stamp(cell(m["expires_at"]), "Jan 2, 2006"))
+			a.say("Created  %s", a.stamp(cell(m["created_at"]), "2006-01-02"))
+			a.say("Expires  %s", a.stamp(cell(m["expires_at"]), "2006-01-02"))
 			if b, _ := m["rolling_over"].(bool); b {
-				a.say("Rollover running since %s; on the old root: %s", a.stamp(cell(m["rollover_started_at"]), "Jan 2, 2006"), orNone(names(m["on_old_root"])))
+				a.say("Rollover running since %s; on the old root: %s", a.stamp(cell(m["rollover_started_at"]), "2006-01-02"), orNone(names(m["on_old_root"])))
 			} else {
 				a.say("Rollover none running")
 			}

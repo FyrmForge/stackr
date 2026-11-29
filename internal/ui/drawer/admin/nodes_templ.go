@@ -1342,7 +1342,7 @@ func trustSection(t TrustView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = c.Time(t.Expires, "Jan 2, 2006").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = c.Time(t.Expires, "2006-01-02").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

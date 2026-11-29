@@ -140,7 +140,7 @@ func handshakeText(t time.Time) string {
 	case d < 48*time.Hour:
 		return fmt.Sprintf("%d h ago", int(d.Hours()))
 	}
-	return t.Format("Jan 2")
+	return t.Format("02-01")
 }
 
 // bytesText is a byte count for people; -1 is a node that did not report it.

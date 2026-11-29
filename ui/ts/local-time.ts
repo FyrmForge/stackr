@@ -1,4 +1,4 @@
-// <local-time fmt="Jan 2 15:04"><time datetime="...Z">UTC text</time></local-time>
+// <local-time fmt="02-01 15:04"><time datetime="...Z">UTC text</time></local-time>
 // rewrites its <time> in the viewer's zone: <body data-tz>, "" for the
 // browser's, else an IANA name (Account, Appearance). The server's text is
 // the same layout in UTC, so without this the page still reads, in UTC.
@@ -6,7 +6,7 @@
 // around a <select> adds every zone the browser knows to it.
 
 // fmtTime is iso in zone ("" = the browser's) laid out like Go's
-// time.Format: Jan 2006 02 2 15 04 05 are the tokens, the rest is literal.
+// time.Format: Jan 01 2006 02 2 15 04 05 are the tokens, the rest is literal.
 export function fmtTime(iso: string, layout: string, zone: string): string {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
@@ -17,11 +17,12 @@ export function fmtTime(iso: string, layout: string, zone: string): string {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   });
   for (const x of f.formatToParts(d)) p[x.type] = x.value;
+  const mm = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }).format(d);
   const tok: Record<string, string> = {
-    Jan: p.month, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
+    Jan: p.month, "01": mm, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
     "15": p.hour, "04": p.minute, "05": p.second,
   };
-  return layout.replace(/Jan|2006|02|15|04|05|2/g, (t) => tok[t]);
+  return layout.replace(/Jan|2006|01|02|15|04|05|2/g, (t) => tok[t]);
 }
 
 // zoneName is the zone's short name at that moment: "UTC", "CEST", or

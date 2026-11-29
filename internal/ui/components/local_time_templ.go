@@ -169,8 +169,8 @@ func ZoneNote() templ.Component {
 	})
 }
 
-// WhenLayout is the one way a moment reads across the panel: "Oct 25, 21:57".
-const WhenLayout = "Jan 2, 15:04"
+// WhenLayout is the one way a moment reads across the panel: "25-10 21:57".
+const WhenLayout = "02-01 15:04"
 
 // When is t as WhenLayout, in the viewer's zone. Children follow the time
 // with no space, as in Time ("Jul 2, 10:00.").
