@@ -272,6 +272,38 @@ func TestCanvasEventsFollowRenameAndDelete(t *testing.T) {
 	}
 }
 
+// A folded stack page (one env) leaves the env canvas for the stack's own
+// page when a second env appears or the sole env is deleted.
+func TestFoldedStreamMovesToStack(t *testing.T) {
+	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
+	bg := context.Background()
+	for name, act := range map[string]func(*webtest.Site){
+		"second env": func(s *webtest.Site) { stagingOf(t, s) },
+		"deleted": func(s *webtest.Site) { // the env's tile goes first, a job
+			_, _ = s.Orch.DeleteTile(bg, s.Tile.ID)
+			for range 50 {
+				if s.Orch.DeleteEnv(bg, s.Tile.Env) == nil {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		},
+	} {
+		s := webtest.New(t)
+		events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop"))[1])
+		if !strings.Contains(events, "fold=1") {
+			t.Fatalf("%s: events url %q is not marked folded", name, events)
+		}
+		ctx, cancel := context.WithCancel(bg)
+		time.AfterFunc(60*time.Millisecond, func() { act(s) })
+		time.AfterFunc(400*time.Millisecond, cancel)
+		body := s.DoCtx(ctx, t, "GET", events, nil).Body.String()
+		if !strings.Contains(body, `hx-get="/acme/shop"`) || strings.Contains(body, "was deleted") {
+			t.Errorf("%s: want a move to /acme/shop in\n%s", name, body)
+		}
+	}
+}
+
 // A stack with one env and no config repo opens straight into that env, at
 // the stack's own address; the top bar keeps the stack's settings and its
 // add-env dialog. A second env, or a drawer link, gives the stack canvas.

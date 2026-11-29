@@ -242,6 +242,9 @@ func (h *handler) Page(c echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	if stackBar != nil && v.Events != "" {
+		v.Events += foldQ // the stream watches the fold
+	}
 	// The top bar holds the create buttons.
 	var actions templ.Component
 	home := where(c).scope.Kind == service.CanvasHome
@@ -442,10 +445,14 @@ func (h *handler) traffic(env string) producer {
 	}
 }
 
+// foldQ marks the events URL of a stack page folded into its sole env.
+const foldQ = "&fold=1"
+
 // Poll is the canvas stream's producer: its cards' footers and the whole
 // canvas when its shape moves.
 func (h *handler) Poll(c echo.Context) producer {
 	l, sh, drawn := where(c), show(c), c.QueryParam("n")
+	fold := c.QueryParam("fold") == "1" // a stack's page that shows its sole env
 	sent := map[string]stream.HTML{}
 	var last time.Time
 	over := false           // the page moved or its subject is gone: nothing more to draw
@@ -457,6 +464,13 @@ func (h *handler) Poll(c echo.Context) producer {
 		last = time.Now()
 		if over {
 			return nil, nil
+		}
+		if fold && l.scope.Kind == service.CanvasEnv {
+			if e, ok := h.orch.SoleEnv(ctx, l.stack); !ok || e.ID != l.scope.ID { // a second env, or none: the stack's own page
+				body, err := render.Event(ctx, ui.Moved(path.Dir(l.base)))
+				over = true
+				return []stream.Msg{{Name: "graph", Body: body}}, err
+			}
 		}
 		if body, ok, err := h.subjectGone(ctx, l); err != nil || ok {
 			over = ok
@@ -471,6 +485,9 @@ func (h *handler) Poll(c echo.Context) producer {
 			return nil, err
 		}
 		v.Releases = keep.Hold(v.Releases, last)
+		if fold {
+			v.Events += foldQ
+		}
 		if sig := Sig(v); sig != drawn {
 			drawn = sig
 			clear(sent)
