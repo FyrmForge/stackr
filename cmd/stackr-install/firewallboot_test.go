@@ -40,7 +40,7 @@ const savedChains = "*nat\n:STACKR-VIP - [0:0]\nCOMMIT\n*filter\n:STACKR-FWD - [
 func TestFirewallBootRestoresSaved(t *testing.T) {
 	var calls []call
 	if err := firewallBoot(context.Background(), saveState(t, savedChains), fakeRun(&calls, func(c call) bool {
-		return strings.HasPrefix(c.cmd, "iptables -C") // jump not there yet
+		return strings.HasPrefix(c.cmd, "iptables -w 5 -C") // jump not there yet
 	}), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +49,8 @@ func TestFirewallBootRestoresSaved(t *testing.T) {
 		cmds = append(cmds, c.cmd)
 	}
 	want := []string{
-		"iptables-restore --test --noflush", "iptables-restore --noflush",
-		"iptables -N DOCKER-USER", "iptables -C DOCKER-USER -j STACKR-FWD", "iptables -I DOCKER-USER 1 -j STACKR-FWD",
+		"iptables-restore -w 5 --test --noflush", "iptables-restore -w 5 --noflush",
+		"iptables -w 5 -N DOCKER-USER", "iptables -w 5 -C DOCKER-USER -j STACKR-FWD", "iptables -w 5 -I DOCKER-USER 1 -j STACKR-FWD",
 	}
 	if strings.Join(cmds, "|") != strings.Join(want, "|") {
 		t.Fatalf("commands = %q", cmds)
@@ -70,7 +70,7 @@ func TestFirewallBootFailsClosed(t *testing.T) {
 	}{
 		"no file":         {missing, nil},
 		"truncated":       {broken, nil},
-		"restore refused": {rejected, func(c call) bool { return strings.HasPrefix(c.cmd, "iptables-restore --test") }},
+		"restore refused": {rejected, func(c call) bool { return strings.HasPrefix(c.cmd, "iptables-restore -w 5 --test") }},
 	} {
 		var calls []call
 		if err := firewallBoot(context.Background(), tc.state, fakeRun(&calls, tc.fail), &bytes.Buffer{}); err != nil {
@@ -78,7 +78,7 @@ func TestFirewallBootFailsClosed(t *testing.T) {
 		}
 		var applied string
 		for _, c := range calls {
-			if c.cmd == "iptables-restore --noflush" {
+			if c.cmd == "iptables-restore -w 5 --noflush" {
 				applied = c.stdin
 			}
 		}
@@ -97,6 +97,42 @@ func TestFirewallBootNoFilterTable(t *testing.T) {
 	}
 	if len(calls) != 0 {
 		t.Fatalf("commands = %v, want none", calls)
+	}
+}
+
+// A saved script that cannot be applied (the lock never frees, the deadline
+// hits) ends in the fallback, applied under a context of its own.
+func TestFirewallBootDeadlineFallsBack(t *testing.T) {
+	var calls []call
+	run := func(ctx context.Context, stdin, name string, args ...string) error {
+		c := call{stdin, name + " " + strings.Join(args, " ")}
+		calls = append(calls, c)
+		if c.cmd == "iptables-restore -w 5 --noflush" && strings.Contains(stdin, "STACKR-PUB") {
+			return context.DeadlineExceeded // the saved script never lands
+		}
+		return nil
+	}
+	if err := firewallBoot(context.Background(), saveState(t, savedChains), run, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	var applied string
+	for _, c := range calls {
+		if c.cmd == "iptables-restore -w 5 --noflush" {
+			applied = c.stdin
+		}
+	}
+	if !strings.Contains(applied, "--ctorigdst 10.208.0.0/12 -j DROP") || !strings.Contains(calls[len(calls)-1].cmd, "DOCKER-USER") {
+		t.Fatalf("calls = %v, want the fallback applied last", calls)
+	}
+}
+
+func TestFirewallBootEveryCallWaits(t *testing.T) {
+	var calls []call
+	_ = firewallBoot(context.Background(), saveState(t, savedChains), fakeRun(&calls, func(c call) bool { return strings.Contains(c.cmd, " -C ") }), &bytes.Buffer{})
+	for _, c := range calls {
+		if !strings.HasPrefix(c.cmd, "iptables -w 5 ") && !strings.HasPrefix(c.cmd, "iptables-restore -w 5 ") {
+			t.Errorf("no wait flag: %q", c.cmd)
+		}
 	}
 }
 
