@@ -58,7 +58,7 @@ func RefHint(src string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "<ul hidden data-refs></ul><ul hidden data-menu role=\"listbox\" aria-label=\"References\" class=\"absolute left-0 right-0 z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-rw-border bg-rw-surface py-1 text-sm shadow-lg\"></ul><p hidden data-warn class=\"field-error\" role=\"status\"></p></ref-hint>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "<ul hidden data-refs></ul><ul hidden data-menu role=\"listbox\" aria-label=\"References\" class=\"absolute bottom-full left-0 right-0 z-30 mb-1 max-h-48 overflow-y-auto rounded-lg border border-rw-border bg-rw-surface py-1 text-sm shadow-lg\"></ul><p hidden data-warn class=\"field-error\" role=\"status\"></p></ref-hint>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

@@ -692,6 +692,18 @@ func TestGateUnhealthySaysTheCheck(t *testing.T) {
 	}
 }
 
+// A check that fails with no output still names the check, not the app log.
+func TestGateSilentCheck(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "unhealthy"}}
+	fake.LogsOut = "[notice] start worker process 35\n"
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &strings.Builder{})
+	if err == nil || !strings.HasSuffix(err.Error(), ": health check: failed with no output (the container reported unhealthy)") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 // One guard over stop, restart, remove and the terminal.
 func TestGuard(t *testing.T) {
 	l, fake, _, _ := setup(t)
@@ -1086,7 +1098,10 @@ func TestFreezeStuckThenRunningPausesAgain(t *testing.T) {
 // A container something else paused is held but never unpaused here.
 func TestFreezeForeignPauseIsNotUnpaused(t *testing.T) {
 	l, fake, tl, count := freezeFixture(t, "cf")
-	fake.Edit(func() { fake.Containers[0].State = "paused"; fake.Err = map[string]error{"Pause": errors.New("container cf is already paused")} })
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container cf is already paused")}
+	})
 	thaw, err := l.Freeze(ctx, []store.Tile{tl})
 	must(t, err)
 	thaw()

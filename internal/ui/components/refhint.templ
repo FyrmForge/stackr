@@ -14,7 +14,7 @@ templ RefHint(src string) {
 	<ref-hint class="relative block" hx-get={ src } hx-trigger="focusin once" hx-target="find [data-refs]" hx-swap="innerHTML">
 		{ children... }
 		<ul hidden data-refs></ul>
-		<ul hidden data-menu role="listbox" aria-label="References" class="absolute left-0 right-0 z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-rw-border bg-rw-surface py-1 text-sm shadow-lg"></ul>
+		<ul hidden data-menu role="listbox" aria-label="References" class="absolute bottom-full left-0 right-0 z-30 mb-1 max-h-48 overflow-y-auto rounded-lg border border-rw-border bg-rw-surface py-1 text-sm shadow-lg"></ul>
 		<p hidden data-warn class="field-error" role="status"></p>
 	</ref-hint>
 }

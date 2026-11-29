@@ -8,7 +8,9 @@
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 type Snap = { el: HTMLFormElement; id: string; vals: (string | boolean)[]; raw: boolean };
 
+// a refused field stays to save, whatever its value now
 const changedCtl = (c: Control): boolean => {
+  if (c.getAttribute("aria-invalid") === "true") return true;
   if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio")) return c.checked !== c.defaultChecked;
   if (c instanceof HTMLSelectElement) {
     // with no option marked selected the browser shows the first one
@@ -133,6 +135,16 @@ class SaveBar extends HTMLElement {
     if (!f.matches?.("form[data-bar]") || f === this.waiting) return;
     e.preventDefault();
     e.stopPropagation();
+    // a form cannot be submitted again while its own submit event runs
+    setTimeout(() => this.save());
+  };
+
+  // Enter in a field of a bar form saves through the bar: a form with no
+  // submit button and several fields has no implicit submission of its own
+  private onKey = (e: KeyboardEvent): void => {
+    const t = e.target as Element;
+    if (e.key !== "Enter" || !(t instanceof HTMLInputElement) || !t.closest("form[data-bar]") || e.defaultPrevented) return; // a ref pick took it
+    e.preventDefault();
     this.save();
   };
 
@@ -162,6 +174,7 @@ class SaveBar extends HTMLElement {
     this.drawer?.addEventListener("input", this.paint);
     this.drawer?.addEventListener("change", this.paint);
     this.drawer?.addEventListener("submit", this.onSubmit, true);
+    this.drawer?.addEventListener("keydown", this.onKey as EventListener);
     document.addEventListener("htmx:configRequest", this.onConfig);
     document.addEventListener("htmx:beforeRequest", this.onBefore);
     document.addEventListener("htmx:afterRequest", this.onDone);
@@ -175,6 +188,7 @@ class SaveBar extends HTMLElement {
     this.drawer?.removeEventListener("input", this.paint);
     this.drawer?.removeEventListener("change", this.paint);
     this.drawer?.removeEventListener("submit", this.onSubmit, true);
+    this.drawer?.removeEventListener("keydown", this.onKey as EventListener);
     document.removeEventListener("htmx:configRequest", this.onConfig);
     document.removeEventListener("htmx:beforeRequest", this.onBefore);
     document.removeEventListener("htmx:afterRequest", this.onDone);

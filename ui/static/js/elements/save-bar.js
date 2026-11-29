@@ -1,4 +1,6 @@
 const changedCtl = (c) => {
+    if (c.getAttribute("aria-invalid") === "true")
+        return true;
     if (c instanceof HTMLInputElement && (c.type === "checkbox" || c.type === "radio"))
         return c.checked !== c.defaultChecked;
     if (c instanceof HTMLSelectElement) {
@@ -117,6 +119,13 @@ class SaveBar extends HTMLElement {
             return;
         e.preventDefault();
         e.stopPropagation();
+        setTimeout(() => this.save());
+    };
+    onKey = (e) => {
+        const t = e.target;
+        if (e.key !== "Enter" || !(t instanceof HTMLInputElement) || !t.closest("form[data-bar]") || e.defaultPrevented)
+            return;
+        e.preventDefault();
         this.save();
     };
     save() {
@@ -146,6 +155,7 @@ class SaveBar extends HTMLElement {
         this.drawer?.addEventListener("input", this.paint);
         this.drawer?.addEventListener("change", this.paint);
         this.drawer?.addEventListener("submit", this.onSubmit, true);
+        this.drawer?.addEventListener("keydown", this.onKey);
         document.addEventListener("htmx:configRequest", this.onConfig);
         document.addEventListener("htmx:beforeRequest", this.onBefore);
         document.addEventListener("htmx:afterRequest", this.onDone);
@@ -158,6 +168,7 @@ class SaveBar extends HTMLElement {
         this.drawer?.removeEventListener("input", this.paint);
         this.drawer?.removeEventListener("change", this.paint);
         this.drawer?.removeEventListener("submit", this.onSubmit, true);
+        this.drawer?.removeEventListener("keydown", this.onKey);
         document.removeEventListener("htmx:configRequest", this.onConfig);
         document.removeEventListener("htmx:beforeRequest", this.onBefore);
         document.removeEventListener("htmx:afterRequest", this.onDone);

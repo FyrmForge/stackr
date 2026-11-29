@@ -676,9 +676,9 @@ templ Shares(v SharesView) {
 	<div id="org-shares">
 		<p class="text-xs text-rw-faint mb-3" data-hint>NFS or SMB exports tiles can mount.</p>
 		if len(v.Rows) > 0 {
-			<ul class="space-y-2 mb-5">
+			<ul class="divide-y divide-rw-border mb-5">
 				for _, r := range v.Rows {
-					<li class="panel px-3 py-2.5 flex flex-wrap items-center gap-2">
+					<li class="py-2.5 flex flex-wrap items-center gap-2">
 						<span class="font-mono text-sm text-rw-text">{ r.Slug }</span>
 						<span class="text-xs px-1.5 py-0.5 rounded bg-rw-inset text-rw-muted">{ r.Kind }</span>
 						<span class="font-mono text-xs text-rw-faint">{ r.Source }</span>
