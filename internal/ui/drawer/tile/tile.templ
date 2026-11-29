@@ -947,9 +947,7 @@ templ mounts(v View, s SettingsView) {
 				@mountRow(v, s, m, strconv.Itoa(i+1))
 			}
 			if !v.ReadOnly {
-				@c.AddFold("Add mount") {
-					@mountRow(v, s, MountRow{}, "new")
-				}
+				@addMount(v, s, 1)
 			}
 			<p class="text-xs text-rw-faint" data-hint>
 				if s.Mounts.Managed {
@@ -960,6 +958,18 @@ templ mounts(v View, s SettingsView) {
 			</p>
 			@c.FieldError("volumes", keptErr(ctx, "volumes"))
 		</fieldset>
+	}
+}
+
+// addMount is a "+ Add mount" button over a blank row; the open row holds the
+// next button, so every click adds one and the filled rows stay shown.
+// ponytail: five blank rows a visit; more by saving and adding again.
+templ addMount(v View, s SettingsView, n int) {
+	@c.AddFold("Add mount") {
+		@mountRow(v, s, MountRow{}, "new "+strconv.Itoa(n))
+		if n < 5 {
+			@addMount(v, s, n+1)
+		}
 	}
 }
 

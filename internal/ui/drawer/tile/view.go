@@ -843,9 +843,18 @@ func PortRows(ports []string, perms []access.Perm) (rows []PortRow, rest []acces
 		rows = append(rows, r)
 	}
 	for i, p := range perms {
-		if !used[i] {
-			rest = append(rest, p)
+		if used[i] {
+			continue
 		}
+		// An old and a new src: line both read "Image and command"; one row,
+		// waiting if either waits.
+		if p.Kind == access.KindSource {
+			if j := slices.IndexFunc(rest, func(r access.Perm) bool { return r.Kind == access.KindSource }); j >= 0 {
+				rest[j].Waiting = rest[j].Waiting || p.Waiting
+				continue
+			}
+		}
+		rest = append(rest, p)
 	}
 	return rows, rest
 }
