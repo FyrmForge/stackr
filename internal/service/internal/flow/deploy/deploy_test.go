@@ -620,3 +620,23 @@ func TestFirstImageRunKeepsAWaitingReleaseInFront(t *testing.T) {
 		t.Errorf("pins = %+v", pins)
 	}
 }
+
+// Replicas (start and create), and a one-off run, all take their spec from the
+// same builder: a tile off the host network always joins the env network, so
+// the firewall hold (which pins addresses per network) always has one to pin.
+func TestSpecAlwaysJoinsEnvNetwork(t *testing.T) {
+	w := setup(t)
+	s, err := w.f.Spec(ctx, w.tile, "nginx@sha256:aa", io.Discard)
+	must(t, err)
+	if len(s.Networks) == 0 || s.Networks[0].Name != "n" || s.HostNetwork {
+		t.Fatalf("run spec networks = %+v", s.Networks)
+	}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range w.fake.Specs {
+		if len(sp.Networks) == 0 {
+			t.Fatalf("a replica spec has no network: %+v", sp)
+		}
+	}
+}
