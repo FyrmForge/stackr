@@ -255,12 +255,22 @@ func (h hostRun) uninstall(ctx context.Context) error {
 // after an upgrade (service controllerLogCap), and waits for it: the panel
 // goes on only once the cap is in place. The unit outlives this helper when
 // the Docker restart kills it (and the panel, which boots again).
-func (h hostRun) logCap(ctx context.Context, state string) error {
+func (h hostRun) logCap(ctx context.Context) error {
 	if err := h.stage(); err != nil {
 		return err
 	}
 	return h.run(ctx, "chroot", h.host, "systemd-run", "--collect", "--wait", "--unit", "stackr-docker-logcap",
-		"/usr/local/bin/stackr-install", "docker-logcap", "--state", state)
+		"/usr/local/bin/stackr-install", "docker-logcap")
+}
+
+// firewallUnit installs the boot firewall unit on the controller and waits
+// for it: the unit needs the panel's state file path, which only it knows.
+func (h hostRun) firewallUnit(ctx context.Context, state string) error {
+	if err := h.stage(); err != nil {
+		return err
+	}
+	return h.run(ctx, "chroot", h.host, "systemd-run", "--collect", "--wait", "--unit", "stackr-firewall-unit",
+		"/usr/local/bin/stackr-install", "firewall-unit", "--state", state)
 }
 
 // runDisk is `stackrd host-run disk <base64 JSON request>`: one disk op on
@@ -282,8 +292,9 @@ func runHostRun(args []string) error {
 		return runDisk(args[1])
 	}
 	uninstall := len(args) == 2 && args[0] == "uninstall" && args[1] == "--yes"
-	if !uninstall && (len(args) != 2 || args[0] != "docker-logcap") {
-		return errors.New("usage: host-run uninstall --yes | host-run docker-logcap <state file> | host-run disk <request>")
+	fw := len(args) == 2 && args[0] == "firewall-unit"
+	if !uninstall && !fw && (len(args) != 1 || args[0] != "docker-logcap") {
+		return errors.New("usage: host-run uninstall --yes | host-run docker-logcap | host-run firewall-unit <state file> | host-run disk <request>")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -299,5 +310,8 @@ func runHostRun(args []string) error {
 	if uninstall {
 		return h.uninstall(context.Background())
 	}
-	return h.logCap(context.Background(), args[1])
+	if fw {
+		return h.firewallUnit(context.Background(), args[1])
+	}
+	return h.logCap(context.Background())
 }

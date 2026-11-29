@@ -214,18 +214,36 @@ func TestHostRunLogCap(t *testing.T) {
 		got = argv
 		return nil
 	}}
-	if err := h.logCap(context.Background(), "/var/lib/stackr/keys/applied.json"); err != nil {
+	if err := h.logCap(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if b := read(t, filepath.Join(host, "usr/local/bin/stackr-install")); b != "new stackr-install" {
 		t.Fatalf("host installer = %q, want the image's", b)
 	}
 	want := []string{"chroot", host, "systemd-run", "--collect", "--wait", "--unit", "stackr-docker-logcap",
-		"/usr/local/bin/stackr-install", "docker-logcap", "--state", "/var/lib/stackr/keys/applied.json"}
+		"/usr/local/bin/stackr-install", "docker-logcap"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("command = %v, want %v", got, want)
 	}
 	if err := runHostRun([]string{"docker-logcap", "x"}); err == nil {
 		t.Fatal("host-run docker-logcap with an extra arg was accepted")
+	}
+}
+
+// host-run firewall-unit installs the unit for the state file the panel names.
+func TestHostRunFirewallUnit(t *testing.T) {
+	src, host := swapDirs(t)
+	var got []string
+	h := hostRun{src: src, host: host, run: func(_ context.Context, argv ...string) error {
+		got = argv
+		return nil
+	}}
+	if err := h.firewallUnit(context.Background(), "/var/lib/stackr/keys/applied.json"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"chroot", host, "systemd-run", "--collect", "--wait", "--unit", "stackr-firewall-unit",
+		"/usr/local/bin/stackr-install", "firewall-unit", "--state", "/var/lib/stackr/keys/applied.json"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("argv = %q, want %q", got, want)
 	}
 }

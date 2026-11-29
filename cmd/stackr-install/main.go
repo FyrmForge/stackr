@@ -62,7 +62,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return diskCheck(ctx, args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "docker-logcap" {
-		return dockerLogCap(ctx, args[1:], out)
+		return dockerLogCap(ctx, out)
+	}
+	if len(args) > 0 && args[0] == "firewall-unit" {
+		return firewallUnitCmd(ctx, args[1:], out)
 	}
 	if len(args) > 0 && args[0] == "firewall-boot" {
 		return firewallBootCmd(ctx, args[1:], out)

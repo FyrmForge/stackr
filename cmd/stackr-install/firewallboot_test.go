@@ -88,10 +88,22 @@ func TestFirewallBootFailsClosed(t *testing.T) {
 	}
 }
 
+// A state that parses but holds no filter table means stackr applied no
+// filter rules: nothing to restore, no fallback, no iptables call at all.
+func TestFirewallBootNoFilterTable(t *testing.T) {
+	var calls []call
+	if err := firewallBoot(context.Background(), saveState(t, "*nat\n:STACKR-VIP - [0:0]\nCOMMIT\n"), fakeRun(&calls, nil), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("commands = %v, want none", calls)
+	}
+}
+
 func TestFirewallUnit(t *testing.T) {
 	u := firewallUnit("/var/lib/stackr-worker/applied.json")
 	for _, want := range []string{
-		"Before=docker.service\n", "Type=oneshot\n", "TimeoutStartSec=20\n", "WantedBy=multi-user.target\n",
+		"Before=docker.service\n", "RequiresMountsFor=/var/lib/stackr-worker\n", "Type=oneshot\n", "TimeoutStartSec=20\n", "WantedBy=multi-user.target\n",
 		"ExecStart=/usr/local/bin/stackr-install firewall-boot --state /var/lib/stackr-worker/applied.json\n",
 	} {
 		if !strings.Contains(u, want) {

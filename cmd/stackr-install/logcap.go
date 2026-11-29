@@ -168,15 +168,30 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 
-// dockerLogCap is `stackr-install docker-logcap [--state <applied.json>]`:
-// what a worker upgrade runs on the node once the new worker is committed
-// (stackrd worker-swap starts it in a transient unit, which outlives the
-// helper container a Docker restart kills). It also installs the boot
-// firewall unit, so an upgraded node gets it with no step of its own: the
-// state file is the worker's (read from its unit) or, on the controller, the
-// one the panel names.
-func dockerLogCap(ctx context.Context, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("stackr-install docker-logcap", flag.ContinueOnError)
+// dockerLogCap is `stackr-install docker-logcap`: what a worker upgrade runs
+// on the node once the new worker is committed (stackrd worker-swap starts
+// it in a transient unit, which outlives the helper container a Docker
+// restart kills). It also installs the boot firewall unit of a worker node
+// (the controller's is its own step, `firewall-unit`); a failure of one does
+// not stop the other.
+func dockerLogCap(ctx context.Context, out io.Writer) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run as root")
+	}
+	r := runner{out: out}
+	var ferr error
+	if state := workerStateFile(); state != "" {
+		ferr = r.ensureFirewallBoot(ctx, state)
+	}
+	_, err := r.ensureLogCap(ctx)
+	return errors.Join(err, ferr)
+}
+
+// firewallUnitCmd is `stackr-install firewall-unit [--state <applied.json>]`:
+// installs the boot firewall unit. The controller's panel names its state
+// file; a worker's is found in its unit.
+func firewallUnitCmd(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("stackr-install firewall-unit", flag.ContinueOnError)
 	state := fs.String("state", "", "the applied state file of this node (default: its worker's)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -184,14 +199,11 @@ func dockerLogCap(ctx context.Context, args []string, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run as root")
 	}
-	r := runner{out: out}
 	if *state == "" {
 		*state = workerStateFile()
 	}
-	var ferr error
-	if *state != "" {
-		ferr = r.ensureFirewallBoot(ctx, *state)
+	if *state == "" {
+		return errors.New("--state is missing and this host has no worker unit")
 	}
-	_, err := r.ensureLogCap(ctx)
-	return errors.Join(err, ferr)
+	return runner{out: out}.ensureFirewallBoot(ctx, *state)
 }

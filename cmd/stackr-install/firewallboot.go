@@ -33,6 +33,7 @@ func firewallUnit(state string) string {
 Description=stackr boot firewall
 After=local-fs.target network-pre.target firewall.service firewalld.service ufw.service nftables.service iptables.service netfilter-persistent.service
 Before=docker.service
+RequiresMountsFor=%s
 
 [Service]
 Type=oneshot
@@ -42,7 +43,7 @@ ExecStart=%s firewall-boot --state %s
 
 [Install]
 WantedBy=multi-user.target
-`, joinInstaller, state)
+`, filepath.Dir(state), joinInstaller, state)
 }
 
 // ensureFirewallBoot installs the unit for the state file at state, once:
@@ -100,8 +101,10 @@ func execRun(ctx context.Context, stdin, name string, args ...string) error {
 // fwChain is the chain DOCKER-USER jumps into (vip.FwdChain).
 const fwChain = "STACKR-FWD"
 
-// bootScript is the saved filter table, or the fail-closed fallback when
-// there is none or it does not pass iptables-restore --test.
+// bootScript is the saved filter table, "" when the state parses but holds
+// none (stackr applied no filter rules: nothing to restore), or the
+// fail-closed fallback when the file is missing, unreadable, corrupt or
+// truncated, or the table does not pass iptables-restore --test.
 func bootScript(ctx context.Context, state string, run runFn) (script string, why error) {
 	b, err := os.ReadFile(state)
 	var st worker.State
@@ -110,7 +113,11 @@ func bootScript(ctx context.Context, state string, run runFn) (script string, wh
 	}
 	if err == nil {
 		var s string
-		if s, err = worker.FilterSection(st.Chains); err == nil {
+		var found bool
+		if s, found, err = worker.FilterSection(st.Chains); err == nil {
+			if !found {
+				return "", nil
+			}
 			if err = run(ctx, s, "iptables-restore", "--test", "--noflush"); err == nil {
 				return s, nil
 			}
@@ -126,6 +133,9 @@ func bootScript(ctx context.Context, state string, run runFn) (script string, wh
 // first real apply declares STACKR-FWD again, which flushes the fallback.
 func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) error {
 	script, why := bootScript(ctx, state, run)
+	if script == "" && why == nil {
+		return nil
+	}
 	if why != nil && !errors.Is(why, os.ErrNotExist) {
 		_, _ = fmt.Fprintln(out, "saved rules not usable, closing published ports until stackr applies its own:", why)
 	}

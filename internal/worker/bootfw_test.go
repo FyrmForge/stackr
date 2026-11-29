@@ -37,19 +37,20 @@ func TestSaveChainsKeepsRestAndIsPrivate(t *testing.T) {
 }
 
 func TestFilterSection(t *testing.T) {
-	got, err := FilterSection("*nat\n:X - [0:0]\n-A X -j DNAT --to-destination 1.2.3.4\nCOMMIT\n*filter\n:STACKR-FWD - [0:0]\n-A STACKR-FWD -j RETURN\nCOMMIT\n")
-	if err != nil {
-		t.Fatal(err)
+	got, found, err := FilterSection("*nat\n:X - [0:0]\n-A X -j DNAT --to-destination 1.2.3.4\nCOMMIT\n*filter\n:STACKR-FWD - [0:0]\n-A STACKR-FWD -j RETURN\nCOMMIT\n")
+	if err != nil || !found {
+		t.Fatal(found, err)
 	}
 	if want := "*filter\n:STACKR-FWD - [0:0]\n-A STACKR-FWD -j RETURN\nCOMMIT\n"; got != want {
 		t.Fatalf("got %q", got)
 	}
 	// a truncated payload has no COMMIT: refused, not half-applied
-	if _, err := FilterSection("*filter\n:STACKR-FWD - [0:0]\n-A STACKR-FWD -j RE"); err == nil {
+	if _, _, err := FilterSection("*filter\n:STACKR-FWD - [0:0]\n-A STACKR-FWD -j RE"); err == nil {
 		t.Fatal("truncated state accepted")
 	}
-	if _, err := FilterSection(""); err == nil {
-		t.Fatal("empty state accepted")
+	// no filter table at all: nothing to restore, not an error
+	if _, found, err := FilterSection("*nat\nCOMMIT\n"); found || err != nil {
+		t.Fatalf("found=%v err=%v", found, err)
 	}
 }
 

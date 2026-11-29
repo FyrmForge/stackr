@@ -739,28 +739,50 @@ func (o *Orchestrator) controllerLogCap(ctx context.Context) {
 	if o.cfg.PanelSpec == nil || o.cfg.FakeHost != "" || o.cfg.Version == "" {
 		return // not an installed panel: no host to touch
 	}
-	if v, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion); v == o.cfg.Version {
+	capDone, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion)
+	fwDone, _, _ := o.store.Settings.Get(ctx, keyFirewallVersion)
+	if capDone == o.cfg.Version && fwDone == o.cfg.Version {
 		return
 	}
 	ctx, err := o.withController(ctx)
+	var image string
 	if err == nil {
-		var image string
-		if image, err = o.runningPanelImage(ctx); err == nil {
-			if err = o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version); err == nil {
-				err = o.runLogCap(ctx, image)
-			}
-		}
+		image, err = o.runningPanelImage(ctx)
 	}
 	if err != nil {
 		slog.Warn("docker log cap: not set", "err", err)
+		return
+	}
+	// The boot firewall unit first: the log cap may restart Docker and with it
+	// this panel. Recorded only once it is in, so a failure is retried.
+	if fwDone != o.cfg.Version {
+		state := filepath.Join(o.cfg.DataDir, "keys", worker.StateFile)
+		if err := o.runHostHelper(ctx, image, "host-run", "firewall-unit", state); err != nil {
+			slog.Warn("boot firewall unit: not installed", "err", err)
+		} else if err := o.store.Settings.Set(ctx, keyFirewallVersion, o.cfg.Version); err != nil {
+			slog.Warn("boot firewall unit: not recorded", "err", err)
+		}
+	}
+	if capDone != o.cfg.Version {
+		if err := o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version); err == nil {
+			err = o.runHostHelper(ctx, image, "host-run", "docker-logcap")
+		}
+		if err != nil {
+			slog.Warn("docker log cap: not set", "err", err)
+		}
 	}
 }
 
-// runLogCap runs `stackrd host-run docker-logcap` from image on this host and
-// waits for it: the helper waits for the cap's unit, Docker's restart included.
-func (o *Orchestrator) runLogCap(ctx context.Context, image string) error {
+// keyFirewallVersion is the build whose boot last installed the boot
+// firewall unit on the controller.
+const keyFirewallVersion = "controller_firewall_version"
+
+// runHostHelper runs `stackrd <args>` from image on this host and waits for
+// it (docker-logcap: the helper waits for the cap's unit, Docker's restart
+// included).
+func (o *Orchestrator) runHostHelper(ctx context.Context, image string, args ...string) error {
 	_ = o.docker.StopRemove(ctx, hostHelperName) // a leftover of an earlier run
-	id, err := o.docker.Run(ctx, hostHelperSpec(image, "host-run", "docker-logcap", filepath.Join(o.cfg.DataDir, "keys", worker.StateFile)))
+	id, err := o.docker.Run(ctx, hostHelperSpec(image, args...))
 	if err != nil {
 		return err
 	}

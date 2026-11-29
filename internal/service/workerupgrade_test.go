@@ -819,17 +819,20 @@ func TestControllerLogCap(t *testing.T) {
 	f.Containers = []docker.Container{panel, upgrader}
 	n.orch.upgrading.Store(false)
 	n.orch.controllerLogCap(ctx)
-	if len(f.Specs) != 1 {
-		t.Fatalf("helper runs = %d, want 1", len(f.Specs))
+	if len(f.Specs) != 2 {
+		t.Fatalf("helper runs = %d, want 2", len(f.Specs))
 	}
-	if s := f.Specs[0]; s.Image != panel.Image || !slices.Equal(s.Cmd, []string{"host-run", "docker-logcap", filepath.Join(n.orch.cfg.DataDir, "keys", worker.StateFile)}) || !s.Privileged {
+	if s := f.Specs[0]; s.Image != panel.Image || !slices.Equal(s.Cmd, []string{"host-run", "firewall-unit", filepath.Join(n.orch.cfg.DataDir, "keys", worker.StateFile)}) || !s.Privileged {
+		t.Fatalf("firewall helper spec = %+v", s)
+	}
+	if s := f.Specs[1]; s.Image != panel.Image || !slices.Equal(s.Cmd, []string{"host-run", "docker-logcap"}) || !s.Privileged {
 		t.Fatalf("helper spec = %+v", s)
 	}
 	if !sawCall(f, "Wait(cap") || !sawCall(f, "StopRemove(cap") {
 		t.Fatalf("the helper was not waited for and removed: %v", callNames(f))
 	}
 	n.orch.controllerLogCap(ctx) // the boot after Docker's restart
-	if len(f.Specs) != 1 {
+	if len(f.Specs) != 2 {
 		t.Fatal("the cap ran twice for one build")
 	}
 }

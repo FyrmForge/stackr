@@ -109,7 +109,18 @@ func (t *Table) Full() string {
 	defer t.mu.Unlock()
 	b := t.base
 	b.early = t.early
-	return Render(nil, t.vips, b)
+	return withFwdCleared(Render(nil, t.vips, b), b)
+}
+
+// withFwdCleared adds, to a script that renders no filter table (no Range),
+// the declaration that flushes STACKR-FWD: a boot fallback (stackr-install
+// firewall-boot) must never outlive a running stackr. Declaring creates the
+// chain when it is missing, which is harmless.
+func withFwdCleared(script string, b Base) string {
+	if b.Range.IsValid() {
+		return script
+	}
+	return script + "*filter\n:" + FwdChain + " - [0:0]\nCOMMIT\n"
 }
 
 // Allow opens a tile's lan grants to one replica address before the VIP
@@ -228,7 +239,7 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	}
 	withEarly := base
 	withEarly.early = early
-	if err := t.Restore(ctx, Render(t.vips, next, withEarly)); err != nil {
+	if err := t.Restore(ctx, withFwdCleared(Render(t.vips, next, withEarly), withEarly)); err != nil {
 		return err
 	}
 	t.cuts = append(t.cuts, tightened(t.vips, t.early, t.base, next, early, base)...)
@@ -236,7 +247,7 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	if t.Save != nil {
 		wb := base
 		wb.early = early
-		if err := t.Save(Render(nil, next, wb)); err != nil {
+		if err := t.Save(withFwdCleared(Render(nil, next, wb), wb)); err != nil {
 			slog.Warn("vip: boot rules not saved", "err", err)
 		}
 	}

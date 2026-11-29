@@ -39,8 +39,9 @@ func SaveChains(stateDir, chains string) error {
 // FilterSection is the *filter table of a saved Chains script, ready for
 // iptables-restore --noflush. The nat and raw tables are left out: their
 // rules point at container addresses that are gone after a reboot, and the
-// worker replays them at start anyway.
-func FilterSection(chains string) (string, error) {
+// worker replays them at start anyway. found is false when the script has no
+// filter table at all (an error when one starts and never commits).
+func FilterSection(chains string) (section string, found bool, err error) {
 	var out []string
 	in := false
 	for _, l := range strings.Split(chains, "\n") {
@@ -49,14 +50,17 @@ func FilterSection(chains string) (string, error) {
 		case l == "*filter":
 			in = true
 		case in && l == "COMMIT":
-			return joinFilter(out), nil
+			return joinFilter(out), true, nil
 		case strings.HasPrefix(l, "*"):
 			in = false
 		case in && l != "":
 			out = append(out, l)
 		}
 	}
-	return "", errors.New("no complete filter table in the saved state")
+	if in {
+		return "", false, errors.New("the saved filter table has no COMMIT")
+	}
+	return "", false, nil
 }
 
 func joinFilter(lines []string) string {

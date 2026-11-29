@@ -120,3 +120,24 @@ func TestSaveAfterApply(t *testing.T) {
 		t.Fatal("a failed apply was saved")
 	}
 }
+
+// A table with no Range renders no filter table, yet its apply (and the saved
+// state a worker replays) still flushes STACKR-FWD, so a boot fallback does
+// not outlive a running stackr.
+func TestNoRangeApplyClearsBootFallback(t *testing.T) {
+	var sent, saved string
+	tb := &Table{vips: map[string]Entry{}}
+	tb.Restore = func(_ context.Context, s string) error { sent = s; return nil }
+	tb.Exec = func(context.Context, ...string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Save = func(s string) error { saved = s; return nil }
+	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const clear = "*filter\n:STACKR-FWD - [0:0]\nCOMMIT\n"
+	for name, got := range map[string]string{"apply": sent, "save": saved, "full": tb.Full()} {
+		if !strings.HasSuffix(got, clear) || strings.Contains(got, "-A STACKR-FWD") {
+			t.Errorf("%s does not flush STACKR-FWD:\n%s", name, got)
+		}
+	}
+}
