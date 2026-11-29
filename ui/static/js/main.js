@@ -154,7 +154,7 @@ document.addEventListener('input', function(evt) {
 // flashes "Copied" for a moment.
 document.addEventListener('click', function (evt) {
     var btn = evt.target.closest('[data-copy]');
-    if (!btn) return;
+    if (!btn || !navigator.clipboard) return;
     navigator.clipboard.writeText(btn.dataset.copy).then(function () {
         var old = btn.textContent;
         btn.textContent = 'Copied';

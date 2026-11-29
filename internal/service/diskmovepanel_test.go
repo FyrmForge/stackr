@@ -250,3 +250,18 @@ func TestPlanMovePanelDBLatchedErroringDiskRefusesInNotBack(t *testing.T) {
 		t.Errorf("plan back: %q", p.Refusal)
 	}
 }
+
+// While the upgrade hold is set the job queue is paused, so no move job is
+// live; that is not a stuck move.
+func TestPanelDBNotStuckUnderUpgradeHold(t *testing.T) {
+	ctx := context.Background()
+	r := installedRig(t)
+	movedJournal(t, r.orch, paneldb.Journal{Phase: paneldb.PhaseGating, Direction: paneldb.DirIn, DiskID: r.row.ID, InstallID: "i"})
+	if v, err := r.orch.PanelDBState(ctx, r.ctl()); err != nil || !v.Stuck {
+		t.Fatalf("no hold: %+v %v", v, err)
+	}
+	r.orch.upgrading.Store(true)
+	if v, err := r.orch.PanelDBState(ctx, r.ctl()); err != nil || v.Stuck {
+		t.Errorf("hold: %+v %v", v, err)
+	}
+}

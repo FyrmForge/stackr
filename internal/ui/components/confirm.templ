@@ -115,7 +115,7 @@ templ confirm(v ConfirmView, swap string) {
 					}
 					if v.Word != "" {
 						<div>
-							<label class="label">Type <button type="button" class="font-mono text-rw-text cursor-copy underline decoration-dotted" data-copy aria-label="Copy" title="Copy">{ v.Word }</button> to confirm</label>
+							<label class="label">Type <button type="button" class="font-mono text-rw-text cursor-copy underline decoration-dotted" data-copy={ v.Word } aria-label="Copy" title="Copy">{ v.Word }</button> to confirm</label>
 							<input type="text" class="input font-mono" data-word autocomplete="off" aria-label={ "Type " + v.Word + " to confirm" }/>
 						</div>
 					}

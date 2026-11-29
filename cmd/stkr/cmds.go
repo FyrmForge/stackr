@@ -1545,6 +1545,9 @@ var (
 func (a *app) awaitVersion(tag string) error {
 	deadline := time.Now().Add(versionPollCap)
 	for {
+		if err := a.ctx.Err(); err != nil {
+			return err
+		}
 		if v, err := a.call(GET, "/admin/version", nil); err == nil && cell(asMap(v)["version"]) == tag {
 			if !a.json {
 				a.say("stackr is now %s", tag)
@@ -1554,6 +1557,10 @@ func (a *app) awaitVersion(tag string) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the upgrade job is done but the server does not report %s yet; check stkr admin version", tag)
 		}
-		time.Sleep(versionPoll)
+		select {
+		case <-a.ctx.Done():
+			return a.ctx.Err()
+		case <-time.After(versionPoll):
+		}
 	}
 }

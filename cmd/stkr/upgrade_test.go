@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,5 +44,16 @@ func TestUpgradeWaitsForVersion(t *testing.T) {
 	polls.Store(0)
 	if code, _, e := cli(t, "admin", "upgrade", "--tag", "v1.1.0", "-y", "--no-wait"); code != 0 || polls.Load() != 0 {
 		t.Errorf("--no-wait: code %d polls %d %s", code, polls.Load(), e)
+	}
+}
+
+// A cancelled context ends the version wait at once.
+func TestAwaitVersionCancelled(t *testing.T) {
+	versionPoll, versionPollCap = time.Hour, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := &app{ctx: ctx}
+	if err := a.awaitVersion("v1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
 	}
 }

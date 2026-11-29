@@ -149,7 +149,7 @@ func (o *Orchestrator) PanelDBState(ctx context.Context, nodeID string) (PanelDB
 	v.Applicable, v.DiskID = true, d.ID
 	v.OnDisk = j.Phase == paneldb.PhaseMoved || j.Moved
 	live := o.movePanelLive(ctx)
-	v.Stuck = !live && j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
+	v.Stuck = !live && !o.UpgradeHeld() && j.Phase != paneldb.PhaseNone && j.Phase != paneldb.PhaseMoved && j.Phase != paneldb.PhaseFresh &&
 		(j.Direction == paneldb.DirIn || j.Direction == paneldb.DirBack)
 	v.Moving = live || v.Stuck
 	if j.OldCopy != "" && (j.Phase == paneldb.PhaseMoved || (j.Phase == paneldb.PhaseNone && j.Direction == paneldb.DirBack)) {
