@@ -8,6 +8,7 @@ package vip
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os/exec"
@@ -45,6 +46,10 @@ type Table struct {
 	// apply.
 	Flush func(ctx context.Context, cuts []worker.Cut) error
 	cuts  []worker.Cut
+	// Save, when set, gets the full rule script after every applied change
+	// (nil = none): the controller keeps it for the boot unit. A failure is
+	// only logged: the rules are in place.
+	Save func(full string) error
 }
 
 func New() *Table {
@@ -104,7 +109,18 @@ func (t *Table) Full() string {
 	defer t.mu.Unlock()
 	b := t.base
 	b.early = t.early
-	return Render(nil, t.vips, b)
+	return withFwdCleared(Render(nil, t.vips, b), b)
+}
+
+// withFwdCleared adds, to a script that renders no filter table (no Range),
+// the declaration that flushes STACKR-FWD: a boot fallback (stackr-install
+// firewall-boot) must never outlive a running stackr. Declaring creates the
+// chain when it is missing, which is harmless.
+func withFwdCleared(script string, b Base) string {
+	if b.Range.IsValid() {
+		return script
+	}
+	return script + "*filter\n:" + FwdChain + " - [0:0]\nCOMMIT\n"
 }
 
 // Allow opens a tile's lan grants to one replica address before the VIP
@@ -223,11 +239,18 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	}
 	withEarly := base
 	withEarly.early = early
-	if err := t.Restore(ctx, Render(t.vips, next, withEarly)); err != nil {
+	if err := t.Restore(ctx, withFwdCleared(Render(t.vips, next, withEarly), withEarly)); err != nil {
 		return err
 	}
 	t.cuts = append(t.cuts, tightened(t.vips, t.early, t.base, next, early, base)...)
 	t.vips, t.base, t.early = next, base, early
+	if t.Save != nil {
+		wb := base
+		wb.early = early
+		if err := t.Save(withFwdCleared(Render(nil, next, wb), wb)); err != nil {
+			slog.Warn("vip: boot rules not saved", "err", err)
+		}
+	}
 	// Rules are in place whatever happens next; the flush reports its own failure.
 	defer func() {
 		if ferr := t.flush(ctx); err == nil {

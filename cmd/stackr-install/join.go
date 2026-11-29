@@ -353,6 +353,9 @@ func join(ctx context.Context, args []string, out io.Writer) error {
 	if err := os.WriteFile(joinUnitPath, []byte(workerUnit(*stateDir, strings.Split(st.WGAddress, "/")[0], *wgPort, u.String())), 0o644); err != nil {
 		return err
 	}
+	if err := r.ensureFirewallBoot(ctx, filepath.Join(*stateDir, worker.StateFile)); err != nil {
+		return err
+	}
 	// restart, not enable --now: on a rejoin the old worker still runs, on
 	// the old cert and trust.
 	for _, c := range [][]string{{"daemon-reload"}, {"enable", "stackr-worker.service"}, {"restart", "stackr-worker.service"}} {
