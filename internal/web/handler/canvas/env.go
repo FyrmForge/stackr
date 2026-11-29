@@ -6,6 +6,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	comp "github.com/FyrmForge/stackr/internal/ui/components"
 	"github.com/FyrmForge/stackr/internal/ui/dialog"
 	envui "github.com/FyrmForge/stackr/internal/ui/drawer/env"
@@ -371,7 +373,21 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		return redirect(c, urlOf(cd.s)+"?drawer=env:"+cd.s.Env.ID+"&tab=sync&sync="+c.Param("from")+"&job="+j.ID)
 	}), write)
 	site.POST(e+"/volumes", h.envAction("settings", func(c echo.Context, cd card) (string, error) {
-		v, adopted, err := h.orch.DeclareEnvVolume(c.Request().Context(), cd.s.Env.ID, c.FormValue("volume"))
+		sp := service.EnvVolumeSpec{Name: c.FormValue("volume"), Cron: c.FormValue("schedule")}
+		var err error
+		if sp.CapMB, err = optInt64(c.FormValue("max_size_mb"), "max_size_mb"); err != nil {
+			return "", err
+		}
+		var keep *int64
+		if keep, err = optInt64(c.FormValue("keep"), "keep"); err != nil {
+			return "", err
+		}
+		if keep != nil {
+			sp.Keep = int(*keep)
+		} else if sp.Cron != "" {
+			sp.Keep = 7 // as the schedule form's default
+		}
+		v, adopted, err := h.orch.CreateEnvVolume(c.Request().Context(), cd.s.Env.ID, sp)
 		if adopted {
 			return "Added " + v.Slug + " back, with the data it had.", err
 		}
@@ -401,4 +417,17 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		}
 		return redirect(c, stackURL(cd))
 	}), write)
+}
+
+// optInt64 reads an optional whole-number field; empty is nil.
+func optInt64(s, field string) (*int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil, errs.Invalidf(field, "Give a whole number.")
+	}
+	return &n, nil
 }

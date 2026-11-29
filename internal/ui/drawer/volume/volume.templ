@@ -78,6 +78,7 @@ type OverviewView struct {
 	Removal *Removal // a volume a stack file dropped; nil = in use
 	Backup  *BackupFact // nil = not shown (a removed volume)
 	Mounts            []Mount
+	Mount             *MountForm // nil = no Mount button (not writable, or nothing to mount on)
 	Storage           *Storage // nil = where it lives is not known
 	Cap               *CapFact // nil = no cap fact (a read that failed)
 
@@ -112,6 +113,15 @@ type Storage struct {
 	SizeAt       string // "2 min ago"; "" = no read time
 }
 
+// MountForm is the Mount button's form: Action is its POST, Tiles the env
+// tiles that carry volumes (value is the tile id).
+type MountForm struct {
+	Action string
+	Tiles  []MountTile
+}
+
+type MountTile struct{ ID, Name string }
+
 // Mount is a tile that mounts the volume, and where.
 type Mount struct{ Tile, Path string }
 
@@ -143,6 +153,32 @@ templ Overview(o OverviewView) {
 				for _, m := range o.Mounts {
 					<p class="text-sm text-rw-text">{ m.Tile }</p>
 					<p class="text-xs text-rw-faint font-mono">{ m.Path }</p>
+				}
+				if f := o.Mount; f != nil {
+					<div class="mt-2">
+						@c.AddFold("Mount") {
+							<form novalidate hx-post={ f.Action } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4">
+								<div data-field>
+									<label for="mount-tile" class="label">Tile</label>
+									<select id="mount-tile" name="tile" class="input">
+										for _, t := range f.Tiles {
+											<option value={ t.ID }>{ t.Name }</option>
+										}
+									</select>
+								</div>
+								@c.Field(c.FieldView{Name: "path", Label: "Path in the container", Placeholder: "/data", Required: true})
+								<div data-field>
+									<label for="mount-mode" class="label">Access</label>
+									<select id="mount-mode" name="mode" class="input">
+										<option value="rw">Read and write</option>
+										<option value="ro">Read only</option>
+									</select>
+								</div>
+								<p class="text-xs text-rw-faint" data-hint>Saving redeploys the tile.</p>
+								<button type="submit" class="btn btn-primary btn-sm">Mount</button>
+							</form>
+						}
+					</div>
 				}
 			}
 			if s := o.Storage; s != nil {

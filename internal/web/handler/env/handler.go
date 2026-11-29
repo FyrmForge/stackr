@@ -104,6 +104,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(e+"/slices/:tile/branch", h.SliceBranch, a.Require("tile.write"))
 	g.POST(e+"/slices/:tile/rename", h.SliceRename, a.Require("tile.write"))
 	g.GET(e+"/volumes/:volume", h.Volume, a.Require("org.read"))
+	g.POST(e+"/volumes/:volume/mount", h.MountVolume, a.Require("tile.write"))
 	g.POST(e+"/volumes/:volume/backup", h.BackupNow, a.Require("backup.write"))
 	g.POST(e+"/volumes/:volume/schedules", h.AddSchedule, a.Require("backup.write"))
 	g.POST(e+"/volumes/:volume/schedules/:schedule", h.SaveSchedule, a.Require("backup.write"))
@@ -1498,6 +1499,16 @@ func (h *handler) Volume(c echo.Context) error {
 	return h.volume(c, c.QueryParam("tab"), "", nil)
 }
 
+// MountVolume is the Overview's Mount form: the tile, the path, read-only or not.
+func (h *handler) MountVolume(c echo.Context) error {
+	_, j, err := h.orch.MountVolume(c.Request().Context(), c.Param("volume"), c.FormValue("tile"), c.FormValue("path"), c.FormValue("mode") == "ro")
+	note := "Mounted."
+	if j != nil {
+		note = "Mounted, redeploying."
+	}
+	return h.volume(c, "overview", note, err)
+}
+
 func (h *handler) BackupNow(c echo.Context) error {
 	_, err := h.orch.BackupNow(c.Request().Context(), c.Param("volume"), c.FormValue("dest"), c.FormValue("method"), c.FormValue("mode"))
 	return h.volume(c, "backups", "backup queued", err)
@@ -1656,6 +1667,9 @@ func (h *handler) volume(c echo.Context, tab, note string, actErr error) error {
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
+		if o.Mount, err = h.mountForm(c, vol, b.Base); err != nil {
+			return middleware.HTTPError(err)
+		}
 		o.Storage = h.storage(c, vol.ID)
 		enforced, err := h.orch.CapEnforced(ctx, vol)
 		if err != nil {
@@ -1697,6 +1711,28 @@ func (h *handler) storage(c echo.Context, volumeID string) *volume.Storage {
 		s.Folder = "" // a path on the host is the admin's too
 	}
 	return s
+}
+
+// mountForm is the Mount button: for a writer, on a live env volume that no
+// instance owns and a stack file does not declare, with a tile to mount on.
+func (h *handler) mountForm(c echo.Context, vol service.Volume, base string) (*volume.MountForm, error) {
+	if vol.ScopeKind != "env" || vol.OrphanedAt != nil || vol.InstanceID != nil || scope(c).Stack.ConfigRepo != "" || !can(c, scope(c), "tile.write") {
+		return nil, nil
+	}
+	ts, err := h.orch.Tiles(c.Request().Context(), scope(c).Env.ID)
+	if err != nil {
+		return nil, err
+	}
+	f := &volume.MountForm{Action: base + "/mount"}
+	for _, t := range ts {
+		if slices.Contains([]string{"service", "image", "cron", "function"}, t.Kind) {
+			f.Tiles = append(f.Tiles, volume.MountTile{ID: t.ID, Name: t.Name})
+		}
+	}
+	if len(f.Tiles) == 0 {
+		return nil, nil
+	}
+	return f, nil
 }
 
 // polls is how many times History re-reads after an action queued a

@@ -148,3 +148,40 @@ func conflict(err error) bool {
 	_, ok := errs.IsConflict(err)
 	return ok && !errors.Is(err, errs.ErrNotFound)
 }
+
+// Create sets the cap and schedule with the volume, a bad one creates
+// nothing; Mount appends a line to a tile of the env and refuses the rest.
+func TestCreateAndMountVolume(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	two := int64(2048)
+	if _, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "bad", Cron: "nope"}); !invalidOn(err, "schedule", "not a cron") {
+		t.Fatalf("bad cron = %v", err)
+	}
+	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
+		t.Fatalf("a refusal left %d volumes", len(vs.Volumes))
+	}
+	v, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "data", CapMB: &two, Cron: "0 3 * * *", Keep: 3})
+	must(t, err)
+	if got, _ := w.orch.Volume(ctx, v.ID); got.MaxSizeMB == nil || *got.MaxSizeMB != 2048 {
+		t.Errorf("cap = %v", got.MaxSizeMB)
+	}
+	if c, k, n, _ := w.orch.volumeBackup(ctx, v.ID); c != "0 3 * * *" || k != 3 || n != 1 {
+		t.Errorf("schedule = %q %d %d", c, k, n)
+	}
+
+	api := w.tile(t, "api", false)
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "relative", false); !invalidOn(err, "path", "") {
+		t.Errorf("relative path = %v", err)
+	}
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "/data", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := w.orch.tiles.Get(ctx, api.ID); got.Volumes != "data:/data:ro" {
+		t.Errorf("volumes = %q", got.Volumes)
+	}
+	if _, _, err := w.orch.MountVolume(ctx, v.ID, api.ID, "/data", false); err == nil {
+		t.Error("the same path twice was accepted")
+	}
+}

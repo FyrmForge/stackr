@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
@@ -88,6 +89,83 @@ func (o *Orchestrator) DeclareEnvVolume(ctx context.Context, envID, name string)
 		return v, false, err
 	}
 	return o.volumes.Declare(ctx, sc, name, nil)
+}
+
+// EnvVolumeSpec is a new env volume: its name, an optional size cap in MB and
+// an optional backup schedule (Cron "" = none).
+type EnvVolumeSpec struct {
+	Name  string
+	CapMB *int64
+	Cron  string
+	Keep  int
+}
+
+// CreateEnvVolume declares a volume (DeclareEnvVolume) and sets its cap and
+// backup schedule. The cap and the cron line are checked first, so a refusal
+// creates nothing.
+func (o *Orchestrator) CreateEnvVolume(ctx context.Context, envID string, sp EnvVolumeSpec) (v Volume, adopted bool, err error) {
+	if err := CheckVolumeCap(sp.CapMB); err != nil {
+		return v, false, err
+	}
+	if _, ok := backup.NormCron(sp.Cron); sp.Cron != "" && !ok {
+		return v, false, errs.Invalidf("schedule", "%q is not a cron line", sp.Cron)
+	}
+	if sp.Keep < 0 {
+		return v, false, errs.Invalidf("keep", "Keep must not be negative.")
+	}
+	if v, adopted, err = o.DeclareEnvVolume(ctx, envID, sp.Name); err != nil {
+		return v, adopted, err
+	}
+	if sp.CapMB != nil {
+		if err = o.SetVolumeCap(ctx, v.ID, sp.CapMB); err != nil {
+			return v, adopted, err
+		}
+	}
+	if sp.Cron != "" {
+		err = o.setVolumeBackup(ctx, v.ID, sp.Cron, sp.Keep)
+	}
+	return v, adopted, err
+}
+
+// MountVolume appends "<volume>:<path>[:ro]" to a tile's volumes, as a
+// settings save would (a running tile redeploys). The volume must be a live
+// env volume of the tile's env that no operated instance owns; the tile a
+// service, image, cron or function.
+func (o *Orchestrator) MountVolume(ctx context.Context, volumeID, tileID, path string, ro bool) (Tile, *Job, error) {
+	v, err := o.volumes.Get(ctx, volumeID)
+	if err != nil {
+		return Tile{}, nil, err
+	}
+	if v.ScopeKind != "env" || v.OrphanedAt != nil || v.InstanceID != nil {
+		return Tile{}, nil, errs.Invalidf("tile", "This volume cannot be mounted.")
+	}
+	if err := o.envVolumesWritable(ctx, v.ScopeID); err != nil {
+		return Tile{}, nil, err
+	}
+	t, err := o.tiles.Get(ctx, tileID)
+	if err != nil {
+		return t, nil, err
+	}
+	if t.EnvironmentID != v.ScopeID {
+		return t, nil, errs.ErrNotFound
+	}
+	switch t.Kind {
+	case tile.Service, tile.Image, tile.Cron, tile.Function:
+	default:
+		return t, nil, errs.Invalidf("tile", "This tile cannot mount a volume.")
+	}
+	path = strings.TrimSpace(path)
+	line := v.Slug + ":" + path
+	if ro {
+		line += ":ro"
+	}
+	if _, err := tile.ParseMount(line); err != nil {
+		return t, nil, errs.Invalidf("path", "%s.", err)
+	}
+	return o.UpdateTile(ctx, tileID, func(t *Tile) error {
+		t.Volumes = strings.Join(append(tile.Lines(t.Volumes), line), "\n")
+		return nil
+	})
 }
 
 // RemoveEnvVolume deletes a volume of the env at once (DeleteVolume): data,

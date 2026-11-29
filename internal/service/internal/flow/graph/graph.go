@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,21 +41,23 @@ import (
 type Flow struct {
 	// NoBackup marks live, non-archive volumes with no schedule; nil = none asked.
 	NoBackup func(ctx context.Context, vs []store.Volume) map[string]bool
-	Orgs     *org.Leaf
-	Stacks   *stack.Leaf
-	Envs     *environment.Leaf
-	Tiles    *tile.Leaf
-	Params   *params.Leaf
-	Tiers    *tier.Leaf
-	Volumes  *volume.Leaf
-	Domains  *domain.Leaf
-	Operated *operated.Leaf
-	Conns    *connector.Leaf
-	Releases *release.Leaf
-	Jobs     *job.Leaf
-	Runs     *lrun.Leaf
-	Canvas   *canvas.Leaf
-	Images   *image.Leaf
+	// LastBackup is when the volume's newest finished backup began; false = none.
+	LastBackup func(ctx context.Context, volumeID string) (time.Time, bool)
+	Orgs       *org.Leaf
+	Stacks     *stack.Leaf
+	Envs       *environment.Leaf
+	Tiles      *tile.Leaf
+	Params     *params.Leaf
+	Tiers      *tier.Leaf
+	Volumes    *volume.Leaf
+	Domains    *domain.Leaf
+	Operated   *operated.Leaf
+	Conns      *connector.Leaf
+	Releases   *release.Leaf
+	Jobs       *job.Leaf
+	Runs       *lrun.Leaf
+	Canvas     *canvas.Leaf
+	Images     *image.Leaf
 	// Target is a slice tile's instance tile as a deploy resolves it
 	// (flow/deploy); an error is why it does not resolve.
 	Target func(ctx context.Context, s store.Tile) (store.Tile, error)
@@ -95,6 +98,8 @@ const (
 	KindRef       = "ref" // ghost: lives up the tree or in another env
 	KindVolume    = "volume"
 	KindReplica   = "replica" // sub-tile only
+	KindPort      = "port"    // sub-tile only: a published host port
+	KindShare     = "share"   // sub-tile only: a share mount
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
 )
@@ -111,13 +116,13 @@ const (
 
 // Card sizes and gaps in world pixels, v0's geometry (graph-ref §6).
 const (
-	CardW  = 220
-	CardH  = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
-	ShortH = 62  // a detached volume
-	SubH   = 30  // the room each sub-tile strip takes when placing (never drawn height)
-	Grid   = 22
-	GapX   = 40 // clear space a placement keeps around a card
-	GapY   = 30
+	CardW = 220
+	CardH = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
+	VolH  = 96  // a detached volume card: wrapped name, state, cap, last backup
+	SubH  = 30  // the room each sub-tile strip takes when placing (never drawn height)
+	Grid  = 22
+	GapX  = 40 // clear space a placement keeps around a card
+	GapY  = 30
 
 	colSystemX = -280
 	colGap     = 360
@@ -184,8 +189,10 @@ type Node struct {
 	Consumers       int // slice: the tiles that ref it, name it in slice_access or hold a cred on it
 
 	// Volume card facts.
-	NoBackup bool // live volume with no schedule
-	Orphan   bool // removed by a stack file or a move: drawn faded
+	NoBackup   bool       // live volume with no schedule
+	CapMB      int64      // size cap in MB; 0 = uncapped
+	LastBackup *time.Time // newest finished backup; nil = none
+	Orphan     bool       // removed by a stack file or a move: drawn faded
 }
 
 // note puts the stack's build in flight, or else the value a parked job
@@ -1156,8 +1163,16 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 			continue
 		}
 		n := card(vol.ID, KindVolume, vol.Slug)
-		n.Slug, n.H, n.Detail = vol.Slug, ShortH, "detached"
+		n.Slug, n.H, n.Detail = vol.Slug, VolH, "detached"
 		n.NoBackup = noBackup[vol.ID]
+		if vol.MaxSizeMB != nil {
+			n.CapMB = *vol.MaxSizeMB
+		}
+		if f.LastBackup != nil {
+			if at, ok := f.LastBackup(ctx, vol.ID); ok {
+				n.LastBackup = &at
+			}
+		}
 		switch {
 		case vol.OrphanedAt == nil:
 		case volume.OldCopy(vol): // a move's old copy, held or released: not a removal
@@ -1393,6 +1408,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	}
 	for _, l := range tile.Lines(t.Volumes) {
 		m, err := tile.ParseMount(strings.TrimSpace(l))
+		if err == nil && m.Kind == tile.MountShare {
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":share:" + m.Share + ":" + m.Path, Kind: KindShare, Name: m.Share, Detail: m.Path})
+		}
 		if err != nil || m.Kind != tile.MountVolume {
 			continue // host: and share: lines are no env volume
 		}
@@ -1408,6 +1426,12 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 			Name:   sl,
 			Detail: path,
 		})
+	}
+	for _, l := range tile.Lines(t.PublishedPorts) {
+		if h, _, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
+			name := strconv.Itoa(h) + "/" + proto
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":port:" + name, Kind: KindPort, Name: name, Detail: "-> " + t.Slug})
+		}
 	}
 	if t.Kind == tile.Operated {
 		if in, err := f.Operated.GetByTile(ctx, t.ID); err == nil {

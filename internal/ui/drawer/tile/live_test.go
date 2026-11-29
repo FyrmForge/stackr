@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
+
+	"github.com/FyrmForge/stackr/internal/ui/access"
 )
 
 // Lists that change under the viewer poll themselves: jobs and runs every
@@ -113,5 +115,20 @@ func TestAccessAndFilesFact(t *testing.T) {
 		if got := tc.s.Keys(storageKeys...); got != tc.keys {
 			t.Errorf("Keys = %q, want %q", got, tc.keys)
 		}
+	}
+}
+
+// A published port and its grant are one row; other perms stay.
+func TestPortRows(t *testing.T) {
+	perms := []access.Perm{
+		{Kind: access.KindPort, Detail: "53/udp", Waiting: true},
+		{Kind: access.KindFolder, Detail: "/x"},
+	}
+	rows, rest := PortRows([]string{"53:53/udp"}, perms)
+	if len(rows) != 1 || rows[0].Map != "53 to 53" || rows[0].Proto != "udp" || rows[0].Grant == nil || !rows[0].Grant.Waiting {
+		t.Errorf("rows: %+v", rows)
+	}
+	if len(rest) != 1 || rest[0].Kind != access.KindFolder {
+		t.Errorf("rest: %+v", rest)
 	}
 }

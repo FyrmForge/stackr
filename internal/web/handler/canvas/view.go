@@ -204,9 +204,18 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		Host:   n.Host,
 
 		NoBackup: n.NoBackup,
+		CapMB:    n.CapMB,
 		Faded:    n.Orphan,
 	}
-	if p, ok := access.Strongest(g.Lines, n.Slug); ok {
+	if n.LastBackup != nil {
+		cv.LastBackup = *n.LastBackup
+	}
+	// a published port or share mount is a row under the card, never a red chip
+	lines := slices.DeleteFunc(slices.Clone(g.Lines), func(l string) bool {
+		p := access.Parse(l)
+		return p.Tile == n.Slug && (p.Kind == access.KindPort || p.Kind == access.KindShare)
+	})
+	if p, ok := access.Strongest(lines, n.Slug); ok {
 		cv.Access.Chip, cv.Access.Title = p.Chip, p.Hint()
 	}
 	cv.Access.Waiting = access.Waits(g.Pending, n.Slug)

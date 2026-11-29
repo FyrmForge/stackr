@@ -233,3 +233,24 @@ func TestVolumeNoBackupAndFaded(t *testing.T) {
 		t.Errorf("sub-tile\n%s", sub)
 	}
 }
+
+// A volume card says its cap and last backup, and keeps its whole name.
+func TestVolFacts(t *testing.T) {
+	at := time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		v    CardView
+		want string
+	}{
+		{CardView{CapMB: 2048, LastBackup: at}, "Backup 21-11 · 2 GB cap"},
+		{CardView{CapMB: 500}, "Not backed up yet · 500 MB cap"},
+		{CardView{NoBackup: true}, "No backup · no cap"},
+	} {
+		if got := VolFacts(tc.v); got != tc.want {
+			t.Errorf("%+v: got %q want %q", tc.v, got, tc.want)
+		}
+	}
+	html := render(t, Card(CardView{ID: "v", Kind: "volume", Name: "openclaw-data-long-name", Detail: "detached"}))
+	if !strings.Contains(html, "openclaw-data-long-name") || strings.Contains(html, "truncate") {
+		t.Errorf("volume card: %s", html)
+	}
+}

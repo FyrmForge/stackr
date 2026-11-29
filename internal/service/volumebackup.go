@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -95,6 +97,20 @@ func (o *Orchestrator) noBackup(ctx context.Context, vs []store.Volume) map[stri
 		}
 	}
 	return out
+}
+
+// lastBackup is when the volume's newest finished backup began.
+func (o *Orchestrator) lastBackup(ctx context.Context, volumeID string) (time.Time, bool) {
+	rs, err := o.backups.Runs(ctx, volumeID) // newest first
+	if err != nil {
+		return time.Time{}, false
+	}
+	for _, r := range rs {
+		if r.Status == backup.Done {
+			return r.CreatedAt, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // VolumeHasBackup says whether the volume has any schedule (the drawer shows
