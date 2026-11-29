@@ -140,6 +140,8 @@ type Detail struct {
 	// zero = docker's default.
 	HealthInterval, HealthStartPeriod time.Duration
 	HealthRetries                     int
+	HealthOutput                      string   // the last health check's output; "" = none ran
+	Exposed                           []string // the image's EXPOSE ports ("9200/tcp"), sorted
 	Ports, Mounts                     []string
 	Env                               []string          // KEY=VALUE, as created
 	Networks                          map[string]string // network name -> IP

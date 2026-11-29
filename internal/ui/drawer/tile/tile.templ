@@ -170,6 +170,12 @@ templ liveRegion(v View, name string) {
 templ LiveStatus(v View, s StatusView) {
 	<div class="label">Status</div>
 	@c.TileBadge(s.Word)
+	if s.PausedFor != "" {
+		<div class="text-xs text-rw-muted mt-1.5">
+			{ "for the backup of " + s.PausedFor + ", since " }
+			@c.When(s.PausedSince)
+		</div>
+	}
 	for _, r := range s.Replicas {
 		<div class="text-xs text-rw-faint mt-1.5">
 			<span class="font-mono">{ r.Name }</span> { r.State }
@@ -822,7 +828,7 @@ templ networkRow(v View, s SettingsView) {
 	if s.Any(networkKeys...) {
 		@rowForm(v, s, "network", networkKeys) {
 			<div class="grid grid-cols-2 gap-4">
-				@number(s, "port", "Container port", "", "1", "")
+				@number(s, "port", "Container port", s.Exposed, "1", portHint(s.Exposed))
 				@text(s, "endpoint_protocol", "Protocol", "http", "How other tiles reach it: http, https or tcp.", true)
 			</div>
 		}
@@ -834,7 +840,13 @@ templ networkRow(v View, s SettingsView) {
 		</div>
 	}
 	if s.Placement != "" {
-		@placementui.Load(s.Placement)
+		// closed while it inherits: the row's summary already says from where
+		<details class="text-sm" open?={ s.PlacementSet }>
+			<summary class="cursor-pointer text-rw-muted select-none" data-hint>Ingress and exits{ placementWord(s.PlacementSet) }</summary>
+			<div class="mt-3">
+				@placementui.Load(s.Placement)
+			</div>
+		</details>
 	}
 }
 
@@ -1181,6 +1193,7 @@ templ domainRowsList(v View, d DomainsView) {
 							</span>
 						}
 					</div>
+					<p class="mt-0.5 text-xs text-rw-faint">{ domainSource(r) }</p>
 					if r.Locked != "" {
 						<p class="mt-1 text-xs text-rw-danger">Locked for everyone: { r.Locked }.</p>
 					}

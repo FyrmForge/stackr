@@ -69,6 +69,11 @@ func (f *Flow) Push(
 		}
 	}
 	if len(from) == 0 {
+		// a push to the very branch the stack file is read from, that no env
+		// follows, is a mistake worth a failed push on the card (item 47)
+		if !ev.PR && st.ConfigRepo != "" && NormalizeRepo(st.ConfigRepo) == NormalizeRepo(ev.Repo) && st.ConfigBranch == ev.Branch {
+			return store.Release{}, nil, fmt.Errorf("no environment of %s follows branch %s, the branch its stack file is read from. Set an env's branch to %s in its Settings, Deploys", st.Slug, ev.Branch, ev.Branch)
+		}
 		logf(log, "no environment of %s follows branch %s; nothing to do\n", st.Slug, ev.Branch)
 		return store.Release{}, nil, nil
 	}

@@ -117,12 +117,16 @@ var labels = map[string]string{
 type StatusView struct {
 	Word     string
 	Replicas []ReplicaView
-	Job      *c.JobStatusView // the newest job; nil = none yet
-	JobWhen  time.Time
-	URLs     []DomainRow
-	Port     string        // the container port; "" = none
-	Ports    []string      // published host:container pairs
-	Access   []access.Perm // elevated access held or waiting, strongest first
+	// PausedFor is the volume whose backup holds it paused, since
+	// PausedSince; "" = none.
+	PausedFor   string
+	PausedSince time.Time
+	Job         *c.JobStatusView // the newest job; nil = none yet
+	JobWhen     time.Time
+	URLs        []DomainRow
+	Port        string        // the container port; "" = none
+	Ports       []string      // published host:container pairs
+	Access      []access.Perm // elevated access held or waiting, strongest first
 }
 
 // Tag is "old" or "new" while a deploy overlaps the tile's containers; "" = a replica.
@@ -201,7 +205,11 @@ type DomainRow struct {
 	// Gate is the basic-auth user ("" = none); Locked is why the address
 	// answers nobody ("" = not locked).
 	Gate, Locked string
-	Cert         c.CertView // an HTTPS host's certificate state
+	// Source is where the name's DNS comes from: a managed domain's
+	// connector ("managed by example.com via Namecheap (server)"); "" = set
+	// by hand. A generated name says so on its own.
+	Source string
+	Cert   c.CertView // an HTTPS host's certificate state
 	// Records is the host's custom DNS records; nil = no managed domain
 	// covers it.
 	Records *dnsui.RecordsView
@@ -288,6 +296,7 @@ type SettingsView struct {
 	Volumes    []VolumeRow
 	Mounts     Mounts
 	Placement  string // the ingress and exits fragment's URL
+	Exposed    string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
 	Ingress    string // where traffic comes in, "h4 (from env)"; "" = not known
 	OwnExits   bool   // the tile lists its own exits
 	// PlacementSet: the tile picks its own ingress or exits
@@ -734,4 +743,31 @@ func (m Mounts) withBlank(readOnly bool) []MountRow {
 		return m.Rows
 	}
 	return append(slices.Clone(m.Rows), MountRow{})
+}
+
+// portHint is the Container port's: what it is, and the image's own port.
+func portHint(exposed string) string {
+	h := "Where the proxy sends traffic inside the container. Nothing opens on the node."
+	if exposed != "" {
+		h += " The image listens on " + exposed + "."
+	}
+	return h
+}
+
+func placementWord(set bool) string {
+	if set {
+		return ": set on this tile"
+	}
+	return ": inherited"
+}
+
+// domainSource says where a domain row's name comes from (item 34).
+func domainSource(r DomainRow) string {
+	switch {
+	case r.Auto:
+		return "Generated name."
+	case r.Source != "":
+		return "DNS " + r.Source + "."
+	}
+	return "DNS set by hand."
 }

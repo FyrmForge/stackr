@@ -66,10 +66,12 @@ func replicas(s service.TileStatus) []ui.ReplicaView {
 
 func statusView(env string, t service.Tile, s service.TileStatus, ds []service.Domain) ui.StatusView {
 	v := ui.StatusView{
-		Word:     s.Word,
-		Replicas: replicas(s),
-		URLs:     domainRows(ds),
-		Ports:    strings.Fields(t.PublishedPorts),
+		Word:        s.Word,
+		Replicas:    replicas(s),
+		PausedFor:   s.PausedFor,
+		PausedSince: s.PausedSince,
+		URLs:        domainRows(ds),
+		Ports:       strings.Fields(t.PublishedPorts),
 	}
 	if t.ContainerPort != 0 {
 		v.Port = strconv.Itoa(t.ContainerPort)

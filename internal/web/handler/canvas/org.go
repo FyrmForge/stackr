@@ -259,6 +259,9 @@ func (h *handler) orgDests(c echo.Context, cd card, base string) (comp.DestsView
 	return v, nil
 }
 
+// probeKey names the share just added: its row runs Test on load.
+const probeKey = "probe-share"
+
 // orgShares is the org's network shares; an owner adds and removes them.
 func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesView, error) {
 	ss, err := h.orch.Shares(c.Request().Context(), cd.s.Org.ID)
@@ -281,6 +284,7 @@ func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesV
 		}
 		if owner {
 			row.Test = base + "/shares/" + s.ID + "/test"
+			row.Probe = c.Get(probeKey) == s.Slug
 			row.Delete = comp.ConfirmView{
 				Button:  "Remove",
 				Title:   "Remove share \"" + s.Slug + "\"?",
@@ -501,6 +505,7 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 			spec.User, spec.PasswordRef = f("user"), f("password")
 		}
 		s, err := h.orch.CreateShare(c.Request().Context(), og.ID, spec)
+		c.Set(probeKey, s.Slug) // the redrawn row tests it at once (item 44)
 		return "Share " + s.Slug + " added.", err
 	}), shr)
 	site.POST(o+"/shares/:share/delete", h.orgAction("storage/shares", func(c echo.Context, og *service.Org) (string, error) {

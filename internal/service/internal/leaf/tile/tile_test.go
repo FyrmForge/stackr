@@ -675,6 +675,23 @@ func TestGateKeepsLastWords(t *testing.T) {
 	}
 }
 
+// A failing health check of a running app leads with the check's own
+// output, not the app's last log line.
+func TestGateUnhealthySaysTheCheck(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "unhealthy", HealthOutput: "exec: \"/bin/sh\": no such file\n"}}
+	fake.LogsOut = "level=info msg=serving\n"
+	var log strings.Builder
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &log)
+	if err == nil || !strings.HasSuffix(err.Error(), `: health check: exec: "/bin/sh": no such file (the container reported unhealthy)`) {
+		t.Errorf("err = %v", err)
+	}
+	if !strings.Contains(log.String(), "its last output:\nlevel=info msg=serving\n") || !strings.Contains(log.String(), "its health check said:\n") {
+		t.Errorf("log = %q", log.String())
+	}
+}
+
 // One guard over stop, restart, remove and the terminal.
 func TestGuard(t *testing.T) {
 	l, fake, _, _ := setup(t)

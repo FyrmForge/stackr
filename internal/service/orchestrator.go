@@ -931,6 +931,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			ExtUpdates:     orch.pgExtUpdateCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
+			PausedFor:      orch.PausedFor,
 			PushFail: func(ctx context.Context, stackID string) (string, string, bool) {
 				f, ok := orch.PushFailure(ctx, stackID)
 				return f.JobID, f.Error, ok

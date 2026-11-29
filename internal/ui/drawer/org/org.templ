@@ -606,6 +606,7 @@ type ShareRow struct {
 	Slug, Kind, Source, Options, User, Password string
 	Delete                                      c.ConfirmView // Action "" = not an owner
 	Test                                        string        // POST target of the Test button; "" = not an owner
+	Probe                                       bool          // just added: Test runs as it draws
 }
 
 // ShareTestView is the line under a share row after Test: the verdict, and
@@ -697,7 +698,11 @@ templ Shares(v SharesView) {
 								}
 							</span>
 						}
-						<div id={ shareTestID(r.Slug) } class="w-full"></div>
+						if r.Probe && r.Test != "" {
+							<div id={ shareTestID(r.Slug) } class="w-full text-xs text-rw-faint" hx-post={ r.Test } hx-trigger="load" hx-swap="outerHTML">Testing the share…</div>
+						} else {
+							<div id={ shareTestID(r.Slug) } class="w-full"></div>
+						}
 					</li>
 				}
 			</ul>

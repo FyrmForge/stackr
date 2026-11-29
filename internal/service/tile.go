@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,10 @@ type TileStatus struct {
 	LastRun    *Run              `json:"last_run,omitempty"`
 	NextRun    *time.Time        `json:"next_run,omitempty"` // unpaused cron only
 	Paused     bool              `json:"paused"`
+	// PausedFor is the volume whose running backup holds the tile paused,
+	// since PausedSince; "" = none.
+	PausedFor   string    `json:"paused_for,omitempty"`
+	PausedSince time.Time `json:"paused_since,omitzero"`
 }
 
 func (o *Orchestrator) Tiles(ctx context.Context, envID string) ([]Tile, error) {
@@ -75,6 +80,9 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 		return TileStatus{}, err
 	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
+	if out.Word == "paused" {
+		out.PausedFor, out.PausedSince, _ = o.PausedFor(ctx, t)
+	}
 	if t.Kind == tile.Slice {
 		// No containers of its own: it is up when its instance is.
 		if out.Word, err = o.engines.SliceWord(ctx, t); errors.Is(err, errs.ErrBusy) {
@@ -767,4 +775,42 @@ func (o *Orchestrator) checkDeps(ctx context.Context, t Tile) error {
 		}
 	}
 	return nil
+}
+
+// TileExposed is the EXPOSE ports of the tile's running image ("9200/tcp");
+// nil = none known. The Container port field offers them.
+func (o *Orchestrator) TileExposed(ctx context.Context, t store.Tile) []string {
+	return o.tiles.Exposed(ctx, t)
+}
+
+// PausedFor is the volume of t whose running backup holds t paused, and
+// when that backup started. ok=false: no backup of its volumes runs.
+// ponytail: reads every running job per call; fine while few run at once.
+func (o *Orchestrator) PausedFor(ctx context.Context, t store.Tile) (volume string, since time.Time, ok bool) {
+	js, err := o.jobRows.List(ctx, job.Running)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	mounted := map[string]bool{}
+	for l := range strings.SplitSeq(t.Volumes, "\n") {
+		if m, err := tile.ParseMount(strings.TrimSpace(l)); err == nil && m.Kind == tile.MountVolume {
+			mounted[m.Volume] = true
+		}
+	}
+	for _, j := range js {
+		var p backupJob
+		if j.Kind != string(kindBackup) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+			continue
+		}
+		v, err := o.volumes.Get(ctx, p.VolumeID)
+		if err != nil || !mounted[v.Slug] || v.ScopeID != t.EnvironmentID {
+			continue
+		}
+		since = j.CreatedAt
+		if j.StartedAt != nil {
+			since = *j.StartedAt
+		}
+		return v.Slug, since, true
+	}
+	return "", time.Time{}, false
 }

@@ -66,6 +66,9 @@ type Flow struct {
 	// RestartPending says a saved change waits for the tile's next restart;
 	// nil = none.
 	RestartPending func(tileID string) bool
+	// PausedFor is the volume whose running backup holds a tile paused, and
+	// since when; nil = none asked.
+	PausedFor func(ctx context.Context, t store.Tile) (string, time.Time, bool)
 	// Phase is the step a live job of a tile is at ("Pulling image");
 	// "" = no word beyond the job's own. nil = none asked.
 	Phase func(ctx context.Context, j store.Job, tileSlug string) string
@@ -876,6 +879,12 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 		// only a tile that reads the value waits; the rest keep their word
 		if param, _, ok := f.Parked(ctx, t.StackID, t.EnvironmentID); ok && readsParam(t, param) {
 			s.word, s.waiting = "waiting", param
+		}
+	}
+	// a backup holds it paused: say whose, and for how long
+	if s.word == "paused" && f.PausedFor != nil {
+		if vol, since, ok := f.PausedFor(ctx, t); ok {
+			s.phase, s.since = "Paused for backup of "+vol, since
 		}
 	}
 	return s, nil

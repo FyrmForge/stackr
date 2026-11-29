@@ -275,6 +275,14 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 	sv.Open = c.FormValue("open")
 	sv.ConfigRepo = s.Stack.ConfigRepo != ""
 	sv.Env = envView(t.EnvJSON)
+	if t.ContainerPort == 0 && sv.Has("port") {
+		for _, p := range h.orch.TileExposed(ctx, t) {
+			if n, proto, _ := strings.Cut(p, "/"); proto != "udp" {
+				sv.Exposed = n
+				break
+			}
+		}
+	}
 	server, err := h.orch.SettingDefaults(ctx)
 	if err != nil {
 		return sv, err
@@ -355,6 +363,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			if rs.Source == "" {
 				continue // no managed domain covers the host: no records
 			}
+			rows[i].Source = rs.Source
 			at := base(c) + "/domains/" + rows[i].ID + "/records"
 			v := connpanel.Records(rs, rows[i].ID, at+"?open=network", at+"/remove?open=network", "#"+ui.Root)
 			if !can(c, "domain.write") {

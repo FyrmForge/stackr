@@ -350,6 +350,10 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 	}
 	if info.Config != nil {
 		det.Image, det.Env = info.Config.Image, info.Config.Env
+		for p := range info.Config.ExposedPorts {
+			det.Exposed = append(det.Exposed, string(p))
+		}
+		slices.Sort(det.Exposed)
 		if h := info.Config.Healthcheck; h != nil {
 			det.HealthInterval, det.HealthStartPeriod, det.HealthRetries = h.Interval, h.StartPeriod, h.Retries
 		}
@@ -359,6 +363,9 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		det.OOMKilled = st.OOMKilled
 		if st.Health != nil {
 			det.Health = st.Health.Status
+			if n := len(st.Health.Log); n > 0 {
+				det.HealthOutput = strings.TrimSpace(st.Health.Log[n-1].Output)
+			}
 		}
 	}
 	if ns := info.NetworkSettings; ns != nil {

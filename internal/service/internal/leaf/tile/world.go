@@ -165,13 +165,23 @@ func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer
 // lastWords copies a failed replica's last output into log before it is
 // removed, and puts its last line in front of err: most often the app
 // saying why, so it comes first where a narrow column cuts.
+// A health check that failed while the app kept running speaks for itself:
+// its own output leads, not the app's log.
 func (l *Leaf) lastWords(ctx context.Context, id string, err error, log io.Writer) error {
 	out, lerr := l.docker.Logs(ctx, id, 200)
 	out = strings.TrimSpace(out)
+	if out != "" && lerr == nil {
+		_, _ = io.WriteString(log, "its last output:\n"+out+"\n")
+	}
+	if d, ierr := l.docker.Inspect(ctx, id); ierr == nil && d.Running && d.RestartCount == 0 && strings.TrimSpace(d.HealthOutput) != "" {
+		said := strings.TrimSpace(d.HealthOutput)
+		_, _ = io.WriteString(log, "its health check said:\n"+said+"\n")
+		reason := "health check: " + reasonLine(said)
+		return fmt.Errorf("%s (%w)", reason[:min(len(reason), 200)], err)
+	}
 	if lerr != nil || out == "" {
 		return err
 	}
-	_, _ = io.WriteString(log, "its last output:\n"+out+"\n")
 	reason := reasonLine(out)
 	return fmt.Errorf("%s (%w)", reason[:min(len(reason), 200)], err)
 }
@@ -315,6 +325,24 @@ func (l *Leaf) atRole(ctx context.Context, t store.Tile, role string) (context.C
 // Inspect is docker's live read of one container (a replica from Replicas).
 func (l *Leaf) Inspect(ctx context.Context, id string) (docker.Detail, error) {
 	return l.docker.Inspect(ctx, id)
+}
+
+// Exposed is the EXPOSE ports of t's image, read off its first replica;
+// nil = none runs or the image declares none.
+func (l *Leaf) Exposed(ctx context.Context, t store.Tile) []string {
+	ctx, err := l.atOf(ctx, t)
+	if err != nil {
+		return nil
+	}
+	cs, err := l.Replicas(ctx, t)
+	if err != nil || len(cs) == 0 {
+		return nil
+	}
+	d, err := l.docker.Inspect(ctx, cs[0].ID)
+	if err != nil {
+		return nil
+	}
+	return d.Exposed
 }
 
 // Mounts are the "src -> dst" mounts of every replica of t.

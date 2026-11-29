@@ -70,12 +70,17 @@ templ ReleaseLine(v ReleaseLineView) {
 			<button type="button" hx-get={ v.Open } hx-target="#rel-modal" hx-swap="outerHTML" class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
 				@relLineBody(v)
 			</button>
+		} else if v.Link.Ask != "" {
+			// a plan: the row opens its review in the drawer, in place
+			<a href={ templ.SafeURL(v.Link.Href) } hx-get={ v.Link.Ask } hx-target="#drawer-body" data-full aria-label={ v.Link.Label } class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
+				@relLineBody(v)
+			</a>
 		} else {
 			<div class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-sm">
 				@relLineBody(v)
 			</div>
 		}
-		if v.Link.Label != "" {
+		if v.Link.Label != "" && v.Link.Ask == "" {
 			<span class="shrink-0 pr-3 text-sm">@relLink(v.Link, "link whitespace-nowrap")</span>
 		}
 		if len(v.Moves) > 0 {
