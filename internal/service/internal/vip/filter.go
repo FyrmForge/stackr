@@ -294,9 +294,7 @@ func renderFilter(next map[string]Entry, b Base) string {
 	var w strings.Builder
 	w.WriteString("*filter\n:" + FwdChain + " - [0:0]\n:" + InChain + " - [0:0]\n:" + XNChain + " - [0:0]\n")
 	w.WriteString(":" + FwdOwnChain + " - [0:0]\n:" + InOwnChain + " - [0:0]\n")
-	if len(b.Ports) > 0 {
-		w.WriteString(":" + PubChain + " - [0:0]\n") // declared only when used: the jump goes with it
-	}
+	w.WriteString(":" + PubChain + " - [0:0]\n") // always declared: restore --noflush leaves a chain it does not name, so the last port rule would stay
 	own := make([]string, len(b.Own))
 	for i, o := range b.Own {
 		own[i] = o.Masked().String()

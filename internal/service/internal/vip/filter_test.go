@@ -36,6 +36,7 @@ func TestRenderFilter(t *testing.T) {
 :STACKR-XN - [0:0]
 :STACKR-FWD-OWN - [0:0]
 :STACKR-IN-OWN - [0:0]
+:STACKR-PUB - [0:0]
 -A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN
 -A STACKR-FWD -s 10.213.1.0/24 -j STACKR-FWD-OWN
 -A STACKR-FWD -s 10.213.2.0/24 -j STACKR-FWD-OWN
@@ -332,8 +333,9 @@ func TestFilterPortRules(t *testing.T) {
 		return out
 	}
 
-	// no rule: no chain, no jump; every port stays open
-	if got := pub(filter()); len(got) != 0 {
+	// no rule: no jump, every port stays open; the chain is still declared, so
+	// a restore flushes the rules of a port that was just closed to nobody
+	if got := pub(filter()); !slices.Equal(got, []string{":STACKR-PUB - [0:0]"}) {
 		t.Errorf("no rules rendered %q", got)
 	}
 

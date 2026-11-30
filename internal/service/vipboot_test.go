@@ -1667,3 +1667,23 @@ func TestEarlyOnNeedsNothingOrOnlyLanIsNotFatal(t *testing.T) {
 		t.Fatal("a none tile went on without its drop")
 	}
 }
+
+// Removing the last published port rewrites STACKR-PUB empty: the chain is
+// still named in the restore, or its old rules would stay on the node.
+func TestRemovingLastPortFlushesPortRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-A STACKR-PUB ") {
+		t.Fatalf("no port rules to remove:\n%s", lastScript(r))
+	}
+	a := r.tiles["a"]
+	a.PublishedPorts, a.PublishedAllow = "", ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	if !strings.Contains(s, ":STACKR-PUB - [0:0]") || strings.Contains(s, "-A STACKR-PUB ") {
+		t.Fatalf("the chain is not flushed:\n%s", s)
+	}
+}
