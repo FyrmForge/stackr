@@ -32,7 +32,7 @@ func TestLivePolls(t *testing.T) {
 		"runs idle":  {render(Runs(v, RunsView{Poll: "/runs"})), []string{`hx-get="/runs"`, `every 5s`}},
 		"runs fast":  {render(Runs(v, RunsView{Poll: "/runs", Fast: true})), []string{`every 2s`}},
 		"logs empty": {render(Logs(v, LogsView{})), []string{`every 3s`, `/tiles/api?tab=logs`}},
-		"domains":    {render(domainList(v, DomainsView{})), []string{`id="live-domains"`, `hx-select="#live-domains"`, `data-poll-guard="region"`}},
+		"domains":    {render(domainList(v, DomainsView{})), []string{`id="live-domains"`, `hx-select="#live-domains"`, `data-poll-guard="region rows"`}},
 		"image":      {render(image(v, ImageView{})), []string{`id="live-image"`, `hx-select="#live-image"`}},
 		"access":     {render(Access(v, AccessView{})), []string{`id="live-bindings"`, `hx-select="#live-bindings"`}},
 	} {

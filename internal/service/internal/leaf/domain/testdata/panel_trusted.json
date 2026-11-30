@@ -91,7 +91,8 @@
               "2001:db8::/32"
             ],
             "source": "static"
-          }
+          },
+          "trusted_proxies_strict": 1
         },
         "https": {
           "automatic_https": {
@@ -169,7 +170,8 @@
               "2001:db8::/32"
             ],
             "source": "static"
-          }
+          },
+          "trusted_proxies_strict": 1
         }
       }
     },

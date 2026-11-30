@@ -23,10 +23,12 @@ import (
 	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -162,6 +164,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 			return Tile{}, err
 		}
 	}
+	if err := o.checkTileInternet(ctx, Tile{StackID: t.StackID}, t.Internet); err != nil {
+		return Tile{}, err
+	}
 	return o.tiles.Create(ctx, t)
 }
 
@@ -225,6 +230,9 @@ func refuseServerRefs(t Tile) error {
 	if err := params.RefuseServerRefs(params.InCommand, t.Command); err != nil {
 		return errs.Invalidf("command", "%s", err.Error())
 	}
+	if err := params.RefuseServerRefs(params.InAllowList, t.PublishedAllow); err != nil {
+		return errs.Invalidf("published_allow", "%s", err.Error())
+	}
 	if strings.Contains(t.Entrypoint, "${{") {
 		return errs.Invalidf("entrypoint", "Entrypoint takes no ${{ }} refs. Put them in Command or env.")
 	}
@@ -285,6 +293,14 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// every refusal at once: an edit's own (a line that does not parse)
 	// and each check here come back with the row's Validate, none written
 	bad := []error{edit(&cur), refuseServerRefs(cur)}
+	// removing every server port takes the list with it: nothing is left to guard
+	if strings.TrimSpace(old.PublishedPorts) != "" && strings.TrimSpace(cur.PublishedPorts) == "" {
+		cur.PublishedAllow = ""
+	}
+	// a list is never cleared to nothing while ports remain: "anyone" is the way to open them
+	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" && strings.TrimSpace(cur.PublishedPorts) != "" {
+		bad = append(bad, errs.Invalidf("published_allow", "Add an address, or write anyone."))
+	}
 	if cmd, ep := cur.Command != old.Command, cur.Entrypoint != old.Entrypoint; cmd || ep { // a stored value never blocks an unrelated edit
 		bad = append(bad, refuseControlChars(cur, cmd, ep))
 	}
@@ -299,6 +315,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	if cur.Volumes != old.Volumes {
 		bad = append(bad, o.checkTileVolumes(ctx, cur))
+	}
+	if cur.Internet != old.Internet {
+		bad = append(bad, o.checkTileInternet(ctx, old, cur.Internet))
 	}
 	for _, err := range bad {
 		if _, ok := errs.IsInvalid(err); err != nil && !ok {
@@ -343,6 +362,11 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	if err != nil {
 		return t, nil, err
 	}
+	if cur.Internet != old.Internet && cur.Internet == settings.InternetOpen {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, t); err != nil { // a server admin's open is approved with it
+			return t, nil, err
+		}
+	}
 	var j *Job
 	for _, e := range effects {
 		switch e {
@@ -352,6 +376,8 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 			j, err = o.redeployIfRunning(ctx, t)
 		case tile.CronReload:
 			o.sched.Reload(ctx)
+		case tile.Rules:
+			o.rerouteVIPsAsync(ctx) // new port sources, no redeploy
 		}
 		if err != nil {
 			return t, j, err
@@ -462,7 +488,8 @@ func (o *Orchestrator) deployNoted(ctx context.Context, id, note string) (Job, e
 	if err := o.gateTile(ctx, id, true); err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note}, id)
+	_, cascade := ctx.Value(cascadeKey{}).(bool)
+	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade}, id)
 }
 
 // RebuildTile queues a build of the commit the env runs, without the build
@@ -726,6 +753,9 @@ type Redeploy struct {
 // Path is stack/env/tile, unambiguous across stacks.
 func (r Redeploy) Path() string { return r.Stack + "/" + r.Env + "/" + r.Tile }
 
+// cascadeKey marks a ctx whose deploys are side effects of another change.
+type cascadeKey struct{}
+
 // redeployRunning: a param or settings change reaches every running tile
 // it may touch, on the image its env's release pins (B34).
 func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
@@ -735,6 +765,7 @@ func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
 
 // redeploy is redeployRunning that names what it queued.
 func (o *Orchestrator) redeploy(ctx context.Context, ts []Tile) ([]Redeploy, error) {
+	ctx = context.WithValue(ctx, cascadeKey{}, true)
 	out := []Redeploy{}
 	for _, t := range ts {
 		j, err := o.redeployIfRunning(ctx, t)

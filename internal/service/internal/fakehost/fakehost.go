@@ -539,7 +539,7 @@ func (d *Docker) Inspect(ctx context.Context, id string) (docker.Detail, error) 
 		ID: c.ID, Name: c.Name, Image: c.Image, State: c.State, Started: c.Started,
 		Running: c.running(), Health: c.health(),
 		HealthInterval: c.HealthInterval, HealthStartPeriod: c.HealthStart, HealthRetries: c.HealthRetries,
-		Ports: slices.Clone(c.Ports), Mounts: slices.Clone(c.Mounts), Env: slices.Clone(c.Env),
+		Ports: slices.Clone(c.Ports), Bound: slices.Clone(c.Ports), Mounts: slices.Clone(c.Mounts), Env: slices.Clone(c.Env),
 		Networks: map[string]string{}, HostNetwork: c.HostNetwork,
 	}
 	for net, ip := range c.Nets {
@@ -704,7 +704,7 @@ func (d *Docker) Gateways(ctx context.Context, labels map[string]string) ([]stri
 	return out, nil
 }
 
-func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []string) error {
+func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []string, ipv4 string) error {
 	if err := d.chaos.hit(ctx, "networks", "Connect"); err != nil {
 		return err
 	}
@@ -722,6 +722,9 @@ func (d *Docker) Connect(ctx context.Context, name, containerID string, _ []stri
 		return nil
 	}
 	ip, err := d.assign(n)
+	if ipv4 != "" {
+		ip, err = ipv4, nil
+	}
 	if err != nil {
 		return err
 	}
@@ -1361,8 +1364,8 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, _ []string) (
 // leaves out Rebuild, Allow and Legacy, so the boot rebuild skips it.
 type VIP struct{}
 
-func (VIP) Set(context.Context, string, []string, []string) error { return nil }
-func (VIP) Remove(context.Context, string) error                  { return nil }
+func (VIP) Set(context.Context, string, []string, []string, []string) error { return nil }
+func (VIP) Remove(context.Context, string) error                            { return nil }
 
 // Stats answers zero: the fake host has no resources to meter.
 func (d *Docker) Stats(ctx context.Context, id string) (docker.Usage, error) {

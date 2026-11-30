@@ -30,6 +30,7 @@ var cascadeKeys = map[string]bool{
 	"protect":          true,
 	"protect_user":     true,
 	"protect_password": true,
+	"internet":         true,
 }
 
 // rung is one level above the edited one: name as the Inherited line says
@@ -114,7 +115,7 @@ func cascadeRows(knobs []service.Knob, own string, above []rung) ([]comp.Setting
 	}
 	var rows []comp.SettingRowView
 	for _, k := range knobs {
-		if !cascadeKeys[k.Key] {
+		if !cascadeKeys[k.Key] || (k.Key == "internet" && !service.InternetNoneEnabled()) { // open is all there is: no control
 			continue
 		}
 		r := comp.SettingRowView{
@@ -123,6 +124,9 @@ func cascadeRows(knobs []service.Knob, own string, above []rung) ([]comp.Setting
 			Desc:   k.Desc,
 			Type:   string(k.Type),
 			Secret: k.Key == "protect_password",
+		}
+		if k.Key == "internet" {
+			r.Options = comp.InternetOptions
 		}
 		if val, ok := mine[k.Key]; ok {
 			r.Value, r.Changed = word(val), true
@@ -176,6 +180,11 @@ func cascadeSummary(rows []comp.SettingRowView) string {
 			if cmp.Or(r.Value, r.Effective) == "true" {
 				s = "password protected"
 			}
+		case "internet":
+			if cmp.Or(r.Value, r.Effective) != "none" {
+				continue
+			}
+			s = "no internet"
 		default:
 			continue
 		}
@@ -208,6 +217,11 @@ func parseRung(stored string, form url.Values) (blob string, changed bool, err e
 	})
 	s.MemLimitMB, memErr = limit("mem_limit_mb", get("mem_limit_mb"), strconv.Atoi)
 	bad = append(bad, cpuErr, memErr)
+	s.Internet = nil
+	if v := get("internet"); v != "" {
+		s.Internet = &v
+		bad = append(bad, s.CheckInternet())
+	}
 	s.Protect = nil
 	if raw := get("protect"); raw != "" {
 		on, err := strconv.ParseBool(raw)
@@ -292,7 +306,10 @@ func (h *handler) saveRung(kind string, own func(service.Scope) string, set func
 			return respond.HTML(c, http.StatusUnprocessableEntity, comp.SettingsForm(v))
 		}
 		v.Note = "Nothing changed."
-		if changed {
+		switch {
+		case changed && service.InternetOnly(own(cd.s), stored):
+			v.Note = "Saved."
+		case changed:
 			v.Note = "Saved. Running tiles below redeploy with it."
 		}
 		return respond.HTML(c, http.StatusOK, comp.SettingsForm(v))

@@ -31,6 +31,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 				*p = true
 			}
 		}
+		want.Internet = "" // the walk sets host_network: that row is not drawn
 		want.BuildArgs = ""
 		if strings.Contains(strings.Join(keys, " "), "build_args") {
 			want.BuildArgs = `{"A":"1","B":"x=y"}`
@@ -51,6 +52,27 @@ func TestSettingsRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s round trip:\n got %+v\nwant %+v", kind, got, want)
 		}
+	}
+}
+
+// Internet access is drawn and round trips on a bridge tile; a host network
+// tile has no such row.
+func TestSettingsInternet(t *testing.T) {
+	row := service.Tile{Kind: "service", Internet: "none"}
+	s := settingsView(row)
+	if s.Vals["internet"] != "none" {
+		t.Errorf("internet = %q, want none", s.Vals["internet"])
+	}
+	form := url.Values{"fields": {"internet"}, "internet": {"open"}}
+	if err := apply(&row, posted(form), form); err != nil || row.Internet != "open" {
+		t.Errorf("after the editor: %q, %v", row.Internet, err)
+	}
+	form = url.Values{"fields": {"internet"}, "internet": {""}}
+	if err := apply(&row, posted(form), form); err != nil || row.Internet != "" {
+		t.Errorf("after Inherit: %q, %v", row.Internet, err)
+	}
+	if s := settingsView(service.Tile{Kind: "service", HostNetwork: true}); s.Has("internet") {
+		t.Error("a host network tile draws internet")
 	}
 }
 

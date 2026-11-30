@@ -191,8 +191,8 @@ func (r *DockerRouter) Gateways(ctx context.Context, labels map[string]string) (
 	return via(r, ctx, func(c Docker) ([]string, error) { return c.Gateways(ctx, labels) })
 }
 
-func (r *DockerRouter) Connect(ctx context.Context, network, containerID string, aliases []string) error {
-	return r.do(ctx, func(c Docker) error { return c.Connect(ctx, network, containerID, aliases) })
+func (r *DockerRouter) Connect(ctx context.Context, network, containerID string, aliases []string, ipv4 string) error {
+	return r.do(ctx, func(c Docker) error { return c.Connect(ctx, network, containerID, aliases, ipv4) })
 }
 
 func (r *DockerRouter) Disconnect(ctx context.Context, network, containerID string) error {

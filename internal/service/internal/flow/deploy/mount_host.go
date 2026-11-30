@@ -5,9 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -63,6 +67,126 @@ func HostSet(ts ...store.Tile) hostgrant.Set {
 	return s.Norm()
 }
 
+// DomainWant is a domain as WidenSet reads it: where it answers and how it
+// says it is reached (the stored through: "", direct or proxy).
+type DomainWant struct{ Host, Path, Through string }
+
+// DomainWants reads the rows' hosts, paths and through; a row whose extras
+// do not parse is left out.
+func DomainWants(ds []store.Domain) []DomainWant {
+	var out []DomainWant
+	for _, d := range ds {
+		if x, err := domain.ExtrasOf(d); err == nil {
+			out = append(out, DomainWant{Host: d.Host, Path: d.Path, Through: x.Through})
+		}
+	}
+	return out
+}
+
+// DirectLine is the grant line of a domain served direct under the proxy
+// setting: "<slug> direct:<host><path>".
+func DirectLine(slug, host, path string) string {
+	return hostgrant.Line(slug, hostgrant.Direct+strings.ToLower(host)+path)
+}
+
+// InternetAsk is whether t asks for internet:open: its effective value is
+// open while the server rung or the org rung (levels[0] and levels[1]) says
+// none. The stack and env rungs are the developer's own file and never ask.
+func InternetAsk(t store.Tile, levels ...settings.Settings) bool {
+	if settings.Resolve(levels...).InternetNone(t.Internet) {
+		return false
+	}
+	return PolicyNone(levels...)
+}
+
+// PolicyNone is whether the server rung alone, or the server and org rungs
+// (levels[0], levels[1]), say none. The server rung is checked alone as well:
+// an org open saved while the server was open must not exempt the org from a
+// server none set later.
+func PolicyNone(levels ...settings.Settings) bool {
+	return settings.Resolve(levels[:min(1, len(levels))]...).InternetNone("") ||
+		settings.Resolve(levels[:min(2, len(levels))]...).InternetNone("")
+}
+
+// NoInternet is whether t is cut off: its effective value is none, or it asks
+// for open and g does not hold the line yet. levels are server, org, stack,
+// env.
+func NoInternet(t store.Tile, g hostgrant.Set, levels ...settings.Settings) bool {
+	// Exempt only once the grant says so: the row alone is the tile's own ask,
+	// and its old bridged containers keep running until the deploy is approved.
+	if t.HostNetwork && g.Has(hostgrant.Line(t.Slug, hostgrant.NetworkHost)) {
+		return false
+	}
+	if settings.Resolve(levels...).InternetNone(t.Internet) {
+		return true
+	}
+	return InternetAsk(t, levels...) && !g.Has(hostgrant.Line(t.Slug, hostgrant.InternetOpen))
+}
+
+// WidenSet is the lines t asks for when it loosens a server or org rule,
+// computed beside HostSet and not in it: no image binding, and a PR env
+// skips the ask (callers pass nothing for one). A domain asks for
+// direct:<host><path> when it is set to direct and the server sends sites
+// through the proxy; the tile asks for internet:open by InternetAsk. levels
+// are the server, org, stack and env rungs, in that order.
+func WidenSet(t store.Tile, ds []DomainWant, sitesThrough string, levels ...settings.Settings) hostgrant.Set {
+	var s hostgrant.Set
+	if sitesThrough == domain.ThroughProxy {
+		for _, d := range ds {
+			if domain.ThroughOf(d.Through) == domain.ThroughDirect {
+				s.Lines = append(s.Lines, DirectLine(t.Slug, d.Host, d.Path))
+			}
+		}
+	}
+	if !t.HostNetwork && InternetAsk(t, levels...) { // a host-network tile asks network:host instead
+		s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.InternetOpen))
+	}
+	return s.Norm()
+}
+
+// Levels are the cascade rungs over a tile of st, server first: the stack and
+// env blobs are given so a plan can pass the file's pending ones.
+func (f *Flow) Levels(ctx context.Context, st store.Stack, stackBlob, envBlob string) ([]settings.Settings, error) {
+	server, err := f.Settings.Defaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o, err := f.Orgs.Get(ctx, st.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	out := []settings.Settings{server}
+	for _, b := range []string{o.Settings, stackBlob, envBlob} {
+		x, err := settings.Parse(b)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// Widen is WidenSet for a stored tile of e: its rows, the live setting and the
+// stored rungs. A PR env asks for nothing.
+func (f *Flow) Widen(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (hostgrant.Set, error) {
+	if e.Type == environment.Ephemeral {
+		return hostgrant.Set{}, nil
+	}
+	ds, err := f.Domains.ListByTile(ctx, t.ID)
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
+	lv, err := f.Levels(ctx, st, st.Settings, e.Settings)
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
+	through, err := f.Settings.Get(ctx, "sites_through")
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
+	return WidenSet(t, DomainWants(ds), through, lv...), nil
+}
+
 // tileSource fingerprints what the tile runs: its image (or git URL for
 // a build) and command. A grant is bound to it, so a changed image or
 // command drops the grant until it is approved again.
@@ -91,7 +215,7 @@ func tileSource(t store.Tile) string {
 // checkAccess parks (errs.NeedsApproval) a tile whose host access the
 // stack's grant does not cover, before any container changes. It returns
 // what the grant allows.
-func (f *Flow) checkAccess(ctx context.Context, st store.Stack, t store.Tile) (hostgrant.Set, error) {
+func (f *Flow) checkAccess(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (hostgrant.Set, error) {
 	if f.HostGrants == nil {
 		return hostgrant.Set{}, nil
 	}
@@ -99,6 +223,11 @@ func (f *Flow) checkAccess(ctx context.Context, st store.Stack, t store.Tile) (h
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
+	w, err := f.Widen(ctx, st, e, t)
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
+	want = want.Union(w)
 	if err := f.HostGrants.Check(ctx, st.ID, want); err != nil {
 		return hostgrant.Set{}, err
 	}

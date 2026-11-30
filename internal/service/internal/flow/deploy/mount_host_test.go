@@ -11,6 +11,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -111,5 +112,132 @@ func TestHostMountViaParamRefused(t *testing.T) {
 	}
 	if len(w.fake.Specs) != 0 {
 		t.Fatalf("a container started: %+v", w.fake.Specs)
+	}
+}
+
+func rungs(server, org, stack, env string) []settings.Settings {
+	one := func(v string) settings.Settings {
+		if v == "" {
+			return settings.Settings{}
+		}
+		return settings.Settings{Internet: &v}
+	}
+	return []settings.Settings{one(server), one(org), one(stack), one(env)}
+}
+
+// WidenSet asks for a direct domain only under the proxy setting, and for
+// internet:open only when the tile's effective value is open over a server or
+// org none: the stack and env rungs are the developer's own file.
+func TestWidenSet(t *testing.T) {
+	web := store.Tile{Slug: "web"}
+	open := store.Tile{Slug: "web", Internet: "open"}
+	doms := []deploy.DomainWant{
+		{Host: "Ops.acme.dev", Path: "/hooks", Through: "direct"},
+		{Host: "a.acme.dev", Through: "proxy"},
+		{Host: "b.acme.dev"},
+	}
+	for _, c := range []struct {
+		name    string
+		t       store.Tile
+		through string
+		lv      []settings.Settings
+		want    []string
+	}{
+		{"direct under proxy", web, "proxy", rungs("", "", "", ""), []string{"web direct:ops.acme.dev/hooks"}},
+		{"direct under direct", web, "direct", rungs("", "", "", ""), nil},
+		{"open over server none", open, "", rungs("none", "", "", ""), []string{"web internet:open"}},
+		{"open over org none", open, "", rungs("", "none", "", ""), []string{"web internet:open"}},
+		{"open over nothing", open, "", rungs("", "", "", ""), nil},
+		{"none asks nothing", store.Tile{Slug: "web", Internet: "none"}, "", rungs("none", "", "", ""), nil},
+		{"stack rung open over server none, tile silent", web, "", rungs("none", "", "open", ""), []string{"web internet:open"}},
+		{"stack rung none over open server", web, "", rungs("", "", "none", ""), nil},
+		{"env rung none beats the tile's silence", web, "", rungs("none", "", "", "none"), nil},
+		{"host network never asks", store.Tile{Slug: "web", Internet: "open", HostNetwork: true}, "", rungs("none", "", "", ""), nil},
+	} {
+		got := deploy.WidenSet(c.t, doms, c.through, c.lv...).Lines
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// NoInternet cuts an asking tile off until its line is granted.
+func TestNoInternetUntilGranted(t *testing.T) {
+	open := store.Tile{Slug: "web", Internet: "open"}
+	lv := rungs("none", "", "", "")
+	if !deploy.NoInternet(open, hostgrant.Set{}, lv...) {
+		t.Error("open over server none runs open with no grant")
+	}
+	if deploy.NoInternet(open, hostgrant.Set{Lines: []string{"web internet:open"}}, lv...) {
+		t.Error("a granted open is still cut off")
+	}
+	if deploy.NoInternet(open, hostgrant.Set{}, rungs("", "", "", "")...) {
+		t.Error("open with no rule above is cut off")
+	}
+	if !deploy.NoInternet(store.Tile{Slug: "x"}, hostgrant.Set{}, lv...) {
+		t.Error("a silent tile under server none is open")
+	}
+}
+
+// A deploy of a tile that is open over the server's none parks on
+// internet:open before any container starts, and runs once it is granted. A
+// PR env asks for nothing.
+func TestDeployParksOnInternetOpen(t *testing.T) {
+	w := setup(t)
+	w.f.HostGrants = hostgrant.New(w.st.HostGrants)
+	must(t, w.f.Settings.SetDefaults(ctx, map[string]string{"internet": "none"}))
+	tl := w.tile
+	tl.Internet = "open"
+
+	_, err := w.f.Run(ctx, tl, "nginx:1", io.Discard, nil)
+	n, ok := errs.IsNeedsApproval(err)
+	if !ok || n.What != hostgrant.Text([]string{tl.Slug + " internet:open"}) {
+		t.Fatalf("run without a grant = %v", err)
+	}
+	if len(w.fake.Specs) != 0 {
+		t.Fatal("a container started before approval")
+	}
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	ask, _ := hostgrant.Parse(n.What)
+	_, err = w.f.HostGrants.Approve(ctx, tl.StackID, "adm", ask)
+	must(t, err)
+	if _, err = w.f.Run(ctx, tl, "nginx:1", io.Discard, nil); err != nil {
+		t.Fatalf("run with the grant: %v", err)
+	}
+}
+
+// host_network on the row exempts a tile from the cut only once network:host
+// is granted: until then its bridged containers stay closed.
+func TestNoInternetHostNetworkNeedsGrant(t *testing.T) {
+	tl := store.Tile{Slug: "web", HostNetwork: true}
+	lv := rungs("none", "", "", "")
+	if !deploy.NoInternet(tl, hostgrant.Set{}, lv...) {
+		t.Error("a host_network row with no grant lifts the cut")
+	}
+	if deploy.NoInternet(tl, hostgrant.Set{Lines: []string{"web network:host"}}, lv...) {
+		t.Error("a granted host network is still cut")
+	}
+}
+
+// An org rung saved open while the server was open does not exempt the org
+// from a server none set later.
+func TestInternetAskServerNoneBeatsOrgOpen(t *testing.T) {
+	tl := store.Tile{Slug: "web"}
+	for name, c := range map[string]struct {
+		lv        []settings.Settings
+		ask, none bool
+	}{
+		"server none, org open": {rungs("none", "open", "", ""), true, true},
+		"server open, org none": {rungs("open", "none", "", ""), false, true},
+		"server none, org none": {rungs("none", "none", "", ""), false, true},
+		"server open, org open": {rungs("open", "open", "", ""), false, false},
+	} {
+		if got := deploy.InternetAsk(tl, c.lv...); got != c.ask {
+			t.Errorf("%s: ask = %v, want %v", name, got, c.ask)
+		}
+		if got := deploy.NoInternet(tl, hostgrant.Set{}, c.lv...); got != c.none {
+			t.Errorf("%s: cut = %v, want %v", name, got, c.none)
+		}
 	}
 }

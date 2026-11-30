@@ -58,7 +58,7 @@ func (o *Orchestrator) changedKeys(ctx context.Context, s ParamScope, es []Param
 	return keys, nil
 }
 
-// ParamGateHosts is the hosts whose basic-auth login reads a key a save of es
+// ParamGateHosts is the hosts whose basic-auth login or allow list reads a key a save of es
 // would move: the save rebuilds the proxy rules for them, nothing restarts.
 func (o *Orchestrator) ParamGateHosts(ctx context.Context, s ParamScope, es []ParamEntry) ([]string, error) {
 	keys, err := o.changedKeys(ctx, s, es)
@@ -70,6 +70,26 @@ func (o *Orchestrator) ParamGateHosts(ctx context.Context, s ParamScope, es []Pa
 		return nil, err
 	}
 	return o.gateHits(ctx, s, ts, keys)
+}
+
+// ParamPortTiles is the tiles (by name) whose port source list reads a key a
+// save of es would move: the save rewrites their port rules, nothing restarts.
+func (o *Orchestrator) ParamPortTiles(ctx context.Context, s ParamScope, es []ParamEntry) ([]string, error) {
+	keys, err := o.changedKeys(ctx, s, es)
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+	ts, err := o.scopeTiles(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	hit, err := o.portHits(ctx, s, ts, keys)
+	var out []string
+	for _, t := range hit {
+		out = append(out, t.Name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), err
 }
 
 // ParamImpact is the tiles (by slug) a save of es would redeploy, without

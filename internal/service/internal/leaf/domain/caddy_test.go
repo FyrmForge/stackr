@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,6 +43,9 @@ func expand(s string) (string, error) {
 	}
 	if s == "${{ secrets.web.pw }}" {
 		return "s3cret", nil
+	}
+	if s == "${{ params.net.office }}" {
+		return "203.0.113.0/24, 198.51.100.7", nil
 	}
 	return "", errors.New("unset")
 }
@@ -109,6 +113,17 @@ func goldens() []golden {
 	everything := logged
 	everything.AccessQuery, everything.AccessHeaders = true, true
 
+	behind := install
+	behind.TrustedProxies = []string{"192.168.1.100/32", "cloudflare"}
+	proxied := behind
+	proxied.SitesThrough = "proxy"
+	api := row("app.example.com", domain.Extras{Through: "proxy"})
+	api.Path = "/api"
+	apiPrivate := row("app.example.com", domain.Extras{})
+	apiPrivate.Path = "/api/private"
+	redirectGuarded := row("old.example.com", domain.Extras{Through: "proxy", Allow: []string{"10.0.0.0/8"}})
+	redirectGuarded.RedirectTo = "app.example.com"
+
 	fa := &domain.ForwardAuth{URL: "https://auth.example.com/api/verify"}
 	return []golden{
 		{"forward_auth", install, one(row("app.example.com", domain.Extras{ForwardAuth: fa}))},
@@ -147,6 +162,25 @@ func goldens() []golden {
 		{"tls_off", off, one(row("app.example.com", domain.Extras{}))},
 		{"panel_trusted", panel, one(row("app.example.com", domain.Extras{}))},
 		{"accounts_wildcard", wild, many},
+		{"guard_through", behind, one(row("app.example.com", domain.Extras{Through: "proxy"}))},
+		{"guard_visitors", behind, one(row("app.example.com", domain.Extras{Allow: []string{"203.0.113.0/24", "2001:db8::1"}}))},
+		{"guard_both", behind, one(row("app.example.com", domain.Extras{Through: "proxy", Allow: []string{"203.0.113.0/24"}}))},
+		{"guard_ref", behind, one(row("app.example.com", domain.Extras{Allow: []string{"${{ params.net.office }}", "10.0.0.1"}}))},
+		{"guard_ref_unresolved", behind, one(row("app.example.com", domain.Extras{Allow: []string{"${{ params.net.gone }}"}}))},
+		{"guard_path", behind, one(api)},
+		{"guard_longer_path", behind, []domain.TileRoute{{TileID: "t1", Upstreams: []string{"web-r1"}, Domains: []store.Domain{api, apiPrivate}}}},
+		{"guard_redirect", behind, one(redirectGuarded)},
+		{"guard_wildcard", behind, []domain.TileRoute{{TileID: "t1", Upstreams: []string{"web-r1"}, Domains: []store.Domain{
+			row("*.example.com", domain.Extras{Through: "proxy"}),
+			row("app.example.com", domain.Extras{}),
+		}}}},
+		{"guard_sites_proxy", proxied, []domain.TileRoute{{TileID: "t1", Upstreams: []string{"web-r1"}, Domains: []store.Domain{
+			row("app.example.com", domain.Extras{}),
+			row("open.example.com", domain.Extras{Through: "direct"}),
+			row("same.example.com", domain.Extras{Through: "server"}),
+		}}}},
+		{"guard_no_proxies", install, one(row("app.example.com", domain.Extras{Through: "proxy"}))},
+		{"guard_anyone", behind, one(row("app.example.com", domain.Extras{Allow: []string{"anyone"}}))},
 		{"managed_domains", managed, one(row("app.example.com", domain.Extras{}))},
 	}
 }
@@ -411,5 +445,110 @@ func TestBuildPrivateACMECA(t *testing.T) {
 	}
 	if got := build(install); strings.Contains(got, `"ca"`) || strings.Contains(got, "trusted_roots") {
 		t.Errorf("default config carries a CA: %s", got)
+	}
+}
+
+// A raw Caddy row cannot be guarded: through or allow on one leaves its tile
+// out instead of serving open.
+func TestGuardOnRawRowRefused(t *testing.T) {
+	raw := row("app.example.com", domain.Extras{Through: "proxy"})
+	raw.RawCaddy = `{"match":[{"host":["app.example.com"]}],"handle":[{"handler":"file_server"}]}`
+	cfg, err := domain.Build(install, one(raw), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "raw Caddy") || strings.Contains(string(cfg), "file_server") {
+		t.Fatalf("err = %v, cfg = %s", err, cfg)
+	}
+}
+
+// "through" reads the connecting address (remote_ip), never a forwarded one,
+// and "visitors" the trusted visitor address (client_ip); the proxy chain is
+// parsed strictly so a forged X-Forwarded-For cannot pass either.
+func TestGuardMatchers(t *testing.T) {
+	in := install
+	in.TrustedProxies = []string{"192.168.1.100/32"}
+	cfg, err := domain.Build(in, one(row("app.example.com", domain.Extras{Through: "proxy", Allow: []string{"203.0.113.7"}})), nil, nil)
+	must(t, err)
+	var c struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Strict int `json:"trusted_proxies_strict"`
+					Routes []struct {
+						Match []map[string]json.RawMessage `json:"match"`
+					} `json:"routes"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	must(t, json.Unmarshal(cfg, &c))
+	for name, srv := range c.Apps.HTTP.Servers {
+		if srv.Strict != 1 {
+			t.Errorf("%s: trusted_proxies_strict is off", name)
+		}
+		var got []string
+		for _, r := range srv.Routes {
+			for _, m := range r.Match {
+				if n, ok := m["not"]; ok {
+					got = append(got, string(n))
+				}
+			}
+		}
+		want := []string{
+			`[{"remote_ip":{"ranges":["192.168.1.100/32"]}}]`,
+			`[{"client_ip":{"ranges":["203.0.113.7/32"]}}]`,
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: guards %v, want %v", name, got, want)
+		}
+	}
+	if strings.Contains(string(cfg), "forwarded") {
+		t.Error("a forwarded matcher would trust a header the caller can set")
+	}
+}
+
+// Through real Caddy: the test client (127.0.0.1) is the trusted proxy, and
+// the address it forwards is judged against the list. A forged header cannot
+// pass either guard: strict parsing takes the rightmost untrusted address of
+// the chain, and "through" reads the connection, not the header.
+func TestGuardsInRealCaddy(t *testing.T) {
+	status := func(in domain.Install, e domain.Extras, xff string) int {
+		hdr := map[string]string{}
+		if xff != "" {
+			hdr["X-Forwarded-For"] = xff
+		}
+		return proxyWith(t, in, e, nil, get("/", hdr)).reply.StatusCode
+	}
+	in := install
+	in.TLSOff = true
+	in.TrustedProxies = []string{"127.0.0.1/32"}
+	vis := domain.Extras{Allow: []string{"203.0.113.7"}}
+	for _, c := range []struct {
+		name, xff string
+		want      int
+	}{
+		{"listed visitor", "203.0.113.7", 200},
+		{"unlisted visitor", "198.51.100.1", 403},
+		{"forged left entry", "203.0.113.7, 198.51.100.1", 403},
+	} {
+		if got := status(in, vis, c.xff); got != c.want {
+			t.Errorf("visitors, %s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	if got := status(in, domain.Extras{Through: "proxy"}, ""); got != 200 {
+		t.Errorf("through proxy, via the trusted proxy: %d, want 200", got)
+	}
+	// The connection is 127.0.0.1, not trusted here; a header naming the
+	// trusted proxy changes nothing.
+	other := in
+	other.TrustedProxies = []string{"10.9.9.9/32"}
+	if got := status(other, domain.Extras{Through: "proxy"}, "10.9.9.9"); got != 403 {
+		t.Errorf("through proxy, forged X-Forwarded-For: %d, want 403", got)
+	}
+	// sites_through=proxy is the default of a row that says nothing; direct opts out.
+	other.SitesThrough = "proxy"
+	if got := status(other, domain.Extras{}, ""); got != 403 {
+		t.Errorf("server default proxy: %d, want 403", got)
+	}
+	if got := status(other, domain.Extras{Through: "direct"}, ""); got != 200 {
+		t.Errorf("row direct: %d, want 200", got)
 	}
 }

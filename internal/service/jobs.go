@@ -83,6 +83,9 @@ type tileJob struct {
 	Note string `json:"note,omitempty"`
 	// Rebuild: build the pinned commit again without the build cache first.
 	Rebuild bool `json:"rebuild,omitempty"`
+	// Cascade: a side effect of another change (a server setting, a param),
+	// not a deploy the actor asked for: it never auto-grants a widening.
+	Cascade bool `json:"cascade,omitempty"`
 }
 
 type promoteJob struct {
@@ -271,7 +274,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			}
 			plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
 			if plan != nil {
-				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
+				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
 			}
 			var st *promote.Stopped
 			if errors.As(err, &st) {

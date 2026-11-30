@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -62,7 +63,16 @@ func withApproval(payload string, n *errs.NeedsApproval) string {
 func (o *Orchestrator) parkOnApproval(ctx context.Context, r *jobs.Run, err error) error {
 	if n, ok := errs.IsNeedsApproval(err); ok {
 		r.Job.Payload = withApproval(r.Job.Payload, &n)
-		if ask, ok := hostgrant.Parse(n.What); ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
+		ask, ok := hostgrant.Parse(n.What)
+		if ok && strings.Contains(r.Job.Payload, `"cascade":true`) {
+			// A cascade (an admin's server setting redeploying every org) never
+			// approves a widening the admin did not look at: the ask stays pending.
+			ok = !slices.ContainsFunc(ask.Lines, func(l string) bool {
+				_, p := hostgrant.Split(l)
+				return p == hostgrant.InternetOpen || strings.HasPrefix(p, hostgrant.Direct)
+			})
+		}
+		if ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
 			if gerr := o.grantLines(ctx, n.Stack, r.Job.ActorID, ask); gerr != nil {
 				slog.Error("auto-approve host access", "stack", n.Stack, "error", gerr.Error())
 			} else {
@@ -185,9 +195,23 @@ func (o *Orchestrator) grantLines(ctx context.Context, stackID, userID string, a
 		})
 	})
 	if err == nil {
-		o.rerouteVIPsAsync(ctx) // lan access starts now
+		_ = o.grantTook(ctx) // a loosening: the next sync repairs a failed push
 	}
 	return err
+}
+
+// grantTook pushes what a grant or a revoke changes: the host rules (lan and
+// internet lines) and the proxy (direct domains), now and not at the next
+// deploy. The proxy sync error is returned (and logged): the grant change
+// stays stored and the next sync repairs it, but a tightening caller must not
+// report success while the proxy still serves the old rules.
+func (o *Orchestrator) grantTook(ctx context.Context) error {
+	o.rerouteVIPsAsync(ctx)
+	if err := o.sync.Sync(ctx); err != nil {
+		slog.Warn("proxy sync after a grant change", "error", err.Error())
+		return fmt.Errorf("the grant changed but the proxy was not updated: %w", err)
+	}
+	return nil
 }
 
 // adminActor reports whether the user (and API key, "" for a session) is a
@@ -224,8 +248,7 @@ func (o *Orchestrator) RevokeHostGrant(ctx context.Context, stackID, tileSlug, a
 	if err != nil {
 		return err
 	}
-	o.rerouteVIPsAsync(ctx) // cut LAN access now, not at the next deploy
-	return nil
+	return o.grantTook(ctx) // cut access now, not at the next deploy
 }
 
 // ListHostGrants (server admin) is every stack's grant, with what its waiting

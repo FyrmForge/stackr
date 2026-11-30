@@ -228,6 +228,13 @@ func (h *handler) heldOf(ctx context.Context, cl col, es []service.ParamEntry, d
 	if len(gates) > 0 {
 		held.Impact = append(held.Impact, "Reloads the gate on "+strings.Join(gates, ", ")+".")
 	}
+	ports, err := h.orch.ParamPortTiles(ctx, cl.ps, es)
+	if err != nil {
+		return nil, err
+	}
+	if len(ports) > 0 {
+		held.Impact = append(held.Impact, "Rewrites the port rules of "+strings.Join(ports, ", ")+".")
+	}
 	held.Tiles = len(slices.Compact(slices.Sorted(slices.Values(slices.Concat(starts, redeploy)))))
 	held.Starts = len(redeploy) == 0 && len(starts) > 0
 	return &held, nil

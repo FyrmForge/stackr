@@ -219,6 +219,16 @@ func TestIsPublic(t *testing.T) {
 	}
 }
 
+func TestDamagedStateReadsAsMissing(t *testing.T) {
+	ts, cfg := newTestServer(t, &fakeRunner{}, &fakeWG{})
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, "applied.json"), []byte(`{"chains":"*fil`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := ts.Client().Get(ts.URL + "/v1/state"); resp.StatusCode != 404 {
+		t.Fatalf("want 404, got %d", resp.StatusCode)
+	}
+}
+
 func TestStateReplayOrder(t *testing.T) {
 	r := &fakeRunner{failDockerUser: 2}
 	wg := &fakeWG{runr: r}

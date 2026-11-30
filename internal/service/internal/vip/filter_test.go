@@ -2,6 +2,7 @@ package vip
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ func TestRenderFilter(t *testing.T) {
 :STACKR-XN - [0:0]
 :STACKR-FWD-OWN - [0:0]
 :STACKR-IN-OWN - [0:0]
+:STACKR-PUB - [0:0]
 -A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN
 -A STACKR-FWD -s 10.213.1.0/24 -j STACKR-FWD-OWN
 -A STACKR-FWD -s 10.213.2.0/24 -j STACKR-FWD-OWN
@@ -88,6 +90,7 @@ func TestFilterTable(t *testing.T) {
 	var scripts, argvs []string
 	top := "" // what `iptables -S <hook> 1` prints
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	deleted := map[string]bool{} // -D succeeds once per jump, then fails like iptables
 	tb.Exec = func(_ context.Context, argv ...string) error {
@@ -107,14 +110,14 @@ func TestFilterTable(t *testing.T) {
 	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{"lan:10.0.0.0/8"}); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{"lan:10.0.0.0/8"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(scripts[1], "-s 10.213.1.3/32 -d 10.0.0.0/8 -j RETURN") {
 		t.Fatalf("lan rule missing:\n%s", scripts[1])
 	}
 	// A replica change re-renders the lan rules.
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.5"}, []string{"lan:10.0.0.0/8"}); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.5"}, []string{"lan:10.0.0.0/8"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := scripts[2]; strings.Contains(s, "10.213.1.3") || !strings.Contains(s, "-s 10.213.1.5/32 -d 10.0.0.0/8 -j RETURN") {
@@ -165,11 +168,12 @@ func TestFilterTable(t *testing.T) {
 
 func TestFilterRefusesBadAddress(t *testing.T) {
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { t.Fatal("bad input reached the script"); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
 	for _, lan := range []string{"192.168.1.1\n-F", "lan:300.1.1.1", "lan:10.0.0.1:99999", "lan:::1", "lan:10.0.0.0/33"} {
-		if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{lan}); err == nil {
+		if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{lan}, nil); err == nil {
 			t.Errorf("lan %q accepted", lan)
 		}
 	}
@@ -216,6 +220,7 @@ func TestFilterHostProxy(t *testing.T) {
 func TestFilterJumpFallsBackToForward(t *testing.T) {
 	var argvs []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		argvs = append(argvs, strings.Join(argv, " "))
@@ -238,6 +243,7 @@ func TestFilterJumpFallsBackToForward(t *testing.T) {
 func TestAllowEarlyLan(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		if has(argv, "-D") {
@@ -251,23 +257,23 @@ func TestAllowEarlyLan(t *testing.T) {
 		t.Fatal(err)
 	}
 	const rule = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -d 192.168.1.10/32 -j RETURN"
-	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}); err != nil {
+	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := scripts[len(scripts)-1]; !strings.Contains(s, rule) || strings.Contains(s, "DNAT") {
 		t.Fatalf("early rule:\n%s", s)
 	}
-	if err := tb.Allow(ctx, "10.213.1.9", nil); err != nil {
+	if err := tb.Allow(ctx, "10.213.1.9", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(scripts[len(scripts)-1], rule) {
 		t.Fatal("rule survived Allow with no lan")
 	}
-	must := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"})
+	must := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}, nil)
 	if must != nil {
 		t.Fatal(must)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.9"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.9"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(scripts[len(scripts)-1], rule) {
@@ -279,6 +285,7 @@ func TestAllowEarlyLan(t *testing.T) {
 func TestMergeDrops(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
@@ -300,3 +307,230 @@ func TestMergeDrops(t *testing.T) {
 // has reports whether argv carries the word w; a -t table flag shifts the
 // positions, so stubs look for the verb instead of indexing.
 func has(argv []string, w string) bool { return slices.Contains(argv, w) }
+
+func TestFilterPortRules(t *testing.T) {
+	filter := func(rules ...PortRule) string {
+		b := testBase
+		b.Ports = rules
+		got := Render(nil, nil, b)
+		_, rest, _ := strings.Cut(got, "*filter")
+		return "*filter" + rest
+	}
+	pub := func(s string) []string {
+		var out []string
+		for _, l := range strings.Split(s, "\n") {
+			if strings.HasPrefix(l, "-A STACKR-PUB ") || l == ":STACKR-PUB - [0:0]" || strings.Contains(l, "-j STACKR-PUB") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	ps := func(s ...string) []netip.Prefix {
+		var out []netip.Prefix
+		for _, x := range s {
+			out = append(out, netip.MustParsePrefix(x))
+		}
+		return out
+	}
+
+	// no rule: no jump, every port stays open; the chain is still declared, so
+	// a restore flushes the rules of a port that was just closed to nobody
+	if got := pub(filter()); !slices.Equal(got, []string{":STACKR-PUB - [0:0]"}) {
+		t.Errorf("no rules rendered %q", got)
+	}
+
+	// two sources, a udp port, a closed rule; ports in order, the jump
+	// directly after the established return
+	got := filter(
+		PortRule{Proto: "udp", Port: 5353, Sources: ps("198.51.100.7/32")},
+		PortRule{Proto: "tcp", Port: 5432, Sources: ps("203.0.113.0/24", "198.51.100.7/32")},
+		PortRule{Proto: "tcp", Port: 9000, Closed: true, Sources: ps("10.0.0.1/32")},
+	)
+	want := []string{
+		":STACKR-PUB - [0:0]",
+		"-A STACKR-FWD -m conntrack --ctstate DNAT ! --ctorigdst 10.208.0.0/12 -j STACKR-PUB",
+		"-A STACKR-PUB -p udp -m conntrack --ctorigdstport 5353 -s 198.51.100.7/32 -j RETURN",
+		"-A STACKR-PUB -p udp -m conntrack --ctorigdstport 5353 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 198.51.100.7/32 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 9000 -j DROP",
+	}
+	if !slices.Equal(pub(got), want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(pub(got), "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(got, "-A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN\n-A STACKR-FWD -m conntrack --ctstate DNAT") {
+		t.Errorf("the jump is not directly after the established return:\n%s", got)
+	}
+
+	// refused: a bad protocol, an IPv6 source
+	for _, r := range []PortRule{
+		{Proto: "icmp", Port: 1},
+		{Proto: "tcp", Port: 0},
+		{Proto: "tcp", Port: 5432, Sources: ps("2001:db8::/32")},
+	} {
+		b := testBase
+		b.Ports = []PortRule{r}
+		if err := b.check(); err == nil {
+			t.Errorf("rule %+v passed the check", r)
+		}
+	}
+}
+
+// A tile with no internet: its lan lines, then a drop for every address it
+// has on any network, after the proxy hairpin and before the front proxy.
+// A tile that sets nothing renders nothing new.
+func TestRenderNoInternet(t *testing.T) {
+	got := Render(nil, map[string]Entry{
+		"10.213.1.2": {
+			Replicas: []string{"10.213.1.3"},
+			Lan:      []string{"lan:192.168.1.10:8123"},
+			Close:    []string{"10.213.1.3", "10.213.2.7"}, // env and second network
+		},
+		"10.213.2.2": {Replicas: []string{"10.213.2.3"}, Lan: []string{"lan:10.1.2.5/24"}},
+	}, testBase)
+	lines := strings.Split(got, "\n")
+	idx := func(s string) int { return slices.Index(lines, s) }
+	hairpin := idx("-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT")
+	lan := idx("-A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN")
+	drop1 := idx("-A STACKR-FWD-OWN -s 10.213.1.3/32 -j DROP")
+	drop2 := idx("-A STACKR-FWD-OWN -s 10.213.2.7/32 -j DROP")
+	front := idx("-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN")
+	other := idx("-A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN")
+	if hairpin < 0 || hairpin >= lan || lan >= drop1 || drop1 >= drop2 || drop2 >= front || front >= other {
+		t.Fatalf("order hairpin %d lan %d drops %d %d front %d other %d:\n%s", hairpin, lan, drop1, drop2, front, other, got)
+	}
+	if strings.Count(got, "-s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN") != 2 { // FWD-OWN and IN-OWN
+		t.Fatalf("the lan line is not rendered once per chain:\n%s", got)
+	}
+	if strings.Contains(got, "-s 10.213.2.3/32 -j DROP") {
+		t.Fatalf("an open tile got a drop:\n%s", got)
+	}
+}
+
+// A closed address no own jump covers is dropped in STACKR-FWD, ahead of the
+// own jumps: it fails closed.
+func TestRenderNoInternetOutsideOwn(t *testing.T) {
+	got := Render(nil, map[string]Entry{
+		"10.213.1.2": {Replicas: []string{"10.213.1.3"}, Close: []string{"10.213.1.3", "10.213.9.4"}},
+	}, testBase)
+	lines := strings.Split(got, "\n")
+	drop := slices.Index(lines, "-A STACKR-FWD -s 10.213.9.4/32 -j DROP")
+	jump := slices.Index(lines, "-A STACKR-FWD -s 10.213.1.0/24 -j STACKR-FWD-OWN")
+	if drop < 0 || jump < 0 || drop > jump {
+		t.Fatalf("drop %d, own jump %d:\n%s", drop, jump, got)
+	}
+	if strings.Contains(got, "STACKR-FWD-OWN -s 10.213.9.4/32") {
+		t.Fatal("an address outside every own network was put in the own chain")
+	}
+	if !strings.Contains(got, "-A STACKR-FWD-OWN -s 10.213.1.3/32 -j DROP") {
+		t.Fatal("the own address was not dropped in the own chain")
+	}
+}
+
+// Allow with closed addresses (a replica at its health gate) renders the drop
+// before any VIP lists it, and the VIP taking over ends it.
+func TestAllowEarlyNoInternet(t *testing.T) {
+	var scripts []string
+	tb := New()
+	tb.built = true // these tests drive Set directly
+	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") {
+			return context.Canceled
+		}
+		return nil
+	}
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	ctx := context.Background()
+	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
+		t.Fatal(err)
+	}
+	const drop = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -j DROP"
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9", "10.213.2.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) || !strings.Contains(s, "-s 10.213.2.9/32 -j DROP") {
+		t.Fatalf("early drops:\n%s", s)
+	}
+	if err := tb.Allow(ctx, "10.213.1.9", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(scripts[len(scripts)-1], drop) {
+		t.Fatal("drop survived Allow with nothing to close")
+	}
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9; -F"}); err == nil {
+		t.Fatal("a closed address that is not an IP reached the script")
+	}
+}
+
+// A stale VIP that lists an address without closing it does not swallow a new
+// container's early DROP, and the DROP stays after the VIP drops the address;
+// a VIP that routes and closes it takes the entry over.
+func TestEarlyDropSurvivesStaleVIP(t *testing.T) {
+	var scripts []string
+	tb := New()
+	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") {
+			return context.Canceled
+		}
+		return nil
+	}
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	ctx := context.Background()
+	const drop = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -j DROP"
+	stale := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}}}
+	if err := tb.Rebuild(ctx, stale, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
+		t.Fatalf("a stale VIP swallowed the early drop:\n%s", s)
+	}
+	if err := tb.Rebuild(ctx, map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.8"}}}, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
+		t.Fatalf("the drop is gone once the VIP drops the address:\n%s", s)
+	}
+	routed := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}, Close: []string{"10.213.1.9"}}}
+	if err := tb.Rebuild(ctx, routed, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if len(tb.EarlyKeys()) != 0 {
+		t.Fatalf("a VIP that routes and closes the address kept the early entry: %v", tb.EarlyKeys())
+	}
+}
+
+// A hook failure after Restore succeeded keeps the new early entry: memory
+// matches the rules in place, so the next Rebuild does not render the old one.
+// A failed Restore still rolls it back.
+func TestAllowKeepsEntryWhenOnlyAHookFails(t *testing.T) {
+	tb := New()
+	tb.built = true
+	tb.Restore = func(context.Context, string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") || has(argv, "-C") {
+			return context.Canceled
+		}
+		if has(argv, "-I") {
+			return errors.New("xtables busy")
+		}
+		return nil
+	}
+	ctx := context.Background()
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err == nil {
+		t.Fatal("the hook failure was not reported")
+	}
+	if len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("the entry was rolled back though the rules are in place: %v", tb.EarlyKeys())
+	}
+	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
+	if err := tb.Allow(ctx, "10.213.1.10", nil, []string{"10.213.1.10"}); err == nil || len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("a failed Restore kept its entry: %v %v", err, tb.EarlyKeys())
+	}
+}

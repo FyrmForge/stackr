@@ -175,6 +175,16 @@ func newWorkerVIP(ctx context.Context, ext *workerclient.Client) *workerVIP {
 	w := &workerVIP{Table: vip.New(), ext: ext, ins: map[string]string{}}
 	w.Restore = func(ctx context.Context, script string) error { return ext.ApplyIPTables(ctx, script) }
 	w.Exec, w.Read = w.exec, w.read
+	w.Flush = func(ctx context.Context, cuts []worker.Cut) error {
+		// A worker older than this endpoint answers 404: its rules still apply.
+		err := ext.CutConntrack(ctx, cuts)
+		if err != nil && strings.Contains(err.Error(), "404") {
+			node, _ := docker.NodeFrom(ctx)
+			slog.Warn("mesh: worker has no conntrack-cut endpoint: established connections are not cut until it is upgraded", "node", node)
+			return nil
+		}
+		return err
+	}
 	// A controller restart must not insert the jumps a second time.
 	if st, err := ext.GetState(ctx); err == nil {
 		w.seed(st.Jumps)
@@ -311,22 +321,31 @@ func (w *workerVIP) save(ctx context.Context) error {
 	return w.ext.PutState(ctx, st)
 }
 
-func (w *workerVIP) Set(ctx context.Context, v string, replicas, lan []string) error {
+func (w *workerVIP) Set(ctx context.Context, v string, replicas, lan, closed []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
-	return w.finish(ctx, w.Table.Set(ctx, v, replicas, lan))
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Set(ctx, v, replicas, lan, closed)
+	}
+	return w.finish(ctx, w.Table.Set(ctx, v, replicas, lan, closed))
 }
 
 func (w *workerVIP) Remove(ctx context.Context, v string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Remove(ctx, v)
+	}
 	return w.finish(ctx, w.Table.Remove(ctx, v))
 }
 
-func (w *workerVIP) Allow(ctx context.Context, ip string, lan []string) error {
+func (w *workerVIP) Allow(ctx context.Context, ip string, lan, closed []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
-	return w.finish(ctx, w.Table.Allow(ctx, ip, lan))
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Allow(ctx, ip, lan, closed)
+	}
+	return w.finish(ctx, w.Table.Allow(ctx, ip, lan, closed))
 }
 
 func (w *workerVIP) Rebuild(ctx context.Context, all map[string]vip.Entry, b vip.Base) error {

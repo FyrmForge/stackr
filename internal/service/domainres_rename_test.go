@@ -472,6 +472,24 @@ func TestRenameRedirectKeepsHTTPSFlags(t *testing.T) {
 	}
 }
 
+// The generated redirect for the old host keeps who may reach it.
+func TestRenameRedirectKeepsGuard(t *testing.T) {
+	t.Parallel()
+	w := newRenameWorld(t)
+	ctx := context.Background()
+	s, err := specOf(w.auto)
+	must(t, err)
+	s.Extras.Through, s.Extras.Allow = "proxy", []string{"10.0.0.0/8"}
+	_, err = w.orch.domains.Update(ctx, w.auto, s, false)
+	must(t, err)
+	_, err = w.orch.RenameDomainResource(ctx, w.inst.ID, "new.io")
+	must(t, err)
+	red := w.redirect(t, "api.shop.acme.example.com")
+	if !strings.Contains(red.ProxyJSON, `"through":"proxy"`) || !strings.Contains(red.ProxyJSON, `"allow":["10.0.0.0/8"]`) {
+		t.Errorf("redirect proxy_json = %s, want through and allow carried", red.ProxyJSON)
+	}
+}
+
 // An operated tile's stored endpoint follows a rename of the resource its
 // auto host sits under, and the consumer reading it redeploys.
 func TestRenameRepublishesOperatedURL(t *testing.T) {

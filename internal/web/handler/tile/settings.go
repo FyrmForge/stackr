@@ -25,6 +25,7 @@ var (
 		"command",
 		"port",
 		"published_ports",
+		"published_allow",
 		"endpoint_protocol",
 		"health_http_path",
 		"health_http_status",
@@ -40,6 +41,7 @@ var (
 		"privileged",
 		"devices",
 		"lan",
+		"internet",
 		"host_network",
 		"files",
 		"volumes",
@@ -88,6 +90,8 @@ func field(t *service.Tile, key string) any {
 		return &t.ContainerPort
 	case "published_ports":
 		return &t.PublishedPorts
+	case "published_allow":
+		return &t.PublishedAllow
 	case "endpoint_protocol":
 		return &t.EndpointProtocol
 	case "health_http_path":
@@ -118,6 +122,8 @@ func field(t *service.Tile, key string) any {
 		return &t.Devices
 	case "lan":
 		return &t.Lan
+	case "internet":
+		return &t.Internet
 	case "host_network":
 		return &t.HostNetwork
 	case "files":
@@ -236,6 +242,9 @@ func parseStatus(v string) (int, error) {
 func settingsView(t service.Tile) ui.SettingsView {
 	s := ui.SettingsView{Name: t.Name, Kind: t.Kind, Vals: map[string]string{}}
 	for _, k := range carries[t.Kind] {
+		if k == "internet" && t.HostNetwork {
+			continue // the rules do not reach the host network: no row
+		}
 		s.Vals[k] = shown(k, field(&t, k))
 	}
 	return s

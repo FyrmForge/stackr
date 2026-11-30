@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/upgrade"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/installspec"
@@ -354,6 +355,11 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) 
 		}
 		o.startSyncObserve() // a first pull takes a while; the tab shows how it went
 	}
+	if vals["sites_through"] == domain.ThroughProxy {
+		if err := o.grantDomainsDirect(ctx); err != nil { // rows set direct by hand keep working
+			return err
+		}
+	}
 	err := o.sync.Sync(ctx)
 	if a, ok := vals["panel_address"]; ok && a != addrWas {
 		o.dnsKick.Kick() // the panel's record follows at once
@@ -409,6 +415,11 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 			}
 		}
 	}
+	if key == "trusted_proxies" || key == "sites_through" {
+		if err := o.checkThrough(ctx, vals, key); err != nil {
+			return err
+		}
+	}
 	if key == "panel_domain" {
 		host, err := o.cleanPanelDomain(ctx, raw)
 		if err != nil {
@@ -429,6 +440,25 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 		if err := o.checkRootDomain(ctx, raw); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkThrough refuses sites_through=proxy with no trusted proxies, on the
+// values as the save leaves them: every site would answer 403 to everyone.
+func (o *Orchestrator) checkThrough(ctx context.Context, vals map[string]string, key string) error {
+	after := func(k string) string {
+		if v, ok := vals[k]; ok {
+			return strings.TrimSpace(v)
+		}
+		v, _ := o.settings.Get(ctx, k)
+		return v
+	}
+	if after("sites_through") == domain.ThroughProxy && len(splitList(after("trusted_proxies"))) == 0 {
+		if key == "sites_through" {
+			return errs.Invalidf(key, "Trusted proxies are empty. Add them before choosing proxy.")
+		}
+		return errs.Invalidf(key, "Sites are set to be reached through the proxy, so trusted proxies cannot be empty.")
 	}
 	return nil
 }
@@ -487,7 +517,8 @@ func (o *Orchestrator) SettingDefaults(ctx context.Context) (settings.Settings, 
 }
 
 // SetSettingDefaults merges into the server rung; every running tile
-// redeploys (B34) and the proxy is re-pushed (protect).
+// redeploys (B34) and the proxy is re-pushed (protect). A change to internet
+// alone rewrites the firewall rules and restarts nothing.
 func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]string) error {
 	cur, err := o.settings.Defaults(ctx)
 	if err != nil {
@@ -502,6 +533,25 @@ func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]s
 	}
 	if err := o.settings.SetDefaults(ctx, vals); err != nil {
 		return err
+	}
+	if next, err := o.settings.Defaults(ctx); err == nil && opensInternet(cur.JSON(), next.JSON()) {
+		orgs, err := o.orgs.ListAll(ctx)
+		if err != nil {
+			return err
+		}
+		for _, og := range orgs {
+			ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: og.ID})
+			if err != nil {
+				return err
+			}
+			if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
+				return err
+			}
+		}
+	}
+	if next, err := o.settings.Defaults(ctx); err == nil && internetOnly(cur.JSON(), next.JSON()) {
+		o.rerouteVIPsAsync(ctx)
+		return nil
 	}
 	orgs, err := o.orgs.ListAll(ctx)
 	if err != nil {
@@ -590,6 +640,9 @@ func (o *Orchestrator) UpgradeCheckedText(ctx context.Context) string {
 	}
 	return "Checked " + ago(time.Since(at))
 }
+
+// SitesThroughChoices is the sites_through values, in the order a form shows them.
+func SitesThroughChoices() []string { return settings.SitesThroughs }
 
 // UpdateCheckChoices is the update_check values, in the order a form shows them.
 func UpdateCheckChoices() []string { return settings.UpdateChecks }

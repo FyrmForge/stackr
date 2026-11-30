@@ -296,6 +296,9 @@ func (d *Client) List(ctx context.Context, labels map[string]string) ([]Containe
 		if len(c.Names) > 0 {
 			row.Name = strings.TrimPrefix(c.Names[0], "/")
 		}
+		for _, p := range c.Ports {
+			row.Published = row.Published || p.PublicPort != 0
+		}
 		if c.NetworkSettings != nil {
 			for name, n := range c.NetworkSettings.Networks {
 				if n != nil && n.IPAddress != "" {
@@ -377,10 +380,21 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		for name, n := range ns.Networks {
 			if n != nil {
 				det.Networks[name] = n.IPAddress
+				if n.IPAMConfig != nil && n.IPAMConfig.IPv4Address != "" {
+					if det.Pinned == nil {
+						det.Pinned = map[string]string{}
+					}
+					det.Pinned[name] = n.IPAMConfig.IPv4Address
+				}
 			}
 		}
 	}
 	if info.HostConfig != nil {
+		for port, binds := range info.HostConfig.PortBindings {
+			for _, b := range binds {
+				det.Bound = append(det.Bound, b.HostIP+":"+b.HostPort+" -> "+string(port))
+			}
+		}
 		det.HostNetwork = info.HostConfig.NetworkMode == "host"
 	}
 	for _, m := range info.Mounts {

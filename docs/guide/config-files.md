@@ -44,7 +44,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 | Key | Holds |
 |---|---|
 | `settings` | Install knobs by key (below). A key left out is not touched; `null` or `""` resets it. |
-| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`. |
+| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open`; `none` is not available yet). |
 | `params` | Server params: collection, then name, `{type: param|secret}`. A secret has no value here. |
 | `routes` | External routes: `host`, `mode` (passthrough, http, https), `target`, `insecure`. |
 | `backup_dests` | Global S3 destinations: `name`, `endpoint`, `region`, `bucket`, `access_key`, `secret_key`, `archive_key` (refs), `shared`. |
@@ -57,7 +57,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 Settings keys:
 
 - Cascade and limits: `workers`, `image_check_interval`, `orphan_retention_days`.
-- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `trusted_proxies`, `proxy_custom`.
+- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `trusted_proxies`, `sites_through` (`direct` or `proxy`), `proxy_custom`.
 - Updates: `update_check` (`off`, `1h`, `6h`, `daily` or `weekly`).
 - Cleanup: `cleanup_enabled`, `cleanup_schedule`, `registry_cleanup_schedule`, `registry_keep`, `orphans_enabled`, `orphans_schedule`.
 - Panel backup: `panel_backup_enabled`, `panel_backup_schedule`, `panel_backup_keep`, `panel_backup_dest` (a destination name).
@@ -296,6 +296,46 @@ base:
       env:
         SONARR_URL: ${{ tile.sonarr.url }}
 ```
+
+## Network rules
+
+Three rules limit who reaches a tile and what a tile reaches. Each is a tile or domain key in the stack file, with a panel field and an API field of the same name.
+
+```yaml
+base:
+  tiles:
+    db:
+      image: postgres:17
+      port: 5432
+      published_ports:
+        - 5432:5432
+      published_allow:
+        - 10.0.0.0/8
+        - ${{ params.net.office }}
+    web:
+      image: nginx:1
+      port: 80
+      domains:
+        - host: shop.example.com
+          proxy:
+            through: proxy
+            allow:
+              - 203.0.113.0/24
+```
+
+- `published_allow` lists who may reach the tile's published ports. One entry per line: an IPv4 address, an IPv4 range, `anyone`, or a `${{ }}` param ref. IPv6 is not accepted. An empty list is refused, so write `anyone` to open the ports. A change rewrites the firewall rules and does not redeploy the tile. A list that is not set keeps today's behaviour.
+- `proxy.through` on a domain is `server` (follow the server setting), `direct` or `proxy`. `proxy` serves the site only to requests that came through the trusted proxies. `proxy.allow` lists the visitors let in, in the same form as `published_allow`. Left out, anyone may visit.
+- `sites_through` in the server settings (`direct` or `proxy`) is the default for every domain set to `server`. `proxy` needs `trusted_proxies` to be set.
+- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open`. `none` is not available yet and is refused.
+- A ref that does not resolve closes the rule (fail closed) and the deploy reports it. A param change reaches the rules without restarting the tile.
+
+### Approval
+
+A rule that is looser than the server or org rule needs a server admin: `proxy.through: direct` under `sites_through: proxy`. The stack file is the way to ask. Plan and apply it as usual and the deploy parks on the missing line until an admin approves it in the panel, or the admin applies the server file, which grants the domains already set to direct. The panel and the API refuse these settings from anyone who is not a server admin. An admin saving them is approved in the same save.
+
+### Release note
+
+With `sites_through: proxy` the visitor address in the access logs is now read strictly from the trusted proxies, so it can differ from before. Workers now receive `trusted_proxies` as well.
 
 ## What a file cannot say
 

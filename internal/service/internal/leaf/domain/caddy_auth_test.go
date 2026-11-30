@@ -74,6 +74,14 @@ type proxyRun struct {
 
 func proxy(t *testing.T, e domain.Extras, protect *domain.BasicAuth, req func(addr string) *http.Request) proxyRun {
 	t.Helper()
+	off := install
+	off.TLSOff = true
+	return proxyWith(t, off, e, protect, req)
+}
+
+// proxyWith is proxy with the install facts given (TLS must be off).
+func proxyWith(t *testing.T, off domain.Install, e domain.Extras, protect *domain.BasicAuth, req func(addr string) *http.Request) proxyRun {
+	t.Helper()
 	var out proxyRun
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -88,8 +96,6 @@ func proxy(t *testing.T, e domain.Extras, protect *domain.BasicAuth, req func(ad
 
 	d := row("app.example.com", e)
 	d.ContainerPort = app.Listener.Addr().(*net.TCPAddr).Port
-	off := install
-	off.TLSOff = true
 	tile := domain.TileRoute{TileID: "t1", Upstreams: []string{"127.0.0.1"}, Domains: []store.Domain{d}, Protect: protect}
 	raw, err := domain.Build(off, []domain.TileRoute{tile}, nil, expand)
 	must(t, err)

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -28,7 +30,7 @@ type Docker interface {
 	EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error
 	UsedSubnets(ctx context.Context) ([]netip.Prefix, error)
 	RemoveNetwork(ctx context.Context, name string) error
-	Connect(ctx context.Context, netName, containerID string, aliases []string) error
+	Connect(ctx context.Context, netName, containerID string, aliases []string, ipv4 string) error
 	Disconnect(ctx context.Context, netName, containerID string) error
 	NetworkMembers(ctx context.Context, name string) ([]string, error)
 	MemberAddr(ctx context.Context, netName, containerID string) (ip, cidr string, err error)
@@ -44,7 +46,18 @@ type Leaf struct {
 	// orgNames: the replica names of every tile in a tile's org, the only
 	// private hosts a forward-auth URL may name; set by WithOrgNames.
 	orgNames func(ctx context.Context, tileID string) ([]string, error)
+	// Hold and Unhold are tile.Leaf's Hold and Unhold by tile id: for a tile
+	// with no internet, Hold picks the address on each of nets that has none,
+	// puts its drop in place and returns nets with the address pinned; any
+	// other tile gets nets back unchanged. Unhold takes a hold away when the
+	// connect it was for failed. Set by the orchestrator; nil = no firewall.
+	Hold   func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error)
+	Unhold func(ctx context.Context, tileID, name, net string)
 }
+
+// holdTries bounds the re-picks when Docker says the picked address is taken
+// (the same bound as tile.Leaf's held).
+const holdTries = 5
 
 // WithOrgNames sets who names the tiles of a tile's org. Without it a
 // forward-auth URL may only name public hosts.
@@ -119,6 +132,28 @@ type Extras struct {
 	StripPrefix bool              `json:"strip_prefix,omitempty"`
 	SecHeaders  bool              `json:"sec_headers,omitempty"`
 	ForwardAuth *ForwardAuth      `json:"forward_auth,omitempty"`
+	// Through says whether the site must come through the trusted proxies:
+	// "" or "server" follows the sites_through setting, "direct" opts out,
+	// "proxy" requires them.
+	Through string `json:"through,omitempty"`
+	// Allow is who may visit: addresses, ranges and whole ${{ }} refs, stored
+	// as written. nil = anyone; a written-out empty list is refused.
+	Allow []string `json:"allow,omitempty"`
+}
+
+// Through values.
+const (
+	ThroughServer = "server"
+	ThroughDirect = "direct"
+	ThroughProxy  = "proxy"
+)
+
+// ThroughOf is Through with "server" folded to "" (the stored form).
+func ThroughOf(s string) string {
+	if s == ThroughServer {
+		return ""
+	}
+	return s
 }
 
 // ForwardAuth hands each request to an auth provider by its public URL first;
@@ -217,12 +252,49 @@ func (l *Leaf) OpenIngress(ctx context.Context, tileID string, replicas []string
 	if _, err := docker.EnsureReserved(ctx, l.docker, l.res, net, labels, nil, nil); err != nil {
 		return err
 	}
-	for _, c := range append([]string{l.proxy}, replicas...) {
-		if err := l.docker.Connect(ctx, net, c, nil); err != nil {
+	if err := l.docker.Connect(ctx, net, l.proxy, nil, ""); err != nil {
+		return err
+	}
+	for _, c := range replicas {
+		if err := l.connectReplica(ctx, tileID, net, c); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// connectReplica joins a running replica to the ingress network. A tile with
+// no internet gets the address it joins with chosen and dropped first (Hold),
+// then pinned on the connect: the container is running, so an address Docker
+// picked would be open until the firewall catches up.
+func (l *Leaf) connectReplica(ctx context.Context, tileID, net, c string) error {
+	if l.Hold == nil {
+		return l.docker.Connect(ctx, net, c, nil, "")
+	}
+	d, err := l.docker.Inspect(ctx, c)
+	if err != nil {
+		return err
+	}
+	if d.Networks[net] != "" {
+		return nil // joined already: no new address to close
+	}
+	for i := 1; ; i++ {
+		nets, err := l.Hold(ctx, tileID, d.Name, []docker.NetAttach{{Name: net}})
+		if err != nil {
+			return fmt.Errorf("the firewall rules for the tile's ingress address are not in place: %w", err)
+		}
+		ip := nets[0].IPv4
+		err = l.docker.Connect(ctx, net, c, nil, ip)
+		if err == nil || ip == "" {
+			return err
+		}
+		if l.Unhold != nil {
+			l.Unhold(context.WithoutCancel(ctx), tileID, d.Name, net)
+		}
+		if i >= holdTries || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+			return err
+		}
+	}
 }
 
 // ReopenIngress puts the proxy back on every ingress network a domain row
@@ -312,8 +384,19 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 		return err
 	}
 	for _, c := range members {
+		// A replica's hold on its ingress address goes once it is off the
+		// network (never before: the address would be open while attached).
+		var name string
+		if l.Unhold != nil {
+			if d, err := l.docker.Inspect(ctx, c); err == nil && d.Name != l.proxy {
+				name = d.Name
+			}
+		}
 		if err := l.docker.Disconnect(ctx, net, c); err != nil {
 			return err
+		}
+		if name != "" {
+			l.Unhold(context.WithoutCancel(ctx), tileID, name, net)
 		}
 	}
 	return l.docker.RemoveNetwork(ctx, net)
@@ -352,10 +435,11 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 			}
 		}
 	}
-	if err := checkExtras(s.Extras, names); err != nil {
+	raw := strings.TrimSpace(s.RawCaddy)
+	if err := checkExtras(s.Extras, names, raw != ""); err != nil {
 		return err
 	}
-	raw := strings.TrimSpace(s.RawCaddy)
+	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
 		var route map[string]any
 		if json.Unmarshal([]byte(raw), &route) != nil {
@@ -387,7 +471,34 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	return nil
 }
 
-func checkExtras(e Extras, orgNames []string) error {
+func checkExtras(e Extras, orgNames []string, raw bool) error {
+	if err := CheckGuard(e, raw); err != nil {
+		return err
+	}
+	return checkRest(e, orgNames)
+}
+
+// CheckGuard validates through and allow; raw says the row carries raw Caddy
+// config, which takes neither. The plan calls it too, so a bad file is
+// refused at plan time.
+func CheckGuard(e Extras, raw bool) error {
+	switch e.Through {
+	case "", ThroughServer, ThroughDirect, ThroughProxy:
+	default:
+		return errs.Invalidf("proxy.through", "must be server, direct or proxy")
+	}
+	if e.Allow != nil {
+		if _, _, _, err := allowlist.Parse(e.Allow); err != nil {
+			return errs.Invalidf("proxy.allow", "%s", err.Error())
+		}
+	}
+	if raw && (e.Through != "" || e.Allow != nil) {
+		return errs.Invalidf("proxy.through", "a raw Caddy route cannot take through or allow; its matcher may not be the host and path")
+	}
+	return nil
+}
+
+func checkRest(e Extras, orgNames []string) error {
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
 	}

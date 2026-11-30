@@ -16,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/stack"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -206,9 +207,11 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 	if err != nil {
 		return st, err
 	}
-	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, st.Settings, blob)); err != nil {
+	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, st.Settings, blob),
+		o.checkInternetRung(ctx, above, st.Settings, blob)); err != nil {
 		return st, err
 	}
+	was := st.Settings
 	if st, err = o.stacks.SetSettings(ctx, st, blob); err != nil {
 		return st, err
 	}
@@ -216,7 +219,12 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 	if err != nil {
 		return st, err
 	}
-	return st, o.redeployRunning(ctx, ts)
+	if opensInternet(was, blob) {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
+			return st, err
+		}
+	}
+	return st, o.afterRungSave(ctx, was, blob, func() error { return o.redeployRunning(ctx, ts) })
 }
 
 // Webhook delivery errors, re-exported for handlers.

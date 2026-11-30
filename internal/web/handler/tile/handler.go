@@ -4,6 +4,7 @@
 package tile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,8 +66,10 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(d+"/domains/:domain/detach", h.DetachDomain, require("domain.write"))
 	g.POST(d+"/domains/:domain/recheck", h.RecheckCert, require("domain.write"))
 	g.POST(d+"/domains/:domain/raw", h.SetRawCaddy, require("proxy.admin"))
+	g.POST(d+"/domains/:domain/access", h.SetDomainAccess, require("domain.write"))
 	g.POST(d+"/domains/:domain/records", h.AddRecord, require("domain.write"))
 	g.POST(d+"/domains/:domain/records/remove", h.RemoveRecord, require("domain.write"))
+	g.POST(d+"/ports/access", h.SetPortAccess, write)
 	g.POST(d+"/env", h.SetEnv, write)
 	g.POST(d+"/access", h.SetAccess, write)
 	g.POST(d+"/settings", h.SetSettings, write)
@@ -106,6 +109,15 @@ type typed struct {
 	replace *ui.ReplaceOffer  // the Settings tab asks "Replace it"
 	noIP    *ui.NoIPRefusal   // the ingress node has no public IP
 	kept    map[string]string // a refused add's form, drawn again
+	access  *accessStage      // a domain's open "Who can reach it" editor
+	ports   *accessStage      // the open "Allowed sources" editor
+}
+
+// accessStage is what the editor of one domain holds: the form as it stands
+// (an address added or removed, or a refused save), drawn over the stored row.
+type accessStage struct {
+	id, through, mode, err string
+	addrs                  []string
 }
 
 // view is the drawer frame for tab: v0's header (status, source, where it
@@ -211,8 +223,10 @@ func (h *handler) show(c echo.Context, status int, v ui.View, hd head, ty *typed
 			return middleware.HTTPError(err)
 		}
 		if ty != nil {
+			ty.ports.drawPorts(sv.Ports)
 			if sv.Domains != nil {
 				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept = ty.replace, ty.noIP, ty.kept
+				ty.access.draw(sv.Domains.Rows)
 			}
 		}
 		body = ui.Settings(v, sv)
@@ -331,6 +345,21 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 		sv.Mounts.Managed = s.Stack.ConfigRepo != ""
 		sv.Mounts.Declare = render.EnvURL(c) + "?drawer=env:" + t.EnvironmentID + "&tab=settings&open=volumes"
 	}
+	if sv.Has("published_allow") && sv.Vals["published_ports"] != "" && !t.HostNetwork {
+		sv.Ports = portsView(t, h.orch.PortSourcesProblem(ctx, t.ID))
+		if can(c, "tile.write") {
+			sv.Ports.Edit = base(c) + "/ports/access?open=host"
+		}
+	}
+	if sv.Has("internet") && service.InternetNoneEnabled() { // only open is left to pick: no control while none is off
+		inh := cmp.Or(sv.Inherit["internet"], "open")
+		in := &ui.InternetView{Own: t.Internet, Eff: cmp.Or(t.Internet, inh), Inherit: inh, From: sv.From["internet"]}
+		if can(c, "tile.write") {
+			in.Edit = base(c) + "/settings?open=host"
+			in.NoOpen = h.orch.InternetOpenLocked(ctx, t)
+		}
+		sv.Internet = in
+	}
 	pv, err := h.orch.Placement(ctx, service.ScopeTile, t.ID)
 	if err != nil {
 		return sv, err
@@ -359,8 +388,15 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			ids[i] = rows[i].ID
 		}
 		gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
+		access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
 		for i := range rows {
 			rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
+			if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
+				rows[i].Access = accessView(a)
+				if can(c, "domain.write") && can(c, "tile.write") {
+					rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
+				}
+			}
 			cs, ok := h.orch.CertState(rows[i].Host)
 			rc := ""
 			if can(c, "domain.write") {
@@ -701,6 +737,116 @@ func (h *handler) RecheckCert(c echo.Context) error {
 		}
 	}
 	return middleware.HTTPError(errs.ErrNotFound)
+}
+
+// POST …/domains/:domain/access: save "Who can reach it", or, with op=add or
+// op=remove, stage an address in the open editor without saving. The service
+// decides who may pick Direct.
+func (h *handler) SetDomainAccess(c echo.Context) error {
+	ctx := c.Request().Context()
+	ds, err := h.orch.Domains(ctx, tileOf(c).ID)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	st, op := readStage(c, &accessStage{id: c.Param("domain"), through: c.FormValue("through")})
+	if op == "add" || op == "remove" {
+		return h.stageAccess(c, st)
+	}
+	if st.mode == "only" && len(st.addrs) == 0 {
+		st.err = "Add an address, or pick Anyone."
+		return h.stageAccess(c, st)
+	}
+	var allow []string
+	if st.mode == "only" {
+		allow = append([]string{}, st.addrs...) // empty stays empty: the service refuses it
+	}
+	_, err = h.orch.SetDomainAccess(ctx, st.id, st.through, allow)
+	if msg, ok := render.Refused(err); err != nil && ok {
+		st.err = msg
+		return h.stageAccess(c, st)
+	}
+	return h.after(c, "settings", "Saved.", err)
+}
+
+// readStage reads the editor's form into st: the mode, the addresses, and
+// an add or remove (op) applied; the op is "" for a save.
+func readStage(c echo.Context, st *accessStage) (*accessStage, string) {
+	form, _ := c.FormParams()
+	st.mode = c.FormValue("visitors_mode")
+	for _, a := range form["address"] {
+		if a = strings.TrimSpace(a); a != "" {
+			st.addrs = append(st.addrs, a)
+		}
+	}
+	op := c.FormValue("op")
+	if op == "remove" {
+		if i, err := strconv.Atoi(c.FormValue("at")); err == nil && i >= 0 && i < len(st.addrs) {
+			st.addrs = slices.Delete(st.addrs, i, i+1)
+		}
+	}
+	if a := strings.TrimSpace(c.FormValue("new_address")); a != "" && op != "remove" {
+		st.addrs = append(st.addrs, a)
+	}
+	return st, op
+}
+
+// POST …/ports/access: save "Allowed sources" of the server ports, or, with
+// op=add or op=remove, stage an address in the open editor. Anyone is stored
+// as the word; the service refuses an empty list. No deploy runs: the
+// firewall is rerouted.
+func (h *handler) SetPortAccess(c echo.Context) error {
+	st, op := readStage(c, &accessStage{})
+	if op == "add" || op == "remove" {
+		return h.stagePorts(c, st)
+	}
+	if st.mode == "only" && len(st.addrs) == 0 {
+		st.err = "Add an address or pick Anyone."
+		return h.stagePorts(c, st)
+	}
+	val := "anyone"
+	if st.mode == "only" {
+		val = strings.Join(st.addrs, "\n")
+	}
+	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, func(t *service.Tile) error {
+		t.PublishedAllow = val
+		return nil
+	})
+	if msg, ok := render.Refused(err); err != nil && ok {
+		st.err = msg
+		return h.stagePorts(c, st)
+	}
+	if err == nil {
+		*tileOf(c) = t
+	}
+	return h.after(c, "settings", savedNote(j), err)
+}
+
+func (h *handler) stagePorts(c echo.Context, st *accessStage) error {
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	status := http.StatusOK
+	if st.err != "" {
+		status = http.StatusUnprocessableEntity
+	}
+	return h.show(c, status, v, hd, &typed{ports: st})
+}
+
+// stageAccess draws the drawer with the domain's editor open over st.
+func (h *handler) stageAccess(c echo.Context, st *accessStage) error {
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	status := http.StatusOK
+	if st.err != "" {
+		status = http.StatusUnprocessableEntity
+	}
+	return h.show(c, status, v, hd, &typed{access: st})
 }
 
 func (h *handler) SetRawCaddy(c echo.Context) error {

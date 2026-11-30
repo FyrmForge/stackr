@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -31,8 +33,8 @@ type Install struct {
 	Managed        []string // managed DNS domains: wildcards under them get DNS-01 through stackrd
 	TLSOff         bool     // STACKR_TLS=off: plain HTTP only, no certificates
 	IPv4Only       bool     // listen on 0.0.0.0 only, not the IPv6 wildcard
-	TrustedProxies []string // the controller's front proxies; other nodes get none
-	Controller     string   // the controller's node id; "" = every node keeps TrustedProxies
+	TrustedProxies []string // the front proxies; every ingress node gets them
+	SitesThrough   string   // sites_through: "proxy" makes through-the-proxy the default of every site; else direct
 	PanelHost      string   // the panel's public host; skipped when a bare IP, localhost or ""
 	PanelUpstream  string   // the panel's internal dial address, e.g. stackrd:8080
 	// Custom is proxy_custom: a JSON array of Caddy HTTP route objects,
@@ -71,7 +73,13 @@ type TileRoute struct {
 	HealthStatus, HealthIntervalS, HealthTimeoutS, HealthRetries int
 	Protect                                                      *BasicAuth // the settings cascade's answer, when a domain carries none
 	Domains                                                      []store.Domain
-	Expand                                                       Expand // this tile's refs; nil = Build's
+	// HeldProxy holds the ids of rows that say direct under a proxy setting
+	// without a grant: they are built as proxy until the line is approved.
+	HeldProxy map[string]bool
+	Expand    Expand // this tile's refs; nil = Build's
+	// ExpandList resolves the refs of an allow list (params only, no secrets);
+	// nil = Build's.
+	ExpandList Expand
 	// IngressNode is the node whose Caddy serves the rows ("" = the default
 	// ingress node). Node is where the tile runs and VIP its address on the
 	// env network; when the two nodes differ the upstream is VIP:port, not
@@ -143,18 +151,31 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		var err error
 		for _, d := range t.Domains {
 			var serve any
+			var guards []route
 			if serve, err = domainRoute(d, t, expand, tlsOn); err != nil {
 				break
 			}
+			if guards, err = guardRoutes(d, t, in, expand); err != nil {
+				break
+			}
+			// Each guard sits directly before its row's route with the same
+			// sort key, so a longer path's row is never judged by a shorter
+			// path's guard.
+			put := func(dst []placed, r any) []placed {
+				for _, g := range guards {
+					dst = append(dst, placed{d.Host, d.Path, g})
+				}
+				return append(dst, placed{d.Host, d.Path, r})
+			}
 			secured := tlsOn && d.HTTPS
 			if secured {
-				s = append(s, placed{d.Host, d.Path, serve})
+				s = put(s, serve)
 				httpsHosts[d.Host] = true
 			}
 			if secured && d.ForceHTTPS && d.RedirectTo == "" {
-				p = append(p, placed{d.Host, d.Path, forceRoute(d.Host, d.Path)})
+				p = put(p, forceRoute(d.Host, d.Path))
 			} else {
-				p = append(p, placed{d.Host, d.Path, serve})
+				p = put(p, serve)
 			}
 		}
 		if err != nil {
@@ -248,9 +269,6 @@ func BuildNode(node string, in Install, tiles []TileRoute, routes []NodeRoute, e
 	if in.DefaultIngress != node {
 		in.PanelHost = ""
 	}
-	if in.Controller != "" && in.Controller != node {
-		in.TrustedProxies = nil // the front proxies are the controller's
-	}
 	in.ProbeID = node
 	var ts []TileRoute
 	for _, t := range tiles {
@@ -343,6 +361,10 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 	}
 	if ranges := dedup(ExpandProxies(trusted, false)); len(ranges) > 0 {
 		s["trusted_proxies"] = route{"source": "static", "ranges": ranges}
+		// Take the visitor from the right end of the forwarded chain: without
+		// this a proxy that appends to X-Forwarded-For passes on a value the
+		// caller made up, and "visitors" would judge the fake.
+		s["trusted_proxies_strict"] = 1
 	}
 	return s
 }
@@ -777,4 +799,90 @@ func ExpandProxies(in []string, v4Only bool) []string {
 		}
 	}
 	return out
+}
+
+// guardRoutes are the 403 routes a row's through and allow fields turn into,
+// placed by Build directly before the row's own routes. Two separate matchers:
+// "through" tests the connecting address (remote_ip, never a forwarded one)
+// against the trusted proxy ranges, "visitors" tests the trusted visitor
+// address (client_ip) against the allow list. A match on neither guard falls
+// through to the row. The guards match host and path only, never the row's
+// methods, so another method cannot slip past. A list that cannot be resolved,
+// or a proxy requirement with no ranges, answers 403 to everyone.
+func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]route, error) {
+	e, err := ExtrasOf(d)
+	if err != nil {
+		return nil, err
+	}
+	if d.RawCaddy != "" {
+		if e.Through != "" || e.Allow != nil {
+			return nil, errors.New("domain " + d.Host + d.Path + ": through and allow cannot guard a raw Caddy route")
+		}
+		return nil, nil
+	}
+	var gs []route
+	if t.HeldProxy[d.ID] {
+		e.Through = ThroughProxy
+	}
+	if e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy) {
+		gs = append(gs, guard(d, "through", dedup(ExpandProxies(in.TrustedProxies, false)), "remote_ip"))
+	}
+	if e.Allow != nil {
+		ranges, open := allowRanges(e.Allow, t, expand, d)
+		if !open {
+			gs = append(gs, guard(d, "visitors", ranges, "client_ip"))
+		}
+	}
+	return gs, nil
+}
+
+// allowRanges resolves an allow list; open is true for "anyone". A list that
+// fails to parse or resolve yields no ranges, so its guard blocks everyone.
+func allowRanges(allow []string, t TileRoute, expand Expand, d store.Domain) (ranges []string, open bool) {
+	anyone, ps, refs, err := allowlist.Parse(allow)
+	if err != nil {
+		slog.Warn("allow list locked", "host", d.Host+d.Path, "why", err)
+		return nil, false
+	}
+	if anyone {
+		return nil, true
+	}
+	if len(refs) > 0 {
+		ex := t.ExpandList
+		if ex == nil {
+			ex = expand
+		}
+		var more []netip.Prefix
+		if ex == nil {
+			err = errors.New("no resolver")
+		} else {
+			more, err = allowlist.Resolve(refs, ex)
+		}
+		if err != nil {
+			slog.Warn("allow list locked", "host", d.Host+d.Path, "why", err)
+			return nil, false
+		}
+		ps = append(ps, more...)
+	}
+	for _, p := range ps {
+		ranges = append(ranges, p.String())
+	}
+	return dedup(ranges), false
+}
+
+// guard answers 403, and logs why, to a request for the row's host and path
+// that is not in ranges (matcher is remote_ip or client_ip). No ranges blocks
+// every request.
+func guard(d store.Domain, reason string, ranges []string, matcher string) route {
+	m := route{"host": []string{d.Host}}
+	if d.Path != "" {
+		m["path"] = []string{d.Path, d.Path + "/*"}
+	}
+	if len(ranges) > 0 {
+		m["not"] = []route{{matcher: route{"ranges": ranges}}}
+	}
+	return route{"match": []route{m}, "terminal": true, "handle": []route{
+		{"handler": "log_append", "key": "blocked_by", "value": reason},
+		{"handler": "static_response", "status_code": 403},
+	}}
 }

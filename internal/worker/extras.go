@@ -551,7 +551,9 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	b, err := os.ReadFile(s.statePath())
 	s.mu.Unlock()
-	if errors.Is(err, os.ErrNotExist) {
+	// A damaged file reads as no state, so the controller's next save writes a
+	// fresh one (it would fail on the decode and never rewrite it).
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !json.Valid(b)) {
 		http.NotFound(w, r)
 		return
 	}

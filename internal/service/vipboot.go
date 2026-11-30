@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,12 +130,12 @@ func (n *nodeVIPs) For(ctx context.Context) (tile.VIP, error) {
 	return nil, fmt.Errorf("%w: the node has no VIP table", errs.ErrBusy)
 }
 
-func (n *nodeVIPs) Set(ctx context.Context, v string, replicas, lan []string) error {
+func (n *nodeVIPs) Set(ctx context.Context, v string, replicas, lan, closed []string) error {
 	t, err := n.For(ctx)
 	if err != nil {
 		return err
 	}
-	return t.Set(ctx, v, replicas, lan)
+	return t.Set(ctx, v, replicas, lan, closed)
 }
 
 func (n *nodeVIPs) Remove(ctx context.Context, v string) error {
@@ -170,6 +171,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	if !ok {
 		return nil // a test stub: nothing to declare
 	}
+	o.adoptEarly(ctx, n.ID)
 	o.sweepEarly(ctx, n.ID)
 	// One list for the whole node: routes and VIPs come off its rows, so the
 	// rebuild costs one Docker call per node, not three per tile.
@@ -214,7 +216,13 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 		todo = append(todo, paused{t, e})
 	}
 	// After the reconcile: the flows read the stored VIPs.
-	base := o.vipBase(ctx, n)
+	if rows == nil {
+		rows = []docker.Container{} // read, just empty: vipBase must not list again
+	}
+	base, err := o.vipBase(ctx, n, rows)
+	if err != nil {
+		return err // keep the rules in place: a partial set would loosen them
+	}
 	for _, pt := range todo {
 		t, e := pt.t, pt.e
 		g, ok := grants[t.StackID]
@@ -225,28 +233,40 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 			}
 			grants[t.StackID] = g
 		}
-		if err := leaf.RouteFrom(ctx, t, e.Network, deploy.LanLines(g, t), rows); err != nil {
+		none, err := o.tileNoInternet(ctx, t, e, g)
+		if err != nil {
+			skip(t.Slug, err)
+			continue
+		}
+		if err := leaf.RouteFrom(ctx, t, e.Network, deploy.LanLines(g, t), none, rows); err != nil {
 			skip(t.Slug, err)
 		}
 	}
 	// A tile with no replicas called Remove: partial or not, its VIP goes.
 	for v, e := range all {
-		if len(e.Replicas) == 0 {
+		if len(e.Replicas) == 0 && len(e.Close) == 0 { // no replica, and none to keep closed
 			drop = append(drop, v)
 			delete(all, v)
 		}
 	}
 	if len(failed) > 0 {
+		// A fresh table has nothing to keep for the unread tiles, and a
+		// Merge would overwrite the DROPs the boot unit restored: apply
+		// nothing, the next tick retries (the adopted entries stay declared).
+		if b, ok := t.(interface{ Built() bool }); ok && !b.Built() {
+			slog.Warn("vip: first rebuild skipped, tiles unreadable; the boot rules stay", "node", n.Name, "tiles", failed)
+			return fmt.Errorf("vip: first rebuild of %s not applied: could not read %v", n.Name, failed)
+		}
 		if err := r.Merge(ctx, all, drop, base); err != nil {
 			return err
 		}
-		o.dropRouted(n.ID, all)
+		o.dropRouted(n.ID, all, t)
 		return fmt.Errorf("vip: rebuild kept the old rules of %v: could not read them", failed)
 	}
 	if err := r.Rebuild(ctx, all, base); err != nil {
 		return err
 	}
-	o.dropRouted(n.ID, all)
+	o.dropRouted(n.ID, all, t)
 	return nil
 }
 
@@ -290,12 +310,23 @@ func (o *Orchestrator) rerouteVIPsAsync(ctx context.Context) {
 // the host, Caddy's docker0 address, the front proxy and the panel's listen
 // address. rebuildVIPs applies it with the VIPs in one restore, so the nat
 // rules are never applied from an empty table.
-func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) vip.Base {
+//
+// rows is the node's container list the rebuild already read; nil lists it.
+func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.Container) (vip.Base, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	rng := mesh.Supernet
-	b := vip.Base{Range: rng, Own: o.ownNets(ctx, n), Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
-		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit}
+	ports, err := o.portRules(ctx, n, rows)
+	if err != nil {
+		return vip.Base{}, err
+	}
+	own, err := o.ownNets(ctx, n)
+	if err != nil {
+		return vip.Base{}, err
+	}
+	b := vip.Base{Range: rng, Own: own, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
+		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
+		Ports: ports}
 	id, err := o.controllerID(ctx)
 	if err == nil && n.ID != id {
 		// A worker: its own resolvers; the controller's Caddy, front proxy
@@ -306,7 +337,7 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) vip.Base {
 		}
 		b.HostProxy = slices.Contains(node.Tags(n), node.TagIngress)
 		b.Flows = append(o.ingressFlows(ctx, n), o.linkFlows(ctx, n)...)
-		return b
+		return b, nil
 	}
 	if err == nil {
 		b.WGPanelPort = o.cfg.PanelPort
@@ -333,13 +364,13 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) vip.Base {
 		}
 	}
 	b.Flows = append(o.ingressFlows(ctx, n), o.linkFlows(ctx, n)...)
-	return b
+	return b, nil
 }
 
 // ownNets are node n's stackr networks, the containers its filter is about:
 // its envs' networks (written down before they are made) and every network
 // of the cluster pool on its Docker (shared and ingress ones too).
-func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) []netip.Prefix {
+func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	add := func(p netip.Prefix) {
 		p = p.Masked()
@@ -347,22 +378,24 @@ func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) []netip.Prefix
 			out = append(out, p)
 		}
 	}
-	if es, err := o.store.Environments.ListByNode(ctx, n.ID); err == nil {
-		for _, e := range es {
-			if p, err := netip.ParsePrefix(e.Subnet); err == nil {
-				add(p)
-			}
-		}
+	es, err := o.store.Environments.ListByNode(ctx, n.ID)
+	if err != nil {
+		return nil, err
 	}
-	if used, err := o.docker.UsedSubnets(WithNode(ctx, n.ID)); err == nil {
-		for _, p := range used {
+	for _, e := range es {
+		if p, err := netip.ParsePrefix(e.Subnet); err == nil {
 			add(p)
 		}
-	} else {
-		slog.Warn("vip: node networks unknown", "node", n.Name, "err", err)
+	}
+	used, err := o.docker.UsedSubnets(WithNode(ctx, n.ID))
+	if err != nil {
+		return nil, fmt.Errorf("vip: node networks of %s unknown: %w", n.Name, err)
+	}
+	for _, p := range used {
+		add(p)
 	}
 	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
-	return out
+	return out, nil
 }
 
 // ingressFlows are the accepts a node needs for tiles it runs whose ingress
@@ -421,7 +454,8 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 }
 
 // earlyLan is tile.Leaf.Early: a starting replica or run container gets its
-// tile's lan rules at once, before its health gate (a replica is routed only
+// tile's lan rules, and the drop of every address of a tile with no internet,
+// at once, before its health gate (a replica is routed only
 // after it), and loses them when it is gone. The address is remembered per
 // container: Docker clears it once the container stops, so the way off must
 // not inspect. Failures are logged: the tick rebuild still brings the rules a
@@ -431,77 +465,219 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 // an early entry runs holding earlyMu and only while the entry is still in
 // earlyIPs with that address, so the off path, the on path and sweepEarly
 // cannot leave a stale rule behind by interleaving.
-func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on bool) {
-	if t.HostNetwork {
-		return
-	}
+func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on bool) error {
+	return o.earlyLanAt(ctx, t, id, on, false)
+}
+
+// earlyLanAt is earlyLan; adopt (the panel start re-declaring a running
+// container) may declare on a table that is not built yet, as the first
+// rebuild renders it. A start or gate may not: a DROP that is only declared
+// is not on the node, so it fails and the caller stops the container.
+func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, on, adopt bool) (rerr error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
 	if err != nil {
-		return
+		return err
+	}
+	if on {
+		// A tile with nothing to declare never touches Docker or the table:
+		// its container may live on any node (a failover starts the pooler and
+		// the promoted primary away from the env's node).
+		lan, none := o.earlyNeeds(ctx, t, e)
+		if len(lan) == 0 && !none {
+			return nil
+		}
+		if !none {
+			// Only a lan grant is at stake: it is the closed direction, the
+			// minute rebuild brings the rule. A none tile must not run open.
+			defer func() {
+				if rerr != nil {
+					slog.Warn("vip: early lan rules", "tile", t.Slug, "err", rerr)
+					rerr = nil
+				}
+			}()
+		}
 	}
 	// The rules live on the env's node, whatever node the caller's ctx names.
 	if ctx, err = o.withEnvNode(ctx, e); err != nil {
-		return
+		return err
 	}
 	node, _ := docker.NodeFrom(ctx)
 	key := earlyKey(node, id)
 	tbl, err := o.vipFor(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	a, ok := tbl.(interface {
-		Allow(context.Context, string, []string) error
+		Allow(context.Context, string, []string, []string) error
 	})
 	if !ok {
-		return
+		return nil
 	}
 	if !on {
+		// A hold made for this container (by name) goes with it.
+		keys := []string{key}
+		name := id
+		if d, err := o.docker.Inspect(ctx, id); err == nil {
+			keys = append(keys, earlyKey(node, d.Name))
+			name = d.Name
+		}
 		o.earlyMu.Lock()
 		defer o.earlyMu.Unlock()
-		if ent, ok := o.earlyIPs[key]; ok {
-			delete(o.earlyIPs, key)
-			if err := a.Allow(ctx, ent.ip, nil); err != nil {
-				slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+		// ... and so do the holds it made on networks it joined while running.
+		for k, ent := range o.earlyIPs {
+			if ent.net != "" && ent.node == node && (ent.id == id || ent.id == name || ent.cid == id) {
+				keys = append(keys, k)
 			}
 		}
-		return
+		for _, k := range keys {
+			if ent, ok := o.earlyIPs[k]; ok {
+				delete(o.earlyIPs, k)
+				if err := a.Allow(ctx, ent.ip, nil, nil); err != nil {
+					slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+				}
+			}
+		}
+		return nil
 	}
 	d, err := o.docker.Inspect(ctx, id)
-	if err != nil || d.Networks[e.Network] == "" {
-		return
+	if err != nil {
+		return err
 	}
-	ip := d.Networks[e.Network]
-	// The grants are read under the lock: a revoke sweep that runs after this
+	// The container is up: its hold (made before it existed, by name) hands
+	// over to the entry below, which names the same addresses.
+	var (
+		hold earlyEnt
+		held bool
+	)
+	// One lock from taking the hold out to writing the entry: the sweep's
+	// reconcile of untracked table entries must never see the gap between.
+	// The grants are read under it too: a revoke sweep that runs after this
 	// read waits for the lock and then sees the entry.
 	o.earlyMu.Lock()
 	defer o.earlyMu.Unlock()
+	if hold, held = o.earlyIPs[earlyKey(node, d.Name)]; held {
+		delete(o.earlyIPs, earlyKey(node, d.Name))
+	}
+	if d.Networks[e.Network] == "" {
+		if held {
+			// Not running (it exits at once): Docker's restart policy may start
+			// it again on the pinned address. The hold stays, the sweep frees
+			// it once the container is gone.
+			o.earlyIPs[earlyKey(node, d.Name)] = hold
+			return fmt.Errorf("%w: %s has no address on its network yet", errs.ErrBusy, t.Slug)
+		}
+		return nil
+	}
+	ip := d.Networks[e.Network]
+	// Read under the lock, as the entry is written: a read that fails closes.
+	lan, none := o.earlyNeeds(ctx, t, e)
+	var closed []string
+	if none {
+		closed = tile.AddrsOf(d.Networks)
+	}
+	if len(lan) == 0 && len(closed) == 0 {
+		o.releaseHold(ctx, a, hold, held)
+		return nil
+	}
+	if held && hold.ip != ip { // the held address is not the container's: its table entry would be orphaned
+		o.releaseHold(ctx, a, hold, held)
+	}
+	if b, ok := tbl.(interface{ Built() bool }); ok && !adopt && len(closed) > 0 && !b.Built() {
+		o.releaseHold(ctx, a, hold, held)
+		return fmt.Errorf("%w: the node's firewall rules are not built yet", errs.ErrBusy)
+	}
+	o.earlyIPs[key] = earlyEnt{node: node, id: id, tile: t.ID, ip: ip}
+	if err := a.Allow(ctx, ip, lan, closed); err != nil {
+		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+		return err
+	}
+	return nil
+}
+
+// earlyNeeds are the lan lines t's containers get and whether they get the
+// internet drop. A read that fails closes: no lan lines, and none only while
+// the switch is on. With it off no table or grant is read for none.
+func (o *Orchestrator) earlyNeeds(ctx context.Context, t store.Tile, e store.Environment) (lan []string, none bool) {
+	none = InternetNoneEnabled()
 	g, err := o.hostgrant.Of(ctx, t.StackID)
 	if err != nil {
 		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
-		return
+		return nil, none
 	}
-	lan := deploy.LanLines(g, t)
-	if len(lan) == 0 {
-		return
+	lan = deploy.LanLines(g, t)
+	if !none {
+		return lan, false
 	}
-	o.earlyIPs[key] = earlyEnt{node: node, id: id, tile: t.ID, ip: ip}
-	if err := a.Allow(ctx, ip, lan); err != nil {
-		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+	if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
+		slog.Warn("vip: early rules", "tile", t.Slug, "err", err)
+		none = true
 	}
+	return lan, none
 }
 
 // earlyEnt is one container holding early lan rules, on one node.
-type earlyEnt struct{ node, id, tile, ip string }
+// pre is set while the entry is a hold (holdNone): id is then the container's
+// name, the container does not exist yet, and all are its addresses on every
+// network, comma-joined.
+type earlyEnt struct {
+	node, id, tile, ip, all string
+	pre                     time.Time
+	net                     string // set for a hold of an address joined while running: the network
+	cid                     string // an ingress hold: the container's id, so the off path matches without an Inspect
+}
+
+// noContainer is an Inspect answer for a container that does not exist: the
+// daemon's own not-found (docker.ErrNotFound), or a store-style one.
+func noContainer(err error) bool {
+	return errors.Is(err, docker.ErrNotFound) || errors.Is(err, errs.ErrNotFound)
+}
 
 // earlyKey keys earlyIPs by node as well as container: a container id is
 // only unique on its own daemon.
 func earlyKey(node, id string) string { return node + "/" + id }
 
+// adoptEarly runs once per node per process, in the node's first rebuild,
+// before its sweep and reconcile and before the rules are rendered: a panel
+// start has empty early maps, so a running container no VIP routes (a run
+// container, a replica still at its health gate) would have no DROP or lan
+// lines until it ends. Each one goes back through earlyLan(on), the same
+// decision as at its start; a routed replica's entry is dropped again by
+// dropRouted after the rebuild. Failures are logged; a failed list retries
+// next tick.
+//
+// ponytail: the first rebuild is the boot run; if it precedes the containers
+// (host reboot) the list is empty and the flag is set, so such a container
+// is only covered by its VIP's Close list once routed.
+func (o *Orchestrator) adoptEarly(ctx context.Context, node string) {
+	if _, done := o.earlyAdopted.Load(node); done {
+		return
+	}
+	rows, err := o.docker.List(docker.WithNode(ctx, node), nil)
+	if err != nil {
+		slog.Warn("vip: early rules of running containers", "node", node, "err", err)
+		return
+	}
+	o.earlyAdopted.Store(node, true)
+	for _, c := range rows {
+		role := c.Labels[tile.LabelRole]
+		if c.State != "running" || (role != "run" && role != "replica") {
+			continue
+		}
+		t, err := o.store.Tiles.Get(ctx, c.Labels[tile.LabelTile])
+		if err == nil {
+			err = o.earlyLanAt(ctx, t, c.ID, true, true)
+		}
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			slog.Warn("vip: early rules of a running container", "container", c.ID, "err", err)
+		}
+	}
+}
+
 // sweepEarly runs inside rebuildVIPs (under the node's vipLock), for the node in ctx: an
-// early entry whose container is no longer running, or whose tile's grant no
-// longer has lan lines, is cleared; the others are re-declared from the
+// early entry whose container is no longer running, or whose tile no longer has
+// lan lines or no internet, is cleared; the others are re-declared from the
 // current grants, so a revoke during a running job cuts its rule at once. The
 // reads run outside earlyMu; the Allow runs inside it and only if the entry
 // is unchanged.
@@ -512,7 +688,7 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 		return
 	}
 	a, ok := tbl.(interface {
-		Allow(context.Context, string, []string) error
+		Allow(context.Context, string, []string, []string) error
 	})
 	if !ok {
 		return
@@ -521,14 +697,20 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 	snap := maps.Clone(o.earlyIPs)
 	o.earlyMu.Unlock()
 	for key, ent := range snap {
-		if ent.node != node {
-			continue
+		young := !ent.pre.IsZero() && time.Since(ent.pre) < holdTTL
+		if ent.node != node || (young && ent.net == "") {
+			continue // a hold lives until its container takes it over, or holdTTL
 		}
-		var lan []string
+		var lan, closed []string
 		d, err := o.docker.Inspect(ctx, ent.id)
-		gone := errors.Is(err, errs.ErrNotFound) || (err == nil && !d.Running)
+		gone := noContainer(err) || (err == nil && !d.Running)
 		if err != nil && !gone {
 			continue // unreadable now: keep, the next tick retries
+		}
+		// An ingress hold is for a container that exists: gone ends it at once;
+		// one still there may be mid-connect, so it gets ingressGrace, not holdTTL.
+		if young && !noContainer(err) && time.Since(ent.pre) < ingressGrace {
+			continue
 		}
 		if !gone {
 			t, err := o.store.Tiles.Get(ctx, ent.tile)
@@ -541,18 +723,71 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 					continue
 				}
 				lan = deploy.LanLines(g, t)
+				e, eerr := o.store.Environments.Get(ctx, t.EnvironmentID)
+				if eerr != nil {
+					continue
+				}
+				none, nerr := o.tileNoInternet(ctx, t, e, g)
+				if nerr != nil {
+					continue
+				}
+				if none {
+					closed = tile.AddrsOf(d.Networks)
+				}
+				if ent.net != "" { // a hold of one joined address: the drop only, and not once it is left
+					lan = nil
+					if !slices.Contains(closed, ent.ip) {
+						closed = nil
+					}
+				}
 			}
 		}
 		o.earlyMu.Lock()
 		if o.earlyIPs[key] == ent { // the off path or a new owner may have moved on
-			if len(lan) == 0 {
+			if len(lan) == 0 && len(closed) == 0 {
 				delete(o.earlyIPs, key)
 			}
-			if err := a.Allow(ctx, ent.ip, lan); err != nil {
+			if err := a.Allow(ctx, ent.ip, lan, closed); err != nil {
 				slog.Warn("vip: early lan sweep", "ip", ent.ip, "err", err)
 			}
 		}
 		o.earlyMu.Unlock()
+	}
+	o.reconcileEarly(ctx, a, node)
+}
+
+// reconcileEarly clears the table's early entries no earlyIPs entry of this
+// node accounts for. Every table entry is made by an Allow next to an earlyIPs
+// write under earlyMu (keyed by ent.ip; ent.all names the other addresses a
+// hold closes), so under earlyMu the two agree and a difference is an orphan
+// (a DROP nothing would ever release). The table itself drops routed ips.
+// A panel start has both empty and the boot rebuild replaces every rule, so
+// there is nothing to reopen: a running replica's DROP comes from its VIP's
+// Close list (a run container's only from Table.early, which a panel restart
+// loses anyway).
+func (o *Orchestrator) reconcileEarly(ctx context.Context, a allower, node string) {
+	l, ok := a.(interface{ EarlyKeys() []string })
+	if !ok {
+		return // a test stub
+	}
+	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
+	tracked := map[string]bool{}
+	for _, ent := range o.earlyIPs {
+		if ent.node == node {
+			tracked[ent.ip] = true
+			for _, ip := range strings.Split(ent.all, ",") {
+				tracked[ip] = true
+			}
+		}
+	}
+	for _, ip := range l.EarlyKeys() {
+		if !tracked[ip] {
+			slog.Warn("vip: early rule with no owner cleared", "ip", ip)
+			if err := a.Allow(ctx, ip, nil, nil); err != nil {
+				slog.Warn("vip: early rule clear", "ip", ip, "err", err)
+			}
+		}
 	}
 }
 
@@ -560,7 +795,15 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 // rules (and Table.apply, which drops the early rule) take over, so the entry
 // is not re-applied each minute and its address is not cleared later under a
 // new owner. An address means something only on its own node.
-func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry) {
+func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry, tbl any) {
+	// The table decides (Table.apply keeps an early DROP its VIP does not
+	// close): an entry stays while the table still holds its address.
+	held := map[string]bool{}
+	if l, ok := tbl.(interface{ EarlyKeys() []string }); ok {
+		for _, ip := range l.EarlyKeys() {
+			held[ip] = true
+		}
+	}
 	routed := map[string]bool{}
 	for _, e := range all {
 		for _, ip := range e.Replicas {
@@ -570,7 +813,7 @@ func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry) {
 	o.earlyMu.Lock()
 	defer o.earlyMu.Unlock()
 	for key, ent := range o.earlyIPs {
-		if ent.node == node && routed[ent.ip] {
+		if ent.node == node && routed[ent.ip] && !held[ent.ip] {
 			delete(o.earlyIPs, key)
 		}
 	}
@@ -604,13 +847,18 @@ type collectVIP map[string]vip.Entry
 
 // Set refuses a tile with a non-IPv4 address so Rebuild never sees one: a
 // single bad address would fail the whole table.
-func (c collectVIP) Set(_ context.Context, v string, replicas, lan []string) error {
+func (c collectVIP) Set(_ context.Context, v string, replicas, lan, closed []string) error {
 	for _, ip := range append([]string{v}, replicas...) {
 		if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
 			return fmt.Errorf("%q: %w", ip, errBadVIPAddr)
 		}
 	}
-	c[v] = vip.Entry{Replicas: replicas, Lan: lan}
+	for _, ip := range closed {
+		if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
+			return fmt.Errorf("%q: %w", ip, errBadVIPAddr)
+		}
+	}
+	c[v] = vip.Entry{Replicas: replicas, Lan: lan, Close: closed}
 	return nil
 }
 

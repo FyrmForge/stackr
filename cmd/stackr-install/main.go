@@ -30,6 +30,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/cliconfig"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // version is set at build time via ldflags: the release this binary installs.
@@ -62,6 +63,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "docker-logcap" {
 		return dockerLogCap(ctx, out)
+	}
+	if len(args) > 0 && args[0] == "firewall-unit" {
+		return firewallUnitCmd(ctx, args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "firewall-boot" {
+		return firewallBootCmd(ctx, args[1:], out)
 	}
 	fs := flag.NewFlagSet("stackr-install", flag.ContinueOnError)
 	fs.Usage = func() {
@@ -252,6 +259,9 @@ Flags:
 	// the running panel, which the upgrade's archive step needs back.
 	restarted, err := r.ensureLogCap(ctx)
 	if err != nil {
+		return err
+	}
+	if err := r.ensureFirewallBoot(ctx, filepath.Join(in.DataDir, "keys", worker.StateFile)); err != nil {
 		return err
 	}
 	if restarted && panelID != "" {

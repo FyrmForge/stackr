@@ -124,6 +124,9 @@ type Container struct {
 	Nets map[string]string `json:"-"`
 	// HostNetwork: the container runs in the host's network namespace.
 	HostNetwork bool `json:"-"`
+	// Published: the running container has a host port published (the list
+	// shows no bindings of a stopped one; Inspect does).
+	Published bool `json:"-"`
 }
 
 // Detail is the curated inspect: everything a health gate reads comes off
@@ -143,9 +146,13 @@ type Detail struct {
 	HealthOutput                      string   // the last health check's output; "" = none ran
 	Exposed                           []string // the image's EXPOSE ports ("9200/tcp"), sorted
 	Ports, Mounts                     []string
-	Env                               []string          // KEY=VALUE, as created
-	Networks                          map[string]string // network name -> IP
-	HostNetwork                       bool              // runs in the host's network namespace
+	// Bound are the host port bindings the container is configured with, in
+	// Ports' format, whatever its state: a stopped container has no Ports.
+	Bound       []string
+	Env         []string          // KEY=VALUE, as created
+	Networks    map[string]string // network name -> IP
+	Pinned      map[string]string // network name -> the IPv4 the container was created with, whatever its state
+	HostNetwork bool              // runs in the host's network namespace
 }
 
 type VolumeInfo struct {

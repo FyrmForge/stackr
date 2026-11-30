@@ -39,6 +39,13 @@ const (
 	Share = "share:"
 	// NetworkHost is the perm of the host network flag.
 	NetworkHost = "network:host"
+	// Direct marks a domain the server sends through the proxy that a tile
+	// serves direct anyway: "direct:<host><path>", host and path both so two
+	// rows of one host never share an approval.
+	Direct = "direct:"
+	// InternetOpen is the perm of a tile that is open to the internet over a
+	// server or org rule that cuts tiles off.
+	InternetOpen = "internet:open"
 	// Source binds a tile's grant to what it runs: "src:<fingerprint>" of
 	// the image or git URL and command. A change asks again.
 	Source = "src:"
@@ -234,6 +241,25 @@ func (l *Leaf) DropPerm(ctx context.Context, stackID, perm string) error {
 	}
 	g.Lines = strings.Join(next, "\n")
 	return l.rows.Update(ctx, g)
+}
+
+// Move rewrites the line from to to in place (the row keeps its approver and
+// age) and reports whether it was there. A stack with no row is a no-op.
+func (l *Leaf) Move(ctx context.Context, stackID, from, to string) (bool, error) {
+	g, err := l.rows.GetByStack(ctx, stackID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	ls := lines(g.Lines)
+	i := slices.Index(ls, from)
+	if i < 0 {
+		return false, nil
+	}
+	ls[i] = to
+	g.Lines = strings.Join(Set{Lines: ls}.Norm().Lines, "\n")
+	return true, l.rows.Update(ctx, g)
 }
 
 // Retain cuts the tile's lines down to keep in one write and reports whether

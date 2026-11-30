@@ -296,6 +296,8 @@ type Orchestrator struct {
 	dh          *diskHost     // the helper runner, the default disk.Host
 	diskSize    diskSizes     // the usage cache (diskfacts.go)
 	ctlFacts    ctlFactsCache // the controller's built facts (nodelive.go)
+	factsCache  sync.Map      // node id -> cachedFacts, a worker's last facts answer (cluster.go)
+	probeCache  sync.Map      // vantage+url -> cachedProbe, who answered a port-forward probe (cluster.go)
 	// diskNodeOf finds a node's worker for a registry push; tests swap it.
 	diskNodeOf func(store.Node) (MeshNode, bool)
 	domains    *domain.Leaf
@@ -345,6 +347,7 @@ type Orchestrator struct {
 	waitCounts      waitCountCache        // per user: the shell badge's count, a few seconds old
 	trustAsync      sync.WaitGroup        // detached rollover / controller cert steps (detach); Close waits
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
+	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
@@ -513,7 +516,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.docker = c
 	}
 	if o.vip == nil {
-		o.vip = vip.New()
+		t := vip.New()
+		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
+		if cfg.HostRoot != "" { // a real host: the boot unit restores these before Docker
+			t.Save = func(full string) error { return worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full) }
+		}
+		o.vip = t
 	}
 	if o.push == nil {
 		admin := cfg.ProxyAdmin
@@ -682,12 +690,39 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.routes = build("leaf/route", func() *route.Leaf { return route.New(st.Routes) })
 	orch.hostgrant = build("leaf/hostgrant", func() *hostgrant.Leaf { return hostgrant.New(st.HostGrants) })
 	orch.earlyIPs = map[string]earlyEnt{}
-	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) {
-		orch.earlyLan(ctx, t, id, on)
+	orch.tiles.Rules = orch.filterBuildNode
+	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) error {
+		err := orch.earlyLan(ctx, t, id, on)
 		if on {
 			orch.leaseOnPrimaryUp(ctx, t, id) // a replaced primary with standbys is leased before it is trusted
 		}
+		return err
 	}
+	orch.domains.Hold = func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
+		t, err := orch.store.Tiles.Get(ctx, tileID)
+		if err != nil {
+			return nil, err
+		}
+		return orch.holdIngress(ctx, t, name, nets)
+	}
+	orch.domains.Unhold = func(ctx context.Context, tileID, name, net string) {
+		if t, err := orch.store.Tiles.Get(ctx, tileID); err == nil {
+			orch.unhold(ctx, t, name, net)
+			// The tile's VIP still lists the address as closed until its
+			// next route: apply the node's rules now, not at the next tick.
+			// ponytail: a full node rebuild per released hold; a domain
+			// change is rare, a targeted VIP re-route if it ever shows.
+			if e, err := orch.store.Environments.Get(ctx, t.EnvironmentID); err == nil {
+				if nctx, err := orch.withEnvNode(context.WithoutCancel(ctx), e); err == nil {
+					if err := orch.filterBuildNode(nctx); err != nil {
+						slog.Warn("vip: rules after releasing a hold", "tile", t.Slug, "err", err)
+					}
+				}
+			}
+		}
+	}
+	orch.tiles.Hold = orch.holdNone
+	orch.tiles.Unhold = orch.unholdNone
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
@@ -807,6 +842,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Build:           b,
 			DNS01:           orch.dns01,
 			RouteHeld:       orch.routes.Covers,
+			Reroute:         orch.rerouteVIPsAsync,
 			CheckDNS:        orch.CheckFileRecords,
 			WriteParams:     orch.writeParams,
 			Placements:      orch.stackPlacements,

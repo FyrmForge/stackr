@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 )
@@ -18,7 +19,15 @@ type Settings struct {
 	Protect         *bool    `json:"protect,omitempty"`
 	ProtectUser     *string  `json:"protect_user,omitempty"`
 	ProtectPassword *string  `json:"protect_password,omitempty"`
+	Internet        *string  `json:"internet,omitempty"` // open or none
 }
+
+// The two values of internet. A tile row or a rung that sets nothing holds
+// "", which reads as open.
+const (
+	InternetOpen = "open"
+	InternetNone = "none"
+)
 
 // Resolved is the cascaded result, every field concrete.
 type Resolved struct {
@@ -27,6 +36,37 @@ type Resolved struct {
 	Protect         bool
 	ProtectUser     string
 	ProtectPassword string
+	Internet        string // "" = open
+}
+
+// noneOn turns "internet: none" on. It is off until the feature is
+// rebuilt: every cut-off decision goes through Resolved.InternetNone, and the
+// inputs refuse the value (NoneRefused). Only tests of the dormant code set it.
+var noneOn atomic.Bool
+
+// NoneOn reports the switch; SetNoneOn is for tests.
+func NoneOn() bool { return noneOn.Load() }
+
+// SetNoneOn flips the switch. Production never calls it.
+func SetNoneOn(on bool) { noneOn.Store(on) }
+
+// NoneOff is the refusal text for "none" while the switch is off.
+const NoneOff = "internet: none is not available yet"
+
+// NoneRefused is whether v is "none" while it is switched off.
+func NoneRefused(v string) bool { return v == InternetNone && !NoneOn() }
+
+// InternetNone is whether a tile whose own value is tile (the fifth rung,
+// "" = inherit) is cut off from the internet under these levels. Always false
+// while the switch is off: a stored "none" resolves as open.
+func (r Resolved) InternetNone(tile string) bool {
+	if !NoneOn() {
+		return false
+	}
+	if tile != "" {
+		return tile == InternetNone
+	}
+	return r.Internet == InternetNone
 }
 
 // Parse decodes a stored blob. Empty is no overrides; a corrupt blob is an
@@ -70,6 +110,9 @@ func Resolve(levels ...Settings) Resolved {
 		}
 		if s.Protect != nil {
 			r.Protect = *s.Protect
+		}
+		if s.Internet != nil && *s.Internet != "" {
+			r.Internet = *s.Internet
 		}
 		// One unit: a user from one level must never pair with a password
 		// from another, or nobody can log in.
@@ -116,6 +159,14 @@ func Set(s *Settings, key, raw string) error {
 		s.ProtectUser = str(raw)
 	case "protect_password":
 		s.ProtectPassword = str(raw)
+	case "internet":
+		if NoneRefused(raw) {
+			return invalid(k, NoneOff)
+		}
+		if raw != "" && raw != InternetOpen && raw != InternetNone {
+			return invalid(k, "Use open or none.")
+		}
+		s.Internet = str(raw)
 	}
 	return err
 }
@@ -203,8 +254,23 @@ func Merge(s Settings, vals map[string]string, at Scope) (Settings, error) {
 	return out, nil
 }
 
+// CheckInternet refuses a value other than open, none or empty: the rung
+// writes that take a raw blob go through it.
+func (s Settings) CheckInternet() error {
+	if s.Internet != nil && NoneRefused(*s.Internet) {
+		return errs.Invalid{Field: "internet", Label: "Internet access", Msg: NoneOff}
+	}
+	if v := s.Internet; v != nil && *v != "" && *v != InternetOpen && *v != InternetNone {
+		return errs.Invalid{Field: "internet", Label: "Internet access", Msg: "Use open or none."}
+	}
+	return nil
+}
+
 // Check refuses half a basic-auth pair: Resolve takes the pair as one unit.
 func (s Settings) Check() error {
+	if err := s.CheckInternet(); err != nil {
+		return err
+	}
 	user := s.ProtectUser != nil && *s.ProtectUser != ""
 	pass := s.ProtectPassword != nil && *s.ProtectPassword != ""
 	switch {

@@ -207,7 +207,7 @@ func TestNetworksAndVolumes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.StopRemove(context.Background(), id) })
 	for range 2 {
-		if err := d.Connect(ctx, net, id, []string{"svc"}); err != nil {
+		if err := d.Connect(ctx, net, id, []string{"svc"}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

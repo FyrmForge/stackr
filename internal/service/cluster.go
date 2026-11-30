@@ -467,10 +467,6 @@ func probePath(ctl string) string {
 	return worker.ProbePrefix + hex.EncodeToString(sum[:12])
 }
 
-// ponytail: process-wide like clusterFactsCache; probes run inline in the
-// map's gather, so a slow router costs one map load per TTL.
-var probeCache sync.Map
-
 const probeTTL = time.Minute
 
 type cachedProbe struct {
@@ -522,7 +518,7 @@ func (o *Orchestrator) probeForwards(ctx context.Context, ctl string, m *Cluster
 // ok is false when the vantage could not be asked: no answer either way.
 func (o *Orchestrator) probe(ctx context.Context, vantage, url string) (string, bool) {
 	key := vantage + " " + url
-	if v, ok := probeCache.Load(key); ok && time.Since(v.(cachedProbe).at) < probeTTL {
+	if v, ok := o.probeCache.Load(key); ok && time.Since(v.(cachedProbe).at) < probeTTL {
 		return v.(cachedProbe).who, true
 	}
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -551,7 +547,7 @@ func (o *Orchestrator) probe(ctx context.Context, vantage, url string) (string, 
 			who = r.Body
 		}
 	}
-	probeCache.Store(key, cachedProbe{who, time.Now()})
+	o.probeCache.Store(key, cachedProbe{who, time.Now()})
 	return who, true
 }
 
@@ -789,10 +785,6 @@ type cachedFacts struct {
 	at  time.Time
 }
 
-// ponytail: process-wide, keyed by node id (uuids); per-orchestrator when
-// two panels share a process.
-var clusterFactsCache sync.Map
-
 const clusterFactsTTL = 15 * time.Second
 
 // clusterFacts reads a node's facts: the controller's own interfaces, a
@@ -801,13 +793,13 @@ func (o *Orchestrator) clusterFacts(ctx context.Context, n store.Node) (*worker.
 	if n.Role == node.Controller {
 		return o.controllerFacts(ctx, n), true, 0
 	}
-	if v, ok := clusterFactsCache.Load(n.ID); ok {
+	if v, ok := o.factsCache.Load(n.ID); ok {
 		if c := v.(cachedFacts); time.Since(c.at) < clusterFactsTTL {
 			return &c.f, true, c.rtt
 		}
 	}
 	stale := func() (*worker.Facts, bool, time.Duration) {
-		if v, ok := clusterFactsCache.Load(n.ID); ok {
+		if v, ok := o.factsCache.Load(n.ID); ok {
 			c := v.(cachedFacts)
 			return &c.f, false, 0
 		}
@@ -830,7 +822,7 @@ func (o *Orchestrator) clusterFacts(ctx context.Context, n store.Node) (*worker.
 		return stale()
 	}
 	c := cachedFacts{f: f, rtt: time.Since(t0), at: time.Now()}
-	clusterFactsCache.Store(n.ID, c)
+	o.factsCache.Store(n.ID, c)
 	return &c.f, true, c.rtt
 }
 

@@ -214,6 +214,103 @@ type DomainRow struct {
 	// Records is the host's custom DNS records; nil = no managed domain
 	// covers it.
 	Records *dnsui.RecordsView
+	// Access is "Who can reach it"; nil for a raw Caddy row, which no guard covers.
+	Access *DomainAccessView
+}
+
+// DomainAccessView is a domain's "Who can reach it": its stored values and, while
+// the editor is open, what is staged in it.
+type DomainAccessView struct {
+	Through   string   // "" (server default), direct or proxy
+	Mode      string   // anyone or only
+	Addresses []string // as written; refs stay refs
+	Default   string   // what the server default resolves to: direct or proxy
+	NoDirect  bool     // the viewer may not pick Direct
+	Problem   string   // why the allow list cannot be resolved; "" = it can
+	Edit      string   // where the editor posts; "" = read only
+	Open      bool     // the editor is open (a staged add or remove, a refusal)
+	Error     string   // a refused save's reason
+}
+
+// InternetView is a tile's "Internet access": its own value and, left empty,
+// what it inherits and from where.
+type InternetView struct {
+	Own     string // "", open or none
+	Eff     string // the value in effect: open or none
+	Inherit string // what an empty Own would be: open or none
+	From    string // the rung Inherit comes from; "" = the default
+	NoOpen  bool   // the viewer may not pick Open
+	Edit    string // where the editor posts; "" = read only
+}
+
+// Word is the value in effect as text.
+func (a InternetView) Word() string {
+	if a.Eff == "none" {
+		return "None"
+	}
+	return "Open"
+}
+
+// InheritWord is what an empty value would be: the rung's, else open.
+func (a InternetView) InheritWord() string {
+	if a.Inherit == "none" {
+		return "None"
+	}
+	return "Open"
+}
+
+// Tag is the rung marker of an inherited value.
+func (a InternetView) Tag() string {
+	if a.Own != "" {
+		return ""
+	}
+	return a.From
+}
+
+func throughWord(t string) string {
+	switch t {
+	case "direct":
+		return "Direct"
+	case "proxy":
+		return "Trusted proxies"
+	}
+	return "Server default"
+}
+
+// Read is the row as text: how it is reached, who may visit.
+func (a DomainAccessView) Read() string {
+	who := "anyone"
+	switch n := len(a.Addresses); {
+	case a.Mode != "only":
+	case n == 1:
+		who = "1 address"
+	default:
+		who = strconv.Itoa(n) + " addresses"
+	}
+	return throughWord(a.Through) + ", " + who
+}
+
+// PortsRead is the port sources as text.
+func (a DomainAccessView) PortsRead() string {
+	switch n := len(a.Addresses); {
+	case a.Mode != "only":
+		return "Anyone"
+	case n == 1:
+		return "1 address"
+	default:
+		return strconv.Itoa(n) + " addresses"
+	}
+}
+
+// Quiet says the row holds nothing of its own: the server default, anyone.
+func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" }
+
+// DefaultWord is what the server default resolves to, for its radio.
+func (a DomainAccessView) DefaultWord() string {
+	if a.Default == "proxy" {
+		return "Server default (trusted proxies)"
+	}
+	return "Server default (direct)"
 }
 
 // RedirectCode is the status the Caddy route sends: a generated redirect
@@ -302,9 +399,15 @@ type SettingsView struct {
 	Volumes    []VolumeRow
 	Mounts     Mounts
 	Placement  string // the ingress and exits fragment's URL
-	Exposed    string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
-	Ingress    string // where traffic comes in, "h4 (from env)"; "" = not known
-	OwnExits   bool   // the tile lists its own exits
+	// Ports is "Allowed sources" of the server ports; nil = nothing to limit
+	// (no published ports, or the host network).
+	Ports *DomainAccessView
+	// Internet is the "Internet access" row; nil = the tile has none (host
+	// network, or a kind that runs nothing long).
+	Internet *InternetView
+	Exposed string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
+	Ingress  string // where traffic comes in, "h4 (from env)"; "" = not known
+	OwnExits bool   // the tile lists its own exits
 	// PlacementSet: the tile picks its own ingress or exits
 	PlacementSet bool
 	// ConfigRepo: the stack has a config repo, so Files has something to read
@@ -381,7 +484,10 @@ var (
 	storageKeys  = []string{"volumes", "files"}
 	healthKeys   = []string{"health_http_path", "health_http_status", "health_http_interval_s", "health_http_timeout_s", "health_http_retries", "health_exec_cmd", "health_exec_interval_s", "health_exec_timeout_s", "health_exec_retries", "health_exec_start_period_s"}
 	resourceKeys = []string{"cpu_limit", "mem_limit_mb"}
-	hostKeys     = []string{"privileged", "devices", "lan", "published_ports", "host_network"}
+	hostKeys     = []string{"privileged", "devices", "lan", "internet", "published_ports", "published_allow", "host_network"}
+	// the row's own form leaves published_allow out: its editor saves apart,
+	// and a save of the form must never write it
+	hostFormKeys = []string{"privileged", "devices", "lan", "published_ports", "host_network"}
 )
 
 // defaults are what a field holds when nobody set it; every other key's
@@ -604,8 +710,14 @@ func hostSummary(s SettingsView) string {
 	if s.Vals["lan"] != "" {
 		parts = append(parts, "LAN")
 	}
+	if s.Internet != nil && s.Internet.Eff == "none" {
+		parts = append(parts, "no internet")
+	}
 	if n := lines(s.Vals["published_ports"]); n > 0 {
 		parts = append(parts, count(n, "server port", "server ports"))
+	}
+	if n := lines(s.Vals["published_allow"]); n > 0 && strings.TrimSpace(s.Vals["published_allow"]) != "anyone" {
+		parts = append(parts, count(n, "allowed source", "allowed sources"))
 	}
 	if s.Vals["host_network"] != "" {
 		parts = append(parts, "host network")

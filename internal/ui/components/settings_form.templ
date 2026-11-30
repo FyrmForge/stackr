@@ -99,6 +99,7 @@ var knobSection = map[string]string{
 	"panel_address":              "Panel and proxy",
 	"acme_email":                 "Panel and proxy",
 	"trusted_proxies":            "Panel and proxy",
+	"sites_through":              "Panel and proxy",
 	"proxy_custom":               "Panel and proxy",
 	"root_domain":                "Panel and proxy",
 }
@@ -192,6 +193,9 @@ func onOff(v string) string {
 
 // Option is one choice of a select: the value posted, the words shown.
 type Option struct{ Value, Label string }
+
+// InternetOptions are the two values of the internet knob, for its select.
+var InternetOptions = []Option{{"open", "Open"}, {"none", "None"}}
 
 // ConfigRepoView is the config-as-code binding, the same fields and words
 // on the org and the stack.
@@ -385,6 +389,11 @@ templ settingPenIcon() {
 	<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
 }
 
+// PenIcon is the edit pencil of a fact row.
+templ PenIcon() {
+	@settingPenIcon()
+}
+
 templ settingUndoIcon() {
 	<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"></path><path d="M3 13a9 9 0 1 0 3-7"></path></svg>
 }
@@ -430,6 +439,9 @@ templ editBody(form string, r SettingRowView) {
 				</select>
 			case len(r.Options) > 0:
 				<select id={ form + "-" + r.Key } name={ r.Key } data-stored={ r.Value } class="input" { Invalid(r.Key, KeptErr(ctx, r.Key, r.Error))... }>
+					if !r.NoInherit {
+						<option value="" selected?={ Kept(ctx, r.Key, r.Value) == "" }>{ inheritChoice(r) }</option>
+					}
 					for _, o := range r.Options {
 						<option value={ o.Value } selected?={ Kept(ctx, r.Key, r.Value) == o.Value }>{ o.Label }</option>
 					}
@@ -442,7 +454,7 @@ templ editBody(form string, r SettingRowView) {
 		if r.Secret {
 			<span class="settings-help">{ secretHelp(r.Effective) }</span>
 		} else if r.Value == "" && r.Effective != "" && r.From == "" {
-			@Inherited(onOff(r.Effective), from(r.DecidedBy))
+			@Inherited(factWords(r, r.Effective), from(r.DecidedBy))
 		}
 		if r.Desc != "" {
 			<span class="settings-help">{ sentence(r.Desc) }</span>
@@ -496,7 +508,7 @@ func knobStep(t string) string {
 // built-in default sits above this rung, else "Inherit".
 func inheritChoice(r SettingRowView) string {
 	if r.DecidedBy == "" || r.DecidedBy == "default" {
-		return "Default (" + onOff(r.Effective) + ")"
+		return "Default (" + factWords(r, r.Effective) + ")"
 	}
-	return "Inherit (" + onOff(r.Effective) + ")"
+	return "Inherit (" + factWords(r, r.Effective) + ")"
 }

@@ -48,6 +48,7 @@ func TestFilterWGInput(t *testing.T) {
 // Full is the whole script from nothing, whatever deltas built the table.
 func TestTableFull(t *testing.T) {
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		if has(argv, "-D") { // like iptables once the jump is gone
@@ -60,10 +61,10 @@ func TestTableFull(t *testing.T) {
 	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.4", []string{"10.213.1.5"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.4", []string{"10.213.1.5"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.Remove(ctx, "10.213.1.4"); err != nil {
@@ -79,6 +80,7 @@ func TestTableFull(t *testing.T) {
 // original destination port (Docker DNATs the published ports).
 func TestAllowTCPForwardRule(t *testing.T) {
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	var got []string
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		got = append(got, strings.Join(argv, " "))

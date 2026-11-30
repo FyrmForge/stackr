@@ -117,6 +117,14 @@ var Catalogue = []Knob{
 		Scopes: All,
 		Desc:   "plain text or a ${{ }} ref",
 	},
+	{
+		Key:     "internet",
+		Label:   "Internet access",
+		Type:    TStr,
+		Default: "open",
+		Scopes:  All | Tile,
+		Desc:    "open; none (cutting containers off from the internet) is not available yet",
+	},
 
 	// Install-wide rows.
 	{
@@ -214,6 +222,14 @@ var Catalogue = []Knob{
 		// empty = trust none; a deleted row would bring the installer's list back
 		EmptyOff: true,
 		Desc:     "CIDRs whose X-Forwarded-For is trusted",
+	},
+	{
+		Key:     "sites_through",
+		Label:   "All sites reached through",
+		Type:    TStr,
+		Default: "direct",
+		Scopes:  Flat,
+		Desc:    "direct or proxy: whether sites answer only connections from the trusted proxies",
 	},
 	{
 		Key:    "proxy_custom",

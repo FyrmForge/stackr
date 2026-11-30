@@ -24,6 +24,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/worker"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -50,6 +51,16 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		v, _ := o.settings.Get(ctx, k)
 		return v
 	}
+	// An unreadable guard setting must not read as empty (no guards): the
+	// Syncer keeps the config it pushed last.
+	var trusted, through, custom string
+	for k, dst := range map[string]*string{"trusted_proxies": &trusted, "sites_through": &through, "proxy_custom": &custom} {
+		v, err := o.settings.Get(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("proxy config: reading %s: %w", k, err)
+		}
+		*dst = v
+	}
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -60,8 +71,9 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		IPv4Only:       !o.ipv6On(ctx),
 		PanelHost:      get("panel_domain"),
 		PanelUpstream:  o.cfg.PanelUpstream,
-		TrustedProxies: splitList(get("trusted_proxies")),
-		Custom:         get("proxy_custom"),
+		TrustedProxies: splitList(trusted),
+		SitesThrough:   through,
+		Custom:         custom,
 	}
 	on := func(k string) bool { b, _ := strconv.ParseBool(get(k)); return b }
 	in.AccessLog = on("observe_enabled") && on("observe_logs_enabled")
@@ -84,7 +96,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	in.Probe, in.Controller = probePath(ctl), ctl
+	in.Probe = probePath(ctl)
 	in.IngressNodes = o.ingressNodes(ctx)
 	routes, err := o.externalRoutes(ctx)
 	if err != nil {
@@ -737,28 +749,51 @@ func (o *Orchestrator) controllerLogCap(ctx context.Context) {
 	if o.cfg.PanelSpec == nil || o.cfg.FakeHost != "" || o.cfg.Version == "" {
 		return // not an installed panel: no host to touch
 	}
-	if v, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion); v == o.cfg.Version {
+	capDone, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion)
+	fwDone, _, _ := o.store.Settings.Get(ctx, keyFirewallVersion)
+	if capDone == o.cfg.Version && fwDone == o.cfg.Version {
 		return
 	}
 	ctx, err := o.withController(ctx)
+	var image string
 	if err == nil {
-		var image string
-		if image, err = o.runningPanelImage(ctx); err == nil {
-			if err = o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version); err == nil {
-				err = o.runLogCap(ctx, image)
-			}
-		}
+		image, err = o.runningPanelImage(ctx)
 	}
 	if err != nil {
 		slog.Warn("docker log cap: not set", "err", err)
+		return
+	}
+	// The boot firewall unit first: the log cap may restart Docker and with it
+	// this panel. Recorded only once it is in, so a failure is retried.
+	if fwDone != o.cfg.Version {
+		state := filepath.Join(o.cfg.DataDir, "keys", worker.StateFile)
+		if err := o.runHostHelper(ctx, image, "host-run", "firewall-unit", state); err != nil {
+			slog.Warn("boot firewall unit: not installed", "err", err)
+		} else if err := o.store.Settings.Set(ctx, keyFirewallVersion, o.cfg.Version); err != nil {
+			slog.Warn("boot firewall unit: not recorded", "err", err)
+		}
+	}
+	if capDone != o.cfg.Version {
+		err := o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version)
+		if err == nil {
+			err = o.runHostHelper(ctx, image, "host-run", "docker-logcap")
+		}
+		if err != nil {
+			slog.Warn("docker log cap: not set", "err", err)
+		}
 	}
 }
 
-// runLogCap runs `stackrd host-run docker-logcap` from image on this host and
-// waits for it: the helper waits for the cap's unit, Docker's restart included.
-func (o *Orchestrator) runLogCap(ctx context.Context, image string) error {
+// keyFirewallVersion is the build whose boot last installed the boot
+// firewall unit on the controller.
+const keyFirewallVersion = "controller_firewall_version"
+
+// runHostHelper runs `stackrd <args>` from image on this host and waits for
+// it (docker-logcap: the helper waits for the cap's unit, Docker's restart
+// included).
+func (o *Orchestrator) runHostHelper(ctx context.Context, image string, args ...string) error {
 	_ = o.docker.StopRemove(ctx, hostHelperName) // a leftover of an earlier run
-	id, err := o.docker.Run(ctx, hostHelperSpec(image, "host-run", "docker-logcap"))
+	id, err := o.docker.Run(ctx, hostHelperSpec(image, args...))
 	if err != nil {
 		return err
 	}

@@ -395,6 +395,7 @@ type Defaults struct {
 	Protect         *bool    `yaml:"protect,omitempty" json:"protect,omitempty"`
 	ProtectUser     *string  `yaml:"protect_user,omitempty" json:"protect_user,omitempty"`
 	ProtectPassword *string  `yaml:"protect_password,omitempty" json:"protect_password,omitempty"`
+	Internet        *string  `yaml:"internet,omitempty" json:"internet,omitempty"`
 }
 
 // CheckSecretRef refuses a credential that is a literal: it must be one

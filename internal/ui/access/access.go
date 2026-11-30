@@ -19,6 +19,8 @@ const (
 	KindPrivileged = "privileged"
 	KindDevice     = "device"
 	KindLAN        = "lan"
+	KindInternet   = "internet"
+	KindDirect     = "direct"
 	KindPort       = "port"
 	KindFolder     = "folder"
 	KindShare      = "share"
@@ -26,7 +28,14 @@ const (
 	KindOther      = "other"
 )
 
-var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindPort, KindFolder, KindShare, KindSource, KindOther}
+var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindInternet, KindDirect, KindPort, KindFolder, KindShare, KindSource, KindOther}
+
+// Labels of the two firewall kinds. Placeholders, not agreed copy: change
+// them here.
+const (
+	LabelDirect   = "Reached directly"
+	LabelInternet = "Internet access open"
+)
 
 // Perm is one grant line read for display.
 type Perm struct {
@@ -59,6 +68,10 @@ func Parse(line string) Perm {
 		p.Kind, p.Label, p.Chip, p.Detail = KindDevice, "Device", "device", perm[len("device:"):]
 	case strings.HasPrefix(perm, "lan:"):
 		p.Kind, p.Label, p.Chip, p.Detail = KindLAN, "LAN access", "lan", perm[len("lan:"):]
+	case strings.HasPrefix(perm, "direct:"):
+		p.Kind, p.Label, p.Chip, p.Detail = KindDirect, LabelDirect, "direct", perm[len("direct:"):]
+	case perm == "internet:open":
+		p.Kind, p.Label, p.Chip = KindInternet, LabelInternet, "internet"
 	case strings.HasPrefix(perm, "port:"):
 		p.Kind, p.Label, p.Chip, p.Detail = KindPort, "Server port", "port", perm[len("port:"):]
 	case strings.HasPrefix(perm, "share:"):
