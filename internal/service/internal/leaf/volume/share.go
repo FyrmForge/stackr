@@ -246,7 +246,7 @@ func (l *Leaf) ReconcileShares(ctx context.Context, usesByOrg map[string][]Share
 		return nil, err
 	}
 	for _, v := range vs {
-		if _, ok := v.Labels[ShareLabel]; !ok || kept(keep, v.Name) {
+		if _, ok := v.Labels[ShareLabel]; !ok || kept(keep, v.Name) || probeLive(v) {
 			continue
 		}
 		switch err := l.docker.RemoveVolume(ctx, v.Name); {
@@ -257,6 +257,17 @@ func (l *Leaf) ReconcileShares(ctx context.Context, usesByOrg map[string][]Share
 		}
 	}
 	return held, nil
+}
+
+// probeLive: v is a share test's throwaway volume that is not old yet. A
+// sweep that removed it before the probe container starts would let Docker
+// recreate it empty and local, and the test would read it as the share.
+func probeLive(v docker.VolumeInfo) bool {
+	if !strings.HasPrefix(v.Name, shareProbePrefix) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, v.Created)
+	return err != nil || time.Since(at) < shareProbeGrace
 }
 
 // kept: name is a keep name or a pinned-address volume of one.
@@ -296,7 +307,7 @@ func (l *Leaf) SweepShares(ctx context.Context, orgID string, uses []ShareUse) (
 			return held, err
 		}
 		for _, v := range vs {
-			if kept(keep, v.Name) {
+			if kept(keep, v.Name) || probeLive(v) {
 				continue
 			}
 			switch err := l.docker.RemoveVolume(ctx, v.Name); {
@@ -400,12 +411,17 @@ func (l *Leaf) EnsureShare(ctx context.Context, s store.Share, sub, addr, user, 
 	return l.ensureShareAs(ctx, s, shareVolume(s, sub, addr), sub, addr, user, password)
 }
 
+const (
+	shareProbePrefix = "stackr-sharetest-"
+	shareProbeGrace  = 10 * time.Minute // a leaked probe volume is swept after this
+)
+
 // EnsureShareProbe makes a throwaway volume (stackr-sharetest-<id>) with the
 // share's recipe for the Test button. It never touches the deploy's volume of
 // the same recipe, which a running tile may hold; the share label lets a
 // sweep clear one a crash leaked.
 func (l *Leaf) EnsureShareProbe(ctx context.Context, s store.Share, addr, user, password string) (string, error) {
-	return l.ensureShareAs(ctx, s, "stackr-sharetest-"+uuid.NewString()[:8], "", addr, user, password)
+	return l.ensureShareAs(ctx, s, shareProbePrefix+uuid.NewString()[:8], "", addr, user, password)
 }
 
 func (l *Leaf) ensureShareAs(ctx context.Context, s store.Share, name, sub, addr, user, password string) (string, error) {
