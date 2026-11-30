@@ -2,6 +2,7 @@ package vip
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -499,5 +500,35 @@ func TestEarlyDropSurvivesStaleVIP(t *testing.T) {
 	}
 	if len(tb.EarlyKeys()) != 0 {
 		t.Fatalf("a VIP that routes and closes the address kept the early entry: %v", tb.EarlyKeys())
+	}
+}
+
+// A hook failure after Restore succeeded keeps the new early entry: memory
+// matches the rules in place, so the next Rebuild does not render the old one.
+// A failed Restore still rolls it back.
+func TestAllowKeepsEntryWhenOnlyAHookFails(t *testing.T) {
+	tb := New()
+	tb.built = true
+	tb.Restore = func(context.Context, string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") || has(argv, "-C") {
+			return context.Canceled
+		}
+		if has(argv, "-I") {
+			return errors.New("xtables busy")
+		}
+		return nil
+	}
+	ctx := context.Background()
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err == nil {
+		t.Fatal("the hook failure was not reported")
+	}
+	if len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("the entry was rolled back though the rules are in place: %v", tb.EarlyKeys())
+	}
+	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
+	if err := tb.Allow(ctx, "10.213.1.10", nil, []string{"10.213.1.10"}); err == nil || len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("a failed Restore kept its entry: %v %v", err, tb.EarlyKeys())
 	}
 }

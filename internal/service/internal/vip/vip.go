@@ -50,6 +50,9 @@ type Table struct {
 	// Remove and Allow only record their state: a ruleset rendered from the
 	// zero base would flush STACKR-FWD. The first Rebuild or Merge renders it.
 	built bool
+	// committed is set by apply once Restore succeeded and the state was
+	// swapped: an error after that (a hook, the flush) leaves the rules in place.
+	committed bool
 	// Save, when set, gets the full rule script after every applied change
 	// (nil = none): the controller keeps it for the boot unit. A failure is
 	// only logged: the rules are in place.
@@ -157,15 +160,17 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 	if !t.built { // declared; the first Rebuild or Merge renders it
 		return nil
 	}
-	if err := t.apply(ctx, clone(t.vips), t.base); err != nil {
+	err := t.apply(ctx, clone(t.vips), t.base)
+	if err != nil && !t.committed {
+		// Only a Restore that failed puts the old entry back: after it, the
+		// rules are in place and memory must match them.
 		if had {
 			t.early[ip] = old
 		} else {
 			delete(t.early, ip)
 		}
-		return err
 	}
-	return nil
+	return err
 }
 
 // Built reports whether a Rebuild or Merge has been applied.
@@ -227,6 +232,7 @@ func (t *Table) Merge(ctx context.Context, all map[string]Entry, drop []string, 
 }
 
 func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (err error) {
+	t.committed = false
 	// The script is text: an address that is not one must never reach it.
 	for v, e := range next {
 		for _, ip := range append([]string{v}, e.Replicas...) {
@@ -277,7 +283,7 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	}
 	t.cuts = append(t.cuts, tightened(t.vips, t.early, t.base, next, early, base)...)
 	t.vips, t.base, t.early = next, base, early
-	t.built = true
+	t.built, t.committed = true, true
 	if t.Save != nil {
 		wb := base
 		wb.early = early
