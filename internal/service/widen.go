@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -75,16 +74,4 @@ func (o *Orchestrator) grantDomainsDirect(ctx context.Context) error {
 		seen[d.TileID], ts = true, append(ts, t)
 	}
 	return o.grantWidened(ctx, hostgrant.Direct, ts...)
-}
-
-// followDomain keeps a domain's grant line in step with its row after a save:
-// a host or path that moved carries its line along (the row's approver stays),
-// and whatever the tile no longer asks for is cut.
-func (o *Orchestrator) followDomain(ctx context.Context, t Tile, was Domain, now Domain) error {
-	if was.Host != now.Host || was.Path != now.Path {
-		if _, err := o.hostgrant.Move(ctx, t.StackID, deploy.DirectLine(t.Slug, was.Host, was.Path), deploy.DirectLine(t.Slug, now.Host, now.Path)); err != nil {
-			return err
-		}
-	}
-	return o.retainGrant(ctx, t, true)
 }

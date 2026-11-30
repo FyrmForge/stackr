@@ -659,22 +659,23 @@ func TestDirectDomainParksApprovesRevokes(t *testing.T) {
 		t.Fatal("an approved direct domain is still guarded")
 	}
 
-	// a path change carries the line along
+	// a non-admin's path change drops the line: the new path asks again
 	s, err := specOf(d)
 	must(t, err)
 	s.Path = "/hooks2"
 	d, err = w.orch.UpdateDomain(ctx, d.ID, s)
 	must(t, err)
-	if g, _ = w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/hooks2"}) {
-		t.Fatalf("lines after the path change = %v", g.Lines)
+	g, _ = w.orch.HostGrant(ctx, w.stack)
+	if len(g.Lines) != 0 {
+		t.Fatalf("lines after the path change = %v, want the old line dropped", g.Lines)
 	}
-	if guarded() {
-		t.Fatal("the moved line does not cover the row")
+	if !guarded() {
+		t.Fatal("a moved path is served direct without approval")
 	}
-
-	must(t, w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm"))
-	if !strings.Contains(w.lastPush(), "remote_ip") {
-		t.Fatal("a revoke did not push the proxy")
+	j, err = w.orch.Deploy(ctx, tl.ID)
+	must(t, err)
+	if j = w.waiting(t, j.ID); j.WaitingParam == nil || *j.WaitingParam != "elevated access: mon direct:ops.acme.dev/hooks2" {
+		t.Fatalf("the new path does not ask: %s %v", j.State, j.WaitingParam)
 	}
 	// granted again by a server admin's own save; removing the row drops it
 	adm := WithActor(ctx, "adm", "")

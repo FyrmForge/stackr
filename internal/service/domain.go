@@ -278,7 +278,6 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		return d, err
 	}
 	was, _ := domain.ExtrasOf(d)
-	before := d
 	if err := o.checkLoosen(ctx, s.Extras, was); err != nil {
 		return d, err
 	}
@@ -319,7 +318,8 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
 		return d, err
 	}
-	if err := errors.Join(o.followDomain(ctx, t, before, d), o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
+	if err := errors.Join(o.retainGrant(ctx, t, true), // a moved host loses its line: the new one asks
+		o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
 		return d, err
 	}
 	return redact(d), o.noted(ctx, o.syncWithDNS(ctx, zone, d.Host, replace), securitylog.DomainUpdate, "domain", d.ID, "host="+d.Host)
@@ -405,11 +405,11 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
-			nd, err := o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
 			if err != nil {
 				return err
 			}
-			if err := o.followDomain(ctx, t, d, nd); err != nil {
+			if err := o.retainGrant(ctx, t, true); err != nil {
 				return err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
