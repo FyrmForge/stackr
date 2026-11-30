@@ -539,8 +539,14 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 				// Not up (exited, restarting, created): Docker may start it by
 				// itself, so the addresses it was made with stay dropped.
 				// The one Docker call here, for tiles with no internet only.
-				if d, err := l.docker.Inspect(ctx, c.ID); err == nil {
+				d, err := l.docker.Inspect(ctx, c.ID)
+				switch {
+				case err == nil:
 					closed = append(closed, addrsOf(d.Pinned)...)
+				case !errors.Is(err, docker.ErrNotFound) && !errors.Is(err, errs.ErrNotFound):
+					// Unreadable, not gone: its addresses must stay dropped, so the
+					// tile keeps its old rules (a failed read, not a skipped tile).
+					return fmt.Errorf("%s: %s: %w", t.Slug, c.ID, err)
 				}
 			}
 		}

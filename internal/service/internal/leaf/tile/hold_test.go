@@ -312,3 +312,23 @@ func TestStartContainerKeepsHoldWhenStopFails(t *testing.T) {
 		t.Fatalf("hold released with the container possibly running: %d", unheld)
 	}
 }
+
+// A stopped none replica whose Inspect fails (not "no such container") is a
+// failed read: the rules stay as they are; a vanished one is just skipped.
+func TestRouteFromUnreadableStoppedReplicaFails(t *testing.T) {
+	l, fake, v, base := setup(t)
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	fake.Containers = []docker.Container{
+		{ID: "pause", State: "running", Nets: map[string]string{"n": "10.0.0.2"}, Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "pause"}},
+		{ID: "r1", State: "exited", Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"}},
+	}
+	fake.Err = map[string]error{"Inspect(r1)": errors.New("daemon busy")}
+	if err := l.RouteFrom(ctx, tl, "n", nil, true, fake.Containers); err == nil || len(v.set) != 0 {
+		t.Fatalf("unreadable replica: err %v set %v", err, v.set)
+	}
+	fake.Err = map[string]error{"Inspect(r1)": docker.ErrNotFound}
+	if err := l.RouteFrom(ctx, tl, "n", nil, true, fake.Containers); err != nil {
+		t.Fatalf("a vanished replica failed the route: %v", err)
+	}
+}
