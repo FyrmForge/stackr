@@ -181,12 +181,22 @@ func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
 		}
-		// The rule outlives the container: off only once it is gone.
-		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
-		l.earlyWarn(context.WithoutCancel(ctx), t, id, false)
+		l.stopThenRelease(ctx, t, id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
 	return nil
+}
+
+// stopThenRelease removes the container, then clears its early entry. The
+// rule outlives the container: if the removal fails the entry stays (the
+// sweep clears it once the container is really gone), or it would run open.
+func (l *Leaf) stopThenRelease(ctx context.Context, t store.Tile, id string) {
+	ctx = context.WithoutCancel(ctx)
+	if err := l.docker.StopRemove(ctx, id); err != nil {
+		slog.Warn("tile: container not removed, its early rule stays until the sweep", "tile", t.Slug, "container", id, "err", err)
+		return
+	}
+	l.earlyWarn(ctx, t, id, false)
 }
 
 // lastWords copies a failed replica's last output into log before it is
@@ -254,11 +264,8 @@ func (l *Leaf) RunOnce(
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
-	// Deferred LIFO: the container goes first, then its early entry. The
-	// rule must outlive the container, or a stop grace runs it open.
-	defer func() { l.earlyWarn(context.WithoutCancel(ctx), t, id, false) }()
 	l.earlyWarn(ctx, t, id, true)
-	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
+	defer l.stopThenRelease(ctx, t, id) // the container goes first, then its early entry
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err

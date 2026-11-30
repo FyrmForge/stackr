@@ -246,3 +246,29 @@ func TestRunOnceEarlyOffAfterStopRemove(t *testing.T) {
 		})
 	}
 }
+
+// A container that could not be removed may still run: its early entry (the
+// DROP) stays, on a gate failure and at the end of a run.
+func TestEarlyKeptWhenStopRemoveFails(t *testing.T) {
+	l, fake, _, base := setup(t)
+	var off []string
+	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
+		if !v {
+			off = append(off, id)
+		}
+		return nil
+	}
+	fake.Err = map[string]error{"StopRemove": errors.New("daemon busy")}
+	fake.RunID = "bad"
+	fake.Details = map[string]docker.Detail{"bad": {Running: true, Health: "unhealthy"}}
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	if _, err := l.Start(ctx, tl, docker.ContainerSpec{Name: "api-1"}, io.Discard); err == nil {
+		t.Fatal("gate passed")
+	}
+	fake.RunID = "r1"
+	_, _, _ = l.RunOnce(ctx, tl, docker.ContainerSpec{Name: "run"}, "run1", io.Discard)
+	if len(off) != 0 {
+		t.Fatalf("early off with the container still there: %v", off)
+	}
+}
