@@ -293,8 +293,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// every refusal at once: an edit's own (a line that does not parse)
 	// and each check here come back with the row's Validate, none written
 	bad := []error{edit(&cur), refuseServerRefs(cur)}
-	// a list is never cleared to nothing: "anyone" is the way to open the ports
-	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" {
+	// removing every server port takes the list with it: nothing is left to guard
+	if strings.TrimSpace(old.PublishedPorts) != "" && strings.TrimSpace(cur.PublishedPorts) == "" {
+		cur.PublishedAllow = ""
+	}
+	// a list is never cleared to nothing while ports remain: "anyone" is the way to open them
+	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" && strings.TrimSpace(cur.PublishedPorts) != "" {
 		bad = append(bad, errs.Invalidf("published_allow", "Add an address, or write anyone."))
 	}
 	if cmd, ep := cur.Command != old.Command, cur.Entrypoint != old.Entrypoint; cmd || ep { // a stored value never blocks an unrelated edit
