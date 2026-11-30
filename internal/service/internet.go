@@ -16,12 +16,9 @@ import (
 // tileNoInternet is whether t's containers are cut off from the internet:
 // its own value over the env, stack, org and server rungs, and open over a
 // server or org none only once g (the stack's grant) holds internet:open. A
-// PR env holds no grants. A tile on the host network is never cut off (the
-// rule is about its bridge addresses).
+// PR env holds no grants. A tile on the host network is exempt only once g
+// holds network:host (until then its bridged containers are still cut off).
 func (o *Orchestrator) tileNoInternet(ctx context.Context, t store.Tile, e store.Environment, g hostgrant.Set) (bool, error) {
-	if t.HostNetwork {
-		return false, nil
-	}
 	lv, err := o.tileLevels(ctx, t, e)
 	if err != nil {
 		return false, err

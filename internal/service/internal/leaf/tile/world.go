@@ -154,7 +154,7 @@ func (l *Leaf) Launch(ctx context.Context, t store.Tile, id string, log io.Write
 // rules runs the Rules step for a tile whose published ports have a source
 // list; ctx names the node the container starts on.
 func (l *Leaf) rules(ctx context.Context, t store.Tile) error {
-	if l.Rules == nil || t.HostNetwork || strings.TrimSpace(t.PublishedAllow) == "" || strings.TrimSpace(t.PublishedPorts) == "" {
+	if l.Rules == nil || strings.TrimSpace(t.PublishedAllow) == "" || strings.TrimSpace(t.PublishedPorts) == "" {
 		return nil
 	}
 	if err := l.Rules(ctx); err != nil {

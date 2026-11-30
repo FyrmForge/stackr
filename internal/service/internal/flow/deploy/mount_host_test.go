@@ -206,3 +206,16 @@ func TestDeployParksOnInternetOpen(t *testing.T) {
 		t.Fatalf("run with the grant: %v", err)
 	}
 }
+
+// host_network on the row exempts a tile from the cut only once network:host
+// is granted: until then its bridged containers stay closed.
+func TestNoInternetHostNetworkNeedsGrant(t *testing.T) {
+	tl := store.Tile{Slug: "web", HostNetwork: true}
+	lv := rungs("none", "", "", "")
+	if !deploy.NoInternet(tl, hostgrant.Set{}, lv...) {
+		t.Error("a host_network row with no grant lifts the cut")
+	}
+	if deploy.NoInternet(tl, hostgrant.Set{Lines: []string{"web network:host"}}, lv...) {
+		t.Error("a granted host network is still cut")
+	}
+}

@@ -742,11 +742,8 @@ func (f *Flow) routeVIP(ctx context.Context, t store.Tile, e store.Environment) 
 // noInternet is whether t has no internet access: its own value over the env,
 // stack, org and server rungs, and open over a server or org none only once
 // g holds internet:open (a PR env holds no grants). A tile on the host
-// network is never cut off.
+// network is exempt only once g holds network:host.
 func (f *Flow) noInternet(ctx context.Context, t store.Tile, e store.Environment, g hostgrant.Set) (bool, error) {
-	if t.HostNetwork {
-		return false, nil
-	}
 	st, err := f.Stacks.Get(ctx, t.StackID)
 	if err != nil {
 		return false, err

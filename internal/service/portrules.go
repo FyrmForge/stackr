@@ -43,7 +43,7 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortR
 		}
 		var snap *params.Snapshot // read once per env, when a list needs it
 		for _, t := range ts {
-			if t.HostNetwork || len(tile.Lines(t.PublishedPorts)) == 0 {
+			if len(tile.Lines(t.PublishedPorts)) == 0 {
 				continue
 			}
 			lines := tile.Lines(t.PublishedAllow)

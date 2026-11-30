@@ -93,7 +93,7 @@ func DirectLine(slug, host, path string) string {
 // open while the server rung or the org rung (levels[0] and levels[1]) says
 // none. The stack and env rungs are the developer's own file and never ask.
 func InternetAsk(t store.Tile, levels ...settings.Settings) bool {
-	if t.HostNetwork || settings.Resolve(levels...).InternetNone(t.Internet) {
+	if settings.Resolve(levels...).InternetNone(t.Internet) {
 		return false
 	}
 	return settings.Resolve(levels[:min(2, len(levels))]...).InternetNone("")
@@ -103,7 +103,9 @@ func InternetAsk(t store.Tile, levels ...settings.Settings) bool {
 // for open and g does not hold the line yet. levels are server, org, stack,
 // env.
 func NoInternet(t store.Tile, g hostgrant.Set, levels ...settings.Settings) bool {
-	if t.HostNetwork {
+	// Exempt only once the grant says so: the row alone is the tile's own ask,
+	// and its old bridged containers keep running until the deploy is approved.
+	if t.HostNetwork && g.Has(hostgrant.Line(t.Slug, hostgrant.NetworkHost)) {
 		return false
 	}
 	if settings.Resolve(levels...).InternetNone(t.Internet) {
@@ -127,7 +129,7 @@ func WidenSet(t store.Tile, ds []DomainWant, sitesThrough string, levels ...sett
 			}
 		}
 	}
-	if InternetAsk(t, levels...) {
+	if !t.HostNetwork && InternetAsk(t, levels...) { // a host-network tile asks network:host instead
 		s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.InternetOpen))
 	}
 	return s.Norm()

@@ -1573,3 +1573,31 @@ func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
 		t.Error("checkLoosen let a site go direct on an unreadable policy")
 	}
 }
+
+// A none tile whose row says host_network but holds no network:host grant
+// keeps its DROPs through a rebuild and still gets its holds.
+func TestHostNetworkRowWithoutGrantStaysCut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet, a.HostNetwork = "none", true
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.3/32 -j DROP") {
+		t.Fatalf("the row alone lifted the cut:\n%s", lastScript(r))
+	}
+	if _, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.orch.earlyIPs) == 0 {
+		t.Fatal("no hold taken for a host_network row without a grant")
+	}
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a network:host"}})
+	must(t, err)
+	must(t, r.orch.rebuildVIPs(ctx))
+	if strings.Contains(lastScript(r), "-s 10.0.0.3/32 -j DROP") {
+		t.Fatalf("a granted host network is still cut:\n%s", lastScript(r))
+	}
+}

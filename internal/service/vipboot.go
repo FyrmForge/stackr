@@ -469,9 +469,6 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 // rebuild renders it. A start or gate may not: a DROP that is only declared
 // is not on the node, so it fails and the caller stops the container.
 func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, on, adopt bool) error {
-	if t.HostNetwork {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)

@@ -120,7 +120,7 @@ const holdTries = 5
 // at start, so Create never fails with it and a CreateReplica replica that
 // loses the race fails in Launch's Start instead (the deploy fails closed).
 func (l *Leaf) held(ctx context.Context, t store.Tile, spec docker.ContainerSpec, do func(docker.ContainerSpec) (string, error)) (string, error) {
-	if l.Hold == nil || t.HostNetwork || spec.HostNetwork {
+	if l.Hold == nil || spec.HostNetwork {
 		return do(spec)
 	}
 	for i := 1; ; i++ {
