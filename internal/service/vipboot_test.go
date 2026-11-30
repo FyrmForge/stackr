@@ -1463,3 +1463,35 @@ func TestIngressUnholdAppliesAtOnce(t *testing.T) {
 		t.Fatalf("drop stayed after the release:\n%s", lastScript(r))
 	}
 }
+
+// The off path now runs after the container is removed: Inspect answers the
+// daemon's not-found, and both the container's own by-id entry and its
+// ingress hold still go, DROPs and all.
+func TestEarlyOffAfterRemovalReleasesByIDAndIngress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"ing": {"", "10.7.0.0/24"}}
+	r.fake.Details["c1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.20"}}
+	r.fake.Details["api-1"] = r.fake.Details["c1"]
+	must(t, r.orch.earlyLan(ctx, a, "c1", true))
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	ip := ing[0].IPv4
+	s := lastScript(r)
+	if !strings.Contains(s, "10.0.0.20/32 -j DROP") || !strings.Contains(s, ip+"/32 -j DROP") || len(r.orch.earlyIPs) != 2 {
+		t.Fatalf("entries %+v:\n%s", r.orch.earlyIPs, s)
+	}
+	must(t, r.fake.StopRemove(ctx, "c1"))
+	delete(r.fake.Details, "c1")
+	delete(r.fake.Details, "api-1")
+	r.fake.Err["Inspect(c1)"] = docker.ErrNotFound
+	must(t, r.orch.earlyLan(ctx, a, "c1", false))
+	s = lastScript(r)
+	if len(r.orch.earlyIPs) != 0 || strings.Contains(s, "10.0.0.20/32") || strings.Contains(s, ip+"/32") {
+		t.Fatalf("off left entries %+v:\n%s", r.orch.earlyIPs, s)
+	}
+}

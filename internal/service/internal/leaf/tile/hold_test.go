@@ -213,3 +213,36 @@ func TestRouteKeepsPinnedAddressesOfStoppedReplicas(t *testing.T) {
 		t.Fatalf("removed container still closed: %v", v.set)
 	}
 }
+
+// The early entry outlives the container: a run container is stopped and
+// removed before Early(off), on a normal end and on a cancelled context.
+func TestRunOnceEarlyOffAfterStopRemove(t *testing.T) {
+	for name, cancelled := range map[string]bool{"normal": false, "cancelled": true} {
+		t.Run(name, func(t *testing.T) {
+			l, fake, _, base := setup(t)
+			var off []string
+			l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
+				if !v {
+					if !called(fake, "StopRemove") {
+						t.Errorf("early off for %s before its StopRemove", id)
+					}
+					off = append(off, id)
+				}
+				return nil
+			}
+			fake.RunID = "r1"
+			fake.WaitBlock = cancelled
+			tl, err := l.Create(ctx, svc(base, "api"))
+			must(t, err)
+			rctx, cancel := context.WithCancel(ctx)
+			if cancelled {
+				cancel()
+			}
+			defer cancel()
+			_, _, _ = l.RunOnce(rctx, tl, docker.ContainerSpec{Name: "run"}, "run1", io.Discard)
+			if !slices.Equal(off, []string{"r1"}) || !called(fake, "StopRemove") {
+				t.Fatalf("off %v calls %v", off, fake.Calls())
+			}
+		})
+	}
+}

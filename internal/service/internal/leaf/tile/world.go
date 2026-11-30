@@ -181,8 +181,9 @@ func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
 		}
-		l.earlyWarn(context.WithoutCancel(ctx), t, id, false)
+		// The rule outlives the container: off only once it is gone.
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
+		l.earlyWarn(context.WithoutCancel(ctx), t, id, false)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
 	return nil
@@ -253,9 +254,11 @@ func (l *Leaf) RunOnce(
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
-	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
-	l.earlyWarn(ctx, t, id, true)
+	// Deferred LIFO: the container goes first, then its early entry. The
+	// rule must outlive the container, or a stop grace runs it open.
 	defer func() { l.earlyWarn(context.WithoutCancel(ctx), t, id, false) }()
+	l.earlyWarn(ctx, t, id, true)
+	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err
@@ -822,8 +825,12 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 	if t, err := l.tiles.Get(ctx, tileID); err == nil {
 		et = t
 	}
+	// The rule outlives the container; one that is still there keeps it.
+	if err := l.docker.StopRemove(ctx, c.ID); err != nil {
+		return err
+	}
 	l.earlyWarn(context.WithoutCancel(ctx), et, c.ID, false)
-	return l.docker.StopRemove(ctx, c.ID)
+	return nil
 }
 
 // systemNames is the guard's wording. v1 has no node agent, so it names two.

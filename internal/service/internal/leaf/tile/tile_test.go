@@ -802,12 +802,15 @@ func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	l, fake, _, base := setup(t)
 	var on, off []string
 	var offEnv string
-	l.Early = func(_ context.Context, t store.Tile, id string, v bool) error {
+	l.Early = func(_ context.Context, tl store.Tile, id string, v bool) error {
 		if v {
 			on = append(on, id)
 		} else {
+			if !slices.ContainsFunc(fake.Calls(), func(k dockerfake.Call) bool { return k.String() == "StopRemove("+id+")" }) {
+				t.Errorf("early off for %s before its StopRemove", id)
+			}
 			off = append(off, id)
-			offEnv = t.EnvironmentID
+			offEnv = tl.EnvironmentID
 		}
 		return nil
 	}
