@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -159,5 +160,32 @@ func TestNoRangeApplyClearsBootFallback(t *testing.T) {
 		if !strings.HasSuffix(got, clear) || strings.Contains(got, "-A STACKR-FWD") {
 			t.Errorf("%s does not flush STACKR-FWD:\n%s", name, got)
 		}
+	}
+}
+
+// Allow on a table that was never rebuilt only declares the entry: a ruleset
+// rendered with no Range would flush STACKR-FWD. The first Rebuild applies it.
+func TestAllowBeforeFirstRebuildOnlyDeclares(t *testing.T) {
+	tb := New()
+	var scripts []string
+	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
+	tb.Exec = func(_ context.Context, argv ...string) error { // -D finds nothing
+		if slices.Contains(argv, "-D") {
+			return context.Canceled
+		}
+		return nil
+	}
+	if err := tb.Allow(context.Background(), "10.0.0.9", nil, []string{"10.0.0.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(scripts) != 0 || len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("applied before the first rebuild: %v", scripts)
+	}
+	b := Base{Range: netip.MustParsePrefix("10.0.0.0/8")}
+	if err := tb.Rebuild(context.Background(), nil, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(scripts) != 1 || !strings.Contains(scripts[0], "-s 10.0.0.9/32 -j DROP") {
+		t.Fatalf("first rebuild lacks the declared drop: %v", scripts)
 	}
 }

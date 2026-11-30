@@ -945,11 +945,26 @@ func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
 	}
 	run("runa", "10.0.0.9", a)
 	run("runb", "10.0.0.11", b)
-	// the restart: new process, empty maps
+	// the restart: new process, empty maps, a table that was never rebuilt
 	r.orch.earlyAdopted.Clear()
 	r.orch.earlyIPs = map[string]earlyEnt{}
+	fresh := vip.New()
+	fresh.Restore = r.table.Restore
+	fresh.Exec = r.table.Exec
+	r.orch.vip.(*nodeVIPs).Attach(ctlNode(t, r.orch).ID, fresh)
 	*r.scripts = nil
+	// adoption alone applies nothing: a ruleset with no filter table would
+	// flush STACKR-FWD until the rebuild lands
+	r.orch.adoptEarly(ctx, ctlNode(t, r.orch).ID)
+	if len(*r.scripts) != 0 || len(r.orch.earlyIPs) != 2 { // the run container and the unrouted-yet replica
+		t.Fatalf("adoption applied rules before the first rebuild: %v %+v", *r.scripts, r.orch.earlyIPs)
+	}
+	r.orch.earlyAdopted.Clear() // the rebuild below adopts for itself
+	r.orch.earlyIPs = map[string]earlyEnt{}
 	must(t, r.orch.rebuildVIPs(ctx))
+	if len(*r.scripts) != 1 || !strings.Contains((*r.scripts)[0], "*filter\n:STACKR-FWD") {
+		t.Fatalf("first restore must carry the filter table: %v", *r.scripts)
+	}
 	s := lastScript(r)
 	if !strings.Contains(s, "-s 10.0.0.9/32 -j DROP") {
 		t.Fatalf("the none run container is open after the restart:\n%s", s)

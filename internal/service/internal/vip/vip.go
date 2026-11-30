@@ -146,6 +146,11 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 	} else {
 		t.early[ip] = Entry{Replicas: []string{ip}, Lan: slices.Clone(lan), Close: slices.Clone(closed)}
 	}
+	if !t.base.Range.IsValid() {
+		// Never rebuilt: a ruleset rendered now has no filter table and would
+		// flush STACKR-FWD. The entry is declared; the first Rebuild renders it.
+		return nil
+	}
 	if err := t.apply(ctx, clone(t.vips), t.base); err != nil {
 		if had {
 			t.early[ip] = old
@@ -155,6 +160,13 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 		return err
 	}
 	return nil
+}
+
+// Built reports whether a Rebuild has given the table its filter inputs.
+func (t *Table) Built() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.base.Range.IsValid()
 }
 
 // EarlyKeys lists the addresses holding an early entry (Allow's keys).

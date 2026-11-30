@@ -333,6 +333,9 @@ func (w *workerVIP) Remove(ctx context.Context, v string) error {
 func (w *workerVIP) Allow(ctx context.Context, ip string, lan, closed []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Allow(ctx, ip, lan, closed)
+	}
 	return w.finish(ctx, w.Table.Allow(ctx, ip, lan, closed))
 }
 
