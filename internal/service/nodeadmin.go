@@ -378,6 +378,9 @@ func (o *Orchestrator) dropNode(ctx context.Context, by *Principal, n store.Node
 		if err := tx.Nodes.Delete(ctx, n.ID); err != nil {
 			return err
 		}
+		if err := (pauseLedger{tx.Settings}).Drop(ctx, n.ID); err != nil { // its backups' pause records
+			return err
+		}
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: action, ActorID: by.User.ID, KeyID: by.KeyID,
 			TargetKind: "node", TargetID: n.ID, Detail: n.Name,

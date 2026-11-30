@@ -1142,17 +1142,18 @@ type ledger struct {
 	markErr error
 }
 
-func (g *ledger) Mark(_ context.Context, node, id string) error {
+func (g *ledger) Mark(_ context.Context, node, id string) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.markErr != nil {
-		return g.markErr
+		return false, g.markErr
 	}
 	if g.m == nil {
 		g.m = map[string]bool{}
 	}
+	was := g.m[node+"/"+id]
 	g.m[node+"/"+id] = true
-	return nil
+	return was, nil
 }
 
 func (g *ledger) Unmark(_ context.Context, node, id string) error {
@@ -1193,8 +1194,8 @@ func TestUnpauseLeftovers(t *testing.T) {
 			docker.Container{ID: "manual", State: "paused", Labels: map[string]string{tile.LabelRole: "replica"}},
 			docker.Container{ID: "other", State: "paused"})
 	})
-	must(t, g.Mark(ctx, "", "mine"))
-	must(t, g.Mark(ctx, "", "gone"))
+	_, _ = g.Mark(ctx, "", "mine")
+	_, _ = g.Mark(ctx, "", "gone")
 	must(t, l.Unpause(ctx))
 	if count("Unpause") != 1 {
 		t.Fatalf("Unpause calls = %d, want 1", count("Unpause"))
@@ -1256,7 +1257,7 @@ func TestUnpauseLeftoversAfterBudgetDoesNothing(t *testing.T) {
 	l, fake, _, count := freezeFixture(t, "late")
 	g := &ledger{}
 	l.Ledger = g
-	must(t, g.Mark(ctx, "", "late"))
+	_, _ = g.Mark(ctx, "", "late")
 	fake.Edit(func() { fake.Containers[0].State = "paused" })
 	late, cancel := context.WithCancel(ctx)
 	cancel()
@@ -1266,4 +1267,76 @@ func TestUnpauseLeftoversAfterBudgetDoesNothing(t *testing.T) {
 	if count("Unpause") != 0 {
 		t.Fatalf("Unpause calls = %d, want 0", count("Unpause"))
 	}
+}
+
+// After a restart (no in-memory state, the record and the pause still there) a
+// Freeze and its thaw release the pause and drop the record; a person's pause
+// with no record is left paused and leaves no record.
+func TestFreezeAfterRestartReleasesOwnLeftover(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "left")
+	g := &ledger{}
+	l.Ledger = g
+	_, _ = g.Mark(ctx, "", "left") // the dead panel's record
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container left is already paused")}
+	})
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	must(t, thaw())
+	if count("Unpause") != 1 || g.has("left") {
+		t.Fatalf("Unpause calls = %d, record = %v: the leftover was not released", count("Unpause"), g.has("left"))
+	}
+}
+
+func TestFreezeForeignPauseLeavesNoRecord(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "person")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container person is already paused")}
+	})
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if g.has("person") {
+		t.Fatal("a person's pause got a record")
+	}
+	must(t, thaw())
+	if count("Unpause") != 0 {
+		t.Fatal("a person's pause was lifted")
+	}
+}
+
+// A pause that errors and cannot be undone says the container may still be
+// paused and keeps its record.
+func TestFreezeAmbiguousPauseAndFailedUndo(t *testing.T) {
+	l, fake, tl, _ := freezeFixture(t, "amb")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() {
+		fake.Err = map[string]error{"Pause": errors.New("timeout"), "Unpause": errors.New("daemon down")}
+	})
+	_, err := l.Freeze(ctx, []store.Tile{tl})
+	if err == nil || !strings.Contains(err.Error(), "may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if !g.has("amb") {
+		t.Fatal("record dropped for a container that may be paused")
+	}
+}
+
+// Boot recovery waits for a Freeze that holds the container and leaves it.
+func TestUnpauseSkipsContainerAFreezeHolds(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "held")
+	g := &ledger{}
+	l.Ledger = g
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	must(t, l.Unpause(ctx))
+	if count("Unpause") != 0 {
+		t.Fatal("recovery unpaused a container a live Freeze holds")
+	}
+	must(t, thaw())
 }

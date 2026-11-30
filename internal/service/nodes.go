@@ -218,6 +218,7 @@ func (o *Orchestrator) envPins(ctx context.Context, stackID string) (environment
 type pauseLedger struct{ s pauseSettings }
 
 type pauseSettings interface {
+	Get(ctx context.Context, key string) (string, bool, error)
 	Set(ctx context.Context, key, value string) error
 	Delete(ctx context.Context, key string) error
 	ListPrefix(ctx context.Context, prefix string) (map[string]string, error)
@@ -225,12 +226,26 @@ type pauseSettings interface {
 
 const pausePrefix = "backup.paused."
 
-func (p pauseLedger) Mark(ctx context.Context, node, id string) error {
-	return p.s.Set(ctx, pausePrefix+node+"."+id, time.Now().UTC().Format(time.RFC3339))
+func (p pauseLedger) Mark(ctx context.Context, node, id string) (bool, error) {
+	key := pausePrefix + node + "." + id
+	_, existed, err := p.s.Get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return existed, p.s.Set(ctx, key, time.Now().UTC().Format(time.RFC3339))
 }
 
 func (p pauseLedger) Unmark(ctx context.Context, node, id string) error {
 	return p.s.Delete(ctx, pausePrefix+node+"."+id)
+}
+
+// Drop deletes every record of node (it was removed or forgotten).
+func (p pauseLedger) Drop(ctx context.Context, node string) error {
+	m, err := p.s.ListPrefix(ctx, pausePrefix+node+".")
+	for k := range m {
+		err = errors.Join(err, p.s.Delete(ctx, k))
+	}
+	return err
 }
 
 func (p pauseLedger) Marked(ctx context.Context, node string) ([]string, error) {

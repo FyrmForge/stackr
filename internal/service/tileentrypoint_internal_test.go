@@ -60,13 +60,21 @@ func TestPauseLedgerRoundTrip(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	g := pauseLedger{w.orch.store.Settings}
-	must(t, g.Mark(ctx, "n1", "c1"))
-	must(t, g.Mark(ctx, "n2", "c2"))
+	if was, err := g.Mark(ctx, "n1", "c1"); err != nil || was {
+		t.Fatalf("first mark existed = %v, %v", was, err)
+	}
+	if was, _ := g.Mark(ctx, "n1", "c1"); !was {
+		t.Fatal("second mark did not see the record")
+	}
+	_, _ = g.Mark(ctx, "n2", "c2")
 	if ids, err := g.Marked(ctx, "n1"); err != nil || !slices.Equal(ids, []string{"c1"}) {
 		t.Fatalf("n1 = %v, %v", ids, err)
 	}
-	must(t, g.Unmark(ctx, "n1", "c1"))
+	must(t, g.Drop(ctx, "n1")) // a removed node's records go
 	if ids, _ := g.Marked(ctx, "n1"); len(ids) != 0 {
-		t.Fatalf("after unmark = %v", ids)
+		t.Fatalf("after drop = %v", ids)
+	}
+	if ids, _ := g.Marked(ctx, "n2"); len(ids) != 1 {
+		t.Fatalf("n2 = %v", ids)
 	}
 }
