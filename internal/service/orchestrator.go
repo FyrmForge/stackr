@@ -297,6 +297,7 @@ type Orchestrator struct {
 	diskSize    diskSizes     // the usage cache (diskfacts.go)
 	ctlFacts    ctlFactsCache // the controller's built facts (nodelive.go)
 	factsCache  sync.Map      // node id -> cachedFacts, a worker's last facts answer (cluster.go)
+	probeCache  sync.Map      // vantage+url -> cachedProbe, who answered a port-forward probe (cluster.go)
 	// diskNodeOf finds a node's worker for a registry push; tests swap it.
 	diskNodeOf func(store.Node) (MeshNode, bool)
 	domains    *domain.Leaf

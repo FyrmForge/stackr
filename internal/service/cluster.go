@@ -467,10 +467,6 @@ func probePath(ctl string) string {
 	return worker.ProbePrefix + hex.EncodeToString(sum[:12])
 }
 
-// ponytail: process-wide like clusterFactsCache; probes run inline in the
-// map's gather, so a slow router costs one map load per TTL.
-var probeCache sync.Map
-
 const probeTTL = time.Minute
 
 type cachedProbe struct {
@@ -522,7 +518,7 @@ func (o *Orchestrator) probeForwards(ctx context.Context, ctl string, m *Cluster
 // ok is false when the vantage could not be asked: no answer either way.
 func (o *Orchestrator) probe(ctx context.Context, vantage, url string) (string, bool) {
 	key := vantage + " " + url
-	if v, ok := probeCache.Load(key); ok && time.Since(v.(cachedProbe).at) < probeTTL {
+	if v, ok := o.probeCache.Load(key); ok && time.Since(v.(cachedProbe).at) < probeTTL {
 		return v.(cachedProbe).who, true
 	}
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -551,7 +547,7 @@ func (o *Orchestrator) probe(ctx context.Context, vantage, url string) (string, 
 			who = r.Body
 		}
 	}
-	probeCache.Store(key, cachedProbe{who, time.Now()})
+	o.probeCache.Store(key, cachedProbe{who, time.Now()})
 	return who, true
 }
 
