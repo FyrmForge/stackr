@@ -19,7 +19,8 @@ func TestMovesRows(t *testing.T) {
 		">Move back</button>", ">On this disk</span>", "Old copy, taken 26-11", ">Remove old copy</button>", `hx-post="/p/rm"`, `id="paneldb-dlg"`)
 	noPanel(t, "rows", out)
 
-	busy := render3(t, NodeDisk{State: "ready", Moves: &DiskMoves{Rows: []DiskMoveRow{{Name: "Panel database", Button: "Move the panel database onto this disk", Plan: "/p/plan", Busy: true, Dlg: "paneldb-dlg"}}}})
+	busy := render3(t, NodeDisk{State: "ready", Moves: &DiskMoves{Rows: []DiskMoveRow{{Name: "Panel database", Button: "Move the panel database onto this disk", State: "Moving", Plan: "/p/plan", Busy: true, Dlg: "paneldb-dlg"}}}})
+	wants(t, "busy", busy, ">Moving</span>")
 	if !strings.Contains(busy, "disabled>Move the panel database onto this disk</button>") || strings.Contains(busy, `hx-post="/p/plan"`) {
 		t.Errorf("a running move can be pressed\n%s", busy)
 	}

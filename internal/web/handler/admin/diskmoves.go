@@ -32,6 +32,9 @@ func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.Dis
 	if obsOn {
 		obs.State, obs.Button, obs.Vals = "On this disk", "Move back", `{"back":"1"}`
 	}
+	if obsBusy {
+		obs.State = map[bool]string{true: "Moving back", false: "Moving to this disk"}[obsOn]
+	}
 	m := &ui.DiskMoves{Rows: []ui.DiskMoveRow{obs}}
 	if !pv.Applicable {
 		return m
@@ -42,6 +45,9 @@ func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.Dis
 	}
 	if pv.OnDisk {
 		db.State, db.Button, db.Vals = "On this disk", "Move back", `{"back":"1"}`
+	}
+	if pv.Moving { // the view does not know the direction
+		db.State = "Moving"
 	}
 	if pv.Stuck {
 		db.State, db.Button = "Move did not finish.", "" // the owner reruns the installer
