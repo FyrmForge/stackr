@@ -15,11 +15,14 @@ import (
 
 // InternetNoneEnabled is whether "internet: none" is on: the panel shows the
 // internet controls only then.
-func InternetNoneEnabled() bool { return settings.NoneEnabled }
+func InternetNoneEnabled() bool { return settings.NoneOn() }
 
 // EnableInternetNoneForTests is for the TestMain of packages that test the
 // dormant none code; production never calls it.
-func EnableInternetNoneForTests() { settings.NoneEnabled = true }
+func EnableInternetNoneForTests() { settings.SetNoneOn(true) }
+
+// SetInternetNoneForTests flips the switch for one sequential test.
+func SetInternetNoneForTests(on bool) { settings.SetNoneOn(on) }
 
 // tileNoInternet is whether t's containers are cut off from the internet:
 // its own value over the env, stack, org and server rungs, and open over a

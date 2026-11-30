@@ -96,15 +96,15 @@ func TestMergeApplies(t *testing.T) {
 }
 
 // Every cascade knob has a Settings field and a Set case.
-// noneOn switches "internet: none" on for one sequential test.
-func noneOn(t *testing.T) {
+// switchNoneOn switches "internet: none" on for one sequential test.
+func switchNoneOn(t *testing.T) {
 	t.Helper()
-	NoneEnabled = true
-	t.Cleanup(func() { NoneEnabled = false })
+	SetNoneOn(true)
+	t.Cleanup(func() { SetNoneOn(false) })
 }
 
 func TestCatalogueMatchesSettings(t *testing.T) {
-	noneOn(t)
+	switchNoneOn(t)
 	n := 0
 	for _, k := range Catalogue {
 		if k.Scopes&Flat != 0 {
@@ -134,7 +134,7 @@ func TestCatalogueMatchesSettings(t *testing.T) {
 }
 
 func TestInternetCascade(t *testing.T) {
-	noneOn(t)
+	switchNoneOn(t)
 	none, open := ptr(InternetNone), ptr(InternetOpen)
 	tests := []struct {
 		name   string

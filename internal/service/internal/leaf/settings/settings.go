@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 )
@@ -38,22 +39,28 @@ type Resolved struct {
 	Internet        string // "" = open
 }
 
-// NoneEnabled turns "internet: none" on. It is off until the feature is
+// noneOn turns "internet: none" on. It is off until the feature is
 // rebuilt: every cut-off decision goes through Resolved.InternetNone, and the
 // inputs refuse the value (NoneRefused). Only tests of the dormant code set it.
-var NoneEnabled = false
+var noneOn atomic.Bool
 
-// NoneOff is the refusal text for "none" while NoneEnabled is false.
+// NoneOn reports the switch; SetNoneOn is for tests.
+func NoneOn() bool { return noneOn.Load() }
+
+// SetNoneOn flips the switch. Production never calls it.
+func SetNoneOn(on bool) { noneOn.Store(on) }
+
+// NoneOff is the refusal text for "none" while the switch is off.
 const NoneOff = "internet: none is not available yet"
 
 // NoneRefused is whether v is "none" while it is switched off.
-func NoneRefused(v string) bool { return v == InternetNone && !NoneEnabled }
+func NoneRefused(v string) bool { return v == InternetNone && !NoneOn() }
 
 // InternetNone is whether a tile whose own value is tile (the fifth rung,
 // "" = inherit) is cut off from the internet under these levels. Always false
-// while NoneEnabled is off: a stored "none" resolves as open.
+// while the switch is off: a stored "none" resolves as open.
 func (r Resolved) InternetNone(tile string) bool {
-	if !NoneEnabled {
+	if !NoneOn() {
 		return false
 	}
 	if tile != "" {

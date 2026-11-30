@@ -9,6 +9,6 @@ import (
 
 // TestMain turns "internet: none" on: these tests cover the dormant code.
 func TestMain(m *testing.M) {
-	settings.NoneEnabled = true
+	settings.SetNoneOn(true)
 	os.Exit(m.Run())
 }
