@@ -243,14 +243,18 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 			return err
 		}
 	}
-	// Replicas a VIP routes to are no longer early.
+	// A VIP that routes an address takes its early entry over, unless the
+	// entry closes it and the VIP does not: a stale VIP (a removed replica's
+	// address) must not swallow a new container's DROP.
 	early := maps.Clone(t.early)
 	if early == nil {
 		early = map[string]Entry{}
 	}
 	for _, e := range next {
 		for _, ip := range e.Replicas {
-			delete(early, ip)
+			if ee, ok := early[ip]; ok && (len(ee.Close) == 0 || slices.Contains(e.Close, ip)) {
+				delete(early, ip)
+			}
 		}
 	}
 	for _, e := range early {

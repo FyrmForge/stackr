@@ -460,3 +460,44 @@ func TestAllowEarlyNoInternet(t *testing.T) {
 		t.Fatal("a closed address that is not an IP reached the script")
 	}
 }
+
+// A stale VIP that lists an address without closing it does not swallow a new
+// container's early DROP, and the DROP stays after the VIP drops the address;
+// a VIP that routes and closes it takes the entry over.
+func TestEarlyDropSurvivesStaleVIP(t *testing.T) {
+	var scripts []string
+	tb := New()
+	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") {
+			return context.Canceled
+		}
+		return nil
+	}
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	ctx := context.Background()
+	const drop = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -j DROP"
+	stale := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}}}
+	if err := tb.Rebuild(ctx, stale, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
+		t.Fatalf("a stale VIP swallowed the early drop:\n%s", s)
+	}
+	if err := tb.Rebuild(ctx, map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.8"}}}, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
+		t.Fatalf("the drop is gone once the VIP drops the address:\n%s", s)
+	}
+	routed := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}, Close: []string{"10.213.1.9"}}}
+	if err := tb.Rebuild(ctx, routed, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if len(tb.EarlyKeys()) != 0 {
+		t.Fatalf("a VIP that routes and closes the address kept the early entry: %v", tb.EarlyKeys())
+	}
+}

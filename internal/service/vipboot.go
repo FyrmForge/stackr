@@ -257,13 +257,13 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 		if err := r.Merge(ctx, all, drop, base); err != nil {
 			return err
 		}
-		o.dropRouted(n.ID, all)
+		o.dropRouted(n.ID, all, t)
 		return fmt.Errorf("vip: rebuild kept the old rules of %v: could not read them", failed)
 	}
 	if err := r.Rebuild(ctx, all, base); err != nil {
 		return err
 	}
-	o.dropRouted(n.ID, all)
+	o.dropRouted(n.ID, all, t)
 	return nil
 }
 
@@ -754,7 +754,15 @@ func (o *Orchestrator) reconcileEarly(ctx context.Context, a allower, node strin
 // rules (and Table.apply, which drops the early rule) take over, so the entry
 // is not re-applied each minute and its address is not cleared later under a
 // new owner. An address means something only on its own node.
-func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry) {
+func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry, tbl any) {
+	// The table decides (Table.apply keeps an early DROP its VIP does not
+	// close): an entry stays while the table still holds its address.
+	held := map[string]bool{}
+	if l, ok := tbl.(interface{ EarlyKeys() []string }); ok {
+		for _, ip := range l.EarlyKeys() {
+			held[ip] = true
+		}
+	}
 	routed := map[string]bool{}
 	for _, e := range all {
 		for _, ip := range e.Replicas {
@@ -764,7 +772,7 @@ func (o *Orchestrator) dropRouted(node string, all map[string]vip.Entry) {
 	o.earlyMu.Lock()
 	defer o.earlyMu.Unlock()
 	for key, ent := range o.earlyIPs {
-		if ent.node == node && routed[ent.ip] {
+		if ent.node == node && routed[ent.ip] && !held[ent.ip] {
 			delete(o.earlyIPs, key)
 		}
 	}
