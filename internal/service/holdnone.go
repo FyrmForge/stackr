@@ -93,14 +93,14 @@ func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string,
 	}
 	// As earlyLan: a grant read that fails closes the tile.
 	var lan []string
-	none := true
+	none := InternetNoneEnabled() // a read error closes the tile only while none is on
 	if g, gerr := o.hostgrant.Of(ctx, t.StackID); gerr != nil {
 		slog.Warn("vip: hold rules", "tile", t.Slug, "err", gerr)
 	} else {
 		lan = deploy.LanLines(g, t)
 		if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
 			slog.Warn("vip: hold rules", "tile", t.Slug, "err", err)
-			none = true
+			none = InternetNoneEnabled()
 		}
 	}
 	if !none {

@@ -549,14 +549,14 @@ func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, 
 	ip := d.Networks[e.Network]
 	// A read that fails closes: no lan lines, no internet.
 	var lan []string
-	none := true
+	none := InternetNoneEnabled() // a read error closes the tile only while none is on
 	if g, err := o.hostgrant.Of(ctx, t.StackID); err != nil {
 		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
 	} else {
 		lan = deploy.LanLines(g, t)
 		if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
 			slog.Warn("vip: early rules", "tile", t.Slug, "err", err)
-			none = true
+			none = InternetNoneEnabled()
 		}
 	}
 	var closed []string
