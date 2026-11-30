@@ -124,6 +124,9 @@ type Container struct {
 	Nets map[string]string `json:"-"`
 	// HostNetwork: the container runs in the host's network namespace.
 	HostNetwork bool `json:"-"`
+	// Published: the running container has a host port published (the list
+	// shows no bindings of a stopped one; Inspect does).
+	Published bool `json:"-"`
 }
 
 // Detail is the curated inspect: everything a health gate reads comes off

@@ -384,7 +384,7 @@ func TestVipBaseWorkerUsesItsOwnFacts(t *testing.T) {
 	w, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)
 	n.orch.factsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
-	b, err := n.orch.vipBase(ctx, w)
+	b, err := n.orch.vipBase(ctx, w, nil)
 	must(t, err)
 	if !slices.Equal(b.Resolvers, []string{"185.12.64.1"}) || len(b.Front) != 0 || b.ProxyIP != "" || b.WGPanelPort != 0 {
 		t.Fatalf("resolvers %v front %v proxy %q panel %d", b.Resolvers, b.Front, b.ProxyIP, b.WGPanelPort)
@@ -396,7 +396,7 @@ func TestVipBaseExpandsCloudflare(t *testing.T) {
 	t.Parallel()
 	r := newBootRig(t)
 	must(t, r.orch.SetSetting(context.Background(), "trusted_proxies", "192.168.1.100,cloudflare"))
-	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch))
+	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch), nil)
 	got := b.Front
 	if len(got) != 1+len(domain.CloudflareV4) || got[0] != "192.168.1.100" || !slices.Contains(got, "173.245.48.0/20") {
 		t.Fatalf("front = %v", got)
@@ -540,7 +540,7 @@ func TestVipBasePanelPort(t *testing.T) {
 	t.Parallel()
 	r := newBootRig(t)
 	r.orch.cfg.PanelPort = 9191
-	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch))
+	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch), nil)
 	if got := b.PanelPort; got != 9191 {
 		t.Fatalf("panel port %d", got)
 	}
@@ -739,14 +739,15 @@ func TestPortSourcesReachRules(t *testing.T) {
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 198.51.100.7/32 -j RETURN",
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
-		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -j DROP", // not listed any more: closed
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -j DROP",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rules lack %q:\n%s", want, s)
 		}
 	}
 	// b has no list: its ports stay open
-	if strings.Count(s, "-A STACKR-PUB ") != 4 || strings.Contains(s, "6000 -s ") {
+	if strings.Count(s, "-A STACKR-PUB ") != 6 {
 		t.Errorf("unexpected PUB rules:\n%s", s)
 	}
 
@@ -884,7 +885,7 @@ func TestPortRulesErrorKeepsRules(t *testing.T) {
 		t.Fatalf("rules were rewritten:\n%s", lastScript(r))
 	}
 	n := ctlNode(t, r.orch)
-	if _, err := r.orch.portRules(ctx, n); err == nil {
+	if _, err := r.orch.portRules(ctx, n, nil); err == nil {
 		t.Fatal("portRules hid the error")
 	}
 	if err := r.orch.filterBuildNode(docker.WithNode(ctx, n.ID)); err == nil {
@@ -1687,10 +1688,11 @@ func TestRemovingLastPortFlushesPortRules(t *testing.T) {
 	}
 }
 
-// A port the row no longer lists but a container of the tile still binds is
-// closed (every source dropped) until that container is gone, stopped or
-// not; a port the row still lists keeps its list; another container's port
-// is untouched.
+// A port a container binds that the row does not list follows the row's list
+// like a listed one while the row still has ports; with no port left in the
+// row it is closed until the container is gone. Another container's port is
+// untouched, and a row with no ports and no published container costs no
+// Inspect.
 func TestRemovedPortClosedWhileContainerBindsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1704,52 +1706,30 @@ func TestRemovedPortClosedWhileContainerBindsIt(t *testing.T) {
 	s := lastScript(r)
 	for _, want := range []string{
 		"--ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"--ctorigdstport 6432 -s 203.0.113.0/24 -j RETURN",
 		"--ctorigdstport 6432 -j DROP",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rules lack %q:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "6432 -s ") || strings.Contains(s, "ctorigdstport 80 ") {
-		t.Errorf("6432 has a source or 80 was touched:\n%s", s)
+	if strings.Contains(s, "ctorigdstport 80 ") {
+		t.Errorf("a non-stackr port was touched:\n%s", s)
 	}
 
-	// the row lists no port at all: the container's 5432 is closed too
+	// the row lists no port at all: the container's ports are closed
 	a := r.tiles["a"]
 	a.PublishedPorts, a.PublishedAllow = "", ""
 	must(t, r.st.Tiles.Update(ctx, a))
 	must(t, r.orch.rebuildVIPs(ctx))
 	s = lastScript(r)
-	if !strings.Contains(s, "--ctorigdstport 5432 -j DROP") || strings.Contains(s, "5432 -s ") {
-		t.Fatalf("5432 not closed:\n%s", s)
-	}
-
-	// stopped: still closed
-	d.Running = false
-	r.fake.Details["ra"] = d
-	for i := range r.fake.Containers {
-		if r.fake.Containers[i].ID == "ra" {
-			r.fake.Containers[i].State = "exited"
+	for _, p := range []string{"5432", "6432"} {
+		if !strings.Contains(s, "--ctorigdstport "+p+" -j DROP") || strings.Contains(s, p+" -s ") {
+			t.Fatalf("%s not closed:\n%s", p, s)
 		}
 	}
-	must(t, r.orch.rebuildVIPs(ctx))
-	if !strings.Contains(lastScript(r), "--ctorigdstport 5432 -j DROP") {
-		t.Fatalf("stopped container's port is open:\n%s", lastScript(r))
-	}
 
-	// a stopped container of a tile that still lists the port: normal rule
-	a.PublishedPorts, a.PublishedAllow = "5432:5432", "203.0.113.0/24"
-	must(t, r.st.Tiles.Update(ctx, a))
-	d.Ports = []string{"0.0.0.0:5432 -> 5432/tcp"}
-	r.fake.Details["ra"] = d
-	must(t, r.orch.rebuildVIPs(ctx))
-	if !strings.Contains(lastScript(r), "--ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN") {
-		t.Fatalf("listed port lost its list:\n%s", lastScript(r))
-	}
-
-	// removed again, then the container is removed: no rule at all
-	a.PublishedPorts, a.PublishedAllow = "", ""
-	must(t, r.st.Tiles.Update(ctx, a))
+	// the container is removed: no rule at all
 	kept := r.fake.Containers[:0]
 	for _, c := range r.fake.Containers {
 		if c.ID != "ra" {
@@ -1761,5 +1741,39 @@ func TestRemovedPortClosedWhileContainerBindsIt(t *testing.T) {
 	must(t, r.orch.rebuildVIPs(ctx))
 	if s := lastScript(r); strings.Contains(s, "ctorigdstport 5432") || strings.Contains(s, "-A STACKR-PUB ") {
 		t.Fatalf("rule outlived the container:\n%s", s)
+	}
+}
+
+// A port change parked for approval: the row says 7000, the old container
+// still serves 6000, the tile has no list: 6000 stays reachable.
+func TestParkedPortChangeKeepsOldPortOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "")
+	a := r.tiles["a"]
+	a.PublishedPorts = "7000:5432"
+	must(t, r.st.Tiles.Update(ctx, a))
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports = true, []string{"0.0.0.0:6000 -> 5432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if s := lastScript(r); strings.Contains(s, "ctorigdstport 6000") || strings.Contains(s, "ctorigdstport 7000") {
+		t.Fatalf("a port was restricted:\n%s", s)
+	}
+}
+
+// A stopped container still binding a port of a row that lists others keeps
+// the row's policy; with the row emptied, a stopped one is not read (the node
+// list shows no binding for it) and its rule is gone.
+func TestStoppedStrayPortFollowsRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports, d.Bound = false, nil, []string{"0.0.0.0:6432 -> 6432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "--ctorigdstport 6432 -s 203.0.113.0/24 -j RETURN") {
+		t.Fatalf("stray stopped port lost the row's list:\n%s", lastScript(r))
 	}
 }

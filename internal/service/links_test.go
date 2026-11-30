@@ -56,7 +56,7 @@ func TestCrossNodeLink(t *testing.T) {
 		t.Errorf("controller flows = %+v, want %+v", got, want)
 	}
 	want.Out = true
-	b, _ := n.orch.vipBase(ctx, w1)
+	b, _ := n.orch.vipBase(ctx, w1, nil)
 	if got := b.Flows; !slices.Contains(got, want) {
 		t.Errorf("w1 flows = %+v, want %+v", got, want)
 	}

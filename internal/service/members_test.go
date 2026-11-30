@@ -116,7 +116,7 @@ func TestStandbyPlumbing(t *testing.T) {
 	w1, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)
 	want.Out = true
-	b, _ := n.orch.vipBase(ctx, w1)
+	b, _ := n.orch.vipBase(ctx, w1, nil)
 	if got := b.Flows; !slices.Contains(got, want) {
 		t.Errorf("w1 flows = %+v, want %+v", got, want)
 	}

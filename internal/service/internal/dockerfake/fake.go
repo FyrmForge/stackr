@@ -260,6 +260,9 @@ func (f *Fake) List(ctx context.Context, labels map[string]string) ([]docker.Con
 			if d, ok := f.Details[c.ID]; c.Nets == nil && ok && d.Running && len(d.Networks) > 0 {
 				c.Nets = maps.Clone(d.Networks)
 			}
+			if d, ok := f.Details[c.ID]; ok && d.Running && len(d.Ports) > 0 {
+				c.Published = true
+			}
 			out = append(out, c)
 		}
 	}

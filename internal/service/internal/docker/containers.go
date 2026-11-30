@@ -296,6 +296,9 @@ func (d *Client) List(ctx context.Context, labels map[string]string) ([]Containe
 		if len(c.Names) > 0 {
 			row.Name = strings.TrimPrefix(c.Names[0], "/")
 		}
+		for _, p := range c.Ports {
+			row.Published = row.Published || p.PublicPort != 0
+		}
 		if c.NetworkSettings != nil {
 			for name, n := range c.NetworkSettings.Networks {
 				if n != nil && n.IPAddress != "" {

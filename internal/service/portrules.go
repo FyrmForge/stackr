@@ -25,12 +25,26 @@ func allowProblemKey(tileID string) string { return "alert.allow." + tileID }
 // portRules are the port source rules of the tiles placed on node n: one per
 // published host port of a tile with a list. A list that does not resolve, or
 // has no IPv4 source, closes the ports (drops every source) and opens a
-// problem on the tile. A port the row no longer lists but a container of the
-// tile still binds (a removal mid-redeploy, or parked for approval) is closed
-// whatever list it had, until that container is gone. Any read that fails is an error: a partial
+// problem on the tile. A port a container binds that the row does not list
+// (a change parked for approval still runs the old one) follows the row's
+// policy like a listed port; when the row lists no port at all (all removed,
+// the list cleared with them) it is closed until the container is gone. A tile
+// with no listed port is only read when the node list shows it publishing. Any read that fails is an error: a partial
 // set would drop restrictions, so the caller keeps the rules in place.
-func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortRule, error) {
+func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docker.Container) ([]vip.PortRule, error) {
 	ctx = docker.WithNode(ctx, n.ID)
+	if rows == nil { // the rebuild passes its own list: no second one
+		var err error
+		if rows, err = o.docker.List(ctx, nil); err != nil {
+			return nil, fmt.Errorf("port rules: list containers: %w", err)
+		}
+	}
+	published := map[string]bool{} // tiles with a running container publishing a host port
+	for _, c := range rows {
+		if c.Published {
+			published[c.Labels[tile.LabelTile]] = true
+		}
+	}
 	envs, err := o.store.Environments.ListByNode(ctx, n.ID)
 	if err != nil {
 		return nil, fmt.Errorf("port rules: list envs: %w", err)
@@ -43,18 +57,22 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortR
 		}
 		var snap *params.Snapshot // read once per env, when a list needs it
 		for _, t := range ts {
+			if len(tile.Lines(t.PublishedPorts)) == 0 && !published[t.ID] {
+				continue // nothing listed, nothing published: no Inspect
+			}
 			listed, stray, err := o.boundPorts(ctx, t)
 			if err != nil {
 				return nil, fmt.Errorf("port rules: %s: %w", t.Slug, err)
 			}
-			// a port the row dropped but a container still binds: closed until
-			// the container is gone, whatever list it had
-			for _, k := range stray {
-				out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Closed: true})
-			}
 			if len(listed) == 0 {
+				// every port was removed (and the list with it): what a
+				// container still binds is closed until it is gone
+				for _, k := range stray {
+					out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Closed: true})
+				}
 				continue
 			}
+			listed = append(listed, stray...) // a parked port change still runs the old port: same policy
 			lines := tile.Lines(t.PublishedAllow)
 			if len(lines) == 0 {
 				o.clearProblem(ctx, allowProblemKey(t.ID))

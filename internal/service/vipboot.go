@@ -216,7 +216,10 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 		todo = append(todo, paused{t, e})
 	}
 	// After the reconcile: the flows read the stored VIPs.
-	base, err := o.vipBase(ctx, n)
+	if rows == nil {
+		rows = []docker.Container{} // read, just empty: vipBase must not list again
+	}
+	base, err := o.vipBase(ctx, n, rows)
 	if err != nil {
 		return err // keep the rules in place: a partial set would loosen them
 	}
@@ -307,11 +310,13 @@ func (o *Orchestrator) rerouteVIPsAsync(ctx context.Context) {
 // the host, Caddy's docker0 address, the front proxy and the panel's listen
 // address. rebuildVIPs applies it with the VIPs in one restore, so the nat
 // rules are never applied from an empty table.
-func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) (vip.Base, error) {
+//
+// rows is the node's container list the rebuild already read; nil lists it.
+func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.Container) (vip.Base, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	rng := mesh.Supernet
-	ports, err := o.portRules(ctx, n)
+	ports, err := o.portRules(ctx, n, rows)
 	if err != nil {
 		return vip.Base{}, err
 	}
