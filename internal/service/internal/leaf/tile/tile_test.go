@@ -646,6 +646,9 @@ func TestSideEffects(t *testing.T) {
 		{tile.Cron, tile.Changed{"git_url": true}, []tile.Effect{tile.Redeploy}},
 		{tile.Function, tile.Changed{"trigger": true, "env": true}, nil},
 		{tile.Function, tile.Changed{"branch": true}, []tile.Effect{tile.Redeploy}},
+		{tile.Service, tile.Changed{"published_allow": true}, []tile.Effect{tile.Rules}},
+		{tile.Service, tile.Changed{"published_allow": true, "env": true}, []tile.Effect{tile.Rules, tile.Route, tile.Redeploy}},
+		{tile.Operated, tile.Changed{"published_allow": true, "limits": true}, []tile.Effect{tile.Rules, tile.Redeploy}},
 	} {
 		if e := tile.Effects(c.kind, c.c); !slices.Equal(e, c.want) {
 			t.Errorf("%s %v = %v, want %v", c.kind, c.c, e, c.want)
@@ -976,7 +979,7 @@ func TestValidateTrimsHealth(t *testing.T) {
 }
 
 // Port sources are rules, not a container setting: alone they rewrite the
-// node's rules; with anything else the tile redeploys as usual.
+// node's rules; with anything else the rules come first, then the usual redeploy.
 func TestPublishedAllowEffect(t *testing.T) {
 	old, cur := store.Tile{PublishedPorts: "80:80"}, store.Tile{PublishedPorts: "80:80", PublishedAllow: "10.0.0.1"}
 	c := tile.Diff(old, cur)
@@ -986,7 +989,7 @@ func TestPublishedAllowEffect(t *testing.T) {
 		}
 	}
 	c["port"] = true
-	if fx := tile.Effects(tile.Service, c); !slices.Contains(fx, tile.Redeploy) || slices.Contains(fx, tile.Rules) {
+	if fx := tile.Effects(tile.Service, c); !slices.Equal(fx, []tile.Effect{tile.Rules, tile.Route, tile.Redeploy}) {
 		t.Errorf("with a port change: %v", fx)
 	}
 }

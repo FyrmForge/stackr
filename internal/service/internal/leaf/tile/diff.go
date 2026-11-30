@@ -91,11 +91,12 @@ func Effects(kind string, c Changed) []Effect {
 			rest[k] = true
 		}
 	}
+	if rest["published_allow"] { // first, so a new port restriction lands before a redeploy
+		out = append(out, Rules)
+	}
 	switch {
-	case !rest.Any():
+	case !rest.Any(), len(rest) == 1 && rest["published_allow"]:
 		return out
-	case len(rest) == 1 && rest["published_allow"]:
-		return append(out, Rules)
 	case kind == Operated:
 		return append(out, Redeploy)
 	case rest.ProxyOnly():
