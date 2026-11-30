@@ -692,6 +692,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
 	orch.tiles.Ship = orch.shipRun
+	orch.tiles.Ledger = pauseLedger{st.Settings}
 	orch.creds = build("leaf/credential", func() *credential.Leaf { return credential.New(st.Credentials) })
 	orch.regs = build("leaf/registry", func() *registry.Leaf {
 		l := registry.New(st.RegistryImages, installspec.RegistrySocket(cfg.DataDir))

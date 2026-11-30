@@ -838,6 +838,36 @@ var frozen = struct {
 	m map[string]*hold
 }{m: map[string]*hold{}}
 
+// Ledger is where a pause stackr made is kept on disk, so a panel that dies
+// mid-backup can tell its own pause from one a person made. Keys are the node
+// and the container id. Nil Ledger = nothing is kept.
+type Ledger interface {
+	Mark(ctx context.Context, node, id string) error
+	Unmark(ctx context.Context, node, id string) error
+	Marked(ctx context.Context, node string) ([]string, error)
+}
+
+// mark records a pause before it is made; a failure means do not pause.
+func (l *Leaf) mark(ctx context.Context, id string) error {
+	if l.Ledger == nil {
+		return nil
+	}
+	n, _ := docker.NodeFrom(ctx)
+	return l.Ledger.Mark(ctx, n, id)
+}
+
+// unmark drops the record once the container is no longer paused by us. A
+// failure is only logged: boot finds the container not paused and drops it.
+func (l *Leaf) unmark(ctx context.Context, id string) {
+	if l.Ledger == nil {
+		return
+	}
+	n, _ := docker.NodeFrom(ctx)
+	if err := l.Ledger.Unmark(ctx, n, id); err != nil {
+		slog.Warn("pause record not removed", "container", id, "err", err)
+	}
+}
+
 func holdOf(id string) *hold {
 	frozen.Lock()
 	defer frozen.Unlock()
@@ -889,6 +919,7 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 						failed = append(failed, fmt.Errorf("unpausing %s: %w", id, err))
 					} else {
 						h.stuck, h.ours = false, false
+						l.unmark(uctx, id)
 					}
 					cancel()
 				}
@@ -903,14 +934,21 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			_ = thaw()
-			return nil, err
+			return nil, errors.Join(err, thaw())
 		}
 		// decided under the container's lock by the hold count, never by the
 		// state read before it: a thaw mid-Unpause has finished by now
 		h := holdOf(c.ID)
 		h.Lock()
 		if h.n == 0 { // a stuck one may be running again: always pause
+			// recorded first: a pause that cannot be recorded is not made
+			mctx, mcancel := bound()
+			merr := l.mark(mctx, c.ID)
+			mcancel()
+			if merr != nil {
+				h.Unlock()
+				return nil, errors.Join(fmt.Errorf("recording the pause of %s: %w", c.ID, merr), thaw())
+			}
 			pctx, cancel := bound()
 			err := l.docker.Pause(pctx, c.ID)
 			cancel()
@@ -919,6 +957,9 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 				h.ours, h.stuck = true, false
 			case strings.Contains(err.Error(), "already paused"):
 				h.ours, h.stuck = h.stuck, false // ours if our failed unpause left it, else someone else's
+				if !h.ours {
+					l.unmark(pctx, c.ID)
+				}
 			default:
 				// the daemon may have paused it anyway: undo, or stay stuck
 				uctx, ucancel := bound()
@@ -926,11 +967,11 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 					h.ours, h.stuck = true, true
 				} else {
 					h.ours, h.stuck = false, false
+					l.unmark(uctx, c.ID)
 				}
 				ucancel()
 				h.Unlock()
-				_ = thaw()
-				return nil, fmt.Errorf("pausing %s: %w", c.ID, err)
+				return nil, errors.Join(fmt.Errorf("pausing %s: %w", c.ID, err), thaw())
 			}
 		}
 		h.n++
@@ -940,25 +981,43 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 	return thaw, nil
 }
 
-// Unpause releases every paused replica on the node in ctx. Boot calls it
-// before any job runs: the pause table is in memory, so a pause a dead panel
-// left behind would otherwise be taken for someone else's and never lifted.
+// Unpause releases, on the node in ctx, the paused replicas this panel
+// recorded pausing: what a backup left behind when the panel died. A pause
+// with no record (a person's `docker pause`) stays. Records of containers
+// that are gone or no longer paused are dropped. Boot calls it before any job
+// runs; ctx is checked before each container, so nothing is released once the
+// boot moves on.
 func (l *Leaf) Unpause(ctx context.Context) error {
-	cs, err := l.docker.List(ctx, map[string]string{LabelRole: "replica"})
-	if err != nil {
+	if l.Ledger == nil {
+		return nil
+	}
+	node, _ := docker.NodeFrom(ctx)
+	ids, err := l.Ledger.Marked(ctx, node)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
-	var failed []error
+	cs, err := l.docker.List(ctx, map[string]string{LabelRole: "replica"})
+	if err != nil {
+		return err // the records stay for the next boot
+	}
+	paused := map[string]bool{}
 	for _, c := range cs {
-		if c.State != "paused" {
-			continue
+		if c.State == "paused" {
+			paused[c.ID] = true
 		}
+	}
+	var failed []error
+	for _, id := range ids {
 		if err := ctx.Err(); err != nil { // the boot moved on: a backup may hold a pause by now
 			return errors.Join(append(failed, err)...)
 		}
-		if err := l.docker.Unpause(ctx, c.ID); err != nil {
-			failed = append(failed, fmt.Errorf("unpausing %s: %w", c.ID, err))
+		if paused[id] {
+			if err := l.docker.Unpause(ctx, id); err != nil {
+				failed = append(failed, fmt.Errorf("unpausing %s: %w", id, err))
+				continue
+			}
 		}
+		l.unmark(ctx, id)
 	}
 	return errors.Join(failed...)
 }

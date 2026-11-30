@@ -47,6 +47,8 @@ type Leaf struct {
 	// Pin, when set, is the address a new pause container is pinned to on
 	// network ("" = Docker picks): a pinned VIP survives restarts and reboots.
 	Pin func(ctx context.Context, t store.Tile, network string) string
+	// Ledger, when set, keeps the pauses a backup makes across a restart.
+	Ledger Ledger
 }
 
 // atOf is at for tile t's replicas: where Reroute says they run (an operated
