@@ -483,7 +483,7 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 		defer o.earlyMu.Unlock()
 		// ... and so do the holds it made on networks it joined while running.
 		for k, ent := range o.earlyIPs {
-			if ent.net != "" && ent.node == node && (ent.id == id || ent.id == name) {
+			if ent.net != "" && ent.node == node && (ent.id == id || ent.id == name || ent.cid == id) {
 				keys = append(keys, k)
 			}
 		}
@@ -557,6 +557,7 @@ type earlyEnt struct {
 	node, id, tile, ip, all string
 	pre                     time.Time
 	net                     string // set for a hold of an address joined while running: the network
+	cid                     string // an ingress hold: the container's id, so the off path matches without an Inspect
 }
 
 // earlyKey keys earlyIPs by node as well as container: a container id is
@@ -585,7 +586,8 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 	snap := maps.Clone(o.earlyIPs)
 	o.earlyMu.Unlock()
 	for key, ent := range snap {
-		if ent.node != node || (!ent.pre.IsZero() && time.Since(ent.pre) < holdTTL) {
+		young := !ent.pre.IsZero() && time.Since(ent.pre) < holdTTL
+		if ent.node != node || (young && ent.net == "") {
 			continue // a hold lives until its container takes it over, or holdTTL
 		}
 		var lan, closed []string
@@ -593,6 +595,11 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 		gone := errors.Is(err, errs.ErrNotFound) || (err == nil && !d.Running)
 		if err != nil && !gone {
 			continue // unreadable now: keep, the next tick retries
+		}
+		// An ingress hold is for a container that exists: gone ends it at once;
+		// one still there may be mid-connect, so it gets ingressGrace, not holdTTL.
+		if young && !errors.Is(err, errs.ErrNotFound) && time.Since(ent.pre) < ingressGrace {
+			continue
 		}
 		if !gone {
 			t, err := o.store.Tiles.Get(ctx, ent.tile)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -1104,5 +1105,72 @@ func TestIngressHoldHasItsOwnEntry(t *testing.T) {
 	r.orch.sweepEarly(ctx, ctlNode(t, r.orch).ID)
 	if s := lastScript(r); strings.Contains(s, ing[0].IPv4+"/32") || !strings.Contains(s, own[0].IPv4+"/32") {
 		t.Fatalf("sweep:\n%s", s)
+	}
+}
+
+// The container is removed before the off path runs (Inspect fails): the
+// ingress hold, found by the container id it recorded, still goes.
+func TestIngressHoldReleasedWhenContainerAlreadyGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"ing": {"", "10.7.0.0/24"}}
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true}
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	ip := ing[0].IPv4
+	if !strings.Contains(lastScript(r), ip+"/32 -j DROP") {
+		t.Fatalf("no drop:\n%s", lastScript(r))
+	}
+	delete(r.fake.Details, "api-1")
+	delete(r.fake.Details, "c1") // removed: Inspect fails
+	must(t, r.orch.earlyLan(ctx, a, "c1", false))
+	if len(r.orch.earlyIPs) != 0 || strings.Contains(lastScript(r), ip+"/32") {
+		t.Fatalf("off left the ingress hold %+v:\n%s", r.orch.earlyIPs, lastScript(r))
+	}
+}
+
+// An ingress hold is for a container that exists: the sweep releases it at
+// once when the container is gone, and gives one that is still there (mid
+// connect) ingressGrace; a create-time hold keeps its holdTTL.
+func TestSweepIngressHold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "ing": {"", "10.7.0.0/24"}}
+	node := ctlNode(t, r.orch).ID
+	own, err := r.orch.holdNone(ctx, a, "api-0", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	// existing container, address not on it yet: kept inside the grace
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true, Networks: map[string]string{}}
+	mid, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	// container gone (docker says not found): released now
+	r.fake.Err = map[string]error{"Inspect(api-2)": errs.ErrNotFound}
+	gone, err := r.orch.holdIngress(ctx, a, "api-2", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	r.orch.sweepEarly(ctx, node)
+	s := lastScript(r)
+	if strings.Contains(s, gone[0].IPv4+"/32") {
+		t.Fatalf("a gone container's ingress hold waited:\n%s", s)
+	}
+	if !strings.Contains(s, mid[0].IPv4+"/32 -j DROP") || !strings.Contains(s, own[0].IPv4+"/32 -j DROP") {
+		t.Fatalf("a mid-connect or create-time hold was released:\n%s", s)
+	}
+	// past the grace the missing address releases it; the create-time hold stays
+	k := earlyKey(node, "api-1@ing")
+	e := r.orch.earlyIPs[k]
+	e.pre = e.pre.Add(-2 * ingressGrace)
+	r.orch.earlyIPs[k] = e
+	r.orch.sweepEarly(ctx, node)
+	s = lastScript(r)
+	if strings.Contains(s, mid[0].IPv4+"/32") || !strings.Contains(s, own[0].IPv4+"/32 -j DROP") {
+		t.Fatalf("after the grace:\n%s", s)
 	}
 }

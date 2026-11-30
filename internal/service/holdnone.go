@@ -21,6 +21,11 @@ import (
 // deploy creates every replica first and starts them one by one.
 const holdTTL = 10 * time.Minute
 
+// ingressGrace is how long an ingress hold (made for a container that exists)
+// is left alone while its container is still there: the address is not on the
+// container until docker.Connect returns. A container that is gone ends it at once.
+const ingressGrace = 30 * time.Second
+
 type allower interface {
 	Allow(context.Context, string, []string, []string) error
 }
@@ -142,7 +147,13 @@ func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string,
 	if err := a.Allow(ctx, env, lan, closed); err != nil {
 		return nil, err
 	}
-	o.earlyIPs[holdKey(node, name, net)] = earlyEnt{node: node, id: name, tile: t.ID, ip: env, all: strings.Join(closed, ","), pre: time.Now(), net: net}
+	ent := earlyEnt{node: node, id: name, tile: t.ID, ip: env, all: strings.Join(closed, ","), pre: time.Now(), net: net}
+	if net != "" { // the container exists: its id lets the off path match without an Inspect
+		if d, err := o.docker.Inspect(ctx, name); err == nil {
+			ent.cid = d.ID
+		}
+	}
+	o.earlyIPs[holdKey(node, name, net)] = ent
 	return out, nil
 }
 

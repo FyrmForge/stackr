@@ -814,7 +814,15 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 		return err
 	}
 	// A gated replica not yet routed still holds early lan rules.
-	_ = l.early(context.WithoutCancel(ctx), store.Tile{ID: tileID}, c.ID, false)
+	// The tile is read for its env: Early finds the node and rules by it.
+	if tileID == "" {
+		tileID = c.Labels[LabelTile]
+	}
+	et := store.Tile{ID: tileID}
+	if t, err := l.tiles.Get(ctx, tileID); err == nil {
+		et = t
+	}
+	_ = l.early(context.WithoutCancel(ctx), et, c.ID, false)
 	return l.docker.StopRemove(ctx, c.ID)
 }
 

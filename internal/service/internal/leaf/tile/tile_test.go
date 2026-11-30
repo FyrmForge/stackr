@@ -801,11 +801,13 @@ func TestRouteAndTeardown(t *testing.T) {
 func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	l, fake, _, base := setup(t)
 	var on, off []string
-	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
+	var offEnv string
+	l.Early = func(_ context.Context, t store.Tile, id string, v bool) error {
 		if v {
 			on = append(on, id)
 		} else {
 			off = append(off, id)
+			offEnv = t.EnvironmentID
 		}
 		return nil
 	}
@@ -823,6 +825,9 @@ func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	must(t, l.Remove(ctx, tl.ID, "ok"))
 	if !slices.Equal(off, []string{"bad", "ok"}) {
 		t.Fatalf("remove: off %v", off)
+	}
+	if offEnv == "" || offEnv != tl.EnvironmentID {
+		t.Fatalf("remove told Early off without the tile's env: %q", offEnv)
 	}
 }
 
