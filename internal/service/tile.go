@@ -463,7 +463,8 @@ func (o *Orchestrator) deployNoted(ctx context.Context, id, note string) (Job, e
 	if err := o.gateTile(ctx, id, true); err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note}, id)
+	_, cascade := ctx.Value(cascadeKey{}).(bool)
+	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade}, id)
 }
 
 // RebuildTile queues a build of the commit the env runs, without the build
@@ -727,6 +728,9 @@ type Redeploy struct {
 // Path is stack/env/tile, unambiguous across stacks.
 func (r Redeploy) Path() string { return r.Stack + "/" + r.Env + "/" + r.Tile }
 
+// cascadeKey marks a ctx whose deploys are side effects of another change.
+type cascadeKey struct{}
+
 // redeployRunning: a param or settings change reaches every running tile
 // it may touch, on the image its env's release pins (B34).
 func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
@@ -736,6 +740,7 @@ func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
 
 // redeploy is redeployRunning that names what it queued.
 func (o *Orchestrator) redeploy(ctx context.Context, ts []Tile) ([]Redeploy, error) {
+	ctx = context.WithValue(ctx, cascadeKey{}, true)
 	out := []Redeploy{}
 	for _, t := range ts {
 		j, err := o.redeployIfRunning(ctx, t)

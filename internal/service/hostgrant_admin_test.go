@@ -82,3 +82,27 @@ func TestParkOnApprovalGrantsFirewallKinds(t *testing.T) {
 		t.Fatalf("lines = %v", g.Lines)
 	}
 }
+
+// A cascade deploy (a side effect of an admin's setting) leaves internet:open
+// and direct: asks pending; other asks of it are still approved.
+func TestParkOnApprovalCascadeLeavesWideningsPending(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	cascade := `{"tile_id":"t","cascade":true}`
+	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon direct:ops.acme.dev/x, mon internet:open"}
+	r := &jobs.Run{Job: store.Job{ActorID: "adm", Payload: cascade}}
+	if err := w.orch.parkOnApproval(ctx, r, n); err == nil || !strings.Contains(err.Error(), "waiting:") {
+		t.Fatalf("a cascade approved a widening: %v", err)
+	}
+	if g, err := w.orch.HostGrant(ctx, w.stack); err != nil || len(g.Lines) != 0 {
+		t.Fatalf("lines = %v %v", g.Lines, err)
+	}
+	r = &jobs.Run{Job: store.Job{ActorID: "adm", Payload: cascade}}
+	n.What = "elevated access: mon published:8080:80"
+	if err := w.orch.parkOnApproval(ctx, r, n); err == nil || !strings.Contains(err.Error(), "approved by you") {
+		t.Fatalf("a cascade must still approve the rest: %v", err)
+	}
+}

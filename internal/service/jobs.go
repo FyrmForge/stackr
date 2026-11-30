@@ -83,6 +83,9 @@ type tileJob struct {
 	Note string `json:"note,omitempty"`
 	// Rebuild: build the pinned commit again without the build cache first.
 	Rebuild bool `json:"rebuild,omitempty"`
+	// Cascade: a side effect of another change (a server setting, a param),
+	// not a deploy the actor asked for: it never auto-grants a widening.
+	Cascade bool `json:"cascade,omitempty"`
 }
 
 type promoteJob struct {

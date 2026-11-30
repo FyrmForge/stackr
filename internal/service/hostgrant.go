@@ -63,7 +63,16 @@ func withApproval(payload string, n *errs.NeedsApproval) string {
 func (o *Orchestrator) parkOnApproval(ctx context.Context, r *jobs.Run, err error) error {
 	if n, ok := errs.IsNeedsApproval(err); ok {
 		r.Job.Payload = withApproval(r.Job.Payload, &n)
-		if ask, ok := hostgrant.Parse(n.What); ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
+		ask, ok := hostgrant.Parse(n.What)
+		if ok && strings.Contains(r.Job.Payload, `"cascade":true`) {
+			// A cascade (an admin's server setting redeploying every org) never
+			// approves a widening the admin did not look at: the ask stays pending.
+			ok = !slices.ContainsFunc(ask.Lines, func(l string) bool {
+				_, p := hostgrant.Split(l)
+				return p == hostgrant.InternetOpen || strings.HasPrefix(p, hostgrant.Direct)
+			})
+		}
+		if ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
 			if gerr := o.grantLines(ctx, n.Stack, r.Job.ActorID, ask); gerr != nil {
 				slog.Error("auto-approve host access", "stack", n.Stack, "error", gerr.Error())
 			} else {
