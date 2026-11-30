@@ -176,7 +176,12 @@ func replica(t store.Tile, spec docker.ContainerSpec) docker.ContainerSpec {
 // gated waits for the replica to pass the health gate; one that does not is
 // removed, its last output copied into log first.
 func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer) error {
-	l.earlyWarn(ctx, t, id, true)
+	if err := l.early(ctx, t, id, true); err != nil {
+		// Its rules are not in place: it must not run. Stop it; the entry
+		// goes only if the removal worked.
+		l.stopThenRelease(ctx, t, id)
+		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
 	if err := l.gate(ctx, id, time.Duration(t.HealthExecStartPeriodS)*time.Second); err != nil {
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
@@ -264,8 +269,10 @@ func (l *Leaf) RunOnce(
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
-	l.earlyWarn(ctx, t, id, true)
 	defer l.stopThenRelease(ctx, t, id) // the container goes first, then its early entry
+	if err := l.early(ctx, t, id, true); err != nil {
+		return -1, docker.Usage{}, fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err
@@ -715,8 +722,10 @@ func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
 	// the container's addresses, which exist only once it runs. If it cannot
 	// be declared the container goes down again.
 	if err := l.early(ctx, t, id, true); err != nil {
-		_ = l.docker.Stop(context.WithoutCancel(ctx), id)
-		if d, ierr := l.docker.Inspect(context.WithoutCancel(ctx), id); ierr == nil {
+		// The hold goes only once the container is down: it may still run.
+		if serr := l.docker.Stop(context.WithoutCancel(ctx), id); serr != nil {
+			slog.Warn("tile: container not stopped, its hold stays until the sweep", "tile", t.Slug, "container", id, "err", serr)
+		} else if d, ierr := l.docker.Inspect(context.WithoutCancel(ctx), id); ierr == nil {
 			l.unhold(ctx, t, d.Name)
 		}
 		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)

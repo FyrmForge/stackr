@@ -1601,3 +1601,27 @@ func TestHostNetworkRowWithoutGrantStaysCut(t *testing.T) {
 		t.Fatalf("a granted host network is still cut:\n%s", lastScript(r))
 	}
 }
+
+// A container with a hold that has no address on its network (it exits at
+// once) keeps the hold and the start fails: Docker's restart policy could
+// bring it back on the pinned address.
+func TestEarlyLanKeepsHoldOfAddresslessContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if _, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}}); err != nil {
+		t.Fatal(err)
+	}
+	r.fake.Details["c1"] = docker.Detail{ID: "c1", Name: "api-1", Networks: map[string]string{}}
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err == nil {
+		t.Fatal("an addressless container's start went on")
+	}
+	if len(r.orch.earlyIPs) != 1 || len(r.table.EarlyKeys()) != 1 {
+		t.Fatalf("the hold was released: %+v %v", r.orch.earlyIPs, r.table.EarlyKeys())
+	}
+}

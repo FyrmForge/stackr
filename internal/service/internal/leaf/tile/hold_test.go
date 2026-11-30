@@ -272,3 +272,43 @@ func TestEarlyKeptWhenStopRemoveFails(t *testing.T) {
 		t.Fatalf("early off with the container still there: %v", off)
 	}
 }
+
+// A failed early(on) is fatal: the replica at its gate and a run container
+// are stopped and the call fails, as StartContainer does.
+func TestEarlyOnFailureIsFatal(t *testing.T) {
+	l, fake, _, base := setup(t)
+	l.Early = func(_ context.Context, _ store.Tile, _ string, v bool) error {
+		if v {
+			return errors.New("no rules")
+		}
+		return nil
+	}
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy"}}
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	if _, err := l.Start(ctx, tl, docker.ContainerSpec{Name: "api-1"}, io.Discard); err == nil || !called(fake, "StopRemove") {
+		t.Fatalf("the gate went on without its rules: %v", err)
+	}
+	if _, _, err := l.RunOnce(ctx, tl, docker.ContainerSpec{Name: "run"}, "run1", io.Discard); err == nil {
+		t.Fatal("a run went on without its rules")
+	}
+}
+
+// A container that could not be stopped keeps its hold.
+func TestStartContainerKeepsHoldWhenStopFails(t *testing.T) {
+	l, fake, _, base := setup(t)
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	fake.Containers = []docker.Container{{ID: "c1", Labels: map[string]string{tile.LabelTile: tl.ID}}}
+	var unheld int
+	l.Unhold = func(context.Context, store.Tile, string) { unheld++ }
+	l.Early = func(context.Context, store.Tile, string, bool) error { return errors.New("no rules") }
+	fake.Err = map[string]error{"Stop": errors.New("daemon busy")}
+	if err := l.StartContainer(ctx, tl.ID, "c1"); err == nil {
+		t.Fatal("start went on")
+	}
+	if unheld != 0 {
+		t.Fatalf("hold released with the container possibly running: %d", unheld)
+	}
+}

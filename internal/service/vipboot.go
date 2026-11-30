@@ -537,7 +537,13 @@ func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, 
 		delete(o.earlyIPs, earlyKey(node, d.Name))
 	}
 	if d.Networks[e.Network] == "" {
-		o.releaseHold(ctx, a, hold, held)
+		if held {
+			// Not running (it exits at once): Docker's restart policy may start
+			// it again on the pinned address. The hold stays, the sweep frees
+			// it once the container is gone.
+			o.earlyIPs[earlyKey(node, d.Name)] = hold
+			return fmt.Errorf("%w: %s has no address on its network yet", errs.ErrBusy, t.Slug)
+		}
 		return nil
 	}
 	ip := d.Networks[e.Network]
