@@ -18,7 +18,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -380,13 +379,13 @@ func TestResolversReadsBothResolvConfs(t *testing.T) {
 // Caddy, front proxy or panel port (a remote box has no 192.168.1.100).
 func TestVipBaseWorkerUsesItsOwnFacts(t *testing.T) {
 	ctx := context.Background()
-	r := newBootRig(t)
-	must(t, r.orch.SetSetting(ctx, "trusted_proxies", "192.168.1.100"))
-	w := store.Node{ID: "w-vipbase", Name: "w1", Slug: "w1", Role: node.Worker, Tags: "[]",
-		RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2", Status: node.StatusOnline, CreatedAt: time.Now()}
-	must(t, r.orch.store.Nodes.Create(ctx, w))
-	r.orch.factsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
-	b, _ := r.orch.vipBase(ctx, w)
+	n := newTwoNodes(t)
+	must(t, n.orch.SetSetting(ctx, "trusted_proxies", "192.168.1.100"))
+	w, err := n.st.Nodes.Get(ctx, "w1")
+	must(t, err)
+	n.orch.factsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
+	b, err := n.orch.vipBase(ctx, w)
+	must(t, err)
 	if !slices.Equal(b.Resolvers, []string{"185.12.64.1"}) || len(b.Front) != 0 || b.ProxyIP != "" || b.WGPanelPort != 0 {
 		t.Fatalf("resolvers %v front %v proxy %q panel %d", b.Resolvers, b.Front, b.ProxyIP, b.WGPanelPort)
 	}
