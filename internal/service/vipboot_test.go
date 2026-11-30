@@ -384,8 +384,7 @@ func TestVipBaseWorkerUsesItsOwnFacts(t *testing.T) {
 	w := store.Node{ID: "w-vipbase", Name: "w1", Slug: "w1", Role: node.Worker, Tags: "[]",
 		RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2", Status: node.StatusOnline, CreatedAt: time.Now()}
 	must(t, r.orch.store.Nodes.Create(ctx, w))
-	clusterFactsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
-	t.Cleanup(func() { clusterFactsCache.Delete(w.ID) })
+	r.orch.factsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
 	b, _ := r.orch.vipBase(ctx, w)
 	if !slices.Equal(b.Resolvers, []string{"185.12.64.1"}) || len(b.Front) != 0 || b.ProxyIP != "" || b.WGPanelPort != 0 {
 		t.Fatalf("resolvers %v front %v proxy %q panel %d", b.Resolvers, b.Front, b.ProxyIP, b.WGPanelPort)

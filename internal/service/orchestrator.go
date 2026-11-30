@@ -296,6 +296,7 @@ type Orchestrator struct {
 	dh          *diskHost     // the helper runner, the default disk.Host
 	diskSize    diskSizes     // the usage cache (diskfacts.go)
 	ctlFacts    ctlFactsCache // the controller's built facts (nodelive.go)
+	factsCache  sync.Map      // node id -> cachedFacts, a worker's last facts answer (cluster.go)
 	// diskNodeOf finds a node's worker for a registry push; tests swap it.
 	diskNodeOf func(store.Node) (MeshNode, bool)
 	domains    *domain.Leaf

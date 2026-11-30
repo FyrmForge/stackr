@@ -472,6 +472,19 @@ func TestClusterStatusFlagsDownNodes(t *testing.T) {
 	}
 }
 
+// Another panel in the process that heard from its own "w1" must not make
+// this one's silent w1 look online.
+func TestClusterStatusIgnoresAnotherPanelsFacts(t *testing.T) {
+	t.Parallel()
+	other, n := newTwoNodes(t), newTwoNodes(t)
+	other.orch.factsCache.Store("w1", cachedFacts{f: worker.Facts{}, at: time.Now()})
+	c, err := n.orch.ClusterStatus(context.Background())
+	must(t, err)
+	if len(c.Problems) != 1 || c.Links[0].State != "down" {
+		t.Fatalf("status = %+v", c)
+	}
+}
+
 // An offline worker that answers its liveness port lists as tunnel-down.
 func TestListNodesTunnelDown(t *testing.T) {
 	// not parallel: swaps orch.cluster under the orchestrator's own background chores

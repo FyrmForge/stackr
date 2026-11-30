@@ -789,10 +789,6 @@ type cachedFacts struct {
 	at  time.Time
 }
 
-// ponytail: process-wide, keyed by node id (uuids); per-orchestrator when
-// two panels share a process.
-var clusterFactsCache sync.Map
-
 const clusterFactsTTL = 15 * time.Second
 
 // clusterFacts reads a node's facts: the controller's own interfaces, a
@@ -801,13 +797,13 @@ func (o *Orchestrator) clusterFacts(ctx context.Context, n store.Node) (*worker.
 	if n.Role == node.Controller {
 		return o.controllerFacts(ctx, n), true, 0
 	}
-	if v, ok := clusterFactsCache.Load(n.ID); ok {
+	if v, ok := o.factsCache.Load(n.ID); ok {
 		if c := v.(cachedFacts); time.Since(c.at) < clusterFactsTTL {
 			return &c.f, true, c.rtt
 		}
 	}
 	stale := func() (*worker.Facts, bool, time.Duration) {
-		if v, ok := clusterFactsCache.Load(n.ID); ok {
+		if v, ok := o.factsCache.Load(n.ID); ok {
 			c := v.(cachedFacts)
 			return &c.f, false, 0
 		}
@@ -830,7 +826,7 @@ func (o *Orchestrator) clusterFacts(ctx context.Context, n store.Node) (*worker.
 		return stale()
 	}
 	c := cachedFacts{f: f, rtt: time.Since(t0), at: time.Now()}
-	clusterFactsCache.Store(n.ID, c)
+	o.factsCache.Store(n.ID, c)
 	return &c.f, true, c.rtt
 }
 
