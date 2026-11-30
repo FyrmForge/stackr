@@ -35,7 +35,7 @@ func saveState(t *testing.T, chains string) string {
 	return filepath.Join(dir, worker.StateFile)
 }
 
-const savedChains = "*nat\n:STACKR-VIP - [0:0]\nCOMMIT\n*filter\n:STACKR-FWD - [0:0]\n:STACKR-PUB - [0:0]\n-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 80 -j DROP\nCOMMIT\n"
+const savedChains = "*nat\n:STACKR-VIP - [0:0]\nCOMMIT\n*filter\n:STACKR-FWD - [0:0]\n:STACKR-IN - [0:0]\n:STACKR-PUB - [0:0]\n-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 80 -j DROP\nCOMMIT\n"
 
 func TestFirewallBootRestoresSaved(t *testing.T) {
 	var calls []call
@@ -52,7 +52,8 @@ func TestFirewallBootRestoresSaved(t *testing.T) {
 		"iptables-restore -w 5 --test --noflush",
 		"iptables-restore -w 5 --noflush", // the fallback, first
 		"iptables -w 5 -N DOCKER-USER", "iptables -w 5 -C DOCKER-USER -j STACKR-FWD", "iptables -w 5 -I DOCKER-USER 1 -j STACKR-FWD",
-		"iptables-restore -w 5 --noflush", // the saved rules over it
+		"iptables-restore -w 5 --noflush",                                              // the saved rules over it
+		"iptables -w 5 -C INPUT -j STACKR-IN", "iptables -w 5 -I INPUT 1 -j STACKR-IN", // declared by them
 	}
 	if strings.Join(cmds, "|") != strings.Join(want, "|") {
 		t.Fatalf("commands = %q", cmds)
@@ -200,4 +201,18 @@ func TestWorkerStateFileFromUnit(t *testing.T) {
 		t.Fatalf("state dir = %v", got)
 	}
 	_ = os.Stdout
+}
+
+// INPUT is hooked only when the restored section declares STACKR-IN.
+func TestFirewallBootHooksInputOnlyWhenDeclared(t *testing.T) {
+	var calls []call
+	saved := strings.Replace(savedChains, ":STACKR-IN - [0:0]\n", "", 1)
+	if err := firewallBoot(context.Background(), saveState(t, saved), fakeRun(&calls, nil), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range calls {
+		if strings.Contains(c.cmd, "INPUT") {
+			t.Fatalf("hooked INPUT without a STACKR-IN chain: %q", c.cmd)
+		}
+	}
 }

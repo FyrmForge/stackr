@@ -99,7 +99,10 @@ func execRun(ctx context.Context, stdin, name string, args ...string) error {
 }
 
 // fwChain is the chain DOCKER-USER jumps into (vip.FwdChain).
-const fwChain = "STACKR-FWD"
+const (
+	fwChain = "STACKR-FWD"
+	inChain = "STACKR-IN" // vip.InChain, jumped to from INPUT
+)
 
 // bootScript is the saved filter table, "" when the state parses but holds
 // none (stackr applied no filter rules: nothing to restore), or the
@@ -150,6 +153,19 @@ func hookBoot(ctx context.Context, run runFn) error {
 	return run(ctx, "", "iptables", "-w", "5", "-I", "DOCKER-USER", "1", "-j", fwChain)
 }
 
+// hookIn puts the jump to STACKR-IN into INPUT, the rule the panel's first
+// rebuild would add (vip.Table.first: rule 1), but only for a restored
+// section that declares the chain: a jump to a missing chain would break INPUT.
+func hookIn(ctx context.Context, script string, run runFn) error {
+	if !strings.Contains(script, "\n:STACKR-IN ") {
+		return nil
+	}
+	if run(ctx, "", "iptables", "-w", "5", "-C", "INPUT", "-j", inChain) == nil {
+		return nil
+	}
+	return run(ctx, "", "iptables", "-w", "5", "-I", "INPUT", "1", "-j", inChain)
+}
+
 // applyBoot restores script and hooks STACKR-FWD into DOCKER-USER.
 func applyBoot(ctx context.Context, script string, run runFn) error {
 	if err := run(ctx, script, "iptables-restore", "-w", "5", "--noflush"); err != nil {
@@ -184,9 +200,12 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 		err := run(rctx, script, "iptables-restore", "-w", "5", "--noflush")
 		switch {
 		case err == nil && ferr == nil:
-			return nil
+			return hookIn(rctx, script, run)
 		case err == nil: // the saved rules are in: only the jump may be missing
-			return hookBoot(rctx, run)
+			if herr := hookBoot(rctx, run); herr != nil {
+				return herr
+			}
+			return hookIn(rctx, script, run)
 		case ferr == nil:
 			return err // the fallback holds
 		}
