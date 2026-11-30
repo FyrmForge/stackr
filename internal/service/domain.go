@@ -245,7 +245,11 @@ func (o *Orchestrator) checkLoosen(ctx context.Context, now, was DomainExtras) e
 	if now.Through != domain.ThroughDirect || was.Through == domain.ThroughDirect {
 		return nil
 	}
-	if v, _ := o.settings.Get(ctx, "sites_through"); v != domain.ThroughProxy {
+	v, err := o.settings.Get(ctx, "sites_through")
+	if err != nil {
+		return err // an unreadable policy is not "direct"
+	}
+	if v != domain.ThroughProxy {
 		return nil
 	}
 	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {

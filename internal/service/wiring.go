@@ -51,6 +51,16 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		v, _ := o.settings.Get(ctx, k)
 		return v
 	}
+	// An unreadable guard setting must not read as empty (no guards): the
+	// Syncer keeps the config it pushed last.
+	var trusted, through, custom string
+	for k, dst := range map[string]*string{"trusted_proxies": &trusted, "sites_through": &through, "proxy_custom": &custom} {
+		v, err := o.settings.Get(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("proxy config: reading %s: %w", k, err)
+		}
+		*dst = v
+	}
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -61,9 +71,9 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		IPv4Only:       !o.ipv6On(ctx),
 		PanelHost:      get("panel_domain"),
 		PanelUpstream:  o.cfg.PanelUpstream,
-		TrustedProxies: splitList(get("trusted_proxies")),
-		SitesThrough:   get("sites_through"),
-		Custom:         get("proxy_custom"),
+		TrustedProxies: splitList(trusted),
+		SitesThrough:   through,
+		Custom:         custom,
 	}
 	on := func(k string) bool { b, _ := strconv.ParseBool(get(k)); return b }
 	in.AccessLog = on("observe_enabled") && on("observe_logs_enabled")

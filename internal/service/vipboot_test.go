@@ -19,6 +19,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
@@ -1542,5 +1543,34 @@ func TestOwnNetsReadErrorKeepsRules(t *testing.T) {
 	}
 	if len(*r.scripts) != 0 {
 		t.Fatalf("rules were applied:\n%s", lastScript(r))
+	}
+}
+
+// failingSetting answers a read error for one key.
+type failingSetting struct {
+	store.SettingStore
+	key string
+}
+
+func (f failingSetting) Get(ctx context.Context, key string) (string, bool, error) {
+	if key == f.key {
+		return "", false, errors.New("db busy")
+	}
+	return f.SettingStore.Get(ctx, key)
+}
+
+// An unreadable sites_through must not read as "direct": no proxy config is
+// built, a loosening save is refused.
+func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBootRig(t)
+	r.orch.settings = settings.New(failingSetting{r.st.Settings, "sites_through"}, nil)
+	if _, err := r.orch.proxyConfigs(ctx); err == nil {
+		t.Error("proxyConfigs built a config without the proxy guards")
+	}
+	loose := DomainExtras{Through: domain.ThroughDirect}
+	if err := r.orch.checkLoosen(ctx, loose, DomainExtras{}); err == nil {
+		t.Error("checkLoosen let a site go direct on an unreadable policy")
 	}
 }

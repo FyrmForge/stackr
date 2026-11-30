@@ -169,7 +169,10 @@ func (f *Flow) Widen(ctx context.Context, st store.Stack, e store.Environment, t
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
-	through, _ := f.Settings.Get(ctx, "sites_through")
+	through, err := f.Settings.Get(ctx, "sites_through")
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
 	return WidenSet(t, DomainWants(ds), through, lv...), nil
 }
 

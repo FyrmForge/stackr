@@ -27,7 +27,8 @@ type DomainAccess struct {
 // Domains returns them). A row whose extras cannot be read is absent.
 func (o *Orchestrator) DomainAccessOf(ctx context.Context, envID string, ds []Domain) map[string]DomainAccess {
 	def := domain.ThroughDirect
-	if v, _ := o.settings.Get(ctx, "sites_through"); v == domain.ThroughProxy {
+	// An unreadable policy shows as the stricter one, never as direct.
+	if v, err := o.settings.Get(ctx, "sites_through"); err != nil || v == domain.ThroughProxy {
 		def = domain.ThroughProxy
 	}
 	locked := false
