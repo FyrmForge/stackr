@@ -1625,3 +1625,14 @@ func TestEarlyLanKeepsHoldOfAddresslessContainer(t *testing.T) {
 		t.Fatalf("the hold was released: %+v %v", r.orch.earlyIPs, r.table.EarlyKeys())
 	}
 }
+
+// A non-admin cannot set open under a server none, whatever the org says.
+func TestCheckLoosenInternetServerNoneOrgOpen(t *testing.T) {
+	t.Parallel()
+	r := newBootRig(t)
+	none, open := "none", "open"
+	lv := []settings.Settings{{Internet: &none}, {Internet: &open}}
+	if err := r.orch.checkLoosenInternet(WithActor(context.Background(), "", ""), lv); err == nil {
+		t.Fatal("an org open hid the server's none")
+	}
+}

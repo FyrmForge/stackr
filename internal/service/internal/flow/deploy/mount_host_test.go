@@ -219,3 +219,25 @@ func TestNoInternetHostNetworkNeedsGrant(t *testing.T) {
 		t.Error("a granted host network is still cut")
 	}
 }
+
+// An org rung saved open while the server was open does not exempt the org
+// from a server none set later.
+func TestInternetAskServerNoneBeatsOrgOpen(t *testing.T) {
+	tl := store.Tile{Slug: "web"}
+	for name, c := range map[string]struct {
+		lv        []settings.Settings
+		ask, none bool
+	}{
+		"server none, org open": {rungs("none", "open", "", ""), true, true},
+		"server open, org none": {rungs("open", "none", "", ""), false, true},
+		"server none, org none": {rungs("none", "none", "", ""), false, true},
+		"server open, org open": {rungs("open", "open", "", ""), false, false},
+	} {
+		if got := deploy.InternetAsk(tl, c.lv...); got != c.ask {
+			t.Errorf("%s: ask = %v, want %v", name, got, c.ask)
+		}
+		if got := deploy.NoInternet(tl, hostgrant.Set{}, c.lv...); got != c.none {
+			t.Errorf("%s: cut = %v, want %v", name, got, c.none)
+		}
+	}
+}

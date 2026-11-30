@@ -96,7 +96,16 @@ func InternetAsk(t store.Tile, levels ...settings.Settings) bool {
 	if settings.Resolve(levels...).InternetNone(t.Internet) {
 		return false
 	}
-	return settings.Resolve(levels[:min(2, len(levels))]...).InternetNone("")
+	return PolicyNone(levels...)
+}
+
+// PolicyNone is whether the server rung alone, or the server and org rungs
+// (levels[0], levels[1]), say none. The server rung is checked alone as well:
+// an org open saved while the server was open must not exempt the org from a
+// server none set later.
+func PolicyNone(levels ...settings.Settings) bool {
+	return settings.Resolve(levels[:min(1, len(levels))]...).InternetNone("") ||
+		settings.Resolve(levels[:min(2, len(levels))]...).InternetNone("")
 }
 
 // NoInternet is whether t is cut off: its effective value is none, or it asks

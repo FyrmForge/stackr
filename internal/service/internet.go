@@ -89,7 +89,7 @@ func (o *Orchestrator) InternetOpenLocked(ctx context.Context, t store.Tile) boo
 
 // checkLoosenInternet refuses a non-admin when the levels (server first) say none.
 func (o *Orchestrator) checkLoosenInternet(ctx context.Context, levels []settings.Settings) error {
-	if !settings.Resolve(levels...).InternetNone("") {
+	if !deploy.PolicyNone(levels...) {
 		return nil
 	}
 	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {
