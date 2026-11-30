@@ -144,7 +144,7 @@ func (l *Leaf) Launch(ctx context.Context, t store.Tile, id string, log io.Write
 		return err
 	}
 	if err := l.docker.Start(ctx, id); err != nil {
-		_ = l.early(context.WithoutCancel(ctx), t, id, false) // before the removal: it reads the name
+		l.earlyWarn(context.WithoutCancel(ctx), t, id, false) // before the removal: it reads the name
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
@@ -176,12 +176,12 @@ func replica(t store.Tile, spec docker.ContainerSpec) docker.ContainerSpec {
 // gated waits for the replica to pass the health gate; one that does not is
 // removed, its last output copied into log first.
 func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer) error {
-	_ = l.early(ctx, t, id, true)
+	l.earlyWarn(ctx, t, id, true)
 	if err := l.gate(ctx, id, time.Duration(t.HealthExecStartPeriodS)*time.Second); err != nil {
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
 		}
-		_ = l.early(context.WithoutCancel(ctx), t, id, false)
+		l.earlyWarn(context.WithoutCancel(ctx), t, id, false)
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
@@ -254,8 +254,8 @@ func (l *Leaf) RunOnce(
 		return -1, docker.Usage{}, err
 	}
 	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
-	_ = l.early(ctx, t, id, true)
-	defer func() { _ = l.early(context.WithoutCancel(ctx), t, id, false) }()
+	l.earlyWarn(ctx, t, id, true)
+	defer func() { l.earlyWarn(context.WithoutCancel(ctx), t, id, false) }()
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err
@@ -822,7 +822,7 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 	if t, err := l.tiles.Get(ctx, tileID); err == nil {
 		et = t
 	}
-	_ = l.early(context.WithoutCancel(ctx), et, c.ID, false)
+	l.earlyWarn(context.WithoutCancel(ctx), et, c.ID, false)
 	return l.docker.StopRemove(ctx, c.ID)
 }
 

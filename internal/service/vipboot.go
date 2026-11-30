@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -507,20 +508,20 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 		hold earlyEnt
 		held bool
 	)
+	// One lock from taking the hold out to writing the entry: the sweep's
+	// reconcile of untracked table entries must never see the gap between.
+	// The grants are read under it too: a revoke sweep that runs after this
+	// read waits for the lock and then sees the entry.
 	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
 	if hold, held = o.earlyIPs[earlyKey(node, d.Name)]; held {
 		delete(o.earlyIPs, earlyKey(node, d.Name))
 	}
-	o.earlyMu.Unlock()
 	if d.Networks[e.Network] == "" {
 		o.releaseHold(ctx, a, hold, held)
 		return nil
 	}
 	ip := d.Networks[e.Network]
-	// The grants are read under the lock: a revoke sweep that runs after this
-	// read waits for the lock and then sees the entry.
-	o.earlyMu.Lock()
-	defer o.earlyMu.Unlock()
 	// A read that fails closes: no lan lines, no internet.
 	var lan []string
 	none := true
@@ -541,6 +542,9 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 		o.releaseHold(ctx, a, hold, held)
 		return nil
 	}
+	if held && hold.ip != ip { // the held address is not the container's: its table entry would be orphaned
+		o.releaseHold(ctx, a, hold, held)
+	}
 	o.earlyIPs[key] = earlyEnt{node: node, id: id, tile: t.ID, ip: ip}
 	if err := a.Allow(ctx, ip, lan, closed); err != nil {
 		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
@@ -558,6 +562,12 @@ type earlyEnt struct {
 	pre                     time.Time
 	net                     string // set for a hold of an address joined while running: the network
 	cid                     string // an ingress hold: the container's id, so the off path matches without an Inspect
+}
+
+// noContainer is an Inspect answer for a container that does not exist: the
+// daemon's own not-found (docker.ErrNotFound), or a store-style one.
+func noContainer(err error) bool {
+	return errors.Is(err, docker.ErrNotFound) || errors.Is(err, errs.ErrNotFound)
 }
 
 // earlyKey keys earlyIPs by node as well as container: a container id is
@@ -592,13 +602,13 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 		}
 		var lan, closed []string
 		d, err := o.docker.Inspect(ctx, ent.id)
-		gone := errors.Is(err, errs.ErrNotFound) || (err == nil && !d.Running)
+		gone := noContainer(err) || (err == nil && !d.Running)
 		if err != nil && !gone {
 			continue // unreadable now: keep, the next tick retries
 		}
 		// An ingress hold is for a container that exists: gone ends it at once;
 		// one still there may be mid-connect, so it gets ingressGrace, not holdTTL.
-		if young && !errors.Is(err, errs.ErrNotFound) && time.Since(ent.pre) < ingressGrace {
+		if young && !noContainer(err) && time.Since(ent.pre) < ingressGrace {
 			continue
 		}
 		if !gone {
@@ -641,6 +651,42 @@ func (o *Orchestrator) sweepEarly(ctx context.Context, node string) {
 			}
 		}
 		o.earlyMu.Unlock()
+	}
+	o.reconcileEarly(ctx, a, node)
+}
+
+// reconcileEarly clears the table's early entries no earlyIPs entry of this
+// node accounts for. Every table entry is made by an Allow next to an earlyIPs
+// write under earlyMu (keyed by ent.ip; ent.all names the other addresses a
+// hold closes), so under earlyMu the two agree and a difference is an orphan
+// (a DROP nothing would ever release). The table itself drops routed ips.
+// A panel start has both empty and the boot rebuild replaces every rule, so
+// there is nothing to reopen: a running replica's DROP comes from its VIP's
+// Close list (a run container's only from Table.early, which a panel restart
+// loses anyway).
+func (o *Orchestrator) reconcileEarly(ctx context.Context, a allower, node string) {
+	l, ok := a.(interface{ EarlyKeys() []string })
+	if !ok {
+		return // a test stub
+	}
+	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
+	tracked := map[string]bool{}
+	for _, ent := range o.earlyIPs {
+		if ent.node == node {
+			tracked[ent.ip] = true
+			for _, ip := range strings.Split(ent.all, ",") {
+				tracked[ip] = true
+			}
+		}
+	}
+	for _, ip := range l.EarlyKeys() {
+		if !tracked[ip] {
+			slog.Warn("vip: early rule with no owner cleared", "ip", ip)
+			if err := a.Allow(ctx, ip, nil, nil); err != nil {
+				slog.Warn("vip: early rule clear", "ip", ip, "err", err)
+			}
+		}
 	}
 }
 

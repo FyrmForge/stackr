@@ -1229,3 +1229,129 @@ func TestSweepReleasesIngressHoldOfRemovedContainer(t *testing.T) {
 		t.Fatalf("hold outlived the container %+v:\n%s", r.orch.earlyIPs, lastScript(r))
 	}
 }
+
+// A running none tile is deleted: Teardown removes its containers with no off
+// call, so the ingress hold stays until the sweep, which asks Docker for the
+// container and gets the daemon's own not-found (docker.ErrNotFound, not
+// errs.ErrNotFound). That answer must count as gone (the DROP stayed 30+
+// minutes on the cluster).
+func TestSweepReleasesIngressHoldOfDeletedRunningTile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"ing": {"", "10.7.0.0/24"}}
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true}
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	ip := ing[0].IPv4
+	must(t, r.orch.rebuildVIPs(ctx))
+	// the delete: containers and row go, no earlyLan(off)
+	must(t, r.st.Tiles.Delete(ctx, a.ID))
+	delete(r.fake.Details, "api-1")
+	r.fake.Containers = slices.DeleteFunc(r.fake.Containers, func(c docker.Container) bool { return c.Labels[tile.LabelTile] == a.ID })
+	r.fake.Err["Inspect(api-1)"] = docker.ErrNotFound
+	must(t, r.orch.rebuildVIPs(ctx))
+	if len(r.orch.earlyIPs) != 0 || strings.Contains(lastScript(r), ip+"/32") {
+		t.Fatalf("hold outlived the deleted tile %+v:\n%s", r.orch.earlyIPs, lastScript(r))
+	}
+}
+
+// The sweep clears a table entry no earlyIPs entry accounts for, and keeps
+// every tracked one: a create-time hold (young and old), an ingress hold, a
+// by-id entry, and every address of a multi-address entry.
+func TestSweepReconcilesUntrackedEarlyEntries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "ing": {"", "10.7.0.0/24"}}
+	node := ctlNode(t, r.orch).ID
+	young, err := r.orch.holdNone(ctx, a, "api-0", []docker.NetAttach{{Name: "n"}, {Name: "ing"}})
+	must(t, err)
+	old, err := r.orch.holdNone(ctx, a, "api-3", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	k := earlyKey(node, "api-3")
+	e := r.orch.earlyIPs[k]
+	e.pre = e.pre.Add(-2 * holdTTL)
+	r.orch.earlyIPs[k] = e
+	r.fake.Details["api-3"] = docker.Detail{ID: "c3", Name: "api-3", Running: true, Networks: map[string]string{"n": old[0].IPv4}}
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true, Networks: map[string]string{}}
+	ingH, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	// a by-id entry of a running container
+	r.fake.Details["rid"] = docker.Detail{ID: "rid", Name: "rid-n", Running: true, Networks: map[string]string{"n": "10.0.0.9"}}
+	must(t, r.orch.earlyLan(ctx, a, "rid", true))
+	// an orphan: a table entry with no map entry
+	must(t, r.table.Allow(ctx, "10.0.0.77", nil, []string{"10.0.0.77"}))
+	if !strings.Contains(lastScript(r), "10.0.0.77/32 -j DROP") {
+		t.Fatalf("setup: no orphan drop:\n%s", lastScript(r))
+	}
+	r.orch.sweepEarly(ctx, node)
+	s := lastScript(r)
+	if strings.Contains(s, "10.0.0.77/32") {
+		t.Fatalf("orphan kept:\n%s", s)
+	}
+	for _, ip := range []string{young[0].IPv4, young[1].IPv4, old[0].IPv4, ingH[0].IPv4, "10.0.0.9"} {
+		if !strings.Contains(r.table.Full(), ip+"/32 -j DROP") {
+			t.Errorf("tracked %s lost its drop:\n%s", ip, r.table.Full())
+		}
+	}
+}
+
+// earlyLan(on) taking over a hold whose address is not the container's
+// releases the held one.
+func TestEarlyLanReleasesHoldOfAnotherAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}}
+	held, err := r.orch.holdNone(ctx, a, "api-0", []docker.NetAttach{{Name: "n"}})
+	must(t, err)
+	other := "10.0.0.9"
+	if held[0].IPv4 == other {
+		other = "10.0.0.8"
+	}
+	r.fake.Details["c0"] = docker.Detail{ID: "c0", Name: "api-0", Running: true, Networks: map[string]string{"n": other}}
+	must(t, r.orch.earlyLan(ctx, a, "c0", true))
+	s := lastScript(r)
+	if strings.Contains(s, held[0].IPv4+"/32") || !strings.Contains(s, other+"/32 -j DROP") {
+		t.Fatalf("after the handover:\n%s", s)
+	}
+}
+
+// Releasing the ingress hold of a replica (domain removed) also takes its
+// address off the tile's VIP at once, not at the next tick.
+func TestIngressUnholdAppliesAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{domain.Ingress(a.ID): {"", "10.7.0.0/24"}}
+	r.fake.Details["ra"] = docker.Detail{ID: "ra", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.3"}}
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: domain.Ingress(a.ID)}})
+	must(t, err)
+	ip := ing[0].IPv4
+	// the container is on the ingress network: the route closes it
+	r.fake.Details["ra"] = docker.Detail{ID: "ra", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.3", domain.Ingress(a.ID): ip}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), ip+"/32 -j DROP") {
+		t.Fatalf("setup: no drop:\n%s", lastScript(r))
+	}
+	// the domain goes: disconnected, then the leaf releases the hold
+	r.fake.Details["ra"] = docker.Detail{ID: "ra", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.3"}}
+	r.fake.Members = map[string][]string{domain.Ingress(a.ID): {"ra"}}
+	must(t, r.orch.domains.CloseIngress(ctx, a.ID))
+	if strings.Contains(lastScript(r), ip+"/32") {
+		t.Fatalf("drop stayed after the release:\n%s", lastScript(r))
+	}
+}

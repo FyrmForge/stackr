@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -143,6 +144,14 @@ func (l *Leaf) held(ctx context.Context, t store.Tile, spec docker.ContainerSpec
 func (l *Leaf) unhold(ctx context.Context, t store.Tile, name string) {
 	if l.Unhold != nil {
 		l.Unhold(context.WithoutCancel(ctx), t, name)
+	}
+}
+
+// earlyWarn is early for the callers that go on whatever it says: a failure is
+// logged, never silent.
+func (l *Leaf) earlyWarn(ctx context.Context, t store.Tile, id string, on bool) {
+	if err := l.early(ctx, t, id, on); err != nil {
+		slog.Warn("early rules not applied", "tile", t.Slug, "container", id, "on", on, "err", err)
 	}
 }
 

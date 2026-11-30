@@ -157,6 +157,13 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 	return nil
 }
 
+// EarlyKeys lists the addresses holding an early entry (Allow's keys).
+func (t *Table) EarlyKeys() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Sorted(maps.Keys(t.early))
+}
+
 // Legacy reports a host whose iptables lacks DOCKER-USER while Docker runs:
 // the legacy backend. The drops still hold; the hairpin ACCEPT cannot skip
 // Docker's isolation chains there.

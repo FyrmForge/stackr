@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -234,7 +232,7 @@ func (o *Orchestrator) usedAddrs(ctx context.Context, node string) (map[netip.Ad
 			continue
 		}
 		d, err := o.docker.Inspect(ctx, c.ID)
-		if errors.Is(err, errs.ErrNotFound) {
+		if noContainer(err) {
 			continue
 		}
 		if err != nil {
