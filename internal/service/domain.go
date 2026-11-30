@@ -409,6 +409,11 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			if err != nil {
 				return err
 			}
+			// The admin chose this rename, not the user: the direct approval
+			// follows the host (same tile, same path; a user's edit asks again).
+			if _, err := o.hostgrant.Move(ctx, t.StackID, deploy.DirectLine(t.Slug, d.Host, d.Path), deploy.DirectLine(t.Slug, host, d.Path)); err != nil {
+				return err
+			}
 			if err := o.retainGrant(ctx, t, true); err != nil {
 				return err
 			}

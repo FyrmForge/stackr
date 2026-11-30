@@ -844,3 +844,30 @@ func TestRevokeReportsProxySyncFailure(t *testing.T) {
 		t.Errorf("the grant stayed: %v", g.Lines)
 	}
 }
+
+// An admin's rename of an auto host carries the direct approval to the new
+// host: nothing is left pending.
+func TestAutoHostRenameKeepsDirectGrant(t *testing.T) {
+	t.Parallel()
+	w, tl := widenRig(t)
+	ctx := context.Background()
+	must(t, w.orch.domainres.SeedInstance(ctx, "example.com"))
+	d, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Auto: true, Extras: DomainExtras{Through: "direct"}})
+	must(t, err)
+	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
+	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
+	_, err = w.orch.hostgrant.Approve(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon direct:" + d.Host}})
+	must(t, err)
+	_, _, err = w.orch.RenameStack(ctx, w.stack, "store")
+	must(t, err)
+	nd, err := w.orch.domains.Get(ctx, d.ID)
+	must(t, err)
+	if nd.Host == d.Host {
+		t.Fatalf("host did not move: %s", nd.Host)
+	}
+	g, err := w.orch.HostGrant(ctx, w.stack)
+	must(t, err)
+	if !slices.Equal(g.Lines, []string{"mon direct:" + nd.Host}) || len(g.Pending) != 0 {
+		t.Fatalf("grant = %v pending %v, want the line on %s", g.Lines, g.Pending, nd.Host)
+	}
+}
