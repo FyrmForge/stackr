@@ -143,6 +143,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 	if err := refuseServerRefs(t); err != nil {
 		return Tile{}, err
 	}
+	if err := refuseControlChars(t, true, true); err != nil {
+		return Tile{}, err
+	}
 	if err := o.envBranch(ctx, &t); err != nil {
 		return Tile{}, err
 	}
@@ -239,6 +242,21 @@ func refuseServerRefs(t Tile) error {
 	return nil
 }
 
+// refuseControlChars: a NUL or other control character in the command or
+// entrypoint would blur the host-grant fingerprint, which joins them with a
+// NUL. Tab and line breaks stay (a script). Only the fields set in check are
+// looked at: an edit never trips over the other one's stored value.
+func refuseControlChars(t Tile, command, entrypoint bool) error {
+	bad := func(r rune) bool { return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f }
+	if command && strings.IndexFunc(t.Command, bad) >= 0 {
+		return errs.Invalidf("command", "Command takes no control characters.")
+	}
+	if entrypoint && strings.IndexFunc(t.Entrypoint, bad) >= 0 {
+		return errs.Invalidf("entrypoint", "Entrypoint takes no control characters.")
+	}
+	return nil
+}
+
 // UpdateTile reads the row, applies edit, and writes the whole row back, so
 // a field the caller did not touch is never blanked (B1, B21). What the
 // write earns runs: a proxy push, a redeploy job when the tile runs.
@@ -278,6 +296,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// a list is never cleared to nothing: "anyone" is the way to open the ports
 	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" {
 		bad = append(bad, errs.Invalidf("published_allow", "Add an address, or write anyone."))
+	}
+	if cmd, ep := cur.Command != old.Command, cur.Entrypoint != old.Entrypoint; cmd || ep { // a stored value never blocks an unrelated edit
+		bad = append(bad, refuseControlChars(cur, cmd, ep))
 	}
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))

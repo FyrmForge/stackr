@@ -206,6 +206,7 @@ func TestOnlyWaitingRowsWait(t *testing.T) {
 			if j = w.waiting(t, j.ID); j.State != job.Waiting {
 				t.Fatalf("deploy = %s %q, want parked", j.State, j.Error)
 			}
+			w.orch.upgrading.Store(true) // holds the runner: the raw state edits below are not its to pick up
 			// the runner has resumed it: queued, its row without a param
 			_, err = w.st.DB().ExecContext(ctx, `UPDATE jobs SET state = 'queued', waiting_param = NULL WHERE id = ?`, j.ID)
 			must(t, err)

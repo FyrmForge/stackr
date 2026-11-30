@@ -211,10 +211,11 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	if n.LastBackup != nil {
 		cv.LastBackup = *n.LastBackup
 	}
-	// a published port or share mount is a row under the card, never a red chip
+	// a published port or share mount is a row under the card, never a red chip;
+	// the image-and-command line only binds the approval and grants nothing
 	lines := slices.DeleteFunc(slices.Clone(g.Lines), func(l string) bool {
 		p := access.Parse(l)
-		return p.Tile == n.Slug && (p.Kind == access.KindPort || p.Kind == access.KindShare)
+		return p.Tile == n.Slug && (p.Kind == access.KindPort || p.Kind == access.KindShare || p.Kind == access.KindSource)
 	})
 	if p, ok := access.Strongest(lines, n.Slug); ok {
 		cv.Access.Chip, cv.Access.Title = p.Chip, p.Hint()
