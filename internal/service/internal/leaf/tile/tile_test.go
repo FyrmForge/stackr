@@ -941,17 +941,17 @@ func TestFreezeOverlap(t *testing.T) {
 	must(t, err)
 	fake.Edit(func() { fake.Containers[0].State = "paused" })
 	var wg sync.WaitGroup
-	var thaw2 func()
+	var thaw2 func() error
 	var err2 error
 	wg.Go(func() { thaw2, err2 = l.Freeze(ctx, []store.Tile{tl}) })
 	wg.Wait()
 	must(t, err2)
-	thaw1()
+	_ = thaw1()
 	if count("Pause") != 1 || count("Unpause") != 0 {
 		t.Fatalf("after first thaw: pause %d unpause %d", count("Pause"), count("Unpause"))
 	}
-	thaw2()
-	thaw2() // a repeat thaw is harmless
+	_ = thaw2()
+	_ = thaw2() // a repeat thaw is harmless
 	if count("Pause") != 1 || count("Unpause") != 1 {
 		t.Fatalf("after last thaw: pause %d unpause %d", count("Pause"), count("Unpause"))
 	}
@@ -964,7 +964,7 @@ func TestFreezeOverlap(t *testing.T) {
 	fake.Edit(func() { fake.Err = nil })
 	thaw3, err := l.Freeze(ctx, []store.Tile{tl})
 	must(t, err)
-	thaw3()
+	_ = thaw3()
 	// (the failed Pause is followed by a best-effort Unpause: one extra)
 	if count("Pause") != 3 || count("Unpause") != 3 {
 		t.Fatalf("after failure: pause %d unpause %d", count("Pause"), count("Unpause"))
@@ -999,13 +999,13 @@ func TestFreezeHungUnpauseDoesNotBlockOtherTile(t *testing.T) {
 	}
 	thawA, err := l.Freeze(ctx, []store.Tile{a})
 	must(t, err)
-	go thawA() // hangs in Unpause for up to the call timeout
+	go func() { _ = thawA() }() // hangs in Unpause for up to the call timeout
 	time.Sleep(50 * time.Millisecond)
 	got := make(chan error, 1)
 	go func() {
 		thawB, err := l.Freeze(ctx, []store.Tile{b})
 		if err == nil {
-			thawB()
+			_ = thawB()
 		}
 		got <- err
 	}()
@@ -1048,9 +1048,9 @@ func TestFreezeDuringThawStillPauses(t *testing.T) {
 	thaw1, err := l.Freeze(ctx, []store.Tile{a})
 	must(t, err)
 	fake.Edit(func() { fake.Containers[0].State = "paused" }) // what the second Freeze lists
-	go thaw1()
+	go func() { _ = thaw1() }()
 	<-h.started
-	var thaw2 func()
+	var thaw2 func() error
 	var err2 error
 	done := make(chan struct{})
 	go func() { thaw2, err2 = l.Freeze(ctx, []store.Tile{a}); close(done) }()
@@ -1067,7 +1067,7 @@ func TestFreezeDuringThawStillPauses(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("Pause calls = %d, want 2 (the second Freeze pauses afresh)", n)
 	}
-	thaw2()
+	_ = thaw2()
 }
 
 func freezeFixture(t *testing.T, id string) (*tile.Leaf, *dockerfake.Fake, store.Tile, func(string) int) {
@@ -1095,14 +1095,14 @@ func TestFreezeStuckThenRunningPausesAgain(t *testing.T) {
 	thaw, err := l.Freeze(ctx, []store.Tile{tl})
 	must(t, err)
 	fake.Edit(func() { fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
-	thaw()
+	_ = thaw()
 	fake.Edit(func() { fake.Err = nil; fake.Containers[0].State = "running" })
 	thaw2, err := l.Freeze(ctx, []store.Tile{tl})
 	must(t, err)
 	if count("Pause") != 2 {
 		t.Fatalf("Pause calls = %d, want 2", count("Pause"))
 	}
-	thaw2()
+	_ = thaw2()
 	if count("Unpause") != 2 {
 		t.Fatalf("Unpause calls = %d, want 2 (the stuck one retried)", count("Unpause"))
 	}
@@ -1117,7 +1117,7 @@ func TestFreezeForeignPauseIsNotUnpaused(t *testing.T) {
 	})
 	thaw, err := l.Freeze(ctx, []store.Tile{tl})
 	must(t, err)
-	thaw()
+	_ = thaw()
 	if count("Unpause") != 0 {
 		t.Fatalf("Unpause calls = %d, want 0", count("Unpause"))
 	}
@@ -1132,5 +1132,38 @@ func TestDiffMarksEntrypoint(t *testing.T) {
 	}
 	if tile.Diff(old, old)["entrypoint"] {
 		t.Error("an unchanged entrypoint is marked")
+	}
+}
+
+// Boot lifts a pause a dead panel left behind (the pause table is empty) and
+// leaves containers that are not tile replicas alone.
+func TestUnpauseLeftovers(t *testing.T) {
+	l, fake, _, count := freezeFixture(t, "mine")
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Containers = append(fake.Containers, docker.Container{ID: "other", State: "paused"})
+	})
+	must(t, l.Unpause(ctx))
+	if count("Unpause") != 1 {
+		t.Fatalf("Unpause calls = %d, want 1", count("Unpause"))
+	}
+	for _, c := range fake.Calls() {
+		if c.Method == "Unpause" && c.Args[0] != "mine" {
+			t.Fatalf("unpaused %v", c.Args)
+		}
+	}
+}
+
+// A node whose list answers after the boot budget ended unpauses nothing.
+func TestUnpauseLeftoversAfterBudgetDoesNothing(t *testing.T) {
+	l, fake, _, count := freezeFixture(t, "late")
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	late, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := l.Unpause(late); err == nil {
+		t.Error("a cancelled recovery reported success")
+	}
+	if count("Unpause") != 0 {
+		t.Fatalf("Unpause calls = %d, want 0", count("Unpause"))
 	}
 }

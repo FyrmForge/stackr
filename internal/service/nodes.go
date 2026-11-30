@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
@@ -206,4 +209,44 @@ func (o *Orchestrator) envPins(ctx context.Context, stackID string) (environment
 		return pl.NodeID, err
 	}
 	return p, nil
+}
+
+// unpauseLeftovers lifts the Docker pause of every tile replica on every node.
+// Backups hold their pauses in memory, so a pause left by a panel that died
+// mid-backup would stay forever. Called before the job runner starts, when no
+// backup can hold one; errors are logged, an unreachable node is skipped.
+func (o *Orchestrator) unpauseLeftovers(ctx context.Context) {
+	// Cancelled when the budget ends or the boot moves on: a slow node's call
+	// that answers later unpauses nothing (the leaf checks ctx before each).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	pending := map[string]bool{}
+	_ = o.eachNode(ctx, func(ctx context.Context, n store.Node) error {
+		mu.Lock()
+		pending[n.Name] = true
+		mu.Unlock()
+		wg.Go(func() {
+			if err := o.tiles.Unpause(ctx); err != nil {
+				slog.Warn("boot: unpausing leftover replicas", "node", n.Name, "err", err)
+			}
+			mu.Lock()
+			delete(pending, n.Name)
+			mu.Unlock()
+		})
+		return nil
+	})
+	// A hung node may ignore ctx: wait for the budget, not for it.
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		mu.Lock()
+		defer mu.Unlock()
+		for name := range pending {
+			slog.Warn("boot: leftover replicas on a slow node stay as they are until the next start", "node", name)
+		}
+	}
 }

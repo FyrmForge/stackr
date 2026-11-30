@@ -1067,6 +1067,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	orch.detach(context.Background(), orch.startMembers) // after a panel or host restart
+	orch.unpauseLeftovers(ctx)                           // before the queue starts: no backup holds a pause yet
 	orch.settleRestored(ctx)
 	orch.sweepMoveTemps()
 	if err := orch.backups.Interrupted(ctx); err != nil {

@@ -853,9 +853,10 @@ func holdOf(id string) *hold {
 const freezeCallTimeout = 30 * time.Second
 
 // Freeze pauses every running replica of ts (a backup's pause mode); thaw
-// releases them and runs even after the caller's context is gone. Overlapping
+// releases them and runs even after the caller's context is gone; its error
+// names a replica that stayed paused (the next Freeze retries it). Overlapping
 // Freezes share a pause: the container unpauses when the last thaw runs.
-func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err error) {
+func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, err error) {
 	if ctx, err = l.atFirst(ctx, ts); err != nil {
 		return nil, err
 	}
@@ -873,7 +874,8 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err er
 		cs = append(cs, rs...)
 	}
 	var done []string
-	thaw = func() {
+	thaw = func() error {
+		var failed []error
 		for _, id := range done {
 			h := holdOf(id)
 			h.Lock()
@@ -884,6 +886,7 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err er
 					if err := l.docker.Unpause(uctx, id); err != nil {
 						h.stuck = true
 						slog.Error("unpausing after a backup", "container", id, "err", err)
+						failed = append(failed, fmt.Errorf("unpausing %s: %w", id, err))
 					} else {
 						h.stuck, h.ours = false, false
 					}
@@ -893,13 +896,14 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err er
 			h.Unlock()
 		}
 		done = nil
+		return errors.Join(failed...)
 	}
 	for _, c := range cs {
 		if c.State != "running" && c.State != "paused" {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			thaw()
+			_ = thaw()
 			return nil, err
 		}
 		// decided under the container's lock by the hold count, never by the
@@ -925,7 +929,7 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err er
 				}
 				ucancel()
 				h.Unlock()
-				thaw()
+				_ = thaw()
 				return nil, fmt.Errorf("pausing %s: %w", c.ID, err)
 			}
 		}
@@ -934,6 +938,29 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err er
 		done = append(done, c.ID)
 	}
 	return thaw, nil
+}
+
+// Unpause releases every paused replica on the node in ctx. Boot calls it
+// before any job runs: the pause table is in memory, so a pause a dead panel
+// left behind would otherwise be taken for someone else's and never lifted.
+func (l *Leaf) Unpause(ctx context.Context) error {
+	cs, err := l.docker.List(ctx, map[string]string{LabelRole: "replica"})
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, c := range cs {
+		if c.State != "paused" {
+			continue
+		}
+		if err := ctx.Err(); err != nil { // the boot moved on: a backup may hold a pause by now
+			return errors.Join(append(failed, err)...)
+		}
+		if err := l.docker.Unpause(ctx, c.ID); err != nil {
+			failed = append(failed, fmt.Errorf("unpausing %s: %w", c.ID, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // Quiesce stops every running replica of ts and waits for each to exit (a

@@ -716,3 +716,21 @@ func TestRestoreSwapsBeforeTheWipe(t *testing.T) {
 		}
 	}
 }
+
+// A backup whose unpause fails keeps its archive: the run is done and
+// restorable, and the job still ends with an error naming the paused tile.
+func TestBackupFailedUnpauseKeepsArchive(t *testing.T) {
+	w := setup(t)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the backup is saved, but api may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Status != bk.Done || r.ObjectKey == "" {
+		t.Fatalf("run = %+v, want done with its key", r)
+	}
+	if _, err := w.f.Backups.Restorable(ctx, r.ID, w.vol.ID); err != nil {
+		t.Fatalf("run not restorable: %v", err)
+	}
+}
