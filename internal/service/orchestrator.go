@@ -692,6 +692,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
 	orch.tiles.Ship = orch.shipRun
+	orch.tiles.Ledger = pauseLedger{st.Settings}
 	orch.creds = build("leaf/credential", func() *credential.Leaf { return credential.New(st.Credentials) })
 	orch.regs = build("leaf/registry", func() *registry.Leaf {
 		l := registry.New(st.RegistryImages, installspec.RegistrySocket(cfg.DataDir))
@@ -1067,6 +1068,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	orch.detach(context.Background(), orch.startMembers) // after a panel or host restart
+	orch.unpauseLeftovers(ctx)                           // before the queue starts: no backup holds a pause yet
 	orch.settleRestored(ctx)
 	orch.sweepMoveTemps()
 	if err := orch.backups.Interrupted(ctx); err != nil {

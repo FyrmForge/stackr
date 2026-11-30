@@ -199,6 +199,7 @@ func TestDeleteVolumeRefusals(t *testing.T) {
 func TestOldCopyMovingBeyondRecentJobs(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
+	w.orch.upgrading.Store(true) // holds the runner: it would fail the hand-made move row at once
 	ctx := context.Background()
 	v := w.dataVol(t)
 	_, err := w.orch.jobRows.Create(ctx, string(kindVolumeToDisk), []string{"todisk:n"}, `{"volumes":[{"volume_id":"x","old_name":"`+v.Name+`"}]}`, nil, "")

@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
@@ -206,4 +210,93 @@ func (o *Orchestrator) envPins(ctx context.Context, stackID string) (environment
 		return pl.NodeID, err
 	}
 	return p, nil
+}
+
+// pauseLedger keeps a backup's pauses in the settings table, one key per
+// container: "backup.paused.<node>.<container id>", the time as the value. A
+// panel that dies mid-backup finds them at the next boot.
+type pauseLedger struct{ s pauseSettings }
+
+type pauseSettings interface {
+	Get(ctx context.Context, key string) (string, bool, error)
+	Set(ctx context.Context, key, value string) error
+	Delete(ctx context.Context, key string) error
+	ListPrefix(ctx context.Context, prefix string) (map[string]string, error)
+}
+
+const pausePrefix = "backup.paused."
+
+func (p pauseLedger) Mark(ctx context.Context, node, id string) (bool, error) {
+	key := pausePrefix + node + "." + id
+	_, existed, err := p.s.Get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return existed, p.s.Set(ctx, key, time.Now().UTC().Format(time.RFC3339))
+}
+
+func (p pauseLedger) Unmark(ctx context.Context, node, id string) error {
+	return p.s.Delete(ctx, pausePrefix+node+"."+id)
+}
+
+// Drop deletes every record of node (it was removed or forgotten).
+func (p pauseLedger) Drop(ctx context.Context, node string) error {
+	m, err := p.s.ListPrefix(ctx, pausePrefix+node+".")
+	for k := range m {
+		err = errors.Join(err, p.s.Delete(ctx, k))
+	}
+	return err
+}
+
+func (p pauseLedger) Marked(ctx context.Context, node string) ([]string, error) {
+	m, err := p.s.ListPrefix(ctx, pausePrefix+node+".")
+	var ids []string
+	for k := range m {
+		ids = append(ids, strings.TrimPrefix(k, pausePrefix+node+"."))
+	}
+	return ids, err
+}
+
+// unpauseLeftovers lifts the pauses a backup left behind when the panel died
+// (the ones the tile leaf recorded), on every node. Called before the job
+// runner starts, when no backup can hold one. Errors are logged; a node that
+// does not answer is skipped. The boot does not move on while a call is in
+// flight: when the 5s budget ends the context is cancelled and the calls get
+// 2s more to return, so at most 7s are spent here.
+func (o *Orchestrator) unpauseLeftovers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	pending := map[string]bool{}
+	_ = o.eachNode(ctx, func(ctx context.Context, n store.Node) error {
+		mu.Lock()
+		pending[n.Name] = true
+		mu.Unlock()
+		wg.Go(func() {
+			if err := o.tiles.Unpause(ctx); err != nil {
+				slog.Warn("boot: unpausing leftover replicas", "node", n.Name, "err", err)
+			}
+			mu.Lock()
+			delete(pending, n.Name)
+			mu.Unlock()
+		})
+		return nil
+	})
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return
+	case <-ctx.Done(): // the leaf checks ctx before each container: nothing new starts
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second): // a call that ignores cancellation
+		mu.Lock()
+		defer mu.Unlock()
+		for name := range pending {
+			slog.Warn("boot: a node did not answer in time, its leftover pauses stay until the next start", "node", name)
+		}
+	}
 }

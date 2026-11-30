@@ -933,6 +933,7 @@ func TestSwitchoverBackHomeMovesBackupsBack(t *testing.T) {
 	ctx := context.Background()
 	r := newFailRig(t, false)
 	o := r.n.orch
+	o.upgrading.Store(true) // holds the runner; the switchover runs inline here
 	inst, err := o.operated.SetPITR(ctx, r.inst, 7)
 	must(t, err)
 	dv, err := o.dataVolume(ctx, r.tile())

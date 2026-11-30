@@ -33,7 +33,7 @@ func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.Dis
 		obs.State, obs.Button, obs.Vals = "On this disk", "Move back", `{"back":"1"}`
 	}
 	if obsBusy {
-		obs.State = map[bool]string{true: "Moving back", false: "Moving to this disk"}[obsOn]
+		obs.State = "Moving" // the job flips the setting mid-run: the direction is not known
 	}
 	m := &ui.DiskMoves{Rows: []ui.DiskMoveRow{obs}}
 	if !pv.Applicable {
