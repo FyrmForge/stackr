@@ -291,12 +291,13 @@ func TestSweepsSkipLiveProbeVolume(t *testing.T) {
 	d.Volumes = []docker.VolumeInfo{
 		{Name: "stackr-sharetest-new", Labels: lbl, Created: time.Now().Format(time.RFC3339Nano)},
 		{Name: "stackr-sharetest-old", Labels: lbl, Created: time.Now().Add(-time.Hour).Format(time.RFC3339Nano)},
+		{Name: "stackr-sharetest-notime", Labels: lbl}, // no timestamp: sweepable, never live forever
 	}
 	if _, err := l.SweepShares(ctx, "o1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := removedVolumes(d); len(got) != 1 || got[0] != "stackr-sharetest-old" {
-		t.Errorf("SweepShares removed %v, want only the old probe", got)
+	if got := removedVolumes(d); len(got) != 2 || !slices.Contains(got, "stackr-sharetest-old") || !slices.Contains(got, "stackr-sharetest-notime") {
+		t.Errorf("SweepShares removed %v, want the old and the timeless probe", got)
 	}
 	d.Volumes = append(d.Volumes[:1], docker.VolumeInfo{Name: "stackr-sharetest-old", Labels: lbl, Created: time.Now().Add(-time.Hour).Format(time.RFC3339Nano)})
 	before := len(removedVolumes(d))

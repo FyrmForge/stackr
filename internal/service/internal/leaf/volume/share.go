@@ -267,7 +267,7 @@ func probeLive(v docker.VolumeInfo) bool {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339Nano, v.Created)
-	return err != nil || time.Since(at) < shareProbeGrace
+	return err == nil && time.Since(at) < shareProbeGrace // no usable time: sweepable
 }
 
 // kept: name is a keep name or a pinned-address volume of one.
