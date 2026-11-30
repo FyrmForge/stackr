@@ -739,15 +739,14 @@ func TestPortSourcesReachRules(t *testing.T) {
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 198.51.100.7/32 -j RETURN",
 		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
-		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -s 203.0.113.0/24 -j RETURN",
-		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -j DROP", // not listed any more: closed
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("rules lack %q:\n%s", want, s)
 		}
 	}
 	// b has no list: its ports stay open
-	if strings.Count(s, "-A STACKR-PUB ") != 6 {
+	if strings.Count(s, "-A STACKR-PUB ") != 4 || strings.Contains(s, "6000 -s ") {
 		t.Errorf("unexpected PUB rules:\n%s", s)
 	}
 
@@ -1685,5 +1684,82 @@ func TestRemovingLastPortFlushesPortRules(t *testing.T) {
 	s := lastScript(r)
 	if !strings.Contains(s, ":STACKR-PUB - [0:0]") || strings.Contains(s, "-A STACKR-PUB ") {
 		t.Fatalf("the chain is not flushed:\n%s", s)
+	}
+}
+
+// A port the row no longer lists but a container of the tile still binds is
+// closed (every source dropped) until that container is gone, stopped or
+// not; a port the row still lists keeps its list; another container's port
+// is untouched.
+func TestRemovedPortClosedWhileContainerBindsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports = true, []string{"0.0.0.0:5432 -> 5432/tcp", "0.0.0.0:6432 -> 6432/tcp"}
+	r.fake.Details["ra"] = d
+	r.fake.Containers = append(r.fake.Containers, docker.Container{ID: "other", State: "running"})
+	r.fake.Details["other"] = docker.Detail{Name: "other", Running: true, Ports: []string{"0.0.0.0:80 -> 80/tcp"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	for _, want := range []string{
+		"--ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"--ctorigdstport 6432 -j DROP",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("rules lack %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "6432 -s ") || strings.Contains(s, "ctorigdstport 80 ") {
+		t.Errorf("6432 has a source or 80 was touched:\n%s", s)
+	}
+
+	// the row lists no port at all: the container's 5432 is closed too
+	a := r.tiles["a"]
+	a.PublishedPorts, a.PublishedAllow = "", ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	s = lastScript(r)
+	if !strings.Contains(s, "--ctorigdstport 5432 -j DROP") || strings.Contains(s, "5432 -s ") {
+		t.Fatalf("5432 not closed:\n%s", s)
+	}
+
+	// stopped: still closed
+	d.Running = false
+	r.fake.Details["ra"] = d
+	for i := range r.fake.Containers {
+		if r.fake.Containers[i].ID == "ra" {
+			r.fake.Containers[i].State = "exited"
+		}
+	}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "--ctorigdstport 5432 -j DROP") {
+		t.Fatalf("stopped container's port is open:\n%s", lastScript(r))
+	}
+
+	// a stopped container of a tile that still lists the port: normal rule
+	a.PublishedPorts, a.PublishedAllow = "5432:5432", "203.0.113.0/24"
+	must(t, r.st.Tiles.Update(ctx, a))
+	d.Ports = []string{"0.0.0.0:5432 -> 5432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "--ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN") {
+		t.Fatalf("listed port lost its list:\n%s", lastScript(r))
+	}
+
+	// removed again, then the container is removed: no rule at all
+	a.PublishedPorts, a.PublishedAllow = "", ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	kept := r.fake.Containers[:0]
+	for _, c := range r.fake.Containers {
+		if c.ID != "ra" {
+			kept = append(kept, c)
+		}
+	}
+	r.fake.Containers = kept
+	delete(r.fake.Details, "ra")
+	must(t, r.orch.rebuildVIPs(ctx))
+	if s := lastScript(r); strings.Contains(s, "ctorigdstport 5432") || strings.Contains(s, "-A STACKR-PUB ") {
+		t.Fatalf("rule outlived the container:\n%s", s)
 	}
 }

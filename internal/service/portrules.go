@@ -25,9 +25,9 @@ func allowProblemKey(tileID string) string { return "alert.allow." + tileID }
 // portRules are the port source rules of the tiles placed on node n: one per
 // published host port of a tile with a list. A list that does not resolve, or
 // has no IPv4 source, closes the ports (drops every source) and opens a
-// problem on the tile. The ports are the row's plus those its running
-// containers really bind (a port change parked for approval still runs the
-// old one), so both stay limited. Any read that fails is an error: a partial
+// problem on the tile. A port the row no longer lists but a container of the
+// tile still binds (a removal mid-redeploy, or parked for approval) is closed
+// whatever list it had, until that container is gone. Any read that fails is an error: a partial
 // set would drop restrictions, so the caller keeps the rules in place.
 func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortRule, error) {
 	ctx = docker.WithNode(ctx, n.ID)
@@ -43,7 +43,16 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortR
 		}
 		var snap *params.Snapshot // read once per env, when a list needs it
 		for _, t := range ts {
-			if len(tile.Lines(t.PublishedPorts)) == 0 {
+			listed, stray, err := o.boundPorts(ctx, t)
+			if err != nil {
+				return nil, fmt.Errorf("port rules: %s: %w", t.Slug, err)
+			}
+			// a port the row dropped but a container still binds: closed until
+			// the container is gone, whatever list it had
+			for _, k := range stray {
+				out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Closed: true})
+			}
+			if len(listed) == 0 {
 				continue
 			}
 			lines := tile.Lines(t.PublishedAllow)
@@ -62,11 +71,7 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node) ([]vip.PortR
 			if err == nil && !closed && sources == nil {
 				continue // anyone
 			}
-			ports, err := o.boundPorts(ctx, t)
-			if err != nil {
-				return nil, fmt.Errorf("port rules: %s: %w", t.Slug, err)
-			}
-			for _, k := range ports {
+			for _, k := range listed {
 				out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Sources: sources, Closed: closed})
 			}
 		}
@@ -119,25 +124,26 @@ type boundPort struct {
 	port  int
 }
 
-// boundPorts are the tile's published host ports: the row's, plus every one
-// its containers on this node are bound to, running or not: a stopped one may
-// still carry an older port and expose it when it starts. A container that
-// cannot be read is an error.
-func (o *Orchestrator) boundPorts(ctx context.Context, t store.Tile) ([]boundPort, error) {
-	var out []boundPort
-	add := func(p boundPort) {
-		if !slices.Contains(out, p) {
-			out = append(out, p)
-		}
-	}
+// boundPorts are the tile's published host ports: the row's (listed), and
+// the ones its containers on this node are bound to that the row no longer
+// lists (stray), running or not: a stopped one may still expose its older port
+// when it starts. A container that cannot be read is an error.
+func (o *Orchestrator) boundPorts(ctx context.Context, t store.Tile) (listed, stray []boundPort, err error) {
 	for _, l := range tile.Lines(t.PublishedPorts) {
 		if h, _, proto, err := tile.ParsePort(l); err == nil {
-			add(boundPort{proto, h})
+			if p := (boundPort{proto, h}); !slices.Contains(listed, p) {
+				listed = append(listed, p)
+			}
+		}
+	}
+	add := func(p boundPort) {
+		if !slices.Contains(listed, p) && !slices.Contains(stray, p) {
+			stray = append(stray, p)
 		}
 	}
 	cs, err := o.docker.List(ctx, map[string]string{tile.LabelTile: t.ID})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, c := range cs {
 		d, err := o.docker.Inspect(ctx, c.ID)
@@ -145,7 +151,7 @@ func (o *Orchestrator) boundPorts(ctx context.Context, t store.Tile) ([]boundPor
 			continue // gone since the list
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, p := range slices.Concat(d.Ports, d.Bound) { // "0.0.0.0:5432 -> 5432/tcp"
 			bind, cont, ok := strings.Cut(p, " -> ")
@@ -160,13 +166,15 @@ func (o *Orchestrator) boundPorts(ctx context.Context, t store.Tile) ([]boundPor
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b boundPort) int {
+	cmp := func(a, b boundPort) int {
 		if a.port != b.port {
 			return a.port - b.port
 		}
 		return strings.Compare(a.proto, b.proto)
-	})
-	return out, nil
+	}
+	slices.SortFunc(listed, cmp)
+	slices.SortFunc(stray, cmp)
+	return listed, stray, nil
 }
 
 // PortSourcesProblem says why the tile's port source list closes its ports

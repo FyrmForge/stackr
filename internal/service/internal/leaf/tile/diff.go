@@ -91,7 +91,7 @@ func Effects(kind string, c Changed) []Effect {
 			rest[k] = true
 		}
 	}
-	if rest["published_allow"] { // first, so a new port restriction lands before a redeploy
+	if rest["published_allow"] || rest["published_ports"] { // first, so a new port restriction (or a removed port closing) lands before a redeploy
 		out = append(out, Rules)
 	}
 	switch {

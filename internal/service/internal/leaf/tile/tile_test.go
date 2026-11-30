@@ -994,6 +994,15 @@ func TestPublishedAllowEffect(t *testing.T) {
 	}
 }
 
+// Removing a published port rewrites the rules first, so the port closes at
+// the edit, not at the end of the redeploy.
+func TestRemovedPortEmitsRules(t *testing.T) {
+	c := tile.Diff(store.Tile{PublishedPorts: "5432:5432"}, store.Tile{})
+	if fx := tile.Effects(tile.Service, c); len(fx) == 0 || fx[0] != tile.Rules {
+		t.Errorf("effects = %v, want rules first", fx)
+	}
+}
+
 // A slice has no container, so only a moved bucket setting redeploys it (to
 // re-sync its bucket); a moved default access does not.
 func TestSliceBucketEffects(t *testing.T) {
