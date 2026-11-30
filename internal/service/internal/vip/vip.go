@@ -46,6 +46,10 @@ type Table struct {
 	// apply.
 	Flush func(ctx context.Context, cuts []worker.Cut) error
 	cuts  []worker.Cut
+	// built is set once a Rebuild or Merge has been applied. Until then Set,
+	// Remove and Allow only record their state: a ruleset rendered from the
+	// zero base would flush STACKR-FWD. The first Rebuild or Merge renders it.
+	built bool
 	// Save, when set, gets the full rule script after every applied change
 	// (nil = none): the controller keeps it for the boot unit. A failure is
 	// only logged: the rules are in place.
@@ -63,6 +67,10 @@ func (t *Table) Set(ctx context.Context, vip string, replicas, lan, closed []str
 	defer t.mu.Unlock()
 	next := clone(t.vips)
 	next[vip] = Entry{Replicas: slices.Clone(replicas), Lan: slices.Clone(lan), Close: slices.Clone(closed)}
+	if !t.built {
+		t.vips = next
+		return nil
+	}
 	return t.apply(ctx, next, t.base)
 }
 
@@ -146,9 +154,7 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 	} else {
 		t.early[ip] = Entry{Replicas: []string{ip}, Lan: slices.Clone(lan), Close: slices.Clone(closed)}
 	}
-	if !t.base.Range.IsValid() {
-		// Never rebuilt: a ruleset rendered now has no filter table and would
-		// flush STACKR-FWD. The entry is declared; the first Rebuild renders it.
+	if !t.built { // declared; the first Rebuild or Merge renders it
 		return nil
 	}
 	if err := t.apply(ctx, clone(t.vips), t.base); err != nil {
@@ -162,11 +168,11 @@ func (t *Table) Allow(ctx context.Context, ip string, lan, closed []string) erro
 	return nil
 }
 
-// Built reports whether a Rebuild has given the table its filter inputs.
+// Built reports whether a Rebuild or Merge has been applied.
 func (t *Table) Built() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.base.Range.IsValid()
+	return t.built
 }
 
 // EarlyKeys lists the addresses holding an early entry (Allow's keys).
@@ -189,6 +195,10 @@ func (t *Table) Remove(ctx context.Context, vip string) error {
 	defer t.mu.Unlock()
 	next := clone(t.vips)
 	delete(next, vip)
+	if !t.built {
+		t.vips = next
+		return nil
+	}
 	return t.apply(ctx, next, t.base)
 }
 
@@ -263,6 +273,7 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 	}
 	t.cuts = append(t.cuts, tightened(t.vips, t.early, t.base, next, early, base)...)
 	t.vips, t.base, t.early = next, base, early
+	t.built = true
 	if t.Save != nil {
 		wb := base
 		wb.early = early

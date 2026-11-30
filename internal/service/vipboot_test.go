@@ -989,6 +989,41 @@ func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
 	}
 }
 
+// A hold on a node whose table is not built yet fails: Allow would only
+// declare it, and nothing would be on the node when the container starts or
+// joins the network. Once the rules are built it works.
+func TestHoldFailsOnUnbuiltTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "ing": {"", "10.7.0.0/24"}}
+	fresh := vip.New()
+	fresh.Restore = r.table.Restore
+	fresh.Exec = r.table.Exec
+	r.orch.vip.(*nodeVIPs).Attach(ctlNode(t, r.orch).ID, fresh)
+	*r.scripts = nil
+	if _, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}}); err == nil {
+		t.Fatal("create-time hold went through on an unbuilt table")
+	}
+	if _, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}}); err == nil {
+		t.Fatal("ingress hold went through on an unbuilt table")
+	}
+	if len(r.orch.earlyIPs) != 0 || len(*r.scripts) != 0 || len(fresh.EarlyKeys()) != 0 {
+		t.Fatalf("a failed hold left state: %+v %v", r.orch.earlyIPs, *r.scripts)
+	}
+	r.fake.Details["c1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.200"}}
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err == nil || len(r.orch.earlyIPs) != 0 {
+		t.Fatalf("a start's early rules went through on an unbuilt table: %v", err)
+	}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if _, err := r.orch.holdNone(ctx, a, "api-1", []docker.NetAttach{{Name: "n"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A tile with no internet gets addresses it picked itself and their drops
 // before the container exists: clear of used ones, one per network, taken over
 // by the container once it is up, gone with a failed start; an open tile's

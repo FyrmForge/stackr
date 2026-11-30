@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -104,6 +105,11 @@ func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string,
 	}
 	if !none {
 		return nets, nil
+	}
+	// An unbuilt table only declares an Allow: nothing would be on the node
+	// when the container starts or joins, so the hold fails closed.
+	if b, ok := tbl.(interface{ Built() bool }); ok && !b.Built() {
+		return nil, fmt.Errorf("%w: the node's firewall rules are not built yet", errs.ErrBusy)
 	}
 	if net != "" {
 		lan = nil

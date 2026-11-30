@@ -321,12 +321,18 @@ func (w *workerVIP) save(ctx context.Context) error {
 func (w *workerVIP) Set(ctx context.Context, v string, replicas, lan, closed []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Set(ctx, v, replicas, lan, closed)
+	}
 	return w.finish(ctx, w.Table.Set(ctx, v, replicas, lan, closed))
 }
 
 func (w *workerVIP) Remove(ctx context.Context, v string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
+	if !w.Built() { // declared only: nothing to push before the first Rebuild
+		return w.Table.Remove(ctx, v)
+	}
 	return w.finish(ctx, w.Table.Remove(ctx, v))
 }
 

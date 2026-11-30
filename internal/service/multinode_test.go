@@ -148,6 +148,7 @@ func TestWorkerVIPTable(t *testing.T) {
 	wctx := WithNode(ctx, "w1")
 	tbl, err := o.vipFor(wctx)
 	must(t, err)
+	must(t, tbl.(*workerVIP).Merge(wctx, nil, nil, vip.Base{})) // a table takes Set only once built
 	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.3"}, nil, nil))
 	if rr.count("--to-destination 10.208.1.3") != 1 {
 		t.Fatalf("the DNAT did not reach the worker: %q", rr.restores)
@@ -171,6 +172,7 @@ func TestWorkerVIPTable(t *testing.T) {
 	}
 
 	again := newWorkerVIP(ctx, ext)
+	must(t, again.Merge(ctx, nil, nil, vip.Base{}))
 	must(t, again.Set(ctx, "10.208.2.2", []string{"10.208.2.3"}, nil, nil))
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Error("a table made after a restart inserted the jump again")

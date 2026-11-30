@@ -88,6 +88,7 @@ func TestFilterTable(t *testing.T) {
 	var scripts, argvs []string
 	top := "" // what `iptables -S <hook> 1` prints
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	deleted := map[string]bool{} // -D succeeds once per jump, then fails like iptables
 	tb.Exec = func(_ context.Context, argv ...string) error {
@@ -165,6 +166,7 @@ func TestFilterTable(t *testing.T) {
 
 func TestFilterRefusesBadAddress(t *testing.T) {
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { t.Fatal("bad input reached the script"); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
@@ -216,6 +218,7 @@ func TestFilterHostProxy(t *testing.T) {
 func TestFilterJumpFallsBackToForward(t *testing.T) {
 	var argvs []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		argvs = append(argvs, strings.Join(argv, " "))
@@ -238,6 +241,7 @@ func TestFilterJumpFallsBackToForward(t *testing.T) {
 func TestAllowEarlyLan(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		if has(argv, "-D") {
@@ -279,6 +283,7 @@ func TestAllowEarlyLan(t *testing.T) {
 func TestMergeDrops(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
@@ -425,6 +430,7 @@ func TestRenderNoInternetOutsideOwn(t *testing.T) {
 func TestAllowEarlyNoInternet(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		if has(argv, "-D") {

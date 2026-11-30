@@ -12,6 +12,7 @@ import (
 func cutTable(t *testing.T) (*Table, *[][]worker.Cut) {
 	t.Helper()
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error { // -D finds nothing
 		if slices.Contains(argv, "-D") {

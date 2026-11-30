@@ -448,6 +448,14 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 // earlyIPs with that address, so the off path, the on path and sweepEarly
 // cannot leave a stale rule behind by interleaving.
 func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on bool) error {
+	return o.earlyLanAt(ctx, t, id, on, false)
+}
+
+// earlyLanAt is earlyLan; adopt (the panel start re-declaring a running
+// container) may declare on a table that is not built yet, as the first
+// rebuild renders it. A start or gate may not: a DROP that is only declared
+// is not on the node, so it fails and the caller stops the container.
+func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, on, adopt bool) error {
 	if t.HostNetwork {
 		return nil
 	}
@@ -546,6 +554,10 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 	if held && hold.ip != ip { // the held address is not the container's: its table entry would be orphaned
 		o.releaseHold(ctx, a, hold, held)
 	}
+	if b, ok := tbl.(interface{ Built() bool }); ok && !adopt && len(closed) > 0 && !b.Built() {
+		o.releaseHold(ctx, a, hold, held)
+		return fmt.Errorf("%w: the node's firewall rules are not built yet", errs.ErrBusy)
+	}
 	o.earlyIPs[key] = earlyEnt{node: node, id: id, tile: t.ID, ip: ip}
 	if err := a.Allow(ctx, ip, lan, closed); err != nil {
 		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
@@ -604,7 +616,7 @@ func (o *Orchestrator) adoptEarly(ctx context.Context, node string) {
 		}
 		t, err := o.store.Tiles.Get(ctx, c.Labels[tile.LabelTile])
 		if err == nil {
-			err = o.earlyLan(ctx, t, c.ID, true)
+			err = o.earlyLanAt(ctx, t, c.ID, true, true)
 		}
 		if err != nil && !errors.Is(err, errs.ErrNotFound) {
 			slog.Warn("vip: early rules of a running container", "container", c.ID, "err", err)
