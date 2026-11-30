@@ -1,6 +1,8 @@
 package canvas
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,5 +54,25 @@ func TestSigSeesCardFacts(t *testing.T) {
 	b := sig(service.GraphNode{Subs: []service.GraphSub{{ID: "p", Kind: "port", Name: "80/tcp", Detail: "-> 2"}}})
 	if a == b {
 		t.Error("sub detail does not change Sig")
+	}
+}
+
+// A card's access chip never names the image-and-command line: a tile whose
+// only access is a share mount has none, a privileged one still does.
+func TestCardAccessChipSkipsSource(t *testing.T) {
+	chip := func(lines ...string) string {
+		n := ui.Node{ID: "s1", Kind: "service", Name: "web"}
+		envCard(&n, service.GraphNode{ID: "s1", Kind: "service", Name: "web", Slug: "web"}, "/o", service.HostGrant{Lines: lines})
+		var sb strings.Builder
+		if err := n.Card.Render(context.Background(), &sb); err != nil {
+			t.Fatal(err)
+		}
+		return sb.String()
+	}
+	if out := chip("web share:photos@1.2.3.4", "web src:abc"); strings.Contains(out, "source") || strings.Contains(out, "share") {
+		t.Errorf("share + src shows an access chip: %s", out)
+	}
+	if out := chip("web privileged", "web src:abc"); !strings.Contains(out, "privileged") || strings.Contains(out, "source") {
+		t.Errorf("privileged + src chip wrong: %s", out)
 	}
 }
