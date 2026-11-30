@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
@@ -142,7 +141,7 @@ func (o *Orchestrator) boundPorts(ctx context.Context, t store.Tile) ([]boundPor
 	}
 	for _, c := range cs {
 		d, err := o.docker.Inspect(ctx, c.ID)
-		if errors.Is(err, errs.ErrNotFound) {
+		if noContainer(err) {
 			continue // gone since the list
 		}
 		if err != nil {

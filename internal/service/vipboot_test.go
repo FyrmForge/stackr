@@ -916,6 +916,16 @@ func TestPortRulesCoverStoppedContainer(t *testing.T) {
 	}
 }
 
+// A container removed between the list and the inspect (the daemon's own
+// not-found) is skipped, not a failed build.
+func TestPortRulesSkipVanishedContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	r.fake.Err["Inspect(ra)"] = docker.ErrNotFound
+	must(t, r.orch.rebuildVIPs(ctx))
+}
+
 // A tile with no internet gets addresses it picked itself and their drops
 // before the container exists: clear of used ones, one per network, taken over
 // by the container once it is up, gone with a failed start; an open tile's
