@@ -1340,3 +1340,34 @@ func TestUnpauseSkipsContainerAFreezeHolds(t *testing.T) {
 	}
 	must(t, thaw())
 }
+
+// failingMarked is a ledger whose Marked read always fails.
+type failingMarked struct{ *ledger }
+
+func (f failingMarked) Marked(context.Context, string) ([]string, error) {
+	return nil, errors.New("settings down")
+}
+
+// A thaw that releases nothing never reads the records: with two overlapping
+// Freezes the first thaw (count 2 to 1) succeeds although the ledger is down.
+func TestThawReadsRecordsOnlyWhenACountReachesZero(t *testing.T) {
+	l, _, tl, count := freezeFixture(t, "two")
+	l.Ledger = failingMarked{&ledger{}}
+	thaw1, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	thaw2, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if err := thaw1(); err != nil {
+		t.Fatalf("first thaw failed on a ledger it did not need: %v", err)
+	}
+	if count("Unpause") != 0 {
+		t.Fatal("unpaused while another backup holds it")
+	}
+	if err := thaw2(); err == nil {
+		t.Error("the last thaw hid a failed record read")
+	}
+	// a Freeze of nothing needs no ledger at all
+	thaw3, err := l.Freeze(ctx, nil)
+	must(t, err)
+	must(t, thaw3())
+}

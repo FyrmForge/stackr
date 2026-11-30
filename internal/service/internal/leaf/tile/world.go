@@ -967,15 +967,23 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 	var done []string
 	thaw = func() error {
 		var failed []error
-		ours, err := rec(ctx, func(c context.Context, n string) ([]string, error) { return l.ledger().Marked(c, n) })
-		if err != nil {
-			failed = append(failed, fmt.Errorf("reading the pause records: %w", err))
-		}
+		var ours []string
+		read := false
 		for _, id := range done {
 			h := holdOf(id)
 			h.Lock()
 			if h.n--; h.n <= 0 {
 				h.n = 0
+				// the records are read once, only when a count reaches zero
+				// (under that container's lock); a failed read is retried
+				if !read {
+					var err error
+					if ours, err = rec(ctx, func(c context.Context, n string) ([]string, error) { return l.ledger().Marked(c, n) }); err != nil {
+						failed = append(failed, fmt.Errorf("reading the pause records: %w", err))
+					} else {
+						read = true
+					}
+				}
 				if slices.Contains(ours, id) {
 					uctx, cancel := bound()
 					if err := l.release(ctx, uctx, id); err != nil {
@@ -1049,7 +1057,9 @@ func (l *Leaf) pause(ctx context.Context, id string, bound func() (context.Conte
 // flight.
 func (l *Leaf) Unpause(ctx context.Context) error {
 	node, _ := docker.NodeFrom(ctx)
-	ids, err := l.ledger().Marked(ctx, node)
+	mctx, cancel := context.WithTimeout(ctx, ledgerTimeout) // cut short with the boot, never the whole budget
+	ids, err := l.ledger().Marked(mctx, node)
+	cancel()
 	if err != nil || len(ids) == 0 {
 		return err
 	}
