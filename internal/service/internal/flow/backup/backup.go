@@ -163,6 +163,9 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 			r.WalStop = &stop // Finish writes the row
 		}
 	}
+	if err != nil && stuck != nil { // a failed backup must still say the app may be paused
+		err = errors.Join(err, pausedErr(s, "", stuck))
+	}
 	if r, ferr := f.Backups.Finish(ctx, r, key, size, err); ferr != nil || err != nil {
 		return r, errors.Join(err, ferr)
 	}
@@ -199,13 +202,17 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck error) (store.BackupRun, error) {
 	r, err := f.Backups.GetRun(ctx, runID)
 	if err == nil && stuck != nil {
-		var names []string
-		for _, t := range s.Holders {
-			names = append(names, t.Slug)
-		}
-		err = fmt.Errorf("the backup is saved, but %s may still be paused: %w", strings.Join(names, ", "), stuck)
+		err = pausedErr(s, "the backup is saved, but ", stuck)
 	}
 	return r, err
+}
+
+func pausedErr(s Subject, prefix string, stuck error) error {
+	var names []string
+	for _, t := range s.Holders {
+		names = append(names, t.Slug)
+	}
+	return fmt.Errorf("%s%s may still be paused: %w", prefix, strings.Join(names, ", "), stuck)
 }
 
 // walSegment runs argv (a psql query) in the engine and returns the WAL

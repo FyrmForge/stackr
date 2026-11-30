@@ -734,3 +734,40 @@ func TestBackupFailedUnpauseKeepsArchive(t *testing.T) {
 		t.Fatalf("run not restorable: %v", err)
 	}
 }
+
+// A tar that fails while the unpause fails too reports both: the job must not
+// lose the news that the app is paused.
+func TestBackupTarAndUnpauseBothFail(t *testing.T) {
+	w := setup(t)
+	w.fake.Edit(func() {
+		w.fake.Err = map[string]error{"TarVolume": errors.New("tar broke"), "Unpause": errors.New("daemon down")}
+	})
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "tar broke") || !strings.Contains(err.Error(), "api may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Status != bk.Failed {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
+// A restore's pre-restore backup that leaves the app paused stops the restore
+// before anything is wiped.
+func TestRestoreStopsWhenPreBackupLeavesAppPaused(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	err = w.f.Restore(ctx, Restore{
+		RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+		Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if w.fake.Untarred != nil {
+		t.Error("the volume was wiped after a failed unpause")
+	}
+}
