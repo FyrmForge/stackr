@@ -468,12 +468,31 @@ func (o *Orchestrator) earlyLan(ctx context.Context, t store.Tile, id string, on
 // container) may declare on a table that is not built yet, as the first
 // rebuild renders it. A start or gate may not: a DROP that is only declared
 // is not on the node, so it fails and the caller stops the container.
-func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, on, adopt bool) error {
+func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, on, adopt bool) (rerr error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	e, err := o.store.Environments.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return err
+	}
+	if on {
+		// A tile with nothing to declare never touches Docker or the table:
+		// its container may live on any node (a failover starts the pooler and
+		// the promoted primary away from the env's node).
+		lan, none := o.earlyNeeds(ctx, t, e)
+		if len(lan) == 0 && !none {
+			return nil
+		}
+		if !none {
+			// Only a lan grant is at stake: it is the closed direction, the
+			// minute rebuild brings the rule. A none tile must not run open.
+			defer func() {
+				if rerr != nil {
+					slog.Warn("vip: early lan rules", "tile", t.Slug, "err", rerr)
+					rerr = nil
+				}
+			}()
+		}
 	}
 	// The rules live on the env's node, whatever node the caller's ctx names.
 	if ctx, err = o.withEnvNode(ctx, e); err != nil {
@@ -547,18 +566,8 @@ func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, 
 		return nil
 	}
 	ip := d.Networks[e.Network]
-	// A read that fails closes: no lan lines, no internet.
-	var lan []string
-	none := InternetNoneEnabled() // a read error closes the tile only while none is on
-	if g, err := o.hostgrant.Of(ctx, t.StackID); err != nil {
-		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
-	} else {
-		lan = deploy.LanLines(g, t)
-		if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
-			slog.Warn("vip: early rules", "tile", t.Slug, "err", err)
-			none = InternetNoneEnabled()
-		}
-	}
+	// Read under the lock, as the entry is written: a read that fails closes.
+	lan, none := o.earlyNeeds(ctx, t, e)
 	var closed []string
 	if none {
 		closed = tile.AddrsOf(d.Networks)
@@ -580,6 +589,27 @@ func (o *Orchestrator) earlyLanAt(ctx context.Context, t store.Tile, id string, 
 		return err
 	}
 	return nil
+}
+
+// earlyNeeds are the lan lines t's containers get and whether they get the
+// internet drop. A read that fails closes: no lan lines, and none only while
+// the switch is on. With it off no table or grant is read for none.
+func (o *Orchestrator) earlyNeeds(ctx context.Context, t store.Tile, e store.Environment) (lan []string, none bool) {
+	none = InternetNoneEnabled()
+	g, err := o.hostgrant.Of(ctx, t.StackID)
+	if err != nil {
+		slog.Warn("vip: early lan rules", "tile", t.Slug, "err", err)
+		return nil, none
+	}
+	lan = deploy.LanLines(g, t)
+	if !none {
+		return lan, false
+	}
+	if none, err = o.tileNoInternet(ctx, t, e, g); err != nil {
+		slog.Warn("vip: early rules", "tile", t.Slug, "err", err)
+		none = true
+	}
+	return lan, none
 }
 
 // earlyEnt is one container holding early lan rules, on one node.

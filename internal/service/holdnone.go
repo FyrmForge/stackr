@@ -70,7 +70,7 @@ func holdKey(node, name, net string) string {
 }
 
 func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
-	if len(nets) == 0 {
+	if len(nets) == 0 || !InternetNoneEnabled() { // nothing is held while none is off: no Docker, no table
 		return nets, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

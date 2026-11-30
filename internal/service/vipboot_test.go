@@ -1636,3 +1636,34 @@ func TestCheckLoosenInternetServerNoneOrgOpen(t *testing.T) {
 		t.Fatal("an org open hid the server's none")
 	}
 }
+
+// A tile with nothing to declare never touches Docker in early(on): its
+// container may live on another node (a failover's pooler), where the env
+// node's Inspect says "no such container". A lan-only tile that cannot be
+// declared is not stopped either: the minute rebuild brings the rule. A none
+// tile is still fatal.
+func TestEarlyOnNeedsNothingOrOnlyLanIsNotFatal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	r.fake.Err["Inspect(c1)"] = docker.ErrNotFound
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err != nil { // lan line asked, not granted
+		t.Fatalf("open tile: %v", err)
+	}
+	for _, c := range r.fake.Calls() {
+		if c.String() == "Inspect(c1)" {
+			t.Fatalf("an open tile inspected its container: %v", r.fake.Calls())
+		}
+	}
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err != nil {
+		t.Fatalf("lan-only tile on another node: %v", err)
+	}
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err == nil {
+		t.Fatal("a none tile went on without its drop")
+	}
+}
