@@ -163,10 +163,15 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 			r.WalStop = &stop // Finish writes the row
 		}
 	}
-	if err != nil && stuck != nil { // a failed backup must still say the app may be paused
+	// The advisory is never the run's error when the archive is good: the run
+	// stays done and restorable. Every return below carries it.
+	if err != nil {
 		err = errors.Join(err, pausedErr(s, "", stuck))
 	}
 	if r, ferr := f.Backups.Finish(ctx, r, key, size, err); ferr != nil || err != nil {
+		if err == nil {
+			err = pausedErr(s, "", stuck)
+		}
 		return r, errors.Join(err, ferr)
 	}
 	if s.Base {
@@ -198,16 +203,21 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 }
 
 // stuckResult is the finished run, with an error when an unpause failed: the
-// run stays done and restorable, the job still ends failed and says so.
+// run stays done and restorable, the job still ends failed and says so, and a
+// failed read of the run does not hide it.
 func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck error) (store.BackupRun, error) {
 	r, err := f.Backups.GetRun(ctx, runID)
-	if err == nil && stuck != nil {
-		err = pausedErr(s, "the backup is saved, but ", stuck)
+	if err != nil {
+		return r, errors.Join(err, pausedErr(s, "", stuck))
 	}
-	return r, err
+	return r, pausedErr(s, "the backup is saved, but ", stuck)
 }
 
+// pausedErr is the advisory that stuck left a holder paused; nil for no stuck.
 func pausedErr(s Subject, prefix string, stuck error) error {
+	if stuck == nil {
+		return nil
+	}
 	var names []string
 	for _, t := range s.Holders {
 		names = append(names, t.Slug)
