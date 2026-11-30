@@ -171,6 +171,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	if !ok {
 		return nil // a test stub: nothing to declare
 	}
+	o.adoptEarly(ctx, n.ID)
 	o.sweepEarly(ctx, n.ID)
 	// One list for the whole node: routes and VIPs come off its rows, so the
 	// rebuild costs one Docker call per node, not three per tile.
@@ -573,6 +574,43 @@ func noContainer(err error) bool {
 // earlyKey keys earlyIPs by node as well as container: a container id is
 // only unique on its own daemon.
 func earlyKey(node, id string) string { return node + "/" + id }
+
+// adoptEarly runs once per node per process, in the node's first rebuild,
+// before its sweep and reconcile and before the rules are rendered: a panel
+// start has empty early maps, so a running container no VIP routes (a run
+// container, a replica still at its health gate) would have no DROP or lan
+// lines until it ends. Each one goes back through earlyLan(on), the same
+// decision as at its start; a routed replica's entry is dropped again by
+// dropRouted after the rebuild. Failures are logged; a failed list retries
+// next tick.
+//
+// ponytail: the first rebuild is the boot run; if it precedes the containers
+// (host reboot) the list is empty and the flag is set, so such a container
+// is only covered by its VIP's Close list once routed.
+func (o *Orchestrator) adoptEarly(ctx context.Context, node string) {
+	if _, done := o.earlyAdopted.Load(node); done {
+		return
+	}
+	rows, err := o.docker.List(docker.WithNode(ctx, node), nil)
+	if err != nil {
+		slog.Warn("vip: early rules of running containers", "node", node, "err", err)
+		return
+	}
+	o.earlyAdopted.Store(node, true)
+	for _, c := range rows {
+		role := c.Labels[tile.LabelRole]
+		if c.State != "running" || (role != "run" && role != "replica") {
+			continue
+		}
+		t, err := o.store.Tiles.Get(ctx, c.Labels[tile.LabelTile])
+		if err == nil {
+			err = o.earlyLan(ctx, t, c.ID, true)
+		}
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			slog.Warn("vip: early rules of a running container", "container", c.ID, "err", err)
+		}
+	}
+}
 
 // sweepEarly runs inside rebuildVIPs (under the node's vipLock), for the node in ctx: an
 // early entry whose container is no longer running, or whose tile no longer has

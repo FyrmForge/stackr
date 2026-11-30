@@ -926,6 +926,54 @@ func TestPortRulesSkipVanishedContainer(t *testing.T) {
 	must(t, r.orch.rebuildVIPs(ctx))
 }
 
+// A panel restart loses the early maps: a running run container of a none
+// tile that no VIP routes gets its DROP back in the first rebuild, an open
+// tile's gets nothing, a routed replica is not left in early, the reconcile
+// right after keeps the entry, and it happens once per process.
+func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	b := r.tiles["b"]
+	run := func(id, ip string, tl store.Tile) {
+		r.fake.Containers = append(r.fake.Containers,
+			docker.Container{ID: id, State: "running", Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "run"}})
+		r.fake.Details[id] = docker.Detail{Name: id, Running: true, Networks: map[string]string{"n": ip}}
+	}
+	run("runa", "10.0.0.9", a)
+	run("runb", "10.0.0.11", b)
+	// the restart: new process, empty maps
+	r.orch.earlyAdopted.Clear()
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	*r.scripts = nil
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	if !strings.Contains(s, "-s 10.0.0.9/32 -j DROP") {
+		t.Fatalf("the none run container is open after the restart:\n%s", s)
+	}
+	if strings.Contains(s, "-s 10.0.0.11/32 -j DROP") || strings.Contains(s, "-s 10.0.0.5/32 -j DROP") {
+		t.Fatalf("an open tile's container was dropped:\n%s", s)
+	}
+	node := ctlNode(t, r.orch).ID
+	if _, ok := r.orch.earlyIPs[earlyKey(node, "runa")]; !ok || len(r.orch.earlyIPs) != 1 {
+		t.Fatalf("early entries (routed replica must not stay): %+v", r.orch.earlyIPs)
+	}
+	// the next tick's reconcile keeps it
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.9/32 -j DROP") || len(r.orch.earlyIPs) != 1 {
+		t.Fatalf("the reconcile dropped the entry:\n%s", lastScript(r))
+	}
+	// once per process: a lost entry is not adopted again
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if len(r.orch.earlyIPs) != 0 {
+		t.Fatalf("adopted twice: %+v", r.orch.earlyIPs)
+	}
+}
+
 // A tile with no internet gets addresses it picked itself and their drops
 // before the container exists: clear of used ones, one per network, taken over
 // by the container once it is up, gone with a failed start; an open tile's

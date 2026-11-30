@@ -345,6 +345,7 @@ type Orchestrator struct {
 	waitCounts      waitCountCache        // per user: the shell badge's count, a few seconds old
 	trustAsync      sync.WaitGroup        // detached rollover / controller cert steps (detach); Close waits
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
+	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
