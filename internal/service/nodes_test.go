@@ -311,14 +311,19 @@ func (n *twoNodes) wait(t *testing.T, j Job) Job {
 func TestEnvRunsOnItsNode(t *testing.T) {
 	t.Parallel()
 	n := newTwoNodes(t)
-	for _, c := range []struct {
+	cases := []struct {
 		tl   Tile
 		env  Environment
 		f    *dockerfake.Fake
 		skip *dockerfake.Fake
-	}{{n.edgeT, n.edge, n.wFake, n.ctlFake}, {n.devT, n.dev, n.ctlFake, n.wFake}} {
+	}{{n.edgeT, n.edge, n.wFake, n.ctlFake}, {n.devT, n.dev, n.ctlFake, n.wFake}}
+	// The fakes are not synchronized and a deploy starts background VIP work
+	// that reads them, so both are set up before the first deploy.
+	for _, c := range cases {
 		c.f.RunID = "c-" + c.env.Slug
 		c.f.Details = map[string]docker.Detail{c.f.RunID: {Running: true, Networks: map[string]string{c.env.Network: "10.0.0.2"}}}
+	}
+	for _, c := range cases {
 		j, err := n.orch.Deploy(context.Background(), c.tl.ID)
 		must(t, err)
 		if j = n.wait(t, j); j.State == job.Failed && strings.Contains(j.Error, docker.ErrNoNode.Error()) {
