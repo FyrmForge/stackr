@@ -153,6 +153,12 @@ func (o *Orchestrator) hold(ctx context.Context, t store.Tile, name, net string,
 			ent.cid = d.ID
 		}
 	}
+	// A replaced entry (the same name again) takes its table entry with it.
+	if old, ok := o.earlyIPs[holdKey(node, name, net)]; ok && old.ip != env {
+		if err := a.Allow(ctx, old.ip, nil, nil); err != nil {
+			slog.Warn("vip: replaced hold", "tile", t.Slug, "err", err)
+		}
+	}
 	o.earlyIPs[holdKey(node, name, net)] = ent
 	return out, nil
 }

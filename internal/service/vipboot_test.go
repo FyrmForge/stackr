@@ -1174,3 +1174,58 @@ func TestSweepIngressHold(t *testing.T) {
 		t.Fatalf("after the grace:\n%s", s)
 	}
 }
+
+// A stop-first redeploy: the new replica reuses the old one's name, so its
+// ingress hold has the old hold's key. The old address must not be left in
+// the table with nothing tracking it (the DROP stayed 14 minutes on a rig).
+func TestIngressHoldReusedKeyClearsOldAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"n": {"", "10.0.0.0/24"}, "ing": {"", "10.7.0.0/24"}}
+	node := ctlNode(t, r.orch).ID
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true}
+	old, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	// the old container goes with no off call that finds its hold; the new one has the same name
+	delete(r.fake.Details, "api-1")
+	r.fake.Details["api-1"] = docker.Detail{ID: "c2", Name: "api-1", Running: true}
+	cur, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	if old[0].IPv4 == cur[0].IPv4 {
+		t.Skip("same address picked")
+	}
+	for k, e := range r.orch.earlyIPs {
+		e.pre = e.pre.Add(-2 * holdTTL)
+		r.orch.earlyIPs[k] = e
+	}
+	must(t, r.orch.rebuildVIPs(ctx))
+	r.orch.sweepEarly(ctx, node)
+	if s := lastScript(r); strings.Contains(s, old[0].IPv4+"/32") {
+		t.Fatalf("the replaced hold's address stayed dropped:\n%s", s)
+	}
+}
+
+// A container removed outside stackr (no off call, name not reused): the next
+// sweep releases its ingress hold.
+func TestSweepReleasesIngressHoldOfRemovedContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Addrs = map[string][2]string{"ing": {"", "10.7.0.0/24"}}
+	r.fake.Details["api-1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true}
+	ing, err := r.orch.holdIngress(ctx, a, "api-1", []docker.NetAttach{{Name: "ing"}})
+	must(t, err)
+	delete(r.fake.Details, "api-1")
+	r.fake.Err = map[string]error{"Inspect(api-1)": errs.ErrNotFound}
+	r.orch.sweepEarly(ctx, ctlNode(t, r.orch).ID)
+	if len(r.orch.earlyIPs) != 0 || strings.Contains(lastScript(r), ing[0].IPv4+"/32") {
+		t.Fatalf("hold outlived the container %+v:\n%s", r.orch.earlyIPs, lastScript(r))
+	}
+}
