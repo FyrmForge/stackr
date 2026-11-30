@@ -265,3 +265,19 @@ func TestPanelDBNotStuckUnderUpgradeHold(t *testing.T) {
 		t.Errorf("hold: %+v %v", v, err)
 	}
 }
+
+// Mid-move, with the hold set and no job live, the row is moving, never idle.
+func TestPanelDBMovingUnderUpgradeHoldEveryPhase(t *testing.T) {
+	ctx := context.Background()
+	r := installedRig(t)
+	r.orch.upgrading.Store(true)
+	for _, dir := range []string{paneldb.DirIn, paneldb.DirBack} {
+		for _, ph := range []string{paneldb.PhasePrepared, paneldb.PhaseCopied, paneldb.PhaseMounting, paneldb.PhaseMounted, paneldb.PhaseUnmounting,
+			paneldb.PhaseUnmounted, paneldb.PhasePlaced, paneldb.PhaseStartingNew, paneldb.PhaseGating, paneldb.PhasePassed} {
+			movedJournal(t, r.orch, paneldb.Journal{Phase: ph, Direction: dir, DiskID: r.row.ID, InstallID: "i"})
+			if v, err := r.orch.PanelDBState(ctx, r.ctl()); err != nil || !v.Moving || v.Stuck {
+				t.Errorf("%s %s: %+v %v", dir, ph, v, err)
+			}
+		}
+	}
+}
