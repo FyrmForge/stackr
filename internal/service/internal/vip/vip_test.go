@@ -233,3 +233,41 @@ func TestNothingAppliedBeforeFirstRebuild(t *testing.T) {
 		t.Fatalf("rebuild lacks the declared drop: %v", scripts[n:])
 	}
 }
+
+// A node that ran with none drops live (a test cluster upgrading to a build
+// with none off) gets a rebuild with nothing closed: the own chain is
+// redeclared, which flushes the old drops, and the saved boot state has none.
+func TestRebuildWithoutNoneDropsFlushesOldOnes(t *testing.T) {
+	var sent, saved string
+	tb := New()
+	tb.built = true
+	tb.Restore = func(_ context.Context, s string) error { sent = s; return nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if slices.Contains(argv, "-D") {
+			return context.Canceled // no stale jump to delete
+		}
+		return nil
+	}
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Save = func(s string) error { saved = s; return nil }
+	ctx := context.Background()
+	closed := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.3"}, Close: []string{"10.213.1.3", "10.213.9.4"}}}
+	if err := tb.Rebuild(ctx, closed, testBase); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(saved, "-s 10.213.1.3/32 -j DROP") {
+		t.Fatalf("setup: no drop saved:\n%s", saved)
+	}
+	open := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.3"}}}
+	if err := tb.Rebuild(ctx, open, testBase); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]string{"apply": sent, "save": saved} {
+		if !strings.Contains(s, ":STACKR-FWD-OWN - [0:0]") || !strings.Contains(s, ":STACKR-FWD - [0:0]") {
+			t.Errorf("%s does not redeclare the chains:\n%s", name, s)
+		}
+		if strings.Contains(s, "-s 10.213.1.3/32 -j DROP") || strings.Contains(s, "-s 10.213.9.4/32 -j DROP") {
+			t.Errorf("%s still has a per-address drop:\n%s", name, s)
+		}
+	}
+}

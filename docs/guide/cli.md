@@ -1839,7 +1839,7 @@ stkr operated create <name> [flags]
       --from-dump string    load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin
       --host-network        use the server's network (needs admin approval)
       --image string        image ref (image tiles)
-      --internet string     internet access: open or none (empty inherits the cascade)
+      --internet string     internet access: open (none is not available yet; empty inherits the cascade)
       --lan string          LAN access, one ip|cidr[:port] per line (needs admin approval)
       --major int           postgres major, 14 to 18 (default: the newest still supported)
       --memory int          memory limit, MB
@@ -3890,7 +3890,7 @@ stkr tile create <name> [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network                   use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
-      --internet string                internet access: open or none (empty inherits the cascade)
+      --internet string                internet access: open (none is not available yet; empty inherits the cascade)
       --kind string                    image, service (built from git), cron or function (default "image")
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
@@ -4373,7 +4373,7 @@ stkr tile set [tile] [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network                   use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
-      --internet string                internet access: open or none (empty inherits the cascade)
+      --internet string                internet access: open (none is not available yet; empty inherits the cascade)
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port

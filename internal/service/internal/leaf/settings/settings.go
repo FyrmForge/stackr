@@ -38,9 +38,24 @@ type Resolved struct {
 	Internet        string // "" = open
 }
 
+// NoneEnabled turns "internet: none" on. It is off until the feature is
+// rebuilt: every cut-off decision goes through Resolved.InternetNone, and the
+// inputs refuse the value (NoneRefused). Only tests of the dormant code set it.
+var NoneEnabled = false
+
+// NoneOff is the refusal text for "none" while NoneEnabled is false.
+const NoneOff = "internet: none is not available yet"
+
+// NoneRefused is whether v is "none" while it is switched off.
+func NoneRefused(v string) bool { return v == InternetNone && !NoneEnabled }
+
 // InternetNone is whether a tile whose own value is tile (the fifth rung,
-// "" = inherit) is cut off from the internet under these levels.
+// "" = inherit) is cut off from the internet under these levels. Always false
+// while NoneEnabled is off: a stored "none" resolves as open.
 func (r Resolved) InternetNone(tile string) bool {
+	if !NoneEnabled {
+		return false
+	}
 	if tile != "" {
 		return tile == InternetNone
 	}
@@ -138,6 +153,9 @@ func Set(s *Settings, key, raw string) error {
 	case "protect_password":
 		s.ProtectPassword = str(raw)
 	case "internet":
+		if NoneRefused(raw) {
+			return invalid(k, NoneOff)
+		}
 		if raw != "" && raw != InternetOpen && raw != InternetNone {
 			return invalid(k, "Use open or none.")
 		}
@@ -232,6 +250,9 @@ func Merge(s Settings, vals map[string]string, at Scope) (Settings, error) {
 // CheckInternet refuses a value other than open, none or empty: the rung
 // writes that take a raw blob go through it.
 func (s Settings) CheckInternet() error {
+	if s.Internet != nil && NoneRefused(*s.Internet) {
+		return errs.Invalid{Field: "internet", Label: "Internet access", Msg: NoneOff}
+	}
 	if v := s.Internet; v != nil && *v != "" && *v != InternetOpen && *v != InternetNone {
 		return errs.Invalid{Field: "internet", Label: "Internet access", Msg: "Use open or none."}
 	}

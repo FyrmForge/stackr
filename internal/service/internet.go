@@ -13,6 +13,14 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+// InternetNoneEnabled is whether "internet: none" is on: the panel shows the
+// internet controls only then.
+func InternetNoneEnabled() bool { return settings.NoneEnabled }
+
+// EnableInternetNoneForTests is for the TestMain of packages that test the
+// dormant none code; production never calls it.
+func EnableInternetNoneForTests() { settings.NoneEnabled = true }
+
 // tileNoInternet is whether t's containers are cut off from the internet:
 // its own value over the env, stack, org and server rungs, and open over a
 // server or org none only once g (the stack's grant) holds internet:open. A
@@ -63,6 +71,9 @@ func (o *Orchestrator) checkInternetRung(ctx context.Context, above []settings.S
 // checkTileInternet is the same for a tile's own value on the panel or API
 // path: now is the value being saved, was the row's.
 func (o *Orchestrator) checkTileInternet(ctx context.Context, t store.Tile, now string) error {
+	if settings.NoneRefused(now) {
+		return errs.Invalidf("internet", "%s", settings.NoneOff)
+	}
 	if now != settings.InternetOpen || t.Internet == settings.InternetOpen {
 		return nil
 	}

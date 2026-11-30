@@ -1013,6 +1013,9 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 	case tc.Internet != "":
 		return fmt.Errorf("tile %s: network: host is outside the firewall rules; drop internet", name)
 	}
+	if settings.NoneRefused(tc.Internet) {
+		return fmt.Errorf("tile %s: %s", name, settings.NoneOff)
+	}
 	if tc.Internet != "" && tc.Internet != settings.InternetOpen && tc.Internet != settings.InternetNone {
 		return fmt.Errorf("tile %s: internet %q must be open or none (or left out)", name, tc.Internet)
 	}

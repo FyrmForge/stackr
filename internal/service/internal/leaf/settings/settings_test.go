@@ -2,6 +2,7 @@ package settings
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -95,7 +96,15 @@ func TestMergeApplies(t *testing.T) {
 }
 
 // Every cascade knob has a Settings field and a Set case.
+// noneOn switches "internet: none" on for one sequential test.
+func noneOn(t *testing.T) {
+	t.Helper()
+	NoneEnabled = true
+	t.Cleanup(func() { NoneEnabled = false })
+}
+
 func TestCatalogueMatchesSettings(t *testing.T) {
+	noneOn(t)
 	n := 0
 	for _, k := range Catalogue {
 		if k.Scopes&Flat != 0 {
@@ -125,6 +134,7 @@ func TestCatalogueMatchesSettings(t *testing.T) {
 }
 
 func TestInternetCascade(t *testing.T) {
+	noneOn(t)
 	none, open := ptr(InternetNone), ptr(InternetOpen)
 	tests := []struct {
 		name   string
@@ -153,5 +163,28 @@ func TestInternetCascade(t *testing.T) {
 	}
 	if err := (Settings{Internet: ptr("x")}).Check(); err == nil {
 		t.Error("Check let a blob with a bad value through")
+	}
+}
+
+// While none is off a stored "none" resolves open, and every input refuses it.
+func TestNoneOff(t *testing.T) {
+	r := Resolve(Settings{Internet: str("none")})
+	if r.InternetNone("") || r.InternetNone("none") {
+		t.Fatal("a stored none cut a tile off while none is off")
+	}
+	if _, err := Merge(Settings{}, map[string]string{"internet": "none"}, Server); err == nil || !strings.Contains(err.Error(), NoneOff) {
+		t.Fatalf("knob none = %v", err)
+	}
+	none := "none"
+	if err := (Settings{Internet: &none}).CheckInternet(); err == nil || !strings.Contains(err.Error(), NoneOff) {
+		t.Fatalf("rung none = %v", err)
+	}
+	for _, v := range []string{"", "open"} {
+		if err := (Settings{Internet: &v}).CheckInternet(); err != nil {
+			t.Fatalf("%q refused: %v", v, err)
+		}
+		if _, err := Merge(Settings{}, map[string]string{"internet": v}, Server); err != nil {
+			t.Fatalf("knob %q refused: %v", v, err)
+		}
 	}
 }

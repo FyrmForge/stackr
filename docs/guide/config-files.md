@@ -44,7 +44,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 | Key | Holds |
 |---|---|
 | `settings` | Install knobs by key (below). A key left out is not touched; `null` or `""` resets it. |
-| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open` or `none`). |
+| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open`; `none` is not available yet). |
 | `params` | Server params: collection, then name, `{type: param|secret}`. A secret has no value here. |
 | `routes` | External routes: `host`, `mode` (passthrough, http, https), `target`, `insecure`. |
 | `backup_dests` | Global S3 destinations: `name`, `endpoint`, `region`, `bucket`, `access_key`, `secret_key`, `archive_key` (refs), `shared`. |
@@ -312,7 +312,6 @@ base:
       published_allow:
         - 10.0.0.0/8
         - ${{ params.net.office }}
-      internet: none
     web:
       image: nginx:1
       port: 80
@@ -327,15 +326,12 @@ base:
 - `published_allow` lists who may reach the tile's published ports. One entry per line: an IPv4 address, an IPv4 range, `anyone`, or a `${{ }}` param ref. IPv6 is not accepted. An empty list is refused, so write `anyone` to open the ports. A change rewrites the firewall rules and does not redeploy the tile. A list that is not set keeps today's behaviour.
 - `proxy.through` on a domain is `server` (follow the server setting), `direct` or `proxy`. `proxy` serves the site only to requests that came through the trusted proxies. `proxy.allow` lists the visitors let in, in the same form as `published_allow`. Left out, anyone may visit.
 - `sites_through` in the server settings (`direct` or `proxy`) is the default for every domain set to `server`. `proxy` needs `trusted_proxies` to be set.
-- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open` or `none`. `none` cuts the tile off from the internet. DNS, other tiles and `lan` addresses still work, and builds still download. A tile that sets its own value redeploys; a changed default rewrites rules only. A tile that was already running takes full effect at its next deploy.
+- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open`. `none` is not available yet and is refused.
 - A ref that does not resolve closes the rule (fail closed) and the deploy reports it. A param change reaches the rules without restarting the tile.
-- A tile with `internet: none` cannot reach its own public domain on a port other than web. Use the tile name instead.
 
 ### Approval
 
-A rule that is looser than the server or org rule needs a server admin: `proxy.through: direct` under `sites_through: proxy`, and `internet: open` under a server or org `none`. The stack file is the way to ask. Plan and apply it as usual and the deploy parks on the missing line until an admin approves it in the panel, or the admin applies the server file, which grants the domains already set to direct. The panel and the API refuse these settings from anyone who is not a server admin. An admin saving them is approved in the same save.
-
-An admin setting the server or org `internet` to `none` does not grant tiles already set to `open`. They close and ask again on their next deploy.
+A rule that is looser than the server or org rule needs a server admin: `proxy.through: direct` under `sites_through: proxy`. The stack file is the way to ask. Plan and apply it as usual and the deploy parks on the missing line until an admin approves it in the panel, or the admin applies the server file, which grants the domains already set to direct. The panel and the API refuse these settings from anyone who is not a server admin. An admin saving them is approved in the same save.
 
 ### Release note
 

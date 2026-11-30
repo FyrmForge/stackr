@@ -351,7 +351,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			sv.Ports.Edit = base(c) + "/ports/access?open=host"
 		}
 	}
-	if sv.Has("internet") {
+	if sv.Has("internet") && service.InternetNoneEnabled() { // only open is left to pick: no control while none is off
 		inh := cmp.Or(sv.Inherit["internet"], "open")
 		in := &ui.InternetView{Own: t.Internet, Eff: cmp.Or(t.Internet, inh), Inherit: inh, From: sv.From["internet"]}
 		if can(c, "tile.write") {

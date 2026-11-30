@@ -21,6 +21,7 @@ func dbAt(dir string) string {
 // orchestrator on a fresh data dir, and running every migration each time
 // was a large share of the suite's time.
 func TestMain(m *testing.M) {
+	EnableInternetNoneForTests() // the dormant none code is tested here
 	dir, err := os.MkdirTemp("", "stackr-seed")
 	if err != nil {
 		panic(err)
