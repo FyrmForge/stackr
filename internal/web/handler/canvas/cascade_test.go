@@ -109,3 +109,17 @@ func TestCascadeInternet(t *testing.T) {
 		t.Errorf("inherit = %q %v %v", back, changed, err)
 	}
 }
+
+// With none off the cascade forms carry no internet row; with it on they do.
+func TestCascadeInternetRowFollowsSwitch(t *testing.T) {
+	knobs := []service.Knob{{Key: "internet", Default: "open"}}
+	rows, err := cascadeRows(knobs, ``, nil)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("with none on: rows = %+v, %v", rows, err)
+	}
+	service.SetInternetNoneForTests(false)
+	t.Cleanup(func() { service.SetInternetNoneForTests(true) })
+	if rows, err = cascadeRows(knobs, ``, nil); err != nil || len(rows) != 0 {
+		t.Fatalf("with none off: rows = %+v, %v", rows, err)
+	}
+}

@@ -167,3 +167,19 @@ func TestAdminBadges(t *testing.T) {
 		t.Errorf("badges = %+v", b)
 	}
 }
+
+// The Internet row is on the org-defaults page only while none is on: open is
+// all there is otherwise, so no control.
+func TestAdminInternetRowFollowsSwitch(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	row := `name="internet"`
+	if b := s.As(t, root, "GET", "/-/admin/org-defaults", nil).Body.String(); strings.Contains(b, row) {
+		t.Error("the internet row shows with none off")
+	}
+	service.SetInternetNoneForTests(true)
+	t.Cleanup(func() { service.SetInternetNoneForTests(false) })
+	if b := s.As(t, root, "GET", "/-/admin/org-defaults", nil).Body.String(); !strings.Contains(b, row) {
+		t.Error("no internet row with none on")
+	}
+}
