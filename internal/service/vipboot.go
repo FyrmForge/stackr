@@ -247,6 +247,13 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 		}
 	}
 	if len(failed) > 0 {
+		// A fresh table has nothing to keep for the unread tiles, and a
+		// Merge would overwrite the DROPs the boot unit restored: apply
+		// nothing, the next tick retries (the adopted entries stay declared).
+		if b, ok := t.(interface{ Built() bool }); ok && !b.Built() {
+			slog.Warn("vip: first rebuild skipped, tiles unreadable; the boot rules stay", "node", n.Name, "tiles", failed)
+			return fmt.Errorf("vip: first rebuild of %s not applied: could not read %v", n.Name, failed)
+		}
 		if err := r.Merge(ctx, all, drop, base); err != nil {
 			return err
 		}
@@ -308,7 +315,11 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) (vip.Base, err
 	if err != nil {
 		return vip.Base{}, err
 	}
-	b := vip.Base{Range: rng, Own: o.ownNets(ctx, n), Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
+	own, err := o.ownNets(ctx, n)
+	if err != nil {
+		return vip.Base{}, err
+	}
+	b := vip.Base{Range: rng, Own: own, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
 		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
 		Ports: ports}
 	id, err := o.controllerID(ctx)
@@ -354,7 +365,7 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node) (vip.Base, err
 // ownNets are node n's stackr networks, the containers its filter is about:
 // its envs' networks (written down before they are made) and every network
 // of the cluster pool on its Docker (shared and ingress ones too).
-func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) []netip.Prefix {
+func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	add := func(p netip.Prefix) {
 		p = p.Masked()
@@ -362,22 +373,24 @@ func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) []netip.Prefix
 			out = append(out, p)
 		}
 	}
-	if es, err := o.store.Environments.ListByNode(ctx, n.ID); err == nil {
-		for _, e := range es {
-			if p, err := netip.ParsePrefix(e.Subnet); err == nil {
-				add(p)
-			}
-		}
+	es, err := o.store.Environments.ListByNode(ctx, n.ID)
+	if err != nil {
+		return nil, err
 	}
-	if used, err := o.docker.UsedSubnets(WithNode(ctx, n.ID)); err == nil {
-		for _, p := range used {
+	for _, e := range es {
+		if p, err := netip.ParsePrefix(e.Subnet); err == nil {
 			add(p)
 		}
-	} else {
-		slog.Warn("vip: node networks unknown", "node", n.Name, "err", err)
+	}
+	used, err := o.docker.UsedSubnets(WithNode(ctx, n.ID))
+	if err != nil {
+		return nil, fmt.Errorf("vip: node networks of %s unknown: %w", n.Name, err)
+	}
+	for _, p := range used {
+		add(p)
 	}
 	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
-	return out
+	return out, nil
 }
 
 // ingressFlows are the accepts a node needs for tiles it runs whose ingress

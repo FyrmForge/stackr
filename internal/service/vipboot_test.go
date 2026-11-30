@@ -1494,3 +1494,53 @@ func TestEarlyOffAfterRemovalReleasesByIDAndIngress(t *testing.T) {
 		t.Fatalf("off left entries %+v:\n%s", r.orch.earlyIPs, s)
 	}
 }
+
+// A first rebuild on a fresh table that could not read a tile applies nothing:
+// a Merge would overwrite the DROPs the boot unit restored. The adopted
+// entries stay declared for the retry, which applies everything.
+func TestFirstRebuildWithFailedTileAppliesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	a.Internet = "none"
+	must(t, r.st.Tiles.Update(ctx, a))
+	r.fake.Containers = append(r.fake.Containers,
+		docker.Container{ID: "runa", State: "running", Labels: map[string]string{tile.LabelTile: a.ID, tile.LabelRole: "run"}})
+	r.fake.Details["runa"] = docker.Detail{Name: "runa", Running: true, Networks: map[string]string{"n": "10.0.0.9"}}
+	r.orch.earlyAdopted.Clear()
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	fresh := vip.New()
+	fresh.Restore = r.table.Restore
+	fresh.Exec = r.table.Exec
+	r.orch.vip.(*nodeVIPs).Attach(ctlNode(t, r.orch).ID, fresh)
+	*r.scripts = nil
+	good := r.fake.Details["pa"]
+	r.fake.Details["pa"] = docker.Detail{Running: true, Networks: map[string]string{}}
+	if err := r.orch.rebuildVIPs(ctx); err == nil {
+		t.Fatal("a rebuild with an unreadable tile reported success")
+	}
+	if len(*r.scripts) != 0 || fresh.Built() {
+		t.Fatalf("a fresh table applied rules: %v built=%v", *r.scripts, fresh.Built())
+	}
+	r.fake.Details["pa"] = good
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !fresh.Built() || !strings.Contains(lastScript(r), "-s 10.0.0.9/32 -j DROP") {
+		t.Fatalf("the retry lost the adopted entry:\n%v", *r.scripts)
+	}
+}
+
+// A failing subnet read keeps the rules: a subnet missing from Own would
+// never reach the none DROPs.
+func TestOwnNetsReadErrorKeepsRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBootRig(t)
+	r.fake.Err["UsedSubnets"] = errors.New("docker busy")
+	if err := r.orch.rebuildVIPs(ctx); err == nil {
+		t.Fatal("rebuild went through on a failed subnet read")
+	}
+	if len(*r.scripts) != 0 {
+		t.Fatalf("rules were applied:\n%s", lastScript(r))
+	}
+}
