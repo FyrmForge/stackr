@@ -141,6 +141,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 	if err := refuseServerRefs(t); err != nil {
 		return Tile{}, err
 	}
+	if err := refuseControlChars(t); err != nil {
+		return Tile{}, err
+	}
 	if err := o.envBranch(ctx, &t); err != nil {
 		return Tile{}, err
 	}
@@ -231,6 +234,20 @@ func refuseServerRefs(t Tile) error {
 	return nil
 }
 
+// refuseControlChars: a NUL or other control character in the command or
+// entrypoint would blur the host-grant fingerprint, which joins them with a
+// NUL. Tab and line breaks stay (a script).
+func refuseControlChars(t Tile) error {
+	bad := func(r rune) bool { return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f }
+	if strings.IndexFunc(t.Command, bad) >= 0 {
+		return errs.Invalidf("command", "Command takes no control characters.")
+	}
+	if strings.IndexFunc(t.Entrypoint, bad) >= 0 {
+		return errs.Invalidf("entrypoint", "Entrypoint takes no control characters.")
+	}
+	return nil
+}
+
 // UpdateTile reads the row, applies edit, and writes the whole row back, so
 // a field the caller did not touch is never blanked (B1, B21). What the
 // write earns runs: a proxy push, a redeploy job when the tile runs.
@@ -267,6 +284,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// every refusal at once: an edit's own (a line that does not parse)
 	// and each check here come back with the row's Validate, none written
 	bad := []error{edit(&cur), refuseServerRefs(cur)}
+	if cur.Command != old.Command || cur.Entrypoint != old.Entrypoint { // a stored value never blocks an unrelated edit
+		bad = append(bad, refuseControlChars(cur))
+	}
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))
 	}
