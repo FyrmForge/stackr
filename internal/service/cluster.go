@@ -167,9 +167,9 @@ func excludedIface(name string) bool {
 	return false
 }
 
-// netPrefix is the node's network: the masked prefix of the first IPv4
-// private address that is not the mesh's own (a /32 widened, Iface.LANs).
-func netPrefix(f worker.Facts) (netip.Prefix, bool) {
+// lanPrefix is the node's first IPv4 private address that is not the
+// mesh's own, with its prefix (a /32 widened, Iface.LANs).
+func lanPrefix(f worker.Facts) (netip.Prefix, bool) {
 	for _, i := range f.Interfaces {
 		if excludedIface(i.Name) || i.Public {
 			continue
@@ -179,10 +179,16 @@ func netPrefix(f worker.Facts) (netip.Prefix, bool) {
 			if !a.Is4() || !a.IsPrivate() || mesh.Supernet.Contains(a) || mesh.Transit.Contains(a) {
 				continue
 			}
-			return p.Masked(), true
+			return p, true
 		}
 	}
 	return netip.Prefix{}, false
+}
+
+// netPrefix is the node's network: lanPrefix, masked.
+func netPrefix(f worker.Facts) (netip.Prefix, bool) {
+	p, ok := lanPrefix(f)
+	return p.Masked(), ok
 }
 
 func buildClusterMap(in []clusterNodeIn) ClusterMap {

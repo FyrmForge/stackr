@@ -43,9 +43,14 @@ type CardView struct {
 	LastBackup time.Time // a volume's newest finished backup; zero = none
 	Faded    bool // a removed volume: drawn faded
 
+	Aside  Aside
 	Footer FooterView
 	Subs   []SubView // attached volumes, replicas 2 to 4
 }
+
+// Aside is the head's last row after the kind chip: the server card's chip
+// and faint text, or a tile's published ports (Title is the full list).
+type Aside struct{ Chip, Text, Title string }
 
 // Access is a tile's elevated access on its card: the chip naming the
 // strongest permission it holds (red like "host", which it replaces), and
@@ -132,7 +137,7 @@ func (l Lane) Width() string {
 // System says a kind lives in the column behind the divider: the node
 // wrapper sets <graph-node system> from it.
 func System(kind string) bool {
-	return kind == "proxy" || kind == "internet"
+	return kind == "proxy" || kind == "internet" || kind == "server"
 }
 
 // Class is a card face's look by kind (v0 nodeClass). System cards and
@@ -252,6 +257,10 @@ func word(status, waiting string) (tone, text string) {
 		return "warn", "Degraded"
 	case "offline":
 		return "danger", "Placement offline"
+	case "unreachable": // a server card's node
+		return "danger", "Not answering"
+	case "tunnel-down":
+		return "warn", "Tunnel down, host alive"
 	case "waiting":
 		if waiting == "" {
 			return "warn", "Waiting for a value"

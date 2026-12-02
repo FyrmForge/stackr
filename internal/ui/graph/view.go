@@ -199,6 +199,7 @@ func (s Show) Query() string {
 var edgeLooks = map[string]templ.Attributes{
 	"ref":     {"stroke": "rgb(var(--rw-strong))", "stroke-dasharray": "4 5"},
 	"ingress": {"stroke": "rgb(var(--rw-accent))", "stroke-opacity": "0.7"},
+	"port":    {"stroke": "rgb(var(--rw-accent))", "stroke-opacity": "0.7"},
 	"egress":  {"stroke": "var(--rw-amber)", "stroke-opacity": "0.6"},
 	"shared":  {"stroke": "rgb(var(--rw-accent))", "stroke-dasharray": "5 4", "stroke-opacity": "0.6"},
 	"startup": {"stroke": "var(--rw-amber)", "stroke-width": "1.2", "stroke-opacity": "0.5", "stroke-dasharray": "1 5"},

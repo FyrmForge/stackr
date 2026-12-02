@@ -211,7 +211,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	if n.LastBackup != nil {
 		cv.LastBackup = *n.LastBackup
 	}
-	// a published port or share mount is a row under the card, never a red chip;
+	// a published port (text on the tile) or share mount (a row under it) is never a red chip;
 	// the image-and-command line only binds the approval and grants nothing
 	lines := slices.DeleteFunc(slices.Clone(g.Lines), func(l string) bool {
 		p := access.Parse(l)
@@ -266,8 +266,12 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.ExtUpdates = n.ExtUpdates
 	f.NewVersion = n.NewVersion
 	cv.Footer = f
+	cv.Aside.Text, cv.Aside.Title = n.PortsText()
+	if n.Kind == "server" {
+		cv.Aside = cards.Aside{Chip: n.Chip, Text: n.Aside}
+	}
 	u.Subs = u.Subs[:0]
-	u.Facts = "nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
+	u.Facts = "aside=" + cv.Aside.Chip + "|" + cv.Aside.Text + "|" + cv.Aside.Title + " nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
 	if n.LastBackup != nil {
 		u.Facts += " lb=" + n.LastBackup.Format("02-01")
 	}

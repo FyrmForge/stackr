@@ -43,17 +43,17 @@ func TestSigSeesCardFacts(t *testing.T) {
 	for name, gn := range map[string]service.GraphNode{
 		"cap":    {CapMB: 2048},
 		"backup": {LastBackup: &day},
-		"port":   {Subs: []service.GraphSub{{ID: "t:port:80/tcp", Kind: "port", Name: "80/tcp", Detail: "-> 8080"}}},
+		"port":   {Ports: []service.GraphPort{{Name: "80/tcp", To: 8080}}},
 		"share":  {Subs: []service.GraphSub{{ID: "t:share:s:/m", Kind: "share", Name: "s/", Detail: "/m"}}},
 	} {
 		if sig(gn) == base {
 			t.Errorf("%s does not change Sig", name)
 		}
 	}
-	a := sig(service.GraphNode{Subs: []service.GraphSub{{ID: "p", Kind: "port", Name: "80/tcp", Detail: "-> 1"}}})
-	b := sig(service.GraphNode{Subs: []service.GraphSub{{ID: "p", Kind: "port", Name: "80/tcp", Detail: "-> 2"}}})
+	a := sig(service.GraphNode{Ports: []service.GraphPort{{Name: "80/tcp", To: 1}}})
+	b := sig(service.GraphNode{Ports: []service.GraphPort{{Name: "80/tcp", To: 2}}})
 	if a == b {
-		t.Error("sub detail does not change Sig")
+		t.Error("a port's container side does not change Sig")
 	}
 }
 
@@ -74,5 +74,47 @@ func TestCardAccessChipSkipsSource(t *testing.T) {
 	}
 	if out := chip("web privileged", "web src:abc"); !strings.Contains(out, "privileged") || strings.Contains(out, "source") {
 		t.Errorf("privileged + src chip wrong: %s", out)
+	}
+}
+
+// Ports are text on the tile with the full list in its title; the server
+// card names its chip and has no drawer, and neither draws a sub-tile row.
+func TestCardPortsAndServer(t *testing.T) {
+	render := func(gn service.GraphNode) (ui.Node, string) {
+		n := ui.Node{ID: gn.ID, Kind: gn.Kind, Name: gn.Name}
+		envCard(&n, gn, "/o", service.HostGrant{})
+		var sb strings.Builder
+		if err := n.Card.Render(context.Background(), &sb); err != nil {
+			t.Fatal(err)
+		}
+		return n, sb.String()
+	}
+	_, out := render(service.GraphNode{ID: "t1", Kind: "service", Name: "dns", Slug: "dns",
+		Ports: []service.GraphPort{{Name: "53/udp", To: 53}, {Name: "53/tcp", To: 53}}})
+	if !strings.Contains(out, ">53/udp, 53/tcp<") || !strings.Contains(out, `title="53/udp -&gt; 53, 53/tcp -&gt; 53"`) ||
+		strings.Contains(out, "graph-node-sub") {
+		t.Errorf("tile card = %s", out)
+	}
+	n, out := render(service.GraphNode{ID: "server", Kind: "server", Name: "home", Detail: "192.0.2.14", System: true, Chip: "NAT", Aside: "LAN only"})
+	if n.Drawer != "" || strings.Contains(out, "hx-get") || strings.Contains(out, "tabindex") || !strings.Contains(out, ">NAT<") || !strings.Contains(out, ">LAN only<") {
+		t.Errorf("server card = %s (drawer %q)", out, n.Drawer)
+	}
+}
+
+// The footer's note line sits over the head's last row: no ports text under it.
+func TestPortsTextYieldsToNote(t *testing.T) {
+	text := func(fail string) bool {
+		gn := service.GraphNode{ID: "t1", Kind: "service", Name: "dns", Slug: "dns", Fail: fail,
+			Ports: []service.GraphPort{{Name: "53/udp", To: 53}}}
+		n := ui.Node{ID: gn.ID, Kind: gn.Kind, Name: gn.Name}
+		envCard(&n, gn, "/o", service.HostGrant{})
+		var sb strings.Builder
+		if err := n.Card.Render(context.Background(), &sb); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(sb.String(), ">53/udp<")
+	}
+	if !text("") || text("boom") {
+		t.Error("ports text must show without a failure and hide with one")
 	}
 }

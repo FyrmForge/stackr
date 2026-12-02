@@ -131,11 +131,14 @@ func layoutClusters(v *View) {
 	l := newLayout(v)
 	l.newcomers()
 	var system, connected, orphans []int
+	server := -1
 	for i, n := range l.nodes {
 		if l.placed[i] {
 			continue
 		}
 		switch {
+		case n.Kind == KindServer:
+			server = i // placed last, under the other system cards
 		case n.System:
 			system = append(system, i)
 		case len(l.adj[i]) == 0:
@@ -161,6 +164,9 @@ func layoutClusters(v *View) {
 	}
 	l.orphanRow(orphans, maxY)
 	l.recentre(system)
+	if server >= 0 {
+		l.underSystem(server)
+	}
 	l.nudgeOffEdges()
 	for i := range l.nodes {
 		n := &l.nodes[i]
@@ -282,6 +288,9 @@ func (l *layout) newcomers() {
 		{0, CardH + 60},
 	}
 	for _, i := range fresh {
+		if l.nodes[i].Kind == KindServer {
+			continue // the system column's, never beside a tile
+		}
 		anchor := -1
 		for _, nb := range l.adj[i] {
 			if !l.nodes[nb].Saved {
@@ -315,6 +324,30 @@ func (l *layout) newcomers() {
 		l.pos[i] = pt{x, y}
 		l.placed[i] = true
 	}
+}
+
+// underSystem puts the server card in the system column below the other
+// system cards, or level with its tiles when it is alone there.
+func (l *layout) underSystem(i int) {
+	y, ok := l.desired(i)
+	if !ok {
+		y = rowStart
+	}
+	under := false
+	for j, n := range l.nodes {
+		if j == i || !n.System || !l.placed[j] {
+			continue
+		}
+		if b := l.pos[j].y + rowGap + l.subRoom(j); !under || b > y {
+			y, under = b, true
+		}
+	}
+	y = snap(y)
+	for l.collides(colSystemX, y, i) {
+		y = snap(y + rowGap)
+	}
+	l.pos[i] = pt{colSystemX, y}
+	l.placed[i] = true
 }
 
 // byName orders a column: the ingress proxy above the rest (a request flows

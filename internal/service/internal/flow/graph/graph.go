@@ -84,7 +84,15 @@ type Flow struct {
 	// Parked is the first value a job of the stack (of one env when envID is
 	// not "") waits for, and where to set it; nil = none asked.
 	Parked func(ctx context.Context, stackID, envID string) (param, href string, ok bool)
+	// Server is the node the env runs on, as its published ports reach it;
+	// ok false (or nil) = no server card.
+	Server func(ctx context.Context, envID string) (Server, bool)
 }
+
+// Server is the server card's facts. Addr is the address the ports open on
+// ("host ports" when unknown), Chip says how it is reached ("public", "NAT",
+// "" = unknown), Aside is the faint word after it. Status is a node word.
+type Server struct{ Name, Addr, Chip, Aside, Status string }
 
 // Node kinds besides the tile kinds (service, image, operated, cron,
 // function), which a tile card carries as is.
@@ -98,10 +106,10 @@ const (
 	KindRef       = "ref" // ghost: lives up the tree or in another env
 	KindVolume    = "volume"
 	KindReplica   = "replica" // sub-tile only
-	KindPort      = "port"    // sub-tile only: a published host port
 	KindShare     = "share"   // sub-tile only: a share mount
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
+	KindServer    = "server" // the node a tile's published ports open on
 )
 
 // Edge kinds (data-edge-kind).
@@ -112,6 +120,7 @@ const (
 	EdgeShared  = "shared"
 	EdgeStartup = "startup"
 	EdgeSource  = "source"
+	EdgePort    = "port" // server -> a tile with published ports
 )
 
 // Card sizes and gaps in world pixels, v0's geometry (graph-ref §6).
@@ -158,6 +167,10 @@ type Node struct {
 	Color  string
 	Deck   int // 0-2 layers behind a drill-down card
 	Subs   []Sub
+	// Ports are a tile's published ports in declared order; Chip and Aside
+	// are the server card's chip and the faint text after it.
+	Ports       []Port
+	Chip, Aside string
 
 	// Tile facts (session C's footers and chips).
 	Replicas       int
@@ -224,6 +237,27 @@ func (f *Flow) note(ctx context.Context, n *Node, stackID string) {
 type Sub struct {
 	ID, Kind, Name, Status, Detail string
 	NoBackup                       bool // a volume with no schedule
+}
+
+// Port is a published host port ("53/udp") and the container port it maps to.
+type Port struct {
+	Name string
+	To   int
+}
+
+// PortsText is the ports as the tile card's chip row says them: all joined
+// when at most two and short, else the first and "+N". Title is the full list.
+func (n Node) PortsText() (text, title string) {
+	var names, full []string
+	for _, p := range n.Ports {
+		names = append(names, p.Name)
+		full = append(full, p.Name+" -> "+strconv.Itoa(p.To))
+	}
+	text = strings.Join(names, ", ")
+	if len(names) > 1 && (len(names) > 2 || len(text) > 14) {
+		text = names[0] + " +" + strconv.Itoa(len(names)-1)
+	}
+	return text, strings.Join(full, ", ")
 }
 
 type Edge struct{ Kind, From, To string }
@@ -1064,10 +1098,14 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 
 	mounted := map[string]bool{}
 	proxied := false
+	var ported []string
 	for _, t := range ts {
 		n, err := f.tileCard(ctx, t, vols, in.Status)
 		if err != nil {
 			return err
+		}
+		if len(n.Ports) > 0 {
+			ported = append(ported, n.ID)
 		}
 		n.Sync = in.Sync[t.Slug]
 		for _, sl := range n.Volumes {
@@ -1227,6 +1265,19 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 			n.Status = "live" // its egress edge shows live rates, so the box says so
 		}
 		v.Nodes = append(v.Nodes, n)
+	}
+	if len(ported) > 0 && f.Server != nil {
+		if sv, ok := f.Server(ctx, envID); ok {
+			n := card(KindServer, KindServer, sv.Name)
+			n.Detail, n.Chip, n.Aside, n.System = sv.Addr, sv.Chip, sv.Aside, true
+			if in.Status {
+				n.Status = sv.Status
+			}
+			v.Nodes = append(v.Nodes, n)
+			for _, id := range ported {
+				v.Edges = append(v.Edges, Edge{EdgePort, KindServer, id})
+			}
+		}
 	}
 	return nil
 }
@@ -1429,8 +1480,7 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	}
 	for _, l := range tile.Lines(t.PublishedPorts) {
 		if h, cont, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
-			name := strconv.Itoa(h) + "/" + proto
-			n.Subs = append(n.Subs, Sub{ID: t.ID + ":port:" + name, Kind: KindPort, Name: name, Detail: "-> " + strconv.Itoa(cont)})
+			n.Ports = append(n.Ports, Port{strconv.Itoa(h) + "/" + proto, cont})
 		}
 	}
 	if t.Kind == tile.Operated {
