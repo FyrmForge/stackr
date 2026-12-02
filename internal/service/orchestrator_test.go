@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -60,6 +61,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 	t.Helper()
 	dir := t.TempDir()
 	w := &world{fake: dockerfake.New()}
+	w.fake.Details = map[string]docker.Detail{installspec.ProxyName: {}} // the controller runs its proxy
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
 		append([]Option{

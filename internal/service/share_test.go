@@ -363,7 +363,8 @@ func TestShareTestDenied(t *testing.T) {
 			if !strings.Contains(res.Raw, "permission denied") || strings.Contains(res.Raw, "hunter2") {
 				t.Fatalf("raw = %q", res.Raw)
 			}
-			if !sawRemove(r) {
+			// a Run the daemon refuses cleans up after itself and returns no id
+			if name != "mount error" && !sawRemove(r) {
 				t.Fatal("helper not removed")
 			}
 		})

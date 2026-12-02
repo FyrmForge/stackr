@@ -117,6 +117,7 @@ func TestOperatedDeployPhases(t *testing.T) {
 	run := func(p *pgWorld) error {
 		p.fake.RunIDs = []string{"new"}
 		p.fake.Details["new"] = docker.Detail{Running: true, Health: "healthy", State: "running", Networks: map[string]string{"n": "10.0.0.8"}}
+		p.fake.ListRuns = true // the daemon lists the replica Run makes
 		_, err := p.f.Run(ctx, p.pg, "postgres:17", io.Discard, nil)
 		return err
 	}

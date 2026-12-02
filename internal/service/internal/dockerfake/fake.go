@@ -104,6 +104,15 @@ type Fake struct {
 	// List, as a daemon does; the others stay as scripted.
 	StopExits map[string]bool
 	helpers   map[string]docker.ContainerSpec
+	// ListRuns makes Run and Create list what they made, as a daemon does; off, a test
+	// scripts Containers itself.
+	ListRuns bool
+	// RunDetail, when set, is what Run and Create make each container come up
+	// as: a reused RunID is a fresh container, not the one a test stopped.
+	RunDetail *docker.Detail
+	made      map[string]bool   // ids Run and Create handed out: Inspect knows them
+	removed   map[string]bool   // ids StopRemove took away: Inspect no longer does
+	names     map[string]string // name -> id of what Run, Create and helpers made, kept after removal
 }
 
 func New() *Fake { return &Fake{} }
@@ -139,12 +148,19 @@ func (f *Fake) CopyTo(_ context.Context, id, dir, name string, _ int64, data []b
 func (f *Fake) Run(_ context.Context, s docker.ContainerSpec) (string, error) {
 	f.mu.Lock()
 	f.Specs = append(f.Specs, s)
+	f.mu.Unlock()
+	// A failed Run leaves nothing behind and hands out no id, as the client does.
+	if err := f.rec("Run", s.Name, s.Image); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
 	id := f.RunID
 	if len(f.RunIDs) > 0 {
 		id, f.RunIDs = f.RunIDs[0], f.RunIDs[1:]
 	}
+	id = f.born(id, docker.Container{Name: s.Name, Image: s.Image, State: "running", Labels: s.Labels})
 	f.mu.Unlock()
-	return id, f.rec("Run", s.Name, s.Image)
+	return id, nil
 }
 
 // Create is Run without the start: it takes the next scripted id and records
@@ -152,23 +168,80 @@ func (f *Fake) Run(_ context.Context, s docker.ContainerSpec) (string, error) {
 func (f *Fake) Create(_ context.Context, s docker.ContainerSpec) (string, error) {
 	f.mu.Lock()
 	f.Specs = append(f.Specs, s)
+	var helper bool
 	if f.Helper != nil {
-		if _, _, ok := f.Helper(s); ok {
-			if f.helpers == nil {
-				f.helpers = map[string]docker.ContainerSpec{}
-			}
-			id := "helper-" + strconv.Itoa(len(f.helpers)+1)
-			f.helpers[id] = s
-			f.mu.Unlock()
-			return id, f.rec("Create", s.Name, s.Image)
+		_, _, helper = f.Helper(s) // asked first: it may script Err for this very call
+	}
+	f.mu.Unlock()
+	if err := f.rec("Create", s.Name, s.Image); err != nil { // nothing made, no id used
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if helper {
+		if f.helpers == nil {
+			f.helpers = map[string]docker.ContainerSpec{}
 		}
+		id := "helper-" + strconv.Itoa(len(f.helpers)+1)
+		f.helpers[id] = s
+		f.named(s.Name, id)
+		return id, nil
 	}
 	id := f.RunID
 	if len(f.RunIDs) > 0 {
 		id, f.RunIDs = f.RunIDs[0], f.RunIDs[1:]
 	}
-	f.mu.Unlock()
-	return id, f.rec("Create", s.Name, s.Image)
+	return f.born(id, docker.Container{Name: s.Name, Image: s.Image, State: "created", Labels: s.Labels}), nil
+}
+
+// born registers a container Run or Create made and returns its id. With
+// RunDetail set it comes up as RunDetail unless the test scripted Details for
+// the id, and a RunID scripted for several containers (pause, replica,
+// candidate) gets a suffix from the second use on, as the daemon's ids never
+// repeat. With ListRuns it is also listed, once per id. Callers hold f.mu.
+func (f *Fake) born(id string, c docker.Container) string {
+	gone := f.removed[id]
+	if f.RunDetail != nil && f.made[id] && !gone {
+		id += "-" + strconv.Itoa(len(f.made))
+	}
+	c.ID = id
+	f.made = mark(f.made, id)
+	f.named(c.Name, id)
+	delete(f.removed, id)
+	if _, scripted := f.Details[id]; f.RunDetail != nil && (!scripted || gone) {
+		if f.Details == nil {
+			f.Details = map[string]docker.Detail{}
+		}
+		f.Details[id] = *f.RunDetail
+	}
+	if !f.ListRuns {
+		return id
+	}
+	if at := slices.IndexFunc(f.Containers, func(x docker.Container) bool { return x.ID == id }); at < 0 {
+		f.Containers = append(f.Containers, c)
+	} else if gone {
+		f.Containers[at] = c
+	}
+	return id
+}
+
+// named remembers which id a made container's name belongs to. Callers hold f.mu.
+func (f *Fake) named(name, id string) {
+	if name == "" {
+		return
+	}
+	if f.names == nil {
+		f.names = map[string]string{}
+	}
+	f.names[name] = id
+}
+
+func mark(m map[string]bool, id string) map[string]bool {
+	if m == nil {
+		m = map[string]bool{}
+	}
+	m[id] = true
+	return m
 }
 
 func (f *Fake) HostInfo(context.Context) (docker.HostInfo, error) {
@@ -178,7 +251,7 @@ func (f *Fake) HostInfo(context.Context) (docker.HostInfo, error) {
 func (f *Fake) Start(_ context.Context, id string) error {
 	f.mu.Lock()
 	for i := range f.Containers {
-		if f.Containers[i].ID == id && f.Containers[i].State == "exited" {
+		if f.Containers[i].ID == id && (f.Containers[i].State == "exited" || f.Containers[i].State == "created") {
 			f.Containers[i].State = "running"
 		}
 	}
@@ -219,7 +292,28 @@ func (f *Fake) UpdateRestart(_ context.Context, id, policy string) error {
 
 func (f *Fake) StopRemove(_ context.Context, id string) error {
 	f.stopped(id)
-	return f.rec("StopRemove", id)
+	err := f.rec("StopRemove", id)
+	if err == nil || errors.Is(err, docker.ErrNotFound) { // gone either way; any other failure leaves it
+		f.mu.Lock()
+		f.removed = mark(f.removed, f.resolve(id))
+		f.mu.Unlock()
+	}
+	return err
+}
+
+// resolve maps a name to the id of the live container that has it, as the
+// daemon does, else to the id of what Run, Create or a helper made under it
+// (removed ones included); anything else comes back as given. Callers hold f.mu.
+func (f *Fake) resolve(id string) string {
+	for _, c := range f.Containers {
+		if c.Name != "" && c.Name == id && !f.removed[c.ID] {
+			return c.ID
+		}
+	}
+	if made, ok := f.names[id]; ok {
+		return made
+	}
+	return id
 }
 
 func (f *Fake) Rename(_ context.Context, id, name string) error {
@@ -254,6 +348,9 @@ func (f *Fake) List(ctx context.Context, labels map[string]string) ([]docker.Con
 	var out []docker.Container
 	f.mu.Lock()
 	for _, c := range f.Containers {
+		if f.removed[c.ID] { // StopRemove took it away: the daemon no longer lists it
+			continue
+		}
 		if matches(c.Labels, labels) {
 			// The daemon's list carries each running container's address
 			// per network; a fixture that only set Details gets it from there.
@@ -324,8 +421,31 @@ func (f *Fake) Stats(_ context.Context, id string) (docker.Usage, error) {
 	return u, err
 }
 
+// Inspect answers docker.ErrNotFound for an id the fake does not know (not in
+// Details, Containers or handed out by Run and Create, helpers included) or that StopRemove took
+// away, as the daemon does.
 func (f *Fake) Inspect(_ context.Context, id string) (docker.Detail, error) {
-	return f.Details[id], f.rec("Inspect", id)
+	f.mu.Lock()
+	name := id
+	id = f.resolve(id)
+	d, ok := f.Details[id]
+	if dn, byName := f.Details[name]; !ok && byName {
+		d, ok = dn, true
+	}
+	_, helper := f.helpers[id]
+	known := ok || f.made[id] || helper
+	for _, c := range f.Containers {
+		known = known || (!f.removed[c.ID] && (c.ID == id || (c.Name != "" && c.Name == id)))
+	}
+	if f.removed[id] {
+		known = false
+	}
+	f.mu.Unlock()
+	err := f.rec("Inspect", name)
+	if err == nil && !known {
+		return docker.Detail{}, docker.ErrNotFound
+	}
+	return d, err
 }
 
 // EnsureNetwork records the call and, like a daemon with the network already

@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -232,6 +233,7 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 	}))
 
 	n := &twoNodes{st: st, ctl: ctl, ctlFake: dockerfake.New(), wFake: dockerfake.New(), dir: dir, pushes: pushes}
+	n.ctlFake.Details = map[string]docker.Detail{installspec.ProxyName: {}} // the controller runs its proxy
 	router := NewRouter(map[string]Docker{ctl.ID: n.ctlFake, "w1": n.wFake})
 	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), proxy}, opts...)...)
 	must(t, err)
