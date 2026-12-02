@@ -26,7 +26,7 @@ var PollEvery = 500 * time.Millisecond
 
 // detach keeps the stream's own work running past request-context errors so
 // it can finish its last write; gone reports any such error (the client left,
-// a HEAD or a timeout ended the request), which ends the loop.
+// or a timeout ended the request), which ends the loop.
 // ponytail: a stream lives until its end or a failed write; a server-wide
 // cap on open streams if they pile up.
 func detach(c *echo.Context) (ctx context.Context, gone func() bool) {
@@ -52,6 +52,10 @@ func stopped() bool {
 		return false
 	}
 }
+
+// head reports a HEAD request: echo runs the GET handler for it and drops
+// the writes, so a helper sends its headers and returns, never looping.
+func head(c *echo.Context) bool { return c.Request().Method == http.MethodHead }
 
 func start(c *echo.Context) {
 	h := c.Response().Header()
@@ -127,6 +131,10 @@ func pollAs(
 	resumable bool,
 	poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error),
 ) error {
+	if head(c) {
+		start(c)
+		return nil
+	}
 	ctx, gone := detach(c)
 	var from int64
 	if resumable {
@@ -174,6 +182,9 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 	defer stop()
 	_, gone := detach(c)
 	start(c)
+	if head(c) {
+		return nil
+	}
 	tick := time.NewTicker(Heartbeat)
 	defer tick.Stop()
 	for {
@@ -199,6 +210,9 @@ func Lines[T string | HTML](c *echo.Context, lines <-chan T, stop func()) error 
 func Pipe(c *echo.Context, contentType string, r io.Reader) error {
 	c.Response().Header().Set(echo.HeaderContentType, contentType)
 	c.Response().WriteHeader(http.StatusOK)
+	if head(c) {
+		return nil // r stays the caller's to close
+	}
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(buf)
@@ -230,6 +244,10 @@ type Msg struct {
 // The poll's ctx ends when the client leaves (not at the server's request
 // timeout), so a read in flight for a gone viewer stops instead of finishing.
 func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error {
+	if head(c) {
+		start(c)
+		return nil
+	}
 	ctx, gone := detach(c)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
