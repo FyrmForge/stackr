@@ -680,7 +680,13 @@ func (l *Leaf) Stop(ctx context.Context, tileID, id string) error {
 	if err := l.guard(ctx, tileID, id, "stopped"); err != nil {
 		return err
 	}
-	return l.docker.Stop(ctx, id)
+	// Gone between the lookup and the daemon: the same miss the lookup reports.
+	if err := l.docker.Stop(ctx, id); errors.Is(err, docker.ErrNotFound) {
+		return errs.ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
@@ -848,7 +854,8 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 		et = t
 	}
 	// The rule outlives the container; one that is still there keeps it.
-	if err := l.docker.StopRemove(ctx, c.ID); err != nil {
+	// Gone since the lookup counts as removed: the rules still go.
+	if err := l.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
 		return err
 	}
 	l.earlyWarn(context.WithoutCancel(ctx), et, c.ID, false)

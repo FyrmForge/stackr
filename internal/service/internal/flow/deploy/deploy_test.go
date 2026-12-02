@@ -240,6 +240,34 @@ func TestStopFirstGateFailureBringsOldBack(t *testing.T) {
 	}
 }
 
+// An old replica that vanishes between the lookup and the daemon call is
+// already gone: the stop does not fail the rollout nor revive anything.
+func TestStopFirstOldReplicaVanishes(t *testing.T) {
+	w := mountWorld(t)
+	w.fake.Err = map[string]error{"Stop(old)": docker.ErrNotFound}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatalf("want the rollout to carry on: %v", err)
+	}
+	if at(w.fake.Calls(), "Start", "new") < 0 {
+		t.Errorf("want the new replica started: %v", w.fake.Calls())
+	}
+}
+
+// The same for the removal of an old replica after an overlap rollout.
+func TestOverlapOldReplicaVanishes(t *testing.T) {
+	w := setup(t)
+	w.fake.Err = map[string]error{"StopRemove(old)": docker.ErrNotFound}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatalf("want the rollout to carry on: %v", err)
+	}
+	cs, _ := w.fake.List(ctx, nil)
+	for _, c := range cs {
+		if c.ID == "old" || c.Name == "old" {
+			t.Errorf("old replica still listed: %v", cs)
+		}
+	}
+}
+
 func TestGateFailureKeepsOld(t *testing.T) {
 	w := setup(t)
 	w.fake.Details["new"] = docker.Detail{Running: true, Health: "unhealthy"}
