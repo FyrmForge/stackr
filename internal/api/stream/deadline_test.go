@@ -68,7 +68,7 @@ func TestStreamsOutliveRequestDeadline(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer res.Body.Close()
+			defer func() { _ = res.Body.Close() }()
 			var lateEvents int
 			start := time.Now()
 			sc := bufio.NewScanner(res.Body)

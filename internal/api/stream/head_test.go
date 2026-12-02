@@ -47,7 +47,7 @@ func TestHeadReturnsAtOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("HEAD did not answer in 2s: %v", err)
 			}
-			res.Body.Close()
+			_ = res.Body.Close()
 			if res.StatusCode != 200 || res.Header.Get("Content-Type") != rt.want {
 				t.Fatalf("got %d %q, want 200 %q", res.StatusCode, res.Header.Get("Content-Type"), rt.want)
 			}
