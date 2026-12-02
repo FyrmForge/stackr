@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -442,5 +444,29 @@ func TestRunPanelFailedRemoveStops(t *testing.T) {
 	calls, _ := os.ReadFile(log)
 	if err == nil || !strings.Contains(err.Error(), "not a shared or slave mount") || !strings.Contains(err.Error(), "not removed") || strings.Count(string(calls), "\n") != 2 {
 		t.Errorf("err %v, calls:\n%s", err, calls)
+	}
+}
+
+func TestRetryerBackoffRidesOutABlip(t *testing.T) {
+	r := retryer()
+	if r.MaxAttempts() != 3 {
+		t.Fatalf("max attempts = %d, want 3", r.MaxAttempts())
+	}
+	// Jitter is uniform in [0, 2^attempt s): the max of many draws sits near the bound.
+	for attempt, want := range map[int]time.Duration{1: 2 * time.Second, 2: 4 * time.Second} {
+		var longest time.Duration
+		for range 300 {
+			d, err := r.RetryDelay(attempt, errors.New("blip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d >= want {
+				t.Fatalf("attempt %d delay %v, want under %v", attempt, d, want)
+			}
+			longest = max(longest, d)
+		}
+		if longest < want/2 {
+			t.Fatalf("attempt %d longest delay %v, want near %v (not milliseconds)", attempt, longest, want)
+		}
 	}
 }

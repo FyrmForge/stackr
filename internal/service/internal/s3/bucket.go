@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -31,6 +32,15 @@ type Bucket struct {
 	AllowAddr string
 }
 
+// retryer keeps the SDK's pre-1.48 backoff (random up to 2s, then 4s over 3
+// attempts): 1.48 defaults to 50ms steps, too short to ride out an S3 blip.
+func retryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.MaxAttempts = 3
+		o.Backoff = retry.NewExponentialJitterBackoff(retry.DefaultMaxBackoff)
+	})
+}
+
 func (b Bucket) client() *s3.Client {
 	region := b.Region
 	if region == "" {
@@ -40,6 +50,7 @@ func (b Bucket) client() *s3.Client {
 		Region:       region,
 		BaseEndpoint: aws.String(b.Endpoint),
 		UsePathStyle: true, // RustFS/Garage; real S3 accepts it too
+		Retryer:      retryer(),
 		// The SDK's default trailing checksums are refused by older
 		// S3-compatible servers; none is sent unless an operation needs one.
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
