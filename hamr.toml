@@ -1,7 +1,7 @@
 # Schema reference: https://github.com/FyrmForge/hamr/blob/master/docs/guide/hamr-toml.md
 
 [hamr]
-version = "0.45.1"
+version = "0.49.0"
 scaffolded_at = "2026-09-24"
 
 [options]
@@ -14,7 +14,6 @@ e2e = false
 stripe = false
 locale = false
 storage = "local"
-alpine = false
 
 [static]
 dir = "ui/static"

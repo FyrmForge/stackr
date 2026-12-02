@@ -111,7 +111,7 @@ docs/                    Documentation
 
 ## Stack
 
-- **Go** 1.27.1 + Echo v4
+- **Go** 1.27.1 + Echo v5
 - **Templ** + HTMX
 - **SQLite**
 - **HAMR Framework** — server, middleware, validation, responses

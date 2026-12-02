@@ -321,7 +321,7 @@ func ScopeOf(c *echo.Context) service.Scope {
 
 // SetScope replaces the scope Require resolved: a stack page that opens
 // into its only env serves as that env.
-func SetScope(c echo.Context, s service.Scope) { ctx.Set(c, scopeKey, s) }
+func SetScope(c *echo.Context, s service.Scope) { ctx.Set(c, scopeKey, s) }
 
 // NodeOfflineMsg is what a non-admin hears when an env's node is down.
 const NodeOfflineMsg = "This env's node is offline."

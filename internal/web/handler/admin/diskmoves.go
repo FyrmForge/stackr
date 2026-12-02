@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -68,7 +68,7 @@ func diskMoves(base string, obsOn, obsBusy bool, pv service.PanelDBView) *ui.Dis
 }
 
 // movesCard fills the card's rows: rows and the job table only, no helper.
-func (h *handler) movesCard(c echo.Context, dk *ui.NodeDisk, d service.NodeDetail, base string) error {
+func (h *handler) movesCard(c *echo.Context, dk *ui.NodeDisk, d service.NodeDetail, base string) error {
 	ctx := c.Request().Context()
 	on, err := h.orch.ObserveOnDisk(ctx)
 	if err != nil {
@@ -87,15 +87,15 @@ func (h *handler) movesCard(c echo.Context, dk *ui.NodeDisk, d service.NodeDetai
 }
 
 // nodeID is the node of the route as an id.
-func (h *handler) nodeID(c echo.Context) (id, name string, err error) {
+func (h *handler) nodeID(c *echo.Context) (id, name string, err error) {
 	d, err := h.orch.NodeDetail(c.Request().Context(), c.Param("node"))
 	return d.ID, d.Name, err
 }
 
-func moveBack(c echo.Context) bool { return c.FormValue("back") == "1" }
+func moveBack(c *echo.Context) bool { return c.FormValue("back") == "1" }
 
 // moveDialog is the shell of a plan dialog: titles, the POSTs and the way back.
-func moveDialog(c echo.Context, name, what, kind string, back bool) ui.DiskMoveDialog {
+func moveDialog(c *echo.Context, name, what, kind string, back bool) ui.DiskMoveDialog {
 	base := nodesBase + "/" + c.Param("node") + "/disk/" + kind
 	m := ui.DiskMoveDialog{Title: "Move " + what + " onto this disk", Sub: name, Button: "Move to disk", Move: base, Dlg: map[string]string{"move-observe": observeDlg, "move-paneldb": paneldbDlg}[kind]}
 	if back {
@@ -105,7 +105,7 @@ func moveDialog(c echo.Context, name, what, kind string, back bool) ui.DiskMoveD
 }
 
 // refusedDialog answers a refusal: the message, and the move stays off.
-func refusedDialog(c echo.Context, m ui.DiskMoveDialog, err error) error {
+func refusedDialog(c *echo.Context, m ui.DiskMoveDialog, err error) error {
 	msg, ok := render.Refused(err)
 	if !ok {
 		return middleware.HTTPError(err)
@@ -115,7 +115,7 @@ func refusedDialog(c echo.Context, m ui.DiskMoveDialog, err error) error {
 }
 
 // POST …/nodes/:node/disk/move-observe/plan: what the move of logs and metrics does.
-func (h *handler) diskMoveObservePlan(c echo.Context) error {
+func (h *handler) diskMoveObservePlan(c *echo.Context) error {
 	id, name, err := h.nodeID(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -145,7 +145,7 @@ func (h *handler) diskMoveObservePlan(c echo.Context) error {
 }
 
 // POST …/nodes/:node/disk/move-observe: queue the move.
-func (h *handler) diskMoveObserve(c echo.Context) error {
+func (h *handler) diskMoveObserve(c *echo.Context) error {
 	id, name, err := h.nodeID(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -160,7 +160,7 @@ func (h *handler) diskMoveObserve(c echo.Context) error {
 }
 
 // POST …/nodes/:node/disk/move-paneldb/plan: what the move of the panel database does.
-func (h *handler) diskMovePanelPlan(c echo.Context) error {
+func (h *handler) diskMovePanelPlan(c *echo.Context) error {
 	id, name, err := h.nodeID(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -183,7 +183,7 @@ func (h *handler) diskMovePanelPlan(c echo.Context) error {
 }
 
 // POST …/nodes/:node/disk/move-paneldb: queue the move.
-func (h *handler) diskMovePanel(c echo.Context) error {
+func (h *handler) diskMovePanel(c *echo.Context) error {
 	id, name, err := h.nodeID(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -198,15 +198,15 @@ func (h *handler) diskMovePanel(c echo.Context) error {
 }
 
 // refusedPress answers a refused press in its dialog, which the answer retargets.
-func (h *handler) refusedPress(c echo.Context, m ui.DiskMoveDialog, err error) error {
+func (h *handler) refusedPress(c *echo.Context, m ui.DiskMoveDialog, err error) error {
 	c.Response().Header().Set("HX-Retarget", "#"+m.Dlg)
 	c.Response().Header().Set("HX-Reswap", "innerHTML")
 	return refusedDialog(c, m, err)
 }
 
 // POST …/nodes/:node/disk/move-paneldb/remove-old: the only deleter of the old copy.
-func (h *handler) diskRemoveOldCopy(c echo.Context) error {
-	return h.nodeAct("overview", "Old copy removed.", func(c echo.Context) error {
+func (h *handler) diskRemoveOldCopy(c *echo.Context) error {
+	return h.nodeAct("overview", "Old copy removed.", func(c *echo.Context) error {
 		id, _, err := h.nodeID(c)
 		if err != nil {
 			return err

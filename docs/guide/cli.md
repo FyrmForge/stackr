@@ -18,10 +18,10 @@ Environment (each beats the config file; nothing here is written to disk):
 ## Flags on every command
 
 ```
-      --json             print JSON; errors go to stderr as {error, status, code}
-      --profile string   the saved login to use (stkr profile ls); login makes it
-      --utc              print times in UTC, not this machine's zone
-  -y, --yes              skip confirmation prompts (never overrides a server refusal)
+      --json[=true|false]   print JSON; errors go to stderr as {error, status, code}
+      --profile string      the saved login to use (stkr profile ls); login makes it
+      --utc[=true|false]    print times in UTC, not this machine's zone
+  -y, --yes[=true|false]    skip confirmation prompts (never overrides a server refusal)
 ```
 
 Exit codes: 0 fine, 1 failed, 2 wrong command line, 3 refused without `--yes` (no terminal, or `--json`).
@@ -39,7 +39,7 @@ stkr admin admin <user-id> [flags]
 ```
 
 ```
-      --on   admin or not (default true)
+      --on[=true|false]   admin or not (default true)
 ```
 
 ### `stkr admin alerts`
@@ -63,9 +63,9 @@ stkr admin alerts set [flags]
 ```
 
 ```
-      --no-secret      stop signing alerts
-      --secret-stdin   read the HMAC signing secret from stdin
-      --url string     where alerts are posted (http or https); empty keeps the current one
+      --no-secret[=true|false]      stop signing alerts
+      --secret-stdin[=true|false]   read the HMAC signing secret from stdin
+      --url string                  where alerts are posted (http or https); empty keeps the current one
 ```
 
 #### `stkr admin alerts show`
@@ -179,7 +179,7 @@ stkr admin image-check [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 ### `stkr admin images`
@@ -223,8 +223,8 @@ stkr admin panel-backup [flags]
 ```
 
 ```
-      --dest string   a server destination's name, or local (default: the scheduled destination)
-      --no-wait       print the job and return; it runs server-side
+      --dest string            a server destination's name, or local (default: the scheduled destination)
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 ### `stkr admin panel-backups`
@@ -285,8 +285,8 @@ stkr admin placement move <name> <node> [flags]
 ```
 
 ```
-      --no-wait       print the job and return; it runs server-side
-      --start-empty   restore even though some volumes have no backup: they start empty
+      --no-wait[=true|false]       print the job and return; it runs server-side
+      --start-empty[=true|false]   restore even though some volumes have no backup: they start empty
 ```
 
 Example:
@@ -314,7 +314,7 @@ stkr admin placement retry <name> [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 #### `stkr admin placement rm`
@@ -346,7 +346,7 @@ stkr admin registry clean [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 #### `stkr admin registry ls`
@@ -370,9 +370,9 @@ stkr admin route add <host> [flags]
 ```
 
 ```
-      --insecure      https only: do not verify the target's certificate
-      --mode string   passthrough (raw TLS, by name), http or https (stackr terminates TLS)
-      --to string     where it goes: host or host:port (443 by default, 80 for http)
+      --insecure[=true|false]   https only: do not verify the target's certificate
+      --mode string             passthrough (raw TLS, by name), http or https (stackr terminates TLS)
+      --to string               where it goes: host or host:port (443 by default, 80 for http)
 ```
 
 #### `stkr admin route ls`
@@ -408,8 +408,8 @@ stkr admin upgrade [flags]
 ```
 
 ```
-      --no-wait      print the job and return; it runs server-side
-      --tag string   the release tag (stkr admin upgrade-check names the newest)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --tag string             the release tag (stkr admin upgrade-check names the newest)
 ```
 
 ### `stkr admin upgrade-check`
@@ -429,7 +429,7 @@ stkr admin upgrade-workers [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 ### `stkr admin users`
@@ -494,9 +494,9 @@ stkr backup restore <volume-id> [flags]
 ```
 
 ```
-      --no-wait         print the job and return; it runs server-side
-      --run string      the backup run to restore (required)
-      --target string   restore into this volume instead (default: the source)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --run string             the backup run to restore (required)
+      --target string          restore into this volume instead (default: the source)
 ```
 
 ### `stkr backup rm`
@@ -516,10 +516,10 @@ stkr backup run <volume-id> [flags]
 ```
 
 ```
-      --dest string     the destination id (default: local)
-      --method string   the backup method
-      --mode string     the method's mode
-      --no-wait         print the job and return; it runs server-side
+      --dest string            the destination id (default: local)
+      --method string          the backup method
+      --mode string            the method's mode
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 ### `stkr backup runs`
@@ -576,7 +576,7 @@ stkr cluster rotate-root [flags]
 ```
 
 ```
-      --finish   end a running rollover now instead of waiting for offline nodes
+      --finish[=true|false]   end a running rollover now instead of waiting for offline nodes
 ```
 
 ### `stkr cluster status`
@@ -611,10 +611,10 @@ stkr deploy [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ## `stkr dest`
@@ -624,7 +624,7 @@ Backup destinations
 Flags for it and its subcommands:
 
 ```
-      --server   the server-wide destinations (admin)
+      --server[=true|false]   the server-wide destinations (admin)
 ```
 
 ### `stkr dest add`
@@ -636,12 +636,12 @@ stkr dest add <name> [flags]
 ```
 
 ```
-      --access-key string   prefer the prompt or STACKR_BACKUP_ACCESS_KEY
-      --bucket string       the bucket
-      --endpoint string     the S3 endpoint URL
-      --region string       the region
-      --secret-key string   prefer the prompt or STACKR_BACKUP_SECRET_KEY
-      --shared              every org may use it (server destinations)
+      --access-key string     prefer the prompt or STACKR_BACKUP_ACCESS_KEY
+      --bucket string         the bucket
+      --endpoint string       the S3 endpoint URL
+      --region string         the region
+      --secret-key string     prefer the prompt or STACKR_BACKUP_SECRET_KEY
+      --shared[=true|false]   every org may use it (server destinations)
 ```
 
 ### `stkr dest ls`
@@ -661,7 +661,7 @@ stkr dest rm <id> [flags]
 ```
 
 ```
-      --force   a deleted org's destination: drop its records without touching the bucket (use when the bucket or credentials are gone)
+      --force[=true|false]   a deleted org's destination: drop its records without touching the bucket (use when the bucket or credentials are gone)
 ```
 
 ### `stkr dest set`
@@ -673,8 +673,8 @@ stkr dest set <id> [flags]
 ```
 
 ```
-      --name string   a new name
-      --shared        every org may use it
+      --name string           a new name
+      --shared[=true|false]   every org may use it
 ```
 
 ## `stkr domain`
@@ -690,11 +690,11 @@ stkr domain add [host] [flags]
 ```
 
 ```
-      --acme-email string   the ACME account its certificates are issued on (default: the instance's)
-      --host string         a bare hostname, e.g. example.com
-      --include-env         keep the env label on the default env (api.prod.shop, not api.shop)
-      --level string        instance (admin), org or stack (default: org, or stack for an org/stack owner)
-      --owner string        the org's slug, or the stack as org/stack (default: the logged-in org)
+      --acme-email string          the ACME account its certificates are issued on (default: the instance's)
+      --host string                a bare hostname, e.g. example.com
+      --include-env[=true|false]   keep the env label on the default env (api.prod.shop, not api.shop)
+      --level string               instance (admin), org or stack (default: org, or stack for an org/stack owner)
+      --owner string               the org's slug, or the stack as org/stack (default: the logged-in org)
 ```
 
 ### `stkr domain ls`
@@ -759,15 +759,15 @@ stkr env create <name> [flags]
 ```
 
 ```
-      --auto               deploy each new release on its own
-      --base string        the env id an ephemeral env copies
-      --branch string      the branch it builds
-      --color string       the panel colour
-      --env string         the environment (default: the linked one)
-      --from-kind string   branch (builds a branch) or promote (takes releases by hand); default branch for the stack's first env, promote after
-      --placement string   run it on this placement (default: the stack's or org's pin, else the default placement)
-      --stack string       the stack (default: the linked one)
-      --type string        static or ephemeral (default "static")
+      --auto[=true|false]   deploy each new release on its own
+      --base string         the env id an ephemeral env copies
+      --branch string       the branch it builds
+      --color string        the panel colour
+      --env string          the environment (default: the linked one)
+      --from-kind string    branch (builds a branch) or promote (takes releases by hand); default branch for the stack's first env, promote after
+      --placement string    run it on this placement (default: the stack's or org's pin, else the default placement)
+      --stack string        the stack (default: the linked one)
+      --type string         static or ephemeral (default "static")
 ```
 
 Example:
@@ -801,11 +801,11 @@ stkr env from [flags]
 ```
 
 ```
-      --auto               deploy each new release on its own
-      --branch string      the branch it builds
-      --env string         the environment (default: the linked one)
-      --from-kind string   branch (builds a branch) or promote (takes releases by hand) (default "branch")
-      --stack string       the stack (default: the linked one)
+      --auto[=true|false]   deploy each new release on its own
+      --branch string       the branch it builds
+      --env string          the environment (default: the linked one)
+      --from-kind string    branch (builds a branch) or promote (takes releases by hand) (default "branch")
+      --stack string        the stack (default: the linked one)
 ```
 
 ### `stkr env get`
@@ -903,12 +903,12 @@ stkr env restore [flags]
 ```
 
 ```
-      --env string         the environment (default: the linked one)
-      --no-wait            print the job and return; it runs server-side
-      --placement string   the placement whose node was forgotten
-      --stack string       the stack (default: the linked one)
-      --start-empty        restore even though some volumes have no backup: they start empty
-      --to string          the live node to restore onto
+      --env string                 the environment (default: the linked one)
+      --no-wait[=true|false]       print the job and return; it runs server-side
+      --placement string           the placement whose node was forgotten
+      --stack string               the stack (default: the linked one)
+      --start-empty[=true|false]   restore even though some volumes have no backup: they start empty
+      --to string                  the live node to restore onto
 ```
 
 Example:
@@ -940,12 +940,12 @@ stkr env sync [flags]
 ```
 
 ```
-      --dry-run        print the plan and change nothing
-      --env string     the environment (default: the linked one)
-      --from string    the env of the stack to sync from (slug); required
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile strings   sync only these tiles (slugs, comma list)
+      --dry-run[=true|false]   print the plan and change nothing
+      --env string             the environment (default: the linked one)
+      --from string            the env of the stack to sync from (slug); required
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile strings           sync only these tiles (slugs, comma list)
 ```
 
 Example:
@@ -1015,12 +1015,12 @@ stkr exit set [placement]... [flags]
 ```
 
 ```
-      --clear          remove the list: the scope goes out through its own node
-      --default        set the cluster-wide default exit to <node> (server admin; no node clears it)
-      --env string     the environment
-      --org string     the org (default: the logged-in one)
-      --stack string   the stack
-      --tile string    the tile (needs --stack and --env, or a linked directory)
+      --clear[=true|false]     remove the list: the scope goes out through its own node
+      --default[=true|false]   set the cluster-wide default exit to <node> (server admin; no node clears it)
+      --env string             the environment
+      --org string             the org (default: the logged-in one)
+      --stack string           the stack
+      --tile string            the tile (needs --stack and --env, or a linked directory)
 ```
 
 Example:
@@ -1105,11 +1105,11 @@ stkr ingress get [flags]
 ```
 
 ```
-      --default        show the cluster-wide default ingress and exit (server admin)
-      --env string     the environment
-      --org string     the org (default: the logged-in one)
-      --stack string   the stack
-      --tile string    the tile (needs --stack and --env, or a linked directory)
+      --default[=true|false]   show the cluster-wide default ingress and exit (server admin)
+      --env string             the environment
+      --org string             the org (default: the logged-in one)
+      --stack string           the stack
+      --tile string            the tile (needs --stack and --env, or a linked directory)
 ```
 
 Example:
@@ -1128,13 +1128,13 @@ stkr ingress set [placement] [flags]
 ```
 
 ```
-      --clear            remove the pick; the scope inherits
-      --confirm string   with --default: the node's name, to skip the prompt
-      --default          set the cluster-wide default ingress to <node> (server admin); shows where the hosts point first
-      --env string       the environment
-      --org string       the org (default: the logged-in one)
-      --stack string     the stack
-      --tile string      the tile (needs --stack and --env, or a linked directory)
+      --clear[=true|false]     remove the pick; the scope inherits
+      --confirm string         with --default: the node's name, to skip the prompt
+      --default[=true|false]   set the cluster-wide default ingress to <node> (server admin); shows where the hosts point first
+      --env string             the environment
+      --org string             the org (default: the logged-in one)
+      --stack string           the stack
+      --tile string            the tile (needs --stack and --env, or a linked directory)
 ```
 
 Example:
@@ -1151,7 +1151,7 @@ Jobs: deploys, promotes, backups, everything queued
 Flags for it and its subcommands:
 
 ```
-      --admin   a job of any org (admin)
+      --admin[=true|false]   a job of any org (admin)
 ```
 
 ### `stkr job cancel`
@@ -1179,7 +1179,7 @@ stkr job log <id> [flags]
 ```
 
 ```
-  -f, --follow   stream until the job ends
+  -f, --follow[=true|false]   stream until the job ends
 ```
 
 Example:
@@ -1379,8 +1379,8 @@ Make the join command for a new worker (server admin). The node gets egress and 
 Orgs reach it through a placement: stkr admin placement add <name> --node <node>.
 
 ```
-      --no-storage        do not give the node the storage tag
-      --tag stringArray   another capability: ingress, builder or storage (repeatable; egress is always on, storage is on unless --no-storage)
+      --no-storage[=true|false]   do not give the node the storage tag
+      --tag stringArray           another capability: ingress, builder or storage (repeatable; egress is always on, storage is on unless --no-storage)
 ```
 
 Example:
@@ -1427,10 +1427,10 @@ stkr node disk add <node> [<path>] [flags]
 ```
 
 ```
-      --confirm string   the word that confirms (the disk's name, like sdb (with --format-anyway: its serial or by-id name; on a bare name the kernel name is not enough); --yes does not answer it); without it the verb asks
-      --device devices   a whole disk to format xfs: its name (sdb), path or id from devices. Everything on it is erased
-      --format-anyway    erase a disk that already holds a filesystem, a partition table or an earlier stackr disk
-      --no-wait          print the job and return; it runs server-side
+      --confirm string               the word that confirms (the disk's name, like sdb (with --format-anyway: its serial or by-id name; on a bare name the kernel name is not enough); --yes does not answer it); without it the verb asks
+      --device devices               a whole disk to format xfs: its name (sdb), path or id from devices. Everything on it is erased
+      --format-anyway[=true|false]   erase a disk that already holds a filesystem, a partition table or an earlier stackr disk
+      --no-wait[=true|false]         print the job and return; it runs server-side
 ```
 
 Example:
@@ -1450,9 +1450,9 @@ stkr node disk adopt <node> [<path>] [flags]
 ```
 
 ```
-      --confirm string   the word that confirms (the node's name, or the volume's slug with --discard); without it the verb asks
-      --discard string   remove this blocking plain copy (a volume slug) first; the folder stays
-      --no-wait          print the job and return; it runs server-side
+      --confirm string         the word that confirms (the node's name, or the volume's slug with --discard); without it the verb asks
+      --discard string         remove this blocking plain copy (a volume slug) first; the folder stays
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 Example:
@@ -1471,7 +1471,7 @@ stkr node disk check <node> [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 #### `stkr node disk devices`
@@ -1497,8 +1497,8 @@ stkr node disk forget <disk-id> [flags]
 ```
 
 ```
-      --confirm string   the word that confirms (the node's name or the disk's id); without it the verb asks
-      --no-wait          print the job and return; it runs server-side
+      --confirm string         the word that confirms (the node's name or the disk's id); without it the verb asks
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 Example:
@@ -1516,7 +1516,7 @@ stkr node disk grow <node> [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 #### `stkr node disk ls`
@@ -1542,7 +1542,7 @@ stkr node disk move-all <node> [flags]
 ```
 
 ```
-      --no-wait   print the job and return; it runs server-side
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 Example:
@@ -1560,8 +1560,8 @@ stkr node disk move-observe <node> [flags]
 ```
 
 ```
-      --back      move back to the system disk
-      --no-wait   print the job and return; it runs server-side
+      --back[=true|false]      move back to the system disk
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 Example:
@@ -1580,8 +1580,8 @@ stkr node disk move-panel <node> [flags]
 ```
 
 ```
-      --back      move the database back to the system disk
-      --no-wait   print the job and return; it runs server-side
+      --back[=true|false]      move the database back to the system disk
+      --no-wait[=true|false]   print the job and return; it runs server-side
 ```
 
 Example:
@@ -1654,8 +1654,8 @@ stkr node ls [flags]
 ```
 
 ```
-      --pending        only nodes waiting for stkr node confirm
-      --state string   only nodes in this state (online, pending, ...)
+      --pending[=true|false]   only nodes waiting for stkr node confirm
+      --state string           only nodes in this state (online, pending, ...)
 ```
 
 Example:
@@ -1722,8 +1722,8 @@ stkr node rotate [<name>] [flags]
 ```
 
 ```
-      --all         every node, one at a time
-      --every int   rotate every N days (0 = off) (default -1)
+      --all[=true|false]   every node, one at a time
+      --every int          rotate every N days (0 = off) (default -1)
 ```
 
 Example:
@@ -1801,9 +1801,9 @@ stkr operated accept-restore <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr operated allow`
@@ -1831,29 +1831,29 @@ stkr operated create <name> [flags]
 ```
 
 ```
-      --cpus float          CPU limit
-      --devices string      devices, one per line: host[:container[:perms]] (needs admin approval)
-      --engine string       postgres or s3
-      --env string          the environment (default: the linked one)
-      --env-json string     environment, a JSON object of strings: '{"KEY":"value"}'
-      --from-dump string    load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin
-      --host-network        use the server's network (needs admin approval)
-      --image string        image ref (image tiles)
-      --internet string     internet access: open (none is not available yet; empty inherits the cascade)
-      --lan string          LAN access, one ip|cidr[:port] per line (needs admin approval)
-      --major int           postgres major, 14 to 18 (default: the newest still supported)
-      --memory int          memory limit, MB
-      --no-wait             print the job and return; it runs server-side
-      --port int            container port
-      --privileged          run privileged (needs admin approval)
-      --replicas int        replica count
-      --restart string      restart policy
-      --shared-net string   shared network
-      --shm-size int        shm size, MB
-      --slice string        the slice tile the dump loads into (default <name>-db)
-      --stack string        the stack (default: the linked one)
-      --user string         run as user
-      --volumes string      mounts, one per line: volume:/path[:ro], host:/host/path:/path[:ro] (needs admin approval) or share:name/sub:/path[:ro]
+      --cpus float                  CPU limit
+      --devices string              devices, one per line: host[:container[:perms]] (needs admin approval)
+      --engine string               postgres or s3
+      --env string                  the environment (default: the linked one)
+      --env-json string             environment, a JSON object of strings: '{"KEY":"value"}'
+      --from-dump string            load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin
+      --host-network[=true|false]   use the server's network (needs admin approval)
+      --image string                image ref (image tiles)
+      --internet string             internet access: open (none is not available yet; empty inherits the cascade)
+      --lan string                  LAN access, one ip|cidr[:port] per line (needs admin approval)
+      --major int                   postgres major, 14 to 18 (default: the newest still supported)
+      --memory int                  memory limit, MB
+      --no-wait[=true|false]        print the job and return; it runs server-side
+      --port int                    container port
+      --privileged[=true|false]     run privileged (needs admin approval)
+      --replicas int                replica count
+      --restart string              restart policy
+      --shared-net string           shared network
+      --shm-size int                shm size, MB
+      --slice string                the slice tile the dump loads into (default <name>-db)
+      --stack string                the stack (default: the linked one)
+      --user string                 run as user
+      --volumes string              mounts, one per line: volume:/path[:ro], host:/host/path:/path[:ro] (needs admin approval) or share:name/sub:/path[:ro]
 ```
 
 ### `stkr operated env-pairs`
@@ -1865,9 +1865,9 @@ stkr operated env-pairs <tile> [consumer-env=env ...] [flags]
 ```
 
 ```
-      --clear          empty the map
-      --env string     the environment (default: the linked one)
-      --stack string   the stack (default: the linked one)
+      --clear[=true|false]   empty the map
+      --env string           the environment (default: the linked one)
+      --stack string         the stack (default: the linked one)
 ```
 
 ### `stkr operated extensions`
@@ -1883,10 +1883,10 @@ stkr operated extensions apply <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --plan string    the plan id that plan printed
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --plan string            the plan id that plan printed
+      --stack string           the stack (default: the linked one)
 ```
 
 #### `stkr operated extensions get`
@@ -1911,9 +1911,9 @@ stkr operated extensions plan <tile> [name...] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 #### `stkr operated extensions set`
@@ -1925,11 +1925,11 @@ stkr operated extensions set <tile> [name...] [flags]
 ```
 
 ```
-      --env string        the environment (default: the linked one)
-      --image string      the image ref
-      --no-wait           print the job and return; it runs server-side
-      --preload strings   startup modules, comma separated; "" empties the list
-      --stack string      the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --image string           the image ref
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --preload strings        startup modules, comma separated; "" empties the list
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr operated failover`
@@ -1941,13 +1941,13 @@ stkr operated failover <tile> [flags]
 ```
 
 ```
-      --allow-async-target   promote a standby the primary did not wait for, although one it did wait for is usable
-      --env string           the environment (default: the linked one)
-      --no-wait              print the job and return; it runs server-side
-      --node-gone            confirm the old primary's node is really gone (needed when it does not answer)
-      --powered-off string   promote without a recorded lease on the old primary; type "I powered the node off" to say you powered its node off
-      --stack string         the stack (default: the linked one)
-      --to string            the node of the standby to promote (name or slug)
+      --allow-async-target[=true|false]   promote a standby the primary did not wait for, although one it did wait for is usable
+      --env string                        the environment (default: the linked one)
+      --no-wait[=true|false]              print the job and return; it runs server-side
+      --node-gone[=true|false]            confirm the old primary's node is really gone (needed when it does not answer)
+      --powered-off string                promote without a recorded lease on the old primary; type "I powered the node off" to say you powered its node off
+      --stack string                      the stack (default: the linked one)
+      --to string                         the node of the standby to promote (name or slug)
 ```
 
 ### `stkr operated ls`
@@ -1976,10 +1976,10 @@ stkr operated pitr set <tile> [flags]
 ```
 
 ```
-      --days string    the recovery window in days, or off
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --days string            the recovery window in days, or off
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 #### `stkr operated pitr status`
@@ -2004,10 +2004,10 @@ stkr operated restore <tile> [flags]
 ```
 
 ```
-      --at string      the time: RFC3339 with an offset (2026-11-07T10:42:00+01:00, or Z), or latest
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --at string              the time: RFC3339 with an offset (2026-11-07T10:42:00+01:00, or Z), or latest
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 Example:
@@ -2026,9 +2026,9 @@ stkr operated rollback-upgrade <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr operated settings`
@@ -2057,9 +2057,9 @@ stkr operated settings set <tile> <name=value>... [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 #### `stkr operated settings unset`
@@ -2071,9 +2071,9 @@ stkr operated settings unset <tile> <name>... [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr operated standby`
@@ -2181,9 +2181,9 @@ stkr operated status <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --stack string   the stack (default: the linked one)
-      --top            also list the costliest statements
+      --env string         the environment (default: the linked one)
+      --stack string       the stack (default: the linked one)
+      --top[=true|false]   also list the costliest statements
 ```
 
 ### `stkr operated switchover`
@@ -2195,11 +2195,11 @@ stkr operated switchover <tile> [flags]
 ```
 
 ```
-      --abort          give up a switchover stuck before the promote: unfence and restart the old primary
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --to string      the standby's node (name or slug); default is the one that replayed the most
+      --abort[=true|false]     give up a switchover stuck before the promote: unfence and restart the old primary
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --to string              the standby's node (name or slug); default is the one that replayed the most
 ```
 
 ### `stkr operated sync`
@@ -2228,11 +2228,11 @@ stkr operated sync on <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --limit-ms int   the round trip in ms under which an auto standby is waited for (default 10)
-      --preferred      fall back to asynchronous when no standby answers (the default)
-      --required       writes wait even when no standby answers (they freeze until one does)
-      --stack string   the stack (default: the linked one)
+      --env string               the environment (default: the linked one)
+      --limit-ms int             the round trip in ms under which an auto standby is waited for (default 10)
+      --preferred[=true|false]   fall back to asynchronous when no standby answers (the default)
+      --required[=true|false]    writes wait even when no standby answers (they freeze until one does)
+      --stack string             the stack (default: the linked one)
 ```
 
 #### `stkr operated sync status`
@@ -2257,9 +2257,9 @@ stkr operated update <tile> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr operated upgrade`
@@ -2271,11 +2271,11 @@ stkr operated upgrade <tile> [flags]
 ```
 
 ```
-      --check          only check whether the data can move; change nothing
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --to int         the postgres major to move to
+      --check[=true|false]     only check whether the data can move; change nothing
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --to int                 the postgres major to move to
 ```
 
 ### `stkr operated version`
@@ -2304,9 +2304,9 @@ stkr org approve <plan> [flags]
 ```
 
 ```
-      --keep                 keep every removal and close the plan (for a plan that is only removals)
-      --no-wait              print the job and return; it runs server-side
-      --remove stringArray   tick a removal row to apply it (repeatable; the plan lists the keys)
+      --keep[=true|false]      keep every removal and close the plan (for a plan that is only removals)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
 ```
 
 ### `stkr org config-repo`
@@ -2318,12 +2318,12 @@ stkr org config-repo [flags]
 ```
 
 ```
-      --auto               apply a plan with no blocker without an approve
-      --branch string      the branch (empty: the repo's default)
-      --connector string   the connector id (stkr org connectors ls)
-      --path string        the file in the repo (empty: stackr-org.yml)
-      --repo string        the repo to bind, owner/name
-      --unbind             drop the binding (asks first; -y skips)
+      --auto[=true|false]     apply a plan with no blocker without an approve
+      --branch string         the branch (empty: the repo's default)
+      --connector string      the connector id (stkr org connectors ls)
+      --path string           the file in the repo (empty: stackr-org.yml)
+      --repo string           the repo to bind, owner/name
+      --unbind[=true|false]   drop the binding (asks first; -y skips)
 ```
 
 ### `stkr org connectors`
@@ -2351,8 +2351,8 @@ stkr org connectors ls [flags]
 ```
 
 ```
-      --dns          list the org's DNS connectors
-      --org string   the org (default: the logged-in one)
+      --dns[=true|false]   list the org's DNS connectors
+      --org string         the org (default: the logged-in one)
 ```
 
 #### `stkr org connectors manage`
@@ -2364,9 +2364,9 @@ stkr org connectors manage <connector> <domain> [flags]
 ```
 
 ```
-      --adopt          take over the existing records the plan lists as serving a tile (default true)
-      --org string     the org (default: the logged-in one)
-      --under string   manage only this name and below it, e.g. stackr (default: the whole domain)
+      --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
+      --org string           the org (default: the logged-in one)
+      --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
 #### `stkr org connectors plan`
@@ -2378,9 +2378,9 @@ stkr org connectors plan <connector> <domain> [flags]
 ```
 
 ```
-      --org string     the org (default: the logged-in one)
-      --server         the connector is a server one (admin)
-      --under string   manage only this name and below it, e.g. stackr (default: the whole domain)
+      --org string            the org (default: the logged-in one)
+      --server[=true|false]   the connector is a server one (admin)
+      --under string          manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
 #### `stkr org connectors records`
@@ -2441,9 +2441,9 @@ stkr org connectors rescope <connector> <domain> [flags]
 ```
 
 ```
-      --adopt          take over the existing records the plan lists as serving a tile (default true)
-      --org string     the org (default: the logged-in one)
-      --under string   manage only this name and below it, e.g. stackr (default: the whole domain)
+      --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
+      --org string           the org (default: the logged-in one)
+      --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
 #### `stkr org connectors rm`
@@ -2455,8 +2455,8 @@ stkr org connectors rm <id> [flags]
 ```
 
 ```
-      --dns          the connector is a DNS one
-      --org string   the org (default: the logged-in one)
+      --dns[=true|false]   the connector is a DNS one
+      --org string         the org (default: the logged-in one)
 ```
 
 #### `stkr org connectors takeover`
@@ -2562,8 +2562,8 @@ stkr org export [flags]
 ```
 
 ```
-      --force           overwrite an existing -o file
-  -o, --output string   write here instead of stdout
+      --force[=true|false]   overwrite an existing -o file
+  -o, --output string        write here instead of stdout
 ```
 
 ### `stkr org get`
@@ -2600,7 +2600,7 @@ stkr org invites ls [flags]
 ```
 
 ```
-      --all   add used and expired invites
+      --all[=true|false]   add used and expired invites
 ```
 
 #### `stkr org invites rm`
@@ -2686,8 +2686,8 @@ stkr org preview [flags]
 Dry run: show what applying the file would change, against the org. Nothing is stored and nothing changes. Also called dry-run.
 
 ```
-      --detailed-exitcode   exit 0 no changes, 1 blocked or error, 2 changes
-  -f, --file string         the file to preview (default "stackr-org.yml")
+      --detailed-exitcode[=true|false]   exit 0 no changes, 1 blocked or error, 2 changes
+  -f, --file string                      the file to preview (default "stackr-org.yml")
 ```
 
 ### `stkr org reject`
@@ -2742,9 +2742,9 @@ The param store: org and env levels, a tier's (--tier), the PR blocks (--pr), an
 Flags for it and its subcommands:
 
 ```
-      --level string   org, env or server (stack too, for volumes); default: the env given or linked, else the org
-      --pr             the PR block: the stack's (--stack or linked), else with --level org the org's
-      --tier string    an org tier's params
+      --level string      org, env or server (stack too, for volumes); default: the env given or linked, else the org
+      --pr[=true|false]   the PR block: the stack's (--stack or linked), else with --level org the org's
+      --tier string       an org tier's params
 ```
 
 ### `stkr params export`
@@ -2756,10 +2756,10 @@ stkr params export [flags]
 ```
 
 ```
-      --env string      the environment (default: the linked one)
-      --force           overwrite an existing file
-  -o, --output string   the file (0600; default stdout)
-      --stack string    the stack (default: the linked one)
+      --env string           the environment (default: the linked one)
+      --force[=true|false]   overwrite an existing file
+  -o, --output string        the file (0600; default stdout)
+      --stack string         the stack (default: the linked one)
 ```
 
 ### `stkr params get`
@@ -2771,9 +2771,9 @@ stkr params get [collection.NAME] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --reveal         show secret values (needs write access; logged)
-      --stack string   the stack (default: the linked one)
+      --env string            the environment (default: the linked one)
+      --reveal[=true|false]   show secret values (needs write access; logged)
+      --stack string          the stack (default: the linked one)
 ```
 
 ### `stkr params import`
@@ -2785,13 +2785,13 @@ stkr params import <file> [flags]
 ```
 
 ```
-      --collection string   the collection every name lands in
-      --dry-run             print the names that would be set, never the values
-      --env string          the environment (default: the linked one)
-      --scope string        org or env (same as --level)
-      --secret              store the values as secrets
-      --stack string        the stack (default: the linked one)
-      --wait                follow the redeploys to their end; exit 1 if one fails
+      --collection string      the collection every name lands in
+      --dry-run[=true|false]   print the names that would be set, never the values
+      --env string             the environment (default: the linked one)
+      --scope string           org or env (same as --level)
+      --secret[=true|false]    store the values as secrets
+      --stack string           the stack (default: the linked one)
+      --wait[=true|false]      follow the redeploys to their end; exit 1 if one fails
 ```
 
 Example:
@@ -2809,11 +2809,11 @@ stkr params merge [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-  -f, --file string    the file ("-" for stdin) (default "-")
-      --secret         store the values as secrets
-      --stack string   the stack (default: the linked one)
-      --wait           follow the redeploys to their end; exit 1 if one fails
+      --env string            the environment (default: the linked one)
+  -f, --file string           the file ("-" for stdin) (default "-")
+      --secret[=true|false]   store the values as secrets
+      --stack string          the stack (default: the linked one)
+      --wait[=true|false]     follow the redeploys to their end; exit 1 if one fails
 ```
 
 ### `stkr params rm`
@@ -2825,9 +2825,9 @@ stkr params rm <collection.NAME> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --stack string   the stack (default: the linked one)
-      --wait           follow the redeploys to their end; exit 1 if one fails
+      --env string          the environment (default: the linked one)
+      --stack string        the stack (default: the linked one)
+      --wait[=true|false]   follow the redeploys to their end; exit 1 if one fails
 ```
 
 ### `stkr params set`
@@ -2839,12 +2839,12 @@ stkr params set <collection.NAME[=value]>... [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --generate       set each NAME to a fresh random secret (no =value)
-      --length int     length of a generated secret, 16 to 128 (default 32)
-      --secret         store the values as secrets
-      --stack string   the stack (default: the linked one)
-      --wait           follow the redeploys to their end; exit 1 if one fails
+      --env string              the environment (default: the linked one)
+      --generate[=true|false]   set each NAME to a fresh random secret (no =value)
+      --length int              length of a generated secret, 16 to 128 (default 32)
+      --secret[=true|false]     store the values as secrets
+      --stack string            the stack (default: the linked one)
+      --wait[=true|false]       follow the redeploys to their end; exit 1 if one fails
 ```
 
 Example:
@@ -2881,11 +2881,11 @@ Pin an org, stack or env to a placement; stkr placements lists the ones open to 
 Pinning changes where existing envs run: each one on another node moves, after its plan is shown and --yes.
 
 ```
-      --clear          remove the pin
-      --env string     the environment
-      --no-wait        print the job and return; it runs server-side
-      --org string     the org (default: the logged-in one)
-      --stack string   the stack
+      --clear[=true|false]     remove the pin
+      --env string             the environment
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --org string             the org (default: the logged-in one)
+      --stack string           the stack
 ```
 
 Example:
@@ -2945,11 +2945,11 @@ stkr promote <release> [flags]
 ```
 
 ```
-      --dry-run              print the plan and change nothing
-      --env string           the environment (default: the linked one)
-      --no-wait              print the job and return; it runs server-side
-      --remove stringArray   tick a removal row to apply it (repeatable; the plan lists the keys)
-      --stack string         the stack (default: the linked one)
+      --dry-run[=true|false]   print the plan and change nothing
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
+      --stack string           the stack (default: the linked one)
 ```
 
 Example:
@@ -3006,7 +3006,7 @@ stkr registry rm <repo>:<tag> [flags]
 ```
 
 ```
-      --force   delete even when an env runs it
+      --force[=true|false]   delete even when an env runs it
 ```
 
 Example:
@@ -3054,10 +3054,10 @@ stkr restart [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ## `stkr rollback`
@@ -3069,11 +3069,11 @@ stkr rollback [flags]
 ```
 
 ```
-      --dry-run        print the plan and change nothing
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tag string     the release to go back to (number or id); required
+      --dry-run[=true|false]   print the plan and change nothing
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tag string             the release to go back to (number or id); required
 ```
 
 ## `stkr server`
@@ -3089,10 +3089,10 @@ stkr server apply [flags]
 ```
 
 ```
-  -f, --file string          the file to apply (default "stackr-server.yml")
-      --keep                 keep every removal and close the plan (for a plan that is only removals)
-      --no-wait              print the job and return; it runs server-side
-      --remove stringArray   tick a removal row to apply it (repeatable; the plan lists the keys)
+  -f, --file string            the file to apply (default "stackr-server.yml")
+      --keep[=true|false]      keep every removal and close the plan (for a plan that is only removals)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
 ```
 
 ### `stkr server approve`
@@ -3104,9 +3104,9 @@ stkr server approve <plan> [flags]
 ```
 
 ```
-      --keep                 keep every removal and close the plan (for a plan that is only removals)
-      --no-wait              print the job and return; it runs server-side
-      --remove stringArray   tick a removal row to apply it (repeatable; the plan lists the keys)
+      --keep[=true|false]      keep every removal and close the plan (for a plan that is only removals)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
 ```
 
 ### `stkr server bind`
@@ -3118,12 +3118,12 @@ stkr server bind [flags]
 ```
 
 ```
-      --auto               apply a plan with no impact line and no removal row without an approve
-      --branch string      the branch (empty: the repo's default)
-      --connector string   the server connector's id
-      --path string        the file in the repo (empty: stackr-server.yml)
-      --repo string        the repo to bind, owner/name
-      --unbind             drop the binding (asks first; -y skips)
+      --auto[=true|false]     apply a plan with no impact line and no removal row without an approve
+      --branch string         the branch (empty: the repo's default)
+      --connector string      the server connector's id
+      --path string           the file in the repo (empty: stackr-server.yml)
+      --repo string           the repo to bind, owner/name
+      --unbind[=true|false]   drop the binding (asks first; -y skips)
 ```
 
 ### `stkr server connectors`
@@ -3147,7 +3147,7 @@ stkr server connectors ls [flags]
 ```
 
 ```
-      --dns   list the DNS connectors
+      --dns[=true|false]   list the DNS connectors
 ```
 
 #### `stkr server connectors manage`
@@ -3159,9 +3159,9 @@ stkr server connectors manage <connector> <domain> [flags]
 ```
 
 ```
-      --adopt             take over the existing records the plan lists as serving a tile (default true)
-      --org stringArray   available to this organization id only (repeatable)
-      --under string      manage only this name and below it, e.g. stackr (default: the whole domain)
+      --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
+      --org stringArray      available to this organization id only (repeatable)
+      --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
 #### `stkr server connectors plan`
@@ -3225,8 +3225,8 @@ stkr server connectors rescope <connector> <domain> [flags]
 ```
 
 ```
-      --adopt          take over the existing records the plan lists as serving a tile (default true)
-      --under string   manage only this name and below it, e.g. stackr (default: the whole domain)
+      --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
+      --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
 #### `stkr server connectors rm`
@@ -3246,8 +3246,8 @@ stkr server connectors share <id> [flags]
 ```
 
 ```
-      --all               share with every organization
-      --org stringArray   share with this organization id (repeatable)
+      --all[=true|false]   share with every organization
+      --org stringArray    share with this organization id (repeatable)
 ```
 
 #### `stkr server connectors takeover`
@@ -3287,8 +3287,8 @@ stkr server export [flags]
 ```
 
 ```
-      --force           overwrite an existing -o file
-  -o, --output string   write here instead of stdout
+      --force[=true|false]   overwrite an existing -o file
+  -o, --output string        write here instead of stdout
 ```
 
 ### `stkr server pg-extensions`
@@ -3320,11 +3320,11 @@ stkr server pg-extensions set <name> [flags]
 ```
 
 ```
-      --all                  every organization may use it
+      --all[=true|false]     every organization may use it
       --extension strings    names CREATE EXTENSION creates
       --major strings        postgres majors it supports
-      --off                  switch the recipe off
-      --on                   switch the recipe on (the default)
+      --off[=true|false]     switch the recipe off
+      --on[=true|false]      switch the recipe on (the default)
       --org stringArray      an organization id that may use it (repeatable)
       --package strings      apt package names, with {major} where the postgres major goes
       --package-url string   download url of a package file
@@ -3369,8 +3369,8 @@ stkr server preview [flags]
 Dry run: show what applying the file would change, against the server. Nothing is stored and nothing changes. Also called dry-run.
 
 ```
-      --detailed-exitcode   exit 0 no changes, 1 blocked or error, 2 changes
-  -f, --file string         the file to preview (default "stackr-server.yml")
+      --detailed-exitcode[=true|false]   exit 0 no changes, 1 blocked or error, 2 changes
+  -f, --file string                      the file to preview (default "stackr-server.yml")
 ```
 
 ### `stkr server reject`
@@ -3469,14 +3469,14 @@ stkr slice branch <slice> [flags]
 ```
 
 ```
-      --at string         copy it as of this time: RFC3339 with an offset, or latest (default: now; needs point-in-time recovery on)
-      --env string        the environment (default: the linked one)
-      --expires string    delete the branch after this long, e.g. 3d or 36h (default: never)
-      --instance string   the postgres tile it lives on: <stack>:<env>:<tile>, or a tile of --to-env (default: the source's)
-      --no-wait           print the job and return; it runs server-side
-      --stack string      the stack (default: the linked one)
-      --tile string       the tile (default: the linked one)
-      --to-env string     the env the branch goes to: an env of the stack, or <stack>:<env> (default: the source's)
+      --at string              copy it as of this time: RFC3339 with an offset, or latest (default: now; needs point-in-time recovery on)
+      --env string             the environment (default: the linked one)
+      --expires string         delete the branch after this long, e.g. 3d or 36h (default: never)
+      --instance string        the postgres tile it lives on: <stack>:<env>:<tile>, or a tile of --to-env (default: the source's)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
+      --to-env string          the env the branch goes to: an env of the stack, or <stack>:<env> (default: the source's)
 ```
 
 ### `stkr slice bucket`
@@ -3523,10 +3523,10 @@ stkr slice extensions set <slice> [name...] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr slice forward`
@@ -3581,13 +3581,13 @@ stkr slice restore <slice> [flags]
 ```
 
 ```
-      --at string       restore to how the objects were at this time (RFC3339 with an offset)
-      --env string      the environment (default: the linked one)
-      --key string      only this one object
-      --no-wait         print the job and return; it runs server-side
-      --prefix string   only keys under this prefix (default: the whole bucket)
-      --stack string    the stack (default: the linked one)
-      --tile string     the tile (default: the linked one)
+      --at string              restore to how the objects were at this time (RFC3339 with an offset)
+      --env string             the environment (default: the linked one)
+      --key string             only this one object
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --prefix string          only keys under this prefix (default: the whole bucket)
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr slice url`
@@ -3647,13 +3647,13 @@ stkr stack config-repo [flags]
 ```
 
 ```
-      --branch string      the branch (default "main")
-      --connector string   the connector id (stkr org connectors ls)
-      --env string         the environment (default: the linked one)
-      --path string        the stack file in the repo (default "stackr-compose.yml")
-      --repo string        the git URL to bind
-      --stack string       the stack (default: the linked one)
-      --unbind             drop the binding (asks first; -y skips)
+      --branch string         the branch (default "main")
+      --connector string      the connector id (stkr org connectors ls)
+      --env string            the environment (default: the linked one)
+      --path string           the stack file in the repo (default "stackr-compose.yml")
+      --repo string           the git URL to bind
+      --stack string          the stack (default: the linked one)
+      --unbind[=true|false]   drop the binding (asks first; -y skips)
 ```
 
 ### `stkr stack create`
@@ -3698,10 +3698,10 @@ stkr stack export [flags]
 ```
 
 ```
-      --env string      the environment (default: the linked one)
-      --force           overwrite an existing -o file
-  -o, --output string   write here instead of stdout
-      --stack string    the stack (default: the linked one)
+      --env string           the environment (default: the linked one)
+      --force[=true|false]   overwrite an existing -o file
+  -o, --output string        write here instead of stdout
+      --stack string         the stack (default: the linked one)
 ```
 
 ### `stkr stack get`
@@ -3726,9 +3726,9 @@ stkr stack image-check [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr stack ls`
@@ -3761,10 +3761,10 @@ stkr stack rm [stack] [flags]
 ```
 
 ```
-      --cascade        remove the stack's tiles and environments first
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --cascade[=true|false]   remove the stack's tiles and environments first
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ## `stkr status`
@@ -3848,12 +3848,12 @@ stkr tile access [tile] [flags]
 ```
 
 ```
-      --access string   read or write
-      --env string      the environment (default: the linked one)
-      --rm              drop the entry: the slice's default access applies
-      --slice string    the slice tile's slug
-      --stack string    the stack (default: the linked one)
-      --tile string     the tile (default: the linked one)
+      --access string     read or write
+      --env string        the environment (default: the linked one)
+      --rm[=true|false]   drop the entry: the slice's default access applies
+      --slice string      the slice tile's slug
+      --stack string      the stack (default: the linked one)
+      --tile string       the tile (default: the linked one)
 ```
 
 ### `stkr tile create`
@@ -3888,14 +3888,14 @@ stkr tile create <name> [flags]
       --health-http-retries int        HTTP health check retries
       --health-http-status string      HTTP health check expected status: a code like 200 or a class like 2xx
       --health-http-timeout int        HTTP health check timeout, seconds
-      --host-network                   use the server's network (needs admin approval)
+      --host-network[=true|false]      use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
       --internet string                internet access: open (none is not available yet; empty inherits the cascade)
       --kind string                    image, service (built from git), cron or function (default "image")
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port
-      --privileged                     run privileged (needs admin approval)
+      --privileged[=true|false]        run privileged (needs admin approval)
       --protocol string                endpoint protocol
       --published-allow string         who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)
       --published-ports string         ports published on the host, one per line: host:container[/udp]
@@ -3930,10 +3930,10 @@ stkr tile deploy [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile domain`
@@ -3949,20 +3949,20 @@ stkr tile domain add [host] [flags]
 ```
 
 ```
-      --allow stringArray    who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
-      --auto                 take the generated name under the nearest domain resource, like the panel's Add auto domain
-      --domain string        a managed domain (stkr tile domain managed lists them); stackr sets its DNS
-      --env string           the environment (default: the linked one)
-      --force-https          redirect HTTP to HTTPS (default true)
-      --https                serve HTTPS (default true)
-      --path string          a path prefix
-      --port int             the container port (0: the tile's)
-      --redirect-to string   redirect every request here
-      --replace              take over a DNS record stackr did not create on the name
-      --stack string         the stack (default: the linked one)
-      --sub string           the subdomain in --domain (none: the domain itself)
-      --through string       server, direct or proxy: whether visitors must come through the trusted proxies
-      --tile string          the tile (default: the linked one)
+      --allow stringArray          who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
+      --auto[=true|false]          take the generated name under the nearest domain resource, like the panel's Add auto domain
+      --domain string              a managed domain (stkr tile domain managed lists them); stackr sets its DNS
+      --env string                 the environment (default: the linked one)
+      --force-https[=true|false]   redirect HTTP to HTTPS (default true)
+      --https[=true|false]         serve HTTPS (default true)
+      --path string                a path prefix
+      --port int                   the container port (0: the tile's)
+      --redirect-to string         redirect every request here
+      --replace[=true|false]       take over a DNS record stackr did not create on the name
+      --stack string               the stack (default: the linked one)
+      --sub string                 the subdomain in --domain (none: the domain itself)
+      --through string             server, direct or proxy: whether visitors must come through the trusted proxies
+      --tile string                the tile (default: the linked one)
 ```
 
 #### `stkr tile domain caddy`
@@ -4078,18 +4078,18 @@ stkr tile domain set <host> [flags]
 ```
 
 ```
-      --allow stringArray    who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
-      --env string           the environment (default: the linked one)
-      --force-https          redirect HTTP to HTTPS (default true)
-      --host string          move the domain to this host
-      --https                serve HTTPS (default true)
-      --path string          a path prefix
-      --port int             the container port (0: the tile's)
-      --redirect-to string   redirect every request here
-      --replace              take over a DNS record stackr did not create on the new host's name
-      --stack string         the stack (default: the linked one)
-      --through string       server, direct or proxy: whether visitors must come through the trusted proxies
-      --tile string          the tile (default: the linked one)
+      --allow stringArray          who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more
+      --env string                 the environment (default: the linked one)
+      --force-https[=true|false]   redirect HTTP to HTTPS (default true)
+      --host string                move the domain to this host
+      --https[=true|false]         serve HTTPS (default true)
+      --path string                a path prefix
+      --port int                   the container port (0: the tile's)
+      --redirect-to string         redirect every request here
+      --replace[=true|false]       take over a DNS record stackr did not create on the new host's name
+      --stack string               the stack (default: the linked one)
+      --through string             server, direct or proxy: whether visitors must come through the trusted proxies
+      --tile string                the tile (default: the linked one)
 ```
 
 ### `stkr tile exec`
@@ -4101,12 +4101,12 @@ stkr tile exec [tile] -- <cmd>... [flags]
 ```
 
 ```
-      --container string   the replica (default: a running one)
-      --env string         the environment (default: the linked one)
-      --stack string       the stack (default: the linked one)
-  -i, --stdin              send stdin to the command (until its EOF)
-      --tile string        the tile (default: the linked one)
-      --timeout string     stop the command after this long, e.g. 5m (default 50s, 1h with -i; max 1h)
+      --container string     the replica (default: a running one)
+      --env string           the environment (default: the linked one)
+      --stack string         the stack (default: the linked one)
+  -i, --stdin[=true|false]   send stdin to the command (until its EOF)
+      --tile string          the tile (default: the linked one)
+      --timeout string       stop the command after this long, e.g. 5m (default 50s, 1h with -i; max 1h)
 ```
 
 ### `stkr tile forward`
@@ -4149,10 +4149,10 @@ stkr tile image-check [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile jobs`
@@ -4178,13 +4178,13 @@ stkr tile logs [tile] [flags]
 ```
 
 ```
-      --container string   the replica (default: a running one)
-      --env string         the environment (default: the linked one)
-  -f, --follow             keep streaming
-      --run string         a cron or function run's log instead (stkr tile runs lists them)
-      --stack string       the stack (default: the linked one)
-      --tail int           lines of history (default 200)
-      --tile string        the tile (default: the linked one)
+      --container string      the replica (default: a running one)
+      --env string            the environment (default: the linked one)
+  -f, --follow[=true|false]   keep streaming
+      --run string            a cron or function run's log instead (stkr tile runs lists them)
+      --stack string          the stack (default: the linked one)
+      --tail int              lines of history (default 200)
+      --tile string           the tile (default: the linked one)
 ```
 
 ### `stkr tile ls`
@@ -4245,10 +4245,10 @@ stkr tile rebuild [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile rename`
@@ -4274,10 +4274,10 @@ stkr tile restart [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile resume`
@@ -4303,10 +4303,10 @@ stkr tile rm [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile run`
@@ -4318,10 +4318,10 @@ stkr tile run [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile runs`
@@ -4371,13 +4371,13 @@ stkr tile set [tile] [flags]
       --health-http-retries int        HTTP health check retries
       --health-http-status string      HTTP health check expected status: a code like 200 or a class like 2xx
       --health-http-timeout int        HTTP health check timeout, seconds
-      --host-network                   use the server's network (needs admin approval)
+      --host-network[=true|false]      use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
       --internet string                internet access: open (none is not available yet; empty inherits the cascade)
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port
-      --privileged                     run privileged (needs admin approval)
+      --privileged[=true|false]        run privileged (needs admin approval)
       --protocol string                endpoint protocol
       --published-allow string         who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)
       --published-ports string         ports published on the host, one per line: host:container[/udp]
@@ -4394,7 +4394,7 @@ stkr tile set [tile] [flags]
       --update-policy string           update policy
       --user string                    run as user
       --volumes string                 mounts, one per line: volume:/path[:ro], host:/host/path:/path[:ro] (needs admin approval) or share:name/sub:/path[:ro]
-      --wait                           follow the redeploys to their end; exit 1 if one fails
+      --wait[=true|false]              follow the redeploys to their end; exit 1 if one fails
       --watch-paths string             paths whose change triggers a build, one per line
 ```
 
@@ -4429,10 +4429,10 @@ stkr tile start [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ### `stkr tile status`
@@ -4458,11 +4458,11 @@ stkr tile stop [tile] [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --run string     the run to stop
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --run string             the run to stop
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 ## `stkr unlink`
@@ -4525,10 +4525,10 @@ stkr volume discard <volume> [flags]
 ```
 
 ```
-      --bound            the object is bound somewhere other than the volume's folder
-      --confirm string   the word that confirms (the volume's slug); without it the verb asks
-      --env string       the environment (default: the linked one)
-      --stack string     the stack (default: the linked one)
+      --bound[=true|false]   the object is bound somewhere other than the volume's folder
+      --confirm string       the word that confirms (the volume's slug); without it the verb asks
+      --env string           the environment (default: the linked one)
+      --stack string         the stack (default: the linked one)
 ```
 
 ### `stkr volume ls`
@@ -4553,9 +4553,9 @@ stkr volume move-to-disk <volume> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
 ```
 
 ### `stkr volume restore`
@@ -4580,10 +4580,10 @@ stkr volume rm <volume> [flags]
 ```
 
 ```
-      --backup-first   back the volume up first; nothing is deleted if the backup fails
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
+      --backup-first[=true|false]   back the volume up first; nothing is deleted if the backup fails
+      --env string                  the environment (default: the linked one)
+      --no-wait[=true|false]        print the job and return; it runs server-side
+      --stack string                the stack (default: the linked one)
 ```
 
 ### `stkr volume wipe`
@@ -4595,10 +4595,10 @@ stkr volume wipe <volume> [flags]
 ```
 
 ```
-      --backup-first   back the volume up first; nothing is wiped if the backup fails
-      --env string     the environment (default: the linked one)
-      --no-wait        print the job and return; it runs server-side
-      --stack string   the stack (default: the linked one)
-      --stop-tiles     stop the tiles that mount it for the wipe, then start them again
+      --backup-first[=true|false]   back the volume up first; nothing is wiped if the backup fails
+      --env string                  the environment (default: the linked one)
+      --no-wait[=true|false]        print the job and return; it runs server-side
+      --stack string                the stack (default: the linked one)
+      --stop-tiles[=true|false]     stop the tiles that mount it for the wipe, then start them again
 ```
 

@@ -74,7 +74,7 @@ func (h *H) CreateShare() Endpoint {
 // TestShare mounts the share once, read-only, and answers whether it can be
 // read: 200 with ok false for an unreadable one, refusals are errors.
 func (h *H) TestShare() Endpoint {
-	return Get(func(c echo.Context) (service.ShareTest, error) {
+	return Get(func(c *echo.Context) (service.ShareTest, error) {
 		return h.Orch.TestShare(rc(c), middleware.Principal(c), orgID(c), c.Param("share"))
 	})
 }

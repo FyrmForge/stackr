@@ -774,7 +774,7 @@ func (h *handler) SetDomainAccess(c *echo.Context) error {
 // readStage reads the editor's form into st: the mode, the addresses, and
 // an add or remove (op) applied; the op is "" for a save.
 func readStage(c *echo.Context, st *accessStage) (*accessStage, string) {
-	form, _ := c.FormParams()
+	form, _ := c.FormValues()
 	st.mode = c.FormValue("visitors_mode")
 	for _, a := range form["address"] {
 		if a = strings.TrimSpace(a); a != "" {
@@ -897,7 +897,7 @@ func (h *handler) Refs(c *echo.Context) error {
 // POST …/env: the raw editor's KEY=VALUE lines, one row's × (drop), or the
 // rows form: var.NAME values and a new_name, new_value pair.
 func (h *handler) SetEnv(c *echo.Context) error {
-	form, err := c.FormParams()
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}

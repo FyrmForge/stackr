@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/volume"
@@ -18,7 +18,7 @@ import (
 const managedHint = "Add it back to the stack file to keep it."
 
 // POST …/-/volumes/:volume/wipe takes the ticks stop and backup.
-func (h *handler) WipeVolume(c echo.Context) error {
+func (h *handler) WipeVolume(c *echo.Context) error {
 	_, err := h.orch.WipeVolume(c.Request().Context(), c.Param("volume"), c.FormValue("stop") == "on", c.FormValue("backup") == "on")
 	if err != nil {
 		return h.volume(c, "settings", "", err)
@@ -28,7 +28,7 @@ func (h *handler) WipeVolume(c echo.Context) error {
 
 // POST …/-/volumes/:volume/delete takes the tick backup. Done at once, the
 // drawer closes with the canvas; a job keeps the drawer on its job line.
-func (h *handler) DeleteVolume(c echo.Context) error {
+func (h *handler) DeleteVolume(c *echo.Context) error {
 	j, err := h.orch.DeleteVolume(c.Request().Context(), c.Param("volume"), c.FormValue("backup") == "on")
 	switch {
 	case err != nil:
@@ -41,7 +41,7 @@ func (h *handler) DeleteVolume(c echo.Context) error {
 }
 
 // POST …/-/volumes/:volume/restore-volume takes a removed volume back.
-func (h *handler) RestoreVolume(c echo.Context) error {
+func (h *handler) RestoreVolume(c *echo.Context) error {
 	if err := h.orch.RestoreVolume(c.Request().Context(), c.Param("volume")); err != nil {
 		return h.volume(c, "overview", "", err)
 	}
@@ -50,14 +50,14 @@ func (h *handler) RestoreVolume(c echo.Context) error {
 
 // volumeGone sends the drawer of a deleted volume back to its env's canvas,
 // where the card is already gone.
-func volumeGone(c echo.Context) error {
+func volumeGone(c *echo.Context) error {
 	c.Response().Header().Set("HX-Redirect", render.EnvURL(c))
 	return c.NoContent(http.StatusOK)
 }
 
 // dataJob is the volume's newest wipe or delete job as the overview's status
 // line, unless a move's job already holds the slot. The overview polls.
-func (h *handler) dataJob(c echo.Context, id string, o *volume.OverviewView) error {
+func (h *handler) dataJob(c *echo.Context, id string, o *volume.OverviewView) error {
 	if o.Job != nil {
 		return nil
 	}
@@ -72,7 +72,7 @@ func (h *handler) dataJob(c echo.Context, id string, o *volume.OverviewView) err
 
 // removal is what the drawer says of a volume a stack file dropped; nil for
 // a volume in use and for a move's old copy.
-func (h *handler) removal(c echo.Context, vol service.Volume, base string) (*volume.Removal, error) {
+func (h *handler) removal(c *echo.Context, vol service.Volume, base string) (*volume.Removal, error) {
 	if service.OldCopy(vol) || service.WasInstanceVolume(vol) {
 		return nil, nil
 	}
@@ -88,7 +88,7 @@ func (h *handler) removal(c echo.Context, vol service.Volume, base string) (*vol
 }
 
 // volumeData is what the Settings tab offers on the volume's data.
-func (h *handler) volumeData(c echo.Context, vol service.Volume, base string) (volume.Data, error) {
+func (h *handler) volumeData(c *echo.Context, vol service.Volume, base string) (volume.Data, error) {
 	if vol.OrphanedAt != nil {
 		r, err := h.removal(c, vol, base)
 		if err != nil {

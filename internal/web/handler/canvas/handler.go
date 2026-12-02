@@ -293,7 +293,7 @@ func (h *handler) Page(c *echo.Context) error {
 // link for a card the stack canvas owns (the stack, its envs, a connector,
 // Variables) keeps the stack canvas; any other id is a tile of the env, so
 // the page folds and its drawer opens.
-func (h *handler) openSoleEnv(c echo.Context) []ui.Create {
+func (h *handler) openSoleEnv(c *echo.Context) []ui.Create {
 	s := middleware.ScopeOf(c)
 	if s.Stack == nil || s.Env != nil || stackOwns(c.QueryParam("drawer")) || c.QueryParam("job") != "" {
 		return nil

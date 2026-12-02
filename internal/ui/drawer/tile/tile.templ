@@ -1412,7 +1412,7 @@ templ domainList(v View, d DomainsView) {
 	<div id="live-domains">
 		// rows: an open "Who can reach it" editor holds the poll, so a redraw never closes it
 		if v.Live != "" {
-			<span hidden data-poll-guard="region rows" hx-get={ v.Base + "?tab=settings" } hx-trigger="every 4s" hx-select="#live-domains" hx-target="#live-domains" hx-swap="outerHTML"></span>
+			<span hidden data-poll-guard="region rows" hx-get={ v.Base + "?tab=settings" } hx-trigger="every 4s" hx-select="#live-domains" hx-target="#live-domains" hx-swap="morph"></span>
 		}
 		@domainRowsList(v, d)
 	</div>
