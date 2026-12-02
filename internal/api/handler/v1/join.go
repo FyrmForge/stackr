@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,9 +231,15 @@ func (h *H) JoinInstaller(c *echo.Context) error {
 		if err != nil {
 			return err
 		}
-		c.Response().Header().Set(echo.HeaderContentType, "application/octet-stream")
-		return c.File(p)
+		return sendInstaller(c, p)
 	})
+}
+
+// sendInstaller serves p by absolute path: echo v5's c.File resolves against
+// the working directory, so the file is read through its own directory.
+func sendInstaller(c *echo.Context, p string) error {
+	c.Response().Header().Set(echo.HeaderContentType, "application/octet-stream")
+	return c.FileFS(filepath.Base(p), os.DirFS(filepath.Dir(p)))
 }
 
 func joinMeta(c *echo.Context) service.JoinMeta {
