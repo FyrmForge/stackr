@@ -54,3 +54,20 @@ test("Enter in an early step moves on and does not post", () => {
   (el2.onStepSubmit as (e: unknown) => void)(e2);
   assert.equal(e2.defaultPrevented, false);
 });
+
+test("disconnect removes the config listener from the saved parent", () => {
+  const calls: string[] = [];
+  const wrapper = { addEventListener: (t: string) => calls.push("add " + t), removeEventListener: (t: string) => calls.push("remove " + t) };
+  const el = Object.assign(new Ctor(), {
+    parentElement: wrapper,
+    closest: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    hasAttribute: () => false,
+    querySelectorAll: () => [],
+  });
+  (el.connectedCallback as () => void).call(el);
+  el.parentElement = null; // gone by the time disconnectedCallback runs
+  (el.disconnectedCallback as () => void).call(el);
+  assert.deepEqual(calls, ["add htmx:configRequest", "remove htmx:configRequest"]);
+});

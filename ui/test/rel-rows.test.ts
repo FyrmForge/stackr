@@ -15,7 +15,7 @@ g.document = {
   body: {},
 };
 g.window = g;
-g.htmx = { trigger: noop };
+g.htmx = { trigger: noop, defineExtension: noop };
 await import("../static/js/main.js");
 
 test("open release rows reopen after an SSE swap", () => {

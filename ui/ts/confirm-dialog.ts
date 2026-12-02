@@ -7,6 +7,7 @@
 // starts visible. A confirm nested inside keeps its clicks to itself.
 class ConfirmDialog extends HTMLElement {
   private form: HTMLFormElement | null = null;
+  private wrapper: HTMLElement | null = null;
   private onClick = (e: Event): void => {
     const target = e.target as Element;
     const dialog = this.querySelector("dialog");
@@ -82,7 +83,8 @@ class ConfirmDialog extends HTMLElement {
   };
 
   connectedCallback(): void {
-    this.parentElement?.addEventListener("htmx:configRequest", this.onConfig);
+    this.wrapper = this.parentElement;
+    this.wrapper?.addEventListener("htmx:configRequest", this.onConfig);
     this.form = this.closest("form");
     this.form?.addEventListener("submit", this.onSubmit);
     this.addEventListener("click", this.onClick);
@@ -99,7 +101,8 @@ class ConfirmDialog extends HTMLElement {
   }
 
   disconnectedCallback(): void {
-    this.parentElement?.removeEventListener("htmx:configRequest", this.onConfig);
+    this.wrapper?.removeEventListener("htmx:configRequest", this.onConfig);
+    this.wrapper = null;
     this.form?.removeEventListener("submit", this.onSubmit);
     this.removeEventListener("click", this.onClick);
     this.removeEventListener("submit", this.onStepSubmit, true);

@@ -1,5 +1,6 @@
 class ConfirmDialog extends HTMLElement {
     form = null;
+    wrapper = null;
     onClick = (e) => {
         const target = e.target;
         const dialog = this.querySelector("dialog");
@@ -74,7 +75,8 @@ class ConfirmDialog extends HTMLElement {
         });
     };
     connectedCallback() {
-        this.parentElement?.addEventListener("htmx:configRequest", this.onConfig);
+        this.wrapper = this.parentElement;
+        this.wrapper?.addEventListener("htmx:configRequest", this.onConfig);
         this.form = this.closest("form");
         this.form?.addEventListener("submit", this.onSubmit);
         this.addEventListener("click", this.onClick);
@@ -88,7 +90,8 @@ class ConfirmDialog extends HTMLElement {
         }
     }
     disconnectedCallback() {
-        this.parentElement?.removeEventListener("htmx:configRequest", this.onConfig);
+        this.wrapper?.removeEventListener("htmx:configRequest", this.onConfig);
+        this.wrapper = null;
         this.form?.removeEventListener("submit", this.onSubmit);
         this.removeEventListener("click", this.onClick);
         this.removeEventListener("submit", this.onStepSubmit, true);

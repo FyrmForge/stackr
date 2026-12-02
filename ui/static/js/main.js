@@ -510,16 +510,31 @@ document.addEventListener('graph-stale', function () {
     htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' });
 });
 
+// Idiomorph keeps element instances, so custom elements that draw themselves in
+// connectedCallback (local-time, waiting-select, confirm-dialog) would keep the
+// server's raw markup. Re-create them, as the old outerHTML swap did, keeping focus.
+function remount(root) {
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (e) {
+        if (e.localName.indexOf('-') < 0 || !e.isConnected) return;
+        var a = document.activeElement, i = a && e.contains(a) ? Array.prototype.indexOf.call(e.querySelectorAll('*'), a) : -1;
+        var c = e.cloneNode(true);
+        e.replaceWith(c);
+        htmx.process(c);
+        if (i >= 0) c.querySelectorAll('*')[i].focus();
+    });
+}
+function morph(target, fragment, style) {
+    var nodes = Idiomorph.morph(target, fragment.children, { morphStyle: style });
+    Array.prototype.forEach.call(style === 'innerHTML' ? [target] : nodes, function (n) { if (n.querySelectorAll) remount(n); });
+    return nodes;
+}
+
 htmx.defineExtension('morph', {
     isInlineSwap: function(swapStyle) {
         return swapStyle === 'morph' || swapStyle === 'morph:outerHTML';
     },
     handleSwap: function(swapStyle, target, fragment) {
-        if (swapStyle === 'morph' || swapStyle === 'morph:outerHTML') {
-            return Idiomorph.morph(target, fragment.children, { morphStyle: 'outerHTML' });
-        }
-        if (swapStyle === 'morph:innerHTML') {
-            return Idiomorph.morph(target, fragment.children, { morphStyle: 'innerHTML' });
-        }
+        if (swapStyle === 'morph' || swapStyle === 'morph:outerHTML') return morph(target, fragment, 'outerHTML');
+        if (swapStyle === 'morph:innerHTML') return morph(target, fragment, 'innerHTML');
     }
 });

@@ -19,7 +19,7 @@ g.document = {
   body: {},
 };
 g.window = g;
-g.htmx = { trigger: () => {} };
+g.htmx = { trigger: () => {}, defineExtension: () => {} };
 await import("../static/js/main.js");
 const fire = (n: string) => (handlers[n] ?? []).forEach((f) => f({ detail: {}, target: {} }));
 
