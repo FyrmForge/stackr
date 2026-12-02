@@ -304,6 +304,9 @@ func (a *app) request(method, path string, body any) (*http.Response, error) {
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
+	if strings.HasSuffix(path, "/events") || strings.Contains(path, "/logs/stream") {
+		req.Header.Set("Accept", "text/event-stream") // the server's request timeout skips these
+	}
 	if _, raw := body.(io.Reader); raw {
 		req.Header.Set("Content-Type", "application/octet-stream")
 	} else if body != nil {

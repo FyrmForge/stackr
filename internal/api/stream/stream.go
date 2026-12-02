@@ -31,7 +31,7 @@ var PollEvery = 500 * time.Millisecond
 // cap on open streams if they pile up.
 func detach(c *echo.Context) (ctx context.Context, gone func() bool) {
 	req := c.Request().Context()
-	return context.WithoutCancel(req), func() bool { return req.Err() != nil || stopped() }
+	return context.WithoutCancel(req), func() bool { return errors.Is(req.Err(), context.Canceled) || stopped() }
 }
 
 var (
@@ -242,7 +242,8 @@ type Msg struct {
 // many event names (a canvas's "footer:<id>" and "graph").
 //
 // The poll's ctx ends when the client leaves (not at the server's request
-// timeout), so a read in flight for a gone viewer stops instead of finishing.
+// timeout, which is a deadline), so a read in flight for a gone viewer stops
+// instead of finishing.
 func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error {
 	if head(c) {
 		start(c)
@@ -255,7 +256,9 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 	go func() {
 		select {
 		case <-req.Done():
-			cancel()
+			if errors.Is(req.Err(), context.Canceled) {
+				cancel()
+			}
 		case <-ctx.Done():
 		}
 	}()
