@@ -763,6 +763,38 @@ func TestTrustedFailureAfterGoodListAndCarry(t *testing.T) {
 	}
 }
 
+// A good list is kept for a time and then asked for again: a connector that
+// fails after that gives the old list back with the failure.
+func TestTrustedGoodListExpires(t *testing.T) {
+	var calls atomic.Int32
+	var fail atomic.Bool
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return 503, []byte(`{"error":{"kind":"retry","message":"down"}}`), nil
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	defer adapter.SetKeep(30 * time.Millisecond)()
+	c := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	fail.Store(true)
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 || calls.Load() != 1 {
+		t.Fatalf("a fresh list was asked for again: %v %v after %d calls", ps, err, calls.Load())
+	}
+	time.Sleep(60 * time.Millisecond)
+	ps, err := c.Trusted(context.Background(), "proxy")
+	if err == nil || len(ps) != 1 || calls.Load() != 2 {
+		t.Fatalf("an expired list was not asked for again: %v %v after %d calls", ps, err, calls.Load())
+	}
+	fail.Store(false)
+	if _, err := c.Trusted(context.Background(), "proxy"); err == nil || calls.Load() != 2 {
+		t.Fatalf("the failure was not remembered after the good list expired: %v after %d calls", err, calls.Load())
+	}
+}
+
 // A record name in an answer is inside the zone: relative, or absolute under
 // it (made relative); anything else is refused naming the connector.
 func TestRecordNamesInsideTheZone(t *testing.T) {

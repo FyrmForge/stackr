@@ -385,10 +385,12 @@ func parseBlocked(ss ...string) []netip.Prefix {
 // How long the ranges are kept, how long a failure is remembered and how
 // long a fetch may take, as the built in proxy kind does.
 const (
-	trustedKeep    = 24 * time.Hour
 	trustedRetry   = time.Hour
 	trustedTimeout = 5 * time.Second
 )
+
+// A variable so a test can shorten it.
+var trustedKeep = 24 * time.Hour
 
 // trustedRetryNoList is how long a failure is remembered while there is no
 // good list yet: short, since the connector may only be starting, but long

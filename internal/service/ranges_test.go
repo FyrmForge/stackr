@@ -377,7 +377,15 @@ func TestProxyBuildSurvivesAConnectionWithNoKind(t *testing.T) {
 	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: through}); err != nil {
 		t.Fatal(err)
 	}
-	env.Domain(t, tl.ID, "shop.gone.dev")
+	gone := env.Domain(t, tl.ID, "shop.gone.dev")
+	d, err := env.Store.Domains.Get(ctx, gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ProxyJSON = `{"through":"proxy"}` // locked to the proxy, like the healthy host
+	if err := env.Store.Domains.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
 	brokenZone(t, env, tl)
 	j := proxyJSON(t, env)
 	g := guardRanges(t, j)
@@ -386,6 +394,9 @@ func TestProxyBuildSurvivesAConnectionWithNoKind(t *testing.T) {
 	}
 	if slices.Contains(g["shop.gone.dev"], "192.0.2.0/24") {
 		t.Errorf("the host of the broken connection got the connector's ranges: %v", g)
+	}
+	if !strings.Contains(j, `"value":"through"},{"handler":"static_response","status_code":403}],"match":[{"host":["shop.gone.dev"]}]`) {
+		t.Errorf("the locked host of the broken connection is not closed")
 	}
 	if !strings.Contains(j, "192.0.2.0/24") {
 		t.Errorf("the server wide list lost the healthy ranges")

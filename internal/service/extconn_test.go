@@ -819,8 +819,20 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 			t.Fatal("an install at another level waited for the held one")
 		}
 	}
+	// the same level waits for the held one
+	same := make(chan error, 1)
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/fast:1", dg("b")))
+		same <- err
+	}()
+	select {
+	case <-same:
+		t.Fatal("an install at the same level did not wait for the held one")
+	case <-time.After(300 * time.Millisecond):
+	}
 	close(release)
 	must(t, <-held)
+	<-same // whatever it ends in, it ran after the first
 }
 
 // A server level connector's image is nobody's tile image: an org cannot

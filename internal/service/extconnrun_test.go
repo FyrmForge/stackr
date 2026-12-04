@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -909,6 +910,35 @@ func TestTryLockInstallIsAtomic(t *testing.T) {
 	un()
 	if _, ok := x.tryLockInstall("a"); !ok {
 		t.Fatal("not free after unlock")
+	}
+}
+
+// Many callers at once: exactly one gets a free install.
+func TestTryLockInstallOneWinnerUnderContention(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		var x xconnRun
+		var won atomic.Int32
+		var ready, wg sync.WaitGroup
+		start := make(chan struct{})
+		ready.Add(32)
+		wg.Add(32)
+		for range 32 {
+			go func() {
+				defer wg.Done()
+				ready.Done()
+				<-start
+				if _, ok := x.tryLockInstall("a"); ok {
+					won.Add(1)
+				}
+			}()
+		}
+		ready.Wait()
+		close(start)
+		wg.Wait()
+		if won.Load() != 1 {
+			t.Fatalf("%d callers got the same install", won.Load())
+		}
 	}
 }
 
