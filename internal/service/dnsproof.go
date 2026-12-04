@@ -10,7 +10,6 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/libdns/libdns"
@@ -93,20 +92,15 @@ func (o *Orchestrator) needsProof(kind string) bool {
 // at a time.
 func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Provider, domain string) error {
 	zone := dnscap.Normal(domain)
-	key := "dns proof " + c.ID + " " + zone
-	m, _ := o.repoLocks.LoadOrStore(key, &sync.Mutex{})
-	if !m.(*sync.Mutex).TryLock() {
+	key := c.ID + " " + zone
+	if _, running := o.proving.LoadOrStore(key, true); running {
 		return errs.Conflictf("A check for %s is already running.", zone)
 	}
-	defer m.(*sync.Mutex).Unlock()
+	defer o.proving.Delete(key)
 
 	label := o.label(c.Kind)
 	err := o.proof.run(ctx, o.dns.Locked(c.ID, p), zone, label)
-	org := "server"
-	if c.OrgID != nil {
-		org = *c.OrgID
-	}
-	detail := "connector=" + label + " org=" + org
+	detail := proofDetail(c.OrgID, label)
 	if err != nil {
 		slog.Warn("dns: proof of a zone failed", "zone", zone, "connector", label, "err", err)
 		_ = o.noted(ctx, nil, securitylog.DNSProofFail, "dns_domain", zone, detail)
@@ -114,6 +108,16 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 	}
 	_ = o.noted(ctx, nil, securitylog.DNSProofPass, "dns_domain", zone, detail)
 	return nil
+}
+
+// proofDetail is the security log detail of a proof: the org first, since
+// the label is the connector's own text and may say anything, even " org=".
+func proofDetail(orgID *string, label string) string {
+	org := "server"
+	if orgID != nil {
+		org = *orgID
+	}
+	return "org=" + org + " connector=" + connectors.PlainText(label)
 }
 
 func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label string) error {

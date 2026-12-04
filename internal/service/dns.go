@@ -150,8 +150,17 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		return DNSDomain{}, err
 	}
 	exists := false
-	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(domain) }); i >= 0 {
+	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain }); i >= 0 {
 		defer o.rowLock(rows[i].ID)() // managed already: who may use it changes, not under a rescope
+		// an unmanage holds this lock too: read again, since the row may have
+		// gone while this waited, and it must never come back without a proof
+		again, err := o.dns.ByConnector(ctx, c.ID)
+		if err != nil {
+			return DNSDomain{}, err
+		}
+		if !slices.ContainsFunc(again, func(r store.DNSDomain) bool { return r.ID == rows[i].ID }) {
+			return DNSDomain{}, errs.Conflictf("%s was just unmanaged. Try again.", domain)
+		}
 		exists = true
 	}
 	scope, err := o.scopeOf(ctx, c.ID, domain, under)

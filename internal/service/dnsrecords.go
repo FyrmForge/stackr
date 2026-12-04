@@ -375,6 +375,9 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == under }); i >= 0 {
 		under = dnscap.Under(rows[i]) // tiles outside the scope do not use it
 	}
+	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(name) }); i >= 0 {
+		defer o.rowLock(rows[i].ID)() // a manage of the same row sees it go, never remake it unproven
+	}
 	users, err := o.domainUsers(ctx, under)
 	if err != nil {
 		return err
