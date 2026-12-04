@@ -317,7 +317,7 @@ func (o *Orchestrator) checkRecordFree(ctx context.Context, z store.DNSDomain, h
 	if err != nil {
 		return err
 	}
-	taken, err := o.dns.Taken(ctx, a, z.Name, host)
+	taken, err := o.dns.Taken(ctx, z.ConnectorID, a, z.Name, host)
 	if err != nil {
 		return err
 	}
@@ -375,6 +375,9 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == under }); i >= 0 {
 		under = dnscap.Under(rows[i]) // tiles outside the scope do not use it
 	}
+	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(name) }); i >= 0 {
+		defer o.rowLock(rows[i].ID)() // a manage of the same row sees it go, never remake it unproven
+	}
 	users, err := o.domainUsers(ctx, under)
 	if err != nil {
 		return err
@@ -392,7 +395,7 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 			keep[strings.ToLower(w.Name)] = true
 		}
 	}
-	if err := o.dns.Forget(ctx, p, dnscap.Normal(name), keep); err != nil {
+	if err := o.dns.Forget(ctx, c.ID, p, dnscap.Normal(name), keep); err != nil {
 		return err
 	}
 	row, err := o.dns.Unmanage(ctx, c.ID, name)

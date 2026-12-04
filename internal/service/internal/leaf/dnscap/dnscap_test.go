@@ -75,7 +75,7 @@ func TestZoneLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p := l.Locked(f)
+			p := l.Locked("c1", f)
 			zone := "Example.com."
 			if i%2 == 0 {
 				zone = "example.com"
@@ -95,7 +95,7 @@ func TestZoneLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p := l2.Locked(f2)
+			p := l2.Locked("c1", f2)
 			_, _ = p.Set(context.Background(), z, nil)
 		}()
 	}
@@ -112,17 +112,17 @@ func TestTakeOver(t *testing.T) {
 	l := leafWith(t, f)
 	ctx := context.Background()
 	for _, typed := range []string{"", "away", "AWAY.COM ", "away.com.x"} {
-		if inv, ok := errs.IsInvalid(l.TakeOver(ctx, f, "Namecheap", "away.com", typed)); !ok || inv.Field != "confirm" {
+		if inv, ok := errs.IsInvalid(l.TakeOver(ctx, "c1", f, "Namecheap", "away.com", typed)); !ok || inv.Field != "confirm" {
 			t.Errorf("typed %q: want an Invalid on confirm", typed)
 		}
 	}
 	if n := f.calls.Load(); n != 0 {
 		t.Fatalf("provider called %d times without a confirm", n)
 	}
-	if _, ok := errs.IsConflict(l.TakeOver(ctx, f, "Namecheap", "home.com", "home.com")); !ok {
+	if _, ok := errs.IsConflict(l.TakeOver(ctx, "c1", f, "Namecheap", "home.com", "home.com")); !ok {
 		t.Error("taking over a domain already on Namecheap DNS: want a conflict")
 	}
-	if err := l.TakeOver(ctx, f, "Namecheap", "away.com", "away.com"); err != nil || len(f.tookOver) != 1 {
+	if err := l.TakeOver(ctx, "c1", f, "Namecheap", "away.com", "away.com"); err != nil || len(f.tookOver) != 1 {
 		t.Errorf("take over = %v, calls %v", err, f.tookOver)
 	}
 }
@@ -182,4 +182,49 @@ func TestSetFactsKeepsOtherColumns(t *testing.T) {
 	if got.TileIngress != "proxy" || len(got.Facts) != 1 {
 		t.Errorf("row = %+v, want the default kept and the facts set", got)
 	}
+}
+
+// Host takes one plain name and nothing that Normal would change twice.
+func TestHost(t *testing.T) {
+	for in, want := range map[string]string{"Acme.Dev": "acme.dev", "acme.dev.": "acme.dev", "a_b.c-d.io": "a_b.c-d.io"} {
+		if got, err := Host(in); err != nil || got != want {
+			t.Errorf("Host(%q) = %q %v, want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", ".", "acme.dev..", "acme.dev .", "a..dev", "*.acme.dev", "acme.dev/x", "ünï.dev"} {
+		if got, err := Host(in); err == nil {
+			t.Errorf("Host(%q) = %q, want a refusal", in, got)
+		}
+	}
+}
+
+type holding struct {
+	*fake
+	in, release chan struct{}
+}
+
+func (h holding) Get(ctx context.Context, z string) ([]libdns.Record, error) {
+	close(h.in)
+	<-h.release
+	return h.fake.Get(ctx, z)
+}
+
+// A slow call on one connection holds the zone of that connection only: the
+// same zone name on another connection is not made to wait.
+func TestZoneLockIsPerConnection(t *testing.T) {
+	l := leafWith(t, &fake{})
+	h := holding{&fake{}, make(chan struct{}), make(chan struct{})}
+	go func() { _, _ = l.Locked("c1", h).Get(context.Background(), "example.com") }()
+	<-h.in
+	done := make(chan struct{})
+	go func() {
+		_, _ = l.Locked("c2", &fake{}).Get(context.Background(), "Example.com.")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("another connection waited on the held zone")
+	}
+	close(h.release)
 }

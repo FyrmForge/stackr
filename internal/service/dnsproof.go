@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,10 +10,10 @@ import (
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/libdns/libdns"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
@@ -33,6 +34,7 @@ type proofSeams struct {
 	lookup func(ctx context.Context, name string) ([]string, error)
 	waits  []time.Duration // the wait before each lookup, a new label after each miss
 	limit  time.Duration   // the whole check
+	cool   time.Duration   // how long after a failed check the zone may not be checked again
 }
 
 // DNSProofSeams stand in for the server's resolver and the check's timing in
@@ -41,16 +43,21 @@ type DNSProofSeams struct {
 	Lookup func(ctx context.Context, name string) ([]string, error)
 	Waits  []time.Duration
 	Limit  time.Duration
+	Cool   time.Duration // 0 = 30 seconds
 }
 
 // SetDNSProof installs s. Call it before the first request.
 func (o *Orchestrator) SetDNSProof(s DNSProofSeams) {
-	o.proof = proofSeams{lookup: s.Lookup, waits: s.Waits, limit: s.Limit}
+	o.proof = proofSeams{lookup: s.Lookup, waits: s.Waits, limit: s.Limit, cool: s.Cool}
 }
 
 // ProofTimeout is the longest a proof takes: what a request that may run one
 // must be allowed to last.
 const ProofTimeout = 60 * time.Second
+
+// proofCooldown is how long a zone whose check failed waits before the next
+// one: each failure costs the connector calls and a security log row.
+const proofCooldown = 30 * time.Second
 
 var proofWaits = []time.Duration{3 * time.Second, 5 * time.Second, 8 * time.Second, 13 * time.Second, 20 * time.Second}
 
@@ -91,27 +98,43 @@ func (o *Orchestrator) needsProof(kind string) bool {
 // at a time.
 func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Provider, domain string) error {
 	zone := dnscap.Normal(domain)
-	key := "dns proof " + c.ID + " " + zone
-	m, _ := o.repoLocks.LoadOrStore(key, &sync.Mutex{})
-	if !m.(*sync.Mutex).TryLock() {
+	key := c.ID + " " + zone
+	if _, running := o.proving.LoadOrStore(key, true); running {
 		return errs.Conflictf("A check for %s is already running.", zone)
 	}
-	defer m.(*sync.Mutex).Unlock()
+	defer o.proving.Delete(key)
+	cool := cmp.Or(o.proof.cool, proofCooldown)
+	if at, ok := o.proofFailed.Load(key); ok && time.Since(at.(time.Time)) < cool {
+		return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
+	}
 
 	label := o.label(c.Kind)
-	err := o.proof.run(ctx, o.dns.Locked(p), zone, label)
-	org := "server"
-	if c.OrgID != nil {
-		org = *c.OrgID
-	}
-	detail := "connector=" + label + " org=" + org
+	err := o.proof.run(ctx, o.dns.Locked(c.ID, p), zone, label)
+	detail := proofDetail(c.OrgID, label)
 	if err != nil {
+		o.proofFailed.Range(func(k, at any) bool { // forget the old ones
+			if time.Since(at.(time.Time)) >= cool {
+				o.proofFailed.Delete(k)
+			}
+			return true
+		})
+		o.proofFailed.Store(key, time.Now())
 		slog.Warn("dns: proof of a zone failed", "zone", zone, "connector", label, "err", err)
 		_ = o.noted(ctx, nil, securitylog.DNSProofFail, "dns_domain", zone, detail)
 		return err
 	}
 	_ = o.noted(ctx, nil, securitylog.DNSProofPass, "dns_domain", zone, detail)
 	return nil
+}
+
+// proofDetail is the security log detail of a proof: the org first, since
+// the label is the connector's own text and may say anything, even " org=".
+func proofDetail(orgID *string, label string) string {
+	org := "server"
+	if orgID != nil {
+		org = *orgID
+	}
+	return "org=" + org + " connector=" + connectors.PlainText(label)
 }
 
 func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label string) error {
@@ -156,8 +179,15 @@ func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label stri
 		if ctx.Err() != nil {
 			break
 		}
-		got, err := lookup(ctx, name+"."+zone)
+		// a name with the final dot is absolute: the resolver never tries the
+		// host's search domains on a miss
+		got, err := lookup(ctx, name+"."+zone+".")
 		if err == nil && slices.Contains(got, code) {
+			// a wildcard answers every name: one never written must not
+			other, err := lookup(ctx, dnscap.CheckPrefix+randHex(4)+"."+zone+".")
+			if err != nil || slices.Contains(other, code) {
+				break
+			}
 			return nil
 		}
 	}
@@ -170,11 +200,12 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// dnsOverlap refuses a proven domain whose managed name (its scope, else the
-// domain) is the same as, inside or above a name managed for someone else: it
-// would change how that owner's hosts are treated (the longest match decides
-// a host's zone). Domains of one owner nest freely.
-func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, name string) error {
+// dnsOverlap refuses names (a candidate's zone and its managed name) when
+// any is the same as, inside or above the name or the managed name of a row
+// managed for someone else: it would change how that owner's hosts are
+// treated (the longest match decides a host's zone), and a provider call on
+// it would work on their zone. Domains of one owner nest freely.
+func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, names ...string) error {
 	rows, err := o.dns.All(ctx)
 	if err != nil {
 		return err
@@ -183,12 +214,25 @@ func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, name strin
 		if sameOwner(r.OrgID, orgID) {
 			continue
 		}
-		u := dnscap.Under(r)
-		if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
-			return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
+		for _, name := range names {
+			for _, u := range []string{r.Name, dnscap.Under(r)} {
+				if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
+					return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// touchesOthers is dnsOverlap for a connection whose domains are proven,
+// asked before any provider call on zone (managed at scope): nil for a
+// connection that is trusted.
+func (o *Orchestrator) touchesOthers(ctx context.Context, c Connector, zone, scope string) error {
+	if !o.needsProof(c.Kind) {
+		return nil
+	}
+	return o.dnsOverlap(ctx, c.OrgID, zone, cmp.Or(scope, zone))
 }
 
 func sameOwner(a, b *string) bool {
@@ -201,7 +245,10 @@ func sameOwner(a, b *string) bool {
 // is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
 func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
 	name, under := dnscap.Normal(domain), dnscap.Normal(under)
-	if err := o.dnsOverlap(ctx, c.OrgID, under); err != nil {
+	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
+		return errs.Refusedf("%s is not a domain that can be managed here.", name)
+	}
+	if err := o.dnsOverlap(ctx, c.OrgID, name, under); err != nil {
 		return err
 	}
 	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
@@ -210,5 +257,5 @@ func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provi
 	if err := o.proveDomain(ctx, c, p, name); err != nil {
 		return err
 	}
-	return o.dnsOverlap(ctx, c.OrgID, under)
+	return o.dnsOverlap(ctx, c.OrgID, name, under)
 }

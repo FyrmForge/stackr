@@ -111,8 +111,8 @@ func ZoneOf(host string, zones []store.DNSDomain) (store.DNSDomain, bool) {
 // WithZone runs fn with zone's lock held: fn's provider is the raw one, so
 // a read and the write it decides stay one step. A provider may rewrite the
 // whole zone on every write; a writer between the two would be lost.
-func (l *Leaf) WithZone(_ context.Context, p Provider, zone string, fn func(Provider) error) error {
-	defer l.lock(zone)()
+func (l *Leaf) WithZone(_ context.Context, id string, p Provider, zone string, fn func(Provider) error) error {
+	defer l.lock(id, zone)()
 	return fn(p)
 }
 
@@ -196,7 +196,7 @@ func fqdn(zone, name string) string {
 }
 
 // Taken says whether host's name in zone has a record stackr did not make.
-func (l *Leaf) Taken(ctx context.Context, a Provider, zone, host string) (bool, error) {
+func (l *Leaf) Taken(ctx context.Context, id string, a Provider, zone, host string) (bool, error) {
 	l.recMu.Lock()
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
@@ -205,7 +205,7 @@ func (l *Leaf) Taken(ctx context.Context, a Provider, zone, host string) (bool, 
 	}
 	name := Name(host, zone)
 	var taken bool
-	err = l.WithZone(ctx, a, zone, func(p Provider) error {
+	err = l.WithZone(ctx, id, a, zone, func(p Provider) error {
 		live, err := p.Get(ctx, zone)
 		taken = len(foreign(live, rows, zone, name)) > 0
 		return err
@@ -409,7 +409,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	var fixed []Want              // wants whose live options are right now
 	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
 	var liveOld []store.DNSRecord // moved rows whose old record is live
-	err = l.WithZone(ctx, a, zone, func(pv Provider) error {
+	err = l.WithZone(ctx, d.ConnectorID, a, zone, func(pv Provider) error {
 		ctx := ctx // provider calls only: the table below keeps the whole budget
 		if slot > 0 {
 			var cancel context.CancelFunc
@@ -838,14 +838,14 @@ type Ref struct {
 
 // Existing is the A, AAAA and CNAME records live in zone, the ones that
 // can be adopted or that block a name.
-func (l *Leaf) Existing(ctx context.Context, p Provider, zone string) ([]libdns.RR, error) {
-	live, err := l.Live(ctx, p, zone)
+func (l *Leaf) Existing(ctx context.Context, id string, p Provider, zone string) ([]libdns.RR, error) {
+	live, err := l.Live(ctx, id, p, zone)
 	return Addresses(live), err
 }
 
 // Live is every record in zone.
-func (l *Leaf) Live(ctx context.Context, p Provider, zone string) ([]libdns.RR, error) {
-	live, err := l.Locked(p).Get(ctx, zone)
+func (l *Leaf) Live(ctx context.Context, id string, p Provider, zone string) ([]libdns.RR, error) {
+	live, err := l.Locked(id, p).Get(ctx, zone)
 	out := make([]libdns.RR, 0, len(live))
 	for _, r := range live {
 		out = append(out, r.RR())
@@ -976,7 +976,7 @@ func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provi
 	}
 	var live []libdns.Record
 	if p != nil && len(refs) > 0 {
-		if live, err = l.Locked(p).Get(ctx, d.Name); err != nil {
+		if live, err = l.Locked(d.ConnectorID, p).Get(ctx, d.Name); err != nil {
 			return err
 		}
 	}
@@ -1007,7 +1007,7 @@ func (l *Leaf) Records(ctx context.Context) ([]store.DNSRecord, error) { return 
 // the table: what unmanaging a domain does before the domain row goes.
 // Records at keep's names (relative, lower case: the panel's and nodes'
 // own) stay in the zone; only their rows go, so the names keep working.
-func (l *Leaf) Forget(ctx context.Context, a Provider, zone string, keep map[string]bool) error {
+func (l *Leaf) Forget(ctx context.Context, id string, a Provider, zone string, keep map[string]bool) error {
 	l.recMu.Lock()
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
@@ -1042,7 +1042,7 @@ func (l *Leaf) Forget(ctx context.Context, a Provider, zone string, keep map[str
 		if err != nil {
 			return err
 		}
-		if err := l.WithZone(ctx, a, zone, func(p Provider) error {
+		if err := l.WithZone(ctx, id, a, zone, func(p Provider) error {
 			live, err := p.Get(ctx, zone)
 			if err != nil {
 				return err
