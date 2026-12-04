@@ -299,3 +299,29 @@ func TestTileIngressIsOnePerHost(t *testing.T) {
 		}
 	}
 }
+
+// A managed host on a connector ingress resolves to the provider's edge, so
+// CheckDNS does not compare the public answers: it passes when stackr's own
+// record rows hold the wanted node addresses.
+func TestCheckDNSOfProxiedHostUsesRecordRows(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	check := func(want, via string) service.DNSHost {
+		m := env.Orch.CheckDNS(ctx, service.DNSMove{Managed: []service.DNSHost{{Host: "shop.acme.dev", Want: []string{want}, Via: via}}})
+		return m.Managed[0]
+	}
+	if h := check("198.51.100.1", "Fake proxy"); !h.OK || h.Error != "" {
+		t.Errorf("rows hold the address: %+v", h)
+	}
+	if h := check("198.51.100.2", "Fake proxy"); h.OK {
+		t.Errorf("rows hold another address: %+v", h)
+	}
+}

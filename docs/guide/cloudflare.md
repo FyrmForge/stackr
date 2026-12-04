@@ -104,5 +104,6 @@ Both take the body field `tile_ingress`. `""` or `direct` clears it. See `docs/o
 - Serving video or other large media through the proxy is against Cloudflare's terms on normal plans.
 - Cloudflare's free certificate covers one level below the domain. That is why deep names stay `direct`.
 - Set the zone's SSL mode to Full (strict). stackr reads the mode and warns on Flexible or Off. It never changes it.
+- A proxied name resolves to Cloudflare's addresses, not your node's. For such a name the move dialog and the held-record check do not compare what DNS answers; they go by the records stackr wrote at its last sync.
 - Cloudflare decrypts the traffic of a proxied address and can read it.
 - The proxy does not block direct visitors by itself. To require the proxy for one address, set `proxy.through: proxy` on it. That works with the Cloudflare proxy as it is. For the whole server, `sites_through: proxy` is refused while `trusted_proxies` is empty, so set `trusted_proxies` first. The value `cloudflare` stands for Cloudflare's ranges. See [Config files](config-files.md).
