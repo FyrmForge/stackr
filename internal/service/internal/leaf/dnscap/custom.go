@@ -41,9 +41,18 @@ func CustomName(name string) (string, error) {
 		if !nameLabelRE.MatchString(l) {
 			return "", errs.Invalidf("name", "Use letters, digits, dashes and underscores, dot between names.")
 		}
+		if strings.HasPrefix(l, CheckPrefix) {
+			return "", errs.Invalidf("name", "Names starting with %s are stackr's own.", CheckPrefix)
+		}
 	}
 	return name, nil
 }
+
+// CheckPrefix starts the label of a proof of control record: stackr writes
+// one before it manages a domain through an org's connector. No custom
+// record may carry it, or someone could plant the answer in a zone they only
+// share.
+const CheckPrefix = "_stackr-check-"
 
 // CustomValue checks value for typ and returns both as stored: an A is an
 // IPv4, an AAAA an IPv6, a CNAME a host, an MX "priority host", a TXT any

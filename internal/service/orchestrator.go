@@ -393,6 +393,7 @@ type Orchestrator struct {
 	syncCtls       sync.Map      // instance id -> *syncCtl (pgsync.go)
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
 	probeRuns      sync.Map      // standby member id -> consecutive streaming (+) or not (-) probes
+	proof          proofSeams    // the check of a zone an org's connector serves (dnsproof.go)
 	repoLocks      sync.Map      // clone dir, "settings", "dns row <id>" (rowLock) -> *sync.Mutex; never freed
 	sharesWanted   atomic.Bool   // reconcileShares ran before the job runner existed (boot only)
 	alertMem       *alertState   // the alert tick's memory (alerts.go)
