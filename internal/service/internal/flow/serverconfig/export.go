@@ -96,7 +96,7 @@ func Export(live Live) ([]byte, error) {
 	}
 	for _, r := range live.Domains {
 		if r.Level == domainres.Instance {
-			f.Domains = append(f.Domains, Domain{Host: r.Host, IncludeEnvOnDefault: r.IncludeEnvOnDefault, ACMEEmail: r.ACMEEmail})
+			f.Domains = append(f.Domains, Domain{Host: r.Host, IncludeEnvOnDefault: r.IncludeEnvOnDefault, ACMEEmail: r.ACMEEmail, TileIngress: live.Ingress[r.Host].Have})
 		}
 	}
 	f.exportConnectors(live)

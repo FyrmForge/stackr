@@ -98,6 +98,9 @@ type Domain struct {
 	From                string `yaml:"from,omitempty"`
 	IncludeEnvOnDefault bool   `yaml:"include_env_on_default"`
 	ACMEEmail           string `yaml:"acme_email,omitempty"`
+	// TileIngress is the default of the managed DNS domain tied to the
+	// resource: direct or a name its connection offers. Absent clears it.
+	TileIngress string `yaml:"tile_ingress,omitempty"`
 }
 
 // Connector names a server connector the file shares. It never creates one

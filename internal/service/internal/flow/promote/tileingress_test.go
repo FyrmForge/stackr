@@ -1,0 +1,79 @@
+package promote
+
+import (
+	"context"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+)
+
+// An address's tile_ingress goes through CheckTileIngress, lands on the row,
+// shows as a detail row when it moves, survives an apply of a file that
+// leaves the key out only as "default", and export then plan is clean.
+func TestFileTileIngress(t *testing.T) {
+	w := setup(t)
+	w.f.CheckTileIngress = func(_ context.Context, _, host, name string) error {
+		if name != "proxy" && name != "direct" {
+			return errs.Invalidf("tile_ingress", "Unknown tile ingress %q. Choose one of: direct, proxy.", name)
+		}
+		return nil
+	}
+	addr := func(extra string) string {
+		return "host: shop.acme.dev\n          " + extra
+	}
+
+	w.files["c1"] = autoFile(addr("tile_ingress: tunnel"), "")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "Unknown tile ingress") {
+		t.Fatalf("blockers = %v", p.Blockers)
+	}
+
+	w.files["c2"] = autoFile(addr("tile_ingress: Proxy"), "")
+	r := w.release(t, "c2")
+	_, err = w.f.Apply(ctx, w.dev.ID, r.ID, io.Discard, nil)
+	must(t, err)
+	ds, err := w.f.D.Domains.ListByTile(ctx, w.tileIn(t, w.dev, "api").ID)
+	must(t, err)
+	if len(ds) != 1 || ds[0].TileIngress != "proxy" {
+		t.Fatalf("rows = %+v", ds)
+	}
+	w.running(w.tileIn(t, w.dev, "api"))
+	again, err := w.f.Plan(ctx, w.dev.ID, r.ID, io.Discard)
+	must(t, err)
+	if strings.Contains(kinds(again), "domain") {
+		t.Errorf("re-plan = %s", kinds(again))
+	}
+
+	out, _, err := w.f.Export(ctx, w.st.ID, w.dev.ID)
+	must(t, err)
+	if !strings.Contains(string(out), "tile_ingress: proxy") {
+		t.Errorf("export lacks the key:\n%s", out)
+	}
+
+	w.files["c3"] = autoFile("host: shop.acme.dev", "")
+	p, err = w.f.Plan(ctx, w.dev.ID, w.release(t, "c3").ID, io.Discard)
+	must(t, err)
+	var det string
+	for _, c := range p.Changes {
+		if c.Kind == "domain" {
+			det = c.Details
+		}
+	}
+	if !strings.Contains(det, "tile ingress: proxy to domain default") {
+		t.Errorf("details = %q", det)
+	}
+}
+
+// A stack's own domain resource is never a managed domain's.
+func TestStackReservationTileIngressRefused(t *testing.T) {
+	w := setup(t)
+	w.files["c1"] = autoFile("host: shop.acme.dev", "host: acme.dev\n    tile_ingress: proxy")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "acme.dev is not managed by a DNS connector.") {
+		t.Fatalf("blockers = %v", p.Blockers)
+	}
+}

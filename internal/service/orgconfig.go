@@ -295,6 +295,16 @@ func (o *Orchestrator) orgLive(ctx context.Context, og store.Org) (orgconfig.Liv
 	if live.Domains, err = o.domainres.ListAll(ctx); err != nil {
 		return live, err
 	}
+	ing, err := o.resourceIngress(ctx, live.Domains)
+	if err != nil {
+		return live, err
+	}
+	for h, v := range ing {
+		if live.Ingress == nil {
+			live.Ingress = map[string]orgconfig.IngressLive{}
+		}
+		live.Ingress[h] = orgconfig.IngressLive(v)
+	}
 	if live.Routes, err = o.routes.List(ctx); err != nil {
 		return live, err
 	}
@@ -706,8 +716,10 @@ func (o *Orchestrator) putOrgDomain(
 		_, err := o.CreateDomainResource(ctx, domainres.Org, orgID, host, r.IncludeEnvOnDefault, r.ACMEEmail)
 		return err
 	}
-	_, err := o.UpdateDomainResource(ctx, have[j].ID, r.IncludeEnvOnDefault, r.ACMEEmail)
-	return err
+	if _, err := o.UpdateDomainResource(ctx, have[j].ID, r.IncludeEnvOnDefault, r.ACMEEmail); err != nil {
+		return err
+	}
+	return o.setResourceTileIngress(ctx, have[j].ID, r.TileIngress)
 }
 
 // putOrgShare creates or updates the org share slug from its shares: entry.

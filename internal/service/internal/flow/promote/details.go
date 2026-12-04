@@ -83,6 +83,9 @@ func domainDiff(row store.Domain, sp domain.Spec) (details, note string) {
 	flag("https", row.HTTPS, domain.On(sp.HTTPS))
 	flag("force_https", row.ForceHTTPS, domain.On(sp.ForceHTTPS))
 	val("redirect_to", row.RedirectTo, strings.ToLower(sp.RedirectTo))
+	if row.TileIngress != sp.TileIngress {
+		say("tile ingress: "+orDefault(row.TileIngress)+" to "+orDefault(sp.TileIngress), "tile ingress changed")
+	}
 	if row.Auto != sp.Auto {
 		say("auto: "+onOff(row.Auto)+" to "+onOff(sp.Auto), "auto changed")
 	}
@@ -156,6 +159,13 @@ func resDiff(old, now store.DomainResource) (details, note string) {
 		notes = append(notes, "acme_email changed")
 	}
 	return strings.Join(lines, "\n"), strings.Join(notes, ", ")
+}
+
+func orDefault(s string) string {
+	if s == "" {
+		return "domain default"
+	}
+	return s
 }
 
 func orNone(s string) string {

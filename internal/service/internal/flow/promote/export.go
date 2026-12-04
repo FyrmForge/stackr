@@ -641,6 +641,9 @@ func exportDomain(row store.Domain, t store.Tile, res []store.DomainResource) (o
 	if len(p) > 0 {
 		x.put("proxy", p)
 	}
+	if row.TileIngress != "" {
+		x.put("tile_ingress", row.TileIngress)
+	}
 	if len(row.Records) > 0 {
 		var rs []any
 		for _, r := range row.Records {
