@@ -54,7 +54,7 @@ func TestManageRunsPastACutRequest(t *testing.T) {
 	s.Orch.SetDNSProof(service.DNSProofSeams{
 		Lookup: func(_ context.Context, name string) ([]string, error) {
 			cut() // the request is cut while the check is waiting
-			label, zone, _ := strings.Cut(name, ".")
+			label, zone, _ := strings.Cut(strings.TrimSuffix(name, "."), ".")
 			for _, r := range s.DNS.Zone(zone) {
 				if pass && r.Type == "TXT" && r.Name == label {
 					return []string{r.Data}, nil
