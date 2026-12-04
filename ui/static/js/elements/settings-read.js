@@ -65,11 +65,11 @@ class SettingsRead extends HTMLElement {
         }
         val.replaceChildren();
         const dot = document.createElement("span");
-        dot.className = "mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-rw-accent align-middle";
+        dot.className = "mr-2 inline-block h-1.5 w-1.5 rounded-full bg-rw-accent align-middle";
         const now = document.createElement("span");
         now.textContent = this.said(c);
         const was = document.createElement("span");
-        was.className = "ml-1.5 text-xs text-rw-faint line-through";
+        was.className = "ml-2 text-xs text-rw-faint line-through";
         was.append(...this.old(val));
         val.append(dot, now, was);
     }
