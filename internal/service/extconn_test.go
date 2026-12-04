@@ -761,3 +761,23 @@ func TestConnectorServerImageIsNoOrgs(t *testing.T) {
 		t.Errorf("loading it for the org: %v", err)
 	}
 }
+
+// A connection of a kind an org installed cannot become a server connection.
+func TestMakeServerRefusesOrgKind(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	x.release("ghcr.io/acme/ui:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("a")))
+	must(t, err)
+	c, err := w.orch.AddConnector(ctx, ConnectorAdd{OrgID: &oa, Kind: v.Kind, Values: map[string]string{"token": "t"}})
+	must(t, err)
+	if _, err := w.orch.MakeServerConnector(ctx, oa, c.Connector.ID); !errors.As(err, new(errs.Refused)) {
+		t.Fatalf("move: %v", err)
+	}
+	if row, _ := w.orch.store.Connectors.Get(ctx, c.Connector.ID); row.OrgID == nil {
+		t.Fatal("the connection moved")
+	}
+}
