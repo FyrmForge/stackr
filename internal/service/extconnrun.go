@@ -223,10 +223,13 @@ func (o *Orchestrator) NodeRunsConnectors(ctx context.Context, nodeID string) er
 }
 
 // connectorContainers are the install's containers on its node.
+// The labels alone are not enough: a container inherits the labels of its
+// image, a name it cannot.
 func (o *Orchestrator) connectorContainers(ctx context.Context, id, nodeID string) ([]docker.Container, error) {
-	return o.docker.List(WithNode(ctx, nodeID), map[string]string{
+	cs, err := o.docker.List(WithNode(ctx, nodeID), map[string]string{
 		installspec.LabelRole: worker.ConnectorRole, worker.LabelConnector: id,
 	})
+	return slices.DeleteFunc(cs, func(c docker.Container) bool { return c.Name != connectorName(id) }), err
 }
 
 // setConnectorSubnet writes the install's block on its row.
@@ -532,6 +535,9 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 		}
 		for _, c := range cs {
 			id := c.Labels[worker.LabelConnector]
+			if c.Name != connectorName(id) { // not made by stackr: an image's own labels
+				continue
+			}
 			if want, ok := nodeOf[id]; ok && want == n.ID {
 				continue
 			}

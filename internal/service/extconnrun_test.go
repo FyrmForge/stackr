@@ -757,3 +757,33 @@ func TestConnectorEnsureIsPerInstall(t *testing.T) {
 	}
 	<-slow
 }
+
+// A container that only inherited the connector labels from its image (a
+// name is not inherited) is never taken for the connector: not removed as a
+// stray, not removed as an old container of the install.
+func TestConnectorContainersNeedTheName(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	labels := func(id string) map[string]string {
+		return map[string]string{installspec.LabelRole: worker.ConnectorRole, worker.LabelConnector: id}
+	}
+	w.ctlFake.Containers = []docker.Container{
+		{ID: "pg-1", Name: "orgdb-member", State: "running", Labels: labels("99999999-9999-9999-9999-999999999999")},
+		{ID: "pg-2", Name: "orgdb-other", State: "running", Labels: labels(in.ID)},
+	}
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.orch.reconcileConnectors(ctx)
+	if sawCall(w.ctlFake, "StopRemove(pg-") {
+		t.Fatalf("a container with only the labels was removed: %v", callNames(w.ctlFake))
+	}
+	cs, err := w.orch.connectorContainers(ctx, in.ID, w.ctl.ID)
+	must(t, err)
+	for _, c := range cs {
+		if c.ID == "pg-2" {
+			t.Fatal("a container with only the labels was taken for the connector")
+		}
+	}
+}
