@@ -34,9 +34,15 @@ type Install struct {
 	TLSOff         bool     // STACKR_TLS=off: plain HTTP only, no certificates
 	IPv4Only       bool     // listen on 0.0.0.0 only, not the IPv6 wildcard
 	TrustedProxies []string // the front proxies; every ingress node gets them
-	SitesThrough   string   // sites_through: "proxy" makes through-the-proxy the default of every site; else direct
-	PanelHost      string   // the panel's public host; skipped when a bare IP, localhost or ""
-	PanelUpstream  string   // the panel's internal dial address, e.g. stackrd:8080
+	// AdminProxies and HostRanges split the "through" guard from the
+	// server wide TrustedProxies. When HostRanges is non nil (even empty) a
+	// site's guard is AdminProxies plus HostRanges[its host]; when nil the
+	// guard is TrustedProxies.
+	AdminProxies  []string
+	HostRanges    map[string][]string
+	SitesThrough  string // sites_through: "proxy" makes through-the-proxy the default of every site; else direct
+	PanelHost     string // the panel's public host; skipped when a bare IP, localhost or ""
+	PanelUpstream string // the panel's internal dial address, e.g. stackrd:8080
 	// Custom is proxy_custom: a JSON array of Caddy HTTP route objects,
 	// appended after every route of ours on the main server (https, or http
 	// with TLS off). Additive, never a whole-config replace, so the panel
@@ -825,7 +831,11 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 		e.Through = ThroughProxy
 	}
 	if e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy) {
-		gs = append(gs, guard(d, "through", dedup(ExpandProxies(in.TrustedProxies, false)), "remote_ip"))
+		front := in.TrustedProxies
+		if in.HostRanges != nil {
+			front = append(slices.Clone(in.AdminProxies), in.HostRanges[d.Host]...)
+		}
+		gs = append(gs, guard(d, "through", dedup(ExpandProxies(front, false)), "remote_ip"))
 	}
 	if e.Allow != nil {
 		ranges, open := allowRanges(e.Allow, t, expand, d)

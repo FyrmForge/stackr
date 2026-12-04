@@ -25,7 +25,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/worker"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -39,6 +38,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	"github.com/FyrmForge/stackr/internal/service/internal/regfront"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // Glue the flows take as funcs: the proxy config's install facts, the
@@ -62,7 +62,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		}
 		*dst = v
 	}
-	ranges, _, _, err := o.ingressRanges(ctx)
+	ranges, uses, _, err := o.ingressRanges(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("proxy config: reading ingresses in use: %w", err)
 	}
@@ -78,6 +78,8 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		PanelHost:      get("panel_domain"),
 		PanelUpstream:  o.cfg.PanelUpstream,
 		TrustedProxies: trustedList(splitList(trusted), ranges),
+		AdminProxies:   splitList(trusted),
+		HostRanges:     hostRanges(uses),
 		SitesThrough:   through,
 		Custom:         custom,
 	}
@@ -127,14 +129,27 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 	}
 	var out []netip.Prefix
 	failed := map[string]error{}
-	for _, u := range uses {
+	for i, u := range uses {
 		ps, err := u.ti.Trusted(ctx, u.Ingress)
 		if err != nil {
 			failed[u.ConnectorID] = err
 		}
+		uses[i].ranges = ps
 		out = append(out, ps...)
 	}
 	return out, uses, failed, nil
+}
+
+// hostRanges are the ranges of each host's picked connector ingress, for that
+// host's through guard only. Never nil: that is what turns the split on.
+func hostRanges(uses []ingressUse) map[string][]string {
+	out := map[string][]string{}
+	for _, u := range uses {
+		for _, h := range u.Hosts {
+			out[h] = trustedList(out[h], u.ranges)
+		}
+	}
+	return out
 }
 
 // trustedList is the trusted proxies setting plus the ranges, without doubles.

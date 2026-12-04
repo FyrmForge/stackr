@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -235,6 +236,7 @@ type ingressUse struct {
 	ConnectorID, Connector, Ingress string
 	Hosts                           []string
 	ti                              connectors.TileIngress
+	ranges                          []netip.Prefix // filled by ingressRanges
 }
 
 // ingressesInUse lists the ingresses the addresses use besides direct, one

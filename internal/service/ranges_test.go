@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
@@ -125,5 +126,84 @@ func TestRangesWarningSweptWhenUnused(t *testing.T) {
 	}
 	if !env.Orch.ProblemOpenForTest(ctx, fk) {
 		t.Error("the sweep removed a domain fact warning")
+	}
+}
+
+// guardRanges reads, per host, the remote_ip ranges of the "through" guards
+// in the config.
+func guardRanges(t *testing.T, j string) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if ms, ok := x["match"].([]any); ok {
+				for _, m := range ms {
+					mm, _ := m.(map[string]any)
+					hs, _ := mm["host"].([]any)
+					nots, _ := mm["not"].([]any)
+					for _, n := range nots {
+						ri, _ := n.(map[string]any)["remote_ip"].(map[string]any)
+						rs, _ := ri["ranges"].([]any)
+						for _, r := range rs {
+							if h := hs[0].(string); !slices.Contains(out[h], r.(string)) {
+								out[h] = append(out[h], r.(string))
+							}
+						}
+					}
+				}
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	for _, part := range strings.SplitAfter(j, "}\n") {
+		var v any
+		if json.Unmarshal([]byte(part), &v) == nil {
+			walk(v)
+		}
+	}
+	return out
+}
+
+// A connector's ranges open the through guard of the sites on its ingress
+// only; a direct site keeps the admin list, and the server wide trusted list
+// holds both.
+func TestIngressRangesOnlyInTheirHostsGuard(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.SetSetting(ctx, "trusted_proxies", "203.0.113.5/32"); err != nil {
+		t.Fatal(err)
+	}
+	through := service.DomainExtras{Through: "proxy"}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "plain.acme.dev", TileIngress: "direct", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	j := proxyJSON(t, env)
+	g := guardRanges(t, j)
+	if want := []string{"203.0.113.5/32"}; !slices.Equal(g["plain.acme.dev"], want) {
+		t.Errorf("direct site guard = %v, want %v", g["plain.acme.dev"], want)
+	}
+	for _, w := range []string{"203.0.113.5/32", "192.0.2.0/24", "2001:db8::/32"} {
+		if !slices.Contains(g["shop.acme.dev"], w) {
+			t.Errorf("ingress site guard %v lacks %s", g["shop.acme.dev"], w)
+		}
+	}
+	if !strings.Contains(j, `"trusted_proxies"`) || !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("server wide trusted list lacks the ranges")
 	}
 }
