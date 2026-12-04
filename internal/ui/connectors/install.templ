@@ -123,16 +123,15 @@ templ warnLine() {
 	</div>
 }
 
-// busyFoot replaces the buttons while the form posts: the busy button, and
-// under it the line that says what is going on.
+// busyFoot replaces the buttons while the form posts: the line that says what
+// is going on, then the busy button, on the one row the buttons use, so the
+// footer does not grow.
 templ busyFoot(label, line string) {
-	<div class="modal-foot hidden group-[.htmx-request]:flex">
-		<div class="flex flex-col items-end gap-1">
-			<span class="btn btn-primary btn-sm opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
-			if line != "" {
-				<p class="text-xs text-rw-muted">{ line }</p>
-			}
-		</div>
+	<div class="modal-foot hidden group-[.htmx-request]:flex" role="status">
+		if line != "" {
+			<p class="min-w-0 text-xs text-rw-muted">{ line }</p>
+		}
+		<span class="btn btn-primary btn-sm shrink-0 opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
 	</div>
 }
 

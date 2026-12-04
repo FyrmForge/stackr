@@ -78,3 +78,13 @@ func TestReviewPermissionChipBesideWords(t *testing.T) {
 		t.Errorf("the chip is not in its own column:\n%s", b)
 	}
 }
+
+// The busy line shares the footer's one row with the busy button, so the
+// footer is no taller while it runs.
+func TestBusyLineIsOnTheFooterRow(t *testing.T) {
+	b := html(t, reviewOf())
+	i := strings.Index(b, "Installing. This can take a minute.")
+	if i < 0 || strings.Contains(b[i:], "flex-col") || !strings.Contains(b[:i], `modal-foot hidden group-[.htmx-request]:flex`) {
+		t.Errorf("the busy line is not on the footer row:\n%s", b)
+	}
+}
