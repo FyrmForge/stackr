@@ -384,5 +384,27 @@ func (s *Server) apiHTTP() *http.Client {
 // startConnectorAPI listens for the connectors of this node until ctx ends.
 func (s *Server) startConnectorAPI(ctx context.Context) {
 	set := &APISet{Port: ConnectorAPIPort, Find: s.connectorNets, Handler: s.ConnectorForward}
+	s.apiSet.Store(set)
 	go set.Run(ctx)
+}
+
+// connectorListen is POST /v1/connector-listen/<install id>: look at the
+// networks now and say whether a listener is up for that install. The
+// controller asks before it starts the install's container.
+func (s *Server) connectorListen(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(ConnectorHeader, "1")
+	id := r.PathValue("id")
+	set := s.apiSet.Load()
+	if !installIDRe.MatchString(id) || r.Method != http.MethodPost {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if set == nil {
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	}
+	set.Sync(r.Context())
+	_, ok := set.Addr(id)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"listening": ok})
 }

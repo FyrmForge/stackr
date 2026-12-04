@@ -72,11 +72,27 @@ type xconnRun struct {
 	// swept is the nodes a whole sweep has reached since the last run that had
 	// installs; with no installs a node is swept until it is in here.
 	swept map[string]bool
+	// api is the controller's own listener set (nil before it starts).
+	api *worker.APISet
 	// dial calls a container on the controller's node; nil = worker.CallConnector.
 	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	// node is a worker's connector client; nil = its extras client.
 	node func(nodeID string) (connectorNode, error)
 }
+
+// connectorListener is the optional part of a worker's client that asks the
+// worker to listen for an install's network now. An older worker lacks the
+// route (workerclient.ErrConnectorRoute).
+type connectorListener interface {
+	ConnectorListen(ctx context.Context, installID string) (bool, error)
+}
+
+var (
+	// connectorListenWait bounds the wait for a node's listener before the
+	// container starts; connectorListenEvery is the pause between asks.
+	connectorListenWait  = 5 * time.Second
+	connectorListenEvery = 250 * time.Millisecond
+)
 
 // lockInstall is the lock of one install's container work (ensure, remove),
 // so a long image pull on one install holds up no other. The wait ends with
@@ -450,11 +466,61 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	if err := o.filterBuildNode(nctx); err != nil {
 		return "", fmt.Errorf("the firewall of %s could not be applied: %w", n.Name, err)
 	}
+	o.connectorListen(nctx, in, n.ID)
 	id, err := o.docker.Run(nctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)
 	}
 	return id, nil
+}
+
+// connectorListen makes the node listen on the install's network before the
+// container starts, so its first call is not refused: the connector exits or
+// restarts when it is. The controller binds at once; a worker is asked, and an
+// older worker (no route) keeps finding the network on its own schedule. The
+// wait is bounded: a late start is better than none.
+func (o *Orchestrator) connectorListen(ctx context.Context, in store.ConnectorInstall, nodeID string) {
+	ctx, cancel := context.WithTimeout(ctx, connectorListenWait)
+	defer cancel()
+	ctl, err := o.controllerID(ctx)
+	if err != nil {
+		return
+	}
+	var ask func() (bool, error)
+	if nodeID == ctl {
+		if o.xconn.api == nil {
+			return
+		}
+		ask = func() (bool, error) {
+			o.xconn.api.Sync(ctx)
+			_, ok := o.xconn.api.Addr(in.ID)
+			return ok, nil
+		}
+	} else {
+		c, err := o.connectorClient(nodeID)
+		l, ok := c.(connectorListener)
+		if err != nil || !ok {
+			return
+		}
+		ask = func() (bool, error) { return l.ConnectorListen(ctx, in.ID) }
+	}
+	for {
+		ok, err := ask()
+		if err != nil {
+			if !errors.Is(err, workerclient.ErrConnectorRoute) {
+				slog.Warn("connectors: node not asked to listen", "install", in.ID, "err", err)
+			}
+			return
+		}
+		if ok {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(connectorListenEvery):
+		}
+	}
 }
 
 // EnsureConnector makes one install's container match its row now, for the

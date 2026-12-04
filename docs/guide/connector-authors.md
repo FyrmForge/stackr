@@ -332,7 +332,7 @@ Status codes:
 
 Refused calls go in the security log.
 
-The first call right after your container starts can be refused for a few seconds, until stackr has seen the new network. Retry with a short wait. Do not exit on the first failure, or let the restart policy do the retry for you.
+The first call right after your container starts can still be refused for a few seconds, for example on a node that is slow to open the way. Retry, do not exit: wait a second and try again for up to 30 seconds, then give up. The example connector does this.
 
 ## Build the image
 

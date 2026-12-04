@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/libdns/libdns"
 
@@ -57,6 +58,23 @@ func (k *Kind) Load(ctx context.Context) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return json.Unmarshal(b, &k.recs)
+}
+
+// LoadWithin is Load, tried again every pause until it works or total is up.
+// The first call after the container starts can be refused for a few seconds.
+func (k *Kind) LoadWithin(ctx context.Context, total, pause time.Duration) error {
+	end := time.Now().Add(total)
+	for {
+		err := k.Load(ctx)
+		if err == nil || !time.Now().Add(pause).Before(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
 }
 
 // save writes the records to the box; the caller holds mu.

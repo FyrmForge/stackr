@@ -105,6 +105,7 @@ type Server struct {
 	// apiCli is the connector API's client to the controller (connectorapi.go).
 	apiOnce sync.Once
 	apiCli  *http.Client
+	apiSet  atomic.Pointer[APISet]
 }
 
 func New(cfg Config) *Server {
@@ -170,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.CaddySock != "" {
 		mux.Handle("/v1/caddy/", http.StripPrefix("/v1/caddy", unixProxy(s.cfg.CaddySock)))
 	}
+	mux.HandleFunc(ConnectorListenRoute+"{id}", s.connectorListen)
 	mux.HandleFunc(ConnectorRoute+"{id}", s.connector)
 	mux.HandleFunc(ConnectorRoute+"{id}/{rest...}", s.connector)
 	mux.Handle("/", unixProxy(s.cfg.DockerSock))

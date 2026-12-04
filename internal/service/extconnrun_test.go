@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -29,6 +30,29 @@ type fakeConnNode struct {
 	st    int
 	body  string
 	err   error
+	// started counts the containers the worker has run; seen is that count at
+	// each ConnectorListen. listenErr and never script the answer.
+	started   func() int
+	seen      []int
+	listenErr error
+	never     bool
+}
+
+func init() { connectorListenWait, connectorListenEvery = 50*time.Millisecond, 5*time.Millisecond }
+
+// listen is what ConnectorListen answers (nil = true); seen is the number of
+// containers the worker had started at each ask.
+func (f *fakeConnNode) ConnectorListen(_ context.Context, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, id+" LISTEN")
+	if f.started != nil {
+		f.seen = append(f.seen, f.started())
+	}
+	if f.listenErr != nil {
+		return false, f.listenErr
+	}
+	return !f.never, nil
 }
 
 func (f *fakeConnNode) Connector(_ context.Context, id, method, path string, _ []byte) (int, []byte, error) {
@@ -928,4 +952,72 @@ func TestConnectorNetGateway(t *testing.T) {
 	if !strings.Contains(strings.Join(callNames(w.ctlFake), "\n"), "RemoveNetwork") {
 		t.Errorf("no RemoveNetwork call")
 	}
+}
+
+// The node listens and its filter is applied before the container starts, on
+// the controller and on a worker. An older worker (no listen route) and a
+// worker that never listens do not stop the install.
+func TestConnectorListenBeforeStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("controller", func(t *testing.T) {
+		t.Parallel()
+		w := newConnWorld(t)
+		in := w.install(t, "dns-one", w.ctl.ID)
+		w.up(t, w.ctlFake, in)
+		var specs, filters []int
+		w.orch.xconn.api = &worker.APISet{
+			Find: w.orch.connectorNets, Handler: w.orch.connectorLocal,
+			Listen: func(string) (net.Listener, error) {
+				specs, filters = append(specs, len(w.ctlFake.Specs)), append(filters, len(*w.ctlRS))
+				ln, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err == nil {
+					t.Cleanup(func() { _ = ln.Close() })
+				}
+				return ln, err
+			},
+		}
+		before := len(*w.ctlRS)
+		ensure(t, w, in.ID)
+		if len(specs) != 1 || specs[0] != 0 || filters[0] <= before || len(w.ctlFake.Specs) != 1 {
+			t.Fatalf("listener asked with %v containers and %v filter pushes (before %d); containers now %d", specs, filters, before, len(w.ctlFake.Specs))
+		}
+	})
+	t.Run("worker", func(t *testing.T) {
+		t.Parallel()
+		w := newConnWorld(t)
+		in := w.install(t, "dns-one", "w1")
+		w.up(t, w.wFake, in)
+		w.node.started = func() int { return len(w.wFake.Specs) }
+		ensure(t, w, in.ID)
+		if len(w.node.seen) != 1 || w.node.seen[0] != 0 || len(w.wFake.Specs) != 1 {
+			t.Fatalf("asked with %v containers started; containers now %d", w.node.seen, len(w.wFake.Specs))
+		}
+	})
+	t.Run("old worker", func(t *testing.T) {
+		t.Parallel()
+		w := newConnWorld(t)
+		in := w.install(t, "dns-one", "w1")
+		w.up(t, w.wFake, in)
+		w.node.listenErr = workerclient.ErrConnectorRoute
+		ensure(t, w, in.ID)
+		if len(w.wFake.Specs) != 1 {
+			t.Fatal("an older worker stopped the install")
+		}
+	})
+	t.Run("never listens", func(t *testing.T) {
+		t.Parallel()
+		w := newConnWorld(t)
+		in := w.install(t, "dns-one", "w1")
+		w.up(t, w.wFake, in)
+		w.node.never = true
+		start := time.Now()
+		must(t, w.orch.EnsureConnector(ctx, in.ID))
+		if len(w.wFake.Specs) != 1 || len(w.node.seen) != 0 && time.Since(start) > 2*time.Second {
+			t.Fatalf("containers %d after %v", len(w.wFake.Specs), time.Since(start))
+		}
+		if n := len(w.node.calls); n < 3 {
+			t.Fatalf("asked %d times, want it repeated: %v", n, w.node.calls)
+		}
+	})
 }

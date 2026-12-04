@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/example"
@@ -23,7 +24,7 @@ func main() {
 	}
 	box := example.FromEnv()
 	k := example.New(box)
-	if err := k.Load(ctx); err != nil {
+	if err := k.LoadWithin(ctx, 30*time.Second, time.Second); err != nil {
 		log.Error("the storage box could not be read", "err", err)
 		stop()
 		os.Exit(1)
