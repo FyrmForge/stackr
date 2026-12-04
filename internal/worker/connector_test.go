@@ -190,3 +190,19 @@ func TestCallConnectorLimits(t *testing.T) {
 		t.Fatalf("a redirect was followed or failed: %d %v", st, err)
 	}
 }
+
+// A container that only carries the labels of an image (another name) neither
+// hides the install's real container nor stands in for it.
+func TestConnectorAddrFiltersByNameFirst(t *testing.T) {
+	_, hits, h := connSetup(t, func(ip string, port int) string {
+		var real, fake []map[string]any
+		_ = json.Unmarshal([]byte(ctrJSON(testInstall, "connector", nil, ip, port)), &real)
+		_ = json.Unmarshal([]byte(ctrJSON(testInstall, "connector", nil, "10.9.9.9", port)), &fake)
+		fake[0]["Names"] = []string{"/some-image-clone"}
+		b, _ := json.Marshal(append(fake, real...))
+		return string(b)
+	})
+	if rec := do(h, "GET", ConnectorRoute+testInstall+"/healthz", ""); rec.Code != 200 || hits.Load() != 1 {
+		t.Fatalf("the real container was hidden by a lookalike: %d, %d hits", rec.Code, hits.Load())
+	}
+}
