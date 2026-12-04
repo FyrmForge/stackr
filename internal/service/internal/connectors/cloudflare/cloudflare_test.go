@@ -206,3 +206,91 @@ func TestTrustedRangesFallback(t *testing.T) {
 		t.Fatalf("fallback %d %v", len(ps), err)
 	}
 }
+
+// an address switches between direct and proxy by the same name, type and
+// value with another proxied flag: one record is left, the wanted one.
+func TestProxiedFlagSwitch(t *testing.T) {
+	rec := func(proxied bool) map[string]any {
+		return map[string]any{"id": "r1", "name": "app.example.com", "type": "A", "content": "203.0.113.5", "ttl": 1, "proxied": proxied}
+	}
+	want := func(proxied bool) libdns.Record {
+		rr := libdns.RR{Name: "app", Type: "A", Data: "203.0.113.5"}
+		if proxied {
+			return connectors.OptRecord{Rec: rr, Options: map[string]string{"proxied": "true"}}
+		}
+		return rr
+	}
+	for _, tc := range []struct {
+		name         string
+		live, wanted bool
+		run          func(a *Account, r libdns.Record) error
+		batch        bool
+	}{
+		{"append plain over proxied", true, false, func(a *Account, r libdns.Record) error {
+			_, err := a.Append(context.Background(), "example.com", []libdns.Record{r})
+			return err
+		}, true},
+		{"append proxied over plain", false, true, func(a *Account, r libdns.Record) error {
+			_, err := a.Append(context.Background(), "example.com", []libdns.Record{r})
+			return err
+		}, true},
+		{"replace put proxied over plain", false, true, func(a *Account, r libdns.Record) error {
+			return a.Replace(context.Background(), "example.com", nil, []libdns.Record{r})
+		}, true},
+		{"set proxied over plain", false, true, func(a *Account, r libdns.Record) error {
+			_, err := a.Set(context.Background(), "example.com", []libdns.Record{r})
+			return err
+		}, true},
+		{"replace del and put the same twin", true, true, func(a *Account, r libdns.Record) error {
+			return a.Replace(context.Background(), "example.com", []libdns.Record{r}, []libdns.Record{r})
+		}, true},
+		{"append exact twin", true, true, func(a *Account, r libdns.Record) error {
+			_, err := a.Append(context.Background(), "example.com", []libdns.Record{r})
+			return err
+		}, false},
+		{"replace exact twin", false, false, func(a *Account, r libdns.Record) error {
+			return a.Replace(context.Background(), "example.com", nil, []libdns.Record{r})
+		}, false},
+	} {
+		f := &fake{zones: 1, records: []map[string]any{rec(tc.live)}}
+		srv := f.serve(t)
+		if err := tc.run(acct(srv.URL, goodToken), want(tc.wanted)); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		srv.Close()
+		if !tc.batch {
+			if len(f.batches) != 0 {
+				t.Errorf("%s: sent a batch %v", tc.name, f.batches)
+			}
+			continue
+		}
+		if len(f.batches) != 1 {
+			t.Fatalf("%s: %d batches", tc.name, len(f.batches))
+		}
+		ds, _ := f.batches[0]["deletes"].([]any)
+		ps, _ := f.batches[0]["posts"].([]any)
+		if len(ds) != 1 || len(ps) != 1 || ds[0].(map[string]any)["id"] != "r1" {
+			t.Errorf("%s: batch %v", tc.name, f.batches[0])
+			continue
+		}
+		if got, _ := ps[0].(map[string]any)["proxied"].(bool); got != tc.wanted {
+			t.Errorf("%s: posted proxied=%v", tc.name, got)
+		}
+	}
+}
+
+func TestTXTChunks(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`"v=spf1 -all"`, "v=spf1 -all"},
+		{`"part one" "part two"`, "part onepart two"},
+		{`"a\"b" "c"`, `a"bc`},
+		{"v=spf1 -all", "v=spf1 -all"},
+		{`"open`, `"open`},
+		{`"a""b"`, `"a""b"`},
+	} {
+		got := cfRecord{Name: "example.com", Type: "TXT", Content: tc.in}.record("example.com").RR().Data
+		if got != tc.want {
+			t.Errorf("%q = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

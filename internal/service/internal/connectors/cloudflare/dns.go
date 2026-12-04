@@ -47,9 +47,7 @@ func (r cfRecord) record(zone string) libdns.Record {
 			rr.Data = strconv.Itoa(*r.Priority) + " " + r.Content
 		}
 	case "TXT":
-		if s, err := strconv.Unquote(r.Content); err == nil {
-			rr.Data = s
-		}
+		rr.Data = unchunk(r.Content)
 	case "CAA":
 		var d struct {
 			Flags int    `json:"flags"`
@@ -64,6 +62,36 @@ func (r cfRecord) record(zone string) libdns.Record {
 		return connectors.OptRecord{Rec: rr, Options: map[string]string{"proxied": "true"}}
 	}
 	return rr
+}
+
+// unchunk is a TXT value read as one or more quoted strings separated by
+// spaces (Cloudflare splits long values) joined; anything else as it is.
+func unchunk(c string) string {
+	var out strings.Builder
+	rest := strings.TrimSpace(c)
+	for rest != "" {
+		q, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return c
+		}
+		s, err := strconv.Unquote(q)
+		if err != nil {
+			return c
+		}
+		out.WriteString(s)
+		rest = rest[len(q):]
+		t := strings.TrimLeft(rest, " ")
+		if t != "" && len(t) == len(rest) {
+			return c
+		}
+		rest = t
+	}
+	return out.String()
+}
+
+func proxied(r libdns.Record) bool {
+	o, ok := r.(connectors.OptRecord)
+	return ok && o.Options["proxied"] == "true"
 }
 
 func relative(name, zone string) string {
@@ -88,7 +116,7 @@ func body(r libdns.Record, zone string) map[string]any {
 	if rr.TTL > 0 {
 		m["ttl"] = int(rr.TTL.Seconds())
 	}
-	if o, ok := r.(connectors.OptRecord); ok && o.Options["proxied"] == "true" {
+	if proxied(r) {
 		m["proxied"], m["ttl"] = true, 1
 	}
 	f := strings.Fields(rr.Data)
@@ -190,8 +218,44 @@ func (z zoned) match(rs []libdns.Record, hit func(have, want libdns.Record) bool
 	return
 }
 
-func (z zoned) has(r libdns.Record) bool {
-	return slices.ContainsFunc(z.recs, func(c cfRecord) bool { return same(c.record(z.name), r) })
+// twins are the live records equal to r in name, type and value, split by
+// whether they also match its proxied flag.
+func (z zoned) twins(r libdns.Record) (exact, other []cfRecord) {
+	for _, c := range z.recs {
+		if have := c.record(z.name); same(have, r) {
+			if proxied(have) == proxied(r) {
+				exact = append(exact, c)
+			} else {
+				other = append(other, c)
+			}
+		}
+	}
+	return
+}
+
+// plan is what a batch needs to make r live: nothing when it is there
+// as asked; else its twin of the other flag goes (once) and r is posted.
+type plan struct {
+	z    zoned
+	del  []string
+	post []map[string]any
+}
+
+func (p *plan) drop(id string) {
+	if !slices.Contains(p.del, id) {
+		p.del = append(p.del, id)
+	}
+}
+
+func (p *plan) add(r libdns.Record, gone []string) {
+	exact, other := p.z.twins(r)
+	if slices.ContainsFunc(exact, func(c cfRecord) bool { return !slices.Contains(gone, c.ID) }) {
+		return
+	}
+	for _, c := range other {
+		p.drop(c.ID)
+	}
+	p.post = append(p.post, body(r, p.z.name))
 }
 
 func (a *Account) Zones(ctx context.Context) ([]connectors.Zone, error) {
@@ -224,13 +288,11 @@ func (a *Account) Append(ctx context.Context, zone string, rs []libdns.Record) (
 	if err != nil {
 		return nil, a.plain(err)
 	}
-	var post []map[string]any
+	p := plan{z: z}
 	for _, r := range rs {
-		if !z.has(r) {
-			post = append(post, body(r, z.name))
-		}
+		p.add(r, nil)
 	}
-	return rs, a.plain(a.batch(ctx, z, nil, post))
+	return rs, a.plain(a.batch(ctx, z, p.del, p.post))
 }
 
 // Set makes rs the only records of their names and types.
@@ -267,13 +329,11 @@ func (a *Account) Replace(ctx context.Context, zone string, del, put []libdns.Re
 		return a.plain(err)
 	}
 	ids, _ := z.match(del, same)
-	var post []map[string]any
+	p := plan{z: z, del: ids}
 	for _, r := range put {
-		if !z.has(r) || slices.ContainsFunc(del, func(d libdns.Record) bool { return same(d, r) }) {
-			post = append(post, body(r, z.name))
-		}
+		p.add(r, ids)
 	}
-	return a.plain(a.batch(ctx, z, ids, post))
+	return a.plain(a.batch(ctx, z, p.del, p.post))
 }
 
 // TakeOver cannot move name servers: the user sets them at the registrar.

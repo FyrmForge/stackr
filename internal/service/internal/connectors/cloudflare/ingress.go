@@ -101,7 +101,7 @@ func (a *Account) DomainFacts(ctx context.Context, name string) ([]connectors.Fa
 	var s struct {
 		Value string `json:"value"`
 	}
-	_, err = a.call(ctx, http.MethodGet, "/zones/"+url.PathEscape(z.ID)+"/settings/ssl", nil, nil, &s, "Zone Settings Read")
+	_, err = a.call(ctx, http.MethodGet, "/zones/"+z.ID+"/settings/ssl", nil, nil, &s, "Zone Settings Read")
 	if ae, ok := err.(*APIError); ok && ae.Status == http.StatusForbidden {
 		return []connectors.Fact{{
 			Label: "SSL mode", Value: "Unknown",
