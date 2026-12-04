@@ -260,14 +260,20 @@ func decode(data []byte, out any) error {
 	return nil
 }
 
-// clean is s as one short line of text, "" when s is too long.
+// clean is s as one short line of text, "" when s is too long. Control
+// characters become spaces; format characters (bidi overrides, zero width
+// joiners) and line and paragraph separators are dropped.
+
 func clean(s string) string {
 	if len(s) > maxText {
 		return ""
 	}
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case unicode.IsControl(r):
 			return ' '
+		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			return -1
 		}
 		return r
 	}, strings.TrimSpace(s))

@@ -735,3 +735,12 @@ func TestNonObjectAnswersRefused(t *testing.T) {
 		}
 	}
 }
+
+// Format characters and line separators never reach a message or a label.
+func TestCleanStripsFormatCharacters(t *testing.T) {
+	c := adapter.NewKind("m", full, canned(200, `{"ranges":["198.51.100.0/24"],"warning":"a\u202eb\u200bc\u2028d\u2029e\nf"}`)).New()
+	_, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	if err == nil || !strings.HasSuffix(err.Error(), ": abcde f") {
+		t.Errorf("%q", err)
+	}
+}

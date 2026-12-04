@@ -157,3 +157,13 @@ func yamlJSON(label string) ([]byte, error) {
 	q, err := json.Marshal(label)
 	return []byte(`{"config":{"Labels":{"` + LabelKey + `":` + string(q) + `}}}`), err
 }
+
+// A bidi override or another format character in manifest text is refused.
+func TestManifestTextRefusesFormatCharacters(t *testing.T) {
+	for _, bad := range []string{"\u202e", "\u200b", "\u2028", "\u2029"} {
+		src := strings.Replace(fixture(t), "label: Example DNS", "label: Example"+bad+"DNS", 1)
+		if _, err := Parse([]byte(src), builtin); err == nil {
+			t.Errorf("%q passed", bad)
+		}
+	}
+}
