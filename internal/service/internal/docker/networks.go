@@ -42,7 +42,9 @@ var (
 // subnet, which the caller reserved. One that already exists is fine (its
 // labels and subnet are left as they are), so a zero subnet only asks
 // whether it is there: ErrNeedsSubnet when it is not. Docker refusing the
-// subnet as an overlap is ErrSubnetTaken.
+// subnet as an overlap is ErrSubnetTaken. WithFirstGateway in ctx sets the
+// subnet's first usable address as the gateway; without one a daemon takes the first address of the
+// IPRange, which is not the subnet's first address.
 func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
 	// Every network, not a name filter: the filter is a SUBSTRING match.
 	nets, err := d.cli.NetworkList(ctx, network.ListOptions{})
@@ -62,10 +64,14 @@ func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	}
 	all := map[string]string{LabelManaged: "true"}
 	maps.Copy(all, labels)
+	cfg := network.IPAMConfig{Subnet: subnet.Masked().String(), IPRange: DynamicRange(subnet).String()}
+	if FirstGateway(ctx) {
+		cfg.Gateway = subnet.Masked().Addr().Next().String()
+	}
 	_, err = d.cli.NetworkCreate(ctx, name, network.CreateOptions{
 		Driver: "bridge",
 		Labels: all,
-		IPAM:   &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet.Masked().String(), IPRange: DynamicRange(subnet).String()}}},
+		IPAM:   &network.IPAM{Config: []network.IPAMConfig{cfg}},
 	})
 	// A concurrent create of the same name reports "already exists"; both
 	// callers wanted it.

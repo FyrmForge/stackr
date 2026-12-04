@@ -566,3 +566,21 @@ func TestInstallOrgRefusesDNSJob(t *testing.T) {
 		t.Errorf("plan = %d, want a refusal", rec.Code)
 	}
 }
+
+// The request's own clock is shorter than the install's wait for the health
+// check. A request cut by it, or by the client, before the install is
+// refused still gets the service's sentence, never a bare failure.
+func TestInstallRefusalReachesACutRequest(t *testing.T) {
+	s := webtest.New(t)
+	x := s.Connectors(t)
+	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.OrgManifest("1.0.0", "addresses.read"))
+	form := shown(s.Do(t, "POST", orgBase+"/install", url.Values{"image": {"ghcr.io/acme/dns:1"}}).Body.String())
+	x.Sick(func(string) bool { return true })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	x.OnDial(cancel)
+	rec := s.DoCtx(ctx, t, "POST", orgBase+"/install/apply", form)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "did not answer its health check") {
+		t.Fatalf("a refusal on a cut request = %d\n%s", rec.Code, rec.Body.String())
+	}
+}

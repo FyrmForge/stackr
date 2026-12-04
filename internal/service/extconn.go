@@ -676,6 +676,12 @@ func (o *Orchestrator) waitHealthy(ctx context.Context, id string) error {
 // addInstallKind registers the kind of an install, calling it through
 // CallInstall.
 func (o *Orchestrator) addInstallKind(in store.ConnectorInstall, m *extmanifest.Manifest) error {
+	k, owner := o.installKind(in, m)
+	return o.AddConnectorKind(k, owner)
+}
+
+// installKind is the kind of an install and who owns it.
+func (o *Orchestrator) installKind(in store.ConnectorInstall, m *extmanifest.Manifest) (*adapter.Kind, ConnectorOwner) {
 	call := func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 		return o.CallInstall(ctx, in.ID, method, path, body)
 	}
@@ -683,7 +689,7 @@ func (o *Orchestrator) addInstallKind(in store.ConnectorInstall, m *extmanifest.
 	if in.OrgID != nil {
 		owner = ConnectorOwner{Scope: connectors.OrgScope, Org: *in.OrgID}
 	}
-	return o.AddConnectorKind(adapter.NewKind(in.ID, m, call), owner)
+	return adapter.NewKind(in.ID, m, call), owner
 }
 
 // registerInstalledKinds gives every stored install its kind, before the
@@ -725,6 +731,28 @@ func (o *Orchestrator) clearInstallProblems(ctx context.Context, id string) {
 			_ = o.store.Settings.Delete(ctx, k)
 		}
 	}
+}
+
+// connectorActorPrefix starts the actor id of a security log row a connector
+// wrote by calling the connector API: the install's id after it ("" when the
+// token matched no install).
+const connectorActorPrefix = "connector:"
+
+// ConnectorActorID is the actor id of the install in the security log.
+func ConnectorActorID(installID string) string { return connectorActorPrefix + installID }
+
+// IsConnectorActor says an actor id is a connector's, not a user's.
+func IsConnectorActor(actorID string) bool { return strings.HasPrefix(actorID, connectorActorPrefix) }
+
+// ConnectorActors names the installs that can appear as actors in the
+// security log, by actor id.
+func (o *Orchestrator) ConnectorActors(ctx context.Context) (map[string]string, error) {
+	rows, err := o.extconn.ListAll(ctx)
+	out := make(map[string]string, len(rows))
+	for _, in := range rows {
+		out[ConnectorActorID(in.ID)] = in.Label
+	}
+	return out, err
 }
 
 func (o *Orchestrator) auditInstall(ctx context.Context, by *Principal, action string, in store.ConnectorInstall, detail string) {
@@ -835,17 +863,7 @@ func cmpOrF(a, b float64) float64 {
 
 // connectionsOf counts the connections of a kind at every level.
 func (o *Orchestrator) connectionsOf(ctx context.Context, kind string) (int, error) {
-	cs, err := o.store.Connectors.ListAll(ctx)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, c := range cs {
-		if c.Kind == kind {
-			n++
-		}
-	}
-	return n, nil
+	return o.store.Connectors.CountByKind(ctx, kind)
 }
 
 // changeOf is what moves from the running version to the new one.
@@ -972,9 +990,10 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	}
 	oldEntry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
 	oldSet := func() {
-		o.RemoveConnectorKind(connectorKindPrefix + id)
 		if hadKind {
-			_ = o.AddConnectorKind(oldEntry.Kind, oldEntry.Owner)
+			_ = o.ReplaceConnectorKind(oldEntry.Kind, oldEntry.Owner)
+		} else {
+			o.RemoveConnectorKind(connectorKindPrefix + id)
 		}
 	}
 	back := func(step string, cause error) (ConnectorInstallView, error) {
@@ -1016,12 +1035,15 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
 		return back("saving its permissions", err)
 	}
-	o.RemoveConnectorKind(connectorKindPrefix + id)
 	cur, err := o.extconn.Get(ctx, id)
 	if err != nil {
 		return back("saving the new version", err)
 	}
-	if err := o.addInstallKind(cur, m); err != nil {
+	nk, owner := o.installKind(cur, m)
+	if hadKind {
+		adapter.Carry(nk, oldEntry.Kind)
+	}
+	if err := o.ReplaceConnectorKind(nk, owner); err != nil {
 		return back("adding its kind", err)
 	}
 	if err := o.EnsureConnector(ctx, id); err != nil {
@@ -1050,8 +1072,16 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
-	// The kind goes first, then the connections are counted: a connection
-	// saved after the count finds its kind gone (AddConnector) and undoes itself.
+	// The connections are counted under the level lock, then the kind goes and
+	// they are counted again: a connection saved in between finds its kind gone
+	// (AddConnector) and undoes itself, or shows in the second count.
+	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
+	}
 	entry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
 	o.RemoveConnectorKind(connectorKindPrefix + id)
 	putBack := func() {
@@ -1059,8 +1089,7 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 			_ = o.AddConnectorKind(entry.Kind, entry.Owner)
 		}
 	}
-	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
-	if err != nil {
+	if n, err = o.connectionsOf(ctx, connectorKindPrefix+id); err != nil {
 		putBack()
 		return err
 	}
@@ -1137,6 +1166,12 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	n, err := o.nodeFor(ctx, in.OrgID, nodeID, in.CPULimit, in.MemoryMB)
 	if err != nil {
 		return ConnectorInstallView{}, err
+	}
+	// The manifest was read and compared for the controller's CPU type and the
+	// node it runs on. The image of another CPU type may carry another one, and
+	// the cluster registry cannot be read for it here: so not that.
+	if arch := o.nodeArch(ctx, n.ID); arch != "" && arch != runtime.GOARCH && arch != o.nodeArch(ctx, in.NodeID) {
+		return ConnectorInstallView{}, errs.Conflictf("%s was checked for another CPU type than that server's. Install it again there.", in.Label)
 	}
 	oldNode := in.NodeID
 	row := in

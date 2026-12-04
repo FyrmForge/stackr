@@ -345,8 +345,19 @@ func TestXInstallCardsOnTheMaps(t *testing.T) {
 
 	r.env.SharedConnection(t, r.srvInst, r.org)
 	body = r.member.do(t, "GET", "/", nil, false).Body.String()
-	has(t, body, `node-id="xinstall:`+r.srvInst+`"`, "Server DNS")
+	has(t, body, `node-id="xinstall:`+r.srvInst+`"`, "Server DNS", "3.0.0")
 	lacks(t, body, "/-/xconnectors/", `node-id="xinstall:`+r.otherInst)
+	// the node a server level install runs on is the admin's to see
+	in, err := r.env.Store.ConnectorInstalls.Get(context.Background(), r.srvInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := r.env.Store.Nodes.Get(context.Background(), in.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, r.admin.do(t, "GET", "/", nil, false).Body.String(), "3.0.0 · "+nd.Name)
+	lacks(t, body, "3.0.0 · "+nd.Name)
 
 	// a fresh load opens the drawer (it fetches its own route); the shell redirect names the node
 	body = r.admin.do(t, "GET", "/?drawer=xinstall:"+r.srvInst+"&tab=logs", nil, false).Body.String()
@@ -387,3 +398,76 @@ func TestXInstallLiveStream(t *testing.T) {
 }
 
 var _ = service.CanvasHome
+
+// dropOwners takes the owner role of the org away from everyone, while
+// streams are open.
+func (r xrig) dropOwners(t *testing.T) {
+	t.Helper()
+	ms, err := r.env.Store.OrgMembers.ListByOrg(context.Background(), r.org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.Role == "owner" {
+			if err := r.env.Store.OrgMembers.Delete(context.Background(), m.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func (r xrig) open(path string) (*httptest.ResponseRecorder, chan struct{}, func()) {
+	req := httptest.NewRequest("GET", path, nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	req = req.WithContext(ctx)
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(&http.Cookie{Name: r.owner.env.Orch.Sessions().CookieName(), Value: r.owner.session})
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { r.owner.h.ServeHTTP(rec, req); close(done) }()
+	return rec, done, cancel
+}
+
+// An owner who loses the role while the drawer's stream is open stops getting
+// it: the stream says so and ends, with no reconnect of the viewer needed.
+func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
+	r := newXRig(t)
+	defer canvas.XLiveEvery(20 * time.Millisecond)()
+	was := stream.PollEvery
+	stream.PollEvery = 20 * time.Millisecond
+	defer func() { stream.PollEvery = was }()
+	rec, done, cancel := r.open(r.orgPath("/live?tab=status"))
+	defer cancel()
+	time.Sleep(150 * time.Millisecond)
+	r.dropOwners(t)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stream stayed open after the role went")
+	}
+	has(t, rec.Body.String(), "event: status")
+}
+
+// The log stream reads the right again on its heartbeat and ends.
+func TestXInstallLogStreamEndsWhenAccessGoes(t *testing.T) {
+	r := newXRig(t)
+	r.env.Docker.Edit(func() { r.env.Docker.StreamHold = true })
+	wasHB := stream.Heartbeat
+	stream.Heartbeat = 50 * time.Millisecond
+	defer func() { stream.Heartbeat = wasHB }()
+	rec, done, cancel := r.open(r.orgPath("/logs/stream"))
+	defer cancel()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("the stream ended while the role held")
+	default:
+	}
+	r.dropOwners(t)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the log stream stayed open after the role went")
+	}
+	has(t, rec.Body.String(), "listening on :8080")
+}

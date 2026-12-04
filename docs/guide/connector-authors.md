@@ -217,7 +217,7 @@ A record looks like this:
 {"settings": {"token": "..."}, "name": "Acme account"}
 ```
 
-`settings` must be a JSON object.
+`settings` must be a JSON object of at most 64 KB. It is read back with every list of connections, so keep it small.
 
 `POST /v1/validate` gets `settings`. Answer `{}` when the credentials still work. stackr calls it for the periodic check of a connection. Every connector must answer it.
 
@@ -267,12 +267,12 @@ The facts job (for a DNS connector):
 
 ### What stackr checks in your answers
 
-- At most 10000 zones, 20000 records, 100 facts and 500 address ranges.
+- At most 10000 zones, 20000 records, 100 facts and 200 address ranges.
 - Zone and record names use only letters, digits and `_ * @ . -`, up to 253 characters.
 - A record type must be one of: A, AAAA, AFSDB, ALIAS, CAA, CDNSKEY, CDS, CERT, CNAME, DNAME, DNSKEY, DS, FRAME, HINFO, HTTPS, LOC, MX, MXE, NAPTR, NS, OPENPGPKEY, PTR, RP, SMIMEA, SPF, SRV, SSHFP, SVCB, TLSA, TXT, URI, URL, URL301.
 - Record data is up to 8192 characters with no control characters. A record has at most 16 options, a key up to 64 characters and a value up to 256, with no spaces or control characters.
 - Text (a label, a value, a warning, a message) is up to 500 characters. A longer fact is refused.
-- Each range is a CIDR. The whole answer is refused if any range is private, loopback, link local, unique local, in 100.64.0.0/10, multicast, unspecified, IPv4 mapped, wider than /8 (IPv4) or wider than /16 (IPv6). stackr asks at most once a day, with a 5 second deadline, and keeps the last good list if you fail.
+- Each range is a CIDR. The whole answer is refused if any range is private, loopback, link local, unique local, in 100.64.0.0/10, multicast, unspecified, IPv4 mapped, in 64:ff9b::/96, 2002::/16 or fec0::/10, wider than /12 (IPv4) or wider than /24 (IPv6), or if the IPv4 ranges together cover more than 16 million addresses. stackr asks at most once a day, with a 5 second deadline, and keeps the last good list if you fail. While it has no good list yet, a failure is remembered for 30 seconds.
 
 ### The error form
 
@@ -312,7 +312,7 @@ Call `$STACKR_URL` with the header `Authorization: Bearer $STACKR_TOKEN`. Errors
 
 Notes:
 
-- The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
+- The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Writes are limited to 20 MB a minute (429 "Too much written. Try again shortly."). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
 - A warning name is 1 to 64 of `a-z 0-9 - _`, and not `run` or `manifest`. At most 20 warnings are open at once (409 beyond that; changing the message of an open one is always fine). A refresh asked while one runs, or within 30 seconds of the last, does nothing. A warning shows in the panel's problem banner under your connector until you clear it. Calling `set` again with the same name replaces the message.
 - `GET /v1/addresses` gives `tile_ingress` as the ingress in effect, `direct` when none. `node_address` is the node's public address, empty when it has none.
 - `GET /v1/nodes` as a server level install lists every node with its `id`, `role` and `state`. As an org level install it lists only the nodes open to that org, with `name` and `tags`.
@@ -326,7 +326,7 @@ Status codes:
 | 403 | `not allowed: needs <permission>`. Ask for it in the manifest. |
 | 404 | No such call. |
 | 413 | The body is over 1 MB, or the storage box is full. |
-| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), or 10 bad tokens a minute from one source on one node. |
+| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), more than 20 MB written to the storage box in a minute, or 10 bad tokens a minute from one source on one node. |
 
 Refused calls go in the security log.
 
@@ -354,7 +354,7 @@ docker build -f Dockerfile --build-arg MANIFEST="$(cat manifest.yml)" -t my/conn
 
 Check the label with `docker inspect`. Push the image to a registry stackr can reach. Run as a user that is not root, and listen on `PORT`.
 
-A multi architecture image works. stackr reads the label at the panel's own platform, so keep the label the same on every platform.
+A multi architecture image works. stackr reads the label at the panel's own platform and at the platform of the server it runs on, so keep the label the same on every platform. A connector is not moved to a server of a third CPU type: it is installed again there.
 
 ## Try it
 

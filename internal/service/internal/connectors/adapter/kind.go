@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -168,7 +169,7 @@ func (c *Conn) MarshalJSON() ([]byte, error) {
 
 func (c *Conn) UnmarshalJSON(b []byte) error {
 	var s stored
-	if len(b) > MaxBody || decode(b, &s) != nil || !isObject(s.Settings) {
+	if len(b) > MaxSettings+1<<10 || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
 		return errors.New("the stored connector settings are {name, settings} with settings one JSON object")
 	}
 	c.mu.Lock()
@@ -192,8 +193,11 @@ func (c *Conn) Setup(values map[string]string) error {
 	if err := c.k.ask(ctx, true, PathSetup, request{Settings: c.snapshot(), Values: values}, &a); err != nil {
 		return err
 	}
-	if !isObject(a.Settings) || len(a.Settings) > MaxBody {
+	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
+	}
+	if len(a.Settings) > MaxSettings {
+		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
 	c.settings, c.name = a.Settings, clean(a.Name)
@@ -253,37 +257,43 @@ func (c *Conn) Zones(ctx context.Context) ([]connectors.Zone, error) {
 }
 
 func (c *Conn) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
-	return c.records(ctx, false, PathGet, request{Zone: zone})
+	return c.records(ctx, false, PathGet, request{Zone: normName(zone)})
 }
 
 func (c *Conn) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathAppend, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathAppend, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathSet, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathSet, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathDelete, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathDelete, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Replace(ctx context.Context, zone string, del, put []libdns.Record) error {
-	r := request{Settings: c.snapshot(), Zone: zone, Del: toWire(del), Put: toWire(put)}
+	r := request{Settings: c.snapshot(), Zone: normName(zone), Del: toWire(del), Put: toWire(put)}
 	return c.k.ask(ctx, true, PathReplace, r, new(empty))
 }
 
 func (c *Conn) TakeOver(ctx context.Context, zone string) error {
-	return c.k.ask(ctx, true, PathTakeover, request{Settings: c.snapshot(), Zone: zone}, new(empty))
+	return c.k.ask(ctx, true, PathTakeover, request{Settings: c.snapshot(), Zone: normName(zone)}, new(empty))
 }
 
 func toWire(rs []libdns.Record) []record {
 	out := make([]record, len(rs))
 	for i, r := range rs {
 		out[i] = fromLibdns(r)
+		out[i].Name = normName(out[i].Name)
 	}
 	return out
 }
+
+// normName is a zone or record name as the wire takes it: lower case, no
+// trailing dot (the proxy's libdns module names zones "example.com."). The
+// built in kinds do the same at their own edge.
+func normName(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
 
 func (c *Conn) records(ctx context.Context, write bool, path string, r request) ([]libdns.Record, error) {
 	r.Settings = c.snapshot()
@@ -306,7 +316,7 @@ func (c *Conn) records(ctx context.Context, write bool, path string, r request) 
 
 func (c *Conn) DomainFacts(ctx context.Context, zone string) ([]connectors.Fact, error) {
 	var a factsAnswer
-	if err := c.k.ask(ctx, false, PathFacts, request{Settings: c.snapshot(), Zone: zone}, &a); err != nil {
+	if err := c.k.ask(ctx, false, PathFacts, request{Settings: c.snapshot(), Zone: normName(zone)}, &a); err != nil {
 		return nil, err
 	}
 	if len(a.Facts) > maxFacts {
@@ -349,13 +359,18 @@ func (c *Conn) RecordOptions(ingress string) map[string]string {
 }
 
 // The ranges a connector may name as its proxy: public and not wider than
-// a /8 (IPv4) or /16 (IPv6), at most maxTrusted of them.
-const maxTrusted = 500
+// a /12 (IPv4) or /24 (IPv6), at most maxTrusted of them, and under
+// maxTrustedV4 IPv4 addresses together.
+const (
+	maxTrusted   = 200
+	maxTrustedV4 = 1 << 24
+)
 
 var blockedRanges = parseBlocked(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
 	"::/128", "::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8",
+	"fec0::/10", "64:ff9b::/96", "2002::/16",
 )
 
 func parseBlocked(ss ...string) []netip.Prefix {
@@ -374,15 +389,51 @@ const (
 	trustedTimeout = 5 * time.Second
 )
 
+// trustedRetryNoList is how long a failure is remembered while there is no
+// good list yet: short, since the connector may only be starting, but long
+// enough that a dead one does not cost every proxy build its whole deadline.
+// A variable so a test can shorten it.
+var trustedRetryNoList = 30 * time.Second
+
 type trustedEntry struct {
 	at, failAt time.Time
 	ps         []netip.Prefix
 	warn, fail error
 }
 
+// Carry copies the good range lists of from into to when both are adapter
+// kinds, so a connector update does not start with an empty cache.
+func Carry(to, from connectors.Kind) {
+	t, ok1 := to.(*Kind)
+	f, ok2 := from.(*Kind)
+	if !ok1 || !ok2 || t == f {
+		return
+	}
+	f.trustedMu.Lock()
+	good := map[[32]byte]trustedEntry{}
+	for key, e := range f.trusted {
+		if !e.at.IsZero() {
+			good[key] = trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
+		}
+	}
+	f.trustedMu.Unlock()
+	t.trustedMu.Lock()
+	defer t.trustedMu.Unlock()
+	if t.trusted == nil {
+		t.trusted = map[[32]byte]*trustedEntry{}
+	}
+	for key, e := range good {
+		e := e
+		if t.trusted[key] == nil {
+			t.trusted[key] = &e
+		}
+	}
+}
+
 // Trusted asks the connector for the ranges of one of its ingresses, kept a
-// day per connection and ingress. A failure is remembered for an hour and
-// the last good list comes back with it. A bad prefix is a refusal, no
+// day per connection and ingress. A failure is remembered for an hour once
+// there is a good list, and that list comes back with it; with none, for
+// trustedRetryNoList. A bad prefix is a refusal, no
 // ranges. A connector's own warning comes back with the ranges it did
 // give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
@@ -404,7 +455,11 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	if !e.at.IsZero() && time.Since(e.at) < trustedKeep {
 		return e.ps, e.warn
 	}
-	if !e.failAt.IsZero() && time.Since(e.failAt) < trustedRetry {
+	retry := trustedRetry
+	if e.at.IsZero() {
+		retry = trustedRetryNoList
+	}
+	if !e.failAt.IsZero() && time.Since(e.failAt) < retry {
 		return e.ps, e.fail
 	}
 	ctx, cancel := context.WithTimeout(ctx, trustedTimeout)
@@ -427,13 +482,19 @@ func (c *Conn) fetchTrusted(ctx context.Context, ingress string) ([]netip.Prefix
 		return nil, nil, c.k.malformed("too many address ranges")
 	}
 	out := make([]netip.Prefix, 0, len(a.Ranges))
+	v4 := 0
 	for _, s := range a.Ranges {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
 			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not an address range", short(s)))
 		}
-		if p.Bits() < 8 || (p.Addr().Is6() && p.Bits() < 16) || slices.ContainsFunc(blockedRanges, p.Overlaps) {
+		if p.Bits() < 12 || (p.Addr().Is6() && p.Bits() < 24) || slices.ContainsFunc(blockedRanges, p.Overlaps) {
 			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not a public address range of a sensible size", short(s)))
+		}
+		if p.Addr().Is4() {
+			if v4 += 1 << (32 - p.Bits()); v4 > maxTrustedV4 {
+				return nil, nil, c.k.malformed("the address ranges cover too many addresses")
+			}
 		}
 		out = append(out, p.Masked())
 	}

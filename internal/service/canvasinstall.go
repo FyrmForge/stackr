@@ -42,7 +42,7 @@ func (o *Orchestrator) canvasInstalls(ctx context.Context, s canvas.Scope, statu
 	}
 	out := make([]graph.Install, 0, len(rows))
 	for _, in := range rows {
-		i := graph.Install{ID: in.ID, Label: in.Label, Detail: o.installLine(ctx, in), Open: open}
+		i := graph.Install{ID: in.ID, Label: in.Label, Detail: o.installLine(ctx, in, open), Open: open}
 		if status {
 			i.Status = o.installWord(ctx, in)
 		}
@@ -58,7 +58,9 @@ func (o *Orchestrator) canvasInstalls(ctx context.Context, s canvas.Scope, statu
 }
 
 // visibleServerInstalls is the server level installs userID sees on home,
-// and whether they may open them (an admin only).
+// and whether they may open them (an admin only). A member sees an install
+// while a connection of its kind is shared with one of their orgs or manages
+// a domain one of their orgs may use.
 func (o *Orchestrator) visibleServerInstalls(ctx context.Context, userID string, rows []store.ConnectorInstall) ([]store.ConnectorInstall, bool, error) {
 	u, err := o.users.Get(ctx, userID)
 	if err != nil {
@@ -80,6 +82,18 @@ func (o *Orchestrator) visibleServerInstalls(ctx context.Context, userID string,
 		for _, c := range cs {
 			shared[c.Kind] = true
 		}
+		// A DNS connection is never shared with an org that way: the domains
+		// it manages say who may use them, so an org that may use one sees
+		// the card of the connector behind it.
+		ds, err := o.dns.Usable(ctx, og.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, d := range ds {
+			if c, err := o.store.Connectors.Get(ctx, d.ConnectorID); err == nil {
+				shared[c.Kind] = true
+			}
+		}
 	}
 	return slices.DeleteFunc(slices.Clone(rows), func(in store.ConnectorInstall) bool {
 		return !shared[connectorKindPrefix+in.ID]
@@ -87,13 +101,14 @@ func (o *Orchestrator) visibleServerInstalls(ctx context.Context, userID string,
 }
 
 // installLine is "<version> · <node name>"; a part that cannot be read is
-// left out.
-func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstall) string {
+// left out. The node is only for a viewer who may open the card: a server
+// level install's node is not for an org's members to see.
+func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstall, showNode bool) string {
 	var parts []string
 	if m, err := o.parseStored(in); err == nil && m.Version != "" {
 		parts = append(parts, m.Version)
 	}
-	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil {
+	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil && showNode {
 		parts = append(parts, n.Name)
 	}
 	return strings.Join(parts, " · ")

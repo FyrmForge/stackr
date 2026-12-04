@@ -151,7 +151,7 @@ func TestConnectorAPIWhoIsCalling(t *testing.T) {
 		if strings.Contains(e.Detail+e.TargetID+e.IP, in.Token) {
 			t.Fatal("the token is in the security log")
 		}
-		if e.Detail == "wrong_node" && e.TargetID == "ext1" {
+		if e.Detail == "wrong node" && e.TargetID == "ext1" {
 			wrong++
 		}
 	}
@@ -178,15 +178,18 @@ func TestConnectorAPIWrongNetwork(t *testing.T) {
 	}
 	var wrong int
 	for _, e := range r.refusals(t) {
-		if e.Detail == "wrong_network" && e.TargetID == "ext1" {
+		if e.Detail == "wrong network" && e.TargetID == "ext1" {
 			wrong++
+			if e.ActorID != service.ConnectorActorID("ext1") {
+				t.Errorf("the refusal's actor is %q, want the connector", e.ActorID)
+			}
 		}
 		if strings.Contains(e.Detail+e.TargetID+e.IP, in.Token) {
 			t.Fatal("the token is in the security log")
 		}
 	}
 	if wrong != 1 {
-		t.Errorf("wrong_network events = %d, want 1", wrong)
+		t.Errorf("wrong network events = %d, want 1", wrong)
 	}
 	if w := r.doNet(in, "GET", "/v1/storage/keys", nil, r.nodeID, "ext1"); w.Code != 200 {
 		t.Errorf("its own network: %d", w.Code)
@@ -379,6 +382,21 @@ func TestConnectorAPIWarnings(t *testing.T) {
 			t.Fatalf("problems = %+v", ps)
 		}
 	}
+	// format characters and separators never reach the message
+	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"fmt","message":"a\u202eb\u200bc\u2028d"}`); w.Code != 200 {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	for _, p := range mine() {
+		if p.Key == "xconn.ext1.fmt" && !strings.HasSuffix(p.Message, ": abcd") {
+			t.Errorf("message %q", p.Message)
+		}
+	}
+	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"fmt","message":"\u200b "}`); w.Code != 400 {
+		t.Errorf("a message of nothing but format characters: %d", w.Code)
+	}
+	if w := r.call(in, "POST", "/v1/warnings/clear", `{"name":"fmt"}`); w.Code != 200 {
+		t.Errorf("clear fmt: %d", w.Code)
+	}
 	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"Bad Name","message":"m"}`); w.Code != 400 {
 		t.Errorf("a bad name: %d", w.Code)
 	}
@@ -482,7 +500,7 @@ func TestConnectorAPIRateLimit(t *testing.T) {
 	}
 	var logged int
 	for _, e := range r.refusals(t) {
-		if e.Detail == "rate_limit" {
+		if e.Detail == "rate limit" {
 			logged++
 		}
 	}
@@ -530,5 +548,38 @@ func TestConnectorAPIRefresh(t *testing.T) {
 	other := r.install(t, "ext2", nil)
 	if w := r.call(other, "POST", "/v1/refresh", ""); w.Code != 200 {
 		t.Errorf("refresh with no kind: %d", w.Code)
+	}
+}
+
+// An install may write 20 MB a minute to its storage box; past that a write
+// is a 429 with a plain message, and reads and other installs are not touched.
+func TestConnectorStorageWriteAllowance(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	a := r.install(t, "ext1", nil)
+	b := r.install(t, "ext2", nil)
+	val := strings.Repeat("x", 1_000_000)
+	var refused *httptest.ResponseRecorder
+	ok := 0
+	for range 30 {
+		time.Sleep(110 * time.Millisecond) // under the call rate
+		w := r.call(a, "PUT", "/v1/storage?key=big", val)
+		if w.Code == http.StatusTooManyRequests {
+			refused = w
+			break
+		}
+		if w.Code != 200 {
+			t.Fatalf("write %d: %d %s", ok, w.Code, w.Body)
+		}
+		ok++
+	}
+	if refused == nil || ok < 15 || ok > 22 || errOf(t, refused) != "Too much written. Try again shortly." {
+		t.Fatalf("after %d writes: %v", ok, refused)
+	}
+	if w := r.call(a, "GET", "/v1/storage?key=big", ""); w.Code != 200 {
+		t.Errorf("a read after the allowance: %d", w.Code)
+	}
+	if w := r.call(b, "PUT", "/v1/storage?key=k", val); w.Code != 200 {
+		t.Errorf("another install: %d", w.Code)
 	}
 }

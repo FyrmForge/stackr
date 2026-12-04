@@ -47,6 +47,7 @@ func ctrJSON(id, role string, extra map[string]string, ip string, port int) stri
 		labels[k] = v
 	}
 	b, _ := json.Marshal([]any{map[string]any{
+		"Names":           []string{"/" + ConnectorNetwork(id)},
 		"Labels":          labels,
 		"NetworkSettings": map[string]any{"Networks": map[string]any{ConnectorNetwork(id): map[string]string{"IPAddress": ip}}},
 	}})
@@ -139,6 +140,20 @@ func TestConnectorPassThroughRefusesOthers(t *testing.T) {
 		if hits.Load() != 0 {
 			t.Errorf("%s: the connector was called", name)
 		}
+	}
+}
+
+// A container that has the labels but not the name is not the connector: an
+// image can carry labels, not a name.
+func TestConnectorPassThroughNeedsTheName(t *testing.T) {
+	_, hits, h := connSetup(t, func(ip string, port int) string {
+		return strings.Replace(ctrJSON(testInstall, "connector", nil, ip, port), `"/stackr-xconn-`, `"/other-`, 1)
+	})
+	if rec := do(h, "GET", ConnectorRoute+testInstall+"/healthz", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("a container with another name = %d", rec.Code)
+	}
+	if hits.Load() != 0 {
+		t.Fatal("dialled")
 	}
 }
 

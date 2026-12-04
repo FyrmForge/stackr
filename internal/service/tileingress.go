@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -38,6 +39,10 @@ type TileIngressView struct {
 type zoneIngress struct {
 	conn Connector
 	ti   connectors.TileIngress // nil: the connection offers none
+	// kindGone: the connection exists but its kind is not registered (a
+	// connector that is not loaded). Not the same as "offers none": a caller
+	// that writes records or builds the proxy must not read it as direct.
+	kindGone bool
 }
 
 // ingressMemo opens each connection once per call, by connector id.
@@ -49,6 +54,12 @@ func (o *Orchestrator) zoneIngress(ctx context.Context, z store.DNSDomain, m ing
 	}
 	c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID)
 	var v zoneIngress
+	if _, ok := o.kinds.Get(c.Kind); err == nil && !ok {
+		v.kindGone, v.conn = true, c
+		v.conn.Settings = ""
+		m[z.ConnectorID] = v
+		return v, nil
+	}
 	if err == nil {
 		v.ti, err = o.tileIngressOf(c)
 		c.Settings = ""
@@ -305,6 +316,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 	m := ingressMemo{}
 	orgs := map[string]string{}
 	var out []ingressUse
+	warned := map[string]bool{}
 	for _, d := range ds {
 		z, ok := dnscap.ZoneOf(d.Host, zones)
 		if !ok || strings.HasPrefix(d.Host, "*.") {
@@ -327,6 +339,13 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		pk, err := o.pickHost(ctx, z, d, hi[d.Host], m)
 		if err != nil {
 			return nil, err
+		}
+		if pk.kindGone { // one broken connection never blocks a proxy build: this host gets no connector ranges
+			if !warned[pk.conn.ID] {
+				warned[pk.conn.ID] = true
+				slog.Warn("proxy: connection kind not loaded, its hosts get no connector ranges", "connection", pk.conn.ID, "zone", z.Name)
+			}
+			continue
 		}
 		if pk.Name == tileingress.Direct {
 			continue

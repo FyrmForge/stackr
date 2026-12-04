@@ -173,9 +173,9 @@ func TestMeshConnectorAPI(t *testing.T) {
 	var wrongNode, wrongNet int
 	for _, e := range r.refusals(t) {
 		switch {
-		case e.Detail == "wrong_node" && e.TargetID == pathInstall && e.IP == "10.208.9.10":
+		case e.Detail == "wrong node" && e.TargetID == pathInstall && e.IP == "10.208.9.10":
 			wrongNode++
-		case e.Detail == "wrong_network" && e.TargetID == pathInstall && e.IP == "10.208.9.18":
+		case e.Detail == "wrong network" && e.TargetID == pathInstall && e.IP == "10.208.9.18":
 			wrongNet++
 		}
 		if strings.Contains(e.Detail+e.TargetID+e.IP, r.token) {
@@ -218,9 +218,7 @@ func TestConnectorAPIEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	in, err := r.o.extconn.Get(ctx, pathInstall)
 	must(t, err)
-	in.Subnet = "127.5.0.0/24" // a loopback block stands in for the bridge
-	_, err = r.o.extconn.Update(ctx, in)
-	must(t, err)
+	must(t, r.o.extconn.SetSubnet(ctx, in.ID, "127.5.0.0/24")) // a loopback block stands in for the bridge
 
 	ws := worker.New(worker.Config{StateDir: t.TempDir(), MeshURL: "https://controller.invalid",
 		MeshClient: &http.Client{Transport: meshRT{h: r.o.meshHandler(), peer: r.w1}}})
@@ -259,7 +257,7 @@ func TestConnectorAPIEndToEnd(t *testing.T) {
 	if code, _ := call(t, fromSource("127.6.0.9"), addr2, r.token, "GET", "/v1/storage?key=k1", ""); code != http.StatusUnauthorized {
 		t.Errorf("a stolen token on another network: %d, want 401", code)
 	}
-	if !bytes.Contains([]byte(r.refusalDetails(t)), []byte("wrong_network")) {
+	if !bytes.Contains([]byte(r.refusalDetails(t)), []byte("wrong network")) {
 		t.Errorf("no wrong_network line in the security log")
 	}
 }
@@ -291,8 +289,7 @@ func TestControllerConnectorListeners(t *testing.T) {
 		t.Fatalf("an install with no network got a listener: %v", nets)
 	}
 	in.Subnet = "127.5.0.0/24"
-	_, err = o.extconn.Update(ctx, in)
-	must(t, err)
+	must(t, o.extconn.SetSubnet(ctx, in.ID, in.Subnet))
 	set := &worker.APISet{Find: o.connectorNets, Handler: o.connectorLocal, Listen: loopListen}
 	set.Sync(ctx)
 	addr, ok := set.Addr(in.ID)

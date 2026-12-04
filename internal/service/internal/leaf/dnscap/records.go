@@ -58,6 +58,10 @@ func rowKey(r store.DNSRecord) string {
 
 func rowCKey(r store.DNSRecord) string { return rowKey(r) + "|" + valueKey(r.Type, r.Value) }
 
+// zoneFloor is the least time one zone gets of a reconcile's budget, so a
+// normal zone is never starved by the slow ones before it.
+var zoneFloor = 10 * time.Second
+
 // Accounts opens a connector's provider by connector id.
 type Accounts func(ctx context.Context, connectorID string, orgID *string) (Provider, error)
 
@@ -343,9 +347,16 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	}
 	var taken []string
 	var errsOut []error
-	for _, zone := range slices.Sorted(maps.Keys(zones)) {
+	names := slices.Sorted(maps.Keys(zones))
+	for i, zone := range names {
 		p := zones[zone]
-		t, err := l.apply(ctx, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
+		// a zone's provider calls get what is left of the budget shared by the
+		// zones still to do, at least zoneFloor: a slow one fails alone
+		var slot time.Duration
+		if dl, ok := ctx.Deadline(); ok {
+			slot = max(time.Until(dl)/time.Duration(len(names)-i), zoneFloor)
+		}
+		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
 			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err})
@@ -366,8 +377,9 @@ type zoneWork struct {
 	fix        []Want
 }
 
-// apply is one zone's changes under its lock, then the table.
-func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
+// apply is one zone's changes under its lock, then the table. slot (0 = no
+// limit) is how long its provider calls may take together.
+func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID string, zw zoneWork,
 	rows []store.DNSRecord, replace map[string]bool, acct Accounts) ([]string, error) {
 	add, move, drop := zw.add, zw.move, zw.drop
 	d, err := l.rows.Get(ctx, dnsDomainID)
@@ -398,6 +410,12 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
 	var liveOld []store.DNSRecord // moved rows whose old record is live
 	err = l.WithZone(ctx, a, zone, func(pv Provider) error {
+		ctx := ctx // provider calls only: the table below keeps the whole budget
+		if slot > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, slot)
+			defer cancel()
+		}
 		live, noMX, err := readZone(ctx, pv, zone)
 		if err != nil {
 			return err

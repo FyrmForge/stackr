@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -340,5 +342,79 @@ func trustedBlock(j string) string {
 		rest = rest[i:]
 		out.WriteString(rest[:strings.Index(rest, "]")+1])
 		rest = rest[1:]
+	}
+}
+
+// brokenZone adds a managed zone whose connection's kind is not loaded (an
+// install whose manifest no longer parses), with a host in it.
+func brokenZone(t *testing.T, env *servicetest.Env, tl servicetest.Tile) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := env.Store.Connectors.Create(ctx, store.Connector{
+		ID: "c-gone", Kind: "x-gone", Name: "Gone", Host: "x", Settings: "{}", Capabilities: store.StringList{"dns"}, ShareAll: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.DNSDomains.Create(ctx, store.DNSDomain{
+		ID: "z-gone", ConnectorID: "c-gone", Name: "gone.dev", ShareAll: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One connection whose kind is not loaded never blocks a proxy build: the
+// other hosts keep their ranges and the server wide list keeps its own.
+func TestProxyBuildSurvivesAConnectionWithNoKind(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	through := service.DomainExtras{Through: "proxy"}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	env.Domain(t, tl.ID, "shop.gone.dev")
+	brokenZone(t, env, tl)
+	j := proxyJSON(t, env)
+	g := guardRanges(t, j)
+	if !slices.Contains(g["shop.acme.dev"], "192.0.2.0/24") {
+		t.Errorf("a healthy host lost its ranges: %v", g)
+	}
+	if slices.Contains(g["shop.gone.dev"], "192.0.2.0/24") {
+		t.Errorf("the host of the broken connection got the connector's ranges: %v", g)
+	}
+	if !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("the server wide list lost the healthy ranges")
+	}
+}
+
+// A DNS sync with one zone on a connection whose kind is not loaded keeps
+// that zone as it is, says so for that zone only, and still applies the
+// other zone.
+func TestDNSSyncSurvivesAConnectionWithNoKind(t *testing.T) {
+	t.Parallel()
+	env, tl, _, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	env.Domain(t, tl.ID, "shop.gone.dev")
+	brokenZone(t, env, tl)
+	setIP(t, env, "198.51.100.2")
+	err := env.Orch.SyncProxy(ctx)
+	env.Orch.WaitDNS()
+	if z := env.DNS.Zone("acme.dev"); !has(z, "shop", "A", "198.51.100.2") {
+		t.Fatalf("the healthy zone was not applied: %v (sync err %v)", z, err)
+	}
+	if z := env.DNS.Zone("gone.dev"); len(z) != 0 {
+		t.Errorf("the broken zone was written: %v", z)
+	}
+	if msg := env.Orch.DNSSyncError(); !strings.Contains(msg, "gone.dev") || strings.Contains(msg, "acme.dev") {
+		t.Errorf("sync error %q should name only gone.dev", msg)
 	}
 }

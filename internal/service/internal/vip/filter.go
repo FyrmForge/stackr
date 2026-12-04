@@ -443,8 +443,12 @@ func renderFilter(next map[string]Entry, b Base) string {
 	in = func(format string, a ...any) { fmt.Fprintf(&w, "-A "+InOwnChain+" "+format+"\n", a...) }
 	// A connector reaches its own gateway on the API port. First, above the
 	// cluster drops that cover the gateway and the final drop to the host.
+	// An ACCEPT, not a RETURN: a RETURN falls through to the host's own INPUT
+	// rules, and a host whose policy drops (ufw, the NixOS firewall) would
+	// then refuse the call. It is matched on the one source network, the
+	// bridge interface, the one gateway address and the one port.
 	for _, c := range b.connNets() {
-		in("-s %s -d %s/32 -p tcp --dport %d -j RETURN", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
+		in("-i br-+ -s %s -d %s/32 -p tcp --dport %d -j ACCEPT", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
 	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)

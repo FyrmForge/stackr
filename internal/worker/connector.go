@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,6 +133,7 @@ func (s *Server) connectorAddr(ctx context.Context, id string) (ip string, port 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var cs []struct {
+		Names           []string
 		Labels          map[string]string
 		NetworkSettings struct {
 			Networks map[string]struct{ IPAddress string }
@@ -141,6 +143,10 @@ func (s *Server) connectorAddr(ctx context.Context, id string) (ip string, port 
 		return "", 0, false
 	}
 	c := cs[0]
+	// A container inherits the labels of its image, a name it cannot.
+	if !slices.Contains(c.Names, "/"+ConnectorNetwork(id)) {
+		return "", 0, false
+	}
 	// Docker's filter is a match on the label, so the values are read again.
 	if c.Labels[labelRole] != ConnectorRole || c.Labels[LabelConnector] != id || c.Labels[labelTile] != "" {
 		return "", 0, false

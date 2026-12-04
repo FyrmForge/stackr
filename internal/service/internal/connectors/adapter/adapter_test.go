@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -631,21 +632,41 @@ func TestTrustedRefusesUnsafeRanges(t *testing.T) {
 		"10.1.0.0/16", "172.16.0.0/12", "172.0.0.0/8", "192.168.1.0/24", "127.0.0.1/32", "169.254.0.0/16",
 		"100.64.0.0/10", "100.100.0.0/16", "224.0.0.0/24", "0.0.0.0/8", "::ffff:203.0.113.1/128",
 		"::1/128", "fe80::/64", "fd00::/8", "ff02::/16", "::/128", "4.0.0.0/7", "2000::/15",
+		"8.0.0.0/11", "2600::/23", "fec0::/10", "64:ff9b::/96", "64:ff9b::1/128", "2002::/16", "2002:cb00::/32",
 	} {
 		err := trustedOf(`["198.51.100.0/24","` + p + `"]`)
 		if err == nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
-	if err := trustedOf(`["8.0.0.0/8","2600::/16","203.0.113.0/24"]`); err != nil {
+	if err := trustedOf(`["8.0.0.0/12","2600::/24","203.0.113.0/24"]`); err != nil {
 		t.Errorf("good ranges refused: %v", err)
 	}
-	many := strings.Repeat(`"203.0.113.0/24",`, 500) + `"203.0.113.0/24"`
+	many := strings.Repeat(`"203.0.113.0/24",`, 200) + `"203.0.113.0/24"`
 	if err := trustedOf("[" + many + "]"); err == nil {
-		t.Error("501 ranges passed")
+		t.Error("201 ranges passed")
 	}
 	if err := trustedOf("[" + many[:len(many)-len(`,"203.0.113.0/24"`)] + "]"); err != nil {
-		t.Errorf("500 ranges refused: %v", err)
+		t.Errorf("200 ranges refused: %v", err)
+	}
+}
+
+// Many ranges that each pass together cover too much of the internet.
+func TestTrustedRefusesTooManyAddresses(t *testing.T) {
+	var ps []string
+	for i := 16; i < 16+9; i++ {
+		ps = append(ps, `"`+strconv.Itoa(i)+`.0.0.0/12"`)
+	}
+	// 9 x /12 = 9 x 2^20 addresses, under the cap
+	if err := trustedOf("[" + strings.Join(ps, ",") + "]"); err != nil {
+		t.Errorf("9 /12 refused: %v", err)
+	}
+	for i := 32; i < 32+8; i++ {
+		ps = append(ps, `"`+strconv.Itoa(i)+`.0.0.0/12"`)
+	}
+	// 17 x 2^20 is over 2^24
+	if err := trustedOf("[" + strings.Join(ps, ",") + "]"); err == nil {
+		t.Error("17 /12 ranges passed")
 	}
 }
 
@@ -679,7 +700,7 @@ func TestTrustedIsCached(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Errorf("a second connection shared the first one's cache: %d calls", calls.Load())
 	}
-	// failure on a connection with no good list: no ranges, then remembered
+	// failure on a connection with no good list: no ranges, then remembered briefly
 	fail.Store(true)
 	third := k.New()
 	if err := json.Unmarshal([]byte(`{"name":"c","settings":{"a":2}}`), third); err != nil {
@@ -699,6 +720,46 @@ func TestTrustedIsCached(t *testing.T) {
 	_, _ = k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
 	if calls.Load() != 4 {
 		t.Errorf("another install shared the cache: %d calls", calls.Load())
+	}
+}
+
+// With a good list, a failure is remembered and the list comes back with it;
+// a new kind given the old one's lists starts with them.
+func TestTrustedFailureAfterGoodListAndCarry(t *testing.T) {
+	var calls atomic.Int32
+	var fail atomic.Bool
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return 503, []byte(`{"error":{"kind":"retry","message":"down"}}`), nil
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	old := adapter.NewKind("m", full, call)
+	if ps, err := old.New().(connectors.TileIngress).Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	fail.Store(true)
+	nk := adapter.NewKind("m", full, call)
+	adapter.Carry(nk, old)
+	before := calls.Load()
+	if ps, err := nk.New().(connectors.TileIngress).Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("carried list not used: %v %v", ps, err)
+	}
+	if calls.Load() != before {
+		t.Errorf("the carried list was asked for again")
+	}
+	defer adapter.SetNoListRetry(20 * time.Millisecond)()
+	empty := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	_, _ = empty.Trusted(context.Background(), "proxy")
+	_, _ = empty.Trusted(context.Background(), "proxy")
+	if calls.Load() != before+1 {
+		t.Errorf("a failure with no list was not remembered: %d calls", calls.Load()-before)
+	}
+	time.Sleep(40 * time.Millisecond)
+	_, _ = empty.Trusted(context.Background(), "proxy")
+	if calls.Load() != before+2 {
+		t.Errorf("a failure with no list was remembered too long: %d calls", calls.Load()-before)
 	}
 }
 
@@ -742,5 +803,68 @@ func TestCleanStripsFormatCharacters(t *testing.T) {
 	_, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy")
 	if err == nil || !strings.HasSuffix(err.Error(), ": abcde f") {
 		t.Errorf("%q", err)
+	}
+}
+
+// A connection's settings are at most 64 KB, from setup and from the store.
+func TestSettingsAreCapped(t *testing.T) {
+	pad := func(n int) string { return `{"k":"` + strings.Repeat("a", n) + `"}` }
+	ok := pad(60 << 10)
+	big := pad(65 << 10)
+	c := adapter.NewKind("m", full, canned(200, `{"settings":`+ok+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err != nil {
+		t.Fatalf("60 KB refused: %v", err)
+	}
+	c = adapter.NewKind("m", full, canned(200, `{"settings":`+big+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err == nil || !strings.Contains(err.Error(), "Wire test") {
+		t.Fatalf("65 KB passed: %v", err)
+	}
+	k := adapter.NewKind("m", full, canned(200, "{}"))
+	if err := json.Unmarshal([]byte(`{"name":"x","settings":`+ok+`}`), k.New()); err != nil {
+		t.Fatalf("stored 60 KB refused: %v", err)
+	}
+	if err := json.Unmarshal([]byte(`{"name":"x","settings":`+big+`}`), k.New()); err == nil {
+		t.Fatal("stored 65 KB passed")
+	}
+}
+
+// A zone or record name with a trailing dot or capitals (the proxy's libdns
+// module names zones "example.com.") is sent to the connector without them,
+// on every call, as the built in kinds treat it at their own edge.
+func TestNamesAreNormalisedOnTheWire(t *testing.T) {
+	var sent []string
+	call := func(_ context.Context, _ string, path string, body []byte) (int, []byte, error) {
+		sent = append(sent, path+" "+string(body))
+		switch path {
+		case adapter.PathFacts:
+			return 200, []byte(`{"facts":[]}`), nil
+		case adapter.PathReplace, adapter.PathTakeover:
+			return 200, []byte(`{}`), nil
+		}
+		return 200, []byte(`{"records":[]}`), nil
+	}
+	c := adapter.NewKind("n", full, call).New()
+	ctx := context.Background()
+	rs := []libdns.Record{libdns.RR{Name: "_Acme-Challenge.", Type: "TXT", Data: "x"}}
+	d := c.(connectors.DNS)
+	_, _ = d.Get(ctx, "Example.COM.")
+	_, _ = d.Append(ctx, "Example.COM.", rs)
+	_, _ = d.Set(ctx, "Example.COM.", rs)
+	_, _ = d.Delete(ctx, "Example.COM.", rs)
+	r, _ := connectors.ReplaceOf(c)
+	_ = r.Replace(ctx, "Example.COM.", rs, rs)
+	_ = d.TakeOver(ctx, "Example.COM.")
+	f, _ := connectors.FactsOf(c)
+	_, _ = f.DomainFacts(ctx, "Example.COM.")
+	if len(sent) != 7 {
+		t.Fatalf("%d calls, want 7: %v", len(sent), sent)
+	}
+	for _, s := range sent {
+		if !strings.Contains(s, `"zone":"example.com"`) || strings.Contains(s, "Example") || strings.Contains(s, `."`) {
+			t.Errorf("not normalised: %s", s)
+		}
+		if strings.Contains(s, `"name"`) && !strings.Contains(s, `"name":"_acme-challenge"`) {
+			t.Errorf("record name not normalised: %s", s)
+		}
 	}
 }

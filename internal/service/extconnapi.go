@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -44,6 +45,7 @@ const (
 	connAPIWarnings   = 20               // open warnings per install
 	connAPIRefreshGap = 30 * time.Second // a refresh asked sooner than this after the last does nothing
 	connAPIMaxSource  = 4096             // sources remembered before the idle ones are dropped
+	connAPIWriteBytes = 20 << 20         // bytes an install may write to its storage box a minute
 )
 
 type connNodeKey struct{}
@@ -105,8 +107,10 @@ type connAPI struct {
 	// buckets are the call allowance per install id, fails the bad tokens per
 	// remote address, logged when a refusal was last written.
 	buckets map[string]*bucket
-	fails   map[string]*failures
-	logged  map[string]time.Time
+	// wbuckets are the bytes an install may still write to its storage box.
+	wbuckets map[string]*bucket
+	fails    map[string]*failures
+	logged   map[string]time.Time
 	// refreshed is when an install's refresh last started, refreshing the
 	// installs whose refresh is running.
 	refreshed  map[string]time.Time
@@ -137,7 +141,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	nodeID, ok := connectorNodeFrom(ctx)
 	if !ok {
 		slog.Error("connector api: a call came in on a path that names no node")
-		a.refused(ctx, "", src, "no_node")
+		a.refused(ctx, "", src, "no node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
@@ -151,7 +155,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	netID, ok := connectorNetworkFrom(ctx)
 	if !ok {
 		slog.Error("connector api: a call came in on a path that names no network")
-		a.refused(ctx, "", src, "no_network")
+		a.refused(ctx, "", src, "no network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
@@ -160,7 +164,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
 		a.fail(lock)
-		a.refused(ctx, "", src, "bad_token")
+		a.refused(ctx, "", src, "bad token")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	case err != nil:
@@ -170,18 +174,18 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.NodeID != nodeID {
 		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong_node")
+		a.refused(ctx, in.ID, src, "wrong node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
 	if in.ID != netID {
 		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong_network")
+		a.refused(ctx, in.ID, src, "wrong network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
 	if !a.allow(in.ID) {
-		a.refusedOnce(ctx, in.ID, src, "rate_limit", connAPILogEvery)
+		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
 		w.Header().Set("Retry-After", "1")
 		apiErr(w, http.StatusTooManyRequests, "Too many calls. Try again shortly.")
 		return
@@ -199,7 +203,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !has {
-			a.refusedOnce(ctx, in.ID, src, "permission: "+c.perm, connAPILogEvery)
+			a.refusedOnce(ctx, in.ID, src, "needs "+c.perm, connAPILogEvery)
 			apiErr(w, http.StatusForbidden, "not allowed: needs "+c.perm)
 			return
 		}
@@ -232,6 +236,29 @@ func (a *connAPI) allow(id string) bool {
 		return false
 	}
 	b.tokens--
+	return true
+}
+
+// allowWrite takes n bytes from the install's write allowance: 20 MB a
+// minute, a burst of 20 MB.
+func (a *connAPI) allowWrite(id string, n int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.wbuckets == nil {
+		a.wbuckets = map[string]*bucket{}
+	}
+	now := time.Now()
+	b := a.wbuckets[id]
+	if b == nil {
+		b = &bucket{tokens: connAPIWriteBytes, at: now}
+		a.wbuckets[id] = b
+	}
+	b.tokens = min(connAPIWriteBytes, b.tokens+now.Sub(b.at).Seconds()*connAPIWriteBytes/60)
+	b.at = now
+	if b.tokens < float64(n) {
+		return false
+	}
+	b.tokens -= float64(n)
 	return true
 }
 
@@ -301,7 +328,7 @@ func (a *connAPI) auditOnce(ctx context.Context, action, installID, src, detail,
 
 func (a *connAPI) audit(ctx context.Context, action, installID, src, detail string) {
 	err := securitylog.New(a.o.store.SecurityEvents).Append(context.WithoutCancel(ctx), securitylog.Event{
-		Action: action, TargetKind: "connector_install", TargetID: installID, IP: src, Detail: detail,
+		Action: action, ActorID: ConnectorActorID(installID), TargetKind: "connector_install", TargetID: installID, IP: src, Detail: detail,
 	})
 	if err != nil {
 		slog.Error("audit", "action", action, "error", err.Error())
@@ -370,6 +397,10 @@ func (a *connAPI) kvGet(w http.ResponseWriter, r *http.Request, in store.Connect
 
 func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
 	b, err := io.ReadAll(r.Body)
+	if err == nil && !a.allowWrite(in.ID, len(b)+len(r.URL.Query().Get("key"))) {
+		apiErr(w, http.StatusTooManyRequests, "Too much written. Try again shortly.")
+		return
+	}
 	if err == nil {
 		err = a.o.extconn.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
 	}
@@ -579,6 +610,7 @@ func (b warnBody) check(needMessage bool) error {
 func (a *connAPI) warnSet(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
 	var b warnBody
 	err := readJSON(r, &b)
+	b.Message = connectors.PlainText(b.Message)
 	if err == nil {
 		err = b.check(true)
 	}

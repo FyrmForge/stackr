@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -35,11 +34,7 @@ func (o *Orchestrator) registerDevConnector(d DevConnector) error {
 	if err != nil {
 		return fmt.Errorf("developer connector: manifest unreadable: %w", err)
 	}
-	names := make([]string, 0)
-	for _, e := range o.kinds.Entries() {
-		names = append(names, e.Kind.Name())
-	}
-	m, err := extmanifest.Parse(b, func(n string) bool { return slices.Contains(names, n) })
+	m, err := extmanifest.Parse(b, o.builtinKind)
 	if err != nil {
 		return fmt.Errorf("developer connector: %w", err)
 	}

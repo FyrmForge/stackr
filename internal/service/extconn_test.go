@@ -935,3 +935,48 @@ func TestAddConnectorUndoesWhenItsKindWentMeanwhile(t *testing.T) {
 		t.Fatalf("%d connections of a kind that is gone", n)
 	}
 }
+
+// A connection whose kind is not loaded is not "direct": zoneIngress says so,
+// while a connection that is really gone still reads as none.
+func TestZoneIngressKindGoneIsNotDirect(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.store.Connectors.Create(ctx, store.Connector{
+		ID: "c-gone", Kind: "x-gone", Name: "x", Host: "x", Settings: "{}", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now(),
+	}))
+	v, err := w.orch.zoneIngress(ctx, store.DNSDomain{ConnectorID: "c-gone", Name: "a.dev"}, ingressMemo{})
+	if err != nil || !v.kindGone || v.offered() != nil {
+		t.Fatalf("kind gone: %+v %v", v, err)
+	}
+	v, err = w.orch.zoneIngress(ctx, store.DNSDomain{ConnectorID: "no-such", Name: "a.dev"}, ingressMemo{})
+	if err != nil || v.kindGone {
+		t.Fatalf("connection deleted: %+v %v", v, err)
+	}
+}
+
+// A move to a node of a CPU type the manifest was not checked for is refused;
+// a node of the install's own type is fine.
+func TestConnectorMoveNeedsACheckedPlatform(t *testing.T) {
+	t.Parallel()
+	other := "arm64"
+	if runtime.GOARCH == "arm64" {
+		other = "amd64"
+	}
+	for arch, want := range map[string]bool{other: false, runtime.GOARCH: true} {
+		w := newConnWorld(t)
+		x := xsetup(t, w)
+		ctx := context.Background()
+		x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+		v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+		must(t, err)
+		w.wFake.Host.Arch = arch
+		_, err = w.orch.MoveConnector(ctx, adminP(), nil, v.ID, "w1")
+		if want && err != nil {
+			t.Fatalf("move to %s: %v", arch, err)
+		}
+		if !want && (err == nil || !strings.Contains(err.Error(), "another CPU type")) {
+			t.Fatalf("move to %s: %v", arch, err)
+		}
+	}
+}

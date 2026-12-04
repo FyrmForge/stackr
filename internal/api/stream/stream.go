@@ -70,6 +70,11 @@ func start(c *echo.Context) {
 // streams send rendered templ for htmx to swap. Everything else is JSON.
 type HTML string
 
+// dataLines turns every line end of an HTML body (a carriage return counts as
+// one in SSE, as does a line feed) into a new data: line, so a body can never
+// end the frame or start another field.
+var dataLines = strings.NewReplacer("\r\n", "\ndata: ", "\r", "\ndata: ", "\n", "\ndata: ")
+
 func event(c *echo.Context, name string, v any) error { return eventID(c, name, "", v) }
 
 // eventID is event with an SSE id: line, so a reconnecting client sends it
@@ -77,7 +82,7 @@ func event(c *echo.Context, name string, v any) error { return eventID(c, name, 
 func eventID(c *echo.Context, name, id string, v any) error {
 	b, err := json.Marshal(v)
 	if h, ok := v.(HTML); ok {
-		b, err = []byte(strings.ReplaceAll(string(h), "\n", "\ndata: ")), nil
+		b, err = []byte(dataLines.Replace(string(h))), nil
 	}
 	if err != nil {
 		return err
@@ -237,6 +242,10 @@ type Msg struct {
 	Body any
 }
 
+// ErrEnd is what a Watch poll returns to end the stream cleanly: whatever the
+// last poll returned has been sent, nothing is added.
+var ErrEnd = errors.New("stream: end")
+
 // Watch sends what poll returns, each PollEvery, until the client leaves
 // or a write fails; a quiet stream gets the heartbeat. For streams with
 // many event names (a canvas's "footer:<id>" and "graph").
@@ -289,7 +298,7 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		}
 		time.Sleep(PollEvery)
 		if ms, err = poll(ctx); err != nil {
-			if gone() {
+			if gone() || errors.Is(err, ErrEnd) {
 				return nil
 			}
 			return failed(c, err)

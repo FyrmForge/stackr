@@ -703,3 +703,229 @@ func TestConnectorNetMustBeTheInstalls(t *testing.T) {
 		t.Fatalf("a network on another block was used: %v", err)
 	}
 }
+
+// A slow image pull for one install does not hold up another install's
+// ensure or the loop, and a wait for the same install ends with its context.
+func TestConnectorEnsureIsPerInstall(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	a := w.install(t, "dns-one", w.ctl.ID)
+	b := w.install(t, "dns-two", "w1")
+	w.up(t, w.wFake, b)
+	w.ctlFake.Gone = []string{"localhost:5000/acme/ghcr.io/x/dns-one@sha256:aa"}
+	w.ctlFake.PullFor = 2 * time.Second
+	slow := make(chan error, 1)
+	go func() { slow <- w.orch.EnsureConnector(context.Background(), a.ID) }()
+	for !sawCall(w.ctlFake, "LocalDigest(") {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- w.orch.EnsureConnector(context.Background(), b.ID) }()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("the ensure of one install waited for the pull of another")
+	}
+	if len(w.wFake.Specs) != 1 {
+		t.Fatalf("worker specs %d", len(w.wFake.Specs))
+	}
+
+	// the loop still handles B while A pulls
+	rb, _ := w.orch.extconn.Get(context.Background(), b.ID)
+	rb.Digest = "sha256:bb"
+	_, err := w.orch.extconn.Update(context.Background(), rb)
+	must(t, err)
+	loop := make(chan struct{})
+	go func() { w.orch.reconcileConnectors(context.Background()); close(loop) }()
+	select {
+	case <-loop:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("the loop waited for the pull of an install")
+	}
+	if len(w.wFake.Specs) != 2 {
+		t.Fatalf("the loop did not handle B: worker specs %d", len(w.wFake.Specs))
+	}
+
+	// a second ensure of A waits, and gives up with its context
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := w.orch.EnsureConnector(ctx, a.ID); err == nil || time.Since(start) > time.Second {
+		t.Fatalf("a wait on a busy install: %v after %s", err, time.Since(start))
+	}
+	must(t, <-slow)
+}
+
+// A container that only inherited the connector labels from its image (a
+// name is not inherited) is never taken for the connector: not removed as a
+// stray, not removed as an old container of the install.
+func TestConnectorContainersNeedTheName(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	labels := func(id string) map[string]string {
+		return map[string]string{installspec.LabelRole: worker.ConnectorRole, worker.LabelConnector: id}
+	}
+	w.ctlFake.Containers = []docker.Container{
+		{ID: "pg-1", Name: "orgdb-member", State: "running", Labels: labels("99999999-9999-9999-9999-999999999999")},
+		{ID: "pg-2", Name: "orgdb-other", State: "running", Labels: labels(in.ID)},
+	}
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.orch.reconcileConnectors(ctx)
+	if sawCall(w.ctlFake, "StopRemove(pg-") {
+		t.Fatalf("a container with only the labels was removed: %v", callNames(w.ctlFake))
+	}
+	cs, err := w.orch.connectorContainers(ctx, in.ID, w.ctl.ID)
+	must(t, err)
+	for _, c := range cs {
+		if c.ID == "pg-2" {
+			t.Fatal("a container with only the labels was taken for the connector")
+		}
+	}
+}
+
+// The same check holds when the row has no block yet and a network of the
+// install's name is already there: it is adopted only when it is the install's.
+func TestConnectorNetAdoptedMustBeTheInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	must(t, w.orch.extconn.SetSubnet(ctx, in.ID, ""))
+	name := worker.ConnectorNetwork(in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.Unlabeled = map[string]bool{name: true} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "not "+row.Label) {
+		t.Fatalf("an adopted network without the label was used: %v", err)
+	}
+}
+
+// A node whose stray could not be removed is not marked swept: the next run
+// looks again.
+func TestConnectorSweepRetriesAfterAFailedRemoval(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	w.ctlFake.Containers = []docker.Container{{ID: "ctlold", Name: "stackr-xconn-ctlold", State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: "ctlold"}}}
+	w.ctlFake.Locked(func() { w.ctlFake.Err = map[string]error{"StopRemove": errors.New("busy")} })
+	w.orch.reconcileConnectors(ctx)
+	w.ctlFake.Locked(func() { w.ctlFake.Err = nil })
+	w.orch.reconcileConnectors(ctx)
+	removed := 0
+	for _, c := range w.ctlFake.Calls() {
+		if strings.HasPrefix(c.String(), "StopRemove(ctlold") {
+			removed++
+		}
+	}
+	if removed != 2 {
+		t.Fatalf("StopRemove tried %d times, want a retry after the failure: %v", removed, callNames(w.ctlFake))
+	}
+}
+
+// The loop reads each row again under the install's lock: a row a flow moved
+// meanwhile is ensured on its new node only, a row removed is not started.
+func TestConnectorLoopUsesTheFreshRow(t *testing.T) {
+	t.Parallel()
+	for _, remove := range []bool{false, true} {
+		w := newConnWorld(t)
+		ctx := context.Background()
+		in := w.install(t, "dns-one", w.ctl.ID)
+		w.up(t, w.wFake, in)
+		var once sync.Once
+		w.ctlFake.Locked(func() {
+			w.ctlFake.OnList = func() {
+				once.Do(func() {
+					if remove {
+						must(t, w.orch.extconn.Delete(ctx, in.ID))
+						return
+					}
+					row, err := w.orch.extconn.Get(ctx, in.ID)
+					must(t, err)
+					row.NodeID = "w1"
+					_, err = w.orch.extconn.Update(ctx, row)
+					must(t, err)
+				})
+			}
+		})
+		w.orch.reconcileConnectors(ctx)
+		if len(w.ctlFake.Specs) != 0 {
+			t.Fatalf("remove=%v: started on the old node: %v", remove, callNames(w.ctlFake))
+		}
+		if want := 1; !remove && len(w.wFake.Specs) != want {
+			t.Fatalf("not started on the new node: %d specs", len(w.wFake.Specs))
+		}
+		if remove && len(w.wFake.Specs) != 0 {
+			t.Fatal("a removed install was started")
+		}
+	}
+}
+
+// The try lock never waits: held is false at once, free it is taken.
+func TestTryLockInstallIsAtomic(t *testing.T) {
+	t.Parallel()
+	var x xconnRun
+	un, ok := x.tryLockInstall("a")
+	if !ok {
+		t.Fatal("a free install was not locked")
+	}
+	if _, ok := x.tryLockInstall("a"); ok {
+		t.Fatal("a held install was locked twice")
+	}
+	if _, ok := x.tryLockInstall("b"); !ok {
+		t.Fatal("another install was blocked")
+	}
+	un()
+	if _, ok := x.tryLockInstall("a"); !ok {
+		t.Fatal("not free after unlock")
+	}
+}
+
+// A connector network is made with the subnet's first usable address as its
+// gateway (a daemon given an IPRange and no gateway would take the first
+// address of the range). One made that way by an older build is replaced
+// when only the install's own container is on it, and refused with a plain
+// sentence when something else is.
+func TestConnectorNetGateway(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	wantGW, err := extconn.Gateway(row.Subnet)
+	must(t, err)
+	want := wantGW.String()
+	gw := func() (g string) {
+		w.ctlFake.Locked(func() { g = w.ctlFake.Gateway[name].String() })
+		return g
+	}
+	if gw() != want {
+		t.Fatalf("the network was made with gateway %s, want %s", gw(), want)
+	}
+
+	// An old network: the gateway is the first address of the range.
+	old := docker.DynamicRange(netip.MustParsePrefix(row.Subnet)).Addr()
+	w.ctlFake.Locked(func() { w.ctlFake.Gateway[name] = old; w.ctlFake.Members = map[string][]string{name: {"other"}} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), old.String()) {
+		t.Fatalf("a wrong gateway with a stranger on the network was used: %v", err)
+	}
+	w.ctlFake.Locked(func() { w.ctlFake.Members = nil })
+	ensure(t, w, in.ID)
+	if gw() != want {
+		t.Errorf("the old network was not replaced: gateway %s, want %s", gw(), want)
+	}
+	if !strings.Contains(strings.Join(callNames(w.ctlFake), "\n"), "RemoveNetwork") {
+		t.Errorf("no RemoveNetwork call")
+	}
+}
