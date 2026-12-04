@@ -239,3 +239,35 @@ func TestStackrClient(t *testing.T) {
 		t.Error("a client without a token")
 	}
 }
+
+// The box keeps a TTL as seconds, and an old value in nanoseconds still reads.
+func TestBoxKeepsTTLInSeconds(t *testing.T) {
+	ctx := context.Background()
+	b := &box{m: map[string][]byte{}}
+	k := through(t, example.New(b))
+	c := k.New()
+	if err := c.Setup(map[string]string{"token": "t0k", "account": "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := connectors.DNSOf(c)
+	if _, err := d.Append(ctx, "example.com", []libdns.Record{libdns.RR{Name: "app", Type: "A", TTL: 300 * time.Second, Data: "203.0.113.5"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b.m["records"]); !strings.Contains(got, `"ttl":300,`) {
+		t.Fatalf("box = %s", got)
+	}
+	b.m["records"] = []byte(`{"example.com":[{"name":"old","type":"A","ttl":300000000000,"data":"203.0.113.9"}]}`)
+	k2 := example.New(b)
+	if err := k2.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c2 := k2.New()
+	if err := c2.Setup(map[string]string{"token": "t0k", "account": "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	d2, _ := connectors.DNSOf(c2)
+	got, err := d2.Get(ctx, "example.com")
+	if err != nil || len(got) != 1 || got[0].RR().TTL != 300*time.Second {
+		t.Fatalf("old value %v %v", got, err)
+	}
+}
