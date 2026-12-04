@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -631,21 +632,41 @@ func TestTrustedRefusesUnsafeRanges(t *testing.T) {
 		"10.1.0.0/16", "172.16.0.0/12", "172.0.0.0/8", "192.168.1.0/24", "127.0.0.1/32", "169.254.0.0/16",
 		"100.64.0.0/10", "100.100.0.0/16", "224.0.0.0/24", "0.0.0.0/8", "::ffff:203.0.113.1/128",
 		"::1/128", "fe80::/64", "fd00::/8", "ff02::/16", "::/128", "4.0.0.0/7", "2000::/15",
+		"8.0.0.0/11", "2600::/23", "fec0::/10", "64:ff9b::/96", "64:ff9b::1/128", "2002::/16", "2002:cb00::/32",
 	} {
 		err := trustedOf(`["198.51.100.0/24","` + p + `"]`)
 		if err == nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
-	if err := trustedOf(`["8.0.0.0/8","2600::/16","203.0.113.0/24"]`); err != nil {
+	if err := trustedOf(`["8.0.0.0/12","2600::/24","203.0.113.0/24"]`); err != nil {
 		t.Errorf("good ranges refused: %v", err)
 	}
-	many := strings.Repeat(`"203.0.113.0/24",`, 500) + `"203.0.113.0/24"`
+	many := strings.Repeat(`"203.0.113.0/24",`, 200) + `"203.0.113.0/24"`
 	if err := trustedOf("[" + many + "]"); err == nil {
-		t.Error("501 ranges passed")
+		t.Error("201 ranges passed")
 	}
 	if err := trustedOf("[" + many[:len(many)-len(`,"203.0.113.0/24"`)] + "]"); err != nil {
-		t.Errorf("500 ranges refused: %v", err)
+		t.Errorf("200 ranges refused: %v", err)
+	}
+}
+
+// Many ranges that each pass together cover too much of the internet.
+func TestTrustedRefusesTooManyAddresses(t *testing.T) {
+	var ps []string
+	for i := 16; i < 16+9; i++ {
+		ps = append(ps, `"`+strconv.Itoa(i)+`.0.0.0/12"`)
+	}
+	// 9 x /12 = 9 x 2^20 addresses, under the cap
+	if err := trustedOf("[" + strings.Join(ps, ",") + "]"); err != nil {
+		t.Errorf("9 /12 refused: %v", err)
+	}
+	for i := 32; i < 32+8; i++ {
+		ps = append(ps, `"`+strconv.Itoa(i)+`.0.0.0/12"`)
+	}
+	// 17 x 2^20 is over 2^24
+	if err := trustedOf("[" + strings.Join(ps, ",") + "]"); err == nil {
+		t.Error("17 /12 ranges passed")
 	}
 }
 

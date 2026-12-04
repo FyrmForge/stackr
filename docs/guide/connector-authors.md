@@ -267,12 +267,12 @@ The facts job (for a DNS connector):
 
 ### What stackr checks in your answers
 
-- At most 10000 zones, 20000 records, 100 facts and 500 address ranges.
+- At most 10000 zones, 20000 records, 100 facts and 200 address ranges.
 - Zone and record names use only letters, digits and `_ * @ . -`, up to 253 characters.
 - A record type must be one of: A, AAAA, AFSDB, ALIAS, CAA, CDNSKEY, CDS, CERT, CNAME, DNAME, DNSKEY, DS, FRAME, HINFO, HTTPS, LOC, MX, MXE, NAPTR, NS, OPENPGPKEY, PTR, RP, SMIMEA, SPF, SRV, SSHFP, SVCB, TLSA, TXT, URI, URL, URL301.
 - Record data is up to 8192 characters with no control characters. A record has at most 16 options, a key up to 64 characters and a value up to 256, with no spaces or control characters.
 - Text (a label, a value, a warning, a message) is up to 500 characters. A longer fact is refused.
-- Each range is a CIDR. The whole answer is refused if any range is private, loopback, link local, unique local, in 100.64.0.0/10, multicast, unspecified, IPv4 mapped, wider than /8 (IPv4) or wider than /16 (IPv6). stackr asks at most once a day, with a 5 second deadline, and keeps the last good list if you fail.
+- Each range is a CIDR. The whole answer is refused if any range is private, loopback, link local, unique local, in 100.64.0.0/10, multicast, unspecified, IPv4 mapped, in 64:ff9b::/96, 2002::/16 or fec0::/10, wider than /12 (IPv4) or wider than /24 (IPv6), or if the IPv4 ranges together cover more than 16 million addresses. stackr asks at most once a day, with a 5 second deadline, and keeps the last good list if you fail. While it has no good list yet, it asks again on the next need.
 
 ### The error form
 

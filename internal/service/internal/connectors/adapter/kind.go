@@ -349,13 +349,18 @@ func (c *Conn) RecordOptions(ingress string) map[string]string {
 }
 
 // The ranges a connector may name as its proxy: public and not wider than
-// a /8 (IPv4) or /16 (IPv6), at most maxTrusted of them.
-const maxTrusted = 500
+// a /12 (IPv4) or /24 (IPv6), at most maxTrusted of them, and under
+// maxTrustedV4 IPv4 addresses together.
+const (
+	maxTrusted   = 200
+	maxTrustedV4 = 1 << 24
+)
 
 var blockedRanges = parseBlocked(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
 	"::/128", "::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8",
+	"fec0::/10", "64:ff9b::/96", "2002::/16",
 )
 
 func parseBlocked(ss ...string) []netip.Prefix {
@@ -460,13 +465,19 @@ func (c *Conn) fetchTrusted(ctx context.Context, ingress string) ([]netip.Prefix
 		return nil, nil, c.k.malformed("too many address ranges")
 	}
 	out := make([]netip.Prefix, 0, len(a.Ranges))
+	v4 := 0
 	for _, s := range a.Ranges {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
 			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not an address range", short(s)))
 		}
-		if p.Bits() < 8 || (p.Addr().Is6() && p.Bits() < 16) || slices.ContainsFunc(blockedRanges, p.Overlaps) {
+		if p.Bits() < 12 || (p.Addr().Is6() && p.Bits() < 24) || slices.ContainsFunc(blockedRanges, p.Overlaps) {
 			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not a public address range of a sensible size", short(s)))
+		}
+		if p.Addr().Is4() {
+			if v4 += 1 << (32 - p.Bits()); v4 > maxTrustedV4 {
+				return nil, nil, c.k.malformed("the address ranges cover too many addresses")
+			}
 		}
 		out = append(out, p.Masked())
 	}
