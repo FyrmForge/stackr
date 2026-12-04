@@ -106,6 +106,44 @@ func (o *Orchestrator) pickIngress(ctx context.Context, z store.DNSDomain, host,
 	return ingressPick{Picked: pk, zoneIngress: v}, nil
 }
 
+// needsPublicWhy is the reason shown for an address kept direct because its
+// record would carry an address a provider cannot proxy.
+const needsPublicWhy = "Needs a public address."
+
+// pickHost is pickIngress for a tile's address: an ingress that needs a
+// public address falls back to direct while a record of the host would point
+// at one that is not (a private, loopback, link local, CGNAT or unique local
+// one), so the provider is never asked for a record it refuses.
+func (o *Orchestrator) pickHost(ctx context.Context, z store.DNSDomain, d store.Domain, explicit string, m ingressMemo) (ingressPick, error) {
+	pk, err := o.pickIngress(ctx, z, d.Host, explicit, m)
+	if err != nil || pk.Name == tileingress.Direct {
+		return pk, err
+	}
+	i := slices.IndexFunc(pk.offered(), func(i connectors.Ingress) bool { return i.Name == pk.Name })
+	if i < 0 || !pk.offered()[i].NeedsPublicIP {
+		return pk, nil
+	}
+	def, err := o.DefaultIngress(ctx)
+	if err != nil {
+		return pk, err
+	}
+	node, err := o.IngressFor(ctx, d.TileID)
+	if err != nil {
+		return pk, err
+	}
+	if node == "" {
+		node = def
+	}
+	v4, v6, _, err := o.nodeAddrs(ctx, node)
+	if err != nil {
+		return pk, err
+	}
+	if (v4.IsValid() && !isPublicAddr(v4)) || (v6.IsValid() && !isPublicAddr(v6)) {
+		return ingressPick{Picked: tileingress.Picked{Name: tileingress.Direct, Why: needsPublicWhy}, zoneIngress: pk.zoneIngress}, nil
+	}
+	return pk, nil
+}
+
 func normIngress(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
 // TileIngressOf is the ingress of each domain of ds, by domain id; ds are the
@@ -133,7 +171,7 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 			return nil, err
 		}
 		if ok && err == nil {
-			pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], m)
+			pk, err := o.pickHost(ctx, z, d, hi[d.Host], m)
 			if err != nil {
 				return nil, err
 			}
@@ -280,7 +318,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		if !dnscap.MayUse(z, org) {
 			continue
 		}
-		pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], m)
+		pk, err := o.pickHost(ctx, z, d, hi[d.Host], m)
 		if err != nil {
 			return nil, err
 		}

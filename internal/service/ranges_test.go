@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -205,5 +206,42 @@ func TestIngressRangesOnlyInTheirHostsGuard(t *testing.T) {
 	}
 	if !strings.Contains(j, `"trusted_proxies"`) || !strings.Contains(j, "192.0.2.0/24") {
 		t.Errorf("server wide trusted list lacks the ranges")
+	}
+}
+
+// An ingress that needs a public address stays direct while the node's
+// address is not one: no options on the record, no ranges trusted, and the
+// view says why. A public address turns it on.
+func TestNeedsPublicIngressStaysDirectOnPrivateAddress(t *testing.T) {
+	t.Parallel()
+	env, tl, _, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.OfferIngress(connectors.Ingress{Name: "edge", Label: "Edge", NeedsPublicIP: true, MaxDepth: 1}, map[string]string{"proxied": "true"})
+	env.DNS.SetTrusted(edge, nil)
+	setIP(t, env, "10.0.0.5")
+	d, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", TileIngress: "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "10.0.0.5"); len(got) != 0 {
+		t.Errorf("record options = %v, want none", got)
+	}
+	if v := viewOf(t, env, tl, d); v.Picked != "direct" || v.Why != "Needs a public address." {
+		t.Errorf("view = %+v", v)
+	}
+	if j := proxyJSON(t, env); strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges trusted for a direct address: %s", j)
+	}
+	setIP(t, env, "198.51.100.1")
+	if _, err := env.Orch.SetDomainTileIngress(ctx, d.ID, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if v := viewOf(t, env, tl, d); v.Picked != "edge" {
+		t.Errorf("view = %+v", v)
+	}
+	if j := proxyJSON(t, env); !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges missing for a proxied address: %s", j)
 	}
 }

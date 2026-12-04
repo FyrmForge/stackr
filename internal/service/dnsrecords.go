@@ -191,7 +191,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
-		pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], memo)
+		pk, err := o.pickHost(ctx, z, d, hi[d.Host], memo)
 		if err != nil {
 			return nil, err
 		}
