@@ -120,6 +120,9 @@ type Config struct {
 	// KindOptions are per connector kind dev endpoints, by kind name then
 	// option name.
 	KindOptions map[string]map[string]string
+	// DevConnector is developer mode, from dev.env only: a connector the
+	// developer runs by hand, registered as a server level kind.
+	DevConnector DevConnector
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
 
@@ -753,6 +756,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	})
 	builtin = append(builtin, o.kinds...)
 	orch.kinds, orch.dnsOpen = connectors.NewRegistry(builtin...), o.dnsOpen
+	if err := orch.registerDevConnector(cfg.DevConnector); err != nil {
+		return nil, err
+	}
 	orch.panelSeam = o.panelSeam
 	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
 	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {

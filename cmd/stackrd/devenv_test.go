@@ -33,3 +33,25 @@ func TestDevSettings(t *testing.T) {
 		t.Errorf("SSL_CERT_DIR = %q", got)
 	}
 }
+
+// Developer mode comes from dev.env alone: with no file, the same names in
+// the process environment do nothing; with the file, the three keys set it.
+func TestDevConnectorKeysOnlyFromDevEnv(t *testing.T) {
+	t.Setenv("DEV_CONNECTOR_MANIFEST", "/m.yml")
+	t.Setenv("DEV_CONNECTOR_URL", "http://x:8080")
+	t.Setenv("DEV_CONNECTOR_TOKEN", "t")
+	dir := t.TempDir()
+	var cfg service.Config
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.DevConnector != (service.DevConnector{}) {
+		t.Fatalf("a production config switched developer mode on: %+v", cfg.DevConnector)
+	}
+	body := "DEV_CONNECTOR_MANIFEST=/m.yml\nDEV_CONNECTOR_URL=http://x:8080\nDEV_CONNECTOR_TOKEN=tok\n"
+	if err := os.WriteFile(filepath.Join(dir, "dev.env"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.DevConnector != (service.DevConnector{Manifest: "/m.yml", URL: "http://x:8080", Token: "tok"}) {
+		t.Fatalf("got %+v", cfg.DevConnector)
+	}
+}
