@@ -806,3 +806,26 @@ func TestConnectorNetAdoptedMustBeTheInstalls(t *testing.T) {
 		t.Fatalf("an adopted network without the label was used: %v", err)
 	}
 }
+
+// A node whose stray could not be removed is not marked swept: the next run
+// looks again.
+func TestConnectorSweepRetriesAfterAFailedRemoval(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	w.ctlFake.Containers = []docker.Container{{ID: "ctlold", Name: "stackr-xconn-ctlold", State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: "ctlold"}}}
+	w.ctlFake.Locked(func() { w.ctlFake.Err = map[string]error{"StopRemove": errors.New("busy")} })
+	w.orch.reconcileConnectors(ctx)
+	w.ctlFake.Locked(func() { w.ctlFake.Err = nil })
+	w.orch.reconcileConnectors(ctx)
+	removed := 0
+	for _, c := range w.ctlFake.Calls() {
+		if strings.HasPrefix(c.String(), "StopRemove(ctlold") {
+			removed++
+		}
+	}
+	if removed != 2 {
+		t.Fatalf("StopRemove tried %d times, want a retry after the failure: %v", removed, callNames(w.ctlFake))
+	}
+}

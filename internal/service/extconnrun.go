@@ -532,13 +532,7 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 		if err != nil {
 			return nil
 		}
-		defer o.removeStrayConnectorNets(ctx, n, only, nodeOf)
-		if only == "" {
-			if o.xconn.swept == nil {
-				o.xconn.swept = map[string]bool{}
-			}
-			o.xconn.swept[n.ID] = true
-		}
+		failed := false
 		for _, c := range cs {
 			id := c.Labels[worker.LabelConnector]
 			if c.Name != connectorName(id) { // not made by stackr: an image's own labels
@@ -553,11 +547,24 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 			}
 			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
 				slog.Warn("connectors: stray container not removed", "node", n.Name, "err", err)
+				failed = true
 				continue
 			}
 			if err := o.docker.RemoveNetwork(ctx, worker.ConnectorNetwork(id)); err != nil && !errors.Is(err, docker.ErrNotFound) {
 				slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
+				failed = true
 			}
+		}
+		if !o.removeStrayConnectorNets(ctx, n, only, nodeOf) {
+			failed = true
+		}
+		// swept only after a pass that removed everything it found: a failed
+		// removal is tried again on the next run
+		if only == "" && !failed {
+			if o.xconn.swept == nil {
+				o.xconn.swept = map[string]bool{}
+			}
+			o.xconn.swept[n.ID] = true
 		}
 		return nil
 	})
@@ -565,15 +572,17 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 
 // removeStrayConnectorNets drops the networks of installs that are not on
 // node n (any, or only one), left when a container went another way. Docker
-// refuses one that still has a member.
-func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Node, only string, nodeOf map[string]string) {
+// refuses one that still has a member. It is false when something was not
+// removed.
+func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Node, only string, nodeOf map[string]string) (ok bool) {
 	names, err := o.docker.ListNetworks(ctx, map[string]string{docker.LabelManaged: "true"})
 	if err != nil {
-		return
+		return false
 	}
+	ok = true
 	for _, name := range names {
-		id, ok := strings.CutPrefix(name, worker.ConnectorNetwork(""))
-		if !ok || (only != "" && id != only) {
+		id, found := strings.CutPrefix(name, worker.ConnectorNetwork(""))
+		if !found || (only != "" && id != only) {
 			continue
 		}
 		if want, live := nodeOf[id]; live && want == n.ID {
@@ -581,8 +590,10 @@ func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Nod
 		}
 		if err := o.docker.RemoveNetwork(ctx, name); err != nil && !errors.Is(err, docker.ErrNotFound) {
 			slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
+			ok = false
 		}
 	}
+	return ok
 }
 
 // RemoveConnectorRuntime stops the install's container and drops its network
