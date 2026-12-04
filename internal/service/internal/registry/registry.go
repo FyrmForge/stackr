@@ -388,11 +388,35 @@ func parseChallenge(h string) (string, map[string]string) {
 const VersionLabelKey = "org.opencontainers.image.version"
 
 // VersionLabel reads the version label of what ref points at, "" when the
-// image has none. A ref "repo:tag@sha256:..." is read by that digest, never by
+// image has none, trimmed and cut to 64 runes. See Label for how it reads.
+func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, error) {
+	v, err := Label(ctx, ref, VersionLabelKey, user, pass, arch)
+	if err != nil {
+		return "", err
+	}
+	v = strings.TrimSpace(v)
+	if r := []rune(v); len(r) > 64 {
+		v = string(r[:64])
+	}
+	return v, nil
+}
+
+// labelTimeout bounds one whole Label read, the token round trip included.
+const labelTimeout = 30 * time.Second
+
+// configBlobMax caps the image config blob Label reads.
+const configBlobMax = 8 << 20
+
+// Label reads one label of what ref points at, "" when the image has none.
+// Only the manifest and the config blob are fetched, over HTTP, nothing is
+// pulled or run. A ref "repo:tag@sha256:..." is read by that digest, never by
 // the tag, so a tag that moved cannot give another image's label. A multi-arch index is read at its linux/arch entry.
+// The value is returned as the image holds it: the caller caps and checks it.
 // ponytail: the caller passes the arch (the panel's own); a tile pinned to
 // another node's platform reads the panel's, whose label rarely differs.
-func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, error) {
+func Label(ctx context.Context, ref, key, user, pass, arch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, labelTimeout)
+	defer cancel()
 	ref, dig, _ := strings.Cut(ref, "@")
 	host, repoPath, tag, ok := ParseRef(ref)
 	if !ok {
@@ -408,7 +432,14 @@ func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, er
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(v)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, configBlobMax+1))
+		if err != nil {
+			return err
+		}
+		if len(body) > configBlobMax {
+			return fmt.Errorf("registry %s: %s %s is too large", host, kind, id)
+		}
+		return json.Unmarshal(body, v)
 	}
 	type manifest struct {
 		Manifests []struct {
@@ -453,9 +484,5 @@ func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, er
 	if err := get("blobs", m.Config.Digest, &cfg); err != nil {
 		return "", err
 	}
-	v := strings.TrimSpace(cfg.Config.Labels[VersionLabelKey])
-	if r := []rune(v); len(r) > 64 {
-		v = string(r[:64])
-	}
-	return v, nil
+	return cfg.Config.Labels[key], nil
 }

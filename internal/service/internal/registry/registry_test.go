@@ -248,3 +248,36 @@ func TestVersionLabelByDigest(t *testing.T) {
 		t.Fatalf("label = %q, %v", v, err)
 	}
 }
+
+// Label reads any label, untrimmed, by the same route as VersionLabel.
+func TestLabel(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/app/manifests/1":
+			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfg"}}`))
+		case "/v2/app/blobs/sha256:cfg":
+			_, _ = w.Write([]byte(`{"config":{"Labels":{"x.y":" a ","org.opencontainers.image.version":" 1 "}}}`))
+		case "/v2/huge/manifests/1":
+			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:big"}}`))
+		case "/v2/huge/blobs/sha256:big":
+			_, _ = w.Write([]byte(`{"config":{"Labels":{"x.y":"` + strings.Repeat("a", configBlobMax) + `"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := HTTP
+	HTTP = srv.Client()
+	t.Cleanup(func() { HTTP = old })
+	host := strings.TrimPrefix(srv.URL, "https://")
+	ctx := context.Background()
+	if v, err := Label(ctx, host+"/app:1", "x.y", "", "", "amd64"); err != nil || v != " a " {
+		t.Fatalf("label = %q, %v", v, err)
+	}
+	if v, err := Label(ctx, host+"/app:1", "none", "", "", "amd64"); err != nil || v != "" {
+		t.Fatalf("missing label = %q, %v", v, err)
+	}
+	if _, err := Label(ctx, host+"/huge:1", "x.y", "", "", "amd64"); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("huge config: %v", err)
+	}
+}
