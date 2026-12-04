@@ -2472,6 +2472,18 @@ stkr org connectors takeover <connector> <domain> [flags]
       --org string       the org (default: the logged-in one)
 ```
 
+#### `stkr org connectors tile-ingress`
+
+Set the ingress new addresses in a managed domain use; direct clears it
+
+```
+stkr org connectors tile-ingress <connector> <domain> <name> [flags]
+```
+
+```
+      --org string   the org (default: the logged-in one)
+```
+
 #### `stkr org connectors unmanage`
 
 Stop managing a domain; stackr deletes the records it made, other records stay
@@ -3262,6 +3274,14 @@ stkr server connectors takeover <connector> <domain> [flags]
       --confirm string   the domain, typed out (-y does not skip this)
 ```
 
+#### `stkr server connectors tile-ingress`
+
+Set the ingress new addresses in a managed domain use; direct clears it
+
+```
+stkr server connectors tile-ingress <connector> <domain> <name>
+```
+
 #### `stkr server connectors unmanage`
 
 Stop managing a domain; stackr deletes the records it made, other records stay
@@ -3963,6 +3983,7 @@ stkr tile domain add [host] [flags]
       --sub string                 the subdomain in --domain (none: the domain itself)
       --through string             server, direct or proxy: whether visitors must come through the trusted proxies
       --tile string                the tile (default: the linked one)
+      --tile-ingress string        the ingress visitors come through: direct, or one the domain's connection offers (empty on set: the domain's default)
 ```
 
 #### `stkr tile domain caddy`
@@ -4090,6 +4111,7 @@ stkr tile domain set <host> [flags]
       --stack string               the stack (default: the linked one)
       --through string             server, direct or proxy: whether visitors must come through the trusted proxies
       --tile string                the tile (default: the linked one)
+      --tile-ingress string        the ingress visitors come through: direct, or one the domain's connection offers (empty on set: the domain's default)
 ```
 
 ### `stkr tile exec`

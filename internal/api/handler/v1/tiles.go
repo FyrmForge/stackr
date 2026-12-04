@@ -137,7 +137,10 @@ type (
 		ForceHTTPS *bool                `json:"force_https"`
 		RedirectTo string               `json:"redirect_to"`
 		Extras     service.DomainExtras `json:"proxy"`
-		Auto       bool                 `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
+		// TileIngress names the ingress visitors come through ("" = the
+		// domain's default, "direct" = straight to the node).
+		TileIngress string `json:"tile_ingress"`
+		Auto        bool   `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
 		// Domain and Sub name the host in a managed domain (Sub "" = the
 		// domain itself); Host is ignored when Domain is set.
 		Domain string `json:"domain,omitempty"`
@@ -202,6 +205,8 @@ func (in DomainIn) spec() service.DomainSpec {
 		RedirectTo: in.RedirectTo,
 		Extras:     in.Extras,
 		Auto:       in.Auto,
+
+		TileIngress: in.TileIngress,
 	}
 }
 
