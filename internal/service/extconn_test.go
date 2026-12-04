@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,7 @@ type xfake struct {
 	logins    []string // user:password of every read and copy, to see none leaks
 	sick      func(image string) bool
 	copyAs    map[string]string // digest asked -> digest the copy reports
+	byArch    map[string][]byte // "arch|digest" -> the manifest text on that CPU type
 }
 
 // xsetup points a connWorld at the fake registry, the fake daemon and the
@@ -81,7 +83,7 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		}
 		return d, nil
 	}
-	o.xinst.read = func(_ context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+	o.xinst.read = func(_ context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		x.logins = append(x.logins, user+":"+pass)
@@ -89,6 +91,9 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		b, ok := x.manifests[d]
 		if !ok {
 			return nil, lregistry.ErrNotFound
+		}
+		if o, ok := x.byArch[arch+"|"+d]; ok {
+			b = o
 		}
 		return extmanifest.Parse(b, builtin)
 	}
@@ -713,12 +718,12 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 	x.release("ghcr.io/acme/dns:1", dg("c"), xManifest("1.0.0", allPerms...))
 	inside, release := make(chan struct{}), make(chan struct{})
 	prev := w.orch.xinst.read
-	w.orch.xinst.read = func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+	w.orch.xinst.read = func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
 		if strings.Contains(ref, "/slow") {
 			close(inside)
 			<-release
 		}
-		return prev(ctx, ref, user, pass, builtin)
+		return prev(ctx, ref, user, pass, arch, builtin)
 	}
 	held := make(chan error, 1)
 	go func() {
@@ -831,5 +836,40 @@ func TestConnectorRefusesBuiltinLabel(t *testing.T) {
 	var inv errs.Invalid
 	if !errors.As(err, &inv) || !strings.Contains(inv.Msg, "label") {
 		t.Fatalf("plan: %v", err)
+	}
+}
+
+// A multi platform image whose manifest differs on the node's CPU type is
+// refused at install and at update; the same manifest passes.
+func TestConnectorManifestDiffersOnNodePlatform(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	other := "arm64"
+	if runtime.GOARCH == "arm64" {
+		other = "amd64"
+	}
+	w.wFake.Host.Arch = other
+	x.byArch = map[string][]byte{}
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:3", dg("c"), xManifest("3.0.0", allPerms...))
+	x.byArch[other+"|"+dg("a")] = xManifest("1.0.0", "addresses.read")
+	x.byArch[other+"|"+dg("b")] = x.manifests[dg("b")]
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.NodeID = "w1"
+	_, err := w.orch.InstallConnector(ctx, adminP(), in)
+	if err == nil || !strings.Contains(err.Error(), "manifest is different on that node's platform") {
+		t.Fatalf("install: %v", err)
+	}
+	in = installIn(nil, "ghcr.io/acme/dns:2", dg("b"))
+	in.NodeID = "w1"
+	v, err := w.orch.InstallConnector(ctx, adminP(), in)
+	must(t, err)
+	x.byArch[other+"|"+dg("c")] = xManifest("3.0.0", "addresses.read")
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:3", Digest: dg("c"), Approved: allPerms})
+	if err == nil || !strings.Contains(err.Error(), "manifest is different on that node's platform") {
+		t.Fatalf("update: %v", err)
 	}
 }

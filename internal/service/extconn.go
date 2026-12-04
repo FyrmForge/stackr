@@ -61,7 +61,7 @@ type xinstall struct {
 	// registry's answer to a HEAD.
 	resolve func(ctx context.Context, ref, user, pass string) (string, error)
 	// read is the manifest of ref (pinned by digest); nil = extmanifest.Read.
-	read func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error)
+	read func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	// wait and poll override installWait and installPoll when set.
 	wait, poll time.Duration
 }
@@ -336,21 +336,45 @@ func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass 
 		return "", "", nil, errs.Invalidf("digest", "That is not an image digest.")
 	}
 	pinned = pinRef(name, digest)
+	m, err = o.readAt(ctx, pinned, user, pass, runtime.GOARCH)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return pinned, digest, m, nil
+}
+
+// readAt reads and checks the manifest of the pinned image for one CPU type.
+func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch string) (*extmanifest.Manifest, error) {
 	read := o.xinst.read
 	if read == nil {
-		read = func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
-			return extmanifest.Read(ctx, ref, user, pass, runtime.GOARCH, builtin)
-		}
+		read = extmanifest.Read
 	}
-	m, err = read(ctx, pinned, user, pass, o.builtinKind)
+	m, err := read(ctx, pinned, user, pass, arch, o.builtinKind)
 	if err != nil {
 		var ref *extmanifest.Refusal
 		if errors.As(err, &ref) {
-			return "", "", nil, errs.Invalidf("image", "%s", ref.Msg)
+			return nil, errs.Invalidf("image", "%s", ref.Msg)
 		}
-		return "", "", nil, imageErr(err)
+		return nil, imageErr(err)
 	}
-	return pinned, digest, m, nil
+	return m, nil
+}
+
+// sameOnNode refuses an install on a node of another CPU type than the
+// controller's when a multi platform image carries a different manifest there.
+func (o *Orchestrator) sameOnNode(ctx context.Context, nodeID, pinned, user, pass string, shown *extmanifest.Manifest) error {
+	arch := o.nodeArch(ctx, nodeID)
+	if arch == "" || arch == runtime.GOARCH {
+		return nil
+	}
+	m, err := o.readAt(ctx, pinned, user, pass, arch)
+	if err != nil {
+		return err
+	}
+	if m.Raw != shown.Raw {
+		return errs.Conflictf("This image's manifest is different on that node's platform.")
+	}
+	return nil
 }
 
 func imageErr(err error) error {
@@ -740,6 +764,9 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
+	if err := o.sameOnNode(ctx, n.ID, pl.Image, in.User, in.Password, m); err != nil {
+		return ConnectorInstallView{}, err
+	}
 	actor := ""
 	if by != nil {
 		actor = by.User.ID
@@ -916,6 +943,9 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 		return ConnectorInstallView{}, errs.Conflictf("%s already runs that version.", in.Label)
 	}
 	if err := approvedCovers(m, req.Approved); err != nil {
+		return ConnectorInstallView{}, err
+	}
+	if err := o.sameOnNode(ctx, in.NodeID, pl.Image, req.User, req.Password, m); err != nil {
 		return ConnectorInstallView{}, err
 	}
 	actor := ""
