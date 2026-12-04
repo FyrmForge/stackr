@@ -63,3 +63,20 @@ test("a group of radios is held by the checked one against the one checked when 
   assert.equal(a.checked, true);
   assert.equal(b.checked, false);
 });
+
+test("a row held without a pending footer shows its undo, and refresh has nothing to list", () => {
+  g.document = { createElement: () => ({ className: "", textContent: "", append() {} }) };
+  const r = new Read();
+  const c = text({ value: "8", defaultValue: "4", dataset: { stored: "4" } });
+  const undo = { hidden: true };
+  const val = { childNodes: [], replaceChildren() {}, append() {} };
+  const parts: Record<string, unknown> = { "[data-val]": val, "[data-undo]": undo, "[data-editor]": { querySelector: () => c } };
+  const row = { querySelector: (s: string) => parts[s] ?? null };
+  r.paint(row);
+  assert.equal(undo.hidden, false);
+  c.value = "4";
+  r.paint(row);
+  assert.equal(undo.hidden, true);
+  r.querySelector = () => null;
+  r.refresh();
+});
