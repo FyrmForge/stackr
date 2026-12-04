@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -406,8 +407,50 @@ func TestConnectorAPIWarnings(t *testing.T) {
 		}
 	}
 	slices.Sort(acts)
-	if want := []string{securitylog.ConnectorWarn, securitylog.ConnectorWarn, securitylog.ConnectorWarnClear}; !slices.Equal(acts, want) {
+	if want := []string{securitylog.ConnectorWarn, securitylog.ConnectorWarnClear}; !slices.Equal(acts, want) {
 		t.Errorf("security log = %v, want %v", acts, want)
+	}
+}
+
+// callSlow is call that waits out the 10 a second allowance.
+func (r *apiRig) callSlow(in store.ConnectorInstall, method, path, body string) *httptest.ResponseRecorder {
+	for {
+		w := r.call(in, method, path, body)
+		if w.Code != http.StatusTooManyRequests {
+			return w
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
+// At most 20 open warnings per install: a new name beyond that is a 409,
+// rewording an open one and a name after a clear are fine, and the security
+// log gets one warn line a minute.
+func TestConnectorAPIWarningCap(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	ctx := context.Background()
+	in := r.install(t, "ext1", nil, "warnings.write")
+	for i := range 20 {
+		if w := r.callSlow(in, "POST", "/v1/warnings/set", fmt.Sprintf(`{"name":"w%d","message":"m"}`, i)); w.Code != 200 {
+			t.Fatalf("warning %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	w := r.callSlow(in, "POST", "/v1/warnings/set", `{"name":"w20","message":"m"}`)
+	if w.Code != http.StatusConflict || errOf(t, w) != "Too many warnings. Clear one first." {
+		t.Fatalf("the 21st: %d %s", w.Code, w.Body)
+	}
+	if w := r.callSlow(in, "POST", "/v1/warnings/set", `{"name":"w3","message":"reworded"}`); w.Code != 200 {
+		t.Errorf("rewording an open warning: %d", w.Code)
+	}
+	r.callSlow(in, "POST", "/v1/warnings/clear", `{"name":"w0"}`)
+	if w := r.callSlow(in, "POST", "/v1/warnings/set", `{"name":"w20","message":"m"}`); w.Code != 200 {
+		t.Errorf("after a clear: %d", w.Code)
+	}
+	for _, act := range []string{securitylog.ConnectorWarn, securitylog.ConnectorWarnClear} {
+		if evs, _ := securitylog.New(r.env.Store.SecurityEvents).List(ctx, store.SecurityFilter{Action: act}); len(evs) != 1 {
+			t.Errorf("%s lines = %d, want 1", act, len(evs))
+		}
 	}
 }
 
@@ -465,6 +508,19 @@ func TestConnectorAPIRefresh(t *testing.T) {
 			t.Fatal("the connection was never checked")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	// a refresh within 30 seconds of the last does nothing
+	first, _ := r.env.Store.Connectors.Get(ctx, "c1")
+	time.Sleep(50 * time.Millisecond)
+	if w := r.call(in, "POST", "/v1/refresh", ""); w.Code != 200 {
+		t.Fatalf("second refresh: %d", w.Code)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if again, _ := r.env.Store.Connectors.Get(ctx, "c1"); !again.CheckedAt.Equal(*first.CheckedAt) {
+		t.Error("a second refresh within 30 seconds ran")
+	}
+	if evs, _ := securitylog.New(r.env.Store.SecurityEvents).List(ctx, store.SecurityFilter{Action: securitylog.ConnectorRefresh}); len(evs) != 1 {
+		t.Errorf("refresh log lines = %d, want 1", len(evs))
 	}
 	// an install whose kind is not registered: nothing to do, still ok
 	other := r.install(t, "ext2", nil)

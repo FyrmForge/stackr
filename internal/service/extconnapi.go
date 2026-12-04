@@ -34,14 +34,16 @@ const (
 )
 
 const (
-	connAPIRate      = 10      // calls a second, per install
-	connAPIBody      = 1 << 20 // bytes of a request body
-	connAPIFails     = 10      // bad tokens from one source before it is locked out
-	connAPIFailSpan  = time.Minute
-	connAPILockout   = time.Minute
-	connAPILogEvery  = time.Minute // the same refusal is written to the security log this often
-	connAPIRefresh   = time.Minute
-	connAPIMaxSource = 4096 // sources remembered before the idle ones are dropped
+	connAPIRate       = 10      // calls a second, per install
+	connAPIBody       = 1 << 20 // bytes of a request body
+	connAPIFails      = 10      // bad tokens from one source before it is locked out
+	connAPIFailSpan   = time.Minute
+	connAPILockout    = time.Minute
+	connAPILogEvery   = time.Minute // the same refusal is written to the security log this often
+	connAPIRefresh    = time.Minute
+	connAPIWarnings   = 20               // open warnings per install
+	connAPIRefreshGap = 30 * time.Second // a refresh asked sooner than this after the last does nothing
+	connAPIMaxSource  = 4096             // sources remembered before the idle ones are dropped
 )
 
 type connNodeKey struct{}
@@ -79,7 +81,7 @@ func connectorNetworkFrom(ctx context.Context) (string, bool) {
 // mounted anywhere by itself.
 func (o *Orchestrator) ConnectorAPI() http.Handler {
 	o.extapiOnce.Do(func() {
-		o.extapi = &connAPI{o: o, buckets: map[string]*bucket{}, fails: map[string]*failures{}, logged: map[string]time.Time{}}
+		o.extapi = &connAPI{o: o, buckets: map[string]*bucket{}, fails: map[string]*failures{}, logged: map[string]time.Time{}, refreshed: map[string]time.Time{}, refreshing: map[string]bool{}}
 	})
 	return o.extapi
 }
@@ -105,6 +107,11 @@ type connAPI struct {
 	buckets map[string]*bucket
 	fails   map[string]*failures
 	logged  map[string]time.Time
+	// refreshed is when an install's refresh last started, refreshing the
+	// installs whose refresh is running.
+	refreshed  map[string]time.Time
+	refreshing map[string]bool
+	warnMu     sync.Mutex // the count of open warnings and the write under it
 }
 
 type connCall struct {
@@ -271,7 +278,13 @@ func (a *connAPI) refused(ctx context.Context, installID, src, why string) {
 // refusedOnce is refused, but the same refusal of one install only every
 // span: a connector that loops would flood the log.
 func (a *connAPI) refusedOnce(ctx context.Context, installID, src, why string, span time.Duration) {
-	key := installID + "|" + why
+	a.auditOnce(ctx, securitylog.ConnectorRefused, installID, src, why, why, span)
+}
+
+// auditOnce writes a log line unless one of the same action and reason of
+// this install was written within span.
+func (a *connAPI) auditOnce(ctx context.Context, action, installID, src, detail, reason string, span time.Duration) {
+	key := action + "|" + installID + "|" + reason
 	a.mu.Lock()
 	last, seen := a.logged[key]
 	if seen && time.Since(last) < span {
@@ -283,7 +296,7 @@ func (a *connAPI) refusedOnce(ctx context.Context, installID, src, why string, s
 	}
 	a.logged[key] = time.Now()
 	a.mu.Unlock()
-	a.audit(ctx, securitylog.ConnectorRefused, installID, src, why)
+	a.audit(ctx, action, installID, src, detail)
 }
 
 func (a *connAPI) audit(ctx context.Context, action, installID, src, detail string) {
@@ -567,9 +580,32 @@ func (a *connAPI) warnSet(w http.ResponseWriter, r *http.Request, in store.Conne
 		apiFail(w, err)
 		return
 	}
-	a.o.openProblem(r.Context(), warnKey(in.ID, b.Name), SevWarning, cmpLabel(in)+": "+b.Message)
-	a.audit(r.Context(), securitylog.ConnectorWarn, in.ID, remoteHost(r), b.Name)
+	a.warnMu.Lock()
+	defer a.warnMu.Unlock()
+	ctx, key := r.Context(), warnKey(in.ID, b.Name)
+	if !a.o.hasProblem(ctx, key) && a.openWarnings(ctx, in.ID) >= connAPIWarnings {
+		apiErr(w, http.StatusConflict, "Too many warnings. Clear one first.")
+		return
+	}
+	a.o.openProblem(ctx, key, SevWarning, cmpLabel(in)+": "+b.Message)
+	a.auditOnce(ctx, securitylog.ConnectorWarn, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
 	apiOK(w)
+}
+
+// openWarnings counts the warnings the connector set, not stackr's own
+// (.run and .manifest).
+func (a *connAPI) openWarnings(ctx context.Context, installID string) int {
+	rows, err := a.o.store.Settings.ListPrefix(ctx, problemKey(warnKey(installID, "")))
+	if err != nil {
+		return connAPIWarnings
+	}
+	n := 0
+	for k := range rows {
+		if !strings.HasSuffix(k, ".run") && !strings.HasSuffix(k, ".manifest") {
+			n++
+		}
+	}
+	return n
 }
 
 func (a *connAPI) warnClear(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
@@ -583,7 +619,7 @@ func (a *connAPI) warnClear(w http.ResponseWriter, r *http.Request, in store.Con
 		return
 	}
 	a.o.clearProblem(r.Context(), warnKey(in.ID, b.Name))
-	a.audit(r.Context(), securitylog.ConnectorWarnClear, in.ID, remoteHost(r), b.Name)
+	a.auditOnce(r.Context(), securitylog.ConnectorWarnClear, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
 	apiOK(w)
 }
 
@@ -598,18 +634,37 @@ func cmpLabel(in store.ConnectorInstall) string {
 // answers at once; the checks run on.
 func (a *connAPI) refresh(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
 	ctx, o := r.Context(), a.o
-	a.audit(ctx, securitylog.ConnectorRefresh, in.ID, remoteHost(r), "")
+	a.auditOnce(ctx, securitylog.ConnectorRefresh, in.ID, remoteHost(r), "", "", connAPILogEvery)
+	a.mu.Lock()
+	if a.refreshing[in.ID] || time.Since(a.refreshed[in.ID]) < connAPIRefreshGap {
+		a.mu.Unlock()
+		apiOK(w)
+		return
+	}
+	if len(a.refreshed) > connAPIMaxSource {
+		clear(a.refreshed)
+	}
+	a.refreshing[in.ID], a.refreshed[in.ID] = true, time.Now()
+	a.mu.Unlock()
+	done := func() {
+		a.mu.Lock()
+		delete(a.refreshing, in.ID)
+		a.mu.Unlock()
+	}
 	kind := "x-" + in.ID
 	if _, err := o.kind(kind); err != nil { // not registered (yet): nothing to ask
+		done()
 		apiOK(w)
 		return
 	}
 	cs, err := o.store.Connectors.ListAll(ctx)
 	if err != nil {
+		done()
 		apiFail(w, err)
 		return
 	}
 	o.detach(ctx, func(ctx context.Context) {
+		defer done()
 		ctx, cancel := context.WithTimeout(ctx, connAPIRefresh)
 		defer cancel()
 		for _, c := range cs {
