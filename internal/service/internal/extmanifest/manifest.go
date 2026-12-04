@@ -149,8 +149,15 @@ var (
 	notFound  = regexp.MustCompile(`line (\d+): field (\S+) not found`)
 )
 
-// Parse checks manifest text. builtin says whether a name belongs to a kind
-// that is part of stackr, which a connector may not take.
+// NormalLabel is a label as compared with the labels of built in kinds: lower
+// case, trimmed, runs of spaces made one.
+func NormalLabel(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// Parse checks manifest text. builtin says whether a name, or a label made by
+// NormalLabel, belongs to a kind that is part of stackr, which a connector may
+// not take.
 func Parse(data []byte, builtin func(name string) bool) (*Manifest, error) {
 	if len(data) > MaxSize {
 		return nil, refuse("manifest", "the manifest is larger than %d KB", MaxSize>>10)
@@ -269,6 +276,9 @@ func check(m *Manifest, builtin func(string) bool) error {
 	}
 	if err := text("label", m.Label, 40, true); err != nil {
 		return err
+	}
+	if builtin != nil && builtin(NormalLabel(m.Label)) {
+		return refuse("label", "%s is the label of a kind built into stackr, pick another", show(m.Label))
 	}
 	if err := text("hint", m.Hint, 200, false); err != nil {
 		return err

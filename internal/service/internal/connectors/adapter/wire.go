@@ -36,7 +36,6 @@ const (
 	maxZones     = 10000
 	maxRecords   = 20000
 	maxFacts     = 100
-	maxRanges    = 1000
 	maxText      = 500
 	maxData      = 8192
 )
@@ -161,10 +160,32 @@ func init() {
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_*@.-]{0,253}$`)
 
-func checkRecord(r record) error {
+// relativeName is name as a name inside zone: "@", "" or valid labels, or an
+// absolute name ending in "."+zone made relative. Empty labels, a trailing
+// dot, labels over 63 characters and "*" anywhere but as the whole first
+// label are refused. zone "" accepts relative names only.
+func relativeName(name, zone string) (string, bool) {
+	if zone != "" && len(name) > len(zone)+1 && strings.EqualFold(name[len(name)-len(zone)-1:], "."+zone) {
+		name = name[:len(name)-len(zone)-1]
+	}
+	if name == "" || name == "@" {
+		return name, true
+	}
+	for i, l := range strings.Split(name, ".") {
+		if l == "" || len(l) > 63 || (strings.Contains(l, "*") && (l != "*" || i != 0)) || strings.Trim(l, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-*") != "" {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+func checkRecord(r *record, zone string) error {
+	rel, ok := relativeName(r.Name, zone)
+	if !ok || len(r.Name) > 253 {
+		return fmt.Errorf("record name %q is not a name inside the zone", short(r.Name))
+	}
+	r.Name = rel
 	switch {
-	case !nameRe.MatchString(r.Name):
-		return fmt.Errorf("record name %q is not a DNS name", short(r.Name))
 	case !recordTypes[r.Type]:
 		return fmt.Errorf("record type %q is not one stackr knows", short(r.Type))
 	case r.TTL < 0 || r.TTL > 1<<31:
@@ -225,6 +246,9 @@ func fromLibdns(r libdns.Record) record {
 // decode is data as one JSON value of type T: unknown fields, trailing
 // data and an empty answer (when empty is not allowed) are faults.
 func decode(data []byte, out any) error {
+	if t := bytes.TrimSpace(data); len(t) == 0 || t[0] != '{' { // null would decode into anything
+		return errors.New("the answer is not a JSON object")
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
@@ -236,14 +260,20 @@ func decode(data []byte, out any) error {
 	return nil
 }
 
-// clean is s as one short line of text, "" when s is too long.
+// clean is s as one short line of text, "" when s is too long. Control
+// characters become spaces; format characters (bidi overrides, zero width
+// joiners) and line and paragraph separators are dropped.
+
 func clean(s string) string {
 	if len(s) > maxText {
 		return ""
 	}
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case unicode.IsControl(r):
 			return ' '
+		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			return -1
 		}
 		return r
 	}, strings.TrimSpace(s))

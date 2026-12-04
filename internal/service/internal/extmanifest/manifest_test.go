@@ -2,7 +2,10 @@ package extmanifest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,7 +108,12 @@ func TestPermissionList(t *testing.T) {
 
 func TestReadFromRegistry(t *testing.T) {
 	label := fixture(t)
-	dig := "sha256:" + strings.Repeat("a", 64)
+	sum := func(b []byte) string { h := sha256.Sum256(b); return "sha256:" + hex.EncodeToString(h[:]) }
+	cfgConn, _ := yamlJSON(label)
+	cfgPlain := []byte(`{"config":{"Labels":{}}}`)
+	manConn := []byte(`{"config":{"digest":"` + sum(cfgConn) + `"}}`)
+	manPlain := []byte(`{"config":{"digest":"` + sum(cfgPlain) + `"}}`)
+	dig, digPlain := sum(manConn), sum(manPlain)
 	var gotAuth bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -113,14 +121,13 @@ func TestReadFromRegistry(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v2/conn/manifests/" + dig:
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfg"}}`))
-		case "/v2/conn/blobs/sha256:cfg":
-			b, _ := yamlJSON(label)
-			_, _ = w.Write(b)
-		case "/v2/plain/manifests/" + dig:
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:none"}}`))
-		case "/v2/plain/blobs/sha256:none":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{}}}`))
+			_, _ = w.Write(manConn)
+		case "/v2/conn/blobs/" + sum(cfgConn):
+			_, _ = w.Write(cfgConn)
+		case "/v2/plain/manifests/" + digPlain:
+			_, _ = w.Write(manPlain)
+		case "/v2/plain/blobs/" + sum(cfgPlain):
+			_, _ = w.Write(cfgPlain)
 		default:
 			http.NotFound(w, r)
 		}
@@ -138,7 +145,7 @@ func TestReadFromRegistry(t *testing.T) {
 	if _, err := Read(ctx, host+"/conn:1", "", "", "amd64", builtin); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("no digest: %v", err)
 	}
-	if _, err := Read(ctx, host+"/plain:1@"+dig, "", "", "amd64", builtin); err == nil || !strings.Contains(err.Error(), LabelKey) {
+	if _, err := Read(ctx, host+"/plain:1@"+digPlain, "", "", "amd64", builtin); err == nil || !strings.Contains(err.Error(), LabelKey) {
 		t.Fatalf("no label: %v", err)
 	}
 	if _, err := Read(ctx, host+"/gone:1@"+dig, "u", "secretpass", "amd64", builtin); err == nil || strings.Contains(err.Error(), "secretpass") {
@@ -150,4 +157,26 @@ func TestReadFromRegistry(t *testing.T) {
 func yamlJSON(label string) ([]byte, error) {
 	q, err := json.Marshal(label)
 	return []byte(`{"config":{"Labels":{"` + LabelKey + `":` + string(q) + `}}}`), err
+}
+
+// A bidi override or another format character in manifest text is refused.
+func TestManifestTextRefusesFormatCharacters(t *testing.T) {
+	for _, bad := range []string{"\u202e", "\u200b", "\u2028", "\u2029"} {
+		src := strings.Replace(fixture(t), "label: Example DNS", "label: Example"+bad+"DNS", 1)
+		if _, err := Parse([]byte(src), builtin); err == nil {
+			t.Errorf("%q passed", bad)
+		}
+	}
+}
+
+// A label of a built in kind is refused, however it is cased or spaced.
+func TestManifestRefusesBuiltinLabel(t *testing.T) {
+	for _, l := range []string{"GitHub", "  github ", "GITHUB"} {
+		src := strings.Replace(fixture(t), "label: Example DNS", "label: \""+l+"\"", 1)
+		_, err := Parse([]byte(src), builtin)
+		var r *Refusal
+		if !errors.As(err, &r) || r.Key != "label" {
+			t.Errorf("%q: %v", l, err)
+		}
+	}
 }

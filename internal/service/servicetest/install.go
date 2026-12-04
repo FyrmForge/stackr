@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/service/internal/connectors/example"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -31,7 +31,11 @@ type InstallSpec struct {
 func (e *Env) Install(t *testing.T, s InstallSpec) string {
 	t.Helper()
 	ctx := context.Background()
-	m := string(example.Manifest)
+	m := string(service.ExampleConnectorManifest())
+	if s.Org != nil {
+		i, j := strings.Index(m, "jobs:\n"), strings.Index(m, "permissions:\n")
+		m = m[:i] + "jobs:\n  - panel_ui\n" + m[j:]
+	}
 	if s.Label != "" {
 		m = strings.Replace(m, "label: Example DNS", "label: "+s.Label, 1)
 	}

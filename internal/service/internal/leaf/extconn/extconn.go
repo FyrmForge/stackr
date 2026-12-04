@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +29,9 @@ const (
 	MaxValue   = 1 << 20  // bytes in one value
 	MaxInstall = 10 << 20 // bytes in one install's box
 	MaxKey     = 256      // characters in a key
+	// MaxKeys keeps the key list answer (at worst 6 bytes of JSON a character)
+	// under the worker forward's answer cap.
+	MaxKeys = 5000
 )
 
 type Leaf struct {
@@ -140,6 +144,11 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	return cur, l.installs.Update(ctx, cur)
 }
 
+// SetSubnet writes the install's subnet and nothing else.
+func (l *Leaf) SetSubnet(ctx context.Context, id, subnet string) error {
+	return l.installs.SetSubnet(ctx, id, subnet)
+}
+
 // Delete removes the install; its grants and storage box go with it.
 func (l *Leaf) Delete(ctx context.Context, id string) error {
 	return l.installs.Delete(ctx, id)
@@ -200,14 +209,14 @@ func (l *Leaf) KVPut(ctx context.Context, id, key string, value []byte) error {
 	if len(value) > MaxValue {
 		return errs.TooLarge{Msg: "A value is at most 1 MB."}
 	}
-	used, err := l.kv.Used(ctx, id, key)
-	if err != nil {
-		return err
+	err := l.kv.PutWithin(ctx, id, key, value, MaxInstall, MaxKeys)
+	switch {
+	case errors.Is(err, store.ErrBoxFull):
+		return errs.TooLarge{Msg: "The storage box is full (10 MB, keys count too)."}
+	case errors.Is(err, store.ErrTooManyKeys):
+		return errs.TooLarge{Msg: "The storage box has too many keys (5000)."}
 	}
-	if used+len(value) > MaxInstall {
-		return errs.TooLarge{Msg: "The storage box is full (10 MB)."}
-	}
-	return l.kv.Put(ctx, id, key, value)
+	return err
 }
 
 func (l *Leaf) KVDelete(ctx context.Context, id, key string) error {

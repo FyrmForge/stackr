@@ -52,10 +52,19 @@ func levels(t *testing.T, f func(t *testing.T, r *rig)) {
 					return s.As(t, root, method, path, form)
 				}
 			}
-			r.x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read", "nodes.read"))
+			r.x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), r.mf("1.0.0", "addresses.read", "nodes.read"))
 			f(t, r)
 		})
 	}
+}
+
+// mf is the manifest of the example connector: with the dns job at server
+// level, without it at org level, where that job is refused.
+func (r *rig) mf(version string, perms ...string) []byte {
+	if r.srv {
+		return servicetest.Manifest(version, perms...)
+	}
+	return servicetest.OrgManifest(version, perms...)
 }
 
 var hiddenRe = regexp.MustCompile(`<input type="hidden" name="(\w+)" value="([^"]*)">`)
@@ -145,7 +154,7 @@ func TestInstallPickerAndStepOne(t *testing.T) {
 func TestInstallReview(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		body, form := r.review(t)
-		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Manages DNS records",
+		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Draws its own setup steps in the panel",
 			"What it may do", "Can see the addresses and domains it serves", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
 			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not block other hosts yet.",
 			"What will run", "ghcr.io/acme/dns", "sha256:aaaaaa…aaaa", "64 MB", ">0.25<",
@@ -153,6 +162,7 @@ func TestInstallReview(t *testing.T) {
 			`type="radio" name="node"`, `name="memory"`, `name="cpu"`,
 			">Back</button>", ">Cancel</button>", ">Install</button>", "Installing. This can take a minute.", "group-[.htmx-request]:hidden")
 		if r.srv {
+			need(t, body, "Manages DNS records")
 			need(t, body, "It will see the provider logins of every org it is shared with.")
 		} else {
 			lack(t, body, "provider logins")
@@ -174,7 +184,7 @@ func TestInstallReview(t *testing.T) {
 // password.
 func TestInstallRefusals(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
-		r.x.Release("ghcr.io/acme/bad:1", servicetest.Digest("b"), servicetest.Manifest("1.0.0", "secrets.read"))
+		r.x.Release("ghcr.io/acme/bad:1", servicetest.Digest("b"), r.mf("1.0.0", "secrets.read"))
 		r.x.Private("ghcr.io/acme/private:1")
 		for _, c := range []struct{ image, want string }{
 			{"no spaces allowed", "Give the image name"},
@@ -229,7 +239,7 @@ func TestInstallPasswordNeverShown(t *testing.T) {
 // A manifest's text is untrusted: it is escaped wherever it shows.
 func TestInstallHostileManifestEscaped(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
-		m := string(servicetest.Manifest("1.0.0", "addresses.read"))
+		m := string(r.mf("1.0.0", "addresses.read"))
 		m = strings.Replace(m, "label: Example DNS", `label: "<script>alert(1)</script>"`, 1)
 		m = strings.Replace(m, "hint: Manages zones held in a small in memory provider.", `hint: "<img src=x onerror=alert(2)>"`, 1)
 		m = strings.Replace(m, "Because of addresses.read.", `'"><svg onload=alert(3)>'`, 1)
@@ -267,7 +277,9 @@ func TestInstallRun(t *testing.T) {
 		if !slices.Equal(got, form["approved"]) {
 			t.Errorf("grants %v, shown %v", got, form["approved"])
 		}
-		need(t, r.do("GET", r.base+"/new?pick=1", nil).Body.String(), "/new/x-"+rows[0].ID)
+		if r.srv { // an org's connector has no dns job, so the picker has no connection to offer for it
+			need(t, r.do("GET", r.base+"/new?pick=1", nil).Body.String(), "/new/x-"+rows[0].ID)
+		}
 	})
 }
 
@@ -276,7 +288,7 @@ func TestInstallRun(t *testing.T) {
 func TestInstallSurvivesACutRequest(t *testing.T) {
 	s := webtest.New(t)
 	x := s.Connectors(t)
-	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read"))
+	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.OrgManifest("1.0.0", "addresses.read"))
 	rec := s.Do(t, "POST", orgBase+"/install", url.Values{"image": {"ghcr.io/acme/dns:1"}})
 	form := shown(rec.Body.String())
 	ctx, cancel := context.WithCancel(context.Background())
@@ -296,7 +308,7 @@ func TestInstallSurvivesACutRequest(t *testing.T) {
 // refusal on the review: a permission left out, an extra one, another digest.
 func TestInstallTamperedPost(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
-		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), servicetest.Manifest("2.0.0", "addresses.read", "nodes.read"))
+		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), r.mf("2.0.0", "addresses.read", "nodes.read"))
 		_, form := r.review(t)
 
 		less := cloneForm(form)
@@ -348,7 +360,7 @@ func TestInstallBadLimits(t *testing.T) {
 func TestUpdateThroughTheDialog(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		id := r.installed(t)
-		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), servicetest.Manifest("1.1.0", "addresses.read", "nodes.read", "warnings.write"))
+		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), r.mf("1.1.0", "addresses.read", "nodes.read", "warnings.write"))
 		up := r.base + "/installs/" + id + "/update"
 
 		b := r.do("GET", up, nil).Body.String()
@@ -405,7 +417,7 @@ func TestUpdateNothingNewAndRollback(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		id := r.installed(t)
 		up := r.base + "/installs/" + id + "/update"
-		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), servicetest.Manifest("1.0.1", "addresses.read"))
+		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), r.mf("1.0.1", "addresses.read"))
 		b := r.do("POST", up, url.Values{"image": {"ghcr.io/acme/dns:2"}}).Body.String()
 		need(t, b, "Update to 1.0.1", "No longer asked:", "nodes.read", ">Update</button>")
 		lack(t, b, "It asks for more", "Approve and update")
@@ -426,7 +438,7 @@ func TestUpdateNothingNewAndRollback(t *testing.T) {
 func TestUpdateWrongImage(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		id := r.installed(t)
-		m := strings.Replace(string(servicetest.Manifest("1.0.0", "addresses.read")), "name: example-dns", "name: other-dns", 1)
+		m := strings.Replace(string(r.mf("1.0.0", "addresses.read")), "name: example-dns", "name: other-dns", 1)
 		r.x.Release("ghcr.io/acme/other:1", servicetest.Digest("d"), []byte(m))
 		rec := r.do("POST", r.base+"/installs/"+id+"/update", url.Values{"image": {"ghcr.io/acme/other:1"}})
 		need(t, rec.Body.String(), "That image is", "Step 1 of 3: Image")
@@ -485,7 +497,7 @@ func TestInstallAccess(t *testing.T) {
 func TestUpdateOfAnotherLevelIsNotFound(t *testing.T) {
 	s := webtest.New(t)
 	x := s.Connectors(t)
-	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read"))
+	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.OrgManifest("1.0.0", "addresses.read"))
 	root := s.Session(t, s.User(t, "root@x.test", true))
 	as := func(sess string) func(method, path string, f url.Values) *httptest.ResponseRecorder {
 		return func(method, path string, f url.Values) *httptest.ResponseRecorder {
@@ -539,5 +551,18 @@ func TestUpdateOfAnotherLevelIsNotFound(t *testing.T) {
 		if rec := c.do("POST", c.path+"/apply", url.Values{"image": {"x"}}); rec.Code != http.StatusNotFound {
 			t.Errorf("%s apply = %d, want 404", c.name, rec.Code)
 		}
+	}
+}
+
+// An org level install of an image with the dns job is refused in words under
+// the image field.
+func TestInstallOrgRefusesDNSJob(t *testing.T) {
+	s := webtest.New(t)
+	x := s.Connectors(t)
+	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read"))
+	rec := s.Do(t, "POST", orgBase+"/install", url.Values{"image": {"ghcr.io/acme/dns:1"}})
+	need(t, rec.Body.String(), "Only the server admin can install a connector that manages DNS for now.", `name="image"`)
+	if rec.Code == http.StatusOK {
+		t.Errorf("plan = %d, want a refusal", rec.Code)
 	}
 }

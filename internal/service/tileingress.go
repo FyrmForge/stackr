@@ -278,6 +278,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 // ingressUse is a non direct ingress in use and the addresses that use it.
 type ingressUse struct {
 	ConnectorID, Connector, Ingress string
+	Kind                            string
 	Hosts                           []string
 	ti                              connectors.TileIngress
 	ranges                          []netip.Prefix // filled by ingressRanges
@@ -332,7 +333,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		}
 		i := slices.IndexFunc(out, func(u ingressUse) bool { return u.ConnectorID == pk.conn.ID && u.Ingress == pk.Name })
 		if i < 0 {
-			out = append(out, ingressUse{ConnectorID: pk.conn.ID, Connector: pk.conn.Name, Ingress: pk.Name, ti: pk.ti})
+			out = append(out, ingressUse{ConnectorID: pk.conn.ID, Connector: pk.conn.Name, Ingress: pk.Name, Kind: pk.conn.Kind, ti: pk.ti})
 			i = len(out) - 1
 		}
 		out[i].Hosts = append(out[i].Hosts, d.Host)

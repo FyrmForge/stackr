@@ -52,17 +52,39 @@ const (
 
 var digestOnly = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// xinstall is the state of the install verbs: one at a time, and the seams a
+// xinstall is the state of the install verbs: one at a time per level, and the seams a
 // test swaps for the outside registry.
 type xinstall struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	levels map[string]*sync.Mutex // the install lock of each org id, "" = the server
 	// resolve is the digest ref (no digest in it) points at; nil = the
 	// registry's answer to a HEAD.
 	resolve func(ctx context.Context, ref, user, pass string) (string, error)
 	// read is the manifest of ref (pinned by digest); nil = extmanifest.Read.
-	read func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error)
+	read func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	// wait and poll override installWait and installPoll when set.
 	wait, poll time.Duration
+}
+
+// lock takes the install lock of one level (an org, or the server when org is
+// nil) and returns its unlock: one slow registry holds up that level only.
+func (x *xinstall) lock(org *string) func() {
+	key := ""
+	if org != nil {
+		key = *org
+	}
+	x.mu.Lock()
+	if x.levels == nil {
+		x.levels = map[string]*sync.Mutex{}
+	}
+	l := x.levels[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		x.levels[key] = l
+	}
+	x.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // What a screen shows about an install, in plain words.
@@ -253,9 +275,23 @@ func (o *Orchestrator) installAuth(ctx context.Context, by *Principal, org *stri
 	return in, o.connAuth(by, in.OrgID)
 }
 
+// orgDNSRefusal is what an org level install is told when its manifest has the
+// dns job (tile_ingress needs dns, so it is covered). A connector's claim to
+// hold a zone is taken as proof, and a managed zone changes how every org's
+// hosts under it are treated. Proof of control (a TXT record the connector
+// must be able to publish in the zone) would lift this rule.
+const orgDNSRefusal = "Only the server admin can install a connector that manages DNS for now."
+
+func orgMayNotRun(org *string, m *extmanifest.Manifest) error {
+	if org != nil && slices.Contains(m.Jobs, "dns") {
+		return errs.Refusedf("%s", orgDNSRefusal)
+	}
+	return nil
+}
+
 func (o *Orchestrator) builtinKind(name string) bool {
 	for _, e := range o.kinds.Entries() {
-		if e.Owner.Scope == connectors.Builtin && e.Kind.Name() == name {
+		if e.Owner.Scope == connectors.Builtin && (e.Kind.Name() == name || extmanifest.NormalLabel(e.Kind.Label()) == name) {
 			return true
 		}
 	}
@@ -300,21 +336,45 @@ func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass 
 		return "", "", nil, errs.Invalidf("digest", "That is not an image digest.")
 	}
 	pinned = pinRef(name, digest)
+	m, err = o.readAt(ctx, pinned, user, pass, runtime.GOARCH)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return pinned, digest, m, nil
+}
+
+// readAt reads and checks the manifest of the pinned image for one CPU type.
+func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch string) (*extmanifest.Manifest, error) {
 	read := o.xinst.read
 	if read == nil {
-		read = func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
-			return extmanifest.Read(ctx, ref, user, pass, runtime.GOARCH, builtin)
-		}
+		read = extmanifest.Read
 	}
-	m, err = read(ctx, pinned, user, pass, o.builtinKind)
+	m, err := read(ctx, pinned, user, pass, arch, o.builtinKind)
 	if err != nil {
 		var ref *extmanifest.Refusal
 		if errors.As(err, &ref) {
-			return "", "", nil, errs.Invalidf("image", "%s", ref.Msg)
+			return nil, errs.Invalidf("image", "%s", ref.Msg)
 		}
-		return "", "", nil, imageErr(err)
+		return nil, imageErr(err)
 	}
-	return pinned, digest, m, nil
+	return m, nil
+}
+
+// sameOnNode refuses an install on a node of another CPU type than the
+// controller's when a multi platform image carries a different manifest there.
+func (o *Orchestrator) sameOnNode(ctx context.Context, nodeID, pinned, user, pass string, shown *extmanifest.Manifest) error {
+	arch := o.nodeArch(ctx, nodeID)
+	if arch == "" || arch == runtime.GOARCH {
+		return nil
+	}
+	m, err := o.readAt(ctx, pinned, user, pass, arch)
+	if err != nil {
+		return err
+	}
+	if m.Raw != shown.Raw {
+		return errs.Conflictf("This image's manifest is different on that node's platform.")
+	}
+	return nil
 }
 
 func imageErr(err error) error {
@@ -441,6 +501,9 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, image, reviewed,
 	if err != nil {
 		return ConnectorPlan{}, nil, err
 	}
+	if err := orgMayNotRun(org, m); err != nil {
+		return ConnectorPlan{}, nil, err
+	}
 	perms := permissionsOf(m)
 	if org != nil {
 		for _, p := range perms {
@@ -509,10 +572,10 @@ func grantsOf(id string, m *extmanifest.Manifest) []store.ConnectorGrant {
 
 // importInstall copies the image at pinned into the cluster registry, keeping
 // its digest. An org's install lands under the org's name; a server level one
-// under the system name (regfront.SystemOrg), which has no org row. The login
+// under regfront.ConnectorsOrg, which has no org row and no org may pull or run. The login
 // is used for this copy only.
 func (o *Orchestrator) importInstall(ctx context.Context, org *string, pinned, user, pass, by string) (localRef, digest string, err error) {
-	req := registry.ImportRequest{OrgSlug: regfront.SystemOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
+	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
 	if org != nil {
 		og, err := o.store.Orgs.Get(ctx, *org)
 		if err != nil {
@@ -637,6 +700,9 @@ func (o *Orchestrator) registerInstalledKinds(ctx context.Context) {
 	for _, in := range rows {
 		key := "alert.xconn." + in.ID + ".manifest"
 		m, err := extmanifest.Parse([]byte(in.Manifest), o.builtinKind)
+		if err == nil {
+			err = orgMayNotRun(in.OrgID, m)
+		}
 		if err != nil {
 			slog.Warn("connectors: stored manifest refused", "install", in.ID, "name", in.Name, "err", err)
 			o.openProblem(ctx, key, SevWarning, fmt.Sprintf("%s has a manifest this stackr no longer accepts: %v Update it to a newer version.", in.Label, err))
@@ -686,8 +752,7 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	if in.Digest == "" {
 		return ConnectorInstallView{}, errs.Invalidf("digest", "Send the digest of the plan you reviewed.")
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(in.OrgID)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	pl, m, err := o.planOf(ctx, in.OrgID, in.Image, in.Digest, in.User, in.Password)
@@ -703,6 +768,9 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	}
 	n, err := o.nodeFor(ctx, in.OrgID, in.NodeID, cpu, mem)
 	if err != nil {
+		return ConnectorInstallView{}, err
+	}
+	if err := o.sameOnNode(ctx, n.ID, pl.Image, in.User, in.Password, m); err != nil {
 		return ConnectorInstallView{}, err
 	}
 	actor := ""
@@ -864,8 +932,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if req.Digest == "" {
 		return ConnectorInstallView{}, errs.Invalidf("digest", "Send the digest of the plan you reviewed.")
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
@@ -882,6 +949,9 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 		return ConnectorInstallView{}, errs.Conflictf("%s already runs that version.", in.Label)
 	}
 	if err := approvedCovers(m, req.Approved); err != nil {
+		return ConnectorInstallView{}, err
+	}
+	if err := o.sameOnNode(ctx, in.NodeID, pl.Image, req.User, req.Password, m); err != nil {
 		return ConnectorInstallView{}, err
 	}
 	actor := ""
@@ -939,11 +1009,13 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if _, err := o.extconn.Update(ctx, row); err != nil {
 		return back("saving the new version", err)
 	}
-	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
-		return back("saving its permissions", err)
-	}
+	// the token first: the old container's calls fail from here, so it never
+	// holds the new permissions
 	if _, err := o.extconn.NewToken(ctx, id); err != nil {
 		return back("replacing its token", err)
+	}
+	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
+		return back("saving its permissions", err)
 	}
 	o.RemoveConnectorKind(connectorKindPrefix + id)
 	cur, err := o.extconn.Get(ctx, id)
@@ -978,19 +1050,29 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 	if err != nil {
 		return err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
+	// The kind goes first, then the connections are counted: a connection
+	// saved after the count finds its kind gone (AddConnector) and undoes itself.
+	entry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
+	o.RemoveConnectorKind(connectorKindPrefix + id)
+	putBack := func() {
+		if hadKind {
+			_ = o.AddConnectorKind(entry.Kind, entry.Owner)
+		}
+	}
 	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
 	if err != nil {
+		putBack()
 		return err
 	}
 	if n > 0 {
+		putBack()
 		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
 	if err := o.RemoveConnectorRuntime(ctx, id, in.NodeID); err != nil {
+		putBack()
 		return stepFail(in.Label, "stopping it", err)
 	}
-	o.RemoveConnectorKind(connectorKindPrefix + id)
 	if err := o.extconn.Delete(ctx, id); err != nil {
 		return err
 	}
@@ -1009,8 +1091,7 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 	if err := checkInstallLimits(memMB, cpu); err != nil {
 		return ConnectorInstallView{}, err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
@@ -1045,8 +1126,7 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {

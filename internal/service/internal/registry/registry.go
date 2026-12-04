@@ -5,7 +5,9 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,11 +50,33 @@ func Allowing(ctx context.Context, host string) context.Context {
 
 var errNotPublic = errors.New("registry: host is not a public address")
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
+	siteLocal = netip.MustParsePrefix("fec0::/10") // deprecated, still routed on some networks
+)
 
 func publicIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a) && !siteLocal.Contains(a)
+}
+
+// checkRedirect follows a redirect to an https address only (the one
+// exception: a plain http registry that stays on its own host), and never
+// carries the login to another host. The blob of an image often sits on a
+// CDN host, so another host over https is fine without it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("registry: too many redirects")
+	}
+	prev := via[len(via)-1].URL
+	same := strings.EqualFold(prev.Host, req.URL.Host)
+	if req.URL.Scheme != "https" && !(same && req.URL.Scheme == prev.Scheme) {
+		return errors.New("registry: redirected to a plain http address")
+	}
+	if !same {
+		req.Header.Del("Authorization")
+	}
+	return nil
 }
 
 func newClient() *http.Client {
@@ -75,7 +99,7 @@ func newClient() *http.Client {
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	return &http.Client{Timeout: 15 * time.Second, Transport: tr, CheckRedirect: checkRedirect}
 }
 
 // Typed failures, so a caller never reads an error as "no update".
@@ -414,6 +438,9 @@ const configBlobMax = 8 << 20
 // The value is returned as the image holds it: the caller caps and checks it.
 // ponytail: the caller passes the arch (the panel's own); a tile pinned to
 // another node's platform reads the panel's, whose label rarely differs.
+// ErrDigestMismatch is content a registry sent that is not what its digest says.
+var ErrDigestMismatch = errors.New("the registry sent content that does not match its digest")
+
 func Label(ctx context.Context, ref, key, user, pass, arch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, labelTimeout)
 	defer cancel()
@@ -426,7 +453,8 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 		tag = dig
 	}
 	base := "https://" + host + "/v2/" + repoPath
-	get := func(kind, id string, v any) error {
+	// want is the digest the body must have ("" = none to check)
+	get := func(kind, id, want string, v any) error {
 		resp, err := do(ctx, http.MethodGet, base+"/"+kind+"/"+id, repoPath, user, pass)
 		if err != nil {
 			return err
@@ -438,6 +466,11 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 		}
 		if len(body) > configBlobMax {
 			return fmt.Errorf("registry %s: %s %s is too large", host, kind, id)
+		}
+		if want != "" {
+			if sum := sha256.Sum256(body); want != "sha256:"+hex.EncodeToString(sum[:]) {
+				return ErrDigestMismatch
+			}
 		}
 		return json.Unmarshal(body, v)
 	}
@@ -454,7 +487,7 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 		} `json:"config"`
 	}
 	var m manifest
-	if err := get("manifests", tag, &m); err != nil {
+	if err := get("manifests", tag, dig, &m); err != nil {
 		return "", err
 	}
 	if len(m.Manifests) > 0 { // an index: the entry of this platform
@@ -469,7 +502,7 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 			return "", fmt.Errorf("registry %s: %s:%s has no linux/%s image", host, repoPath, tag, arch)
 		}
 		m = manifest{}
-		if err := get("manifests", pick, &m); err != nil {
+		if err := get("manifests", pick, pick, &m); err != nil {
 			return "", err
 		}
 	}
@@ -481,7 +514,7 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 			Labels map[string]string `json:"Labels"`
 		} `json:"config"`
 	}
-	if err := get("blobs", m.Config.Digest, &cfg); err != nil {
+	if err := get("blobs", m.Config.Digest, m.Config.Digest, &cfg); err != nil {
 		return "", err
 	}
 	return cfg.Config.Labels[key], nil

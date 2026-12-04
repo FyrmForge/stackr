@@ -21,7 +21,7 @@ import (
 // (servicetest.Connectors); production never sets them.
 type ConnectorSeams struct {
 	Resolve func(ctx context.Context, ref, user, pass string) (string, error)
-	Read    func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error)
+	Read    func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	Copy    func(ctx context.Context, src, dst string, auth authn.Authenticator, rt http.RoundTripper, platforms []string) (imgcopy.Result, error)
 	Dial    func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	Wait    time.Duration

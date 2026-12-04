@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -204,8 +205,9 @@ func TestKVCaps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// used: 9 MB + 1 byte for the 256 char key's "v"
-	rest := MaxInstall - 9*MaxValue - 1
+	// used: the sizes of the keys and values so far
+	used := 2*MaxKey + 1 + len("big") + MaxValue + 8*(2+MaxValue)
+	rest := MaxInstall - used - len("last")
 	if err := l.KVPut(ctx, in.ID, "last", bytes.Repeat([]byte{1}, rest)); err != nil {
 		t.Fatalf("install at the edge: %v", err)
 	}
@@ -218,6 +220,65 @@ func TestKVCaps(t *testing.T) {
 	}
 	if err := l.KVPut(ctx, in.ID, "last", bytes.Repeat([]byte{2}, rest+1)); !isTooLarge(err) {
 		t.Fatalf("replace over: %v", err)
+	}
+}
+
+// A key counts as bytes too: empty values under long keys fill the box, and
+// there are at most MaxKeys keys.
+func TestKVKeysCountAsBytes(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	for i := range 9 {
+		if err := l.KVPut(ctx, in.ID, "f"+string(rune('0'+i)), bytes.Repeat([]byte{1}, MaxValue)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 9 MB + 18 bytes used; leave room for exactly three 256 byte keys
+	left := MaxInstall - 9*(MaxValue+2)
+	if err := l.KVPut(ctx, in.ID, "big", bytes.Repeat([]byte{1}, left-3*256-3)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := l.KVPut(ctx, in.ID, strings.Repeat("k", 255)+string(rune('a'+i)), nil); err != nil {
+			t.Fatalf("empty value %d: %v", i, err)
+		}
+	}
+	if err := l.KVPut(ctx, in.ID, strings.Repeat("k", 255)+"z", nil); !isTooLarge(err) {
+		t.Fatalf("an empty value under a long key was free: %v", err)
+	}
+	rows, err := st.ConnectorKV.List(ctx, in.ID, "f")
+	if err != nil || len(rows) != 9 || rows[0].Value != nil || rows[0].Size != 2+MaxValue {
+		t.Fatalf("list read values or sizes wrong: %d %v", len(rows), err)
+	}
+}
+
+// The key list answer at its worst (every character escaped to 6 bytes) must
+// fit the worker forward's 8 MB answer cap.
+func TestKVKeyListFitsTheWorkerCap(t *testing.T) {
+	if worst := MaxKeys * (MaxKey*6 + 3); worst >= 8<<20 {
+		t.Fatalf("worst key list is %d bytes", worst)
+	}
+}
+
+func TestKVKeyCountCap(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	for i := range MaxKeys {
+		if err := l.KVPut(ctx, in.ID, fmt.Sprint("key", i), nil); err != nil {
+			t.Fatalf("key %d: %v", i, err)
+		}
+	}
+	if err := l.KVPut(ctx, in.ID, "one-more", nil); !isTooLarge(err) {
+		t.Fatalf("over the key cap: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "key7", []byte("replaced")); err != nil {
+		t.Fatalf("replacing a key at the cap: %v", err)
+	}
+	if err := l.KVDelete(ctx, in.ID, "key8"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.KVPut(ctx, in.ID, "one-more", nil); err != nil {
+		t.Fatalf("after a delete: %v", err)
 	}
 }
 
@@ -271,5 +332,26 @@ func TestNewTokenAndImage(t *testing.T) {
 	}
 	if up, err = l.Update(ctx, store.ConnectorInstall{ID: in.ID, Digest: "sha256:cc"}); err != nil || up.Image != "reg/other" {
 		t.Fatalf("an update with no image keeps it: %+v %v", up, err)
+	}
+}
+
+// SetSubnet writes the subnet only: a limits change made meanwhile stays.
+func TestSetSubnetKeepsOtherColumns(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	moved := in
+	moved.MemoryMB = 999
+	if _, err := l.Update(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetSubnet(ctx, in.ID, "10.250.1.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := l.Get(ctx, in.ID)
+	if got.Subnet != "10.250.1.0/24" || got.MemoryMB != 999 {
+		t.Fatalf("subnet %q memory %d", got.Subnet, got.MemoryMB)
+	}
+	if err := l.SetSubnet(ctx, "nope", "x"); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("missing install: %v", err)
 	}
 }

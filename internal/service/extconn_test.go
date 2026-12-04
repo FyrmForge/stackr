@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,12 +19,14 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/example"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	lregistry "github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -44,6 +47,13 @@ func xManifest(version string, perms ...string) []byte {
 	return []byte(s[:i] + b.String() + s[j:])
 }
 
+// xOrgManifest is xManifest with no dns job, which an org level install needs.
+func xOrgManifest(version string, perms ...string) []byte {
+	s := string(xManifest(version, perms...))
+	i, j := strings.Index(s, "jobs:\n"), strings.Index(s, "permissions:\n")
+	return []byte(s[:i] + "jobs:\n  - panel_ui\n" + s[j:])
+}
+
 // xfake is the outside registry and the connector's container, as the
 // install verbs see them.
 type xfake struct {
@@ -54,6 +64,7 @@ type xfake struct {
 	logins    []string // user:password of every read and copy, to see none leaks
 	sick      func(image string) bool
 	copyAs    map[string]string // digest asked -> digest the copy reports
+	byArch    map[string][]byte // "arch|digest" -> the manifest text on that CPU type
 }
 
 // xsetup points a connWorld at the fake registry, the fake daemon and the
@@ -73,7 +84,7 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		}
 		return d, nil
 	}
-	o.xinst.read = func(_ context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+	o.xinst.read = func(_ context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		x.logins = append(x.logins, user+":"+pass)
@@ -81,6 +92,9 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		b, ok := x.manifests[d]
 		if !ok {
 			return nil, lregistry.ErrNotFound
+		}
+		if o, ok := x.byArch[arch+"|"+d]; ok {
+			b = o
 		}
 		return extmanifest.Parse(b, builtin)
 	}
@@ -188,12 +202,12 @@ func TestConnectorInstallLife(t *testing.T) {
 		v.MemoryMB != 64 || v.CPU != 0.25 || len(v.Permissions) != 1 || v.Permissions[0].Reason == "" || v.Connections != 0 || !v.ManifestOK {
 		t.Fatalf("install = %+v", v)
 	}
-	if len(x.copies) != 1 || !strings.HasPrefix(x.copies[0].dst, "127.0.0.1:1/stackr.system/ghcr.io/acme/dns:") || x.copies[0].auth == nil {
+	if len(x.copies) != 1 || !strings.HasPrefix(x.copies[0].dst, "127.0.0.1:1/stackr.connectors/ghcr.io/acme/dns:") || x.copies[0].auth == nil {
 		t.Fatalf("copy = %+v", x.copies)
 	}
 	row, err := w.orch.extconn.Get(ctx, v.ID)
 	must(t, err)
-	if row.OrgID != nil || !strings.HasPrefix(row.Image, "localhost:5000/stackr.system/ghcr.io/acme/dns:") || row.Digest != dg("a") || row.Token == "" || row.Manifest == "" {
+	if row.OrgID != nil || !strings.HasPrefix(row.Image, "localhost:5000/stackr.connectors/ghcr.io/acme/dns:") || row.Digest != dg("a") || row.Token == "" || row.Manifest == "" {
 		t.Fatalf("row = %+v", row)
 	}
 	if got := kindNames(w.orch.ConnectorKindsFor(nil)); !slices.Contains(got, v.Kind) {
@@ -217,6 +231,9 @@ func TestConnectorInstallLife(t *testing.T) {
 	}
 	if got, _ := w.orch.ConnectorInstallOf(ctx, adm, nil, v.ID); got.Connections != 1 {
 		t.Fatalf("connections = %d", got.Connections)
+	}
+	if _, ok := w.orch.kinds.Get(v.Kind); !ok {
+		t.Fatal("a refused remove left the kind gone")
 	}
 
 	// an update that asks for more
@@ -427,7 +444,7 @@ func TestConnectorKindScoping(t *testing.T) {
 	x := xsetup(t, w)
 	ctx := context.Background()
 	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
-	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
 
 	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
 	must(t, err)
@@ -662,5 +679,259 @@ func TestConnectorInstallSurvivesHangUp(t *testing.T) {
 	}
 	if _, ok := w.orch.kinds.Get(v.Kind); !ok {
 		t.Fatal("the kind was not added")
+	}
+}
+
+// An org level install may not have the dns job: plan, install and update
+// refuse it, a server level install may, and at start an org row with it gets
+// no kind and a problem.
+func TestConnectorOrgInstallRefusesDNS(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	const want = "Only the server admin can install a connector that manages DNS for now."
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/ui:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/ui:2", dg("c"), xManifest("1.1.0", allPerms...))
+
+	_, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
+	if err == nil || err.Error() != want {
+		t.Fatalf("plan: %v", err)
+	}
+	_, err = w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
+	if err == nil || err.Error() != want {
+		t.Fatalf("install: %v", err)
+	}
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("b")))
+	must(t, err)
+	if _, err = w.orch.PlanConnectorUpdate(ctx, ownerP(oa), &oa, v.ID, ConnectorPlanIn{Image: "ghcr.io/acme/ui:2"}); err == nil || err.Error() != want {
+		t.Fatalf("update plan: %v", err)
+	}
+	_, err = w.orch.UpdateConnectorInstall(ctx, ownerP(oa), &oa, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/ui:2", Digest: dg("c"), Approved: allPerms})
+	if err == nil || err.Error() != want {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:1"}); err != nil {
+		t.Fatalf("server level plan: %v", err)
+	}
+	if _, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a"))); err != nil {
+		t.Fatalf("server level install: %v", err)
+	}
+	// start up: an org row whose manifest has dns
+	bad, err := w.orch.extconn.Create(ctx, store.ConnectorInstall{OrgID: &oa, Name: "example-dns", Label: "Example DNS", Image: "localhost:5000/acme/x:1", Digest: dg("d"), Manifest: string(example.Manifest), NodeID: w.ctl.ID, Port: 8080, MemoryMB: 64, CPULimit: 0.25})
+	must(t, err)
+	w.orch.registerInstalledKinds(ctx)
+	if _, ok := w.orch.kinds.Get("x-" + bad.ID); ok || !w.orch.hasProblem(ctx, "alert.xconn."+bad.ID+".manifest") {
+		t.Fatal("the org row with dns got a kind or no problem")
+	}
+}
+
+// An install held up at one org does not block an install at another org or
+// at the server.
+func TestConnectorInstallLockIsPerLevel(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
+	x.release("ghcr.io/acme/slow:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/fast:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:1", dg("c"), xManifest("1.0.0", allPerms...))
+	inside, release := make(chan struct{}), make(chan struct{})
+	prev := w.orch.xinst.read
+	w.orch.xinst.read = func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+		if strings.Contains(ref, "/slow") {
+			close(inside)
+			<-release
+		}
+		return prev(ctx, ref, user, pass, arch, builtin)
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/slow:1", dg("a")))
+		held <- err
+	}()
+	<-inside
+	done := make(chan error, 2)
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, ownerP(ob), installIn(&ob, "ghcr.io/acme/fast:1", dg("b")))
+		done <- err
+	}()
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("c")))
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-done:
+			must(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("an install at another level waited for the held one")
+		}
+	}
+	close(release)
+	must(t, <-held)
+}
+
+// A server level connector's image is nobody's tile image: an org cannot
+// deploy it or have a node load it for them.
+func TestConnectorServerImageIsNoOrgs(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	ref := "localhost:5000/stackr.connectors/ghcr.io/acme/dns:sha256-aaaa"
+	if err := w.orch.ownClusterRef(ctx, oa, ref); !errors.As(err, new(errs.Refused)) {
+		t.Errorf("deploying it: %v", err)
+	}
+	if _, err := w.orch.clusterImage(docker.WithPullOrg(ctx, "acme"), "stackr.connectors/ghcr.io/acme/dns", "sha256-aaaa", "amd64"); !errors.As(err, new(errs.Refused)) {
+		t.Errorf("loading it for the org: %v", err)
+	}
+}
+
+// A connection of a kind an org installed cannot become a server connection.
+func TestMakeServerRefusesOrgKind(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	x.release("ghcr.io/acme/ui:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("a")))
+	must(t, err)
+	c, err := w.orch.AddConnector(ctx, ConnectorAdd{OrgID: &oa, Kind: v.Kind, Values: map[string]string{"token": "t"}})
+	must(t, err)
+	if _, err := w.orch.MakeServerConnector(ctx, oa, c.Connector.ID); !errors.As(err, new(errs.Refused)) {
+		t.Fatalf("move: %v", err)
+	}
+	if row, _ := w.orch.store.Connectors.Get(ctx, c.Connector.ID); row.OrgID == nil {
+		t.Fatal("the connection moved")
+	}
+}
+
+type grantSpy struct {
+	store.ConnectorGrantStore
+	onSet func(installID string)
+}
+
+func (g grantSpy) Set(ctx context.Context, id string, gs []store.ConnectorGrant) error {
+	g.onSet(id)
+	return g.ConnectorGrantStore.Set(ctx, id, gs)
+}
+
+// An update replaces the token before it sets the new permissions, so the old
+// container never holds them.
+func TestConnectorUpdateReplacesTokenBeforeGrants(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", "addresses.read"))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.Approved = []string{"addresses.read"}
+	v, err := w.orch.InstallConnector(ctx, adminP(), in)
+	must(t, err)
+	before, _ := w.orch.extconn.Get(ctx, v.ID)
+	var tokenAtSet string
+	w.orch.extconn = extconn.New(w.st.ConnectorInstalls, grantSpy{w.st.ConnectorGrants, func(id string) {
+		r, _ := w.st.ConnectorInstalls.Get(ctx, id)
+		tokenAtSet = r.TokenHash
+	}}, w.st.ConnectorKV)
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if tokenAtSet == "" || tokenAtSet == before.TokenHash {
+		t.Fatalf("the grants were set while the old token was still valid")
+	}
+}
+
+// An installed connector cannot pose as a built in kind by its label.
+func TestConnectorRefusesBuiltinLabel(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	m := strings.Replace(string(xManifest("1.0.0", allPerms...)), "label: Example DNS", "label: \"  CLOUDFLARE \"", 1)
+	x.release("ghcr.io/acme/dns:1", dg("a"), []byte(m))
+	_, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:1"})
+	var inv errs.Invalid
+	if !errors.As(err, &inv) || !strings.Contains(inv.Msg, "label") {
+		t.Fatalf("plan: %v", err)
+	}
+}
+
+// A multi platform image whose manifest differs on the node's CPU type is
+// refused at install and at update; the same manifest passes.
+func TestConnectorManifestDiffersOnNodePlatform(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	other := "arm64"
+	if runtime.GOARCH == "arm64" {
+		other = "amd64"
+	}
+	w.wFake.Host.Arch = other
+	x.byArch = map[string][]byte{}
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:3", dg("c"), xManifest("3.0.0", allPerms...))
+	x.byArch[other+"|"+dg("a")] = xManifest("1.0.0", "addresses.read")
+	x.byArch[other+"|"+dg("b")] = x.manifests[dg("b")]
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.NodeID = "w1"
+	_, err := w.orch.InstallConnector(ctx, adminP(), in)
+	if err == nil || !strings.Contains(err.Error(), "manifest is different on that node's platform") {
+		t.Fatalf("install: %v", err)
+	}
+	in = installIn(nil, "ghcr.io/acme/dns:2", dg("b"))
+	in.NodeID = "w1"
+	v, err := w.orch.InstallConnector(ctx, adminP(), in)
+	must(t, err)
+	x.byArch[other+"|"+dg("c")] = xManifest("3.0.0", "addresses.read")
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:3", Digest: dg("c"), Approved: allPerms})
+	if err == nil || !strings.Contains(err.Error(), "manifest is different on that node's platform") {
+		t.Fatalf("update: %v", err)
+	}
+}
+
+// vanishingKind is a kind whose setup removes the kind, as a remove of its
+// install does while a connection is being added.
+type vanishingKind struct {
+	xKindT
+	o *Orchestrator
+}
+
+func (k vanishingKind) New() connectors.Conn { return vanishingConn{k.o, k.Name()} }
+
+type vanishingConn struct {
+	o    *Orchestrator
+	name string
+}
+
+func (c vanishingConn) Setup(map[string]string) error { c.o.RemoveConnectorKind(c.name); return nil }
+func (vanishingConn) Name() string                    { return "x" }
+
+type xKindT struct{ name string }
+
+func (k xKindT) Name() string           { return k.name }
+func (xKindT) Label() string            { return "X" }
+func (xKindT) Hint() string             { return "" }
+func (xKindT) Steps() []connectors.Step { return nil }
+func (k xKindT) New() connectors.Conn   { return nil }
+
+// A connection saved after its kind was removed does not stay.
+func TestAddConnectorUndoesWhenItsKindWentMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.AddConnectorKind(vanishingKind{xKindT{"x-gone"}, w.orch}, ConnectorOwner{Scope: connectors.ServerScope}))
+	if _, err := w.orch.AddConnector(ctx, ConnectorAdd{Kind: "x-gone"}); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("add: %v", err)
+	}
+	if n, _ := w.orch.connectionsOf(ctx, "x-gone"); n != 0 {
+		t.Fatalf("%d connections of a kind that is gone", n)
 	}
 }

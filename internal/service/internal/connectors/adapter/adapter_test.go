@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -485,9 +486,9 @@ func TestMalformedAnswers(t *testing.T) {
 // A good prefix list comes back masked, with the connector's own warning
 // as an error alongside.
 func TestTrustedWarning(t *testing.T) {
-	c := adapter.NewKind("m", full, canned(200, `{"ranges":["10.1.2.3/8"],"warning":"List is stale."}`)).New()
+	c := adapter.NewKind("m", full, canned(200, `{"ranges":["198.51.100.7/24"],"warning":"List is stale."}`)).New()
 	ps, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy")
-	if len(ps) != 1 || ps[0].String() != "10.0.0.0/8" || err == nil || !strings.Contains(err.Error(), "stale") {
+	if len(ps) != 1 || ps[0].String() != "198.51.100.0/24" || err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Errorf("%v %v", ps, err)
 	}
 }
@@ -614,5 +615,132 @@ func TestNameMakesNoCall(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"name":"Acme\nCo","settings":{}}`), c); err != nil || c.Name() != "Acme Co" {
 		t.Errorf("stored name %q %v", c.Name(), err)
+	}
+}
+
+func trustedOf(body string) error {
+	c := adapter.NewKind("m", full, canned(200, `{"ranges":`+body+`}`)).New()
+	_, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	return err
+}
+
+// Every kind of range that must never be a proxy refuses the whole answer,
+// naming the connector.
+func TestTrustedRefusesUnsafeRanges(t *testing.T) {
+	for _, p := range []string{
+		"10.1.0.0/16", "172.16.0.0/12", "172.0.0.0/8", "192.168.1.0/24", "127.0.0.1/32", "169.254.0.0/16",
+		"100.64.0.0/10", "100.100.0.0/16", "224.0.0.0/24", "0.0.0.0/8", "::ffff:203.0.113.1/128",
+		"::1/128", "fe80::/64", "fd00::/8", "ff02::/16", "::/128", "4.0.0.0/7", "2000::/15",
+	} {
+		err := trustedOf(`["198.51.100.0/24","` + p + `"]`)
+		if err == nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if err := trustedOf(`["8.0.0.0/8","2600::/16","203.0.113.0/24"]`); err != nil {
+		t.Errorf("good ranges refused: %v", err)
+	}
+	many := strings.Repeat(`"203.0.113.0/24",`, 500) + `"203.0.113.0/24"`
+	if err := trustedOf("[" + many + "]"); err == nil {
+		t.Error("501 ranges passed")
+	}
+	if err := trustedOf("[" + many[:len(many)-len(`,"203.0.113.0/24"`)] + "]"); err != nil {
+		t.Errorf("500 ranges refused: %v", err)
+	}
+}
+
+// One call serves many builds, a failure is remembered, and the last good
+// list comes back with it; another connection of the same kind has its own.
+func TestTrustedIsCached(t *testing.T) {
+	var calls atomic.Int32
+	var fail atomic.Bool
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return 503, []byte(`{"error":{"kind":"retry","message":"down"}}`), nil
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	k := adapter.NewKind("m", full, call)
+	c := k.New()
+	for range 5 {
+		if ps, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+			t.Fatalf("%v %v", ps, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("%d calls for 5 builds", calls.Load())
+	}
+	other := k.New()
+	if err := json.Unmarshal([]byte(`{"name":"b","settings":{"a":1}}`), other); err != nil {
+		t.Fatal(err)
+	}
+	other.(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	if calls.Load() != 2 {
+		t.Errorf("a second connection shared the first one's cache: %d calls", calls.Load())
+	}
+	// failure on a connection with no good list: no ranges, then remembered
+	fail.Store(true)
+	third := k.New()
+	if err := json.Unmarshal([]byte(`{"name":"c","settings":{"a":2}}`), third); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if ps, err := third.(connectors.TileIngress).Trusted(context.Background(), "proxy"); err == nil || ps != nil {
+			t.Fatalf("%v %v", ps, err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Errorf("failure not remembered: %d calls", calls.Load())
+	}
+	// another kind (an install) never shares the cache
+	k2 := adapter.NewKind("n", full, call)
+	fail.Store(false)
+	k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	if calls.Load() != 4 {
+		t.Errorf("another install shared the cache: %d calls", calls.Load())
+	}
+}
+
+// A record name in an answer is inside the zone: relative, or absolute under
+// it (made relative); anything else is refused naming the connector.
+func TestRecordNamesInsideTheZone(t *testing.T) {
+	get := func(name string) ([]libdns.Record, error) {
+		body := `{"records":[{"name":"` + name + `","type":"A","ttl":1,"data":"1.1.1.1"}]}`
+		return adapter.NewKind("m", full, canned(200, body)).New().(connectors.DNS).Get(context.Background(), "example.com")
+	}
+	for in, want := range map[string]string{
+		"@": "@", "": "", "app": "app", "a.b": "a.b", "*": "*", "*.app": "*.app", "_acme-challenge.app": "_acme-challenge.app",
+		"app.example.com": "app", "a.b.EXAMPLE.com": "a.b",
+	} {
+		rs, err := get(in)
+		if err != nil || len(rs) != 1 || rs[0].RR().Name != want {
+			t.Errorf("%q: %v %v", in, rs, err)
+		}
+	}
+	for _, bad := range []string{"a..b", ".a", "a.", "app.example.org.", "a.*", "*a", "a*.b", "example.com.", strings.Repeat("a", 64) + ".b", "a b"} {
+		if rs, err := get(bad); err == nil || rs != nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
+			t.Errorf("%q passed: %v %v", bad, rs, err)
+		}
+	}
+}
+
+// An answer that is not a JSON object (null, a list, a string) is refused, so
+// a write cannot look acknowledged by one.
+func TestNonObjectAnswersRefused(t *testing.T) {
+	for _, body := range []string{"null", "[]", `"ok"`, "1", "true"} {
+		err := adapter.NewKind("m", full, canned(200, body)).New().(connectors.ReplaceDNS).Replace(context.Background(), "example.com", nil, nil)
+		if err == nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// Format characters and line separators never reach a message or a label.
+func TestCleanStripsFormatCharacters(t *testing.T) {
+	c := adapter.NewKind("m", full, canned(200, `{"ranges":["198.51.100.0/24"],"warning":"a\u202eb\u200bc\u2028d\u2029e\nf"}`)).New()
+	_, err := c.(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	if err == nil || !strings.HasSuffix(err.Error(), ": abcde f") {
+		t.Errorf("%q", err)
 	}
 }

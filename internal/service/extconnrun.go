@@ -66,6 +66,9 @@ type xconnRun struct {
 	mu  sync.Mutex     // one run of the loop at a time
 	bad map[string]int // install id -> failed health checks in a row
 	had bool           // the last run had installs: strays are looked for once more after the last goes
+	// swept is the nodes a whole sweep has reached since the last run that had
+	// installs; with no installs a node is swept until it is in here.
+	swept map[string]bool
 	// dial calls a container on the controller's node; nil = worker.CallConnector.
 	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	// node is a worker's connector client; nil = its extras client.
@@ -111,6 +114,10 @@ func connectorSpec(in store.ConnectorInstall, gw netip.Addr) docker.ContainerSpe
 		MemLimitMB: in.MemoryMB,
 		CPULimit:   in.CPULimit,
 		Restart:    "always",
+		// the root file system is read only; /tmp is the connector's scratch
+		NoNewPrivileges: true,
+		ReadOnlyRoot:    true,
+		Tmpfs:           map[string]string{"/tmp": "size=64m,mode=1777"},
 	}
 	s.Labels[installspec.LabelSpec] = connectorStamp(s, in.TokenHash)
 	return s
@@ -179,13 +186,26 @@ func (o *Orchestrator) connectorContainers(ctx context.Context, id, nodeID strin
 
 // setConnectorSubnet writes the install's block on its row.
 func (o *Orchestrator) setConnectorSubnet(ctx context.Context, id, subnet string) error {
-	cur, err := o.extconn.Get(ctx, id)
+	return o.extconn.SetSubnet(ctx, id, subnet)
+}
+
+// ownConnectorNet refuses a network of the install's name that is not the
+// install's: one without its label, or on another block than its row says
+// (an existing network is accepted by name alone by EnsureNetwork).
+func (o *Orchestrator) ownConnectorNet(ctx context.Context, in store.ConnectorInstall, name string, want netip.Prefix) error {
+	names, err := o.docker.ListNetworks(ctx, map[string]string{docker.LabelManaged: "true", worker.LabelConnector: in.ID})
 	if err != nil {
 		return err
 	}
-	cur.Subnet = subnet
-	_, err = o.extconn.Update(ctx, cur)
-	return err
+	if !slices.Contains(names, name) {
+		return errs.Conflictf("A network named %s exists that is not %s's. Remove it, then try again.", name, in.Label)
+	}
+	if _, cidr, err := o.docker.MemberAddr(ctx, name, ""); err == nil {
+		if got, perr := netip.ParsePrefix(cidr); perr == nil && got.Masked() != want.Masked() {
+			return errs.Conflictf("The network of %s is on %s, not the block %s recorded for it.", in.Label, got, want)
+		}
+	}
+	return nil
 }
 
 // connectorNet makes the install's network on its node and returns the row
@@ -200,6 +220,9 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 	if p, err := netip.ParsePrefix(in.Subnet); err == nil && mesh.Supernet.Contains(p.Addr()) {
 		err := o.docker.EnsureNetwork(nctx, name, p, labels)
 		if !errors.Is(err, docker.ErrSubnetTaken) {
+			if err == nil {
+				err = o.ownConnectorNet(nctx, in, name, p)
+			}
 			return in, err
 		}
 	}
@@ -274,6 +297,19 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 			if c.State != "running" {
 				_ = o.docker.Start(nctx, c.ID)
 			}
+		}
+	}
+	// The image is on the node before the old container goes: a registry that
+	// fails must not take a working connector down.
+	if keep == "" {
+		if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
+			if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
+				return "", fmt.Errorf("image of %s on %s: %w", in.Label, n.Name, err)
+			}
+		}
+	}
+	for _, c := range cs {
+		if c.ID == keep {
 			continue
 		}
 		if err := o.docker.StopRemove(nctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
@@ -282,12 +318,6 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	}
 	if keep != "" {
 		return keep, nil
-	}
-	// The image is on the node before the old container goes.
-	if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
-		if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
-			return "", fmt.Errorf("image of %s on %s: %w", in.Label, n.Name, err)
-		}
 	}
 	// The node's filter knows the new network before the first container
 	// joins it: a source outside it is not filtered.
@@ -436,6 +466,9 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 		if n.Role == node.Worker && n.Status != node.StatusOnline {
 			return nil
 		}
+		if only == "" && len(rows) == 0 && o.xconn.swept[n.ID] {
+			return nil
+		}
 		sel := map[string]string{installspec.LabelRole: worker.ConnectorRole}
 		if only != "" {
 			sel[worker.LabelConnector] = only
@@ -445,6 +478,12 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 			return nil
 		}
 		defer o.removeStrayConnectorNets(ctx, n, only, nodeOf)
+		if only == "" {
+			if o.xconn.swept == nil {
+				o.xconn.swept = map[string]bool{}
+			}
+			o.xconn.swept[n.ID] = true
+		}
 		for _, c := range cs {
 			id := c.Labels[worker.LabelConnector]
 			if want, ok := nodeOf[id]; ok && want == n.ID {
@@ -523,8 +562,10 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 		return
 	}
 	if len(rows) > 0 || o.xconn.had {
-		o.removeStrayConnectors(ctx, "")
+		o.xconn.swept = nil
 	}
+	// with no installs a node is swept until a sweep has reached it, then not again
+	o.removeStrayConnectors(ctx, "")
 	o.xconn.had = len(rows) > 0
 	live := map[string]bool{}
 	for _, in := range rows {

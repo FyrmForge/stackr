@@ -54,7 +54,7 @@ func (e *Env) Connectors(t *testing.T) *Connectors {
 			}
 			return d, nil
 		},
-		Read: func(_ context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+		Read: func(_ context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
 			x.mu.Lock()
 			defer x.mu.Unlock()
 			x.logins = append(x.logins, user+":"+pass)
@@ -108,6 +108,14 @@ func Manifest(version string, perms ...string) []byte {
 		fmt.Fprintf(&b, "  - name: %s\n    reason: Because of %s.\n", p, p)
 	}
 	return []byte(s[:i] + b.String() + s[j:])
+}
+
+// OrgManifest is Manifest without the dns job: an org level install may not
+// have that job.
+func OrgManifest(version string, perms ...string) []byte {
+	s := string(Manifest(version, perms...))
+	i, j := strings.Index(s, "jobs:\n"), strings.Index(s, "permissions:\n")
+	return []byte(s[:i] + "jobs:\n  - panel_ui\n" + s[j:])
 }
 
 // Release makes name (with its tag) a published image with this manifest.

@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/libdns/libdns"
 
@@ -55,6 +57,9 @@ type Kind struct {
 	jobs    map[string]bool
 	ingress []extmanifest.TileIngress
 	call    Caller
+
+	trustedMu sync.Mutex
+	trusted   map[[32]byte]*trustedEntry
 }
 
 // NewKind is the kind of install id, from its checked manifest.
@@ -291,7 +296,7 @@ func (c *Conn) records(ctx context.Context, write bool, path string, r request) 
 	}
 	out := make([]libdns.Record, 0, len(a.Records))
 	for _, w := range a.Records {
-		if err := checkRecord(w); err != nil {
+		if err := checkRecord(&w, r.Zone); err != nil {
 			return nil, c.k.malformed(err.Error())
 		}
 		out = append(out, w.libdns())
@@ -343,32 +348,100 @@ func (c *Conn) RecordOptions(ingress string) map[string]string {
 	return nil
 }
 
-// Trusted asks the connector for the ranges of one of its ingresses. A bad
-// prefix is a refusal, no ranges. A connector's own warning comes back
-// with the ranges it did give, as the contract allows.
+// The ranges a connector may name as its proxy: public and not wider than
+// a /8 (IPv4) or /16 (IPv6), at most maxTrusted of them.
+const maxTrusted = 500
+
+var blockedRanges = parseBlocked(
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
+	"::/128", "::1/128", "::ffff:0:0/96", "fc00::/7", "fe80::/10", "ff00::/8",
+)
+
+func parseBlocked(ss ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(ss))
+	for i, s := range ss {
+		out[i] = netip.MustParsePrefix(s)
+	}
+	return out
+}
+
+// How long the ranges are kept, how long a failure is remembered and how
+// long a fetch may take, as the built in proxy kind does.
+const (
+	trustedKeep    = 24 * time.Hour
+	trustedRetry   = time.Hour
+	trustedTimeout = 5 * time.Second
+)
+
+type trustedEntry struct {
+	at, failAt time.Time
+	ps         []netip.Prefix
+	warn, fail error
+}
+
+// Trusted asks the connector for the ranges of one of its ingresses, kept a
+// day per connection and ingress. A failure is remembered for an hour and
+// the last good list comes back with it. A bad prefix is a refusal, no
+// ranges. A connector's own warning comes back with the ranges it did
+// give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
 	if !slices.ContainsFunc(c.k.ingress, func(t extmanifest.TileIngress) bool { return t.Name == ingress }) {
 		return nil, nil
 	}
+	key := sha256.Sum256(append([]byte(ingress+"\x00"), c.snapshot()...))
+	k := c.k
+	k.trustedMu.Lock()
+	defer k.trustedMu.Unlock()
+	e := k.trusted[key]
+	if e == nil {
+		if k.trusted == nil {
+			k.trusted = map[[32]byte]*trustedEntry{}
+		}
+		e = &trustedEntry{}
+		k.trusted[key] = e
+	}
+	if !e.at.IsZero() && time.Since(e.at) < trustedKeep {
+		return e.ps, e.warn
+	}
+	if !e.failAt.IsZero() && time.Since(e.failAt) < trustedRetry {
+		return e.ps, e.fail
+	}
+	ctx, cancel := context.WithTimeout(ctx, trustedTimeout)
+	defer cancel()
+	ps, warn, err := c.fetchTrusted(ctx, ingress)
+	if err != nil {
+		e.failAt, e.fail = time.Now(), err
+		return e.ps, err
+	}
+	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil
+	return ps, warn
+}
+
+func (c *Conn) fetchTrusted(ctx context.Context, ingress string) ([]netip.Prefix, error, error) {
 	var a trustedAnswer
 	if err := c.k.ask(ctx, false, PathTrusted, request{Settings: c.snapshot(), Ingress: ingress}, &a); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(a.Ranges) > maxRanges {
-		return nil, c.k.malformed("too many address ranges")
+	if len(a.Ranges) > maxTrusted {
+		return nil, nil, c.k.malformed("too many address ranges")
 	}
 	out := make([]netip.Prefix, 0, len(a.Ranges))
 	for _, s := range a.Ranges {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
-			return nil, c.k.malformed(fmt.Sprintf("%q is not an address range", short(s)))
+			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not an address range", short(s)))
+		}
+		if p.Bits() < 8 || (p.Addr().Is6() && p.Bits() < 16) || slices.ContainsFunc(blockedRanges, p.Overlaps) {
+			return nil, nil, c.k.malformed(fmt.Sprintf("%q is not a public address range of a sensible size", short(s)))
 		}
 		out = append(out, p.Masked())
 	}
+	var warn error
 	if w := clean(a.Warning); w != "" {
-		return out, errs.Refusedf("%s: %s", c.k.label, w)
+		warn = errs.Refusedf("%s: %s", c.k.label, w)
 	}
-	return out, nil
+	return out, warn, nil
 }
 
 func cloneMap(m map[string]string) map[string]string {

@@ -137,6 +137,9 @@ func TestConnectorSpec(t *testing.T) {
 	if len(s.CapDrop) != 1 || s.CapDrop[0] != "ALL" || s.PidsLimit != connectorPids || s.MemLimitMB != 128 || s.CPULimit != 0.5 || s.Restart != "always" {
 		t.Errorf("limits: %+v", s)
 	}
+	if !s.NoNewPrivileges || !s.ReadOnlyRoot || len(s.Tmpfs) != 1 || s.Tmpfs["/tmp"] != "size=64m,mode=1777" {
+		t.Errorf("hardening: %v %v %v", s.NoNewPrivileges, s.ReadOnlyRoot, s.Tmpfs)
+	}
 	if _, tile := s.Labels["stackr.tile"]; tile || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
 		t.Errorf("labels = %v", s.Labels)
 	}
@@ -514,6 +517,70 @@ func TestConnectorStrays(t *testing.T) {
 	}
 }
 
+// With no installs at all (a panel restart, the last install gone) a leftover
+// container is swept, a node that was offline then is swept when it is back,
+// and a node that has been swept is not asked again.
+func TestConnectorStraysWithNoInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	stray := func(id string) []docker.Container {
+		return []docker.Container{{ID: id, Name: "stackr-xconn-" + id, State: "running",
+			Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: id}}}
+	}
+	w.ctlFake.Containers, w.wFake.Containers = stray("ctlold"), stray("wold")
+	set := func(status string) {
+		n, err := w.st.Nodes.Get(ctx, "w1")
+		must(t, err)
+		n.Status = status
+		must(t, w.st.Nodes.Update(ctx, n))
+	}
+	set(node.StatusOffline)
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.ctlFake, "StopRemove(ctlold") {
+		t.Fatalf("a restart with no rows left a container: %v", callNames(w.ctlFake))
+	}
+	if sawCall(w.wFake, "StopRemove(wold") {
+		t.Fatal("an offline node was swept")
+	}
+	set(node.StatusOnline)
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.wFake, "StopRemove(wold") {
+		t.Fatalf("the node that came back was not swept: %v", callNames(w.wFake))
+	}
+	w.ctlFake.Containers = stray("later")
+	w.orch.reconcileConnectors(ctx)
+	if sawCall(w.ctlFake, "StopRemove(later") {
+		t.Fatal("a swept node was swept again with no installs")
+	}
+}
+
+// A registry that fails when the image of a changed spec is pulled leaves the
+// working container where it is.
+func TestConnectorPullBeforeRemove(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.MemoryMB *= 2
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Gone = append(w.ctlFake.Gone, installRunRef(row))
+		w.ctlFake.Err = map[string]error{"Pull": errors.New("registry down")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil {
+		t.Fatal("the pull did not fail")
+	}
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the old container was removed before the pull: %v", callNames(w.ctlFake))
+	}
+}
+
 // A node that hosts an install is not removed.
 func TestConnectorBlocksNodeRemoval(t *testing.T) {
 	t.Parallel()
@@ -607,5 +674,32 @@ func TestConnectorRefusals(t *testing.T) {
 	}
 	if len(w.dials)+len(w.node.calls) != 0 {
 		t.Fatal("a refused path was sent")
+	}
+}
+
+// A network of the install's name that is not the install's is not used: one
+// without its label, or on another block than its row says.
+func TestConnectorNetMustBeTheInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	ensure(t, w, in.ID) // the install's own network passes
+
+	w.ctlFake.Locked(func() { w.ctlFake.Unlabeled = map[string]bool{name: true} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "not "+row.Label) {
+		t.Fatalf("a network without the label was used: %v", err)
+	}
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Unlabeled = nil
+		w.ctlFake.Addrs = map[string][2]string{name: {"", "10.250.0.0/24"}}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "recorded for it") {
+		t.Fatalf("a network on another block was used: %v", err)
 	}
 }

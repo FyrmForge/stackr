@@ -148,7 +148,7 @@ func dns(c connectors.Conn, r request) (connectors.DNS, error) {
 func fromWire(rs []record) ([]libdns.Record, error) {
 	out := make([]libdns.Record, len(rs))
 	for i, w := range rs {
-		if err := checkRecord(w); err != nil {
+		if err := checkRecord(&w, ""); err != nil {
 			return nil, errs.Invalidf("records", "%v", err)
 		}
 		out[i] = w.libdns()

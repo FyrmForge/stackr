@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -37,12 +38,19 @@ type ConnectorInstallStore interface {
 	ListAll(ctx context.Context) ([]ConnectorInstall, error)
 	ListByNode(ctx context.Context, nodeID string) ([]ConnectorInstall, error)
 	Update(ctx context.Context, c ConnectorInstall) error
+	// SetSubnet writes the subnet column only, so a stale read cannot put back
+	// what a move or a limits change just wrote.
+	SetSubnet(ctx context.Context, id, subnet string) error
 	Delete(ctx context.Context, id string) error
 }
 
 var connectorInstallsT = newTable("connector_installs", func(c *ConnectorInstall) []*string { return []*string{&c.Token} })
 
 type connectorInstalls struct{ crud[ConnectorInstall] }
+
+func (s connectorInstalls) SetSubnet(ctx context.Context, id, subnet string) error {
+	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET subnet = ? WHERE id = ?", subnet, id))
+}
 
 func (s connectorInstalls) GetByTokenHash(ctx context.Context, hash string) (ConnectorInstall, error) {
 	return s.one(ctx, "token_hash = ?", hash)
@@ -114,11 +122,16 @@ type ConnectorKV struct {
 type ConnectorKVStore interface {
 	// Get is ErrNotFound for a missing key.
 	Get(ctx context.Context, installID, key string) (ConnectorKV, error)
-	// Put writes or replaces one entry; Size is set from the value.
+	// Put writes or replaces one entry; Size is len(key)+len(value).
 	Put(ctx context.Context, installID, key string, value []byte) error
+	// PutWithin is Put that refuses, in the same statement, an entry that
+	// takes the install over maxBytes (ErrBoxFull) or a new key beyond
+	// maxKeys (ErrTooManyKeys).
+	PutWithin(ctx context.Context, installID, key string, value []byte, maxBytes, maxKeys int) error
 	// Delete of a missing key is not an error.
 	Delete(ctx context.Context, installID, key string) error
-	// List is the entries whose key starts with prefix, by key.
+	// List is the entries whose key starts with prefix, by key. Value is
+	// not read: only the key and size are filled.
 	List(ctx context.Context, installID, prefix string) ([]ConnectorKV, error)
 	// Used is the bytes the install stores, leaving out one key (the one
 	// about to be replaced).
@@ -140,8 +153,45 @@ func (s connectorKV) Put(ctx context.Context, installID, key string, value []byt
 	}
 	_, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size) VALUES (?, ?, ?, ?)
 		ON CONFLICT (install_id, key) DO UPDATE SET value = excluded.value, size = excluded.size`,
-		installID, key, value, len(value))
+		installID, key, value, len(key)+len(value))
 	return mapErr(err)
+}
+
+// ErrBoxFull and ErrTooManyKeys are PutWithin's refusals.
+var (
+	ErrBoxFull     = errors.New("the storage box is full")
+	ErrTooManyKeys = errors.New("the storage box has too many keys")
+)
+
+func (s connectorKV) PutWithin(ctx context.Context, installID, key string, value []byte, maxBytes, maxKeys int) error {
+	if value == nil {
+		value = []byte{}
+	}
+	size := len(key) + len(value)
+	res, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size)
+		SELECT ?, ?, ?, ? WHERE
+		(SELECT COALESCE(SUM(size), 0) FROM connector_kv WHERE install_id = ? AND key <> ?) + ? <= ?
+		AND (EXISTS (SELECT 1 FROM connector_kv WHERE install_id = ? AND key = ?)
+			OR (SELECT COUNT(*) FROM connector_kv WHERE install_id = ?) < ?)
+		ON CONFLICT (install_id, key) DO UPDATE SET value = excluded.value, size = excluded.size`,
+		installID, key, value, size, installID, key, size, maxBytes, installID, key, installID, maxKeys)
+	if err != nil {
+		return mapErr(err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	if used, err := s.Used(ctx, installID, key); err != nil || used+size > maxBytes {
+		return cmpErr(err, ErrBoxFull)
+	}
+	return ErrTooManyKeys
+}
+
+func cmpErr(err, fallback error) error {
+	if err != nil {
+		return err
+	}
+	return fallback
 }
 
 func (s connectorKV) Delete(ctx context.Context, installID, key string) error {
@@ -152,7 +202,7 @@ func (s connectorKV) Delete(ctx context.Context, installID, key string) error {
 // List compares the prefix by substr, so no LIKE character needs escaping.
 func (s connectorKV) List(ctx context.Context, installID, prefix string) ([]ConnectorKV, error) {
 	var rows []ConnectorKV
-	err := s.q.SelectContext(ctx, &rows, `SELECT install_id, key, value, size FROM connector_kv
+	err := s.q.SelectContext(ctx, &rows, `SELECT install_id, key, size FROM connector_kv
 		WHERE install_id = ? AND substr(key, 1, length(?)) = ? ORDER BY key`, installID, prefix, prefix)
 	return rows, mapErr(err)
 }

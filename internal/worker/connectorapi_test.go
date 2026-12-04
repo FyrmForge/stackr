@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -236,6 +238,32 @@ func TestConnectorForward(t *testing.T) {
 		if r.StatusCode != c.want || got != nil {
 			t.Errorf("%s %s: %d (reached the controller: %v), want %d", c.method, c.path, r.StatusCode, got != nil, c.want)
 		}
+	}
+}
+
+// An answer over the cap is a 502 with a plain JSON error, never a cut body
+// with the controller's status.
+func TestConnectorForwardAnswerTooLarge(t *testing.T) {
+	ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(bytes.Repeat([]byte("x"), apiMaxAnswer+1))
+	}))
+	defer ctl.Close()
+	s := New(Config{StateDir: t.TempDir(), MeshClient: ctl.Client(), MeshURL: ctl.URL + "/"})
+	defer s.Stop()
+	n := testNet(testInstall, 5)
+	set := &APISet{Find: func(context.Context) ([]APINet, error) { return []APINet{n}, nil }, Handler: s.ConnectorForward, Listen: loopListen}
+	t.Cleanup(set.closeAll)
+	set.Sync(context.Background())
+	addr, _ := set.Addr(testInstall)
+	r, err := get(t, addr, "127.5.0.9", "/v1/storage/keys", nil, "GET", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadGateway || !json.Valid(b) {
+		t.Errorf("%d %q", r.StatusCode, b[:min(len(b), 80)])
 	}
 }
 

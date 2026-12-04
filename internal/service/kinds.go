@@ -78,6 +78,9 @@ type ConnectorKind struct {
 	Alt       *ConnectorAlt   `json:"alt,omitempty"`
 }
 
+// Installed is true for a connector somebody installed, not one built into stackr.
+func (k ConnectorKind) Installed() bool { return strings.HasPrefix(k.Name, connectorKindPrefix) }
+
 func kindOf(k connectors.Kind) ConnectorKind {
 	out := ConnectorKind{
 		Name: k.Name(), Label: k.Label(), Hint: k.Hint(),
@@ -259,6 +262,12 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	c, err := o.conns.Add(ctx, in.OrgID, k.Name(), k.Label(), conn.Name(), hostOf(conn), connectors.Caps(k), string(b))
 	if err != nil {
 		return ConnectorAdded{}, err
+	}
+	// The kind may have been removed (an install taken away) while the setup
+	// ran: its remove counted the connections first, so this one must not stay.
+	if _, ok := o.kinds.Get(k.Name()); !ok {
+		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		return ConnectorAdded{}, errs.ErrNotFound
 	}
 	if c, err = o.shareNew(ctx, c); err != nil {
 		return ConnectorAdded{}, err

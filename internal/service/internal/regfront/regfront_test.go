@@ -581,6 +581,27 @@ func TestSystemOrgPullOnlyForAdmin(t *testing.T) {
 	}
 }
 
+// The images of server level connectors are for nodes and admins to pull:
+// no org member, builder or user, and nobody pushes them.
+func TestConnectorsOrgPullOnlyForNodesAndAdmins(t *testing.T) {
+	repo := ConnectorsOrg + "/ghcr.io/acme/dns"
+	for _, f := range []Facts{{Kind: KindNode}, {Kind: KindAdmin}} {
+		got := Decide(f, []Scope{{repo, []string{Pull, Push}}})
+		if len(got) != 1 || len(got[0].Actions) != 1 || got[0].Actions[0] != Pull {
+			t.Errorf("%s = %v, want pull only", f.Kind, got)
+		}
+	}
+	for _, f := range []Facts{
+		{Kind: KindUser, Orgs: []string{"acme", ConnectorsOrg}, PullOrgs: []string{ConnectorsOrg}},
+		{Kind: KindBuilder, PushRepos: []string{repo}},
+	} {
+		got := Decide(f, []Scope{{repo, []string{Pull, Push}}})
+		if len(got) != 0 {
+			t.Errorf("%s = %v, want nothing", f.Kind, got)
+		}
+	}
+}
+
 func send(t *testing.T, method, url, bearer, ctype, body string, hdr map[string]string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest(method, url, strings.NewReader(body))

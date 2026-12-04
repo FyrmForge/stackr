@@ -192,6 +192,7 @@ func TestXInstallSettingsTab(t *testing.T) {
 // words and keeps what was typed.
 func TestXInstallSaveLimits(t *testing.T) {
 	r := newXRig(t)
+	r.env.Docker.Networks = append(r.env.Docker.Networks, "stackr-xconn-"+r.orgInst) // the install's own network, as a started one has
 	rec := r.owner.do(t, "POST", r.orgPath("/limits"), url.Values{"memory": {"128"}, "cpu": {"0.5"}}, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -43,4 +44,26 @@ func (o *Orchestrator) FailProxyBuildForTest(err error) {
 func (o *Orchestrator) TrustedSeenForTest() string {
 	s, _ := o.trustedSeen.Load().(string)
 	return s
+}
+
+type renamedKind struct {
+	connectors.Kind
+	name string
+}
+
+func (r renamedKind) Name() string { return r.name }
+
+// RekindForTest makes connection id one of a kind called name, a copy of its
+// own kind registered with scope.
+func (o *Orchestrator) RekindForTest(ctx context.Context, id, name string, scope connectors.Scope) error {
+	c, err := o.store.Connectors.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	k, _ := o.kinds.Get(c.Kind)
+	if err := o.kinds.Add(renamedKind{k, name}, connectors.Owner{Scope: scope, Org: "o"}); err != nil {
+		return err
+	}
+	c.Kind = name
+	return o.store.Connectors.Update(ctx, c)
 }
