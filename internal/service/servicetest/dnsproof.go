@@ -34,6 +34,7 @@ func (e *Env) Proof(t *testing.T) *Proof {
 		Lookup: p.lookup,
 		Waits:  []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
 		Limit:  5 * time.Second,
+		Cool:   time.Nanosecond,
 	})
 	return p
 }

@@ -243,7 +243,7 @@ The DNS job adds:
 
 `our_dns` says the zone's name servers already point at the provider. `takeover` points them there, when the provider allows it. `replace` removes the `del` records (matched on name, type and value) and adds the `put` records, in one read and one write if you can. A record someone added meanwhile stays. `set` makes the records for the same name and type equal to the ones sent.
 
-When an org installs you, stackr checks that you really serve a zone before it manages the zone through you. It calls `append` for a TXT record named `_stackr-check-<8 hex>` in the zone, with TTL 60 and a random code as the text, waits, and looks the name up in public DNS itself. A new name and a new record are tried a few times. Then it calls `delete` for every record it wrote. So you must really publish the record, and the delete must work. A connector that only says it holds the zone does not pass. Server level installs are not checked.
+When an org installs you, stackr checks that you really serve a zone before it manages the zone through you. It calls `append` for a TXT record named `_stackr-check-<8 hex>` in the zone, with TTL 60 and a random code as the text, waits, and looks the name up in public DNS itself. A new name and a new record are tried a few times. Then it calls `delete` for every record it wrote. So you must really publish the record, and the delete must work. stackr then looks up a second name it never wrote. A wildcard record that answers every name does not pass. A connector that only says it holds the zone does not pass. Server level installs are not checked.
 
 The tile ingress job needs the dns job too. The tile ingress job adds:
 

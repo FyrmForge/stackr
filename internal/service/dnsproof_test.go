@@ -565,3 +565,29 @@ func TestProofRefusesAPublicSuffix(t *testing.T) {
 		t.Error("the connector was asked")
 	}
 }
+
+// A zone whose check failed is not checked again at once: no connector
+// call, no second log row, until the wait is over.
+func TestProofFailureCoolsDown(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	env.Orch.SetDNSProof(service.DNSProofSeams{
+		Lookup: func(context.Context, string) ([]string, error) { return nil, nil },
+		Waits:  []time.Duration{time.Millisecond},
+		Limit:  5 * time.Second,
+		Cool:   400 * time.Millisecond,
+	})
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err == nil {
+		t.Fatal("no refusal")
+	}
+	calls := env.DNS.Calls
+	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+	if _, ok := errs.IsConflict(err); !ok || env.DNS.Calls != calls || proofEvents(t, env, "dns.proof_fail") != 1 {
+		t.Fatalf("second try = %v, calls %d to %d", err, calls, env.DNS.Calls)
+	}
+	time.Sleep(450 * time.Millisecond)
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); errors.Is(err, errs.ErrNotFound) || proofEvents(t, env, "dns.proof_fail") != 2 {
+		t.Errorf("after the wait = %v", err)
+	}
+}

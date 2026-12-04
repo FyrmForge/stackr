@@ -34,6 +34,7 @@ type proofSeams struct {
 	lookup func(ctx context.Context, name string) ([]string, error)
 	waits  []time.Duration // the wait before each lookup, a new label after each miss
 	limit  time.Duration   // the whole check
+	cool   time.Duration   // how long after a failed check the zone may not be checked again
 }
 
 // DNSProofSeams stand in for the server's resolver and the check's timing in
@@ -42,16 +43,21 @@ type DNSProofSeams struct {
 	Lookup func(ctx context.Context, name string) ([]string, error)
 	Waits  []time.Duration
 	Limit  time.Duration
+	Cool   time.Duration // 0 = 30 seconds
 }
 
 // SetDNSProof installs s. Call it before the first request.
 func (o *Orchestrator) SetDNSProof(s DNSProofSeams) {
-	o.proof = proofSeams{lookup: s.Lookup, waits: s.Waits, limit: s.Limit}
+	o.proof = proofSeams{lookup: s.Lookup, waits: s.Waits, limit: s.Limit, cool: s.Cool}
 }
 
 // ProofTimeout is the longest a proof takes: what a request that may run one
 // must be allowed to last.
 const ProofTimeout = 60 * time.Second
+
+// proofCooldown is how long a zone whose check failed waits before the next
+// one: each failure costs the connector calls and a security log row.
+const proofCooldown = 30 * time.Second
 
 var proofWaits = []time.Duration{3 * time.Second, 5 * time.Second, 8 * time.Second, 13 * time.Second, 20 * time.Second}
 
@@ -97,11 +103,22 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 		return errs.Conflictf("A check for %s is already running.", zone)
 	}
 	defer o.proving.Delete(key)
+	cool := cmp.Or(o.proof.cool, proofCooldown)
+	if at, ok := o.proofFailed.Load(key); ok && time.Since(at.(time.Time)) < cool {
+		return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
+	}
 
 	label := o.label(c.Kind)
 	err := o.proof.run(ctx, o.dns.Locked(c.ID, p), zone, label)
 	detail := proofDetail(c.OrgID, label)
 	if err != nil {
+		o.proofFailed.Range(func(k, at any) bool { // forget the old ones
+			if time.Since(at.(time.Time)) >= cool {
+				o.proofFailed.Delete(k)
+			}
+			return true
+		})
+		o.proofFailed.Store(key, time.Now())
 		slog.Warn("dns: proof of a zone failed", "zone", zone, "connector", label, "err", err)
 		_ = o.noted(ctx, nil, securitylog.DNSProofFail, "dns_domain", zone, detail)
 		return err
