@@ -104,6 +104,10 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if s.Port == 0 {
 		s.Port = t.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -301,6 +305,21 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if s.Port == 0 {
 		s.Port = d.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if !sameHost || s.TileIngress != d.TileIngress { // a kept name passed once; an edit of something else must not trip on it
+		if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if sameHost && zone == "" { // the same name, another ingress: its records change
+			org, err := o.tileOrg(ctx, t)
+			if err != nil {
+				return d, err
+			}
+			if z, ok, _ := o.managedZone(ctx, org, d.Host); ok {
+				zone = z.Name
+			}
+		}
+	}
 	s.RawCaddy = d.RawCaddy
 	s.Records = d.Records // only the records verbs change them
 	s.ResourceID = nil
@@ -359,6 +378,8 @@ func specOf(d Domain) (DomainSpec, error) {
 		Extras:     x,
 		RawCaddy:   d.RawCaddy,
 		Records:    d.Records,
+
+		TileIngress: d.TileIngress,
 	}
 	return s, err
 

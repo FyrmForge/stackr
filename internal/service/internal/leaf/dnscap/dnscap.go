@@ -61,6 +61,11 @@ type Domain struct {
 	ShareAll bool     `json:"share_all"`
 	OrgIDs   []string `json:"org_ids"`
 	Scope    string   `json:"scope,omitempty"`
+	// TileIngress is the domain's default ingress ("" = direct), Ingresses
+	// what its connection offers besides direct, Facts what it last reported.
+	TileIngress string               `json:"tile_ingress"`
+	Ingresses   []connectors.Ingress `json:"-"`
+	Facts       store.Facts          `json:"facts,omitempty"`
 }
 
 // Under is the name managed domain d covers: its scope, else the domain.
@@ -173,7 +178,14 @@ func (l *Leaf) Domains(ctx context.Context, id string, p Provider) ([]Domain, er
 		}
 	}
 	ds := merge(zs, rows)
+	var offered []connectors.Ingress
+	if ti, ok := p.(connectors.TileIngress); ok {
+		offered = ti.Ingresses()
+	}
 	for i, d := range ds {
+		if d.State == Managed {
+			ds[i].Ingresses = offered
+		}
 		if d.State != Managed && slices.ContainsFunc(all, func(r store.DNSDomain) bool { return r.Name == d.Name }) {
 			ds[i].State = Taken
 		}
@@ -200,12 +212,13 @@ func merge(zs []Zone, rows []store.DNSDomain) []Domain {
 		}
 		if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == z.Name }); i >= 0 {
 			d.State, d.ShareAll, d.OrgIDs, d.Scope = Managed, rows[i].ShareAll, orEmpty(rows[i].OrgIDs), rows[i].Scope
+			d.TileIngress, d.Facts = rows[i].TileIngress, rows[i].Facts
 			rows = slices.Delete(rows, i, i+1)
 		}
 		out = append(out, d)
 	}
 	for _, r := range rows {
-		out = append(out, Domain{Name: r.Name, State: Managed, ShareAll: r.ShareAll, OrgIDs: orEmpty(r.OrgIDs), Scope: r.Scope})
+		out = append(out, Domain{Name: r.Name, State: Managed, ShareAll: r.ShareAll, OrgIDs: orEmpty(r.OrgIDs), Scope: r.Scope, TileIngress: r.TileIngress, Facts: r.Facts})
 	}
 	return out
 }
@@ -260,7 +273,7 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 			return Domain{}, errs.Conflictf("%s is already managed. Use Change scope to change what stackr manages.", name)
 		}
 		r.ShareAll, r.OrgIDs = d.ShareAll, store.StringList(orgIDs)
-		d.Scope = r.Scope
+		d.Scope, d.TileIngress, d.Facts = r.Scope, r.TileIngress, r.Facts
 		return d, l.rows.Update(ctx, r)
 	}
 	z, err := l.zone(ctx, p, name)
@@ -284,6 +297,26 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 		return Domain{}, errs.Conflictf("%s is managed through another connector", name)
 	}
 	return d, err
+}
+
+// SetTileIngress sets the default ingress of managed domain name ("" =
+// direct) and returns it as the list shows it. The caller checked the name
+// is on offer; offered is what the connection offers.
+func (l *Leaf) SetTileIngress(ctx context.Context, id, name, ingress string, offered []connectors.Ingress) (Domain, error) {
+	rows, err := l.rows.ListByConnector(ctx, id)
+	if err != nil {
+		return Domain{}, err
+	}
+	i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == Normal(name) })
+	if i < 0 {
+		return Domain{}, errs.ErrNotFound
+	}
+	r := rows[i]
+	r.TileIngress = ingress
+	return Domain{
+		Name: r.Name, State: Managed, ShareAll: r.ShareAll, OrgIDs: orEmpty(r.OrgIDs), Scope: r.Scope,
+		TileIngress: r.TileIngress, Ingresses: offered, Facts: r.Facts,
+	}, l.rows.Update(ctx, r)
 }
 
 // Unmanage forgets a managed domain and returns its row. The caller has
