@@ -9,15 +9,16 @@ import (
 )
 
 // Kinds is every built-in kind, in the add dialog's order.
-// namecheapAPI ("" = production) replaces Namecheap's API URL, githubURL
-// and githubCA (dev.env) point GitHub at a fake and its CA.
-func Kinds(namecheapAPI, githubURL, githubCA string) ([]connectors.Kind, error) {
+// opts are dev.env's options by kind name, then option name: namecheap.api
+// replaces Namecheap's API URL, github.url and github.ca point GitHub at a
+// fake and its CA. A missing option means production.
+func Kinds(opts map[string]map[string]string) ([]connectors.Kind, error) {
 	gh := github.Kind{}
-	if githubURL != "" {
+	if u := opts["github"]["url"]; u != "" {
 		var err error
-		if gh, err = github.NewKind(githubURL, githubCA); err != nil {
+		if gh, err = github.NewKind(u, opts["github"]["ca"]); err != nil {
 			return nil, err
 		}
 	}
-	return []connectors.Kind{gh, namecheap.Kind{Endpoint: namecheapAPI}}, nil
+	return []connectors.Kind{gh, namecheap.Kind{Endpoint: opts["namecheap"]["api"]}}, nil
 }

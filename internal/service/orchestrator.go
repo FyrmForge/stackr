@@ -114,10 +114,11 @@ type Config struct {
 	TrustedProxies string // CIDRs Caddy trusts X-Forwarded-For from
 
 	// From <DataDir>/dev.env, all "" in production: a private ACME CA's
-	// directory URL, its root PEM as a path inside the proxy container, and
-	// a Namecheap API URL replacing the real one, and a fake GitHub's URL
-	// with the PEM file (a path in the panel container) that signs it.
-	ACMECA, ACMECARoot, NamecheapAPI, GitHubURL, GitHubCA string
+	// directory URL and its root PEM as a path inside the proxy container.
+	ACMECA, ACMECARoot string
+	// KindOptions are per connector kind dev endpoints, by kind name then
+	// option name.
+	KindOptions map[string]map[string]string
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
 
@@ -431,7 +432,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	// Before the data dir, the DB and any goroutine: a bad GitHub URL or CA
 	// then leaves nothing to close.
-	builtin, err := all.Kinds(cfg.NamecheapAPI, cfg.GitHubURL, cfg.GitHubCA)
+	builtin, err := all.Kinds(cfg.KindOptions)
 	if err != nil {
 		return nil, err
 	}
