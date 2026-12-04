@@ -66,8 +66,18 @@ func parsePrefixes(ss []string) []netip.Prefix {
 	return out
 }
 
+// lastGood is the last list fetched for key, however old, else the baked in
+// one: a range Cloudflare has since dropped must not come back. Lock held.
+func lastGood(key string) []netip.Prefix {
+	if p, ok := ranges.have[key]; ok {
+		return p
+	}
+	return parsePrefixes(bakedRanges)
+}
+
 // Trusted is Cloudflare's public ranges, kept a day per endpoint. When the
-// fetch fails the baked in list comes back with the error, and a failure is
+// fetch fails the last fetched list (the baked in one if none was ever
+// fetched) comes back with the error, and a failure is
 // remembered for an hour so no call waits on a dead uplink again before then.
 func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
 	if ingress != proxy {
@@ -80,14 +90,14 @@ func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, 
 		return p, nil
 	}
 	if f, ok := ranges.bad[key]; ok && time.Since(f.at) < rangesRetry {
-		return parsePrefixes(bakedRanges), f.err
+		return lastGood(key), f.err
 	}
 	fail := func(err error) ([]netip.Prefix, error) {
 		if ranges.bad == nil {
 			ranges.bad = map[string]failure{}
 		}
 		ranges.bad[key] = failure{at: time.Now(), err: err}
-		return parsePrefixes(bakedRanges), err
+		return lastGood(key), err
 	}
 	ctx, cancel := context.WithTimeout(ctx, rangesTimeout)
 	defer cancel()

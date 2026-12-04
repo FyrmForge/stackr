@@ -41,7 +41,7 @@ Two cases stay `direct`:
 
 The tile ingress is one value per host: addresses that share a host, such as `shop.example.com` and `shop.example.com/api`, always show and use the same one. Setting it on one sets it on the others. The proxy needs a public address to point at. While the address of the node serving a host is private, loopback, link local, CGNAT or unique local, the host stays `direct` and its reason reads "Needs a public address." For an address on the proxy, stackr sets the proxied flag on its DNS records. If someone changes the flag at Cloudflare, stackr sets it again.
 
-Once an address uses the proxy, stackr trusts Cloudflare's published address ranges to read the visitor's real address. You do not set `trusted_proxies` for that, or for a per address lock. Those ranges open the `through: proxy` lock only of the addresses on the proxy; every other address keeps just your `trusted_proxies`. The list is refreshed daily. If a fetch fails, stackr falls back to a built in list and shows a warning.
+Once an address uses the proxy, stackr trusts Cloudflare's published address ranges to read the visitor's real address. You do not set `trusted_proxies` for that, or for a per address lock. Those ranges open the `through: proxy` lock only of the addresses on the proxy; every other address keeps just your `trusted_proxies`. The list is refreshed daily. If a fetch fails, stackr keeps the last list it fetched (a built in list if it never fetched one) and shows a warning.
 
 ### In the panel
 

@@ -321,3 +321,30 @@ func TestTXTChunks(t *testing.T) {
 		}
 	}
 }
+
+// Once a list was fetched, a failed refresh answers with that list, not the
+// baked in one: a range dropped since must not come back.
+func TestTrustedStaleListBeatsBaked(t *testing.T) {
+	f := &fake{zones: 1}
+	srv := f.serve(t)
+	defer srv.Close()
+	a := acct(srv.URL, goodToken)
+	ctx := context.Background()
+	if ps, err := a.Trusted(ctx, "proxy"); err != nil || len(ps) != 2 {
+		t.Fatalf("fetch: %v %v", ps, err)
+	}
+	f.mu.Lock()
+	f.noIPs = true
+	f.mu.Unlock()
+	ranges.Lock()
+	k := a.url()
+	ranges.at[k] = time.Now().Add(-48 * time.Hour)
+	ranges.Unlock()
+	ps, err := a.Trusted(ctx, "proxy")
+	if err == nil || len(ps) != 2 {
+		t.Fatalf("stale refresh: %d ranges, %v; want the 2 fetched and an error", len(ps), err)
+	}
+	if ps, err = a.Trusted(ctx, "proxy"); err == nil || len(ps) != 2 {
+		t.Fatalf("remembered failure: %d ranges, %v", len(ps), err)
+	}
+}
