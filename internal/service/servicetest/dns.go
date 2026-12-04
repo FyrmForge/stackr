@@ -39,6 +39,8 @@ type DNS struct {
 	afterGet func()                       // set by AfterNextGet
 	lose     error                        // set by LoseNextAnswer
 	ingress  []connectors.Ingress         // set by OfferIngress
+	trusted  []netip.Prefix               // set by SetTrusted
+	trustErr error                        // set by SetTrusted
 	ingOpts  map[string]map[string]string // ingress -> its record options
 	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
 }
@@ -108,7 +110,19 @@ func (a fakeAccount) RecordOptions(ingress string) map[string]string {
 	return a.d.ingOpts[ingress]
 }
 
-func (a fakeAccount) Trusted(context.Context, string) ([]netip.Prefix, error) { return nil, nil }
+func (a fakeAccount) Trusted(context.Context, string) ([]netip.Prefix, error) {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	return slices.Clone(a.d.trusted), a.d.trustErr
+}
+
+// SetTrusted is what every ingress answers to Trusted: ranges, and an
+// error that may come with them.
+func (d *DNS) SetTrusted(ps []netip.Prefix, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.trusted, d.trustErr = ps, err
+}
 
 // AfterNextGet runs fn once, right after the next zone read answered: what
 // someone else does between stackr's read and its write.
