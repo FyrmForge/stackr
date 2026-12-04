@@ -593,7 +593,8 @@ func (o *Orchestrator) connectorWarn(ctx context.Context, in store.ConnectorInst
 		if errors.As(runErr, &down) {
 			open(fmt.Sprintf("%s is not running: its node %s is offline.", in.Label, down.Name))
 		} else {
-			open(fmt.Sprintf("%s is not running: %v", in.Label, runErr))
+			slog.Warn("connectors: not running", "install", in.ID, "err", runErr)
+			open(fmt.Sprintf("%s is not running.", in.Label))
 		}
 		return
 	}

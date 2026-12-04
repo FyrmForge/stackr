@@ -125,7 +125,7 @@ templ InstallImage(v ImageView) {
 		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 			<div class="modal-body">
 				@stepLine(1, v.Total, v.Title)
-				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "A tagged image from a registry.", Error: v.Error, Autocomplete: "off"})
+				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off"})
 				<details class="mb-1" open?={ v.Login }>
 					<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none"><span class="text-rw-accentHi">+</span> Add registry login</summary>
 					<div class="space-y-3 mt-3">

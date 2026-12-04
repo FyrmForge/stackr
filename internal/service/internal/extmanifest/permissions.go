@@ -12,8 +12,8 @@ type Permission struct {
 
 // Permissions is every permission this stackr knows, in screen order.
 var Permissions = []Permission{
-	{Name: "addresses.read", Words: "Can see the addresses and domains it serves"},
-	{Name: "nodes.read", Words: "Can see server names and their public addresses"},
+	{Name: "addresses.read", Words: "Can see your addresses and which server serves each"},
+	{Name: "nodes.read", Words: "Can see your servers' names and tags"},
 	{Name: "warnings.write", Words: "Can raise and clear its own warnings"},
 }
 

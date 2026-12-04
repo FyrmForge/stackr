@@ -146,8 +146,8 @@ Every value is a string on the wire. A field marked `required` is checked by sta
 
 | Permission | In plain words |
 | --- | --- |
-| `addresses.read` | Can see the addresses and domains it serves. |
-| `nodes.read` | Can see server names and their public addresses. |
+| `addresses.read` | Can see your addresses and which server serves each. |
+| `nodes.read` | Can see your servers' names and tags. |
 | `warnings.write` | Can raise and clear its own warnings. |
 
 None is marked dangerous or server level only in this version. The storage box and `refresh` need no permission. Ask for what you use, and give a one sentence reason for each: the person reads it at install.

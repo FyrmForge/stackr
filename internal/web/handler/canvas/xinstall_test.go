@@ -100,7 +100,7 @@ func TestXInstallStatusTab(t *testing.T) {
 
 	r.env.InstallProblem(t, r.orgInst, "quota", "It cannot reach dns.example.com.", time.Date(2026, 12, 4, 13, 52, 0, 0, time.UTC))
 	body = r.owner.do(t, "GET", r.orgPath("?tab=status"), nil, true).Body.String()
-	has(t, body, "It cannot reach dns.example.com.", "04-12 13:52", "degraded")
+	has(t, body, "It cannot reach dns.example.com.", "04-12 13:52", "has a warning")
 	lacks(t, body, "No warnings.")
 
 	// a stopped install says so and gives no start time
@@ -163,7 +163,7 @@ func TestXInstallSettingsTab(t *testing.T) {
 	body := r.owner.do(t, "GET", r.orgPath("?tab=settings"), nil, true).Body.String()
 	has(t, body, `id="tab-settings"`, "Limits and node", "64 MB", "0.25 cores", `aria-label="Edit Node"`, `aria-label="Edit Memory"`, `aria-label="Edit CPU"`,
 		"Moving restarts it.", `hx-post="`+r.orgPath("/node")+`"`, `hx-post="`+r.orgPath("/limits")+`"`, "data-bar",
-		">Version<", "1.2.0", "sha256:aaaaaaaaaa", "Can see the addresses and domains it serves", `class="font-mono">addresses.read<`, "Because of addresses.read.",
+		">Version<", "1.2.0", "sha256:aaaaaaaaaa", "Can see your addresses and which server serves each", `class="font-mono">addresses.read<`, "Because of addresses.read.",
 		"Where it may connect", "stackr does not block other hosts yet.", "Danger zone", "Remove connector",
 		`hx-get="/acme/-/drawer/connectors/installs/`+r.orgInst+`/update?modal=1"`, `class="btn btn-ghost btn-sm"`, `hx-target="#connector-modal"`)
 	order := []string{"Limits and node", ">Version<", "What it may do", "Where it may connect", "Danger zone"}

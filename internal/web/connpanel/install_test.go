@@ -155,7 +155,7 @@ func TestInstallReview(t *testing.T) {
 	levels(t, func(t *testing.T, r *rig) {
 		body, form := r.review(t)
 		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Draws its own setup steps in the panel",
-			"What it may do", "Can see the addresses and domains it serves", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
+			"What it may do", "Can see your addresses and which server serves each", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
 			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not block other hosts yet.",
 			"What will run", "ghcr.io/acme/dns", "sha256:aaaaaa…aaaa", "64 MB", ">0.25<",
 			`aria-label="Edit Node"`, `aria-label="Edit Memory"`, `aria-label="Edit CPU"`,

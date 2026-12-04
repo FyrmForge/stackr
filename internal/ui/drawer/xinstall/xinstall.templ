@@ -68,6 +68,7 @@ type SettingsView struct {
 	Perms       []Perm
 	Hosts       []Host
 	Connections int
+	ListURL     string // the connectors list of its level
 	Remove      *c.ConfirmView
 }
 
@@ -84,7 +85,7 @@ templ LiveStatus(s StatusView) {
 	<div class="grid grid-cols-2 gap-3">
 		<div class="panel p-4">
 			<div class="label">Status</div>
-			@c.TileBadge(Word(s.Word))
+			@c.TileBadge(s.Word)
 			<div class="text-xs text-rw-faint mt-1.5">
 				if s.Node != "" {
 					on <span class="font-mono">{ s.Node }</span>
@@ -215,7 +216,7 @@ templ limits(v SettingsView) {
 				</summary>
 				<div data-field class="space-y-1 py-1">
 					<label for="xinstall-memory" class="settings-label">Memory in MB</label>
-					<input id="xinstall-memory" name="memory" type="number" min="1" step="1" value={ c.Kept(ctx, "memory", v.Memory) } class="input" { c.Invalid("memory", c.KeptErr(ctx, "memory", ""))... }/>
+					<input id="xinstall-memory" name="memory" type="number" min="16" step="1" value={ c.Kept(ctx, "memory", v.Memory) } class="input" { c.Invalid("memory", c.KeptErr(ctx, "memory", ""))... }/>
 					@c.FieldError("memory", c.KeptErr(ctx, "memory", ""))
 				</div>
 			</details>
@@ -229,7 +230,7 @@ templ limits(v SettingsView) {
 				</summary>
 				<div data-field class="space-y-1 py-1">
 					<label for="xinstall-cpu" class="settings-label">CPU in cores</label>
-					<input id="xinstall-cpu" name="cpu" type="number" min="0.01" step="any" value={ c.Kept(ctx, "cpu", v.CPU) } class="input" { c.Invalid("cpu", c.KeptErr(ctx, "cpu", ""))... }/>
+					<input id="xinstall-cpu" name="cpu" type="number" min="0.05" step="any" value={ c.Kept(ctx, "cpu", v.CPU) } class="input" { c.Invalid("cpu", c.KeptErr(ctx, "cpu", ""))... }/>
 					@c.FieldError("cpu", c.KeptErr(ctx, "cpu", ""))
 				</div>
 			</details>
@@ -311,6 +312,8 @@ templ remove(v SettingsView) {
 	@c.DangerZone(removeWarning(v), v.Label, "") {
 		if v.Remove != nil {
 			@c.Confirm(*v.Remove)
+		} else if v.ListURL != "" {
+			<a href={ templ.SafeURL(v.ListURL) } class="link text-sm">Go to Connectors</a>
 		}
 	}
 }
@@ -327,15 +330,6 @@ func plural(n int) string {
 		return "1 connection"
 	}
 	return strconv.Itoa(n) + " connections"
-}
-
-// Word is the TileBadge word of a card word.
-func Word(w string) string {
-	switch w {
-	case "warning":
-		return "degraded"
-	}
-	return w
 }
 
 // Gone is the Status region of an install that was removed meanwhile.

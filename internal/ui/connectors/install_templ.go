@@ -280,7 +280,7 @@ func InstallImage(v ImageView) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "A tagged image from a registry.", Error: v.Error, Autocomplete: "off"}).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off"}).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

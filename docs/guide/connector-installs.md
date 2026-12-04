@@ -6,9 +6,9 @@ To write one yourself, see [Write a connector](connector-authors.md).
 
 ## Who can install
 
-The server admin installs at server level: Admin, Connectors, "+ Add connector", "Install a connector". Orgs can use a server connector through a connection the admin shares with them.
+The server admin installs at server level: Server settings, Connectors, "+ Add connector", "Install a connector". Orgs can use a server connector through a connection the admin shares with them.
 
-Only the server admin can install a connector that manages DNS for now. An org uses such a connector through a connection the admin shares with it. An org owner can still install a connector that does not manage DNS, from the org's Connectors tab, the same way.
+Only the server admin can install a connector that manages DNS for now. An org uses such a connector through a connection the admin shares with it. An org owner can still install a connector that does not manage DNS, from the org's Connectors tab, the same way. If the image manages DNS, the org's install screen refuses it under the Image field with "Only the server admin can install a connector that manages DNS for now."
 
 `stkr server connectors install` is the server level command. `stkr org connectors install` is the org's.
 
@@ -32,8 +32,8 @@ The review has these parts.
 
 | Words on screen | Name | What it lets the connector do |
 | --- | --- | --- |
-| Can see the addresses and domains it serves | `addresses.read` | Read the addresses your tiles are served on. |
-| Can see server names and their public addresses | `nodes.read` | Read your nodes' names. An org install sees names and tags only. |
+| Can see your addresses and which server serves each | `addresses.read` | Read the addresses your tiles are served on. |
+| Can see your servers' names and tags | `nodes.read` | Read your servers' names and tags. |
 | Can raise and clear its own warnings | `warnings.write` | Show its own warnings in the panel. |
 
 - Where it may connect: the hosts it says it calls. stackr shows them and does not block other hosts yet.
@@ -58,7 +58,9 @@ Its kind is now in the Add connector picker, at the level you installed it. Pick
 - One container, on the node you picked.
 - Its own private network. It cannot reach other tiles, the panel or private addresses. It can reach the internet.
 - Limits on memory, CPU and processes (256).
-- All Linux capabilities dropped.
+- All Linux capabilities dropped, and the no-new-privileges option on.
+- A read only file system. Only `/tmp` is writable, 64 MB, and it is lost on restart.
+- A storage box of its own: 10 MB, at most 5000 keys, 1 MB for one value. It is kept with the install.
 - It calls stackr only with its own token. The token allows only the permissions you approved.
 
 ## Look after it
@@ -121,6 +123,8 @@ CLI: `stkr server connectors uninstall <install>`
 stackr limits what a connector can reach and do. But the provider login you type into its setup form, such as a DNS API token, goes to that connector's code. Install only connectors you trust with that login.
 
 A server level connector sees the provider logins of every org it is shared with.
+
+An org level install cannot manage DNS. If it offers proxy ranges, they only feed the lock on the hosts that use it. They are not trusted server wide, so the visitor's real address is not taken from `X-Forwarded-For` unless the server admin adds the ranges to the trusted proxies setting.
 
 ## CLI
 

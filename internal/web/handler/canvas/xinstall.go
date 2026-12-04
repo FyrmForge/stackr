@@ -39,6 +39,7 @@ type xinst struct {
 	id    string
 	base  string
 	panel string
+	list  string // the connectors list of the install's level
 	v     service.ConnectorInstallView
 }
 
@@ -51,11 +52,13 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 	if s := middleware.ScopeOf(c); s.Org != nil {
 		id := s.Org.ID
 		x.org, x.base, x.panel = &id, "/"+s.Org.Slug+"/-/xconnectors/"+x.id, connBase(c)
+		x.list = "/" + s.Org.Slug + "/-/drawer?tab=connectors"
 	} else {
 		if !p.Access.Admin {
 			return x, errs.ErrNotFound
 		}
 		x.base, x.panel = "/-/xconnectors/"+x.id, adminui.Base+"/connectors"
+		x.list = x.panel
 	}
 	var err error
 	x.v, err = h.orch.ConnectorInstallOf(c.Request().Context(), p, x.org, x.id)
@@ -73,7 +76,7 @@ func (x xinst) frame(tab string) comp.DrawerView {
 		Base:     x.base,
 		Tabs:     xui.Tabs,
 		Tab:      tab,
-		Status:   xui.Word(x.v.Word()),
+		Status:   x.v.Word(),
 		Stream:   x.base + "/live?tab=" + tab,
 		Actions:  comp.LiveHead(x.base, tab, templ.NopComponent),
 		Location: "on " + x.v.NodeName,
@@ -120,6 +123,7 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 		Digest:      x.v.Digest,
 		UpdateURL:   x.panel + "/installs/" + x.id + "/update?modal=1",
 		Connections: x.v.Connections,
+		ListURL:     x.list,
 	}
 	if ns, err := h.orch.ConnectorNodes(ctx, x.p, x.org, x.id); err == nil {
 		for _, n := range ns {
