@@ -1,6 +1,7 @@
 package connpanel
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -220,17 +221,33 @@ func installIn(c *echo.Context, org *string) (service.ConnectorInstallIn, posted
 	return in, got, nil
 }
 
+// applyCtx is the context of a request that applies an install or an update.
+// The panel's request timeout (30 seconds) is shorter than the install's own
+// wait for the health check: on the request's context the service's sentence
+// would be ready, but rendering it fails with "context deadline exceeded" and
+// the person sees "Request failed 503". The service bounds the work itself
+// (installBudget) and closing the dialog must not stop it, so the request
+// drops the timeout and the client's cancel, and renders on what is left.
+// There is no cancel to defer: the error page of a failed request is
+// rendered after the handler returns.
+func applyCtx(c *echo.Context) context.Context {
+	ctx := context.WithoutCancel(c.Request().Context())
+	c.SetRequest(c.Request().WithContext(ctx))
+	return ctx
+}
+
 // POST <base>/install/apply (image, digest, node, memory, cpu, approved,
 // reg_user, reg_pass): install. It can take a minute or more; the install
 // goes on if the person closes the dialog. A refusal shows the review again
 // with the reason on top.
 func (p Panel) installApply(c *echo.Context) error {
+	ctx := applyCtx(c)
 	in, got, err := installIn(c, p.Org(c))
 	if err == nil {
-		_, err = p.Orch.InstallConnector(c.Request().Context(), middleware.Principal(c), in)
+		_, err = p.Orch.InstallConnector(ctx, middleware.Principal(c), in)
 	}
 	if err != nil {
-		return p.installRefused(c, in, got, err)
+		return p.installRefused(ctx, c, in, got, err)
 	}
 	done := connectors.InstalledView{Total: installSteps, Title: "Install", Message: "Installed. Add a connection to use it."}
 	if p.Back != nil {
@@ -241,12 +258,12 @@ func (p Panel) installApply(c *echo.Context) error {
 
 // installRefused is the review again, read afresh, with the refusal on top;
 // when the image cannot be read any more, step 1 holds the refusal.
-func (p Panel) installRefused(c *echo.Context, in service.ConnectorInstallIn, got posted, err error) error {
+func (p Panel) installRefused(ctx context.Context, c *echo.Context, in service.ConnectorInstallIn, got posted, err error) error {
 	msg, ok := refusal(err)
 	if !ok {
 		return middleware.HTTPError(err)
 	}
-	pl, perr := p.Orch.PlanConnectorInstall(c.Request().Context(), middleware.Principal(c), service.ConnectorPlanIn{
+	pl, perr := p.Orch.PlanConnectorInstall(ctx, middleware.Principal(c), service.ConnectorPlanIn{
 		OrgID: in.OrgID, Image: in.Image, User: in.User, Password: in.Password,
 	})
 	if perr != nil {
@@ -319,7 +336,8 @@ func (p Panel) updatePlan(c *echo.Context) error {
 // reg_user, reg_pass): update. The service says when it put the old version
 // back; that sentence is shown on the review.
 func (p Panel) updateApply(c *echo.Context) error {
-	ctx, by, org, id := c.Request().Context(), middleware.Principal(c), p.Org(c), c.Param("install")
+	ctx := applyCtx(c)
+	by, org, id := middleware.Principal(c), p.Org(c), c.Param("install")
 	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
