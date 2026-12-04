@@ -1,0 +1,228 @@
+package extconn
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
+)
+
+func setup(t *testing.T) (*Leaf, *store.Store, store.ConnectorInstall) {
+	t.Helper()
+	st := storetest.Store(t)
+	l := New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
+	in, err := l.Create(context.Background(), store.ConnectorInstall{
+		Name: "demo", Label: "Demo", Image: "reg/demo", Digest: "sha256:aa", Manifest: "{}",
+		NodeID: "n1", Port: 8080, MemoryMB: 64, CPULimit: 0.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l, st, in
+}
+
+func count(t *testing.T, st *store.Store, table string) int {
+	t.Helper()
+	var n int
+	if err := st.DB().Get(&n, "SELECT count(*) FROM "+table); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestTokenSealedAndLookup(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	if !strings.HasPrefix(in.Token, Prefix) || in.TokenHash != Hash(in.Token) {
+		t.Fatal("token not minted")
+	}
+	var raw string
+	if err := st.DB().Get(&raw, "SELECT token FROM connector_installs WHERE id = ?", in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if raw == in.Token || strings.Contains(raw, Prefix) {
+		t.Fatal("token stored in the clear")
+	}
+	got, err := l.ByToken(ctx, in.Token)
+	if err != nil || got.ID != in.ID || got.Token != in.Token {
+		t.Fatalf("by token: %v", err)
+	}
+	for _, bad := range []string{"", "nope", Prefix + "fake", in.Token + "x", strings.ToUpper(in.Token)} {
+		if _, err := l.ByToken(ctx, bad); !errors.Is(err, errs.ErrNotFound) {
+			t.Fatalf("bad token %q: %v", bad, err)
+		}
+	}
+}
+
+func TestListsAndUpdate(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	org := "o1"
+	if err := st.Orgs.Create(ctx, store.Org{ID: org, Name: "o", Slug: "o", EnvColors: "{}", Settings: "{}", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	in2, err := l.Create(ctx, store.ConnectorInstall{OrgID: &org, Name: "b", NodeID: "n2", Manifest: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := l.ListServer(ctx); len(r) != 1 || r[0].ID != in.ID {
+		t.Fatalf("server list: %v", r)
+	}
+	if r, _ := l.ListByOrg(ctx, org); len(r) != 1 || r[0].ID != in2.ID {
+		t.Fatalf("org list: %v", r)
+	}
+	if r, _ := l.ListByNode(ctx, "n2"); len(r) != 1 || r[0].ID != in2.ID {
+		t.Fatalf("node list: %v", r)
+	}
+	if r, _ := l.ListAll(ctx); len(r) != 2 {
+		t.Fatalf("all: %v", r)
+	}
+	up, err := l.Update(ctx, store.ConnectorInstall{ID: in.ID, Digest: "sha256:bb", NodeID: "n3", MemoryMB: 128, Name: "ignored"})
+	if err != nil || up.Digest != "sha256:bb" || up.NodeID != "n3" || up.Name != "demo" {
+		t.Fatalf("update: %+v %v", up, err)
+	}
+	if got, _ := l.ByToken(ctx, in.Token); got.Digest != "sha256:bb" {
+		t.Fatal("token lost on update")
+	}
+}
+
+func TestGrants(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	if ok, _ := l.HasGrant(ctx, in.ID, "nodes.read"); ok {
+		t.Fatal("grant before set")
+	}
+	if err := l.SetGrants(ctx, in.ID, []store.ConnectorGrant{{Permission: "nodes.read", Reason: "r"}, {Permission: "warnings.write", Reason: "w"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := l.HasGrant(ctx, in.ID, "nodes.read"); !ok {
+		t.Fatal("no grant")
+	}
+	if err := l.SetGrants(ctx, in.ID, []store.ConnectorGrant{{Permission: "warnings.write", Reason: "w"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := l.HasGrant(ctx, in.ID, "nodes.read"); ok {
+		t.Fatal("grant survived replace")
+	}
+}
+
+func TestDeleteCascades(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	_ = l.SetGrants(ctx, in.ID, []store.ConnectorGrant{{Permission: "nodes.read", Reason: "r"}})
+	if err := l.KVPut(ctx, in.ID, "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Delete(ctx, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range []string{"connector_installs", "connector_grants", "connector_kv"} {
+		if n := count(t, st, tb); n != 0 {
+			t.Fatalf("%s has %d rows after delete", tb, n)
+		}
+	}
+}
+
+func TestKV(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	if _, err := l.KVGet(ctx, in.ID, "a"); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	for k, v := range map[string]string{"a/1": "x", "a/2": "y", "b/1": "z", "a%": "p"} {
+		if err := l.KVPut(ctx, in.ID, k, []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = l.KVPut(ctx, in.ID, "a/1", []byte("xx"))
+	if v, _ := l.KVGet(ctx, in.ID, "a/1"); string(v) != "xx" {
+		t.Fatalf("replace: %q", v)
+	}
+	if ks, _ := l.KVList(ctx, in.ID, "a/"); strings.Join(ks, ",") != "a/1,a/2" {
+		t.Fatalf("list: %v", ks)
+	}
+	if ks, _ := l.KVList(ctx, in.ID, "a%"); strings.Join(ks, ",") != "a%" {
+		t.Fatalf("like char: %v", ks)
+	}
+	if ks, _ := l.KVList(ctx, in.ID, ""); len(ks) != 4 {
+		t.Fatalf("all: %v", ks)
+	}
+	_ = l.KVDelete(ctx, in.ID, "a/1")
+	_ = l.KVDelete(ctx, in.ID, "a/1")
+	if _, err := l.KVGet(ctx, in.ID, "a/1"); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("deleted: %v", err)
+	}
+}
+
+func TestKVCaps(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	if err := l.KVPut(ctx, in.ID, strings.Repeat("é", MaxKey), []byte("v")); err != nil {
+		t.Fatalf("key at the edge: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, strings.Repeat("é", MaxKey+1), []byte("v")); !isInvalid(err) {
+		t.Fatalf("long key: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "", []byte("v")); !isInvalid(err) {
+		t.Fatalf("empty key: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "big", bytes.Repeat([]byte{1}, MaxValue)); err != nil {
+		t.Fatalf("value at the edge: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "big", bytes.Repeat([]byte{1}, MaxValue+1)); !isTooLarge(err) {
+		t.Fatalf("big value: %v", err)
+	}
+	// fill to the install cap: "big" (1 MB) + 8 more MB + the rest
+	for i := range 8 {
+		if err := l.KVPut(ctx, in.ID, "f"+string(rune('0'+i)), bytes.Repeat([]byte{1}, MaxValue)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// used: 9 MB + 1 byte for the 256 char key's "v"
+	rest := MaxInstall - 9*MaxValue - 1
+	if err := l.KVPut(ctx, in.ID, "last", bytes.Repeat([]byte{1}, rest)); err != nil {
+		t.Fatalf("install at the edge: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "over", []byte("x")); !isTooLarge(err) {
+		t.Fatalf("install over: %v", err)
+	}
+	// replacing a key counts only the difference
+	if err := l.KVPut(ctx, in.ID, "last", bytes.Repeat([]byte{2}, rest)); err != nil {
+		t.Fatalf("replace at the cap: %v", err)
+	}
+	if err := l.KVPut(ctx, in.ID, "last", bytes.Repeat([]byte{2}, rest+1)); !isTooLarge(err) {
+		t.Fatalf("replace over: %v", err)
+	}
+}
+
+func isInvalid(err error) bool  { _, ok := errs.IsInvalid(err); return ok }
+func isTooLarge(err error) bool { _, ok := errs.IsTooLarge(err); return ok }
+
+func TestOrgDeleteRemovesInstall(t *testing.T) {
+	ctx := context.Background()
+	l, st, _ := setup(t)
+	org := "o1"
+	if err := st.Orgs.Create(ctx, store.Org{ID: org, Name: "o", Slug: "o", EnvColors: "{}", Settings: "{}", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := l.Create(ctx, store.ConnectorInstall{OrgID: &org, Name: "b", NodeID: "n", Manifest: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.KVPut(ctx, in.ID, "k", []byte("v"))
+	if err := st.Orgs.Delete(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Get(ctx, in.ID); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("install survived its org: %v", err)
+	}
+	if n := count(t, st, "connector_kv"); n != 0 {
+		t.Fatalf("kv rows left: %d", n)
+	}
+}
