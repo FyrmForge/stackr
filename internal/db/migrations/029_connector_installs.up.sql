@@ -14,6 +14,7 @@ CREATE TABLE connector_installs (
     port        INTEGER   NOT NULL,
     memory_mb   INTEGER   NOT NULL,
     cpu_limit   REAL      NOT NULL,
+    subnet      TEXT      NOT NULL DEFAULT '',
     token       TEXT      NOT NULL,
     token_hash  TEXT      NOT NULL UNIQUE,
     created_at  DATETIME  NOT NULL

@@ -162,6 +162,8 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.CaddySock != "" {
 		mux.Handle("/v1/caddy/", http.StripPrefix("/v1/caddy", unixProxy(s.cfg.CaddySock)))
 	}
+	mux.HandleFunc(ConnectorRoute+"{id}", s.connector)
+	mux.HandleFunc(ConnectorRoute+"{id}/{rest...}", s.connector)
 	mux.Handle("/", unixProxy(s.cfg.DockerSock))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(VersionHeader, APIVersion)

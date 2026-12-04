@@ -72,3 +72,61 @@ func TestClientRoundTrip(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 }
+
+// A worker with the route answers (here: it does not run that install); one
+// without it answers with Docker's 404 and no marker.
+func TestClientConnectorRoute(t *testing.T) {
+	dir, _ := os.MkdirTemp("", "wc")
+	defer func() { _ = os.RemoveAll(dir) }()
+	sock := filepath.Join(dir, "d.sock")
+	ln, _ := net.Listen("unix", sock)
+	d := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `[]`) })}
+	go func() { _ = d.Serve(ln) }()
+	defer func() { _ = d.Close() }()
+	const id = "11111111-2222-3333-4444-555555555555"
+
+	ts := httptest.NewTLSServer(worker.New(worker.Config{DockerSock: sock, StateDir: t.TempDir()}).Handler())
+	defer ts.Close()
+	c := New(ts.Listener.Addr().String(), ts.Client().Transport.(*http.Transport).TLSClientConfig)
+	if st, _, err := c.Connector(context.Background(), id, "GET", "/healthz", nil); err != nil || st != http.StatusNotFound {
+		t.Fatalf("not hosted: %d %v", st, err)
+	}
+
+	old := httptest.NewTLSServer(http.NotFoundHandler())
+	defer old.Close()
+	oc := New(old.Listener.Addr().String(), old.Client().Transport.(*http.Transport).TLSClientConfig)
+	if _, _, err := oc.Connector(context.Background(), id, "GET", "/healthz", nil); err != ErrConnectorRoute {
+		t.Fatalf("old worker: %v", err)
+	}
+}
+
+// A path with dot segments is never sent, and a redirect is never followed
+// (a 307 would carry the method and body to another route).
+func TestClientConnectorNoDetour(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	var hits []string
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.Method+" "+r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, worker.ConnectorRoute) {
+			w.Header().Set(worker.ConnectorHeader, "1")
+			http.Redirect(w, r, "/containers/create", http.StatusTemporaryRedirect)
+		}
+	}))
+	defer ts.Close()
+	c := New(ts.Listener.Addr().String(), ts.Client().Transport.(*http.Transport).TLSClientConfig)
+	for _, p := range []string{"/../../containers/create", "/a/../b", "//x", "/x?y", "x"} {
+		if _, _, err := c.Connector(context.Background(), id, "POST", p, []byte("{}")); err == nil {
+			t.Errorf("%q was sent", p)
+		}
+	}
+	if _, _, err := c.Connector(context.Background(), "../x", "POST", "/ok", nil); err == nil {
+		t.Error("a bad id was sent")
+	}
+	if len(hits) != 0 {
+		t.Fatalf("requests went out: %v", hits)
+	}
+	st, _, err := c.Connector(context.Background(), id, "POST", "/ok", []byte("{}"))
+	if err != nil || st != http.StatusTemporaryRedirect || len(hits) != 1 {
+		t.Fatalf("redirect: %d %v, hits %v", st, err, hits)
+	}
+}

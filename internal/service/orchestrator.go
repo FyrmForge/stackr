@@ -316,18 +316,24 @@ type Orchestrator struct {
 	extconn    *extconn.Leaf
 	extapi     *connAPI
 	extapiOnce sync.Once
-	dns        *dnscap.Leaf
-	kinds      *connectors.Registry // registered connector kinds (connectors/all)
-	dnsOpen    func(kind string, c DNSCreds) (DNSProvider, error)
-	operated   *operated.Leaf
-	members    *opmember.Leaf
-	releases   *release.Leaf
-	jobRows    *job.Leaf
-	backups    *backup.Leaf
-	settings   *settings.Leaf
-	runs       *lrun.Leaf
-	traffic    *ltraffic.Leaf
-	canvas     *canvas.Leaf
+
+	// The state of running the installed connectors' containers, and the
+	// block allocator (one instance: it remembers what it handed out).
+	xconn    xconnRun
+	nodePool *node.Leaf
+
+	dns      *dnscap.Leaf
+	kinds    *connectors.Registry // registered connector kinds (connectors/all)
+	dnsOpen  func(kind string, c DNSCreds) (DNSProvider, error)
+	operated *operated.Leaf
+	members  *opmember.Leaf
+	releases *release.Leaf
+	jobRows  *job.Leaf
+	backups  *backup.Leaf
+	settings *settings.Leaf
+	runs     *lrun.Leaf
+	traffic  *ltraffic.Leaf
+	canvas   *canvas.Leaf
 
 	deploy    *deploy.Flow
 	engines   *mflow.Flow
@@ -764,6 +770,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
 		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
 	})
+	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })

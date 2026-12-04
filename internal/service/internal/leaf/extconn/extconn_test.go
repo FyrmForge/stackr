@@ -90,6 +90,26 @@ func TestListsAndUpdate(t *testing.T) {
 	if got, _ := l.ByToken(ctx, in.Token); got.Digest != "sha256:bb" {
 		t.Fatal("token lost on update")
 	}
+	up.Subnet = "10.208.3.0/24"
+	if _, err := l.Update(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := l.Get(ctx, in.ID); got.Subnet != "10.208.3.0/24" {
+		t.Fatalf("subnet not kept: %q", got.Subnet)
+	}
+}
+
+func TestGateway(t *testing.T) {
+	for in, want := range map[string]string{"10.208.3.0/24": "10.208.3.1", "10.208.3.77/24": "10.208.3.1", "10.209.0.0/20": "10.209.0.1"} {
+		if g, err := Gateway(in); err != nil || g.String() != want {
+			t.Errorf("%s: %v %v, want %s", in, g, err, want)
+		}
+	}
+	for _, bad := range []string{"", "x", "10.0.0.0/31", "fd00::/64"} {
+		if _, err := Gateway(bad); err == nil {
+			t.Errorf("%q gave a gateway", bad)
+		}
+	}
 }
 
 func TestGrants(t *testing.T) {

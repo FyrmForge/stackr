@@ -237,13 +237,12 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/" + o.scopePath(ctx, ScopeOrg, *c.OrgID), "Open org", true
 		}
 		return "/-/admin/connectors", "Open connectors", true
-	case "xconn": // xconn.<install id>.<name>: a warning an outside connector set
+	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
 		id, _, _ := strings.Cut(rest, ".")
 		in, err := o.extconn.Get(ctx, id)
 		if err != nil {
 			return "", "", false
 		}
-		// ponytail: the install's own page comes with the install screens
 		if in.OrgID != nil {
 			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}

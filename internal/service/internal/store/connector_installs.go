@@ -20,6 +20,7 @@ type ConnectorInstall struct {
 	Port      int       `db:"port" json:"port"`
 	MemoryMB  int       `db:"memory_mb" json:"memory_mb"`
 	CPULimit  float64   `db:"cpu_limit" json:"cpu_limit"`
+	Subnet    string    `db:"subnet" json:"subnet"`
 	Token     string    `db:"token" json:"-"`
 	TokenHash string    `db:"token_hash" json:"-"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
