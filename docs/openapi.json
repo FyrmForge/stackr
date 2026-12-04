@@ -2174,7 +2174,14 @@
             "type": "string"
           },
           "tile_ingress": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2182,8 +2189,7 @@
           "path",
           "port",
           "redirect_to",
-          "proxy",
-          "tile_ingress"
+          "proxy"
         ],
         "type": "object"
       },

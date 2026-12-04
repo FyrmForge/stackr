@@ -138,9 +138,10 @@ type (
 		RedirectTo string               `json:"redirect_to"`
 		Extras     service.DomainExtras `json:"proxy"`
 		// TileIngress names the ingress visitors come through ("" = the
-		// domain's default, "direct" = straight to the node).
-		TileIngress string `json:"tile_ingress"`
-		Auto        bool   `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
+		// domain's default, "direct" = straight to the node). Absent on an
+		// update keeps the saved one.
+		TileIngress *string `json:"tile_ingress,omitempty"`
+		Auto        bool    `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
 		// Domain and Sub name the host in a managed domain (Sub "" = the
 		// domain itself); Host is ignored when Domain is set.
 		Domain string `json:"domain,omitempty"`
@@ -192,6 +193,13 @@ type (
 	}
 )
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func (in DomainIn) spec() service.DomainSpec {
 	if in.Domain != "" {
 		in.Host = service.ManagedHost(in.Domain, in.Sub)
@@ -206,7 +214,7 @@ func (in DomainIn) spec() service.DomainSpec {
 		Extras:     in.Extras,
 		Auto:       in.Auto,
 
-		TileIngress: in.TileIngress,
+		TileIngress: deref(in.TileIngress),
 	}
 }
 
@@ -446,7 +454,19 @@ func (h *H) AttachDomain() Endpoint {
 
 func (h *H) UpdateDomain() Endpoint {
 	return JSON(200, func(c *echo.Context, in DomainIn) (service.Domain, error) {
-		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), in.spec(), in.Replace)
+		spec := in.spec()
+		if in.TileIngress == nil {
+			ds, err := h.Orch.Domains(rc(c), tileID(c))
+			if err != nil {
+				return service.Domain{}, err
+			}
+			for _, d := range ds {
+				if d.ID == c.Param("domain") {
+					spec.TileIngress = d.TileIngress
+				}
+			}
+		}
+		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), spec, in.Replace)
 	})
 }
 

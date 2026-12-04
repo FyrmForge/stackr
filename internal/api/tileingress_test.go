@@ -74,6 +74,9 @@ func TestTileIngressAPI(t *testing.T) {
 	if code, r := put(`{"host":"a.acme.dev","tile_ingress":"proxy","path":"/x"}`); code != 200 || r.TileIngress != "proxy" {
 		t.Errorf("edit carrying it = %d %q", code, r.TileIngress)
 	}
+	if code, r := put(`{"host":"a.acme.dev"}`); code != 200 || r.TileIngress != "proxy" {
+		t.Errorf("edit without the field = %d %q, want proxy kept", code, r.TileIngress)
+	}
 	if code, r := put(`{"host":"a.acme.dev","tile_ingress":"direct"}`); code != 200 || r.TileIngress != "direct" {
 		t.Errorf("set direct = %d %q", code, r.TileIngress)
 	}
