@@ -549,9 +549,12 @@ func (o *Orchestrator) EnsureConnector(ctx context.Context, installID string) er
 	if err != nil {
 		return err
 	}
-	o.removeStrayConnectors(ctx, installID)
 	_, err = o.ensureConnector(ctx, in)
 	o.connectorWarn(ctx, in, err)
+	if err == nil {
+		// after the new copy runs: a move must not take the old one down before the pull
+		o.removeStrayConnectors(ctx, installID)
+	}
 	return err
 }
 

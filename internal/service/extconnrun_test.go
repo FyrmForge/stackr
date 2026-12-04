@@ -606,6 +606,38 @@ func TestConnectorPullBeforeRemove(t *testing.T) {
 	}
 }
 
+// A move whose new node cannot pull leaves the container on the old node
+// running: it goes only after the new copy runs.
+func TestConnectorMoveKeepsTheOldContainerUntilTheNewOneRuns(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.NodeID = "w1"
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	w.wFake.Locked(func() {
+		w.wFake.Gone = append(w.wFake.Gone, installRunRef(row))
+		w.wFake.Err = map[string]error{"Pull": errors.New("registry down")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil {
+		t.Fatal("the pull did not fail")
+	}
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the old container went before the new node had the image: %v", callNames(w.ctlFake))
+	}
+	w.wFake.Locked(func() { w.wFake.Err = nil })
+	w.up(t, w.wFake, in)
+	ensure(t, w, in.ID)
+	if !sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatal("the old container stayed after the new one ran")
+	}
+}
+
 // A node that hosts an install is not removed.
 func TestConnectorBlocksNodeRemoval(t *testing.T) {
 	t.Parallel()
