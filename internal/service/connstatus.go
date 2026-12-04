@@ -300,6 +300,9 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if err != nil {
 		return Connector{}, err
 	}
+	if err := json.Unmarshal(b, k.New()); err != nil { // what is saved opens again
+		return Connector{}, errs.Refusedf("%s sent settings stackr cannot keep", k.Label())
+	}
 	name := c.Name
 	if name == conn.Name() {
 		name = next.Name()

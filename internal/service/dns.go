@@ -113,6 +113,19 @@ func (o *Orchestrator) dnsAccount(ctx context.Context, orgID *string, id string)
 	return c, p, err
 }
 
+// dnsAccountLoose is dnsAccount for a clean up: a connection that cannot be
+// opened comes back with no provider, so its domains can still be forgotten.
+// The provider side of that clean up is skipped; its records stay at the
+// provider and the log says so.
+func (o *Orchestrator) dnsAccountLoose(ctx context.Context, orgID *string, id string) (Connector, dnscap.Provider, error) {
+	c, p, err := o.dnsAccount(ctx, orgID, id)
+	if err != nil && c.ID != "" && connector.Has(c, CapDNS) {
+		slog.Warn("dns: connection cannot be opened, its records at the provider are left as they are", "connection", c.ID, "err", err)
+		return c, nil, nil
+	}
+	return c, p, err
+}
+
 // DNSDomains is every domain on connector id's account: managed, not
 // managed, or DNS elsewhere.
 func (o *Orchestrator) DNSDomains(ctx context.Context, orgID *string, id string) ([]DNSDomain, error) {
@@ -326,7 +339,7 @@ func (o *Orchestrator) managedResource(ctx context.Context, orgID *string, domai
 // (the error names them); else the records stackr made are deleted, then
 // the domain is forgotten.
 func (o *Orchestrator) UnmanageDNSDomain(ctx context.Context, orgID *string, id, domain string) error {
-	c, p, err := o.dnsAccount(ctx, orgID, id)
+	c, p, err := o.dnsAccountLoose(ctx, orgID, id)
 	if err != nil {
 		return err
 	}
@@ -360,7 +373,8 @@ func (o *Orchestrator) TakeOverDNSDomain(ctx context.Context, orgID *string, id,
 func (o *Orchestrator) forgetAll(ctx context.Context, c store.Connector) error {
 	p, err := o.dnsOf(c)
 	if err != nil {
-		return err
+		slog.Warn("dns: connection cannot be opened, its records at the provider are left as they are", "connection", c.ID, "err", err)
+		p = nil
 	}
 	ds, err := o.dns.ByConnector(ctx, c.ID)
 	if err != nil {

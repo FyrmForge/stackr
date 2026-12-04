@@ -199,7 +199,11 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		if pk.kindGone { // its record stays as it is: never rewritten without the ingress options
 			if !goneZone[z.Name] {
 				goneZone[z.Name] = true
-				bad = append(bad, errs.Conflictf("The connector of %s is not loaded, so its records were left as they are.", z.Name))
+				if pk.openErr != nil {
+					bad = append(bad, &dnscap.ZoneError{Zone: z.Name, Err: errs.Conflictf("its connection cannot be opened, so its records were left as they are")})
+				} else {
+					bad = append(bad, errs.Conflictf("The connector of %s is not loaded, so its records were left as they are.", z.Name))
+				}
 			}
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue

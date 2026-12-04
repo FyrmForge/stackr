@@ -1051,8 +1051,9 @@ func (l *Leaf) Forget(ctx context.Context, id string, a Provider, zone string, k
 			del = append(del, rr(r.Name, r.Type, r.Value))
 		}
 	}
-	// Delete matches name, type and value: a record edited since stays.
-	if len(del) > 0 {
+	// Delete matches name, type and value: a record edited since stays. No
+	// provider (its connection cannot be opened): the rows go, the records stay.
+	if len(del) > 0 && a != nil {
 		d, err := l.rows.GetByName(ctx, zone)
 		if err != nil {
 			return err

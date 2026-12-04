@@ -150,6 +150,9 @@ type Conn struct {
 	name     string
 }
 
+// maxStored is the most a stored connection may take: the settings and room for the name.
+const maxStored = MaxSettings + 1<<10
+
 type stored struct {
 	Name     string          `json:"name"`
 	Settings json.RawMessage `json:"settings"`
@@ -169,7 +172,7 @@ func (c *Conn) MarshalJSON() ([]byte, error) {
 
 func (c *Conn) UnmarshalJSON(b []byte) error {
 	var s stored
-	if len(b) > MaxSettings+1<<10 || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
+	if len(b) > maxStored || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
 		return errors.New("the stored connector settings are {name, settings} with settings one JSON object")
 	}
 	c.mu.Lock()
@@ -196,12 +199,18 @@ func (c *Conn) Setup(values map[string]string) error {
 	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
 	}
-	// the size that is stored: json.Marshal writes & < > as six bytes each
-	if esc, err := json.Marshal(a.Settings); err != nil || len(esc) > MaxSettings {
+	// the form that is stored, as it is written: json.Marshal writes & < > as
+	// six bytes each, and the load refuses what is over its limits
+	name := clean(a.Name)
+	esc, err := json.Marshal(a.Settings)
+	if err != nil || len(esc) > MaxSettings {
+		return c.k.malformed("setup sent settings over 64 KB")
+	}
+	if b, err := json.Marshal(stored{Name: name, Settings: esc}); err != nil || len(b) > maxStored {
 		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
-	c.settings, c.name = a.Settings, clean(a.Name)
+	c.settings, c.name = a.Settings, name
 	c.mu.Unlock()
 	return nil
 }

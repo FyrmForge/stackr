@@ -43,6 +43,9 @@ type zoneIngress struct {
 	// connector that is not loaded). Not the same as "offers none": a caller
 	// that writes records or builds the proxy must not read it as direct.
 	kindGone bool
+	// openErr: the connection's stored form cannot be opened. Handled like a
+	// kind that is gone, for its zones alone.
+	openErr error
 }
 
 // ingressMemo opens each connection once per call, by connector id.
@@ -64,6 +67,9 @@ func (o *Orchestrator) zoneIngress(ctx context.Context, z store.DNSDomain, m ing
 		v.ti, err = o.tileIngressOf(c)
 		c.Settings = ""
 		v.conn = c
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			v.kindGone, v.openErr, v.ti, err = true, err, nil, nil
+		}
 	}
 	if errors.Is(err, errs.ErrNotFound) {
 		err = nil
@@ -343,7 +349,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		if pk.kindGone { // one broken connection never blocks a proxy build: this host gets no connector ranges
 			if !warned[pk.conn.ID] {
 				warned[pk.conn.ID] = true
-				slog.Warn("proxy: connection kind not loaded, its hosts get no connector ranges", "connection", pk.conn.ID, "zone", z.Name)
+				slog.Warn("proxy: connection not usable, its hosts get no connector ranges", "connection", pk.conn.ID, "zone", z.Name)
 			}
 			continue
 		}

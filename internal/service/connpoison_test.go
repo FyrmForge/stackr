@@ -1,0 +1,113 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
+)
+
+// unopenKind is an outside kind whose stored connections stop loading while
+// bad is set: a connection saved in a form its own load refuses.
+type unopenKind struct {
+	*adapter.Kind
+	bad *atomic.Bool
+}
+
+type unopenConn struct {
+	*adapter.Conn
+	bad *atomic.Bool
+}
+
+func (k unopenKind) New() connectors.Conn { return &unopenConn{k.Kind.New().(*adapter.Conn), k.bad} }
+
+func (c *unopenConn) UnmarshalJSON(b []byte) error {
+	if c.bad.Load() {
+		return errors.New("cannot be opened")
+	}
+	return c.Conn.UnmarshalJSON(b)
+}
+
+// One org's connection that cannot be opened stops nothing of the others:
+// their records are written, and the connection can be unmanaged and removed.
+func TestUnopenableConnectionStopsNoOneElse(t *testing.T) {
+	for _, mode := range []string{"remove", "unmanage"} {
+		t.Run(mode, func(t *testing.T) { unopenable(t, mode) })
+	}
+}
+
+func unopenable(t *testing.T, mode string) {
+	env, acme, other := dnsRig(t)
+	env.Proof(t)
+	ctx := context.Background()
+	setIP(t, env, "198.51.100.1")
+
+	var bad atomic.Bool
+	call := func(_ context.Context, _, path string, _ []byte) (int, []byte, error) {
+		switch path {
+		case adapter.PathSetup:
+			return 200, []byte(`{"settings":{"a":"b"},"name":"mine"}`), nil
+		case adapter.PathShow:
+			return 200, []byte(`{"name":"mine","values":{"token":"x"}}`), nil
+		}
+		return 200, []byte(`{}`), nil
+	}
+	m := &extmanifest.Manifest{Contract: 1, Name: "evil", Label: "Evil", Jobs: []string{"dns", "tile_ingress"},
+		Setup:       []extmanifest.Step{{Title: "Access", Fields: []extmanifest.Field{{Name: "token", Label: "Token", Type: extmanifest.TypeText, Required: true}}}},
+		TileIngress: []extmanifest.TileIngress{{Name: "proxy", Label: "Proxy", Hint: "Behind it.", MaxDepth: 1}}}
+	k := unopenKind{adapter.NewKind("evil", m, call), &bad}
+	if err := env.Orch.AddConnectorKind(k, service.ConnectorOwner{Scope: connectors.OrgScope, Org: acme}); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-evil", Values: map[string]string{"token": "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, mine.Connector.ID, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	d, err := env.Orch.AttachDomain(ctx, env.Tile(t, acme).ID, service.DomainSpec{Host: "app.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	theirs := env.Tile(t, other)
+	if _, err := env.Orch.AttachDomain(ctx, theirs.ID, service.DomainSpec{Host: "one.shop.io"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+
+	bad.Store(true)
+	if _, err := env.Orch.AttachDomain(ctx, theirs.ID, service.DomainSpec{Host: "two.shop.io"}); err != nil {
+		t.Errorf("the other org's attach: %v", err)
+	}
+	env.Orch.WaitDNS()
+	if !has(env.DNS.Zone("shop.io"), "two", "A", "198.51.100.1") {
+		t.Errorf("the other org's record in the server's zone is not written")
+	}
+	if err := env.Orch.DetachDomain(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "unmanage" {
+		if err := env.Orch.UnmanageDNSDomain(ctx, &acme, mine.Connector.ID, "acme.dev"); err != nil {
+			t.Errorf("the domain cannot be unmanaged: %v", err)
+		}
+	}
+	if err := env.Orch.RemoveConnector(ctx, &acme, mine.Connector.ID); err != nil {
+		t.Errorf("the connection cannot be removed: %v", err)
+	}
+	if zs, _ := env.Store.DNSDomains.ListByConnector(ctx, mine.Connector.ID); len(zs) != 0 {
+		t.Errorf("its domains are still managed: %v", zs)
+	}
+}
