@@ -256,11 +256,7 @@ func Records(rs service.CustomRecords, key, add, remove, target string) ui.Recor
 // POST <dns>/:connector/tile-ingress (domain, ingress): the domain's default
 // tile ingress ("direct" = none).
 func (p Panel) tileIngress(c *echo.Context) error {
-	in := c.FormValue("ingress")
-	if in == "direct" {
-		in = ""
-	}
-	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), in)
+	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"))
 	return p.answer(c, "Saved.", err)
 }
 
