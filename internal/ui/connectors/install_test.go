@@ -98,3 +98,14 @@ func TestReviewNumberRowsCarryTheirUnit(t *testing.T) {
 		}
 	}
 }
+
+// An update of the image alone says so, not "1.1.0 to 1.1.0".
+func TestChangeSameVersionNewImage(t *testing.T) {
+	var b strings.Builder
+	if err := change(ChangeView{From: "1.1.0", To: "1.1.0"}).Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "Same version 1.1.0, new image.") || strings.Contains(b.String(), "1.1.0 to 1.1.0") {
+		t.Errorf("got:\n%s", b.String())
+	}
+}

@@ -416,7 +416,11 @@ templ change(v ChangeView) {
 		<p class="text-sm font-semibold text-rw-text">Update to { v.To }</p>
 		<div class="divide-y divide-rw-border [&>*]:py-2">
 			@fact("Version") {
-				{ v.From } to { v.To }
+				if v.From == v.To {
+					Same version { v.To }, new image.
+				} else {
+					{ v.From } to { v.To }
+				}
 			}
 		</div>
 		if len(v.Added) > 0 {
