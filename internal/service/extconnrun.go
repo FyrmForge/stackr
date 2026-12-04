@@ -726,6 +726,10 @@ func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Nod
 		if want, live := nodeOf[id]; live && want == n.ID {
 			continue
 		}
+		// the rows were read before the lists: an install made since has a network with no member yet
+		if row, gerr := o.extconn.Get(ctx, id); gerr == nil && row.NodeID == n.ID {
+			continue
+		}
 		if err := o.docker.RemoveNetwork(ctx, name); err != nil && !errors.Is(err, docker.ErrNotFound) {
 			slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
 			ok = false

@@ -1021,3 +1021,20 @@ func TestConnectorListenBeforeStart(t *testing.T) {
 		}
 	})
 }
+
+// An install made after the sweep read the rows has a network and no member
+// yet: the network half of the sweep re-reads the row and leaves it.
+func TestConnectorNetSweepKeepsAnInstallMadeMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	net := worker.ConnectorNetwork(in.ID)
+	w.ctlFake.Networks = []string{net, worker.ConnectorNetwork("gone3")}
+	if !w.orch.removeStrayConnectorNets(WithNode(ctx, w.ctl.ID), w.ctl, "", map[string]string{}) {
+		t.Fatal("the sweep failed")
+	}
+	if sawCall(w.ctlFake, "RemoveNetwork("+net) || !sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork("gone3")) {
+		t.Fatalf("calls: %v", callNames(w.ctlFake))
+	}
+}
