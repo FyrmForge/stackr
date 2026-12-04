@@ -35,6 +35,7 @@ type proofSeams struct {
 	waits  []time.Duration // the wait before each lookup, a new label after each miss
 	limit  time.Duration   // the whole check
 	cool   time.Duration   // how long after a failed check the zone may not be checked again
+	retry  time.Duration   // how long before a failed delete of the check records is tried again
 }
 
 // DNSProofSeams stand in for the server's resolver and the check's timing in
@@ -69,6 +70,9 @@ func DetachedProof(ctx context.Context) (rest, work context.Context, cancel cont
 // proofCooldown is how long a zone whose check failed waits before the next
 // one: each failure costs the connector calls and a security log row.
 const proofCooldown = 30 * time.Second
+
+// deleteRetry is the wait before the one retry of a failed delete of the check records.
+const deleteRetry = 5 * time.Second
 
 var proofWaits = []time.Duration{3 * time.Second, 5 * time.Second, 8 * time.Second, 13 * time.Second, 20 * time.Second}
 
@@ -115,10 +119,8 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 	defer o.proving.Delete(c.ID)
 	key := c.ID + " " + zone
 	cool := cmp.Or(o.proof.cool, proofCooldown)
-	for k, wait := range map[string]time.Duration{key: cool, c.ID: cool / 3} { // 30 s per zone, a third of it for the connection
-		if at, ok := o.proofFailed.Load(k); ok && time.Since(at.(time.Time)) < wait {
-			return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
-		}
+	if err := o.proofCooling(c, zone); err != nil {
+		return err
 	}
 
 	label := o.label(c.Kind)
@@ -138,6 +140,18 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 		return err
 	}
 	_ = o.noted(ctx, nil, securitylog.DNSProofPass, "dns_domain", zone, detail)
+	return nil
+}
+
+// proofCooling is a refusal while a failed check of zone (30 s) or of any
+// zone on c (a third of it) is too recent.
+func (o *Orchestrator) proofCooling(c Connector, zone string) error {
+	cool := cmp.Or(o.proof.cool, proofCooldown)
+	for k, wait := range map[string]time.Duration{c.ID + " " + zone: cool, c.ID: cool / 3} {
+		if at, ok := o.proofFailed.Load(k); ok && time.Since(at.(time.Time)) < wait {
+			return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
+		}
+	}
 	return nil
 }
 
@@ -172,7 +186,15 @@ func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label stri
 		}
 		dctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer stop()
-		if _, err := p.Delete(dctx, zone, made); err != nil {
+		_, err := p.Delete(dctx, zone, made)
+		if err != nil { // once more after a moment
+			select {
+			case <-time.After(cmp.Or(s.retry, deleteRetry)):
+			case <-dctx.Done():
+			}
+			_, err = p.Delete(dctx, zone, made)
+		}
+		if err != nil {
 			slog.Warn("dns: check records not deleted", "zone", zone, "connector", label, "err", err)
 		}
 	}()
@@ -266,6 +288,9 @@ func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provi
 	}
 	if err := o.dnsOverlap(ctx, c.OrgID, name, under); err != nil {
 		return err
+	}
+	if err := o.proofCooling(c, name); err != nil {
+		return err // before any call to the connector
 	}
 	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
 		return err // never on to Manage without a proof: it asks the connector again

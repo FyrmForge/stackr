@@ -21,31 +21,32 @@ import (
 // Deleted are the record calls ("zone name data"); Overlap is set when two
 // calls were ever inside one zone at once.
 type DNS struct {
-	mu       sync.Mutex
-	Zones    []service.DNSZone
-	TookOver []string
-	Opened   []service.DNSCreds
-	Records  map[string][]libdns.RR // zone -> records
-	Calls    int                    // record calls made
-	Appended []string
-	Deleted  []string
-	Overlap  bool
-	inZone   map[string]int
-	fail     error                        // set by Fail: what every record write returns
-	failIn   int                          // set by FailAfter: writes left before every one fails
-	failWith error                        // what FailAfter then returns
-	noRepl   bool                         // set by NoReplace: the account has no Replace
-	noMX     map[string]string            // set by NoMX: zone -> why it drops MX records
-	afterGet func()                       // set by AfterNextGet
-	lose     error                        // set by LoseNextAnswer
-	ingress  []connectors.Ingress         // set by OfferIngress
-	trusted  []netip.Prefix               // set by SetTrusted
-	trustErr error                        // set by SetTrusted
-	ingOpts  map[string]map[string]string // ingress -> its record options
-	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
-	facts    map[string][]connectors.Fact // set by SetFacts: zone -> its facts
-	notMine  int                          // set by NotMineOnce: Zones calls left that list nothing
-	factsErr error                        // set by SetFacts with a nil list and an error
+	mu        sync.Mutex
+	Zones     []service.DNSZone
+	TookOver  []string
+	Opened    []service.DNSCreds
+	Records   map[string][]libdns.RR // zone -> records
+	Calls     int                    // record calls made
+	ZoneCalls int                    // zone list calls made
+	Appended  []string
+	Deleted   []string
+	Overlap   bool
+	inZone    map[string]int
+	fail      error                        // set by Fail: what every record write returns
+	failIn    int                          // set by FailAfter: writes left before every one fails
+	failWith  error                        // what FailAfter then returns
+	noRepl    bool                         // set by NoReplace: the account has no Replace
+	noMX      map[string]string            // set by NoMX: zone -> why it drops MX records
+	afterGet  func()                       // set by AfterNextGet
+	lose      error                        // set by LoseNextAnswer
+	ingress   []connectors.Ingress         // set by OfferIngress
+	trusted   []netip.Prefix               // set by SetTrusted
+	trustErr  error                        // set by SetTrusted
+	ingOpts   map[string]map[string]string // ingress -> its record options
+	recOpts   map[string]map[string]string // "zone|name|type|data" -> options of the record
+	facts     map[string][]connectors.Fact // set by SetFacts: zone -> its facts
+	notMine   int                          // set by NotMineOnce: Zones calls left that list nothing
+	factsErr  error                        // set by SetFacts with a nil list and an error
 }
 
 func optKey(zone, name, typ, data string) string {
@@ -231,6 +232,7 @@ type fakeAccount struct {
 
 func (a fakeAccount) Zones(context.Context) ([]service.DNSZone, error) {
 	a.d.mu.Lock()
+	a.d.ZoneCalls++
 	if a.d.notMine > 0 {
 		a.d.notMine--
 		a.d.mu.Unlock()

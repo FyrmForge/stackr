@@ -581,10 +581,14 @@ func TestProofFailureCoolsDown(t *testing.T) {
 	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err == nil {
 		t.Fatal("no refusal")
 	}
-	calls := env.DNS.Calls
+	calls, zones := env.DNS.Calls, env.DNS.ZoneCalls
+	app, _, _ := env.DNS.Log()
 	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
 	if _, ok := errs.IsConflict(err); !ok || env.DNS.Calls != calls || proofEvents(t, env, "dns.proof_fail") != 1 {
 		t.Fatalf("second try = %v, calls %d to %d", err, calls, env.DNS.Calls)
+	}
+	if app2, _, _ := env.DNS.Log(); len(app2) != len(app) || env.DNS.ZoneCalls != zones {
+		t.Errorf("the connector was asked again: zone lists %d to %d, writes %d to %d", zones, env.DNS.ZoneCalls, len(app), len(app2))
 	}
 	time.Sleep(450 * time.Millisecond)
 	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); errors.Is(err, errs.ErrNotFound) || proofEvents(t, env, "dns.proof_fail") != 2 {
