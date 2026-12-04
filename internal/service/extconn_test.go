@@ -820,10 +820,10 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 		}
 	}
 	// the same level waits for the held one
-	same := make(chan error, 1)
+	same := make(chan struct{})
 	go func() {
-		_, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/fast:1", dg("b")))
-		same <- err
+		_, _ = w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/fast:1", dg("b"))) // its end is not the point, its order is
+		close(same)
 	}()
 	select {
 	case <-same:
@@ -832,7 +832,7 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 	}
 	close(release)
 	must(t, <-held)
-	<-same // whatever it ends in, it ran after the first
+	<-same
 }
 
 // A server level connector's image is nobody's tile image: an org cannot
