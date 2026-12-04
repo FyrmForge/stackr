@@ -58,3 +58,48 @@ func TestServerFileDomainTileIngress(t *testing.T) {
 		t.Errorf("round trip = %+v %v", pv, err)
 	}
 }
+
+// A domain managed over a resource that already existed has no resource_id
+// (unmanaging must not delete it); the file key still reaches it, and the
+// export writes the default back.
+func TestServerFileDomainTileIngressWithoutResourceID(t *testing.T) {
+	ctx := context.Background()
+	env, _, conn, _ := ingressRig(t)
+	rows, err := env.Store.DNSDomains.List(ctx)
+	if err != nil || len(rows) == 0 || rows[0].ResourceID == nil {
+		t.Fatalf("rows = %+v %v", rows, err)
+	}
+	rows[0].ResourceID = nil
+	if err := env.Store.DNSDomains.Update(ctx, rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	out, err := env.Orch.ExportServerConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []byte(strings.Replace(string(out), "- host: acme.dev\n", "- host: acme.dev\n    tile_ingress: proxy\n", 1))
+	pl, err := env.Orch.PlanServerFile(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "server plan applied", func() bool {
+		p, err := env.Orch.ServerPlan(ctx, pl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Status == "error" {
+			t.Fatalf("plan error: %s", p.Error)
+		}
+		return p.Status == "applied"
+	})
+	ds, err := env.Orch.DNSDomains(ctx, nil, conn)
+	if err != nil || len(ds) == 0 || ds[0].TileIngress != "proxy" {
+		t.Fatalf("domains = %+v %v", ds, err)
+	}
+	if out2, err := env.Orch.ExportServerConfig(ctx); err != nil || !strings.Contains(string(out2), "tile_ingress: proxy") {
+		t.Fatalf("export = %s %v", out2, err)
+	}
+}

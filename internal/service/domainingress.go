@@ -1,8 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tileingress"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -22,6 +24,23 @@ func foldDirect(s string) string {
 	return s
 }
 
+// zoneOwnsResource says the managed domain z is tied to resource r: the one
+// it made (resource_id), or for a domain managed over a resource that already
+// existed (resource_id empty, and it must stay so: unmanaging deletes the
+// resource a row names) the one at the zone's host and level.
+func zoneOwnsResource(z store.DNSDomain, r store.DomainResource) bool {
+	if z.ResourceID != nil {
+		return r.ID == *z.ResourceID
+	}
+	if r.Host != cmp.Or(z.Scope, z.Name) {
+		return false
+	}
+	if z.OrgID == nil {
+		return r.Level == domainres.Instance
+	}
+	return r.Level == domainres.Org && r.OrgID != nil && *r.OrgID == *z.OrgID
+}
+
 // resourceIngress maps the resources of res that a managed DNS domain is tied
 // to, by host, for the server and org files' domains: entries.
 func (o *Orchestrator) resourceIngress(ctx context.Context, res []store.DomainResource) (map[string]resIngress, error) {
@@ -31,11 +50,8 @@ func (o *Orchestrator) resourceIngress(ctx context.Context, res []store.DomainRe
 	}
 	out := map[string]resIngress{}
 	for _, z := range zones {
-		if z.ResourceID == nil {
-			continue
-		}
 		for _, r := range res {
-			if r.ID != *z.ResourceID {
+			if !zoneOwnsResource(z, r) {
 				continue
 			}
 			out[r.Host] = resIngress{
@@ -61,9 +77,13 @@ func (o *Orchestrator) setResourceTileIngress(ctx context.Context, resID, name s
 	if err != nil {
 		return err
 	}
+	r, err := o.domainres.Get(ctx, resID)
+	if err != nil {
+		return err
+	}
 	name = foldDirect(name)
 	for _, z := range zones {
-		if z.ResourceID == nil || *z.ResourceID != resID || foldDirect(z.TileIngress) == name {
+		if !zoneOwnsResource(z, r) || foldDirect(z.TileIngress) == name {
 			continue
 		}
 		_, err := o.SetDNSDomainTileIngress(ctx, z.OrgID, z.ConnectorID, z.Name, name)
