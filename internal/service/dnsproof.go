@@ -156,10 +156,12 @@ func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label stri
 		if ctx.Err() != nil {
 			break
 		}
-		got, err := lookup(ctx, name+"."+zone)
+		// a name with the final dot is absolute: the resolver never tries the
+		// host's search domains on a miss
+		got, err := lookup(ctx, name+"."+zone+".")
 		if err == nil && slices.Contains(got, code) {
 			// a wildcard answers every name: one never written must not
-			other, err := lookup(ctx, dnscap.CheckPrefix+randHex(4)+"."+zone)
+			other, err := lookup(ctx, dnscap.CheckPrefix+randHex(4)+"."+zone+".")
 			if err != nil || slices.Contains(other, code) {
 				break
 			}

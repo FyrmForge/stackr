@@ -411,6 +411,24 @@ func TestProofRefusesAWildcardAnswer(t *testing.T) {
 	}
 }
 
+// The name looked up is fully qualified, so the resolver never tries the
+// host's search domains on a miss.
+func TestProofLooksUpAFullyQualifiedName(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	if _, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range pr.Lookups {
+		if !strings.HasSuffix(n, ".acme.dev.") {
+			t.Errorf("looked up %q, want a name ending in the zone and a dot", n)
+		}
+	}
+	if len(pr.Lookups) == 0 {
+		t.Error("no lookup")
+	}
+}
+
 // A step that fails after the row was made takes the row back: the caller
 // got an error, so nothing stays managed.
 func TestManageFailingAfterTheRowLeavesNoRow(t *testing.T) {

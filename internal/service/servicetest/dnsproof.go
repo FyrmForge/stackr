@@ -49,7 +49,7 @@ func (p *Proof) lookup(_ context.Context, name string) ([]string, error) {
 	if p.Wild {
 		return []string{"something else"}, nil
 	}
-	label, zone, _ := strings.Cut(name, ".")
+	label, zone, _ := strings.Cut(strings.TrimSuffix(name, "."), ".")
 	for _, r := range p.e.DNS.Zone(zone) {
 		if r.Type == "TXT" && r.Name == label {
 			if p.Wrong {
