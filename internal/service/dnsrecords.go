@@ -317,7 +317,7 @@ func (o *Orchestrator) checkRecordFree(ctx context.Context, z store.DNSDomain, h
 	if err != nil {
 		return err
 	}
-	taken, err := o.dns.Taken(ctx, a, z.Name, host)
+	taken, err := o.dns.Taken(ctx, z.ConnectorID, a, z.Name, host)
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 			keep[strings.ToLower(w.Name)] = true
 		}
 	}
-	if err := o.dns.Forget(ctx, p, dnscap.Normal(name), keep); err != nil {
+	if err := o.dns.Forget(ctx, c.ID, p, dnscap.Normal(name), keep); err != nil {
 		return err
 	}
 	row, err := o.dns.Unmanage(ctx, c.ID, name)

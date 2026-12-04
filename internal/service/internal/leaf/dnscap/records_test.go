@@ -57,7 +57,7 @@ func TestWithZoneHoldsLockAcrossReadAndWrite(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := l.WithZone(context.Background(), z, "example.com", func(p Provider) error {
+			err := l.WithZone(context.Background(), "c1", z, "example.com", func(p Provider) error {
 				rs, err := p.Get(context.Background(), "example.com")
 				if err != nil {
 					return err

@@ -187,7 +187,7 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 	if err != nil {
 		return rec, z, "", err
 	}
-	note, err := o.dns.Fit(ctx, p, z.Name, dnscap.Name(host, z.Name), typ, value)
+	note, err := o.dns.Fit(ctx, z.ConnectorID, p, z.Name, dnscap.Name(host, z.Name), typ, value)
 	return rec, z, note, err
 }
 
@@ -249,7 +249,7 @@ func (o *Orchestrator) checkMovedRecords(ctx context.Context, t Tile, host strin
 		if err != nil {
 			return err
 		}
-		if err := o.dns.MXRefused(ctx, p, z.Name); err != nil {
+		if err := o.dns.MXRefused(ctx, z.ConnectorID, p, z.Name); err != nil {
 			return err
 		}
 	}

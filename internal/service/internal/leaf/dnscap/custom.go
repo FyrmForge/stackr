@@ -197,9 +197,9 @@ func clash(live []libdns.Record, zone, name, typ, value string) error {
 
 // MXRefused is Fit's refusal of an MX at zone, whose mail setting drops
 // MX records; nil when it takes them. A read, no write.
-func (l *Leaf) MXRefused(ctx context.Context, p Provider, zone string) error {
+func (l *Leaf) MXRefused(ctx context.Context, id string, p Provider, zone string) error {
 	var noMX string
-	if err := l.WithZone(ctx, p, zone, func(p Provider) (err error) {
+	if err := l.WithZone(ctx, id, p, zone, func(p Provider) (err error) {
 		_, noMX, err = readZone(ctx, p, zone)
 		return err
 	}); err != nil {
@@ -216,10 +216,10 @@ func (l *Leaf) MXRefused(ctx context.Context, p Provider, zone string) error {
 // stay)" next to others, "" on a name of its own; a *RecordClash when the
 // name cannot hold it; a conflict for an MX on a zone whose mail setting
 // drops MX records. A read, no write.
-func (l *Leaf) Fit(ctx context.Context, p Provider, zone, name, typ, value string) (string, error) {
+func (l *Leaf) Fit(ctx context.Context, id string, p Provider, zone, name, typ, value string) (string, error) {
 	var live []libdns.Record
 	var noMX string
-	if err := l.WithZone(ctx, p, zone, func(p Provider) (err error) {
+	if err := l.WithZone(ctx, id, p, zone, func(p Provider) (err error) {
 		live, noMX, err = readZone(ctx, p, zone)
 		return err
 	}); err != nil {

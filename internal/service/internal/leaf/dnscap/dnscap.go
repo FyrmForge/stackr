@@ -116,7 +116,7 @@ func Scope(zone, scope string) (string, error) {
 type Leaf struct {
 	rows  store.DNSDomainStore
 	recs  store.DNSRecordStore
-	locks sync.Map   // zone -> *sync.Mutex
+	locks sync.Map   // connection id and zone -> *sync.Mutex
 	recMu sync.Mutex // one reconcile at a time: the table and the zones agree
 	// noMX is zone -> why it drops MX records, as the last reconcile read
 	// it. ponytail: memory only, empty after a restart until the boot
@@ -136,13 +136,15 @@ func New(rows store.DNSDomainStore, recs store.DNSRecordStore) *Leaf {
 	return &Leaf{rows: rows, recs: recs}
 }
 
-// Locked is p with every zone call behind the zone's lock: a provider may
-// rewrite a whole zone per change (some do), so two writers would
-// drop each other's records.
-func (l *Leaf) Locked(p Provider) Provider { return locked{p, l} }
+// Locked is p, the account of connection id, with every zone call behind
+// the lock of that zone on that connection: a provider may rewrite a whole
+// zone per change (some do), so two writers through one account would drop
+// each other's records. The key holds the connection, so a slow provider
+// holds only its own zones, never another connection's of the same name.
+func (l *Leaf) Locked(id string, p Provider) Provider { return locked{p, l, id} }
 
-func (l *Leaf) lock(zone string) func() {
-	m, _ := l.locks.LoadOrStore(Normal(zone), &sync.Mutex{})
+func (l *Leaf) lock(id, zone string) func() {
+	m, _ := l.locks.LoadOrStore(id+" "+Normal(zone), &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
@@ -151,31 +153,32 @@ func (l *Leaf) lock(zone string) func() {
 // locked is a Provider whose zone calls hold the zone's lock.
 type locked struct {
 	Provider
-	l *Leaf
+	l  *Leaf
+	id string
 }
 
 func (p locked) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
-	defer p.l.lock(zone)()
+	defer p.l.lock(p.id, zone)()
 	return p.Provider.Get(ctx, zone)
 }
 
 func (p locked) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(zone)()
+	defer p.l.lock(p.id, zone)()
 	return p.Provider.Append(ctx, zone, rs)
 }
 
 func (p locked) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(zone)()
+	defer p.l.lock(p.id, zone)()
 	return p.Provider.Set(ctx, zone, rs)
 }
 
 func (p locked) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(zone)()
+	defer p.l.lock(p.id, zone)()
 	return p.Provider.Delete(ctx, zone, rs)
 }
 
 func (p locked) TakeOver(ctx context.Context, zone string) error {
-	defer p.l.lock(zone)()
+	defer p.l.lock(p.id, zone)()
 	return p.Provider.TakeOver(ctx, zone)
 }
 
@@ -414,7 +417,7 @@ func MayUse(d store.DNSDomain, orgID string) bool {
 // TakeOver switches name to the provider's DNS. confirm must be the domain
 // typed out: records at the old DNS host stop applying. label is the
 // provider as the refusal names it.
-func (l *Leaf) TakeOver(ctx context.Context, p Provider, label, name, confirm string) error {
+func (l *Leaf) TakeOver(ctx context.Context, id string, p Provider, label, name, confirm string) error {
 	name = Normal(name)
 	if strings.TrimSpace(confirm) != name || name == "" {
 		return errs.Invalidf("confirm", "Type %s to confirm", name)
@@ -426,7 +429,7 @@ func (l *Leaf) TakeOver(ctx context.Context, p Provider, label, name, confirm st
 	if z.OurDNS {
 		return errs.Conflictf("%s already uses %s DNS", name, label)
 	}
-	return l.Locked(p).TakeOver(ctx, name)
+	return l.Locked(id, p).TakeOver(ctx, name)
 }
 
 // Usable is the managed domains orgID may use: its own connectors' and

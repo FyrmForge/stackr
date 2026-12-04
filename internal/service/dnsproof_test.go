@@ -445,3 +445,106 @@ func TestManageFailingAfterTheRowLeavesNoRow(t *testing.T) {
 		t.Errorf("a row stayed: %v", got)
 	}
 }
+
+// serverZone is a server connection that manages acme.dev for every org.
+func serverZone(t *testing.T, env *servicetest.Env) {
+	t.Helper()
+	ctx := context.Background()
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An org's connection that plans or takes over a name touching a domain
+// managed for someone else is refused before the connector is asked for
+// anything: its slow answer could not be held against the others.
+func TestPlanAndTakeOverRefuseANameOfSomeoneElseBeforeAnyCall(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	env.DNS.Zones = append(env.DNS.Zones, service.DNSZone{Name: "away.acme.dev"})
+	serverZone(t, env)
+	ctx := context.Background()
+	calls := env.DNS.Calls
+	overlap := func(err error) {
+		t.Helper()
+		var r errs.Refused
+		if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+			t.Errorf("got %v, want the overlap refusal", err)
+		}
+	}
+	_, err := env.Orch.PlanManageDNSDomain(ctx, &acme, id, "acme.dev", "", nil)
+	overlap(err)
+	_, err = env.Orch.PlanManageDNSDomain(ctx, &acme, id, "x.acme.dev", "", nil) // inside theirs
+	overlap(err)
+	overlap(env.Orch.TakeOverDNSDomain(ctx, &acme, id, "away.acme.dev", "away.acme.dev"))
+	if env.DNS.Calls != calls {
+		t.Errorf("the connector was asked %d times", env.DNS.Calls-calls)
+	}
+}
+
+// A rescope is held to the same rule: a scope may not reach into a name
+// managed for someone else.
+func TestRescopeRefusesANameOfSomeoneElse(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	env.DNS.Zones = append(env.DNS.Zones, service.DNSZone{Name: "team.acme.dev", OurDNS: true})
+	ctx := context.Background()
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "team.acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	serverZone(t, env)
+	calls := env.DNS.Calls
+	_, err := env.Orch.PlanRescopeDNSDomain(ctx, &acme, id, "team.acme.dev", "x.team.acme.dev")
+	var r errs.Refused
+	if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+		t.Errorf("plan = %v", err)
+	}
+	if _, err := env.Orch.RescopeDNSDomain(ctx, &acme, id, "team.acme.dev", "x.team.acme.dev", nil, nil); !errors.As(err, &r) {
+		t.Errorf("rescope = %v", err)
+	}
+	if env.DNS.Calls != calls {
+		t.Error("the connector was asked")
+	}
+}
+
+// One connection's slow provider call holds only its own zones: another
+// org's connection on the same zone name is not made to wait.
+func TestASlowConnectionDoesNotHoldAnotherOrgsZone(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	held, release := make(chan struct{}), make(chan struct{})
+	env.DNS.AfterNextGet(func() {
+		close(held)
+		<-release
+	})
+	planned := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.PlanManageDNSDomain(ctx, &acme, id, "shop.io", "", nil)
+		planned <- err
+	}()
+	<-held
+	other := env.Org(t, "third")
+	c2 := rekinded(t, env, &other, "x-test-"+other[:8], connectors.OrgScope)
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.ManageDNSDomain(ctx, &other, c2, "shop.io", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("the other org's manage = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("another org's connection waited on the slow one")
+	}
+	close(release)
+	if err := <-planned; err != nil {
+		t.Errorf("plan = %v", err)
+	}
+}

@@ -222,7 +222,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 // undoManage takes back the row a manage made and the records it adopted,
 // best effort: the caller already has an error to give.
 func (o *Orchestrator) undoManage(ctx context.Context, c Connector, p dnscap.Provider, name string, res *DomainResource) {
-	if err := o.dns.Forget(ctx, p, name, nil); err != nil {
+	if err := o.dns.Forget(ctx, c.ID, p, name, nil); err != nil {
 		slog.Warn("dns: records of a refused manage not forgotten", "zone", name, "err", err)
 	}
 	if _, err := o.dns.Unmanage(ctx, c.ID, name); err != nil {
@@ -326,7 +326,10 @@ func (o *Orchestrator) TakeOverDNSDomain(ctx context.Context, orgID *string, id,
 	if err != nil {
 		return err
 	}
-	return o.dns.TakeOver(ctx, p, o.label(c.Kind), domain, confirm)
+	if err := o.touchesOthers(ctx, c, domain, ""); err != nil {
+		return err
+	}
+	return o.dns.TakeOver(ctx, c.ID, p, o.label(c.Kind), domain, confirm)
 }
 
 // forgetAll unmanages every domain DNS connector c manages, each as
@@ -414,6 +417,15 @@ func (o *Orchestrator) PlanManageDNSDomain(ctx context.Context, orgID *string, i
 	if err != nil {
 		return DNSManagePlan{}, err
 	}
+	rows, err := o.dns.ByConnector(ctx, c.ID)
+	if err != nil {
+		return DNSManagePlan{}, err
+	}
+	if !slices.ContainsFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain }) {
+		if err := o.touchesOthers(ctx, c, domain, scope); err != nil {
+			return DNSManagePlan{}, err // before any call to the connector
+		}
+	}
 	return o.planManage(ctx, c, p, domain, scope, slices.Sorted(slices.Values(orgIDs)))
 }
 
@@ -440,14 +452,14 @@ func (o *Orchestrator) nodeIPs(ctx context.Context) (map[string]bool, error) {
 
 func (o *Orchestrator) planManage(ctx context.Context, c Connector, p dnscap.Provider, domain, scope string, orgIDs []string) (DNSManagePlan, error) {
 	// the zone as it will be managed: who may use it decides whose tiles count
-	z := store.DNSDomain{Name: dnscap.Normal(domain), OrgID: c.OrgID, ShareAll: c.OrgID == nil && len(orgIDs) == 0, OrgIDs: orgIDs, Scope: scope}
+	z := store.DNSDomain{ConnectorID: c.ID, Name: dnscap.Normal(domain), OrgID: c.OrgID, ShareAll: c.OrgID == nil && len(orgIDs) == 0, OrgIDs: orgIDs, Scope: scope}
 	return o.planZone(ctx, p, z)
 }
 
 // planZone is planManage for z, the managed domain row as it will be.
 func (o *Orchestrator) planZone(ctx context.Context, p dnscap.Provider, z store.DNSDomain) (DNSManagePlan, error) {
 	zone, scope := z.Name, z.Scope
-	all, err := o.dns.Live(ctx, p, zone)
+	all, err := o.dns.Live(ctx, z.ConnectorID, p, zone)
 	if err != nil {
 		return DNSManagePlan{}, err
 	}
@@ -515,7 +527,7 @@ func (o *Orchestrator) PlanAdoptDNSHost(ctx context.Context, orgID, host string)
 	if err != nil {
 		return nil, err
 	}
-	live, err := o.dns.Existing(ctx, a, z.Name)
+	live, err := o.dns.Existing(ctx, z.ConnectorID, a, z.Name)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -99,7 +100,7 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 	defer m.(*sync.Mutex).Unlock()
 
 	label := o.label(c.Kind)
-	err := o.proof.run(ctx, o.dns.Locked(p), zone, label)
+	err := o.proof.run(ctx, o.dns.Locked(c.ID, p), zone, label)
 	org := "server"
 	if c.OrgID != nil {
 		org = *c.OrgID
@@ -177,11 +178,12 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// dnsOverlap refuses a proven domain whose managed name (its scope, else the
-// domain) is the same as, inside or above a name managed for someone else: it
-// would change how that owner's hosts are treated (the longest match decides
-// a host's zone). Domains of one owner nest freely.
-func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, name string) error {
+// dnsOverlap refuses names (a candidate's zone and its managed name) when
+// any is the same as, inside or above the name or the managed name of a row
+// managed for someone else: it would change how that owner's hosts are
+// treated (the longest match decides a host's zone), and a provider call on
+// it would work on their zone. Domains of one owner nest freely.
+func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, names ...string) error {
 	rows, err := o.dns.All(ctx)
 	if err != nil {
 		return err
@@ -190,12 +192,25 @@ func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, name strin
 		if sameOwner(r.OrgID, orgID) {
 			continue
 		}
-		u := dnscap.Under(r)
-		if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
-			return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
+		for _, name := range names {
+			for _, u := range []string{r.Name, dnscap.Under(r)} {
+				if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
+					return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// touchesOthers is dnsOverlap for a connection whose domains are proven,
+// asked before any provider call on zone (managed at scope): nil for a
+// connection that is trusted.
+func (o *Orchestrator) touchesOthers(ctx context.Context, c Connector, zone, scope string) error {
+	if !o.needsProof(c.Kind) {
+		return nil
+	}
+	return o.dnsOverlap(ctx, c.OrgID, zone, cmp.Or(scope, zone))
 }
 
 func sameOwner(a, b *string) bool {
@@ -208,7 +223,7 @@ func sameOwner(a, b *string) bool {
 // is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
 func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
 	name, under := dnscap.Normal(domain), dnscap.Normal(under)
-	if err := o.dnsOverlap(ctx, c.OrgID, under); err != nil {
+	if err := o.dnsOverlap(ctx, c.OrgID, name, under); err != nil {
 		return err
 	}
 	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
@@ -217,5 +232,5 @@ func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provi
 	if err := o.proveDomain(ctx, c, p, name); err != nil {
 		return err
 	}
-	return o.dnsOverlap(ctx, c.OrgID, under)
+	return o.dnsOverlap(ctx, c.OrgID, name, under)
 }

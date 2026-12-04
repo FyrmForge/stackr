@@ -44,7 +44,7 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 	if err != nil {
 		return nil, err
 	}
-	p := o.dns.Locked(raw)
+	p := o.dns.Locked(row.ConnectorID, raw)
 	in := make([]libdns.Record, len(rs))
 	for i, r := range rs {
 		in[i] = r

@@ -161,6 +161,9 @@ func (o *Orchestrator) moveResource(ctx context.Context, c Connector, zone strin
 // rescopePlan is row's change to scope: the plan, what happens to its
 // domain resource, or the refusal.
 func (o *Orchestrator) rescopePlan(ctx context.Context, c Connector, p dnscap.Provider, row store.DNSDomain, scope string) (DNSRescopePlan, rescopeRes, error) {
+	if err := o.touchesOthers(ctx, c, row.Name, scope); err != nil {
+		return DNSRescopePlan{}, rescopeRes{}, err
+	}
 	to := row
 	to.Scope = scope
 	ds, err := o.domains.List(ctx)
