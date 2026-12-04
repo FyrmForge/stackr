@@ -172,3 +172,23 @@ func TestStackCardNoNestedAnchor(t *testing.T) {
 		t.Error("a stack card with a note link nests it in an anchor")
 	}
 }
+
+// The entry line is plain and thin with no arrow head, and the legend has no row for it.
+func TestEntryEdgeIsPlainAndNotInLegend(t *testing.T) {
+	v := View{
+		Show:  Show{System: true},
+		Nodes: []Node{{ID: "e", Kind: "entry", Name: "Cloudflare", W: 220, H: 96, System: true}, {ID: "proxy", Kind: "proxy", Name: "proxy", X: 300, W: 220, H: 96, System: true}},
+		Edges: []Edge{{Kind: "entry", From: "e", To: "proxy"}},
+	}
+	var b strings.Builder
+	if err := Canvas(v).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	body := b.String()
+	if !strings.Contains(body, `data-edge-kind="entry"`) || !strings.Contains(body, `stroke-width="1"`) || !strings.Contains(body, `style="marker-end: none;"`) {
+		t.Error("entry edge is not drawn thin without an arrow head")
+	}
+	if _, legend, _ := strings.Cut(body, `class="graph-legend"`); strings.Contains(legend, "entry") {
+		t.Error("legend lists the entry line")
+	}
+}

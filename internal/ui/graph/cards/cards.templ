@@ -35,7 +35,7 @@ templ Card(v CardView) {
 			</div>
 		} else {
 			<div class="flex h-full flex-col p-3.5">
-				@top(v.Kind, v.Name, v.Detail, v.Host, v.Access, v.Footer.Fail != "" || v.Footer.StoppedAt != "" || v.Footer.Note != "", v.Aside)
+				@top(v.Kind, v.Name, v.Detail, v.Host, v.Access, v.Footer.Fail != "" || v.Footer.StoppedAt != "" || v.Footer.Note != "", v.Aside, v.Via)
 				if v.Sync != "" {
 					{{ text, class := syncChip(v.Sync) }}
 					<span class={ "absolute -top-2.5 right-3 z-10 rounded-md border bg-rw-surface px-1.5 py-0.5 text-[10px]", class }>{ text }</span>
@@ -52,14 +52,14 @@ templ Card(v CardView) {
 // Top is a card's head: the icon, the name, the detail (the image) on its
 // own line, and one line of tags.
 templ Top(kind, name, detail string, host bool) {
-	@top(kind, name, detail, host, Access{}, false, Aside{})
+	@top(kind, name, detail, host, Access{}, false, Aside{}, "")
 }
 
 // top: noted drops the kind chip, so the line above the footer (it sits over
 // the head's last row in the card's fixed height) never lands on it. The tags
 // stay on one line: past maxChips the rest fold into "+N".
-templ top(kind, name, detail string, host bool, acc Access, noted bool, aside Aside) {
-	{{ chips, more := Chips(kind, host, acc, noted) }}
+templ top(kind, name, detail string, host bool, acc Access, noted bool, aside Aside, via string) {
+	{{ chips, more := Chips(kind, host, acc, noted, via) }}
 	// the footer's note line sits over the head's last row: a noted tile's ports text yields to it
 	if noted {
 		{{ aside = Aside{} }}
@@ -339,6 +339,8 @@ templ glyph(kind string) {
 		case "proxy", "internet":
 			<circle cx="12" cy="12" r="10"></circle>
 			<path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20z"></path>
+		case "entry":
+			<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
 		case "server":
 			<rect width="20" height="8" x="2" y="2" rx="2"></rect>
 			<rect width="20" height="8" x="2" y="14" rx="2"></rect>

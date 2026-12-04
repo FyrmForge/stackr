@@ -978,8 +978,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				f, ok := orch.PushFailure(ctx, stackID)
 				return f.JobID, f.Error, ok
 			},
-			Stop:   orch.RolloutStop,
-			Server: orch.canvasServer,
+			Stop:    orch.RolloutStop,
+			Server:  orch.canvasServer,
+			Entries: orch.canvasEntries,
 			Building: func(ctx context.Context, stackID string) (string, string, time.Time, bool, bool) {
 				b, ok := orch.Building(ctx, stackID)
 				return b.JobID, b.Sha, b.Started, b.Queued, ok
