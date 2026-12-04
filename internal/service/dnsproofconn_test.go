@@ -1,0 +1,79 @@
+package service_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+)
+
+// One org owner cannot run several proofs at once by naming several zones:
+// one proof per connection at a time.
+func TestOneProofPerConnectionAtATime(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	asked, release := make(chan struct{}, 4), make(chan struct{})
+	env.Orch.SetDNSProof(service.DNSProofSeams{
+		Lookup: func(context.Context, string) ([]string, error) {
+			asked <- struct{}{}
+			select {
+			case <-release:
+			case <-time.After(time.Second):
+			}
+			return nil, nil
+		},
+		Waits: []time.Duration{time.Millisecond},
+		Limit: 5 * time.Second,
+		Cool:  time.Nanosecond,
+	})
+	first := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+		first <- err
+	}()
+	<-asked
+	calls := env.DNS.Calls
+	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "shop.io", nil)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("a proof of another zone beside a running one = %v", err)
+	}
+	if env.DNS.Calls != calls {
+		t.Error("the connector was asked for the second zone")
+	}
+	close(release)
+	<-first
+	if proofEvents(t, env, "dns.proof_fail") != 1 {
+		t.Error("the refused second proof wrote a log row")
+	}
+}
+
+// After a failed proof the connection waits a third of the zone's wait
+// before any other zone is proven through it.
+func TestProofFailureCoolsTheWholeConnection(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	env.Orch.SetDNSProof(service.DNSProofSeams{
+		Lookup: func(context.Context, string) ([]string, error) { return nil, nil },
+		Waits:  []time.Duration{time.Millisecond},
+		Limit:  5 * time.Second,
+		Cool:   3 * time.Second,
+	})
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err == nil {
+		t.Fatal("no refusal")
+	}
+	calls := env.DNS.Calls
+	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "shop.io", nil)
+	if _, ok := errs.IsConflict(err); !ok || env.DNS.Calls != calls || proofEvents(t, env, "dns.proof_fail") != 1 {
+		t.Fatalf("another zone at once = %v, calls %d to %d", err, calls, env.DNS.Calls)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	_, err = env.Orch.ManageDNSDomain(ctx, &acme, id, "shop.io", nil)
+	if _, ok := errs.IsConflict(err); ok || proofEvents(t, env, "dns.proof_fail") != 2 {
+		t.Errorf("after the connection's wait = %v", err)
+	}
+}

@@ -98,14 +98,16 @@ func (o *Orchestrator) needsProof(kind string) bool {
 // at a time.
 func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Provider, domain string) error {
 	zone := dnscap.Normal(domain)
-	key := c.ID + " " + zone
-	if _, running := o.proving.LoadOrStore(key, true); running {
+	if _, running := o.proving.LoadOrStore(c.ID, true); running { // one proof per connection: the zone is the caller's choice
 		return errs.Conflictf("A check for %s is already running.", zone)
 	}
-	defer o.proving.Delete(key)
+	defer o.proving.Delete(c.ID)
+	key := c.ID + " " + zone
 	cool := cmp.Or(o.proof.cool, proofCooldown)
-	if at, ok := o.proofFailed.Load(key); ok && time.Since(at.(time.Time)) < cool {
-		return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
+	for k, wait := range map[string]time.Duration{key: cool, c.ID: cool / 3} { // 30 s per zone, a third of it for the connection
+		if at, ok := o.proofFailed.Load(k); ok && time.Since(at.(time.Time)) < wait {
+			return errs.Conflictf("The last check for %s failed a moment ago. Try again shortly.", zone)
+		}
 	}
 
 	label := o.label(c.Kind)
@@ -119,6 +121,7 @@ func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Pr
 			return true
 		})
 		o.proofFailed.Store(key, time.Now())
+		o.proofFailed.Store(c.ID, time.Now())
 		slog.Warn("dns: proof of a zone failed", "zone", zone, "connector", label, "err", err)
 		_ = o.noted(ctx, nil, securitylog.DNSProofFail, "dns_domain", zone, detail)
 		return err

@@ -394,9 +394,9 @@ type Orchestrator struct {
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
 	probeRuns      sync.Map      // standby member id -> consecutive streaming (+) or not (-) probes
 	proof          proofSeams    // the check of a zone an org's connector serves (dnsproof.go)
-	proofFailed    sync.Map      // "<connection id> <zone>" -> when its proof last failed
+	proofFailed    sync.Map      // "<connection id> <zone>" and "<connection id>" -> when a proof last failed
 	managing       sync.Map      // "<connection id> <zone>" of a running manage; gone when it ends
-	proving        sync.Map      // "<connection id> <zone>" of a running proof; gone when it ends
+	proving        sync.Map      // "<connection id>" of a running proof; gone when it ends
 	repoLocks      sync.Map      // clone dir, "settings", "dns row <id>" (rowLock) -> *sync.Mutex; never freed
 	sharesWanted   atomic.Bool   // reconcileShares ran before the job runner existed (boot only)
 	alertMem       *alertState   // the alert tick's memory (alerts.go)
