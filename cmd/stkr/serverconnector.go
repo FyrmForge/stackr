@@ -55,7 +55,7 @@ func (a *app) serverConnectors() *cobra.Command {
 		})
 	ls.Flags().BoolVar(&dns, "dns", false, "list the DNS connectors")
 
-	n := noun("connectors", "Git and DNS connectors the server owns (admin)",
+	n := noun("connectors", "Git and DNS connectors the server owns, and the connectors it installed (admin)",
 		ls,
 		leaf("rename <id> <name>", "admin.connector-update", "Rename a server connector", exact(2),
 			func(_ *cobra.Command, args []string) error {
@@ -76,6 +76,7 @@ func (a *app) serverConnectors() *cobra.Command {
 			}),
 	)
 	n.AddCommand(a.dnsVerbs(true, func(*cobra.Command) (string, error) { return "/admin/dns-connectors", nil })...)
+	n.AddCommand(a.installVerbs(true, func(*cobra.Command) (string, error) { return "/admin/connector-installs", nil })...)
 	return n
 }
 

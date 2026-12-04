@@ -705,8 +705,12 @@ func (a *app) orgConnectors(org func(func(p string) error) error) *cobra.Command
 		p, err := a.orgPath()
 		return p + "/dns-connectors", err
 	})
-	a.orgFlag(append([]*cobra.Command{ls, rm}, dnsVerbs...)...)
-	n := noun("connectors", "Git connectors and the org's DNS connectors",
+	installs := a.installVerbs(false, func(*cobra.Command) (string, error) {
+		p, err := a.orgPath()
+		return p + "/connector-installs", err
+	})
+	a.orgFlag(append(append([]*cobra.Command{ls, rm}, dnsVerbs...), installs...)...)
+	n := noun("connectors", "Git connectors, the org's DNS connectors and the connectors it installed",
 		ls,
 		leaf("rename <id> <name>", "connector.update", "Rename a connector", exact(2),
 			func(_ *cobra.Command, args []string) error {
@@ -718,6 +722,7 @@ func (a *app) orgConnectors(org func(func(p string) error) error) *cobra.Command
 		rm,
 	)
 	n.AddCommand(dnsVerbs...)
+	n.AddCommand(installs...)
 	return n
 }
 

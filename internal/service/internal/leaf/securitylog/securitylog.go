@@ -34,7 +34,12 @@ const (
 	MemberRole           = "member.role"
 	MemberRemove         = "member.remove"
 	GrantApprove         = "grant.approve"
-	ConnectorServer      = "connector.server" // an org connector moved up to the server (detail: org)
+	ConnectorServer      = "connector.server"  // an org connector moved up to the server (detail: org)
+	ConnectorInstall     = "connector.install" // an outside connector was installed (detail: level, image, digest, node)
+	ConnectorUpdate      = "connector.update"  // an installed connector got a new version (detail: image, digest)
+	ConnectorMove        = "connector.move"    // an installed connector moved to another node (detail: from, to)
+	ConnectorRemove      = "connector.remove"  // an installed connector was removed (detail: image, digest)
+	ConnectorLimits      = "connector.limits"  // an installed connector's limits changed (detail: memory, cpu)
 	GrantRevoke          = "grant.revoke"
 	SecretReveal         = "secrets.reveal"
 	SliceBranch          = "slice.branch"     // a slice was copied as of now (detail: source, target, instance)

@@ -100,6 +100,48 @@ func (o *Orchestrator) ConnectorKinds() []ConnectorKind {
 	return out
 }
 
+// seen says an entry is offered at a level: a built in kind everywhere, an
+// org's installed kind to that org only, a server level one at the server
+// level only (org nil).
+func seen(e connectors.Entry, org *string) bool {
+	switch e.Owner.Scope {
+	case connectors.OrgScope:
+		return org != nil && *org == e.Owner.Org
+	case connectors.ServerScope:
+		return org == nil
+	}
+	return true
+}
+
+// ConnectorKindsFor is the kinds the add dialog offers at a level: org is
+// the org's id, nil for the server level.
+func (o *Orchestrator) ConnectorKindsFor(org *string) []ConnectorKind {
+	var out []ConnectorKind
+	for _, e := range o.kinds.Entries() {
+		if seen(e, org) {
+			out = append(out, kindOf(e.Kind))
+		}
+	}
+	return out
+}
+
+// ConnectorKindFor is kind name as a level may use it; one that is not
+// registered, or belongs to another level, is not found.
+func (o *Orchestrator) ConnectorKindFor(org *string, name string) (ConnectorKind, error) {
+	k, err := o.kindFor(org, name)
+	if err != nil {
+		return ConnectorKind{}, err
+	}
+	return kindOf(k), nil
+}
+
+func (o *Orchestrator) kindFor(org *string, name string) (connectors.Kind, error) {
+	if e, ok := o.kinds.Entry(name); ok && seen(e, org) {
+		return e.Kind, nil
+	}
+	return nil, errs.ErrNotFound
+}
+
 func (o *Orchestrator) kind(name string) (connectors.Kind, error) {
 	k, ok := o.kinds.Get(name)
 	if !ok {
@@ -165,7 +207,7 @@ type ConnectorAdded struct {
 // connection is shared with every org from the start (the admin narrows
 // it after).
 func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (ConnectorAdded, error) {
-	k, err := o.kind(in.Kind)
+	k, err := o.kindFor(in.OrgID, in.Kind)
 	if err != nil {
 		return ConnectorAdded{}, err
 	}

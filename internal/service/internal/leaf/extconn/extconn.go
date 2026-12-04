@@ -49,12 +49,10 @@ func Hash(token string) string {
 // Create stores the install under a new id with a new token and returns it,
 // token included (also readable later through Get, for the container's env).
 func (l *Leaf) Create(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	var err error
+	if in, err = withNewToken(in); err != nil {
 		return in, err
 	}
-	in.Token = Prefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
-	in.TokenHash = Hash(in.Token)
 	if in.ID == "" {
 		in.ID = uuid.NewString()
 	}
@@ -62,6 +60,29 @@ func (l *Leaf) Create(ctx context.Context, in store.ConnectorInstall) (store.Con
 		in.CreatedAt = time.Now().UTC()
 	}
 	return in, l.installs.Create(ctx, in)
+}
+
+func withNewToken(in store.ConnectorInstall) (store.ConnectorInstall, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return in, err
+	}
+	in.Token = Prefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+	in.TokenHash = Hash(in.Token)
+	return in, nil
+}
+
+// NewToken replaces an install's token with a new one and returns the row,
+// token included. The old token stops working at once.
+func (l *Leaf) NewToken(ctx context.Context, id string) (store.ConnectorInstall, error) {
+	cur, err := l.installs.Get(ctx, id)
+	if err != nil {
+		return cur, err
+	}
+	if cur, err = withNewToken(cur); err != nil {
+		return cur, err
+	}
+	return cur, l.installs.Update(ctx, cur)
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.ConnectorInstall, error) {
@@ -102,8 +123,8 @@ func (l *Leaf) ListByNode(ctx context.Context, nodeID string) ([]store.Connector
 	return l.installs.ListByNode(ctx, nodeID)
 }
 
-// Update writes what a re-install or a limit change changes: digest,
-// manifest, label, port, limits, node and subnet. The id, level, name, image, token
+// Update writes what a re-install or a limit change changes: image, digest,
+// manifest, label, port, limits, node and subnet. The id, level, name, token
 // and creation time stay as stored.
 func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
 	cur, err := l.installs.Get(ctx, in.ID)
@@ -111,6 +132,9 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 		return cur, err
 	}
 	cur.Label, cur.Digest, cur.Manifest = in.Label, in.Digest, in.Manifest
+	if in.Image != "" {
+		cur.Image = in.Image
+	}
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
 	cur.Subnet = in.Subnet
 	return cur, l.installs.Update(ctx, cur)

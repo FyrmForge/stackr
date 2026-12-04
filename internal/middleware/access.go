@@ -256,6 +256,7 @@ var byVerb = map[string]bool{
 	"section":    true, // a Server settings section's name; nothing org-owned
 	"form":       true, // a Server settings form's name; nothing org-owned
 	"record":     true, // a custom DNS record's id inside the domain or zone the route names
+	"install":    true, // an installed connector's id; the verb takes the route's level and refuses an install of another
 	"standby":    true, // a standby member id; the service checks it belongs to the route's instance tile
 }
 

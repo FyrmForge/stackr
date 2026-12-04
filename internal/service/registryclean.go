@@ -220,6 +220,13 @@ func (o *Orchestrator) registryInUse(ctx context.Context) (map[string]bool, erro
 			}
 		}
 	}
+	installs, err := o.extconn.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, in := range installs { // an installed connector's image: its run loop recreates from it
+		used[in.Digest] = true
+	}
 	orgs, err := o.orgs.ListAll(ctx)
 	if err != nil {
 		return nil, err
