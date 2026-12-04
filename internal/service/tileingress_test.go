@@ -68,6 +68,22 @@ func TestTileIngressDefaultApplies(t *testing.T) {
 
 // An address that names an ingress beats the domain's default, and naming
 // the default back goes through the same path.
+func TestTileIngressDomainDefaultDirectStoresEmpty(t *testing.T) {
+	t.Parallel()
+	env, _, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if d, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil || d.TileIngress != "proxy" {
+		t.Fatalf("set = %+v %v", d, err)
+	}
+	if d, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "direct"); err != nil || d.TileIngress != "" {
+		t.Fatalf("direct = %+v %v", d, err)
+	}
+	ds, err := env.Orch.DNSDomains(ctx, nil, conn)
+	if err != nil || len(ds) == 0 || ds[0].TileIngress != "" {
+		t.Errorf("stored = %+v %v", ds, err)
+	}
+}
+
 func TestTileIngressExplicitWins(t *testing.T) {
 	t.Parallel()
 	env, tl, conn, _ := ingressRig(t)

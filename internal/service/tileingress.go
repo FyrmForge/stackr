@@ -216,6 +216,9 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 	if err := tileingress.Check(name, dnscap.Normal(domain), tileingress.Zone{Name: dnscap.Normal(domain)}, offered); err != nil {
 		return DNSDomain{}, err
 	}
+	if name == tileingress.Direct {
+		name = ""
+	}
 	d, err := o.dns.SetTileIngress(ctx, c.ID, domain, name, offered)
 	if err != nil {
 		return d, err
