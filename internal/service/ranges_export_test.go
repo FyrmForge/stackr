@@ -1,0 +1,29 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// The proxy config, the firewall front list and the daily range check, for
+// the ranges tests.
+func (o *Orchestrator) ProxyConfigsForTest(ctx context.Context) (map[string]json.RawMessage, error) {
+	return o.proxyConfigs(ctx)
+}
+
+func (o *Orchestrator) FrontForTest(ctx context.Context, n store.Node) []string {
+	b, _ := o.vipBase(ctx, n, nil)
+	return b.Front
+}
+
+func (o *Orchestrator) TrustedWatchForTest(ctx context.Context) { o.trustedWatch(ctx) }
+
+func (o *Orchestrator) ProblemOpenForTest(ctx context.Context, alertKey string) bool {
+	return o.hasProblem(ctx, alertKey)
+}
+
+func (o *Orchestrator) OpenProblemForTest(ctx context.Context, alertKey string) {
+	o.openProblem(ctx, alertKey, SevWarning, "x")
+}
