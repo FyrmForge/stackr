@@ -29,7 +29,7 @@ CREATE TABLE connector_grants (
     PRIMARY KEY (install_id, permission)
 );
 
--- The storage box: size is the value's length in bytes.
+-- The storage box: size is the length of the key plus the value, in bytes.
 CREATE TABLE connector_kv (
     install_id  TEXT     NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE,
     key         TEXT     NOT NULL,
