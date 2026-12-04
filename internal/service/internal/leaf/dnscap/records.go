@@ -58,10 +58,6 @@ func rowKey(r store.DNSRecord) string {
 
 func rowCKey(r store.DNSRecord) string { return rowKey(r) + "|" + valueKey(r.Type, r.Value) }
 
-// zoneFloor is the least time one zone gets of a reconcile's budget, so a
-// normal zone is never starved by the slow ones before it.
-var zoneFloor = 10 * time.Second
-
 // Accounts opens a connector's provider by connector id.
 type Accounts func(ctx context.Context, connectorID string, orgID *string) (Provider, error)
 
@@ -359,10 +355,10 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	for i, zone := range names {
 		p := zones[zone]
 		// a zone's provider calls get what is left of the budget shared by the
-		// zones still to do, at least zoneFloor: a slow one fails alone
+		// zones still to do, never more: a slow one fails alone
 		var slot time.Duration
 		if dl, ok := ctx.Deadline(); ok {
-			slot = max(time.Until(dl)/time.Duration(len(names)-i), zoneFloor)
+			slot = time.Until(dl) / time.Duration(len(names)-i)
 		}
 		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)

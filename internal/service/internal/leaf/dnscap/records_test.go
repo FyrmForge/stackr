@@ -3,6 +3,7 @@ package dnscap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -129,9 +130,6 @@ func (h *hangZones) Get(ctx context.Context, zone string) ([]libdns.Record, erro
 // healthy zone that sorts after them still gets synced, and the slow ones
 // fail alone.
 func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
-	old := zoneFloor
-	zoneFloor = 50 * time.Millisecond
-	defer func() { zoneFloor = old }()
 	ctx := context.Background()
 	st := storetest.Store(t)
 	must := func(err error) {
@@ -177,9 +175,6 @@ func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
 // A zone whose lock somebody else holds is given up on at the end of its
 // slot like a slow provider: it fails alone and the next zone is synced.
 func TestReconcileGivesUpOnAHeldZoneLockAtItsSlot(t *testing.T) {
-	old := zoneFloor
-	zoneFloor = 50 * time.Millisecond
-	defer func() { zoneFloor = old }()
 	ctx := context.Background()
 	st := storetest.Store(t)
 	must := func(err error) {
@@ -238,4 +233,36 @@ func splitJoined(err error) []error {
 		return out
 	}
 	return []error{err}
+}
+
+// Many slow zones that sort first never use more than their fair share:
+// the healthy zone behind them is still synced.
+func TestReconcileSlowZonesNeverTakeMoreThanTheirShare(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.Store(t)
+	if err := st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	hang := map[string]bool{}
+	var wants []Want
+	add := func(z string) {
+		if err := st.DNSDomains.Create(ctx, store.DNSDomain{ID: z, ConnectorID: "c1", Name: z, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		wants = append(wants, Want{DNSDomainID: z, Zone: z, Name: "app", Type: "A", Value: "198.51.100.1"})
+	}
+	for i := 0; i < 12; i++ {
+		z := fmt.Sprintf("0%02d.evil.dev", i)
+		hang[z] = true
+		add(z)
+	}
+	add("shop.io")
+	l := New(st.DNSDomains, st.DNSRecords)
+	rctx, cancel := context.WithTimeout(ctx, 1300*time.Millisecond)
+	defer cancel()
+	_ = l.Reconcile(rctx, func(context.Context) ([]Want, error) { return wants, nil }, nil,
+		func(context.Context, string, *string) (Provider, error) { return &hangZones{hang: hang}, nil })
+	if rows, _ := st.DNSRecords.List(ctx); len(rows) != 1 || rows[0].Zone != "shop.io" {
+		t.Errorf("the healthy zone behind the slow ones was not synced: %+v", rows)
+	}
 }
