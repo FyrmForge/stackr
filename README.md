@@ -16,6 +16,7 @@ Step-by-step guides, in the order you need them:
 8. [Operated databases](docs/guide/operated.md): postgres and s3 tiles, slices, start from a dump
 9. [Troubleshooting](docs/guide/troubleshooting.md): what to check when something is off
 10. [Write a connector](docs/guide/connector-authors.md): the manifest, the wire, the stackr API, how to try it
+11. [Install a connector](docs/guide/connector-installs.md): the review, permissions, where it runs, update and remove
 
 ## System requirements
 
