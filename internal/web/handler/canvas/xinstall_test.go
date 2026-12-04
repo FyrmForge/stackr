@@ -345,8 +345,19 @@ func TestXInstallCardsOnTheMaps(t *testing.T) {
 
 	r.env.SharedConnection(t, r.srvInst, r.org)
 	body = r.member.do(t, "GET", "/", nil, false).Body.String()
-	has(t, body, `node-id="xinstall:`+r.srvInst+`"`, "Server DNS")
+	has(t, body, `node-id="xinstall:`+r.srvInst+`"`, "Server DNS", "3.0.0")
 	lacks(t, body, "/-/xconnectors/", `node-id="xinstall:`+r.otherInst)
+	// the node a server level install runs on is the admin's to see
+	in, err := r.env.Store.ConnectorInstalls.Get(context.Background(), r.srvInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := r.env.Store.Nodes.Get(context.Background(), in.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, r.admin.do(t, "GET", "/", nil, false).Body.String(), "3.0.0 · "+nd.Name)
+	lacks(t, body, "3.0.0 · "+nd.Name)
 
 	// a fresh load opens the drawer (it fetches its own route); the shell redirect names the node
 	body = r.admin.do(t, "GET", "/?drawer=xinstall:"+r.srvInst+"&tab=logs", nil, false).Body.String()

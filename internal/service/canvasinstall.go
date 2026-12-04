@@ -42,7 +42,7 @@ func (o *Orchestrator) canvasInstalls(ctx context.Context, s canvas.Scope, statu
 	}
 	out := make([]graph.Install, 0, len(rows))
 	for _, in := range rows {
-		i := graph.Install{ID: in.ID, Label: in.Label, Detail: o.installLine(ctx, in), Open: open}
+		i := graph.Install{ID: in.ID, Label: in.Label, Detail: o.installLine(ctx, in, open), Open: open}
 		if status {
 			i.Status = o.installWord(ctx, in)
 		}
@@ -87,13 +87,14 @@ func (o *Orchestrator) visibleServerInstalls(ctx context.Context, userID string,
 }
 
 // installLine is "<version> · <node name>"; a part that cannot be read is
-// left out.
-func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstall) string {
+// left out. The node is only for a viewer who may open the card: a server
+// level install's node is not for an org's members to see.
+func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstall, showNode bool) string {
 	var parts []string
 	if m, err := o.parseStored(in); err == nil && m.Version != "" {
 		parts = append(parts, m.Version)
 	}
-	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil {
+	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil && showNode {
 		parts = append(parts, n.Name)
 	}
 	return strings.Join(parts, " · ")
