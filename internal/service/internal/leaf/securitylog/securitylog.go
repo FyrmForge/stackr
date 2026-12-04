@@ -58,6 +58,10 @@ const (
 	RootRolloverPush     = "root.rollover_push"     // the trust list went to the workers
 	RootRolloverNode     = "root.rollover_node"     // a worker was marked needs-rejoin by a forced finish
 	RootRolloverFinish   = "root.rollover_finish"   // the old root was dropped (detail says whether forced)
+	ConnectorRefused     = "connector.refused"      // an outside connector's call was turned away (detail: why, never the token)
+	ConnectorWarn        = "connector.warn"         // an outside connector opened a banner warning (detail: name)
+	ConnectorWarnClear   = "connector.warn_clear"   // an outside connector cleared a banner warning (detail: name)
+	ConnectorRefresh     = "connector.refresh"      // an outside connector asked for its connections to be checked again
 )
 
 // Event is what a caller records; Append stamps the id and time.
