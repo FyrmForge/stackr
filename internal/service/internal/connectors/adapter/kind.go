@@ -187,6 +187,17 @@ func (c *Conn) snapshot() json.RawMessage {
 	return c.settings
 }
 
+// Keep makes old's settings the ones the next Setup sends along, so a blank
+// secret on an update is the connector's to keep: it leaves secrets out of
+// its show answer.
+func (c *Conn) Keep(old connectors.Conn) {
+	if o, ok := old.(*Conn); ok && o != c {
+		c.mu.Lock()
+		c.settings = o.snapshot()
+		c.mu.Unlock()
+	}
+}
+
 // Setup sends the form values; the connector checks them and answers with
 // the settings to keep.
 func (c *Conn) Setup(values map[string]string) error {

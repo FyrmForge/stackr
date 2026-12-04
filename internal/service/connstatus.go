@@ -280,16 +280,26 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if !ok || len(fs) == 0 {
 		return Connector{}, errs.Refusedf("%s credentials are not updated here", k.Label())
 	}
+	next := k.New()
+	// a connection that sends its stored settings with the update keeps a
+	// secret that is blank in both: the kind's own setup says if it is needed
+	kp, keeps := next.(interface{ Keep(connectors.Conn) })
+	if keeps {
+		kp.Keep(conn)
+	}
 	cur, vals := v.Values(), map[string]string{}
+	var check []connectors.Field
 	for _, f := range fs {
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
+		if !(keeps && f.Secret && vals[f.Name] == "") {
+			check = append(check, f)
+		}
 	}
-	if err := connectors.CheckFields(fs, vals); err != nil {
+	if err := connectors.CheckFields(check, vals); err != nil {
 		return Connector{}, err
 	}
-	next := k.New()
 	if err := next.Setup(vals); err != nil {
 		return Connector{}, err
 	}

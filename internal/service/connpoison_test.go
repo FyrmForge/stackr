@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -109,5 +110,56 @@ func unopenable(t *testing.T, mode string) {
 	}
 	if zs, _ := env.Store.DNSDomains.ListByConnector(ctx, mine.Connector.ID); len(zs) != 0 {
 		t.Errorf("its domains are still managed: %v", zs)
+	}
+}
+
+// Editing a non secret field of an outside connection keeps its secret: the
+// connector leaves secrets out of /show, so stackr sends the old settings
+// and a blank secret.
+func TestUpdateKeepsSecretOfOutsideConnector(t *testing.T) {
+	env, acme, _ := dnsRig(t)
+	ctx := context.Background()
+	call := func(_ context.Context, _, path string, body []byte) (int, []byte, error) {
+		var req struct {
+			Settings map[string]string `json:"settings"`
+			Values   map[string]string `json:"values"`
+		}
+		_ = json.Unmarshal(body, &req)
+		switch path {
+		case adapter.PathSetup:
+			tok := req.Values["token"]
+			if tok == "" {
+				tok = req.Settings["token"]
+			}
+			if tok == "" {
+				return 400, []byte(`{"error":{"kind":"invalid","message":"x","fields":[{"field":"token","message":"Needed."}]}}`), nil
+			}
+			b, _ := json.Marshal(map[string]any{"settings": map[string]string{"token": tok, "account": req.Values["account"]}, "name": "mine"})
+			return 200, b, nil
+		case adapter.PathShow:
+			return 200, []byte(`{"name":"mine","values":{"account":"` + req.Settings["account"] + `"}}`), nil
+		case adapter.PathZones:
+			return 200, []byte(`{"zones":[]}`), nil
+		}
+		return 200, []byte(`{}`), nil
+	}
+	m := &extmanifest.Manifest{Contract: 1, Name: "keep", Label: "Keep", Jobs: []string{"dns"},
+		Setup: []extmanifest.Step{{Title: "Access", Fields: []extmanifest.Field{
+			{Name: "account", Label: "Account", Type: extmanifest.TypeText, Required: true},
+			{Name: "token", Label: "Token", Type: extmanifest.TypeSecret, Required: true},
+		}}}}
+	if err := env.Orch.AddConnectorKind(adapter.NewKind("keep", m, call), service.ConnectorOwner{Scope: connectors.OrgScope, Org: acme}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-keep", Values: map[string]string{"account": "a1", "token": "s3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.UpdateConnector(ctx, &acme, c.Connector.ID, map[string]string{"account": "a2"}); err != nil {
+		t.Fatalf("a blank secret must keep the stored one: %v", err)
+	}
+	_, vals, err := env.Orch.ConnectorCredentials(ctx, &acme, c.Connector.ID)
+	if err != nil || vals["account"] != "a2" {
+		t.Fatalf("the account was not changed: %v %v", vals, err)
 	}
 }
