@@ -1,8 +1,6 @@
 package v1
 
 import (
-	"context"
-
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -104,8 +102,11 @@ func (h *H) ManageDNSDomain(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
 		ctx := rc(c)
 		if h.Orch.ProofNeeded(ctx, l.org(c), c.Param("connector"), c.Param("zone")) {
-			ctx = context.WithoutCancel(ctx) // the check takes up to a minute, the request's clock is shorter
-			c.SetRequest(c.Request().WithContext(ctx))
+			// the check takes up to a minute, the request's clock is shorter
+			rest, work, cancel := service.DetachedProof(ctx)
+			defer cancel()
+			c.SetRequest(c.Request().WithContext(rest))
+			ctx = work
 		}
 		d, err := h.Orch.ManageDNSDomainAdopting(ctx, l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
 		return dnsDomainOut(d), err

@@ -55,6 +55,17 @@ func (o *Orchestrator) SetDNSProof(s DNSProofSeams) {
 // must be allowed to last.
 const ProofTimeout = 60 * time.Second
 
+// DetachedProof is ctx for a manage that runs a proof: kept apart from the
+// request's cancel and clock (the panel cuts a request at 30 seconds). rest
+// has neither: the request keeps it, so an error page renders on it after the
+// handler returns, which a deferred cancel would break. work is what the
+// manage runs on, cut at twice the proof's time; the caller defers cancel.
+func DetachedProof(ctx context.Context) (rest, work context.Context, cancel context.CancelFunc) {
+	rest = context.WithoutCancel(ctx)
+	work, cancel = context.WithTimeout(rest, 2*ProofTimeout)
+	return rest, work, cancel
+}
+
 // proofCooldown is how long a zone whose check failed waits before the next
 // one: each failure costs the connector calls and a security log row.
 const proofCooldown = 30 * time.Second
