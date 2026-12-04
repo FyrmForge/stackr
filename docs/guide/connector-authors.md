@@ -2,7 +2,7 @@
 
 A connector is a small program that stackr runs for you. It talks to a provider that stackr does not know, such as a DNS host. You can write it in any language. stackr and the connector speak plain JSON over HTTP, and that is the whole interface.
 
-This page is for the person who writes the connector. For installing one, see the user guide.
+This page is for the person who writes the connector. For installing one, see [Install a connector](connector-installs.md).
 
 A worked example is in the repo at `internal/service/internal/connectors/example/`. It is a DNS provider that keeps its zones in memory. Read it for the shape of the calls. Its Go helper package cannot be imported from outside stackr, so do not try to depend on it. The contract is the HTTP wire below.
 
@@ -370,7 +370,7 @@ The connector appears in the "Add connector" picker as a server level connector.
 
 ### A real install
 
-Push your image to a registry, then use Install a connector in the panel and give the image name. See the user guide for the screens.
+Push your image to a registry, then use Install a connector in the panel and give the image name. See [Install a connector](connector-installs.md) for the screens.
 
 The playground VM (`playground/README.md`) has a registry for the example and one command that fills it. It builds two versions of the example, so you can try an update that asks for one more permission. Use it as a pattern for your own tests.
 
