@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -611,5 +613,39 @@ func TestConnectorStorageWriteAllowance(t *testing.T) {
 	}
 	if w := r.call(b, "PUT", "/v1/storage?key=k", val); w.Code != 200 {
 		t.Errorf("another install: %d", w.Code)
+	}
+}
+
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
+func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// An org install asking for addresses while another org has a tile with two
+// domains: nothing of that org shows and no ingress lookup is tried (and
+// warned about) for it.
+func TestConnectorAPIAddressesSkipAnotherOrgsTileWithTwoDomains(t *testing.T) {
+	buf := &logBuf{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	defer slog.SetDefault(old)
+	r := newAPIRig(t)
+	acme, globex := r.env.Org(t, "acme"), r.env.Org(t, "globex")
+	ta, tg := r.env.Tile(t, acme), r.env.Tile(t, globex)
+	r.env.Domain(t, ta.ID, "shop.acme.dev")
+	r.env.Domain(t, tg.ID, "shop.globex.dev")
+	r.env.Domain(t, tg.ID, "www.globex.dev")
+	org := r.install(t, "orgx", &acme, "addresses.read")
+	for range 3 {
+		w := r.call(org, "GET", "/v1/addresses", "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "globex") || !strings.Contains(w.Body.String(), "shop.acme.dev") {
+			t.Fatalf("addresses: %d %s", w.Code, w.Body)
+		}
+	}
+	if strings.Contains(buf.String(), "connector api: ingress") {
+		t.Errorf("an ingress lookup failed for another org's tile:\n%s", buf.String())
 	}
 }

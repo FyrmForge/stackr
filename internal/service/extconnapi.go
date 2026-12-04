@@ -478,7 +478,10 @@ func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([
 	envOf := map[string]string{}
 	var def string
 	for _, d := range ds {
-		if _, ok := scopes[d.TileID]; ok {
+		if sc, ok := scopes[d.TileID]; ok {
+			if sc == nil { // another org's tile, seen before
+				continue
+			}
 			byEnv[envOf[d.TileID]] = append(byEnv[envOf[d.TileID]], d)
 			continue
 		}
