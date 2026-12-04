@@ -92,6 +92,8 @@ domains:
 
 An entry claims the host for the org. Its tiles get names under it, like `web.shop.apps.example.com`. It writes no DNS by itself. If the host sits in a managed domain the org may use (Managed DNS in the org settings), stackr writes the records for the tiles on the next proxy push. Otherwise point the name at the server yourself. Like any key that holds a list, a host you drop from the list becomes a removal row.
 
+On a managed domain, `tile_ingress` sets the default ingress for new addresses: `direct`, or a name the domain's connection offers. See [Cloudflare](cloudflare.md#tile-ingress).
+
 ## Start in the panel, move to files later
 
 You do not have to write a file first. Build the org in the panel, then adopt files when you want them.
