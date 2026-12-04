@@ -441,13 +441,20 @@ const configBlobMax = 8 << 20
 // ErrDigestMismatch is content a registry sent that is not what its digest says.
 var ErrDigestMismatch = errors.New("the registry sent content that does not match its digest")
 
+// Label is one label of the image config at ref ("" when it has none).
 func Label(ctx context.Context, ref, key, user, pass, arch string) (string, error) {
+	l, err := Labels(ctx, ref, user, pass, arch)
+	return l[key], err
+}
+
+// Labels are all the labels of the image config at ref, for one platform.
+func Labels(ctx context.Context, ref, user, pass, arch string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, labelTimeout)
 	defer cancel()
 	ref, dig, _ := strings.Cut(ref, "@")
 	host, repoPath, tag, ok := ParseRef(ref)
 	if !ok {
-		return "", fmt.Errorf("%w: %q", ErrBadRef, ref)
+		return nil, fmt.Errorf("%w: %q", ErrBadRef, ref)
 	}
 	if dig != "" {
 		tag = dig
@@ -488,7 +495,7 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 	}
 	var m manifest
 	if err := get("manifests", tag, dig, &m); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(m.Manifests) > 0 { // an index: the entry of this platform
 		pick := ""
@@ -499,15 +506,15 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 			}
 		}
 		if pick == "" {
-			return "", fmt.Errorf("registry %s: %s:%s has no linux/%s image", host, repoPath, tag, arch)
+			return nil, fmt.Errorf("registry %s: %s:%s has no linux/%s image", host, repoPath, tag, arch)
 		}
 		m = manifest{}
 		if err := get("manifests", pick, pick, &m); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if m.Config.Digest == "" {
-		return "", fmt.Errorf("registry %s: %s:%s has no config", host, repoPath, tag)
+		return nil, fmt.Errorf("registry %s: %s:%s has no config", host, repoPath, tag)
 	}
 	var cfg struct {
 		Config struct {
@@ -515,7 +522,7 @@ func Label(ctx context.Context, ref, key, user, pass, arch string) (string, erro
 		} `json:"config"`
 	}
 	if err := get("blobs", m.Config.Digest, m.Config.Digest, &cfg); err != nil {
-		return "", err
+		return nil, err
 	}
-	return cfg.Config.Labels[key], nil
+	return cfg.Config.Labels, nil
 }

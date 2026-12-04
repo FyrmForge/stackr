@@ -165,7 +165,7 @@ func TestConnectorSpec(t *testing.T) {
 	if !s.NoNewPrivileges || !s.ReadOnlyRoot || len(s.Tmpfs) != 1 || s.Tmpfs["/tmp"] != "size=64m,mode=1777" {
 		t.Errorf("hardening: %v %v %v", s.NoNewPrivileges, s.ReadOnlyRoot, s.Tmpfs)
 	}
-	if _, tile := s.Labels["stackr.tile"]; tile || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
+	if s.Labels["stackr.tile"] != "" || s.Labels["stackr.member"] != "" || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
 		t.Errorf("labels = %v", s.Labels)
 	}
 	want := map[string]string{"PORT": "8080", "STACKR_URL": "http://" + gw.String() + ":7411", "STACKR_TOKEN": in.Token}
@@ -178,6 +178,11 @@ func TestConnectorSpec(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("env missing %v", want)
+	}
+	for _, k := range []string{"stackr.tile", "stackr.member"} {
+		if v, ok := s.Labels[k]; !ok || v != "" {
+			t.Errorf("label %s must be set empty, so the image's value cannot survive: %q %v", k, v, ok)
+		}
 	}
 	for k, v := range s.Labels {
 		if strings.Contains(k+v, in.Token) || strings.Contains(k+v, in.TokenHash) {

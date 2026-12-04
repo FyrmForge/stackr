@@ -522,7 +522,7 @@ func Read(ctx context.Context, ref, user, pass, arch string, builtin func(string
 	if !digestRe.MatchString(ref) {
 		return nil, refuse("image", "the image must be given by digest, such as name@sha256:...")
 	}
-	v, err := registry.Label(ctx, ref, LabelKey, user, pass, arch)
+	labels, err := registry.Labels(ctx, ref, user, pass, arch)
 	if err != nil {
 		if errors.Is(err, registry.ErrUnauthorized) {
 			return nil, refuse("image", "the registry refused the login or the image is private")
@@ -532,6 +532,14 @@ func Read(ctx context.Context, ref, user, pass, arch string, builtin func(string
 		}
 		return nil, refuse("image", "the image could not be read from its registry")
 	}
+	// Docker gives a container its image's labels: stackr's own would make it
+	// count as part of a tile or a replica
+	for k := range labels {
+		if strings.HasPrefix(k, "stackr.") {
+			return nil, refuse("image", "the image sets a label that starts with stackr., which only stackr may set")
+		}
+	}
+	v := labels[LabelKey]
 	if v == "" {
 		return nil, refuse("image", "the image has no %s label, so it is not a connector", LabelKey)
 	}
