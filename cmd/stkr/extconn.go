@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 )
@@ -115,7 +116,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			m := asMap(v)
 			a.say("%s %s on %s: %s", cell(m["label"]), cell(m["version"]), cell(m["node"]), cell(m["status"]))
 			if src, _ := m["source"].(string); src != "" {
-				a.say("source %s", src)
+				a.say("source %s", plainText(src))
 			}
 			a.say("image %s", cell(m["digest"]))
 			a.say("limits %v MB, %v CPU; %s", cell(m["memory_mb"]), cell(m["cpu"]), plural(int(num(m["connections"])), "connection", "connections"))
@@ -315,4 +316,15 @@ func (a *app) sayChange(c map[string]any) {
 		a.say("  it asks for %v MB and %v CPU (was %v MB, %v CPU); your limits stay as they are",
 			cell(c["memory_to_mb"]), cell(c["cpu_to"]), cell(c["memory_from_mb"]), cell(c["cpu_from"]))
 	}
+}
+
+// plainText drops control characters, so text a connector's author or an
+// admin typed cannot move the cursor or recolour the terminal.
+func plainText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
