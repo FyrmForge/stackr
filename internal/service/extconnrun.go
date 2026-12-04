@@ -111,13 +111,21 @@ func (x *xconnRun) lockInstall(ctx context.Context, id string) (func(), error) {
 // tryLockInstall is lockInstall without waiting: false when it is held.
 func (x *xconnRun) tryLockInstall(id string) (func(), bool) {
 	x.busy.Lock()
-	_, held := x.inst[id]
-	x.busy.Unlock()
-	if held {
+	defer x.busy.Unlock()
+	if _, held := x.inst[id]; held {
 		return nil, false
 	}
-	un, err := x.lockInstall(context.Background(), id)
-	return un, err == nil
+	if x.inst == nil {
+		x.inst = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	x.inst[id] = ch
+	return func() {
+		x.busy.Lock()
+		delete(x.inst, id)
+		x.busy.Unlock()
+		close(ch)
+	}, true
 }
 
 func connectorName(id string) string { return "stackr-xconn-" + id }

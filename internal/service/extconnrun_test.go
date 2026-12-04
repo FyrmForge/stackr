@@ -829,3 +829,23 @@ func TestConnectorSweepRetriesAfterAFailedRemoval(t *testing.T) {
 		t.Fatalf("StopRemove tried %d times, want a retry after the failure: %v", removed, callNames(w.ctlFake))
 	}
 }
+
+// The try lock never waits: held is false at once, free it is taken.
+func TestTryLockInstallIsAtomic(t *testing.T) {
+	t.Parallel()
+	var x xconnRun
+	un, ok := x.tryLockInstall("a")
+	if !ok {
+		t.Fatal("a free install was not locked")
+	}
+	if _, ok := x.tryLockInstall("a"); ok {
+		t.Fatal("a held install was locked twice")
+	}
+	if _, ok := x.tryLockInstall("b"); !ok {
+		t.Fatal("another install was blocked")
+	}
+	un()
+	if _, ok := x.tryLockInstall("a"); !ok {
+		t.Fatal("not free after unlock")
+	}
+}
