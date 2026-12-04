@@ -1024,6 +1024,11 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if err := o.addInstallKind(cur, m); err != nil {
 		return back("adding its kind", err)
 	}
+	if hadKind {
+		if nk, ok := o.kinds.Get(connectorKindPrefix + id); ok {
+			adapter.Carry(nk, oldEntry.Kind)
+		}
+	}
 	if err := o.EnsureConnector(ctx, id); err != nil {
 		return back("starting it", err)
 	}

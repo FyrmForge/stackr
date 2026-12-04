@@ -380,9 +380,39 @@ type trustedEntry struct {
 	warn, fail error
 }
 
+// Carry copies the good range lists of from into to when both are adapter
+// kinds, so a connector update does not start with an empty cache.
+func Carry(to, from connectors.Kind) {
+	t, ok1 := to.(*Kind)
+	f, ok2 := from.(*Kind)
+	if !ok1 || !ok2 || t == f {
+		return
+	}
+	f.trustedMu.Lock()
+	good := map[[32]byte]trustedEntry{}
+	for key, e := range f.trusted {
+		if !e.at.IsZero() {
+			good[key] = trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
+		}
+	}
+	f.trustedMu.Unlock()
+	t.trustedMu.Lock()
+	defer t.trustedMu.Unlock()
+	if t.trusted == nil {
+		t.trusted = map[[32]byte]*trustedEntry{}
+	}
+	for key, e := range good {
+		e := e
+		if t.trusted[key] == nil {
+			t.trusted[key] = &e
+		}
+	}
+}
+
 // Trusted asks the connector for the ranges of one of its ingresses, kept a
-// day per connection and ingress. A failure is remembered for an hour and
-// the last good list comes back with it. A bad prefix is a refusal, no
+// day per connection and ingress. A failure is remembered for an hour once
+// there is a good list, and that list comes back with it; with none, the next
+// call asks again. A bad prefix is a refusal, no
 // ranges. A connector's own warning comes back with the ranges it did
 // give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
@@ -411,7 +441,10 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	defer cancel()
 	ps, warn, err := c.fetchTrusted(ctx, ingress)
 	if err != nil {
-		e.failAt, e.fail = time.Now(), err
+		// no good list yet: ask again on the next build, the connector may only be starting
+		if !e.at.IsZero() {
+			e.failAt, e.fail = time.Now(), err
+		}
 		return e.ps, err
 	}
 	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil

@@ -679,7 +679,7 @@ func TestTrustedIsCached(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Errorf("a second connection shared the first one's cache: %d calls", calls.Load())
 	}
-	// failure on a connection with no good list: no ranges, then remembered
+	// failure on a connection with no good list: no ranges, asked again next time
 	fail.Store(true)
 	third := k.New()
 	if err := json.Unmarshal([]byte(`{"name":"c","settings":{"a":2}}`), third); err != nil {
@@ -690,15 +690,50 @@ func TestTrustedIsCached(t *testing.T) {
 			t.Fatalf("%v %v", ps, err)
 		}
 	}
-	if calls.Load() != 3 {
-		t.Errorf("failure not remembered: %d calls", calls.Load())
+	if calls.Load() != 5 {
+		t.Errorf("a failure with no good list was remembered: %d calls", calls.Load())
 	}
 	// another kind (an install) never shares the cache
 	k2 := adapter.NewKind("n", full, call)
 	fail.Store(false)
 	_, _ = k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
-	if calls.Load() != 4 {
+	if calls.Load() != 6 {
 		t.Errorf("another install shared the cache: %d calls", calls.Load())
+	}
+}
+
+// With a good list, a failure is remembered and the list comes back with it;
+// a new kind given the old one's lists starts with them.
+func TestTrustedFailureAfterGoodListAndCarry(t *testing.T) {
+	var calls atomic.Int32
+	var fail atomic.Bool
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return 503, []byte(`{"error":{"kind":"retry","message":"down"}}`), nil
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	old := adapter.NewKind("m", full, call)
+	if ps, err := old.New().(connectors.TileIngress).Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	fail.Store(true)
+	nk := adapter.NewKind("m", full, call)
+	adapter.Carry(nk, old)
+	before := calls.Load()
+	if ps, err := nk.New().(connectors.TileIngress).Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("carried list not used: %v %v", ps, err)
+	}
+	if calls.Load() != before {
+		t.Errorf("the carried list was asked for again")
+	}
+	empty := adapter.NewKind("m", full, call)
+	for range 2 {
+		_, _ = empty.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	}
+	if calls.Load() != before+2 {
+		t.Errorf("a failure with no list was remembered")
 	}
 }
 
