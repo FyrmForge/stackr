@@ -402,7 +402,7 @@ templ numberRow(label, name, value, unit, min, step string) {
 		@readHead(label, value+unit)
 		<div data-editor hidden>
 			<label for={ "review-" + name } class="settings-label">{ label }</label>
-			<input id={ "review-" + name } name={ name } type="number" min={ min } step={ step } value={ value } data-stored={ value } class="input"/>
+			<input id={ "review-" + name } name={ name } type="number" min={ min } step={ step } value={ value } data-stored={ value } data-unit={ unit } class="input"/>
 			<div class="flex items-center gap-2 pt-2">
 				<button type="button" data-cancel class="btn btn-ghost btn-sm">Cancel</button>
 			</div>

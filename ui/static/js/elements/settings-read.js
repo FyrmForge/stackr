@@ -39,7 +39,7 @@ class SettingsRead extends HTMLElement {
             return c.selectedOptions[0]?.textContent?.trim() ?? "";
         if (c instanceof HTMLInputElement && c.type === "password")
             return c.value === "" ? "" : "a new value";
-        return c.value === "" ? c.placeholder || "inherit" : c.value;
+        return c.value === "" ? c.placeholder || "inherit" : c.value + (c.dataset.unit ?? "");
     }
     show(row, editing) {
         row.querySelector("[data-read]").hidden = editing;
