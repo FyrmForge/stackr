@@ -67,3 +67,24 @@ func TestReviewEscapes(t *testing.T) {
 		}
 	}
 }
+
+// A permission's name chip sits beside its words, never under them, however
+// long the words are: the same row as the drawer's Settings tab.
+func TestReviewPermissionChipBesideWords(t *testing.T) {
+	v := reviewOf()
+	v.Perms = []Perm{{Name: "addresses.read", Words: "Can see your addresses and which server serves each"}}
+	b := html(t, v)
+	if !strings.Contains(b, `flex items-start justify-between gap-2`) || !strings.Contains(b, `flex shrink-0 items-center gap-1`) {
+		t.Errorf("the chip is not in its own column:\n%s", b)
+	}
+}
+
+// The busy line shares the footer's one row with the busy button, so the
+// footer is no taller while it runs.
+func TestBusyLineIsOnTheFooterRow(t *testing.T) {
+	b := html(t, reviewOf())
+	i := strings.Index(b, "Installing. This can take a minute.")
+	if i < 0 || strings.Contains(b[i:], "flex-col") || !strings.Contains(b[:i], `modal-foot hidden group-[.htmx-request]:flex`) {
+		t.Errorf("the busy line is not on the footer row:\n%s", b)
+	}
+}

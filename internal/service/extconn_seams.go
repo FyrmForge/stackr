@@ -33,6 +33,7 @@ func (o *Orchestrator) SetConnectorSeams(s ConnectorSeams) {
 	o.xinst.resolve, o.xinst.read = s.Resolve, s.Read
 	o.xinst.wait, o.xinst.poll = s.Wait, s.Poll
 	o.xconn.dial = s.Dial
+	o.xconn.api = nil // no real listener to wait for in a test
 	if s.Copy != nil {
 		o.regs.WithBase("http://127.0.0.1:1").WithCopier(s.Copy)
 	}

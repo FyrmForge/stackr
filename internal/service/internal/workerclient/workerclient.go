@@ -161,6 +161,38 @@ var ErrConnectorRoute = errors.New("worker has no connector route")
 // connector) or 502 (the call failed): the connector gave no answer.
 var ErrConnectorUnreachable = errors.New("node could not reach the connector")
 
+// ConnectorListen asks the node to listen for an install's network now and
+// says whether it does. A worker that does not know the route is
+// ErrConnectorRoute.
+func (c *Client) ConnectorListen(ctx context.Context, installID string) (bool, error) {
+	if !worker.ValidInstallID(installID) {
+		return false, errors.New("not an install id")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.addr+worker.ConnectorListenRoute+installID, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if c.Seen != nil && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		c.Seen(resp.TLS.PeerCertificates[0])
+	}
+	if resp.Header.Get(worker.ConnectorHeader) == "" {
+		return false, ErrConnectorRoute
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("the node answered %d", resp.StatusCode)
+	}
+	var out struct{ Listening bool }
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<10)).Decode(&out); err != nil {
+		return false, err
+	}
+	return out.Listening, nil
+}
+
 // Connector sends one request to an installed connector through the node
 // that hosts it and returns its status and answer (at most
 // worker.ConnectorMaxBody bytes). A worker that does not know the route is

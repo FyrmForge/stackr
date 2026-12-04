@@ -38,6 +38,7 @@ type SecurityFilter struct{ Action, Actor, Window string }
 type SecurityRow struct {
 	When                  time.Time
 	Actor, Action, Target string
+	Note                  string // a short reason, shown after the action
 	Refused               bool
 	Details               []SecurityDetail
 }
@@ -63,6 +64,9 @@ templ Security(v SecurityView) {
 									<span class="w-28 shrink-0 text-xs text-rw-faint">@c.When(r.When)</span>
 									<span class="text-rw-text">{ r.Actor }</span>
 									<span class="text-rw-muted">{ r.Action }</span>
+									if r.Note != "" {
+										<span class="text-xs text-rw-faint">{ r.Note }</span>
+									}
 									<span class="font-mono text-xs text-rw-muted">{ r.Target }</span>
 									<span class="ml-auto">
 										if r.Refused {

@@ -22,6 +22,7 @@ func (o *Orchestrator) startConnectorAPI() {
 		cancel()
 	}()
 	set := &worker.APISet{Port: extconn.APIPort, Find: o.connectorNets, Handler: o.connectorLocal}
+	o.xconn.api = set
 	o.track(func() { set.Run(ctx) })
 }
 

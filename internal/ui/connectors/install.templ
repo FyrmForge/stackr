@@ -123,16 +123,15 @@ templ warnLine() {
 	</div>
 }
 
-// busyFoot replaces the buttons while the form posts: the busy button, and
-// under it the line that says what is going on.
+// busyFoot replaces the buttons while the form posts: the line that says what
+// is going on, then the busy button, on the one row the buttons use, so the
+// footer does not grow.
 templ busyFoot(label, line string) {
-	<div class="modal-foot hidden group-[.htmx-request]:flex">
-		<div class="flex flex-col items-end gap-1">
-			<span class="btn btn-primary btn-sm opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
-			if line != "" {
-				<p class="text-xs text-rw-muted">{ line }</p>
-			}
-		</div>
+	<div class="modal-foot hidden group-[.htmx-request]:flex" role="status">
+		if line != "" {
+			<p class="min-w-0 text-xs text-rw-muted">{ line }</p>
+		}
+		<span class="btn btn-primary btn-sm shrink-0 opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
 	</div>
 }
 
@@ -254,9 +253,9 @@ templ Review(v ReviewView) {
 			if len(v.Perms) == 0 {
 				<p class="text-sm text-rw-text">It asks for no permissions.</p>
 			} else {
-				<ul class="space-y-3">
+				<ul class="divide-y divide-rw-border">
 					for _, p := range v.Perms {
-						<li>
+						<li class="space-y-0.5 py-2">
 							@perm(p)
 						</li>
 					}
@@ -335,18 +334,18 @@ templ Review(v ReviewView) {
 
 // perm is a permission: its words, its name as a chip, the reason under.
 templ perm(p Perm) {
-	<div class="space-y-0.5">
-		<div class="text-sm text-rw-text">
-			{ p.Words }
-			<span class="chip ml-1 bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+	<div class="flex items-start justify-between gap-2 text-sm text-rw-text">
+		<span class="min-w-0">{ p.Words }</span>
+		<span class="flex shrink-0 items-center gap-1">
+			<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
 			if p.Dangerous {
-				<span class="ml-1">@c.Chip("Dangerous", "warn")</span>
+				@c.Chip("Dangerous", "warn")
 			}
-		</div>
-		if p.Reason != "" {
-			<p class="text-xs text-rw-faint">{ p.Reason }</p>
-		}
+		</span>
 	</div>
+	if p.Reason != "" {
+		<p class="text-xs text-rw-faint">{ p.Reason }</p>
+	}
 }
 
 // fact is a label and its value, in the settings grid, with no pencil.
@@ -425,13 +424,17 @@ templ change(v ChangeView) {
 				It asks for more. The current version keeps running until you approve.
 			}
 			for _, p := range v.Added {
-				@perm(p)
+				<div class="space-y-0.5">
+					@perm(p)
+				</div>
 			}
 		}
 		if len(v.Removed) > 0 {
 			<p class="text-sm text-rw-text">No longer asked:</p>
 			for _, p := range v.Removed {
-				@perm(p)
+				<div class="space-y-0.5">
+					@perm(p)
+				</div>
 			}
 		}
 		if len(v.HostsAdded) > 0 {

@@ -39,6 +39,9 @@ func TestAdminSecurityTab(t *testing.T) {
 			t.Errorf("a refused connector call lacks %q\n%s", want, body)
 		}
 	}
+	if !strings.Contains(body, `<span class="text-xs text-rw-faint">bad token</span>`) {
+		t.Errorf("the reason is not in the collapsed row\n%s", body)
+	}
 	if strings.Contains(body, ">system<") || strings.Contains(body, ">ok<") {
 		t.Errorf("a refused connector call reads as system or ok\n%s", body)
 	}

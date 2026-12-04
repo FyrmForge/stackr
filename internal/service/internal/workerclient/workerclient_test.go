@@ -100,6 +100,19 @@ func TestClientConnectorRoute(t *testing.T) {
 	}
 }
 
+// An older worker has no listen route: the client says so, the caller falls back.
+func TestClientConnectorListenOldWorker(t *testing.T) {
+	old := httptest.NewTLSServer(http.NotFoundHandler())
+	defer old.Close()
+	c := New(old.Listener.Addr().String(), old.Client().Transport.(*http.Transport).TLSClientConfig)
+	if _, err := c.ConnectorListen(context.Background(), "11111111-2222-3333-4444-555555555555"); err != ErrConnectorRoute {
+		t.Fatalf("old worker: %v", err)
+	}
+	if _, err := c.ConnectorListen(context.Background(), "../x"); err == nil {
+		t.Fatal("a bad id was sent")
+	}
+}
+
 // A path with dot segments is never sent, and a redirect is never followed
 // (a 307 would carry the method and body to another route).
 func TestClientConnectorNoDetour(t *testing.T) {

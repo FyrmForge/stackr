@@ -368,3 +368,34 @@ func TestAPISetWarnsOnceOnBindFailure(t *testing.T) {
 		t.Fatalf("a new error text was not logged: %d\n%s", n, buf.String())
 	}
 }
+
+// The listen route looks at the networks at once and says whether the
+// install's listener is up.
+func TestConnectorListenRoute(t *testing.T) {
+	s := New(Config{StateDir: t.TempDir()})
+	h := s.Handler()
+	if rec := do(h, "POST", ConnectorListenRoute+testInstall, ""); rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ConnectorHeader) != "1" {
+		t.Fatalf("before the set is up: %d %v", rec.Code, rec.Header())
+	}
+	var mu sync.Mutex
+	nets := []APINet{}
+	set := &APISet{Find: func(context.Context) ([]APINet, error) { mu.Lock(); defer mu.Unlock(); return nets, nil },
+		Handler: func(APINet) http.Handler { return http.NotFoundHandler() }, Listen: loopListen}
+	t.Cleanup(set.closeAll)
+	s.apiSet.Store(set)
+	if rec := do(h, "POST", ConnectorListenRoute+testInstall, ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"listening":false}` {
+		t.Fatalf("no network: %d %q", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	nets = []APINet{testNet(testInstall, 5)}
+	mu.Unlock()
+	if rec := do(h, "POST", ConnectorListenRoute+testInstall, ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"listening":true}` {
+		t.Fatalf("network up: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := do(h, "GET", ConnectorListenRoute+testInstall, ""); rec.Code == 200 {
+		t.Fatal("a GET was accepted")
+	}
+	if rec := do(h, "POST", ConnectorListenRoute+"nope", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: %d", rec.Code)
+	}
+}

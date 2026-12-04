@@ -23,6 +23,9 @@ import (
 const (
 	// ConnectorRoute is the prefix of the route, then <install id>/<path>.
 	ConnectorRoute = "/v1/connector/"
+	// ConnectorListenRoute is the prefix of the route that makes the node look
+	// for an install's network now, then <install id>.
+	ConnectorListenRoute = "/v1/connector-listen/"
 	// ConnectorHeader is on every answer of the route. A worker that has no
 	// such route sends the Docker API's own answer, without it.
 	ConnectorHeader = "X-Stackr-Connector"

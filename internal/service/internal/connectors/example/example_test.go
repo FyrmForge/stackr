@@ -2,6 +2,7 @@ package example_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/libdns/libdns"
 
@@ -165,6 +167,31 @@ func TestLoadRestoresRecords(t *testing.T) {
 	d2, _ := connectors.DNSOf(c2)
 	if got, _ := d2.Get(ctx, "example.com"); len(got) != 1 {
 		t.Fatalf("restored %v", got)
+	}
+}
+
+type flaky struct {
+	*box
+	fails int
+}
+
+func (f *flaky) Get(ctx context.Context, key string) ([]byte, error) {
+	if f.fails > 0 {
+		f.fails--
+		return nil, errors.New("stackr: could not be reached")
+	}
+	return f.box.Get(ctx, key)
+}
+
+func TestLoadWithinRetries(t *testing.T) {
+	ctx := context.Background()
+	f := &flaky{box: &box{m: map[string][]byte{}}, fails: 3}
+	if err := example.New(f).LoadWithin(ctx, 5*time.Second, time.Millisecond); err != nil || f.fails != 0 {
+		t.Fatalf("err %v, fails left %d", err, f.fails)
+	}
+	f = &flaky{box: &box{m: map[string][]byte{}}, fails: 1000}
+	if err := example.New(f).LoadWithin(ctx, 20*time.Millisecond, time.Millisecond); err == nil {
+		t.Fatal("a box that never answers must end in an error")
 	}
 }
 
