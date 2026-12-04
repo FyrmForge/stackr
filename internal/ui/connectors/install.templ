@@ -243,6 +243,9 @@ templ Review(v ReviewView) {
 				<p class="text-sm font-semibold text-rw-text">What it does</p>
 				for _, j := range v.Jobs {
 					<p class="text-sm text-rw-text">{ j }</p>
+					if j == "Manages DNS records" && !v.SeesLogins {
+						<p class="text-xs text-rw-faint">stackr checks each domain is yours before it manages it.</p>
+					}
 				}
 			</div>
 		}

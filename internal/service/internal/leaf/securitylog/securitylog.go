@@ -66,6 +66,8 @@ const (
 	ConnectorRefused     = "connector.refused"      // an outside connector's call was turned away (detail: why, never the token)
 	ConnectorWarn        = "connector.warn"         // an outside connector opened a banner warning (detail: name)
 	ConnectorWarnClear   = "connector.warn_clear"   // an outside connector cleared a banner warning (detail: name)
+	DNSProofPass         = "dns.proof_pass"         // a connector's zone was proven the org's before it was managed (detail: connector, org)
+	DNSProofFail         = "dns.proof_fail"         // the proof of a zone failed and nothing was managed (detail: connector, org, why)
 	ConnectorRefresh     = "connector.refresh"      // an outside connector asked for its connections to be checked again
 )
 

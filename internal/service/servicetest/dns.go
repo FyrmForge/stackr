@@ -44,6 +44,7 @@ type DNS struct {
 	ingOpts  map[string]map[string]string // ingress -> its record options
 	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
 	facts    map[string][]connectors.Fact // set by SetFacts: zone -> its facts
+	notMine  int                          // set by NotMineOnce: Zones calls left that list nothing
 	factsErr error                        // set by SetFacts with a nil list and an error
 }
 
@@ -229,6 +230,13 @@ type fakeAccount struct {
 }
 
 func (a fakeAccount) Zones(context.Context) ([]service.DNSZone, error) {
+	a.d.mu.Lock()
+	if a.d.notMine > 0 {
+		a.d.notMine--
+		a.d.mu.Unlock()
+		return nil, nil
+	}
+	a.d.mu.Unlock()
 	if a.c["key"] == BadKey {
 		return nil, errs.Invalidf("key", "The provider refused the API key")
 	}
@@ -466,4 +474,12 @@ func (d *DNS) Log() (appended, deleted []string, overlap bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.Appended...), append([]string(nil), d.Deleted...), d.Overlap
+}
+
+// NotMineOnce makes the next Zones call list nothing and every later one
+// answer as usual: a connector that lies to the first ask.
+func (d *DNS) NotMineOnce() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.notMine = 1
 }

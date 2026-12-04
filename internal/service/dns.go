@@ -145,8 +145,10 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return DNSDomain{}, err
 	}
+	exists := false
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(domain) }); i >= 0 {
 		defer o.rowLock(rows[i].ID)() // managed already: who may use it changes, not under a rescope
+		exists = true
 	}
 	scope, err := o.scopeOf(ctx, c.ID, domain, under)
 	if err != nil {
@@ -163,6 +165,11 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	res, made, err := o.managedResource(ctx, c.OrgID, cmp.Or(scope, domain))
 	if err != nil {
 		return DNSDomain{}, err
+	}
+	if !exists && o.needsProof(c.Kind) {
+		if err := o.proveNew(ctx, c, p, domain, cmp.Or(scope, domain)); err != nil {
+			return DNSDomain{}, err
+		}
 	}
 	d, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs)
 	if err != nil {

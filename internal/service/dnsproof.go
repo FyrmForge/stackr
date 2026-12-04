@@ -1,0 +1,214 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/libdns/libdns"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// dnsproof.go proves a domain is the org's before it is managed through a
+// connection whose kind an org installed. A connector's claim "I hold zone
+// X" is not proof: a managed zone changes how every org's hosts under it are
+// treated. stackr has the connector publish a random TXT record in the zone
+// and reads it back through its own resolver, never through the connector.
+
+// proofSeams are the DNS lookup and the waits of the check; zero values
+// mean production ones. Tests set them through SetDNSProof.
+type proofSeams struct {
+	lookup func(ctx context.Context, name string) ([]string, error)
+	waits  []time.Duration // the wait before each lookup, a new label after each miss
+	limit  time.Duration   // the whole check
+}
+
+// DNSProofSeams stand in for the server's resolver and the check's timing in
+// tests; production never sets them.
+type DNSProofSeams struct {
+	Lookup func(ctx context.Context, name string) ([]string, error)
+	Waits  []time.Duration
+	Limit  time.Duration
+}
+
+// SetDNSProof installs s. Call it before the first request.
+func (o *Orchestrator) SetDNSProof(s DNSProofSeams) {
+	o.proof = proofSeams{lookup: s.Lookup, waits: s.Waits, limit: s.Limit}
+}
+
+// ProofTimeout is the longest a proof takes: what a request that may run one
+// must be allowed to last.
+const ProofTimeout = 60 * time.Second
+
+var proofWaits = []time.Duration{3 * time.Second, 5 * time.Second, 8 * time.Second, 13 * time.Second, 20 * time.Second}
+
+func lookupTXT(ctx context.Context, name string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := net.DefaultResolver.LookupTXT(ctx, name)
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return nil, nil
+	}
+	return out, err
+}
+
+// ProofNeeded says whether managing domain through DNS connection id of orgID
+// would be checked first, for the screen that shows the wait: the connection
+// is of a kind an org installed and the domain is not managed through it yet.
+func (o *Orchestrator) ProofNeeded(ctx context.Context, orgID *string, id, domain string) bool {
+	c, err := o.conns.Of(ctx, orgID, id)
+	if err != nil || !o.needsProof(c.Kind) {
+		return false
+	}
+	rows, err := o.dns.ByConnector(ctx, c.ID)
+	return err == nil && !slices.ContainsFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(domain) })
+}
+
+// needsProof says whether a connection of kind is one whose domains are
+// proven: an org's install. Built in kinds and the server's installs are
+// trusted.
+func (o *Orchestrator) needsProof(kind string) bool {
+	e, ok := o.kinds.Entry(kind)
+	return !ok || e.Owner.Scope == connectors.OrgScope // an unknown kind fails closed
+}
+
+// proveDomain is the proof for a new managed domain through c; nil when it
+// holds. The caller has checked c needs one. It takes no lock the other
+// domains or the DNS sync use: the provider calls take the zone's lock one
+// at a time.
+func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Provider, domain string) error {
+	zone := dnscap.Normal(domain)
+	key := "dns proof " + c.ID + " " + zone
+	m, _ := o.repoLocks.LoadOrStore(key, &sync.Mutex{})
+	if !m.(*sync.Mutex).TryLock() {
+		return errs.Conflictf("A check for %s is already running.", zone)
+	}
+	defer m.(*sync.Mutex).Unlock()
+
+	label := o.label(c.Kind)
+	err := o.proof.run(ctx, o.dns.Locked(p), zone, label)
+	org := "server"
+	if c.OrgID != nil {
+		org = *c.OrgID
+	}
+	detail := "connector=" + label + " org=" + org
+	if err != nil {
+		slog.Warn("dns: proof of a zone failed", "zone", zone, "connector", label, "err", err)
+		_ = o.noted(ctx, nil, securitylog.DNSProofFail, "dns_domain", zone, detail)
+		return err
+	}
+	_ = o.noted(ctx, nil, securitylog.DNSProofPass, "dns_domain", zone, detail)
+	return nil
+}
+
+func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label string) error {
+	waits, limit, lookup := s.waits, s.limit, s.lookup
+	if waits == nil {
+		waits = proofWaits
+	}
+	if limit == 0 {
+		limit = ProofTimeout
+	}
+	if lookup == nil {
+		lookup = lookupTXT
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	var made []libdns.Record
+	defer func() {
+		if len(made) == 0 {
+			return
+		}
+		dctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		if _, err := p.Delete(dctx, zone, made); err != nil {
+			slog.Warn("dns: check records not deleted", "zone", zone, "connector", label, "err", err)
+		}
+	}()
+	for _, wait := range waits {
+		code, name := randHex(16), dnscap.CheckPrefix+randHex(4)
+		rec := libdns.RR{Name: name, Type: "TXT", Data: code, TTL: 60 * time.Second}
+		made = append(made, rec)
+		if _, err := p.Append(ctx, zone, []libdns.Record{rec}); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return errs.Refusedf("%s refused the check record for %s.", label, zone)
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		got, err := lookup(ctx, name+"."+zone)
+		if err == nil && slices.Contains(got, code) {
+			return nil
+		}
+	}
+	return errs.Refusedf("stackr could not find its check record for %s in DNS. A domain can only be managed through a connector that really serves it.", zone)
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// dnsOverlap refuses a proven domain whose managed name (its scope, else the
+// domain) is the same as, inside or above a name managed for someone else: it
+// would change how that owner's hosts are treated (the longest match decides
+// a host's zone). Domains of one owner nest freely.
+func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, name string) error {
+	rows, err := o.dns.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if sameOwner(r.OrgID, orgID) {
+			continue
+		}
+		u := dnscap.Under(r)
+		if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
+			return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
+		}
+	}
+	return nil
+}
+
+func sameOwner(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+// proveNew is the check before a NEW managed domain through a connection of
+// an org's kind (the only way a managed row is made is Manage, called from
+// ManageDNSDomainAdopting): the overlap rule, then the proof when the zone
+// is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
+func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
+	name, under := dnscap.Normal(domain), dnscap.Normal(under)
+	if err := o.dnsOverlap(ctx, c.OrgID, under); err != nil {
+		return err
+	}
+	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
+		return err // never on to Manage without a proof: it asks the connector again
+	}
+	if err := o.proveDomain(ctx, c, p, name); err != nil {
+		return err
+	}
+	return o.dnsOverlap(ctx, c.OrgID, under)
+}

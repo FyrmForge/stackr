@@ -1,0 +1,331 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/servicetest"
+)
+
+const notFound = "stackr could not find its check record for acme.dev in DNS. A domain can only be managed through a connector that really serves it."
+
+// proofRig is an org with a connection of a kind it installed, and the fake
+// resolver for the check.
+func proofRig(t *testing.T) (*servicetest.Env, *servicetest.Proof, string, string) {
+	t.Helper()
+	env, acme, _ := dnsRig(t)
+	pr := env.Proof(t)
+	return env, pr, acme, rekinded(t, env, &acme, "x-test-"+acme[:8], connectors.OrgScope)
+}
+
+// rekinded is a new connection of the org's (nil = the server's) whose kind
+// is a copy of namecheap called name, registered at scope.
+func rekinded(t *testing.T, env *servicetest.Env, org *string, name string, scope connectors.Scope) string {
+	t.Helper()
+	got, err := env.Orch.AddConnector(context.Background(), service.ConnectorAdd{OrgID: org, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.RekindForTest(context.Background(), got.Connector.ID, name, scope); err != nil {
+		t.Fatal(err)
+	}
+	return got.Connector.ID
+}
+
+func checkRecords(log []string) int {
+	n := 0
+	for _, l := range log {
+		if strings.Contains(l, " _stackr-check-") {
+			n++
+		}
+	}
+	return n
+}
+
+func proofEvents(t *testing.T, env *servicetest.Env, action string) int {
+	t.Helper()
+	es, err := env.Orch.SecurityLog(context.Background(), service.SecurityFilter{Action: action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		if strings.Contains(e.Detail, "code") || strings.Contains(e.Detail, sentinelKey) {
+			t.Errorf("the log row says too much: %q", e.Detail)
+		}
+	}
+	return len(es)
+}
+
+// A domain through an org's own kind is managed once the connector's check
+// record is read back from DNS; the records are gone after, the log says so.
+func TestProofPassManagesAndCleans(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	ctx := context.Background()
+	d, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+	if err != nil || d.State != service.DNSManaged {
+		t.Fatalf("manage = %+v %v", d, err)
+	}
+	app, del, _ := env.DNS.Log()
+	if checkRecords(app) != 1 || checkRecords(del) != 1 || len(pr.Lookups) != 1 {
+		t.Fatalf("appended %v deleted %v lookups %v", app, del, pr.Lookups)
+	}
+	for _, r := range env.DNS.Zone("acme.dev") {
+		if r.Type == "TXT" && strings.HasPrefix(r.Name, "_stackr-check-") {
+			t.Errorf("check record left: %+v", r)
+		}
+	}
+	if proofEvents(t, env, "dns.proof_pass") != 1 || proofEvents(t, env, "dns.proof_fail") != 0 {
+		t.Error("the security log is wrong")
+	}
+}
+
+// Nothing read back: refused with the plain sentence, nothing managed, every
+// label tried is deleted.
+func TestProofMissRefusesAndCleans(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	pr.Never = true
+	_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+	var r errs.Refused
+	if !errors.As(err, &r) || r.Msg != notFound {
+		t.Fatalf("manage = %v", err)
+	}
+	app, del, _ := env.DNS.Log()
+	if checkRecords(app) != 3 || checkRecords(del) != 3 || len(pr.Lookups) != 3 {
+		t.Fatalf("appended %v deleted %v lookups %v", app, del, pr.Lookups)
+	}
+	if got, _ := env.Orch.UsableDNSDomains(context.Background(), acme); len(got) != 0 {
+		t.Errorf("managed anyway: %v", got)
+	}
+	if pr.Lookups[0] == pr.Lookups[1] || pr.Lookups[1] == pr.Lookups[2] {
+		t.Errorf("a miss reused its label: %v", pr.Lookups)
+	}
+	if proofEvents(t, env, "dns.proof_fail") != 1 {
+		t.Error("no failure in the security log")
+	}
+}
+
+// A resolver that remembers "no such name" for the first label: the second,
+// new label passes.
+func TestProofPassesOnTheSecondLabel(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	pr.Hide = 2
+	if _, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	app, del, _ := env.DNS.Log()
+	if len(pr.Lookups) != 2 || pr.Lookups[0] == pr.Lookups[1] || checkRecords(app) != 2 || checkRecords(del) != 2 {
+		t.Fatalf("lookups %v appended %v deleted %v", pr.Lookups, app, del)
+	}
+}
+
+// Other text under the right name, or a wildcard answering every name, is no
+// proof.
+func TestProofWrongTextRefuses(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(*servicetest.Proof){
+		"wrong": func(p *servicetest.Proof) { p.Wrong = true },
+		"wild":  func(p *servicetest.Proof) { p.Wild = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, pr, acme, id := proofRig(t)
+			set(pr)
+			_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+			if err == nil || err.Error() != notFound {
+				t.Fatalf("manage = %v", err)
+			}
+		})
+	}
+}
+
+// A connector that will not write the record is named in the refusal.
+func TestProofConnectorRefusesTheWrite(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	env.DNS.Fail(errs.Refusedf("no"))
+	_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "Namecheap refused the check record for acme.dev") {
+		t.Fatalf("manage = %v", err)
+	}
+}
+
+// A built in kind and a server level install are trusted: no record, no
+// lookup. A domain managed already is not checked again when who may use it
+// changes; unmanaged and managed again it is.
+func TestProofOnlyForANewDomainOfAnOrgKind(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	ctx := context.Background()
+	third := env.Org(t, "third")
+	builtin, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &third, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &third, builtin.Connector.ID, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv := rekinded(t, env, nil, "x-test-server", connectors.ServerScope)
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.UnmanageDNSDomain(ctx, nil, srv, "acme.dev"); err != nil {
+		t.Fatal(err)
+	}
+	app, _, _ := env.DNS.Log()
+	if len(pr.Lookups) != 0 || checkRecords(app) != 0 {
+		t.Fatalf("built in or server kind was checked: %v %v", pr.Lookups, app)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 1 {
+		t.Fatalf("a domain managed already was checked again: %v %v", err, pr.Lookups)
+	}
+	if err := env.Orch.UnmanageDNSDomain(ctx, &acme, id, "acme.dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 2 {
+		t.Fatalf("manage again without a check: %v %v", err, pr.Lookups)
+	}
+}
+
+// A zone on DNS elsewhere is refused as before, with no check record written.
+func TestProofSkippedForAZoneNotServedByTheProvider(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	if _, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "away.com", nil); err == nil || !strings.Contains(err.Error(), "uses DNS elsewhere") {
+		t.Fatalf("manage = %v", err)
+	}
+	if app, _, _ := env.DNS.Log(); len(pr.Lookups) != 0 || checkRecords(app) != 0 {
+		t.Error("a check ran for a zone the provider does not serve")
+	}
+}
+
+// The check record's name is stackr's own: no custom record on a managed
+// domain or an app host may take it, at any depth.
+func TestCustomRecordRefusesTheCheckName(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"_stackr-check-abc", "_stackr-check-abc.team", "team._stackr-check-1"} {
+		_, err := env.Orch.AddDNSDomainRecord(ctx, &acme, id, "acme.dev", service.CustomRecordIn{Name: name, Type: "TXT", Value: "x"})
+		if _, ok := errs.IsInvalid(err); !ok {
+			t.Errorf("%s: %v, want an Invalid", name, err)
+		}
+	}
+	if _, err := env.Orch.AddDNSDomainRecord(ctx, &acme, id, "acme.dev", service.CustomRecordIn{Name: "_dmarc", Type: "TXT", Value: "x"}); err != nil {
+		t.Errorf("an ordinary underscore name: %v", err)
+	}
+}
+
+// A zone proven under, or above, a name managed for someone else is refused:
+// the longest zone decides a host's treatment, so the proof would change
+// how the other owner's hosts are handled. One owner's zones nest freely.
+func TestProofRefusesOverlapWithAnotherOwner(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	env.DNS.Zones = append(env.DNS.Zones, service.DNSZone{Name: "team.acme.dev", OurDNS: true}, service.DNSZone{Name: "ops.team.acme.dev", OurDNS: true})
+	ctx := context.Background()
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, zone := range []string{"team.acme.dev", "ops.team.acme.dev"} {
+		_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, zone, nil)
+		var r errs.Refused
+		if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+			t.Fatalf("%s: %v", zone, err)
+		}
+	}
+	if app, _, _ := env.DNS.Log(); len(pr.Lookups) != 0 || checkRecords(app) != 0 {
+		t.Error("a refused overlap still wrote a check record")
+	}
+	// the other way round: the server manages the sub zone, the org proves above it
+	other := env.Org(t, "third")
+	c2 := rekinded(t, env, &other, "x-test-"+other[:8], connectors.OrgScope)
+	if _, err := env.Orch.ManageDNSDomain(ctx, &other, c2, "ops.team.acme.dev", nil); err == nil {
+		t.Fatal("the zone below the server's was proven")
+	}
+	// the same owner's zones nest
+	if err := env.Orch.UnmanageDNSDomain(ctx, nil, srv.Connector.ID, "acme.dev"); err != nil {
+		t.Fatal(err)
+	}
+	for _, zone := range []string{"team.acme.dev", "ops.team.acme.dev"} {
+		if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, zone, nil); err != nil {
+			t.Fatalf("%s of one owner: %v", zone, err)
+		}
+	}
+}
+
+// A second manage of the same zone while a check runs is turned away, and the
+// check holds no lock the other domains need.
+func TestProofDoesNotBlockOthers(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	in, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	env.Orch.SetDNSProof(service.DNSProofSeams{
+		Lookup: func(context.Context, string) ([]string, error) {
+			once.Do(func() { close(in) })
+			<-release
+			return nil, nil
+		},
+		Waits: []time.Duration{time.Millisecond},
+		Limit: 10 * time.Second,
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+		done <- err
+	}()
+	<-in
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("a second manage = %v", err)
+	}
+	third := env.Org(t, "third")
+	built, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &third, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &third, built.Connector.ID, "shop.io", nil); err != nil {
+		t.Errorf("another domain during a check: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Error("the held check passed with no answer")
+	}
+}
+
+// A connector that says "not mine" to the first Zones call and "mine" to the
+// next gets no managed row and no proof: Manage never runs without one.
+func TestProofCannotBeSkippedByAZonesAnswerThatFlips(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	env.DNS.NotMineOnce()
+	_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+	if err == nil {
+		t.Fatal("managed without a proof")
+	}
+	if got, _ := env.Orch.UsableDNSDomains(context.Background(), acme); len(got) != 0 {
+		t.Errorf("managed: %v", got)
+	}
+	if proofEvents(t, env, "dns.proof_pass") != 0 || len(pr.Lookups) != 0 {
+		t.Error("a proof ran or passed")
+	}
+}
