@@ -12,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -137,6 +138,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		err       error
 	}
 	tiles := map[string]tileFacts{}
+	hi := domain.HostIngresses(ds)
 	memo := ingressMemo{}
 	var out []dnscap.Want
 	var bad []error
@@ -189,7 +191,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
-		pk, err := o.pickIngress(ctx, z, d.Host, d.TileIngress, memo)
+		pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], memo)
 		if err != nil {
 			return nil, err
 		}

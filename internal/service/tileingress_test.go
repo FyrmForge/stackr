@@ -242,3 +242,60 @@ func TestTileIngressDriftPutBackWithoutReplace(t *testing.T) {
 		t.Errorf("zone = %v, want the record kept", z)
 	}
 }
+
+// Two rows of one host share one tile ingress: naming it on either row sets
+// the record and shows on both, and naming direct on either flips both back.
+func TestTileIngressIsOnePerHost(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} {
+		env, tl, _, _ := ingressRig(t)
+		ctx := context.Background()
+		a, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Path: "/api"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pick, other := b, a
+		if first {
+			pick, other = a, b
+		}
+		if _, err := env.Orch.SetDomainTileIngress(ctx, pick.ID, "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		env.Orch.WaitDNS()
+		if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "198.51.100.1"); got["proxied"] != "true" {
+			t.Errorf("first=%v: record options = %v, want proxied", first, got)
+		}
+		for _, d := range []service.Domain{a, b} {
+			if v := viewOf(t, env, tl, d); v.Set != "proxy" || v.Picked != "proxy" {
+				t.Errorf("first=%v: view of %s = %+v", first, d.Path, v)
+			}
+		}
+		if rows, _ := env.Store.Domains.List(ctx); len(rows) != 2 || rows[0].TileIngress != "proxy" || rows[1].TileIngress != "proxy" {
+			t.Errorf("first=%v: stored rows = %+v, want both proxy", first, rows)
+		}
+		if _, err := env.Orch.SetDomainTileIngress(ctx, other.ID, "direct"); err != nil {
+			t.Fatal(err)
+		}
+		env.Orch.WaitDNS()
+		if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "198.51.100.1"); len(got) != 0 {
+			t.Errorf("first=%v: record options = %v, want none", first, got)
+		}
+		for _, d := range []service.Domain{a, b} {
+			if v := viewOf(t, env, tl, d); v.Picked != "direct" || v.Set != "direct" {
+				t.Errorf("first=%v: view of %s after direct = %+v", first, d.Path, v)
+			}
+		}
+		// a new row of the host that names none takes the host's value
+		c, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Path: "/x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.TileIngress != "direct" {
+			t.Errorf("first=%v: new row names %q, want direct", first, c.TileIngress)
+		}
+	}
+}

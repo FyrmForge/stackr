@@ -77,3 +77,24 @@ func TestStackReservationTileIngressRefused(t *testing.T) {
 		t.Fatalf("blockers = %v", p.Blockers)
 	}
 }
+
+// Two entries of one host that name different tile_ingress values are
+// refused at plan time; one that names none is fine.
+func TestFileTileIngressOnePerHost(t *testing.T) {
+	w := setup(t)
+	rows := func(a, b string) string {
+		return "host: shop.acme.dev\n          " + a + "\n        - host: shop.acme.dev\n          path: /api\n          " + b
+	}
+	w.files["c1"] = autoFile(rows("tile_ingress: proxy", "tile_ingress: direct"), "")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "shop.acme.dev names tile_ingress proxy and direct") {
+		t.Fatalf("blockers = %v", p.Blockers)
+	}
+	w.files["c2"] = autoFile(rows("tile_ingress: proxy", "tile_ingress: proxy"), "")
+	p, err = w.f.Plan(ctx, w.dev.ID, w.release(t, "c2").ID, io.Discard)
+	must(t, err)
+	if strings.Contains(strings.Join(p.Blockers, "|"), "tile_ingress") {
+		t.Fatalf("blockers = %v", p.Blockers)
+	}
+}

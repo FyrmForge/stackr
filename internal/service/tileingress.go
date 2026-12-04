@@ -11,6 +11,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tileingress"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -118,16 +119,21 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 	if err != nil {
 		return nil, err
 	}
+	all, err := o.domains.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hi := domain.HostIngresses(all)
 	m := ingressMemo{}
 	out := make(map[string]TileIngressView, len(ds))
 	for _, d := range ds {
-		v := TileIngressView{Set: d.TileIngress, Picked: tileingress.Direct, Label: "Direct"}
+		v := TileIngressView{Set: hi[d.Host], Picked: tileingress.Direct, Label: "Direct"}
 		z, ok, err := o.managedZone(ctx, st.OrgID, d.Host)
 		if _, conflict := errs.IsConflict(err); err != nil && !conflict {
 			return nil, err
 		}
 		if ok && err == nil {
-			pk, err := o.pickIngress(ctx, z, d.Host, d.TileIngress, m)
+			pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], m)
 			if err != nil {
 				return nil, err
 			}
@@ -251,6 +257,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 	if err != nil {
 		return nil, err
 	}
+	hi := domain.HostIngresses(ds)
 	m := ingressMemo{}
 	orgs := map[string]string{}
 	var out []ingressUse
@@ -273,7 +280,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		if !dnscap.MayUse(z, org) {
 			continue
 		}
-		pk, err := o.pickIngress(ctx, z, d.Host, d.TileIngress, m)
+		pk, err := o.pickIngress(ctx, z, d.Host, hi[d.Host], m)
 		if err != nil {
 			return nil, err
 		}

@@ -219,6 +219,7 @@ type work struct {
 	deletes     []store.Tile
 	domains     map[string]domainWork          // by tile slug
 	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	hostIngress map[string]string              // the tile_ingress the file names per host
 	hosts       []string                       // the file's literal hostnames, for the records checks
 	instances   map[string]instanceWork        // operated tiles whose allow or env_pairs moved, by slug
 	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
@@ -896,6 +897,16 @@ func (f *Flow) planDomains(
 			}
 		}
 		row, ok := findDomain(have, key)
+		if sp.TileIngress != "" {
+			if w.hostIngress == nil {
+				w.hostIngress = map[string]string{}
+			}
+			h := strings.ToLower(host)
+			if prev := w.hostIngress[h]; prev != "" && prev != sp.TileIngress {
+				p.block("tile %s: %s names tile_ingress %s and %s on its rows; one host has one", name, host, prev, sp.TileIngress)
+			}
+			w.hostIngress[h] = sp.TileIngress
+		}
 		if sp.TileIngress != "" && f.CheckTileIngress != nil {
 			err := f.CheckTileIngress(ctx, w.st.OrgID, host, sp.TileIngress)
 			_, invalid := errs.IsInvalid(err)

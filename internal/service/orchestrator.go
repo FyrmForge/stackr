@@ -686,6 +686,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return domain.New(st.Domains, d, ProxyContainer).WithSubnets(nodes).WithController(orch.controllerID).
 			WithOrgNames(func(ctx context.Context, id string) ([]string, error) {
 				return orch.deploy.OrgReplicaNames(ctx, id), nil
+			}).
+			WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+				t, err := orch.tiles.Get(ctx, tileID)
+				if err != nil {
+					return "", err
+				}
+				return orch.tileOrg(ctx, t)
 			})
 	})
 	orch.domainres = build("leaf/domainres", func() *domainres.Leaf { return domainres.New(st.DomainResources) })
