@@ -329,8 +329,15 @@ func (s *Server) ConnectorForward(n APINet) http.Handler {
 				w.Header().Set(h, v)
 			}
 		}
+		answer, err := io.ReadAll(io.LimitReader(resp.Body, apiMaxAnswer+1))
+		if err != nil || len(answer) > apiMaxAnswer {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":"The answer was too large to pass on."}`)
+			return
+		}
 		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, apiMaxAnswer))
+		_, _ = w.Write(answer)
 	})
 }
 
