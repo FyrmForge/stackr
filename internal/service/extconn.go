@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -828,9 +829,17 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 		return ConnectorInstallView{}, errs.Conflictf("The image no longer matches the one that was reviewed. Review the install again.")
 	}
 
-	row, err := o.extconn.Create(ctx, store.ConnectorInstall{
-		OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
-		NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
+	var row store.ConnectorInstall
+	err = o.extconnTx(ctx, func(l *extconn.Leaf) error {
+		var err error
+		row, err = l.Create(ctx, store.ConnectorInstall{
+			OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
+			NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
+		})
+		if err != nil {
+			return err
+		}
+		return l.SetGrants(ctx, row.ID, grantsOf(row.ID, m))
 	})
 	if err != nil {
 		return ConnectorInstallView{}, stepFail(m.Label, "saving the install", err)
@@ -845,9 +854,6 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	fail := func(step string, err error) (ConnectorInstallView, error) {
 		undo()
 		return ConnectorInstallView{}, stepFail(m.Label, step, err)
-	}
-	if err := o.extconn.SetGrants(ctx, row.ID, grantsOf(row.ID, m)); err != nil {
-		return fail("saving its permissions", err)
 	}
 	if err := o.EnsureConnector(ctx, row.ID); err != nil {
 		return fail("starting it", err)
@@ -1041,16 +1047,10 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	row := in
 	row.Label, row.Image, row.Digest, row.Manifest, row.Port = m.Label, local, req.Digest, m.Raw, m.Run.Port
 	row.Source = sourceOf(pl.Image, req.Digest, req.Source, req.Image)
-	if _, err := o.extconn.Update(ctx, row); err != nil {
+	// one transaction: the token first so the old container's calls fail from
+	// the moment the new permissions exist, and a stop in between leaves nothing
+	if err := o.saveVersion(ctx, row, grantsOf(id, m)); err != nil {
 		return back("saving the new version", err)
-	}
-	// the token first: the old container's calls fail from here, so it never
-	// holds the new permissions
-	if _, err := o.extconn.NewToken(ctx, id); err != nil {
-		return back("replacing its token", err)
-	}
-	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
-		return back("saving its permissions", err)
 	}
 	cur, err := o.extconn.Get(ctx, id)
 	if err != nil {
@@ -1072,6 +1072,26 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	o.clearProblem(ctx, "alert.xconn."+id+".manifest")
 	o.auditInstall(ctx, by, securitylog.ConnectorUpdate, cur, fmt.Sprintf("image=%s digest=%s from=%s", local, req.Digest, old.Digest))
 	return o.installView(ctx, cur), nil
+}
+
+// extconnTx runs fn on the install leaf bound to one transaction.
+func (o *Orchestrator) extconnTx(ctx context.Context, fn func(*extconn.Leaf) error) error {
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		return fn(extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV))
+	})
+}
+
+// saveVersion writes an update's row, new token and permissions together.
+func (o *Orchestrator) saveVersion(ctx context.Context, row store.ConnectorInstall, grants []store.ConnectorGrant) error {
+	return o.extconnTx(ctx, func(l *extconn.Leaf) error {
+		if _, err := l.Update(ctx, row); err != nil {
+			return err
+		}
+		if _, err := l.NewToken(ctx, row.ID); err != nil {
+			return err
+		}
+		return l.SetGrants(ctx, row.ID, grants)
+	})
 }
 
 func (o *Orchestrator) waitFor() time.Duration {
