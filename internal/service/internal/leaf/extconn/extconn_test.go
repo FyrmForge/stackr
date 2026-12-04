@@ -405,3 +405,28 @@ func TestUpdateWritesAnEmptySource(t *testing.T) {
 		t.Fatalf("source %q %v", got.Source, err)
 	}
 }
+
+// The refusal names its real reason: the bytes when they are over, the key
+// count only when the bytes fit.
+func TestKVRefusalReason(t *testing.T) {
+	ctx := context.Background()
+	_, st, in := setup(t)
+	put := func(key string, v []byte, maxBytes, maxKeys int) error {
+		return st.ConnectorKV.PutWithin(ctx, in.ID, key, v, maxBytes, maxKeys)
+	}
+	if err := put("a", []byte("12345"), 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("b", []byte("x"), 100, 1); !errors.Is(err, store.ErrTooManyKeys) {
+		t.Fatalf("a second key with the bytes to spare: %v", err)
+	}
+	if err := put("b", bytes.Repeat([]byte{1}, 200), 100, 1); !errors.Is(err, store.ErrBoxFull) {
+		t.Fatalf("over on bytes and on keys: %v", err)
+	}
+	if err := put("a", bytes.Repeat([]byte{1}, 200), 100, 1); !errors.Is(err, store.ErrBoxFull) {
+		t.Fatalf("a replace over the bytes: %v", err)
+	}
+	if err := put("a", []byte("1"), 100, 1); err != nil {
+		t.Fatalf("a replace that fits: %v", err)
+	}
+}

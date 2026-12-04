@@ -188,30 +188,39 @@ func (s connectorKV) PutWithin(ctx context.Context, installID, key string, value
 		value = []byte{}
 	}
 	size := len(key) + len(value)
-	res, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size)
+	// A refusal is explained from one read of both counts; when that read
+	// shows room (a delete landed in between) the write is tried once more.
+	for range 2 {
+		res, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size)
 		SELECT ?, ?, ?, ? WHERE
 		(SELECT COALESCE(SUM(size), 0) FROM connector_kv WHERE install_id = ? AND key <> ?) + ? <= ?
 		AND (EXISTS (SELECT 1 FROM connector_kv WHERE install_id = ? AND key = ?)
 			OR (SELECT COUNT(*) FROM connector_kv WHERE install_id = ?) < ?)
 		ON CONFLICT (install_id, key) DO UPDATE SET value = excluded.value, size = excluded.size`,
-		installID, key, value, size, installID, key, size, maxBytes, installID, key, installID, maxKeys)
-	if err != nil {
-		return mapErr(err)
+			installID, key, value, size, installID, key, size, maxBytes, installID, key, installID, maxKeys)
+		if err != nil {
+			return mapErr(err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		var c struct {
+			Used   int  `db:"used"`
+			Keys   int  `db:"keys"`
+			Exists bool `db:"has"`
+		}
+		if err := s.q.GetContext(ctx, &c, `SELECT COALESCE(SUM(CASE WHEN key <> ? THEN size END), 0) AS used, COUNT(*) AS keys,
+			COALESCE(MAX(key = ?), 0) AS has FROM connector_kv WHERE install_id = ?`, key, key, installID); err != nil {
+			return mapErr(err)
+		}
+		if c.Used+size > maxBytes {
+			return ErrBoxFull
+		}
+		if !c.Exists && c.Keys >= maxKeys {
+			return ErrTooManyKeys
+		}
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
-	}
-	if used, err := s.Used(ctx, installID, key); err != nil || used+size > maxBytes {
-		return cmpErr(err, ErrBoxFull)
-	}
-	return ErrTooManyKeys
-}
-
-func cmpErr(err, fallback error) error {
-	if err != nil {
-		return err
-	}
-	return fallback
+	return ErrBoxFull
 }
 
 func (s connectorKV) Delete(ctx context.Context, installID, key string) error {
