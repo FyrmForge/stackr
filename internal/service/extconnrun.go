@@ -248,6 +248,9 @@ func (o *Orchestrator) ownConnectorNet(ctx context.Context, in store.ConnectorIn
 	if !slices.Contains(names, name) {
 		return errs.Conflictf("A network named %s exists that is not %s's. Remove it, then try again.", name, in.Label)
 	}
+	if !want.IsValid() { // an adopted network: its block is read from it
+		return nil
+	}
 	if _, cidr, err := o.docker.MemberAddr(ctx, name, ""); err == nil {
 		if got, perr := netip.ParsePrefix(cidr); perr == nil && got.Masked() != want.Masked() {
 			return errs.Conflictf("The network of %s is on %s, not the block %s recorded for it.", in.Label, got, want)
@@ -286,7 +289,10 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 	if err != nil {
 		return in, err
 	}
-	if !p.IsValid() { // the network was already there: read its block
+	if !p.IsValid() { // the network was already there: it must be the install's, then read its block
+		if err := o.ownConnectorNet(nctx, in, name, netip.Prefix{}); err != nil {
+			return in, err
+		}
 		_, cidr, merr := o.docker.MemberAddr(nctx, name, "")
 		if p, err = netip.ParsePrefix(cidr); merr != nil || err != nil {
 			return in, fmt.Errorf("the network of %s exists but its block is unknown", in.Label)

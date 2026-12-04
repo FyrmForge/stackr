@@ -787,3 +787,22 @@ func TestConnectorContainersNeedTheName(t *testing.T) {
 		}
 	}
 }
+
+// The same check holds when the row has no block yet and a network of the
+// install's name is already there: it is adopted only when it is the install's.
+func TestConnectorNetAdoptedMustBeTheInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	must(t, w.orch.extconn.SetSubnet(ctx, in.ID, ""))
+	name := worker.ConnectorNetwork(in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.Unlabeled = map[string]bool{name: true} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "not "+row.Label) {
+		t.Fatalf("an adopted network without the label was used: %v", err)
+	}
+}
