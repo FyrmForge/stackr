@@ -1,0 +1,69 @@
+package connectors
+
+import (
+	"strings"
+	"testing"
+)
+
+func reviewOf() ReviewView {
+	return ReviewView{
+		Post: "/x/apply", Total: 3, Label: "Hetzner DNS", Version: "1.2.0", Jobs: []string{"Manages DNS records."},
+		Perms: []Perm{
+			{Name: "addresses.read", Words: "Read your addresses", Reason: "Finds the names."},
+			{Name: "secrets.read", Words: "Read your secrets", Reason: "To sign requests.", Dangerous: true},
+		},
+		Hosts: []Host{{Host: "dns.hetzner.com", Reason: "Reads zones."}},
+		Image: "ghcr.io/acme/x@sha256:" + strings.Repeat("9", 64), Digest: "sha256:" + strings.Repeat("9", 64),
+		Nodes:    []NodeChoice{{ID: "n1", Name: "ctrl", Picked: true}, {ID: "n2", Name: "w1", Why: "It is offline."}},
+		NodeName: "ctrl", Memory: "128", CPU: "0.25", Editable: true, Button: "Install", Busy: "Installing. This can take a minute.", BusyButton: "Installing",
+	}
+}
+
+func html(t *testing.T, v ReviewView) string {
+	t.Helper()
+	var b strings.Builder
+	if err := InstallReview(v).Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A dangerous permission is marked, a node that cannot be picked is disabled
+// with its reason, and the review is flat inside the one dialog.
+func TestReviewMarksDangerAndDisabledNodes(t *testing.T) {
+	b := html(t, reviewOf())
+	for _, want := range []string{"Dangerous", `value="n2" data-label="w1" disabled`, "It is offline.", `value="n1" data-label="ctrl" checked`, "settings-read", `data-edit`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("missing %q in:\n%s", want, b)
+		}
+	}
+	if strings.Count(b, "Dangerous") != 1 {
+		t.Errorf("only the dangerous permission is marked:\n%s", b)
+	}
+}
+
+// An update keeps its limits: no pencil, no radio, no field for them.
+func TestReviewWithoutPencils(t *testing.T) {
+	v := reviewOf()
+	v.Editable, v.Nodes = false, nil
+	b := html(t, v)
+	for _, no := range []string{"data-edit", `type="radio"`, `name="memory"`, `name="cpu"`} {
+		if strings.Contains(b, no) {
+			t.Errorf("unexpected %q", no)
+		}
+	}
+}
+
+// Text from a manifest is escaped.
+func TestReviewEscapes(t *testing.T) {
+	v := reviewOf()
+	v.Label, v.Hint = "<script>x</script>", "<img src=x>"
+	v.Perms[0].Reason = `"><svg onload=1>`
+	v.Hosts[0].Host = "<b>h</b>"
+	b := html(t, v)
+	for _, no := range []string{"<script>x", "<img src=x>", "<svg onload", "<b>h"} {
+		if strings.Contains(b, no) {
+			t.Errorf("unescaped %q", no)
+		}
+	}
+}

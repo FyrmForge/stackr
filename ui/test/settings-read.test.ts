@@ -8,7 +8,8 @@ const g = globalThis as Record<string, unknown>;
 g.HTMLElement = class {};
 class Sel {}
 g.HTMLSelectElement = Sel;
-g.HTMLInputElement = class {};
+class Inp {}
+g.HTMLInputElement = Inp;
 g.HTMLTextAreaElement = class {};
 let Read: new () => Record<string, any>;
 g.customElements = { define: (_: string, c: typeof Read) => (Read = c) };
@@ -38,4 +39,27 @@ test("a select compares its value with the stored one, option 0 when none matche
   assert.equal(r.dirty(sel("true", "")), true);
   assert.equal(r.dirty(sel("true", "true")), false);
   assert.equal(r.dirty(sel("", "gone")), false);
+});
+
+test("a group of radios is held by the checked one against the one checked when sent", () => {
+  const r = new Read();
+  const all: Record<string, any>[] = [];
+  const radio = (value: string, checked: boolean) => {
+    const o = Object.assign(new Inp(), {
+      type: "radio", value, checked, defaultChecked: checked, dataset: { label: "node " + value },
+      closest: () => ({ querySelectorAll: () => all }),
+    });
+    all.push(o);
+    return o;
+  };
+  const a = radio("a", true);
+  const b = radio("b", false);
+  assert.equal(r.dirty(a), false);
+  a.checked = false;
+  b.checked = true;
+  assert.equal(r.dirty(b), true);
+  assert.equal(r.said(b), "node b");
+  r.reset(b);
+  assert.equal(a.checked, true);
+  assert.equal(b.checked, false);
 });

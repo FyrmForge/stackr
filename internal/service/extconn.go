@@ -483,11 +483,17 @@ func (o *Orchestrator) orgExists(ctx context.Context, org *string) error {
 	return err
 }
 
-// approvedCovers is nil when every permission m asks is in approved.
+// approvedCovers is nil when approved is exactly the permissions m asks: one
+// left out or one it never asked for is a changed review.
 func approvedCovers(m *extmanifest.Manifest, approved []string) error {
 	for _, a := range m.Permissions {
 		if !slices.Contains(approved, a.Name) {
 			return errs.Invalidf("approved", "%s asks for %q, which was not approved.", m.Label, a.Name)
+		}
+	}
+	for _, n := range approved {
+		if !slices.ContainsFunc(m.Permissions, func(a extmanifest.PermissionAsk) bool { return a.Name == n }) {
+			return errs.Invalidf("approved", "%s does not ask for %q. Review the install again.", m.Label, n)
 		}
 	}
 	return nil
