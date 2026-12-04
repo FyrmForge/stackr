@@ -547,3 +547,36 @@ func TestConnectorAPIRefresh(t *testing.T) {
 		t.Errorf("refresh with no kind: %d", w.Code)
 	}
 }
+
+// An install may write 20 MB a minute to its storage box; past that a write
+// is a 429 with a plain message, and reads and other installs are not touched.
+func TestConnectorStorageWriteAllowance(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	a := r.install(t, "ext1", nil)
+	b := r.install(t, "ext2", nil)
+	val := strings.Repeat("x", 1_000_000)
+	var refused *httptest.ResponseRecorder
+	ok := 0
+	for range 30 {
+		time.Sleep(110 * time.Millisecond) // under the call rate
+		w := r.call(a, "PUT", "/v1/storage?key=big", val)
+		if w.Code == http.StatusTooManyRequests {
+			refused = w
+			break
+		}
+		if w.Code != 200 {
+			t.Fatalf("write %d: %d %s", ok, w.Code, w.Body)
+		}
+		ok++
+	}
+	if refused == nil || ok < 15 || ok > 22 || errOf(t, refused) != "Too much written. Try again shortly." {
+		t.Fatalf("after %d writes: %v", ok, refused)
+	}
+	if w := r.call(a, "GET", "/v1/storage?key=big", ""); w.Code != 200 {
+		t.Errorf("a read after the allowance: %d", w.Code)
+	}
+	if w := r.call(b, "PUT", "/v1/storage?key=k", val); w.Code != 200 {
+		t.Errorf("another install: %d", w.Code)
+	}
+}

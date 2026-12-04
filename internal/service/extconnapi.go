@@ -45,6 +45,7 @@ const (
 	connAPIWarnings   = 20               // open warnings per install
 	connAPIRefreshGap = 30 * time.Second // a refresh asked sooner than this after the last does nothing
 	connAPIMaxSource  = 4096             // sources remembered before the idle ones are dropped
+	connAPIWriteBytes = 20 << 20         // bytes an install may write to its storage box a minute
 )
 
 type connNodeKey struct{}
@@ -106,8 +107,10 @@ type connAPI struct {
 	// buckets are the call allowance per install id, fails the bad tokens per
 	// remote address, logged when a refusal was last written.
 	buckets map[string]*bucket
-	fails   map[string]*failures
-	logged  map[string]time.Time
+	// wbuckets are the bytes an install may still write to its storage box.
+	wbuckets map[string]*bucket
+	fails    map[string]*failures
+	logged   map[string]time.Time
 	// refreshed is when an install's refresh last started, refreshing the
 	// installs whose refresh is running.
 	refreshed  map[string]time.Time
@@ -233,6 +236,29 @@ func (a *connAPI) allow(id string) bool {
 		return false
 	}
 	b.tokens--
+	return true
+}
+
+// allowWrite takes n bytes from the install's write allowance: 20 MB a
+// minute, a burst of 20 MB.
+func (a *connAPI) allowWrite(id string, n int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.wbuckets == nil {
+		a.wbuckets = map[string]*bucket{}
+	}
+	now := time.Now()
+	b := a.wbuckets[id]
+	if b == nil {
+		b = &bucket{tokens: connAPIWriteBytes, at: now}
+		a.wbuckets[id] = b
+	}
+	b.tokens = min(connAPIWriteBytes, b.tokens+now.Sub(b.at).Seconds()*connAPIWriteBytes/60)
+	b.at = now
+	if b.tokens < float64(n) {
+		return false
+	}
+	b.tokens -= float64(n)
 	return true
 }
 
@@ -371,6 +397,10 @@ func (a *connAPI) kvGet(w http.ResponseWriter, r *http.Request, in store.Connect
 
 func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
 	b, err := io.ReadAll(r.Body)
+	if err == nil && !a.allowWrite(in.ID, len(b)+len(r.URL.Query().Get("key"))) {
+		apiErr(w, http.StatusTooManyRequests, "Too much written. Try again shortly.")
+		return
+	}
 	if err == nil {
 		err = a.o.extconn.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
 	}

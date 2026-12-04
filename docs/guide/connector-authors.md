@@ -217,7 +217,7 @@ A record looks like this:
 {"settings": {"token": "..."}, "name": "Acme account"}
 ```
 
-`settings` must be a JSON object.
+`settings` must be a JSON object of at most 64 KB. It is read back with every list of connections, so keep it small.
 
 `POST /v1/validate` gets `settings`. Answer `{}` when the credentials still work. stackr calls it for the periodic check of a connection. Every connector must answer it.
 
@@ -312,7 +312,7 @@ Call `$STACKR_URL` with the header `Authorization: Bearer $STACKR_TOKEN`. Errors
 
 Notes:
 
-- The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
+- The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Writes are limited to 20 MB a minute (429 "Too much written. Try again shortly."). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
 - A warning name is 1 to 64 of `a-z 0-9 - _`, and not `run` or `manifest`. At most 20 warnings are open at once (409 beyond that; changing the message of an open one is always fine). A refresh asked while one runs, or within 30 seconds of the last, does nothing. A warning shows in the panel's problem banner under your connector until you clear it. Calling `set` again with the same name replaces the message.
 - `GET /v1/addresses` gives `tile_ingress` as the ingress in effect, `direct` when none. `node_address` is the node's public address, empty when it has none.
 - `GET /v1/nodes` as a server level install lists every node with its `id`, `role` and `state`. As an org level install it lists only the nodes open to that org, with `name` and `tags`.
@@ -326,7 +326,7 @@ Status codes:
 | 403 | `not allowed: needs <permission>`. Ask for it in the manifest. |
 | 404 | No such call. |
 | 413 | The body is over 1 MB, or the storage box is full. |
-| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), or 10 bad tokens a minute from one source on one node. |
+| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), more than 20 MB written to the storage box in a minute, or 10 bad tokens a minute from one source on one node. |
 
 Refused calls go in the security log.
 
