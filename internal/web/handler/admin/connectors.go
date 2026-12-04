@@ -32,6 +32,7 @@ func (h *handler) mountConnectors(g *echo.Group, a *middleware.Access) {
 		return h.answer(c, "connectors", "Connector removed.", extra{}, err)
 	}, admin)
 	h.panel().Mount(g, connBase, admin, nil)
+	h.panel().MountInstall(g, connBase, admin)
 	h.panel().MountDNS(g, dnsBase, admin)
 }
 
@@ -65,7 +66,7 @@ func (h *handler) panel() connpanel.Panel {
 // GET /-/admin/connectors/new: the add dialog on its kind picker. Its Back
 // (?pick=1) answers only the picker, into the open dialog.
 func (h *handler) newConnector(c *echo.Context) error {
-	kinds := h.panel().Kinds(c, "")
+	kinds := append(h.panel().Kinds(c, ""), h.panel().InstallKind(c))
 	if c.QueryParam("pick") != "" {
 		return respond.HTML(c, http.StatusOK, connectors.Picker(kinds))
 	}

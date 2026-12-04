@@ -6,7 +6,7 @@
 // posted until the form is.
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
-const CONTROL = "input:not([type=hidden]), select, textarea";
+const CONTROL = "input:not([type=hidden]):not([type=radio]), input[type=radio]:checked, select, textarea";
 
 class SettingsRead extends HTMLElement {
   private was = new WeakMap<HTMLElement, Node[]>();
@@ -19,10 +19,17 @@ class SettingsRead extends HTMLElement {
     return row.querySelector("[data-editor]")?.querySelector<Control>(CONTROL) ?? null;
   }
 
+  // group is the radios of c's row when c is one (a row of radios is held by its checked one), else none
+  private group(c: Control): HTMLInputElement[] {
+    const radio = c instanceof HTMLInputElement && c.type === "radio";
+    return radio ? Array.from(c.closest("[data-editor]")!.querySelectorAll<HTMLInputElement>("input[type=radio]")) : [];
+  }
+
   // stored is what the row held when the server sent it, which is not the
   // control's default after a refused save: the form comes back with the
   // refused values as defaults, and they still differ from what is stored.
   private stored(c: Control): string {
+    if (this.group(c).length) return this.group(c).find((r) => r.defaultChecked)?.value ?? "";
     if (c instanceof HTMLSelectElement) {
       const s = c.dataset.stored;
       if (s !== undefined) return Array.from(c.options).some((o) => o.value === s) ? s : (c.options[0]?.value ?? "");
@@ -37,10 +44,13 @@ class SettingsRead extends HTMLElement {
   }
 
   private reset(c: Control): void {
+    const g = this.group(c);
+    if (g.length) return g.forEach((r) => (r.checked = r.defaultChecked));
     c.value = this.stored(c);
   }
 
   private said(c: Control): string {
+    if (this.group(c).length) return c.dataset.label ?? c.value;
     if (c instanceof HTMLSelectElement) return c.selectedOptions[0]?.textContent?.trim() ?? "";
     if (c instanceof HTMLInputElement && c.type === "password") return c.value === "" ? "" : "a new value";
     return c.value === "" ? c.placeholder || "inherit" : c.value;
