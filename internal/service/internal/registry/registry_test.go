@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -324,5 +325,45 @@ func TestLabel(t *testing.T) {
 	}
 	if _, err := Label(ctx, host+"/huge:1", "x.y", "", "", "amd64"); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("huge config: %v", err)
+	}
+}
+
+func TestCheckRedirect(t *testing.T) {
+	mk := func(u string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, u, nil)
+		r.Header.Set("Authorization", "Basic x")
+		return r
+	}
+	for name, c := range map[string]struct {
+		from, to string
+		ok, auth bool
+	}{
+		"https to http, same host":  {"https://reg.example/token", "http://reg.example/token", false, false},
+		"https to http, other host": {"https://reg.example/v2", "http://cdn.example/blob", false, false},
+		"https to https, same host": {"https://reg.example/a", "https://reg.example/b", true, true},
+		"https to https, CDN host":  {"https://reg.example/blob", "https://cdn.example/blob", true, false},
+		"plain private, same host":  {"http://10.0.0.5:5000/a", "http://10.0.0.5:5000/b", true, true},
+		"plain private, other host": {"http://10.0.0.5:5000/a", "http://10.0.0.6/b", false, false},
+		"plain private to https":    {"http://10.0.0.5:5000/a", "https://reg.example/b", true, false},
+	} {
+		to := mk(c.to)
+		err := checkRedirect(to, []*http.Request{mk(c.from)})
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err == nil && (to.Header.Get("Authorization") != "") != c.auth {
+			t.Errorf("%s: authorization kept = %v", name, !c.auth)
+		}
+	}
+	if err := checkRedirect(mk("https://a/"), make([]*http.Request, 10)); err == nil {
+		t.Error("ten redirects followed")
+	}
+}
+
+func TestPublicIPExcludesSiteLocal(t *testing.T) {
+	for a, want := range map[string]bool{"fec0::1": false, "feff::1": false, "2606:4700::1": true, "8.8.8.8": true, "100.64.0.1": false, "10.0.0.1": false} {
+		if got := publicIP(netip.MustParseAddr(a)); got != want {
+			t.Errorf("%s = %v", a, got)
+		}
 	}
 }

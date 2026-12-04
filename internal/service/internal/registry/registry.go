@@ -50,11 +50,33 @@ func Allowing(ctx context.Context, host string) context.Context {
 
 var errNotPublic = errors.New("registry: host is not a public address")
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
+	siteLocal = netip.MustParsePrefix("fec0::/10") // deprecated, still routed on some networks
+)
 
 func publicIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a) && !siteLocal.Contains(a)
+}
+
+// checkRedirect follows a redirect to an https address only (the one
+// exception: a plain http registry that stays on its own host), and never
+// carries the login to another host. The blob of an image often sits on a
+// CDN host, so another host over https is fine without it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("registry: too many redirects")
+	}
+	prev := via[len(via)-1].URL
+	same := strings.EqualFold(prev.Host, req.URL.Host)
+	if req.URL.Scheme != "https" && !(same && req.URL.Scheme == prev.Scheme) {
+		return errors.New("registry: redirected to a plain http address")
+	}
+	if !same {
+		req.Header.Del("Authorization")
+	}
+	return nil
 }
 
 func newClient() *http.Client {
@@ -77,7 +99,7 @@ func newClient() *http.Client {
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	return &http.Client{Timeout: 15 * time.Second, Transport: tr, CheckRedirect: checkRedirect}
 }
 
 // Typed failures, so a caller never reads an error as "no update".
