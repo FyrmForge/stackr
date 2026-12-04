@@ -46,6 +46,13 @@ const (
 	CapGit = connectors.CapGit
 )
 
+// Field types of a typed setup field.
+const (
+	FieldNumber = connectors.FieldNumber
+	FieldSwitch = connectors.FieldSwitch
+	FieldChoice = connectors.FieldChoice
+)
+
 // ConnectorCallbackPath is the one route a redirect setup comes back to.
 const ConnectorCallbackPath = connectors.CallbackPath
 
@@ -177,6 +184,13 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 				vals[f.Name] = o.ConnectorPrefill(ctx, f)
 			}
 		}
+	}
+	var fs []connectors.Field
+	for _, s := range steps {
+		fs = append(fs, s.Fields...)
+	}
+	if err := connectors.CheckFields(fs, vals); err != nil {
+		return ConnectorAdded{}, err
 	}
 	conn := k.New()
 	if err := conn.Setup(vals); err != nil {

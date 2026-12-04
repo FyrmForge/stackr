@@ -47,6 +47,13 @@ func (o *Orchestrator) ask(ctx context.Context, id string, k connectors.Kind, co
 
 // refusalOf is err as the status line says it: the kind's explanation.
 func refusalOf(err error) string {
+	if all := errs.Invalids(err); len(all) > 1 {
+		var out []string
+		for _, inv := range all {
+			out = append(out, inv.Error())
+		}
+		return strings.Join(out, " ")
+	}
 	if inv, ok := errs.IsInvalid(err); ok {
 		return inv.Msg
 	}
@@ -61,6 +68,9 @@ func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Conne
 	k, conn, err := o.open(c)
 	if err == nil {
 		err = o.ask(ctx, c.ID, k, conn)
+		if v, ok := connectors.ValidatorOf(conn); err == nil && ok {
+			err = v.Validate(ctx)
+		}
 	}
 	o.noteCheck(ctx, &c, err)
 	o.connProblem(ctx, c)
@@ -275,6 +285,9 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
+	}
+	if err := connectors.CheckFields(fs, vals); err != nil {
+		return Connector{}, err
 	}
 	next := k.New()
 	if err := next.Setup(vals); err != nil {
