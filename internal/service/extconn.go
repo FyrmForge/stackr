@@ -973,11 +973,13 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if _, err := o.extconn.Update(ctx, row); err != nil {
 		return back("saving the new version", err)
 	}
-	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
-		return back("saving its permissions", err)
-	}
+	// the token first: the old container's calls fail from here, so it never
+	// holds the new permissions
 	if _, err := o.extconn.NewToken(ctx, id); err != nil {
 		return back("replacing its token", err)
+	}
+	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
+		return back("saving its permissions", err)
 	}
 	o.RemoveConnectorKind(connectorKindPrefix + id)
 	cur, err := o.extconn.Get(ctx, id)

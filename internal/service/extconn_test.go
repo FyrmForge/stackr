@@ -24,6 +24,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	lregistry "github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -779,5 +780,41 @@ func TestMakeServerRefusesOrgKind(t *testing.T) {
 	}
 	if row, _ := w.orch.store.Connectors.Get(ctx, c.Connector.ID); row.OrgID == nil {
 		t.Fatal("the connection moved")
+	}
+}
+
+type grantSpy struct {
+	store.ConnectorGrantStore
+	onSet func(installID string)
+}
+
+func (g grantSpy) Set(ctx context.Context, id string, gs []store.ConnectorGrant) error {
+	g.onSet(id)
+	return g.ConnectorGrantStore.Set(ctx, id, gs)
+}
+
+// An update replaces the token before it sets the new permissions, so the old
+// container never holds them.
+func TestConnectorUpdateReplacesTokenBeforeGrants(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", "addresses.read"))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.Approved = []string{"addresses.read"}
+	v, err := w.orch.InstallConnector(ctx, adminP(), in)
+	must(t, err)
+	before, _ := w.orch.extconn.Get(ctx, v.ID)
+	var tokenAtSet string
+	w.orch.extconn = extconn.New(w.st.ConnectorInstalls, grantSpy{w.st.ConnectorGrants, func(id string) {
+		r, _ := w.st.ConnectorInstalls.Get(ctx, id)
+		tokenAtSet = r.TokenHash
+	}}, w.st.ConnectorKV)
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if tokenAtSet == "" || tokenAtSet == before.TokenHash {
+		t.Fatalf("the grants were set while the old token was still valid")
 	}
 }
