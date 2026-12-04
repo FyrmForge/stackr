@@ -52,10 +52,11 @@ const (
 
 var digestOnly = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// xinstall is the state of the install verbs: one at a time, and the seams a
+// xinstall is the state of the install verbs: one at a time per level, and the seams a
 // test swaps for the outside registry.
 type xinstall struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	levels map[string]*sync.Mutex // the install lock of each org id, "" = the server
 	// resolve is the digest ref (no digest in it) points at; nil = the
 	// registry's answer to a HEAD.
 	resolve func(ctx context.Context, ref, user, pass string) (string, error)
@@ -63,6 +64,27 @@ type xinstall struct {
 	read func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	// wait and poll override installWait and installPoll when set.
 	wait, poll time.Duration
+}
+
+// lock takes the install lock of one level (an org, or the server when org is
+// nil) and returns its unlock: one slow registry holds up that level only.
+func (x *xinstall) lock(org *string) func() {
+	key := ""
+	if org != nil {
+		key = *org
+	}
+	x.mu.Lock()
+	if x.levels == nil {
+		x.levels = map[string]*sync.Mutex{}
+	}
+	l := x.levels[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		x.levels[key] = l
+	}
+	x.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // What a screen shows about an install, in plain words.
@@ -700,8 +722,7 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	if in.Digest == "" {
 		return ConnectorInstallView{}, errs.Invalidf("digest", "Send the digest of the plan you reviewed.")
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(in.OrgID)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	pl, m, err := o.planOf(ctx, in.OrgID, in.Image, in.Digest, in.User, in.Password)
@@ -878,8 +899,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if req.Digest == "" {
 		return ConnectorInstallView{}, errs.Invalidf("digest", "Send the digest of the plan you reviewed.")
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
@@ -992,8 +1012,7 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 	if err != nil {
 		return err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
 	if err != nil {
 		return err
@@ -1023,8 +1042,7 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 	if err := checkInstallLimits(memMB, cpu); err != nil {
 		return ConnectorInstallView{}, err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
@@ -1059,8 +1077,7 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
-	o.xinst.mu.Lock()
-	defer o.xinst.mu.Unlock()
+	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {

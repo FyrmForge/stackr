@@ -698,3 +698,50 @@ func TestConnectorOrgInstallRefusesDNS(t *testing.T) {
 		t.Fatal("the org row with dns got a kind or no problem")
 	}
 }
+
+// An install held up at one org does not block an install at another org or
+// at the server.
+func TestConnectorInstallLockIsPerLevel(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
+	x.release("ghcr.io/acme/slow:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/fast:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:1", dg("c"), xManifest("1.0.0", allPerms...))
+	inside, release := make(chan struct{}), make(chan struct{})
+	prev := w.orch.xinst.read
+	w.orch.xinst.read = func(ctx context.Context, ref, user, pass string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+		if strings.Contains(ref, "/slow") {
+			close(inside)
+			<-release
+		}
+		return prev(ctx, ref, user, pass, builtin)
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/slow:1", dg("a")))
+		held <- err
+	}()
+	<-inside
+	done := make(chan error, 2)
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, ownerP(ob), installIn(&ob, "ghcr.io/acme/fast:1", dg("b")))
+		done <- err
+	}()
+	go func() {
+		_, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("c")))
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-done:
+			must(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("an install at another level waited for the held one")
+		}
+	}
+	close(release)
+	must(t, <-held)
+}
