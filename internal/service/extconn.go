@@ -1045,17 +1045,28 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	// The kind goes first, then the connections are counted: a connection
+	// saved after the count finds its kind gone (AddConnector) and undoes itself.
+	entry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
+	o.RemoveConnectorKind(connectorKindPrefix + id)
+	putBack := func() {
+		if hadKind {
+			_ = o.AddConnectorKind(entry.Kind, entry.Owner)
+		}
+	}
 	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
 	if err != nil {
+		putBack()
 		return err
 	}
 	if n > 0 {
+		putBack()
 		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
 	if err := o.RemoveConnectorRuntime(ctx, id, in.NodeID); err != nil {
+		putBack()
 		return stepFail(in.Label, "stopping it", err)
 	}
-	o.RemoveConnectorKind(connectorKindPrefix + id)
 	if err := o.extconn.Delete(ctx, id); err != nil {
 		return err
 	}

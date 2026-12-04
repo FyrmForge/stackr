@@ -263,6 +263,12 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
+	// The kind may have been removed (an install taken away) while the setup
+	// ran: its remove counted the connections first, so this one must not stay.
+	if _, ok := o.kinds.Get(k.Name()); !ok {
+		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		return ConnectorAdded{}, errs.ErrNotFound
+	}
 	if c, err = o.shareNew(ctx, c); err != nil {
 		return ConnectorAdded{}, err
 	}

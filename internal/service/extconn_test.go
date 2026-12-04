@@ -19,6 +19,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/example"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
@@ -230,6 +231,9 @@ func TestConnectorInstallLife(t *testing.T) {
 	}
 	if got, _ := w.orch.ConnectorInstallOf(ctx, adm, nil, v.ID); got.Connections != 1 {
 		t.Fatalf("connections = %d", got.Connections)
+	}
+	if _, ok := w.orch.kinds.Get(v.Kind); !ok {
+		t.Fatal("a refused remove left the kind gone")
 	}
 
 	// an update that asks for more
@@ -871,5 +875,44 @@ func TestConnectorManifestDiffersOnNodePlatform(t *testing.T) {
 	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:3", Digest: dg("c"), Approved: allPerms})
 	if err == nil || !strings.Contains(err.Error(), "manifest is different on that node's platform") {
 		t.Fatalf("update: %v", err)
+	}
+}
+
+// vanishingKind is a kind whose setup removes the kind, as a remove of its
+// install does while a connection is being added.
+type vanishingKind struct {
+	xKindT
+	o *Orchestrator
+}
+
+func (k vanishingKind) New() connectors.Conn { return vanishingConn{k.o, k.Name()} }
+
+type vanishingConn struct {
+	o    *Orchestrator
+	name string
+}
+
+func (c vanishingConn) Setup(map[string]string) error { c.o.RemoveConnectorKind(c.name); return nil }
+func (vanishingConn) Name() string                    { return "x" }
+
+type xKindT struct{ name string }
+
+func (k xKindT) Name() string           { return k.name }
+func (xKindT) Label() string            { return "X" }
+func (xKindT) Hint() string             { return "" }
+func (xKindT) Steps() []connectors.Step { return nil }
+func (k xKindT) New() connectors.Conn   { return nil }
+
+// A connection saved after its kind was removed does not stay.
+func TestAddConnectorUndoesWhenItsKindWentMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.AddConnectorKind(vanishingKind{xKindT{"x-gone"}, w.orch}, ConnectorOwner{Scope: connectors.ServerScope}))
+	if _, err := w.orch.AddConnector(ctx, ConnectorAdd{Kind: "x-gone"}); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("add: %v", err)
+	}
+	if n, _ := w.orch.connectionsOf(ctx, "x-gone"); n != 0 {
+		t.Fatalf("%d connections of a kind that is gone", n)
 	}
 }
