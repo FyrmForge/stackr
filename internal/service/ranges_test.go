@@ -297,3 +297,48 @@ func TestFailedBuildLeavesTrustedUnseen(t *testing.T) {
 		t.Errorf("seen after a good build = %q", got)
 	}
 }
+
+// The ranges of a kind an org installed go into its hosts' guard and nowhere
+// server wide: not the trusted proxies, not the firewall front list. A server
+// level install's ranges go where a built in kind's do.
+func TestOrgKindRangesStayInHostGuard(t *testing.T) {
+	t.Parallel()
+	for scope, wide := range map[connectors.Scope]bool{connectors.OrgScope: false, connectors.ServerScope: true} {
+		env, tl, conn, _ := ingressRig(t)
+		ctx := context.Background()
+		env.DNS.SetTrusted(edge, nil)
+		if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: service.DomainExtras{Through: "proxy"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.RekindForTest(ctx, conn, "x-ranges", scope); err != nil {
+			t.Fatal(err)
+		}
+		j := proxyJSON(t, env)
+		if !slices.Contains(guardRanges(t, j)["shop.acme.dev"], "192.0.2.0/24") {
+			t.Errorf("%s: the host guard lacks the range", scope)
+		}
+		if got := strings.Contains(j, `"trusted_proxies":`) && strings.Contains(trustedBlock(j), "192.0.2.0/24"); got != wide {
+			t.Errorf("%s: server wide trusted proxies hold the range = %v, want %v", scope, got, wide)
+		}
+		if f := front(t, env); wide != slices.Contains(f, "192.0.2.0/24") {
+			t.Errorf("%s: front = %v", scope, f)
+		}
+	}
+}
+
+// trustedBlock is the rendered ranges list of every server wide trusted_proxies.
+func trustedBlock(j string) string {
+	var out strings.Builder
+	for rest := j; ; {
+		i := strings.Index(rest, `"trusted_proxies":`)
+		if i < 0 {
+			return out.String()
+		}
+		rest = rest[i:]
+		out.WriteString(rest[:strings.Index(rest, "]")+1])
+		rest = rest[1:]
+	}
+}

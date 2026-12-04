@@ -25,6 +25,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -69,7 +70,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
 		ranges, uses = nil, nil
 	}
-	seen := strings.Join(trustedList(splitList(trusted), ranges), ",")
+	seen := seenRanges(trusted, ranges, uses)
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -134,9 +135,14 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	return cfgs, err
 }
 
-// ingressRanges are the ranges of every connector ingress in use, and the
-// connections whose fetch failed (their usable ranges are still here, never
-// more than Trusted answered).
+// ingressRanges are the ranges of every connector ingress in use that may
+// be trusted server wide, and the connections whose fetch failed (their
+// usable ranges are still here, never more than Trusted answered). The
+// ranges of a kind an org installed are only on its use (the host guard of
+// its hosts): that org's connector must not make X-Forwarded-For believed
+// for other sites or open the firewall. So with an org level install the
+// visitor's real address is not taken from X-Forwarded-For unless the admin
+// adds the proxy's ranges to the trusted proxies setting.
 func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ingressUse, map[string]error, error) {
 	uses, err := o.ingressesInUse(ctx)
 	if err != nil {
@@ -150,7 +156,9 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 			failed[u.ConnectorID] = err
 		}
 		uses[i].ranges = ps
-		out = append(out, ps...)
+		if e, ok := o.kinds.Entry(u.Kind); ok && e.Owner.Scope != connectors.OrgScope {
+			out = append(out, ps...)
+		}
 	}
 	return out, uses, failed, nil
 }
@@ -168,6 +176,12 @@ func hostRanges(uses []ingressUse) map[string][]string {
 }
 
 // trustedList is the trusted proxies setting plus the ranges, without doubles.
+// seenRanges is what the proxy config was built from: the server wide list
+// and each host's own ranges.
+func seenRanges(setting string, ranges []netip.Prefix, uses []ingressUse) string {
+	return fmt.Sprint(strings.Join(trustedList(splitList(setting), ranges), ","), hostRanges(uses))
+}
+
 func trustedList(set []string, ranges []netip.Prefix) []string {
 	out := slices.Clone(set)
 	for _, p := range ranges {
@@ -203,7 +217,7 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if strings.Join(trustedList(splitList(raw), ranges), ",") != o.trustedSeen.Load() {
+	if seenRanges(raw, ranges, uses) != o.trustedSeen.Load() {
 		if err := o.sync.Sync(ctx); err != nil {
 			slog.Warn("proxy: push after ranges changed", "err", err)
 		}

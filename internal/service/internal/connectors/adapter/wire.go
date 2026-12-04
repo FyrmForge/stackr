@@ -36,7 +36,6 @@ const (
 	maxZones     = 10000
 	maxRecords   = 20000
 	maxFacts     = 100
-	maxRanges    = 1000
 	maxText      = 500
 	maxData      = 8192
 )
