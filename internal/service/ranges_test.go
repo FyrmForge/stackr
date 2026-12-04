@@ -245,3 +245,30 @@ func TestNeedsPublicIngressStaysDirectOnPrivateAddress(t *testing.T) {
 		t.Errorf("ranges missing for a proxied address: %s", j)
 	}
 }
+
+// A connection whose ingress use cannot be read does not stop the proxy
+// push: the config is built from the trusted proxies setting only, so a site
+// locked to the connector ingress refuses visitors instead of opening up.
+func TestIngressesInUseFailureKeepsPushing(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.SetSetting(ctx, "trusted_proxies", "203.0.113.5/32"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: service.DomainExtras{Through: "proxy"}}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.FailIngressesInUseForTest(errors.New("settings unreadable"))
+	j := proxyJSON(t, env)
+	if strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges used although the read failed: %s", j)
+	}
+	if g := guardRanges(t, j)["shop.acme.dev"]; !slices.Equal(g, []string{"203.0.113.5/32"}) {
+		t.Errorf("guard = %v, want the admin setting only", g)
+	}
+}

@@ -27,3 +27,7 @@ func (o *Orchestrator) ProblemOpenForTest(ctx context.Context, alertKey string) 
 func (o *Orchestrator) OpenProblemForTest(ctx context.Context, alertKey string) {
 	o.openProblem(ctx, alertKey, SevWarning, "x")
 }
+
+func (o *Orchestrator) FailIngressesInUseForTest(err error) {
+	o.inUseErr = func() error { return err }
+}

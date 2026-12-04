@@ -287,6 +287,11 @@ type ingressUse struct {
 // per connection and ingress, sorted by them; the connection's TileIngress
 // comes with each, for its Trusted ranges.
 func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error) {
+	if o.inUseErr != nil {
+		if err := o.inUseErr(); err != nil {
+			return nil, err
+		}
+	}
 	zones, err := o.dns.All(ctx)
 	if err != nil || len(zones) == 0 {
 		return nil, err

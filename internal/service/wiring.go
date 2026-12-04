@@ -64,7 +64,10 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	}
 	ranges, uses, _, err := o.ingressRanges(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("proxy config: reading ingresses in use: %w", err)
+		// Going on with the admin setting only is the closed direction: a
+		// site locked to a connector ingress refuses visitors, nothing opens.
+		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
+		ranges, uses = nil, nil
 	}
 	o.trustedSeen.Store(strings.Join(trustedList(splitList(trusted), ranges), ","))
 	in := domain.Install{
