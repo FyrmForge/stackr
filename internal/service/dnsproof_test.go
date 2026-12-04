@@ -74,7 +74,7 @@ func TestProofPassManagesAndCleans(t *testing.T) {
 		t.Fatalf("manage = %+v %v", d, err)
 	}
 	app, del, _ := env.DNS.Log()
-	if checkRecords(app) != 1 || checkRecords(del) != 1 || len(pr.Lookups) != 1 {
+	if checkRecords(app) != 1 || checkRecords(del) != 1 || len(pr.Lookups) != 2 { // the name and the wildcard canary
 		t.Fatalf("appended %v deleted %v lookups %v", app, del, pr.Lookups)
 	}
 	for _, r := range env.DNS.Zone("acme.dev") {
@@ -123,7 +123,7 @@ func TestProofPassesOnTheSecondLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, del, _ := env.DNS.Log()
-	if len(pr.Lookups) != 2 || pr.Lookups[0] == pr.Lookups[1] || checkRecords(app) != 2 || checkRecords(del) != 2 {
+	if len(pr.Lookups) != 3 || pr.Lookups[0] == pr.Lookups[1] || checkRecords(app) != 2 || checkRecords(del) != 2 {
 		t.Fatalf("lookups %v appended %v deleted %v", pr.Lookups, app, del)
 	}
 }
@@ -187,13 +187,13 @@ func TestProofOnlyForANewDomainOfAnOrgKind(t *testing.T) {
 	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 1 {
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 2 {
 		t.Fatalf("a domain managed already was checked again: %v %v", err, pr.Lookups)
 	}
 	if err := env.Orch.UnmanageDNSDomain(ctx, &acme, id, "acme.dev"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 2 {
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil || len(pr.Lookups) != 4 {
 		t.Fatalf("manage again without a check: %v %v", err, pr.Lookups)
 	}
 }
@@ -327,5 +327,103 @@ func TestProofCannotBeSkippedByAZonesAnswerThatFlips(t *testing.T) {
 	}
 	if proofEvents(t, env, "dns.proof_pass") != 0 || len(pr.Lookups) != 0 {
 		t.Error("a proof ran or passed")
+	}
+}
+
+// wildcardResolver answers every name under acme.dev with the code of the
+// latest check record written there, as a wildcard TXT record would.
+func wildcardResolver(env *servicetest.Env) func(context.Context, string) ([]string, error) {
+	return func(_ context.Context, name string) ([]string, error) {
+		var out []string
+		for _, r := range env.DNS.Zone("acme.dev") {
+			if r.Type == "TXT" && strings.HasPrefix(r.Name, "_stackr-check-") {
+				out = append(out, r.Data)
+			}
+		}
+		return out, nil
+	}
+}
+
+// An odd spelling of a name is one name everywhere: "acme.dev.." is refused
+// before anything is asked, never proven as "acme.dev" and stored as
+// "acme.dev.", whatever the resolver says.
+func TestManageRefusesAnOddDomainName(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.SetDNSProof(service.DNSProofSeams{Lookup: wildcardResolver(env), Waits: []time.Duration{time.Millisecond}, Limit: 5 * time.Second})
+	for _, odd := range []string{"acme.dev..", "acme.dev .", "*.acme.dev", "a..dev", "acme.dev/x"} {
+		before, _, _ := env.DNS.Log()
+		_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, odd, nil)
+		if _, ok := errs.IsInvalid(err); !ok {
+			t.Errorf("%q: %v, want an Invalid", odd, err)
+		}
+		if after, _, _ := env.DNS.Log(); len(after) != len(before) {
+			t.Errorf("%q: the connector was asked to write", odd)
+		}
+	}
+	rows, err := env.Orch.DNSDomains(ctx, &acme, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range rows {
+		if d.State == service.DNSManaged {
+			t.Errorf("a row was made: %+v", d)
+		}
+	}
+	if got, _ := env.Orch.UsableDNSDomains(ctx, acme); len(got) != 1 || got[0] != "acme.dev" {
+		t.Errorf("the org may use %v, want only the server's acme.dev", got)
+	}
+}
+
+// A wildcard answers the check name too: a name never written that returns
+// the code as well is no proof.
+func TestProofRefusesAWildcardAnswer(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	var names []string
+	wild := wildcardResolver(env)
+	env.Orch.SetDNSProof(service.DNSProofSeams{
+		Lookup: func(ctx context.Context, name string) ([]string, error) {
+			names = append(names, name)
+			return wild(ctx, name)
+		},
+		Waits: []time.Duration{time.Millisecond},
+		Limit: 5 * time.Second,
+	})
+	_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+	var r errs.Refused
+	if !errors.As(err, &r) || r.Msg != notFound {
+		t.Fatalf("manage = %v", err)
+	}
+	if len(names) != 2 || names[0] == names[1] {
+		t.Errorf("lookups %v, want the check name and a fresh one", names)
+	}
+	if got, _ := env.Orch.UsableDNSDomains(context.Background(), acme); len(got) != 0 {
+		t.Errorf("managed: %v", got)
+	}
+}
+
+// A step that fails after the row was made takes the row back: the caller
+// got an error, so nothing stays managed.
+func TestManageFailingAfterTheRowLeavesNoRow(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.DNS.AfterNextGet(cancel)
+	_, err := env.Orch.ManageDNSDomainAdopting(ctx, &acme, id, "acme.dev", "", nil, []service.DNSRef{{Name: "www", Type: "A", Value: "192.0.2.9"}})
+	if err == nil {
+		t.Fatal("the manage did not fail")
+	}
+	if got, _ := env.Orch.UsableDNSDomains(context.Background(), acme); len(got) != 0 {
+		t.Errorf("a row stayed: %v", got)
 	}
 }

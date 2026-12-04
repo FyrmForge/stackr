@@ -158,6 +158,11 @@ func (s proofSeams) run(ctx context.Context, p dnscap.Provider, zone, label stri
 		}
 		got, err := lookup(ctx, name+"."+zone)
 		if err == nil && slices.Contains(got, code) {
+			// a wildcard answers every name: one never written must not
+			other, err := lookup(ctx, dnscap.CheckPrefix+randHex(4)+"."+zone)
+			if err != nil || slices.Contains(other, code) {
+				break
+			}
 			return nil
 		}
 	}

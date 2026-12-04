@@ -136,7 +136,11 @@ func (o *Orchestrator) ManageDNSDomain(ctx context.Context, orgID *string, id, d
 // at our nodes. Anything else in adopt is ignored. under is the name stackr
 // manages at and under ("" = the whole domain); a managed domain keeps the
 // one it was managed with.
-func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef) (DNSDomain, error) {
+func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef) (out DNSDomain, err error) {
+	domain, under, err = plainNames(domain, under)
+	if err != nil {
+		return DNSDomain{}, err
+	}
 	c, p, err := o.dnsAccount(ctx, orgID, id)
 	if err != nil {
 		return DNSDomain{}, err
@@ -175,6 +179,14 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return d, err
 	}
+	var linked *DomainResource // the resource this call made
+	if !exists {
+		defer func() { // a failed step leaves no row of this call behind
+			if err != nil {
+				o.undoManage(context.WithoutCancel(ctx), c, p, d.Name, linked)
+			}
+		}()
+	}
 	o.refreshFacts(ctx, c.ID, c.Name, p)
 	if len(adopt) > 0 { // before the sync: the records are stackr's by then
 		plan, err := o.planManage(ctx, c, p, domain, d.Scope, orgIDs)
@@ -199,11 +211,45 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return d, err
 	}
+	linked = &r
 	if err := o.dns.Linked(ctx, c.ID, domain, r.ID); err != nil {
 		return d, err
 	}
 	o.dnsChanged(ctx)
 	return d, nil
+}
+
+// undoManage takes back the row a manage made and the records it adopted,
+// best effort: the caller already has an error to give.
+func (o *Orchestrator) undoManage(ctx context.Context, c Connector, p dnscap.Provider, name string, res *DomainResource) {
+	if err := o.dns.Forget(ctx, p, name, nil); err != nil {
+		slog.Warn("dns: records of a refused manage not forgotten", "zone", name, "err", err)
+	}
+	if _, err := o.dns.Unmanage(ctx, c.ID, name); err != nil {
+		slog.Warn("dns: row of a refused manage not removed", "zone", name, "err", err)
+	}
+	if res != nil {
+		if err := o.domainres.Delete(ctx, *res, 0); err != nil {
+			slog.Warn("dns: resource of a refused manage not removed", "zone", name, "err", err)
+		}
+	}
+}
+
+// plainNames is domain and under ("" stays "") as one plain host name each:
+// the form every step below uses, so no step sees another spelling of it.
+func plainNames(domain, under string) (string, string, error) {
+	d, err := dnscap.Host(domain)
+	if err != nil {
+		return "", "", err
+	}
+	if under == "" {
+		return d, "", nil
+	}
+	u, err := dnscap.Host(under)
+	if err != nil {
+		return "", "", errs.Invalidf("under", "That is not a plain domain name.")
+	}
+	return d, u, nil
 }
 
 // scopeOf is the scope a manage of domain through connector id works with:
@@ -272,6 +318,10 @@ func (o *Orchestrator) UnmanageDNSDomain(ctx context.Context, orgID *string, id,
 // TakeOverDNSDomain switches domain to the provider's own DNS; confirm is
 // the domain typed out.
 func (o *Orchestrator) TakeOverDNSDomain(ctx context.Context, orgID *string, id, domain, confirm string) error {
+	domain, err := dnscap.Host(domain)
+	if err != nil {
+		return err
+	}
 	c, p, err := o.dnsAccount(ctx, orgID, id)
 	if err != nil {
 		return err
@@ -352,6 +402,10 @@ type DNSManagePlan struct {
 // to manage and who may use it, as ManageDNSDomainAdopting takes them.
 // Wildcards and records pointing anywhere but our nodes are never adopted.
 func (o *Orchestrator) PlanManageDNSDomain(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string) (DNSManagePlan, error) {
+	domain, under, err := plainNames(domain, under)
+	if err != nil {
+		return DNSManagePlan{}, err
+	}
 	c, p, err := o.dnsAccount(ctx, orgID, id)
 	if err != nil {
 		return DNSManagePlan{}, err

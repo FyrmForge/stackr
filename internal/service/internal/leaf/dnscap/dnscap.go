@@ -42,6 +42,26 @@ func readZone(ctx context.Context, p Provider, zone string) ([]libdns.Record, st
 // Normal is a domain as stored: lower case, no trailing dot.
 func Normal(d string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), ".")) }
 
+var hostLabel = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
+
+// Host is d as a plain host name, as stored: Normal's form whose labels are
+// lower case letters, digits, dashes and underscores, none empty. Anything
+// else, a doubled or spaced trailing dot included, is an Invalid on domain.
+// Every name a request brings is passed through it once, and that value is
+// the only one used after.
+func Host(d string) (string, error) {
+	n := Normal(d)
+	if n == "" || len(n) > 253 || Normal(n) != n {
+		return "", errs.Invalidf("domain", "That is not a plain domain name.")
+	}
+	for _, l := range strings.Split(n, ".") {
+		if !hostLabel.MatchString(l) {
+			return "", errs.Invalidf("domain", "That is not a plain domain name.")
+		}
+	}
+	return n, nil
+}
+
 // Domain states in a connector's list.
 const (
 	Managed    = "managed"
@@ -264,7 +284,9 @@ func (l *Leaf) ZoneServed(ctx context.Context, p Provider, name string) error {
 // at and under ("" = the whole domain): a managed domain keeps its own, and
 // asking for another is refused (Rescope changes it).
 func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string) (Domain, error) {
-	name = Normal(name)
+	if n, err := Host(name); err != nil || n != name {
+		return Domain{}, errs.Invalidf("domain", "That is not a plain domain name.")
+	}
 	if orgID != nil && len(orgIDs) > 0 {
 		return Domain{}, errs.Invalidf("org_ids", "An organization's connector serves that organization only")
 	}
