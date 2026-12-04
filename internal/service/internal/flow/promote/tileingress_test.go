@@ -98,3 +98,39 @@ func TestFileTileIngressOnePerHost(t *testing.T) {
 		t.Fatalf("blockers = %v", p.Blockers)
 	}
 }
+
+// One entry of a host names tile_ingress and another names none: the one
+// that names none takes it, in either order, so applying and planning again
+// changes nothing, and the export of the result plans clean too.
+func TestFileTileIngressMixedEntriesHoldSteady(t *testing.T) {
+	for i, rows := range []string{
+		"host: shop.acme.dev\n          tile_ingress: proxy\n        - host: shop.acme.dev\n          path: /api",
+		"host: shop.acme.dev\n        - host: shop.acme.dev\n          path: /api\n          tile_ingress: proxy",
+	} {
+		w := setup(t)
+		w.f.CheckTileIngress = func(_ context.Context, _, _, _ string) error { return nil }
+		w.files["c1"] = autoFile(rows, "")
+		r := w.release(t, "c1")
+		_, err := w.f.Apply(ctx, w.dev.ID, r.ID, io.Discard, nil)
+		must(t, err)
+		ds, err := w.f.D.Domains.ListByTile(ctx, w.tileIn(t, w.dev, "api").ID)
+		must(t, err)
+		if len(ds) != 2 || ds[0].TileIngress != "proxy" || ds[1].TileIngress != "proxy" {
+			t.Fatalf("case %d: rows = %+v", i, ds)
+		}
+		w.running(w.tileIn(t, w.dev, "api"))
+		again, err := w.f.Plan(ctx, w.dev.ID, r.ID, io.Discard)
+		must(t, err)
+		if strings.Contains(kinds(again), "domain") {
+			t.Errorf("case %d: re-plan = %s", i, kinds(again))
+		}
+		out, _, err := w.f.Export(ctx, w.st.ID, w.dev.ID)
+		must(t, err)
+		w.files["c2"] = string(out)
+		p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c2").ID, io.Discard)
+		must(t, err)
+		if strings.Contains(kinds(p), "domain") || len(p.Blockers) > 0 {
+			t.Errorf("case %d: export plan = %s %v", i, kinds(p), p.Blockers)
+		}
+	}
+}
