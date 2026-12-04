@@ -80,6 +80,10 @@ type Flow struct {
 	// does not offer (the error lists the ones it does), or one too deep for
 	// it. Nil takes the file's name unchecked.
 	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// CheckOtherOrgHost refuses a host another org's tile holds, on any path,
+	// wildcards counted; tileID is the tile asking ("" = a new one). Nil
+	// takes the file's host unchecked.
+	CheckOtherOrgHost func(ctx context.Context, tileID, orgID, host string) error
 	// WriteParams runs a params write through the service's change path, so
 	// readers in other envs than skipEnv (the env being rolled out) redeploy.
 	// Nil runs the write as is.

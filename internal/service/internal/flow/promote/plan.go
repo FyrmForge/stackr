@@ -933,6 +933,14 @@ func (f *Flow) planDomains(
 				p.block("tile %s: %s is already routed to another tile", name, key)
 			}
 		}
+		if f.CheckOtherOrgHost != nil {
+			err := f.CheckOtherOrgHost(ctx, old.ID, w.st.OrgID, host)
+			if _, conflict := errs.IsConflict(err); conflict {
+				p.block("tile %s: %v", name, err)
+			} else if err != nil {
+				return err
+			}
+		}
 		row, ok := findDomain(have, key)
 		if sp.TileIngress != "" {
 			if w.hostIngress == nil {

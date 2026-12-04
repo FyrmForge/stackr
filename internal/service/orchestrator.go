@@ -872,7 +872,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			SetStandbys:     orch.setStandbys,
 			StandbyNames:    orch.standbyExport,
 
-			CheckTileIngress: orch.CheckTileIngress,
+			CheckTileIngress:  orch.CheckTileIngress,
+			CheckOtherOrgHost: orch.checkOtherOrgHost,
 		}
 	})
 	orch.backup = build("flow/backup", func() *fbackup.Flow {

@@ -134,3 +134,23 @@ func TestFileTileIngressMixedEntriesHoldSteady(t *testing.T) {
 		}
 	}
 }
+
+// A host another org's tile holds is a blocker on any path, as it is for the
+// panel's own attach.
+func TestFileDomainOnOtherOrgHostBlocked(t *testing.T) {
+	w := setup(t)
+	var asked []string
+	w.f.CheckOtherOrgHost = func(_ context.Context, _, orgID, host string) error {
+		asked = append(asked, orgID+" "+host)
+		if host == "shop.acme.dev" {
+			return errs.Conflictf("%s is already attached to a tile", host)
+		}
+		return nil
+	}
+	w.files["c1"] = autoFile("host: shop.acme.dev", "")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "shop.acme.dev is already attached to a tile") {
+		t.Errorf("blockers = %v, asked %v", p.Blockers, asked)
+	}
+}

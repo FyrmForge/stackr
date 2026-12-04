@@ -528,7 +528,7 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 	if err := o.checkPanelTaken(ctx, host); err != nil {
 		return err
 	}
-	if err := o.checkOtherOrgHost(ctx, t, st.OrgID, host); err != nil {
+	if err := o.checkOtherOrgHost(ctx, t.ID, st.OrgID, host); err != nil {
 		return err
 	}
 	return o.checkRouteHost(ctx, host)
@@ -546,13 +546,13 @@ func hostsOverlap(a, b string) bool {
 
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
-func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, t Tile, orgID, host string) error {
+func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
 	}
 	for _, d := range ds {
-		if d.TileID == t.ID || !hostsOverlap(host, d.Host) {
+		if d.TileID == tileID || !hostsOverlap(host, d.Host) {
 			continue
 		}
 		ot, err := o.tiles.Get(ctx, d.TileID)
