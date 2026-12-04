@@ -271,7 +271,8 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		cv.Aside = cards.Aside{Chip: n.Chip, Text: n.Aside}
 	}
 	u.Subs = u.Subs[:0]
-	u.Facts = "aside=" + cv.Aside.Chip + "|" + cv.Aside.Text + "|" + cv.Aside.Title + " nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
+	cv.Via = n.Via
+	u.Facts = "via=" + n.Via + " aside=" + cv.Aside.Chip + "|" + cv.Aside.Text + "|" + cv.Aside.Title + " nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
 	if n.LastBackup != nil {
 		u.Facts += " lb=" + n.LastBackup.Format("02-01")
 	}
