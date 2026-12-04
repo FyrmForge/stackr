@@ -100,8 +100,12 @@ func (a *APISet) Run(ctx context.Context) {
 	}
 }
 
-// Sync brings the listeners in line with Find once.
+// Sync brings the listeners in line with Find once. It holds the lock across
+// Find, so a look made before a network existed can never close the listener
+// a later look bound for it.
 func (a *APISet) Sync(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	nets, err := a.Find(ctx)
 	if err != nil {
 		slog.Warn("connector api: networks unknown", "err", err)
@@ -113,8 +117,6 @@ func (a *APISet) Sync(ctx context.Context) {
 			want[n] = true
 		}
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	for n, l := range a.live {
 		if !want[n] {
 			_ = l.srv.Close()
