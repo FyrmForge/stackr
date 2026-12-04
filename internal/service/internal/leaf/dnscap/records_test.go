@@ -162,6 +162,68 @@ func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
 	if !slices.Equal(failed, []string{"a.dev", "b.dev"}) {
 		t.Fatalf("failed zones %v, want the two slow ones only (%v)", failed, err)
 	}
+	for _, e := range splitJoined(err) {
+		var ze *ZoneError
+		if errors.As(e, &ze) && !errors.Is(ze.Err, context.DeadlineExceeded) {
+			t.Errorf("%s failed with %v, want its slot's deadline", ze.Zone, ze.Err)
+		}
+	}
+	rows, _ := st.DNSRecords.List(ctx)
+	if len(rows) != 1 || rows[0].Zone != "z.dev" {
+		t.Errorf("the healthy zone was not synced: rows %+v", rows)
+	}
+}
+
+// A zone whose lock somebody else holds is given up on at the end of its
+// slot like a slow provider: it fails alone and the next zone is synced.
+func TestReconcileGivesUpOnAHeldZoneLockAtItsSlot(t *testing.T) {
+	old := zoneFloor
+	zoneFloor = 50 * time.Millisecond
+	defer func() { zoneFloor = old }()
+	ctx := context.Background()
+	st := storetest.Store(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}))
+	var wants []Want
+	for _, z := range []string{"a.dev", "z.dev"} {
+		must(st.DNSDomains.Create(ctx, store.DNSDomain{ID: z, ConnectorID: "c1", Name: z, CreatedAt: time.Now()}))
+		wants = append(wants, Want{DNSDomainID: z, Zone: z, Name: "app", Type: "A", Value: "198.51.100.1"})
+	}
+	pv := &hangZones{}
+	l := New(st.DNSDomains, st.DNSRecords)
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = l.WithZone(ctx, "c1", pv, "a.dev", func(Provider) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	defer close(release)
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := l.Reconcile(rctx, func(context.Context) ([]Want, error) { return wants, nil }, nil,
+		func(context.Context, string, *string) (Provider, error) { return pv, nil })
+	var failed []string
+	for _, e := range splitJoined(err) {
+		var ze *ZoneError
+		if errors.As(e, &ze) && errors.Is(ze.Err, context.DeadlineExceeded) {
+			failed = append(failed, ze.Zone)
+		}
+	}
+	if !slices.Equal(failed, []string{"a.dev"}) || time.Since(start) > 1500*time.Millisecond {
+		t.Errorf("failed %v after %v (%v)", failed, time.Since(start), err)
+	}
+	if rows, _ := st.DNSRecords.List(ctx); len(rows) != 1 || rows[0].Zone != "z.dev" {
+		t.Errorf("the free zone was not synced: %+v", rows)
+	}
 }
 
 func splitJoined(err error) []error {

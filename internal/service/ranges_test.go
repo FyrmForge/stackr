@@ -403,11 +403,22 @@ func TestDNSSyncSurvivesAConnectionWithNoKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Orch.WaitDNS()
-	env.Domain(t, tl.ID, "shop.gone.dev")
+	gone := env.Domain(t, tl.ID, "shop.gone.dev")
 	brokenZone(t, env, tl)
+	// the broken zone already has a record of stackr's to move: its sync has work to fail on
+	zoneID := "z-gone"
+	if err := env.Store.DNSRecords.Create(ctx, store.DNSRecord{
+		ID: "r-gone", DNSDomainID: &zoneID, Zone: "gone.dev", Name: "shop", Type: "A", Value: "198.51.100.9", TTL: 300,
+		DomainID: &gone, Kind: store.RecordApp, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	setIP(t, env, "198.51.100.2")
 	err := env.Orch.SyncProxy(ctx)
 	env.Orch.WaitDNS()
+	if rows, _ := env.Store.DNSRecords.List(ctx); !slices.ContainsFunc(rows, func(r store.DNSRecord) bool { return r.ID == "r-gone" && r.Value == "198.51.100.9" }) {
+		t.Errorf("the broken zone's record row was changed without its provider: %+v", rows)
+	}
 	if z := env.DNS.Zone("acme.dev"); !has(z, "shop", "A", "198.51.100.2") {
 		t.Fatalf("the healthy zone was not applied: %v (sync err %v)", z, err)
 	}

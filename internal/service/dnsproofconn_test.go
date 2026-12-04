@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -75,5 +76,60 @@ func TestProofFailureCoolsTheWholeConnection(t *testing.T) {
 	_, err = env.Orch.ManageDNSDomain(ctx, &acme, id, "shop.io", nil)
 	if _, ok := errs.IsConflict(err); ok || proofEvents(t, env, "dns.proof_fail") != 2 {
 		t.Errorf("after the connection's wait = %v", err)
+	}
+}
+
+// A name ABOVE one managed for someone else is refused too: it would take
+// over how their hosts are treated.
+func TestProofRefusesANameAboveAnotherOwnersDomain(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	env.DNS.Zones = append(env.DNS.Zones, service.DNSZone{Name: "team.acme.dev", OurDNS: true})
+	ctx := context.Background()
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "team.acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+	var r errs.Refused
+	if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+		t.Fatalf("manage = %v", err)
+	}
+	if app, _, _ := env.DNS.Log(); len(pr.Lookups) != 0 || checkRecords(app) != 0 {
+		t.Error("a refused overlap still wrote a check record")
+	}
+}
+
+// An unmanage that lands while a manage of the same new domain is in its
+// last steps leaves nothing behind: no row and no domain resource, whichever
+// of the two reports an error.
+func TestUnmanageDuringAManageLeavesNothing(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	held, release := make(chan struct{}), make(chan struct{})
+	env.DNS.AfterNextGet(func() {
+		close(held)
+		<-release
+	})
+	managed := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.ManageDNSDomainAdopting(ctx, &acme, id, "acme.dev", "", nil, []service.DNSRef{{Name: "www", Type: "A", Value: "192.0.2.9"}})
+		managed <- err
+	}()
+	<-held
+	if err := env.Orch.UnmanageDNSDomain(ctx, &acme, id, "acme.dev"); err != nil {
+		t.Fatalf("unmanage = %v", err)
+	}
+	close(release)
+	t.Logf("manage = %v", <-managed)
+	if got, _ := env.Orch.UsableDNSDomains(ctx, acme); len(got) != 0 {
+		t.Errorf("a row stayed: %v", got)
+	}
+	if rs, _ := env.Store.DomainResources.List(ctx); len(rs) != 0 {
+		t.Errorf("a domain resource stayed: %v", rs)
 	}
 }
