@@ -8,7 +8,7 @@ To write one yourself, see [Write a connector](connector-authors.md).
 
 The server admin installs at server level: Server settings, Connectors, "+ Add connector", "Install a connector". Orgs can use a server connector through a connection the admin shares with them.
 
-Only the server admin can install a connector that manages DNS for now. An org uses such a connector through a connection the admin shares with it. An org owner can still install a connector that does not manage DNS, from the org's Connectors tab, the same way. If the image manages DNS, the org's install screen refuses it under the Image field with "Only the server admin can install a connector that manages DNS for now."
+An org owner installs from the org's Connectors tab, the same way. The image may manage DNS. Then stackr checks each domain is yours before it manages it through that connector: it asks the connector to publish a short random TXT record named `_stackr-check-...` in the zone, looks the record up in DNS from the server itself, and deletes it. It does not trust the connector's word. The check takes up to a minute, and the Manage button says so while it runs. If stackr cannot find the record, nothing is managed. A private domain passes only when this server's own DNS resolver can see it. The server admin's installs and the built in connectors are not checked. A domain that overlaps one managed for someone else is refused.
 
 `stkr server connectors install` is the server level command. `stkr org connectors install` is the org's.
 
@@ -124,7 +124,7 @@ stackr limits what a connector can reach and do. But the provider login you type
 
 A server level connector sees the provider logins of every org it is shared with.
 
-An org level install cannot manage DNS. If it offers proxy ranges, they only feed the lock on the hosts that use it. They are not trusted server wide, so the visitor's real address is not taken from `X-Forwarded-For` unless the server admin adds the ranges to the trusted proxies setting.
+If an org level install offers proxy ranges, they only feed the lock on the hosts that use it. They are not trusted server wide, so the visitor's real address is not taken from `X-Forwarded-For` unless the server admin adds the ranges to the trusted proxies setting.
 
 ## CLI
 

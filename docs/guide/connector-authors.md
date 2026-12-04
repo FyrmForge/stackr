@@ -243,7 +243,9 @@ The DNS job adds:
 
 `our_dns` says the zone's name servers already point at the provider. `takeover` points them there, when the provider allows it. `replace` removes the `del` records (matched on name, type and value) and adds the `put` records, in one read and one write if you can. A record someone added meanwhile stays. `set` makes the records for the same name and type equal to the ones sent.
 
-The tile ingress job needs the dns job, and for now only the server admin can install a connector that manages DNS (so one with either job). The tile ingress job adds:
+When an org installs you, stackr checks that you really serve a zone before it manages the zone through you. It calls `append` for a TXT record named `_stackr-check-<8 hex>` in the zone, with TTL 60 and a random code as the text, waits, and looks the name up in public DNS itself. A new name and a new record are tried a few times. Then it calls `delete` for every record it wrote. So you must really publish the record, and the delete must work. A connector that only says it holds the zone does not pass. Server level installs are not checked.
+
+The tile ingress job needs the dns job too. The tile ingress job adds:
 
 `POST /v1/tile-ingress/trusted` gets `settings` and `ingress` (the entry's name). Answer the address ranges the provider's requests come from, so stackr can trust the visitor address they forward:
 
