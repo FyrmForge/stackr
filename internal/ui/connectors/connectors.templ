@@ -252,7 +252,10 @@ templ Modal(title, refresh string, body templ.Component) {
 
 // Kind is one entry of the picker: Cloudflare or a custom connector is one
 // more.
-type Kind struct{ Name, Hint, URL string }
+type Kind struct {
+	Name, Hint, URL string
+	Installed       bool // a connector someone installed, not one built into stackr
+}
 
 // Picker is the add dialog's first screen: which kind.
 templ Picker(kinds []Kind) {
@@ -263,7 +266,12 @@ templ Picker(kinds []Kind) {
 				for _, k := range kinds {
 					<li>
 						<button type="button" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors" hx-get={ k.URL } hx-target={ "#" + BodyID } hx-swap="outerHTML">
-							<span class="block text-rw-text font-medium">{ k.Name }</span>
+							<span class="block text-rw-text font-medium">
+								{ k.Name }
+								if k.Installed {
+									@c.Chip("installed", "accent")
+								}
+							</span>
 							<span class="block text-xs text-rw-faint">{ k.Hint }</span>
 						</button>
 					</li>

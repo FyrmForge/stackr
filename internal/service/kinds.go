@@ -78,6 +78,9 @@ type ConnectorKind struct {
 	Alt       *ConnectorAlt   `json:"alt,omitempty"`
 }
 
+// Installed is true for a connector somebody installed, not one built into stackr.
+func (k ConnectorKind) Installed() bool { return strings.HasPrefix(k.Name, connectorKindPrefix) }
+
 func kindOf(k connectors.Kind) ConnectorKind {
 	out := ConnectorKind{
 		Name: k.Name(), Label: k.Label(), Hint: k.Hint(),

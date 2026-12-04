@@ -93,7 +93,7 @@ func (h *handler) kinds(c *echo.Context) []connectors.Kind {
 	}
 	if can(c, s, "connector.manage") {
 		for _, k := range h.panel().KindsFor(c, service.CapDNS) {
-			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: connBase(c) + "/new/" + k.Name})
+			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: connBase(c) + "/new/" + k.Name})
 		}
 	}
 	return out

@@ -90,7 +90,7 @@ func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	var out []connectors.Kind
 	for _, k := range p.Orch.ConnectorKindsFor(p.Org(c)) {
 		if cp == "" || slices.Contains(k.Caps, cp) {
-			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: p.Base(c) + "/new/" + k.Name})
+			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: p.Base(c) + "/new/" + k.Name})
 		}
 	}
 	return out

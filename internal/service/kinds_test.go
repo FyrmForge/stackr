@@ -87,3 +87,9 @@ func TestConnectorKinds(t *testing.T) {
 		t.Errorf("unknown kind: %v", err)
 	}
 }
+
+func TestConnectorKindInstalled(t *testing.T) {
+	if !(service.ConnectorKind{Name: "x-123"}).Installed() || (service.ConnectorKind{Name: "github"}).Installed() {
+		t.Fatal("Installed is wrong")
+	}
+}
