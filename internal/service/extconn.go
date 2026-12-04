@@ -497,7 +497,7 @@ func (o *Orchestrator) ConnectorNodes(ctx context.Context, by *Principal, org *s
 // planOf reads the image and makes the review. reviewed is "" when the person
 // has not yet seen a digest. A permission only a server level install may
 // have is refused at org level here, so the review never offers it.
-func (o *Orchestrator) planOf(ctx context.Context, org *string, image, reviewed, user, pass string) (ConnectorPlan, *extmanifest.Manifest, error) {
+func (o *Orchestrator) planOf(ctx context.Context, org *string, self, image, reviewed, user, pass string) (ConnectorPlan, *extmanifest.Manifest, error) {
 	pinned, digest, m, err := o.readImage(ctx, image, reviewed, user, pass)
 	if err != nil {
 		return ConnectorPlan{}, nil, err
@@ -509,6 +509,19 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, image, reviewed,
 				return ConnectorPlan{}, nil, errs.Refusedf("%s asks for %q, which only a server level install may have.", m.Label, p.Name)
 			}
 		}
+	}
+	// one install of a connector per level: two could not be told apart
+	var have []store.ConnectorInstall
+	if org != nil {
+		have, err = o.extconn.ListByOrg(ctx, *org)
+	} else {
+		have, err = o.extconn.ListServer(ctx)
+	}
+	if err != nil {
+		return ConnectorPlan{}, nil, err
+	}
+	if slices.ContainsFunc(have, func(x store.ConnectorInstall) bool { return x.Name == m.Name && x.ID != self }) {
+		return ConnectorPlan{}, nil, errs.Conflictf("%s is already installed here. Update it instead.", m.Label)
 	}
 	return ConnectorPlan{
 		Level: levelOf(org), OrgID: org, Name: m.Name, Label: m.Label, Hint: m.Hint, Version: m.Version,
@@ -528,7 +541,7 @@ func (o *Orchestrator) PlanConnectorInstall(ctx context.Context, by *Principal, 
 	if err := o.orgExists(ctx, in.OrgID); err != nil {
 		return ConnectorPlan{}, err
 	}
-	p, _, err := o.planOf(ctx, in.OrgID, in.Image, "", in.User, in.Password)
+	p, _, err := o.planOf(ctx, in.OrgID, "", in.Image, "", in.User, in.Password)
 	if err != nil {
 		return p, err
 	}
@@ -778,7 +791,7 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	defer o.xinst.lock(in.OrgID)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
-	pl, m, err := o.planOf(ctx, in.OrgID, in.Image, in.Digest, in.User, in.Password)
+	pl, m, err := o.planOf(ctx, in.OrgID, "", in.Image, in.Digest, in.User, in.Password)
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
@@ -920,7 +933,7 @@ func (o *Orchestrator) PlanConnectorUpdate(ctx context.Context, by *Principal, o
 	if err != nil {
 		return ConnectorPlan{}, err
 	}
-	p, m, err := o.planOf(ctx, in.OrgID, req.Image, "", req.User, req.Password)
+	p, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, "", req.User, req.Password)
 	if err != nil {
 		return p, err
 	}
@@ -951,7 +964,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
-	pl, m, err := o.planOf(ctx, in.OrgID, req.Image, req.Digest, req.User, req.Password)
+	pl, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, req.Digest, req.User, req.Password)
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}

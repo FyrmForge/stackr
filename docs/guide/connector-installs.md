@@ -22,6 +22,8 @@ An org owner installs from the org's Connectors tab, the same way. The image may
 
 CLI: `stkr server connectors install <image>`. It shows the review and asks you to confirm.
 
+Each connector can be installed once at each level: once at the server, and once in each org. A second install of the same connector is refused with "<name> is already installed here. Update it instead." The server and an org, or two orgs, may each have their own.
+
 ### The review
 
 The review has these parts.

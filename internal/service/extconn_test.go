@@ -47,6 +47,11 @@ func xManifest(version string, perms ...string) []byte {
 	return []byte(s[:i] + b.String() + s[j:])
 }
 
+// xNamed is a manifest under another connector name.
+func xNamed(m []byte, name string) []byte {
+	return []byte(strings.Replace(string(m), "name: example-dns", "name: "+name, 1))
+}
+
 // xOrgManifest is xManifest with no dns job, which an org level install needs.
 func xOrgManifest(version string, perms ...string) []byte {
 	s := string(xManifest(version, perms...))
@@ -445,6 +450,7 @@ func TestConnectorKindScoping(t *testing.T) {
 	ctx := context.Background()
 	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
 	x.release("ghcr.io/acme/dns:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/two:1", dg("e"), xNamed(xOrgManifest("1.0.0", allPerms...), "example-two"))
 
 	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
 	must(t, err)
@@ -517,10 +523,10 @@ func TestConnectorKindScoping(t *testing.T) {
 	if _, err := w.orch.MoveConnector(ctx, ownerP(oa), &oa, v.ID, "w1"); !errors.As(err, new(errs.Invalid)) {
 		t.Errorf("move to a node closed to the org: %v", err)
 	}
-	if _, err := w.orch.InstallConnector(ctx, ownerP(oa), ConnectorInstallIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1", Digest: dg("a"), Approved: allPerms, NodeID: "w1"}); !errors.As(err, new(errs.Invalid)) {
+	if _, err := w.orch.InstallConnector(ctx, ownerP(oa), ConnectorInstallIn{OrgID: &oa, Image: "ghcr.io/acme/two:1", Digest: dg("e"), Approved: allPerms, NodeID: "w1"}); !errors.As(err, new(errs.Invalid)) {
 		t.Errorf("install on a node closed to the org: %v", err)
 	}
-	pl, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
+	pl, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/two:1"})
 	must(t, err)
 	if pl.SeesProviderLogins || len(pl.Nodes) != 1 || pl.Nodes[0].ID != w.ctl.ID {
 		t.Fatalf("org plan = %+v", pl)
@@ -692,8 +698,8 @@ func TestConnectorOrgInstallMayHaveDNS(t *testing.T) {
 	ctx := context.Background()
 	oa := acmeID(t, w.twoNodes)
 	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
-	x.release("ghcr.io/acme/ui:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
-	x.release("ghcr.io/acme/ui:2", dg("c"), xManifest("1.1.0", allPerms...))
+	x.release("ghcr.io/acme/ui:1", dg("b"), xNamed(xOrgManifest("1.0.0", allPerms...), "example-ui"))
+	x.release("ghcr.io/acme/ui:2", dg("c"), xNamed(xManifest("1.1.0", allPerms...), "example-ui"))
 
 	pl, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
 	must(t, err)
@@ -719,6 +725,50 @@ func TestConnectorOrgInstallMayHaveDNS(t *testing.T) {
 	w.orch.registerInstalledKinds(ctx)
 	if e, ok := w.orch.kinds.Entry("x-" + row.ID); !ok || e.Owner.Scope != connectors.OrgScope || w.orch.hasProblem(ctx, "alert.xconn."+row.ID+".manifest") {
 		t.Fatal("the org row with dns got no kind or a problem")
+	}
+}
+
+// One install per connector name per level: a second is refused at the plan
+// and at the install with a sentence that says to update, an update of the
+// install itself is not a second one, and the same name at the server, in an
+// org and in another org is allowed.
+func TestConnectorOneInstallPerNamePerLevel(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
+	x.release("ghcr.io/acme/dns:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xOrgManifest("1.1.0", allPerms...))
+	x.release("ghcr.io/acme/dns:3", dg("c"), xManifest("1.0.0", allPerms...))
+
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	const want = "Example DNS is already installed here. Update it instead."
+	if _, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:2"}); err == nil || err.Error() != want {
+		t.Fatalf("plan of a second install: %v", err)
+	}
+	if _, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:2", dg("b"))); err == nil || err.Error() != want {
+		t.Fatalf("second install: %v", err)
+	}
+	if rows, _ := w.orch.extconn.ListByOrg(ctx, oa); len(rows) != 1 {
+		t.Fatalf("installs of the org = %d", len(rows))
+	}
+	// its own update is not a second install
+	if _, err := w.orch.PlanConnectorUpdate(ctx, ownerP(oa), &oa, v.ID, ConnectorPlanIn{Image: "ghcr.io/acme/dns:2"}); err != nil {
+		t.Fatalf("update plan: %v", err)
+	}
+	_, err = w.orch.UpdateConnectorInstall(ctx, ownerP(oa), &oa, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	// another org and the server may have their own
+	if _, err := w.orch.InstallConnector(ctx, ownerP(ob), installIn(&ob, "ghcr.io/acme/dns:2", dg("b"))); err != nil {
+		t.Fatalf("other org: %v", err)
+	}
+	if _, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:3", dg("c"))); err != nil {
+		t.Fatalf("server: %v", err)
+	}
+	if _, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:3"}); err == nil || err.Error() != want {
+		t.Fatalf("second at the server: %v", err)
 	}
 }
 
