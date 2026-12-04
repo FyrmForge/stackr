@@ -310,7 +310,7 @@ type Orchestrator struct {
 	regCleaned lastRegistryClean
 	conns      *connector.Leaf
 	dns        *dnscap.Leaf
-	kinds      []connectors.Kind // registered connector kinds (connectors/all)
+	kinds      *connectors.Registry // registered connector kinds (connectors/all)
 	dnsOpen    func(kind string, c DNSCreds) (DNSProvider, error)
 	operated   *operated.Leaf
 	members    *opmember.Leaf
@@ -748,9 +748,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return l
 	})
 	builtin = append(builtin, o.kinds...)
-	orch.kinds, orch.dnsOpen = builtin, o.dnsOpen
+	orch.kinds, orch.dnsOpen = connectors.NewRegistry(builtin...), o.dnsOpen
 	orch.panelSeam = o.panelSeam
-	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.New(st.Connectors, orch.kinds) })
+	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })

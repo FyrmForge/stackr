@@ -513,7 +513,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 		// the puts in one write): nothing is half done. Else per name, the
 		// put first and the delete after, so a failure never leaves a name
 		// bare; a CNAME cannot share its name, so there the delete goes first.
-		if rp, ok := pv.(connectors.ReplaceDNS); ok {
+		if rp, ok := connectors.ReplaceOf(pv); ok {
 			if len(del)+len(put) > 0 {
 				return rp.Replace(ctx, zone, del, put)
 			}

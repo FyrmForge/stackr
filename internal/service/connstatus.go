@@ -34,7 +34,11 @@ func (o *Orchestrator) ask(ctx context.Context, id string, k connectors.Kind, co
 		}
 		return err
 	case slices.Contains(caps, CapGit):
-		rs, err := conn.(connectors.GitSource).Repos(ctx)
+		g, ok := connectors.GitOf(conn)
+		if !ok {
+			return errs.ErrNotFound
+		}
+		rs, err := g.Repos(ctx)
 		o.conns.NoteRepos(id, rs, err)
 		return err
 	}
@@ -82,7 +86,7 @@ func (o *Orchestrator) refreshFacts(ctx context.Context, id, name string, p dnsc
 	if err != nil {
 		return
 	}
-	df, _ := p.(connectors.DomainFacts)
+	df, _ := connectors.FactsOf(p)
 	for _, r := range rows {
 		if df == nil {
 			break
@@ -206,7 +210,7 @@ func (o *Orchestrator) CheckConnector(ctx context.Context, orgID *string, id str
 func credFields(k connectors.Kind) []connectors.Field {
 	steps := k.Steps()
 	if connectors.Redirects(k) {
-		a, ok := k.(connectors.Alter)
+		a, ok := connectors.AlterOf(k)
 		if !ok {
 			return nil
 		}
@@ -231,7 +235,7 @@ func (o *Orchestrator) ConnectorCredentials(ctx context.Context, orgID *string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	v, ok := conn.(connectors.Valuer)
+	v, ok := connectors.ValuerOf(conn)
 	if !ok {
 		return nil, nil, nil
 	}
@@ -261,7 +265,7 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if err != nil {
 		return Connector{}, err
 	}
-	v, ok := conn.(connectors.Valuer)
+	v, ok := connectors.ValuerOf(conn)
 	fs := credFields(k)
 	if !ok || len(fs) == 0 {
 		return Connector{}, errs.Refusedf("%s credentials are not updated here", k.Label())
