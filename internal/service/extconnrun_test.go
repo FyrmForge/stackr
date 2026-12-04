@@ -1080,3 +1080,31 @@ func TestConnectorNetGatewayRefusesBeforeStopping(t *testing.T) {
 		t.Fatalf("the connector was stopped before the refusal: %v", callNames(w.ctlFake))
 	}
 }
+
+// A remove that waited for the level lock while a move finished cleans the
+// node the install is on now, not the one it was on when the remove began.
+func TestConnectorRemoveWorksFromTheRowUnderTheLock(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	unlock := w.orch.xinst.lock(nil)
+	done := make(chan error, 1)
+	go func() { done <- w.orch.RemoveConnectorInstall(ctx, adminP(), nil, in.ID) }()
+	time.Sleep(300 * time.Millisecond) // the remove has read its row and waits
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.NodeID = "w1"
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	unlock()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the remove never finished")
+	}
+	if !sawCall(w.wFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) || sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) {
+		t.Fatalf("the wrong node was cleaned: ctl %v, w1 %v", callNames(w.ctlFake), callNames(w.wFake))
+	}
+}

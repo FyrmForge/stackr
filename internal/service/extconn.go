@@ -1089,6 +1089,9 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
+		return err
+	}
 	// The connections are counted under the level lock, then the kind goes and
 	// they are counted again: a connection saved in between finds its kind gone
 	// (AddConnector) and undoes itself, or shows in the second count.
