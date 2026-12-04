@@ -9,6 +9,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -125,5 +126,73 @@ func TestGitUsages(t *testing.T) {
 	us, _ = env.Orch.ConnectorUsages(ctx, &acme, srv)
 	if len(us) != 1 || us[0].OrgID != acme || !strings.HasPrefix(us[0].Path, "acme / shop") {
 		t.Errorf("acme's usages = %+v", us)
+	}
+}
+
+// A managed domain's facts are saved on the check and right after it is
+// managed; a warning opens a banner problem that links to the connectors
+// page and survives a read; no warning clears it; a failing facts call
+// keeps the last answer; an unmanaged domain's problem is swept, and a
+// ranges problem of the connector stays.
+func TestDomainFactsWarnings(t *testing.T) {
+	t.Parallel()
+	env, _, _ := dnsRig(t)
+	ctx := context.Background()
+	env.DNS.SetFacts("acme.dev", []connectors.Fact{{Label: "SSL", Value: "off", Warning: "SSL is off."}}, nil)
+	a, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Connector.ID
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, id, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, id, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	warn := func() []service.Problem {
+		ps, _ := env.Orch.Problems(ctx)
+		return slices.DeleteFunc(ps, func(p service.Problem) bool { return !strings.HasPrefix(p.Key, "conn."+id) })
+	}
+	row, _ := env.Store.DNSDomains.GetByName(ctx, "acme.dev")
+	if len(row.Facts) != 1 || row.Facts[0].Value != "off" {
+		t.Fatalf("facts after managing = %+v", row.Facts)
+	}
+	for range 2 { // the second read proves Problems() kept the row
+		ps := warn()
+		if len(ps) != 1 || ps[0].Key != "conn."+id+".acme.dev" || ps[0].Link != "/-/admin/connectors" {
+			t.Fatalf("problems = %+v", ps)
+		}
+	}
+	env.DNS.SetFacts("acme.dev", nil, errors.New("down"))
+	if _, err := env.Orch.CheckConnector(ctx, nil, id); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ = env.Store.DNSDomains.GetByName(ctx, "acme.dev"); len(row.Facts) != 1 || len(warn()) != 1 {
+		t.Errorf("a failing facts call changed the answer: %+v, %d problems", row.Facts, len(warn()))
+	}
+	ranges := "conn." + id + ".ranges"
+	if err := env.Store.Settings.Set(ctx, "problem."+ranges, `{"severity":"warning","message":"ranges failed","since":"2026-12-04T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	env.DNS.SetFacts("acme.dev", []connectors.Fact{{Label: "SSL", Value: "full"}}, nil)
+	if _, err := env.Orch.CheckConnector(ctx, nil, id); err != nil {
+		t.Fatal(err)
+	}
+	if ps := warn(); len(ps) != 1 || ps[0].Key != ranges {
+		t.Fatalf("after the warning went: %+v", ps)
+	}
+	env.DNS.SetFacts("acme.dev", []connectors.Fact{{Warning: "SSL is off."}}, nil)
+	if _, err := env.Orch.CheckConnector(ctx, nil, id); err != nil || len(warn()) != 2 {
+		t.Fatalf("reopen: %v %d", err, len(warn()))
+	}
+	if err := env.Orch.UnmanageDNSDomain(ctx, nil, id, "acme.dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.CheckConnector(ctx, nil, id); err != nil {
+		t.Fatal(err)
+	}
+	if ps := warn(); len(ps) != 1 || ps[0].Key != ranges {
+		t.Fatalf("after unmanaging: %+v", ps)
 	}
 }

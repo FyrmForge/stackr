@@ -319,6 +319,21 @@ func (l *Leaf) SetTileIngress(ctx context.Context, id, name, ingress string, off
 	}, l.rows.Update(ctx, r)
 }
 
+// SetFacts keeps what the connector last reported about managed domain name.
+func (l *Leaf) SetFacts(ctx context.Context, id, name string, facts store.Facts) error {
+	rows, err := l.rows.ListByConnector(ctx, id)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == Normal(name) })
+	if i < 0 {
+		return errs.ErrNotFound
+	}
+	r := rows[i]
+	r.Facts = facts
+	return l.rows.Update(ctx, r)
+}
+
 // Unmanage forgets a managed domain and returns its row. The caller has
 // refused it while tiles use the domain and deleted stackr's records
 // (Forget) first.
