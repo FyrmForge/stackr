@@ -548,3 +548,20 @@ func TestASlowConnectionDoesNotHoldAnotherOrgsZone(t *testing.T) {
 		t.Errorf("plan = %v", err)
 	}
 }
+
+// A name that is its own public suffix is never proven.
+func TestProofRefusesAPublicSuffix(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	calls := env.DNS.Calls
+	for _, zone := range []string{"com", "co.uk", "github.io", "localhost"} {
+		_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, zone, nil)
+		var r errs.Refused
+		if !errors.As(err, &r) || r.Msg != zone+" is not a domain that can be managed here." {
+			t.Errorf("%s: %v", zone, err)
+		}
+	}
+	if env.DNS.Calls != calls || len(pr.Lookups) != 0 {
+		t.Error("the connector was asked")
+	}
+}

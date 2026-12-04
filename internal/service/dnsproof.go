@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/libdns/libdns"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
@@ -223,6 +224,9 @@ func sameOwner(a, b *string) bool {
 // is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
 func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
 	name, under := dnscap.Normal(domain), dnscap.Normal(under)
+	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
+		return errs.Refusedf("%s is not a domain that can be managed here.", name)
+	}
 	if err := o.dnsOverlap(ctx, c.OrgID, name, under); err != nil {
 		return err
 	}
