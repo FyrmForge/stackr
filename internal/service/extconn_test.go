@@ -954,3 +954,29 @@ func TestZoneIngressKindGoneIsNotDirect(t *testing.T) {
 		t.Fatalf("connection deleted: %+v %v", v, err)
 	}
 }
+
+// A move to a node of a CPU type the manifest was not checked for is refused;
+// a node of the install's own type is fine.
+func TestConnectorMoveNeedsACheckedPlatform(t *testing.T) {
+	t.Parallel()
+	other := "arm64"
+	if runtime.GOARCH == "arm64" {
+		other = "amd64"
+	}
+	for arch, want := range map[string]bool{other: false, runtime.GOARCH: true} {
+		w := newConnWorld(t)
+		x := xsetup(t, w)
+		ctx := context.Background()
+		x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+		v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+		must(t, err)
+		w.wFake.Host.Arch = arch
+		_, err = w.orch.MoveConnector(ctx, adminP(), nil, v.ID, "w1")
+		if want && err != nil {
+			t.Fatalf("move to %s: %v", arch, err)
+		}
+		if !want && (err == nil || !strings.Contains(err.Error(), "another CPU type")) {
+			t.Fatalf("move to %s: %v", arch, err)
+		}
+	}
+}

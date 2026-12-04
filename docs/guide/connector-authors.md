@@ -354,7 +354,7 @@ docker build -f Dockerfile --build-arg MANIFEST="$(cat manifest.yml)" -t my/conn
 
 Check the label with `docker inspect`. Push the image to a registry stackr can reach. Run as a user that is not root, and listen on `PORT`.
 
-A multi architecture image works. stackr reads the label at the panel's own platform, so keep the label the same on every platform.
+A multi architecture image works. stackr reads the label at the panel's own platform and at the platform of the server it runs on, so keep the label the same on every platform. A connector is not moved to a server of a third CPU type: it is installed again there.
 
 ## Try it
 

@@ -1145,6 +1145,12 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
+	// The manifest was read and compared for the controller's CPU type and the
+	// node it runs on. The image of another CPU type may carry another one, and
+	// the cluster registry cannot be read for it here: so not that.
+	if arch := o.nodeArch(ctx, n.ID); arch != "" && arch != runtime.GOARCH && arch != o.nodeArch(ctx, in.NodeID) {
+		return ConnectorInstallView{}, errs.Conflictf("%s was checked for another CPU type than that server's. Install it again there.", in.Label)
+	}
 	oldNode := in.NodeID
 	row := in
 	row.NodeID = n.ID
