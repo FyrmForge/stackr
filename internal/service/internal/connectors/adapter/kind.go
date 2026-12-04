@@ -168,7 +168,7 @@ func (c *Conn) MarshalJSON() ([]byte, error) {
 
 func (c *Conn) UnmarshalJSON(b []byte) error {
 	var s stored
-	if len(b) > MaxBody || decode(b, &s) != nil || !isObject(s.Settings) {
+	if len(b) > MaxSettings+1<<10 || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
 		return errors.New("the stored connector settings are {name, settings} with settings one JSON object")
 	}
 	c.mu.Lock()
@@ -192,8 +192,11 @@ func (c *Conn) Setup(values map[string]string) error {
 	if err := c.k.ask(ctx, true, PathSetup, request{Settings: c.snapshot(), Values: values}, &a); err != nil {
 		return err
 	}
-	if !isObject(a.Settings) || len(a.Settings) > MaxBody {
+	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
+	}
+	if len(a.Settings) > MaxSettings {
+		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
 	c.settings, c.name = a.Settings, clean(a.Name)

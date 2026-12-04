@@ -800,3 +800,25 @@ func TestCleanStripsFormatCharacters(t *testing.T) {
 		t.Errorf("%q", err)
 	}
 }
+
+// A connection's settings are at most 64 KB, from setup and from the store.
+func TestSettingsAreCapped(t *testing.T) {
+	pad := func(n int) string { return `{"k":"` + strings.Repeat("a", n) + `"}` }
+	ok := pad(60 << 10)
+	big := pad(65 << 10)
+	c := adapter.NewKind("m", full, canned(200, `{"settings":`+ok+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err != nil {
+		t.Fatalf("60 KB refused: %v", err)
+	}
+	c = adapter.NewKind("m", full, canned(200, `{"settings":`+big+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err == nil || !strings.Contains(err.Error(), "Wire test") {
+		t.Fatalf("65 KB passed: %v", err)
+	}
+	k := adapter.NewKind("m", full, canned(200, "{}"))
+	if err := json.Unmarshal([]byte(`{"name":"x","settings":`+ok+`}`), k.New()); err != nil {
+		t.Fatalf("stored 60 KB refused: %v", err)
+	}
+	if err := json.Unmarshal([]byte(`{"name":"x","settings":`+big+`}`), k.New()); err == nil {
+		t.Fatal("stored 65 KB passed")
+	}
+}

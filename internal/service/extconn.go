@@ -841,17 +841,7 @@ func cmpOrF(a, b float64) float64 {
 
 // connectionsOf counts the connections of a kind at every level.
 func (o *Orchestrator) connectionsOf(ctx context.Context, kind string) (int, error) {
-	cs, err := o.store.Connectors.ListAll(ctx)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, c := range cs {
-		if c.Kind == kind {
-			n++
-		}
-	}
-	return n, nil
+	return o.store.Connectors.CountByKind(ctx, kind)
 }
 
 // changeOf is what moves from the running version to the new one.

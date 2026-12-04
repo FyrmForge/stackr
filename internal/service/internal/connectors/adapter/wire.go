@@ -30,7 +30,10 @@ import (
 // Limits of the wire.
 const (
 	// MaxBody caps an answer to stackr and a request to a connector.
-	MaxBody      = 4 << 20
+	MaxBody = 4 << 20
+	// MaxSettings is the most a connection's settings may hold: they are read
+	// back with every connection list.
+	MaxSettings  = 64 << 10
 	ReadTimeout  = 10 * time.Second
 	WriteTimeout = 30 * time.Second
 	maxZones     = 10000
