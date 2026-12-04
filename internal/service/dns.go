@@ -180,7 +180,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 				take = append(take, a.DNSRef)
 			}
 		}
-		if err := o.dns.Adopt(ctx, c.ID, d.Name, take); err != nil {
+		if err := o.dns.Adopt(ctx, c.ID, d.Name, take, p); err != nil {
 			return d, err
 		}
 	}
@@ -501,7 +501,11 @@ func (o *Orchestrator) AdoptDNSHost(ctx context.Context, orgID, host string) err
 	for i, r := range rs {
 		refs[i] = r.DNSRef
 	}
-	return o.dns.Adopt(ctx, z.ConnectorID, z.Name, refs)
+	p, err := o.dnsAccounts(ctx, z.ConnectorID, z.OrgID)
+	if err != nil {
+		return err
+	}
+	return o.dns.Adopt(ctx, z.ConnectorID, z.Name, refs, p)
 }
 
 // DNSSuggestion is a manage the Domains list offers: Host, the panel

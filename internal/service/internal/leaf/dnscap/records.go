@@ -861,7 +861,7 @@ func Adoptable(live []libdns.RR, rows []store.DNSRecord, zone string, ips map[st
 // Adopt records refs in zone of connector id as stackr's own, adopted: it
 // repoints them with their host's ingress and never deletes them. Records
 // already in the table are left as they are.
-func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref) error {
+func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provider) error {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -871,7 +871,7 @@ func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref) error {
 	if err != nil {
 		return err
 	}
-	return l.adopt(ctx, d, refs)
+	return l.adopt(ctx, d, refs, p)
 }
 
 // byName is the managed domain zone of connector id.
@@ -908,7 +908,7 @@ func HandBack(d store.DNSDomain, rows []store.DNSRecord) []store.DNSRecord {
 // (customWants filters them) until a widening brings them back. One step under the
 // records lock, so a reconcile never sees the new scope without its rows.
 // Running it again is harmless.
-func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref) (store.DNSDomain, error) {
+func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, p Provider) (store.DNSDomain, error) {
 	scope, err := Scope(zone, scope)
 	if err != nil {
 		return store.DNSDomain{}, err
@@ -945,14 +945,22 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref) 
 			}
 		}
 	}
-	return d, l.adopt(ctx, d, slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) }))
+	return d, l.adopt(ctx, d, slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) }), p)
 }
 
-// adopt is Adopt's write, the records lock held.
-func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref) error {
+// adopt is Adopt's write, the records lock held. A row keeps the options its
+// live record has (read from p), so the next reconcile sees a difference
+// from what the address wants and repairs the record.
+func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) error {
 	rows, err := l.recs.List(ctx)
 	if err != nil {
 		return err
+	}
+	var live []libdns.Record
+	if p != nil && len(refs) > 0 {
+		if live, err = l.Locked(p).Get(ctx, d.Name); err != nil {
+			return err
+		}
 	}
 	for _, f := range refs {
 		r := store.DNSRecord{
@@ -961,6 +969,11 @@ func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref) error {
 		}
 		if slices.ContainsFunc(rows, func(x store.DNSRecord) bool { return rowKey(x) == rowKey(r) }) {
 			continue
+		}
+		for _, x := range live {
+			if o, ok := x.(connectors.OptRecord); ok && o.Rec.Type == f.Type && o.Rec.Data == f.Value && strings.EqualFold(o.Rec.Name, f.Name) {
+				r.Options = maps.Clone(o.Options)
+			}
 		}
 		if err := l.recs.Create(ctx, r); err != nil {
 			return err
