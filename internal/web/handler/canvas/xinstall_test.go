@@ -103,6 +103,17 @@ func TestXInstallStatusTab(t *testing.T) {
 	has(t, body, "It cannot reach dns.example.com.", "04-12 13:52", "has a warning")
 	lacks(t, body, "No warnings.")
 
+	// the restart count rides on the inspect that gives the start
+	has(t, body, "Not restarted since it started.")
+	r.env.Docker.Edit(func() {
+		d := r.env.Docker.Details["xc-"+r.orgInst]
+		d.RestartCount = 3
+		r.env.Docker.Details["xc-"+r.orgInst] = d
+	})
+	body = r.owner.do(t, "GET", r.orgPath("?tab=status"), nil, true).Body.String()
+	has(t, body, "Restarted 3 times.")
+	lacks(t, body, "Not restarted since it started.")
+
 	// a stopped install says so and gives no start time
 	body = r.admin.do(t, "GET", r.srvPath("?tab=status"), nil, true).Body.String()
 	has(t, body, "stopped", "Not running.")

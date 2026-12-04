@@ -1475,6 +1475,9 @@
             },
             "type": "array"
           },
+          "restarts": {
+            "type": "integer"
+          },
           "running": {
             "type": "boolean"
           },
@@ -1519,6 +1522,7 @@
           "hosts",
           "running",
           "status",
+          "restarts",
           "problems",
           "connections",
           "manifest_ok",

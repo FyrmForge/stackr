@@ -201,6 +201,7 @@ type ConnectorInstallView struct {
 	Running     bool                  `json:"running"`
 	Status      string                `json:"status"`
 	Since       *time.Time            `json:"since,omitempty"`
+	Restarts    int                   `json:"restarts"` // the container's restart count, from the same inspect
 	Problems    []ConnectorProblem    `json:"problems"`
 	Connections int                   `json:"connections"`
 	// ManifestOK is false when the stored manifest no longer parses: the
@@ -1276,7 +1277,7 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil {
 		v.NodeName = n.Name
 	}
-	v.Running, v.Status, v.Since = o.installState(ctx, in)
+	v.Running, v.Status, v.Since, v.Restarts = o.installState(ctx, in)
 	if rows, err := o.store.Settings.ListPrefix(ctx, "problem.xconn."+in.ID+"."); err == nil {
 		for k, val := range rows {
 			var r problemRow
@@ -1294,26 +1295,26 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 }
 
 // installState is whether the container runs, in a few words, and since when.
-func (o *Orchestrator) installState(ctx context.Context, in store.ConnectorInstall) (bool, string, *time.Time) {
+func (o *Orchestrator) installState(ctx context.Context, in store.ConnectorInstall) (bool, string, *time.Time, int) {
 	if err := o.nodeUp(ctx, in.NodeID); err != nil {
-		return false, "Its node is offline.", nil
+		return false, "Its node is offline.", nil, 0
 	}
 	cs, err := o.connectorContainers(ctx, in.ID, in.NodeID)
 	if err != nil {
-		return false, "Its state is not known.", nil
+		return false, "Its state is not known.", nil, 0
 	}
 	if len(cs) == 0 {
-		return false, "Not running.", nil
+		return false, "Not running.", nil, 0
 	}
 	d, err := o.docker.Inspect(WithNode(ctx, in.NodeID), cs[0].ID)
 	if err != nil {
-		return false, "Its state is not known.", nil
+		return false, "Its state is not known.", nil, 0
 	}
 	if !d.Running {
-		return false, "Not running.", nil
+		return false, "Not running.", nil, 0
 	}
 	if t, err := time.Parse(time.RFC3339Nano, d.Started); err == nil {
-		return true, "Running.", &t
+		return true, "Running.", &t, d.RestartCount
 	}
-	return true, "Running.", nil
+	return true, "Running.", nil, d.RestartCount
 }

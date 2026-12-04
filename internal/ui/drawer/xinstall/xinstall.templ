@@ -35,6 +35,7 @@ type StatusView struct {
 	Sentence string
 	Node     string
 	Since    time.Time // the container's start; zero = not running
+	Restarts int       // restarts since it started
 	Problems []Problem
 }
 
@@ -102,6 +103,15 @@ templ LiveStatus(s StatusView) {
 				<span class="text-sm text-rw-faint">{ s.Sentence }</span>
 			} else {
 				<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
+				<div class="text-xs text-rw-faint mt-1.5">
+					if s.Restarts == 0 {
+						Not restarted since it started.
+					} else if s.Restarts == 1 {
+						Restarted once.
+					} else {
+						Restarted { strconv.Itoa(s.Restarts) } times.
+					}
+				</div>
 			}
 		</div>
 	</div>

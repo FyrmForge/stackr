@@ -120,7 +120,7 @@ func (o *Orchestrator) installWord(ctx context.Context, in store.ConnectorInstal
 	if rows, err := o.store.Settings.ListPrefix(ctx, "problem.xconn."+in.ID+"."); err == nil {
 		n = len(rows)
 	}
-	up, _, _ := o.installState(ctx, in)
+	up, _, _, _ := o.installState(ctx, in)
 	return wordOf(n, up, in.CreatedAt)
 }
 

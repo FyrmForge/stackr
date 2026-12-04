@@ -120,6 +120,7 @@ func (x xinst) status() xui.StatusView {
 	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName}
 	if x.v.Running && x.v.Since != nil {
 		s.Since = *x.v.Since
+		s.Restarts = x.v.Restarts
 	}
 	for _, p := range x.v.Problems {
 		s.Problems = append(s.Problems, xui.Problem{Message: p.Message, Since: p.Since})
