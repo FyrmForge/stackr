@@ -98,12 +98,12 @@ func (a *Account) explain(err error) error {
 	if !errors.As(err, &ae) {
 		return errs.Refusedf("Cloudflare did not answer. Try again in a minute.\n%v", err)
 	}
-	switch {
-	case ae.Status == 401:
+	switch ae.Status {
+	case 401:
 		return errs.Invalidf("token", "Cloudflare refused the API token: it is wrong, expired or turned off")
-	case ae.Status == 403:
+	case 403:
 		return errs.Invalidf("token", "The API token lacks the permission %s", ae.perm())
-	case ae.Status == 429:
+	case 429:
 		return errs.Refusedf("Cloudflare is busy. Try again in a minute.")
 	}
 	return errs.Refusedf("Cloudflare refused: %s", ae.Text)

@@ -54,12 +54,12 @@ func (f *fake) serve(t *testing.T) *httptest.Server {
 			out(401, nil, nil)
 			return
 		}
-		switch p := r.URL.Path; {
-		case p == "/user/tokens/verify":
+		switch p := r.URL.Path; p {
+		case "/user/tokens/verify":
 			out(200, map[string]any{"status": "active"}, nil)
-		case p == "/zones":
+		case "/zones":
 			page := 1
-			fmt.Sscan(r.URL.Query().Get("page"), &page)
+			_, _ = fmt.Sscan(r.URL.Query().Get("page"), &page)
 			var zs []map[string]any
 			for i := (page - 1) * 50; i < f.zones && i < page*50; i++ {
 				name := fmt.Sprintf("z%d.example", i)
@@ -76,14 +76,14 @@ func (f *fake) serve(t *testing.T) *httptest.Server {
 				}
 			}
 			out(200, zs, map[string]any{"page": page, "total_pages": (f.zones + 49) / 50})
-		case p == "/zones/id0/dns_records":
+		case "/zones/id0/dns_records":
 			out(200, f.records, map[string]any{"page": 1, "total_pages": 1})
-		case p == "/zones/id0/dns_records/batch":
+		case "/zones/id0/dns_records/batch":
 			var b map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&b)
 			f.batches = append(f.batches, b)
 			out(200, map[string]any{}, nil)
-		case p == "/zones/id0/settings/ssl":
+		case "/zones/id0/settings/ssl":
 			if f.ssl == "" {
 				out(403, nil, nil)
 				return
