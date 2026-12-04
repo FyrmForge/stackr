@@ -218,9 +218,7 @@ func TestConnectorAPIEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	in, err := r.o.extconn.Get(ctx, pathInstall)
 	must(t, err)
-	in.Subnet = "127.5.0.0/24" // a loopback block stands in for the bridge
-	_, err = r.o.extconn.Update(ctx, in)
-	must(t, err)
+	must(t, r.o.extconn.SetSubnet(ctx, in.ID, "127.5.0.0/24")) // a loopback block stands in for the bridge
 
 	ws := worker.New(worker.Config{StateDir: t.TempDir(), MeshURL: "https://controller.invalid",
 		MeshClient: &http.Client{Transport: meshRT{h: r.o.meshHandler(), peer: r.w1}}})
@@ -291,8 +289,7 @@ func TestControllerConnectorListeners(t *testing.T) {
 		t.Fatalf("an install with no network got a listener: %v", nets)
 	}
 	in.Subnet = "127.5.0.0/24"
-	_, err = o.extconn.Update(ctx, in)
-	must(t, err)
+	must(t, o.extconn.SetSubnet(ctx, in.ID, in.Subnet))
 	set := &worker.APISet{Find: o.connectorNets, Handler: o.connectorLocal, Listen: loopListen}
 	set.Sync(ctx)
 	addr, ok := set.Addr(in.ID)

@@ -128,8 +128,9 @@ func (l *Leaf) ListByNode(ctx context.Context, nodeID string) ([]store.Connector
 }
 
 // Update writes what a re-install or a limit change changes: image, digest,
-// manifest, label, port, limits, node and subnet. The id, level, name, token
-// and creation time stay as stored.
+// manifest, label, port, limits and node. The id, level, name, token,
+// subnet and creation time stay as stored: only SetSubnet writes the subnet,
+// so a copy read earlier never puts an old one back.
 func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
 	cur, err := l.installs.Get(ctx, in.ID)
 	if err != nil {
@@ -140,7 +141,6 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 		cur.Image = in.Image
 	}
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
-	cur.Subnet = in.Subnet
 	return cur, l.installs.Update(ctx, cur)
 }
 

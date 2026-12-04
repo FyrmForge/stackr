@@ -91,12 +91,24 @@ func TestListsAndUpdate(t *testing.T) {
 	if got, _ := l.ByToken(ctx, in.Token); got.Digest != "sha256:bb" {
 		t.Fatal("token lost on update")
 	}
-	up.Subnet = "10.208.3.0/24"
+	// Update never writes the subnet: a copy with one is ignored, and a copy
+	// read before SetSubnet does not put the old one back
+	up.Subnet = "10.208.9.0/24"
+	if _, err := l.Update(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := l.Get(ctx, in.ID); got.Subnet != "" {
+		t.Fatalf("Update wrote the subnet: %q", got.Subnet)
+	}
+	if err := l.SetSubnet(ctx, in.ID, "10.208.3.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	up.Subnet = ""
 	if _, err := l.Update(ctx, up); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := l.Get(ctx, in.ID); got.Subnet != "10.208.3.0/24" {
-		t.Fatalf("subnet not kept: %q", got.Subnet)
+		t.Fatalf("subnet overwritten by an old copy: %q", got.Subnet)
 	}
 }
 
