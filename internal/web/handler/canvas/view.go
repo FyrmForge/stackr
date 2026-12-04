@@ -23,6 +23,10 @@ func drawerPath(n service.GraphNode) string {
 		return "/-/connectors/" + n.Slug
 	case "vars":
 		return "/-/vars"
+	case "xinstall": // no slug = the viewer may see the card and not open it
+		if n.Slug != "" {
+			return "/-/xconnectors/" + n.Slug
+		}
 	}
 	return ""
 }
@@ -46,6 +50,9 @@ func mapView(gv service.GraphView, l level, sh service.GraphShow, focus string, 
 	}
 	v.Query = v.Show.Query()
 	for _, n := range gv.Nodes {
+		if n.Kind == "xinstall" && l.scope.Kind == service.CanvasOrg && !l.installs {
+			continue
+		}
 		u := ui.Node{
 			ID:     n.ID,
 			Kind:   n.Kind,
