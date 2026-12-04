@@ -833,7 +833,12 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 	if e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy) {
 		front := in.TrustedProxies
 		if in.HostRanges != nil {
-			front = append(slices.Clone(in.AdminProxies), in.HostRanges[d.Host]...)
+			front = slices.Clone(in.AdminProxies)
+			// The server lock is the admin's list: a connector's ranges join
+			// it only where the server does not lock.
+			if in.SitesThrough != ThroughProxy {
+				front = append(front, in.HostRanges[d.Host]...)
+			}
 		}
 		gs = append(gs, guard(d, "through", dedup(ExpandProxies(front, false)), "remote_ip"))
 	}
