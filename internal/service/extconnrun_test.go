@@ -514,6 +514,44 @@ func TestConnectorStrays(t *testing.T) {
 	}
 }
 
+// With no installs at all (a panel restart, the last install gone) a leftover
+// container is swept, a node that was offline then is swept when it is back,
+// and a node that has been swept is not asked again.
+func TestConnectorStraysWithNoInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	stray := func(id string) []docker.Container {
+		return []docker.Container{{ID: id, Name: "stackr-xconn-" + id, State: "running",
+			Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: id}}}
+	}
+	w.ctlFake.Containers, w.wFake.Containers = stray("ctlold"), stray("wold")
+	set := func(status string) {
+		n, err := w.st.Nodes.Get(ctx, "w1")
+		must(t, err)
+		n.Status = status
+		must(t, w.st.Nodes.Update(ctx, n))
+	}
+	set(node.StatusOffline)
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.ctlFake, "StopRemove(ctlold") {
+		t.Fatalf("a restart with no rows left a container: %v", callNames(w.ctlFake))
+	}
+	if sawCall(w.wFake, "StopRemove(wold") {
+		t.Fatal("an offline node was swept")
+	}
+	set(node.StatusOnline)
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.wFake, "StopRemove(wold") {
+		t.Fatalf("the node that came back was not swept: %v", callNames(w.wFake))
+	}
+	w.ctlFake.Containers = stray("later")
+	w.orch.reconcileConnectors(ctx)
+	if sawCall(w.ctlFake, "StopRemove(later") {
+		t.Fatal("a swept node was swept again with no installs")
+	}
+}
+
 // A node that hosts an install is not removed.
 func TestConnectorBlocksNodeRemoval(t *testing.T) {
 	t.Parallel()

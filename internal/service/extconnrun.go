@@ -66,6 +66,9 @@ type xconnRun struct {
 	mu  sync.Mutex     // one run of the loop at a time
 	bad map[string]int // install id -> failed health checks in a row
 	had bool           // the last run had installs: strays are looked for once more after the last goes
+	// swept is the nodes a whole sweep has reached since the last run that had
+	// installs; with no installs a node is swept until it is in here.
+	swept map[string]bool
 	// dial calls a container on the controller's node; nil = worker.CallConnector.
 	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	// node is a worker's connector client; nil = its extras client.
@@ -436,6 +439,9 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 		if n.Role == node.Worker && n.Status != node.StatusOnline {
 			return nil
 		}
+		if only == "" && len(rows) == 0 && o.xconn.swept[n.ID] {
+			return nil
+		}
 		sel := map[string]string{installspec.LabelRole: worker.ConnectorRole}
 		if only != "" {
 			sel[worker.LabelConnector] = only
@@ -445,6 +451,12 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 			return nil
 		}
 		defer o.removeStrayConnectorNets(ctx, n, only, nodeOf)
+		if only == "" {
+			if o.xconn.swept == nil {
+				o.xconn.swept = map[string]bool{}
+			}
+			o.xconn.swept[n.ID] = true
+		}
 		for _, c := range cs {
 			id := c.Labels[worker.LabelConnector]
 			if want, ok := nodeOf[id]; ok && want == n.ID {
@@ -523,8 +535,10 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 		return
 	}
 	if len(rows) > 0 || o.xconn.had {
-		o.removeStrayConnectors(ctx, "")
+		o.xconn.swept = nil
 	}
+	// with no installs a node is swept until a sweep has reached it, then not again
+	o.removeStrayConnectors(ctx, "")
 	o.xconn.had = len(rows) > 0
 	live := map[string]bool{}
 	for _, in := range rows {
