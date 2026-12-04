@@ -83,6 +83,11 @@ func (a fakeAccount) DomainFacts(_ context.Context, zone string) ([]connectors.F
 	return slices.Clone(a.d.facts[zone]), nil
 }
 
+// OfferNamed is OfferIngress for callers that cannot name the ingress type.
+func (d *DNS) OfferNamed(name, label, hint string, opts map[string]string) {
+	d.OfferIngress(connectors.Ingress{Name: name, Label: label, Hint: hint}, opts)
+}
+
 // SetOptions sets the options of a record at the provider, as someone
 // flipping a switch in its dashboard (nil clears them).
 func (d *DNS) SetOptions(zone, name, typ, data string, opts map[string]string) {

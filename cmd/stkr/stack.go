@@ -1188,13 +1188,15 @@ func (a *app) domains() *cobra.Command {
 		c.Flags().Bool("force-https", true, "redirect HTTP to HTTPS")
 		c.Flags().String("redirect-to", "", "redirect every request here")
 		c.Flags().String("through", "", "server, direct or proxy: whether visitors must come through the trusted proxies")
+		c.Flags().String("tile-ingress", "", "the ingress visitors come through: direct, or one the domain's connection offers (empty on set: the domain's default)")
 		c.Flags().StringArray("allow", nil, "who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more")
 		return map[string]string{
-			"path":        "path",
-			"port":        "port",
-			"https":       "https",
-			"force-https": "force_https",
-			"redirect-to": "redirect_to",
+			"path":         "path",
+			"port":         "port",
+			"https":        "https",
+			"force-https":  "force_https",
+			"redirect-to":  "redirect_to",
+			"tile-ingress": "tile_ingress",
 		}
 	}
 	add := leaf("add [host]", "domain.attach", "Route a host to the tile; --auto names one under the nearest domain resource, --domain one in a managed domain", upTo(1), nil)
@@ -1263,12 +1265,13 @@ func (a *app) domains() *cobra.Command {
 			return err
 		}
 		body := map[string]any{
-			"host":        cur["host"],
-			"path":        cur["path"],
-			"port":        cur["container_port"],
-			"https":       cur["https"],
-			"force_https": cur["force_https"],
-			"redirect_to": cur["redirect_to"],
+			"host":         cur["host"],
+			"path":         cur["path"],
+			"port":         cur["container_port"],
+			"https":        cur["https"],
+			"force_https":  cur["force_https"],
+			"redirect_to":  cur["redirect_to"],
+			"tile_ingress": cur["tile_ingress"],
 		}
 		if pj, _ := cur["proxy_json"].(string); pj != "" {
 			var x any
