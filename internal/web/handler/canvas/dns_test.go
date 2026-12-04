@@ -108,3 +108,13 @@ func TestOrgDNSConnectors(t *testing.T) {
 		t.Errorf("delete = %d, left %v", rec.Code, cs)
 	}
 }
+
+// A member may not set a domain's default tile ingress.
+func TestOrgDomainTileIngressRefusesMember(t *testing.T) {
+	s := webtest.New(t)
+	m := s.User(t, "member@acme.test", false)
+	s.Member(t, s.Org, m, "member")
+	if rec := s.As(t, s.Session(t, m), "POST", "/acme/-/drawer/dns/x/tile-ingress", url.Values{"domain": {"acme.dev"}, "ingress": {"proxy"}}); rec.Code != http.StatusForbidden {
+		t.Errorf("member = %d, want 403", rec.Code)
+	}
+}

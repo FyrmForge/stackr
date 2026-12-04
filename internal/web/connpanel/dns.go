@@ -30,6 +30,7 @@ func (p Panel) MountDNS(g *echo.Group, prefix string, gate echo.MiddlewareFunc) 
 	g.POST(prefix+"/:connector/records", p.openRecords, gate)
 	g.POST(prefix+"/:connector/record-add", p.addRecord, gate)
 	g.POST(prefix+"/:connector/record-rm", p.removeRecord, gate)
+	g.POST(prefix+"/:connector/tile-ingress", p.tileIngress, gate)
 	g.POST(prefix+"/:connector/unmanage", p.unmanage, gate)
 	g.POST(prefix+"/:connector/takeover", p.takeover, gate)
 }
@@ -252,6 +253,53 @@ func Records(rs service.CustomRecords, key, add, remove, target string) ui.Recor
 	return v
 }
 
+// POST <dns>/:connector/tile-ingress (domain, ingress): the domain's default
+// tile ingress ("direct" = none).
+func (p Panel) tileIngress(c *echo.Context) error {
+	in := c.FormValue("ingress")
+	if in == "direct" {
+		in = ""
+	}
+	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), in)
+	return p.answer(c, "Saved.", err)
+}
+
+// ingressOf is d's tile ingress as the list draws it; nil when its
+// connection offers none. A refused save leaves the editor open on what was
+// picked.
+func ingressOf(c *echo.Context, d service.DNSDomain, action string, refused bool) *ui.IngressView {
+	if len(d.Ingresses) == 0 {
+		return nil
+	}
+	v := &ui.IngressView{Action: action, Label: "Direct", Picked: d.TileIngress}
+	if refused && c.FormValue("domain") == d.Name {
+		v.Open = true
+		if in := c.FormValue("ingress"); in != "direct" {
+			v.Picked = in
+		}
+	}
+	for _, i := range d.Ingresses {
+		v.Choices = append(v.Choices, ui.IngressChoice{Name: i.Name, Label: i.Label, Hint: i.Hint})
+		if i.Name == d.TileIngress {
+			v.Label = i.Label
+		}
+	}
+	return v
+}
+
+// factsOf is d's facts; a link out only when it is https.
+func factsOf(d service.DNSDomain) []ui.FactRow {
+	var out []ui.FactRow
+	for _, f := range d.Facts {
+		r := ui.FactRow{Label: f.Label, Value: f.Value, Warning: f.Warning}
+		if u, err := url.Parse(f.LinkURL); err == nil && u.Scheme == "https" && u.Host != "" {
+			r.Link, r.LinkLabel = f.LinkURL, f.LinkLabel
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 func (p Panel) unmanage(c *echo.Context) error {
 	err := p.Orch.UnmanageDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"))
 	return p.done(c, "No longer managed.", err)
@@ -342,6 +390,8 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 		}
 		if d.State == service.DNSManaged {
 			r.Rescope, r.Records = base+"/rescope-preview", base+"/records"
+			r.Ingress = ingressOf(c, d, base+"/tile-ingress", actErr != nil && strings.HasSuffix(c.Request().URL.Path, "/tile-ingress"))
+			r.Facts = factsOf(d)
 			if recs != nil && recs.Key == d.Name {
 				r.Open = recs
 			}
