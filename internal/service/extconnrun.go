@@ -63,9 +63,12 @@ type connectorNode interface {
 
 // xconnRun is the state of the run loop.
 type xconnRun struct {
-	mu  sync.Mutex     // one run of the loop at a time
-	bad map[string]int // install id -> failed health checks in a row
-	had bool           // the last run had installs: strays are looked for once more after the last goes
+	mu    sync.Mutex               // one run of the loop at a time
+	busy  sync.Mutex               // guards inst
+	inst  map[string]chan struct{} // install ids being ensured or removed: one at a time per install
+	badMu sync.Mutex               // guards bad
+	bad   map[string]int           // install id -> failed health checks in a row
+	had   bool                     // the last run had installs: strays are looked for once more after the last goes
 	// swept is the nodes a whole sweep has reached since the last run that had
 	// installs; with no installs a node is swept until it is in here.
 	swept map[string]bool
@@ -73,6 +76,48 @@ type xconnRun struct {
 	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	// node is a worker's connector client; nil = its extras client.
 	node func(nodeID string) (connectorNode, error)
+}
+
+// lockInstall is the lock of one install's container work (ensure, remove),
+// so a long image pull on one install holds up no other. The wait ends with
+// ctx.
+func (x *xconnRun) lockInstall(ctx context.Context, id string) (func(), error) {
+	for {
+		x.busy.Lock()
+		ch, held := x.inst[id]
+		if !held {
+			if x.inst == nil {
+				x.inst = map[string]chan struct{}{}
+			}
+			ch = make(chan struct{})
+			x.inst[id] = ch
+			x.busy.Unlock()
+			return func() {
+				x.busy.Lock()
+				delete(x.inst, id)
+				x.busy.Unlock()
+				close(ch)
+			}, nil
+		}
+		x.busy.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// tryLockInstall is lockInstall without waiting: false when it is held.
+func (x *xconnRun) tryLockInstall(id string) (func(), bool) {
+	x.busy.Lock()
+	_, held := x.inst[id]
+	x.busy.Unlock()
+	if held {
+		return nil, false
+	}
+	un, err := x.lockInstall(context.Background(), id)
+	return un, err == nil
 }
 
 func connectorName(id string) string { return "stackr-xconn-" + id }
@@ -335,8 +380,11 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 // flow that just changed it (install, update, move, limits). It does not wait
 // for health: see ConnectorHealthy.
 func (o *Orchestrator) EnsureConnector(ctx context.Context, installID string) error {
-	o.xconn.mu.Lock()
-	defer o.xconn.mu.Unlock()
+	unlock, err := o.xconn.lockInstall(ctx, installID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	in, err := o.extconn.Get(ctx, installID)
 	if err != nil {
 		return err
@@ -487,6 +535,10 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 			if want, ok := nodeOf[id]; ok && want == n.ID {
 				continue
 			}
+			// the rows were read before the list: an install made since is not a stray
+			if row, gerr := o.extconn.Get(ctx, id); gerr == nil && row.NodeID == n.ID {
+				continue
+			}
 			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
 				slog.Warn("connectors: stray container not removed", "node", n.Name, "err", err)
 				continue
@@ -524,8 +576,11 @@ func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Nod
 // RemoveConnectorRuntime stops the install's container and drops its network
 // on its node, for the flow that removes the install. Nothing there is fine.
 func (o *Orchestrator) RemoveConnectorRuntime(ctx context.Context, installID, nodeID string) error {
-	o.xconn.mu.Lock()
-	defer o.xconn.mu.Unlock()
+	unlock, err := o.xconn.lockInstall(ctx, installID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	nctx := WithNode(ctx, nodeID)
 	cs, err := o.connectorContainers(ctx, installID, nodeID)
 	if err != nil {
@@ -568,8 +623,13 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 	live := map[string]bool{}
 	for _, in := range rows {
 		live[in.ID] = true
+		unlock, ok := o.xconn.tryLockInstall(in.ID)
+		if !ok { // a flow is working on it; the next tick looks again
+			continue
+		}
 		_, err := o.ensureConnector(ctx, in)
 		o.connectorWarn(ctx, in, err)
+		unlock()
 	}
 	o.sweep(ctx, "xconn.", func(rest string) bool {
 		id, kind, _ := strings.Cut(rest, ".")
@@ -616,18 +676,24 @@ func (o *Orchestrator) connectorWarn(ctx context.Context, in store.ConnectorInst
 		open(fmt.Sprintf("%s is not running.", in.Label))
 		return
 	}
-	if o.xconn.bad == nil {
-		o.xconn.bad = map[string]int{}
-	}
 	if started, err := time.Parse(time.RFC3339Nano, d.Started); err == nil && time.Since(started) < connectorGrace {
 		return
 	}
 	if err := o.ConnectorHealthy(ctx, in.ID); err != nil {
-		if o.xconn.bad[in.ID]++; o.xconn.bad[in.ID] >= connectorBadChecks {
+		o.xconn.badMu.Lock()
+		if o.xconn.bad == nil {
+			o.xconn.bad = map[string]int{}
+		}
+		o.xconn.bad[in.ID]++
+		failing := o.xconn.bad[in.ID] >= connectorBadChecks
+		o.xconn.badMu.Unlock()
+		if failing {
 			open(fmt.Sprintf("%s does not answer its health check.", in.Label))
 		}
 		return
 	}
+	o.xconn.badMu.Lock()
 	delete(o.xconn.bad, in.ID)
+	o.xconn.badMu.Unlock()
 	o.clearProblem(ctx, key)
 }

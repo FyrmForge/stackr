@@ -703,3 +703,57 @@ func TestConnectorNetMustBeTheInstalls(t *testing.T) {
 		t.Fatalf("a network on another block was used: %v", err)
 	}
 }
+
+// A slow image pull for one install does not hold up another install's
+// ensure or the loop, and a wait for the same install ends with its context.
+func TestConnectorEnsureIsPerInstall(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	a := w.install(t, "dns-one", w.ctl.ID)
+	b := w.install(t, "dns-two", "w1")
+	w.up(t, w.wFake, b)
+	w.ctlFake.Gone = []string{"localhost:5000/acme/ghcr.io/x/dns-one@sha256:aa"}
+	w.ctlFake.PullFor = 2 * time.Second
+	slow := make(chan error, 1)
+	go func() { slow <- w.orch.EnsureConnector(context.Background(), a.ID) }()
+	for !sawCall(w.ctlFake, "LocalDigest(") {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- w.orch.EnsureConnector(context.Background(), b.ID) }()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("the ensure of one install waited for the pull of another")
+	}
+	if len(w.wFake.Specs) != 1 {
+		t.Fatalf("worker specs %d", len(w.wFake.Specs))
+	}
+
+	// the loop still handles B while A pulls
+	rb, _ := w.orch.extconn.Get(context.Background(), b.ID)
+	rb.Digest = "sha256:bb"
+	_, err := w.orch.extconn.Update(context.Background(), rb)
+	must(t, err)
+	loop := make(chan struct{})
+	go func() { w.orch.reconcileConnectors(context.Background()); close(loop) }()
+	select {
+	case <-loop:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("the loop waited for the pull of an install")
+	}
+	if len(w.wFake.Specs) != 2 {
+		t.Fatalf("the loop did not handle B: worker specs %d", len(w.wFake.Specs))
+	}
+
+	// a second ensure of A waits, and gives up with its context
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := w.orch.EnsureConnector(ctx, a.ID); err == nil || time.Since(start) > time.Second {
+		t.Fatalf("a wait on a busy install: %v after %s", err, time.Since(start))
+	}
+	<-slow
+}
