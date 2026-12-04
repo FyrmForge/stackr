@@ -111,8 +111,12 @@ func ZoneOf(host string, zones []store.DNSDomain) (store.DNSDomain, bool) {
 // WithZone runs fn with zone's lock held: fn's provider is the raw one, so
 // a read and the write it decides stay one step. A provider may rewrite the
 // whole zone on every write; a writer between the two would be lost.
-func (l *Leaf) WithZone(_ context.Context, id string, p Provider, zone string, fn func(Provider) error) error {
-	defer l.lock(id, zone)()
+func (l *Leaf) WithZone(ctx context.Context, id string, p Provider, zone string, fn func(Provider) error) error {
+	unlock, err := l.lock(ctx, id, zone)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return fn(p)
 }
 
@@ -197,7 +201,9 @@ func fqdn(zone, name string) string {
 
 // Taken says whether host's name in zone has a record stackr did not make.
 func (l *Leaf) Taken(ctx context.Context, id string, a Provider, zone, host string) (bool, error) {
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return false, err
+	}
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
 	if err != nil {
@@ -231,7 +237,9 @@ func (l *Leaf) Taken(ctx context.Context, id string, a Provider, zone, host stri
 // wantsFn is called under the records lock: wants read before it could name
 // a scope a rescope has since narrowed, and write back what it handed back.
 func (l *Leaf) Reconcile(ctx context.Context, wantsFn func(context.Context) ([]Want, error), replace map[string]bool, acct Accounts) error {
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	wants, werr := wantsFn(ctx)
 	if wants == nil && werr != nil {
@@ -409,13 +417,14 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	var fixed []Want              // wants whose live options are right now
 	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
 	var liveOld []store.DNSRecord // moved rows whose old record is live
-	err = l.WithZone(ctx, d.ConnectorID, a, zone, func(pv Provider) error {
-		ctx := ctx // provider calls only: the table below keeps the whole budget
-		if slot > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, slot)
-			defer cancel()
-		}
+	pctx := ctx                   // the wait for the zone and the provider calls: the table below keeps the whole budget
+	if slot > 0 {
+		var cancel context.CancelFunc
+		pctx, cancel = context.WithTimeout(ctx, slot)
+		defer cancel()
+	}
+	err = l.WithZone(pctx, d.ConnectorID, a, zone, func(pv Provider) error {
+		ctx := pctx
 		live, noMX, err := readZone(ctx, pv, zone)
 		if err != nil {
 			return err
@@ -883,7 +892,9 @@ func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provide
 	if len(refs) == 0 {
 		return nil
 	}
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	d, err := l.byName(ctx, id, zone)
 	if err != nil {
@@ -931,7 +942,9 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 	if err != nil {
 		return store.DNSDomain{}, err
 	}
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return store.DNSDomain{}, err
+	}
 	defer l.recMu.Unlock()
 	d, err := l.byName(ctx, id, zone)
 	if err != nil {
@@ -1008,7 +1021,9 @@ func (l *Leaf) Records(ctx context.Context) ([]store.DNSRecord, error) { return 
 // Records at keep's names (relative, lower case: the panel's and nodes'
 // own) stay in the zone; only their rows go, so the names keep working.
 func (l *Leaf) Forget(ctx context.Context, id string, a Provider, zone string, keep map[string]bool) error {
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
 	if err != nil {

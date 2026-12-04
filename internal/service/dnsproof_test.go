@@ -581,13 +581,52 @@ func TestProofFailureCoolsDown(t *testing.T) {
 	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err == nil {
 		t.Fatal("no refusal")
 	}
-	calls := env.DNS.Calls
+	calls, zones := env.DNS.Calls, env.DNS.ZoneCalls
+	app, _, _ := env.DNS.Log()
 	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
 	if _, ok := errs.IsConflict(err); !ok || env.DNS.Calls != calls || proofEvents(t, env, "dns.proof_fail") != 1 {
 		t.Fatalf("second try = %v, calls %d to %d", err, calls, env.DNS.Calls)
 	}
+	if app2, _, _ := env.DNS.Log(); len(app2) != len(app) || env.DNS.ZoneCalls != zones {
+		t.Errorf("the connector was asked again: zone lists %d to %d, writes %d to %d", zones, env.DNS.ZoneCalls, len(app), len(app2))
+	}
 	time.Sleep(450 * time.Millisecond)
 	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); errors.Is(err, errs.ErrNotFound) || proofEvents(t, env, "dns.proof_fail") != 2 {
 		t.Errorf("after the wait = %v", err)
+	}
+}
+
+// A second manage of a domain whose first manage is still running is
+// refused at once, to the end of the first call and not only while it
+// proves: it never runs beside it, so it can never take back the first
+// call's row.
+func TestDoubleManageOfTheSameNewDomainIsRefusedUntilTheFirstEnds(t *testing.T) {
+	t.Parallel()
+	env, _, acme, id := proofRig(t)
+	ctx := context.Background()
+	held, release := make(chan struct{}), make(chan struct{})
+	env.DNS.AfterNextGet(func() {
+		close(held)
+		<-release
+	})
+	first := make(chan error, 1)
+	go func() {
+		_, err := env.Orch.ManageDNSDomainAdopting(ctx, &acme, id, "acme.dev", "", nil, []service.DNSRef{{Name: "www", Type: "A", Value: "192.0.2.9"}})
+		first <- err
+	}()
+	<-held // the proof passed and the row is made: the first call is in its last steps
+	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("second manage = %v, want the already running conflict", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Errorf("first manage = %v", err)
+	}
+	if got, _ := env.Orch.UsableDNSDomains(ctx, acme); len(got) != 1 {
+		t.Errorf("rows after both: %v", got)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil); err != nil {
+		t.Errorf("a manage after the first ended = %v", err)
 	}
 }

@@ -169,7 +169,11 @@ func (p Panel) manage(c *echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	if p.Orch.ProofNeeded(ctx, p.Org(c), c.Param("connector"), form.Get("domain")) {
-		ctx = applyCtx(c) // the check takes up to a minute, the request's clock is 30 seconds
+		// the check takes up to a minute, the request's clock is 30 seconds
+		rest, work, cancel := service.DetachedProof(ctx)
+		defer cancel()
+		c.SetRequest(c.Request().WithContext(rest))
+		ctx = work
 	}
 	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
 	return p.done(c, "Saved.", err)

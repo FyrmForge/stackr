@@ -380,7 +380,7 @@ type Orchestrator struct {
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
 	panelRecheck   atomic.Bool  // a panel-name recheck runs
 	panelGen       atomic.Int64 // bumped when the panel record rows change; a check that saw it move judges nothing
-	panelMu        sync.Mutex   // a panel record write (reconcileDNS) and a check's verdict never overlap
+	panelMu        dnscap.Gate  // a panel record write (reconcileDNS) and a check's verdict never overlap
 	panelCheckMu   sync.Mutex   // panel checks run one at a time
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
@@ -394,8 +394,9 @@ type Orchestrator struct {
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
 	probeRuns      sync.Map      // standby member id -> consecutive streaming (+) or not (-) probes
 	proof          proofSeams    // the check of a zone an org's connector serves (dnsproof.go)
-	proofFailed    sync.Map      // "<connection id> <zone>" -> when its proof last failed
-	proving        sync.Map      // "<connection id> <zone>" of a running proof; gone when it ends
+	proofFailed    sync.Map      // "<connection id> <zone>" and "<connection id>" -> when a proof last failed
+	managing       sync.Map      // "<connection id> <zone>" of a running manage; gone when it ends
+	proving        sync.Map      // "<connection id>" of a running proof; gone when it ends
 	repoLocks      sync.Map      // clone dir, "settings", "dns row <id>" (rowLock) -> *sync.Mutex; never freed
 	sharesWanted   atomic.Bool   // reconcileShares ran before the job runner existed (boot only)
 	alertMem       *alertState   // the alert tick's memory (alerts.go)

@@ -868,3 +868,13 @@ func TestNamesAreNormalisedOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+// A connector that spells a zone with capitals or a final dot is listed as
+// stackr stores and asks for it, so the zone it lists can be managed.
+func TestZonesAreNormalised(t *testing.T) {
+	k := adapter.NewKind("m", full, canned(200, `{"zones":[{"name":"Example.COM.","our_dns":true}]}`))
+	zs, err := k.New().(connectors.DNS).Zones(context.Background())
+	if err != nil || len(zs) != 1 || zs[0].Name != "example.com" || !zs[0].OurDNS {
+		t.Errorf("zones %v %v", zs, err)
+	}
+}

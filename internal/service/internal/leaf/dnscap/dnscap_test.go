@@ -2,6 +2,7 @@ package dnscap
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -133,10 +134,10 @@ func TestManageStates(t *testing.T) {
 	f := &fake{zones: []Zone{{Name: "away.com"}, {Name: "home.com", OurDNS: true}, {Name: "free.com", OurDNS: true}}}
 	l := leafWith(t, f)
 	ctx := context.Background()
-	if _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil); err == nil {
+	if _, _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil, nil); err == nil {
 		t.Error("a domain off the account was managed")
 	}
-	if _, ok := errs.IsConflict(func() error { _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil); return err }()); !ok {
+	if _, ok := errs.IsConflict(func() error { _, _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil, nil); return err }()); !ok {
 		t.Error("a DNS elsewhere domain: want a conflict")
 	}
 	ds, err := l.Domains(ctx, "c1", f)
@@ -227,4 +228,108 @@ func TestZoneLockIsPerConnection(t *testing.T) {
 		t.Error("another connection waited on the held zone")
 	}
 	close(h.release)
+}
+
+// A caller waiting for a zone's lock gives up with its context; a caller
+// with no deadline waits for the holder; the other zones are never held.
+func TestZoneLockWaitEndsWithTheContext(t *testing.T) {
+	l := New(nil, nil)
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ran := false
+	err := l.WithZone(ctx, "c1", &fake{}, "A.dev.", func(Provider) error { ran = true; return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || ran {
+		t.Fatalf("the waiter got %v, ran %v", err, ran)
+	}
+	if err := l.WithZone(context.Background(), "c1", &fake{}, "b.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another zone was held: %v", err)
+	}
+	if err := l.WithZone(context.Background(), "c2", &fake{}, "a.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another connection was held: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error { return nil })
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("a caller with no deadline did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-waited
+}
+
+// Manage says whether it made the row: only the first call of a domain did.
+func TestManageSaysWhetherItMadeTheRow(t *testing.T) {
+	f := &fake{zones: []Zone{{Name: "home.com", OurDNS: true}}}
+	st := storetest.Store(t)
+	ctx := context.Background()
+	if err := st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	for i, want := range []bool{true, false} {
+		if _, created, err := l.Manage(ctx, "c1", nil, f, "home.com", "", nil, nil); err != nil || created != want {
+			t.Errorf("call %d: created %v, err %v, want created %v", i+1, created, err, want)
+		}
+	}
+}
+
+// The check Manage is given runs under one lock with the insert of the
+// row: a second manage's check waits for the first's row, so two names that
+// nest cannot both pass it.
+func TestManageCheckAndInsertAreOneStep(t *testing.T) {
+	f := &fake{zones: []Zone{{Name: "example.com", OurDNS: true}, {Name: "team.example.com", OurDNS: true}}}
+	st := storetest.Store(t)
+	ctx := context.Background()
+	for _, id := range []string{"c1", "c2"} {
+		if err := st.Connectors.Create(ctx, store.Connector{ID: id, Kind: "x", Name: id, Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	inFirst, secondAsked := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := l.Manage(ctx, "c1", nil, f, "example.com", "", nil, func(context.Context) error {
+			close(inFirst)
+			<-secondAsked
+			time.Sleep(150 * time.Millisecond) // the second arrives meanwhile and must wait
+			return nil
+		})
+		first <- err
+	}()
+	<-inFirst
+	sawFirst := false
+	second := make(chan error, 1)
+	go func() {
+		close(secondAsked)
+		_, _, err := l.Manage(ctx, "c2", nil, f, "team.example.com", "", nil, func(ctx context.Context) error {
+			rows, err := l.All(ctx)
+			sawFirst = len(rows) == 1
+			return err
+		})
+		second <- err
+	}()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if !sawFirst {
+		t.Error("the second check ran before the first row was made")
+	}
 }

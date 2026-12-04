@@ -116,8 +116,10 @@ func Scope(zone, scope string) (string, error) {
 type Leaf struct {
 	rows  store.DNSDomainStore
 	recs  store.DNSRecordStore
-	locks sync.Map   // connection id and zone -> *sync.Mutex
-	recMu sync.Mutex // one reconcile at a time: the table and the zones agree
+	locks sync.Map // connection id and zone -> *Gate
+	// createMu is the lock of the last check and the insert of a new row
+	createMu sync.Mutex
+	recMu    Gate // one reconcile at a time: the table and the zones agree
 	// noMX is zone -> why it drops MX records, as the last reconcile read
 	// it. ponytail: memory only, empty after a restart until the boot
 	// push's records sync; a column on dns_domains if that gap matters.
@@ -143,11 +145,16 @@ func New(rows store.DNSDomainStore, recs store.DNSRecordStore) *Leaf {
 // holds only its own zones, never another connection's of the same name.
 func (l *Leaf) Locked(id string, p Provider) Provider { return locked{p, l, id} }
 
-func (l *Leaf) lock(id, zone string) func() {
-	m, _ := l.locks.LoadOrStore(id+" "+Normal(zone), &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+// lock is the lock of zone on connection id, given up with ctx: a caller
+// whose deadline passes never waits behind a slow provider call. A ctx
+// without a deadline waits as long as it takes.
+func (l *Leaf) lock(ctx context.Context, id, zone string) (func(), error) {
+	m, _ := l.locks.LoadOrStore(id+" "+Normal(zone), &Gate{})
+	g := m.(*Gate)
+	if err := g.LockCtx(ctx); err != nil {
+		return nil, err
+	}
+	return g.Unlock, nil
 }
 
 // locked is a Provider whose zone calls hold the zone's lock.
@@ -158,27 +165,47 @@ type locked struct {
 }
 
 func (p locked) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Get(ctx, zone)
 }
 
 func (p locked) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Append(ctx, zone, rs)
 }
 
 func (p locked) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Set(ctx, zone, rs)
 }
 
 func (p locked) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Delete(ctx, zone, rs)
 }
 
 func (p locked) TakeOver(ctx context.Context, zone string) error {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return p.Provider.TakeOver(ctx, zone)
 }
 
@@ -285,37 +312,46 @@ func (l *Leaf) ZoneServed(ctx context.Context, p Provider, name string) error {
 // org connector's is only ever its org's. The domain must be on the
 // account, served by the provider's DNS. scope is the name stackr manages
 // at and under ("" = the whole domain): a managed domain keeps its own, and
-// asking for another is refused (Rescope changes it).
-func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string) (Domain, error) {
+// asking for another is refused (Rescope changes it). check, when given, runs
+// last before the row is made, the two as one step: the rule that decides
+// whether the row may exist, read with every other new row in view.
+func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string, check func(context.Context) error) (d Domain, created bool, err error) {
 	if n, err := Host(name); err != nil || n != name {
-		return Domain{}, errs.Invalidf("domain", "That is not a plain domain name.")
+		return Domain{}, false, errs.Invalidf("domain", "That is not a plain domain name.")
 	}
 	if orgID != nil && len(orgIDs) > 0 {
-		return Domain{}, errs.Invalidf("org_ids", "An organization's connector serves that organization only")
+		return Domain{}, false, errs.Invalidf("org_ids", "An organization's connector serves that organization only")
 	}
-	scope, err := Scope(name, scope)
+	scope, err = Scope(name, scope)
 	if err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
 	}
-	d := Domain{Name: name, State: Managed, ShareAll: len(orgIDs) == 0, OrgIDs: orEmpty(orgIDs), Scope: scope}
+	d = Domain{Name: name, State: Managed, ShareAll: len(orgIDs) == 0, OrgIDs: orEmpty(orgIDs), Scope: scope}
 	if orgID != nil {
 		d.ShareAll = false
 	}
 	rows, err := l.rows.ListByConnector(ctx, id)
 	if err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
 	}
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == name }); i >= 0 {
 		r := rows[i]
 		if scope != "" && scope != r.Scope {
-			return Domain{}, errs.Conflictf("%s is already managed. Use Change scope to change what stackr manages.", name)
+			return Domain{}, false, errs.Conflictf("%s is already managed. Use Change scope to change what stackr manages.", name)
 		}
 		r.ShareAll, r.OrgIDs = d.ShareAll, store.StringList(orgIDs)
 		d.Scope, d.TileIngress, d.Facts = r.Scope, r.TileIngress, r.Facts
-		return d, l.rows.Update(ctx, r)
+		return d, false, l.rows.Update(ctx, r)
 	}
 	if err := l.ZoneServed(ctx, p, name); err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
+	}
+	if check != nil { // no provider call in it: it holds up every other new domain
+		l.createMu.Lock()
+		defer l.createMu.Unlock()
+		if err := check(ctx); err != nil {
+			return Domain{}, false, err
+		}
 	}
 	err = l.rows.Create(ctx, store.DNSDomain{
 		ID:          uuid.NewString(),
@@ -328,9 +364,9 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 		CreatedAt:   time.Now().UTC(),
 	})
 	if _, ok := errs.IsConflict(err); ok {
-		return Domain{}, errs.Conflictf("%s is managed through another connector", name)
+		return Domain{}, false, errs.Conflictf("%s is managed through another connector", name)
 	}
-	return d, err
+	return d, err == nil, err
 }
 
 // SetTileIngress sets the default ingress of managed domain name ("" =
