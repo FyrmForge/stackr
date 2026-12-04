@@ -87,6 +87,17 @@ type Flow struct {
 	// Server is the node the env runs on, as its published ports reach it;
 	// ok false (or nil) = no server card.
 	Server func(ctx context.Context, envID string) (Server, bool)
+	// Entries are the outside services the env's addresses come in through,
+	// one per connection; nil = none asked.
+	Entries func(ctx context.Context, envID string) []Entry
+}
+
+// Entry is an entry card: Name is the connection's kind label, Detail the
+// ingress it offers, Status a node word, Hosts the addresses that use it
+// (each tile with one gets Name as a chip).
+type Entry struct {
+	ID, Name, Detail, Status string
+	Hosts                    []string
 }
 
 // Server is the server card's facts. Addr is the address the ports open on
@@ -110,6 +121,7 @@ const (
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
 	KindServer    = "server" // the node a tile's published ports open on
+	KindEntry     = "entry"  // an outside service in front of the proxy
 )
 
 // Edge kinds (data-edge-kind).
@@ -120,7 +132,8 @@ const (
 	EdgeShared  = "shared"
 	EdgeStartup = "startup"
 	EdgeSource  = "source"
-	EdgePort    = "port" // server -> a tile with published ports
+	EdgePort    = "port"  // server -> a tile with published ports
+	EdgeEntry   = "entry" // entry card -> proxy, plain, not in the legend
 )
 
 // Card sizes and gaps in world pixels, v0's geometry (graph-ref §6).
@@ -134,6 +147,7 @@ const (
 	GapY  = 30
 
 	colSystemX = -280
+	colEntryX  = colSystemX - 280 // the entry cards, left of the system column
 	colGap     = 360
 	rowStart   = 80
 	rowGap     = CardH + 36 // a row pitch that clears a card and GapY, 140 at the old 104 height
@@ -171,6 +185,8 @@ type Node struct {
 	// are the server card's chip and the faint text after it.
 	Ports       []Port
 	Chip, Aside string
+	// Via is the entry a tile's address comes in through ("Cloudflare"); "" = none.
+	Via string
 
 	// Tile facts (session C's footers and chips).
 	Replicas       int
@@ -1257,6 +1273,7 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	}
 	if proxied {
 		v.Nodes = append(v.Nodes, proxyCard())
+		f.entries(ctx, v, envID, in.Status)
 	}
 	if len(egress) > 0 {
 		n := card(KindInternet, KindInternet, "Internet")
@@ -1386,6 +1403,29 @@ func (f *Flow) sliceTarget(ctx context.Context, s store.Tile) (store.Tile, bool,
 		return store.Tile{}, false, nil
 	}
 	return it, err == nil, err
+}
+
+// entries draws the entry cards, a plain line each to the proxy, and the
+// chip on each tile that has an address through one.
+func (f *Flow) entries(ctx context.Context, v *View, envID string, status bool) {
+	if f.Entries == nil {
+		return
+	}
+	for _, e := range f.Entries(ctx, envID) {
+		n := card(e.ID, KindEntry, e.Name)
+		n.Detail, n.System = e.Detail, true
+		if status {
+			n.Status = e.Status
+		}
+		v.Nodes = append(v.Nodes, n)
+		v.Edges = append(v.Edges, Edge{EdgeEntry, e.ID, KindProxy})
+		for i := range v.Nodes {
+			t := &v.Nodes[i]
+			if t.Via == "" && slices.ContainsFunc(t.Domains, func(h string) bool { return slices.Contains(e.Hosts, h) }) {
+				t.Via = e.Name
+			}
+		}
+	}
 }
 
 // proxyCard is the system card in front of whatever has a domain, the

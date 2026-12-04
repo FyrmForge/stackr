@@ -14,7 +14,7 @@ func TestDevSettings(t *testing.T) {
 	dir := t.TempDir()
 	var cfg service.Config
 	devSettings(slog.Default(), dir, &cfg) // no file: untouched
-	if cfg.ACMECA != "" || cfg.ACMECARoot != "" || cfg.NamecheapAPI != "" || cfg.GitHubURL != "" || cfg.GitHubCA != "" {
+	if cfg.ACMECA != "" || cfg.ACMECARoot != "" || len(cfg.KindOptions) != 0 {
 		t.Fatalf("missing file changed config: %+v", cfg)
 	}
 	if got := os.Getenv("SSL_CERT_DIR"); got != "" {
@@ -25,8 +25,8 @@ func TestDevSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	devSettings(slog.Default(), dir, &cfg)
-	if cfg.ACMECA != "https://ca/dir" || cfg.ACMECARoot != "/run/stackr-admin/root.pem" || cfg.NamecheapAPI != "http://nc/xml.response" ||
-		cfg.GitHubURL != "https://gh:8443" || cfg.GitHubCA != "/ca/gh.pem" {
+	if cfg.ACMECA != "https://ca/dir" || cfg.ACMECARoot != "/run/stackr-admin/root.pem" || cfg.KindOptions["namecheap"]["api"] != "http://nc/xml.response" ||
+		cfg.KindOptions["github"]["url"] != "https://gh:8443" || cfg.KindOptions["github"]["ca"] != "/ca/gh.pem" {
 		t.Errorf("got %+v", cfg)
 	}
 	if got := os.Getenv("SSL_CERT_DIR"); got != "/etc/ssl/certs:/x/ca" {

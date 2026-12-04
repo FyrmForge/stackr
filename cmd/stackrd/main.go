@@ -333,7 +333,7 @@ func run(log *slog.Logger, generate bool) error {
 		StaticBaseURL: envStaticBaseURL,
 		DevMode:       envDevMode,
 		EmailSender:   emailSender,
-		GitHubWeb:     cfg.GitHubURL,
+		GitHubWeb:     cfg.KindOptions["github"]["url"],
 		GitHubAvatars: cfg.GitHubAvatars,
 	})
 

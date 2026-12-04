@@ -52,3 +52,39 @@ func TestServerCardHiddenWithSystem(t *testing.T) {
 		t.Errorf("nodes %d edges %d, want the server card and its edge gone", len(v.Nodes), len(v.Edges))
 	}
 }
+
+// An entry card sits left of the system column, level with the proxy, and
+// every other card sits where it would without it.
+func TestEntryCardColumn(t *testing.T) {
+	nodes := func(extra ...Node) []Node {
+		return append([]Node{tileNode("a1"), tileNode("a2"), systemNode(KindProxy), systemNode(KindInternet), systemNode(KindServer)}, extra...)
+	}
+	edges := []Edge{
+		{Kind: EdgeIngress, From: KindProxy, To: "a1"},
+		{Kind: EdgePort, From: KindServer, To: "a2"},
+		{Kind: EdgeEgress, From: "a1", To: KindInternet},
+	}
+	before := envView(nodes(), edges...)
+	arrange(&before, nil)
+	with := envView(nodes(systemNode("e2"), systemNode("e1")), append(edges, Edge{Kind: EdgeEntry, From: "e1", To: KindProxy}, Edge{Kind: EdgeEntry, From: "e2", To: KindProxy})...)
+	for i := range with.Nodes {
+		if id := with.Nodes[i].ID; id == "e1" || id == "e2" {
+			with.Nodes[i].Kind = KindEntry
+		}
+	}
+	arrange(&with, nil)
+	b, w := nodesByID(before), nodesByID(with)
+	for id, n := range b {
+		if w[id].X != n.X || w[id].Y != n.Y {
+			t.Errorf("%s moved from %d,%d to %d,%d", id, n.X, n.Y, w[id].X, w[id].Y)
+		}
+	}
+	if w["e1"].X != colEntryX || w["e1"].Y != w[KindProxy].Y || w["e2"].X != colEntryX || w["e2"].Y <= w["e1"].Y {
+		t.Errorf("entries %+v %+v, proxy %+v", w["e1"], w["e2"], w[KindProxy])
+	}
+	wall(&with)
+	wall(&before)
+	if with.Divider != before.Divider {
+		t.Errorf("divider %d, was %d", with.Divider, before.Divider)
+	}
+}

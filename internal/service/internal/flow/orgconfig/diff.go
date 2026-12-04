@@ -64,10 +64,13 @@ type Live struct {
 	PRParams   map[string]params.Value            // the org's pr block
 	TierUsers  map[string][]string                // tier slug -> "stack/env" of the stack envs in it
 	Domains    []store.DomainResource             // every domain resource on the server
-	Routes     []store.Route                      // every external route: a domain resource may not sit on one
-	Connectors []store.Connector                  // the org's connected connectors
-	Shares     []store.Share                      // the org's network shares
-	ShareUsers map[string][]string                // share slug -> slugs of the tiles whose lines mount it
+	// Ingress is the managed DNS domain tied to each domain resource, by
+	// resource host. A resource with no entry is not managed.
+	Ingress    map[string]IngressLive
+	Routes     []store.Route       // every external route: a domain resource may not sit on one
+	Connectors []store.Connector   // the org's connected connectors
+	Shares     []store.Share       // the org's network shares
+	ShareUsers map[string][]string // share slug -> slugs of the tiles whose lines mount it
 
 	Placements planfile.PlacementFacts // the placements as this org sees them
 	// Current is the org's own pin, ingress and exits, by placement name.
@@ -481,6 +484,13 @@ func pathOf(path string) string {
 	return path
 }
 
+// IngressLive is the tile ingress default of a managed DNS domain. Have is ""
+// for direct. Check refuses a name the domain's connection does not offer.
+type IngressLive struct {
+	Have  string
+	Check func(name string) error
+}
+
 // domains creates or updates the org's domain resources (DECIDE 191); one
 // the file no longer names is left alone. Promote's planResources, at org
 // level.
@@ -502,6 +512,10 @@ func (p *Plan) domains(rs []Reservation, live Live) {
 		if i < 0 {
 			if route.Holds(live.Routes, row.Host) {
 				p.block("domains: %s is an external route", row.Host)
+				continue
+			}
+			if r.TileIngress != "" {
+				p.block("domains: %s is not managed by a DNS connector.", row.Host)
 				continue
 			}
 			p.add(Change{
@@ -533,7 +547,51 @@ func (p *Plan) domains(rs []Reservation, live Live) {
 				New:   row.ACMEEmail,
 			})
 		}
+		p.tileIngress(row.Host, r.TileIngress, live)
 	}
+}
+
+// tileIngress compares a domains: entry's tile_ingress with the default of
+// the managed DNS domain tied to the resource at host. Absent is direct.
+func (p *Plan) tileIngress(host, want string, live Live) {
+	want = normIngress(want)
+	l, ok := live.Ingress[host]
+	if !ok {
+		if want != "" {
+			p.block("domains: %s is not managed by a DNS connector.", host)
+		}
+		return
+	}
+	if want == l.Have {
+		return
+	}
+	if want != "" && l.Check != nil {
+		if err := l.Check(want); err != nil {
+			p.block("domains: %s: %v", host, err)
+			return
+		}
+	}
+	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(l.Have), New: orDirect(want)}
+	if want == "" && l.Have != "" {
+		c.Note = "the node's address becomes public"
+	}
+	p.add(c)
+}
+
+// normIngress folds a file's name to the stored form: direct is "".
+func normIngress(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "direct" {
+		return ""
+	}
+	return s
+}
+
+func orDirect(s string) string {
+	if s == "" {
+		return "direct"
+	}
+	return s
 }
 
 // canonSettings folds a stored settings blob to the form jsonOf writes.

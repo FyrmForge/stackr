@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 
 	"github.com/libdns/libdns"
@@ -22,6 +23,9 @@ import (
 const (
 	CapDNS = "dns"
 	CapGit = "git"
+	// CapTileIngress: the connection offers ways for visitors to reach a
+	// tile other than straight to the node (a proxy in front).
+	CapTileIngress = "tile_ingress"
 )
 
 // The panel routes the core owns. A provider reaches a connection on them.
@@ -165,6 +169,50 @@ type DNS interface {
 	TakeOver(ctx context.Context, zone string) error
 }
 
+// Ingress is one way visitors reach a tile through a connection: a proxy in
+// front of the node, say. MaxDepth is the labels below the zone the
+// provider's certificate covers, 0 = any.
+type Ingress struct {
+	Name, Label   string // "proxy", "Cloudflare proxy"
+	Hint          string // one line under the choice
+	NeedsPublicIP bool
+	MaxDepth      int
+}
+
+// TileIngress is a DNS connection that offers ingresses besides direct.
+type TileIngress interface {
+	Ingresses() []Ingress
+	// RecordOptions is what a record of the ingress carries, e.g. {"proxied": "true"}.
+	RecordOptions(ingress string) map[string]string
+	// Trusted is the address ranges the ingress's requests come from. The
+	// ranges are valid even with an error.
+	Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error)
+}
+
+// OptRecord is a record with the provider options stackr set on it. It is a
+// libdns.Record, so it travels through DNS unchanged.
+// The field is not embedded: a field named RR would hide the RR method.
+type OptRecord struct {
+	Rec     libdns.RR
+	Options map[string]string
+}
+
+// RR returns the record without the options.
+func (r OptRecord) RR() libdns.RR { return r.Rec }
+
+// Fact is one thing a connection reports about a domain. A Warning marks a
+// problem.
+type Fact struct {
+	Label, Value       string
+	Warning            string
+	LinkLabel, LinkURL string
+}
+
+// DomainFacts is a connection that reports facts about a domain it holds.
+type DomainFacts interface {
+	DomainFacts(ctx context.Context, zone string) ([]Fact, error)
+}
+
 // MailDNS is a DNS account with a zone-wide mail setting that can drop MX
 // records written through its API (Namecheap's Mail Settings). Without
 // it, a zone takes MX records.
@@ -256,6 +304,9 @@ func Caps(k Kind) []string {
 	}
 	if _, ok := c.(GitSource); ok {
 		out = append(out, CapGit)
+	}
+	if _, ok := c.(TileIngress); ok {
+		out = append(out, CapTileIngress)
 	}
 	return out
 }

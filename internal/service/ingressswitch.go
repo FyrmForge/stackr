@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -11,7 +12,11 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tileingress"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -235,6 +240,12 @@ type DNSHost struct {
 	Points    []string    `json:"points,omitempty"`
 	OK        bool        `json:"ok"`
 	Error     string      `json:"error,omitempty"`
+	// Via is set for a managed host whose picked tile ingress is not direct
+	// (the ingress's label): its public answers are the provider's edge, not
+	// the node, so they are shown but never compared. Here then says
+	// stackr's own record rows hold the wanted node addresses.
+	Via  string `json:"via,omitempty"`
+	Here bool   `json:"here,omitempty"`
 	// Note is set when the destination has no public IP: there is nothing to
 	// point at, the records stay as they are, and Records and New are empty.
 	Note string `json:"note,omitempty"`
@@ -351,6 +362,7 @@ func (o *Orchestrator) dnsHost(ctx context.Context, tileID, host, from, to strin
 				if c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID); err == nil {
 					h.Connector = c.Name
 				}
+				h.Via = o.ingressVia(ctx, z, tileID, host)
 			}
 		}
 	}
@@ -366,6 +378,9 @@ func (o *Orchestrator) CheckDNS(ctx context.Context, m DNSMove) DNSMove {
 			wg.Add(1)
 			go func(h *DNSHost) {
 				defer wg.Done()
+				if h.Via != "" {
+					h.Here = o.recordsHold(ctx, h.Host, h.Want)
+				}
 				*h = checkResolves(ctx, *h)
 			}(&l[i])
 		}
@@ -374,8 +389,54 @@ func (o *Orchestrator) CheckDNS(ctx context.Context, m DNSMove) DNSMove {
 	return m
 }
 
+// ingressVia is the label of the tile ingress host uses in managed domain z, ""
+// when it is direct.
+func (o *Orchestrator) ingressVia(ctx context.Context, z store.DNSDomain, tileID, host string) string {
+	all, err := o.domains.List(ctx)
+	if err != nil {
+		return ""
+	}
+	pk, err := o.pickHost(ctx, z, store.Domain{Host: host, TileID: tileID}, domain.HostIngresses(all)[host], ingressMemo{})
+	if err != nil || pk.Name == tileingress.Direct {
+		return ""
+	}
+	i := slices.IndexFunc(pk.offered(), func(i connectors.Ingress) bool { return i.Name == pk.Name })
+	if i < 0 {
+		return pk.Name
+	}
+	return cmp.Or(pk.offered()[i].Label, pk.Name)
+}
+
+// recordsHold says stackr's own address records for host are exactly want:
+// the last successful sync wrote them, which is all it can tell for a name a
+// provider answers for.
+func (o *Orchestrator) recordsHold(ctx context.Context, host string, want []string) bool {
+	zones, err := o.dns.All(ctx)
+	if err != nil || len(want) == 0 {
+		return false
+	}
+	z, ok := dnscap.ZoneOf(host, zones)
+	if !ok {
+		return false
+	}
+	rows, err := o.dns.Records(ctx)
+	if err != nil {
+		return false
+	}
+	name := dnscap.Name(host, z.Name)
+	var have []string
+	for _, r := range rows {
+		if r.Zone == z.Name && strings.EqualFold(r.Name, name) && (r.Type == "A" || r.Type == "AAAA") {
+			have = append(have, r.Value)
+		}
+	}
+	return len(have) > 0 && !slices.ContainsFunc(want, func(w string) bool { return !slices.Contains(have, w) }) &&
+		!slices.ContainsFunc(have, func(v string) bool { return !slices.Contains(want, v) })
+}
+
 // checkResolves is h with the live check filled in. A wildcard is looked up
-// through a probe name.
+// through a probe name. A host with Via is looked up for show only: its
+// answers are not comparable, so OK is what Here says.
 func checkResolves(ctx context.Context, h DNSHost) DNSHost {
 	name := h.Host
 	if rest, ok := strings.CutPrefix(name, "*."); ok {
@@ -384,11 +445,19 @@ func checkResolves(ctx context.Context, h DNSHost) DNSHost {
 	h.Points, h.OK, h.Error = nil, false, ""
 	ips, err := resolveHost(ctx, name)
 	if err != nil {
+		if h.Via != "" { // nothing to compare anyway
+			h.OK = h.Here
+			return h
+		}
 		h.Error = err.Error()
 		return h
 	}
 	slices.Sort(ips)
 	h.Points = ips
+	if h.Via != "" {
+		h.OK = h.Here
+		return h
+	}
 	h.OK = len(h.Want) > 0 && len(ips) > 0 && !slices.ContainsFunc(ips, func(ip string) bool { return !slices.Contains(h.Want, ip) })
 	return h
 }

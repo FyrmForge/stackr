@@ -254,3 +254,13 @@ func TestVolFacts(t *testing.T) {
 		t.Errorf("volume card: %s", html)
 	}
 }
+
+// An entry card is a dashed system card with its name, the ingress and a status dot.
+func TestEntryCard(t *testing.T) {
+	out := render(t, Card(CardView{ID: "entry:c1", Kind: "entry", Name: "Cloudflare", Detail: "proxy", Footer: FooterView{Kind: "entry", Status: "running"}}))
+	for _, want := range []string{"card-system", "border-dashed", ">Cloudflare<", ">proxy<", "Online"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("entry card lacks %q", want)
+		}
+	}
+}

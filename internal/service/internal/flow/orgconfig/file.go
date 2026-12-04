@@ -286,6 +286,9 @@ type Reservation struct {
 	Host                string `yaml:"host"`
 	ACMEEmail           string `yaml:"acme_email,omitempty"`
 	IncludeEnvOnDefault bool   `yaml:"include_env_on_default"`
+	// TileIngress is the default of the managed DNS domain tied to the
+	// resource: direct or a name its connection offers. Absent clears it.
+	TileIngress string `yaml:"tile_ingress,omitempty"`
 }
 
 // Share is one network share (leaf/volume). User and Password are plain text

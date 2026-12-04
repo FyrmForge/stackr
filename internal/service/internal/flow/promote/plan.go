@@ -219,6 +219,8 @@ type work struct {
 	deletes     []store.Tile
 	domains     map[string]domainWork          // by tile slug
 	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	hostIngress map[string]string              // the tile_ingress the file names per host, as planned so far
+	fileIngress map[string]string              // the same over the whole file, read before any tile is planned
 	hosts       []string                       // the file's literal hostnames, for the records checks
 	instances   map[string]instanceWork        // operated tiles whose allow or env_pairs moved, by slug
 	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
@@ -541,6 +543,9 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 		}
 		return out
 	}
+	if err := f.readFileIngress(ctx, w, re.Tiles); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(re.Tiles)) {
 		tc := re.Tiles[name]
 		if tc.Type == tile.Operated && !deploy.KnownEngine(tc.Engine) {
@@ -741,6 +746,10 @@ func (f *Flow) planResources(ctx context.Context, p *Plan, w *work, r *Resolved)
 			p.block("domains: %s: %v", x.Host, err)
 			continue
 		}
+		if x.TileIngress != "" {
+			p.block("domains: %s is not managed by a DNS connector.", row.Host)
+			continue
+		}
 		i := slices.IndexFunc(all, func(h store.DomainResource) bool { return h.Host == row.Host })
 		if i < 0 {
 			if f.RouteHeld != nil {
@@ -838,6 +847,36 @@ func orgSlug(w *work) string {
 	return w.orgs[i].Slug
 }
 
+// readFileIngress notes the tile_ingress each host of the file names on any
+// of its entries, so an entry of that host naming none takes it whatever the
+// order. Problems are the planning pass's to report.
+func (f *Flow) readFileIngress(ctx context.Context, w *work, tiles map[string]TileConf) error {
+	rr, err := f.resolver(ctx, w)
+	if err != nil {
+		return err
+	}
+	w.fileIngress = map[string]string{}
+	scratch := &Plan{}
+	for _, name := range slices.Sorted(maps.Keys(tiles)) {
+		tc := tiles[name]
+		if tc.Type == tile.Operated || tc.Type == tile.Slice {
+			continue
+		}
+		for _, dc := range tc.Domains {
+			v := strings.ToLower(strings.TrimSpace(dc.TileIngress))
+			if v == "" {
+				continue
+			}
+			if host, _, ok := claimHost(scratch, w, rr, name, dc); ok {
+				if h := strings.ToLower(host); w.fileIngress[h] == "" {
+					w.fileIngress[h] = v
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // planDomains: the file's domains vs the tile's rows, by host+path.
 func (f *Flow) planDomains(
 	ctx context.Context,
@@ -876,6 +915,9 @@ func (f *Flow) planDomains(
 		sp := specOf(dc, host, tc.Port)
 		sp.Auto = dc.Auto
 		sp.ResourceID = resID
+		if sp.TileIngress == "" {
+			sp.TileIngress = w.fileIngress[strings.ToLower(host)]
+		}
 		warnGate(p, rr, name, host, sp.Extras.BasicAuth)
 		if err := domain.CheckGuard(sp.Extras, false); err != nil {
 			p.block("tile %s: %s: %v", name, host, err)
@@ -892,6 +934,27 @@ func (f *Flow) planDomains(
 			}
 		}
 		row, ok := findDomain(have, key)
+		if sp.TileIngress != "" {
+			if w.hostIngress == nil {
+				w.hostIngress = map[string]string{}
+			}
+			h := strings.ToLower(host)
+			if prev := w.hostIngress[h]; prev != "" && prev != sp.TileIngress {
+				p.block("tile %s: %s names tile_ingress %s and %s on its rows; one host has one", name, host, prev, sp.TileIngress)
+			}
+			w.hostIngress[h] = sp.TileIngress
+		}
+		if sp.TileIngress != "" && f.CheckTileIngress != nil {
+			err := f.CheckTileIngress(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
 			return err
@@ -2164,12 +2227,13 @@ func toRow(name string, tc TileConf, st store.Stack, e store.Environment) store.
 
 func specOf(dc DomainConf, host string, port int) domain.Spec {
 	sp := domain.Spec{
-		Host:       host,
-		Path:       dc.Path,
-		Port:       or(dc.Port, port),
-		HTTPS:      dc.HTTPS,
-		ForceHTTPS: dc.ForceHTTPS,
-		RedirectTo: dc.RedirectTo,
+		Host:        host,
+		Path:        dc.Path,
+		Port:        or(dc.Port, port),
+		HTTPS:       dc.HTTPS,
+		ForceHTTPS:  dc.ForceHTTPS,
+		RedirectTo:  dc.RedirectTo,
+		TileIngress: strings.ToLower(strings.TrimSpace(dc.TileIngress)),
 	}
 	if x := dc.Proxy; x != nil {
 		sp.Extras = domain.Extras{
@@ -2204,6 +2268,7 @@ func sigOf(s domain.Spec) string {
 		domain.On(s.ForceHTTPS),
 		strings.ToLower(s.RedirectTo),
 		string(x),
+		s.TileIngress,
 		s.Auto,
 		deref(s.ResourceID),
 		sigRecords(s.Records),
@@ -2212,7 +2277,7 @@ func sigOf(s domain.Spec) string {
 }
 
 func sigRow(d store.Domain) string {
-	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
+	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.TileIngress, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
 }
 
 // sigRecords is records in one comparable form: ids aside, order aside.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -137,6 +138,8 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		err       error
 	}
 	tiles := map[string]tileFacts{}
+	hi := domain.HostIngresses(ds)
+	memo := ingressMemo{}
 	var out []dnscap.Want
 	var bad []error
 	noIP := map[string]*NoPublicIP{}
@@ -188,7 +191,11 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
-		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID}
+		pk, err := o.pickHost(ctx, z, d, hi[d.Host], memo)
+		if err != nil {
+			return nil, err
+		}
+		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID, Options: pk.options()}
 		out = append(out, addrWants(w, v4, v6)...)
 	}
 	names, err := o.nameWants(ctx, zones)

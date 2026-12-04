@@ -82,6 +82,16 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 			live.DomainHosts[*d.ResourceID]++
 		}
 	}
+	ing, err := o.resourceIngress(ctx, live.Domains)
+	if err != nil {
+		return live, err
+	}
+	for h, v := range ing {
+		if live.Ingress == nil {
+			live.Ingress = map[string]serverconfig.IngressLive{}
+		}
+		live.Ingress[h] = serverconfig.IngressLive(v)
+	}
 	if live.Taken, err = o.domainHosts(ctx); err != nil {
 		return live, err
 	}
@@ -689,8 +699,10 @@ func (w *serverWalk) updateDomain(host string) error {
 	if err != nil || !ok {
 		return cmp.Or(err, fmt.Errorf("no instance domain %s", fd.Host))
 	}
-	_, err = w.o.UpdateDomainResource(w.ctx, r.ID, fd.IncludeEnvOnDefault, fd.ACMEEmail)
-	return err
+	if _, err = w.o.UpdateDomainResource(w.ctx, r.ID, fd.IncludeEnvOnDefault, fd.ACMEEmail); err != nil {
+		return err
+	}
+	return w.o.setResourceTileIngress(w.ctx, r.ID, fd.TileIngress)
 }
 
 func (w *serverWalk) routes() error {

@@ -216,6 +216,8 @@ type Domain struct {
 	CreatedAt     time.Time `db:"created_at" json:"created_at"`
 	// Records is the custom DNS records declared on the host.
 	Records CustomRecords `db:"records" json:"records"`
+	// TileIngress is the ingress this address names; "" = its domain's default.
+	TileIngress string `db:"tile_ingress" json:"tile_ingress"`
 }
 
 type DomainStore interface {

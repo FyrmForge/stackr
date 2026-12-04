@@ -186,6 +186,26 @@ func (st *accessStage) draw(rows []ui.DomainRow) {
 	}
 }
 
+func ingressView(t service.TileIngressView) *ui.TileIngressView {
+	v := &ui.TileIngressView{Picked: t.Picked, Label: t.Label, Why: t.Why}
+	for _, ch := range t.Choices {
+		v.Choices = append(v.Choices, ui.IngressChoice{Name: ch.Name, Label: ch.Label, Hint: ch.Hint})
+	}
+	return v
+}
+
+// draw opens the refused editor of its row with the reason.
+func (st *ingressStage) draw(rows []ui.DomainRow) {
+	if st == nil {
+		return
+	}
+	for i := range rows {
+		if rows[i].ID == st.id && rows[i].Ingress != nil {
+			rows[i].Ingress.Error, rows[i].Ingress.Open = st.err, true
+		}
+	}
+}
+
 // envView is the tile's env as rows and as the editor's lines.
 func envView(blob string) ui.EnvView {
 	m := envMap(blob)

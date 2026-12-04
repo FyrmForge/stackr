@@ -188,13 +188,15 @@ table dns_domains
   col resource_id TEXT notnull=0 default=- pk=0
   col scope TEXT notnull=1 default='' pk=0
   col records TEXT notnull=1 default='[]' pk=0
+  col tile_ingress TEXT notnull=1 default='' pk=0
+  col facts TEXT notnull=1 default='[]' pk=0
   fk connector_id -> connectors(id) on_update=NO ACTION on_delete=CASCADE
   fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
   fk resource_id -> domain_resources(id) on_update=NO ACTION on_delete=SET NULL
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (name)
   index dns_domains_connector unique=0 origin=c partial=0 (connector_id)
-  sql CREATE TABLE dns_domains ( id TEXT PRIMARY KEY, connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, name TEXT NOT NULL UNIQUE, share_all INTEGER NOT NULL, org_ids TEXT NOT NULL, created_at DATETIME NOT NULL , resource_id TEXT REFERENCES domain_resources (id) ON DELETE SET NULL, scope TEXT NOT NULL DEFAULT '', records TEXT NOT NULL DEFAULT '[]')
+  sql CREATE TABLE dns_domains ( id TEXT PRIMARY KEY, connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, name TEXT NOT NULL UNIQUE, share_all INTEGER NOT NULL, org_ids TEXT NOT NULL, created_at DATETIME NOT NULL , resource_id TEXT REFERENCES domain_resources (id) ON DELETE SET NULL, scope TEXT NOT NULL DEFAULT '', records TEXT NOT NULL DEFAULT '[]', tile_ingress TEXT NOT NULL DEFAULT '', facts TEXT NOT NULL DEFAULT '[]')
 table dns_records
   col id TEXT notnull=0 default=- pk=1
   col dns_domain_id TEXT notnull=0 default=- pk=0
@@ -209,12 +211,13 @@ table dns_records
   col kind TEXT notnull=1 default='app' pk=0
   col put_back_at DATETIME notnull=0 default=- pk=0
   col handed_back_at DATETIME notnull=0 default=- pk=0
+  col options TEXT notnull=1 default='' pk=0
   fk dns_domain_id -> dns_domains(id) on_update=NO ACTION on_delete=SET NULL
   fk domain_id -> domains(id) on_update=NO ACTION on_delete=SET NULL
   index (auto) unique=1 origin=pk partial=0 (id)
   index dns_records_addr unique=1 origin=c partial=1 (zone,name,type) where kind != 'custom' AND handed_back_at IS NULL
   index dns_records_custom unique=1 origin=c partial=1 (zone,name,type,value) where kind = 'custom' AND handed_back_at IS NULL
-  sql CREATE TABLE "dns_records" ( id TEXT PRIMARY KEY, dns_domain_id TEXT REFERENCES dns_domains (id) ON DELETE SET NULL, zone TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL, ttl INTEGER NOT NULL, domain_id TEXT REFERENCES domains (id) ON DELETE SET NULL, created_at DATETIME NOT NULL, adopted INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'app', put_back_at DATETIME, handed_back_at DATETIME )
+  sql CREATE TABLE "dns_records" ( id TEXT PRIMARY KEY, dns_domain_id TEXT REFERENCES dns_domains (id) ON DELETE SET NULL, zone TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL, ttl INTEGER NOT NULL, domain_id TEXT REFERENCES domains (id) ON DELETE SET NULL, created_at DATETIME NOT NULL, adopted INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'app', put_back_at DATETIME, handed_back_at DATETIME , options TEXT NOT NULL DEFAULT '')
 table domain_resources
   col id TEXT notnull=0 default=- pk=1
   col level TEXT notnull=1 default=- pk=0
@@ -246,11 +249,12 @@ table domains
   col raw_caddy TEXT notnull=1 default=- pk=0
   col created_at DATETIME notnull=1 default=- pk=0
   col records TEXT notnull=1 default='[]' pk=0
+  col tile_ingress TEXT notnull=1 default='' pk=0
   fk resource_id -> domain_resources(id) on_update=NO ACTION on_delete=NO ACTION
   fk tile_id -> tiles(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index idx_domains_host_path unique=1 origin=c partial=0 (host,path)
-  sql CREATE TABLE domains ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, host TEXT NOT NULL, path TEXT NOT NULL, container_port INTEGER NOT NULL, https INTEGER NOT NULL, force_https INTEGER NOT NULL, redirect_to TEXT NOT NULL, auto INTEGER NOT NULL, -- the resource that named an auto or apex host; NULL for a literal. -- A resource that names one cannot be deleted. NO ACTION, not RESTRICT: -- RESTRICT fires mid-cascade, so an org or stack delete would fail on -- its own resource before the cascade reached the tile's domains. resource_id TEXT REFERENCES domain_resources (id), position INTEGER NOT NULL, proxy_json TEXT NOT NULL, raw_caddy TEXT NOT NULL, -- admin-only created_at DATETIME NOT NULL , records TEXT NOT NULL DEFAULT '[]')
+  sql CREATE TABLE domains ( id TEXT PRIMARY KEY, tile_id TEXT NOT NULL REFERENCES tiles (id) ON DELETE CASCADE, host TEXT NOT NULL, path TEXT NOT NULL, container_port INTEGER NOT NULL, https INTEGER NOT NULL, force_https INTEGER NOT NULL, redirect_to TEXT NOT NULL, auto INTEGER NOT NULL, -- the resource that named an auto or apex host; NULL for a literal. -- A resource that names one cannot be deleted. NO ACTION, not RESTRICT: -- RESTRICT fires mid-cascade, so an org or stack delete would fail on -- its own resource before the cascade reached the tile's domains. resource_id TEXT REFERENCES domain_resources (id), position INTEGER NOT NULL, proxy_json TEXT NOT NULL, raw_caddy TEXT NOT NULL, -- admin-only created_at DATETIME NOT NULL , records TEXT NOT NULL DEFAULT '[]', tile_ingress TEXT NOT NULL DEFAULT '')
 table env_moves
   col id TEXT notnull=0 default=- pk=1
   col env_id TEXT notnull=1 default=- pk=0

@@ -114,10 +114,11 @@ type Config struct {
 	TrustedProxies string // CIDRs Caddy trusts X-Forwarded-For from
 
 	// From <DataDir>/dev.env, all "" in production: a private ACME CA's
-	// directory URL, its root PEM as a path inside the proxy container, and
-	// a Namecheap API URL replacing the real one, and a fake GitHub's URL
-	// with the PEM file (a path in the panel container) that signs it.
-	ACMECA, ACMECARoot, NamecheapAPI, GitHubURL, GitHubCA string
+	// directory URL and its root PEM as a path inside the proxy container.
+	ACMECA, ACMECARoot string
+	// KindOptions are per connector kind dev endpoints, by kind name then
+	// option name.
+	KindOptions map[string]map[string]string
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
 
@@ -337,6 +338,9 @@ type Orchestrator struct {
 
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
 	gitEnv          []string              // WithGit: clone env that replaces the connector's
+	trustedSeen     atomic.Value          // the trusted list the proxy config was last built with
+	inUseErr        func() error          // tests only: makes ingressesInUse fail
+	buildErr        func() error          // tests only: makes proxyConfigs fail late
 	proxyStarted    atomic.Value          // the proxy container's last seen start time
 	upgradeChecking atomic.Bool           // an update check runs (autoUpgradeCheck)
 	upgradeCheckMu  sync.Mutex            // CheckUpgrade runs one at a time
@@ -431,7 +435,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	// Before the data dir, the DB and any goroutine: a bad GitHub URL or CA
 	// then leaves nothing to close.
-	builtin, err := all.Kinds(cfg.NamecheapAPI, cfg.GitHubURL, cfg.GitHubCA)
+	builtin, err := all.Kinds(cfg.KindOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -684,6 +688,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return domain.New(st.Domains, d, ProxyContainer).WithSubnets(nodes).WithController(orch.controllerID).
 			WithOrgNames(func(ctx context.Context, id string) ([]string, error) {
 				return orch.deploy.OrgReplicaNames(ctx, id), nil
+			}).
+			WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+				t, err := orch.tiles.Get(ctx, tileID)
+				if err != nil {
+					return "", err
+				}
+				return orch.tileOrg(ctx, t)
 			})
 	})
 	orch.domainres = build("leaf/domainres", func() *domainres.Leaf { return domainres.New(st.DomainResources) })
@@ -860,6 +871,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			StandbyPlan:     orch.standbyPlan,
 			SetStandbys:     orch.setStandbys,
 			StandbyNames:    orch.standbyExport,
+
+			CheckTileIngress: orch.CheckTileIngress,
 		}
 	})
 	orch.backup = build("flow/backup", func() *fbackup.Flow {
@@ -974,8 +987,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				f, ok := orch.PushFailure(ctx, stackID)
 				return f.JobID, f.Error, ok
 			},
-			Stop:   orch.RolloutStop,
-			Server: orch.canvasServer,
+			Stop:    orch.RolloutStop,
+			Server:  orch.canvasServer,
+			Entries: orch.canvasEntries,
 			Building: func(ctx context.Context, stackID string) (string, string, time.Time, bool, bool) {
 				b, ok := orch.Building(ctx, stackID)
 				return b.JobID, b.Sha, b.Started, b.Queued, ok
