@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +29,9 @@ const (
 	MaxValue   = 1 << 20  // bytes in one value
 	MaxInstall = 10 << 20 // bytes in one install's box
 	MaxKey     = 256      // characters in a key
+	// MaxKeys keeps the key list answer (at worst 6 bytes of JSON a character)
+	// under the worker forward's answer cap.
+	MaxKeys = 5000
 )
 
 type Leaf struct {
@@ -200,14 +204,14 @@ func (l *Leaf) KVPut(ctx context.Context, id, key string, value []byte) error {
 	if len(value) > MaxValue {
 		return errs.TooLarge{Msg: "A value is at most 1 MB."}
 	}
-	used, err := l.kv.Used(ctx, id, key)
-	if err != nil {
-		return err
+	err := l.kv.PutWithin(ctx, id, key, value, MaxInstall, MaxKeys)
+	switch {
+	case errors.Is(err, store.ErrBoxFull):
+		return errs.TooLarge{Msg: "The storage box is full (10 MB, keys count too)."}
+	case errors.Is(err, store.ErrTooManyKeys):
+		return errs.TooLarge{Msg: "The storage box has too many keys (5000)."}
 	}
-	if used+len(value) > MaxInstall {
-		return errs.TooLarge{Msg: "The storage box is full (10 MB)."}
-	}
-	return l.kv.Put(ctx, id, key, value)
+	return err
 }
 
 func (l *Leaf) KVDelete(ctx context.Context, id, key string) error {
