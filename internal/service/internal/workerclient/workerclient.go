@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -150,4 +151,46 @@ func (c *Client) Replay(ctx context.Context) error {
 // the response body.
 func (c *Client) Caddy(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	return c.do(ctx, method, "/v1/caddy"+path, "application/json", body)
+}
+
+// ErrConnectorRoute is a worker without the connector route: its answer
+// lacks worker.ConnectorHeader.
+var ErrConnectorRoute = errors.New("worker has no connector route")
+
+// Connector sends one request to an installed connector through the node
+// that hosts it and returns its status and answer (at most
+// worker.ConnectorMaxBody bytes). A worker that does not know the route is
+// ErrConnectorRoute.
+func (c *Client) Connector(ctx context.Context, installID, method, path string, body []byte) (int, []byte, error) {
+	if !worker.ValidInstallID(installID) || !worker.ValidConnectorPath(path) {
+		return 0, nil, errors.New("connector path is not allowed")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+c.addr+worker.ConnectorRoute+installID+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// A redirect is never followed: a 307 keeps the method and body, and
+	// would carry them to a route that is not this one.
+	hc := *c.hc
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if c.Seen != nil && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		c.Seen(resp.TLS.PeerCertificates[0])
+	}
+	if resp.Header.Get(worker.ConnectorHeader) == "" {
+		return 0, nil, ErrConnectorRoute
+	}
+	out, err := io.ReadAll(io.LimitReader(resp.Body, worker.ConnectorMaxBody+1))
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(out) > worker.ConnectorMaxBody {
+		return 0, nil, worker.ErrConnectorAnswerTooLarge
+	}
+	return resp.StatusCode, out, nil
 }

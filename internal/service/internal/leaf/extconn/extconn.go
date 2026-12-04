@@ -103,7 +103,7 @@ func (l *Leaf) ListByNode(ctx context.Context, nodeID string) ([]store.Connector
 }
 
 // Update writes what a re-install or a limit change changes: digest,
-// manifest, label, port, limits and node. The id, level, name, image, token
+// manifest, label, port, limits, node and subnet. The id, level, name, image, token
 // and creation time stay as stored.
 func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
 	cur, err := l.installs.Get(ctx, in.ID)
@@ -112,6 +112,7 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	}
 	cur.Label, cur.Digest, cur.Manifest = in.Label, in.Digest, in.Manifest
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
+	cur.Subnet = in.Subnet
 	return cur, l.installs.Update(ctx, cur)
 }
 

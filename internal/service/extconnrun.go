@@ -1,0 +1,593 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/workerclient"
+	"github.com/FyrmForge/stackr/internal/worker"
+)
+
+// Running an installed connector: one container per install on the node the
+// install names, on a network of its own from the cluster pool. The loop
+// makes the container match the install row, and warns when it does not stay
+// up. The container is not a tile: no stackr.tile label, no mount, no
+// published port, no capability, one network that nothing else joins.
+
+// ErrConnectorNodeOld is a worker that has no connector route yet.
+var ErrConnectorNodeOld = errs.Conflict{Msg: "This node needs a newer stackr to run connectors."}
+
+const (
+	// connectorPids caps processes and threads in a connector container.
+	connectorPids = 256
+	// connectorGrace is how long a new container is left alone before a
+	// failed health check counts.
+	connectorGrace = 20 * time.Second
+	// connectorBadChecks failed checks in a row open the warning.
+	connectorBadChecks = 2
+	// connectorDefaultCall is the deadline of a call whose context has none.
+	connectorDefaultCall = worker.ConnectorTimeout
+	// connectorHealthWait is the deadline of one health check.
+	connectorHealthWait = 5 * time.Second
+	// connectorRunBudget is the deadline of one run of the loop.
+	connectorRunBudget = 5 * time.Minute
+	// nilInstall is an id no install has: a probe of a node's route asks it.
+	nilInstall = "00000000-0000-0000-0000-000000000000"
+)
+
+// connectorNode is the part of a worker's client the connector pass through
+// uses (workerclient.Client satisfies it; tests swap it).
+type connectorNode interface {
+	Connector(ctx context.Context, installID, method, path string, body []byte) (int, []byte, error)
+}
+
+// xconnRun is the state of the run loop.
+type xconnRun struct {
+	mu  sync.Mutex     // one run of the loop at a time
+	bad map[string]int // install id -> failed health checks in a row
+	had bool           // the last run had installs: strays are looked for once more after the last goes
+	// dial calls a container on the controller's node; nil = worker.CallConnector.
+	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
+	// node is a worker's connector client; nil = its extras client.
+	node func(nodeID string) (connectorNode, error)
+}
+
+func connectorName(id string) string { return "stackr-xconn-" + id }
+
+// connectorWarnKey is the alert key of the run warning of an install; the
+// problem row is problem.xconn.<id>.run. Other xconn.<id>.* rows are not the
+// run loop's.
+func connectorWarnKey(id string) string { return "alert.xconn." + id + ".run" }
+
+// installRunRef is what a node pulls: the install's image repository pinned
+// by its digest. Image is the ref in the cluster registry (the import's
+// local ref); a tag on it is dropped, the digest is the truth.
+func installRunRef(in store.ConnectorInstall) string {
+	repo, _, _ := strings.Cut(in.Image, "@")
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + in.Digest
+}
+
+// connectorSpec is the container an install runs as on its network.
+func connectorSpec(in store.ConnectorInstall, gw netip.Addr) docker.ContainerSpec {
+	s := docker.ContainerSpec{
+		Name:  connectorName(in.ID),
+		Image: installRunRef(in),
+		Env: []string{
+			"PORT=" + strconv.Itoa(in.Port),
+			"STACKR_URL=http://" + gw.String() + ":" + strconv.Itoa(extconn.APIPort),
+			"STACKR_TOKEN=" + in.Token,
+		},
+		Labels: map[string]string{
+			installspec.LabelRole:     worker.ConnectorRole,
+			worker.LabelConnector:     in.ID,
+			worker.LabelConnectorPort: strconv.Itoa(in.Port),
+		},
+		Networks:   []docker.NetAttach{{Name: worker.ConnectorNetwork(in.ID)}},
+		CapDrop:    []string{"ALL"},
+		PidsLimit:  connectorPids,
+		MemLimitMB: in.MemoryMB,
+		CPULimit:   in.CPULimit,
+		Restart:    "always",
+	}
+	s.Labels[installspec.LabelSpec] = connectorStamp(s, in.TokenHash)
+	return s
+}
+
+// connectorStamp is a hash of the spec, with the token stood in for by the
+// hash the row keeps of it, so the label shows nothing of the token and a
+// new token still changes the stamp.
+func connectorStamp(s docker.ContainerSpec, tokenHash string) string {
+	s.Env = slices.Clone(s.Env)
+	for i, e := range s.Env {
+		if strings.HasPrefix(e, "STACKR_TOKEN=") {
+			s.Env[i] = "STACKR_TOKEN=" + tokenHash
+		}
+	}
+	s.Labels = map[string]string{
+		installspec.LabelRole:     s.Labels[installspec.LabelRole],
+		worker.LabelConnector:     s.Labels[worker.LabelConnector],
+		worker.LabelConnectorPort: s.Labels[worker.LabelConnectorPort],
+	}
+	b, _ := json.Marshal(s)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// connectorClient is the worker client for a node.
+func (o *Orchestrator) connectorClient(nodeID string) (connectorNode, error) {
+	if o.xconn.node != nil {
+		return o.xconn.node(nodeID)
+	}
+	c, err := o.nodeExtras(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// NodeRunsConnectors is nil when the node can host a connector: the
+// controller always, a worker when it has the connector route.
+func (o *Orchestrator) NodeRunsConnectors(ctx context.Context, nodeID string) error {
+	id, err := o.controllerID(ctx)
+	if err != nil || id == nodeID {
+		return err
+	}
+	if err := o.nodeUp(ctx, nodeID); err != nil {
+		return err
+	}
+	c, err := o.connectorClient(nodeID)
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.Connector(ctx, nilInstall, http.MethodGet, "/healthz", nil); errors.Is(err, workerclient.ErrConnectorRoute) {
+		return ErrConnectorNodeOld
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// connectorContainers are the install's containers on its node.
+func (o *Orchestrator) connectorContainers(ctx context.Context, id, nodeID string) ([]docker.Container, error) {
+	return o.docker.List(WithNode(ctx, nodeID), map[string]string{
+		installspec.LabelRole: worker.ConnectorRole, worker.LabelConnector: id,
+	})
+}
+
+// setConnectorSubnet writes the install's block on its row.
+func (o *Orchestrator) setConnectorSubnet(ctx context.Context, id, subnet string) error {
+	cur, err := o.extconns.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	cur.Subnet = subnet
+	_, err = o.extconns.Update(ctx, cur)
+	return err
+}
+
+// connectorNet makes the install's network on its node and returns the row
+// with its subnet. The block comes from the cluster pool the way an
+// environment's does (docker.EnsureReserved, so no two networks share one)
+// and is written on the row before the network is made. A block the install
+// kept from another node that this node cannot use is replaced by a new one.
+func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
+	nctx := WithNode(ctx, in.NodeID)
+	name := worker.ConnectorNetwork(in.ID)
+	labels := map[string]string{worker.LabelConnector: in.ID}
+	if p, err := netip.ParsePrefix(in.Subnet); err == nil && mesh.Supernet.Contains(p.Addr()) {
+		err := o.docker.EnsureNetwork(nctx, name, p, labels)
+		if !errors.Is(err, docker.ErrSubnetTaken) {
+			return in, err
+		}
+	}
+	if in.Subnet != "" {
+		if err := o.setConnectorSubnet(ctx, in.ID, ""); err != nil {
+			return in, err
+		}
+		in.Subnet = ""
+	}
+	p, err := docker.EnsureReserved(nctx, o.docker, o.nodePool, name, labels, nil, func(p netip.Prefix) error {
+		return o.setConnectorSubnet(ctx, in.ID, p.String())
+	})
+	if err != nil {
+		return in, err
+	}
+	if !p.IsValid() { // the network was already there: read its block
+		_, cidr, merr := o.docker.MemberAddr(nctx, name, "")
+		if p, err = netip.ParsePrefix(cidr); merr != nil || err != nil {
+			return in, fmt.Errorf("the network of %s exists but its block is unknown", in.Label)
+		}
+		if err := o.setConnectorSubnet(ctx, in.ID, p.String()); err != nil {
+			return in, err
+		}
+	}
+	if !mesh.Supernet.Contains(p.Addr()) {
+		return in, errs.Conflictf("No private network of the cluster pool could be made for %s.", in.Label)
+	}
+	in.Subnet = p.String()
+	return in, nil
+}
+
+// ensureConnector makes one install's container match its row. It returns
+// the container's id.
+func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorInstall) (string, error) {
+	// A node only ever loads an image from the cluster registry.
+	if !strings.HasPrefix(in.Image, docker.ClusterPrefix) {
+		return "", errs.Conflictf("The image of %s is not in the cluster registry.", in.Label)
+	}
+	n, err := o.nodeLeaf().Get(ctx, in.NodeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return "", errs.Conflictf("The node of %s is gone. Move it to another node.", in.Label)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := o.nodeUp(ctx, n.ID); err != nil {
+		return "", err
+	}
+	if err := o.NodeRunsConnectors(ctx, n.ID); err != nil {
+		return "", err
+	}
+	if err := o.checkLimits(ctx, n, in.CPULimit, in.MemoryMB, "cpu", "memory"); err != nil {
+		return "", err
+	}
+	if in, err = o.connectorNet(ctx, in); err != nil {
+		return "", err
+	}
+	gw, err := extconn.Gateway(in.Subnet)
+	if err != nil {
+		return "", err
+	}
+	spec := connectorSpec(in, gw)
+	nctx := WithNode(ctx, n.ID)
+	cs, err := o.connectorContainers(ctx, in.ID, n.ID)
+	if err != nil {
+		return "", err
+	}
+	keep := ""
+	for _, c := range cs {
+		if keep == "" && c.Labels[installspec.LabelSpec] == spec.Labels[installspec.LabelSpec] {
+			keep = c.ID
+			if c.State != "running" {
+				_ = o.docker.Start(nctx, c.ID)
+			}
+			continue
+		}
+		if err := o.docker.StopRemove(nctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return "", fmt.Errorf("remove the old container of %s: %w", in.Label, err)
+		}
+	}
+	if keep != "" {
+		return keep, nil
+	}
+	// The image is on the node before the old container goes.
+	if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
+		if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
+			return "", fmt.Errorf("image of %s on %s: %w", in.Label, n.Name, err)
+		}
+	}
+	// The node's filter knows the new network before the first container
+	// joins it: a source outside it is not filtered.
+	if err := o.filterBuildNode(nctx); err != nil {
+		return "", fmt.Errorf("the firewall of %s could not be applied: %w", n.Name, err)
+	}
+	id, err := o.docker.Run(nctx, spec)
+	if err != nil {
+		return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)
+	}
+	return id, nil
+}
+
+// EnsureConnector makes one install's container match its row now, for the
+// flow that just changed it (install, update, move, limits). It does not wait
+// for health: see ConnectorHealthy.
+func (o *Orchestrator) EnsureConnector(ctx context.Context, installID string) error {
+	o.xconn.mu.Lock()
+	defer o.xconn.mu.Unlock()
+	in, err := o.extconns.Get(ctx, installID)
+	if err != nil {
+		return err
+	}
+	o.removeStrayConnectors(ctx, installID)
+	_, err = o.ensureConnector(ctx, in)
+	o.connectorWarn(ctx, in, err)
+	return err
+}
+
+// ConnectorHealthy is nil when the install's container answers GET /healthz
+// with a 2xx through the path stackr uses to call it.
+func (o *Orchestrator) ConnectorHealthy(ctx context.Context, installID string) error {
+	ctx, cancel := context.WithTimeout(ctx, connectorHealthWait)
+	defer cancel()
+	st, _, err := o.CallInstall(ctx, installID, http.MethodGet, "/healthz", nil)
+	if err != nil {
+		return err
+	}
+	if st < 200 || st > 299 {
+		return fmt.Errorf("the connector answered %d to its health check", st)
+	}
+	return nil
+}
+
+// CallInstall sends one request to an installed connector and returns its
+// status and answer (at most 4 MB). On the controller it dials the
+// container's address on the install's network; on another node it goes
+// through that node's /v1/connector/<install id>/ route. A call without a
+// deadline gets 35 seconds.
+func (o *Orchestrator) CallInstall(ctx context.Context, installID, method, path string, body []byte) (int, []byte, error) {
+	if !worker.ValidConnectorPath(path) {
+		return 0, nil, errs.Invalidf("path", "That path is not allowed.")
+	}
+	in, err := o.extconns.Get(ctx, installID)
+	if err != nil {
+		return 0, nil, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, connectorDefaultCall)
+		defer cancel()
+	}
+	if err := o.nodeUp(ctx, in.NodeID); err != nil {
+		return 0, nil, err
+	}
+	ctl, err := o.controllerID(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if in.NodeID != ctl {
+		c, err := o.connectorClient(in.NodeID)
+		if err != nil {
+			return 0, nil, err
+		}
+		st, out, err := c.Connector(ctx, in.ID, method, path, body)
+		if errors.Is(err, workerclient.ErrConnectorRoute) {
+			err = ErrConnectorNodeOld
+		}
+		return st, out, err
+	}
+	cs, err := o.connectorContainers(ctx, in.ID, ctl)
+	if err != nil {
+		return 0, nil, err
+	}
+	sub, perr := netip.ParsePrefix(in.Subnet)
+	for _, c := range cs {
+		if c.State != "running" || c.Labels[worker.LabelConnector] != in.ID || c.Labels[installspec.LabelRole] != worker.ConnectorRole {
+			continue
+		}
+		ip, aerr := netip.ParseAddr(c.Nets[worker.ConnectorNetwork(in.ID)])
+		port, nerr := strconv.Atoi(c.Labels[worker.LabelConnectorPort])
+		if perr != nil || aerr != nil || nerr != nil || !sub.Contains(ip) {
+			continue
+		}
+		dial := o.xconn.dial
+		if dial == nil {
+			dial = func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error) {
+				return worker.CallConnector(ctx, ip, port, method, path, body)
+			}
+		}
+		st, _, out, err := dial(ctx, ip.String(), port, method, path, body)
+		return st, out, err
+	}
+	return 0, nil, errs.Conflictf("%s is not running.", in.Label)
+}
+
+// ConnectorLogs follows the log of an install's container on its node, in
+// docker.StreamLogs' line format. tail is how many past lines come first.
+func (o *Orchestrator) ConnectorLogs(ctx context.Context, installID string, tail int) (<-chan string, func(), error) {
+	in, err := o.extconns.Get(ctx, installID)
+	if err != nil {
+		return nil, nil, err
+	}
+	cs, err := o.connectorContainers(ctx, in.ID, in.NodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A crash looping container is when the log is wanted: the running one,
+	// else any that is left.
+	pick := -1
+	for i, c := range cs {
+		if pick < 0 || c.State == "running" {
+			pick = i
+		}
+	}
+	if pick < 0 {
+		return nil, nil, errs.Conflictf("%s has no container.", in.Label)
+	}
+	return o.docker.StreamLogs(WithNode(ctx, in.NodeID), cs[pick].ID, tail)
+}
+
+// removeStrayConnectors removes the containers of install id (every id when
+// "") that run on a node the row does not name, and the container and
+// network of an install whose row is gone. A node that does not answer is
+// left for the next run.
+func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
+	rows, err := o.extconns.ListAll(ctx)
+	if err != nil {
+		return
+	}
+	nodeOf := map[string]string{}
+	for _, in := range rows {
+		nodeOf[in.ID] = in.NodeID
+	}
+	_ = o.eachNode(ctx, func(ctx context.Context, n store.Node) error {
+		if n.Role == node.Worker && n.Status != node.StatusOnline {
+			return nil
+		}
+		sel := map[string]string{installspec.LabelRole: worker.ConnectorRole}
+		if only != "" {
+			sel[worker.LabelConnector] = only
+		}
+		cs, err := o.docker.List(ctx, sel)
+		if err != nil {
+			return nil
+		}
+		defer o.removeStrayConnectorNets(ctx, n, only, nodeOf)
+		for _, c := range cs {
+			id := c.Labels[worker.LabelConnector]
+			if want, ok := nodeOf[id]; ok && want == n.ID {
+				continue
+			}
+			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+				slog.Warn("connectors: stray container not removed", "node", n.Name, "err", err)
+				continue
+			}
+			if err := o.docker.RemoveNetwork(ctx, worker.ConnectorNetwork(id)); err != nil && !errors.Is(err, docker.ErrNotFound) {
+				slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
+			}
+		}
+		return nil
+	})
+}
+
+// removeStrayConnectorNets drops the networks of installs that are not on
+// node n (any, or only one), left when a container went another way. Docker
+// refuses one that still has a member.
+func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Node, only string, nodeOf map[string]string) {
+	names, err := o.docker.ListNetworks(ctx, map[string]string{docker.LabelManaged: "true"})
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		id, ok := strings.CutPrefix(name, worker.ConnectorNetwork(""))
+		if !ok || (only != "" && id != only) {
+			continue
+		}
+		if want, live := nodeOf[id]; live && want == n.ID {
+			continue
+		}
+		if err := o.docker.RemoveNetwork(ctx, name); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
+		}
+	}
+}
+
+// RemoveConnectorRuntime stops the install's container and drops its network
+// on its node, for the flow that removes the install. Nothing there is fine.
+func (o *Orchestrator) RemoveConnectorRuntime(ctx context.Context, installID, nodeID string) error {
+	o.xconn.mu.Lock()
+	defer o.xconn.mu.Unlock()
+	nctx := WithNode(ctx, nodeID)
+	cs, err := o.connectorContainers(ctx, installID, nodeID)
+	if err != nil {
+		return err
+	}
+	for _, c := range cs {
+		if err := o.docker.StopRemove(nctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return err
+		}
+	}
+	if err := o.docker.RemoveNetwork(nctx, worker.ConnectorNetwork(installID)); err != nil && !errors.Is(err, docker.ErrNotFound) {
+		return err
+	}
+	o.clearProblem(ctx, connectorWarnKey(installID))
+	_ = o.store.Settings.Delete(ctx, connectorWarnKey(installID))
+	return nil
+}
+
+// reconcileConnectors is the run loop: every install's container matches its
+// row, strays are gone, and each install's warning is current. A node that is
+// offline is skipped and tried again on the next tick.
+func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
+	if !o.xconn.mu.TryLock() { // the last run is still going
+		return
+	}
+	defer o.xconn.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, connectorRunBudget)
+	defer cancel()
+	rows, err := o.extconns.ListAll(ctx)
+	if err != nil {
+		slog.Warn("connectors: installs not read", "err", err)
+		return
+	}
+	if len(rows) > 0 || o.xconn.had {
+		o.removeStrayConnectors(ctx, "")
+	}
+	o.xconn.had = len(rows) > 0
+	live := map[string]bool{}
+	for _, in := range rows {
+		live[in.ID] = true
+		_, err := o.ensureConnector(ctx, in)
+		o.connectorWarn(ctx, in, err)
+	}
+	o.sweep(ctx, "xconn.", func(rest string) bool {
+		id, kind, _ := strings.Cut(rest, ".")
+		return kind != "run" || live[id]
+	})
+}
+
+// connectorWarn opens or clears the install's run warning: its container is
+// not up, keeps restarting, was killed for memory, or does not answer its
+// health check. runErr is why the loop could not run it, if it could not.
+func (o *Orchestrator) connectorWarn(ctx context.Context, in store.ConnectorInstall, runErr error) {
+	key := connectorWarnKey(in.ID)
+	open := func(msg string) {
+		// Docker's words never carry the token; this is for any that did.
+		o.openProblem(ctx, key, SevCritical, strings.ReplaceAll(msg, in.Token, "[token]"))
+	}
+	if runErr != nil {
+		var down *NodeDownError
+		if errors.As(runErr, &down) {
+			open(fmt.Sprintf("%s is not running: its node %s is offline.", in.Label, down.Name))
+		} else {
+			open(fmt.Sprintf("%s is not running: %v", in.Label, runErr))
+		}
+		return
+	}
+	cs, err := o.connectorContainers(ctx, in.ID, in.NodeID)
+	if err != nil || len(cs) == 0 {
+		return // not read: leave the warning as it is
+	}
+	nctx := WithNode(ctx, in.NodeID)
+	d, err := o.docker.Inspect(nctx, cs[0].ID)
+	if err != nil {
+		return
+	}
+	switch {
+	case o.crashSample(cs[0].ID, d.RestartCount, time.Now()):
+		open(fmt.Sprintf("%s keeps restarting.", in.Label))
+		return
+	case d.OOMKilled:
+		open(fmt.Sprintf("%s was killed for running out of memory. Give it more in its limits.", in.Label))
+		return
+	case !d.Running:
+		open(fmt.Sprintf("%s is not running.", in.Label))
+		return
+	}
+	if o.xconn.bad == nil {
+		o.xconn.bad = map[string]int{}
+	}
+	if started, err := time.Parse(time.RFC3339Nano, d.Started); err == nil && time.Since(started) < connectorGrace {
+		return
+	}
+	if err := o.ConnectorHealthy(ctx, in.ID); err != nil {
+		if o.xconn.bad[in.ID]++; o.xconn.bad[in.ID] >= connectorBadChecks {
+			open(fmt.Sprintf("%s does not answer its health check.", in.Label))
+		}
+		return
+	}
+	delete(o.xconn.bad, in.ID)
+	o.clearProblem(ctx, key)
+}

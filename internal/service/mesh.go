@@ -394,6 +394,16 @@ func (m *meshSvc) taken(ctx context.Context) ([]netip.Prefix, error) {
 			out = append(out, p)
 		}
 	}
+	// an installed connector's network: written before the network is made
+	cs, err := m.st.ConnectorInstalls.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		if p, err := netip.ParsePrefix(c.Subnet); err == nil {
+			out = append(out, p)
+		}
+	}
 	// a standby's network on its node: written before the network is made
 	ms, err := m.st.OperatedMembers.List(ctx)
 	if err != nil {

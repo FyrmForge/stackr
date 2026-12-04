@@ -54,19 +54,24 @@ type Fake struct {
 	// BlockList makes List wait for its context to end.
 	BlockList bool
 	// Scripted answers.
-	RunID         string
-	RunIDs        []string               // when set, each Run takes the next one instead of RunID
-	Specs         []docker.ContainerSpec // every spec Run was given
-	Containers    []docker.Container
-	Details       map[string]docker.Detail
-	Volumes       []docker.VolumeInfo
-	Created       []VolumeCreate    // every CreateVolume, with its driver, opts and labels
-	Digests       map[string]string // ref -> digest
-	Members       map[string][]string
-	Networks      []string
-	GatewayIPs    []string                // what Gateways answers
-	Used          []netip.Prefix          // what UsedSubnets answers
-	Subnets       map[string]netip.Prefix // network -> the subnet EnsureNetwork was last given
+	RunID      string
+	RunIDs     []string               // when set, each Run takes the next one instead of RunID
+	Specs      []docker.ContainerSpec // every spec Run was given
+	Containers []docker.Container
+	Details    map[string]docker.Detail
+	Volumes    []docker.VolumeInfo
+	Created    []VolumeCreate    // every CreateVolume, with its driver, opts and labels
+	Digests    map[string]string // ref -> digest
+	Members    map[string][]string
+	Networks   []string
+	GatewayIPs []string                // what Gateways answers
+	Used       []netip.Prefix          // what UsedSubnets answers
+	Subnets    map[string]netip.Prefix // network -> the subnet EnsureNetwork was last given
+	// StrictNets makes networks real as far as a test needs: a zero subnet
+	// for a network not made is docker.ErrNeedsSubnet, a subnet that overlaps
+	// one in Used or made is docker.ErrSubnetTaken, UsedSubnets lists the
+	// networks made, and RemoveNetwork forgets one.
+	StrictNets    bool
 	Images        []docker.Image
 	Dangling      int // what PruneDangling removes
 	DanglingBytes int64
@@ -449,21 +454,56 @@ func (f *Fake) Inspect(_ context.Context, id string) (docker.Detail, error) {
 }
 
 // EnsureNetwork records the call and, like a daemon with the network already
-// there, never asks for a subnet; Subnets keeps the ones callers offered.
+// there, never asks for a subnet (unless StrictNets); Subnets keeps the ones callers offered.
 func (f *Fake) EnsureNetwork(_ context.Context, name string, subnet netip.Prefix, _ map[string]string) error {
+	f.mu.Lock()
+	if f.StrictNets {
+		err := f.strictNet(name, subnet)
+		f.mu.Unlock()
+		if err != nil {
+			_ = f.rec("EnsureNetwork", name)
+			return err
+		}
+		return f.rec("EnsureNetwork", name)
+	}
 	if subnet.IsValid() {
-		f.mu.Lock()
 		if f.Subnets == nil {
 			f.Subnets = map[string]netip.Prefix{}
 		}
 		f.Subnets[name] = subnet
-		f.mu.Unlock()
 	}
+	f.mu.Unlock()
 	return f.rec("EnsureNetwork", name)
 }
 
+// strictNet is EnsureNetwork under StrictNets. Callers hold f.mu.
+func (f *Fake) strictNet(name string, subnet netip.Prefix) error {
+	if _, made := f.Subnets[name]; made {
+		return nil
+	}
+	if !subnet.IsValid() {
+		return docker.ErrNeedsSubnet
+	}
+	for _, p := range append(slices.Clone(f.Used), slices.Collect(maps.Values(f.Subnets))...) {
+		if p.Overlaps(subnet) {
+			return docker.ErrSubnetTaken
+		}
+	}
+	if f.Subnets == nil {
+		f.Subnets = map[string]netip.Prefix{}
+	}
+	f.Subnets[name] = subnet
+	return nil
+}
+
 func (f *Fake) UsedSubnets(context.Context) ([]netip.Prefix, error) {
-	return f.Used, f.rec("UsedSubnets")
+	f.mu.Lock()
+	out := f.Used
+	if f.StrictNets {
+		out = append(slices.Clone(f.Used), slices.Collect(maps.Values(f.Subnets))...)
+	}
+	f.mu.Unlock()
+	return out, f.rec("UsedSubnets")
 }
 
 func (f *Fake) ListNetworks(context.Context, map[string]string) ([]string, error) {
@@ -475,6 +515,11 @@ func (f *Fake) Gateways(context.Context, map[string]string) ([]string, error) {
 }
 
 func (f *Fake) RemoveNetwork(_ context.Context, name string) error {
+	f.mu.Lock()
+	if f.StrictNets {
+		delete(f.Subnets, name)
+	}
+	f.mu.Unlock()
 	return f.rec("RemoveNetwork", name)
 }
 

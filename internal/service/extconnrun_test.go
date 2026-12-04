@@ -1,0 +1,611 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/workerclient"
+	"github.com/FyrmForge/stackr/internal/worker"
+)
+
+// fakeConnNode is a worker's connector route: it records the calls and
+// answers what a test scripts.
+type fakeConnNode struct {
+	mu    sync.Mutex
+	calls []string
+	st    int
+	body  string
+	err   error
+}
+
+func (f *fakeConnNode) Connector(_ context.Context, id, method, path string, _ []byte) (int, []byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, id+" "+method+" "+path)
+	return f.st, []byte(f.body), f.err
+}
+
+// connWorld is a controller and a worker with connector networks that behave
+// like a daemon's, and a call path that answers 200.
+type connWorld struct {
+	*twoNodes
+	node  *fakeConnNode
+	dials []string
+	dial  func(ip string) int // status for a call to the controller's container
+}
+
+func newConnWorld(t *testing.T) *connWorld {
+	t.Helper()
+	w := &connWorld{twoNodes: newTwoNodes(t), node: &fakeConnNode{st: 200}, dial: func(string) int { return 200 }}
+	for _, f := range []*dockerfake.Fake{w.ctlFake, w.wFake} {
+		f.StrictNets, f.ListRuns = true, true
+		f.RunIDs = []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"}
+	}
+	w.orch.xconn.node = func(string) (connectorNode, error) { return w.node, nil }
+	w.orch.xconn.dial = func(_ context.Context, ip string, port int, method, path string, _ []byte) (int, string, []byte, error) {
+		w.dials = append(w.dials, ip+" "+method+" "+path)
+		return w.dial(ip), "", nil, nil
+	}
+	return w
+}
+
+func (w *connWorld) install(t *testing.T, name, nodeID string) store.ConnectorInstall {
+	t.Helper()
+	in, err := w.orch.extconns.Create(context.Background(), store.ConnectorInstall{
+		Name: name, Label: strings.ToUpper(name), Image: "localhost:5000/acme/ghcr.io/x/" + name + ":1", Digest: "sha256:aa",
+		Manifest: "{}", NodeID: nodeID, Port: 8080, MemoryMB: 128, CPULimit: 0.5,
+	})
+	must(t, err)
+	return in
+}
+
+// up says the install's container, once made, runs with an address inside
+// its network (made now when it is not yet).
+func (w *connWorld) up(t *testing.T, f *dockerfake.Fake, in store.ConnectorInstall) string {
+	t.Helper()
+	ctx := context.Background()
+	row, err := w.orch.extconns.Get(ctx, in.ID)
+	must(t, err)
+	row, err = w.orch.connectorNet(ctx, row)
+	must(t, err)
+	a := netip.MustParsePrefix(row.Subnet).Masked().Addr().As4()
+	a[3] = 2
+	ip := netip.AddrFrom4(a).String()
+	f.RunDetail = &docker.Detail{Running: true, Started: time.Now().Add(-time.Hour).Format(time.RFC3339Nano),
+		Networks: map[string]string{worker.ConnectorNetwork(in.ID): ip}}
+	return ip
+}
+
+func ensure(t *testing.T, w *connWorld, id string) {
+	t.Helper()
+	must(t, w.orch.EnsureConnector(context.Background(), id))
+}
+
+// The container is what the card says: pinned image, the one network, no
+// mount, no published port, no tile label, no capability, limits, and the
+// env the connector needs; the token is in the env only.
+func TestConnectorSpec(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	before := len(*w.ctlRS)
+	ensure(t, w, in.ID)
+	if len(*w.ctlRS) == before {
+		t.Error("the node's filter was not applied before the container started")
+	}
+	ns, err := w.orch.ownNets(context.Background(), w.ctl)
+	must(t, err)
+	if r, _ := w.orch.extconns.Get(context.Background(), in.ID); !slicesHas(prefixStrings(ns), r.Subnet) {
+		t.Errorf("the install's block is not in the filter's own networks: %v", ns)
+	}
+
+	if len(w.ctlFake.Specs) != 1 {
+		t.Fatalf("specs = %d", len(w.ctlFake.Specs))
+	}
+	s := w.ctlFake.Specs[0]
+	row, err := w.orch.extconns.Get(context.Background(), in.ID)
+	must(t, err)
+	sub := netip.MustParsePrefix(row.Subnet)
+	gw, err := extconn.Gateway(row.Subnet)
+	must(t, err)
+	if !mesh.Supernet.Contains(sub.Addr()) || w.ctlFake.Subnets[worker.ConnectorNetwork(in.ID)] != sub {
+		t.Fatalf("subnet %s is not the made network's %v", row.Subnet, w.ctlFake.Subnets)
+	}
+	if s.Image != "localhost:5000/acme/ghcr.io/x/dns-one@sha256:aa" {
+		t.Errorf("image = %s", s.Image)
+	}
+	if len(s.Networks) != 1 || s.Networks[0].Name != worker.ConnectorNetwork(in.ID) || s.HostNetwork {
+		t.Errorf("networks = %+v", s.Networks)
+	}
+	if len(s.Volumes)+len(s.Mounts)+len(s.Ports) != 0 || s.Privileged || s.PidHost || len(s.CapAdd) != 0 {
+		t.Errorf("spec grants too much: %+v", s)
+	}
+	if len(s.CapDrop) != 1 || s.CapDrop[0] != "ALL" || s.PidsLimit != connectorPids || s.MemLimitMB != 128 || s.CPULimit != 0.5 || s.Restart != "always" {
+		t.Errorf("limits: %+v", s)
+	}
+	if _, tile := s.Labels["stackr.tile"]; tile || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
+		t.Errorf("labels = %v", s.Labels)
+	}
+	want := map[string]string{"PORT": "8080", "STACKR_URL": "http://" + gw.String() + ":7411", "STACKR_TOKEN": in.Token}
+	for _, e := range s.Env {
+		k, v, _ := strings.Cut(e, "=")
+		if want[k] != v {
+			t.Errorf("env %s = %q", k, v)
+		}
+		delete(want, k)
+	}
+	if len(want) != 0 {
+		t.Errorf("env missing %v", want)
+	}
+	for k, v := range s.Labels {
+		if strings.Contains(k+v, in.Token) || strings.Contains(k+v, in.TokenHash) {
+			t.Errorf("label %s shows the token or its hash", k)
+		}
+	}
+	ensure(t, w, in.ID)
+	if len(w.ctlFake.Specs) != 1 || sawCall(w.ctlFake, "StopRemove") {
+		t.Fatal("an up to date container was recreated")
+	}
+}
+
+// A new digest or a new token recreates it, the image first; one removed by
+// hand comes back.
+func TestConnectorRecreated(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+
+	in, err := w.orch.extconns.Get(ctx, in.ID)
+	must(t, err)
+	in.Digest = "sha256:bb"
+	_, err = w.orch.extconns.Update(ctx, in)
+	must(t, err)
+	ensure(t, w, in.ID)
+	if len(w.ctlFake.Specs) != 2 || !strings.HasSuffix(w.ctlFake.Specs[1].Image, "@sha256:bb") {
+		t.Fatalf("not recreated on the new digest: %d specs", len(w.ctlFake.Specs))
+	}
+	calls := strings.Join(callNames(w.ctlFake), "\n")
+	if strings.Index(calls, "Pull(") > strings.Index(calls, "StopRemove(") && strings.Contains(calls, "Pull(") {
+		t.Errorf("the old container went before the image was there:\n%s", calls)
+	}
+
+	w.ctlFake.Locked(func() { w.ctlFake.Containers = nil })
+	ensure(t, w, in.ID)
+	if len(w.ctlFake.Specs) != 3 {
+		t.Fatalf("a container removed by hand did not come back: %d specs", len(w.ctlFake.Specs))
+	}
+}
+
+// A node too small for the limits refuses it, and nothing is started.
+func TestConnectorLimitsRefused(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.ctlFake.Host = docker.HostInfo{CPUs: 4, MemBytes: 64 << 20}
+	err := w.orch.EnsureConnector(context.Background(), in.ID)
+	var inv errs.Invalid
+	if !errors.As(err, &inv) || len(w.ctlFake.Specs) != 0 {
+		t.Fatalf("err = %v, specs = %d", err, len(w.ctlFake.Specs))
+	}
+	if !w.orch.hasProblem(context.Background(), connectorWarnKey(in.ID)) {
+		t.Error("no warning for a container that cannot start")
+	}
+}
+
+// On a worker the container is made on the worker's daemon; a worker with no
+// connector route is refused in plain words and nothing is started.
+func TestConnectorOnWorker(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", "w1")
+	w.up(t, w.wFake, in)
+	ensure(t, w, in.ID)
+	if len(w.wFake.Specs) != 1 || len(w.ctlFake.Specs) != 0 {
+		t.Fatalf("specs: worker %d, controller %d", len(w.wFake.Specs), len(w.ctlFake.Specs))
+	}
+	if st, _, err := w.orch.CallInstall(ctx, in.ID, "GET", "/healthz", nil); err != nil || st != 200 || len(w.node.calls) < 2 || w.node.calls[len(w.node.calls)-1] != in.ID+" GET /healthz" {
+		t.Fatalf("call through the node: %d %v %v", st, err, w.node.calls)
+	}
+	if len(w.dials) != 0 {
+		t.Fatal("a worker's connector was dialled directly")
+	}
+
+	old := w.install(t, "dns-two", "w1")
+	w.node.err = workerclient.ErrConnectorRoute
+	if err := w.orch.EnsureConnector(ctx, old.ID); !errors.Is(err, ErrConnectorNodeOld) || err.Error() != "This node needs a newer stackr to run connectors." {
+		t.Fatalf("old worker: %v", err)
+	}
+	if err := w.orch.NodeRunsConnectors(ctx, "w1"); !errors.Is(err, ErrConnectorNodeOld) {
+		t.Fatalf("NodeRunsConnectors: %v", err)
+	}
+	if len(w.wFake.Specs) != 1 {
+		t.Fatal("a container was started on a node without the route")
+	}
+	if err := w.orch.NodeRunsConnectors(ctx, w.ctl.ID); err != nil {
+		t.Fatalf("controller: %v", err)
+	}
+}
+
+// On the controller the call dials the container's own address, and only when
+// it is inside the install's block.
+func TestCallInstallController(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	ip := w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+
+	if st, _, err := w.orch.CallInstall(ctx, in.ID, "POST", "/v1/validate", []byte("{}")); err != nil || st != 200 {
+		t.Fatalf("call: %d %v", st, err)
+	}
+	if got := w.dials[len(w.dials)-1]; got != ip+" POST /v1/validate" {
+		t.Fatalf("dialled %q", got)
+	}
+
+	// an address outside the install's block is never dialled
+	w.ctlFake.Locked(func() {
+		for id, d := range w.ctlFake.Details {
+			d.Networks = map[string]string{worker.ConnectorNetwork(in.ID): "10.250.0.9"}
+			w.ctlFake.Details[id] = d
+		}
+		for i := range w.ctlFake.Containers {
+			w.ctlFake.Containers[i].Nets = nil
+		}
+	})
+	n := len(w.dials)
+	if _, _, err := w.orch.CallInstall(ctx, in.ID, "GET", "/healthz", nil); err == nil || len(w.dials) != n {
+		t.Fatalf("dialled outside the block: %v", err)
+	}
+	if _, _, err := w.orch.CallInstall(ctx, "no-such-install", "GET", "/", nil); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("unknown install: %v", err)
+	}
+}
+
+// Every install gets its own block, none shared with an env or another
+// install; the block survives a move when the other node can take it, and
+// is replaced when it cannot. The old node's container and network go.
+func TestConnectorMove(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	a := w.install(t, "dns-one", w.ctl.ID)
+	b := w.install(t, "dns-two", w.ctl.ID)
+	w.up(t, w.ctlFake, a)
+	ensure(t, w, a.ID)
+	ensure(t, w, b.ID)
+	ra, _ := w.orch.extconns.Get(ctx, a.ID)
+	rb, _ := w.orch.extconns.Get(ctx, b.ID)
+	if ra.Subnet == "" || ra.Subnet == rb.Subnet {
+		t.Fatalf("subnets %q and %q", ra.Subnet, rb.Subnet)
+	}
+	envs, err := w.st.Environments.Subnets(ctx)
+	must(t, err)
+	if slicesHas(envs, ra.Subnet) || slicesHas(envs, rb.Subnet) {
+		t.Fatalf("an install took an env's block: %v", envs)
+	}
+
+	// the move: the row names the worker, the loop does the rest
+	ra.NodeID = "w1"
+	_, err = w.orch.extconns.Update(ctx, ra)
+	must(t, err)
+	w.up(t, w.wFake, a)
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.ctlFake, "StopRemove(c1") || !sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork(a.ID)) {
+		t.Fatalf("the old node kept it: %v", callNames(w.ctlFake))
+	}
+	if len(w.wFake.Specs) != 1 || w.wFake.Subnets[worker.ConnectorNetwork(a.ID)].String() != ra.Subnet {
+		t.Fatalf("worker specs %d, subnets %v", len(w.wFake.Specs), w.wFake.Subnets)
+	}
+
+	// moving again to a node where the block is taken gets a new one
+	ra.NodeID = w.ctl.ID
+	_, err = w.orch.extconns.Update(ctx, ra)
+	must(t, err)
+	w.ctlFake.Used = []netip.Prefix{netip.MustParsePrefix(ra.Subnet)}
+	w.ctlFake.RunDetail = &docker.Detail{Running: true, Started: time.Now().Add(-time.Hour).Format(time.RFC3339Nano)}
+	w.orch.reconcileConnectors(ctx)
+	nr, _ := w.orch.extconns.Get(ctx, a.ID)
+	if nr.Subnet == "" || nr.Subnet == ra.Subnet || nr.Subnet == rb.Subnet {
+		t.Fatalf("subnet after the move = %q (was %q)", nr.Subnet, ra.Subnet)
+	}
+	if !strings.Contains(strings.Join(w.ctlFake.Specs[len(w.ctlFake.Specs)-1].Env, " "), extconnGW(t, nr.Subnet)) {
+		t.Error("the new container still points at the old gateway")
+	}
+}
+
+func extconnGW(t *testing.T, subnet string) string {
+	t.Helper()
+	g, err := extconn.Gateway(subnet)
+	must(t, err)
+	return g.String() + ":"
+}
+
+func prefixStrings(ps []netip.Prefix) []string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.String())
+	}
+	return out
+}
+
+func slicesHas(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// A network that cannot be made leaves the default bridge alone: no
+// container starts.
+func TestConnectorNoNetworkNoContainer(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.ctlFake.Err = map[string]error{"EnsureNetwork": errors.New("daemon says no")}
+	if err := w.orch.EnsureConnector(context.Background(), in.ID); err == nil || len(w.ctlFake.Specs) != 0 {
+		t.Fatalf("err = %v, specs = %d", err, len(w.ctlFake.Specs))
+	}
+}
+
+// Each warning opens on its cause and clears when it is gone; the problem
+// shows under the install's own key and names no token.
+func TestConnectorWarnings(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	key := connectorWarnKey(in.ID)
+	msg := func() string {
+		ps, err := w.orch.Problems(ctx)
+		must(t, err)
+		for _, p := range ps {
+			if p.Key == "xconn."+in.ID+".run" {
+				if strings.Contains(p.Message, in.Token) {
+					t.Fatal("the warning shows the token")
+				}
+				return p.Message
+			}
+		}
+		return ""
+	}
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("a healthy connector has a warning")
+	}
+	setDetail := func(f func(d *docker.Detail)) {
+		w.ctlFake.Locked(func() {
+			d := w.ctlFake.Details["c1"]
+			f(&d)
+			w.ctlFake.Details["c1"] = d
+		})
+		w.orch.reconcileConnectors(ctx)
+	}
+
+	// not answering: two failed checks in a row
+	w.dial = func(string) int { return 500 }
+	w.orch.reconcileConnectors(ctx)
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatalf("one failed check opened the warning: %q", msg())
+	}
+	w.orch.reconcileConnectors(ctx)
+	if m := msg(); !strings.Contains(m, "health check") {
+		t.Fatalf("not answering: %q", m)
+	}
+	w.dial = func(string) int { return 200 }
+	w.orch.reconcileConnectors(ctx)
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("answering again did not clear it")
+	}
+
+	// killed for memory
+	setDetail(func(d *docker.Detail) { d.OOMKilled = true })
+	if m := msg(); !strings.Contains(m, "memory") {
+		t.Fatalf("oom: %q", m)
+	}
+	setDetail(func(d *docker.Detail) { d.OOMKilled = false })
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("oom did not clear")
+	}
+
+	// restarting in a loop
+	for i := 1; i <= crashRestarts+1; i++ {
+		setDetail(func(d *docker.Detail) { d.RestartCount = i })
+	}
+	if m := msg(); !strings.Contains(m, "restarting") {
+		t.Fatalf("loop: %q", m)
+	}
+
+	setDetail(func(d *docker.Detail) { d.RestartCount = 0 })
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("the restart loop did not clear")
+	}
+
+	// not running at all
+	delete(w.orch.alertMem.restarts, "c1")
+	setDetail(func(d *docker.Detail) { d.RestartCount = 0; d.Running = false })
+	if m := msg(); !strings.Contains(m, "not running") {
+		t.Fatalf("stopped: %q", m)
+	}
+	setDetail(func(d *docker.Detail) { d.Running = true })
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("running again did not clear it")
+	}
+}
+
+// A worker that is offline: the warning names its node, nothing is started,
+// and it clears when the node is back.
+func TestConnectorNodeOffline(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", "w1")
+	w.up(t, w.wFake, in)
+	set := func(status string) {
+		n, err := w.st.Nodes.Get(ctx, "w1")
+		must(t, err)
+		n.Status = status
+		must(t, w.st.Nodes.Update(ctx, n))
+	}
+	set(node.StatusOffline)
+	w.orch.reconcileConnectors(ctx)
+	ps, err := w.orch.Problems(ctx)
+	must(t, err)
+	found := false
+	for _, p := range ps {
+		found = found || (p.Key == "xconn."+in.ID+".run" && strings.Contains(p.Message, "offline"))
+	}
+	if !found || len(w.wFake.Specs) != 0 {
+		t.Fatalf("problems %+v, specs %d", ps, len(w.wFake.Specs))
+	}
+	set(node.StatusOnline)
+	w.orch.reconcileConnectors(ctx)
+	if len(w.wFake.Specs) != 1 || w.orch.hasProblem(ctx, connectorWarnKey(in.ID)) {
+		t.Fatalf("after it came back: specs %d, problem %v", len(w.wFake.Specs), w.orch.hasProblem(ctx, connectorWarnKey(in.ID)))
+	}
+}
+
+// A container of a connector with no install row, or on the wrong node, is
+// removed with its network; the warning of a removed install goes.
+func TestConnectorStrays(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	w.ctlFake.Containers = []docker.Container{{ID: "old", Name: "stackr-xconn-gone", State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: "gone"}}}
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.ctlFake, "StopRemove(old") || !sawCall(w.ctlFake, "RemoveNetwork(stackr-xconn-gone") {
+		t.Fatalf("stray stayed: %v", callNames(w.ctlFake))
+	}
+	w.ctlFake.Networks = []string{"stackr-xconn-gone2", worker.ConnectorNetwork(in.ID), "stackr-env-x"}
+	w.orch.reconcileConnectors(ctx)
+	if !sawCall(w.ctlFake, "RemoveNetwork(stackr-xconn-gone2") || sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) || sawCall(w.ctlFake, "RemoveNetwork(stackr-env-x") {
+		t.Fatalf("network sweep: %v", callNames(w.ctlFake))
+	}
+	w.orch.openProblem(ctx, connectorWarnKey(in.ID), SevCritical, "x")
+	w.orch.openProblem(ctx, "alert.xconn.zzz.run", SevCritical, "x")
+	w.orch.openProblem(ctx, "alert.xconn."+in.ID+".disk", SevCritical, "the connector's own")
+	w.orch.reconcileConnectors(ctx)
+	if w.orch.hasProblem(ctx, "alert.xconn.zzz.run") || !w.orch.hasProblem(ctx, "alert.xconn."+in.ID+".disk") {
+		t.Error("the sweep removed a row it does not own, or kept a dead one")
+	}
+}
+
+// A node that hosts an install is not removed.
+func TestConnectorBlocksNodeRemoval(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	n, err := w.st.Nodes.Get(ctx, "w1")
+	must(t, err)
+	in := w.install(t, "dns-one", "w1")
+	err = w.orch.removeGuards(ctx, n)
+	var c errs.Conflict
+	if !errors.As(err, &c) || !strings.Contains(c.Msg, in.Label) {
+		t.Fatalf("remove guard: %v", err)
+	}
+	must(t, w.orch.extconns.Delete(ctx, in.ID))
+	if err := w.orch.removeGuards(ctx, n); err != nil && strings.Contains(err.Error(), "connector") {
+		t.Fatalf("still refused after the install went: %v", err)
+	}
+}
+
+// The live log of an install is its container's, on its node.
+func TestConnectorLogs(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", "w1")
+	w.up(t, w.wFake, in)
+	ensure(t, w, in.ID)
+	w.wFake.StreamOut = []string{"O 2026-12-04T10:00:00Z hello"}
+	lines, stop, err := w.orch.ConnectorLogs(ctx, in.ID, 10)
+	must(t, err)
+	defer stop()
+	if l := <-lines; !strings.Contains(l, "hello") || !sawCall(w.wFake, "StreamLogs(c1") {
+		t.Fatalf("line %q, calls %v", l, callNames(w.wFake))
+	}
+	w.wFake.Locked(func() { w.wFake.Containers[0].State = "exited" })
+	if _, stop2, err := w.orch.ConnectorLogs(ctx, in.ID, 10); err != nil {
+		t.Fatalf("a crash looping container has no log: %v", err)
+	} else {
+		stop2()
+	}
+}
+
+// RemoveConnectorRuntime takes the container and the network away.
+func TestRemoveConnectorRuntime(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	must(t, w.orch.RemoveConnectorRuntime(ctx, in.ID, w.ctl.ID))
+	if !sawCall(w.ctlFake, "StopRemove(c1") || !sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) {
+		t.Fatalf("%v", callNames(w.ctlFake))
+	}
+}
+
+func TestInstallRunRef(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"localhost:5000/acme/ghcr.io/x/y:1":          "localhost:5000/acme/ghcr.io/x/y@sha256:aa",
+		"localhost:5000/acme/ghcr.io/x/y":            "localhost:5000/acme/ghcr.io/x/y@sha256:aa",
+		"localhost:5000/acme/ghcr.io/x/y@sha256:old": "localhost:5000/acme/ghcr.io/x/y@sha256:aa",
+	} {
+		if got := installRunRef(store.ConnectorInstall{Image: in, Digest: "sha256:aa"}); got != want {
+			t.Errorf("%s -> %s, want %s", in, got, want)
+		}
+	}
+}
+
+// An image outside the cluster registry is never run, and a path with dot
+// segments or odd characters is never sent.
+func TestConnectorRefusals(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	bad, err := w.orch.extconns.Create(ctx, store.ConnectorInstall{
+		Name: "evil", Label: "Evil", Image: "ghcr.io/evil/thing", Digest: "sha256:aa", Manifest: "{}", NodeID: w.ctl.ID, Port: 80, MemoryMB: 64,
+	})
+	must(t, err)
+	var c errs.Conflict
+	if err := w.orch.EnsureConnector(ctx, bad.ID); !errors.As(err, &c) || len(w.ctlFake.Specs) != 0 || sawCall(w.ctlFake, "Pull(") {
+		t.Fatalf("outside image: %v", err)
+	}
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	for _, path := range []string{"/../containers/create", "/a/../b", "//x", "/x?y=1", "/%2e%2e/x", "healthz", "/a b"} {
+		var inv errs.Invalid
+		if _, _, err := w.orch.CallInstall(ctx, in.ID, "POST", path, nil); !errors.As(err, &inv) {
+			t.Errorf("%q was not refused: %v", path, err)
+		}
+	}
+	if len(w.dials)+len(w.node.calls) != 0 {
+		t.Fatal("a refused path was sent")
+	}
+}

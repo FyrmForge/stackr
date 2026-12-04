@@ -49,6 +49,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -309,6 +310,14 @@ type Orchestrator struct {
 	regs       *registry.Leaf
 	regCleaned lastRegistryClean
 	conns      *connector.Leaf
+
+	// The installed connectors: their rows, the state of running their
+	// containers, and the block allocator (one instance: it remembers what
+	// it handed out a moment ago).
+	extconns *extconn.Leaf
+	xconn    xconnRun
+	nodePool *node.Leaf
+
 	dns        *dnscap.Leaf
 	kinds      []connectors.Kind // registered connector kinds (connectors/all)
 	dnsOpen    func(kind string, c DNSCreds) (DNSProvider, error)
@@ -751,6 +760,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.kinds, orch.dnsOpen = builtin, o.dnsOpen
 	orch.panelSeam = o.panelSeam
 	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.New(st.Connectors, orch.kinds) })
+	orch.extconns = build("leaf/extconn", func() *extconn.Leaf {
+		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
+	})
+	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })

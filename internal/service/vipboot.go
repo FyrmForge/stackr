@@ -377,7 +377,7 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 }
 
 // ownNets are node n's stackr networks, the containers its filter is about:
-// its envs' networks (written down before they are made) and every network
+// its envs' and installed connectors' networks (written down before they are made) and every network
 // of the cluster pool on its Docker (shared and ingress ones too).
 func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) ([]netip.Prefix, error) {
 	var out []netip.Prefix
@@ -393,6 +393,16 @@ func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) ([]netip.Prefi
 	}
 	for _, e := range es {
 		if p, err := netip.ParsePrefix(e.Subnet); err == nil {
+			add(p)
+		}
+	}
+	// an installed connector's network, written on its row before it is made
+	is, err := o.extconns.ListByNode(ctx, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, in := range is {
+		if p, err := netip.ParsePrefix(in.Subnet); err == nil {
 			add(p)
 		}
 	}
