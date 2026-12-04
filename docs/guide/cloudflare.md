@@ -41,7 +41,7 @@ Two cases stay `direct`:
 
 For an address on the proxy, stackr sets the proxied flag on its DNS records. If someone changes the flag at Cloudflare, stackr sets it again.
 
-Once an address uses the proxy, stackr trusts Cloudflare's published address ranges to read the visitor's real address. You do not set `trusted_proxies`. The list is refreshed daily. If a fetch fails, stackr falls back to a built in list and shows a warning.
+Once an address uses the proxy, stackr trusts Cloudflare's published address ranges to read the visitor's real address. You do not set `trusted_proxies` for that, or for a per address lock. The list is refreshed daily. If a fetch fails, stackr falls back to a built in list and shows a warning.
 
 ### In the panel
 
@@ -105,4 +105,4 @@ Both take the body field `tile_ingress`. `""` or `direct` clears it. See `docs/o
 - Cloudflare's free certificate covers one level below the domain. That is why deep names stay `direct`.
 - Set the zone's SSL mode to Full (strict). stackr reads the mode and warns on Flexible or Off. It never changes it.
 - Cloudflare decrypts the traffic of a proxied address and can read it.
-- The proxy does not block direct visitors by itself. To require the proxy, use the existing lock: `sites_through: proxy` on the server, or `through` on an address. See [Config files](config-files.md).
+- The proxy does not block direct visitors by itself. To require the proxy for one address, set `proxy.through: proxy` on it. That works with the Cloudflare proxy as it is. For the whole server, `sites_through: proxy` is refused while `trusted_proxies` is empty, so set `trusted_proxies` first. The value `cloudflare` stands for Cloudflare's ranges. See [Config files](config-files.md).
