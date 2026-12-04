@@ -701,3 +701,37 @@ func TestTrustedIsCached(t *testing.T) {
 		t.Errorf("another install shared the cache: %d calls", calls.Load())
 	}
 }
+
+// A record name in an answer is inside the zone: relative, or absolute under
+// it (made relative); anything else is refused naming the connector.
+func TestRecordNamesInsideTheZone(t *testing.T) {
+	get := func(name string) ([]libdns.Record, error) {
+		body := `{"records":[{"name":"` + name + `","type":"A","ttl":1,"data":"1.1.1.1"}]}`
+		return adapter.NewKind("m", full, canned(200, body)).New().(connectors.DNS).Get(context.Background(), "example.com")
+	}
+	for in, want := range map[string]string{
+		"@": "@", "": "", "app": "app", "a.b": "a.b", "*": "*", "*.app": "*.app", "_acme-challenge.app": "_acme-challenge.app",
+		"app.example.com": "app", "a.b.EXAMPLE.com": "a.b",
+	} {
+		rs, err := get(in)
+		if err != nil || len(rs) != 1 || rs[0].RR().Name != want {
+			t.Errorf("%q: %v %v", in, rs, err)
+		}
+	}
+	for _, bad := range []string{"a..b", ".a", "a.", "app.example.org.", "a.*", "*a", "a*.b", "example.com.", strings.Repeat("a", 64) + ".b", "a b"} {
+		if rs, err := get(bad); err == nil || rs != nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
+			t.Errorf("%q passed: %v %v", bad, rs, err)
+		}
+	}
+}
+
+// An answer that is not a JSON object (null, a list, a string) is refused, so
+// a write cannot look acknowledged by one.
+func TestNonObjectAnswersRefused(t *testing.T) {
+	for _, body := range []string{"null", "[]", `"ok"`, "1", "true"} {
+		err := adapter.NewKind("m", full, canned(200, body)).New().(connectors.ReplaceDNS).Replace(context.Background(), "example.com", nil, nil)
+		if err == nil || !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Wire test") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}

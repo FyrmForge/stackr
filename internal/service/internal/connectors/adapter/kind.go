@@ -296,7 +296,7 @@ func (c *Conn) records(ctx context.Context, write bool, path string, r request) 
 	}
 	out := make([]libdns.Record, 0, len(a.Records))
 	for _, w := range a.Records {
-		if err := checkRecord(w); err != nil {
+		if err := checkRecord(&w, r.Zone); err != nil {
 			return nil, c.k.malformed(err.Error())
 		}
 		out = append(out, w.libdns())
