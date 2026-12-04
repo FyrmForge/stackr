@@ -2,7 +2,7 @@
 
 One NixOS VM runs everything: Incus containers `ctrl`, `w1`, `ext`, plus Pebble
 (ACME), DNS for `*.stackr.test`, and optional mocks (S3, NFS/SMB, Namecheap,
-fake Cloudflare with an edge, fake GitHub). The NixOS config is in this folder; `nodes.sh` builds the
+fake Cloudflare with an edge, fake GitHub, an image registry for the example connector). The NixOS config is in this folder; `nodes.sh` builds the
 stackr cluster inside it.
 
 ## 1. Make the VM
@@ -227,6 +227,27 @@ Two switches, plain HTTP on the API address, outside the Cloudflare paths:
 
     curl -X POST 'http://203.0.113.1:8081/test/ssl?zone=cf.test&mode=flexible'      # off, flexible, full, strict
     curl -X POST 'http://203.0.113.1:8081/test/proxied?name=app.cf.test&proxied=false'
+
+## Example connector
+
+With the registry mock on, one command from the laptop builds the example connector
+twice, copies the images to the VM and pushes them to a registry at
+`203.0.113.1:5002` (https, certificate from the Pebble API CA, which the panel
+trusts through `dev-ca`):
+
+    playground/vm.sh connector-example
+
+In Add connector, Install a connector, type either of these (no login):
+
+    203.0.113.1:5002/example-connector:1.0.0    asks for addresses.read and nodes.read
+    203.0.113.1:5002/example-connector:1.1.0    version 1.1.0, also asks for warnings.write
+
+Install 1.0.0, then give the install screen 1.1.0 as its update to test an update
+that asks for more. The images are built from the example's own `manifest.yml`
+(`internal/service/internal/connectors/example/`). Run the command again after
+changing the example. Registry data is kept on reset and wiped by `reset --fakes`.
+An existing playground needs `vm.sh sync`, then `vm.sh deploy` (the panel
+trusts the API CA from the next deploy).
 
 ## DNS
 
