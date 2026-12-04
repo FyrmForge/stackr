@@ -68,6 +68,7 @@ type xfake struct {
 	manifests map[string][]byte // digest -> manifest text
 	tags      map[string]string // image name with tag -> digest
 	copies    []copyCall
+	guarded   []bool   // per copy: the source was reached through the guarded transport
 	logins    []string // user:password of every read and copy, to see none leaks
 	sick      func(image string) bool
 	copyAs    map[string]string // digest asked -> digest the copy reports
@@ -105,9 +106,10 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		}
 		return extmanifest.Parse(b, builtin)
 	}
-	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(_ context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(cctx context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
 		x.mu.Lock()
 		defer x.mu.Unlock()
+		x.guarded = append(x.guarded, imgcopy.SourceTransport(cctx) == lregistry.HTTP.Transport)
 		x.copies = append(x.copies, copyCall{src, dst, auth, p})
 		_, d, _ := strings.Cut(src, "@")
 		if r, ok := x.copyAs[d]; ok {
@@ -1153,5 +1155,24 @@ func TestConnectorRemoveSurvivesACutRequest(t *testing.T) {
 	must(t, w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID))
 	if spy.delCtxErr != nil {
 		t.Fatalf("the row was deleted on the request's context: %v", spy.delCtxErr)
+	}
+}
+
+// The image of an install or an update is copied through the guarded client
+// of the registry reads, so its registry cannot send a blob fetch to an
+// internal address.
+func TestConnectorImportUsesTheGuardedTransport(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if len(x.guarded) != 2 || !x.guarded[0] || !x.guarded[1] {
+		t.Fatalf("copies through the guarded transport: %v", x.guarded)
 	}
 }

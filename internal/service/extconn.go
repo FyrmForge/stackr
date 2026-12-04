@@ -594,7 +594,8 @@ func grantsOf(id string, m *extmanifest.Manifest) []store.ConnectorGrant {
 // under regfront.ConnectorsOrg, which has no org row and no org may pull or run. The login
 // is used for this copy only.
 func (o *Orchestrator) importInstall(ctx context.Context, org *string, pinned, user, pass, by string) (localRef, digest string, err error) {
-	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
+	// the image is somebody else's: its registry may not send the copy to an internal address
+	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by, SrcTransport: lregistry.HTTP.Transport}
 	if org != nil {
 		og, err := o.store.Orgs.Get(ctx, *org)
 		if err != nil {
