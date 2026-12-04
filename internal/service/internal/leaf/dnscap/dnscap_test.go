@@ -134,10 +134,10 @@ func TestManageStates(t *testing.T) {
 	f := &fake{zones: []Zone{{Name: "away.com"}, {Name: "home.com", OurDNS: true}, {Name: "free.com", OurDNS: true}}}
 	l := leafWith(t, f)
 	ctx := context.Background()
-	if _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil); err == nil {
+	if _, _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil); err == nil {
 		t.Error("a domain off the account was managed")
 	}
-	if _, ok := errs.IsConflict(func() error { _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil); return err }()); !ok {
+	if _, ok := errs.IsConflict(func() error { _, _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil); return err }()); !ok {
 		t.Error("a DNS elsewhere domain: want a conflict")
 	}
 	ds, err := l.Domains(ctx, "c1", f)
@@ -269,4 +269,20 @@ func TestZoneLockWaitEndsWithTheContext(t *testing.T) {
 	}
 	close(release)
 	<-waited
+}
+
+// Manage says whether it made the row: only the first call of a domain did.
+func TestManageSaysWhetherItMadeTheRow(t *testing.T) {
+	f := &fake{zones: []Zone{{Name: "home.com", OurDNS: true}}}
+	st := storetest.Store(t)
+	ctx := context.Background()
+	if err := st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	for i, want := range []bool{true, false} {
+		if _, created, err := l.Manage(ctx, "c1", nil, f, "home.com", "", nil); err != nil || created != want {
+			t.Errorf("call %d: created %v, err %v, want created %v", i+1, created, err, want)
+		}
+	}
 }

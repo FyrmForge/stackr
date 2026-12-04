@@ -145,6 +145,16 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return DNSDomain{}, err
 	}
+	// one manage of a zone on a connection at a time, from the first read of
+	// its row to the end: a second one would read "not there" too, then find
+	// the first one's row and take it back when a later step fails
+	if _, running := o.managing.LoadOrStore(c.ID+" "+domain, true); running {
+		if o.needsProof(c.Kind) {
+			return DNSDomain{}, errs.Conflictf("A check for %s is already running.", domain)
+		}
+		return DNSDomain{}, errs.Conflictf("A change to %s is already running.", domain)
+	}
+	defer o.managing.Delete(c.ID + " " + domain)
 	rows, err := o.dns.ByConnector(ctx, c.ID)
 	if err != nil {
 		return DNSDomain{}, err
@@ -184,12 +194,12 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 			return DNSDomain{}, err
 		}
 	}
-	d, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs)
+	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs)
 	if err != nil {
 		return d, err
 	}
 	var linked *DomainResource // the resource this call made
-	if !exists {
+	if created {
 		defer func() { // a failed step leaves no row of this call behind
 			if err != nil {
 				o.undoManage(context.WithoutCancel(ctx), c, p, d.Name, linked)

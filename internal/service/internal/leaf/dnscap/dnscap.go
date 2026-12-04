@@ -311,36 +311,36 @@ func (l *Leaf) ZoneServed(ctx context.Context, p Provider, name string) error {
 // account, served by the provider's DNS. scope is the name stackr manages
 // at and under ("" = the whole domain): a managed domain keeps its own, and
 // asking for another is refused (Rescope changes it).
-func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string) (Domain, error) {
+func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string) (d Domain, created bool, err error) {
 	if n, err := Host(name); err != nil || n != name {
-		return Domain{}, errs.Invalidf("domain", "That is not a plain domain name.")
+		return Domain{}, false, errs.Invalidf("domain", "That is not a plain domain name.")
 	}
 	if orgID != nil && len(orgIDs) > 0 {
-		return Domain{}, errs.Invalidf("org_ids", "An organization's connector serves that organization only")
+		return Domain{}, false, errs.Invalidf("org_ids", "An organization's connector serves that organization only")
 	}
-	scope, err := Scope(name, scope)
+	scope, err = Scope(name, scope)
 	if err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
 	}
-	d := Domain{Name: name, State: Managed, ShareAll: len(orgIDs) == 0, OrgIDs: orEmpty(orgIDs), Scope: scope}
+	d = Domain{Name: name, State: Managed, ShareAll: len(orgIDs) == 0, OrgIDs: orEmpty(orgIDs), Scope: scope}
 	if orgID != nil {
 		d.ShareAll = false
 	}
 	rows, err := l.rows.ListByConnector(ctx, id)
 	if err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
 	}
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == name }); i >= 0 {
 		r := rows[i]
 		if scope != "" && scope != r.Scope {
-			return Domain{}, errs.Conflictf("%s is already managed. Use Change scope to change what stackr manages.", name)
+			return Domain{}, false, errs.Conflictf("%s is already managed. Use Change scope to change what stackr manages.", name)
 		}
 		r.ShareAll, r.OrgIDs = d.ShareAll, store.StringList(orgIDs)
 		d.Scope, d.TileIngress, d.Facts = r.Scope, r.TileIngress, r.Facts
-		return d, l.rows.Update(ctx, r)
+		return d, false, l.rows.Update(ctx, r)
 	}
 	if err := l.ZoneServed(ctx, p, name); err != nil {
-		return Domain{}, err
+		return Domain{}, false, err
 	}
 	err = l.rows.Create(ctx, store.DNSDomain{
 		ID:          uuid.NewString(),
@@ -353,9 +353,9 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 		CreatedAt:   time.Now().UTC(),
 	})
 	if _, ok := errs.IsConflict(err); ok {
-		return Domain{}, errs.Conflictf("%s is managed through another connector", name)
+		return Domain{}, false, errs.Conflictf("%s is managed through another connector", name)
 	}
-	return d, err
+	return d, err == nil, err
 }
 
 // SetTileIngress sets the default ingress of managed domain name ("" =
