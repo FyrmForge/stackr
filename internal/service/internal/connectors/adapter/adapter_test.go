@@ -700,7 +700,7 @@ func TestTrustedIsCached(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Errorf("a second connection shared the first one's cache: %d calls", calls.Load())
 	}
-	// failure on a connection with no good list: no ranges, asked again next time
+	// failure on a connection with no good list: no ranges, then remembered briefly
 	fail.Store(true)
 	third := k.New()
 	if err := json.Unmarshal([]byte(`{"name":"c","settings":{"a":2}}`), third); err != nil {
@@ -711,14 +711,14 @@ func TestTrustedIsCached(t *testing.T) {
 			t.Fatalf("%v %v", ps, err)
 		}
 	}
-	if calls.Load() != 5 {
-		t.Errorf("a failure with no good list was remembered: %d calls", calls.Load())
+	if calls.Load() != 3 {
+		t.Errorf("failure not remembered: %d calls", calls.Load())
 	}
 	// another kind (an install) never shares the cache
 	k2 := adapter.NewKind("n", full, call)
 	fail.Store(false)
 	_, _ = k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
-	if calls.Load() != 6 {
+	if calls.Load() != 4 {
 		t.Errorf("another install shared the cache: %d calls", calls.Load())
 	}
 }
@@ -749,12 +749,17 @@ func TestTrustedFailureAfterGoodListAndCarry(t *testing.T) {
 	if calls.Load() != before {
 		t.Errorf("the carried list was asked for again")
 	}
-	empty := adapter.NewKind("m", full, call)
-	for range 2 {
-		_, _ = empty.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	defer adapter.SetNoListRetry(20 * time.Millisecond)()
+	empty := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	_, _ = empty.Trusted(context.Background(), "proxy")
+	_, _ = empty.Trusted(context.Background(), "proxy")
+	if calls.Load() != before+1 {
+		t.Errorf("a failure with no list was not remembered: %d calls", calls.Load()-before)
 	}
+	time.Sleep(40 * time.Millisecond)
+	_, _ = empty.Trusted(context.Background(), "proxy")
 	if calls.Load() != before+2 {
-		t.Errorf("a failure with no list was remembered")
+		t.Errorf("a failure with no list was remembered too long: %d calls", calls.Load()-before)
 	}
 }
 

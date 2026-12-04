@@ -382,6 +382,12 @@ const (
 	trustedTimeout = 5 * time.Second
 )
 
+// trustedRetryNoList is how long a failure is remembered while there is no
+// good list yet: short, since the connector may only be starting, but long
+// enough that a dead one does not cost every proxy build its whole deadline.
+// A variable so a test can shorten it.
+var trustedRetryNoList = 30 * time.Second
+
 type trustedEntry struct {
 	at, failAt time.Time
 	ps         []netip.Prefix
@@ -419,8 +425,8 @@ func Carry(to, from connectors.Kind) {
 
 // Trusted asks the connector for the ranges of one of its ingresses, kept a
 // day per connection and ingress. A failure is remembered for an hour once
-// there is a good list, and that list comes back with it; with none, the next
-// call asks again. A bad prefix is a refusal, no
+// there is a good list, and that list comes back with it; with none, for
+// trustedRetryNoList. A bad prefix is a refusal, no
 // ranges. A connector's own warning comes back with the ranges it did
 // give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
@@ -442,17 +448,18 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	if !e.at.IsZero() && time.Since(e.at) < trustedKeep {
 		return e.ps, e.warn
 	}
-	if !e.failAt.IsZero() && time.Since(e.failAt) < trustedRetry {
+	retry := trustedRetry
+	if e.at.IsZero() {
+		retry = trustedRetryNoList
+	}
+	if !e.failAt.IsZero() && time.Since(e.failAt) < retry {
 		return e.ps, e.fail
 	}
 	ctx, cancel := context.WithTimeout(ctx, trustedTimeout)
 	defer cancel()
 	ps, warn, err := c.fetchTrusted(ctx, ingress)
 	if err != nil {
-		// no good list yet: ask again on the next build, the connector may only be starting
-		if !e.at.IsZero() {
-			e.failAt, e.fail = time.Now(), err
-		}
+		e.failAt, e.fail = time.Now(), err
 		return e.ps, err
 	}
 	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil
