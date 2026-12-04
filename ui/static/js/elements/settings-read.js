@@ -1,4 +1,4 @@
-const CONTROL = "input:not([type=hidden]), select, textarea";
+const CONTROL = "input:not([type=hidden]):not([type=radio]), input[type=radio]:checked, select, textarea";
 class SettingsRead extends HTMLElement {
     was = new WeakMap();
     old(val) {
@@ -7,7 +7,13 @@ class SettingsRead extends HTMLElement {
     control(row) {
         return row.querySelector("[data-editor]")?.querySelector(CONTROL) ?? null;
     }
+    group(c) {
+        const radio = c instanceof HTMLInputElement && c.type === "radio";
+        return radio ? Array.from(c.closest("[data-editor]").querySelectorAll("input[type=radio]")) : [];
+    }
     stored(c) {
+        if (this.group(c).length)
+            return this.group(c).find((r) => r.defaultChecked)?.value ?? "";
         if (c instanceof HTMLSelectElement) {
             const s = c.dataset.stored;
             if (s !== undefined)
@@ -21,9 +27,14 @@ class SettingsRead extends HTMLElement {
         return c.value !== this.stored(c);
     }
     reset(c) {
+        const g = this.group(c);
+        if (g.length)
+            return g.forEach((r) => (r.checked = r.defaultChecked));
         c.value = this.stored(c);
     }
     said(c) {
+        if (this.group(c).length)
+            return c.dataset.label ?? c.value;
         if (c instanceof HTMLSelectElement)
             return c.selectedOptions[0]?.textContent?.trim() ?? "";
         if (c instanceof HTMLInputElement && c.type === "password")

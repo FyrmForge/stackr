@@ -75,6 +75,7 @@ func (h *handler) mountDNS(site *echo.Group, a *middleware.Access) {
 		}
 		return owner
 	})
+	h.panel().MountInstall(site, conn, owner)
 	site.POST(conn+"/pick", h.orgAction("connectors", func(c *echo.Context, og *service.Org) (string, error) {
 		_, err := h.orch.SetOrgConnector(c.Request().Context(), og.ID, c.FormValue("connector"))
 		return "", err
@@ -95,6 +96,7 @@ func (h *handler) kinds(c *echo.Context) []connectors.Kind {
 		for _, k := range h.panel().KindsFor(c, service.CapDNS) {
 			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: connBase(c) + "/new/" + k.Name})
 		}
+		out = append(out, h.panel().InstallKind(c))
 	}
 	return out
 }

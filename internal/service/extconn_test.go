@@ -378,6 +378,25 @@ func TestConnectorInstallApprovedTooSmall(t *testing.T) {
 	}
 }
 
+// A permission the manifest never asked for is refused too: a changed
+// review, not a bigger grant.
+func TestConnectorInstallApprovedTooBig(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", "addresses.read"))
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.Approved = []string{"addresses.read", "nodes.read"}
+	_, err := w.orch.InstallConnector(context.Background(), adminP(), in)
+	var inv errs.Invalid
+	if !errors.As(err, &inv) || inv.Field != "approved" || !strings.Contains(err.Error(), "nodes.read") {
+		t.Fatalf("install: %v", err)
+	}
+	if x.copiesLen() != 0 {
+		t.Fatal("imported before the approval was checked")
+	}
+}
+
 // A permission only the server may grant is refused at org level, and the
 // review never offers it.
 func TestConnectorServerOnlyPermission(t *testing.T) {
