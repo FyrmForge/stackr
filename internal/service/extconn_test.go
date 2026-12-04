@@ -195,12 +195,12 @@ func TestConnectorInstallLife(t *testing.T) {
 		v.MemoryMB != 64 || v.CPU != 0.25 || len(v.Permissions) != 1 || v.Permissions[0].Reason == "" || v.Connections != 0 || !v.ManifestOK {
 		t.Fatalf("install = %+v", v)
 	}
-	if len(x.copies) != 1 || !strings.HasPrefix(x.copies[0].dst, "127.0.0.1:1/stackr.system/ghcr.io/acme/dns:") || x.copies[0].auth == nil {
+	if len(x.copies) != 1 || !strings.HasPrefix(x.copies[0].dst, "127.0.0.1:1/stackr.connectors/ghcr.io/acme/dns:") || x.copies[0].auth == nil {
 		t.Fatalf("copy = %+v", x.copies)
 	}
 	row, err := w.orch.extconn.Get(ctx, v.ID)
 	must(t, err)
-	if row.OrgID != nil || !strings.HasPrefix(row.Image, "localhost:5000/stackr.system/ghcr.io/acme/dns:") || row.Digest != dg("a") || row.Token == "" || row.Manifest == "" {
+	if row.OrgID != nil || !strings.HasPrefix(row.Image, "localhost:5000/stackr.connectors/ghcr.io/acme/dns:") || row.Digest != dg("a") || row.Token == "" || row.Manifest == "" {
 		t.Fatalf("row = %+v", row)
 	}
 	if got := kindNames(w.orch.ConnectorKindsFor(nil)); !slices.Contains(got, v.Kind) {
@@ -744,4 +744,20 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 	}
 	close(release)
 	must(t, <-held)
+}
+
+// A server level connector's image is nobody's tile image: an org cannot
+// deploy it or have a node load it for them.
+func TestConnectorServerImageIsNoOrgs(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	ref := "localhost:5000/stackr.connectors/ghcr.io/acme/dns:sha256-aaaa"
+	if err := w.orch.ownClusterRef(ctx, oa, ref); !errors.As(err, new(errs.Refused)) {
+		t.Errorf("deploying it: %v", err)
+	}
+	if _, err := w.orch.clusterImage(docker.WithPullOrg(ctx, "acme"), "stackr.connectors/ghcr.io/acme/dns", "sha256-aaaa", "amd64"); !errors.As(err, new(errs.Refused)) {
+		t.Errorf("loading it for the org: %v", err)
+	}
 }

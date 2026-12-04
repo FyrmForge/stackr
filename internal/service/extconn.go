@@ -542,10 +542,10 @@ func grantsOf(id string, m *extmanifest.Manifest) []store.ConnectorGrant {
 
 // importInstall copies the image at pinned into the cluster registry, keeping
 // its digest. An org's install lands under the org's name; a server level one
-// under the system name (regfront.SystemOrg), which has no org row. The login
+// under regfront.ConnectorsOrg, which has no org row and no org may pull or run. The login
 // is used for this copy only.
 func (o *Orchestrator) importInstall(ctx context.Context, org *string, pinned, user, pass, by string) (localRef, digest string, err error) {
-	req := registry.ImportRequest{OrgSlug: regfront.SystemOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
+	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
 	if org != nil {
 		og, err := o.store.Orgs.Get(ctx, *org)
 		if err != nil {
