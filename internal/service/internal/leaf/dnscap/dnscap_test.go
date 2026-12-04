@@ -2,6 +2,7 @@ package dnscap
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -227,4 +228,45 @@ func TestZoneLockIsPerConnection(t *testing.T) {
 		t.Error("another connection waited on the held zone")
 	}
 	close(h.release)
+}
+
+// A caller waiting for a zone's lock gives up with its context; a caller
+// with no deadline waits for the holder; the other zones are never held.
+func TestZoneLockWaitEndsWithTheContext(t *testing.T) {
+	l := New(nil, nil)
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ran := false
+	err := l.WithZone(ctx, "c1", &fake{}, "A.dev.", func(Provider) error { ran = true; return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || ran {
+		t.Fatalf("the waiter got %v, ran %v", err, ran)
+	}
+	if err := l.WithZone(context.Background(), "c1", &fake{}, "b.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another zone was held: %v", err)
+	}
+	if err := l.WithZone(context.Background(), "c2", &fake{}, "a.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another connection was held: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error { return nil })
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("a caller with no deadline did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-waited
 }

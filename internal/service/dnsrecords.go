@@ -275,8 +275,10 @@ func (o *Orchestrator) nameWants(ctx context.Context, zones []store.DNSDomain) (
 // reconcileDNS brings the managed domains' records to the tile domains.
 // replace names the hosts whose foreign records may be taken over.
 func (o *Orchestrator) reconcileDNS(ctx context.Context, replace map[string]bool) error {
-	ctx = o.withPanelFacts(ctx, false) // asked here, not inside the records lock
-	o.panelMu.Lock()                   // a panel check never sees a write half done
+	ctx = o.withPanelFacts(ctx, false)             // asked here, not inside the records lock
+	if err := o.panelMu.LockCtx(ctx); err != nil { // a panel check never sees a write half done
+		return err
+	}
 	defer o.panelMu.Unlock()
 	before := o.panelRecordValues(ctx)
 	if err := o.releaseMatchedHolds(ctx); err != nil {

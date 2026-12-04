@@ -116,8 +116,8 @@ func Scope(zone, scope string) (string, error) {
 type Leaf struct {
 	rows  store.DNSDomainStore
 	recs  store.DNSRecordStore
-	locks sync.Map   // connection id and zone -> *sync.Mutex
-	recMu sync.Mutex // one reconcile at a time: the table and the zones agree
+	locks sync.Map // connection id and zone -> *Gate
+	recMu Gate     // one reconcile at a time: the table and the zones agree
 	// noMX is zone -> why it drops MX records, as the last reconcile read
 	// it. ponytail: memory only, empty after a restart until the boot
 	// push's records sync; a column on dns_domains if that gap matters.
@@ -143,11 +143,16 @@ func New(rows store.DNSDomainStore, recs store.DNSRecordStore) *Leaf {
 // holds only its own zones, never another connection's of the same name.
 func (l *Leaf) Locked(id string, p Provider) Provider { return locked{p, l, id} }
 
-func (l *Leaf) lock(id, zone string) func() {
-	m, _ := l.locks.LoadOrStore(id+" "+Normal(zone), &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+// lock is the lock of zone on connection id, given up with ctx: a caller
+// whose deadline passes never waits behind a slow provider call. A ctx
+// without a deadline waits as long as it takes.
+func (l *Leaf) lock(ctx context.Context, id, zone string) (func(), error) {
+	m, _ := l.locks.LoadOrStore(id+" "+Normal(zone), &Gate{})
+	g := m.(*Gate)
+	if err := g.LockCtx(ctx); err != nil {
+		return nil, err
+	}
+	return g.Unlock, nil
 }
 
 // locked is a Provider whose zone calls hold the zone's lock.
@@ -158,27 +163,47 @@ type locked struct {
 }
 
 func (p locked) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Get(ctx, zone)
 }
 
 func (p locked) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Append(ctx, zone, rs)
 }
 
 func (p locked) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Set(ctx, zone, rs)
 }
 
 func (p locked) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return p.Provider.Delete(ctx, zone, rs)
 }
 
 func (p locked) TakeOver(ctx context.Context, zone string) error {
-	defer p.l.lock(p.id, zone)()
+	unlock, err := p.l.lock(ctx, p.id, zone)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return p.Provider.TakeOver(ctx, zone)
 }
 

@@ -380,7 +380,7 @@ type Orchestrator struct {
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
 	panelRecheck   atomic.Bool  // a panel-name recheck runs
 	panelGen       atomic.Int64 // bumped when the panel record rows change; a check that saw it move judges nothing
-	panelMu        sync.Mutex   // a panel record write (reconcileDNS) and a check's verdict never overlap
+	panelMu        dnscap.Gate  // a panel record write (reconcileDNS) and a check's verdict never overlap
 	panelCheckMu   sync.Mutex   // panel checks run one at a time
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
