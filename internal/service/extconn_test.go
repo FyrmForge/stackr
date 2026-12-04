@@ -682,49 +682,43 @@ func TestConnectorInstallSurvivesHangUp(t *testing.T) {
 	}
 }
 
-// An org level install may not have the dns job: plan, install and update
-// refuse it, a server level install may, and at start an org row with it gets
-// no kind and a problem.
-func TestConnectorOrgInstallRefusesDNS(t *testing.T) {
+// An org level install may have the dns job: plan, install and update take it,
+// and at start an org row with it gets a kind owned by its org, whose domains
+// are proven before they are managed.
+func TestConnectorOrgInstallMayHaveDNS(t *testing.T) {
 	t.Parallel()
 	w := newConnWorld(t)
 	x := xsetup(t, w)
 	ctx := context.Background()
 	oa := acmeID(t, w.twoNodes)
-	const want = "Only the server admin can install a connector that manages DNS for now."
 	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
 	x.release("ghcr.io/acme/ui:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
 	x.release("ghcr.io/acme/ui:2", dg("c"), xManifest("1.1.0", allPerms...))
 
-	_, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
-	if err == nil || err.Error() != want {
-		t.Fatalf("plan: %v", err)
-	}
-	_, err = w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
-	if err == nil || err.Error() != want {
-		t.Fatalf("install: %v", err)
-	}
-	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("b")))
+	pl, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
 	must(t, err)
-	if _, err = w.orch.PlanConnectorUpdate(ctx, ownerP(oa), &oa, v.ID, ConnectorPlanIn{Image: "ghcr.io/acme/ui:2"}); err == nil || err.Error() != want {
+	if !slices.ContainsFunc(pl.Jobs, func(j ConnectorJob) bool { return j.Name == "dns" }) {
+		t.Fatalf("plan jobs = %+v", pl.Jobs)
+	}
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	e, ok := w.orch.kinds.Entry(v.Kind)
+	if !ok || e.Owner.Scope != connectors.OrgScope || !slices.Contains(connectors.Caps(e.Kind), connectors.CapDNS) || !w.orch.needsProof(v.Kind) {
+		t.Fatalf("kind entry = %+v %v", e, ok)
+	}
+	u, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("b")))
+	must(t, err)
+	if _, err = w.orch.PlanConnectorUpdate(ctx, ownerP(oa), &oa, u.ID, ConnectorPlanIn{Image: "ghcr.io/acme/ui:2"}); err != nil {
 		t.Fatalf("update plan: %v", err)
 	}
-	_, err = w.orch.UpdateConnectorInstall(ctx, ownerP(oa), &oa, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/ui:2", Digest: dg("c"), Approved: allPerms})
-	if err == nil || err.Error() != want {
-		t.Fatalf("update: %v", err)
-	}
-	if _, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:1"}); err != nil {
-		t.Fatalf("server level plan: %v", err)
-	}
-	if _, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a"))); err != nil {
-		t.Fatalf("server level install: %v", err)
-	}
+	_, err = w.orch.UpdateConnectorInstall(ctx, ownerP(oa), &oa, u.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/ui:2", Digest: dg("c"), Approved: allPerms})
+	must(t, err)
 	// start up: an org row whose manifest has dns
-	bad, err := w.orch.extconn.Create(ctx, store.ConnectorInstall{OrgID: &oa, Name: "example-dns", Label: "Example DNS", Image: "localhost:5000/acme/x:1", Digest: dg("d"), Manifest: string(example.Manifest), NodeID: w.ctl.ID, Port: 8080, MemoryMB: 64, CPULimit: 0.25})
+	row, err := w.orch.extconn.Create(ctx, store.ConnectorInstall{OrgID: &oa, Name: "example-dns", Label: "Example DNS", Image: "localhost:5000/acme/x:1", Digest: dg("d"), Manifest: string(example.Manifest), NodeID: w.ctl.ID, Port: 8080, MemoryMB: 64, CPULimit: 0.25})
 	must(t, err)
 	w.orch.registerInstalledKinds(ctx)
-	if _, ok := w.orch.kinds.Get("x-" + bad.ID); ok || !w.orch.hasProblem(ctx, "alert.xconn."+bad.ID+".manifest") {
-		t.Fatal("the org row with dns got a kind or no problem")
+	if e, ok := w.orch.kinds.Entry("x-" + row.ID); !ok || e.Owner.Scope != connectors.OrgScope || w.orch.hasProblem(ctx, "alert.xconn."+row.ID+".manifest") {
+		t.Fatal("the org row with dns got no kind or a problem")
 	}
 }
 

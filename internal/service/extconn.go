@@ -275,20 +275,6 @@ func (o *Orchestrator) installAuth(ctx context.Context, by *Principal, org *stri
 	return in, o.connAuth(by, in.OrgID)
 }
 
-// orgDNSRefusal is what an org level install is told when its manifest has the
-// dns job (tile_ingress needs dns, so it is covered). A connector's claim to
-// hold a zone is taken as proof, and a managed zone changes how every org's
-// hosts under it are treated. Proof of control (a TXT record the connector
-// must be able to publish in the zone) would lift this rule.
-const orgDNSRefusal = "Only the server admin can install a connector that manages DNS for now."
-
-func orgMayNotRun(org *string, m *extmanifest.Manifest) error {
-	if org != nil && slices.Contains(m.Jobs, "dns") {
-		return errs.Refusedf("%s", orgDNSRefusal)
-	}
-	return nil
-}
-
 func (o *Orchestrator) builtinKind(name string) bool {
 	for _, e := range o.kinds.Entries() {
 		if e.Owner.Scope == connectors.Builtin && (e.Kind.Name() == name || extmanifest.NormalLabel(e.Kind.Label()) == name) {
@@ -500,9 +486,6 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, image, reviewed,
 	if err != nil {
 		return ConnectorPlan{}, nil, err
 	}
-	if err := orgMayNotRun(org, m); err != nil {
-		return ConnectorPlan{}, nil, err
-	}
 	perms := permissionsOf(m)
 	if org != nil {
 		for _, p := range perms {
@@ -705,9 +688,6 @@ func (o *Orchestrator) registerInstalledKinds(ctx context.Context) {
 	for _, in := range rows {
 		key := "alert.xconn." + in.ID + ".manifest"
 		m, err := extmanifest.Parse([]byte(in.Manifest), o.builtinKind)
-		if err == nil {
-			err = orgMayNotRun(in.OrgID, m)
-		}
 		if err != nil {
 			slog.Warn("connectors: stored manifest refused", "install", in.ID, "name", in.Name, "err", err)
 			o.openProblem(ctx, key, SevWarning, fmt.Sprintf("%s has a manifest this stackr no longer accepts: %v Update it to a newer version.", in.Label, err))

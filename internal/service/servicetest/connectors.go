@@ -110,8 +110,8 @@ func Manifest(version string, perms ...string) []byte {
 	return []byte(s[:i] + b.String() + s[j:])
 }
 
-// OrgManifest is Manifest without the dns job: an org level install may not
-// have that job.
+// OrgManifest is Manifest without the dns job: for an org level install that
+// needs nothing more than the panel.
 func OrgManifest(version string, perms ...string) []byte {
 	s := string(Manifest(version, perms...))
 	i, j := strings.Index(s, "jobs:\n"), strings.Index(s, "permissions:\n")
