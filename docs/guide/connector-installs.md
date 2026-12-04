@@ -67,6 +67,8 @@ Its kind is now in the Add connector picker, at the level you installed it. Pick
 - A storage box of its own: 10 MB, at most 5000 keys, 1 MB for one value. It is kept with the install.
 - It calls stackr only with its own token. The token allows only the permissions you approved.
 
+stackr opens the connector's port in the node's iptables rules. A node whose firewall is a separate nftables rule set that drops by default (firewalld, or NixOS with nftables on) needs its own rule that allows TCP 7411 from container bridges. Without it the connector reports that stackr could not be reached.
+
 ## Look after it
 
 The connector has a card on the map. An org install shows on the org's map, to people who can manage connectors. A server install shows on the top map to the admin. Other people see it there only when a connection of that kind is shared with their orgs, and they cannot open it.

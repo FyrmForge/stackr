@@ -9,3 +9,10 @@ func SetNoListRetry(d time.Duration) func() {
 	trustedRetryNoList = d
 	return func() { trustedRetryNoList = was }
 }
+
+// SetKeep sets how long a good list is kept, and returns what puts it back.
+func SetKeep(d time.Duration) func() {
+	was := trustedKeep
+	trustedKeep = d
+	return func() { trustedKeep = was }
+}

@@ -290,15 +290,22 @@ func (o *Orchestrator) builtinKind(name string) bool {
 
 // sourceOf is the reference as the person typed it, kept to show back and to
 // prefill the update. Only one that names the same repository as the pinned
-// plan is kept, so free text and a login in front of the host never are.
+// plan is kept, with nothing after it but a plain tag and the pinned digest,
+// so free text, another tag and a login in front of the host never are.
 func sourceOf(pinned, digest string, refs ...string) string {
 	for _, ref := range refs {
-		if ref = strings.TrimSpace(ref); ref != "" && pinRef(ref, digest) == pinned {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || len(ref) > 300 || pinRef(ref, digest) != pinned {
+			continue
+		}
+		if m := sourceTail.FindStringSubmatch(ref[len(strings.SplitN(pinned, "@", 2)[0]):]); m != nil && (m[2] == "" || m[2] == digest) {
 			return ref
 		}
 	}
 	return ""
 }
+
+var sourceTail = regexp.MustCompile(`^(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@(sha256:[a-f0-9]{64}))?$`)
 
 // pinRef is ref (a tag, or none) pinned to digest: repo@digest.
 func pinRef(ref, digest string) string {
@@ -1009,7 +1016,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 		uctx := context.WithoutCancel(ctx)
 		cur, gerr := o.extconn.Get(uctx, id)
 		if gerr == nil {
-			cur.Label, cur.Image, cur.Digest, cur.Manifest, cur.Port = old.Label, old.Image, old.Digest, old.Manifest, old.Port
+			cur.Label, cur.Image, cur.Digest, cur.Source, cur.Manifest, cur.Port = old.Label, old.Image, old.Digest, old.Source, old.Manifest, old.Port
 			_, gerr = o.extconn.Update(uctx, cur)
 		}
 		if gerr == nil {
@@ -1082,6 +1089,9 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
+		return err
+	}
 	// The connections are counted under the level lock, then the kind goes and
 	// they are counted again: a connection saved in between finds its kind gone
 	// (AddConnector) and undoes itself, or shows in the second count.

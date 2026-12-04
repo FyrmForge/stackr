@@ -763,6 +763,38 @@ func TestTrustedFailureAfterGoodListAndCarry(t *testing.T) {
 	}
 }
 
+// A good list is kept for a time and then asked for again: a connector that
+// fails after that gives the old list back with the failure.
+func TestTrustedGoodListExpires(t *testing.T) {
+	var calls atomic.Int32
+	var fail atomic.Bool
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return 503, []byte(`{"error":{"kind":"retry","message":"down"}}`), nil
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	defer adapter.SetKeep(30 * time.Millisecond)()
+	c := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	fail.Store(true)
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 || calls.Load() != 1 {
+		t.Fatalf("a fresh list was asked for again: %v %v after %d calls", ps, err, calls.Load())
+	}
+	time.Sleep(60 * time.Millisecond)
+	ps, err := c.Trusted(context.Background(), "proxy")
+	if err == nil || len(ps) != 1 || calls.Load() != 2 {
+		t.Fatalf("an expired list was not asked for again: %v %v after %d calls", ps, err, calls.Load())
+	}
+	fail.Store(false)
+	if _, err := c.Trusted(context.Background(), "proxy"); err == nil || calls.Load() != 2 {
+		t.Fatalf("the failure was not remembered after the good list expired: %v after %d calls", err, calls.Load())
+	}
+}
+
 // A record name in an answer is inside the zone: relative, or absolute under
 // it (made relative); anything else is refused naming the connector.
 func TestRecordNamesInsideTheZone(t *testing.T) {
@@ -876,5 +908,47 @@ func TestZonesAreNormalised(t *testing.T) {
 	zs, err := k.New().(connectors.DNS).Zones(context.Background())
 	if err != nil || len(zs) != 1 || zs[0].Name != "example.com" || !zs[0].OurDNS {
 		t.Errorf("zones %v %v", zs, err)
+	}
+}
+
+// A caller that gave up is not a connector failure: the next build asks again.
+func TestTrustedCallerGivingUpIsNotRemembered(t *testing.T) {
+	var calls atomic.Int32
+	call := func(ctx context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	c := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Trusted(gone, "proxy"); err == nil {
+		t.Fatal("a cancelled caller got an answer")
+	}
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("the caller's failure was remembered: %v %v after %d calls", ps, err, calls.Load())
+	}
+}
+
+// The cap is checked on the form that is stored: & < > are six bytes each
+// once marshalled, so settings that fit raw can be too big to read back.
+func TestSettingsCapCountsEscapedBytes(t *testing.T) {
+	settings := func(n int) string { return `{"k":"` + strings.Repeat("&", n) + `"}` }
+	c := adapter.NewKind("m", full, canned(200, `{"settings":`+settings(11000)+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err == nil || !strings.Contains(err.Error(), "Wire test") {
+		t.Fatalf("settings that store over the cap passed: %v", err)
+	}
+	c = adapter.NewKind("m", full, canned(200, `{"settings":`+settings(10000)+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err != nil {
+		t.Fatalf("settings that fit were refused: %v", err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, adapter.NewKind("m", full, canned(200, "{}")).New()); err != nil {
+		t.Fatalf("what setup accepted does not read back: %v", err)
 	}
 }

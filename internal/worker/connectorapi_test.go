@@ -106,6 +106,47 @@ func TestAPISetFollowsNetworks(t *testing.T) {
 	}
 }
 
+// A look that read the networks before a new one existed must not close the
+// listener a later look bound for it, whatever the order they finish in.
+func TestAPISetInterleavedSyncs(t *testing.T) {
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var calls int
+	var cmu sync.Mutex
+	set := &APISet{Port: 0,
+		Find: func(context.Context) ([]APINet, error) {
+			cmu.Lock()
+			calls++
+			first := calls == 1
+			cmu.Unlock()
+			if first {
+				close(entered)
+				<-gate
+				return nil, nil // read before the network was made
+			}
+			return []APINet{testNet("a", 5)}, nil
+		},
+		Handler: func(APINet) http.Handler { return http.NotFoundHandler() },
+		Listen:  loopListen,
+	}
+	t.Cleanup(set.closeAll)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); set.Sync(ctx) }()
+	<-entered
+	second := make(chan struct{})
+	go func() { defer wg.Done(); set.Sync(ctx); close(second) }()
+	select {
+	case <-second: // without the lock this one finishes while the first is still reading
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	wg.Wait()
+	if _, ok := set.Addr("a"); !ok {
+		t.Fatal("the older look closed the newer listener")
+	}
+}
+
 // A look that fails keeps what is bound; a gateway outside its subnet or the
 // unspecified address is never bound.
 func TestAPISetSafety(t *testing.T) {

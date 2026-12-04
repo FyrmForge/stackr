@@ -367,3 +367,79 @@ func TestSetSubnetKeepsOtherColumns(t *testing.T) {
 		t.Fatalf("missing install: %v", err)
 	}
 }
+
+// A copy read before a SetSubnet or a NewToken never writes the old value back.
+func TestUpdateKeepsSubnetAndToken(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	if err := l.SetSubnet(ctx, in.ID, "10.250.1.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	nt, err := l.NewToken(ctx, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := in
+	stale.Label = "Renamed"
+	if err := st.ConnectorInstalls.Update(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Get(ctx, in.ID)
+	if err != nil || got.Subnet != "10.250.1.0/24" || got.Token != nt.Token || got.TokenHash != nt.TokenHash || got.Label != "Renamed" {
+		t.Fatalf("stale write: %+v %v", got, err)
+	}
+	if _, err := l.ByToken(ctx, nt.Token); err != nil {
+		t.Fatalf("new token no longer works: %v", err)
+	}
+}
+
+func TestUpdateWritesAnEmptySource(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	in.Source = "reg/demo:1"
+	if _, err := l.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	in.Source = ""
+	if got, err := l.Update(ctx, in); err != nil || got.Source != "" {
+		t.Fatalf("source %q %v", got.Source, err)
+	}
+}
+
+// The refusal names its real reason: the bytes when they are over, the key
+// count only when the bytes fit.
+func TestKVRefusalReason(t *testing.T) {
+	ctx := context.Background()
+	_, st, in := setup(t)
+	put := func(key string, v []byte, maxBytes, maxKeys int) error {
+		return st.ConnectorKV.PutWithin(ctx, in.ID, key, v, maxBytes, maxKeys)
+	}
+	if err := put("a", []byte("12345"), 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("b", []byte("x"), 100, 1); !errors.Is(err, store.ErrTooManyKeys) {
+		t.Fatalf("a second key with the bytes to spare: %v", err)
+	}
+	if err := put("b", bytes.Repeat([]byte{1}, 200), 100, 1); !errors.Is(err, store.ErrBoxFull) {
+		t.Fatalf("over on bytes and on keys: %v", err)
+	}
+	if err := put("a", bytes.Repeat([]byte{1}, 200), 100, 1); !errors.Is(err, store.ErrBoxFull) {
+		t.Fatalf("a replace over the bytes: %v", err)
+	}
+	if err := put("a", []byte("1"), 100, 1); err != nil {
+		t.Fatalf("a replace that fits: %v", err)
+	}
+}
+
+// SQLite's length() stops at a NUL, so a prefix with one matched nothing and
+// said so with an empty list: keys and prefixes may not hold one.
+func TestKVRefusesNul(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	if err := l.KVPut(ctx, in.ID, "a\x00b", []byte("v")); !isInvalid(err) {
+		t.Fatalf("a key with a NUL: %v", err)
+	}
+	if _, err := l.KVList(ctx, in.ID, "a\x00"); !isInvalid(err) {
+		t.Fatalf("a prefix with a NUL: %v", err)
+	}
+}

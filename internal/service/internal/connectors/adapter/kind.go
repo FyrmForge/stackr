@@ -196,7 +196,8 @@ func (c *Conn) Setup(values map[string]string) error {
 	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
 	}
-	if len(a.Settings) > MaxSettings {
+	// the size that is stored: json.Marshal writes & < > as six bytes each
+	if esc, err := json.Marshal(a.Settings); err != nil || len(esc) > MaxSettings {
 		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
@@ -384,10 +385,12 @@ func parseBlocked(ss ...string) []netip.Prefix {
 // How long the ranges are kept, how long a failure is remembered and how
 // long a fetch may take, as the built in proxy kind does.
 const (
-	trustedKeep    = 24 * time.Hour
 	trustedRetry   = time.Hour
 	trustedTimeout = 5 * time.Second
 )
+
+// A variable so a test can shorten it.
+var trustedKeep = 24 * time.Hour
 
 // trustedRetryNoList is how long a failure is remembered while there is no
 // good list yet: short, since the connector may only be starting, but long
@@ -462,11 +465,13 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	if !e.failAt.IsZero() && time.Since(e.failAt) < retry {
 		return e.ps, e.fail
 	}
-	ctx, cancel := context.WithTimeout(ctx, trustedTimeout)
+	fctx, cancel := context.WithTimeout(ctx, trustedTimeout)
 	defer cancel()
-	ps, warn, err := c.fetchTrusted(ctx, ingress)
+	ps, warn, err := c.fetchTrusted(fctx, ingress)
 	if err != nil {
-		e.failAt, e.fail = time.Now(), err
+		if ctx.Err() == nil { // a caller that gave up says nothing about the connector
+			e.failAt, e.fail = time.Now(), err
+		}
 		return e.ps, err
 	}
 	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil

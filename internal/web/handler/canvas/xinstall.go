@@ -41,13 +41,27 @@ type xinst struct {
 	panel string
 	list  string // the connectors list of the install's level
 	v     service.ConnectorInstallView
+	// session is the cookie the request came with: a stream asks the session
+	// store about it on each look, so a logout or an expired session in
+	// another tab ends the stream
+	session string
 }
 
-// recheck is the install as the viewer sees it now: the principal is loaded
-// again, the way the request middleware loads it, so a role taken away or a
-// user switched off while a stream is open ends it. Errors that mean "no
-// longer yours" are errs.ErrNotFound and errs.Refused.
+// recheck is the install as the viewer sees it now: the session and the
+// principal are checked again, the way the request middleware does, so a
+// logout, an expired session, a role taken away or a user switched off while
+// a stream is open ends it. Errors that mean "no longer yours" are
+// errs.ErrNotFound and errs.Refused.
 func (h *handler) recheck(ctx context.Context, x *xinst) (service.ConnectorInstallView, error) {
+	if x.session != "" {
+		sess, err := h.orch.Sessions().ValidateSession(ctx, x.session)
+		if err != nil {
+			return service.ConnectorInstallView{}, err
+		}
+		if sess == nil {
+			return service.ConnectorInstallView{}, errs.ErrNotFound
+		}
+	}
 	p, err := h.orch.SessionPrincipal(ctx, x.p.User.ID)
 	if err != nil {
 		return service.ConnectorInstallView{}, err
@@ -67,6 +81,9 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 		return xinst{}, echo.NewHTTPError(http.StatusUnauthorized, "")
 	}
 	x := xinst{p: p, id: c.Param("install")}
+	if ck, err := c.Cookie(h.orch.Sessions().CookieName()); err == nil {
+		x.session = ck.Value
+	}
 	if s := middleware.ScopeOf(c); s.Org != nil {
 		id := s.Org.ID
 		x.org, x.base, x.panel = &id, "/"+s.Org.Slug+"/-/xconnectors/"+x.id, connBase(c)

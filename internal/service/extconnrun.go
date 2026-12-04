@@ -357,9 +357,11 @@ func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.Conne
 	if err != nil {
 		return err
 	}
+	// only a gateway inside the install's block counts: a daemon that gives
+	// new bridges an IPv6 range reports a second one
 	var bad string
 	for _, g := range gws {
-		if g != want.String() {
+		if a, perr := netip.ParseAddr(g); perr == nil && block.Contains(a) && a != want {
 			bad = g
 		}
 	}
@@ -374,6 +376,13 @@ func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.Conne
 		own, err := o.connectorContainers(ctx, in.ID, in.NodeID)
 		if err != nil {
 			return err
+		}
+		// refuse before anything is stopped: a foreign member stays, so the
+		// connector must not be taken down for nothing
+		if slices.ContainsFunc(members, func(m string) bool {
+			return !slices.ContainsFunc(own, func(c docker.Container) bool { return c.ID == m })
+		}) {
+			return errs.Conflictf("The network of %s has the gateway %s, not %s, and something else is on it. Remove %s, then try again.", in.Label, bad, want, name)
 		}
 		for _, c := range own {
 			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
@@ -432,13 +441,10 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	if err != nil {
 		return "", err
 	}
-	keep := ""
+	keep, stopped := "", false
 	for _, c := range cs {
 		if keep == "" && c.Labels[installspec.LabelSpec] == spec.Labels[installspec.LabelSpec] {
-			keep = c.ID
-			if c.State != "running" {
-				_ = o.docker.Start(nctx, c.ID)
-			}
+			keep, stopped = c.ID, c.State != "running"
 		}
 	}
 	// The image is on the node before the old container goes: a registry that
@@ -458,15 +464,22 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 			return "", fmt.Errorf("remove the old container of %s: %w", in.Label, err)
 		}
 	}
-	if keep != "" {
+	if keep != "" && !stopped {
 		return keep, nil
 	}
 	// The node's filter knows the new network before the first container
-	// joins it: a source outside it is not filtered.
+	// joins it: a source outside it is not filtered. A container left stopped
+	// (a node reboot) waits for the same two steps.
 	if err := o.filterBuildNode(nctx); err != nil {
 		return "", fmt.Errorf("the firewall of %s could not be applied: %w", n.Name, err)
 	}
 	o.connectorListen(nctx, in, n.ID)
+	if keep != "" {
+		if err := o.docker.Start(nctx, keep); err != nil {
+			return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)
+		}
+		return keep, nil
+	}
 	id, err := o.docker.Run(nctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)
@@ -724,6 +737,10 @@ func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Nod
 			continue
 		}
 		if want, live := nodeOf[id]; live && want == n.ID {
+			continue
+		}
+		// the rows were read before the lists: an install made since has a network with no member yet
+		if row, gerr := o.extconn.Get(ctx, id); gerr == nil && row.NodeID == n.ID {
 			continue
 		}
 		if err := o.docker.RemoveNetwork(ctx, name); err != nil && !errors.Is(err, docker.ErrNotFound) {

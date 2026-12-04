@@ -86,7 +86,7 @@ func (l *Leaf) NewToken(ctx context.Context, id string) (store.ConnectorInstall,
 	if cur, err = withNewToken(cur); err != nil {
 		return cur, err
 	}
-	return cur, l.installs.Update(ctx, cur)
+	return cur, l.installs.SetToken(ctx, id, cur.Token, cur.TokenHash)
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.ConnectorInstall, error) {
@@ -140,9 +140,7 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	if in.Image != "" {
 		cur.Image = in.Image
 	}
-	if in.Source != "" {
-		cur.Source = in.Source
-	}
+	cur.Source = in.Source
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
 	return cur, l.installs.Update(ctx, cur)
 }
@@ -185,6 +183,9 @@ func (l *Leaf) HasGrant(ctx context.Context, id, permission string) (bool, error
 }
 
 func checkKey(key string) error {
+	if strings.ContainsRune(key, 0) { // the prefix match of a list stops at a NUL
+		return errs.Invalidf("key", "A key cannot hold a NUL character.")
+	}
 	if key == "" {
 		return errs.Invalidf("key", "A key cannot be empty.")
 	}
@@ -231,6 +232,9 @@ func (l *Leaf) KVDelete(ctx context.Context, id, key string) error {
 
 // KVList is the keys that start with prefix, by key.
 func (l *Leaf) KVList(ctx context.Context, id, prefix string) ([]string, error) {
+	if strings.ContainsRune(prefix, 0) {
+		return nil, errs.Invalidf("prefix", "A prefix cannot hold a NUL character.")
+	}
 	rows, err := l.kv.List(ctx, id, prefix)
 	keys := make([]string, 0, len(rows))
 	for _, r := range rows {

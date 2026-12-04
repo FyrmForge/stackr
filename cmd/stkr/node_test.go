@@ -658,7 +658,7 @@ func TestAdminAuditConnector(t *testing.T) {
 		`{"at":"2026-10-12T14:01:11Z","action":"connector.refused","actor_id":"connector:","target_kind":"connector_install","target_id":"","ip":"10.208.3.2","detail":"bad token"}]`
 	fake(t, map[string]string{"/admin/security-log": events, "/admin/connector-installs": `[{"id":"i1","label":"Example DNS"}]`})
 	code, out, errw := cli(t, "admin", "audit")
-	if code != 0 || !strings.Contains(out, "Example DNS\tconnector.refused\ti1\trefused") || !strings.Contains(out, "an unknown connector\tconnector.refused") {
+	if code != 0 || !strings.Contains(out, "connector Example DNS\tconnector.refused\ti1\trefused") || !strings.Contains(out, "an unknown connector\tconnector.refused") {
 		t.Fatalf("audit = %d %q %q", code, out, errw)
 	}
 }

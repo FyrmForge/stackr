@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -912,6 +913,35 @@ func TestTryLockInstallIsAtomic(t *testing.T) {
 	}
 }
 
+// Many callers at once: exactly one gets a free install.
+func TestTryLockInstallOneWinnerUnderContention(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		var x xconnRun
+		var won atomic.Int32
+		var ready, wg sync.WaitGroup
+		start := make(chan struct{})
+		ready.Add(32)
+		wg.Add(32)
+		for range 32 {
+			go func() {
+				defer wg.Done()
+				ready.Done()
+				<-start
+				if _, ok := x.tryLockInstall("a"); ok {
+					won.Add(1)
+				}
+			}()
+		}
+		ready.Wait()
+		close(start)
+		wg.Wait()
+		if won.Load() != 1 {
+			t.Fatalf("%d callers got the same install", won.Load())
+		}
+	}
+}
+
 // A connector network is made with the subnet's first usable address as its
 // gateway (a daemon given an IPRange and no gateway would take the first
 // address of the range). One made that way by an older build is replaced
@@ -1020,4 +1050,127 @@ func TestConnectorListenBeforeStart(t *testing.T) {
 			t.Fatalf("asked %d times, want it repeated: %v", n, w.node.calls)
 		}
 	})
+}
+
+// An install made after the sweep read the rows has a network and no member
+// yet: the network half of the sweep re-reads the row and leaves it.
+func TestConnectorNetSweepKeepsAnInstallMadeMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	net := worker.ConnectorNetwork(in.ID)
+	w.ctlFake.Networks = []string{net, worker.ConnectorNetwork("gone3")}
+	if !w.orch.removeStrayConnectorNets(WithNode(ctx, w.ctl.ID), w.ctl, "", map[string]string{}) {
+		t.Fatal("the sweep failed")
+	}
+	if sawCall(w.ctlFake, "RemoveNetwork("+net) || !sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork("gone3")) {
+		t.Fatalf("calls: %v", callNames(w.ctlFake))
+	}
+}
+
+// A second, IPv6 gateway on the network is not a wrong gateway: nothing is
+// stopped or remade for it.
+func TestConnectorNetGatewayIgnoresIPv6(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.GatewayIPs = []string{"fd00:1::1"} })
+	ensure(t, w, in.ID)
+	if sawCall(w.ctlFake, "RemoveNetwork(") || sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the install was remade for an IPv6 gateway: %v", callNames(w.ctlFake))
+	}
+}
+
+// A wrong gateway with a stranger on the network is refused before the
+// install's own container is stopped.
+func TestConnectorNetGatewayRefusesBeforeStopping(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	old := docker.DynamicRange(netip.MustParsePrefix(row.Subnet)).Addr()
+	var own string
+	w.ctlFake.Locked(func() {
+		own = w.ctlFake.Containers[0].ID
+		w.ctlFake.Gateway[name] = old
+		w.ctlFake.Members = map[string][]string{name: {own, "other"}}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "something else is on it") {
+		t.Fatalf("a stranger on the network was not refused: %v", err)
+	}
+	if sawCall(w.ctlFake, "StopRemove("+own) {
+		t.Fatalf("the connector was stopped before the refusal: %v", callNames(w.ctlFake))
+	}
+}
+
+// A remove that waited for the level lock while a move finished cleans the
+// node the install is on now, not the one it was on when the remove began.
+func TestConnectorRemoveWorksFromTheRowUnderTheLock(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	unlock := w.orch.xinst.lock(nil)
+	done := make(chan error, 1)
+	go func() { done <- w.orch.RemoveConnectorInstall(ctx, adminP(), nil, in.ID) }()
+	time.Sleep(300 * time.Millisecond) // the remove has read its row and waits
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.NodeID = "w1"
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	unlock()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the remove never finished")
+	}
+	if !sawCall(w.wFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) || sawCall(w.ctlFake, "RemoveNetwork("+worker.ConnectorNetwork(in.ID)) {
+		t.Fatalf("the wrong node was cleaned: ctl %v, w1 %v", callNames(w.ctlFake), callNames(w.wFake))
+	}
+}
+
+// A container left stopped (a node reboot) is started after the node's filter
+// and listener are ready, as a new one is, and a start that fails is an error.
+func TestConnectorStoppedContainerWaitsForListenerAndFilter(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.Containers[0].State = "exited" })
+	var started []bool
+	filters := len(*w.ctlRS)
+	w.orch.xconn.api = &worker.APISet{
+		Find: w.orch.connectorNets, Handler: w.orch.connectorLocal,
+		Listen: func(string) (net.Listener, error) {
+			started = append(started, sawCall(w.ctlFake, "Start("))
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err == nil {
+				t.Cleanup(func() { _ = ln.Close() })
+			}
+			return ln, err
+		},
+	}
+	ensure(t, w, in.ID)
+	if len(started) != 1 || started[0] || !sawCall(w.ctlFake, "Start(c1") || len(*w.ctlRS) <= filters {
+		t.Fatalf("started before the listener %v, calls %v", started, callNames(w.ctlFake))
+	}
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Containers[0].State = "exited"
+		w.ctlFake.Err = map[string]error{"Start": errors.New("no space")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "no space") {
+		t.Fatalf("a failed start was thrown away: %v", err)
+	}
 }

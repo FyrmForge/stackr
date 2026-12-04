@@ -804,7 +804,7 @@ func (a *app) adminAudit() *cobra.Command {
 			if is, err := a.call(GET, "/admin/connector-installs", nil); err == nil {
 				for _, in := range asList(is) {
 					im := asMap(in)
-					users["connector:"+cell(im["id"])] = cell(im["label"])
+					users["connector:"+cell(im["id"])] = "connector " + cell(im["label"])
 				}
 			}
 			nodes, _ := a.nodeNames()

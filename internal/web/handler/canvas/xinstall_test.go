@@ -487,3 +487,36 @@ func TestXInstallLogStreamEndsWhenAccessGoes(t *testing.T) {
 	}
 	has(t, rec.Body.String(), "listening on :8080")
 }
+
+// A logout in another tab ends the open drawer streams: the session is asked
+// about on each look, not only the user's role.
+func TestXInstallStreamsEndWhenTheSessionEnds(t *testing.T) {
+	r := newXRig(t)
+	defer canvas.XLiveEvery(20 * time.Millisecond)()
+	was, wasHB := stream.PollEvery, stream.Heartbeat
+	stream.PollEvery, stream.Heartbeat = 20*time.Millisecond, 50*time.Millisecond
+	defer func() { stream.PollEvery, stream.Heartbeat = was, wasHB }()
+	r.env.Docker.Edit(func() { r.env.Docker.StreamHold = true })
+	_, live, cancelLive := r.open(r.orgPath("/live?tab=status"))
+	defer cancelLive()
+	_, logs, cancelLogs := r.open(r.orgPath("/logs/stream"))
+	defer cancelLogs()
+	time.Sleep(200 * time.Millisecond)
+	for _, d := range []chan struct{}{live, logs} {
+		select {
+		case <-d:
+			t.Fatal("a stream ended while the session held")
+		default:
+		}
+	}
+	if err := r.env.Orch.Logout(context.Background(), r.owner.session); err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]chan struct{}{"live": live, "logs": logs} {
+		select {
+		case <-d:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("the %s stream stayed open after the logout", name)
+		}
+	}
+}

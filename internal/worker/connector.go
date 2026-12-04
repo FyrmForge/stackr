@@ -138,21 +138,27 @@ func (s *Server) connectorAddr(ctx context.Context, id string) (ip string, port 
 		return "", 0, false
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var cs []struct {
+	type listed struct {
 		Names           []string
 		Labels          map[string]string
 		NetworkSettings struct {
 			Networks map[string]struct{ IPAddress string }
 		}
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&cs) != nil || len(cs) != 1 {
+	var cs []listed
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&cs) != nil {
+		return "", 0, false
+	}
+	// A container inherits the labels of its image, a name it cannot: so by
+	// name first, then exactly one (an image's labels must not hide the real
+	// container, nor stand in for it).
+	cs = slices.DeleteFunc(cs, func(c listed) bool {
+		return !slices.Contains(c.Names, "/"+ConnectorNetwork(id))
+	})
+	if len(cs) != 1 {
 		return "", 0, false
 	}
 	c := cs[0]
-	// A container inherits the labels of its image, a name it cannot.
-	if !slices.Contains(c.Names, "/"+ConnectorNetwork(id)) {
-		return "", 0, false
-	}
 	// Docker's filter is a match on the label, so the values are read again.
 	if c.Labels[labelRole] != ConnectorRole || c.Labels[LabelConnector] != id || c.Labels[labelTile] != "" {
 		return "", 0, false

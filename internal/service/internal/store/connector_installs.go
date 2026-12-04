@@ -38,7 +38,12 @@ type ConnectorInstallStore interface {
 	ListServer(ctx context.Context) ([]ConnectorInstall, error)
 	ListAll(ctx context.Context) ([]ConnectorInstall, error)
 	ListByNode(ctx context.Context, nodeID string) ([]ConnectorInstall, error)
+	// Update writes label, image, digest, source, manifest, node, port and
+	// limits only: never the subnet or the token, so a stale read cannot put
+	// back what SetSubnet or SetToken just wrote.
 	Update(ctx context.Context, c ConnectorInstall) error
+	// SetToken writes the sealed token and its hash only.
+	SetToken(ctx context.Context, id, token, hash string) error
 	// SetSubnet writes the subnet column only, so a stale read cannot put back
 	// what a move or a limits change just wrote.
 	SetSubnet(ctx context.Context, id, subnet string) error
@@ -48,6 +53,20 @@ type ConnectorInstallStore interface {
 var connectorInstallsT = newTable("connector_installs", func(c *ConnectorInstall) []*string { return []*string{&c.Token} })
 
 type connectorInstalls struct{ crud[ConnectorInstall] }
+
+func (s connectorInstalls) Update(ctx context.Context, c ConnectorInstall) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE connector_installs SET label = ?, image = ?, digest = ?, source = ?,
+		manifest = ?, node_id = ?, port = ?, memory_mb = ?, cpu_limit = ? WHERE id = ?`,
+		c.Label, c.Image, c.Digest, c.Source, c.Manifest, c.NodeID, c.Port, c.MemoryMB, c.CPULimit, c.ID))
+}
+
+func (s connectorInstalls) SetToken(ctx context.Context, id, token, hash string) error {
+	row := ConnectorInstall{ID: id, Token: token}
+	if err := s.seal(&row); err != nil {
+		return err
+	}
+	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET token = ?, token_hash = ? WHERE id = ?", row.Token, hash, id))
+}
 
 func (s connectorInstalls) SetSubnet(ctx context.Context, id, subnet string) error {
 	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET subnet = ? WHERE id = ?", subnet, id))
@@ -169,30 +188,39 @@ func (s connectorKV) PutWithin(ctx context.Context, installID, key string, value
 		value = []byte{}
 	}
 	size := len(key) + len(value)
-	res, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size)
+	// A refusal is explained from one read of both counts; when that read
+	// shows room (a delete landed in between) the write is tried once more.
+	for range 2 {
+		res, err := s.q.ExecContext(ctx, `INSERT INTO connector_kv (install_id, key, value, size)
 		SELECT ?, ?, ?, ? WHERE
 		(SELECT COALESCE(SUM(size), 0) FROM connector_kv WHERE install_id = ? AND key <> ?) + ? <= ?
 		AND (EXISTS (SELECT 1 FROM connector_kv WHERE install_id = ? AND key = ?)
 			OR (SELECT COUNT(*) FROM connector_kv WHERE install_id = ?) < ?)
 		ON CONFLICT (install_id, key) DO UPDATE SET value = excluded.value, size = excluded.size`,
-		installID, key, value, size, installID, key, size, maxBytes, installID, key, installID, maxKeys)
-	if err != nil {
-		return mapErr(err)
+			installID, key, value, size, installID, key, size, maxBytes, installID, key, installID, maxKeys)
+		if err != nil {
+			return mapErr(err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		var c struct {
+			Used   int  `db:"used"`
+			Keys   int  `db:"keys"`
+			Exists bool `db:"has"`
+		}
+		if err := s.q.GetContext(ctx, &c, `SELECT COALESCE(SUM(CASE WHEN key <> ? THEN size END), 0) AS used, COUNT(*) AS keys,
+			COALESCE(MAX(key = ?), 0) AS has FROM connector_kv WHERE install_id = ?`, key, key, installID); err != nil {
+			return mapErr(err)
+		}
+		if c.Used+size > maxBytes {
+			return ErrBoxFull
+		}
+		if !c.Exists && c.Keys >= maxKeys {
+			return ErrTooManyKeys
+		}
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
-	}
-	if used, err := s.Used(ctx, installID, key); err != nil || used+size > maxBytes {
-		return cmpErr(err, ErrBoxFull)
-	}
-	return ErrTooManyKeys
-}
-
-func cmpErr(err, fallback error) error {
-	if err != nil {
-		return err
-	}
-	return fallback
+	return ErrBoxFull
 }
 
 func (s connectorKV) Delete(ctx context.Context, installID, key string) error {
