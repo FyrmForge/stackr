@@ -324,15 +324,18 @@ func apiOK(w http.ResponseWriter) { apiJSON(w, http.StatusOK, map[string]bool{"o
 // not know is a 500 that says nothing.
 func apiFail(w http.ResponseWriter, err error) {
 	var big *http.MaxBytesError
-	if inv, ok := errs.IsInvalid(err); ok {
+	inv, isInv := errs.IsInvalid(err)
+	tl, isBig := errs.IsTooLarge(err)
+	switch {
+	case isInv:
 		apiErr(w, http.StatusBadRequest, inv.Msg)
-	} else if tl, ok := errs.IsTooLarge(err); ok {
+	case isBig:
 		apiErr(w, http.StatusRequestEntityTooLarge, tl.Msg)
-	} else if errors.As(err, &big) {
+	case errors.As(err, &big):
 		apiErr(w, http.StatusRequestEntityTooLarge, "The request is too big (1 MB at most).")
-	} else if errors.Is(err, errs.ErrNotFound) {
+	case errors.Is(err, errs.ErrNotFound):
 		apiErr(w, http.StatusNotFound, "Not found.")
-	} else {
+	default:
 		slog.Error("connector api", "err", err)
 		apiErr(w, http.StatusInternalServerError, "Something went wrong.")
 	}

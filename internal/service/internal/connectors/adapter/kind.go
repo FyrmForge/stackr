@@ -42,7 +42,7 @@ func HTTPCaller(client *http.Client, base string) Caller {
 		if err != nil {
 			return 0, nil, err
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		b, err := io.ReadAll(io.LimitReader(res.Body, MaxBody+1))
 		return res.StatusCode, b, err
 	}

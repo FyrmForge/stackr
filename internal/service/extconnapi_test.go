@@ -39,7 +39,6 @@ type apiRig struct {
 	env    *servicetest.Env
 	h      http.Handler
 	leaf   *extconn.Leaf
-	orgs   [2]string
 	nodeID string
 }
 

@@ -70,7 +70,7 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	prev := via[len(via)-1].URL
 	same := strings.EqualFold(prev.Host, req.URL.Host)
-	if req.URL.Scheme != "https" && !(same && req.URL.Scheme == prev.Scheme) {
+	if req.URL.Scheme != "https" && (!same || req.URL.Scheme != prev.Scheme) {
 		return errors.New("registry: redirected to a plain http address")
 	}
 	if !same {

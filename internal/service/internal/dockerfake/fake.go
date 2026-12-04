@@ -533,7 +533,7 @@ func (f *Fake) ListNetworks(_ context.Context, labels map[string]string) ([]stri
 	if f.StrictNets { // the networks EnsureNetwork made carry the labels it was given, but for Unlabeled ones
 		out = slices.Clone(f.Networks)
 		for n := range f.Subnets {
-			if !slices.Contains(out, n) && !(len(labels) > 0 && f.Unlabeled[n]) {
+			if !slices.Contains(out, n) && (len(labels) == 0 || !f.Unlabeled[n]) {
 				out = append(out, n)
 			}
 		}

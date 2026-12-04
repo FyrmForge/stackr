@@ -675,7 +675,7 @@ func TestTrustedIsCached(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"name":"b","settings":{"a":1}}`), other); err != nil {
 		t.Fatal(err)
 	}
-	other.(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	_, _ = other.(connectors.TileIngress).Trusted(context.Background(), "proxy")
 	if calls.Load() != 2 {
 		t.Errorf("a second connection shared the first one's cache: %d calls", calls.Load())
 	}
@@ -696,7 +696,7 @@ func TestTrustedIsCached(t *testing.T) {
 	// another kind (an install) never shares the cache
 	k2 := adapter.NewKind("n", full, call)
 	fail.Store(false)
-	k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
+	_, _ = k2.New().(connectors.TileIngress).Trusted(context.Background(), "proxy")
 	if calls.Load() != 4 {
 		t.Errorf("another install shared the cache: %d calls", calls.Load())
 	}

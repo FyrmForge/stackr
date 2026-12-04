@@ -414,9 +414,7 @@ func (o *Orchestrator) CallInstall(ctx context.Context, installID, method, path 
 		}
 		dial := o.xconn.dial
 		if dial == nil {
-			dial = func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error) {
-				return worker.CallConnector(ctx, ip, port, method, path, body)
-			}
+			dial = worker.CallConnector
 		}
 		st, _, out, err := dial(ctx, ip.String(), port, method, path, body)
 		return st, out, err

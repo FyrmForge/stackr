@@ -452,8 +452,7 @@ func (o *Orchestrator) nodeOptions(ctx context.Context, org *string, current str
 		out = append(out, opt)
 	}
 	slices.SortStableFunc(out, func(a, b ConnectorNodeOption) int {
-		switch {
-		case a.Default != b.Default:
+		if a.Default != b.Default {
 			if a.Default {
 				return -1
 			}

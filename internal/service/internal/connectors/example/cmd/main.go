@@ -16,7 +16,6 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -26,6 +25,7 @@ func main() {
 	k := example.New(box)
 	if err := k.Load(ctx); err != nil {
 		log.Error("the storage box could not be read", "err", err)
+		stop()
 		os.Exit(1)
 	}
 	if box != nil {
