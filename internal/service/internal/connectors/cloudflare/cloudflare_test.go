@@ -348,3 +348,20 @@ func TestTrustedStaleListBeatsBaked(t *testing.T) {
 		t.Fatalf("remembered failure: %d ranges, %v", len(ps), err)
 	}
 }
+
+// A caller that gives up does not make the fetch a failure for an hour: the
+// next caller asks again.
+func TestTrustedCallerGivingUpIsNotRemembered(t *testing.T) {
+	f := &fake{zones: 1}
+	srv := f.serve(t)
+	defer srv.Close()
+	a := acct(srv.URL, goodToken)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.Trusted(gone, "proxy"); err == nil {
+		t.Fatal("a cancelled caller got ranges")
+	}
+	if ps, err := a.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 2 {
+		t.Fatalf("next caller: %v %v", ps, err)
+	}
+}

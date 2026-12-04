@@ -92,7 +92,11 @@ func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, 
 	if f, ok := ranges.bad[key]; ok && time.Since(f.at) < rangesRetry {
 		return lastGood(key), f.err
 	}
+	caller := ctx
 	fail := func(err error) ([]netip.Prefix, error) {
+		if caller.Err() != nil {
+			return lastGood(key), err // the caller left, the uplink may be fine
+		}
 		if ranges.bad == nil {
 			ranges.bad = map[string]failure{}
 		}
