@@ -271,15 +271,7 @@ func clean(s string) string {
 	if len(s) > maxText {
 		return ""
 	}
-	return strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsControl(r):
-			return ' '
-		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(s))
+	return connectors.PlainText(s)
 }
 
 func isObject(b json.RawMessage) bool {

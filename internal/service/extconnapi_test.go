@@ -379,6 +379,21 @@ func TestConnectorAPIWarnings(t *testing.T) {
 			t.Fatalf("problems = %+v", ps)
 		}
 	}
+	// format characters and separators never reach the message
+	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"fmt","message":"a\u202eb\u200bc\u2028d"}`); w.Code != 200 {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	for _, p := range mine() {
+		if p.Key == "xconn.ext1.fmt" && !strings.HasSuffix(p.Message, ": abcd") {
+			t.Errorf("message %q", p.Message)
+		}
+	}
+	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"fmt","message":"\u200b "}`); w.Code != 400 {
+		t.Errorf("a message of nothing but format characters: %d", w.Code)
+	}
+	if w := r.call(in, "POST", "/v1/warnings/clear", `{"name":"fmt"}`); w.Code != 200 {
+		t.Errorf("clear fmt: %d", w.Code)
+	}
 	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"Bad Name","message":"m"}`); w.Code != 400 {
 		t.Errorf("a bad name: %d", w.Code)
 	}

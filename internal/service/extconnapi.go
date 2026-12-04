@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -579,6 +580,7 @@ func (b warnBody) check(needMessage bool) error {
 func (a *connAPI) warnSet(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
 	var b warnBody
 	err := readJSON(r, &b)
+	b.Message = connectors.PlainText(b.Message)
 	if err == nil {
 		err = b.check(true)
 	}
