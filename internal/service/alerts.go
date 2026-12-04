@@ -870,6 +870,7 @@ const (
 // live in settings rows; this is only the windows that have no row to be.
 type alertState struct {
 	lastBeat, lastPoll time.Time
+	restartMu          sync.Mutex
 	restarts           map[string][]restartSample // container id -> samples inside crashWindow
 	memLowSince        map[string]time.Time       // node id -> when MemAvailable first read low
 	diskMu             sync.Mutex
@@ -1020,6 +1021,8 @@ func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
 // up by crashRestarts within crashWindow.
 func (o *Orchestrator) crashSample(id string, count int, now time.Time) bool {
 	w := o.alertWatch()
+	w.restartMu.Lock()
+	defer w.restartMu.Unlock()
 	ss := slices.Clone(w.restarts[id])
 	ss = append(ss, restartSample{now, count})
 	for len(ss) > 1 && now.Sub(ss[1].at) > crashWindow { // keep one sample at or before the window's start
