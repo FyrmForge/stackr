@@ -277,6 +277,19 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 			if c.State != "running" {
 				_ = o.docker.Start(nctx, c.ID)
 			}
+		}
+	}
+	// The image is on the node before the old container goes: a registry that
+	// fails must not take a working connector down.
+	if keep == "" {
+		if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
+			if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
+				return "", fmt.Errorf("image of %s on %s: %w", in.Label, n.Name, err)
+			}
+		}
+	}
+	for _, c := range cs {
+		if c.ID == keep {
 			continue
 		}
 		if err := o.docker.StopRemove(nctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
@@ -285,12 +298,6 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	}
 	if keep != "" {
 		return keep, nil
-	}
-	// The image is on the node before the old container goes.
-	if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
-		if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
-			return "", fmt.Errorf("image of %s on %s: %w", in.Label, n.Name, err)
-		}
 	}
 	// The node's filter knows the new network before the first container
 	// joins it: a source outside it is not filtered.

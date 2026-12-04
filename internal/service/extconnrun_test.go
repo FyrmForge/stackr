@@ -552,6 +552,32 @@ func TestConnectorStraysWithNoInstalls(t *testing.T) {
 	}
 }
 
+// A registry that fails when the image of a changed spec is pulled leaves the
+// working container where it is.
+func TestConnectorPullBeforeRemove(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.MemoryMB *= 2
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Gone = append(w.ctlFake.Gone, installRunRef(row))
+		w.ctlFake.Err = map[string]error{"Pull": errors.New("registry down")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil {
+		t.Fatal("the pull did not fail")
+	}
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the old container was removed before the pull: %v", callNames(w.ctlFake))
+	}
+}
+
 // A node that hosts an install is not removed.
 func TestConnectorBlocksNodeRemoval(t *testing.T) {
 	t.Parallel()
