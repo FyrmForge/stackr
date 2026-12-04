@@ -564,6 +564,9 @@ func (b warnBody) check(needMessage bool) error {
 	if n := len(b.Name); n == 0 || n > 64 || strings.Trim(b.Name, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
 		return errs.Invalidf("name", "A warning name is 1 to 64 lower case letters, digits, dashes or underscores.")
 	}
+	if b.Name == "run" || b.Name == "manifest" { // stackr's own problem keys of an install
+		return errs.Invalidf("name", "That warning name is taken. Use another.")
+	}
 	if needMessage && strings.TrimSpace(b.Message) == "" {
 		return errs.Invalidf("message", "A warning needs a message.")
 	}

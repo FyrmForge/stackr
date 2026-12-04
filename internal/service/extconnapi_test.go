@@ -383,6 +383,11 @@ func TestConnectorAPIWarnings(t *testing.T) {
 	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"Bad Name","message":"m"}`); w.Code != 400 {
 		t.Errorf("a bad name: %d", w.Code)
 	}
+	for _, n := range []string{"run", "manifest"} {
+		if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"`+n+`","message":"m"}`); w.Code != 400 {
+			t.Errorf("the name %s: %d", n, w.Code)
+		}
+	}
 	if w := r.call(in, "POST", "/v1/warnings/set", `not json`); w.Code != 400 {
 		t.Errorf("bad JSON: %d", w.Code)
 	}
