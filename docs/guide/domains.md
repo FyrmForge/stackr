@@ -1,6 +1,6 @@
 # Domains and DNS
 
-Without a DNS connector you point each host at its ingress node yourself, and each host gets its own certificate. With one, stackr writes the records and gets wildcard certificates for the domains you pick. Namecheap is the only provider for now.
+Without a DNS connector you point each host at its ingress node yourself, and each host gets its own certificate. With one, stackr writes the records and gets wildcard certificates for the domains you pick. Namecheap and Cloudflare are the providers. For Cloudflare, see [Cloudflare](cloudflare.md); the rest of this page applies to both.
 
 ## Namecheap API access
 

@@ -11,9 +11,10 @@ Step-by-step guides, in the order you need them:
 3. [Upgrade](docs/guide/upgrade.md): the panel and every worker
 4. [Backups](docs/guide/backups.md), including Back up node
 5. [Remove a node](docs/guide/remove.md) and `stackr-install uninstall`
-6. [Domains and DNS](docs/guide/domains.md): Namecheap, managed domains, records that follow ingress
-7. [Operated databases](docs/guide/operated.md): postgres and s3 tiles, slices, start from a dump
-8. [Troubleshooting](docs/guide/troubleshooting.md): what to check when something is off
+6. [Domains and DNS](docs/guide/domains.md): Namecheap and Cloudflare, managed domains, records that follow ingress
+7. [Cloudflare](docs/guide/cloudflare.md): token, tile ingress and the Cloudflare proxy
+8. [Operated databases](docs/guide/operated.md): postgres and s3 tiles, slices, start from a dump
+9. [Troubleshooting](docs/guide/troubleshooting.md): what to check when something is off
 
 ## System requirements
 
