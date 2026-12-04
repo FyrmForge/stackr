@@ -1109,6 +1109,9 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	// a request cut half way would leave the kind gone and the install there
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
+	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
 		return err
 	}
@@ -1137,16 +1140,35 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		putBack()
 		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
-	if err := o.RemoveConnectorRuntime(ctx, id, in.NodeID); err != nil {
+	// a node that is offline or forgotten cannot be asked: the row goes, and
+	// the stray sweep removes the container and network if the node returns
+	asked, err := o.nodeAskable(ctx, in.NodeID)
+	if err == nil && asked {
+		err = o.RemoveConnectorRuntime(ctx, id, in.NodeID)
+	}
+	if err != nil {
 		putBack()
 		return stepFail(in.Label, "stopping it", err)
 	}
 	if err := o.extconn.Delete(ctx, id); err != nil {
+		putBack()
 		return err
 	}
 	o.clearInstallProblems(ctx, id)
 	o.auditInstall(ctx, by, securitylog.ConnectorRemove, in, fmt.Sprintf("image=%s digest=%s", in.Image, in.Digest))
 	return nil
+}
+
+// nodeAskable is false for a node that is forgotten or an offline worker.
+func (o *Orchestrator) nodeAskable(ctx context.Context, nodeID string) (bool, error) {
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return n.Role != node.Worker || n.Status == node.StatusOnline, nil
 }
 
 // SetConnectorLimits sets an install's memory (MB) and CPU (cores), checked
