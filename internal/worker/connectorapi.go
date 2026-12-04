@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +66,7 @@ func (n APINet) ok() bool {
 // APISet keeps one HTTP listener per network of Find, on the gateway address
 // and Port only. A listener appears when its network does, goes when it goes,
 // and is tried again on the next look when its bind failed (the bridge is not
-// up yet). A listener drops any connection from outside its network's subnet
+// up yet; the failure is logged once per install and error text). A listener drops any connection from outside its network's subnet
 // at accept.
 type APISet struct {
 	Port    int // 0 only in tests: the system picks
@@ -74,8 +75,9 @@ type APISet struct {
 	// Listen is the bind; nil is TCP. Tests swap it.
 	Listen func(addr string) (net.Listener, error)
 
-	mu   sync.Mutex
-	live map[APINet]*apiListener
+	mu     sync.Mutex
+	live   map[APINet]*apiListener
+	failed map[string]string // install -> the bind error already logged
 }
 
 type apiListener struct {
@@ -119,6 +121,11 @@ func (a *APISet) Sync(ctx context.Context) {
 			delete(a.live, n)
 		}
 	}
+	for id := range a.failed {
+		if !slices.ContainsFunc(nets, func(n APINet) bool { return n.Install == id }) {
+			delete(a.failed, id)
+		}
+	}
 	if a.live == nil {
 		a.live = map[APINet]*apiListener{}
 	}
@@ -126,10 +133,21 @@ func (a *APISet) Sync(ctx context.Context) {
 		if a.live[n] != nil {
 			continue
 		}
-		if l, err := a.bind(n); err == nil {
+		l, err := a.bind(n)
+		if err == nil {
 			a.live[n] = l
-		} else {
-			slog.Debug("connector api: not bound yet", "install", n.Install, "err", err)
+			delete(a.failed, n.Install)
+			continue
+		}
+		// Once per install and error text, not every look: the bridge may
+		// simply not be up yet, but a gateway that is not on this host stays
+		// failed and the connector can then not reach stackr.
+		if a.failed[n.Install] != err.Error() {
+			if a.failed == nil {
+				a.failed = map[string]string{}
+			}
+			a.failed[n.Install] = err.Error()
+			slog.Warn("connector api: could not listen for a connector", "install", n.Install, "addr", n.Gateway.String(), "err", err)
 		}
 	}
 }

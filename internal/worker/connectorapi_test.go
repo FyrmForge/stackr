@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -339,5 +340,31 @@ func TestConnectorNetsReadTheGateway(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Gateway != netip.MustParseAddr("10.208.3.128") {
 		t.Fatalf("got %+v, want the reported gateway 10.208.3.128", got)
+	}
+}
+
+// A failed bind is a warning, once per install and error text, not every look.
+func TestAPISetWarnsOnceOnBindFailure(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	cause := "cannot assign requested address"
+	set := &APISet{
+		Find:    func(context.Context) ([]APINet, error) { return []APINet{testNet("a", 5)}, nil },
+		Handler: func(APINet) http.Handler { return http.NotFoundHandler() },
+		Listen:  func(string) (net.Listener, error) { return nil, errors.New(cause) },
+	}
+	t.Cleanup(set.closeAll)
+	for range 3 {
+		set.Sync(context.Background())
+	}
+	if n := strings.Count(buf.String(), cause); n != 1 {
+		t.Fatalf("%d warnings for one failure, want 1:\n%s", n, buf.String())
+	}
+	cause = "another reason"
+	set.Sync(context.Background())
+	if n := strings.Count(buf.String(), "another reason"); n != 1 {
+		t.Fatalf("a new error text was not logged: %d\n%s", n, buf.String())
 	}
 }
