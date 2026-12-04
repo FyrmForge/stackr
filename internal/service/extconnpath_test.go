@@ -343,3 +343,27 @@ func TestFilterConnectorNets(t *testing.T) {
 		t.Error("the worker's API port differs from extconn.APIPort")
 	}
 }
+
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	set []time.Time
+}
+
+func (d *deadlineWriter) SetReadDeadline(t time.Time) error { d.set = append(d.set, t); return nil }
+
+// The connector API case of the mesh listener bounds the body read; the other
+// mesh cases are left as they were.
+func TestMeshConnectorBodyDeadline(t *testing.T) {
+	t.Parallel()
+	o := &Orchestrator{}
+	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	o.meshHandler().ServeHTTP(w, httptest.NewRequest("POST", worker.ConnectorAPIPrefix+"/v1/storage", nil))
+	if len(w.set) != 1 || time.Until(w.set[0]) > 15*time.Second || time.Until(w.set[0]) < 10*time.Second {
+		t.Fatalf("read deadline set %v", w.set)
+	}
+	w = &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	o.meshHandler().ServeHTTP(w, httptest.NewRequest("POST", "/elsewhere", nil))
+	if len(w.set) != 0 {
+		t.Fatal("another mesh case got a deadline")
+	}
+}

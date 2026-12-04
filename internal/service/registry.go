@@ -58,6 +58,10 @@ func (o *Orchestrator) RegistryHandler() http.Handler {
 	})
 }
 
+// connectorBodyDeadline is how long a connector API call has to send its body
+// through the mesh listener.
+const connectorBodyDeadline = 15 * time.Second
+
 // registryHostDir is the data dir the upgrade flow keeps the registry's
 // socket under: an installed box only (the installer's spec is there), never
 // dev or a test.
@@ -128,6 +132,8 @@ func (o *Orchestrator) meshHandler() http.Handler {
 			o.meshDNS(w, r)
 		default:
 			if strings.HasPrefix(r.URL.Path, worker.ConnectorAPIPrefix+"/") {
+				// the server only bounds the header: a slow body must not hold the call
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(connectorBodyDeadline))
 				o.meshConnectorAPI(w, r)
 				return
 			}
