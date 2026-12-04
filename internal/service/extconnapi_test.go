@@ -196,15 +196,45 @@ func TestConnectorAPIWrongNetwork(t *testing.T) {
 	}
 }
 
+// Bad tokens lock a source out; a good token from it is no guess and clears
+// the lock (an update's new container gets the old one's address), a bad one
+// is still refused as before.
 func TestConnectorAPILockout(t *testing.T) {
 	t.Parallel()
 	r := newAPIRig(t)
 	in := r.install(t, "ext1", nil)
+	bad := store.ConnectorInstall{Token: "stkconn_bad"}
 	for range 10 {
-		r.call(store.ConnectorInstall{Token: "stkconn_bad"}, "GET", "/v1/nodes", "")
+		r.call(bad, "GET", "/v1/nodes", "")
 	}
-	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != http.StatusTooManyRequests {
-		t.Errorf("after 10 bad tokens a good one from the same source: %d, want 429", w.Code)
+	if w := r.call(bad, "GET", "/v1/storage/keys", ""); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a bad token while locked out: %d, want 429", w.Code)
+	}
+	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != 200 {
+		t.Errorf("a good token from a locked out source: %d, want 200", w.Code)
+	}
+	if w := r.call(bad, "GET", "/v1/storage/keys", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("a bad token after the good one cleared the lock: %d, want 401 (counting again)", w.Code)
+	}
+}
+
+// After an update the old container keeps calling with the old token until it
+// is gone: its failures must not lock the new container out.
+func TestConnectorAPILockoutDoesNotCarryToTheNewToken(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	old := r.install(t, "ext1", nil)
+	cur, err := r.leaf.NewToken(context.Background(), old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if w := r.call(old, "GET", "/v1/storage/keys", ""); w.Code != 401 && w.Code != 429 {
+			t.Fatalf("old token: %d", w.Code)
+		}
+	}
+	if w := r.call(cur, "GET", "/v1/storage/keys", ""); w.Code != 200 {
+		t.Errorf("the new container with a good token: %d, want 200", w.Code)
 	}
 }
 
