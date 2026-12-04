@@ -1,6 +1,7 @@
 package connpanel
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -88,7 +89,7 @@ func (p Panel) reviewView(c *echo.Context, pl service.ConnectorPlan, typed, user
 	v := connectors.ReviewView{
 		Post: p.installURL(c) + "/apply", Total: installSteps, Error: msg,
 		Label: pl.Label, Hint: pl.Hint, Version: pl.Version, SeesLogins: pl.SeesProviderLogins,
-		Image: pl.Image, Digest: pl.Digest, LimitsNote: pl.LimitsNote,
+		Image: pl.Image, Source: typed, Digest: pl.Digest, LimitsNote: pl.LimitsNote,
 		Memory: strconv.Itoa(pl.MemoryMB), CPU: strconv.FormatFloat(pl.CPU, 'f', -1, 64),
 		Editable: cur == nil, NeedLogin: needLogin, LoginUser: user,
 		Button: "Install", Busy: "Installing. This can take a minute.", BusyButton: "Installing",
@@ -206,7 +207,7 @@ func installIn(c *echo.Context, org *string) (service.ConnectorInstallIn, posted
 	got := posted{node: form.Get("node"), memory: strings.TrimSpace(form.Get("memory")), cpu: strings.TrimSpace(form.Get("cpu"))}
 	in := service.ConnectorInstallIn{
 		OrgID: org, Image: strings.TrimSpace(form.Get("image")), Digest: strings.TrimSpace(form.Get("digest")),
-		NodeID: got.node, Approved: form["approved"], User: user, Password: pass,
+		Source: strings.TrimSpace(form.Get("source")), NodeID: got.node, Approved: form["approved"], User: user, Password: pass,
 	}
 	if got.memory != "" {
 		if in.MemoryMB, err = strconv.Atoi(got.memory); err != nil {
@@ -267,28 +268,10 @@ func (p Panel) installRefused(ctx context.Context, c *echo.Context, in service.C
 		OrgID: in.OrgID, Image: in.Image, User: in.User, Password: in.Password,
 	})
 	if perr != nil {
-		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, false, in.Image, in.User, msg)))
+		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, false, cmp.Or(in.Source, in.Image), in.User, msg)))
 	}
-	v := p.reviewView(c, pl, in.Image, in.User, in.User != "" || in.Password != "", nil, got, msg)
+	v := p.reviewView(c, pl, cmp.Or(in.Source, in.Image), in.User, in.User != "" || in.Password != "", nil, got, msg)
 	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallReview(v))
-}
-
-// prefillImage is the reference an install was made from, as far as the
-// cluster registry's copy tells it: <org>/<registry host>/<path>:<tag>, without
-// the org. The copy's own tag (sha256-...) is not the author's,
-// so it is dropped: the person adds the new tag. "" when it does not look
-// like one.
-func prefillImage(local string) string {
-	ref, _, _ := strings.Cut(local, "@")
-	ref, ok := strings.CutPrefix(ref, "localhost:5000/")
-	if !ok {
-		return ""
-	}
-	_, rest, _ := strings.Cut(ref, "/")
-	if i := strings.LastIndex(rest, ":"); i > strings.LastIndex(rest, "/") && strings.HasPrefix(rest[i+1:], "sha256-") {
-		rest = rest[:i]
-	}
-	return rest
 }
 
 // GET <base>/installs/:install/update (?image=, ?body=1 only the step): the
@@ -300,7 +283,7 @@ func (p Panel) updateForm(c *echo.Context) error {
 	}
 	image := c.QueryParam("image")
 	if image == "" {
-		image = prefillImage(cur.Image)
+		image = cur.Source
 	}
 	body := connectors.InstallImage(p.imageView(c, true, image, c.QueryParam("reg_user"), ""))
 	if c.QueryParam("body") != "" {
@@ -345,7 +328,7 @@ func (p Panel) updateApply(c *echo.Context) error {
 	user, pass := login(c)
 	req := service.ConnectorUpdateIn{
 		Image: strings.TrimSpace(form.Get("image")), Digest: strings.TrimSpace(form.Get("digest")),
-		Approved: form["approved"], User: user, Password: pass,
+		Source: strings.TrimSpace(form.Get("source")), Approved: form["approved"], User: user, Password: pass,
 	}
 	view, err := p.Orch.UpdateConnectorInstall(ctx, by, org, id, req)
 	if err != nil {
@@ -359,9 +342,9 @@ func (p Panel) updateApply(c *echo.Context) error {
 		}
 		pl, perr := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: req.Image, User: user, Password: pass})
 		if perr != nil {
-			return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, true, req.Image, user, msg)))
+			return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, true, cmp.Or(req.Source, req.Image), user, msg)))
 		}
-		v := p.reviewView(c, pl, req.Image, user, user != "" || pass != "", &cur, posted{}, msg)
+		v := p.reviewView(c, pl, cmp.Or(req.Source, req.Image), user, user != "" || pass != "", &cur, posted{}, msg)
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallReview(v))
 	}
 	done := connectors.InstalledView{Total: installSteps, Title: "Update", Message: "Updated to " + view.Version + "."}

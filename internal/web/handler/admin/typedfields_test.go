@@ -23,7 +23,7 @@ func TestTypedSetupFields(t *testing.T) {
 	for _, want := range []string{
 		`type="number"`, `min="1"`, `max="10"`,
 		`type="checkbox" id="debug" name="debug" value="true"`, `<input type="hidden" name="debug" value="false">`,
-		`<select id="mode" name="mode"`, `<option value="live"`,
+		`<select id="mode" name="mode"`, `<option value="" selected disabled>Choose</option>`, `<option value="live"`,
 		`&lt;img src=x onerror=alert(1)&gt;`, `&lt;b&gt;x&lt;/b&gt;`,
 	} {
 		if !strings.Contains(body, want) {

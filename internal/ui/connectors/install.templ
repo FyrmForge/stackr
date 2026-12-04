@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"cmp"
 	"strings"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
@@ -64,6 +65,7 @@ type ReviewView struct {
 	SeesLogins           bool
 
 	Image, Digest string // what is posted: the pinned reference and the digest reviewed
+	Source        string // the reference as typed, shown and posted to be kept
 	Nodes         []NodeChoice
 	NodeName      string
 	Memory, CPU   string
@@ -93,10 +95,19 @@ func shortDigest(d string) string {
 	return d
 }
 
-// imageName is a pinned reference without its digest.
-func imageName(ref string) string {
-	n, _, _ := strings.Cut(ref, "@")
-	return n
+// Breaks is an image reference cut after each "/" and ":", the only places
+// it may wrap.
+func Breaks(ref string) []string {
+	var out []string
+	for ref != "" {
+		i := strings.IndexAny(ref, "/:")
+		if i < 0 {
+			return append(out, ref)
+		}
+		out = append(out, ref[:i+1])
+		ref = ref[i+1:]
+	}
+	return out
 }
 
 templ warnIcon() {
@@ -112,10 +123,16 @@ templ warnLine() {
 	</div>
 }
 
-// busyFoot replaces the buttons while the form posts.
-templ busyFoot(label string) {
+// busyFoot replaces the buttons while the form posts: the busy button, and
+// under it the line that says what is going on.
+templ busyFoot(label, line string) {
 	<div class="modal-foot hidden group-[.htmx-request]:flex">
-		<span class="btn btn-primary btn-sm opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
+		<div class="flex flex-col items-end gap-1">
+			<span class="btn btn-primary btn-sm opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
+			if line != "" {
+				<p class="text-xs text-rw-muted">{ line }</p>
+			}
+		</div>
 	</div>
 }
 
@@ -125,7 +142,7 @@ templ InstallImage(v ImageView) {
 		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 			<div class="modal-body">
 				@stepLine(1, v.Total, v.Title)
-				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off"})
+				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off", Autofocus: true})
 				<details class="mb-1" open?={ v.Login }>
 					<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none"><span class="text-rw-accentHi">+</span> Add registry login</summary>
 					<div class="space-y-3 mt-3">
@@ -142,7 +159,7 @@ templ InstallImage(v ImageView) {
 				}
 				<button type="submit" class="btn btn-primary btn-sm">{ v.Button }</button>
 			</div>
-			@busyFoot("Reading")
+			@busyFoot("Reading", "")
 		</form>
 	</div>
 }
@@ -153,9 +170,14 @@ templ InstallReview(v ReviewView) {
 		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 			<div class="modal-body">
 				@stepLine(2, v.Total, "Review")
-				@c.FormError(v.Error)
-				@Review(v)
-				<p class="hidden group-[.htmx-request]:flex text-sm text-rw-text">{ v.Busy }</p>
+				<div class="group-[.htmx-request]:pointer-events-none group-[.htmx-request]:opacity-40">
+					@Review(v)
+				</div>
+				if v.Error != "" {
+					<div tabindex="-1" autofocus class="group-[.htmx-request]:hidden">
+						@c.FormError(v.Error)
+					</div>
+				}
 			</div>
 			<div class="modal-foot group-[.htmx-request]:hidden">
 				if v.Back != "" {
@@ -164,7 +186,7 @@ templ InstallReview(v ReviewView) {
 				<button type="button" class={ "btn btn-ghost btn-sm", templ.KV("ml-auto", v.Back == "") } data-cancel>Cancel</button>
 				<button type="submit" class="btn btn-primary btn-sm">{ v.Button }</button>
 			</div>
-			@busyFoot(v.BusyButton)
+			@busyFoot(v.BusyButton, v.Busy)
 		</form>
 	</div>
 }
@@ -192,6 +214,7 @@ templ InstallDone(v InstalledView) {
 templ Review(v ReviewView) {
 	<input type="hidden" name="image" value={ v.Image }/>
 	<input type="hidden" name="digest" value={ v.Digest }/>
+	<input type="hidden" name="source" value={ v.Source }/>
 	for _, p := range v.Perms {
 		<input type="hidden" name="approved" value={ p.Name }/>
 	}
@@ -264,10 +287,14 @@ templ Review(v ReviewView) {
 			<settings-read class="block">
 				<div class="divide-y divide-rw-border [&>*]:py-2">
 					@fact("Image") {
-						<span class="font-mono text-xs break-all">{ imageName(v.Image) }</span>
+						<span class="font-mono text-xs">
+							for _, part := range Breaks(cmp.Or(v.Source, v.Image)) {
+								<span class="whitespace-nowrap">{ part }</span><wbr/>
+							}
+						</span>
 					}
 					@fact("Digest") {
-						<span class="font-mono text-xs">{ shortDigest(v.Digest) }</span>
+						<span class="font-mono text-xs" title={ v.Digest }>{ shortDigest(v.Digest) }</span>
 					}
 					if v.Editable && len(v.Nodes) > 0 {
 						@nodeRow(v)
@@ -306,11 +333,11 @@ templ Review(v ReviewView) {
 // perm is a permission: its words, its name as a chip, the reason under.
 templ perm(p Perm) {
 	<div class="space-y-0.5">
-		<div class="flex flex-wrap items-center gap-2 text-sm text-rw-text">
-			<span>{ p.Words }</span>
-			<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+		<div class="text-sm text-rw-text">
+			{ p.Words }
+			<span class="chip ml-1 bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
 			if p.Dangerous {
-				@c.Chip("Dangerous", "warn")
+				<span class="ml-1">@c.Chip("Dangerous", "warn")</span>
 			}
 		</div>
 		if p.Reason != "" {
@@ -338,6 +365,7 @@ templ readHead(label, value string) {
 			<span class="col-span-2 settings-label sm:col-span-1">{ label }</span>
 			<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]"><span data-val>{ value }</span></div>
 			<span class="flex items-center justify-end">
+				<span data-undo hidden><button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Undo" aria-label={ "Undo " + label }>@c.UndoIcon()</button></span>
 				<button type="button" data-edit class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label={ "Edit " + label }>@c.PenIcon()</button>
 			</span>
 		</div>
@@ -359,7 +387,9 @@ templ nodeRow(v ReviewView) {
 					}
 				}
 			</fieldset>
-			<button type="button" data-cancel class="btn btn-ghost btn-sm mt-1">Cancel</button>
+			<div class="flex items-center gap-2 pt-2">
+				<button type="button" data-cancel class="btn btn-ghost btn-sm">Cancel</button>
+			</div>
 		</div>
 	</div>
 }
@@ -371,7 +401,9 @@ templ numberRow(label, name, value, unit, min, step string) {
 		<div data-editor hidden>
 			<label for={ "review-" + name } class="settings-label">{ label }</label>
 			<input id={ "review-" + name } name={ name } type="number" min={ min } step={ step } value={ value } data-stored={ value } class="input"/>
-			<button type="button" data-cancel class="btn btn-ghost btn-sm mt-1">Cancel</button>
+			<div class="flex items-center gap-2 pt-2">
+				<button type="button" data-cancel class="btn btn-ghost btn-sm">Cancel</button>
+			</div>
 		</div>
 	</div>
 }

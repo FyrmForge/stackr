@@ -142,6 +142,7 @@ table connector_installs
   col label TEXT notnull=1 default=- pk=0
   col image TEXT notnull=1 default=- pk=0
   col digest TEXT notnull=1 default=- pk=0
+  col source TEXT notnull=1 default='' pk=0
   col manifest TEXT notnull=1 default=- pk=0
   col node_id TEXT notnull=1 default=- pk=0
   col port INTEGER notnull=1 default=- pk=0
@@ -155,7 +156,7 @@ table connector_installs
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (token_hash)
   index connector_installs_node unique=0 origin=c partial=0 (node_id)
-  sql CREATE TABLE connector_installs ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, name TEXT NOT NULL, label TEXT NOT NULL, image TEXT NOT NULL, digest TEXT NOT NULL, manifest TEXT NOT NULL, node_id TEXT NOT NULL, port INTEGER NOT NULL, memory_mb INTEGER NOT NULL, cpu_limit REAL NOT NULL, subnet TEXT NOT NULL DEFAULT '', token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at DATETIME NOT NULL )
+  sql CREATE TABLE connector_installs ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, name TEXT NOT NULL, label TEXT NOT NULL, image TEXT NOT NULL, digest TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', manifest TEXT NOT NULL, node_id TEXT NOT NULL, port INTEGER NOT NULL, memory_mb INTEGER NOT NULL, cpu_limit REAL NOT NULL, subnet TEXT NOT NULL DEFAULT '', token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at DATETIME NOT NULL )
 table connector_kv
   col install_id TEXT notnull=1 default=- pk=1
   col key TEXT notnull=1 default=- pk=2

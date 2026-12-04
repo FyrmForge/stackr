@@ -58,7 +58,7 @@ func newXRig(t *testing.T) xrig {
 		other:    other,
 	}
 	r.orgInst = env.Install(t, servicetest.InstallSpec{Org: &org, Label: "Acme DNS", Version: "1.2.0", Perms: []string{"addresses.read", "warnings.write"}})
-	r.srvInst = env.Install(t, servicetest.InstallSpec{Label: "Server DNS", Version: "3.0.0", Perms: []string{"nodes.read"}})
+	r.srvInst = env.Install(t, servicetest.InstallSpec{Label: "Server DNS", Version: "3.0.0", Perms: []string{"nodes.read"}, Source: "ghcr.io/acme/dns:3"})
 	r.otherInst = env.Install(t, servicetest.InstallSpec{Org: &other, Label: "Other DNS"})
 	env.RunInstall(r.orgInst, time.Date(2026, 12, 4, 13, 40, 0, 0, time.UTC), "2026-12-04T13:40:02Z listening on :8080")
 	return r
@@ -179,7 +179,11 @@ func TestXInstallSettingsTab(t *testing.T) {
 
 	// at server level the Update link points at the admin panel
 	body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
-	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0")
+	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">3</span><wbr>")
+	lacks(t, body, "localhost:5000")
+
+	// an open editor shows its label once: the row's own is hidden while it is open
+	has(t, body, "group-open/acc:hidden", ">Cancel</button>", `class="label">Image<`)
 
 	// connections left: no button, the count says why
 	r.env.SharedConnection(t, r.srvInst, "")
@@ -197,7 +201,8 @@ func TestXInstallSaveLimits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)
 	}
-	has(t, rec.Body.String(), "Saved.", "128 MB", "0.5 cores")
+	has(t, rec.Body.String(), "128 MB", "0.5 cores")
+	lacks(t, rec.Body.String(), "Saved.")
 	in, err := r.env.Store.ConnectorInstalls.Get(context.Background(), r.orgInst)
 	if err != nil || in.MemoryMB != 128 || in.CPULimit != 0.5 {
 		t.Fatalf("row = %+v, %v", in, err)

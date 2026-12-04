@@ -4,6 +4,7 @@
 package xinstall
 
 import (
+	"cmp"
 	"strconv"
 	"time"
 
@@ -63,6 +64,7 @@ type SettingsView struct {
 	LimitsNote  string
 	Version     string
 	Image       string
+	Source      string // what the admin installed from; "" on older installs
 	Digest      string
 	UpdateURL   string
 	Perms       []Perm
@@ -177,12 +179,20 @@ templ row(label string) {
 	</div>
 }
 
+// cancel closes an open editor by drawing the tab again, as the tile's
+// editors do.
+templ cancel(v SettingsView) {
+	<div class="flex items-center gap-2 pt-2">
+		<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
+	</div>
+}
+
 templ limits(v SettingsView) {
 	<div class="label">Limits and node</div>
 	<div class="divide-y divide-rw-border [&>*]:py-2">
 		<form novalidate id="xinstall-node" data-bar hx-post={ v.Base + "/node" } hx-target={ "#" + Root } hx-swap="outerHTML">
 			<details class="group/acc" open?={ c.Kept(ctx, "node", "") != "" }>
-				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden">
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
 						<span class="col-span-2 settings-label sm:col-span-1">Node</span>
 						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.Node }</div>
@@ -202,12 +212,13 @@ templ limits(v SettingsView) {
 					}
 					<span class="settings-help">Moving restarts it.</span>
 					@c.FieldError("node", c.KeptErr(ctx, "node", ""))
+					@cancel(v)
 				</fieldset>
 			</details>
 		</form>
 		<form novalidate id="xinstall-limits" data-bar hx-post={ v.Base + "/limits" } hx-target={ "#" + Root } hx-swap="outerHTML" class="divide-y divide-rw-border [&>*]:py-2">
 			<details class="group/acc" open?={ c.Kept(ctx, "memory", v.Memory) != v.Memory }>
-				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden">
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
 						<span class="col-span-2 settings-label sm:col-span-1">Memory</span>
 						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.Memory } MB</div>
@@ -218,10 +229,11 @@ templ limits(v SettingsView) {
 					<label for="xinstall-memory" class="settings-label">Memory in MB</label>
 					<input id="xinstall-memory" name="memory" type="number" min="16" step="1" value={ c.Kept(ctx, "memory", v.Memory) } class="input" { c.Invalid("memory", c.KeptErr(ctx, "memory", ""))... }/>
 					@c.FieldError("memory", c.KeptErr(ctx, "memory", ""))
+					@cancel(v)
 				</div>
 			</details>
 			<details class="group/acc" open?={ c.Kept(ctx, "cpu", v.CPU) != v.CPU }>
-				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden">
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
 						<span class="col-span-2 settings-label sm:col-span-1">CPU</span>
 						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.CPU } cores</div>
@@ -232,6 +244,7 @@ templ limits(v SettingsView) {
 					<label for="xinstall-cpu" class="settings-label">CPU in cores</label>
 					<input id="xinstall-cpu" name="cpu" type="number" min="0.05" step="any" value={ c.Kept(ctx, "cpu", v.CPU) } class="input" { c.Invalid("cpu", c.KeptErr(ctx, "cpu", ""))... }/>
 					@c.FieldError("cpu", c.KeptErr(ctx, "cpu", ""))
+					@cancel(v)
 				</div>
 			</details>
 		</form>
@@ -250,7 +263,7 @@ func short(d string) string {
 }
 
 templ version(v SettingsView) {
-	<div class="label">Version</div>
+	<div class="label">Image</div>
 	<div class="divide-y divide-rw-border [&>*]:py-2">
 		@row("Version") {
 			if v.Version == "" {
@@ -260,7 +273,11 @@ templ version(v SettingsView) {
 			}
 		}
 		@row("Image") {
-			<span class="font-mono text-xs">{ v.Image }</span>
+			<span class="font-mono text-xs">
+				for _, part := range connectors.Breaks(cmp.Or(v.Source, v.Image)) {
+					<span class="whitespace-nowrap">{ part }</span><wbr/>
+				}
+			</span>
 		}
 		@row("Digest") {
 			<span class="font-mono text-xs" title={ v.Digest }>{ short(v.Digest) }</span>
@@ -282,9 +299,9 @@ templ perms(v SettingsView) {
 		<ul class="divide-y divide-rw-border">
 			for _, p := range v.Perms {
 				<li class="space-y-0.5 py-2">
-					<div class="flex flex-wrap items-center gap-2 text-sm text-rw-text">
-						<span>{ p.Words }</span>
-						<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+					<div class="text-sm text-rw-text">
+						{ p.Words }
+						<span class="chip ml-1 bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
 					</div>
 					if p.Reason != "" {
 						<p class="text-xs text-rw-faint">{ p.Reason }</p>

@@ -114,6 +114,9 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			}
 			m := asMap(v)
 			a.say("%s %s on %s: %s", cell(m["label"]), cell(m["version"]), cell(m["node"]), cell(m["status"]))
+			if src, _ := m["source"].(string); src != "" {
+				a.say("source %s", src)
+			}
 			a.say("image %s", cell(m["digest"]))
 			a.say("limits %v MB, %v CPU; %s", cell(m["memory_mb"]), cell(m["cpu"]), plural(int(num(m["connections"])), "connection", "connections"))
 			for _, p := range asList(m["permissions"]) {

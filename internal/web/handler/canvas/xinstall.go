@@ -138,6 +138,7 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 		LimitsNote:  x.v.LimitsNote,
 		Version:     x.v.Version,
 		Image:       x.v.Image,
+		Source:      x.v.Source,
 		Digest:      x.v.Digest,
 		UpdateURL:   x.panel + "/installs/" + x.id + "/update?modal=1",
 		Connections: x.v.Connections,
@@ -199,8 +200,9 @@ func (h *handler) xDrawer(c *echo.Context) error {
 }
 
 // xdone answers a settings action: a refusal shows over the drawer in plain
-// words (422) with what was typed kept, a done action says what it did.
-func (h *handler) xdone(c *echo.Context, x xinst, note string, err error) error {
+// words (422) with what was typed kept; a done action redraws the values
+// and the save bar goes away, with no note to push the content down.
+func (h *handler) xdone(c *echo.Context, x xinst, err error) error {
 	if err != nil {
 		msg, ok := render.Refuse(c, "", err)
 		if !ok {
@@ -212,7 +214,7 @@ func (h *handler) xdone(c *echo.Context, x xinst, note string, err error) error 
 		}
 		return h.xshow(c, http.StatusUnprocessableEntity, x, "settings", "", msg)
 	}
-	return h.xshow(c, http.StatusOK, x, "settings", note, "")
+	return h.xshow(c, http.StatusOK, x, "settings", "", "")
 }
 
 // POST <base>/limits (memory, cpu)
@@ -225,15 +227,15 @@ func (h *handler) xLimits(c *echo.Context) error {
 	cpu, cerr := strconv.ParseFloat(strings.TrimSpace(c.FormValue("cpu")), 64)
 	switch {
 	case merr != nil:
-		return h.xdone(c, x, "", errs.Invalidf("memory", "Memory is a whole number of MB."))
+		return h.xdone(c, x, errs.Invalidf("memory", "Memory is a whole number of MB."))
 	case cerr != nil:
-		return h.xdone(c, x, "", errs.Invalidf("cpu", "CPU is a number of cores."))
+		return h.xdone(c, x, errs.Invalidf("cpu", "CPU is a number of cores."))
 	}
 	v, err := h.orch.SetConnectorLimits(c.Request().Context(), x.p, x.org, x.id, mem, cpu)
 	if err == nil {
 		x.v = v
 	}
-	return h.xdone(c, x, "Saved.", err)
+	return h.xdone(c, x, err)
 }
 
 // POST <base>/node (node)
@@ -246,7 +248,7 @@ func (h *handler) xNode(c *echo.Context) error {
 	if err == nil {
 		x.v = v
 	}
-	return h.xdone(c, x, "Moved to "+x.v.NodeName+".", err)
+	return h.xdone(c, x, err)
 }
 
 // POST <base>/remove
@@ -256,7 +258,7 @@ func (h *handler) xRemove(c *echo.Context) error {
 		return middleware.HTTPError(err)
 	}
 	if err := h.orch.RemoveConnectorInstall(c.Request().Context(), x.p, x.org, x.id); err != nil {
-		return h.xdone(c, x, "", err)
+		return h.xdone(c, x, err)
 	}
 	to := "/"
 	if s := middleware.ScopeOf(c); s.Org != nil {

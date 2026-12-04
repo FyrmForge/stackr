@@ -157,7 +157,9 @@ templ field(f Field) {
 		<div>
 			<label for={ f.Name } class="label">{ f.Label }</label>
 			<select id={ f.Name } name={ f.Name } class="input" required?={ f.Required } { c.Invalid(f.Name, f.Error)... }>
-				if !f.Required || f.Value == "" {
+				if f.Value == "" && f.Required {
+					<option value="" selected disabled>Choose</option>
+				} else if !f.Required {
 					<option value="" selected?={ f.Value == "" }></option>
 				}
 				for _, o := range f.Choices {
