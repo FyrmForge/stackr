@@ -245,6 +245,7 @@ func (h *handler) Mount(site *echo.Group, a *middleware.Access) {
 	h.mountStack(site, a)
 	h.mountEnv(site, a)
 	h.mountConnector(site, a)
+	h.mountInstall(site, a)
 	for _, l := range []string{"/:org", "/:org/:stack", "/:org/:stack/:env"} {
 		site.GET(l+"/-/vars", h.drawerRoute("vars"), a.Require("org.read"))
 		site.POST(l+"/-/vars", h.SetVars, a.Require("variable.write"))

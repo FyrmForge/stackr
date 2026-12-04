@@ -182,6 +182,8 @@ func KindLabel(kind string) string {
 		return "service"
 	case "cron", "function", "slice", "proxy", "connector":
 		return kind
+	case "xinstall":
+		return "connector"
 	case "operated":
 		return "database"
 	}
@@ -272,6 +274,12 @@ func word(status, waiting string) (tone, text string) {
 		return "warn", "Waiting for " + waiting
 	case "paused":
 		return "warn", "Paused"
+	case "starting": // an installed connector's container
+		return "warn", "Starting"
+	case "stopped":
+		return "faint", "Stopped"
+	case "warning":
+		return "warn", "Has a warning"
 	case "building":
 		return "warn", "Building"
 	case "queued":

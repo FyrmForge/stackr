@@ -50,6 +50,9 @@ type level struct {
 	title string
 	empty string // v0's line for a canvas with nothing on it yet
 	plans bool   // org canvas: the viewer may read the org's config plans (its window lists them)
+	// installs: org canvas: the viewer may manage the org's outside
+	// connectors, so their cards are drawn.
+	installs bool
 	// viewOnly: the viewer cannot promote here, so the window's links read
 	// "View plan".
 	viewOnly bool
@@ -92,6 +95,8 @@ func where(c *echo.Context) level {
 			title: sc.Org.Name,
 			empty: "This organization has no stacks yet. Create one to get started.",
 			plans: can(c, sc, "org.owner.read"),
+
+			installs: can(c, sc, "connector.manage"),
 
 			viewOnly: !can(c, sc, "env.write"),
 		}
