@@ -220,7 +220,7 @@ func stateWord(s string) (string, string) {
 
 // Domains is a connector's domain list; every action answers it again.
 templ Domains(v DomainsView) {
-	<div id={ listID(v.ID) } class="space-y-2">
+	<div id={ listID(v.ID) } class="group/dom space-y-2">
 		if v.InUse != nil {
 			@v.InUse
 		} else if v.Error != "" {
@@ -249,7 +249,7 @@ templ Domains(v DomainsView) {
 				Body:    plan(v, *v.Plan),
 			})
 		}
-		<ul class="space-y-2">
+		<ul class="space-y-2 group-has-[.htmx-request]/dom:pointer-events-none group-has-[.htmx-request]/dom:opacity-40">
 			for _, d := range v.Rows {
 				<li class="border-t border-rw-border pt-2 space-y-2">
 					<div class="flex flex-wrap items-center gap-2">
