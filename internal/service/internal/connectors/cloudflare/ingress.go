@@ -42,7 +42,19 @@ var ranges struct {
 	sync.Mutex
 	at   map[string]time.Time
 	have map[string][]netip.Prefix
+	bad  map[string]failure
 }
+
+type failure struct {
+	at  time.Time
+	err error
+}
+
+const (
+	rangesKeep    = 24 * time.Hour
+	rangesRetry   = time.Hour
+	rangesTimeout = 5 * time.Second
+)
 
 func parsePrefixes(ss []string) []netip.Prefix {
 	var out []netip.Prefix
@@ -55,7 +67,8 @@ func parsePrefixes(ss []string) []netip.Prefix {
 }
 
 // Trusted is Cloudflare's public ranges, kept a day per endpoint. When the
-// fetch fails the baked in list comes back with the error.
+// fetch fails the baked in list comes back with the error, and a failure is
+// remembered for an hour so no call waits on a dead uplink again before then.
 func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
 	if ingress != proxy {
 		return nil, nil
@@ -63,9 +76,21 @@ func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, 
 	key := a.url()
 	ranges.Lock()
 	defer ranges.Unlock()
-	if p, ok := ranges.have[key]; ok && time.Since(ranges.at[key]) < 24*time.Hour {
+	if p, ok := ranges.have[key]; ok && time.Since(ranges.at[key]) < rangesKeep {
 		return p, nil
 	}
+	if f, ok := ranges.bad[key]; ok && time.Since(f.at) < rangesRetry {
+		return parsePrefixes(bakedRanges), f.err
+	}
+	fail := func(err error) ([]netip.Prefix, error) {
+		if ranges.bad == nil {
+			ranges.bad = map[string]failure{}
+		}
+		ranges.bad[key] = failure{at: time.Now(), err: err}
+		return parsePrefixes(bakedRanges), err
+	}
+	ctx, cancel := context.WithTimeout(ctx, rangesTimeout)
+	defer cancel()
 	var r struct {
 		V4 []string `json:"ipv4_cidrs"`
 		V6 []string `json:"ipv6_cidrs"`
@@ -73,16 +98,17 @@ func (a *Account) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, 
 	// the list is public: no token goes with it
 	open := &Account{endpoint: a.endpoint}
 	if _, err := open.call(ctx, http.MethodGet, "/ips", nil, nil, &r, ""); err != nil {
-		return parsePrefixes(bakedRanges), err
+		return fail(err)
 	}
 	p := parsePrefixes(append(r.V4, r.V6...))
 	if len(p) == 0 {
-		return parsePrefixes(bakedRanges), errNoRanges
+		return fail(errNoRanges)
 	}
 	if ranges.have == nil {
 		ranges.have, ranges.at = map[string][]netip.Prefix{}, map[string]time.Time{}
 	}
 	ranges.have[key], ranges.at[key] = p, time.Now()
+	delete(ranges.bad, key)
 	return p, nil
 }
 

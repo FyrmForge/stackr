@@ -23,3 +23,7 @@ func (o *Orchestrator) TrustedWatchForTest(ctx context.Context) { o.trustedWatch
 func (o *Orchestrator) ProblemOpenForTest(ctx context.Context, alertKey string) bool {
 	return o.hasProblem(ctx, alertKey)
 }
+
+func (o *Orchestrator) OpenProblemForTest(ctx context.Context, alertKey string) {
+	o.openProblem(ctx, alertKey, SevWarning, "x")
+}

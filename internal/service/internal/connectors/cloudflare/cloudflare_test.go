@@ -207,6 +207,33 @@ func TestTrustedRangesFallback(t *testing.T) {
 	}
 }
 
+func TestTrustedFailureRemembered(t *testing.T) {
+	f := &fake{zones: 1, noIPs: true}
+	srv := f.serve(t)
+	defer srv.Close()
+	a := acct(srv.URL, goodToken)
+	ctx := context.Background()
+	if ps, err := a.Trusted(ctx, "proxy"); err == nil || len(ps) != len(bakedRanges) {
+		t.Fatalf("first: %d %v", len(ps), err)
+	}
+	calls := f.ipCalls
+	if ps, err := a.Trusted(ctx, "proxy"); err == nil || len(ps) != len(bakedRanges) || f.ipCalls != calls {
+		t.Fatalf("second: %d %v, %d calls", len(ps), err, f.ipCalls)
+	}
+	f.mu.Lock()
+	f.noIPs = false
+	f.mu.Unlock()
+	ranges.Lock()
+	k := a.url()
+	b := ranges.bad[k]
+	b.at = time.Now().Add(-2 * time.Hour)
+	ranges.bad[k] = b
+	ranges.Unlock()
+	if ps, err := a.Trusted(ctx, "proxy"); err != nil || len(ps) != 2 || f.ipCalls != calls+1 {
+		t.Fatalf("after an hour: %v %v, %d calls", ps, err, f.ipCalls)
+	}
+}
+
 // an address switches between direct and proxy by the same name, type and
 // value with another proxied flag: one record is left, the wanted one.
 func TestProxiedFlagSwitch(t *testing.T) {

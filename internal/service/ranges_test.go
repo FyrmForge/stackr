@@ -102,3 +102,28 @@ func TestIngressRangesWithErrorWarn(t *testing.T) {
 		t.Error("a clean answer left the warning open")
 	}
 }
+
+// A ranges warning goes when its connection's ingress is no longer in use;
+// a domain fact warning next to it stays.
+func TestRangesWarningSweptWhenUnused(t *testing.T) {
+	t.Parallel()
+	env, conn := useProxy(t)
+	ctx := context.Background()
+	rk, fk := "alert.conn."+conn+".ranges", "alert.conn."+conn+".acme.dev"
+	env.DNS.SetTrusted(edge[:1], errors.New("fetch failed"))
+	env.Orch.TrustedWatchForTest(ctx)
+	env.Orch.OpenProblemForTest(ctx, fk)
+	if !env.Orch.ProblemOpenForTest(ctx, rk) {
+		t.Fatal("no ranges warning")
+	}
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "direct"); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.TrustedWatchForTest(ctx)
+	if env.Orch.ProblemOpenForTest(ctx, rk) {
+		t.Error("the ranges warning outlived its ingress")
+	}
+	if !env.Orch.ProblemOpenForTest(ctx, fk) {
+		t.Error("the sweep removed a domain fact warning")
+	}
+}

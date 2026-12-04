@@ -165,6 +165,10 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 			o.clearProblem(ctx, key)
 		}
 	}
+	o.sweep(ctx, "conn.", func(rest string) bool {
+		id, ok := strings.CutSuffix(rest, ".ranges")
+		return !ok || slices.ContainsFunc(uses, func(u ingressUse) bool { return u.ConnectorID == id })
+	})
 	raw, err := o.settings.Get(ctx, "trusted_proxies")
 	if err != nil {
 		return
