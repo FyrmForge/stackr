@@ -309,9 +309,11 @@ templ perms(v SettingsView) {
 		<ul class="divide-y divide-rw-border">
 			for _, p := range v.Perms {
 				<li class="space-y-0.5 py-2">
-					<div class="text-sm text-rw-text">
-						{ p.Words }
-						<span class="chip ml-1 bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+					<div class="flex items-start justify-between gap-2 text-sm text-rw-text">
+						<span class="min-w-0">{ p.Words }</span>
+						<span class="flex shrink-0 items-center gap-1">
+							<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+						</span>
 					</div>
 					if p.Reason != "" {
 						<p class="text-xs text-rw-faint">{ p.Reason }</p>

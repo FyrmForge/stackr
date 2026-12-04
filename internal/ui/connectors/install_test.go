@@ -67,3 +67,14 @@ func TestReviewEscapes(t *testing.T) {
 		}
 	}
 }
+
+// A permission's name chip sits beside its words, never under them, however
+// long the words are: the same row as the drawer's Settings tab.
+func TestReviewPermissionChipBesideWords(t *testing.T) {
+	v := reviewOf()
+	v.Perms = []Perm{{Name: "addresses.read", Words: "Can see your addresses and which server serves each"}}
+	b := html(t, v)
+	if !strings.Contains(b, `flex items-start justify-between gap-2`) || !strings.Contains(b, `flex shrink-0 items-center gap-1`) {
+		t.Errorf("the chip is not in its own column:\n%s", b)
+	}
+}
