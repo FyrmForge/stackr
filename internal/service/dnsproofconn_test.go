@@ -39,7 +39,7 @@ func TestOneProofPerConnectionAtATime(t *testing.T) {
 	<-asked
 	calls := env.DNS.Calls
 	_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, "shop.io", nil)
-	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "already running") {
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "Another domain check is running on this connection") {
 		t.Errorf("a proof of another zone beside a running one = %v", err)
 	}
 	if env.DNS.Calls != calls {

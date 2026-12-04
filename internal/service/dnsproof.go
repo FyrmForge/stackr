@@ -114,7 +114,7 @@ func (o *Orchestrator) needsProof(kind string) bool {
 func (o *Orchestrator) proveDomain(ctx context.Context, c Connector, p dnscap.Provider, domain string) error {
 	zone := dnscap.Normal(domain)
 	if _, running := o.proving.LoadOrStore(c.ID, true); running { // one proof per connection: the zone is the caller's choice
-		return errs.Conflictf("A check for %s is already running.", zone)
+		return errs.Conflictf("Another domain check is running on this connection. Try again when it ends.")
 	}
 	defer o.proving.Delete(c.ID)
 	key := c.ID + " " + zone
