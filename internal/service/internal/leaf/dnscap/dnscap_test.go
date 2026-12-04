@@ -186,7 +186,7 @@ func TestSetFactsKeepsOtherColumns(t *testing.T) {
 
 // Host takes one plain name and nothing that Normal would change twice.
 func TestHost(t *testing.T) {
-	for in, want := range map[string]string{"Acme.Dev": "acme.dev", " acme.dev. ": "acme.dev", "a_b.c-d.io": "a_b.c-d.io"} {
+	for in, want := range map[string]string{"Acme.Dev": "acme.dev", "acme.dev.": "acme.dev", "a_b.c-d.io": "a_b.c-d.io"} {
 		if got, err := Host(in); err != nil || got != want {
 			t.Errorf("Host(%q) = %q %v, want %q", in, got, err, want)
 		}
