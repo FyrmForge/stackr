@@ -318,3 +318,26 @@ func TestConnectorNets(t *testing.T) {
 		t.Errorf("asked %q", query)
 	}
 }
+
+// The gateway is the one Docker reports, not one computed from the subnet.
+func TestConnectorNetsReadTheGateway(t *testing.T) {
+	list := `[{"Name":"stackr-xconn-` + testInstall + `","Labels":{"stackr.connector":"` + testInstall + `"},"IPAM":{"Config":[{"Subnet":"10.208.3.0/24","Gateway":"10.208.3.128"}]}}]`
+	dir := t.TempDir()
+	sock := dir + "/d.sock"
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, list) })}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+	s := New(Config{DockerSock: sock, StateDir: dir})
+	defer s.Stop()
+	got, err := s.connectorNets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Gateway != netip.MustParseAddr("10.208.3.128") {
+		t.Fatalf("got %+v, want the reported gateway 10.208.3.128", got)
+	}
+}

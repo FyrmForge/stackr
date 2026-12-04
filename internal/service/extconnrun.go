@@ -272,15 +272,21 @@ func (o *Orchestrator) ownConnectorNet(ctx context.Context, in store.ConnectorIn
 // environment's does (docker.EnsureReserved, so no two networks share one)
 // and is written on the row before the network is made. A block the install
 // kept from another node that this node cannot use is replaced by a new one.
+// The network is made with the subnet's first usable address as its gateway:
+// that is where every connector path expects stackr (see extconn.Gateway).
 func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInstall) (store.ConnectorInstall, error) {
 	nctx := WithNode(ctx, in.NodeID)
+	cctx := docker.WithFirstGateway(nctx)
 	name := worker.ConnectorNetwork(in.ID)
 	labels := map[string]string{worker.LabelConnector: in.ID}
 	if p, err := netip.ParsePrefix(in.Subnet); err == nil && mesh.Supernet.Contains(p.Addr()) {
-		err := o.docker.EnsureNetwork(nctx, name, p, labels)
+		err := o.docker.EnsureNetwork(cctx, name, p, labels)
 		if !errors.Is(err, docker.ErrSubnetTaken) {
 			if err == nil {
 				err = o.ownConnectorNet(nctx, in, name, p)
+			}
+			if err == nil {
+				err = o.connectorGatewayRight(nctx, in, name, p, labels)
 			}
 			return in, err
 		}
@@ -291,7 +297,7 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 		}
 		in.Subnet = ""
 	}
-	p, err := docker.EnsureReserved(nctx, o.docker, o.nodePool, name, labels, nil, func(p netip.Prefix) error {
+	p, err := docker.EnsureReserved(cctx, o.docker, o.nodePool, name, labels, nil, func(p netip.Prefix) error {
 		return o.setConnectorSubnet(ctx, in.ID, p.String())
 	})
 	if err != nil {
@@ -308,12 +314,70 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 		if err := o.setConnectorSubnet(ctx, in.ID, p.String()); err != nil {
 			return in, err
 		}
+		if err := o.connectorGatewayRight(nctx, in, name, p, labels); err != nil {
+			return in, err
+		}
 	}
 	if !mesh.Supernet.Contains(p.Addr()) {
 		return in, errs.Conflictf("No private network of the cluster pool could be made for %s.", in.Label)
 	}
 	in.Subnet = p.String()
 	return in, nil
+}
+
+// connectorGatewayRight makes sure the network's gateway is the first usable
+// address of its block: every address stackr uses for the connector (the
+// listener, the firewall rules, STACKR_URL) is computed from the block. A
+// network made by an older build has the first address of the daemon's range
+// instead. It is replaced when nothing but the install's own container is on
+// it (that container is made again by the caller); a network somebody else
+// uses is refused with a plain sentence, so a mismatch is never silent.
+func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.ConnectorInstall, name string, block netip.Prefix, labels map[string]string) error {
+	want, err := extconn.Gateway(block.String())
+	if err != nil {
+		return nil
+	}
+	gws, err := o.docker.Gateways(ctx, map[string]string{docker.LabelManaged: "true", worker.LabelConnector: in.ID})
+	if err != nil {
+		return err
+	}
+	var bad string
+	for _, g := range gws {
+		if g != want.String() {
+			bad = g
+		}
+	}
+	if bad == "" {
+		return nil
+	}
+	members, err := o.docker.NetworkMembers(ctx, name)
+	if err != nil {
+		return err
+	}
+	if len(members) > 0 {
+		own, err := o.connectorContainers(ctx, in.ID, in.NodeID)
+		if err != nil {
+			return err
+		}
+		for _, c := range own {
+			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+				return err
+			}
+		}
+		if members, err = o.docker.NetworkMembers(ctx, name); err != nil {
+			return err
+		}
+	}
+	if len(members) > 0 {
+		return errs.Conflictf("The network of %s has the gateway %s, not %s, and something else is on it. Remove %s, then try again.", in.Label, bad, want, name)
+	}
+	if err := o.docker.RemoveNetwork(ctx, name); err != nil {
+		return err
+	}
+	if err := o.docker.EnsureNetwork(docker.WithFirstGateway(ctx), name, block, labels); err != nil {
+		return err
+	}
+	return o.ownConnectorNet(ctx, in, name, block)
 }
 
 // ensureConnector makes one install's container match its row. It returns

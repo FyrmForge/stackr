@@ -887,3 +887,45 @@ func TestTryLockInstallIsAtomic(t *testing.T) {
 		t.Fatal("not free after unlock")
 	}
 }
+
+// A connector network is made with the subnet's first usable address as its
+// gateway (a daemon given an IPRange and no gateway would take the first
+// address of the range). One made that way by an older build is replaced
+// when only the install's own container is on it, and refused with a plain
+// sentence when something else is.
+func TestConnectorNetGateway(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	wantGW, err := extconn.Gateway(row.Subnet)
+	must(t, err)
+	want := wantGW.String()
+	gw := func() (g string) {
+		w.ctlFake.Locked(func() { g = w.ctlFake.Gateway[name].String() })
+		return g
+	}
+	if gw() != want {
+		t.Fatalf("the network was made with gateway %s, want %s", gw(), want)
+	}
+
+	// An old network: the gateway is the first address of the range.
+	old := docker.DynamicRange(netip.MustParsePrefix(row.Subnet)).Addr()
+	w.ctlFake.Locked(func() { w.ctlFake.Gateway[name] = old; w.ctlFake.Members = map[string][]string{name: {"other"}} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), old.String()) {
+		t.Fatalf("a wrong gateway with a stranger on the network was used: %v", err)
+	}
+	w.ctlFake.Locked(func() { w.ctlFake.Members = nil })
+	ensure(t, w, in.ID)
+	if gw() != want {
+		t.Errorf("the old network was not replaced: gateway %s, want %s", gw(), want)
+	}
+	if !strings.Contains(strings.Join(callNames(w.ctlFake), "\n"), "RemoveNetwork") {
+		t.Errorf("no RemoveNetwork call")
+	}
+}

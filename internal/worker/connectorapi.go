@@ -220,8 +220,8 @@ func (l *subnetListener) Accept() (net.Conn, error) {
 
 // connectorNets are the connector networks of this node, read from Docker:
 // the ones that carry the install label and are named for it. Their subnet
-// is the network's own and the gateway is the subnet's first usable address,
-// the one the container's STACKR_URL names. Nothing is stored, so a restart
+// is the network's own and the gateway is the one Docker reports for it (the
+// subnet's first usable address when none is reported). Nothing is stored, so a restart
 // of the worker finds them again by itself.
 func (s *Server) connectorNets(ctx context.Context) ([]APINet, error) {
 	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
@@ -242,7 +242,9 @@ func (s *Server) connectorNets(ctx context.Context) ([]APINet, error) {
 	var ns []struct {
 		Name   string
 		Labels map[string]string
-		IPAM   struct{ Config []struct{ Subnet string } }
+		IPAM   struct {
+			Config []struct{ Subnet, Gateway string }
+		}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&ns); err != nil {
 		return nil, err
@@ -259,7 +261,11 @@ func (s *Server) connectorNets(ctx context.Context) ([]APINet, error) {
 				continue
 			}
 			p = p.Masked()
-			out = append(out, APINet{Install: id, Subnet: p, Gateway: p.Addr().Next()})
+			gw := p.Addr().Next()
+			if g, err := netip.ParseAddr(c.Gateway); err == nil && p.Contains(g) {
+				gw = g
+			}
+			out = append(out, APINet{Install: id, Subnet: p, Gateway: gw})
 			break
 		}
 	}
