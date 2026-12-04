@@ -430,3 +430,16 @@ func TestKVRefusalReason(t *testing.T) {
 		t.Fatalf("a replace that fits: %v", err)
 	}
 }
+
+// SQLite's length() stops at a NUL, so a prefix with one matched nothing and
+// said so with an empty list: keys and prefixes may not hold one.
+func TestKVRefusesNul(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	if err := l.KVPut(ctx, in.ID, "a\x00b", []byte("v")); !isInvalid(err) {
+		t.Fatalf("a key with a NUL: %v", err)
+	}
+	if _, err := l.KVList(ctx, in.ID, "a\x00"); !isInvalid(err) {
+		t.Fatalf("a prefix with a NUL: %v", err)
+	}
+}
