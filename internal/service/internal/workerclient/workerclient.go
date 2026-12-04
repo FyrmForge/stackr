@@ -157,6 +157,10 @@ func (c *Client) Caddy(ctx context.Context, method, path string, body []byte) (*
 // lacks worker.ConnectorHeader.
 var ErrConnectorRoute = errors.New("worker has no connector route")
 
+// ErrConnectorUnreachable is the node's own 404 (it does not run the
+// connector) or 502 (the call failed): the connector gave no answer.
+var ErrConnectorUnreachable = errors.New("node could not reach the connector")
+
 // Connector sends one request to an installed connector through the node
 // that hosts it and returns its status and answer (at most
 // worker.ConnectorMaxBody bytes). A worker that does not know the route is
@@ -184,6 +188,9 @@ func (c *Client) Connector(ctx context.Context, installID, method, path string, 
 	}
 	if resp.Header.Get(worker.ConnectorHeader) == "" {
 		return 0, nil, ErrConnectorRoute
+	}
+	if resp.Header.Get(worker.ConnectorAnswerHeader) == "" && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadGateway) {
+		return resp.StatusCode, nil, ErrConnectorUnreachable
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, worker.ConnectorMaxBody+1))
 	if err != nil {

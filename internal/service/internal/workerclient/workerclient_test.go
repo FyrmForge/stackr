@@ -88,7 +88,7 @@ func TestClientConnectorRoute(t *testing.T) {
 	ts := httptest.NewTLSServer(worker.New(worker.Config{DockerSock: sock, StateDir: t.TempDir()}).Handler())
 	defer ts.Close()
 	c := New(ts.Listener.Addr().String(), ts.Client().Transport.(*http.Transport).TLSClientConfig)
-	if st, _, err := c.Connector(context.Background(), id, "GET", "/healthz", nil); err != nil || st != http.StatusNotFound {
+	if st, _, err := c.Connector(context.Background(), id, "GET", "/healthz", nil); err != ErrConnectorUnreachable || st != http.StatusNotFound {
 		t.Fatalf("not hosted: %d %v", st, err)
 	}
 

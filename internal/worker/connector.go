@@ -26,6 +26,9 @@ const (
 	// ConnectorHeader is on every answer of the route. A worker that has no
 	// such route sends the Docker API's own answer, without it.
 	ConnectorHeader = "X-Stackr-Connector"
+	// ConnectorAnswerHeader is only on an answer the connector itself gave.
+	// One without it (a 404 "not run here", a 502) is the node's own.
+	ConnectorAnswerHeader = "X-Stackr-Connector-Answer"
 	// LabelConnector carries the install id on its container and network.
 	LabelConnector = "stackr.connector"
 	// LabelConnectorPort carries the port the container listens on.
@@ -201,6 +204,7 @@ func (s *Server) connector(w http.ResponseWriter, r *http.Request) {
 	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
+	w.Header().Set(ConnectorAnswerHeader, "1")
 	w.WriteHeader(status)
 	_, _ = w.Write(out)
 }

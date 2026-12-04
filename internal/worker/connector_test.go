@@ -85,7 +85,7 @@ func TestConnectorPassThrough(t *testing.T) {
 	_, hits, h := connSetup(t, func(ip string, port int) string { return ctrJSON(testInstall, "connector", nil, ip, port) })
 
 	rec := do(h, "POST", ConnectorRoute+testInstall+"/v1/dns/zones", `{"a":1}`)
-	if rec.Code != 200 || rec.Body.String() != `POST /v1/dns/zones {"a":1}` || rec.Header().Get(ConnectorHeader) != "1" {
+	if rec.Code != 200 || rec.Body.String() != `POST /v1/dns/zones {"a":1}` || rec.Header().Get(ConnectorHeader) != "1" || rec.Header().Get(ConnectorAnswerHeader) != "1" {
 		t.Fatalf("call = %d %q %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 	if rec = do(h, "GET", ConnectorRoute+testInstall, ""); rec.Code != 200 || rec.Body.String() != "GET / " {
@@ -104,7 +104,7 @@ func TestConnectorPassThrough(t *testing.T) {
 		"patch refused": {"PATCH", ConnectorRoute + testInstall + "/x", 405},
 	} {
 		rec := do(h, c.method, c.path, "")
-		if rec.Code != c.want || (c.want != 307 && rec.Header().Get(ConnectorHeader) != "1") {
+		if rec.Code != c.want || (c.want != 307 && (rec.Header().Get(ConnectorHeader) != "1" || rec.Header().Get(ConnectorAnswerHeader) != "")) {
 			t.Errorf("%s: %d, want %d", name, rec.Code, c.want)
 		}
 	}

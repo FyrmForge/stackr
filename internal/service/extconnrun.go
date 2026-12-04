@@ -224,7 +224,7 @@ func (o *Orchestrator) NodeRunsConnectors(ctx context.Context, nodeID string) er
 	}
 	if _, _, err := c.Connector(ctx, nilInstall, http.MethodGet, "/healthz", nil); errors.Is(err, workerclient.ErrConnectorRoute) {
 		return ErrConnectorNodeOld
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, workerclient.ErrConnectorUnreachable) { // the probe's install is not hosted: its 404 is the answer wanted
 		return err
 	}
 	return nil
