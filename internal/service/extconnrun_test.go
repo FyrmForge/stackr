@@ -676,3 +676,30 @@ func TestConnectorRefusals(t *testing.T) {
 		t.Fatal("a refused path was sent")
 	}
 }
+
+// A network of the install's name that is not the install's is not used: one
+// without its label, or on another block than its row says.
+func TestConnectorNetMustBeTheInstalls(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	ensure(t, w, in.ID) // the install's own network passes
+
+	w.ctlFake.Locked(func() { w.ctlFake.Unlabeled = map[string]bool{name: true} })
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "not "+row.Label) {
+		t.Fatalf("a network without the label was used: %v", err)
+	}
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Unlabeled = nil
+		w.ctlFake.Addrs = map[string][2]string{name: {"", "10.250.0.0/24"}}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "recorded for it") {
+		t.Fatalf("a network on another block was used: %v", err)
+	}
+}

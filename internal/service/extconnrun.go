@@ -195,6 +195,25 @@ func (o *Orchestrator) setConnectorSubnet(ctx context.Context, id, subnet string
 	return err
 }
 
+// ownConnectorNet refuses a network of the install's name that is not the
+// install's: one without its label, or on another block than its row says
+// (an existing network is accepted by name alone by EnsureNetwork).
+func (o *Orchestrator) ownConnectorNet(ctx context.Context, in store.ConnectorInstall, name string, want netip.Prefix) error {
+	names, err := o.docker.ListNetworks(ctx, map[string]string{docker.LabelManaged: "true", worker.LabelConnector: in.ID})
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(names, name) {
+		return errs.Conflictf("A network named %s exists that is not %s's. Remove it, then try again.", name, in.Label)
+	}
+	if _, cidr, err := o.docker.MemberAddr(ctx, name, ""); err == nil {
+		if got, perr := netip.ParsePrefix(cidr); perr == nil && got.Masked() != want.Masked() {
+			return errs.Conflictf("The network of %s is on %s, not the block %s recorded for it.", in.Label, got, want)
+		}
+	}
+	return nil
+}
+
 // connectorNet makes the install's network on its node and returns the row
 // with its subnet. The block comes from the cluster pool the way an
 // environment's does (docker.EnsureReserved, so no two networks share one)
@@ -207,6 +226,9 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 	if p, err := netip.ParsePrefix(in.Subnet); err == nil && mesh.Supernet.Contains(p.Addr()) {
 		err := o.docker.EnsureNetwork(nctx, name, p, labels)
 		if !errors.Is(err, docker.ErrSubnetTaken) {
+			if err == nil {
+				err = o.ownConnectorNet(nctx, in, name, p)
+			}
 			return in, err
 		}
 	}

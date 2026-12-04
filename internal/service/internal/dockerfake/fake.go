@@ -71,7 +71,10 @@ type Fake struct {
 	// for a network not made is docker.ErrNeedsSubnet, a subnet that overlaps
 	// one in Used or made is docker.ErrSubnetTaken, UsedSubnets lists the
 	// networks made, and RemoveNetwork forgets one.
-	StrictNets    bool
+	StrictNets bool
+	// Unlabeled names networks (made under StrictNets) that carry no label,
+	// as a network someone else made would.
+	Unlabeled     map[string]bool
 	Images        []docker.Image
 	Dangling      int // what PruneDangling removes
 	DanglingBytes int64
@@ -525,8 +528,17 @@ func (f *Fake) UsedSubnets(context.Context) ([]netip.Prefix, error) {
 	return out, f.rec("UsedSubnets")
 }
 
-func (f *Fake) ListNetworks(context.Context, map[string]string) ([]string, error) {
-	return f.Networks, f.rec("ListNetworks")
+func (f *Fake) ListNetworks(_ context.Context, labels map[string]string) ([]string, error) {
+	out := f.Networks
+	if f.StrictNets { // the networks EnsureNetwork made carry the labels it was given, but for Unlabeled ones
+		out = slices.Clone(f.Networks)
+		for n := range f.Subnets {
+			if !slices.Contains(out, n) && !(len(labels) > 0 && f.Unlabeled[n]) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out, f.rec("ListNetworks")
 }
 
 func (f *Fake) Gateways(context.Context, map[string]string) ([]string, error) {
