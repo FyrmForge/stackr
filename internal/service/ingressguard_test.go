@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -107,5 +108,42 @@ func TestNoIngressNoExtraGuards(t *testing.T) {
 	}
 	if j := proxyJSON(t, env); strings.Contains(j, `"remote_ip"`) || strings.Contains(j, "ingress") {
 		t.Errorf("extra guard without a connector ingress: %s", j)
+	}
+}
+
+// Setting a managed domain's default ingress reports the trouble of its own
+// zone only, never another org's zone name.
+func TestDomainIngressErrorNamesOwnZoneOnly(t *testing.T) {
+	t.Parallel()
+	env, _, other, tl := recordsRig(t)
+	ctx := context.Background()
+	env.DNS.OfferProxy()
+	own, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &other, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &other, own.Connector.ID, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	otl := env.Tile(t, other)
+	if _, err := env.Orch.AttachDomain(ctx, otl.ID, service.DomainSpec{Host: "www.shop.io"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	setIP(t, env, "198.51.100.2") // both records are owed a move
+	env.DNS.Fail(errors.New("provider down"))
+	cs, err := env.Orch.DNSConnectors(ctx, nil)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("connectors %v %v", cs, err)
+	}
+	_, err = env.Orch.SetDNSDomainTileIngress(ctx, nil, cs[0].ID, "acme.dev", "proxy")
+	if err == nil {
+		t.Fatal("no error from a failing provider")
+	}
+	if strings.Contains(err.Error(), "shop.io") {
+		t.Errorf("error names another org's zone: %v", err)
 	}
 }
