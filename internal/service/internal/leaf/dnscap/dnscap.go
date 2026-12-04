@@ -329,9 +329,7 @@ func (l *Leaf) SetFacts(ctx context.Context, id, name string, facts store.Facts)
 	if i < 0 {
 		return errs.ErrNotFound
 	}
-	r := rows[i]
-	r.Facts = facts
-	return l.rows.Update(ctx, r)
+	return l.rows.SetFacts(ctx, rows[i].ID, facts)
 }
 
 // Unmanage forgets a managed domain and returns its row. The caller has
