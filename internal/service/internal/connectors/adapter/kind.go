@@ -196,7 +196,8 @@ func (c *Conn) Setup(values map[string]string) error {
 	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
 	}
-	if len(a.Settings) > MaxSettings {
+	// the size that is stored: json.Marshal writes & < > as six bytes each
+	if esc, err := json.Marshal(a.Settings); err != nil || len(esc) > MaxSettings {
 		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
@@ -462,11 +463,13 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	if !e.failAt.IsZero() && time.Since(e.failAt) < retry {
 		return e.ps, e.fail
 	}
-	ctx, cancel := context.WithTimeout(ctx, trustedTimeout)
+	fctx, cancel := context.WithTimeout(ctx, trustedTimeout)
 	defer cancel()
-	ps, warn, err := c.fetchTrusted(ctx, ingress)
+	ps, warn, err := c.fetchTrusted(fctx, ingress)
 	if err != nil {
-		e.failAt, e.fail = time.Now(), err
+		if ctx.Err() == nil { // a caller that gave up says nothing about the connector
+			e.failAt, e.fail = time.Now(), err
+		}
 		return e.ps, err
 	}
 	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil

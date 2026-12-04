@@ -868,3 +868,45 @@ func TestNamesAreNormalisedOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+// A caller that gave up is not a connector failure: the next build asks again.
+func TestTrustedCallerGivingUpIsNotRemembered(t *testing.T) {
+	var calls atomic.Int32
+	call := func(ctx context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	c := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Trusted(gone, "proxy"); err == nil {
+		t.Fatal("a cancelled caller got an answer")
+	}
+	if ps, err := c.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 1 {
+		t.Fatalf("the caller's failure was remembered: %v %v after %d calls", ps, err, calls.Load())
+	}
+}
+
+// The cap is checked on the form that is stored: & < > are six bytes each
+// once marshalled, so settings that fit raw can be too big to read back.
+func TestSettingsCapCountsEscapedBytes(t *testing.T) {
+	settings := func(n int) string { return `{"k":"` + strings.Repeat("&", n) + `"}` }
+	c := adapter.NewKind("m", full, canned(200, `{"settings":`+settings(11000)+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err == nil || !strings.Contains(err.Error(), "Wire test") {
+		t.Fatalf("settings that store over the cap passed: %v", err)
+	}
+	c = adapter.NewKind("m", full, canned(200, `{"settings":`+settings(10000)+`,"name":"x"}`)).New()
+	if err := c.Setup(nil); err != nil {
+		t.Fatalf("settings that fit were refused: %v", err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, adapter.NewKind("m", full, canned(200, "{}")).New()); err != nil {
+		t.Fatalf("what setup accepted does not read back: %v", err)
+	}
+}
