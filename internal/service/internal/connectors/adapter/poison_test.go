@@ -1,10 +1,13 @@
 package adapter_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 )
 
@@ -26,4 +29,48 @@ func TestSetupKeepsOnlyWhatLoadsAgain(t *testing.T) {
 	if err := json.Unmarshal(b, k.New()); err != nil {
 		t.Fatalf("setup took a connection that cannot be opened again: %v", err)
 	}
+}
+
+// A connection that does not answer the ranges question never holds up
+// another connection of the same kind.
+func TestTrustedOfTwoConnectionsRunsTogether(t *testing.T) {
+	release := make(chan struct{})
+	call := func(ctx context.Context, _, path string, body []byte) (int, []byte, error) {
+		if path != adapter.PathTrusted {
+			return 200, []byte(`{}`), nil
+		}
+		if strings.Contains(string(body), `"slow"`) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return 0, nil, ctx.Err()
+		}
+		return 200, []byte(`{"ranges":["198.51.100.0/24"]}`), nil
+	}
+	k := adapter.NewKind("7", full, call)
+	open := func(s string) connectors.Conn {
+		c := k.New()
+		if err := json.Unmarshal([]byte(`{"name":"n","settings":{"id":"`+s+`"}}`), c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	slow, _ := connectors.TileIngressOf(open("slow"))
+	fast, _ := connectors.TileIngressOf(open("fast"))
+	done := make(chan struct{})
+	go func() { _, _ = slow.Trusted(context.Background(), "proxy"); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	got := make(chan error, 1)
+	go func() { _, err := fast.Trusted(context.Background(), "proxy"); got <- err }()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Errorf("fast: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the other connection waited for the one that does not answer")
+	}
+	close(release)
+	<-done
 }

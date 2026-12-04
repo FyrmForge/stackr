@@ -342,7 +342,7 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 		}
 		b.HostProxy = slices.Contains(node.Tags(n), node.TagIngress)
 		b.Flows = append(o.ingressFlows(ctx, n), o.linkFlows(ctx, n)...)
-		return b, nil
+		return b, vipFlowsRead(ctx, n)
 	}
 	if err == nil {
 		b.WGPanelPort = o.cfg.PanelPort
@@ -378,7 +378,18 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 		}
 	}
 	b.Flows = append(o.ingressFlows(ctx, n), o.linkFlows(ctx, n)...)
-	return b, nil
+	return b, vipFlowsRead(ctx, n)
+}
+
+// vipFlowsRead is nil when the flows were read within the budget. The flow
+// readers return what they have when a read fails, so a budget that ran out
+// meanwhile may have left them short: that table is not applied, the last one
+// stays.
+func vipFlowsRead(ctx context.Context, n store.Node) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("vip: flows of %s not read in time: %w", n.Name, err)
+	}
+	return nil
 }
 
 // ownNets are node n's stackr networks, the containers its filter is about:

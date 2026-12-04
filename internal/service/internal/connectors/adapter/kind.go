@@ -413,12 +413,14 @@ const (
 var trustedKeep = 24 * time.Hour
 
 // trustedRetryNoList is how long a failure is remembered while there is no
-// good list yet: short, since the connector may only be starting, but long
-// enough that a dead one does not cost every proxy build its whole deadline.
-// A variable so a test can shorten it.
-var trustedRetryNoList = 30 * time.Second
+// good list yet: long enough that a dead connector does not cost every proxy
+// build its whole deadline. A variable so a test can shorten it.
+var trustedRetryNoList = 5 * time.Minute
 
+// trustedEntry is one connection's and ingress's answer; mu is held while
+// it is asked, so only the same question waits for itself.
 type trustedEntry struct {
+	mu         sync.Mutex
 	at, failAt time.Time
 	ps         []netip.Prefix
 	warn, fail error
@@ -433,11 +435,18 @@ func Carry(to, from connectors.Kind) {
 		return
 	}
 	f.trustedMu.Lock()
-	good := map[[32]byte]trustedEntry{}
+	type kept struct {
+		at   time.Time
+		ps   []netip.Prefix
+		warn error
+	}
+	good := map[[32]byte]kept{}
 	for key, e := range f.trusted {
+		e.mu.Lock()
 		if !e.at.IsZero() {
-			good[key] = trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
+			good[key] = kept{e.at, e.ps, e.warn}
 		}
+		e.mu.Unlock()
 	}
 	f.trustedMu.Unlock()
 	t.trustedMu.Lock()
@@ -446,9 +455,8 @@ func Carry(to, from connectors.Kind) {
 		t.trusted = map[[32]byte]*trustedEntry{}
 	}
 	for key, e := range good {
-		e := e
 		if t.trusted[key] == nil {
-			t.trusted[key] = &e
+			t.trusted[key] = &trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
 		}
 	}
 }
@@ -466,7 +474,6 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	key := sha256.Sum256(append([]byte(ingress+"\x00"), c.snapshot()...))
 	k := c.k
 	k.trustedMu.Lock()
-	defer k.trustedMu.Unlock()
 	e := k.trusted[key]
 	if e == nil {
 		if k.trusted == nil {
@@ -475,6 +482,9 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 		e = &trustedEntry{}
 		k.trusted[key] = e
 	}
+	k.trustedMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if !e.at.IsZero() && time.Since(e.at) < trustedKeep {
 		return e.ps, e.warn
 	}

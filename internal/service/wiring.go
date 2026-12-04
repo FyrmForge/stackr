@@ -26,6 +26,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -148,16 +149,47 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Each connection is asked at the same moment as the others, its own
+	// ingresses one after another: one stalled connector costs one limit,
+	// never one per ingress, and never holds up another connection.
 	var out []netip.Prefix
 	failed := map[string]error{}
-	for i, u := range uses {
-		ps, err := u.ti.Trusted(ctx, u.Ingress)
-		if err != nil {
-			failed[u.ConnectorID] = err
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for first := 0; first < len(uses); {
+		last := first
+		for last < len(uses) && uses[last].ConnectorID == uses[first].ConnectorID {
+			last++
 		}
-		uses[i].ranges = ps
+		wg.Add(1)
+		go func(group []ingressUse) {
+			defer wg.Done()
+			// after a connector that did not answer the others are only read
+			// from what is kept: a context that is already over
+			cctx := ctx
+			for i := range group {
+				ps, err := group[i].ti.Trusted(cctx, group[i].Ingress)
+				if err != nil {
+					mu.Lock()
+					if failed[group[i].ConnectorID] == nil {
+						failed[group[i].ConnectorID] = err
+					}
+					mu.Unlock()
+					if adapter.IsRetry(err) && cctx == ctx {
+						var cancel context.CancelFunc
+						cctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+				}
+				group[i].ranges = ps
+			}
+		}(uses[first:last])
+		first = last
+	}
+	wg.Wait()
+	for _, u := range uses {
 		if e, ok := o.kinds.Entry(u.Kind); ok && e.Owner.Scope != connectors.OrgScope {
-			out = append(out, ps...)
+			out = append(out, u.ranges...)
 		}
 	}
 	return out, uses, failed, nil
