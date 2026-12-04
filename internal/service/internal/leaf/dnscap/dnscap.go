@@ -243,6 +243,19 @@ func (l *Leaf) zone(ctx context.Context, p Provider, name string) (Zone, error) 
 	return zs[i], nil
 }
 
+// ZoneServed is nil when name is on the account and served by the provider's
+// DNS: the refusals Manage gives otherwise.
+func (l *Leaf) ZoneServed(ctx context.Context, p Provider, name string) error {
+	z, err := l.zone(ctx, p, Normal(name))
+	if err != nil {
+		return err
+	}
+	if !z.OurDNS {
+		return errs.Conflictf("%s uses DNS elsewhere; take over its DNS first", Normal(name))
+	}
+	return nil
+}
+
 // Manage makes stackr manage name through connector id of orgID (nil = a
 // server connector), or for a managed one sets who may use it. A server
 // connector's domain is available to orgIDs, or every org when none; an
@@ -276,12 +289,8 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 		d.Scope, d.TileIngress, d.Facts = r.Scope, r.TileIngress, r.Facts
 		return d, l.rows.Update(ctx, r)
 	}
-	z, err := l.zone(ctx, p, name)
-	if err != nil {
+	if err := l.ZoneServed(ctx, p, name); err != nil {
 		return Domain{}, err
-	}
-	if !z.OurDNS {
-		return Domain{}, errs.Conflictf("%s uses DNS elsewhere; take over its DNS first", name)
 	}
 	err = l.rows.Create(ctx, store.DNSDomain{
 		ID:          uuid.NewString(),

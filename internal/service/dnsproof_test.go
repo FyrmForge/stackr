@@ -311,3 +311,21 @@ func TestProofDoesNotBlockOthers(t *testing.T) {
 		t.Error("the held check passed with no answer")
 	}
 }
+
+// A connector that says "not mine" to the first Zones call and "mine" to the
+// next gets no managed row and no proof: Manage never runs without one.
+func TestProofCannotBeSkippedByAZonesAnswerThatFlips(t *testing.T) {
+	t.Parallel()
+	env, pr, acme, id := proofRig(t)
+	env.DNS.NotMineOnce()
+	_, err := env.Orch.ManageDNSDomain(context.Background(), &acme, id, "acme.dev", nil)
+	if err == nil {
+		t.Fatal("managed without a proof")
+	}
+	if got, _ := env.Orch.UsableDNSDomains(context.Background(), acme); len(got) != 0 {
+		t.Errorf("managed: %v", got)
+	}
+	if proofEvents(t, env, "dns.proof_pass") != 0 || len(pr.Lookups) != 0 {
+		t.Error("a proof ran or passed")
+	}
+}

@@ -82,7 +82,7 @@ func (o *Orchestrator) ProofNeeded(ctx context.Context, orgID *string, id, domai
 // trusted.
 func (o *Orchestrator) needsProof(kind string) bool {
 	e, ok := o.kinds.Entry(kind)
-	return ok && e.Owner.Scope == connectors.OrgScope
+	return !ok || e.Owner.Scope == connectors.OrgScope // an unknown kind fails closed
 }
 
 // proveDomain is the proof for a new managed domain through c; nil when it
@@ -198,19 +198,14 @@ func sameOwner(a, b *string) bool {
 // proveNew is the check before a NEW managed domain through a connection of
 // an org's kind (the only way a managed row is made is Manage, called from
 // ManageDNSDomainAdopting): the overlap rule, then the proof when the zone
-// is on the account and served by its DNS (else Manage refuses it as it
-// always did), then the overlap rule again, since the proof takes a while.
+// is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
 func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
 	name, under := dnscap.Normal(domain), dnscap.Normal(under)
 	if err := o.dnsOverlap(ctx, c.OrgID, under); err != nil {
 		return err
 	}
-	zs, err := p.Zones(ctx)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(zs, func(z dnscap.Zone) bool { return z.Name == name && z.OurDNS }) {
-		return nil
+	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
+		return err // never on to Manage without a proof: it asks the connector again
 	}
 	if err := o.proveDomain(ctx, c, p, name); err != nil {
 		return err
