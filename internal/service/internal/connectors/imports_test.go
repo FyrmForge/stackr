@@ -70,7 +70,7 @@ func TestKindImports(t *testing.T) {
 		p, _ := strconv.Unquote(im.Path.Value)
 		kinds[p] = true
 	}
-	for _, k := range []string{"github", "namecheap"} {
+	for _, k := range []string{"github", "namecheap", "cloudflare"} {
 		if !kinds[tree+"/"+k] {
 			t.Errorf("connectors/all does not register %s", k)
 		}

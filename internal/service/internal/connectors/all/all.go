@@ -4,13 +4,14 @@ package all
 
 import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/cloudflare"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/github"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/namecheap"
 )
 
 // Kinds is every built-in kind, in the add dialog's order.
 // opts are dev.env's options by kind name, then option name: namecheap.api
-// replaces Namecheap's API URL, github.url and github.ca point GitHub at a
+// and cloudflare.api replace those APIs' URLs, github.url and github.ca point GitHub at a
 // fake and its CA. A missing option means production.
 func Kinds(opts map[string]map[string]string) ([]connectors.Kind, error) {
 	gh := github.Kind{}
@@ -20,5 +21,5 @@ func Kinds(opts map[string]map[string]string) ([]connectors.Kind, error) {
 			return nil, err
 		}
 	}
-	return []connectors.Kind{gh, namecheap.Kind{Endpoint: opts["namecheap"]["api"]}}, nil
+	return []connectors.Kind{gh, namecheap.Kind{Endpoint: opts["namecheap"]["api"]}, cloudflare.Kind{Endpoint: opts["cloudflare"]["api"]}}, nil
 }
