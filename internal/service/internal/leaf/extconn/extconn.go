@@ -144,6 +144,11 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	return cur, l.installs.Update(ctx, cur)
 }
 
+// SetSubnet writes the install's subnet and nothing else.
+func (l *Leaf) SetSubnet(ctx context.Context, id, subnet string) error {
+	return l.installs.SetSubnet(ctx, id, subnet)
+}
+
 // Delete removes the install; its grants and storage box go with it.
 func (l *Leaf) Delete(ctx context.Context, id string) error {
 	return l.installs.Delete(ctx, id)

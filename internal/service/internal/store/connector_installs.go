@@ -38,12 +38,19 @@ type ConnectorInstallStore interface {
 	ListAll(ctx context.Context) ([]ConnectorInstall, error)
 	ListByNode(ctx context.Context, nodeID string) ([]ConnectorInstall, error)
 	Update(ctx context.Context, c ConnectorInstall) error
+	// SetSubnet writes the subnet column only, so a stale read cannot put back
+	// what a move or a limits change just wrote.
+	SetSubnet(ctx context.Context, id, subnet string) error
 	Delete(ctx context.Context, id string) error
 }
 
 var connectorInstallsT = newTable("connector_installs", func(c *ConnectorInstall) []*string { return []*string{&c.Token} })
 
 type connectorInstalls struct{ crud[ConnectorInstall] }
+
+func (s connectorInstalls) SetSubnet(ctx context.Context, id, subnet string) error {
+	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET subnet = ? WHERE id = ?", subnet, id))
+}
 
 func (s connectorInstalls) GetByTokenHash(ctx context.Context, hash string) (ConnectorInstall, error) {
 	return s.one(ctx, "token_hash = ?", hash)

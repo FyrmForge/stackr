@@ -186,13 +186,7 @@ func (o *Orchestrator) connectorContainers(ctx context.Context, id, nodeID strin
 
 // setConnectorSubnet writes the install's block on its row.
 func (o *Orchestrator) setConnectorSubnet(ctx context.Context, id, subnet string) error {
-	cur, err := o.extconn.Get(ctx, id)
-	if err != nil {
-		return err
-	}
-	cur.Subnet = subnet
-	_, err = o.extconn.Update(ctx, cur)
-	return err
+	return o.extconn.SetSubnet(ctx, id, subnet)
 }
 
 // ownConnectorNet refuses a network of the install's name that is not the

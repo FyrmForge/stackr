@@ -334,3 +334,24 @@ func TestNewTokenAndImage(t *testing.T) {
 		t.Fatalf("an update with no image keeps it: %+v %v", up, err)
 	}
 }
+
+// SetSubnet writes the subnet only: a limits change made meanwhile stays.
+func TestSetSubnetKeepsOtherColumns(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	moved := in
+	moved.MemoryMB = 999
+	if _, err := l.Update(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetSubnet(ctx, in.ID, "10.250.1.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := l.Get(ctx, in.ID)
+	if got.Subnet != "10.250.1.0/24" || got.MemoryMB != 999 {
+		t.Fatalf("subnet %q memory %d", got.Subnet, got.MemoryMB)
+	}
+	if err := l.SetSubnet(ctx, "nope", "x"); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("missing install: %v", err)
+	}
+}
