@@ -88,3 +88,24 @@ func TestBusyLineIsOnTheFooterRow(t *testing.T) {
 		t.Errorf("the busy line is not on the footer row:\n%s", b)
 	}
 }
+
+// A held number reads like the row at rest: the unit rides on the input.
+func TestReviewNumberRowsCarryTheirUnit(t *testing.T) {
+	b := html(t, reviewOf())
+	for _, want := range []string{`data-unit=" MB"`, `data-unit=""`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("missing %q in:\n%s", want, b)
+		}
+	}
+}
+
+// An update of the image alone says so, not "1.1.0 to 1.1.0".
+func TestChangeSameVersionNewImage(t *testing.T) {
+	var b strings.Builder
+	if err := change(ChangeView{From: "1.1.0", To: "1.1.0"}).Render(t.Context(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "Same version 1.1.0, new image.") || strings.Contains(b.String(), "1.1.0 to 1.1.0") {
+		t.Errorf("got:\n%s", b.String())
+	}
+}

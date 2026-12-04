@@ -39,7 +39,7 @@ func proofSite(t *testing.T) (*webtest.Site, string) {
 func TestManagePlanSaysTheCheckTakesAMinute(t *testing.T) {
 	s, id := proofSite(t)
 	rec := s.Do(t, "POST", proofDNS+"/"+id+"/preview", url.Values{"domain": {"acme.dev"}, "part": {"all"}})
-	need(t, rec.Body.String(), "Checking that acme.dev is yours. This can take a minute.", "group-[.htmx-request]:flex")
+	need(t, rec.Body.String(), "Checking that acme.dev is yours. This can take a minute.", "group-[.htmx-request]:flex", "group-has-[.htmx-request]/dom:pointer-events-none")
 }
 
 // The panel cuts a request at 30 seconds and the client may leave: the check

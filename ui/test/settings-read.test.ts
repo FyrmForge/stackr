@@ -80,3 +80,10 @@ test("a row held without a pending footer shows its undo, and refresh has nothin
   r.querySelector = () => null;
   r.refresh();
 });
+
+test("a held value reads with the unit of the row at rest", () => {
+  const r = new Read();
+  assert.equal(r.said(text({ value: "96", dataset: { unit: " MB" } })), "96 MB");
+  assert.equal(r.said(text({ value: "0.5", dataset: { unit: "" } })), "0.5");
+  assert.equal(r.said(text({ value: "7" })), "7");
+});

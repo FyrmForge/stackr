@@ -55,9 +55,37 @@ func (k *Kind) Load(ctx context.Context) error {
 	if err != nil || b == nil {
 		return err
 	}
+	var in map[string][]stored
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return json.Unmarshal(b, &k.recs)
+	k.recs = map[string][]libdns.RR{}
+	for z, rs := range in {
+		for _, r := range rs {
+			k.recs[z] = append(k.recs[z], r.rr())
+		}
+	}
+	return nil
+}
+
+// stored is a record as the box keeps it: the TTL in seconds.
+type stored struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	TTL  int64  `json:"ttl"`
+	Data string `json:"data"`
+}
+
+// rr reads a stored record; a TTL of a billion or more is an old value kept
+// as a Go duration in nanoseconds.
+func (s stored) rr() libdns.RR {
+	ttl := time.Duration(s.TTL) * time.Second
+	if s.TTL >= int64(time.Second) {
+		ttl = time.Duration(s.TTL)
+	}
+	return libdns.RR{Name: s.Name, Type: s.Type, TTL: ttl, Data: s.Data}
 }
 
 // LoadWithin is Load, tried again every pause until it works or total is up.
@@ -82,7 +110,13 @@ func (k *Kind) save(ctx context.Context) error {
 	if k.box == nil {
 		return nil
 	}
-	b, err := json.Marshal(k.recs)
+	out := make(map[string][]stored, len(k.recs))
+	for z, rs := range k.recs {
+		for _, r := range rs {
+			out[z] = append(out[z], stored{r.Name, r.Type, int64(r.TTL / time.Second), r.Data})
+		}
+	}
+	b, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}
