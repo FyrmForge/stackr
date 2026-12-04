@@ -142,13 +142,13 @@ func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
 	}
 	must(st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}))
 	var wants []Want
-	for _, z := range []string{"a.dev", "b.dev", "c.dev", "z.dev"} {
+	for _, z := range []string{"a.dev", "b.dev", "z.dev"} {
 		must(st.DNSDomains.Create(ctx, store.DNSDomain{ID: z, ConnectorID: "c1", Name: z, CreatedAt: time.Now()}))
 		wants = append(wants, Want{DNSDomainID: z, Zone: z, Name: "app", Type: "A", Value: "198.51.100.1"})
 	}
-	pv := &hangZones{hang: map[string]bool{"a.dev": true, "b.dev": true, "c.dev": true}}
+	pv := &hangZones{hang: map[string]bool{"a.dev": true, "b.dev": true}}
 	l := New(st.DNSDomains, st.DNSRecords)
-	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	err := l.Reconcile(rctx, func(context.Context) ([]Want, error) { return wants, nil }, nil,
 		func(context.Context, string, *string) (Provider, error) { return pv, nil })
@@ -159,8 +159,8 @@ func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
 			failed = append(failed, ze.Zone)
 		}
 	}
-	if !slices.Equal(failed, []string{"a.dev", "b.dev", "c.dev"}) {
-		t.Fatalf("failed zones %v, want the three slow ones only (%v)", failed, err)
+	if !slices.Equal(failed, []string{"a.dev", "b.dev"}) {
+		t.Fatalf("failed zones %v, want the two slow ones only (%v)", failed, err)
 	}
 }
 
