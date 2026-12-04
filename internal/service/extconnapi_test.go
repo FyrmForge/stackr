@@ -205,6 +205,23 @@ func TestConnectorAPILockout(t *testing.T) {
 	}
 }
 
+// The lock out is by node and source address: bad tokens that came through
+// node A do not lock out the same address through node B.
+func TestConnectorAPILockoutIsPerNode(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	in := r.install(t, "ext1", nil)
+	for range 10 {
+		r.do(store.ConnectorInstall{Token: "stkconn_bad"}, "GET", "/v1/nodes", nil, "nodeA")
+	}
+	if w := r.do(in, "GET", "/v1/storage/keys", nil, "nodeA"); w.Code != http.StatusTooManyRequests {
+		t.Errorf("same node and address after 10 bad tokens: %d, want 429", w.Code)
+	}
+	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != 200 {
+		t.Errorf("same address through another node: %d, want 200", w.Code)
+	}
+}
+
 func TestConnectorAPIStorage(t *testing.T) {
 	t.Parallel()
 	r := newAPIRig(t)

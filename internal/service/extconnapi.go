@@ -127,15 +127,18 @@ var connCalls = map[string]connCall{
 func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	src := remoteHost(r)
-	if a.lockedOut(src) {
-		apiErr(w, http.StatusTooManyRequests, "Too many bad tries. Wait a minute.")
-		return
-	}
 	nodeID, ok := connectorNodeFrom(ctx)
 	if !ok {
 		slog.Error("connector api: a call came in on a path that names no node")
 		a.refused(ctx, "", src, "no_node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	// the source address is only as good as the node that says it: a node
+	// can lock out its own callers, never another node's
+	lock := nodeID + "|" + src
+	if a.lockedOut(lock) {
+		apiErr(w, http.StatusTooManyRequests, "Too many bad tries. Wait a minute.")
 		return
 	}
 	netID, ok := connectorNetworkFrom(ctx)
@@ -149,7 +152,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	in, err := a.o.extconn.ByToken(ctx, token)
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
-		a.fail(src)
+		a.fail(lock)
 		a.refused(ctx, "", src, "bad_token")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
@@ -159,13 +162,13 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.NodeID != nodeID {
-		a.fail(src)
+		a.fail(lock)
 		a.refused(ctx, in.ID, src, "wrong_node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
 	if in.ID != netID {
-		a.fail(src)
+		a.fail(lock)
 		a.refused(ctx, in.ID, src, "wrong_network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
@@ -234,7 +237,7 @@ func (a *connAPI) lockedOut(src string) bool {
 
 // fail counts a bad token (or a good one from the wrong node) from src;
 // connAPIFails of them in a minute lock the source out for a minute.
-// ponytail: counts by remote address, which behind the mesh forward is the node's; per node lockout is the ceiling.
+// src is the node id and the source address together.
 func (a *connAPI) fail(src string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
