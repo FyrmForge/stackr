@@ -53,6 +53,7 @@ type PlanView struct {
 	UnderError string
 	Preview    string
 	Manage     string
+	Busy       string // said while the manage runs, "" = nothing to say
 	Writes     []PlanWrite
 	Adopt      []PlanAdopt
 	LeftAlone  []PlanWrite
@@ -244,6 +245,7 @@ templ Domains(v DomainsView) {
 				Target:  "#" + listID(v.ID),
 				Vals:    planVals(*v.Plan),
 				Include: "input[name=adopt]:checked",
+				Busy:    v.Plan.Busy,
 				Body:    plan(v, *v.Plan),
 			})
 		}

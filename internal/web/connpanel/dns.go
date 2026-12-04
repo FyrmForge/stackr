@@ -84,6 +84,9 @@ func (p Panel) preview(c *echo.Context) error {
 	if err != nil {
 		return p.answer(c, "", err)
 	}
+	if p.Orch.ProofNeeded(c.Request().Context(), p.Org(c), c.Param("connector"), domain) {
+		v.Busy = "Checking that " + domain + " is yours. This can take a minute."
+	}
 	v.Scope = plan.Scope
 	v.Writes, v.LeftAlone, v.Adopt = planWrites(plan.Writes), planWrites(plan.LeftAlone), planAdopts(plan.Adopt)
 	v.Nothing = len(plan.Writes) == 0 && len(plan.Adopt) == 0 && len(plan.LeftAlone) == 0
@@ -164,7 +167,11 @@ func (p Panel) manage(c *echo.Context) error {
 	if form.Get("scope") == "all" {
 		orgs = nil
 	}
-	_, err = p.Orch.ManageDNSDomainAdopting(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
+	ctx := c.Request().Context()
+	if p.Orch.ProofNeeded(ctx, p.Org(c), c.Param("connector"), form.Get("domain")) {
+		ctx = applyCtx(c) // the check takes up to a minute, the request's clock is 30 seconds
+	}
+	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
 	return p.done(c, "Saved.", err)
 }
 

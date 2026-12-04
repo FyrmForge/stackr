@@ -554,17 +554,18 @@ func TestUpdateOfAnotherLevelIsNotFound(t *testing.T) {
 	}
 }
 
-// An org level install of an image with the dns job is refused in words under
-// the image field.
-func TestInstallOrgRefusesDNSJob(t *testing.T) {
+// An org level install of an image with the dns job is allowed, and its review
+// says each domain is checked before it is managed.
+func TestInstallOrgMayHaveDNSJob(t *testing.T) {
 	s := webtest.New(t)
 	x := s.Connectors(t)
 	x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), servicetest.Manifest("1.0.0", "addresses.read"))
 	rec := s.Do(t, "POST", orgBase+"/install", url.Values{"image": {"ghcr.io/acme/dns:1"}})
-	need(t, rec.Body.String(), "Only the server admin can install a connector that manages DNS for now.", `name="image"`)
-	if rec.Code == http.StatusOK {
-		t.Errorf("plan = %d, want a refusal", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plan = %d\n%s", rec.Code, rec.Body)
 	}
+	need(t, rec.Body.String(), "Manages DNS records", "stackr checks each domain is yours before it manages it.")
+	lack(t, s.As(t, s.Session(t, s.User(t, "root@x.test", true)), "POST", srvBase+"/install", url.Values{"image": {"ghcr.io/acme/dns:1"}}).Body.String(), "checks each domain is yours")
 }
 
 // The request's own clock is shorter than the install's wait for the health
