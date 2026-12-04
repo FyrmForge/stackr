@@ -199,8 +199,9 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 		actor := "system"
 		switch {
 		case service.IsConnectorActor(e.ActorID):
-			actor = actors[e.ActorID]
-			if actor == "" {
+			if l := actors[e.ActorID]; l != "" {
+				actor = "connector " + l
+			} else {
 				actor = "a removed connector"
 				if e.ActorID == service.ConnectorActorID("") {
 					actor = "an unknown connector" // a token that matched no install
