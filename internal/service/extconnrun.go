@@ -357,9 +357,11 @@ func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.Conne
 	if err != nil {
 		return err
 	}
+	// only a gateway inside the install's block counts: a daemon that gives
+	// new bridges an IPv6 range reports a second one
 	var bad string
 	for _, g := range gws {
-		if g != want.String() {
+		if a, perr := netip.ParseAddr(g); perr == nil && block.Contains(a) && a != want {
 			bad = g
 		}
 	}
@@ -374,6 +376,13 @@ func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.Conne
 		own, err := o.connectorContainers(ctx, in.ID, in.NodeID)
 		if err != nil {
 			return err
+		}
+		// refuse before anything is stopped: a foreign member stays, so the
+		// connector must not be taken down for nothing
+		if slices.ContainsFunc(members, func(m string) bool {
+			return !slices.ContainsFunc(own, func(c docker.Container) bool { return c.ID == m })
+		}) {
+			return errs.Conflictf("The network of %s has the gateway %s, not %s, and something else is on it. Remove %s, then try again.", in.Label, bad, want, name)
 		}
 		for _, c := range own {
 			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {

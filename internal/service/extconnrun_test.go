@@ -1038,3 +1038,45 @@ func TestConnectorNetSweepKeepsAnInstallMadeMeanwhile(t *testing.T) {
 		t.Fatalf("calls: %v", callNames(w.ctlFake))
 	}
 }
+
+// A second, IPv6 gateway on the network is not a wrong gateway: nothing is
+// stopped or remade for it.
+func TestConnectorNetGatewayIgnoresIPv6(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.GatewayIPs = []string{"fd00:1::1"} })
+	ensure(t, w, in.ID)
+	if sawCall(w.ctlFake, "RemoveNetwork(") || sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the install was remade for an IPv6 gateway: %v", callNames(w.ctlFake))
+	}
+}
+
+// A wrong gateway with a stranger on the network is refused before the
+// install's own container is stopped.
+func TestConnectorNetGatewayRefusesBeforeStopping(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	name := worker.ConnectorNetwork(in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	old := docker.DynamicRange(netip.MustParsePrefix(row.Subnet)).Addr()
+	var own string
+	w.ctlFake.Locked(func() {
+		own = w.ctlFake.Containers[0].ID
+		w.ctlFake.Gateway[name] = old
+		w.ctlFake.Members = map[string][]string{name: {own, "other"}}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "something else is on it") {
+		t.Fatalf("a stranger on the network was not refused: %v", err)
+	}
+	if sawCall(w.ctlFake, "StopRemove("+own) {
+		t.Fatalf("the connector was stopped before the refusal: %v", callNames(w.ctlFake))
+	}
+}
