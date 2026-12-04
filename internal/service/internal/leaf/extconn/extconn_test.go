@@ -367,3 +367,41 @@ func TestSetSubnetKeepsOtherColumns(t *testing.T) {
 		t.Fatalf("missing install: %v", err)
 	}
 }
+
+// A copy read before a SetSubnet or a NewToken never writes the old value back.
+func TestUpdateKeepsSubnetAndToken(t *testing.T) {
+	ctx := context.Background()
+	l, st, in := setup(t)
+	if err := l.SetSubnet(ctx, in.ID, "10.250.1.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	nt, err := l.NewToken(ctx, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := in
+	stale.Label = "Renamed"
+	if err := st.ConnectorInstalls.Update(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Get(ctx, in.ID)
+	if err != nil || got.Subnet != "10.250.1.0/24" || got.Token != nt.Token || got.TokenHash != nt.TokenHash || got.Label != "Renamed" {
+		t.Fatalf("stale write: %+v %v", got, err)
+	}
+	if _, err := l.ByToken(ctx, nt.Token); err != nil {
+		t.Fatalf("new token no longer works: %v", err)
+	}
+}
+
+func TestUpdateWritesAnEmptySource(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	in.Source = "reg/demo:1"
+	if _, err := l.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	in.Source = ""
+	if got, err := l.Update(ctx, in); err != nil || got.Source != "" {
+		t.Fatalf("source %q %v", got.Source, err)
+	}
+}

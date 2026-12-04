@@ -86,7 +86,7 @@ func (l *Leaf) NewToken(ctx context.Context, id string) (store.ConnectorInstall,
 	if cur, err = withNewToken(cur); err != nil {
 		return cur, err
 	}
-	return cur, l.installs.Update(ctx, cur)
+	return cur, l.installs.SetToken(ctx, id, cur.Token, cur.TokenHash)
 }
 
 func (l *Leaf) Get(ctx context.Context, id string) (store.ConnectorInstall, error) {
@@ -140,9 +140,7 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	if in.Image != "" {
 		cur.Image = in.Image
 	}
-	if in.Source != "" {
-		cur.Source = in.Source
-	}
+	cur.Source = in.Source
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
 	return cur, l.installs.Update(ctx, cur)
 }

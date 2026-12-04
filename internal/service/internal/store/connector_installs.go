@@ -38,7 +38,12 @@ type ConnectorInstallStore interface {
 	ListServer(ctx context.Context) ([]ConnectorInstall, error)
 	ListAll(ctx context.Context) ([]ConnectorInstall, error)
 	ListByNode(ctx context.Context, nodeID string) ([]ConnectorInstall, error)
+	// Update writes label, image, digest, source, manifest, node, port and
+	// limits only: never the subnet or the token, so a stale read cannot put
+	// back what SetSubnet or SetToken just wrote.
 	Update(ctx context.Context, c ConnectorInstall) error
+	// SetToken writes the sealed token and its hash only.
+	SetToken(ctx context.Context, id, token, hash string) error
 	// SetSubnet writes the subnet column only, so a stale read cannot put back
 	// what a move or a limits change just wrote.
 	SetSubnet(ctx context.Context, id, subnet string) error
@@ -48,6 +53,20 @@ type ConnectorInstallStore interface {
 var connectorInstallsT = newTable("connector_installs", func(c *ConnectorInstall) []*string { return []*string{&c.Token} })
 
 type connectorInstalls struct{ crud[ConnectorInstall] }
+
+func (s connectorInstalls) Update(ctx context.Context, c ConnectorInstall) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE connector_installs SET label = ?, image = ?, digest = ?, source = ?,
+		manifest = ?, node_id = ?, port = ?, memory_mb = ?, cpu_limit = ? WHERE id = ?`,
+		c.Label, c.Image, c.Digest, c.Source, c.Manifest, c.NodeID, c.Port, c.MemoryMB, c.CPULimit, c.ID))
+}
+
+func (s connectorInstalls) SetToken(ctx context.Context, id, token, hash string) error {
+	row := ConnectorInstall{ID: id, Token: token}
+	if err := s.seal(&row); err != nil {
+		return err
+	}
+	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET token = ?, token_hash = ? WHERE id = ?", row.Token, hash, id))
+}
 
 func (s connectorInstalls) SetSubnet(ctx context.Context, id, subnet string) error {
 	return affected(s.q.ExecContext(ctx, "UPDATE connector_installs SET subnet = ? WHERE id = ?", subnet, id))
