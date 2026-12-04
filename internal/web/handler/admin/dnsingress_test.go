@@ -46,7 +46,7 @@ func TestAdminDomainTileIngress(t *testing.T) {
 	}
 
 	rec = s.As(t, root, "POST", base+"/tile-ingress", url.Values{"domain": {"acme.dev"}, "ingress": {"nope"}})
-	if body := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "<details open>") {
+	if body := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, `<details open class="group/ing`) {
 		t.Fatalf("refusal = %d, want the editor open\n%s", rec.Code, body)
 	}
 

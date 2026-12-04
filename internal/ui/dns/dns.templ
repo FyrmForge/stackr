@@ -96,9 +96,9 @@ type DomainRow struct {
 // IngressView is a managed domain's default tile ingress: Label what it
 // is now, Picked its name ("" = direct), Choices what the connection
 // offers besides direct. Open starts the editor open, Action posts domain
-// and ingress.
+// and ingress, Cancel redraws the list with the editor shut.
 type IngressView struct {
-	Action, Label, Picked string
+	Action, Cancel, Label, Picked string
 	Choices               []IngressChoice
 	Open                  bool
 }
@@ -315,26 +315,32 @@ templ Domains(v DomainsView) {
 // choice opens in place and posts with its own Save.
 templ ingressRow(v DomainsView, d DomainRow) {
 	{{ i := d.Ingress }}
-	<details open?={ i.Open }>
-		<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden">
+	<details open?={ i.Open } class="group/ing relative">
+		<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/ing:absolute group-open/ing:inset-x-0 group-open/ing:top-0">
 			<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
 				<span class="col-span-2 settings-label sm:col-span-1">Tile ingress for new addresses</span>
-				<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ i.Label }</div>
+				<div class="min-w-0 text-rw-text [overflow-wrap:anywhere] group-open/ing:invisible">{ i.Label }</div>
 				<span class="flex items-center justify-end">
 					<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Tile ingress for new addresses">@c.PenIcon()</span>
 				</span>
 			</div>
 		</summary>
-		<form class="space-y-1 py-1" hx-post={ i.Action } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">
+		<form class="space-y-1 pb-2 pt-1 max-sm:pt-8 sm:ml-[14.75rem] sm:mr-10" hx-post={ i.Action } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">
 			<input type="hidden" name="domain" value={ d.Name }/>
 			<fieldset class="space-y-1">
-				<legend class="label">Tile ingress for new addresses</legend>
+				<legend class="sr-only">Tile ingress for new addresses</legend>
 				<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="ingress" value="direct" checked?={ i.Picked == "" } class="accent-rw-accent"/> Direct</label>
 				for _, ch := range i.Choices {
-					<label class="flex flex-wrap items-center gap-x-2 text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ i.Picked == ch.Name } class="accent-rw-accent"/> { ch.Label }<span class="text-xs text-rw-faint">{ ch.Hint }</span></label>
+					<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ i.Picked == ch.Name } class="accent-rw-accent"/> { ch.Label }</label>
+					if ch.Hint != "" {
+						<p class="pl-6 text-xs text-rw-faint">{ ch.Hint }</p>
+					}
 				}
 			</fieldset>
-			<button type="submit" class="btn btn-primary btn-sm mt-2">Save</button>
+			<div class="flex items-center gap-2 pt-1">
+				<button type="submit" class="btn btn-primary btn-sm">Save</button>
+				<button type="button" class="btn btn-ghost btn-sm" hx-post={ i.Cancel } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">Cancel</button>
+			</div>
 		</form>
 	</details>
 }

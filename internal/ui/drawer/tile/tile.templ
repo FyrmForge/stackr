@@ -1598,20 +1598,22 @@ templ tileIngress(v View, id string, t TileIngressView) {
 			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 				@ingressRead(t, true)
 			</summary>
-			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML" class="py-1">
-				<fieldset data-field class="space-y-1">
-					<legend class="settings-label">Tile ingress</legend>
-					<div class="space-y-2 mt-2">
-						for _, ch := range t.Choices {
-							<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } class="accent-rw-accent"/> { ch.Label }</label>
-							if ch.Hint != "" {
-								<p class="settings-help pl-6">{ ch.Hint }</p>
+			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
+				<div data-field class="group/f space-y-1 py-1">
+					<fieldset class="m-0 min-w-0 border-0 p-0">
+						<legend class="settings-label p-0">Tile ingress <span class="hidden group-data-[edited]/f:inline" data-find-skip><span class="changed-dot" title="Changed"></span></span></legend>
+						<div class="space-y-2 mt-2">
+							for _, ch := range t.Choices {
+								<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } class="accent-rw-accent"/> { ch.Label }</label>
+								if ch.Hint != "" {
+									<p class="settings-help pl-6">{ ch.Hint }</p>
+								}
 							}
-						}
-					</div>
+						</div>
+					</fieldset>
 					@c.FieldError("ingress-"+id, t.Error)
-				</fieldset>
-				<button type="button" class="btn btn-ghost btn-sm mt-1" hx-get={ v.Base + "?tab=settings&open=network" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
+					<button type="button" class="btn btn-ghost btn-sm mt-1" hx-get={ v.Base + "?tab=settings&open=network" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
+				</div>
 			</form>
 		</details>
 	}

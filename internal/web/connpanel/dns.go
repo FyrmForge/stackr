@@ -387,6 +387,9 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 		if d.State == service.DNSManaged {
 			r.Rescope, r.Records = base+"/rescope-preview", base+"/records"
 			r.Ingress = ingressOf(c, d, base+"/tile-ingress", actErr != nil && strings.HasSuffix(c.Request().URL.Path, "/tile-ingress"))
+			if r.Ingress != nil {
+				r.Ingress.Cancel = base + "/domains"
+			}
 			r.Facts = factsOf(d)
 			if recs != nil && recs.Key == d.Name {
 				r.Open = recs
