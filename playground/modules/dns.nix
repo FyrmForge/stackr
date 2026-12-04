@@ -8,6 +8,7 @@
       bind-interfaces = true;
       no-resolv = false;
       address = "/stackr.test/203.0.113.1";
+      host-record = "ns.cf.test,203.0.113.1";
       # SOA and NS so certmagic can find the zone for DNS-01 (stackr.test and the fake Cloudflare zone cf.test)
       dns-rr = [
         "stackr.test,6,026e7306737461636b720474657374000a686f73746d617374657206737461636b720474657374000000000100000e1000000258000151800000003c"
