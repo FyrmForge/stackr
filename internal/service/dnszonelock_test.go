@@ -46,14 +46,19 @@ func TestOwnSlowZoneDoesNotStallEveryonesSync(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-done:
+	case err := <-done:
+		t.Logf("the server's write = %v", err)
 		done = nil
 	case <-time.After(3 * time.Second):
 		t.Error("the server's write waited on the org's slow call for 3 s, past its own 1 s deadline")
 	}
 	close(release)
-	<-planned
+	if err := <-planned; err != nil {
+		t.Errorf("plan = %v", err)
+	}
 	if done != nil {
-		<-done
+		if err := <-done; err != nil {
+			t.Logf("the server's write = %v", err)
+		}
 	}
 }

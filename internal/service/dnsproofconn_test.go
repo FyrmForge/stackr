@@ -46,7 +46,9 @@ func TestOneProofPerConnectionAtATime(t *testing.T) {
 		t.Error("the connector was asked for the second zone")
 	}
 	close(release)
-	<-first
+	if err := <-first; err == nil {
+		t.Error("the first proof passed with no record")
+	}
 	if proofEvents(t, env, "dns.proof_fail") != 1 {
 		t.Error("the refused second proof wrote a log row")
 	}
