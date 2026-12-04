@@ -12,6 +12,7 @@
     ./modules/disks.nix
     ./modules/shares.nix
     ./modules/namecheap.nix
+    ./modules/cloudflare.nix
     ./modules/github.nix
   ];
 

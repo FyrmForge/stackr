@@ -15,15 +15,18 @@
       ];
       conf-file = [
         "/var/lib/playground/namecheap/dnsmasq.conf"
+        "/var/lib/playground/cloudflare/dnsmasq.conf"
         "/var/lib/playground/dns.conf"
       ];
     };
   };
-  # fake Namecheap restarts dnsmasq on every record write; bursts must not trip the start limit
+  # fake Namecheap and Cloudflare restart dnsmasq on every record write; bursts must not trip the start limit
   systemd.services.dnsmasq.startLimitIntervalSec = 0;
   systemd.tmpfiles.rules = [
     "d /var/lib/playground/namecheap 0755 root root -"
     "f /var/lib/playground/namecheap/dnsmasq.conf 0644 root root -"
+    "d /var/lib/playground/cloudflare 0755 root root -"
+    "f /var/lib/playground/cloudflare/dnsmasq.conf 0644 root root -"
     "f /var/lib/playground/dns.conf 0644 root root -"
   ];
 }
