@@ -291,7 +291,7 @@ func orgMayNotRun(org *string, m *extmanifest.Manifest) error {
 
 func (o *Orchestrator) builtinKind(name string) bool {
 	for _, e := range o.kinds.Entries() {
-		if e.Owner.Scope == connectors.Builtin && e.Kind.Name() == name {
+		if e.Owner.Scope == connectors.Builtin && (e.Kind.Name() == name || extmanifest.NormalLabel(e.Kind.Label()) == name) {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,6 +165,18 @@ func TestManifestTextRefusesFormatCharacters(t *testing.T) {
 		src := strings.Replace(fixture(t), "label: Example DNS", "label: Example"+bad+"DNS", 1)
 		if _, err := Parse([]byte(src), builtin); err == nil {
 			t.Errorf("%q passed", bad)
+		}
+	}
+}
+
+// A label of a built in kind is refused, however it is cased or spaced.
+func TestManifestRefusesBuiltinLabel(t *testing.T) {
+	for _, l := range []string{"GitHub", "  github ", "GITHUB"} {
+		src := strings.Replace(fixture(t), "label: Example DNS", "label: \""+l+"\"", 1)
+		_, err := Parse([]byte(src), builtin)
+		var r *Refusal
+		if !errors.As(err, &r) || r.Key != "label" {
+			t.Errorf("%q: %v", l, err)
 		}
 	}
 }

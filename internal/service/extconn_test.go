@@ -818,3 +818,18 @@ func TestConnectorUpdateReplacesTokenBeforeGrants(t *testing.T) {
 		t.Fatalf("the grants were set while the old token was still valid")
 	}
 }
+
+// An installed connector cannot pose as a built in kind by its label.
+func TestConnectorRefusesBuiltinLabel(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	m := strings.Replace(string(xManifest("1.0.0", allPerms...)), "label: Example DNS", "label: \"  CLOUDFLARE \"", 1)
+	x.release("ghcr.io/acme/dns:1", dg("a"), []byte(m))
+	_, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:1"})
+	var inv errs.Invalid
+	if !errors.As(err, &inv) || !strings.Contains(inv.Msg, "label") {
+		t.Fatalf("plan: %v", err)
+	}
+}
