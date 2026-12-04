@@ -114,6 +114,10 @@ func connectorSpec(in store.ConnectorInstall, gw netip.Addr) docker.ContainerSpe
 		MemLimitMB: in.MemoryMB,
 		CPULimit:   in.CPULimit,
 		Restart:    "always",
+		// the root file system is read only; /tmp is the connector's scratch
+		NoNewPrivileges: true,
+		ReadOnlyRoot:    true,
+		Tmpfs:           map[string]string{"/tmp": "size=64m,mode=1777"},
 	}
 	s.Labels[installspec.LabelSpec] = connectorStamp(s, in.TokenHash)
 	return s

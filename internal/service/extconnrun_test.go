@@ -137,6 +137,9 @@ func TestConnectorSpec(t *testing.T) {
 	if len(s.CapDrop) != 1 || s.CapDrop[0] != "ALL" || s.PidsLimit != connectorPids || s.MemLimitMB != 128 || s.CPULimit != 0.5 || s.Restart != "always" {
 		t.Errorf("limits: %+v", s)
 	}
+	if !s.NoNewPrivileges || !s.ReadOnlyRoot || len(s.Tmpfs) != 1 || s.Tmpfs["/tmp"] != "size=64m,mode=1777" {
+		t.Errorf("hardening: %v %v %v", s.NoNewPrivileges, s.ReadOnlyRoot, s.Tmpfs)
+	}
 	if _, tile := s.Labels["stackr.tile"]; tile || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
 		t.Errorf("labels = %v", s.Labels)
 	}

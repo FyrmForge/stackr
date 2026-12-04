@@ -30,6 +30,7 @@ stackr runs your image as one container:
 - On a private network of its own. No other container is on it.
 - With a memory and CPU limit, 256 processes at most, and every Linux capability dropped.
 - With no mount, no published port, no Docker socket, and no shell route from the panel.
+- With the no-new-privileges option and a read only file system. Only `/tmp` is writable.
 - With `restart always`. When it dies, Docker starts it again, and stackr shows a warning if it keeps dying.
 
 It can reach the internet. It cannot reach the panel, other nodes or private ranges. The only stackr address it can reach is its own connector API.
@@ -41,6 +42,8 @@ Three environment values are set:
 | `PORT` | The port to listen on. The manifest's `run.port`, 8080 by default. |
 | `STACKR_URL` | The address of the stackr API for connectors, on your own network, port 7411. |
 | `STACKR_TOKEN` | A secret that says which install is calling. |
+
+The file system is read only. Write to /tmp (64 MB, lost on restart) or keep data in the storage box.
 
 Listen on all addresses of that port. `GET /healthz` must answer 200 and `{"contract":1}`. stackr treats any 2xx as healthy.
 
@@ -309,8 +312,8 @@ Call `$STACKR_URL` with the header `Authorization: Bearer $STACKR_TOKEN`. Errors
 
 Notes:
 
-- The storage box is yours alone. A key is 1 to 256 characters. A value is at most 1 MB, and the whole box at most 10 MB (413 when over). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
-- A warning name is 1 to 64 of `a-z 0-9 - _`. A warning shows in the panel's problem banner under your connector until you clear it. Calling `set` again with the same name replaces the message.
+- The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
+- A warning name is 1 to 64 of `a-z 0-9 - _`, and not `run` or `manifest`. At most 20 warnings are open at once (409 beyond that; changing the message of an open one is always fine). A refresh asked while one runs, or within 30 seconds of the last, does nothing. A warning shows in the panel's problem banner under your connector until you clear it. Calling `set` again with the same name replaces the message.
 - `GET /v1/addresses` gives `tile_ingress` as the ingress in effect, `direct` when none. `node_address` is the node's public address, empty when it has none.
 - `GET /v1/nodes` as a server level install lists every node with its `id`, `role` and `state`. As an org level install it lists only the nodes open to that org, with `name` and `tags`.
 - An org level install sees only its own org's addresses. A server level install sees all of them. Neither ever sees a secret, a user or an API key.
@@ -323,7 +326,7 @@ Status codes:
 | 403 | `not allowed: needs <permission>`. Ask for it in the manifest. |
 | 404 | No such call. |
 | 413 | The body is over 1 MB, or the storage box is full. |
-| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), or 10 bad tokens a minute from one source. |
+| 429 | More than 10 calls a second (the answer has `Retry-After: 1`), or 10 bad tokens a minute from one source on one node. |
 
 Refused calls go in the security log.
 

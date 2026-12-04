@@ -62,6 +62,13 @@ type ContainerSpec struct {
 	// extract: dropped RestartAlways bool + NormalizeRestart, belongs in leaf/tile.
 	Restart string
 
+	// Hardening, all off by default. NoNewPrivileges is the no-new-privileges
+	// security option, ReadOnlyRoot a read only root file system, Tmpfs
+	// writable memory file systems by path ("/tmp" -> "size=64m").
+	NoNewPrivileges bool              `json:",omitempty"`
+	ReadOnlyRoot    bool              `json:",omitempty"`
+	Tmpfs           map[string]string `json:",omitempty"`
+
 	// Docker-native HEALTHCHECK, run as CMD (argv) for plain words, else as
 	// CMD-SHELL (see healthTest). Empty HealthCmd = none.
 	// Zero values are docker's defaults.

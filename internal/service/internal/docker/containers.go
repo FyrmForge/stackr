@@ -99,6 +99,10 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	if spec.PidHost {
 		hostCfg.PidMode = "host"
 	}
+	if spec.NoNewPrivileges {
+		hostCfg.SecurityOpt = []string{"no-new-privileges"}
+	}
+	hostCfg.ReadonlyRootfs, hostCfg.Tmpfs = spec.ReadOnlyRoot, spec.Tmpfs
 	var netCfg *network.NetworkingConfig
 	if spec.HostNetwork {
 		hostCfg.NetworkMode = network.NetworkHost
