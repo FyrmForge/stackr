@@ -216,6 +216,9 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 			Target:  target(e),
 			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject" || e.Action == "connector.refused",
 		}
+		if e.Action == "connector.refused" {
+			r.Note = e.Detail // why, never the token
+		}
 		if r.Target == r.Actor { // a sign-in names its own user
 			r.Target = ""
 		}
