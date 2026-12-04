@@ -146,7 +146,7 @@ func TestCloudflareThroughTheWire(t *testing.T) {
 	}
 	// the settings round trip through JSON, as the store does it
 	blob, err := json.Marshal(c)
-	if err != nil || !strings.Contains(string(blob), cfToken) {
+	if err != nil || !strings.HasPrefix(string(blob), `{"name":"Cloudflare · Acme","settings":{`) || !strings.Contains(string(blob), cfToken) {
 		t.Fatalf("settings %s %v", blob, err)
 	}
 	c2 := k.New()
@@ -475,8 +475,10 @@ func TestMalformedAnswers(t *testing.T) {
 		t.Errorf("setup %v", err)
 	}
 	// and a bad settings blob does not load
-	if err := json.Unmarshal([]byte(`[1]`), c); err == nil {
-		t.Error("an array loaded as settings")
+	for _, bad := range []string{`[1]`, `{"token":"t"}`, `{"name":"n","settings":[1]}`, `{"name":"n","settings":{},"x":1}`, `{"name":"n"}`} {
+		if err := json.Unmarshal([]byte(bad), c); err == nil {
+			t.Errorf("%s loaded as stored settings", bad)
+		}
 	}
 }
 
@@ -587,7 +589,7 @@ func TestWireShape(t *testing.T) {
 		return 200, []byte(`{"records":[{"name":"app","type":"A","ttl":300,"data":"203.0.113.5","options":{"proxied":"true"}}]}`), nil
 	})
 	c := k.New()
-	if err := json.Unmarshal([]byte(`{"token":"t"}`), c); err != nil {
+	if err := json.Unmarshal([]byte(`{"name":"N","settings":{"token":"t"}}`), c); err != nil {
 		t.Fatal(err)
 	}
 	rs, err := c.(connectors.DNS).Append(context.Background(), "example.com", []libdns.Record{libdns.RR{Name: "app", Type: "A", Data: "203.0.113.5", TTL: 300 * time.Second}})
@@ -597,5 +599,20 @@ func TestWireShape(t *testing.T) {
 	}
 	if o, ok := rs[0].(connectors.OptRecord); !ok || o.Options["proxied"] != "true" {
 		t.Errorf("answer %#v", rs)
+	}
+}
+
+// Name never asks the connector: it is the stored name, else the label.
+func TestNameMakesNoCall(t *testing.T) {
+	k := adapter.NewKind("n", full, func(context.Context, string, string, []byte) (int, []byte, error) {
+		t.Error("Name made a call")
+		return 0, nil, errors.New("no")
+	})
+	c := k.New()
+	if c.Name() != "Wire test" {
+		t.Errorf("empty name %q", c.Name())
+	}
+	if err := json.Unmarshal([]byte(`{"name":"Acme\nCo","settings":{}}`), c); err != nil || c.Name() != "Acme Co" {
+		t.Errorf("stored name %q %v", c.Name(), err)
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/libdns/libdns"
 
@@ -135,14 +134,19 @@ var (
 )
 
 // Conn is one connection: the settings the connector made, kept as raw JSON
-// and sent with every question.
+// and sent with every question, and the name it gave at setup. Stored as
+// {"name": "...", "settings": {...}}; only the settings go over the wire.
 type Conn struct {
 	k *Kind
 
 	mu       sync.Mutex
 	settings json.RawMessage
 	name     string
-	nameAt   time.Time
+}
+
+type stored struct {
+	Name     string          `json:"name"`
+	Settings json.RawMessage `json:"settings"`
 }
 
 func (c *Conn) Has(cap string) bool { return c.k.Has(cap) }
@@ -150,19 +154,21 @@ func (c *Conn) Has(cap string) bool { return c.k.Has(cap) }
 func (c *Conn) MarshalJSON() ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.settings) == 0 {
-		return []byte("{}"), nil
+	s := c.settings
+	if len(s) == 0 {
+		s = json.RawMessage("{}")
 	}
-	return c.settings, nil
+	return json.Marshal(stored{Name: c.name, Settings: s})
 }
 
 func (c *Conn) UnmarshalJSON(b []byte) error {
-	if !isObject(b) || len(b) > MaxBody {
-		return errors.New("the settings of a connector are one JSON object")
+	var s stored
+	if len(b) > MaxBody || decode(b, &s) != nil || !isObject(s.Settings) {
+		return errors.New("the stored connector settings are {name, settings} with settings one JSON object")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.settings, c.name = append(json.RawMessage(nil), b...), ""
+	c.settings, c.name = append(json.RawMessage(nil), s.Settings...), clean(s.Name)
 	return nil
 }
 
@@ -185,7 +191,7 @@ func (c *Conn) Setup(values map[string]string) error {
 		return c.k.malformed("setup sent no settings object")
 	}
 	c.mu.Lock()
-	c.settings, c.name, c.nameAt = a.Settings, clean(a.Name), time.Now()
+	c.settings, c.name = a.Settings, clean(a.Name)
 	c.mu.Unlock()
 	return nil
 }
@@ -203,24 +209,15 @@ func (c *Conn) show() (showAnswer, error) {
 	return a, err
 }
 
-// Name is asked once and kept for a minute; the label while the connector
-// does not answer.
+// Name is the name the connector gave at setup, kept with the settings; no
+// call is ever made. The kind's label while there is none.
 func (c *Conn) Name() string {
 	c.mu.Lock()
-	if c.name != "" && time.Since(c.nameAt) < time.Minute {
-		defer c.mu.Unlock()
-		return c.name
-	}
-	c.mu.Unlock()
-	a, err := c.show()
-	n := clean(a.Name)
-	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil || n == "" {
+	if c.name == "" {
 		return c.k.label
 	}
-	c.name, c.nameAt = n, time.Now()
-	return n
+	return c.name
 }
 
 // Values are the setup fields' values; nil while the connector does not answer.
