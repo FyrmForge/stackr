@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -144,6 +145,27 @@ func TestCanvasInstallCardTop(t *testing.T) {
 	env.SharedConnection(t, hidden, "")
 	if n, ok := installCard(top(member), hidden); !ok || n.Slug != "" {
 		t.Errorf("member: share-all card = %+v, %v", n, ok)
+	}
+
+	// a DNS connection is not shared as a connection: its domains say who
+	// may use them, and that is enough to see the card (still not openable)
+	viaDomain := env.Install(t, servicetest.InstallSpec{Label: "Domain DNS"})
+	notMine := env.Install(t, servicetest.InstallSpec{Label: "Not mine"})
+	for id, org := range map[string]string{viaDomain: acme, notMine: other} {
+		cid := env.SharedConnection(t, id, org)
+		if err := env.Store.Connectors.SetShares(ctx, cid, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Store.DNSDomains.Create(ctx, store.DNSDomain{ID: "d-" + cid, ConnectorID: cid, Name: id[:8] + ".dev", OrgIDs: store.StringList{org}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v = top(member)
+	if n, ok := installCard(v, viaDomain); !ok || n.Slug != "" || strings.Contains(n.Detail, "·") {
+		t.Errorf("member: a domain of the kind is usable, card = %+v, %v (want drawn, not openable, no node)", n, ok)
+	}
+	if _, ok := installCard(v, notMine); ok {
+		t.Error("member sees an install whose domain only another org may use")
 	}
 }
 
