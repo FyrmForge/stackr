@@ -482,6 +482,17 @@ func (o *Orchestrator) dnsConn(k connectors.Kind, conn connectors.Conn) (dnscap.
 	return p, nil
 }
 
+// tileIngressOf is connection c's TileIngress capability, nil when it has
+// none.
+func (o *Orchestrator) tileIngressOf(c store.Connector) (connectors.TileIngress, error) {
+	p, err := o.dnsOf(c)
+	if err != nil {
+		return nil, err
+	}
+	ti, _ := p.(connectors.TileIngress)
+	return ti, nil
+}
+
 // label is kind's label, the kind itself when not registered.
 func (o *Orchestrator) label(kind string) string {
 	if k, err := o.kind(kind); err == nil {

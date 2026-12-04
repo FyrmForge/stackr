@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -115,6 +115,8 @@ type Spec struct {
 	// Records is the custom DNS records declared on the host, checked by
 	// the service; the row keeps them as given.
 	Records []store.CustomRecord
+	// TileIngress is the ingress the address names; "" = its domain's default.
+	TileIngress string
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.
@@ -468,6 +470,7 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	d.ProxyJSON = string(extras)
 	d.RawCaddy = raw
 	d.Records = s.Records
+	d.TileIngress = strings.TrimSpace(s.TileIngress)
 	return nil
 }
 
