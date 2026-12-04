@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -180,33 +182,57 @@ func TestGuard(t *testing.T) {
 	}
 }
 
-// The version label is read through an index to the platform's config.
-func TestVersionLabel(t *testing.T) {
+// sum is the sha256 digest of body.
+func sum(body string) string {
+	h := sha256.Sum256([]byte(body))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+// fakeFiles serves the given bodies at their paths (TLS) and returns its host.
+func fakeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/app/manifests/1":
-			_, _ = w.Write([]byte(`{"manifests":[{"digest":"sha256:arm","platform":{"os":"linux","architecture":"arm64"}},{"digest":"sha256:amd","platform":{"os":"linux","architecture":"amd64"}}]}`))
-		case "/v2/app/manifests/sha256:amd":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfg"}}`))
-		case "/v2/app/blobs/sha256:cfg":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"org.opencontainers.image.version":" 3.4.2 "}}}`))
-		case "/v2/long/manifests/1":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:long"}}`))
-		case "/v2/long/blobs/sha256:long":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"org.opencontainers.image.version":"` + strings.Repeat("é", 100) + `"}}}`))
-		case "/v2/bare/manifests/1":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:none"}}`))
-		case "/v2/bare/blobs/sha256:none":
-			_, _ = w.Write([]byte(`{"config":{}}`))
-		default:
+		b, ok := files[r.URL.Path]
+		if !ok {
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = w.Write([]byte(b))
 	}))
 	t.Cleanup(srv.Close)
 	old := HTTP
 	HTTP = srv.Client()
 	t.Cleanup(func() { HTTP = old })
-	host := strings.TrimPrefix(srv.URL, "https://")
+	return strings.TrimPrefix(srv.URL, "https://")
+}
+
+// imageFiles is an image of one config: the files of its config blob and
+// manifest, and the manifest's digest.
+func imageFiles(repo, cfg string) (files map[string]string, manifestDigest string) {
+	c := sum(cfg)
+	m := `{"config":{"digest":"` + c + `"}}`
+	return map[string]string{"/v2/" + repo + "/blobs/" + c: cfg, "/v2/" + repo + "/manifests/" + sum(m): m, "/v2/" + repo + "/manifests/1": m}, sum(m)
+}
+
+// The version label is read through an index to the platform's config.
+func TestVersionLabel(t *testing.T) {
+	cfg := `{"config":{"Labels":{"org.opencontainers.image.version":" 3.4.2 "}}}`
+	amd := `{"config":{"digest":"` + sum(cfg) + `"}}`
+	idx := `{"manifests":[{"digest":"sha256:arm","platform":{"os":"linux","architecture":"arm64"}},{"digest":"` + sum(amd) + `","platform":{"os":"linux","architecture":"amd64"}}]}`
+	files := map[string]string{
+		"/v2/app/manifests/1": idx, "/v2/app/manifests/" + sum(amd): amd, "/v2/app/blobs/" + sum(cfg): cfg,
+	}
+	for k, v := range func() map[string]string {
+		f, _ := imageFiles("long", `{"config":{"Labels":{"org.opencontainers.image.version":"`+strings.Repeat("é", 100)+`"}}}`)
+		return f
+	}() {
+		files[k] = v
+	}
+	bare, _ := imageFiles("bare", `{"config":{}}`)
+	for k, v := range bare {
+		files[k] = v
+	}
+	host := fakeFiles(t, files)
 	ctx := context.Background()
 	if v, err := VersionLabel(ctx, host+"/app:1", "", "", "amd64"); err != nil || v != "3.4.2" {
 		t.Fatalf("label = %q, %v", v, err)
@@ -225,51 +251,70 @@ func TestVersionLabel(t *testing.T) {
 // With a digest the label is read from it, not from the tag, which may have
 // moved to another image since the digest was resolved.
 func TestVersionLabelByDigest(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/app/manifests/1": // the tag now points at B
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfgB"}}`))
-		case "/v2/app/manifests/sha256:A":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfgA"}}`))
-		case "/v2/app/blobs/sha256:cfgA":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"org.opencontainers.image.version":"A"}}}`))
-		case "/v2/app/blobs/sha256:cfgB":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"org.opencontainers.image.version":"B"}}}`))
-		default:
-			http.NotFound(w, r)
+	filesA, digA := imageFiles("app", `{"config":{"Labels":{"org.opencontainers.image.version":"A"}}}`)
+	filesB, _ := imageFiles("app", `{"config":{"Labels":{"org.opencontainers.image.version":"B"}}}`)
+	files := filesB // the tag now points at B
+	for k, v := range filesA {
+		if !strings.HasSuffix(k, "/manifests/1") {
+			files[k] = v
 		}
-	}))
-	t.Cleanup(srv.Close)
-	old := HTTP
-	HTTP = srv.Client()
-	t.Cleanup(func() { HTTP = old })
-	host := strings.TrimPrefix(srv.URL, "https://")
-	if v, err := VersionLabel(context.Background(), host+"/app:1@sha256:A", "", "", "amd64"); err != nil || v != "A" {
+	}
+	host := fakeFiles(t, files)
+	if v, err := VersionLabel(context.Background(), host+"/app:1@"+digA, "", "", "amd64"); err != nil || v != "A" {
 		t.Fatalf("label = %q, %v", v, err)
+	}
+}
+
+// Label refuses content that is not what its digest says, at the manifest
+// asked by digest, at the platform manifest of an index and at the config.
+func TestLabelChecksDigests(t *testing.T) {
+	cfg := `{"config":{"Labels":{"x.y":"good"}}}`
+	evil := `{"config":{"Labels":{"x.y":"evil"}}}`
+	man := `{"config":{"digest":"` + sum(cfg) + `"}}`
+	evilMan := `{"config":{"digest":"` + sum(evil) + `"}}`
+	idx := `{"manifests":[{"digest":"` + sum(man) + `","platform":{"os":"linux","architecture":"amd64"}}]}`
+	ctx := context.Background()
+	good := map[string]string{
+		"/v2/app/manifests/" + sum(man): man, "/v2/app/blobs/" + sum(cfg): cfg,
+		"/v2/app/manifests/" + sum(idx): idx, "/v2/app/manifests/idx": idx,
+	}
+	host := fakeFiles(t, good)
+	for _, ref := range []string{"/app:1@" + sum(man), "/app:1@" + sum(idx), "/app:idx"} {
+		if v, err := Label(ctx, host+ref, "x.y", "", "", "amd64"); err != nil || v != "good" {
+			t.Errorf("%s: %q %v", ref, v, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		change map[string]string
+		ref    string
+	}{
+		"top manifest by digest": {map[string]string{"/v2/app/manifests/" + sum(man): evilMan, "/v2/app/blobs/" + sum(evil): evil}, "/app:1@" + sum(man)},
+		"index by digest":        {map[string]string{"/v2/app/manifests/" + sum(idx): strings.Replace(idx, "amd64", "amd64 ", 1)}, "/app:1@" + sum(idx)},
+		"platform manifest":      {map[string]string{"/v2/app/manifests/" + sum(man): evilMan, "/v2/app/blobs/" + sum(evil): evil}, "/app:idx"},
+		"config blob":            {map[string]string{"/v2/app/blobs/" + sum(cfg): evil}, "/app:1@" + sum(man)},
+	} {
+		bad := map[string]string{}
+		for k, v := range good {
+			bad[k] = v
+		}
+		for k, v := range c.change {
+			bad[k] = v
+		}
+		host := fakeFiles(t, bad)
+		if v, err := Label(ctx, host+c.ref, "x.y", "", "", "amd64"); !errors.Is(err, ErrDigestMismatch) || v != "" {
+			t.Errorf("%s: %q %v", name, v, err)
+		}
 	}
 }
 
 // Label reads any label, untrimmed, by the same route as VersionLabel.
 func TestLabel(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/app/manifests/1":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:cfg"}}`))
-		case "/v2/app/blobs/sha256:cfg":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"x.y":" a ","org.opencontainers.image.version":" 1 "}}}`))
-		case "/v2/huge/manifests/1":
-			_, _ = w.Write([]byte(`{"config":{"digest":"sha256:big"}}`))
-		case "/v2/huge/blobs/sha256:big":
-			_, _ = w.Write([]byte(`{"config":{"Labels":{"x.y":"` + strings.Repeat("a", configBlobMax) + `"}}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	old := HTTP
-	HTTP = srv.Client()
-	t.Cleanup(func() { HTTP = old })
-	host := strings.TrimPrefix(srv.URL, "https://")
+	files, _ := imageFiles("app", `{"config":{"Labels":{"x.y":" a ","org.opencontainers.image.version":" 1 "}}}`)
+	huge, _ := imageFiles("huge", `{"config":{"Labels":{"x.y":"`+strings.Repeat("a", configBlobMax)+`"}}}`)
+	for k, v := range huge {
+		files[k] = v
+	}
+	host := fakeFiles(t, files)
 	ctx := context.Background()
 	if v, err := Label(ctx, host+"/app:1", "x.y", "", "", "amd64"); err != nil || v != " a " {
 		t.Fatalf("label = %q, %v", v, err)
