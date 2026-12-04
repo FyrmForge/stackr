@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -256,37 +257,43 @@ func (c *Conn) Zones(ctx context.Context) ([]connectors.Zone, error) {
 }
 
 func (c *Conn) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
-	return c.records(ctx, false, PathGet, request{Zone: zone})
+	return c.records(ctx, false, PathGet, request{Zone: normName(zone)})
 }
 
 func (c *Conn) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathAppend, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathAppend, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathSet, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathSet, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	return c.records(ctx, true, PathDelete, request{Zone: zone, Records: toWire(rs)})
+	return c.records(ctx, true, PathDelete, request{Zone: normName(zone), Records: toWire(rs)})
 }
 
 func (c *Conn) Replace(ctx context.Context, zone string, del, put []libdns.Record) error {
-	r := request{Settings: c.snapshot(), Zone: zone, Del: toWire(del), Put: toWire(put)}
+	r := request{Settings: c.snapshot(), Zone: normName(zone), Del: toWire(del), Put: toWire(put)}
 	return c.k.ask(ctx, true, PathReplace, r, new(empty))
 }
 
 func (c *Conn) TakeOver(ctx context.Context, zone string) error {
-	return c.k.ask(ctx, true, PathTakeover, request{Settings: c.snapshot(), Zone: zone}, new(empty))
+	return c.k.ask(ctx, true, PathTakeover, request{Settings: c.snapshot(), Zone: normName(zone)}, new(empty))
 }
 
 func toWire(rs []libdns.Record) []record {
 	out := make([]record, len(rs))
 	for i, r := range rs {
 		out[i] = fromLibdns(r)
+		out[i].Name = normName(out[i].Name)
 	}
 	return out
 }
+
+// normName is a zone or record name as the wire takes it: lower case, no
+// trailing dot (the proxy's libdns module names zones "example.com."). The
+// built in kinds do the same at their own edge.
+func normName(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
 
 func (c *Conn) records(ctx context.Context, write bool, path string, r request) ([]libdns.Record, error) {
 	r.Settings = c.snapshot()
@@ -309,7 +316,7 @@ func (c *Conn) records(ctx context.Context, write bool, path string, r request) 
 
 func (c *Conn) DomainFacts(ctx context.Context, zone string) ([]connectors.Fact, error) {
 	var a factsAnswer
-	if err := c.k.ask(ctx, false, PathFacts, request{Settings: c.snapshot(), Zone: zone}, &a); err != nil {
+	if err := c.k.ask(ctx, false, PathFacts, request{Settings: c.snapshot(), Zone: normName(zone)}, &a); err != nil {
 		return nil, err
 	}
 	if len(a.Facts) > maxFacts {

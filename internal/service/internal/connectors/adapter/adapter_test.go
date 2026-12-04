@@ -827,3 +827,44 @@ func TestSettingsAreCapped(t *testing.T) {
 		t.Fatal("stored 65 KB passed")
 	}
 }
+
+// A zone or record name with a trailing dot or capitals (the proxy's libdns
+// module names zones "example.com.") is sent to the connector without them,
+// on every call, as the built in kinds treat it at their own edge.
+func TestNamesAreNormalisedOnTheWire(t *testing.T) {
+	var sent []string
+	call := func(_ context.Context, _ string, path string, body []byte) (int, []byte, error) {
+		sent = append(sent, path+" "+string(body))
+		switch path {
+		case adapter.PathFacts:
+			return 200, []byte(`{"facts":[]}`), nil
+		case adapter.PathReplace, adapter.PathTakeover:
+			return 200, []byte(`{}`), nil
+		}
+		return 200, []byte(`{"records":[]}`), nil
+	}
+	c := adapter.NewKind("n", full, call).New()
+	ctx := context.Background()
+	rs := []libdns.Record{libdns.RR{Name: "_Acme-Challenge.", Type: "TXT", Data: "x"}}
+	d := c.(connectors.DNS)
+	_, _ = d.Get(ctx, "Example.COM.")
+	_, _ = d.Append(ctx, "Example.COM.", rs)
+	_, _ = d.Set(ctx, "Example.COM.", rs)
+	_, _ = d.Delete(ctx, "Example.COM.", rs)
+	r, _ := connectors.ReplaceOf(c)
+	_ = r.Replace(ctx, "Example.COM.", rs, rs)
+	_ = d.TakeOver(ctx, "Example.COM.")
+	f, _ := connectors.FactsOf(c)
+	_, _ = f.DomainFacts(ctx, "Example.COM.")
+	if len(sent) != 7 {
+		t.Fatalf("%d calls, want 7: %v", len(sent), sent)
+	}
+	for _, s := range sent {
+		if !strings.Contains(s, `"zone":"example.com"`) || strings.Contains(s, "Example") || strings.Contains(s, `."`) {
+			t.Errorf("not normalised: %s", s)
+		}
+		if strings.Contains(s, `"name"`) && !strings.Contains(s, `"name":"_acme-challenge"`) {
+			t.Errorf("record name not normalised: %s", s)
+		}
+	}
+}
