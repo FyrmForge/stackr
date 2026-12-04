@@ -320,6 +320,7 @@ type Orchestrator struct {
 	// The state of running the installed connectors' containers, and the
 	// block allocator (one instance: it remembers what it handed out).
 	xconn    xconnRun
+	xinst    xinstall
 	nodePool *node.Leaf
 
 	dns      *dnscap.Leaf
@@ -770,6 +771,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
 		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
 	})
+	orch.registerInstalledKinds(context.Background())
 	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",

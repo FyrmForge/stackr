@@ -246,3 +246,30 @@ func TestOrgDeleteRemovesInstall(t *testing.T) {
 		t.Fatalf("kv rows left: %d", n)
 	}
 }
+
+// A new token replaces the old one at once; the lookup is the same one, and
+// an update can now move the image too.
+func TestNewTokenAndImage(t *testing.T) {
+	ctx := context.Background()
+	l, _, in := setup(t)
+	nt, err := l.NewToken(ctx, in.ID)
+	if err != nil || nt.Token == in.Token || !strings.HasPrefix(nt.Token, Prefix) || nt.TokenHash != Hash(nt.Token) {
+		t.Fatalf("new token: %+v %v", nt, err)
+	}
+	if _, err := l.ByToken(ctx, in.Token); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("the old token still works: %v", err)
+	}
+	if got, err := l.ByToken(ctx, nt.Token); err != nil || got.ID != in.ID || got.Digest != in.Digest {
+		t.Fatalf("by the new token: %v", err)
+	}
+	if _, err := l.NewToken(ctx, "nope"); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("unknown install: %v", err)
+	}
+	up, err := l.Update(ctx, store.ConnectorInstall{ID: in.ID, Image: "reg/other", Digest: "sha256:bb"})
+	if err != nil || up.Image != "reg/other" || up.Token != nt.Token {
+		t.Fatalf("update: %+v %v", up, err)
+	}
+	if up, err = l.Update(ctx, store.ConnectorInstall{ID: in.ID, Digest: "sha256:cc"}); err != nil || up.Image != "reg/other" {
+		t.Fatalf("an update with no image keeps it: %+v %v", up, err)
+	}
+}

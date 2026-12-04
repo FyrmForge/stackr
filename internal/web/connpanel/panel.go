@@ -65,6 +65,7 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 	kg := func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			if add != nil {
+				// The org is not resolved yet here: the kind's own level is checked by form and add.
 				if k, err := p.Orch.ConnectorKindOf(c.Param("kind")); err == nil {
 					return add(k)(next)(c)
 				}
@@ -87,7 +88,7 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 // with capability cp ("" = every kind).
 func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	var out []connectors.Kind
-	for _, k := range p.Orch.ConnectorKinds() {
+	for _, k := range p.Orch.ConnectorKindsFor(p.Org(c)) {
 		if cp == "" || slices.Contains(k.Caps, cp) {
 			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: p.Base(c) + "/new/" + k.Name})
 		}
@@ -95,10 +96,22 @@ func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	return out
 }
 
-// KindsWith is the registered kinds with capability cp.
+// KindsWith is the kinds with capability cp as the server level sees them:
+// the git screens and the setup wizards count on it. An org's screen asks
+// KindsFor, which holds that org's installed kinds too.
 func (p Panel) KindsWith(cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(nil), cp)
+}
+
+// KindsFor is the kinds with capability cp that this request's level may
+// add.
+func (p Panel) KindsFor(c *echo.Context, cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(p.Org(c)), cp)
+}
+
+func (p Panel) kindsWith(ks []service.ConnectorKind, cp string) []service.ConnectorKind {
 	var out []service.ConnectorKind
-	for _, k := range p.Orch.ConnectorKinds() {
+	for _, k := range ks {
 		if slices.Contains(k.Caps, cp) {
 			out = append(out, k)
 		}
@@ -269,7 +282,7 @@ func (p Panel) Open(c *echo.Context, k service.ConnectorKind) templ.Component {
 // GET <base>/new/<kind> (?alt=1 its second way, ?modal=1 a whole dialog,
 // ?return= where a redirect setup comes back to): the kind's screens.
 func (p Panel) form(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindOf(c.Param("kind"))
+	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -285,7 +298,7 @@ func (p Panel) form(c *echo.Context) error {
 // that sends the browser to the provider. A refusal shows the screens
 // again on the step with the first error, every value kept but a secret's.
 func (p Panel) add(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindOf(c.Param("kind"))
+	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}

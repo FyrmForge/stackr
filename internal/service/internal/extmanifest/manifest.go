@@ -58,6 +58,8 @@ type Manifest struct {
 	Permissions []PermissionAsk `yaml:"permissions"`
 	Network     []NetworkAsk    `yaml:"network"`
 	Run         Run             `yaml:"run"`
+	// Raw is the text Parse read, kept to store and parse again.
+	Raw string `yaml:"-"`
 }
 
 // Step is one setup screen.
@@ -168,6 +170,7 @@ func Parse(data []byte, builtin func(name string) bool) (*Manifest, error) {
 	if err := check(&m, builtin); err != nil {
 		return nil, err
 	}
+	m.Raw = string(data)
 	return &m, nil
 }
 

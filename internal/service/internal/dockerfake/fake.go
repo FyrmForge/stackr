@@ -115,9 +115,13 @@ type Fake struct {
 	// RunDetail, when set, is what Run and Create make each container come up
 	// as: a reused RunID is a fresh container, not the one a test stopped.
 	RunDetail *docker.Detail
-	made      map[string]bool   // ids Run and Create handed out: Inspect knows them
-	removed   map[string]bool   // ids StopRemove took away: Inspect no longer does
-	names     map[string]string // name -> id of what Run, Create and helpers made, kept after removal
+	// NetAddrs makes Run bring a container up running, at the second address
+	// of the subnet of each network it joins (with StrictNets, which keeps the
+	// subnets), as a daemon would.
+	NetAddrs bool
+	made     map[string]bool   // ids Run and Create handed out: Inspect knows them
+	removed  map[string]bool   // ids StopRemove took away: Inspect no longer does
+	names    map[string]string // name -> id of what Run, Create and helpers made, kept after removal
 }
 
 func New() *Fake { return &Fake{} }
@@ -164,6 +168,21 @@ func (f *Fake) Run(_ context.Context, s docker.ContainerSpec) (string, error) {
 		id, f.RunIDs = f.RunIDs[0], f.RunIDs[1:]
 	}
 	id = f.born(id, docker.Container{Name: s.Name, Image: s.Image, State: "running", Labels: s.Labels})
+	if f.NetAddrs {
+		if f.Details == nil {
+			f.Details = map[string]docker.Detail{}
+		}
+		d := f.Details[id]
+		d.Running, d.State, d.Started, d.Networks = true, "running", time.Now().Add(-time.Hour).Format(time.RFC3339Nano), map[string]string{}
+		for _, n := range s.Networks {
+			if p, ok := f.Subnets[n.Name]; ok && p.IsValid() {
+				a := p.Masked().Addr().As4()
+				a[3] = 2
+				d.Networks[n.Name] = netip.AddrFrom4(a).String()
+			}
+		}
+		f.Details[id] = d
+	}
 	f.mu.Unlock()
 	return id, nil
 }

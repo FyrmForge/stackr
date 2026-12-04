@@ -2328,7 +2328,7 @@ stkr org config-repo [flags]
 
 ### `stkr org connectors`
 
-Git connectors and the org's DNS connectors
+Git connectors, the org's DNS connectors and the connectors it installed
 
 #### `stkr org connectors domains`
 
@@ -2339,6 +2339,60 @@ stkr org connectors domains <connector> [flags]
 ```
 
 ```
+      --org string   the org (default: the logged-in one)
+```
+
+#### `stkr org connectors inspect`
+
+Show an installed connector: status, node, limits, permissions
+
+```
+stkr org connectors inspect <install> [flags]
+```
+
+```
+      --org string   the org (default: the logged-in one)
+```
+
+#### `stkr org connectors install`
+
+Install a connector from an image: shows what it asks for, then installs it
+
+```
+stkr org connectors install <image> [flags]
+```
+
+```
+      --cpu float     CPU limit in cores (default: what the connector asks for)
+      --memory int    memory limit in MB (default: what the connector asks for)
+      --node string   the node it runs on, by name or id (default: the controller)
+      --org string    the org (default: the logged-in one)
+      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+```
+
+#### `stkr org connectors installs`
+
+List the installed connectors
+
+```
+stkr org connectors installs [flags]
+```
+
+```
+      --org string   the org (default: the logged-in one)
+```
+
+#### `stkr org connectors limits`
+
+Set an installed connector's memory (MB) and CPU (cores)
+
+```
+stkr org connectors limits <install> [flags]
+```
+
+```
+      --cpu float    CPU limit in cores
+      --memory int   memory limit in MB
       --org string   the org (default: the logged-in one)
 ```
 
@@ -2367,6 +2421,18 @@ stkr org connectors manage <connector> <domain> [flags]
       --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
       --org string           the org (default: the logged-in one)
       --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
+```
+
+#### `stkr org connectors move`
+
+Run an installed connector on another node (name or id)
+
+```
+stkr org connectors move <install> <node> [flags]
+```
+
+```
+      --org string   the org (default: the logged-in one)
 ```
 
 #### `stkr org connectors plan`
@@ -2484,6 +2550,18 @@ stkr org connectors tile-ingress <connector> <domain> <name> [flags]
       --org string   the org (default: the logged-in one)
 ```
 
+#### `stkr org connectors uninstall`
+
+Remove an installed connector (its connections must be removed first)
+
+```
+stkr org connectors uninstall <install> [flags]
+```
+
+```
+      --org string   the org (default: the logged-in one)
+```
+
 #### `stkr org connectors unmanage`
 
 Stop managing a domain; stackr deletes the records it made, other records stay
@@ -2494,6 +2572,19 @@ stkr org connectors unmanage <connector> <domain> [flags]
 
 ```
       --org string   the org (default: the logged-in one)
+```
+
+#### `stkr org connectors update`
+
+Move an installed connector to a new image: shows what changes, then updates it
+
+```
+stkr org connectors update <install> <image> [flags]
+```
+
+```
+      --org string    the org (default: the logged-in one)
+      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 ### `stkr org create`
@@ -3140,7 +3231,7 @@ stkr server bind [flags]
 
 ### `stkr server connectors`
 
-Git and DNS connectors the server owns (admin)
+Git and DNS connectors the server owns, and the connectors it installed (admin)
 
 #### `stkr server connectors domains`
 
@@ -3148,6 +3239,50 @@ List the account's domains: managed, not managed, or DNS elsewhere
 
 ```
 stkr server connectors domains <connector>
+```
+
+#### `stkr server connectors inspect`
+
+Show an installed connector: status, node, limits, permissions
+
+```
+stkr server connectors inspect <install>
+```
+
+#### `stkr server connectors install`
+
+Install a connector from an image: shows what it asks for, then installs it
+
+```
+stkr server connectors install <image> [flags]
+```
+
+```
+      --cpu float     CPU limit in cores (default: what the connector asks for)
+      --memory int    memory limit in MB (default: what the connector asks for)
+      --node string   the node it runs on, by name or id (default: the controller)
+      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+```
+
+#### `stkr server connectors installs`
+
+List the installed connectors
+
+```
+stkr server connectors installs
+```
+
+#### `stkr server connectors limits`
+
+Set an installed connector's memory (MB) and CPU (cores)
+
+```
+stkr server connectors limits <install> [flags]
+```
+
+```
+      --cpu float    CPU limit in cores
+      --memory int   memory limit in MB
 ```
 
 #### `stkr server connectors ls`
@@ -3174,6 +3309,14 @@ stkr server connectors manage <connector> <domain> [flags]
       --adopt[=true|false]   take over the existing records the plan lists as serving a tile (default true)
       --org stringArray      available to this organization id only (repeatable)
       --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
+```
+
+#### `stkr server connectors move`
+
+Run an installed connector on another node (name or id)
+
+```
+stkr server connectors move <install> <node>
 ```
 
 #### `stkr server connectors plan`
@@ -3282,12 +3425,32 @@ Set the ingress new addresses in a managed domain use; direct clears it
 stkr server connectors tile-ingress <connector> <domain> <name>
 ```
 
+#### `stkr server connectors uninstall`
+
+Remove an installed connector (its connections must be removed first)
+
+```
+stkr server connectors uninstall <install>
+```
+
 #### `stkr server connectors unmanage`
 
 Stop managing a domain; stackr deletes the records it made, other records stay
 
 ```
 stkr server connectors unmanage <connector> <domain>
+```
+
+#### `stkr server connectors update`
+
+Move an installed connector to a new image: shows what changes, then updates it
+
+```
+stkr server connectors update <install> <image> [flags]
+```
+
+```
+      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 ### `stkr server domains`
