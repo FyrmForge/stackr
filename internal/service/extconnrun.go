@@ -441,13 +441,10 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	if err != nil {
 		return "", err
 	}
-	keep := ""
+	keep, stopped := "", false
 	for _, c := range cs {
 		if keep == "" && c.Labels[installspec.LabelSpec] == spec.Labels[installspec.LabelSpec] {
-			keep = c.ID
-			if c.State != "running" {
-				_ = o.docker.Start(nctx, c.ID)
-			}
+			keep, stopped = c.ID, c.State != "running"
 		}
 	}
 	// The image is on the node before the old container goes: a registry that
@@ -467,15 +464,22 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 			return "", fmt.Errorf("remove the old container of %s: %w", in.Label, err)
 		}
 	}
-	if keep != "" {
+	if keep != "" && !stopped {
 		return keep, nil
 	}
 	// The node's filter knows the new network before the first container
-	// joins it: a source outside it is not filtered.
+	// joins it: a source outside it is not filtered. A container left stopped
+	// (a node reboot) waits for the same two steps.
 	if err := o.filterBuildNode(nctx); err != nil {
 		return "", fmt.Errorf("the firewall of %s could not be applied: %w", n.Name, err)
 	}
 	o.connectorListen(nctx, in, n.ID)
+	if keep != "" {
+		if err := o.docker.Start(nctx, keep); err != nil {
+			return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)
+		}
+		return keep, nil
+	}
 	id, err := o.docker.Run(nctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("start %s on %s: %w", in.Label, n.Name, err)

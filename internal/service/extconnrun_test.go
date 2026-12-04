@@ -1108,3 +1108,39 @@ func TestConnectorRemoveWorksFromTheRowUnderTheLock(t *testing.T) {
 		t.Fatalf("the wrong node was cleaned: ctl %v, w1 %v", callNames(w.ctlFake), callNames(w.wFake))
 	}
 }
+
+// A container left stopped (a node reboot) is started after the node's filter
+// and listener are ready, as a new one is, and a start that fails is an error.
+func TestConnectorStoppedContainerWaitsForListenerAndFilter(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	w.ctlFake.Locked(func() { w.ctlFake.Containers[0].State = "exited" })
+	var started []bool
+	filters := len(*w.ctlRS)
+	w.orch.xconn.api = &worker.APISet{
+		Find: w.orch.connectorNets, Handler: w.orch.connectorLocal,
+		Listen: func(string) (net.Listener, error) {
+			started = append(started, sawCall(w.ctlFake, "Start("))
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err == nil {
+				t.Cleanup(func() { _ = ln.Close() })
+			}
+			return ln, err
+		},
+	}
+	ensure(t, w, in.ID)
+	if len(started) != 1 || started[0] || !sawCall(w.ctlFake, "Start(c1") || len(*w.ctlRS) <= filters {
+		t.Fatalf("started before the listener %v, calls %v", started, callNames(w.ctlFake))
+	}
+	w.ctlFake.Locked(func() {
+		w.ctlFake.Containers[0].State = "exited"
+		w.ctlFake.Err = map[string]error{"Start": errors.New("no space")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil || !strings.Contains(err.Error(), "no space") {
+		t.Fatalf("a failed start was thrown away: %v", err)
+	}
+}
