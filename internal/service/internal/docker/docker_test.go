@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -223,6 +224,20 @@ func TestRestartCreateMaskCredentials(t *testing.T) {
 		var me maskedErr
 		if !errors.As(err, &me) {
 			t.Fatalf("%s lost the wrapper: %v", name, err)
+		}
+	}
+}
+
+// The hardening fields change nothing for a spec that does not set them, not
+// even a hash of the spec's JSON.
+func TestHardeningFieldsAreNeutral(t *testing.T) {
+	b, err := json.Marshal(ContainerSpec{Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"NoNewPrivileges", "ReadOnlyRoot", "Tmpfs"} {
+		if strings.Contains(string(b), k) {
+			t.Errorf("%s shows in a spec that does not set it: %s", k, b)
 		}
 	}
 }

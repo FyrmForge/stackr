@@ -1,0 +1,60 @@
+contract: 1
+name: example-dns
+label: Example DNS
+hint: Manages zones held in a small in memory provider.
+version: 1.0.0
+setup:
+  - title: API token
+    hint: Make a token with read and edit rights on your zones.
+    fields:
+      - name: token
+        label: API token
+        type: secret
+        required: true
+      - name: account
+        label: Account name
+        type: text
+      - name: page_size
+        label: Records per page
+        type: number
+        lowest: 10
+        highest: 500
+      - name: sandbox
+        label: Use the sandbox
+        type: switch
+      - name: region
+        label: Region
+        type: choice
+        choices:
+          - eu
+          - us
+jobs:
+  - dns
+  - tile_ingress
+  - panel_ui
+tile_ingress:
+  - name: proxy
+    label: Example proxy
+    hint: Sends visitors through the example network first.
+    needs_public_ip: true
+    max_depth: 1
+    record_options:
+      proxied: "true"
+    hops:
+      - label: Example network
+        where: outside
+permissions:
+  - name: addresses.read
+    reason: To know which addresses need DNS records.
+  - name: nodes.read
+    reason: To point records at the right server.
+  - name: warnings.write
+    reason: To warn about a wrong setting at the provider.
+network:
+  - out: api.example.com
+    reason: To call the provider API.
+run:
+  port: 8080
+  memory_mb: 64
+  cpu: 0.25
+  limits_note: Uses about 1 MB more per 100 addresses.

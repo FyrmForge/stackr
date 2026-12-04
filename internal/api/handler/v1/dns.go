@@ -100,7 +100,15 @@ func (h *H) DNSDomains(l Level) Endpoint {
 
 func (h *H) ManageDNSDomain(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
-		d, err := h.Orch.ManageDNSDomainAdopting(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
+		ctx := rc(c)
+		if h.Orch.ProofNeeded(ctx, l.org(c), c.Param("connector"), c.Param("zone")) {
+			// the check takes up to a minute, the request's clock is shorter
+			rest, work, cancel := service.DetachedProof(ctx)
+			defer cancel()
+			c.SetRequest(c.Request().WithContext(rest))
+			ctx = work
+		}
+		d, err := h.Orch.ManageDNSDomainAdopting(ctx, l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
 		return dnsDomainOut(d), err
 	})
 }

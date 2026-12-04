@@ -47,6 +47,9 @@ func TestKindImports(t *testing.T) {
 			switch {
 			case p == all && filepath.Dir(rel) != filepath.Join("internal", "service"):
 				t.Errorf("%s imports %s: only the orchestrator registers the kinds", rel, p)
+			case (p == tree+"/adapter" || p == tree+"/example") && filepath.Dir(rel) == filepath.Join("internal", "service"):
+				// the service speaks to installed connectors through the adapter,
+				// and its tests run the example connector: neither is a kind
 			case p != all && strings.HasPrefix(p, tree+"/"):
 				t.Errorf("%s imports kind package %s: ask for a capability instead", rel, p)
 			}

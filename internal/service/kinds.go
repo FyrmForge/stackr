@@ -46,6 +46,13 @@ const (
 	CapGit = connectors.CapGit
 )
 
+// Field types of a typed setup field.
+const (
+	FieldNumber = connectors.FieldNumber
+	FieldSwitch = connectors.FieldSwitch
+	FieldChoice = connectors.FieldChoice
+)
+
 // ConnectorCallbackPath is the one route a redirect setup comes back to.
 const ConnectorCallbackPath = connectors.CallbackPath
 
@@ -71,12 +78,15 @@ type ConnectorKind struct {
 	Alt       *ConnectorAlt   `json:"alt,omitempty"`
 }
 
+// Installed is true for a connector somebody installed, not one built into stackr.
+func (k ConnectorKind) Installed() bool { return strings.HasPrefix(k.Name, connectorKindPrefix) }
+
 func kindOf(k connectors.Kind) ConnectorKind {
 	out := ConnectorKind{
 		Name: k.Name(), Label: k.Label(), Hint: k.Hint(),
 		Caps: connectors.Caps(k), Steps: k.Steps(), Redirects: connectors.Redirects(k),
 	}
-	if a, ok := k.(connectors.Alter); ok {
+	if a, ok := connectors.AlterOf(k); ok {
 		alt := a.Alt()
 		out.Alt = &alt
 	}
@@ -85,20 +95,80 @@ func kindOf(k connectors.Kind) ConnectorKind {
 
 // ConnectorKinds is every registered kind, in the add dialog's order.
 func (o *Orchestrator) ConnectorKinds() []ConnectorKind {
-	out := make([]ConnectorKind, len(o.kinds))
-	for i, k := range o.kinds {
+	ks := o.kinds.Kinds()
+	out := make([]ConnectorKind, len(ks))
+	for i, k := range ks {
 		out[i] = kindOf(k)
 	}
 	return out
 }
 
+// seen says an entry is offered at a level: a built in kind everywhere, an
+// org's installed kind to that org only, a server level one at the server
+// level only (org nil).
+func seen(e connectors.Entry, org *string) bool {
+	switch e.Owner.Scope {
+	case connectors.OrgScope:
+		return org != nil && *org == e.Owner.Org
+	case connectors.ServerScope:
+		return org == nil
+	}
+	return true
+}
+
+// ConnectorKindsFor is the kinds the add dialog offers at a level: org is
+// the org's id, nil for the server level.
+func (o *Orchestrator) ConnectorKindsFor(org *string) []ConnectorKind {
+	var out []ConnectorKind
+	for _, e := range o.kinds.Entries() {
+		if seen(e, org) {
+			out = append(out, kindOf(e.Kind))
+		}
+	}
+	return out
+}
+
+// ConnectorKindFor is kind name as a level may use it; one that is not
+// registered, or belongs to another level, is not found.
+func (o *Orchestrator) ConnectorKindFor(org *string, name string) (ConnectorKind, error) {
+	k, err := o.kindFor(org, name)
+	if err != nil {
+		return ConnectorKind{}, err
+	}
+	return kindOf(k), nil
+}
+
+func (o *Orchestrator) kindFor(org *string, name string) (connectors.Kind, error) {
+	if e, ok := o.kinds.Entry(name); ok && seen(e, org) {
+		return e.Kind, nil
+	}
+	return nil, errs.ErrNotFound
+}
+
 func (o *Orchestrator) kind(name string) (connectors.Kind, error) {
-	i := slices.IndexFunc(o.kinds, func(k connectors.Kind) bool { return k.Name() == name })
-	if i < 0 {
+	k, ok := o.kinds.Get(name)
+	if !ok {
 		return nil, errs.ErrNotFound
 	}
-	return o.kinds[i], nil
+	return k, nil
 }
+
+// ConnectorOwner is who a registered kind belongs to.
+type ConnectorOwner = connectors.Owner
+
+// AddConnectorKind registers k while stackr runs; a name taken is an error.
+func (o *Orchestrator) AddConnectorKind(k connectors.Kind, owner ConnectorOwner) error {
+	return o.kinds.Add(k, owner)
+}
+
+// ReplaceConnectorKind swaps the registered kind of k's name for k in one step.
+func (o *Orchestrator) ReplaceConnectorKind(k connectors.Kind, owner ConnectorOwner) error {
+	return o.kinds.Replace(k, owner)
+}
+
+// RemoveConnectorKind drops the registered kind called name (never a built
+// in one); false when there was none. Connections of it stay stored.
+func (o *Orchestrator) RemoveConnectorKind(name string) bool { return o.kinds.Remove(name) }
 
 // ConnectorKindOf is kind name; not registered is not found.
 func (o *Orchestrator) ConnectorKindOf(name string) (ConnectorKind, error) {
@@ -145,13 +215,13 @@ type ConnectorAdded struct {
 // connection is shared with every org from the start (the admin narrows
 // it after).
 func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (ConnectorAdded, error) {
-	k, err := o.kind(in.Kind)
+	k, err := o.kindFor(in.OrgID, in.Kind)
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
 	steps := k.Steps()
 	if in.Alt {
-		a, ok := k.(connectors.Alter)
+		a, ok := connectors.AlterOf(k)
 		if !ok {
 			return ConnectorAdded{}, errs.ErrNotFound
 		}
@@ -165,11 +235,18 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 			}
 		}
 	}
+	var fs []connectors.Field
+	for _, s := range steps {
+		fs = append(fs, s.Fields...)
+	}
+	if err := connectors.CheckFields(fs, vals); err != nil {
+		return ConnectorAdded{}, err
+	}
 	conn := k.New()
 	if err := conn.Setup(vals); err != nil {
 		return ConnectorAdded{}, err
 	}
-	if s, ok := conn.(connectors.Settled); connectors.Redirects(k) && (!ok || !s.Settled()) {
+	if s, ok := connectors.SettledOf(conn); connectors.Redirects(k) && (!ok || !s.Settled()) {
 		c, out, err := o.beginSetup(ctx, in, k, conn)
 		return ConnectorAdded{Connector: c, Out: out}, err
 	}
@@ -191,6 +268,12 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
+	// The kind may have been removed (an install taken away) while the setup
+	// ran: its remove counted the connections first, so this one must not stay.
+	if _, ok := o.kinds.Get(k.Name()); !ok {
+		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		return ConnectorAdded{}, errs.ErrNotFound
+	}
 	if c, err = o.shareNew(ctx, c); err != nil {
 		return ConnectorAdded{}, err
 	}
@@ -203,7 +286,7 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 
 // hostOf is the host a git connection serves; "" (the kind) for others.
 func hostOf(conn connectors.Conn) string {
-	if g, ok := conn.(connectors.GitSource); ok {
+	if g, ok := connectors.GitOf(conn); ok {
 		return g.Host()
 	}
 	return ""
@@ -234,7 +317,11 @@ func (o *Orchestrator) beginSetup(ctx context.Context, in ConnectorAdd, k connec
 	_, _ = rand.Read(nonce)
 	p := connector.Pending{Nonce: hex.EncodeToString(nonce), User: in.User, Return: in.Return}
 	id := uuid.NewString()
-	out, err := conn.(connectors.Redirector).Out(ctx, id, o.appBase(ctx)+ConnectorCallbackPath, id+"."+p.Nonce)
+	rd, ok := connectors.RedirectorOf(conn)
+	if !ok {
+		return Connector{}, nil, errs.ErrNotFound
+	}
+	out, err := rd.Out(ctx, id, o.appBase(ctx)+ConnectorCallbackPath, id+"."+p.Nonce)
 	if err != nil {
 		return Connector{}, nil, err
 	}
@@ -278,7 +365,7 @@ func (o *Orchestrator) ResumeConnector(ctx context.Context, orgID *string, userI
 	if err := json.Unmarshal([]byte(blob), conn); err != nil {
 		return ConnectorOut{}, ConnectorKind{}, err
 	}
-	r, ok := conn.(connectors.Redirector)
+	r, ok := connectors.RedirectorOf(conn)
 	if !ok {
 		return ConnectorOut{}, ConnectorKind{}, errs.ErrNotFound
 	}
@@ -334,7 +421,7 @@ func (o *Orchestrator) ConnectorBack(ctx context.Context, userID string, q url.V
 	if err := json.Unmarshal([]byte(blob), conn); err != nil {
 		return "", err
 	}
-	r, ok := conn.(connectors.Redirector)
+	r, ok := connectors.RedirectorOf(conn)
 	if !ok {
 		return "", refused
 	}
@@ -348,7 +435,7 @@ func (o *Orchestrator) ConnectorBack(ctx context.Context, userID string, q url.V
 	if err := o.conns.Settle(ctx, id, conn.Name(), string(b)); err != nil {
 		return "", err
 	}
-	if i, ok := conn.(connectors.Installer); ok {
+	if i, ok := connectors.InstallerOf(conn); ok {
 		return i.Install(o.ReturnState(p.Return)), nil
 	}
 	return p.Return, nil
@@ -475,7 +562,7 @@ func (o *Orchestrator) dnsConn(k connectors.Kind, conn connectors.Conn) (dnscap.
 		_ = json.Unmarshal(b, &m)
 		return o.dnsOpen(k.Name(), m)
 	}
-	p, ok := conn.(connectors.DNS)
+	p, ok := connectors.DNSOf(conn)
 	if !ok {
 		return nil, errs.ErrNotFound
 	}
@@ -489,7 +576,7 @@ func (o *Orchestrator) tileIngressOf(c store.Connector) (connectors.TileIngress,
 	if err != nil {
 		return nil, err
 	}
-	ti, _ := p.(connectors.TileIngress)
+	ti, _ := connectors.TileIngressOf(p)
 	return ti, nil
 }
 
@@ -509,8 +596,8 @@ func (o *Orchestrator) repoURL(ctx context.Context, raw string) string {
 	if u := o.conns.RepoURL(cs, raw); u != strings.TrimSpace(raw) {
 		return u
 	}
-	for _, k := range o.kinds {
-		if g, ok := k.New().(connectors.GitSource); ok {
+	for _, k := range o.kinds.Kinds() {
+		if g, ok := connectors.GitOf(k.New()); ok {
 			if u, ok := g.RepoURL(strings.TrimSpace(raw)); ok {
 				return u
 			}

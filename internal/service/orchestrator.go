@@ -49,6 +49,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -119,6 +120,9 @@ type Config struct {
 	// KindOptions are per connector kind dev endpoints, by kind name then
 	// option name.
 	KindOptions map[string]map[string]string
+	// DevConnector is developer mode, from dev.env only: a connector the
+	// developer runs by hand, registered as a server level kind.
+	DevConnector DevConnector
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
 
@@ -309,18 +313,28 @@ type Orchestrator struct {
 	regs       *registry.Leaf
 	regCleaned lastRegistryClean
 	conns      *connector.Leaf
-	dns        *dnscap.Leaf
-	kinds      []connectors.Kind // registered connector kinds (connectors/all)
-	dnsOpen    func(kind string, c DNSCreds) (DNSProvider, error)
-	operated   *operated.Leaf
-	members    *opmember.Leaf
-	releases   *release.Leaf
-	jobRows    *job.Leaf
-	backups    *backup.Leaf
-	settings   *settings.Leaf
-	runs       *lrun.Leaf
-	traffic    *ltraffic.Leaf
-	canvas     *canvas.Leaf
+	extconn    *extconn.Leaf
+	extapi     *connAPI
+	extapiOnce sync.Once
+
+	// The state of running the installed connectors' containers, and the
+	// block allocator (one instance: it remembers what it handed out).
+	xconn    xconnRun
+	xinst    xinstall
+	nodePool *node.Leaf
+
+	dns      *dnscap.Leaf
+	kinds    *connectors.Registry // registered connector kinds (connectors/all)
+	dnsOpen  func(kind string, c DNSCreds) (DNSProvider, error)
+	operated *operated.Leaf
+	members  *opmember.Leaf
+	releases *release.Leaf
+	jobRows  *job.Leaf
+	backups  *backup.Leaf
+	settings *settings.Leaf
+	runs     *lrun.Leaf
+	traffic  *ltraffic.Leaf
+	canvas   *canvas.Leaf
 
 	deploy    *deploy.Flow
 	engines   *mflow.Flow
@@ -366,7 +380,7 @@ type Orchestrator struct {
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
 	panelRecheck   atomic.Bool  // a panel-name recheck runs
 	panelGen       atomic.Int64 // bumped when the panel record rows change; a check that saw it move judges nothing
-	panelMu        sync.Mutex   // a panel record write (reconcileDNS) and a check's verdict never overlap
+	panelMu        dnscap.Gate  // a panel record write (reconcileDNS) and a check's verdict never overlap
 	panelCheckMu   sync.Mutex   // panel checks run one at a time
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
@@ -379,6 +393,10 @@ type Orchestrator struct {
 	syncCtls       sync.Map      // instance id -> *syncCtl (pgsync.go)
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
 	probeRuns      sync.Map      // standby member id -> consecutive streaming (+) or not (-) probes
+	proof          proofSeams    // the check of a zone an org's connector serves (dnsproof.go)
+	proofFailed    sync.Map      // "<connection id> <zone>" and "<connection id>" -> when a proof last failed
+	managing       sync.Map      // "<connection id> <zone>" of a running manage; gone when it ends
+	proving        sync.Map      // "<connection id>" of a running proof; gone when it ends
 	repoLocks      sync.Map      // clone dir, "settings", "dns row <id>" (rowLock) -> *sync.Mutex; never freed
 	sharesWanted   atomic.Bool   // reconcileShares ran before the job runner existed (boot only)
 	alertMem       *alertState   // the alert tick's memory (alerts.go)
@@ -748,9 +766,17 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return l
 	})
 	builtin = append(builtin, o.kinds...)
-	orch.kinds, orch.dnsOpen = builtin, o.dnsOpen
+	orch.kinds, orch.dnsOpen = connectors.NewRegistry(builtin...), o.dnsOpen
+	if err := orch.registerDevConnector(cfg.DevConnector); err != nil {
+		return nil, err
+	}
 	orch.panelSeam = o.panelSeam
-	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.New(st.Connectors, orch.kinds) })
+	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
+	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
+		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
+	})
+	orch.registerInstalledKinds(context.Background())
+	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })
@@ -987,9 +1013,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				f, ok := orch.PushFailure(ctx, stackID)
 				return f.JobID, f.Error, ok
 			},
-			Stop:    orch.RolloutStop,
-			Server:  orch.canvasServer,
-			Entries: orch.canvasEntries,
+			Stop:     orch.RolloutStop,
+			Server:   orch.canvasServer,
+			Entries:  orch.canvasEntries,
+			Installs: orch.canvasInstalls,
 			Building: func(ctx context.Context, stackID string) (string, string, time.Time, bool, bool) {
 				b, ok := orch.Building(ctx, stackID)
 				return b.JobID, b.Sha, b.Started, b.Queued, ok
@@ -1156,6 +1183,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.startSyncWatch()
 	orch.track(orch.pitrLoop)
 	orch.startDNSSocket()
+	orch.startConnectorAPI()
 	orch.detach(context.Background(), orch.dailyChores)
 	if err := orch.sched.Boot(ctx); err != nil {
 		// A bad schedule row is reported, never fatal: the rest still run.

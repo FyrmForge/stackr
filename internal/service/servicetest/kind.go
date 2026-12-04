@@ -70,3 +70,45 @@ func (f *FakeConn) Back(_ context.Context, q url.Values) error {
 	}
 	return nil
 }
+
+// TypedKind is a kind of typed setup fields (one of each type, one with a
+// hostile label) that connects on the spot. A saved connection whose "mode"
+// is "revoked" fails its own check, naming the field.
+type TypedKind struct{}
+
+// TypedHostile is TypedKind's hostile field label.
+const TypedHostile = `<img src=x onerror=alert(1)> "quoted"`
+
+func (TypedKind) Name() string         { return "typed" }
+func (TypedKind) Label() string        { return "Typed" }
+func (TypedKind) Hint() string         { return "A kind for tests." }
+func (TypedKind) New() connectors.Conn { return &TypedConn{} }
+
+func (TypedKind) Steps() []connectors.Step {
+	lo, hi := 1.0, 10.0
+	return []connectors.Step{{Title: "Settings", Fields: []connectors.Field{
+		{Name: "name", Label: TypedHostile, Help: "<b>x</b>", Type: connectors.FieldText},
+		{Name: "count", Label: "Count", Type: connectors.FieldNumber, Lowest: &lo, Highest: &hi},
+		{Name: "debug", Label: "Debug", Type: connectors.FieldSwitch},
+		{Name: "mode", Label: "Mode", Type: connectors.FieldChoice, Choices: []string{"live", "revoked"}},
+	}}}
+}
+
+// TypedConn is a TypedKind connection.
+type TypedConn struct {
+	Mode string `json:"mode"`
+}
+
+func (t *TypedConn) Name() string { return "Typed" }
+
+func (t *TypedConn) Setup(v map[string]string) error {
+	t.Mode = v["mode"]
+	return nil
+}
+
+func (t *TypedConn) Validate(context.Context) error {
+	if t.Mode == "revoked" {
+		return errs.Invalidf("mode", "The key was revoked")
+	}
+	return nil
+}

@@ -237,6 +237,16 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/" + o.scopePath(ctx, ScopeOrg, *c.OrgID), "Open org", true
 		}
 		return "/-/admin/connectors", "Open connectors", true
+	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
+		id, _, _ := strings.Cut(rest, ".")
+		in, err := o.extconn.Get(ctx, id)
+		if err != nil {
+			return "", "", false
+		}
+		if in.OrgID != nil {
+			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
+		}
+		return "/-/admin/connectors", "Open connectors", true
 	case "dns": // dns.records
 		return "/-/admin/connectors", "Open connectors", true
 	case "panel": // panel.address, panel.resolve, panel.reach

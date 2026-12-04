@@ -3,6 +3,7 @@ package dnscap
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
 )
 
 // slowZone is a zone whose read and write each take a while: a writer that
@@ -55,7 +57,7 @@ func TestWithZoneHoldsLockAcrossReadAndWrite(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := l.WithZone(context.Background(), z, "example.com", func(p Provider) error {
+			err := l.WithZone(context.Background(), "c1", z, "example.com", func(p Provider) error {
 				rs, err := p.Get(context.Background(), "example.com")
 				if err != nil {
 					return err
@@ -106,4 +108,134 @@ func TestCheckWrite(t *testing.T) {
 			t.Errorf("%s: not a refusal: %v", c.name, err)
 		}
 	}
+}
+
+// hangZones is a provider whose listed zones never answer (until their
+// context ends); the others answer at once.
+type hangZones struct {
+	fake
+	hang map[string]bool
+}
+
+func (h *hangZones) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
+	if h.hang[zone] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, nil
+}
+
+// One slow connector with several zones does not use the whole budget: a
+// healthy zone that sorts after them still gets synced, and the slow ones
+// fail alone.
+func TestReconcileGivesEachZoneItsSlot(t *testing.T) {
+	old := zoneFloor
+	zoneFloor = 50 * time.Millisecond
+	defer func() { zoneFloor = old }()
+	ctx := context.Background()
+	st := storetest.Store(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}))
+	var wants []Want
+	for _, z := range []string{"a.dev", "b.dev", "z.dev"} {
+		must(st.DNSDomains.Create(ctx, store.DNSDomain{ID: z, ConnectorID: "c1", Name: z, CreatedAt: time.Now()}))
+		wants = append(wants, Want{DNSDomainID: z, Zone: z, Name: "app", Type: "A", Value: "198.51.100.1"})
+	}
+	pv := &hangZones{hang: map[string]bool{"a.dev": true, "b.dev": true}}
+	l := New(st.DNSDomains, st.DNSRecords)
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err := l.Reconcile(rctx, func(context.Context) ([]Want, error) { return wants, nil }, nil,
+		func(context.Context, string, *string) (Provider, error) { return pv, nil })
+	var failed []string
+	for _, e := range splitJoined(err) {
+		var ze *ZoneError
+		if errors.As(e, &ze) {
+			failed = append(failed, ze.Zone)
+		}
+	}
+	if !slices.Equal(failed, []string{"a.dev", "b.dev"}) {
+		t.Fatalf("failed zones %v, want the two slow ones only (%v)", failed, err)
+	}
+	for _, e := range splitJoined(err) {
+		var ze *ZoneError
+		if errors.As(e, &ze) && !errors.Is(ze.Err, context.DeadlineExceeded) {
+			t.Errorf("%s failed with %v, want its slot's deadline", ze.Zone, ze.Err)
+		}
+	}
+	rows, _ := st.DNSRecords.List(ctx)
+	if len(rows) != 1 || rows[0].Zone != "z.dev" {
+		t.Errorf("the healthy zone was not synced: rows %+v", rows)
+	}
+}
+
+// A zone whose lock somebody else holds is given up on at the end of its
+// slot like a slow provider: it fails alone and the next zone is synced.
+func TestReconcileGivesUpOnAHeldZoneLockAtItsSlot(t *testing.T) {
+	old := zoneFloor
+	zoneFloor = 50 * time.Millisecond
+	defer func() { zoneFloor = old }()
+	ctx := context.Background()
+	st := storetest.Store(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}))
+	var wants []Want
+	for _, z := range []string{"a.dev", "z.dev"} {
+		must(st.DNSDomains.Create(ctx, store.DNSDomain{ID: z, ConnectorID: "c1", Name: z, CreatedAt: time.Now()}))
+		wants = append(wants, Want{DNSDomainID: z, Zone: z, Name: "app", Type: "A", Value: "198.51.100.1"})
+	}
+	pv := &hangZones{}
+	l := New(st.DNSDomains, st.DNSRecords)
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = l.WithZone(ctx, "c1", pv, "a.dev", func(Provider) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	defer close(release)
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := l.Reconcile(rctx, func(context.Context) ([]Want, error) { return wants, nil }, nil,
+		func(context.Context, string, *string) (Provider, error) { return pv, nil })
+	var failed []string
+	for _, e := range splitJoined(err) {
+		var ze *ZoneError
+		if errors.As(e, &ze) && errors.Is(ze.Err, context.DeadlineExceeded) {
+			failed = append(failed, ze.Zone)
+		}
+	}
+	if !slices.Equal(failed, []string{"a.dev"}) || time.Since(start) > 1500*time.Millisecond {
+		t.Errorf("failed %v after %v (%v)", failed, time.Since(start), err)
+	}
+	if rows, _ := st.DNSRecords.List(ctx); len(rows) != 1 || rows[0].Zone != "z.dev" {
+		t.Errorf("the free zone was not synced: %+v", rows)
+	}
+}
+
+func splitJoined(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, e := range j.Unwrap() {
+			out = append(out, splitJoined(e)...)
+		}
+		return out
+	}
+	return []error{err}
 }

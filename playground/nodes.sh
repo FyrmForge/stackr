@@ -12,6 +12,8 @@
 #   nodes.sh dns [NAME NODE]                       list the extra DNS names, or point NAME.stackr.test at NODE
 #                                                  (ctrl = the default, drops it)
 #   nodes.sh hosts                                 /etc/hosts lines for the laptop
+#   nodes.sh connector-example                     load /root/connector-example.tar into the connector registry
+#                                                  (vm.sh connector-example builds and sends it, then runs this)
 #   nodes.sh pr REPO N ACTION HEAD [BASE]          send a pull_request event from the fake GitHub
 #   nodes.sh status                                one ok|FAIL line per check; exit 1 on any FAIL
 #
@@ -34,6 +36,7 @@ DISKS=/var/lib/playground/disks
 KEYFILE=/var/lib/playground/recovery.key
 DNSCONF=/var/lib/playground/dns.conf
 CADIR=/var/lib/stackr/dev-ca
+CONNREG=203.0.113.1:5002
 VERSION="" LOCAL=""
 
 x() { local n=$1; shift; incus exec "$n" -- "$@"; }
@@ -191,6 +194,8 @@ upgrade() {
 # panel and proxy start with them (the installer accepts an existing data dir).
 dev_env() {
 	incus file push -q $PEBBLE/api-root.pem ctrl/var/lib/stackr/proxy/pebble-api-root.pem --create-dirs
+	# the panel trusts the API CA too, for the connector registry
+	incus file push -q $PEBBLE/api-root.pem ctrl$CADIR/pebble-api-root.crt --create-dirs
 	x ctrl sh -c 'cat >/var/lib/stackr/dev.env' <<ENV
 ACME_CA=https://acme.$DOMAIN:14000/dir
 ACME_CA_ROOT=pebble-api-root.pem
@@ -272,6 +277,20 @@ pr() {
 		"https://github.$DOMAIN:8443/_dev/pr"
 }
 
+# ---- connector example ----
+
+# The two example images (1.0.0, and 1.1.0 which asks for one more permission) into the connector registry.
+connector_example() {
+	local tar=/root/connector-example.tar t
+	[[ -f $tar ]] || die "$tar missing; run on the laptop: playground/vm.sh connector-example"
+	command -v podman >/dev/null || die "no podman or registry; enable mocks.connectorRegistry, then vm.sh sync"
+	podman load -q -i $tar >/dev/null
+	for t in 1.0.0 1.1.0; do
+		podman push -q --tls-verify=false $CONNREG/example-connector:$t
+		echo "pushed $CONNREG/example-connector:$t"
+	done
+}
+
 # ---- disks ----
 
 disk() {
@@ -315,7 +334,7 @@ drop_disks() {
 # What the fakes remember. Credentials, the Pebble CA and the GitHub cert stay.
 wipe_fakes() {
 	local u units=()
-	for u in fake-namecheap fake-cloudflare fake-github podman-rustfs; do
+	for u in fake-namecheap fake-cloudflare fake-github podman-rustfs podman-connreg; do
 		systemctl cat "$u" >/dev/null 2>&1 && units+=("$u")
 	done
 	say "wipe the fakes"
@@ -326,6 +345,7 @@ wipe_fakes() {
 	[[ ! -f /var/lib/playground/cloudflare/dnsmasq.conf ]] || : >/var/lib/playground/cloudflare/dnsmasq.conf
 	[[ ! -f $DNSCONF ]] || : >$DNSCONF
 	rm -rf /var/lib/playground/github/state.json /var/lib/playground/github/repos
+	[[ ! -d /var/lib/playground/connreg/data ]] || find /var/lib/playground/connreg/data -mindepth 1 -delete
 	[[ ! -d /var/lib/playground/rustfs ]] || find /var/lib/playground/rustfs -mindepth 1 -delete
 	find /srv/shares -mindepth 2 -delete 2>/dev/null || true
 	((${#units[@]} == 0)) || systemctl start "${units[@]}"
@@ -380,7 +400,7 @@ check() {
 
 status() {
 	local u n root sha v keys k img
-	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-cloudflare fake-github podman-rustfs; do
+	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-cloudflare fake-github podman-rustfs podman-connreg; do
 		case $u in dnsmasq | incus | pebble | playground-*) ;; *) systemctl cat "$u" >/dev/null 2>&1 || continue ;; esac
 		check "unit $u" systemctl is-enabled "$u"
 	done
@@ -445,6 +465,7 @@ up) shift; up "$@" ;;
 upgrade) shift; upgrade "$@" ;;
 reset) shift; reset "$@" ;;
 trust) trust ;;
+connector-example) connector_example ;;
 disk) shift; disk "$@" ;;
 dns) shift; dns "$@" ;;
 hosts) hosts ;;

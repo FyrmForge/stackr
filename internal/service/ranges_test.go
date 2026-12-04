@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -295,5 +297,146 @@ func TestFailedBuildLeavesTrustedUnseen(t *testing.T) {
 	proxyJSON(t, env)
 	if got := env.Orch.TrustedSeenForTest(); got == seen || strings.Contains(got, "2001:db8::/32") {
 		t.Errorf("seen after a good build = %q", got)
+	}
+}
+
+// The ranges of a kind an org installed go into its hosts' guard and nowhere
+// server wide: not the trusted proxies, not the firewall front list. A server
+// level install's ranges go where a built in kind's do.
+func TestOrgKindRangesStayInHostGuard(t *testing.T) {
+	t.Parallel()
+	for scope, wide := range map[connectors.Scope]bool{connectors.OrgScope: false, connectors.ServerScope: true} {
+		env, tl, conn, _ := ingressRig(t)
+		ctx := context.Background()
+		env.DNS.SetTrusted(edge, nil)
+		if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: service.DomainExtras{Through: "proxy"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.RekindForTest(ctx, conn, "x-ranges", scope); err != nil {
+			t.Fatal(err)
+		}
+		j := proxyJSON(t, env)
+		if !slices.Contains(guardRanges(t, j)["shop.acme.dev"], "192.0.2.0/24") {
+			t.Errorf("%s: the host guard lacks the range", scope)
+		}
+		if got := strings.Contains(j, `"trusted_proxies":`) && strings.Contains(trustedBlock(j), "192.0.2.0/24"); got != wide {
+			t.Errorf("%s: server wide trusted proxies hold the range = %v, want %v", scope, got, wide)
+		}
+		if f := front(t, env); wide != slices.Contains(f, "192.0.2.0/24") {
+			t.Errorf("%s: front = %v", scope, f)
+		}
+	}
+}
+
+// trustedBlock is the rendered ranges list of every server wide trusted_proxies.
+func trustedBlock(j string) string {
+	var out strings.Builder
+	for rest := j; ; {
+		i := strings.Index(rest, `"trusted_proxies":`)
+		if i < 0 {
+			return out.String()
+		}
+		rest = rest[i:]
+		out.WriteString(rest[:strings.Index(rest, "]")+1])
+		rest = rest[1:]
+	}
+}
+
+// brokenZone adds a managed zone whose connection's kind is not loaded (an
+// install whose manifest no longer parses), with a host in it.
+func brokenZone(t *testing.T, env *servicetest.Env, tl servicetest.Tile) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := env.Store.Connectors.Create(ctx, store.Connector{
+		ID: "c-gone", Kind: "x-gone", Name: "Gone", Host: "x", Settings: "{}", Capabilities: store.StringList{"dns"}, ShareAll: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.DNSDomains.Create(ctx, store.DNSDomain{
+		ID: "z-gone", ConnectorID: "c-gone", Name: "gone.dev", ShareAll: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One connection whose kind is not loaded never blocks a proxy build: the
+// other hosts keep their ranges and the server wide list keeps its own.
+func TestProxyBuildSurvivesAConnectionWithNoKind(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	through := service.DomainExtras{Through: "proxy"}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	gone := env.Domain(t, tl.ID, "shop.gone.dev")
+	d, err := env.Store.Domains.Get(ctx, gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ProxyJSON = `{"through":"proxy"}` // locked to the proxy, like the healthy host
+	if err := env.Store.Domains.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	brokenZone(t, env, tl)
+	j := proxyJSON(t, env)
+	g := guardRanges(t, j)
+	if !slices.Contains(g["shop.acme.dev"], "192.0.2.0/24") {
+		t.Errorf("a healthy host lost its ranges: %v", g)
+	}
+	if slices.Contains(g["shop.gone.dev"], "192.0.2.0/24") {
+		t.Errorf("the host of the broken connection got the connector's ranges: %v", g)
+	}
+	if !strings.Contains(j, `"value":"through"},{"handler":"static_response","status_code":403}],"match":[{"host":["shop.gone.dev"]}]`) {
+		t.Errorf("the locked host of the broken connection is not closed")
+	}
+	if !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("the server wide list lost the healthy ranges")
+	}
+}
+
+// A DNS sync with one zone on a connection whose kind is not loaded keeps
+// that zone as it is, says so for that zone only, and still applies the
+// other zone.
+func TestDNSSyncSurvivesAConnectionWithNoKind(t *testing.T) {
+	t.Parallel()
+	env, tl, _, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	gone := env.Domain(t, tl.ID, "shop.gone.dev")
+	brokenZone(t, env, tl)
+	// the broken zone already has a record of stackr's to move: its sync has work to fail on
+	zoneID := "z-gone"
+	if err := env.Store.DNSRecords.Create(ctx, store.DNSRecord{
+		ID: "r-gone", DNSDomainID: &zoneID, Zone: "gone.dev", Name: "shop", Type: "A", Value: "198.51.100.9", TTL: 300,
+		DomainID: &gone, Kind: store.RecordApp, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setIP(t, env, "198.51.100.2")
+	err := env.Orch.SyncProxy(ctx)
+	env.Orch.WaitDNS()
+	if rows, _ := env.Store.DNSRecords.List(ctx); !slices.ContainsFunc(rows, func(r store.DNSRecord) bool { return r.ID == "r-gone" && r.Value == "198.51.100.9" }) {
+		t.Errorf("the broken zone's record row was changed without its provider: %+v", rows)
+	}
+	if z := env.DNS.Zone("acme.dev"); !has(z, "shop", "A", "198.51.100.2") {
+		t.Fatalf("the healthy zone was not applied: %v (sync err %v)", z, err)
+	}
+	if z := env.DNS.Zone("gone.dev"); len(z) != 0 {
+		t.Errorf("the broken zone was written: %v", z)
+	}
+	if msg := env.Orch.DNSSyncError(); !strings.Contains(msg, "gone.dev") || strings.Contains(msg, "acme.dev") {
+		t.Errorf("sync error %q should name only gone.dev", msg)
 	}
 }

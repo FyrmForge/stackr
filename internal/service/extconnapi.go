@@ -1,0 +1,718 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// The connector API: the small HTTP surface an installed (outside) connector
+// calls. A bearer token names the install, the node the call came in through
+// must be the install's node, and each call is checked against the
+// permissions the install was approved for. It is a plain handler: the
+// listener that carries it (the node's, the controller's own) checks the
+// node's certificate and says which node it was with WithConnectorNode.
+
+// Permissions the API checks, as extmanifest names them.
+const (
+	permAddresses = "addresses.read"
+	permNodes     = "nodes.read"
+	permWarnings  = "warnings.write"
+)
+
+const (
+	connAPIRate       = 10      // calls a second, per install
+	connAPIBody       = 1 << 20 // bytes of a request body
+	connAPIFails      = 10      // bad tokens from one source before it is locked out
+	connAPIFailSpan   = time.Minute
+	connAPILockout    = time.Minute
+	connAPILogEvery   = time.Minute // the same refusal is written to the security log this often
+	connAPIRefresh    = time.Minute
+	connAPIWarnings   = 20               // open warnings per install
+	connAPIRefreshGap = 30 * time.Second // a refresh asked sooner than this after the last does nothing
+	connAPIMaxSource  = 4096             // sources remembered before the idle ones are dropped
+	connAPIWriteBytes = 20 << 20         // bytes an install may write to its storage box a minute
+)
+
+type connNodeKey struct{}
+
+// WithConnectorNode is ctx marked with the id of the node a connector call
+// came in through. The listener sets it after it has checked the node's
+// certificate (on the controller's own listener: the controller's node id).
+// A request without it is refused.
+func WithConnectorNode(ctx context.Context, nodeID string) context.Context {
+	return context.WithValue(ctx, connNodeKey{}, nodeID)
+}
+
+func connectorNodeFrom(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(connNodeKey{}).(string)
+	return id, ok && id != ""
+}
+
+type connNetKey struct{}
+
+// WithConnectorNetwork is ctx marked with the id of the install whose own
+// network the call arrived on. The listener that owns that network sets it.
+// The token's install must be that one, so a token taken from one
+// connector is no good from any other network. A request without it is
+// refused.
+func WithConnectorNetwork(ctx context.Context, installID string) context.Context {
+	return context.WithValue(ctx, connNetKey{}, installID)
+}
+
+func connectorNetworkFrom(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(connNetKey{}).(string)
+	return id, ok && id != ""
+}
+
+// ConnectorAPI is the handler for /v1/ of the connector API. It is not
+// mounted anywhere by itself.
+func (o *Orchestrator) ConnectorAPI() http.Handler {
+	o.extapiOnce.Do(func() {
+		o.extapi = &connAPI{o: o, buckets: map[string]*bucket{}, fails: map[string]*failures{}, logged: map[string]time.Time{}, refreshed: map[string]time.Time{}, refreshing: map[string]bool{}}
+	})
+	return o.extapi
+}
+
+type bucket struct {
+	tokens float64
+	at     time.Time
+}
+
+type failures struct {
+	n      int
+	since  time.Time
+	locked time.Time // locked out until
+}
+
+// connAPI keeps its limits in memory.
+// ponytail: one mutex and in memory maps, per process; a shared limiter if the API ever runs on several panels.
+type connAPI struct {
+	o  *Orchestrator
+	mu sync.Mutex
+	// buckets are the call allowance per install id, fails the bad tokens per
+	// remote address, logged when a refusal was last written.
+	buckets map[string]*bucket
+	// wbuckets are the bytes an install may still write to its storage box.
+	wbuckets map[string]*bucket
+	fails    map[string]*failures
+	logged   map[string]time.Time
+	// refreshed is when an install's refresh last started, refreshing the
+	// installs whose refresh is running.
+	refreshed  map[string]time.Time
+	refreshing map[string]bool
+	warnMu     sync.Mutex // the count of open warnings and the write under it
+}
+
+type connCall struct {
+	perm string
+	fn   func(a *connAPI, w http.ResponseWriter, r *http.Request, in store.ConnectorInstall)
+}
+
+var connCalls = map[string]connCall{
+	"GET /v1/storage":         {"", (*connAPI).kvGet},
+	"PUT /v1/storage":         {"", (*connAPI).kvPut},
+	"DELETE /v1/storage":      {"", (*connAPI).kvDelete},
+	"GET /v1/storage/keys":    {"", (*connAPI).kvKeys},
+	"GET /v1/addresses":       {permAddresses, (*connAPI).addresses},
+	"GET /v1/nodes":           {permNodes, (*connAPI).nodes},
+	"POST /v1/warnings/set":   {permWarnings, (*connAPI).warnSet},
+	"POST /v1/warnings/clear": {permWarnings, (*connAPI).warnClear},
+	"POST /v1/refresh":        {"", (*connAPI).refresh},
+}
+
+func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	src := remoteHost(r)
+	nodeID, ok := connectorNodeFrom(ctx)
+	if !ok {
+		slog.Error("connector api: a call came in on a path that names no node")
+		a.refused(ctx, "", src, "no node")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	// the source address is only as good as the node that says it: a node
+	// can lock out its own callers, never another node's
+	lock := nodeID + "|" + src
+	if a.lockedOut(lock) {
+		apiErr(w, http.StatusTooManyRequests, "Too many bad tries. Wait a minute.")
+		return
+	}
+	netID, ok := connectorNetworkFrom(ctx)
+	if !ok {
+		slog.Error("connector api: a call came in on a path that names no network")
+		a.refused(ctx, "", src, "no network")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	in, err := a.o.extconn.ByToken(ctx, token)
+	switch {
+	case errors.Is(err, errs.ErrNotFound):
+		a.fail(lock)
+		a.refused(ctx, "", src, "bad token")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	case err != nil:
+		slog.Error("connector api: token lookup", "err", err)
+		apiErr(w, http.StatusInternalServerError, "Something went wrong.")
+		return
+	}
+	if in.NodeID != nodeID {
+		a.fail(lock)
+		a.refused(ctx, in.ID, src, "wrong node")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	if in.ID != netID {
+		a.fail(lock)
+		a.refused(ctx, in.ID, src, "wrong network")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	if !a.allow(in.ID) {
+		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
+		w.Header().Set("Retry-After", "1")
+		apiErr(w, http.StatusTooManyRequests, "Too many calls. Try again shortly.")
+		return
+	}
+	c, ok := connCalls[r.Method+" "+r.URL.Path]
+	if !ok {
+		apiErr(w, http.StatusNotFound, "No such call.")
+		return
+	}
+	if c.perm != "" {
+		has, err := a.o.extconn.HasGrant(ctx, in.ID, c.perm)
+		if err != nil {
+			slog.Error("connector api: grants", "install", in.ID, "err", err)
+			apiErr(w, http.StatusInternalServerError, "Something went wrong.")
+			return
+		}
+		if !has {
+			a.refusedOnce(ctx, in.ID, src, "needs "+c.perm, connAPILogEvery)
+			apiErr(w, http.StatusForbidden, "not allowed: needs "+c.perm)
+			return
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, connAPIBody)
+	c.fn(a, w, r, in)
+}
+
+func remoteHost(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+// allow takes one call from the install's bucket: 10 a second, a burst of 10.
+func (a *connAPI) allow(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	b := a.buckets[id]
+	if b == nil {
+		b = &bucket{tokens: connAPIRate, at: now}
+		a.buckets[id] = b
+	}
+	b.tokens = min(connAPIRate, b.tokens+now.Sub(b.at).Seconds()*connAPIRate)
+	b.at = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// allowWrite takes n bytes from the install's write allowance: 20 MB a
+// minute, a burst of 20 MB.
+func (a *connAPI) allowWrite(id string, n int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.wbuckets == nil {
+		a.wbuckets = map[string]*bucket{}
+	}
+	now := time.Now()
+	b := a.wbuckets[id]
+	if b == nil {
+		b = &bucket{tokens: connAPIWriteBytes, at: now}
+		a.wbuckets[id] = b
+	}
+	b.tokens = min(connAPIWriteBytes, b.tokens+now.Sub(b.at).Seconds()*connAPIWriteBytes/60)
+	b.at = now
+	if b.tokens < float64(n) {
+		return false
+	}
+	b.tokens -= float64(n)
+	return true
+}
+
+func (a *connAPI) lockedOut(src string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := a.fails[src]
+	return f != nil && time.Now().Before(f.locked)
+}
+
+// fail counts a bad token (or a good one from the wrong node) from src;
+// connAPIFails of them in a minute lock the source out for a minute.
+// src is the node id and the source address together.
+func (a *connAPI) fail(src string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	if len(a.fails) > connAPIMaxSource {
+		for k, f := range a.fails {
+			if now.After(f.locked) && now.Sub(f.since) > connAPIFailSpan {
+				delete(a.fails, k)
+			}
+		}
+	}
+	f := a.fails[src]
+	if f == nil {
+		f = &failures{since: now}
+		a.fails[src] = f
+	}
+	if now.Sub(f.since) > connAPIFailSpan {
+		f.n, f.since = 0, now
+	}
+	if f.n++; f.n >= connAPIFails {
+		f.locked, f.n = now.Add(connAPILockout), 0
+	}
+}
+
+// refused writes a refused call to the security log. The token is never in
+// the detail.
+func (a *connAPI) refused(ctx context.Context, installID, src, why string) {
+	a.audit(ctx, securitylog.ConnectorRefused, installID, src, why)
+}
+
+// refusedOnce is refused, but the same refusal of one install only every
+// span: a connector that loops would flood the log.
+func (a *connAPI) refusedOnce(ctx context.Context, installID, src, why string, span time.Duration) {
+	a.auditOnce(ctx, securitylog.ConnectorRefused, installID, src, why, why, span)
+}
+
+// auditOnce writes a log line unless one of the same action and reason of
+// this install was written within span.
+func (a *connAPI) auditOnce(ctx context.Context, action, installID, src, detail, reason string, span time.Duration) {
+	key := action + "|" + installID + "|" + reason
+	a.mu.Lock()
+	last, seen := a.logged[key]
+	if seen && time.Since(last) < span {
+		a.mu.Unlock()
+		return
+	}
+	if len(a.logged) > connAPIMaxSource {
+		clear(a.logged)
+	}
+	a.logged[key] = time.Now()
+	a.mu.Unlock()
+	a.audit(ctx, action, installID, src, detail)
+}
+
+func (a *connAPI) audit(ctx context.Context, action, installID, src, detail string) {
+	err := securitylog.New(a.o.store.SecurityEvents).Append(context.WithoutCancel(ctx), securitylog.Event{
+		Action: action, ActorID: ConnectorActorID(installID), TargetKind: "connector_install", TargetID: installID, IP: src, Detail: detail,
+	})
+	if err != nil {
+		slog.Error("audit", "action", action, "error", err.Error())
+	}
+}
+
+func apiJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func apiErr(w http.ResponseWriter, status int, msg string) {
+	apiJSON(w, status, map[string]string{"error": msg})
+}
+
+func apiOK(w http.ResponseWriter) { apiJSON(w, http.StatusOK, map[string]bool{"ok": true}) }
+
+// apiFail answers an error of the leaves in plain words; anything it does
+// not know is a 500 that says nothing.
+func apiFail(w http.ResponseWriter, err error) {
+	var big *http.MaxBytesError
+	inv, isInv := errs.IsInvalid(err)
+	tl, isBig := errs.IsTooLarge(err)
+	switch {
+	case isInv:
+		apiErr(w, http.StatusBadRequest, inv.Msg)
+	case isBig:
+		apiErr(w, http.StatusRequestEntityTooLarge, tl.Msg)
+	case errors.As(err, &big):
+		apiErr(w, http.StatusRequestEntityTooLarge, "The request is too big (1 MB at most).")
+	case errors.Is(err, errs.ErrNotFound):
+		apiErr(w, http.StatusNotFound, "Not found.")
+	default:
+		slog.Error("connector api", "err", err)
+		apiErr(w, http.StatusInternalServerError, "Something went wrong.")
+	}
+}
+
+// readJSON reads the body into v; an empty body is an empty object.
+func readJSON(r *http.Request, v any) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return errs.Invalidf("body", "The body is not valid JSON.")
+	}
+	return nil
+}
+
+// ---- the storage box ----
+
+func (a *connAPI) kvGet(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	v, err := a.o.extconn.KVGet(r.Context(), in.ID, r.URL.Query().Get("key"))
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(v)
+}
+
+func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	b, err := io.ReadAll(r.Body)
+	if err == nil && !a.allowWrite(in.ID, len(b)+len(r.URL.Query().Get("key"))) {
+		apiErr(w, http.StatusTooManyRequests, "Too much written. Try again shortly.")
+		return
+	}
+	if err == nil {
+		err = a.o.extconn.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
+	}
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	apiOK(w)
+}
+
+func (a *connAPI) kvDelete(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	if err := a.o.extconn.KVDelete(r.Context(), in.ID, r.URL.Query().Get("key")); err != nil && !errors.Is(err, errs.ErrNotFound) {
+		apiFail(w, err)
+		return
+	}
+	apiOK(w)
+}
+
+func (a *connAPI) kvKeys(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	keys, err := a.o.extconn.KVList(r.Context(), in.ID, r.URL.Query().Get("prefix"))
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	apiJSON(w, http.StatusOK, map[string]any{"keys": append([]string{}, keys...)})
+}
+
+// ---- addresses and nodes ----
+
+// ConnectorAddress is one address as the connector API shows it. Never more
+// than this: no setting, secret, user or key.
+type ConnectorAddress struct {
+	Host        string `json:"host"`
+	Org         string `json:"org"`
+	Stack       string `json:"stack"`
+	Environment string `json:"environment"`
+	Tile        string `json:"tile"`
+	Node        string `json:"node"`         // the node it is served from
+	NodeAddress string `json:"node_address"` // that node's public address, "" when none
+	TileIngress string `json:"tile_ingress"` // the ingress in effect, "direct" when none
+}
+
+func (a *connAPI) addresses(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	out, err := a.o.connectorAddresses(r.Context(), in.OrgID)
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	apiJSON(w, http.StatusOK, map[string]any{"addresses": out})
+}
+
+// connectorAddresses is every address of orgID's tiles (nil = every org's).
+func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([]ConnectorAddress, error) {
+	ds, err := o.domains.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type scope struct{ org, stack, env, tile string }
+	type placed struct{ name, addr string }
+	scopes, nodes := map[string]*scope{}, map[string]placed{}
+	byEnv := map[string][]Domain{}
+	envOf := map[string]string{}
+	var def string
+	for _, d := range ds {
+		if _, ok := scopes[d.TileID]; ok {
+			byEnv[envOf[d.TileID]] = append(byEnv[envOf[d.TileID]], d)
+			continue
+		}
+		t, err := o.store.Tiles.Get(ctx, d.TileID)
+		if err != nil {
+			continue
+		}
+		st, err := o.stacks.Get(ctx, t.StackID)
+		if err != nil {
+			continue
+		}
+		if orgID != nil && st.OrgID != *orgID {
+			scopes[d.TileID] = nil
+			continue
+		}
+		og, oerr := o.store.Orgs.Get(ctx, st.OrgID)
+		en, eerr := o.store.Environments.Get(ctx, t.EnvironmentID)
+		if oerr != nil || eerr != nil {
+			continue
+		}
+		scopes[d.TileID] = &scope{og.Name, st.Name, en.Name, t.Name}
+		envOf[d.TileID] = t.EnvironmentID
+		byEnv[t.EnvironmentID] = append(byEnv[t.EnvironmentID], d)
+	}
+	ingress := map[string]TileIngressView{}
+	for env, list := range byEnv {
+		if v, err := o.TileIngressOf(ctx, env, list); err == nil {
+			for id, iv := range v {
+				ingress[id] = iv
+			}
+		} else {
+			slog.Warn("connector api: ingress", "err", err)
+		}
+	}
+	var out []ConnectorAddress
+	for _, d := range ds {
+		s := scopes[d.TileID]
+		if s == nil {
+			continue
+		}
+		nid, err := o.IngressFor(ctx, d.TileID)
+		if err == nil && nid == "" {
+			if def == "" {
+				def, err = o.DefaultIngress(ctx)
+			}
+			nid = def
+		}
+		if err != nil {
+			return nil, err
+		}
+		p, ok := nodes[nid]
+		if !ok {
+			v4, v6, name, err := o.nodeAddrs(ctx, nid)
+			if err != nil && !errors.Is(err, errs.ErrNotFound) {
+				return nil, err
+			}
+			p = placed{name: name}
+			if v4.IsValid() {
+				p.addr = v4.String()
+			} else if v6.IsValid() {
+				p.addr = v6.String()
+			}
+			nodes[nid] = p
+		}
+		ti := ingress[d.ID].Picked
+		if ti == "" {
+			ti = "direct"
+		}
+		out = append(out, ConnectorAddress{Host: d.Host, Org: s.org, Stack: s.stack, Environment: s.env, Tile: s.tile,
+			Node: p.name, NodeAddress: p.addr, TileIngress: ti})
+	}
+	slices.SortFunc(out, func(x, y ConnectorAddress) int { return strings.Compare(x.Host, y.Host) })
+	return out, nil
+}
+
+// ConnectorNode is one node as the connector API shows it. An org level
+// install sees what an org member sees of the nodes: the placements open to
+// the org, by name; a server level one sees every node.
+type ConnectorNode struct {
+	ID    string   `json:"id,omitempty"`
+	Name  string   `json:"name"`
+	Role  string   `json:"role,omitempty"`
+	State string   `json:"state,omitempty"`
+	Tags  []string `json:"tags"`
+}
+
+func (a *connAPI) nodes(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	ctx := r.Context()
+	out := []ConnectorNode{}
+	if in.OrgID != nil {
+		ps, err := a.o.OfferedPlacements(ctx, *in.OrgID, Needs{})
+		if err != nil {
+			apiFail(w, err)
+			return
+		}
+		for _, p := range ps {
+			tags := []string{}
+			if p.Ingress {
+				tags = append(tags, node.TagIngress)
+			}
+			if p.Egress {
+				tags = append(tags, node.TagEgress)
+			}
+			out = append(out, ConnectorNode{Name: p.Name, Tags: tags})
+		}
+	} else {
+		ns, err := a.o.nodeLeaf().List(ctx)
+		if err != nil {
+			apiFail(w, err)
+			return
+		}
+		for _, n := range ns {
+			out = append(out, ConnectorNode{ID: n.ID, Name: n.Name, Role: n.Role, State: n.Status, Tags: append([]string{}, node.Tags(n)...)})
+		}
+		slices.SortFunc(out, func(x, y ConnectorNode) int { return strings.Compare(x.Name, y.Name) })
+	}
+	apiJSON(w, http.StatusOK, map[string]any{"nodes": out})
+}
+
+// ---- warnings and refresh ----
+
+func warnKey(installID, name string) string { return "alert.xconn." + installID + "." + name }
+
+type warnBody struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+}
+
+func (b warnBody) check(needMessage bool) error {
+	if n := len(b.Name); n == 0 || n > 64 || strings.Trim(b.Name, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+		return errs.Invalidf("name", "A warning name is 1 to 64 lower case letters, digits, dashes or underscores.")
+	}
+	if b.Name == "run" || b.Name == "manifest" { // stackr's own problem keys of an install
+		return errs.Invalidf("name", "That warning name is taken. Use another.")
+	}
+	if needMessage && strings.TrimSpace(b.Message) == "" {
+		return errs.Invalidf("message", "A warning needs a message.")
+	}
+	return nil
+}
+
+func (a *connAPI) warnSet(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	var b warnBody
+	err := readJSON(r, &b)
+	b.Message = connectors.PlainText(b.Message)
+	if err == nil {
+		err = b.check(true)
+	}
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	a.warnMu.Lock()
+	defer a.warnMu.Unlock()
+	ctx, key := r.Context(), warnKey(in.ID, b.Name)
+	if !a.o.hasProblem(ctx, key) && a.openWarnings(ctx, in.ID) >= connAPIWarnings {
+		apiErr(w, http.StatusConflict, "Too many warnings. Clear one first.")
+		return
+	}
+	a.o.openProblem(ctx, key, SevWarning, cmpLabel(in)+": "+b.Message)
+	a.auditOnce(ctx, securitylog.ConnectorWarn, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
+	apiOK(w)
+}
+
+// openWarnings counts the warnings the connector set, not stackr's own
+// (.run and .manifest).
+func (a *connAPI) openWarnings(ctx context.Context, installID string) int {
+	rows, err := a.o.store.Settings.ListPrefix(ctx, problemKey(warnKey(installID, "")))
+	if err != nil {
+		return connAPIWarnings
+	}
+	n := 0
+	for k := range rows {
+		if !strings.HasSuffix(k, ".run") && !strings.HasSuffix(k, ".manifest") {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *connAPI) warnClear(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	var b warnBody
+	err := readJSON(r, &b)
+	if err == nil {
+		err = b.check(false)
+	}
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	a.o.clearProblem(r.Context(), warnKey(in.ID, b.Name))
+	a.auditOnce(r.Context(), securitylog.ConnectorWarnClear, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
+	apiOK(w)
+}
+
+func cmpLabel(in store.ConnectorInstall) string {
+	if in.Label != "" {
+		return in.Label
+	}
+	return in.Name
+}
+
+// refresh asks again, now, every connection of the install's kind. It
+// answers at once; the checks run on.
+func (a *connAPI) refresh(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
+	ctx, o := r.Context(), a.o
+	a.auditOnce(ctx, securitylog.ConnectorRefresh, in.ID, remoteHost(r), "", "", connAPILogEvery)
+	a.mu.Lock()
+	if a.refreshing[in.ID] || time.Since(a.refreshed[in.ID]) < connAPIRefreshGap {
+		a.mu.Unlock()
+		apiOK(w)
+		return
+	}
+	if len(a.refreshed) > connAPIMaxSource {
+		clear(a.refreshed)
+	}
+	a.refreshing[in.ID], a.refreshed[in.ID] = true, time.Now()
+	a.mu.Unlock()
+	done := func() {
+		a.mu.Lock()
+		delete(a.refreshing, in.ID)
+		a.mu.Unlock()
+	}
+	kind := "x-" + in.ID
+	if _, err := o.kind(kind); err != nil { // not registered (yet): nothing to ask
+		done()
+		apiOK(w)
+		return
+	}
+	cs, err := o.store.Connectors.ListAll(ctx)
+	if err != nil {
+		done()
+		apiFail(w, err)
+		return
+	}
+	o.detach(ctx, func(ctx context.Context) {
+		defer done()
+		ctx, cancel := context.WithTimeout(ctx, connAPIRefresh)
+		defer cancel()
+		for _, c := range cs {
+			if c.Kind != kind || ctx.Err() != nil {
+				continue
+			}
+			if c, err := o.conns.Of(ctx, c.OrgID, c.ID); err == nil {
+				o.check(ctx, c)
+			}
+		}
+	})
+	apiOK(w)
+}

@@ -45,6 +45,8 @@ type Step struct {
 type Field struct {
 	c.FieldView
 	Multiline bool
+	Switch    bool     // a labelled checkbox posting true or false; Value "true" = on
+	Choices   []string // a select of these; Value is the picked one
 	Stored    bool
 	Fixed     bool
 }
@@ -142,6 +144,33 @@ templ field(f Field) {
 			</details>
 			@c.FieldError(f.Name, f.Error)
 		</div>
+	} else if f.Switch {
+		<div>
+			<input type="hidden" name={ f.Name } value="false"/>
+			<label class="flex items-center gap-2 text-sm text-rw-text"><input type="checkbox" id={ f.Name } name={ f.Name } value="true" checked?={ f.Value == "true" } class="accent-rw-accent" { c.Invalid(f.Name, f.Error)... }/> <span>{ f.Label }</span></label>
+			if f.Help != "" {
+				<p class="mt-1.5 text-xs text-rw-faint">{ f.Help }</p>
+			}
+			@c.FieldError(f.Name, f.Error)
+		</div>
+	} else if len(f.Choices) > 0 {
+		<div>
+			<label for={ f.Name } class="label">{ f.Label }</label>
+			<select id={ f.Name } name={ f.Name } class="input" required?={ f.Required } { c.Invalid(f.Name, f.Error)... }>
+				if f.Value == "" && f.Required {
+					<option value="" selected disabled>Choose</option>
+				} else if !f.Required {
+					<option value="" selected?={ f.Value == "" }></option>
+				}
+				for _, o := range f.Choices {
+					<option value={ o } selected?={ o == f.Value }>{ o }</option>
+				}
+			</select>
+			if f.Help != "" {
+				<p class="mt-1.5 text-xs text-rw-faint">{ f.Help }</p>
+			}
+			@c.FieldError(f.Name, f.Error)
+		</div>
 	} else if f.Multiline {
 		<div>
 			<label for={ f.Name } class="label">{ f.Label }</label>
@@ -174,7 +203,7 @@ templ Setup(v SetupView) {
 		} else if v.Out != nil {
 			@out(v.Total, *v.Out)
 		} else {
-			<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate>
+			<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="break-words">
 				for k, val := range v.Hidden {
 					<input type="hidden" name={ k } value={ val }/>
 				}

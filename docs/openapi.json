@@ -1269,6 +1269,334 @@
         ],
         "type": "object"
       },
+      "ConnectorChange": {
+        "properties": {
+          "cpu_from": {
+            "type": "number"
+          },
+          "cpu_to": {
+            "type": "number"
+          },
+          "hosts_added": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "hosts_removed": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "limits_changed": {
+            "type": "boolean"
+          },
+          "memory_from_mb": {
+            "type": "integer"
+          },
+          "memory_to_mb": {
+            "type": "integer"
+          },
+          "permissions_added": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "permissions_removed": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "version_from": {
+            "type": "string"
+          },
+          "version_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_from",
+          "version_to",
+          "permissions_added",
+          "permissions_removed",
+          "hosts_added",
+          "hosts_removed",
+          "limits_changed",
+          "memory_from_mb",
+          "memory_to_mb",
+          "cpu_from",
+          "cpu_to"
+        ],
+        "type": "object"
+      },
+      "ConnectorHost": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ConnectorInstallIn": {
+        "properties": {
+          "approved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "digest",
+          "approved"
+        ],
+        "type": "object"
+      },
+      "ConnectorInstallView": {
+        "properties": {
+          "connections": {
+            "type": "integer"
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorJob"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limits_note": {
+            "type": "string"
+          },
+          "manifest_ok": {
+            "type": "boolean"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorProblem"
+            },
+            "type": "array"
+          },
+          "restarts": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "since": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "level",
+          "kind",
+          "name",
+          "label",
+          "hint",
+          "version",
+          "image",
+          "digest",
+          "node_id",
+          "node",
+          "memory_mb",
+          "cpu",
+          "port",
+          "jobs",
+          "permissions",
+          "hosts",
+          "running",
+          "status",
+          "restarts",
+          "problems",
+          "connections",
+          "manifest_ok",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ConnectorJob": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "words"
+        ],
+        "type": "object"
+      },
+      "ConnectorLimitsIn": {
+        "properties": {
+          "cpu": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "memory_mb",
+          "cpu"
+        ],
+        "type": "object"
+      },
+      "ConnectorNodeIn": {
+        "properties": {
+          "node_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "type": "object"
+      },
+      "ConnectorNodeOption": {
+        "properties": {
+          "controller": {
+            "type": "boolean"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "controller",
+          "default"
+        ],
+        "type": "object"
+      },
       "ConnectorPatch": {
         "properties": {
           "name": {
@@ -1277,6 +1605,183 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "ConnectorPermission": {
+        "properties": {
+          "dangerous": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "server_only": {
+            "type": "boolean"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "words",
+          "reason",
+          "dangerous",
+          "server_only"
+        ],
+        "type": "object"
+      },
+      "ConnectorPlan": {
+        "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectorChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "hosts_enforced": {
+            "type": "boolean"
+          },
+          "image": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorJob"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limits_note": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorNodeOption"
+            },
+            "type": "array"
+          },
+          "org_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "sees_provider_logins": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "name",
+          "label",
+          "hint",
+          "version",
+          "jobs",
+          "permissions",
+          "hosts",
+          "hosts_enforced",
+          "image",
+          "digest",
+          "memory_mb",
+          "cpu",
+          "port",
+          "nodes",
+          "sees_provider_logins"
+        ],
+        "type": "object"
+      },
+      "ConnectorPlanIn": {
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image"
+        ],
+        "type": "object"
+      },
+      "ConnectorProblem": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "severity",
+          "message",
+          "since"
         ],
         "type": "object"
       },
@@ -1295,6 +1800,37 @@
         "required": [
           "org_ids",
           "all"
+        ],
+        "type": "object"
+      },
+      "ConnectorUpdateIn": {
+        "properties": {
+          "approved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "digest",
+          "approved"
         ],
         "type": "object"
       },
@@ -12103,6 +12639,437 @@
         "x-verb": "serverplan.approve"
       }
     },
+    "/api/v1/admin/connector-installs": {
+      "get": {
+        "operationId": "admin.xconn-list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorInstallView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "post": {
+        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "operationId": "admin.xconn-install",
+        "parameters": [
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorInstallIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/nodes": {
+      "get": {
+        "operationId": "admin.xconn-nodes",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "install",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorNodeOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/plan": {
+      "post": {
+        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "operationId": "admin.xconn-plan",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}": {
+      "delete": {
+        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "admin.xconn-remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "get": {
+        "operationId": "admin.xconn-show",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/limits": {
+      "put": {
+        "operationId": "admin.xconn-limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLimitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/node": {
+      "put": {
+        "operationId": "admin.xconn-move",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorNodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/update": {
+      "post": {
+        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "operationId": "admin.xconn-update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/update-plan": {
+      "post": {
+        "description": "Stores nothing. The plan lists what changes against the running version.",
+        "operationId": "admin.xconn-update-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
     "/api/v1/admin/connectors": {
       "get": {
         "operationId": "admin.connector-list",
@@ -18184,6 +19151,519 @@
           }
         },
         "x-verb": "orgplan.approve"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs": {
+      "get": {
+        "operationId": "xconn.list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorInstallView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      },
+      "post": {
+        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "operationId": "xconn.install",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorInstallIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/nodes": {
+      "get": {
+        "operationId": "xconn.nodes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "install",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorNodeOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/plan": {
+      "post": {
+        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "operationId": "xconn.plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}": {
+      "delete": {
+        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "xconn.remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      },
+      "get": {
+        "operationId": "xconn.show",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/limits": {
+      "put": {
+        "operationId": "xconn.limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLimitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/node": {
+      "put": {
+        "operationId": "xconn.move",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorNodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/update": {
+      "post": {
+        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "operationId": "xconn.update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/update-plan": {
+      "post": {
+        "description": "Stores nothing. The plan lists what changes against the running version.",
+        "operationId": "xconn.update-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
       }
     },
     "/api/v1/orgs/{org}/connectors": {

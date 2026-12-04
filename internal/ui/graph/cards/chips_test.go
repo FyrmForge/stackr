@@ -18,3 +18,16 @@ func TestChipsViaChipFollowsKind(t *testing.T) {
 		t.Fatalf("got %v", shown)
 	}
 }
+
+// An installed outside connector's card carries the connector chip and words
+// for its states.
+func TestInstallCardWords(t *testing.T) {
+	if KindLabel("xinstall") != "connector" {
+		t.Error("no connector chip")
+	}
+	for st, want := range map[string]string{"starting": "Starting", "stopped": "Stopped", "warning": "Has a warning", "running": "Online"} {
+		if _, got := word(st, ""); got != want {
+			t.Errorf("word(%q) = %q, want %q", st, got, want)
+		}
+	}
+}

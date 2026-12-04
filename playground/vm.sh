@@ -5,6 +5,7 @@
 #   playground/vm.sh create                build the NixOS image in Docker, boot it, run nodes.sh up
 #   playground/vm.sh deploy                push the bundle and upgrade the running cluster to it
 #   playground/vm.sh sync                  push playground/ to the VM and nixos-rebuild switch
+#   playground/vm.sh connector-example     build the example connector images (1.0.0, 1.1.0), put them in the VM's registry
 #   playground/vm.sh nodes [args]          run nodes.sh on the VM (default: up --local /root/out)
 #   playground/vm.sh ssh [cmd]             a shell (or one command) on the VM
 #   playground/vm.sh start | stop          boot it, or shut it down cleanly
@@ -13,7 +14,7 @@
 #   playground/vm.sh delete --yes          remove the VM and its disk
 #   playground/vm.sh hold WHO [why] | release   keep the VM for a whole run; others get exit 75
 #
-# Commands that change the VM (create deploy sync start stop delete, nodes up|upgrade|reset|trust|disk|dns)
+# Commands that change the VM (create deploy sync start stop delete connector-example, nodes up|upgrade|reset|trust|disk|dns)
 # take a lock; a second one exits 75 and prints the holder. bundle, ssh, status and the read-only nodes stay free.
 # Env: PLAYGROUND_OUT (bundle dir, default <checkout>-playground-out next to the checkout),
 # PLAYGROUND_ENV (.env holding UNIVERSAL_STACKR_PASSWORD, default the repo's .env, else the main checkout's),
@@ -98,6 +99,24 @@ bundle() {
 	echo "bundle $ver in $OUT"
 }
 
+# The example connector twice. 1.0.0 asks for two permissions (warnings.write cut from the example's
+# manifest); 1.1.0 is the whole manifest with a higher version, so an update asks for one more.
+connector_example() {
+	local dir=internal/service/internal/connectors/example reg=203.0.113.1:5002 m1 m2
+	m1="$(sed '/- name: warnings.write/,+1d' "$ROOT/$dir/manifest.yml")"
+	m2="$(sed 's/^version: 1.0.0$/version: 1.1.0/' "$ROOT/$dir/manifest.yml")"
+	grep -q warnings.write <<<"$m1" && { echo "manifest.yml changed: fix connector_example in $0" >&2; exit 1; }
+	grep -q '^version: 1.1.0$' <<<"$m2" || { echo "manifest.yml changed: fix connector_example in $0" >&2; exit 1; }
+	docker build -q -f "$ROOT/$dir/Dockerfile" --build-arg "MANIFEST=$m1" -t "$reg/example-connector:1.0.0" "$ROOT"
+	docker build -q -f "$ROOT/$dir/Dockerfile" --build-arg "MANIFEST=$m2" -t "$reg/example-connector:1.1.0" "$ROOT"
+	mkdir -p "$OUT"
+	docker save "$reg/example-connector:1.0.0" "$reg/example-connector:1.1.0" -o "$OUT/connector-example.tar"
+	docker rmi "$reg/example-connector:1.0.0" "$reg/example-connector:1.1.0" >/dev/null
+	wait_ssh
+	vssh 'cat >/root/connector-example.tar' <"$OUT/connector-example.tar"
+	nodes connector-example
+}
+
 push_bundle() {
 	[[ -f $OUT/images.tar && -f $OUT/stackr-install-linux-amd64 ]] || { echo "bundle missing in $OUT; run: $0 bundle" >&2; exit 1; }
 	tar -C "$OUT" -c . | vssh 'rm -rf /root/out && mkdir -p /root/out && tar -x -C /root/out'
@@ -124,7 +143,7 @@ nodes() {
 }
 
 case "${1:-}" in
-create | deploy | sync | start | stop | delete) lock "$@" ;;
+create | deploy | sync | start | stop | delete | connector-example) lock "$@" ;;
 esac
 case "${1:-}" in
 create)
@@ -156,6 +175,7 @@ create)
 	echo "VM $NAME at $(ip); run: $0 nodes hosts"
 	;;
 bundle) bundle ;;
+connector-example) connector_example ;;
 deploy) wait_ssh; push_bundle; nodes upgrade --local /root/out ;;
 ssh) shift; vssh "$@" ;;
 sync)

@@ -1,4 +1,4 @@
-const CONTROL = "input:not([type=hidden]), select, textarea";
+const CONTROL = "input:not([type=hidden]):not([type=radio]), input[type=radio]:checked, select, textarea";
 class SettingsRead extends HTMLElement {
     was = new WeakMap();
     old(val) {
@@ -7,7 +7,13 @@ class SettingsRead extends HTMLElement {
     control(row) {
         return row.querySelector("[data-editor]")?.querySelector(CONTROL) ?? null;
     }
+    group(c) {
+        const radio = c instanceof HTMLInputElement && c.type === "radio";
+        return radio ? Array.from(c.closest("[data-editor]").querySelectorAll("input[type=radio]")) : [];
+    }
     stored(c) {
+        if (this.group(c).length)
+            return this.group(c).find((r) => r.defaultChecked)?.value ?? "";
         if (c instanceof HTMLSelectElement) {
             const s = c.dataset.stored;
             if (s !== undefined)
@@ -21,14 +27,19 @@ class SettingsRead extends HTMLElement {
         return c.value !== this.stored(c);
     }
     reset(c) {
+        const g = this.group(c);
+        if (g.length)
+            return g.forEach((r) => (r.checked = r.defaultChecked));
         c.value = this.stored(c);
     }
     said(c) {
+        if (this.group(c).length)
+            return c.dataset.label ?? c.value;
         if (c instanceof HTMLSelectElement)
             return c.selectedOptions[0]?.textContent?.trim() ?? "";
         if (c instanceof HTMLInputElement && c.type === "password")
             return c.value === "" ? "" : "a new value";
-        return c.value === "" ? c.placeholder || "inherit" : c.value;
+        return c.value === "" ? c.placeholder || "inherit" : c.value + (c.dataset.unit ?? "");
     }
     show(row, editing) {
         row.querySelector("[data-read]").hidden = editing;
@@ -54,11 +65,11 @@ class SettingsRead extends HTMLElement {
         }
         val.replaceChildren();
         const dot = document.createElement("span");
-        dot.className = "mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-rw-accent align-middle";
+        dot.className = "mr-2 inline-block h-1.5 w-1.5 rounded-full bg-rw-accent align-middle";
         const now = document.createElement("span");
         now.textContent = this.said(c);
         const was = document.createElement("span");
-        was.className = "ml-1.5 text-xs text-rw-faint line-through";
+        was.className = "ml-2 text-xs text-rw-faint line-through";
         was.append(...this.old(val));
         val.append(dot, now, was);
     }

@@ -23,6 +23,7 @@ type ConfirmView struct {
 	Open    bool            // asked on arrival, no opener (the promote question)
 	Primary bool            // the yes is not destructive: primary, not danger
 	Body    templ.Component // more than Warning (a plan), under it
+	Busy    string          // said beside the opener while the answer comes; "" = nothing
 }
 
 // Confirm wraps <confirm-dialog>. The element fires "confirmed" (bubbling)
@@ -60,6 +61,9 @@ templ CopyWord(word string) {
 // own fields and sets hx-vals="unset".
 templ confirm(v ConfirmView, swap string) {
 	<div
+		if v.Busy != "" {
+			class="group"
+		}
 		if v.Action != "" {
 			hx-post={ v.Action }
 			hx-trigger="confirmed"
@@ -122,5 +126,11 @@ templ confirm(v ConfirmView, swap string) {
 				</div>
 			</dialog>
 		</confirm-dialog>
+		if v.Busy != "" {
+			<p class="hidden items-center gap-2 text-sm text-rw-muted group-[.htmx-request]:flex" role="status">
+				<span class="inline-block size-3.5 rounded-full border-2 border-rw-muted border-t-transparent animate-spin shrink-0" aria-hidden="true"></span>
+				<span>{ v.Busy }</span>
+			</p>
+		}
 	</div>
 }

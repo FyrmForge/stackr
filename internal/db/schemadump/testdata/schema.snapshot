@@ -128,6 +128,43 @@ table cluster_ca
   col rollover_finished_at DATETIME notnull=0 default=- pk=0
   col break_glass_at DATETIME notnull=0 default=- pk=0
   sql CREATE TABLE cluster_ca ( id INTEGER PRIMARY KEY CHECK (id = 1), current_fp TEXT NOT NULL, previous_fp TEXT NOT NULL DEFAULT '', rollover_started_at DATETIME, rollover_finished_at DATETIME, break_glass_at DATETIME )
+table connector_grants
+  col install_id TEXT notnull=1 default=- pk=1
+  col permission TEXT notnull=1 default=- pk=2
+  col reason TEXT notnull=1 default=- pk=0
+  fk install_id -> connector_installs(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (install_id,permission)
+  sql CREATE TABLE connector_grants ( install_id TEXT NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE, permission TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY (install_id, permission) )
+table connector_installs
+  col id TEXT notnull=0 default=- pk=1
+  col org_id TEXT notnull=0 default=- pk=0
+  col name TEXT notnull=1 default=- pk=0
+  col label TEXT notnull=1 default=- pk=0
+  col image TEXT notnull=1 default=- pk=0
+  col digest TEXT notnull=1 default=- pk=0
+  col source TEXT notnull=1 default='' pk=0
+  col manifest TEXT notnull=1 default=- pk=0
+  col node_id TEXT notnull=1 default=- pk=0
+  col port INTEGER notnull=1 default=- pk=0
+  col memory_mb INTEGER notnull=1 default=- pk=0
+  col cpu_limit REAL notnull=1 default=- pk=0
+  col subnet TEXT notnull=1 default='' pk=0
+  col token TEXT notnull=1 default=- pk=0
+  col token_hash TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (token_hash)
+  index connector_installs_node unique=0 origin=c partial=0 (node_id)
+  sql CREATE TABLE connector_installs ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, name TEXT NOT NULL, label TEXT NOT NULL, image TEXT NOT NULL, digest TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', manifest TEXT NOT NULL, node_id TEXT NOT NULL, port INTEGER NOT NULL, memory_mb INTEGER NOT NULL, cpu_limit REAL NOT NULL, subnet TEXT NOT NULL DEFAULT '', token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at DATETIME NOT NULL )
+table connector_kv
+  col install_id TEXT notnull=1 default=- pk=1
+  col key TEXT notnull=1 default=- pk=2
+  col value BLOB notnull=1 default=- pk=0
+  col size INTEGER notnull=1 default=- pk=0
+  fk install_id -> connector_installs(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (install_id,key)
+  sql CREATE TABLE connector_kv ( install_id TEXT NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE, key TEXT NOT NULL, value BLOB NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (install_id, key) )
 table connector_shares
   col connector_id TEXT notnull=1 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=2
