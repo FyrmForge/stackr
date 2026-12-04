@@ -85,6 +85,9 @@ type Reservation struct {
 	Host                string `yaml:"host"`
 	ACMEEmail           string `yaml:"acme_email"`
 	IncludeEnvOnDefault bool   `yaml:"include_env_on_default"`
+	// TileIngress sets the default of the managed domain tied to the
+	// resource. A stack's own resource is never one, so the plan refuses it.
+	TileIngress string `yaml:"tile_ingress"`
 }
 
 // VolumeConf is one entry of volumes:. A volume is its own thing, scoped to
@@ -507,6 +510,9 @@ type DomainConf struct {
 	// records: the plan refuses a host no managed domain covers.
 	Records []RecordConf `yaml:"records"`
 	DNS     string       `yaml:"dns"`
+	// TileIngress is direct or a name the host's managed domain offers; ""
+	// takes the domain's default.
+	TileIngress string `yaml:"tile_ingress"`
 }
 
 // RecordConf is one custom DNS record: TXT, MX ("10 mx.example.net"),

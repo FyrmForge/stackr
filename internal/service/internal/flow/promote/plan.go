@@ -741,6 +741,10 @@ func (f *Flow) planResources(ctx context.Context, p *Plan, w *work, r *Resolved)
 			p.block("domains: %s: %v", x.Host, err)
 			continue
 		}
+		if x.TileIngress != "" {
+			p.block("domains: %s is not managed by a DNS connector.", row.Host)
+			continue
+		}
 		i := slices.IndexFunc(all, func(h store.DomainResource) bool { return h.Host == row.Host })
 		if i < 0 {
 			if f.RouteHeld != nil {
@@ -892,6 +896,17 @@ func (f *Flow) planDomains(
 			}
 		}
 		row, ok := findDomain(have, key)
+		if sp.TileIngress != "" && f.CheckTileIngress != nil {
+			err := f.CheckTileIngress(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
 			return err
@@ -2164,12 +2179,13 @@ func toRow(name string, tc TileConf, st store.Stack, e store.Environment) store.
 
 func specOf(dc DomainConf, host string, port int) domain.Spec {
 	sp := domain.Spec{
-		Host:       host,
-		Path:       dc.Path,
-		Port:       or(dc.Port, port),
-		HTTPS:      dc.HTTPS,
-		ForceHTTPS: dc.ForceHTTPS,
-		RedirectTo: dc.RedirectTo,
+		Host:        host,
+		Path:        dc.Path,
+		Port:        or(dc.Port, port),
+		HTTPS:       dc.HTTPS,
+		ForceHTTPS:  dc.ForceHTTPS,
+		RedirectTo:  dc.RedirectTo,
+		TileIngress: strings.ToLower(strings.TrimSpace(dc.TileIngress)),
 	}
 	if x := dc.Proxy; x != nil {
 		sp.Extras = domain.Extras{
@@ -2204,6 +2220,7 @@ func sigOf(s domain.Spec) string {
 		domain.On(s.ForceHTTPS),
 		strings.ToLower(s.RedirectTo),
 		string(x),
+		s.TileIngress,
 		s.Auto,
 		deref(s.ResourceID),
 		sigRecords(s.Records),
@@ -2212,7 +2229,7 @@ func sigOf(s domain.Spec) string {
 }
 
 func sigRow(d store.Domain) string {
-	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
+	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.TileIngress, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
 }
 
 // sigRecords is records in one comparable form: ids aside, order aside.

@@ -48,6 +48,9 @@ type Live struct {
 	TLSOff bool // STACKR_TLS=off: pass-through routes need TLS
 
 	Managed []string // managed DNS domains: wildcards under them get certificates
+	// Ingress is the managed DNS domain tied to each domain resource, by
+	// resource host. A resource with no entry is not managed.
+	Ingress map[string]IngressLive
 
 	// PGRecipes is every recipe the server knows: the built-ins (Enabled
 	// unless a switch-off row says otherwise) and the admin-added ones.
@@ -60,6 +63,13 @@ type Live struct {
 	Placements []PlacementLive
 	Moves      map[string][]planfile.Check // "placement->node": checks for each repoint the file asks for
 	MoveEnvs   map[string][]string         // "placement->node": env paths it moves
+}
+
+// IngressLive is the tile ingress default of a managed DNS domain. Have is ""
+// for direct. Check refuses a name the domain's connection does not offer.
+type IngressLive struct {
+	Have  string
+	Check func(name string) error
 }
 
 // RecipeLive is one Postgres recipe. Conf is its definition (Share and Enabled
@@ -851,9 +861,14 @@ func (d *differ) domains() {
 				d.block("domains: %s is an external route", want.Host)
 				continue
 			}
+			if fd.TileIngress != "" {
+				d.block("domains: %s is not managed by a DNS connector.", want.Host)
+				continue
+			}
 			d.add(Change{Kind: "domain", New: want.Host})
 			continue
 		}
+		d.tileIngress(row.Host, fd.TileIngress)
 		if row.IncludeEnvOnDefault != want.IncludeEnvOnDefault {
 			d.add(Change{
 				Kind:  "domain-update",
@@ -884,6 +899,45 @@ func (d *differ) domains() {
 		}
 		d.remove(Change{Kind: "domain-delete", Tile: host, Key: "domain:" + host})
 	}
+}
+
+// tileIngress compares a domains: entry's tile_ingress with the default of
+// the managed DNS domain tied to the resource at host. Absent is direct.
+func (d *differ) tileIngress(host, want string) {
+	want = normIngress(want)
+	live, ok := d.live.Ingress[host]
+	if !ok {
+		if want != "" {
+			d.block("domains: %s is not managed by a DNS connector.", host)
+		}
+		return
+	}
+	if want == live.Have {
+		return
+	}
+	if want != "" && live.Check != nil {
+		if err := live.Check(want); err != nil {
+			d.block("domains: %s: %v", host, err)
+			return
+		}
+	}
+	d.add(Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)})
+}
+
+// normIngress folds a file's name to the stored form: direct is "".
+func normIngress(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "direct" {
+		return ""
+	}
+	return s
+}
+
+func orDirect(s string) string {
+	if s == "" {
+		return "direct"
+	}
+	return s
 }
 
 // renameTarget blocks a host a rename or a root_domain move cannot take, the
