@@ -23,7 +23,8 @@ class SaveBar extends HTMLElement {
     }
     label(c) {
         const field = c.closest("[data-field]");
-        const el = c.labels?.[0] ?? field?.querySelector("legend, .label");
+        const group = c instanceof HTMLInputElement && c.type === "radio" ? field?.querySelector("legend") : null;
+        const el = group ?? c.labels?.[0] ?? field?.querySelector("legend, .label");
         if (!el)
             return c.getAttribute("aria-label") ?? c.name;
         const copy = el.cloneNode(true);

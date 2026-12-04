@@ -67,6 +67,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(d+"/domains/:domain/recheck", h.RecheckCert, require("domain.write"))
 	g.POST(d+"/domains/:domain/raw", h.SetRawCaddy, require("proxy.admin"))
 	g.POST(d+"/domains/:domain/access", h.SetDomainAccess, require("domain.write"))
+	g.POST(d+"/domains/:domain/tile-ingress", h.SetDomainTileIngress, require("domain.write"))
 	g.POST(d+"/domains/:domain/records", h.AddRecord, require("domain.write"))
 	g.POST(d+"/domains/:domain/records/remove", h.RemoveRecord, require("domain.write"))
 	g.POST(d+"/ports/access", h.SetPortAccess, write)
@@ -111,7 +112,11 @@ type typed struct {
 	kept    map[string]string // a refused add's form, drawn again
 	access  *accessStage      // a domain's open "Who can reach it" editor
 	ports   *accessStage      // the open "Allowed sources" editor
+	ingress *ingressStage     // a domain's open "Tile ingress" editor
 }
+
+// ingressStage is a refused "Tile ingress" save: the editor stays open with why.
+type ingressStage struct{ id, err string }
 
 // accessStage is what the editor of one domain holds: the form as it stands
 // (an address added or removed, or a refused save), drawn over the stored row.
@@ -227,6 +232,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 			if sv.Domains != nil {
 				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept = ty.replace, ty.noIP, ty.kept
 				ty.access.draw(sv.Domains.Rows)
+				ty.ingress.draw(sv.Domains.Rows)
 			}
 		}
 		body = ui.Settings(v, sv)
@@ -389,7 +395,17 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 		}
 		gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
 		access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
+		ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
+		if err != nil {
+			return sv, err
+		}
 		for i := range rows {
+			if ti, ok := ingress[rows[i].ID]; ok && rows[i].Raw == "" {
+				rows[i].Ingress = ingressView(ti)
+				if len(ti.Choices) > 0 && can(c, "domain.write") && can(c, "tile.write") {
+					rows[i].Ingress.Edit = base(c) + "/domains/" + rows[i].ID + "/tile-ingress?open=network"
+				}
+			}
 			rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
 			if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
 				rows[i].Access = accessView(a)
@@ -767,6 +783,28 @@ func (h *handler) SetDomainAccess(c *echo.Context) error {
 	if msg, ok := render.Refused(err); err != nil && ok {
 		st.err = msg
 		return h.stageAccess(c, st)
+	}
+	return h.after(c, "settings", "Saved.", err)
+}
+
+// POST …/domains/:domain/tile-ingress: save "Tile ingress". A refusal draws
+// the editor again, open, with the reason.
+func (h *handler) SetDomainTileIngress(c *echo.Context) error {
+	ctx := c.Request().Context()
+	ds, err := h.orch.Domains(ctx, tileOf(c).ID)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"))
+	if msg, ok := render.Refused(err); err != nil && ok {
+		v, hd, err := h.view(c, "settings")
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg}})
 	}
 	return h.after(c, "settings", "Saved.", err)
 }

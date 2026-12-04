@@ -1470,6 +1470,9 @@ templ domainRowsList(v View, d DomainsView) {
 					if r.Access != nil {
 						<div class="mt-1">@domainAccess(v, r.ID, *r.Access)</div>
 					}
+					if r.Ingress != nil {
+						<div class="mt-1">@tileIngress(v, r.ID, *r.Ingress)</div>
+					}
 					if r.Records != nil {
 						<details class="mt-1" open?={ len(r.Records.Rows) > 0 }>
 							<summary class="text-xs text-rw-faint hover:text-rw-text cursor-pointer select-none">DNS records</summary>
@@ -1578,6 +1581,54 @@ templ accessRead(a DomainAccessView, pen bool) {
 		<span class="flex items-center justify-end">
 			if pen {
 				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Who can reach it">
+					@c.PenIcon()
+				</span>
+			}
+		</span>
+	</div>
+}
+
+// tileIngress is "Tile ingress": the value as text with a pencil; the
+// editor opens in place and saves through the save bar.
+templ tileIngress(v View, id string, t TileIngressView) {
+	if t.Edit == "" {
+		@ingressRead(t, false)
+	} else {
+		<details class="group/acc" open?={ t.Open } data-find-key={ "ingress-" + id }>
+			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+				@ingressRead(t, true)
+			</summary>
+			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML" class="py-1">
+				<fieldset data-field class="space-y-1">
+					<legend class="settings-label">Tile ingress</legend>
+					<div class="space-y-2 mt-2">
+						for _, ch := range t.Choices {
+							<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } class="accent-rw-accent"/> { ch.Label }</label>
+							if ch.Hint != "" {
+								<p class="settings-help pl-6">{ ch.Hint }</p>
+							}
+						}
+					</div>
+					@c.FieldError("ingress-"+id, t.Error)
+				</fieldset>
+				<button type="button" class="btn btn-ghost btn-sm mt-1" hx-get={ v.Base + "?tab=settings&open=network" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
+			</form>
+		</details>
+	}
+}
+
+templ ingressRead(t TileIngressView, pen bool) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">Tile ingress</span>
+		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
+			<span>{ t.Label }</span>
+			if t.Why != "" {
+				<p class="mt-0.5 text-xs text-rw-faint">{ t.Why }</p>
+			}
+		</div>
+		<span class="flex items-center justify-end">
+			if pen {
+				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Tile ingress">
 					@c.PenIcon()
 				</span>
 			}
