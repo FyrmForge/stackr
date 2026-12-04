@@ -34,7 +34,7 @@ func New(addr string, tc *tls.Config) *Client {
 	tc = tc.Clone()
 	tc.NextProtos = []string{"http/1.1"}
 	return &Client{addr: addr, hc: &http.Client{
-		Timeout:   60 * time.Second,
+		Timeout: 60 * time.Second,
 		// A dial timeout and keepalive probes; no response-header timeout, it
 		// would cut docker.Wait and the log streams.
 		Transport: &http.Transport{
