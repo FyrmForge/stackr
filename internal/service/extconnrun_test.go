@@ -755,7 +755,7 @@ func TestConnectorEnsureIsPerInstall(t *testing.T) {
 	if err := w.orch.EnsureConnector(ctx, a.ID); err == nil || time.Since(start) > time.Second {
 		t.Fatalf("a wait on a busy install: %v after %s", err, time.Since(start))
 	}
-	<-slow
+	must(t, <-slow)
 }
 
 // A container that only inherited the connector labels from its image (a
