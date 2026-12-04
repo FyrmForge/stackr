@@ -923,7 +923,7 @@ func (d *differ) tileIngress(host, want string) {
 	}
 	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
 	if want == "" && live.Have != "" {
-		c.Note = "the node's address becomes public"
+		c.Impact = "the node's address becomes public"
 	}
 	d.add(c)
 }

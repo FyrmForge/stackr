@@ -154,3 +154,26 @@ func TestFileDomainOnOtherOrgHostBlocked(t *testing.T) {
 		t.Errorf("blockers = %v, asked %v", p.Blockers, asked)
 	}
 }
+
+// A file that drops a proxied address's tile_ingress carries an impact, so a
+// clean-only promote skips it for review.
+func TestFileDroppingTileIngressIsRisky(t *testing.T) {
+	w := setup(t)
+	w.f.CheckTileIngress = func(context.Context, string, string, string) error { return nil }
+	w.files["c1"] = autoFile("host: shop.acme.dev\n          tile_ingress: proxy", "")
+	_, err := w.f.Apply(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard, nil)
+	must(t, err)
+	w.running(w.tileIn(t, w.dev, "api"))
+	w.files["c2"] = autoFile("host: shop.acme.dev", "")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c2").ID, io.Discard)
+	must(t, err)
+	var got string
+	for _, c := range p.Changes {
+		if c.Kind == "domain" {
+			got = c.Impact
+		}
+	}
+	if got != "the node's address becomes public" {
+		t.Errorf("impact = %q", got)
+	}
+}

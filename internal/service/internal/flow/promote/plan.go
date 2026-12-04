@@ -985,13 +985,17 @@ func (f *Flow) planDomains(
 			if what == "" {
 				what = "settings change"
 			}
-			p.add(Change{
+			c := Change{
 				Kind:    "domain",
 				Tile:    name,
 				New:     key,
 				Note:    strings.TrimSuffix(what+"; "+notes, "; "),
 				Details: det,
-			})
+			}
+			if goesPublic(row, sp) {
+				c.Impact = publicImpact
+			}
+			p.add(c)
 			dw.update[row.ID] = sp
 		}
 	}

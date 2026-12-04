@@ -103,3 +103,12 @@ func TestExportDomainTileIngressRoundTrip(t *testing.T) {
 		t.Errorf("an unset default is written:\n%s", out)
 	}
 }
+
+// A file that leaves the key out on a proxied domain makes the node's address
+// public: that needs a confirm, so an automatic apply never takes it.
+func TestDiffDroppingTileIngressNeedsConfirm(t *testing.T) {
+	p := diff(t, "domains:\n  - host: example.com\n", ingressLive("proxy"))
+	if !p.Risky() || p.AutoOK() {
+		t.Errorf("risky = %v, auto = %v, changes = %+v", p.Risky(), p.AutoOK(), p.Changes)
+	}
+}

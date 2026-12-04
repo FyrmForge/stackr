@@ -69,3 +69,17 @@ func TestExportDomainTileIngressRoundTrip(t *testing.T) {
 		t.Errorf("export diffs against itself: %+v\n%s", p, out)
 	}
 }
+
+// A file that leaves the key out on a proxied domain makes the node's address
+// public: that needs a confirm, so an automatic apply never takes it.
+func TestDiffDroppingTileIngressNeedsConfirm(t *testing.T) {
+	f, err := orgconfig.Parse([]byte(v1 + "domains:\n  - host: acme.example.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := live()
+	l.Ingress = map[string]orgconfig.IngressLive{"acme.example.com": {Have: "proxy"}}
+	if p := orgconfig.Diff(f, l); !p.Risky() || p.AutoOK() {
+		t.Errorf("risky = %v, auto = %v, changes = %+v", p.Risky(), p.AutoOK(), p.Changes)
+	}
+}
