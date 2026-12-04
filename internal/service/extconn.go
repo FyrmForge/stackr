@@ -733,6 +733,28 @@ func (o *Orchestrator) clearInstallProblems(ctx context.Context, id string) {
 	}
 }
 
+// connectorActorPrefix starts the actor id of a security log row a connector
+// wrote by calling the connector API: the install's id after it ("" when the
+// token matched no install).
+const connectorActorPrefix = "connector:"
+
+// ConnectorActorID is the actor id of the install in the security log.
+func ConnectorActorID(installID string) string { return connectorActorPrefix + installID }
+
+// IsConnectorActor says an actor id is a connector's, not a user's.
+func IsConnectorActor(actorID string) bool { return strings.HasPrefix(actorID, connectorActorPrefix) }
+
+// ConnectorActors names the installs that can appear as actors in the
+// security log, by actor id.
+func (o *Orchestrator) ConnectorActors(ctx context.Context) (map[string]string, error) {
+	rows, err := o.extconn.ListAll(ctx)
+	out := make(map[string]string, len(rows))
+	for _, in := range rows {
+		out[ConnectorActorID(in.ID)] = in.Label
+	}
+	return out, err
+}
+
 func (o *Orchestrator) auditInstall(ctx context.Context, by *Principal, action string, in store.ConnectorInstall, detail string) {
 	ev := securitylog.Event{Action: action, TargetKind: "connector_install", TargetID: in.ID, Detail: oneLine(detail)}
 	if by != nil {

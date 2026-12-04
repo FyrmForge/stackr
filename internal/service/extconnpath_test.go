@@ -173,9 +173,9 @@ func TestMeshConnectorAPI(t *testing.T) {
 	var wrongNode, wrongNet int
 	for _, e := range r.refusals(t) {
 		switch {
-		case e.Detail == "wrong_node" && e.TargetID == pathInstall && e.IP == "10.208.9.10":
+		case e.Detail == "wrong node" && e.TargetID == pathInstall && e.IP == "10.208.9.10":
 			wrongNode++
-		case e.Detail == "wrong_network" && e.TargetID == pathInstall && e.IP == "10.208.9.18":
+		case e.Detail == "wrong network" && e.TargetID == pathInstall && e.IP == "10.208.9.18":
 			wrongNet++
 		}
 		if strings.Contains(e.Detail+e.TargetID+e.IP, r.token) {
@@ -257,7 +257,7 @@ func TestConnectorAPIEndToEnd(t *testing.T) {
 	if code, _ := call(t, fromSource("127.6.0.9"), addr2, r.token, "GET", "/v1/storage?key=k1", ""); code != http.StatusUnauthorized {
 		t.Errorf("a stolen token on another network: %d, want 401", code)
 	}
-	if !bytes.Contains([]byte(r.refusalDetails(t)), []byte("wrong_network")) {
+	if !bytes.Contains([]byte(r.refusalDetails(t)), []byte("wrong network")) {
 		t.Errorf("no wrong_network line in the security log")
 	}
 }

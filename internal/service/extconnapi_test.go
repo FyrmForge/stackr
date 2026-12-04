@@ -151,7 +151,7 @@ func TestConnectorAPIWhoIsCalling(t *testing.T) {
 		if strings.Contains(e.Detail+e.TargetID+e.IP, in.Token) {
 			t.Fatal("the token is in the security log")
 		}
-		if e.Detail == "wrong_node" && e.TargetID == "ext1" {
+		if e.Detail == "wrong node" && e.TargetID == "ext1" {
 			wrong++
 		}
 	}
@@ -178,15 +178,18 @@ func TestConnectorAPIWrongNetwork(t *testing.T) {
 	}
 	var wrong int
 	for _, e := range r.refusals(t) {
-		if e.Detail == "wrong_network" && e.TargetID == "ext1" {
+		if e.Detail == "wrong network" && e.TargetID == "ext1" {
 			wrong++
+			if e.ActorID != service.ConnectorActorID("ext1") {
+				t.Errorf("the refusal's actor is %q, want the connector", e.ActorID)
+			}
 		}
 		if strings.Contains(e.Detail+e.TargetID+e.IP, in.Token) {
 			t.Fatal("the token is in the security log")
 		}
 	}
 	if wrong != 1 {
-		t.Errorf("wrong_network events = %d, want 1", wrong)
+		t.Errorf("wrong network events = %d, want 1", wrong)
 	}
 	if w := r.doNet(in, "GET", "/v1/storage/keys", nil, r.nodeID, "ext1"); w.Code != 200 {
 		t.Errorf("its own network: %d", w.Code)
@@ -497,7 +500,7 @@ func TestConnectorAPIRateLimit(t *testing.T) {
 	}
 	var logged int
 	for _, e := range r.refusals(t) {
-		if e.Detail == "rate_limit" {
+		if e.Detail == "rate limit" {
 			logged++
 		}
 	}

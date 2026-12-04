@@ -650,6 +650,19 @@ func TestAdminAudit(t *testing.T) {
 	}
 }
 
+// A connector's refused call names the connector, not "system", and reads
+// as refused.
+func TestAdminAuditConnector(t *testing.T) {
+	events := `[` +
+		`{"at":"2026-10-12T14:02:11Z","action":"connector.refused","actor_id":"connector:i1","target_kind":"connector_install","target_id":"i1","ip":"10.208.3.2","detail":"needs warnings.write"},` +
+		`{"at":"2026-10-12T14:01:11Z","action":"connector.refused","actor_id":"connector:","target_kind":"connector_install","target_id":"","ip":"10.208.3.2","detail":"bad token"}]`
+	fake(t, map[string]string{"/admin/security-log": events, "/admin/connector-installs": `[{"id":"i1","label":"Example DNS"}]`})
+	code, out, errw := cli(t, "admin", "audit")
+	if code != 0 || !strings.Contains(out, "Example DNS\tconnector.refused\ti1\trefused") || !strings.Contains(out, "an unknown connector\tconnector.refused") {
+		t.Fatalf("audit = %d %q %q", code, out, errw)
+	}
+}
+
 // The docker password is a short-lived registry token the panel mints, never
 // the CLI's API key.
 func TestRegistryLogin(t *testing.T) {

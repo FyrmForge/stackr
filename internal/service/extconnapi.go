@@ -141,7 +141,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	nodeID, ok := connectorNodeFrom(ctx)
 	if !ok {
 		slog.Error("connector api: a call came in on a path that names no node")
-		a.refused(ctx, "", src, "no_node")
+		a.refused(ctx, "", src, "no node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
@@ -155,7 +155,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	netID, ok := connectorNetworkFrom(ctx)
 	if !ok {
 		slog.Error("connector api: a call came in on a path that names no network")
-		a.refused(ctx, "", src, "no_network")
+		a.refused(ctx, "", src, "no network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
@@ -164,7 +164,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
 		a.fail(lock)
-		a.refused(ctx, "", src, "bad_token")
+		a.refused(ctx, "", src, "bad token")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	case err != nil:
@@ -174,18 +174,18 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.NodeID != nodeID {
 		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong_node")
+		a.refused(ctx, in.ID, src, "wrong node")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
 	if in.ID != netID {
 		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong_network")
+		a.refused(ctx, in.ID, src, "wrong network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
 	if !a.allow(in.ID) {
-		a.refusedOnce(ctx, in.ID, src, "rate_limit", connAPILogEvery)
+		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
 		w.Header().Set("Retry-After", "1")
 		apiErr(w, http.StatusTooManyRequests, "Too many calls. Try again shortly.")
 		return
@@ -203,7 +203,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !has {
-			a.refusedOnce(ctx, in.ID, src, "permission: "+c.perm, connAPILogEvery)
+			a.refusedOnce(ctx, in.ID, src, "needs "+c.perm, connAPILogEvery)
 			apiErr(w, http.StatusForbidden, "not allowed: needs "+c.perm)
 			return
 		}
@@ -328,7 +328,7 @@ func (a *connAPI) auditOnce(ctx context.Context, action, installID, src, detail,
 
 func (a *connAPI) audit(ctx context.Context, action, installID, src, detail string) {
 	err := securitylog.New(a.o.store.SecurityEvents).Append(context.WithoutCancel(ctx), securitylog.Event{
-		Action: action, TargetKind: "connector_install", TargetID: installID, IP: src, Detail: detail,
+		Action: action, ActorID: ConnectorActorID(installID), TargetKind: "connector_install", TargetID: installID, IP: src, Detail: detail,
 	})
 	if err != nil {
 		slog.Error("audit", "action", action, "error", err.Error())

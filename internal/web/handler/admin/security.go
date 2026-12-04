@@ -126,6 +126,10 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 			keys[k.ID] = k.Name
 		}
 	}
+	actors, err := h.orch.ConnectorActors(ctx)
+	if err != nil {
+		return nil, err
+	}
 	label := map[string]string{}
 	for _, a := range securityActions {
 		label[a.Key] = a.Label
@@ -193,7 +197,16 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 	}
 	for _, e := range evs {
 		actor := "system"
-		if e.ActorID != "" {
+		switch {
+		case service.IsConnectorActor(e.ActorID):
+			actor = actors[e.ActorID]
+			if actor == "" {
+				actor = "a removed connector"
+				if e.ActorID == service.ConnectorActorID("") {
+					actor = "an unknown connector" // a token that matched no install
+				}
+			}
+		case e.ActorID != "":
 			actor = cmp.Or(who[e.ActorID], "a removed user")
 		}
 		r := ui.SecurityRow{
@@ -201,7 +214,7 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 			Actor:   actor,
 			Action:  actionWord(label, e.Action),
 			Target:  target(e),
-			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject",
+			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject" || e.Action == "connector.refused",
 		}
 		if r.Target == r.Actor { // a sign-in names its own user
 			r.Target = ""
