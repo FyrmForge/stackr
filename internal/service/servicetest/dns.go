@@ -51,6 +51,12 @@ func optKey(zone, name, typ, data string) string {
 	return strings.ToLower(zone + "|" + name + "|" + typ + "|" + data)
 }
 
+// OfferProxy makes every account offer an ingress named proxy, labelled
+// "Fake proxy", whose records carry proxied=true.
+func (d *DNS) OfferProxy() {
+	d.OfferIngress(connectors.Ingress{Name: "proxy", Label: "Fake proxy", Hint: "Hidden behind the proxy.", MaxDepth: 1}, map[string]string{"proxied": "true"})
+}
+
 // OfferIngress makes every account offer ing, whose records carry opts
 // (what a TileIngress's RecordOptions answers).
 func (d *DNS) OfferIngress(ing connectors.Ingress, opts map[string]string) {

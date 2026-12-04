@@ -216,7 +216,24 @@ type DomainRow struct {
 	Records *dnsui.RecordsView
 	// Access is "Who can reach it"; nil for a raw Caddy row, which no guard covers.
 	Access *DomainAccessView
+	// Ingress is "Tile ingress"; nil for a raw Caddy row.
+	Ingress *TileIngressView
 }
+
+// TileIngressView is an address's "Tile ingress": what applies, why, and
+// what it may be set to.
+type TileIngressView struct {
+	Picked  string // the name that applies
+	Label   string // Picked as text
+	Why     string // where the value comes from; "" = none to say
+	Choices []IngressChoice
+	Edit    string // where the editor posts; "" = no pencil
+	Open    bool   // the editor is open after a refusal
+	Error   string // a refused save's reason
+}
+
+// IngressChoice is one radio of the editor.
+type IngressChoice struct{ Name, Label, Hint string }
 
 // DomainAccessView is a domain's "Who can reach it": its stored values and, while
 // the editor is open, what is staged in it.
