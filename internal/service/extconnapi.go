@@ -59,6 +59,22 @@ func connectorNodeFrom(ctx context.Context) (string, bool) {
 	return id, ok && id != ""
 }
 
+type connNetKey struct{}
+
+// WithConnectorNetwork is ctx marked with the id of the install whose own
+// network the call arrived on. The listener that owns that network sets it.
+// The token's install must be that one, so a token taken from one
+// connector is no good from any other network. A request without it is
+// refused.
+func WithConnectorNetwork(ctx context.Context, installID string) context.Context {
+	return context.WithValue(ctx, connNetKey{}, installID)
+}
+
+func connectorNetworkFrom(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(connNetKey{}).(string)
+	return id, ok && id != ""
+}
+
 // ConnectorAPI is the handler for /v1/ of the connector API. It is not
 // mounted anywhere by itself.
 func (o *Orchestrator) ConnectorAPI() http.Handler {
@@ -122,6 +138,13 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}
+	netID, ok := connectorNetworkFrom(ctx)
+	if !ok {
+		slog.Error("connector api: a call came in on a path that names no network")
+		a.refused(ctx, "", src, "no_network")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	in, err := a.o.extconn.ByToken(ctx, token)
 	switch {
@@ -138,6 +161,12 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if in.NodeID != nodeID {
 		a.fail(src)
 		a.refused(ctx, in.ID, src, "wrong_node")
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		return
+	}
+	if in.ID != netID {
+		a.fail(src)
+		a.refused(ctx, in.ID, src, "wrong_network")
 		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 		return
 	}

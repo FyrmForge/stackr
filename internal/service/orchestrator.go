@@ -1176,6 +1176,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.startSyncWatch()
 	orch.track(orch.pitrLoop)
 	orch.startDNSSocket()
+	orch.startConnectorAPI()
 	orch.detach(context.Background(), orch.dailyChores)
 	if err := orch.sched.Boot(ctx); err != nil {
 		// A bad schedule row is reported, never fatal: the rest still run.

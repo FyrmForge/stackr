@@ -14,14 +14,11 @@ import (
 )
 
 // DevConnector is developer mode: a manifest file, the URL the developer's
-// connector listens on, and the token that connector calls stackr with. It
-// is filled from dev.env alone (cmd/stackrd/devenv.go); production has no
-// such file. Manifest and URL together switch it on.
+// connector listens on. It is filled from dev.env alone
+// (cmd/stackrd/devenv.go); production has no such file. Manifest and URL
+// together switch it on. The connector API is not offered to it.
 type DevConnector struct {
 	Manifest, URL string
-	// Token is only kept: the connector API that would check it is not
-	// mounted yet. It is never logged.
-	Token string
 }
 
 // devKindID names the developer's kind: x-dev.

@@ -70,6 +70,11 @@ type Config struct {
 	// (0 = 2m); DockerUserPoll is the gap between checks (0 = 1s).
 	DockerUserWait time.Duration
 	DockerUserPoll time.Duration
+	// MeshClient and MeshURL stand in, for tests, for the node certificate
+	// client and the controller address of the applied mesh spec in the
+	// connector API forward.
+	MeshClient *http.Client
+	MeshURL    string
 }
 
 type Server struct {
@@ -97,6 +102,9 @@ type Server struct {
 	renewNow atomic.Bool
 	// renewKick wakes the cert check early: a new signing root arrived.
 	renewKick chan struct{}
+	// apiCli is the connector API's client to the controller (connectorapi.go).
+	apiOnce sync.Once
+	apiCli  *http.Client
 }
 
 func New(cfg Config) *Server {
@@ -213,6 +221,7 @@ func Run(ctx context.Context, cfg Config) error {
 	ln := tls.NewListener(raw, tc)
 	enableAcct()
 	s.startDNS(ctx)
+	s.startConnectorAPI(ctx)
 	go s.reassertLoop()
 	go s.leaseLoop(2 * time.Second)
 	if len(cfg.Recover.Own.Certificate) > 0 {
