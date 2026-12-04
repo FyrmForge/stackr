@@ -69,7 +69,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
 		ranges, uses = nil, nil
 	}
-	o.trustedSeen.Store(strings.Join(trustedList(splitList(trusted), ranges), ","))
+	seen := strings.Join(trustedList(splitList(trusted), ranges), ",")
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -119,7 +119,19 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	for i, r := range routes {
 		ext[i] = domain.NodeRoute{Route: r}
 	}
-	return o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if o.buildErr != nil {
+		if err := o.buildErr(); err != nil {
+			return nil, err
+		}
+	}
+	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if err == nil {
+		// Only a finished build counts as seen: the daily watch pushes again
+		// when a failed one left the proxy on the old list (the Syncer does
+		// not retry a failed build, only a failed push).
+		o.trustedSeen.Store(seen)
+	}
+	return cfgs, err
 }
 
 // ingressRanges are the ranges of every connector ingress in use, and the

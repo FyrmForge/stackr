@@ -272,3 +272,28 @@ func TestIngressesInUseFailureKeepsPushing(t *testing.T) {
 		t.Errorf("guard = %v, want the admin setting only", g)
 	}
 }
+
+// A failed proxy build does not count as seen: the daily watch still finds
+// the list changed and pushes.
+func TestFailedBuildLeavesTrustedUnseen(t *testing.T) {
+	t.Parallel()
+	env, _ := useProxy(t)
+	proxyJSON(t, env)
+	seen := env.Orch.TrustedSeenForTest()
+	if !strings.Contains(seen, "192.0.2.0/24") {
+		t.Fatalf("seen = %q", seen)
+	}
+	env.DNS.SetTrusted(edge[:1], nil)
+	env.Orch.FailProxyBuildForTest(errors.New("build failed"))
+	if _, err := env.Orch.ProxyConfigsForTest(context.Background()); err == nil {
+		t.Fatal("build did not fail")
+	}
+	if got := env.Orch.TrustedSeenForTest(); got != seen {
+		t.Errorf("seen after a failed build = %q, want %q", got, seen)
+	}
+	env.Orch.FailProxyBuildForTest(nil)
+	proxyJSON(t, env)
+	if got := env.Orch.TrustedSeenForTest(); got == seen || strings.Contains(got, "2001:db8::/32") {
+		t.Errorf("seen after a good build = %q", got)
+	}
+}

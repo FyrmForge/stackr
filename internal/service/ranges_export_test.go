@@ -31,3 +31,16 @@ func (o *Orchestrator) OpenProblemForTest(ctx context.Context, alertKey string) 
 func (o *Orchestrator) FailIngressesInUseForTest(err error) {
 	o.inUseErr = func() error { return err }
 }
+
+func (o *Orchestrator) FailProxyBuildForTest(err error) {
+	if err == nil {
+		o.buildErr = nil
+		return
+	}
+	o.buildErr = func() error { return err }
+}
+
+func (o *Orchestrator) TrustedSeenForTest() string {
+	s, _ := o.trustedSeen.Load().(string)
+	return s
+}
