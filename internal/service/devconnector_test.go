@@ -30,7 +30,7 @@ func TestDevConnectorEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := servicetest.NewWith(t, []service.Option{service.WithDNS(nil)}, func(c *service.Config) {
-		c.DevConnector = service.DevConnector{Manifest: file, URL: srv.URL, Token: "dev-token"}
+		c.DevConnector = service.DevConnector{Manifest: file, URL: srv.URL}
 	})
 
 	var kind service.ConnectorKind

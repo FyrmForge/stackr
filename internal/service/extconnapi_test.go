@@ -71,6 +71,15 @@ func (r *apiRig) install(t *testing.T, id string, orgID *string, perms ...string
 }
 
 func (r *apiRig) do(in store.ConnectorInstall, method, path string, body []byte, node string) *httptest.ResponseRecorder {
+	net := in.ID
+	if net == "" {
+		net = "ext1"
+	}
+	return r.doNet(in, method, path, body, node, net)
+}
+
+// doNet is do with the install whose network the call arrived on named.
+func (r *apiRig) doNet(in store.ConnectorInstall, method, path string, body []byte, node, network string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
 	req.RemoteAddr = "172.20.0.5:4000"
 	if in.Token != "" {
@@ -78,6 +87,9 @@ func (r *apiRig) do(in store.ConnectorInstall, method, path string, body []byte,
 	}
 	if node != "" {
 		req = req.WithContext(service.WithConnectorNode(req.Context(), node))
+	}
+	if network != "-" {
+		req = req.WithContext(service.WithConnectorNetwork(req.Context(), network))
 	}
 	w := httptest.NewRecorder()
 	r.h.ServeHTTP(w, req)
@@ -148,6 +160,36 @@ func TestConnectorAPIWhoIsCalling(t *testing.T) {
 	}
 	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != 200 {
 		t.Errorf("the good call after the refusals: %d", w.Code)
+	}
+}
+
+func TestConnectorAPIWrongNetwork(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	in := r.install(t, "ext1", nil)
+	r.install(t, "ext2", nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"other network": r.doNet(in, "GET", "/v1/storage/keys", nil, r.nodeID, "ext2"),
+		"no network":    r.doNet(in, "GET", "/v1/storage/keys", nil, r.nodeID, "-"),
+	} {
+		if w.Code != http.StatusUnauthorized || errOf(t, w) != "Not signed in." {
+			t.Errorf("%s: %d %q, want the plain 401", name, w.Code, w.Body.String())
+		}
+	}
+	var wrong int
+	for _, e := range r.refusals(t) {
+		if e.Detail == "wrong_network" && e.TargetID == "ext1" {
+			wrong++
+		}
+		if strings.Contains(e.Detail+e.TargetID+e.IP, in.Token) {
+			t.Fatal("the token is in the security log")
+		}
+	}
+	if wrong != 1 {
+		t.Errorf("wrong_network events = %d, want 1", wrong)
+	}
+	if w := r.doNet(in, "GET", "/v1/storage/keys", nil, r.nodeID, "ext1"); w.Code != 200 {
+		t.Errorf("its own network: %d", w.Code)
 	}
 }
 

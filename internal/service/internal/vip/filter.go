@@ -95,11 +95,33 @@ type Base struct {
 	// accept in STACKR-XN on the pre-NAT VIP and port.
 	Flows []Flow
 
+	// Connectors are the installed connectors' networks on this node, each
+	// with the address of its bridge, and ConnectorPort the one port the
+	// node's connector API listens on there. A source in a network's subnet
+	// may reach its own gateway on that port, no other source may.
+	Connectors    []ConnNet
+	ConnectorPort int
+
 	// Ports limit who may reach a published port of this node: one rule per
 	// (protocol, host port). A port with no rule is open to anyone.
 	Ports []PortRule
 
 	early map[string]Entry // set by Table: replica IP -> its lan lines and addresses to close, before it is routed
+}
+
+// ConnNet is one connector network: its subnet and the gateway address the
+// node's connector API listens on.
+type ConnNet struct {
+	Subnet  netip.Prefix
+	Gateway netip.Addr
+}
+
+// connNets are the connector networks sorted by subnet, none when the port is unset.
+func (b Base) connNets() []ConnNet {
+	if b.ConnectorPort == 0 {
+		return nil
+	}
+	return slices.SortedFunc(slices.Values(b.Connectors), func(x, y ConnNet) int { return x.Subnet.Addr().Compare(y.Subnet.Addr()) })
 }
 
 // PortRule is the source list of one published host port. Closed drops every
@@ -178,6 +200,14 @@ func (b Base) check() error {
 	for _, o := range b.Own {
 		if !o.Addr().Is4() {
 			return fmt.Errorf("vip: network %s is not IPv4", o)
+		}
+	}
+	if b.ConnectorPort < 0 || b.ConnectorPort > 65535 {
+		return fmt.Errorf("vip: connector port %d out of range", b.ConnectorPort)
+	}
+	for _, c := range b.Connectors {
+		if !c.Subnet.Addr().Is4() || !c.Gateway.Is4() || !c.Subnet.Contains(c.Gateway) {
+			return fmt.Errorf("vip: connector network %s with gateway %s is not usable", c.Subnet, c.Gateway)
 		}
 	}
 	if b.Cluster.IsValid() && !b.Cluster.Addr().Is4() {
@@ -398,11 +428,24 @@ func renderFilter(next map[string]Entry, b Base) string {
 		in("-i %s -s %s -d %s -p icmp --icmp-type echo-request -j RETURN", b.WGIface, mesh.Transit.String(), mesh.Transit.String())
 		in("-i %s -j DROP", b.WGIface)
 	}
+	// A connector network's gateway on the API port is for that network's
+	// own sources, and only from its bridge: whatever else sends there (a
+	// tile network, a lan grant, the mesh, a host interface) is dropped
+	// before any own-network rule can let it through.
+	for _, c := range b.connNets() {
+		in("-d %s/32 -p tcp --dport %d ! -s %s -j DROP", c.Gateway, b.ConnectorPort, c.Subnet.Masked())
+		in("-d %s/32 -p tcp --dport %d ! -i br-+ -j DROP", c.Gateway, b.ConnectorPort)
+	}
 	// From the node's own networks: the rules below, in InOwnChain.
 	for _, o := range own {
 		in("-s %s -j %s", o, InOwnChain)
 	}
 	in = func(format string, a ...any) { fmt.Fprintf(&w, "-A "+InOwnChain+" "+format+"\n", a...) }
+	// A connector reaches its own gateway on the API port. First, above the
+	// cluster drops that cover the gateway and the final drop to the host.
+	for _, c := range b.connNets() {
+		in("-s %s -d %s/32 -p tcp --dport %d -j RETURN", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		in("-d %s -p udp --dport 53 -j RETURN", d)

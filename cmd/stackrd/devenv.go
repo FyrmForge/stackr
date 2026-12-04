@@ -28,7 +28,7 @@ var kindOptionKeys = map[string]struct{ kind, option string }{
 // comments and blank lines ignored. A missing file changes nothing. It is
 // the playground's way to point stackrd at a private ACME CA, a fake
 // Namecheap and a fake GitHub; production has no such file. Keys: ACME_CA,
-// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, the three DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
+// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
 func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 	f, err := os.Open(filepath.Join(dataDir, "dev.env"))
 	if err != nil {
@@ -66,8 +66,6 @@ func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 			cfg.DevConnector.Manifest = v
 		case "DEV_CONNECTOR_URL": // where the developer's own connector listens
 			cfg.DevConnector.URL = v
-		case "DEV_CONNECTOR_TOKEN": // what that connector calls stackr with
-			cfg.DevConnector.Token = v
 		case "ACME_CA":
 			cfg.ACMECA = v
 		case "ACME_CA_ROOT": // a file name in the proxy admin dir, same on every node

@@ -17,6 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -324,7 +325,11 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 	if err != nil {
 		return vip.Base{}, err
 	}
-	b := vip.Base{Range: rng, Own: own, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
+	conns, err := o.connectorNetsOf(ctx, n)
+	if err != nil {
+		return vip.Base{}, err
+	}
+	b := vip.Base{Range: rng, Own: own, Connectors: conns, ConnectorPort: extconn.APIPort, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
 		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
 		Ports: ports}
 	id, err := o.controllerID(ctx)
@@ -885,4 +890,24 @@ func (c collectVIP) Set(_ context.Context, v string, replicas, lan, closed []str
 func (c collectVIP) Remove(_ context.Context, v string) error {
 	c[v] = vip.Entry{}
 	return nil
+}
+
+// connectorNetsOf are the networks of the installs placed on node n, with the
+// gateway address each one's API listens on. An install whose network is not
+// made yet has none.
+func (o *Orchestrator) connectorNetsOf(ctx context.Context, n store.Node) ([]vip.ConnNet, error) {
+	is, err := o.extconn.ListByNode(ctx, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []vip.ConnNet
+	for _, in := range is {
+		p, perr := netip.ParsePrefix(in.Subnet)
+		gw, gerr := extconn.Gateway(in.Subnet)
+		if perr != nil || gerr != nil || !mesh.Supernet.Contains(p.Addr()) {
+			continue
+		}
+		out = append(out, vip.ConnNet{Subnet: p.Masked(), Gateway: gw})
+	}
+	return out, nil
 }
