@@ -99,6 +99,7 @@ type Fake struct {
 	StreamOut     []string             // the lines StreamLogs sends
 	ExitCode      int                  // what Wait answers
 	WaitBlock     bool                 // Wait blocks until its ctx ends
+	StreamHold    bool                 // StreamLogs keeps its channel open until stop is called
 	WaitFor       time.Duration        // Wait takes this long first (ctx ends it early)
 	PullFor       time.Duration        // Pull takes this long first (ctx ends it early)
 	Usages        []docker.Usage       // what Stats answers, one per call; the last repeats
@@ -789,6 +790,10 @@ func (f *Fake) StreamLogs(_ context.Context, id string, _ int) (<-chan string, f
 	ch := make(chan string, len(f.StreamOut))
 	for _, l := range f.StreamOut {
 		ch <- l
+	}
+	if f.StreamHold {
+		var once sync.Once
+		return ch, func() { once.Do(func() { close(ch) }) }, f.rec("StreamLogs", id)
 	}
 	close(ch)
 	return ch, func() {}, f.rec("StreamLogs", id)

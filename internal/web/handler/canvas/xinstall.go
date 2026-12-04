@@ -43,6 +43,24 @@ type xinst struct {
 	v     service.ConnectorInstallView
 }
 
+// recheck is the install as the viewer sees it now: the principal is loaded
+// again, the way the request middleware loads it, so a role taken away or a
+// user switched off while a stream is open ends it. Errors that mean "no
+// longer yours" are errs.ErrNotFound and errs.Refused.
+func (h *handler) recheck(ctx context.Context, x *xinst) (service.ConnectorInstallView, error) {
+	p, err := h.orch.SessionPrincipal(ctx, x.p.User.ID)
+	if err != nil {
+		return service.ConnectorInstallView{}, err
+	}
+	x.p = p
+	return h.orch.ConnectorInstallOf(ctx, p, x.org, x.id)
+}
+
+// lostAccess says err is the viewer losing the install, not a failed read.
+func lostAccess(err error) bool {
+	return errors.Is(err, errs.ErrNotFound) || errors.Is(err, errs.ErrRefused)
+}
+
 func (h *handler) xinst(c *echo.Context) (xinst, error) {
 	p := middleware.Principal(c)
 	if p == nil {
@@ -264,13 +282,31 @@ func (h *handler) xLogStream(c *echo.Context) error {
 	out, done := make(chan stream.HTML), make(chan struct{})
 	go func() {
 		defer close(out)
-		for l := range lines {
-			b, err := render.Event(ctx, comp.LogLine(xLogLine(l)))
-			if err != nil {
-				return
-			}
+		tick := time.NewTicker(stream.Heartbeat)
+		defer tick.Stop()
+		for {
 			select {
-			case out <- b:
+			case l, ok := <-lines:
+				if !ok {
+					return
+				}
+				b, err := render.Event(ctx, comp.LogLine(xLogLine(l)))
+				if err != nil {
+					return
+				}
+				select {
+				case out <- b:
+				case <-done:
+					return
+				}
+			case <-tick.C:
+				// on the heartbeat the right is read again: the log ends with it
+				rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				_, err := h.recheck(rctx, &x)
+				cancel()
+				if lostAccess(err) {
+					return
+				}
 			case <-done:
 				return
 			}
@@ -313,13 +349,16 @@ func (h *handler) xLive(c *echo.Context) error {
 	var word, sent string
 	var over bool
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
-		if over || time.Since(last) < xLiveEvery {
+		if over { // the Gone line went out with the last poll: the stream ends
+			return nil, stream.ErrEnd
+		}
+		if time.Since(last) < xLiveEvery {
 			return nil, nil
 		}
 		last = time.Now()
-		cur, err := h.orch.ConnectorInstallOf(ctx, x.p, x.org, x.id)
+		cur, err := h.recheck(ctx, &x)
 		switch {
-		case errors.Is(err, errs.ErrNotFound):
+		case lostAccess(err):
 			over = true
 			body, rerr := render.Event(ctx, xui.Gone())
 			return []stream.Msg{{Name: "status", Body: body}}, rerr

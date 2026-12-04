@@ -242,6 +242,10 @@ type Msg struct {
 	Body any
 }
 
+// ErrEnd is what a Watch poll returns to end the stream cleanly: whatever the
+// last poll returned has been sent, nothing is added.
+var ErrEnd = errors.New("stream: end")
+
 // Watch sends what poll returns, each PollEvery, until the client leaves
 // or a write fails; a quiet stream gets the heartbeat. For streams with
 // many event names (a canvas's "footer:<id>" and "graph").
@@ -294,7 +298,7 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 		}
 		time.Sleep(PollEvery)
 		if ms, err = poll(ctx); err != nil {
-			if gone() {
+			if gone() || errors.Is(err, ErrEnd) {
 				return nil
 			}
 			return failed(c, err)
