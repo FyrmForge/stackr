@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding/json"
 	"time"
 )
 
@@ -24,6 +26,41 @@ type DNSDomain struct {
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 	// Records is the custom DNS records declared on the domain itself.
 	Records CustomRecords `db:"records" json:"records"`
+	// TileIngress is the default for new addresses on the domain; "" = direct.
+	TileIngress string `db:"tile_ingress" json:"tile_ingress"`
+	// Facts is what the connector last reported about the domain.
+	Facts Facts `db:"facts" json:"facts"`
+}
+
+// Fact is one thing a connector reports about a managed domain. A Warning
+// marks a problem.
+type Fact struct {
+	Label     string `json:"label"`
+	Value     string `json:"value"`
+	Warning   string `json:"warning,omitempty"`
+	LinkLabel string `json:"link_label,omitempty"`
+	LinkURL   string `json:"link_url,omitempty"`
+}
+
+// Facts is a JSON list column; none reads back as nil.
+type Facts []Fact
+
+func (l Facts) Value() (driver.Value, error) {
+	if l == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]Fact(l))
+	return string(b), err
+}
+
+func (l *Facts) Scan(src any) error {
+	if err := scanJSON("Facts", src, (*[]Fact)(l)); err != nil {
+		return err
+	}
+	if len(*l) == 0 {
+		*l = nil
+	}
+	return nil
 }
 
 type DNSDomainStore interface {
