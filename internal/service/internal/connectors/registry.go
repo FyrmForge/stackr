@@ -61,6 +61,25 @@ func (r *Registry) Add(k Kind, o Owner) error {
 	return nil
 }
 
+// Replace swaps the kind of k's name for k, in place and in one step, so a
+// reader never finds the name missing; with none there it registers k last.
+// A built in kind is never replaced (ErrKindTaken).
+func (r *Registry) Replace(k Kind, o Owner) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.IndexFunc(r.entries, func(e Entry) bool { return e.Kind.Name() == k.Name() })
+	switch {
+	case i < 0:
+		r.entries = append(slices.Clone(r.entries), Entry{k, o})
+	case r.entries[i].Owner.Scope == Builtin:
+		return ErrKindTaken
+	default:
+		r.entries = slices.Clone(r.entries)
+		r.entries[i] = Entry{k, o}
+	}
+	return nil
+}
+
 // Remove drops the kind called name, never a built in one; false when
 // there was nothing to drop.
 func (r *Registry) Remove(name string) bool {

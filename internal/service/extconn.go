@@ -676,6 +676,12 @@ func (o *Orchestrator) waitHealthy(ctx context.Context, id string) error {
 // addInstallKind registers the kind of an install, calling it through
 // CallInstall.
 func (o *Orchestrator) addInstallKind(in store.ConnectorInstall, m *extmanifest.Manifest) error {
+	k, owner := o.installKind(in, m)
+	return o.AddConnectorKind(k, owner)
+}
+
+// installKind is the kind of an install and who owns it.
+func (o *Orchestrator) installKind(in store.ConnectorInstall, m *extmanifest.Manifest) (*adapter.Kind, ConnectorOwner) {
 	call := func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 		return o.CallInstall(ctx, in.ID, method, path, body)
 	}
@@ -683,7 +689,7 @@ func (o *Orchestrator) addInstallKind(in store.ConnectorInstall, m *extmanifest.
 	if in.OrgID != nil {
 		owner = ConnectorOwner{Scope: connectors.OrgScope, Org: *in.OrgID}
 	}
-	return o.AddConnectorKind(adapter.NewKind(in.ID, m, call), owner)
+	return adapter.NewKind(in.ID, m, call), owner
 }
 
 // registerInstalledKinds gives every stored install its kind, before the
@@ -972,9 +978,10 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	}
 	oldEntry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
 	oldSet := func() {
-		o.RemoveConnectorKind(connectorKindPrefix + id)
 		if hadKind {
-			_ = o.AddConnectorKind(oldEntry.Kind, oldEntry.Owner)
+			_ = o.ReplaceConnectorKind(oldEntry.Kind, oldEntry.Owner)
+		} else {
+			o.RemoveConnectorKind(connectorKindPrefix + id)
 		}
 	}
 	back := func(step string, cause error) (ConnectorInstallView, error) {
@@ -1016,18 +1023,16 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
 		return back("saving its permissions", err)
 	}
-	o.RemoveConnectorKind(connectorKindPrefix + id)
 	cur, err := o.extconn.Get(ctx, id)
 	if err != nil {
 		return back("saving the new version", err)
 	}
-	if err := o.addInstallKind(cur, m); err != nil {
-		return back("adding its kind", err)
-	}
+	nk, owner := o.installKind(cur, m)
 	if hadKind {
-		if nk, ok := o.kinds.Get(connectorKindPrefix + id); ok {
-			adapter.Carry(nk, oldEntry.Kind)
-		}
+		adapter.Carry(nk, oldEntry.Kind)
+	}
+	if err := o.ReplaceConnectorKind(nk, owner); err != nil {
+		return back("adding its kind", err)
 	}
 	if err := o.EnsureConnector(ctx, id); err != nil {
 		return back("starting it", err)
@@ -1055,8 +1060,16 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
-	// The kind goes first, then the connections are counted: a connection
-	// saved after the count finds its kind gone (AddConnector) and undoes itself.
+	// The connections are counted under the level lock, then the kind goes and
+	// they are counted again: a connection saved in between finds its kind gone
+	// (AddConnector) and undoes itself, or shows in the second count.
+	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
+	}
 	entry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
 	o.RemoveConnectorKind(connectorKindPrefix + id)
 	putBack := func() {
@@ -1064,8 +1077,7 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 			_ = o.AddConnectorKind(entry.Kind, entry.Owner)
 		}
 	}
-	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
-	if err != nil {
+	if n, err = o.connectionsOf(ctx, connectorKindPrefix+id); err != nil {
 		putBack()
 		return err
 	}

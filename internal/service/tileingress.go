@@ -38,6 +38,10 @@ type TileIngressView struct {
 type zoneIngress struct {
 	conn Connector
 	ti   connectors.TileIngress // nil: the connection offers none
+	// kindGone: the connection exists but its kind is not registered (a
+	// connector that is not loaded). Not the same as "offers none": a caller
+	// that writes records or builds the proxy must not read it as direct.
+	kindGone bool
 }
 
 // ingressMemo opens each connection once per call, by connector id.
@@ -49,6 +53,12 @@ func (o *Orchestrator) zoneIngress(ctx context.Context, z store.DNSDomain, m ing
 	}
 	c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID)
 	var v zoneIngress
+	if _, ok := o.kinds.Get(c.Kind); err == nil && !ok {
+		v.kindGone, v.conn = true, c
+		v.conn.Settings = ""
+		m[z.ConnectorID] = v
+		return v, nil
+	}
 	if err == nil {
 		v.ti, err = o.tileIngressOf(c)
 		c.Settings = ""
@@ -327,6 +337,9 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		pk, err := o.pickHost(ctx, z, d, hi[d.Host], m)
 		if err != nil {
 			return nil, err
+		}
+		if pk.kindGone { // fail rather than build the proxy without this host's ranges
+			return nil, errs.Conflictf("The connector of %s is not loaded.", z.Name)
 		}
 		if pk.Name == tileingress.Direct {
 			continue

@@ -142,6 +142,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 	memo := ingressMemo{}
 	var out []dnscap.Want
 	var bad []error
+	goneZone := map[string]bool{}
 	noIP := map[string]*NoPublicIP{}
 	held := o.DNSHeld(ctx)
 	for _, d := range ds {
@@ -194,6 +195,14 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		pk, err := o.pickHost(ctx, z, d, hi[d.Host], memo)
 		if err != nil {
 			return nil, err
+		}
+		if pk.kindGone { // its record stays as it is: never rewritten without the ingress options
+			if !goneZone[z.Name] {
+				goneZone[z.Name] = true
+				bad = append(bad, errs.Conflictf("The connector of %s is not loaded, so its records were left as they are.", z.Name))
+			}
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
+			continue
 		}
 		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID, Options: pk.options()}
 		out = append(out, addrWants(w, v4, v6)...)

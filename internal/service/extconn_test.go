@@ -935,3 +935,22 @@ func TestAddConnectorUndoesWhenItsKindWentMeanwhile(t *testing.T) {
 		t.Fatalf("%d connections of a kind that is gone", n)
 	}
 }
+
+// A connection whose kind is not loaded is not "direct": zoneIngress says so,
+// while a connection that is really gone still reads as none.
+func TestZoneIngressKindGoneIsNotDirect(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.store.Connectors.Create(ctx, store.Connector{
+		ID: "c-gone", Kind: "x-gone", Name: "x", Host: "x", Settings: "{}", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now(),
+	}))
+	v, err := w.orch.zoneIngress(ctx, store.DNSDomain{ConnectorID: "c-gone", Name: "a.dev"}, ingressMemo{})
+	if err != nil || !v.kindGone || v.offered() != nil {
+		t.Fatalf("kind gone: %+v %v", v, err)
+	}
+	v, err = w.orch.zoneIngress(ctx, store.DNSDomain{ConnectorID: "no-such", Name: "a.dev"}, ingressMemo{})
+	if err != nil || v.kindGone {
+		t.Fatalf("connection deleted: %+v %v", v, err)
+	}
+}

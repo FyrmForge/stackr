@@ -161,6 +161,11 @@ func (o *Orchestrator) AddConnectorKind(k connectors.Kind, owner ConnectorOwner)
 	return o.kinds.Add(k, owner)
 }
 
+// ReplaceConnectorKind swaps the registered kind of k's name for k in one step.
+func (o *Orchestrator) ReplaceConnectorKind(k connectors.Kind, owner ConnectorOwner) error {
+	return o.kinds.Replace(k, owner)
+}
+
 // RemoveConnectorKind drops the registered kind called name (never a built
 // in one); false when there was none. Connections of it stay stored.
 func (o *Orchestrator) RemoveConnectorKind(name string) bool { return o.kinds.Remove(name) }
