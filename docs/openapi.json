@@ -1373,6 +1373,9 @@
           "password": {
             "type": "string"
           },
+          "source": {
+            "type": "string"
+          },
           "user": {
             "type": "string"
           }
@@ -1485,6 +1488,9 @@
                 "type": "null"
               }
             ]
+          },
+          "source": {
+            "type": "string"
           },
           "status": {
             "type": "string"
@@ -1808,6 +1814,9 @@
             "type": "string"
           },
           "password": {
+            "type": "string"
+          },
+          "source": {
             "type": "string"
           },
           "user": {

@@ -16,6 +16,7 @@ type ConnectorInstall struct {
 	Label     string    `db:"label" json:"label"`
 	Image     string    `db:"image" json:"image"`
 	Digest    string    `db:"digest" json:"digest"`
+	Source    string    `db:"source" json:"source"` // the reference the admin installed from, "" on older rows
 	Manifest  string    `db:"manifest" json:"manifest"`
 	NodeID    string    `db:"node_id" json:"node_id"`
 	Port      int       `db:"port" json:"port"`

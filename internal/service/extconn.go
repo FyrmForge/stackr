@@ -188,6 +188,7 @@ type ConnectorInstallView struct {
 	Version     string                `json:"version"`
 	Image       string                `json:"image"`
 	Digest      string                `json:"digest"`
+	Source      string                `json:"source,omitempty"`
 	NodeID      string                `json:"node_id"`
 	NodeName    string                `json:"node"`
 	MemoryMB    int                   `json:"memory_mb"`
@@ -224,6 +225,7 @@ type ConnectorInstallIn struct {
 	OrgID    *string  `json:"-"`
 	Image    string   `json:"image"`
 	Digest   string   `json:"digest"`
+	Source   string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
 	NodeID   string   `json:"node_id,omitempty"`
 	MemoryMB int      `json:"memory_mb,omitempty"`
 	CPU      float64  `json:"cpu,omitempty"`
@@ -237,6 +239,7 @@ type ConnectorInstallIn struct {
 type ConnectorUpdateIn struct {
 	Image    string   `json:"image"`
 	Digest   string   `json:"digest"`
+	Source   string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
 	Approved []string `json:"approved"`
 	User     string   `json:"user,omitempty"`
 	Password string   `json:"password,omitempty"`
@@ -296,6 +299,18 @@ func (o *Orchestrator) builtinKind(name string) bool {
 		}
 	}
 	return false
+}
+
+// sourceOf is the reference as the person typed it, kept to show back and to
+// prefill the update. Only one that names the same repository as the pinned
+// plan is kept, so free text and a login in front of the host never are.
+func sourceOf(pinned, digest string, refs ...string) string {
+	for _, ref := range refs {
+		if ref = strings.TrimSpace(ref); ref != "" && pinRef(ref, digest) == pinned {
+			return ref
+		}
+	}
+	return ""
 }
 
 // pinRef is ref (a tag, or none) pinned to digest: repo@digest.
@@ -791,7 +806,7 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	}
 
 	row, err := o.extconn.Create(ctx, store.ConnectorInstall{
-		OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Manifest: m.Raw,
+		OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
 		NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
 	})
 	if err != nil {
@@ -1002,6 +1017,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 
 	row := in
 	row.Label, row.Image, row.Digest, row.Manifest, row.Port = m.Label, local, req.Digest, m.Raw, m.Run.Port
+	row.Source = sourceOf(pl.Image, req.Digest, req.Source, req.Image)
 	if _, err := o.extconn.Update(ctx, row); err != nil {
 		return back("saving the new version", err)
 	}
@@ -1221,7 +1237,7 @@ func (o *Orchestrator) ConnectorInstallOf(ctx context.Context, by *Principal, or
 func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstall) ConnectorInstallView {
 	v := ConnectorInstallView{
 		ID: in.ID, OrgID: in.OrgID, Level: levelOf(in.OrgID), Kind: connectorKindPrefix + in.ID,
-		Name: in.Name, Label: in.Label, Image: in.Image, Digest: in.Digest, NodeID: in.NodeID,
+		Name: in.Name, Label: in.Label, Image: in.Image, Digest: in.Digest, Source: in.Source, NodeID: in.NodeID,
 		MemoryMB: in.MemoryMB, CPU: in.CPULimit, Port: in.Port, CreatedAt: in.CreatedAt,
 		Jobs: []ConnectorJob{}, Permissions: []ConnectorPermission{}, Hosts: []ConnectorHost{}, Problems: []ConnectorProblem{},
 	}

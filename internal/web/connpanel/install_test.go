@@ -157,7 +157,8 @@ func TestInstallReview(t *testing.T) {
 		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Draws its own setup steps in the panel",
 			"What it may do", "Can see your addresses and which server serves each", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
 			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not block other hosts yet.",
-			"What will run", "ghcr.io/acme/dns", "sha256:aaaaaa…aaaa", "64 MB", ">0.25<",
+			"What will run", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">1</span><wbr>", "sha256:aaaaaa…aaaa", `title="`+servicetest.Digest("a")+`"`,
+			"data-undo", `aria-label="Undo Node"`, "64 MB", ">0.25<",
 			`aria-label="Edit Node"`, `aria-label="Edit Memory"`, `aria-label="Edit CPU"`,
 			`type="radio" name="node"`, `name="memory"`, `name="cpu"`,
 			">Back</button>", ">Cancel</button>", ">Install</button>", "Installing. This can take a minute.", "group-[.htmx-request]:hidden")
@@ -168,14 +169,20 @@ func TestInstallReview(t *testing.T) {
 			lack(t, body, "provider logins")
 		}
 		lack(t, body, "Enter the registry password again", "reg_pass")
+		// every row with a pencil is a whole read-first row, as <settings-read> expects
+		for _, part := range []string{"data-read", "data-val", "data-undo", "data-editor"} {
+			if n, rows := strings.Count(body, part), strings.Count(body, "data-row"); n != rows || rows != 3 {
+				t.Errorf("%s appears %d times for %d rows", part, n, rows)
+			}
+		}
 		if got := form["approved"]; !slices.Equal(got, []string{"addresses.read", "nodes.read"}) {
 			t.Errorf("approved = %v", got)
 		}
 		if form.Get("digest") != servicetest.Digest("a") || form.Get("image") != "ghcr.io/acme/dns@"+servicetest.Digest("a") {
 			t.Errorf("hidden = %v", form)
 		}
-		if len(form) != 3 {
-			t.Errorf("the review holds more than image, digest and approved: %v", form)
+		if form.Get("source") != "ghcr.io/acme/dns:1" || len(form) != 4 {
+			t.Errorf("the review holds more than image, digest, source and approved: %v", form)
 		}
 	})
 }
@@ -343,7 +350,7 @@ func TestInstallBadLimits(t *testing.T) {
 		_, form := r.review(t)
 		form.Set("memory", "lots")
 		rec := r.do("POST", r.base+"/install/apply", form)
-		need(t, rec.Body.String(), "Give the memory in MB, at least 16.", "Step 2 of 3: Review", `value="lots"`)
+		need(t, rec.Body.String(), "Give the memory in MB, at least 16.", "Step 2 of 3: Review", `value="lots"`, `name="source" value="ghcr.io/acme/dns:1"`)
 		if rec.Code != http.StatusUnprocessableEntity || r.installs(t) != 0 {
 			t.Errorf("bad memory = %d, installs %d", rec.Code, r.installs(t))
 		}
@@ -364,7 +371,7 @@ func TestUpdateThroughTheDialog(t *testing.T) {
 		up := r.base + "/installs/" + id + "/update"
 
 		b := r.do("GET", up, nil).Body.String()
-		need(t, b, "<confirm-dialog", "Update Example DNS", "Step 1 of 3: Image", `value="ghcr.io/acme/dns"`, `hx-post="`+up+`"`, ">Cancel</button>")
+		need(t, b, "<confirm-dialog", "Update Example DNS", "Step 1 of 3: Image", `value="ghcr.io/acme/dns:1"`, " autofocus", `hx-post="`+up+`"`, ">Cancel</button>")
 		lack(t, b, "Add a connector")
 		lack(t, r.do("GET", up+"?body=1", nil).Body.String(), "<confirm-dialog")
 

@@ -140,6 +140,9 @@ func (l *Leaf) Update(ctx context.Context, in store.ConnectorInstall) (store.Con
 	if in.Image != "" {
 		cur.Image = in.Image
 	}
+	if in.Source != "" {
+		cur.Source = in.Source
+	}
 	cur.NodeID, cur.Port, cur.MemoryMB, cur.CPULimit = in.NodeID, in.Port, in.MemoryMB, in.CPULimit
 	return cur, l.installs.Update(ctx, cur)
 }

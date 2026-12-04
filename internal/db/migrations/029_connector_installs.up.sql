@@ -9,6 +9,7 @@ CREATE TABLE connector_installs (
     label       TEXT      NOT NULL,
     image       TEXT      NOT NULL,
     digest      TEXT      NOT NULL,
+    source      TEXT      NOT NULL DEFAULT '',
     manifest    TEXT      NOT NULL,
     node_id     TEXT      NOT NULL,
     port        INTEGER   NOT NULL,

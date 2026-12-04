@@ -10,7 +10,7 @@ var StaticManifest = map[string]string{
 	"images/apple-touch-icon.png": "images/apple-touch-icon.bf7ad3fd7ca1.png",
 	"images/favicon-32.png": "images/favicon-32.e504cdaac119.png",
 	"images/logo-mark.png": "images/logo-mark.c7991eef2bbb.png",
-	"js/elements/confirm-dialog.js": "js/elements/confirm-dialog.a0ae98cb36ca.js",
+	"js/elements/confirm-dialog.js": "js/elements/confirm-dialog.ec3e4f3108d6.js",
 	"js/elements/flash-toast.js": "js/elements/flash-toast.614ea70a3063.js",
 	"js/elements/graph-canvas.js": "js/elements/graph-canvas.01ece0cdb091.js",
 	"js/elements/graph-node.js": "js/elements/graph-node.ed9177732c49.js",

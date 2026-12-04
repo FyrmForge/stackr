@@ -97,6 +97,9 @@ class ConfirmDialog extends HTMLElement {
     if (this.hasAttribute("open")) {
       this.reset();
       this.querySelector("dialog")?.showModal();
+      // a prefilled field takes the cursor at its end
+      const f = this.querySelector<HTMLInputElement>("input[type=text]:focus");
+      f?.setSelectionRange(f.value.length, f.value.length);
     }
   }
 

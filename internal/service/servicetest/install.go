@@ -11,6 +11,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -24,6 +25,7 @@ type InstallSpec struct {
 	Version string
 	Node    string
 	Perms   []string
+	Source  string
 	Created time.Time
 }
 
@@ -57,7 +59,7 @@ func (e *Env) Install(t *testing.T, s InstallSpec) string {
 	l := extconn.New(e.Store.ConnectorInstalls, e.Store.ConnectorGrants, e.Store.ConnectorKV)
 	row, err := l.Create(ctx, store.ConnectorInstall{
 		OrgID: s.Org, Name: "example-dns", Label: s.Label, Image: "localhost:5000/stackr.system/example:1",
-		Digest: "sha256:" + strings.Repeat("a", 64), Manifest: m, NodeID: s.Node, Subnet: "10.220." + strconv.Itoa(len(s.Label)%200) + ".0/24", Port: 8080, MemoryMB: 64, CPULimit: 0.25,
+		Digest: "sha256:" + strings.Repeat("a", 64), Source: s.Source, Manifest: m, NodeID: s.Node, Subnet: "10.220." + strconv.Itoa(len(s.Label)%200) + ".0/24", Port: 8080, MemoryMB: 64, CPULimit: 0.25,
 		CreatedAt: s.Created,
 	})
 	must(t, err)
@@ -67,6 +69,15 @@ func (e *Env) Install(t *testing.T, s InstallSpec) string {
 	}
 	must(t, l.SetGrants(ctx, row.ID, gs))
 	return row.ID
+}
+
+// RefusedConnectorCall seeds the security log row of a call of an outside
+// connector that was turned away: no user behind it.
+func (e *Env) RefusedConnectorCall(t *testing.T, installID, why string) {
+	t.Helper()
+	must(t, securitylog.New(e.Store.SecurityEvents).Append(context.Background(), securitylog.Event{
+		Action: securitylog.ConnectorRefused, TargetKind: "connector_install", TargetID: installID, IP: "203.0.113.5", Detail: why,
+	}))
 }
 
 // SharedConnection seeds a server level connection of an install's kind
