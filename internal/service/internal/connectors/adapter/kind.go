@@ -251,7 +251,7 @@ func (c *Conn) Zones(ctx context.Context) ([]connectors.Zone, error) {
 		if err := checkZone(z.Name); err != nil {
 			return nil, c.k.malformed(err.Error())
 		}
-		out = append(out, connectors.Zone{Name: z.Name, OurDNS: z.OurDNS})
+		out = append(out, connectors.Zone{Name: normName(z.Name), OurDNS: z.OurDNS})
 	}
 	return out, nil
 }
