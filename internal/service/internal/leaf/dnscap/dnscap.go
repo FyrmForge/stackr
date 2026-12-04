@@ -32,7 +32,7 @@ type (
 // only answer from a provider without a mail setting). Call it on the
 // raw provider: Locked hides connectors.MailDNS.
 func readZone(ctx context.Context, p Provider, zone string) ([]libdns.Record, string, error) {
-	if m, ok := p.(connectors.MailDNS); ok {
+	if m, ok := connectors.MailOf(p); ok {
 		return m.GetMail(ctx, zone)
 	}
 	live, err := p.Get(ctx, zone)
@@ -179,7 +179,7 @@ func (l *Leaf) Domains(ctx context.Context, id string, p Provider) ([]Domain, er
 	}
 	ds := merge(zs, rows)
 	var offered []connectors.Ingress
-	if ti, ok := p.(connectors.TileIngress); ok {
+	if ti, ok := connectors.TileIngressOf(p); ok {
 		offered = ti.Ingresses()
 	}
 	for i, d := range ds {

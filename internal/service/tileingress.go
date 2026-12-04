@@ -254,7 +254,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 		return DNSDomain{}, err
 	}
 	var offered []connectors.Ingress
-	if ti, ok := p.(connectors.TileIngress); ok {
+	if ti, ok := connectors.TileIngressOf(p); ok {
 		offered = ti.Ingresses()
 	}
 	name = normIngress(name)

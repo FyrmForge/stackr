@@ -28,6 +28,19 @@ const (
 	CapTileIngress = "tile_ingress"
 )
 
+// Capabilities a connection or kind may be asked about that are not stored
+// on its row: the optional parts of the contract.
+const (
+	CapReplace  = "replace_dns"
+	CapMail     = "mail_dns"
+	CapFacts    = "domain_facts"
+	CapValues   = "values"
+	CapRedirect = "redirect"
+	CapSettled  = "settled"
+	CapInstall  = "install"
+	CapAlt      = "alt"
+)
+
 // The panel routes the core owns. A provider reaches a connection on them.
 const (
 	// CallbackPath is the one route a redirect setup comes back to.
@@ -295,17 +308,61 @@ type PullRequest struct {
 	Fork            bool
 }
 
-// Caps is the capabilities k offers: the ones its connection implements.
+// Capable is a connection or kind that says itself which capabilities it
+// offers, whatever its Go type has: Has(cap) is false for one it does not
+// (an installed connector offers only what its manifest declared). Without
+// it, the methods decide.
+type Capable interface {
+	Has(cap string) bool
+}
+
+// Lister is a kind that lists its own stored capabilities (CapDNS, CapGit,
+// CapTileIngress), so Caps need not build a connection to find out.
+type Lister interface {
+	Capabilities() []string
+}
+
+// capOf is v as T when the type has the methods and, for a Capable v, it
+// says it has cap.
+func capOf[T any](v any, cap string) (T, bool) {
+	t, ok := v.(T)
+	if c, isC := v.(Capable); ok && isC && !c.Has(cap) {
+		var zero T
+		return zero, false
+	}
+	return t, ok
+}
+
+// One helper per capability: the way to ask a connection (or, for AlterOf,
+// a kind) whether it offers it. Nothing outside this package asserts the
+// interface itself.
+func DNSOf(v any) (DNS, bool)                 { return capOf[DNS](v, CapDNS) }
+func GitOf(v any) (GitSource, bool)           { return capOf[GitSource](v, CapGit) }
+func TileIngressOf(v any) (TileIngress, bool) { return capOf[TileIngress](v, CapTileIngress) }
+func ReplaceOf(v any) (ReplaceDNS, bool)      { return capOf[ReplaceDNS](v, CapReplace) }
+func MailOf(v any) (MailDNS, bool)            { return capOf[MailDNS](v, CapMail) }
+func FactsOf(v any) (DomainFacts, bool)       { return capOf[DomainFacts](v, CapFacts) }
+func ValuerOf(v any) (Valuer, bool)           { return capOf[Valuer](v, CapValues) }
+func RedirectorOf(v any) (Redirector, bool)   { return capOf[Redirector](v, CapRedirect) }
+func SettledOf(v any) (Settled, bool)         { return capOf[Settled](v, CapSettled) }
+func InstallerOf(v any) (Installer, bool)     { return capOf[Installer](v, CapInstall) }
+func AlterOf(v any) (Alter, bool)             { return capOf[Alter](v, CapAlt) }
+
+// Caps is the capabilities k offers: what it lists itself, else the ones
+// its connection has.
 func Caps(k Kind) []string {
+	if l, ok := k.(Lister); ok {
+		return l.Capabilities()
+	}
 	var out []string
 	c := k.New()
-	if _, ok := c.(DNS); ok {
+	if _, ok := DNSOf(c); ok {
 		out = append(out, CapDNS)
 	}
-	if _, ok := c.(GitSource); ok {
+	if _, ok := GitOf(c); ok {
 		out = append(out, CapGit)
 	}
-	if _, ok := c.(TileIngress); ok {
+	if _, ok := TileIngressOf(c); ok {
 		out = append(out, CapTileIngress)
 	}
 	return out
@@ -315,7 +372,7 @@ func Caps(k Kind) []string {
 func Redirects(k Kind) bool {
 	for _, s := range k.Steps() {
 		if s.Out {
-			_, ok := k.New().(Redirector)
+			_, ok := RedirectorOf(k.New())
 			return ok
 		}
 	}
