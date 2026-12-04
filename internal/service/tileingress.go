@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -315,6 +316,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 	m := ingressMemo{}
 	orgs := map[string]string{}
 	var out []ingressUse
+	warned := map[string]bool{}
 	for _, d := range ds {
 		z, ok := dnscap.ZoneOf(d.Host, zones)
 		if !ok || strings.HasPrefix(d.Host, "*.") {
@@ -338,8 +340,12 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		if err != nil {
 			return nil, err
 		}
-		if pk.kindGone { // fail rather than build the proxy without this host's ranges
-			return nil, errs.Conflictf("The connector of %s is not loaded.", z.Name)
+		if pk.kindGone { // one broken connection never blocks a proxy build: this host gets no connector ranges
+			if !warned[pk.conn.ID] {
+				warned[pk.conn.ID] = true
+				slog.Warn("proxy: connection kind not loaded, its hosts get no connector ranges", "connection", pk.conn.ID, "zone", z.Name)
+			}
+			continue
 		}
 		if pk.Name == tileingress.Direct {
 			continue
