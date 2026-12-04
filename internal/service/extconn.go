@@ -1016,7 +1016,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 		uctx := context.WithoutCancel(ctx)
 		cur, gerr := o.extconn.Get(uctx, id)
 		if gerr == nil {
-			cur.Label, cur.Image, cur.Digest, cur.Manifest, cur.Port = old.Label, old.Image, old.Digest, old.Manifest, old.Port
+			cur.Label, cur.Image, cur.Digest, cur.Source, cur.Manifest, cur.Port = old.Label, old.Image, old.Digest, old.Source, old.Manifest, old.Port
 			_, gerr = o.extconn.Update(uctx, cur)
 		}
 		if gerr == nil {

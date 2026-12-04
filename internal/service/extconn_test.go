@@ -580,17 +580,21 @@ func TestConnectorUpdateRollback(t *testing.T) {
 	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
 	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
 	in.Approved = []string{"addresses.read"}
+	in.Source = "ghcr.io/acme/dns:1"
 	v, err := w.orch.InstallConnector(ctx, adm, in)
 	must(t, err)
 	before, _ := w.orch.extconn.Get(ctx, v.ID)
+	if before.Source != "ghcr.io/acme/dns:1" {
+		t.Fatalf("source = %q", before.Source)
+	}
 
 	x.sick = func(image string) bool { return strings.HasSuffix(image, "@"+dg("b")) }
-	_, err = w.orch.UpdateConnectorInstall(ctx, adm, nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	_, err = w.orch.UpdateConnectorInstall(ctx, adm, nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Source: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
 	if err == nil || !strings.Contains(err.Error(), "waiting for it to answer") || !strings.Contains(err.Error(), "The old version is running again") {
 		t.Fatalf("update: %v", err)
 	}
 	after, _ := w.orch.extconn.Get(ctx, v.ID)
-	if after.Digest != dg("a") || after.Manifest != before.Manifest || after.Image != before.Image || after.Port != before.Port {
+	if after.Digest != dg("a") || after.Manifest != before.Manifest || after.Image != before.Image || after.Port != before.Port || after.Source != before.Source {
 		t.Fatalf("row not restored: %+v", after)
 	}
 	gs, _ := w.orch.extconn.Grants(ctx, v.ID)
