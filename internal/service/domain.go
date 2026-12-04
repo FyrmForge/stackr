@@ -306,6 +306,22 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		s.Port = d.ContainerPort
 	}
 	s.TileIngress = normIngress(s.TileIngress)
+	if s.KeepTileIngress {
+		// a kept name that the new host's domain does not offer is dropped,
+		// not refused: the caller never sent it
+		s.TileIngress = d.TileIngress
+		if !sameHost {
+			err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				s.TileIngress = ""
+			case err != nil:
+				return d, err
+			}
+		}
+	}
 	if !sameHost || s.TileIngress != d.TileIngress { // a kept name passed once; an edit of something else must not trip on it
 		if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
 			return d, err

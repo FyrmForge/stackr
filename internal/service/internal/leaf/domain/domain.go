@@ -127,6 +127,9 @@ type Spec struct {
 	Records []store.CustomRecord
 	// TileIngress is the ingress the address names; "" = its domain's default.
 	TileIngress string
+	// KeepTileIngress, on an update, says the caller named none and means to
+	// keep the saved one (the service reads it; fill ignores it).
+	KeepTileIngress bool
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.

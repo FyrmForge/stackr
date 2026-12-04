@@ -455,17 +455,7 @@ func (h *H) AttachDomain() Endpoint {
 func (h *H) UpdateDomain() Endpoint {
 	return JSON(200, func(c *echo.Context, in DomainIn) (service.Domain, error) {
 		spec := in.spec()
-		if in.TileIngress == nil {
-			ds, err := h.Orch.Domains(rc(c), tileID(c))
-			if err != nil {
-				return service.Domain{}, err
-			}
-			for _, d := range ds {
-				if d.ID == c.Param("domain") {
-					spec.TileIngress = d.TileIngress
-				}
-			}
-		}
+		spec.KeepTileIngress = in.TileIngress == nil
 		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), spec, in.Replace)
 	})
 }

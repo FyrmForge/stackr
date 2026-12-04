@@ -86,4 +86,19 @@ func TestTileIngressAPI(t *testing.T) {
 	if code, _ := put(`{"host":"a.acme.dev","tile_ingress":"nope"}`); code < 400 || code >= 500 {
 		t.Errorf("refused value = %d, want a 4xx", code)
 	}
+	// An old client that moves the address without the field: the kept name
+	// is dropped when the new host does not offer it, never refused; a value
+	// it does send is still checked.
+	if code, r := put(`{"host":"a.acme.dev","tile_ingress":"proxy"}`); code != 200 || r.TileIngress != "proxy" {
+		t.Fatalf("set proxy = %d %q", code, r.TileIngress)
+	}
+	if code, r := put(`{"host":"b.acme.dev"}`); code != 200 || r.TileIngress != "proxy" {
+		t.Errorf("moved within the domain = %d %q, want proxy kept", code, r.TileIngress)
+	}
+	if code, r := put(`{"host":"b.elsewhere.example"}`); code != 200 || r.TileIngress != "" {
+		t.Errorf("moved off the domain = %d %q, want it dropped", code, r.TileIngress)
+	}
+	if code, _ := put(`{"host":"c.elsewhere.example","tile_ingress":"proxy"}`); code < 400 || code >= 500 {
+		t.Errorf("proxy off the domain = %d, want a 4xx", code)
+	}
 }
