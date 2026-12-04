@@ -196,12 +196,15 @@ func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 		if e.ActorID != "" {
 			actor = cmp.Or(who[e.ActorID], "a removed user")
 		}
+		if e.Action == "connector.refused" && who[e.ActorID] == "" { // an outside connector's call, no user behind it
+			actor = "a connector"
+		}
 		r := ui.SecurityRow{
 			When:    e.At,
 			Actor:   actor,
 			Action:  actionWord(label, e.Action),
 			Target:  target(e),
-			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject",
+			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject" || e.Action == "connector.refused",
 		}
 		if r.Target == r.Actor { // a sign-in names its own user
 			r.Target = ""

@@ -31,6 +31,17 @@ func TestAdminSecurityTab(t *testing.T) {
 			t.Fatalf("tab = %d, no %q in\n%s", rec.Code, want, body)
 		}
 	}
+	// a refused call of an outside connector has no user: its actor is the connector, its mark refused
+	s.RefusedConnectorCall(t, "11111111-1111-1111-1111-111111111111", "bad token")
+	body = s.As(t, root, "GET", "/-/admin/security-log?action=connector.refused", nil).Body.String()
+	for _, want := range []string{"a connector", "connector refused", "bad token", `refused</span>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a refused connector call lacks %q\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, ">system<") || strings.Contains(body, ">ok<") {
+		t.Errorf("a refused connector call reads as system or ok\n%s", body)
+	}
 	body = s.As(t, root, "GET", "/-/admin/security-log?action=key.mint", nil).Body.String()
 	if strings.Contains(body, "203.0.113.9") || !strings.Contains(body, "Nothing matches") {
 		t.Errorf("action filter kept the other rows:\n%s", body)
