@@ -1,0 +1,386 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/libdns/libdns"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
+)
+
+// Caller sends one HTTP request to an installed connector and returns its
+// status and the whole answer. The adapter knows no nodes or networks: the
+// service supplies the Caller. A Caller should read at most MaxBody+1 bytes.
+type Caller func(ctx context.Context, method, path string, body []byte) (status int, answer []byte, err error)
+
+// HTTPCaller is a Caller over client to the connector at base (scheme and
+// host, no path).
+func HTTPCaller(client *http.Client, base string) Caller {
+	return func(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, method, base+path, bytesReader(body))
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set(ContractHdr, ContractValue)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(res.Body, MaxBody+1))
+		return res.StatusCode, b, err
+	}
+}
+
+// Kind is one installed connector as a connectors.Kind.
+type Kind struct {
+	id      string
+	label   string
+	hint    string
+	steps   []connectors.Step
+	jobs    map[string]bool
+	ingress []extmanifest.TileIngress
+	call    Caller
+}
+
+// NewKind is the kind of install id, from its checked manifest.
+func NewKind(id string, m *extmanifest.Manifest, call Caller) *Kind {
+	k := &Kind{id: id, label: m.Label, hint: m.Hint, jobs: map[string]bool{}, call: call}
+	for _, j := range m.Jobs {
+		k.jobs[j] = true
+	}
+	for _, s := range m.Setup {
+		st := connectors.Step{Title: s.Title, Intro: s.Hint}
+		for _, f := range s.Fields {
+			st.Fields = append(st.Fields, field(f))
+		}
+		k.steps = append(k.steps, st)
+	}
+	for _, t := range m.TileIngress {
+		t.RecordOptions = cloneMap(t.RecordOptions)
+		k.ingress = append(k.ingress, t)
+	}
+	return k
+}
+
+// field is the one place a manifest field becomes a form field. The number,
+// switch and choice types are text until the form can draw them (card X9).
+func field(f extmanifest.Field) connectors.Field {
+	return connectors.Field{
+		Name: f.Name, Label: f.Label, Help: f.Hint, Optional: !f.Required,
+		Secret:    f.Type == extmanifest.TypeSecret,
+		Multiline: f.Type == extmanifest.TypeMultiline,
+	}
+}
+
+func (k *Kind) Name() string             { return "x-" + k.id }
+func (k *Kind) Label() string            { return k.label }
+func (k *Kind) Hint() string             { return k.hint }
+func (k *Kind) Steps() []connectors.Step { return slices.Clone(k.steps) }
+func (k *Kind) New() connectors.Conn     { return &Conn{k: k} }
+
+// Capabilities are the stored ones the manifest's jobs give.
+func (k *Kind) Capabilities() []string {
+	var out []string
+	if k.jobs["dns"] {
+		out = append(out, connectors.CapDNS)
+	}
+	if k.jobs["tile_ingress"] {
+		out = append(out, connectors.CapTileIngress)
+	}
+	return out
+}
+
+// Has is true for the capabilities the jobs give. The connection answers
+// the same.
+func (k *Kind) Has(c string) bool {
+	switch c {
+	case connectors.CapDNS, connectors.CapReplace, connectors.CapFacts:
+		return k.jobs["dns"]
+	case connectors.CapTileIngress:
+		return k.jobs["tile_ingress"] && k.jobs["dns"]
+	case connectors.CapValues:
+		return true
+	}
+	return false
+}
+
+var (
+	_ connectors.Kind        = (*Kind)(nil)
+	_ connectors.Lister      = (*Kind)(nil)
+	_ connectors.Capable     = (*Kind)(nil)
+	_ connectors.Capable     = (*Conn)(nil)
+	_ connectors.DNS         = (*Conn)(nil)
+	_ connectors.ReplaceDNS  = (*Conn)(nil)
+	_ connectors.TileIngress = (*Conn)(nil)
+	_ connectors.DomainFacts = (*Conn)(nil)
+	_ connectors.Valuer      = (*Conn)(nil)
+	_ json.Marshaler         = (*Conn)(nil)
+	_ json.Unmarshaler       = (*Conn)(nil)
+)
+
+// Conn is one connection: the settings the connector made, kept as raw JSON
+// and sent with every question.
+type Conn struct {
+	k *Kind
+
+	mu       sync.Mutex
+	settings json.RawMessage
+	name     string
+	nameAt   time.Time
+}
+
+func (c *Conn) Has(cap string) bool { return c.k.Has(cap) }
+
+func (c *Conn) MarshalJSON() ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.settings) == 0 {
+		return []byte("{}"), nil
+	}
+	return c.settings, nil
+}
+
+func (c *Conn) UnmarshalJSON(b []byte) error {
+	if !isObject(b) || len(b) > MaxBody {
+		return errors.New("the settings of a connector are one JSON object")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.settings, c.name = append(json.RawMessage(nil), b...), ""
+	return nil
+}
+
+func (c *Conn) snapshot() json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings
+}
+
+// Setup sends the form values; the connector checks them and answers with
+// the settings to keep.
+func (c *Conn) Setup(values map[string]string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
+	defer cancel()
+	var a setupAnswer
+	if err := c.k.ask(ctx, true, PathSetup, request{Settings: c.snapshot(), Values: values}, &a); err != nil {
+		return err
+	}
+	if !isObject(a.Settings) || len(a.Settings) > MaxBody {
+		return c.k.malformed("setup sent no settings object")
+	}
+	c.mu.Lock()
+	c.settings, c.name, c.nameAt = a.Settings, clean(a.Name), time.Now()
+	c.mu.Unlock()
+	return nil
+}
+
+// Validate asks whether the credentials are good, without changing them.
+func (c *Conn) Validate(ctx context.Context) error {
+	return c.k.ask(ctx, false, PathValidate, request{Settings: c.snapshot()}, new(empty))
+}
+
+func (c *Conn) show() (showAnswer, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ReadTimeout)
+	defer cancel()
+	var a showAnswer
+	err := c.k.ask(ctx, false, PathShow, request{Settings: c.snapshot()}, &a)
+	return a, err
+}
+
+// Name is asked once and kept for a minute; the label while the connector
+// does not answer.
+func (c *Conn) Name() string {
+	c.mu.Lock()
+	if c.name != "" && time.Since(c.nameAt) < time.Minute {
+		defer c.mu.Unlock()
+		return c.name
+	}
+	c.mu.Unlock()
+	a, err := c.show()
+	n := clean(a.Name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil || n == "" {
+		return c.k.label
+	}
+	c.name, c.nameAt = n, time.Now()
+	return n
+}
+
+// Values are the setup fields' values; nil while the connector does not answer.
+func (c *Conn) Values() map[string]string {
+	a, err := c.show()
+	if err != nil {
+		return nil
+	}
+	return a.Values
+}
+
+func (c *Conn) Zones(ctx context.Context) ([]connectors.Zone, error) {
+	var a zonesAnswer
+	if err := c.k.ask(ctx, false, PathZones, request{Settings: c.snapshot()}, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Zones) > maxZones {
+		return nil, c.k.malformed("too many zones")
+	}
+	out := make([]connectors.Zone, 0, len(a.Zones))
+	for _, z := range a.Zones {
+		if err := checkZone(z.Name); err != nil {
+			return nil, c.k.malformed(err.Error())
+		}
+		out = append(out, connectors.Zone{Name: z.Name, OurDNS: z.OurDNS})
+	}
+	return out, nil
+}
+
+func (c *Conn) Get(ctx context.Context, zone string) ([]libdns.Record, error) {
+	return c.records(ctx, false, PathGet, request{Zone: zone})
+}
+
+func (c *Conn) Append(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
+	return c.records(ctx, true, PathAppend, request{Zone: zone, Records: toWire(rs)})
+}
+
+func (c *Conn) Set(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
+	return c.records(ctx, true, PathSet, request{Zone: zone, Records: toWire(rs)})
+}
+
+func (c *Conn) Delete(ctx context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
+	return c.records(ctx, true, PathDelete, request{Zone: zone, Records: toWire(rs)})
+}
+
+func (c *Conn) Replace(ctx context.Context, zone string, del, put []libdns.Record) error {
+	r := request{Settings: c.snapshot(), Zone: zone, Del: toWire(del), Put: toWire(put)}
+	return c.k.ask(ctx, true, PathReplace, r, new(empty))
+}
+
+func (c *Conn) TakeOver(ctx context.Context, zone string) error {
+	return c.k.ask(ctx, true, PathTakeover, request{Settings: c.snapshot(), Zone: zone}, new(empty))
+}
+
+func toWire(rs []libdns.Record) []record {
+	out := make([]record, len(rs))
+	for i, r := range rs {
+		out[i] = fromLibdns(r)
+	}
+	return out
+}
+
+func (c *Conn) records(ctx context.Context, write bool, path string, r request) ([]libdns.Record, error) {
+	r.Settings = c.snapshot()
+	var a recordsAnswer
+	if err := c.k.ask(ctx, write, path, r, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Records) > maxRecords {
+		return nil, c.k.malformed("too many records")
+	}
+	out := make([]libdns.Record, 0, len(a.Records))
+	for _, w := range a.Records {
+		if err := checkRecord(w); err != nil {
+			return nil, c.k.malformed(err.Error())
+		}
+		out = append(out, w.libdns())
+	}
+	return out, nil
+}
+
+func (c *Conn) DomainFacts(ctx context.Context, zone string) ([]connectors.Fact, error) {
+	var a factsAnswer
+	if err := c.k.ask(ctx, false, PathFacts, request{Settings: c.snapshot(), Zone: zone}, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Facts) > maxFacts {
+		return nil, c.k.malformed("too many facts")
+	}
+	out := make([]connectors.Fact, 0, len(a.Facts))
+	for _, f := range a.Facts {
+		x := connectors.Fact{Label: clean(f.Label), Value: clean(f.Value), Warning: clean(f.Warning), LinkLabel: clean(f.LinkLabel), LinkURL: f.LinkURL}
+		if x.Label == "" || len(f.Label) > maxText || len(f.Value) > maxText || len(f.Warning) > maxText || len(f.LinkLabel) > maxText {
+			return nil, c.k.malformed("a fact is empty or too long")
+		}
+		if f.LinkURL != "" {
+			u, err := url.Parse(f.LinkURL)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || len(f.LinkURL) > 2000 {
+				return nil, c.k.malformed("a fact link is not a web address")
+			}
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// The tile ingress offers are the manifest's own.
+
+func (c *Conn) Ingresses() []connectors.Ingress {
+	out := make([]connectors.Ingress, len(c.k.ingress))
+	for i, t := range c.k.ingress {
+		out[i] = connectors.Ingress{Name: t.Name, Label: t.Label, Hint: t.Hint, NeedsPublicIP: t.NeedsPublicIP, MaxDepth: t.MaxDepth}
+	}
+	return out
+}
+
+func (c *Conn) RecordOptions(ingress string) map[string]string {
+	for _, t := range c.k.ingress {
+		if t.Name == ingress {
+			return cloneMap(t.RecordOptions)
+		}
+	}
+	return nil
+}
+
+// Trusted asks the connector for the ranges of one of its ingresses. A bad
+// prefix is a refusal, no ranges. A connector's own warning comes back
+// with the ranges it did give, as the contract allows.
+func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
+	if !slices.ContainsFunc(c.k.ingress, func(t extmanifest.TileIngress) bool { return t.Name == ingress }) {
+		return nil, nil
+	}
+	var a trustedAnswer
+	if err := c.k.ask(ctx, false, PathTrusted, request{Settings: c.snapshot(), Ingress: ingress}, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Ranges) > maxRanges {
+		return nil, c.k.malformed("too many address ranges")
+	}
+	out := make([]netip.Prefix, 0, len(a.Ranges))
+	for _, s := range a.Ranges {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, c.k.malformed(fmt.Sprintf("%q is not an address range", short(s)))
+		}
+		out = append(out, p.Masked())
+	}
+	if w := clean(a.Warning); w != "" {
+		return out, errs.Refusedf("%s: %s", c.k.label, w)
+	}
+	return out, nil
+}
+
+func cloneMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
