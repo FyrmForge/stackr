@@ -44,6 +44,13 @@ func xManifest(version string, perms ...string) []byte {
 	return []byte(s[:i] + b.String() + s[j:])
 }
 
+// xOrgManifest is xManifest with no dns job, which an org level install needs.
+func xOrgManifest(version string, perms ...string) []byte {
+	s := string(xManifest(version, perms...))
+	i, j := strings.Index(s, "jobs:\n"), strings.Index(s, "permissions:\n")
+	return []byte(s[:i] + "jobs:\n  - panel_ui\n" + s[j:])
+}
+
 // xfake is the outside registry and the connector's container, as the
 // install verbs see them.
 type xfake struct {
@@ -408,7 +415,7 @@ func TestConnectorKindScoping(t *testing.T) {
 	x := xsetup(t, w)
 	ctx := context.Background()
 	oa, ob := acmeID(t, w.twoNodes), orgB(t, w)
-	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:1", dg("a"), xOrgManifest("1.0.0", allPerms...))
 
 	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
 	must(t, err)
@@ -643,5 +650,51 @@ func TestConnectorInstallSurvivesHangUp(t *testing.T) {
 	}
 	if _, ok := w.orch.kinds.Get(v.Kind); !ok {
 		t.Fatal("the kind was not added")
+	}
+}
+
+// An org level install may not have the dns job: plan, install and update
+// refuse it, a server level install may, and at start an org row with it gets
+// no kind and a problem.
+func TestConnectorOrgInstallRefusesDNS(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	oa := acmeID(t, w.twoNodes)
+	const want = "Only the server admin can install a connector that manages DNS for now."
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/ui:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/ui:2", dg("c"), xManifest("1.1.0", allPerms...))
+
+	_, err := w.orch.PlanConnectorInstall(ctx, ownerP(oa), ConnectorPlanIn{OrgID: &oa, Image: "ghcr.io/acme/dns:1"})
+	if err == nil || err.Error() != want {
+		t.Fatalf("plan: %v", err)
+	}
+	_, err = w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/dns:1", dg("a")))
+	if err == nil || err.Error() != want {
+		t.Fatalf("install: %v", err)
+	}
+	v, err := w.orch.InstallConnector(ctx, ownerP(oa), installIn(&oa, "ghcr.io/acme/ui:1", dg("b")))
+	must(t, err)
+	if _, err = w.orch.PlanConnectorUpdate(ctx, ownerP(oa), &oa, v.ID, ConnectorPlanIn{Image: "ghcr.io/acme/ui:2"}); err == nil || err.Error() != want {
+		t.Fatalf("update plan: %v", err)
+	}
+	_, err = w.orch.UpdateConnectorInstall(ctx, ownerP(oa), &oa, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/ui:2", Digest: dg("c"), Approved: allPerms})
+	if err == nil || err.Error() != want {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := w.orch.PlanConnectorInstall(ctx, adminP(), ConnectorPlanIn{Image: "ghcr.io/acme/dns:1"}); err != nil {
+		t.Fatalf("server level plan: %v", err)
+	}
+	if _, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a"))); err != nil {
+		t.Fatalf("server level install: %v", err)
+	}
+	// start up: an org row whose manifest has dns
+	bad, err := w.orch.extconn.Create(ctx, store.ConnectorInstall{OrgID: &oa, Name: "example-dns", Label: "Example DNS", Image: "localhost:5000/acme/x:1", Digest: dg("d"), Manifest: string(example.Manifest), NodeID: w.ctl.ID, Port: 8080, MemoryMB: 64, CPULimit: 0.25})
+	must(t, err)
+	w.orch.registerInstalledKinds(ctx)
+	if _, ok := w.orch.kinds.Get("x-" + bad.ID); ok || !w.orch.hasProblem(ctx, "alert.xconn."+bad.ID+".manifest") {
+		t.Fatal("the org row with dns got a kind or no problem")
 	}
 }
