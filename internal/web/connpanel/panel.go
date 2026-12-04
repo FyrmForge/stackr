@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
@@ -161,6 +162,15 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 			Error: comp.GetError(errs, f.Name), Autocomplete: "off",
 		}
 		cf := connectors.Field{Multiline: f.Multiline}
+		switch f.Type {
+		case service.FieldNumber:
+			fv.Type, fv.Step = "number", "any"
+			fv.Min, fv.Max = bound(f.Lowest), bound(f.Highest)
+		case service.FieldSwitch:
+			cf.Switch = true
+		case service.FieldChoice:
+			cf.Choices = f.Choices
+		}
 		switch {
 		case f.Secret && !f.Multiline:
 			fv.Type = "password"
@@ -178,6 +188,14 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 		out = append(out, cf)
 	}
 	return out
+}
+
+// bound is a number field's limit as an input attribute, "" for none.
+func bound(n *float64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*n, 'f', -1, 64)
 }
 
 // view is k's screens with vals in the fields (nil = each one's prefill)

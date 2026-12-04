@@ -77,13 +77,13 @@ func NewKind(id string, m *extmanifest.Manifest, call Caller) *Kind {
 	return k
 }
 
-// field is the one place a manifest field becomes a form field. The number,
-// switch and choice types are text until the form can draw them (card X9).
+// field is the one place a manifest field becomes a form field.
 func field(f extmanifest.Field) connectors.Field {
 	return connectors.Field{
 		Name: f.Name, Label: f.Label, Help: f.Hint, Optional: !f.Required,
 		Secret:    f.Type == extmanifest.TypeSecret,
 		Multiline: f.Type == extmanifest.TypeMultiline,
+		Type:      f.Type, Lowest: f.Lowest, Highest: f.Highest, Choices: f.Choices,
 	}
 }
 
@@ -113,7 +113,7 @@ func (k *Kind) Has(c string) bool {
 		return k.jobs["dns"]
 	case connectors.CapTileIngress:
 		return k.jobs["tile_ingress"] && k.jobs["dns"]
-	case connectors.CapValues:
+	case connectors.CapValues, connectors.CapValidate:
 		return true
 	}
 	return false

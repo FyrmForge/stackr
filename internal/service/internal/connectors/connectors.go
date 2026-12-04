@@ -12,10 +12,15 @@ package connectors
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/libdns/libdns"
 )
 
@@ -39,6 +44,7 @@ const (
 	CapSettled  = "settled"
 	CapInstall  = "install"
 	CapAlt      = "alt"
+	CapValidate = "validate"
 )
 
 // The panel routes the core owns. A provider reaches a connection on them.
@@ -101,6 +107,76 @@ type Field struct {
 	Prefill string `json:"prefill,omitempty"`
 	// Multiline: a text area (a pasted key).
 	Multiline bool `json:"multiline,omitempty"`
+	// Type is set by a kind whose fields are typed (an outside connector,
+	// from its manifest): FieldText, FieldSecret, FieldMultiline,
+	// FieldNumber, FieldSwitch or FieldChoice. "" is a built in kind's
+	// field: Secret and Multiline say what it is and stackr checks nothing
+	// before Setup. A typed field is also checked as required unless
+	// Optional.
+	Type string `json:"type,omitempty"`
+	// Lowest and Highest bound a number; nil = no bound.
+	Lowest  *float64 `json:"lowest,omitempty"`
+	Highest *float64 `json:"highest,omitempty"`
+	// Choices are the values a choice field may take.
+	Choices []string `json:"choices,omitempty"`
+}
+
+// Field types.
+const (
+	FieldText      = "text"
+	FieldSecret    = "secret"
+	FieldMultiline = "multiline"
+	FieldNumber    = "number"
+	FieldSwitch    = "switch"
+	FieldChoice    = "choice"
+)
+
+// Check is the refusal text for value v of a typed field, "" when it is
+// fine. An untyped field is never refused here. An empty optional value
+// passes; an empty switch is off.
+func (f Field) Check(v string) string {
+	if f.Type == "" {
+		return ""
+	}
+	if v == "" {
+		if f.Optional || f.Type == FieldSwitch {
+			return ""
+		}
+		return "Required."
+	}
+	switch f.Type {
+	case FieldNumber:
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		switch {
+		case err != nil || math.IsNaN(n) || math.IsInf(n, 0):
+			return "Enter a number."
+		case f.Lowest != nil && n < *f.Lowest:
+			return "Must be at least " + strconv.FormatFloat(*f.Lowest, 'f', -1, 64) + "."
+		case f.Highest != nil && n > *f.Highest:
+			return "Must be at most " + strconv.FormatFloat(*f.Highest, 'f', -1, 64) + "."
+		}
+	case FieldSwitch:
+		if v != "true" && v != "false" {
+			return "Must be on or off."
+		}
+	case FieldChoice:
+		if !slices.Contains(f.Choices, v) {
+			return "Pick one of the choices."
+		}
+	}
+	return ""
+}
+
+// CheckFields is every refusal of vals against fs, one errs.Invalid per
+// field (joined), nil when all pass.
+func CheckFields(fs []Field, vals map[string]string) error {
+	var all []error
+	for _, f := range fs {
+		if m := f.Check(vals[f.Name]); m != "" {
+			all = append(all, errs.Invalid{Field: f.Name, Msg: m})
+		}
+	}
+	return errors.Join(all...)
 }
 
 // Prefills a Field may ask for.
@@ -347,6 +423,14 @@ func RedirectorOf(v any) (Redirector, bool)   { return capOf[Redirector](v, CapR
 func SettledOf(v any) (Settled, bool)         { return capOf[Settled](v, CapSettled) }
 func InstallerOf(v any) (Installer, bool)     { return capOf[Installer](v, CapInstall) }
 func AlterOf(v any) (Alter, bool)             { return capOf[Alter](v, CapAlt) }
+func ValidatorOf(v any) (Validator, bool)     { return capOf[Validator](v, CapValidate) }
+
+// Validator is a connection that can say whether its saved credentials still
+// work, apart from the check its capabilities make. An errs.Invalid answer
+// names the fields at fault.
+type Validator interface {
+	Validate(ctx context.Context) error
+}
 
 // Caps is the capabilities k offers: what it lists itself, else the ones
 // its connection has.
