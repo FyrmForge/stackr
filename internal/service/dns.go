@@ -189,12 +189,15 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return DNSDomain{}, err
 	}
+	var recheck func(context.Context) error
 	if !exists && o.needsProof(c.Kind) {
 		if err := o.proveNew(ctx, c, p, domain, cmp.Or(scope, domain)); err != nil {
 			return DNSDomain{}, err
 		}
+		// the proof took a while: the rule is read again with the insert as one step
+		recheck = func(ctx context.Context) error { return o.dnsOverlap(ctx, c.OrgID, domain, cmp.Or(scope, domain)) }
 	}
-	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs)
+	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs, recheck)
 	if err != nil {
 		return d, err
 	}

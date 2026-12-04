@@ -242,7 +242,9 @@ func sameOwner(a, b *string) bool {
 // proveNew is the check before a NEW managed domain through a connection of
 // an org's kind (the only way a managed row is made is Manage, called from
 // ManageDNSDomainAdopting): the overlap rule, then the proof when the zone
-// is on the account and served by its DNS (else the refusals Manage gives), then the overlap rule again, since the proof takes a while.
+// is on the account and served by its DNS (else the refusals Manage gives).
+// The caller reads the overlap rule again with the insert, since the proof
+// takes a while.
 func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provider, domain, under string) error {
 	name, under := dnscap.Normal(domain), dnscap.Normal(under)
 	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
@@ -254,8 +256,5 @@ func (o *Orchestrator) proveNew(ctx context.Context, c Connector, p dnscap.Provi
 	if err := o.dns.ZoneServed(ctx, p, name); err != nil {
 		return err // never on to Manage without a proof: it asks the connector again
 	}
-	if err := o.proveDomain(ctx, c, p, name); err != nil {
-		return err
-	}
-	return o.dnsOverlap(ctx, c.OrgID, name, under)
+	return o.proveDomain(ctx, c, p, name)
 }

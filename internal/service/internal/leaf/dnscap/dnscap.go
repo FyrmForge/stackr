@@ -117,7 +117,9 @@ type Leaf struct {
 	rows  store.DNSDomainStore
 	recs  store.DNSRecordStore
 	locks sync.Map // connection id and zone -> *Gate
-	recMu Gate     // one reconcile at a time: the table and the zones agree
+	// createMu is the lock of the last check and the insert of a new row
+	createMu sync.Mutex
+	recMu    Gate // one reconcile at a time: the table and the zones agree
 	// noMX is zone -> why it drops MX records, as the last reconcile read
 	// it. ponytail: memory only, empty after a restart until the boot
 	// push's records sync; a column on dns_domains if that gap matters.
@@ -310,8 +312,10 @@ func (l *Leaf) ZoneServed(ctx context.Context, p Provider, name string) error {
 // org connector's is only ever its org's. The domain must be on the
 // account, served by the provider's DNS. scope is the name stackr manages
 // at and under ("" = the whole domain): a managed domain keeps its own, and
-// asking for another is refused (Rescope changes it).
-func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string) (d Domain, created bool, err error) {
+// asking for another is refused (Rescope changes it). check, when given, runs
+// last before the row is made, the two as one step: the rule that decides
+// whether the row may exist, read with every other new row in view.
+func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider, name, scope string, orgIDs []string, check func(context.Context) error) (d Domain, created bool, err error) {
 	if n, err := Host(name); err != nil || n != name {
 		return Domain{}, false, errs.Invalidf("domain", "That is not a plain domain name.")
 	}
@@ -341,6 +345,13 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 	}
 	if err := l.ZoneServed(ctx, p, name); err != nil {
 		return Domain{}, false, err
+	}
+	if check != nil { // no provider call in it: it holds up every other new domain
+		l.createMu.Lock()
+		defer l.createMu.Unlock()
+		if err := check(ctx); err != nil {
+			return Domain{}, false, err
+		}
 	}
 	err = l.rows.Create(ctx, store.DNSDomain{
 		ID:          uuid.NewString(),
