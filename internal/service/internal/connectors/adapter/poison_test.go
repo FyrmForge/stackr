@@ -3,6 +3,9 @@ package adapter_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"strings"
 	"testing"
 	"time"
@@ -73,4 +76,31 @@ func TestTrustedOfTwoConnectionsRunsTogether(t *testing.T) {
 	}
 	close(release)
 	<-done
+}
+
+// A malformed answer's error keeps a fixed sentence and a short part of the
+// decoder's text, never the 1 MB field name it quotes.
+func TestMalformedAnswerErrorIsShort(t *testing.T) {
+	body := `{"` + strings.Repeat("A", 1<<20) + `":1}`
+	k := adapter.NewKind("7", full, canned(200, body))
+	c := k.New()
+	if err := json.Unmarshal([]byte(`{"name":"n","settings":{}}`), c); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := connectors.DNSOf(c)
+	_, err := d.Zones(context.Background())
+	if err == nil || len(err.Error()) > 400 {
+		t.Fatalf("error text: %v bytes", len(fmt.Sprint(err)))
+	}
+}
+
+// A format character (a bidi override) in a field name is not plain text.
+func TestFieldNameWithFormatCharacterIsRefused(t *testing.T) {
+	body := `{"error":{"kind":"invalid","message":"x","fields":[{"field":"to‮ken","message":"Bad."}]}}`
+	c := adapter.NewKind("7", full, canned(400, body)).New()
+	err := c.Setup(map[string]string{"token": "x"})
+	var inv errs.Invalid
+	if err == nil || errors.As(err, &inv) {
+		t.Fatalf("err = %v", err)
+	}
 }

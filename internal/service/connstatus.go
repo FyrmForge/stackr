@@ -172,7 +172,7 @@ func (o *Orchestrator) checkConnectors(ctx context.Context) {
 func (o *Orchestrator) noteCheck(ctx context.Context, c *store.Connector, err error) {
 	now, msg := time.Now().UTC(), ""
 	if err != nil {
-		msg = refusalOf(err)
+		msg = oneLine(refusalOf(err))
 	}
 	if o.store.Connectors.SetCheck(ctx, c.ID, now, msg) == nil {
 		c.CheckedAt, c.CheckError = &now, msg

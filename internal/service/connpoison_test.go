@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -161,5 +162,42 @@ func TestUpdateKeepsSecretOfOutsideConnector(t *testing.T) {
 	_, vals, err := env.Orch.ConnectorCredentials(ctx, &acme, c.Connector.ID)
 	if err != nil || vals["account"] != "a2" {
 		t.Fatalf("the account was not changed: %v %v", vals, err)
+	}
+}
+
+// A connector's check answer with one huge unknown field leaves a short
+// text on the row, and a bidi control in a message is dropped.
+func TestHugeErrorTextIsCutBeforeItIsStored(t *testing.T) {
+	env, acme, _ := dnsRig(t)
+	ctx := context.Background()
+	big := false
+	call := func(_ context.Context, _, path string, _ []byte) (int, []byte, error) {
+		switch path {
+		case adapter.PathSetup:
+			return 200, []byte(`{"settings":{"a":"b"},"name":"mine"}`), nil
+		case adapter.PathValidate:
+			if big {
+				return 200, []byte(`{"` + strings.Repeat("A", 3<<20) + `":1}`), nil
+			}
+		}
+		return 200, []byte(`{}`), nil
+	}
+	m := &extmanifest.Manifest{Contract: 1, Name: "evil", Label: "Evil", Jobs: []string{"dns"},
+		Setup: []extmanifest.Step{{Title: "Access", Fields: []extmanifest.Field{{Name: "token", Label: "Token", Type: extmanifest.TypeText, Required: true}}}}}
+	if err := env.Orch.AddConnectorKind(adapter.NewKind("evil", m, call), service.ConnectorOwner{Scope: connectors.OrgScope, Org: acme}); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-evil", Values: map[string]string{"token": "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	big = true
+	_, _ = env.Orch.CheckConnector(ctx, &acme, mine.Connector.ID)
+	row, err := env.Store.Connectors.Get(ctx, mine.Connector.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.CheckError == "" || len([]rune(row.CheckError)) > 300 {
+		t.Errorf("the stored check text is %d characters, want 1 to 300", len([]rune(row.CheckError)))
 	}
 }

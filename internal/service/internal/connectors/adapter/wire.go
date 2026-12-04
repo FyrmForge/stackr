@@ -215,7 +215,7 @@ func checkZone(name string) error {
 
 func hasControl(s string, allowSpace bool) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) || (!allowSpace && r == ' ') {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || (!allowSpace && r == ' ') {
 			return true
 		}
 	}
