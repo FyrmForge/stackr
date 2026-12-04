@@ -1265,13 +1265,15 @@ func (a *app) domains() *cobra.Command {
 			return err
 		}
 		body := map[string]any{
-			"host":         cur["host"],
-			"path":         cur["path"],
-			"port":         cur["container_port"],
-			"https":        cur["https"],
-			"force_https":  cur["force_https"],
-			"redirect_to":  cur["redirect_to"],
-			"tile_ingress": cur["tile_ingress"],
+			"host":        cur["host"],
+			"path":        cur["path"],
+			"port":        cur["container_port"],
+			"https":       cur["https"],
+			"force_https": cur["force_https"],
+			"redirect_to": cur["redirect_to"],
+		}
+		if v, ok := cur["tile_ingress"]; ok { // an older panel refuses a key it does not know
+			body["tile_ingress"] = v
 		}
 		if pj, _ := cur["proxy_json"].(string); pj != "" {
 			var x any
