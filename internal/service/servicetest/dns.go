@@ -41,6 +41,8 @@ type DNS struct {
 	ingress  []connectors.Ingress         // set by OfferIngress
 	ingOpts  map[string]map[string]string // ingress -> its record options
 	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
+	facts    map[string][]connectors.Fact // set by SetFacts: zone -> its facts
+	factsErr error                        // set by SetFacts with a nil list and an error
 }
 
 func optKey(zone, name, typ, data string) string {
@@ -57,6 +59,26 @@ func (d *DNS) OfferIngress(ing connectors.Ingress, opts map[string]string) {
 		d.ingOpts = map[string]map[string]string{}
 	}
 	d.ingOpts[ing.Name] = opts
+}
+
+// SetFacts sets what every account reports about zone (DomainFacts); a
+// non-nil err makes the call fail instead.
+func (d *DNS) SetFacts(zone string, fs []connectors.Fact, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.facts == nil {
+		d.facts = map[string][]connectors.Fact{}
+	}
+	d.facts[zone], d.factsErr = fs, err
+}
+
+func (a fakeAccount) DomainFacts(_ context.Context, zone string) ([]connectors.Fact, error) {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	if a.d.factsErr != nil {
+		return nil, a.d.factsErr
+	}
+	return slices.Clone(a.d.facts[zone]), nil
 }
 
 // SetOptions sets the options of a record at the provider, as someone

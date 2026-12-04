@@ -168,6 +168,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	if err != nil {
 		return d, err
 	}
+	o.refreshFacts(ctx, c.ID, c.Name, p)
 	if len(adopt) > 0 { // before the sync: the records are stackr's by then
 		plan, err := o.planManage(ctx, c, p, domain, d.Scope, orgIDs)
 		if err != nil {
