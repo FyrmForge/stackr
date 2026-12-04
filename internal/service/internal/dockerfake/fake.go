@@ -88,6 +88,7 @@ type Fake struct {
 	Copied        map[string][]byte         // CopyTo's files by container id + path
 	TarOut        []byte                    // what TarVolume writes
 	Untarred      []byte                    // what UntarVolume last read
+	OnList        func()                    // when set, runs at the start of every List, outside the lock
 	OnTar         func(name string)         // when set, runs inside TarVolume (a test changes the world mid-backup)
 	OnUntar       func(name string)         // when set, runs after UntarVolume read its source (a test writes the extracted files)
 	ExecHang      bool                      // ExecStream's output stays open until its ctx ends
@@ -374,6 +375,12 @@ func (f *Fake) Edit(fn func()) {
 
 func (f *Fake) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
 	var out []docker.Container
+	f.mu.Lock()
+	hook := f.OnList
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	for _, c := range f.Containers {
 		if f.removed[c.ID] { // StopRemove took it away: the daemon no longer lists it

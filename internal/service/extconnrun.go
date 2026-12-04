@@ -658,6 +658,16 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 		if !ok { // a flow is working on it; the next tick looks again
 			continue
 		}
+		// the row was read before the lock: a flow may have moved or removed it since
+		fresh, gerr := o.extconn.Get(ctx, in.ID)
+		if gerr != nil {
+			if errors.Is(gerr, errs.ErrNotFound) {
+				delete(live, in.ID)
+			}
+			unlock()
+			continue
+		}
+		in = fresh
 		_, err := o.ensureConnector(ctx, in)
 		o.connectorWarn(ctx, in, err)
 		unlock()

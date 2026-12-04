@@ -830,6 +830,44 @@ func TestConnectorSweepRetriesAfterAFailedRemoval(t *testing.T) {
 	}
 }
 
+// The loop reads each row again under the install's lock: a row a flow moved
+// meanwhile is ensured on its new node only, a row removed is not started.
+func TestConnectorLoopUsesTheFreshRow(t *testing.T) {
+	t.Parallel()
+	for _, remove := range []bool{false, true} {
+		w := newConnWorld(t)
+		ctx := context.Background()
+		in := w.install(t, "dns-one", w.ctl.ID)
+		w.up(t, w.wFake, in)
+		var once sync.Once
+		w.ctlFake.Locked(func() {
+			w.ctlFake.OnList = func() {
+				once.Do(func() {
+					if remove {
+						must(t, w.orch.extconn.Delete(ctx, in.ID))
+						return
+					}
+					row, err := w.orch.extconn.Get(ctx, in.ID)
+					must(t, err)
+					row.NodeID = "w1"
+					_, err = w.orch.extconn.Update(ctx, row)
+					must(t, err)
+				})
+			}
+		})
+		w.orch.reconcileConnectors(ctx)
+		if len(w.ctlFake.Specs) != 0 {
+			t.Fatalf("remove=%v: started on the old node: %v", remove, callNames(w.ctlFake))
+		}
+		if want := 1; !remove && len(w.wFake.Specs) != want {
+			t.Fatalf("not started on the new node: %d specs", len(w.wFake.Specs))
+		}
+		if remove && len(w.wFake.Specs) != 0 {
+			t.Fatal("a removed install was started")
+		}
+	}
+}
+
 // The try lock never waits: held is false at once, free it is taken.
 func TestTryLockInstallIsAtomic(t *testing.T) {
 	t.Parallel()
