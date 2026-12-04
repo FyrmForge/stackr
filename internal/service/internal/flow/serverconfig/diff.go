@@ -921,7 +921,11 @@ func (d *differ) tileIngress(host, want string) {
 			return
 		}
 	}
-	d.add(Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)})
+	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
+	if want == "" && live.Have != "" {
+		c.Note = "the node's address becomes public"
+	}
+	d.add(c)
 }
 
 // normIngress folds a file's name to the stored form: direct is "".

@@ -62,7 +62,7 @@ func TestFileTileIngress(t *testing.T) {
 			det = c.Details
 		}
 	}
-	if !strings.Contains(det, "tile ingress: proxy to domain default") {
+	if !strings.Contains(det, "tile ingress: proxy to domain default (the node's address becomes public)") {
 		t.Errorf("details = %q", det)
 	}
 }
