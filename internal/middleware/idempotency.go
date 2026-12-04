@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -59,7 +60,9 @@ func (a *Access) Idempotent() echo.MiddlewareFunc {
 			c.SetResponse(rec)
 			err = next(c)
 			status := hamrmw.ResponseStatus(c, err)
-			ctx := req.Context()
+			// the request may be gone by now (a client that hung up during a long
+			// operation): the key is still settled, or a retry reads "still running"
+			ctx := context.WithoutCancel(req.Context())
 			if err == nil && status >= 200 && status < 300 {
 				if a.orch.IdempotencyFinish(ctx, id, reqHash, service.Answer{Status: status, Body: rec.buf.Bytes()}) == nil {
 					return nil
