@@ -2,6 +2,7 @@ package v1
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/labstack/echo/v5"
 
@@ -178,11 +179,24 @@ type UnmanageDNSDomainOut struct {
 	Note string `json:"note,omitempty"`
 }
 
+// UnmanageDNSDomain answers 204 as it always did, and 200 with a note only
+// when the provider's records were left.
 func (h *H) UnmanageDNSDomain(l Level) Endpoint {
-	return JSON(http.StatusOK, func(c *echo.Context, _ None) (UnmanageDNSDomainOut, error) {
-		note, err := h.Orch.UnmanageDNSDomainNoted(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
-		return UnmanageDNSDomainOut{Note: note}, err
-	})
+	return Endpoint{
+		Out:    reflect.TypeFor[UnmanageDNSDomainOut](),
+		Status: http.StatusOK,
+		Note:   "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.",
+		Handle: func(c *echo.Context) error {
+			note, err := h.Orch.UnmanageDNSDomainNoted(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
+			if err != nil {
+				return err
+			}
+			if note == "" {
+				return c.NoContent(http.StatusNoContent)
+			}
+			return c.JSON(http.StatusOK, UnmanageDNSDomainOut{Note: note})
+		},
+	}
 }
 
 func (h *H) TakeOverDNSDomain(l Level) Endpoint {

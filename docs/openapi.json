@@ -13608,7 +13608,7 @@
     },
     "/api/v1/admin/dns-connectors/{connector}/domains/{zone}": {
       "delete": {
-        "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "admin.dns-unmanage",
         "parameters": [
           {
@@ -20129,7 +20129,7 @@
     },
     "/api/v1/orgs/{org}/dns-connectors/{connector}/domains/{zone}": {
       "delete": {
-        "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "dns.unmanage",
         "parameters": [
           {
