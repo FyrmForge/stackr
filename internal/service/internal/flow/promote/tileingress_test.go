@@ -143,14 +143,14 @@ func TestFileDomainOnOtherOrgHostBlocked(t *testing.T) {
 	w.f.CheckOtherOrgHost = func(_ context.Context, _, orgID, host string) error {
 		asked = append(asked, orgID+" "+host)
 		if host == "shop.acme.dev" {
-			return errs.Conflictf("%s is already attached to a tile", host)
+			return errs.Conflictf("%s is in use by another organization.", host)
 		}
 		return nil
 	}
 	w.files["c1"] = autoFile("host: shop.acme.dev", "")
 	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
 	must(t, err)
-	if !strings.Contains(strings.Join(p.Blockers, "|"), "shop.acme.dev is already attached to a tile") {
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "shop.acme.dev is in use by another organization.") {
 		t.Errorf("blockers = %v, asked %v", p.Blockers, asked)
 	}
 }

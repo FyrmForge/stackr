@@ -547,6 +547,7 @@ func hostsOverlap(a, b string) bool {
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
 func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
+	host = strings.ToLower(strings.TrimSpace(host))
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
@@ -564,7 +565,7 @@ func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, hos
 			return err
 		}
 		if ost.OrgID != orgID {
-			return errs.Conflictf("%s is already attached to a tile", host)
+			return errs.Conflictf("%s is in use by another organization.", host)
 		}
 	}
 	return nil
