@@ -147,3 +147,55 @@ func TestDomainIngressErrorNamesOwnZoneOnly(t *testing.T) {
 		t.Errorf("error names another org's zone: %v", err)
 	}
 }
+
+// An address in a zone its org may no longer use does not count as an
+// ingress in use: the connector's ranges stay out of the trusted list.
+func TestIngressInUseSkipsZoneOrgMayNotUse(t *testing.T) {
+	t.Parallel()
+	env, acme, other, _ := recordsRig(t)
+	ctx := context.Background()
+	env.DNS.OfferProxy()
+	env.DNS.SetTrusted(edge, nil)
+	cs, err := env.Orch.DNSConnectors(ctx, nil)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("connectors %v %v", cs, err)
+	}
+	otl := env.Tile(t, other)
+	if _, err := env.Orch.AttachDomain(ctx, otl.ID, service.DomainSpec{Host: "x.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, cs[0].ID, "acme.dev", []string{acme}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, cs[0].ID, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if j := proxyJSON(t, env); strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges trusted for an org the zone is closed to: %s", j)
+	}
+}
+
+// A wildcard host has no record of its own, so it stays direct under a
+// proxied default.
+func TestWildcardHostStaysDirect(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "*.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := viewOf(t, env, tl, d); v.Picked != "direct" {
+		t.Errorf("wildcard host picked %q, want direct", v.Picked)
+	}
+	d2, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := viewOf(t, env, tl, d2); v.Picked != "proxy" {
+		t.Errorf("plain host picked %q, want proxy", v.Picked)
+	}
+}
