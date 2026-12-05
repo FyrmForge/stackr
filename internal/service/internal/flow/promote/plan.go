@@ -963,6 +963,16 @@ func (f *Flow) planDomains(
 				return err
 			}
 		}
+		if sp.TileIngress != "" && f.CheckIngressLock != nil && (!ok || row.TileIngress != sp.TileIngress) {
+			err := f.CheckIngressLock(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
 			return err

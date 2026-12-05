@@ -177,3 +177,28 @@ func TestFileDroppingTileIngressIsRisky(t *testing.T) {
 		t.Errorf("impact = %q", got)
 	}
 }
+
+// The server lock's refusal is asked for a new row or a changed name, never
+// for a row that already has the name.
+func TestFileIngressLockRefusesANewNameOnly(t *testing.T) {
+	w := setup(t)
+	w.f.CheckTileIngress = func(context.Context, string, string, string) error { return nil }
+	refuse := func(context.Context, string, string, string) error { return errs.Conflictf("locked") }
+	w.f.CheckIngressLock = refuse
+	w.files["c1"] = autoFile("host: shop.acme.dev\n          tile_ingress: proxy", "")
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if !strings.Contains(strings.Join(p.Blockers, "|"), "shop.acme.dev: locked") {
+		t.Fatalf("a new name under the lock: blockers = %v", p.Blockers)
+	}
+	w.f.CheckIngressLock = nil
+	_, err = w.f.Apply(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard, nil)
+	must(t, err)
+	w.running(w.tileIn(t, w.dev, "api"))
+	w.f.CheckIngressLock = refuse
+	p, err = w.f.Plan(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard)
+	must(t, err)
+	if len(p.Blockers) > 0 {
+		t.Errorf("an existing row was refused: %v", p.Blockers)
+	}
+}

@@ -108,6 +108,9 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
 		return Domain{}, err
 	}
+	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -324,6 +327,9 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	}
 	if !sameHost || s.TileIngress != d.TileIngress { // a kept name passed once; an edit of something else must not trip on it
 		if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 			return d, err
 		}
 		if sameHost && zone == "" { // the same name, another ingress: its records change

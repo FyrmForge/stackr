@@ -874,6 +874,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			StandbyNames:    orch.standbyExport,
 
 			CheckTileIngress:  orch.CheckTileIngress,
+			CheckIngressLock:  orch.CheckIngressLock,
 			CheckOtherOrgHost: orch.checkOtherOrgHost,
 		}
 	})
