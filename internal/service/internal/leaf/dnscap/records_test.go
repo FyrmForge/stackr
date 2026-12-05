@@ -266,3 +266,31 @@ func TestReconcileSlowZonesNeverTakeMoreThanTheirShare(t *testing.T) {
 		t.Errorf("the healthy zone behind the slow ones was not synced: %+v", rows)
 	}
 }
+
+type failGet struct{ fake }
+
+func (*failGet) Get(context.Context, string) ([]libdns.Record, error) {
+	return nil, context.DeadlineExceeded
+}
+
+// A rescope whose fetch for adoption fails commits nothing: the scope stays
+// what it was, so the same change can be tried again and its domain resource
+// still moves with it.
+func TestRescopeKeepsTheScopeWhenTheAdoptionFetchFails(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.Store(t)
+	if err := st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DNSDomains.Create(ctx, store.DNSDomain{ID: "z", ConnectorID: "c1", Name: "z.dev", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	_, err := l.Rescope(ctx, "c1", "z.dev", "app.z.dev", []Ref{{Name: "www.app", Type: "A", Value: "198.51.100.1"}}, &failGet{})
+	if err == nil {
+		t.Fatal("the fetch failed and the rescope went on")
+	}
+	if d, _ := st.DNSDomains.Get(ctx, "z"); d.Scope != "" {
+		t.Errorf("the scope was committed: %q", d.Scope)
+	}
+}

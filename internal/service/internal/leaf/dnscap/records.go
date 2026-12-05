@@ -947,6 +947,13 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 		return d, err
 	}
 	d.Scope = scope
+	// the zone is read for the adoption before anything is committed: a fetch
+	// that fails leaves the old scope, and the same change can be run again
+	refs = slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) })
+	live, err := l.liveFor(ctx, d, refs, p)
+	if err != nil {
+		return d, err
+	}
 	if err := l.rows.Update(ctx, d); err != nil {
 		return d, err
 	}
@@ -972,22 +979,34 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 			}
 		}
 	}
-	return d, l.adopt(ctx, d, slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) }), p)
+	return d, l.adoptLive(ctx, d, refs, live)
 }
 
 // adopt is Adopt's write, the records lock held. A row keeps the options its
 // live record has (read from p), so the next reconcile sees a difference
 // from what the address wants and repairs the record.
 func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) error {
-	rows, err := l.recs.List(ctx)
+	live, err := l.liveFor(ctx, d, refs, p)
 	if err != nil {
 		return err
 	}
-	var live []libdns.Record
-	if p != nil && len(refs) > 0 {
-		if live, err = l.Locked(d.ConnectorID, p).Get(ctx, d.Name); err != nil {
-			return err
-		}
+	return l.adoptLive(ctx, d, refs, live)
+}
+
+// liveFor is the zone as the provider has it now, read for refs to adopt;
+// nil when there are none or no provider.
+func (l *Leaf) liveFor(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) ([]libdns.Record, error) {
+	if p == nil || len(refs) == 0 {
+		return nil, nil
+	}
+	return l.Locked(d.ConnectorID, p).Get(ctx, d.Name)
+}
+
+// adoptLive is adopt's write over live, the zone as liveFor read it.
+func (l *Leaf) adoptLive(ctx context.Context, d store.DNSDomain, refs []Ref, live []libdns.Record) error {
+	rows, err := l.recs.List(ctx)
+	if err != nil {
+		return err
 	}
 	for _, f := range refs {
 		r := store.DNSRecord{
