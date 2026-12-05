@@ -427,6 +427,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 	kept := map[string]bool{}     // moved rows that stay as they are
 	var fixed []Want              // wants whose live options are right now
 	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
+	var again []Want              // those wants
 	var liveOld []store.DNSRecord // moved rows whose old record is live
 	err = l.WithZone(ctx, a, zone, func(pv Provider) error {
 		live, noMX, err := readZone(ctx, pv, zone)
@@ -516,17 +517,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 				return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type && sameData(w.Type, y.Data, w.Value)
 			})
 			if i < 0 {
-				// A record of its name and type that is not the wanted value
-				// was edited: left alone. None at all: it is gone (a set
-				// again whose write failed), so it is put again.
-				if !slices.ContainsFunc(live, func(x libdns.Record) bool {
-					y := x.RR()
-					return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type
-				}) {
-					put = append(put, wantRR(w))
-					fixed = append(fixed, w)
-				}
-				continue
+				continue // edited or gone at the provider: left alone
 			}
 			if !ours(live[i].RR(), rows, zone) {
 				continue // someone else's now: left alone
@@ -539,6 +530,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 			del = append(del, live[i].RR())
 			put = append(put, wantRR(w))
 			setAgain[strings.ToLower(w.Name)] = true
+			again = append(again, w)
 			fixed = append(fixed, w)
 		}
 		cw = customs(zone, live, del, zw.custom, rows, noMX)
@@ -637,6 +629,16 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 	for _, r := range drop {
 		if err := l.recs.Delete(ctx, r.ID); err != nil {
 			return taken, errors.Join(werr, err)
+		}
+	}
+	// a set again whose delete landed and whose put did not: the row goes, so
+	// the next sync adds the record like a new one, with its clash checks
+	for _, w := range again {
+		n := strings.ToLower(w.Name)
+		if i := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }); i >= 0 && putPending[n] && !delPending[n] {
+			if err := l.recs.Delete(ctx, rows[i].ID); err != nil {
+				return taken, errors.Join(werr, err)
+			}
 		}
 	}
 	if werr == nil {
