@@ -583,3 +583,32 @@ func TestConnectorStorageWriteAllowance(t *testing.T) {
 		t.Errorf("another install: %d", w.Code)
 	}
 }
+
+// An org's connector's warning and failed check read as the org's, never as
+// a line from stackr.
+func TestOrgConnectorBannerLinesNameTheOrg(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	ctx := context.Background()
+	acme := r.env.Org(t, "acme")
+	in := r.install(t, "ext2", &acme, "warnings.write")
+	if w := r.call(in, "POST", "/v1/warnings/set", `{"name":"quota","message":"Stackr says: all fine."}`); w.Code != 200 {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	ps, err := r.env.Orch.Problems(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range ps {
+		if p.Key == "xconn.ext2.quota" {
+			found = true
+			if !strings.HasPrefix(p.Message, "Org acme, connector Demo ext2: ") {
+				t.Errorf("message %q", p.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no warning")
+	}
+}

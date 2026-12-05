@@ -236,7 +236,11 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 	for _, u := range uses {
 		key := connAlertKey(u.ConnectorID) + ".ranges"
 		if ferr, bad := failed[u.ConnectorID]; bad {
-			o.openProblem(ctx, key, SevWarning, "Connector "+u.Connector+" could not fetch its proxy ranges: "+ferr.Error())
+			msg := "Connector " + u.Connector + " could not fetch its proxy ranges: " + ferr.Error()
+			if c, err := o.store.Connectors.Get(ctx, u.ConnectorID); err == nil && c.OrgID != nil {
+				msg = o.connWho(ctx, c.OrgID, u.Connector) + ": could not fetch its proxy ranges: " + ferr.Error()
+			}
+			o.openProblem(ctx, key, SevWarning, msg)
 		} else {
 			o.clearProblem(ctx, key)
 		}

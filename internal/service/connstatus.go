@@ -76,7 +76,7 @@ func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Conne
 	o.connProblem(ctx, c)
 	if err == nil && slices.Contains(connectors.Caps(k), CapDNS) {
 		if p, perr := o.dnsConn(k, conn); perr == nil {
-			o.refreshFacts(ctx, c.ID, c.Name, p)
+			o.refreshFacts(ctx, c.ID, c.OrgID, c.Name, p)
 		}
 	}
 	return c
@@ -91,7 +91,7 @@ func factAlertKey(id, zone string) string { return connAlertKey(id) + "." + zone
 // keeps the last facts and the problem as they were. Problems of domains no
 // longer managed are swept; the ones without a zone in the key are not
 // this pass's.
-func (o *Orchestrator) refreshFacts(ctx context.Context, id, name string, p dnscap.Provider) {
+func (o *Orchestrator) refreshFacts(ctx context.Context, id string, orgID *string, name string, p dnscap.Provider) {
 	rows, err := o.dns.ByConnector(ctx, id)
 	if err != nil {
 		return
@@ -123,7 +123,11 @@ func (o *Orchestrator) refreshFacts(ctx context.Context, id, name string, p dnsc
 			o.clearProblem(ctx, factAlertKey(id, r.Name))
 			continue
 		}
-		o.openProblem(ctx, factAlertKey(id, r.Name), SevWarning, "Connector "+name+", "+r.Name+": "+strings.Join(warns, " "))
+		msg := "Connector " + name + ", " + r.Name + ": " + strings.Join(warns, " ")
+		if orgID != nil {
+			msg = o.connWho(ctx, orgID, name) + ": " + r.Name + ": " + strings.Join(warns, " ")
+		}
+		o.openProblem(ctx, factAlertKey(id, r.Name), SevWarning, msg)
 	}
 	o.sweep(ctx, "conn.", func(rest string) bool {
 		cid, zone, _ := strings.Cut(rest, ".")
@@ -136,13 +140,30 @@ const connCheckEvery = 15 * time.Minute
 
 func connAlertKey(id string) string { return "alert.conn." + id }
 
+// connWho names a connection on a banner line: an org's with its org first,
+// so text the connector wrote cannot read as a message from stackr.
+func (o *Orchestrator) connWho(ctx context.Context, orgID *string, name string) string {
+	if orgID == nil {
+		return "Connector " + name
+	}
+	slug := *orgID
+	if og, err := o.orgs.Get(ctx, slug); err == nil {
+		slug = og.Slug
+	}
+	return "Org " + slug + ", connector " + name
+}
+
 // connProblem keeps a banner problem open while c's last check failed.
 func (o *Orchestrator) connProblem(ctx context.Context, c store.Connector) {
 	if c.CheckError == "" {
 		o.clearProblem(ctx, connAlertKey(c.ID))
 		return
 	}
-	o.openProblem(ctx, connAlertKey(c.ID), SevWarning, "Connector "+c.Name+" fails: "+c.CheckError)
+	msg := "Connector " + c.Name + " fails: " + c.CheckError
+	if c.OrgID != nil {
+		msg = o.connWho(ctx, c.OrgID, c.Name) + ": check failed: " + c.CheckError
+	}
+	o.openProblem(ctx, connAlertKey(c.ID), SevWarning, msg)
 }
 
 // checkConnectors asks every connector whose last check is older than
