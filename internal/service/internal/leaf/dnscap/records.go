@@ -515,8 +515,21 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 				y := x.RR()
 				return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type && sameData(w.Type, y.Data, w.Value)
 			})
-			if i < 0 || !ours(live[i].RR(), rows, zone) {
-				continue // gone or someone else's now: left alone
+			if i < 0 {
+				// A record of its name and type that is not the wanted value
+				// was edited: left alone. None at all: it is gone (a set
+				// again whose write failed), so it is put again.
+				if !slices.ContainsFunc(live, func(x libdns.Record) bool {
+					y := x.RR()
+					return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type
+				}) {
+					put = append(put, wantRR(w))
+					fixed = append(fixed, w)
+				}
+				continue
+			}
+			if !ours(live[i].RR(), rows, zone) {
+				continue // someone else's now: left alone
 			}
 			j := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() })
 			if sameOpts(optsOf(live[i]), w.Options, rows[j].Options) {
