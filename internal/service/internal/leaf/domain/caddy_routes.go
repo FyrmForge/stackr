@@ -19,11 +19,19 @@ type Route struct {
 // certificate of ours is issued for it, and its :80 goes to the target's own
 // port 80 so the backend runs its own ACME. With TLS off nothing is secure
 // and nothing passes through.
-func externalRoutes(rs []Route, tlsOn bool) (plain, secure []placed, wrapper route) {
+func externalRoutes(rs []Route, tlsOn bool, in Install) (plain, secure []placed, wrapper route) {
 	var l4 []placed
 	for _, r := range rs {
+		// serve is the route's proxy, behind the gate that drops what a
+		// connector's ranges forwarded, when one applies.
+		serve := func(host string, rt route) []placed {
+			if foreign := foreignRanges(in, host); len(foreign) > 0 {
+				return []placed{{host, "", ingressGuard(in, []string{host}, "", foreign)}, {host, "", rt}}
+			}
+			return []placed{{host, "", rt}}
+		}
 		if r.Mode == "passthrough" {
-			plain = append(plain, placed{r.Host, "", serveRoute(r.Host, dial(r.Target, "80"), nil)})
+			plain = append(plain, serve(r.Host, serveRoute(r.Host, dial(r.Target, "80"), nil))...)
 			if tlsOn {
 				l4 = append(l4, placed{host: r.Host, r: route{
 					"match":  []route{{"tls": route{"sni": []string{r.Host}}}},
@@ -39,12 +47,12 @@ func externalRoutes(rs []Route, tlsOn bool) (plain, secure []placed, wrapper rou
 				tr["tls"] = route{"insecure_skip_verify": true}
 			}
 		}
-		serve := serveRoute(r.Host, r.Target, tr)
+		ps := serve(r.Host, serveRoute(r.Host, r.Target, tr))
 		if tlsOn {
-			secure = append(secure, placed{r.Host, "", serve})
+			secure = append(secure, ps...)
 			plain = append(plain, placed{r.Host, "", forceRoute(r.Host, "")})
 		} else {
-			plain = append(plain, placed{r.Host, "", serve})
+			plain = append(plain, ps...)
 		}
 	}
 	if len(l4) == 0 {

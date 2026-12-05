@@ -85,6 +85,30 @@ func OptionsCheck(ctx context.Context) bool { return ctx.Value(optionsCheckKey{}
 type ZoneError struct {
 	Zone string
 	Err  error
+	// OptionsAtRisk: a provider write failed in a zone that has records with
+	// options, so a record may sit at the provider without them.
+	OptionsAtRisk bool
+}
+
+// writeError is a failed provider write.
+type writeError struct{ error }
+
+func (e writeError) Unwrap() error { return e.error }
+
+// OptionsAtRisk says whether any zone of a reconcile's error has a failed
+// provider write among records with options.
+func OptionsAtRisk(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *ZoneError:
+		return e.OptionsAtRisk
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), OptionsAtRisk)
+	case interface{ Unwrap() error }:
+		return OptionsAtRisk(e.Unwrap())
+	}
+	return false
 }
 
 func (e *ZoneError) Error() string { return "DNS for " + e.Zone + ": " + e.Err.Error() }
@@ -394,7 +418,8 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
-			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err})
+			we := writeError{}
+			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err, OptionsAtRisk: fixAt[zone] != nil && errors.As(err, &we)})
 		}
 	}
 	if len(taken) > 0 {
@@ -443,6 +468,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	kept := map[string]bool{}     // moved rows that stay as they are
 	var fixed []Want              // wants whose live options are right now
 	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
+	var again []Want              // those wants
 	var liveOld []store.DNSRecord // moved rows whose old record is live
 	pctx := ctx                   // the wait for the zone and the provider calls: the table below keeps the whole budget
 	if slot > 0 {
@@ -539,17 +565,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type && sameData(w.Type, y.Data, w.Value)
 			})
 			if i < 0 {
-				// A record of its name and type that is not the wanted value
-				// was edited: left alone. None at all: it is gone (a set
-				// again whose write failed), so it is put again.
-				if !slices.ContainsFunc(live, func(x libdns.Record) bool {
-					y := x.RR()
-					return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type
-				}) {
-					put = append(put, wantRR(w))
-					fixed = append(fixed, w)
-				}
-				continue
+				continue // edited or gone at the provider: left alone
 			}
 			if !ours(live[i].RR(), rows, zone) {
 				continue // someone else's now: left alone
@@ -562,6 +578,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			del = append(del, live[i].RR())
 			put = append(put, wantRR(w))
 			setAgain[strings.ToLower(w.Name)] = true
+			again = append(again, w)
 			fixed = append(fixed, w)
 		}
 		cw = customs(zone, live, del, zw.custom, rows, noMX)
@@ -582,7 +599,9 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		// bare; a CNAME cannot share its name, so there the delete goes first.
 		if rp, ok := connectors.ReplaceOf(pv); ok {
 			if len(del)+len(put) > 0 {
-				return rp.Replace(ctx, zone, del, put)
+				if err := rp.Replace(ctx, zone, del, put); err != nil {
+					return writeError{err}
+				}
 			}
 			return nil
 		}
@@ -640,10 +659,10 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				first, second = doDel, doPut
 			}
 			if err := first(); err != nil {
-				return err
+				return writeError{err}
 			}
 			if err := second(); err != nil {
-				return err
+				return writeError{err}
 			}
 		}
 		return nil
@@ -660,6 +679,16 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	for _, r := range drop {
 		if err := l.recs.Delete(ctx, r.ID); err != nil {
 			return taken, errors.Join(werr, err)
+		}
+	}
+	// a set again whose delete landed and whose put did not: the row goes, so
+	// the next sync adds the record like a new one, with its clash checks
+	for _, w := range again {
+		n := strings.ToLower(w.Name)
+		if i := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }); i >= 0 && putPending[n] && !delPending[n] {
+			if err := l.recs.Delete(ctx, rows[i].ID); err != nil {
+				return taken, errors.Join(werr, err)
+			}
 		}
 	}
 	if werr == nil {

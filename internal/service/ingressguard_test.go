@@ -38,8 +38,9 @@ func walkJSON(t *testing.T, j string, fn func(map[string]any)) {
 }
 
 // Another org's host never trusts a forwarded address that arrives from a
-// connector's ranges: a visitor list refuses it, a plain site drops the
-// forwarded headers. The host on the ingress itself is left alone.
+// connector's ranges: the forwarded headers are dropped and nothing is
+// refused on that alone (a visitor list judges the connecting address). The
+// host on the ingress itself is left alone.
 func TestIngressRangesDoNotReachOtherHosts(t *testing.T) {
 	t.Parallel()
 	env, acme, other, tl := recordsRig(t)
@@ -85,11 +86,10 @@ func TestIngressRangesDoNotReachOtherHosts(t *testing.T) {
 			}
 		}
 	})
-	if !refuses["intra.example.org"] || drops["intra.example.org"] {
-		t.Errorf("visitor list host: refuses=%v drops=%v, want refuse only", refuses["intra.example.org"], drops["intra.example.org"])
-	}
-	if refuses["open.example.org"] || !drops["open.example.org"] {
-		t.Errorf("plain host: refuses=%v drops=%v, want drop only", refuses["open.example.org"], drops["open.example.org"])
+	for _, h := range []string{"intra.example.org", "open.example.org"} {
+		if refuses[h] || !drops[h] {
+			t.Errorf("%s: refuses=%v drops=%v, want drop only", h, refuses[h], drops[h])
+		}
 	}
 	if refuses["www.shop.io"] || drops["www.shop.io"] {
 		t.Errorf("the ingress host got a guard for its own ranges")

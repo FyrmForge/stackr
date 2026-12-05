@@ -140,7 +140,7 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		var gate []placed
 		if foreign := foreignRanges(in, h); len(foreign) > 0 {
 			// The panel's login throttle reads the forwarded address.
-			gate = []placed{{"", "", ingressGuard(in, []string{h, "registry." + h}, "", foreign, true)}}
+			gate = []placed{{"", "", ingressGuard(in, []string{h, "registry." + h}, "", foreign)}}
 		}
 		if tlsOn {
 			secure = append(append(secure, gate...), placed{"", "", serve})
@@ -198,7 +198,7 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 
 	// Routes to other machines (admin-made) sit after the tiles; the sort in
 	// server orders them with the rest.
-	rp, rs, wrapper := externalRoutes(routes, tlsOn)
+	rp, rs, wrapper := externalRoutes(routes, tlsOn, in)
 	plain, secure = append(plain, rp...), append(secure, rs...)
 	for _, p := range rs {
 		if p.host != "" {
@@ -840,7 +840,7 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 		listed = !open
 	}
 	if foreign := foreignRanges(in, d.Host); len(foreign) > 0 {
-		gs = append(gs, ingressGuard(in, []string{d.Host}, d.Path, foreign, listed))
+		gs = append(gs, ingressGuard(in, []string{d.Host}, d.Path, foreign))
 	}
 	if t.HeldProxy[d.ID] {
 		e.Through = ThroughProxy
@@ -887,10 +887,11 @@ func foreignRanges(in Install, host string) []string {
 }
 
 // ingressGuard handles a request from foreign ranges that is not also from
-// the admin's list. block answers 403 (the host judges visitors by the
-// forwarded address); otherwise the forwarded headers are dropped and the
-// request goes on, so the app sees the connecting address only.
-func ingressGuard(in Install, hosts []string, path string, foreign []string, block bool) route {
+// the admin's list. It never refuses: the forwarded headers are dropped (the
+// proxy then sets its own X-Forwarded-Host and -Proto, and the panel's own
+// X-Forwarded-For stays what it sets) and the visitor address becomes the
+// connecting one, so a visitor list or the panel's throttle judges that.
+func ingressGuard(in Install, hosts []string, path string, foreign []string) route {
 	m := route{"host": hosts, "remote_ip": route{"ranges": foreign}}
 	if path != "" {
 		m["path"] = []string{path, path + "/*"}
@@ -898,13 +899,9 @@ func ingressGuard(in Install, hosts []string, path string, foreign []string, blo
 	if admin := dedup(ExpandProxies(in.AdminProxies, false)); len(admin) > 0 {
 		m["not"] = []route{{"remote_ip": route{"ranges": admin}}}
 	}
-	if !block {
-		return route{"match": []route{m}, "handle": []route{{"handler": "headers",
-			"request": route{"delete": []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"}}}}}
-	}
-	return route{"match": []route{m}, "terminal": true, "handle": []route{
-		{"handler": "log_append", "key": "blocked_by", "value": "ingress"},
-		{"handler": "static_response", "status_code": 403},
+	return route{"match": []route{m}, "handle": []route{
+		{"handler": "headers", "request": route{"delete": []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto"}}},
+		{"handler": "vars", "client_ip": "{http.request.remote.host}"},
 	}}
 }
 

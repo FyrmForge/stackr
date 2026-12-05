@@ -234,6 +234,20 @@ func (o *Orchestrator) CheckTileIngress(ctx context.Context, orgID, host, name s
 	return tileingress.Check(name, host, tileingress.Zone{Name: z.Name, Default: z.TileIngress}, v.offered())
 }
 
+// EffectiveIngress is the ingress an address of org's uses when it names
+// explicit ("" = its managed domain's default): "direct" or the name.
+func (o *Orchestrator) EffectiveIngress(ctx context.Context, orgID, host, explicit string) (string, error) {
+	z, ok, err := o.managedZone(ctx, orgID, host)
+	if _, conflict := errs.IsConflict(err); conflict || (err == nil && !ok) {
+		return tileingress.Direct, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	pk, err := o.pickIngress(ctx, z, host, normIngress(explicit), ingressMemo{})
+	return pk.Name, err
+}
+
 // checkTileIngress is CheckTileIngress for a tile's org.
 func (o *Orchestrator) checkTileIngress(ctx context.Context, t Tile, host, name string) error {
 	if name == "" {
@@ -244,6 +258,77 @@ func (o *Orchestrator) checkTileIngress(ctx context.Context, t Tile, host, name 
 		return err
 	}
 	return o.CheckTileIngress(ctx, org, host, name)
+}
+
+// ingressLockRefusal is the refusal of a connector ingress the server lock
+// cannot open.
+const ingressLockRefusal = "The server sends sites through its own proxy. A server admin has to trust this connector's addresses first."
+
+// checkIngressLock refuses a non direct ingress while sites_through is proxy
+// and the admin's trusted list does not hold every range of the connector's
+// ingress: the lock never takes the connector's ranges in, so every visitor
+// of that address would get a 403. Only where an ingress is set; rows already
+// set are not looked at.
+func (o *Orchestrator) checkIngressLock(ctx context.Context, ti connectors.TileIngress, name string) error {
+	name = normIngress(name)
+	if ti == nil || name == "" || name == tileingress.Direct {
+		return nil
+	}
+	through, err := o.settings.Get(ctx, "sites_through")
+	if err != nil {
+		return err
+	}
+	if through != domain.ThroughProxy {
+		return nil
+	}
+	set, err := o.settings.Get(ctx, "trusted_proxies")
+	if err != nil {
+		return err
+	}
+	var admin []netip.Prefix
+	for _, s := range domain.ExpandProxies(splitList(set), false) {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			admin = append(admin, p)
+		} else if a, err := netip.ParseAddr(s); err == nil {
+			admin = append(admin, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	ranges, _ := ti.Trusted(ctx, name) // a failed fetch still answers the ranges it can
+	for _, r := range ranges {
+		if !slices.ContainsFunc(admin, func(a netip.Prefix) bool { return a.Bits() <= r.Bits() && a.Contains(r.Addr()) }) {
+			return errs.Conflictf(ingressLockRefusal)
+		}
+	}
+	return nil
+}
+
+// CheckIngressLock is checkIngressLock for an address of org's, through its
+// managed domain's connection.
+func (o *Orchestrator) CheckIngressLock(ctx context.Context, orgID, host, name string) error {
+	if name = normIngress(name); name == "" || name == tileingress.Direct {
+		return nil
+	}
+	z, ok, err := o.managedZone(ctx, orgID, host)
+	if err != nil || !ok {
+		return err
+	}
+	v, err := o.zoneIngress(ctx, z, ingressMemo{})
+	if err != nil {
+		return err
+	}
+	return o.checkIngressLock(ctx, v.ti, name)
+}
+
+// checkIngressLockOf is CheckIngressLock for a tile's org.
+func (o *Orchestrator) checkIngressLockOf(ctx context.Context, t Tile, host, name string) error {
+	if name == "" {
+		return nil
+	}
+	org, err := o.tileOrg(ctx, t)
+	if err != nil {
+		return err
+	}
+	return o.CheckIngressLock(ctx, org, host, name)
 }
 
 // SetDomainTileIngress sets the ingress the address names ("" = its domain's
@@ -277,6 +362,11 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 	name = normIngress(name)
 	if err := tileingress.Check(name, dnscap.Normal(domain), tileingress.Zone{Name: dnscap.Normal(domain)}, offered); err != nil {
 		return DNSDomain{}, err
+	}
+	if ti, ok := p.(connectors.TileIngress); ok {
+		if err := o.checkIngressLock(ctx, ti, name); err != nil {
+			return DNSDomain{}, err
+		}
 	}
 	if name == tileingress.Direct {
 		name = ""

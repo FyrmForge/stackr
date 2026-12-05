@@ -933,7 +933,8 @@ func (f *Flow) planDomains(
 				p.block("tile %s: %s is already routed to another tile", name, key)
 			}
 		}
-		if f.CheckOtherOrgHost != nil {
+		row, ok := findDomain(have, key)
+		if !ok && f.CheckOtherOrgHost != nil {
 			err := f.CheckOtherOrgHost(ctx, old.ID, w.st.OrgID, host)
 			if _, conflict := errs.IsConflict(err); conflict {
 				p.block("tile %s: %v", name, err)
@@ -941,7 +942,6 @@ func (f *Flow) planDomains(
 				return err
 			}
 		}
-		row, ok := findDomain(have, key)
 		if sp.TileIngress != "" {
 			if w.hostIngress == nil {
 				w.hostIngress = map[string]string{}
@@ -958,6 +958,16 @@ func (f *Flow) planDomains(
 			_, conflict := errs.IsConflict(err)
 			switch {
 			case invalid || conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
+		if sp.TileIngress != "" && f.CheckIngressLock != nil && (!ok || row.TileIngress != sp.TileIngress) {
+			err := f.CheckIngressLock(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case conflict:
 				p.block("tile %s: domain %s: %v", name, host, err)
 			case err != nil:
 				return err
@@ -981,7 +991,11 @@ func (f *Flow) planDomains(
 			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
-			det, what := domainDiff(row, sp)
+			public, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
+			if err != nil {
+				return err
+			}
+			det, what := domainDiffPublic(row, sp, public)
 			if what == "" {
 				what = "settings change"
 			}
@@ -992,7 +1006,7 @@ func (f *Flow) planDomains(
 				Note:    strings.TrimSuffix(what+"; "+notes, "; "),
 				Details: det,
 			}
-			if goesPublic(row, sp) {
+			if public {
 				c.Impact = publicImpact
 			}
 			p.add(c)
