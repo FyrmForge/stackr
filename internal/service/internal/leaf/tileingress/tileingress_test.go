@@ -24,6 +24,8 @@ func TestPick(t *testing.T) {
 		{"no limit", "", "a.b.c.vulpe.dev", z, anyDepth, Picked{"proxy", "From vulpe.dev."}},
 		{"explicit wins", "direct", "blog.vulpe.dev", z, proxy, Picked{Direct, ""}},
 		{"explicit proxy, no default", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{"proxy", ""}},
+		{"explicit too deep", "proxy", "app.media.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{Direct, TooDeep}},
+		{"explicit at the limit", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{"proxy", ""}},
 		{"no default", "", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{Direct, ""}},
 		{"default not offered", "", "blog.vulpe.dev", z, nil, Picked{Direct, ""}},
 		{"case and dot", "", "Blog.Vulpe.Dev.", z, proxy, Picked{"proxy", "From vulpe.dev."}},

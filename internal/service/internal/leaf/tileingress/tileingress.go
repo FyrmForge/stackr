@@ -48,10 +48,14 @@ func tooDeep(o connectors.Ingress, host string, z Zone) bool {
 	return o.MaxDepth > 0 && depth(host, z.Name) > o.MaxDepth
 }
 
-// Pick is the ingress host uses: the one it names, else the zone's default
-// when the name is not too deep for it, else direct.
+// Pick is the ingress host uses: the one it names when the name is not too
+// deep for it, else the zone's default when the name is not too deep for it,
+// else direct.
 func Pick(explicit, host string, z Zone, offered []connectors.Ingress) Picked {
 	if explicit != "" {
+		if o, ok := find(offered, explicit); ok && tooDeep(o, host, z) {
+			return Picked{Name: Direct, Why: TooDeep} // a rename can leave a host too deep
+		}
 		return Picked{Name: explicit}
 	}
 	if z.Default == "" || z.Default == Direct {
