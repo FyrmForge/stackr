@@ -201,3 +201,24 @@ func TestHugeErrorTextIsCutBeforeItIsStored(t *testing.T) {
 		t.Errorf("the stored check text is %d characters, want 1 to 300", len([]rune(row.CheckError)))
 	}
 }
+
+// An org that manages a domain is not told which tile of another org sits
+// under it: the refusal says "another org".
+func TestUnmanageRefusalHidesOtherOrgsTiles(t *testing.T) {
+	env, acme, other := dnsRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.AttachDomain(ctx, env.Tile(t, other).ID, service.DomainSpec{Host: "secret.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, c.Connector.ID, "acme.dev", nil); err != nil {
+		t.Skipf("the domain could not be managed with another org's tile under it: %v", err)
+	}
+	err = env.Orch.UnmanageDNSDomain(ctx, &acme, c.Connector.ID, "acme.dev")
+	if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "another org") {
+		t.Errorf("refusal = %v", err)
+	}
+}

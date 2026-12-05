@@ -348,13 +348,16 @@ func (o *Orchestrator) TileDNSDomains(ctx context.Context, tileID string) ([]str
 }
 
 // domainUsers is the tile domains that sit in zone, for the refusal that
-// keeps a domain in use managed.
-func (o *Orchestrator) domainUsers(ctx context.Context, zone string) ([]Usage, error) {
+// keeps a domain in use managed. viewer is the org whose connection it is
+// (nil = the server's): the tiles of any other org are told as one line,
+// "another org", with no names.
+func (o *Orchestrator) domainUsers(ctx context.Context, zone string, viewer *string) ([]Usage, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []Usage
+	hidden := false
 	for _, d := range ds {
 		if dnscap.Name(d.Host, zone) == "" {
 			continue
@@ -362,6 +365,13 @@ func (o *Orchestrator) domainUsers(ctx context.Context, zone string) ([]Usage, e
 		u, err := o.usageOf(ctx, ScopeTile, d.TileID, d.Host)
 		if err != nil {
 			return nil, err
+		}
+		if viewer != nil && u.OrgID != *viewer {
+			if !hidden {
+				hidden = true
+				out = append(out, Usage{Path: "another org"})
+			}
+			continue
 		}
 		out = append(out, u)
 	}
@@ -384,7 +394,7 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 	}
 	under := dnscap.Under(rows[i]) // tiles outside the scope do not use it
 	defer o.rowLock(rows[i].ID)()  // a manage of the same row sees it go, never remake it unproven
-	users, err := o.domainUsers(ctx, under)
+	users, err := o.domainUsers(ctx, under, c.OrgID)
 	if err != nil {
 		return err
 	}

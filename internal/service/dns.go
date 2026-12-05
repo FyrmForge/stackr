@@ -382,7 +382,7 @@ func (o *Orchestrator) forgetAll(ctx context.Context, c store.Connector) error {
 	}
 	var users []Usage
 	for _, d := range ds {
-		u, err := o.domainUsers(ctx, dnscap.Under(d))
+		u, err := o.domainUsers(ctx, dnscap.Under(d), c.OrgID)
 		if err != nil {
 			return err
 		}
