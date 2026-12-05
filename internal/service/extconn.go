@@ -1183,6 +1183,8 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 		return ConnectorInstallView{}, err
 	}
 	defer o.xinst.lock(org)()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
+	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
