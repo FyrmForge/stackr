@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -507,5 +508,46 @@ func TestSitesThroughProxyIgnoresEveryKindsRanges(t *testing.T) {
 		if g := guardRanges(t, proxyJSON(t, env))["shop.acme.dev"]; slices.Contains(g, "192.0.2.0/24") {
 			t.Errorf("%s: the through guard holds the connector range: %v", scope, g)
 		}
+	}
+}
+
+// Distinct connections are asked at the same moment: one stalled connector
+// costs one limit, never one per connection.
+func TestIngressRangesAskDistinctConnectionsTogether(t *testing.T) {
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	other, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: map[string]string{"user": "jo2", "key": sentinelKey, "client_ip": "203.0.113.7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, other.Connector.ID, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	env.DNS.SetTrusted(edge, nil)
+	for c, z := range map[string]string{conn: "acme.dev", other.Connector.ID: "shop.io"} {
+		if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, c, z, "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "www." + z}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	in, most := 0, 0
+	env.DNS.SetTrustedHook(func() {
+		mu.Lock()
+		in++
+		most = max(most, in)
+		mu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+		mu.Lock()
+		in--
+		mu.Unlock()
+	})
+	if _, err := env.Orch.ProxyConfigsForTest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if most < 2 {
+		t.Errorf("at most %d Trusted calls at once, want the two connections together", most)
 	}
 }

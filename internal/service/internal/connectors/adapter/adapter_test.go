@@ -952,3 +952,39 @@ func TestSettingsCapCountsEscapedBytes(t *testing.T) {
 		t.Fatalf("what setup accepted does not read back: %v", err)
 	}
 }
+
+// With no good list, a connector that could not be reached is asked again
+// soon; one that was reached and failed is remembered for the long time.
+func TestTrustedUnreachableIsRememberedBriefly(t *testing.T) {
+	defer adapter.SetNoListRetry(time.Hour)()
+	defer adapter.SetDownRetry(20 * time.Millisecond)()
+	var calls atomic.Int32
+	var down atomic.Bool
+	down.Store(true)
+	call := func(_ context.Context, _, _ string, _ []byte) (int, []byte, error) {
+		calls.Add(1)
+		if down.Load() {
+			return 0, nil, errors.New("node unreachable")
+		}
+		return 503, []byte(`{"error":{"kind":"retry","message":"busy"}}`), nil
+	}
+	c := adapter.NewKind("m", full, call).New().(connectors.TileIngress)
+	_, _ = c.Trusted(context.Background(), "proxy")
+	_, _ = c.Trusted(context.Background(), "proxy")
+	if calls.Load() != 1 {
+		t.Fatalf("an unreachable connector was not remembered: %d calls", calls.Load())
+	}
+	time.Sleep(40 * time.Millisecond)
+	_, _ = c.Trusted(context.Background(), "proxy")
+	if calls.Load() != 2 {
+		t.Errorf("an unreachable connector was remembered too long: %d calls", calls.Load())
+	}
+	down.Store(false) // reached, and it answered with a failure
+	time.Sleep(40 * time.Millisecond)
+	for range 3 {
+		_, _ = c.Trusted(context.Background(), "proxy")
+	}
+	if calls.Load() != 3 {
+		t.Errorf("an answered failure was not remembered for the long time: %d calls", calls.Load())
+	}
+}

@@ -257,8 +257,12 @@ func Usages(us []service.Usage) []connectors.UsageRow {
 	return out
 }
 
-// Href is the drawer a usage opens: its level's page with the drawer.
+// Href is the drawer a usage opens: its level's page with the drawer. A
+// usage that names no org (the "another org" row) opens nothing.
 func Href(u service.Usage) string {
+	if u.Org == "" {
+		return ""
+	}
 	page := "/" + u.Org
 	switch u.Level {
 	case service.ScopeOrg:

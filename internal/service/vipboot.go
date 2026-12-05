@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -314,7 +315,7 @@ func (o *Orchestrator) rerouteVIPsAsync(ctx context.Context) {
 //
 // rows is the node's container list the rebuild already read; nil lists it.
 func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.Container) (vip.Base, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(o.vipBudget, time.Minute))
 	defer cancel()
 	rng := mesh.Supernet
 	ports, err := o.portRules(ctx, n, rows)

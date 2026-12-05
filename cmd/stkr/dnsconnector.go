@@ -188,7 +188,16 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 			if err != nil {
 				return err
 			}
-			_, err = a.call(DELETE, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1]), nil)
+			v, err := a.call(DELETE, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1]), nil)
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.show(v)
+			}
+			if note, _ := asMap(v)["note"].(string); note != "" {
+				_, err = fmt.Fprintln(c.OutOrStdout(), note)
+			}
 			return err
 		})
 
