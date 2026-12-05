@@ -868,7 +868,7 @@ func (d *differ) domains() {
 			d.add(Change{Kind: "domain", New: want.Host})
 			continue
 		}
-		d.tileIngress(row.Host, fd.TileIngress)
+		d.tileIngress(want.Host, row.Host, fd.TileIngress)
 		if row.IncludeEnvOnDefault != want.IncludeEnvOnDefault {
 			d.add(Change{
 				Kind:  "domain-update",
@@ -903,9 +903,9 @@ func (d *differ) domains() {
 
 // tileIngress compares a domains: entry's tile_ingress with the default of
 // the managed DNS domain tied to the resource at host. Absent is direct.
-func (d *differ) tileIngress(host, want string) {
+func (d *differ) tileIngress(host, was, want string) {
 	want = normIngress(want)
-	live, ok := d.live.Ingress[host]
+	live, ok := d.live.Ingress[was] // a rename: read at the old host, named for the new
 	if !ok {
 		if want != "" {
 			d.block("domains: %s is not managed by a DNS connector.", host)
@@ -923,7 +923,7 @@ func (d *differ) tileIngress(host, want string) {
 	}
 	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
 	if want == "" && live.Have != "" {
-		c.Note = "the node's address becomes public"
+		c.Impact = "the node's address becomes public"
 	}
 	d.add(c)
 }

@@ -705,7 +705,8 @@ func (o *Orchestrator) watchNodeClients() {
 				o.dailyChores(ctx)
 				o.reconcileShares(ctx)
 				o.checkPGExtUpdates(ctx)
-				o.dnsKick.Kick() // releases held DNS hosts that now match
+				o.dnsOptsDue.Store(true) // a flag changed at the provider is set again
+				o.dnsKick.Kick()         // releases held DNS hosts that now match
 			})
 		case <-t.C:
 			o.controllerDiskAlert(ctx)

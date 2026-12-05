@@ -279,7 +279,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 	if err != nil {
 		return d, err
 	}
-	err = o.reconcileDNS(ctx, nil)
+	err = dnsErrFor(o.reconcileDNS(ctx, nil), dnscap.Normal(domain), "")
 	if serr := o.sync.Sync(ctx); serr != nil {
 		err = errors.Join(err, serr)
 	}

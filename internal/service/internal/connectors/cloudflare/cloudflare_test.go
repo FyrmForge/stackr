@@ -348,3 +348,94 @@ func TestTrustedStaleListBeatsBaked(t *testing.T) {
 		t.Fatalf("remembered failure: %d ranges, %v", len(ps), err)
 	}
 }
+
+// A caller that gives up does not make the fetch a failure for an hour: the
+// next caller asks again.
+func TestTrustedCallerGivingUpIsNotRemembered(t *testing.T) {
+	f := &fake{zones: 1}
+	srv := f.serve(t)
+	defer srv.Close()
+	a := acct(srv.URL, goodToken)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.Trusted(gone, "proxy"); err == nil {
+		t.Fatal("a cancelled caller got ranges")
+	}
+	if ps, err := a.Trusted(context.Background(), "proxy"); err != nil || len(ps) != 2 {
+		t.Fatalf("next caller: %v %v", ps, err)
+	}
+}
+
+// Two records of one name and type differ by value: Delete and Replace of
+// one send only its id.
+func TestDeleteAndReplaceMatchByValue(t *testing.T) {
+	recs := func() []map[string]any {
+		return []map[string]any{
+			{"id": "r1", "name": "app.example.com", "type": "A", "content": "203.0.113.5", "ttl": 300},
+			{"id": "r2", "name": "app.example.com", "type": "A", "content": "203.0.113.6", "ttl": 300},
+		}
+	}
+	two := libdns.RR{Name: "app", Type: "A", Data: "203.0.113.6"}
+	for name, run := range map[string]func(a *Account) error{
+		"delete": func(a *Account) error {
+			_, err := a.Delete(context.Background(), "example.com", []libdns.Record{two})
+			return err
+		},
+		"replace": func(a *Account) error {
+			return a.Replace(context.Background(), "example.com", []libdns.Record{two}, []libdns.Record{libdns.RR{Name: "app", Type: "A", Data: "203.0.113.7"}})
+		},
+	} {
+		f := &fake{zones: 1, records: recs()}
+		srv := f.serve(t)
+		if err := run(acct(srv.URL, goodToken)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		srv.Close()
+		if len(f.batches) != 1 {
+			t.Fatalf("%s: %d batches", name, len(f.batches))
+		}
+		ds, _ := f.batches[0]["deletes"].([]any)
+		if len(ds) != 1 || ds[0].(map[string]any)["id"] != "r2" {
+			t.Errorf("%s: deletes = %v, want only r2", name, ds)
+		}
+	}
+}
+
+// A change over the batch limit goes in several calls, and the delete and the
+// post of one name stay in the same call.
+func TestBatchSplitsKeepingANamesWorkTogether(t *testing.T) {
+	var recs []map[string]any
+	var del, put []libdns.Record
+	for i := range 150 {
+		name := fmt.Sprintf("h%d", i)
+		recs = append(recs, map[string]any{"id": fmt.Sprintf("r%d", i), "name": name + ".example.com", "type": "A", "content": "203.0.113.5", "ttl": 300})
+		del = append(del, libdns.RR{Name: name, Type: "A", Data: "203.0.113.5"})
+		put = append(put, libdns.RR{Name: name, Type: "A", Data: "203.0.113.6"})
+	}
+	f := &fake{zones: 1, records: recs}
+	srv := f.serve(t)
+	defer srv.Close()
+	if err := acct(srv.URL, goodToken).Replace(context.Background(), "example.com", del, put); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.batches) < 2 {
+		t.Fatalf("%d batches, want a split", len(f.batches))
+	}
+	delOf := map[string]int{}
+	for i, b := range f.batches {
+		ds, _ := b["deletes"].([]any)
+		ps, _ := b["posts"].([]any)
+		if len(ds)+len(ps) > batchMax {
+			t.Errorf("batch %d has %d operations", i, len(ds)+len(ps))
+		}
+		for _, d := range ds {
+			delOf[d.(map[string]any)["id"].(string)] = i
+		}
+		for _, p := range ps {
+			n := strings.TrimSuffix(p.(map[string]any)["name"].(string), ".example.com")
+			if delOf["r"+strings.TrimPrefix(n, "h")] != i {
+				t.Errorf("%s: delete and post are in different calls", n)
+			}
+		}
+	}
+}

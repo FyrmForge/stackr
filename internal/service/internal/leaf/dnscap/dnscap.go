@@ -386,7 +386,7 @@ func (l *Leaf) SetTileIngress(ctx context.Context, id, name, ingress string, off
 	return Domain{
 		Name: r.Name, State: Managed, ShareAll: r.ShareAll, OrgIDs: orEmpty(r.OrgIDs), Scope: r.Scope,
 		TileIngress: r.TileIngress, Ingresses: offered, Facts: r.Facts,
-	}, l.rows.Update(ctx, r)
+	}, l.rows.SetTileIngress(ctx, r.ID, ingress)
 }
 
 // SetFacts keeps what the connector last reported about managed domain name.

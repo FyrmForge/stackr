@@ -48,6 +48,14 @@ func createDetails(tc TileConf, row store.Tile, node string, vol func(spec strin
 	return strings.Join(out, "\n")
 }
 
+// publicImpact is the impact line of a domain that leaves a proxied ingress.
+const publicImpact = "the node's address becomes public"
+
+// goesPublic says the change takes an address off a tile ingress.
+func goesPublic(row store.Domain, sp domain.Spec) bool {
+	return row.TileIngress != "" && row.TileIngress != "direct" && (sp.TileIngress == "" || sp.TileIngress == "direct")
+}
+
 // domainDiff compares a stored domain row with the spec the file now asks
 // for, field by field: details is one "Label: change" per line, note the
 // short list ("basic_auth removed, forward_auth added"). Never a password
@@ -85,8 +93,8 @@ func domainDiff(row store.Domain, sp domain.Spec) (details, note string) {
 	val("redirect_to", row.RedirectTo, strings.ToLower(sp.RedirectTo))
 	if row.TileIngress != sp.TileIngress {
 		line := "tile ingress: " + orDefault(row.TileIngress) + " to " + orDefault(sp.TileIngress)
-		if row.TileIngress != "" && row.TileIngress != "direct" && (sp.TileIngress == "" || sp.TileIngress == "direct") {
-			line += " (the node's address becomes public)"
+		if goesPublic(row, sp) {
+			line += " (" + publicImpact + ")"
 		}
 		say(line, "tile ingress changed")
 	}

@@ -74,6 +74,8 @@ type DNSDomainStore interface {
 	// SetFacts writes the facts column only, so a change to another column
 	// of the row landing meanwhile is kept.
 	SetFacts(ctx context.Context, id string, facts Facts) error
+	// SetTileIngress writes the default ingress column only.
+	SetTileIngress(ctx context.Context, id, ingress string) error
 	// ListFor is the domains orgID may use: its own connectors', and the
 	// server connectors' shared with it.
 	ListFor(ctx context.Context, orgID string) ([]DNSDomain, error)
@@ -89,6 +91,11 @@ func (s dnsDomains) ListByConnector(ctx context.Context, connectorID string) ([]
 
 func (s dnsDomains) SetFacts(ctx context.Context, id string, facts Facts) error {
 	res, err := s.q.ExecContext(ctx, "UPDATE dns_domains SET facts = ? WHERE id = ?", facts, id)
+	return affected(res, err)
+}
+
+func (s dnsDomains) SetTileIngress(ctx context.Context, id, ingress string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE dns_domains SET tile_ingress = ? WHERE id = ?", ingress, id)
 	return affected(res, err)
 }
 

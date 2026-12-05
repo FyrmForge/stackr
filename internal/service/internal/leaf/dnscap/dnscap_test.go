@@ -333,3 +333,30 @@ func TestManageCheckAndInsertAreOneStep(t *testing.T) {
 		t.Error("the second check ran before the first row was made")
 	}
 }
+
+// SetTileIngress writes the default only: a share saved after its read stays.
+func TestSetTileIngressKeepsOtherColumns(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.Store(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}))
+	row := store.DNSDomain{ID: "d1", ConnectorID: "c1", Name: "acme.dev", CreatedAt: time.Now()}
+	must(st.DNSDomains.Create(ctx, row))
+	l := New(staleRows{st.DNSDomains, func() {
+		r := row
+		r.ShareAll = true
+		must(st.DNSDomains.Update(ctx, r))
+	}}, st.DNSRecords)
+	_, err := l.SetTileIngress(ctx, "c1", "acme.dev", "proxy", nil)
+	must(err)
+	got, err := st.DNSDomains.Get(ctx, "d1")
+	must(err)
+	if got.TileIngress != "proxy" || !got.ShareAll {
+		t.Errorf("row = %+v, want the default set and the share kept", got)
+	}
+}

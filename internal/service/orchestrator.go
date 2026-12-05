@@ -282,8 +282,9 @@ type Orchestrator struct {
 	store          *store.Store
 	sessions       *auth.SessionManager
 	docker         Docker
-	vip            tile.VIP  // the boot rebuild reads it (vipboot.go)
-	dnsKick        *coalesce // the records sync after a proxy push (dnssync.go)
+	vip            tile.VIP    // the boot rebuild reads it (vipboot.go)
+	dnsKick        *coalesce   // the records sync after a proxy push (dnssync.go)
+	dnsOptsDue     atomic.Bool // the next records sync also reads record options back (the daily chores set it)
 	dnsSync        dnsState
 
 	users       *user.Leaf
@@ -898,7 +899,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			SetStandbys:     orch.setStandbys,
 			StandbyNames:    orch.standbyExport,
 
-			CheckTileIngress: orch.CheckTileIngress,
+			CheckTileIngress:  orch.CheckTileIngress,
+			CheckOtherOrgHost: orch.checkOtherOrgHost,
 		}
 	})
 	orch.backup = build("flow/backup", func() *fbackup.Flow {

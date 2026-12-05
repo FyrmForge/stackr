@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -66,4 +67,9 @@ func (o *Orchestrator) RekindForTest(ctx context.Context, id, name string, scope
 	}
 	c.Kind = name
 	return o.store.Connectors.Update(ctx, c)
+}
+
+// CheckRecordOptionsForTest is the records sync of the daily chores.
+func (o *Orchestrator) CheckRecordOptionsForTest(ctx context.Context) error {
+	return o.reconcileDNS(dnscap.WithOptionsCheck(ctx), nil)
 }
