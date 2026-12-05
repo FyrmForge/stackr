@@ -400,3 +400,42 @@ func TestDeleteAndReplaceMatchByValue(t *testing.T) {
 		}
 	}
 }
+
+// A change over the batch limit goes in several calls, and the delete and the
+// post of one name stay in the same call.
+func TestBatchSplitsKeepingANamesWorkTogether(t *testing.T) {
+	var recs []map[string]any
+	var del, put []libdns.Record
+	for i := range 150 {
+		name := fmt.Sprintf("h%d", i)
+		recs = append(recs, map[string]any{"id": fmt.Sprintf("r%d", i), "name": name + ".example.com", "type": "A", "content": "203.0.113.5", "ttl": 300})
+		del = append(del, libdns.RR{Name: name, Type: "A", Data: "203.0.113.5"})
+		put = append(put, libdns.RR{Name: name, Type: "A", Data: "203.0.113.6"})
+	}
+	f := &fake{zones: 1, records: recs}
+	srv := f.serve(t)
+	defer srv.Close()
+	if err := acct(srv.URL, goodToken).Replace(context.Background(), "example.com", del, put); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.batches) < 2 {
+		t.Fatalf("%d batches, want a split", len(f.batches))
+	}
+	delOf := map[string]int{}
+	for i, b := range f.batches {
+		ds, _ := b["deletes"].([]any)
+		ps, _ := b["posts"].([]any)
+		if len(ds)+len(ps) > batchMax {
+			t.Errorf("batch %d has %d operations", i, len(ds)+len(ps))
+		}
+		for _, d := range ds {
+			delOf[d.(map[string]any)["id"].(string)] = i
+		}
+		for _, p := range ps {
+			n := strings.TrimSuffix(p.(map[string]any)["name"].(string), ".example.com")
+			if delOf["r"+strings.TrimPrefix(n, "h")] != i {
+				t.Errorf("%s: delete and post are in different calls", n)
+			}
+		}
+	}
+}

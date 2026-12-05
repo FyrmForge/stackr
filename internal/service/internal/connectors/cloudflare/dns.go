@@ -188,24 +188,74 @@ func (a *Account) load(ctx context.Context, name string) (zoned, error) {
 	return out, err
 }
 
-// batch runs deletes and posts as one call (Cloudflare does deletes first).
+// batchMax is how many records one batch call may carry: Cloudflare's Free
+// plan allows 200 per action (Pro and up 3,500).
+const batchMax = 200
+
+// batch runs deletes and posts (Cloudflare does deletes first in a call).
+// Work over batchMax goes in several calls; the delete and the post of one
+// name always share a call.
 func (a *Account) batch(ctx context.Context, z zoned, del []string, post []map[string]any) error {
-	if len(del) == 0 && len(post) == 0 {
-		return nil
+	type work struct {
+		del  []string
+		post []map[string]any
 	}
-	b := map[string]any{}
-	if len(del) > 0 {
-		ds := make([]map[string]string, len(del))
-		for i, id := range del {
-			ds[i] = map[string]string{"id": id}
+	var order []string
+	byName := map[string]*work{}
+	at := func(name string) *work {
+		name = normal(name)
+		if byName[name] == nil {
+			byName[name] = &work{}
+			order = append(order, name)
 		}
-		b["deletes"] = ds
+		return byName[name]
 	}
-	if len(post) > 0 {
-		b["posts"] = post
+	for _, id := range del {
+		name := ""
+		for _, c := range z.recs {
+			if c.ID == id {
+				name = c.Name
+			}
+		}
+		w := at(name)
+		w.del = append(w.del, id)
 	}
-	_, err := a.call(ctx, http.MethodPost, "/zones/"+z.id+"/dns_records/batch", nil, b, nil, permDNS)
-	return err
+	for _, m := range post {
+		name, _ := m["name"].(string)
+		w := at(name)
+		w.post = append(w.post, m)
+	}
+	var d []string
+	var p []map[string]any
+	flush := func() error {
+		if len(d) == 0 && len(p) == 0 {
+			return nil
+		}
+		b := map[string]any{}
+		if len(d) > 0 {
+			ds := make([]map[string]string, len(d))
+			for i, id := range d {
+				ds[i] = map[string]string{"id": id}
+			}
+			b["deletes"] = ds
+		}
+		if len(p) > 0 {
+			b["posts"] = p
+		}
+		d, p = nil, nil
+		_, err := a.call(ctx, http.MethodPost, "/zones/"+z.id+"/dns_records/batch", nil, b, nil, permDNS)
+		return err
+	}
+	for _, n := range order {
+		w := byName[n]
+		if len(d)+len(p)+len(w.del)+len(w.post) > batchMax {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		d, p = append(d, w.del...), append(p, w.post...)
+	}
+	return flush()
 }
 
 func (z zoned) match(rs []libdns.Record, hit func(have, want libdns.Record) bool) (ids []string, gone []libdns.Record) {
