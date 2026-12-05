@@ -80,6 +80,10 @@ type Flow struct {
 	// does not offer (the error lists the ones it does), or one too deep for
 	// it. Nil takes the file's name unchecked.
 	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// EffectiveIngress is the ingress an address uses given the name it
+	// sets ("" = its managed domain's default): "direct" or the name. Nil
+	// judges by the names alone.
+	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
 	// CheckIngressLock refuses a tile ingress name the server lock cannot
 	// open. Asked for a new row or a changed name only. Nil takes it unchecked.
 	CheckIngressLock func(ctx context.Context, orgID, host, name string) error

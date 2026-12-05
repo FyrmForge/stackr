@@ -991,7 +991,11 @@ func (f *Flow) planDomains(
 			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
-			det, what := domainDiff(row, sp)
+			public, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
+			if err != nil {
+				return err
+			}
+			det, what := domainDiffPublic(row, sp, public)
 			if what == "" {
 				what = "settings change"
 			}
@@ -1002,7 +1006,7 @@ func (f *Flow) planDomains(
 				Note:    strings.TrimSuffix(what+"; "+notes, "; "),
 				Details: det,
 			}
-			if goesPublic(row, sp) {
+			if public {
 				c.Impact = publicImpact
 			}
 			p.add(c)

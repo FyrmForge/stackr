@@ -217,6 +217,20 @@ func (o *Orchestrator) CheckTileIngress(ctx context.Context, orgID, host, name s
 	return tileingress.Check(name, host, tileingress.Zone{Name: z.Name, Default: z.TileIngress}, v.offered())
 }
 
+// EffectiveIngress is the ingress an address of org's uses when it names
+// explicit ("" = its managed domain's default): "direct" or the name.
+func (o *Orchestrator) EffectiveIngress(ctx context.Context, orgID, host, explicit string) (string, error) {
+	z, ok, err := o.managedZone(ctx, orgID, host)
+	if _, conflict := errs.IsConflict(err); conflict || (err == nil && !ok) {
+		return tileingress.Direct, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	pk, err := o.pickIngress(ctx, z, host, normIngress(explicit), ingressMemo{})
+	return pk.Name, err
+}
+
 // checkTileIngress is CheckTileIngress for a tile's org.
 func (o *Orchestrator) checkTileIngress(ctx context.Context, t Tile, host, name string) error {
 	if name == "" {

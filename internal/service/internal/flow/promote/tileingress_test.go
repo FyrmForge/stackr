@@ -202,3 +202,48 @@ func TestFileIngressLockRefusesANewNameOnly(t *testing.T) {
 		t.Errorf("an existing row was refused: %v", p.Blockers)
 	}
 }
+
+func impactOf(p Plan) string {
+	for _, c := range p.Changes {
+		if c.Kind == "domain" {
+			return c.Impact
+		}
+	}
+	return ""
+}
+
+// What goes public is judged by the effective ingress, the zone's default
+// included: naming direct over a proxied default does, dropping a name that
+// the default repeats does not.
+func TestFileImpactFollowsTheEffectiveIngress(t *testing.T) {
+	for _, c := range []struct {
+		name, before, after, want string
+	}{
+		{"explicit direct over a proxied default", "", "\n          tile_ingress: direct", publicImpact},
+		{"dropping a name the default repeats", "\n          tile_ingress: proxy", "", ""},
+		{"dropping a name under a direct default", "\n          tile_ingress: proxy", "", publicImpact},
+	} {
+		w := setup(t)
+		w.f.CheckTileIngress = func(context.Context, string, string, string) error { return nil }
+		def := "proxy"
+		if c.want == publicImpact && strings.Contains(c.name, "direct default") {
+			def = "direct"
+		}
+		w.f.EffectiveIngress = func(_ context.Context, _, _, explicit string) (string, error) {
+			if explicit != "" {
+				return explicit, nil
+			}
+			return def, nil
+		}
+		w.files["c1"] = autoFile("host: shop.acme.dev"+c.before, "")
+		_, err := w.f.Apply(ctx, w.dev.ID, w.release(t, "c1").ID, io.Discard, nil)
+		must(t, err)
+		w.running(w.tileIn(t, w.dev, "api"))
+		w.files["c2"] = autoFile("host: shop.acme.dev"+c.after, "")
+		p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "c2").ID, io.Discard)
+		must(t, err)
+		if got := impactOf(*p); got != c.want {
+			t.Errorf("%s: impact = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

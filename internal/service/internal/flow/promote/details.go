@@ -1,6 +1,7 @@
 package promote
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -51,9 +52,26 @@ func createDetails(tc TileConf, row store.Tile, node string, vol func(spec strin
 // publicImpact is the impact line of a domain that leaves a proxied ingress.
 const publicImpact = "the node's address becomes public"
 
-// goesPublic says the change takes an address off a tile ingress.
-func goesPublic(row store.Domain, sp domain.Spec) bool {
-	return row.TileIngress != "" && row.TileIngress != "direct" && (sp.TileIngress == "" || sp.TileIngress == "direct")
+// goesPublic says the change takes an address off a tile ingress, judged by
+// the ingress it uses before and after.
+func goesPublic(before, after string) bool {
+	return before != "" && before != "direct" && (after == "" || after == "direct")
+}
+
+// isPublic is goesPublic for a row and its new spec, the managed domain's
+// default counted when a side names none.
+func (f *Flow) isPublic(ctx context.Context, orgID, host string, row store.Domain, sp domain.Spec) (bool, error) {
+	before, after := row.TileIngress, sp.TileIngress
+	if f.EffectiveIngress != nil {
+		var err error
+		if before, err = f.EffectiveIngress(ctx, orgID, host, before); err != nil {
+			return false, err
+		}
+		if after, err = f.EffectiveIngress(ctx, orgID, host, after); err != nil {
+			return false, err
+		}
+	}
+	return goesPublic(before, after), nil
 }
 
 // domainDiff compares a stored domain row with the spec the file now asks
@@ -61,6 +79,12 @@ func goesPublic(row store.Domain, sp domain.Spec) bool {
 // short list ("basic_auth removed, forward_auth added"). Never a password
 // or a header value; "" for both = nothing the compare knows.
 func domainDiff(row store.Domain, sp domain.Spec) (details, note string) {
+	return domainDiffPublic(row, sp, goesPublic(row.TileIngress, sp.TileIngress))
+}
+
+// domainDiffPublic is domainDiff with the tile ingress line's impact decided
+// by the caller (public: the change takes the address off its ingress).
+func domainDiffPublic(row store.Domain, sp domain.Spec, public bool) (details, note string) {
 	var lines, notes []string
 	// say records a change: line is the opened form, short the note's word.
 	say := func(line, short string) {
@@ -93,7 +117,7 @@ func domainDiff(row store.Domain, sp domain.Spec) (details, note string) {
 	val("redirect_to", row.RedirectTo, strings.ToLower(sp.RedirectTo))
 	if row.TileIngress != sp.TileIngress {
 		line := "tile ingress: " + orDefault(row.TileIngress) + " to " + orDefault(sp.TileIngress)
-		if goesPublic(row, sp) {
+		if public {
 			line += " (" + publicImpact + ")"
 		}
 		say(line, "tile ingress changed")

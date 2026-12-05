@@ -875,6 +875,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 
 			CheckTileIngress:  orch.CheckTileIngress,
 			CheckIngressLock:  orch.CheckIngressLock,
+			EffectiveIngress:  orch.EffectiveIngress,
 			CheckOtherOrgHost: orch.checkOtherOrgHost,
 		}
 	})
