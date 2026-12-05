@@ -1054,14 +1054,17 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	}
 	back := func(step string, cause error) (ConnectorInstallView, error) {
 		uctx := context.WithoutCancel(ctx)
-		cur, gerr := o.extconn.Get(uctx, id)
-		if gerr == nil {
+		gerr := o.extconnTx(uctx, func(l *extconn.Leaf) error {
+			cur, err := l.Get(uctx, id)
+			if err != nil {
+				return err
+			}
 			cur.Label, cur.Image, cur.Digest, cur.Source, cur.Manifest, cur.Port = old.Label, old.Image, old.Digest, old.Source, old.Manifest, old.Port
-			_, gerr = o.extconn.Update(uctx, cur)
-		}
-		if gerr == nil {
-			gerr = o.extconn.SetGrants(uctx, id, oldGrants)
-		}
+			if _, err := l.Update(uctx, cur); err != nil {
+				return err
+			}
+			return l.SetGrants(uctx, id, oldGrants)
+		})
 		oldSet()
 		if gerr == nil {
 			gerr = o.EnsureConnector(uctx, id)
