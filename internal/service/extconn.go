@@ -65,6 +65,38 @@ type xinstall struct {
 	read func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	// wait and poll override installWait and installPoll when set.
 	wait, poll time.Duration
+	// held counts the digests of installs being updated: the old one must stay
+	// in the registry until the update is done, for the rollback.
+	held map[string]int
+}
+
+// keep marks digest as needed by an update that is running; call the result
+// when it ends.
+func (x *xinstall) keep(digest string) func() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.held == nil {
+		x.held = map[string]int{}
+	}
+	x.held[digest]++
+	return func() {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.held[digest]--; x.held[digest] <= 0 {
+			delete(x.held, digest)
+		}
+	}
+}
+
+// heldDigests are the digests an update in flight still needs.
+func (x *xinstall) heldDigests() []string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := make([]string, 0, len(x.held))
+	for d := range x.held {
+		out = append(out, d)
+	}
+	return out
 }
 
 // lock takes the install lock of one level (an org, or the server when org is
@@ -978,6 +1010,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
+	defer o.xinst.keep(in.Digest)()
 	pl, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, req.Digest, req.User, req.Password)
 	if err != nil {
 		return ConnectorInstallView{}, err

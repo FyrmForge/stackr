@@ -68,6 +68,7 @@ type xfake struct {
 	manifests map[string][]byte // digest -> manifest text
 	tags      map[string]string // image name with tag -> digest
 	copies    []copyCall
+	onCopy    func()   // called as a copy starts
 	guarded   []bool   // per copy: the source was reached through the guarded transport
 	logins    []string // user:password of every read and copy, to see none leaks
 	sick      func(image string) bool
@@ -107,6 +108,9 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		return extmanifest.Parse(b, builtin)
 	}
 	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(cctx context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+		if x.onCopy != nil {
+			x.onCopy()
+		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		x.guarded = append(x.guarded, imgcopy.SourceTransport(cctx) == lregistry.HTTP.Transport)
@@ -1174,5 +1178,28 @@ func TestConnectorImportUsesTheGuardedTransport(t *testing.T) {
 	must(t, err)
 	if len(x.guarded) != 2 || !x.guarded[0] || !x.guarded[1] {
 		t.Fatalf("copies through the guarded transport: %v", x.guarded)
+	}
+}
+
+// While an update runs its old digest is held for the registry sweep (the
+// row holds the new one by then), and not after.
+func TestConnectorUpdateHoldsTheOldDigest(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	var during []string
+	x.onCopy = func() { during = w.orch.xinst.heldDigests() }
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if len(during) != 1 || during[0] != dg("a") {
+		t.Fatalf("held during the update: %v", during)
+	}
+	if left := w.orch.xinst.heldDigests(); len(left) != 0 {
+		t.Fatalf("held after the update: %v", left)
 	}
 }

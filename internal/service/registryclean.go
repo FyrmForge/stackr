@@ -227,6 +227,9 @@ func (o *Orchestrator) registryInUse(ctx context.Context) (map[string]bool, erro
 	for _, in := range installs { // an installed connector's image: its run loop recreates from it
 		used[in.Digest] = true
 	}
+	for _, d := range o.xinst.heldDigests() { // an update's old version, until it is done: its rollback needs it
+		used[d] = true
+	}
 	orgs, err := o.orgs.ListAll(ctx)
 	if err != nil {
 		return nil, err
