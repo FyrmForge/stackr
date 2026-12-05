@@ -608,6 +608,29 @@ func TestConnectorSweepKeepsAnInstallMadeSinceTheRowsWereRead(t *testing.T) {
 	}
 }
 
+// The loop's sweep never removes the container of an install a flow is
+// working on (a move whose new node is still pulling, or its rollback): the
+// copy on the old node stays until the flow lets go, then it is a stray.
+func TestConnectorLoopSweepWaitsForTheInstallLock(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", "w1") // the row already says the new node
+	w.ctlFake.Containers = []docker.Container{{ID: "old", Name: connectorName(in.ID), State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: in.ID}}}
+	unlock, err := w.orch.xconn.lockInstall(ctx, in.ID)
+	must(t, err)
+	w.orch.removeStrayConnectors(ctx, "")
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the container went while a flow held the install: %v", callNames(w.ctlFake))
+	}
+	unlock()
+	w.orch.removeStrayConnectors(ctx, "")
+	if !sawCall(w.ctlFake, "StopRemove(old") {
+		t.Fatalf("the stray stayed after the flow ended: %v", callNames(w.ctlFake))
+	}
+}
+
 // A registry that fails when the image of a changed spec is pulled leaves the
 // working container where it is.
 func TestConnectorPullBeforeRemove(t *testing.T) {

@@ -698,19 +698,22 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 			if want, ok := nodeOf[id]; ok && want == n.ID {
 				continue
 			}
-			// the rows were read before the list: an install made since is not a stray
-			if row, gerr := o.extconn.Get(ctx, id); gerr == nil && row.NodeID == n.ID {
+			release, ok, busy := o.claimStray(ctx, id, n.ID, only)
+			if !ok {
+				failed = failed || busy // a flow works on it: looked at again next run
 				continue
 			}
 			if err := o.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
 				slog.Warn("connectors: stray container not removed", "node", n.Name, "err", err)
 				failed = true
+				release()
 				continue
 			}
 			if err := o.docker.RemoveNetwork(ctx, worker.ConnectorNetwork(id)); err != nil && !errors.Is(err, docker.ErrNotFound) {
 				slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
 				failed = true
 			}
+			release()
 		}
 		if !o.removeStrayConnectorNets(ctx, n, only, nodeOf) {
 			failed = true
@@ -725,6 +728,26 @@ func (o *Orchestrator) removeStrayConnectors(ctx context.Context, only string) {
 		}
 		return nil
 	})
+}
+
+// claimStray takes the install's lock and looks at its row again: the rows
+// were read before the lists, so an install made since, or one a move or its
+// rollback just put on this node, is no stray. The loop's sweep (only "")
+// never waits for a flow; EnsureConnector's (only = id) already holds the lock.
+func (o *Orchestrator) claimStray(ctx context.Context, id, nodeID, only string) (release func(), ok, busy bool) {
+	release = func() {}
+	if only == "" {
+		unlock, got := o.xconn.tryLockInstall(id)
+		if !got {
+			return nil, false, true
+		}
+		release = unlock
+	}
+	if row, err := o.extconn.Get(ctx, id); err == nil && row.NodeID == nodeID {
+		release()
+		return nil, false, false
+	}
+	return release, true, false
 }
 
 // removeStrayConnectorNets drops the networks of installs that are not on
@@ -745,14 +768,16 @@ func (o *Orchestrator) removeStrayConnectorNets(ctx context.Context, n store.Nod
 		if want, live := nodeOf[id]; live && want == n.ID {
 			continue
 		}
-		// the rows were read before the lists: an install made since has a network with no member yet
-		if row, gerr := o.extconn.Get(ctx, id); gerr == nil && row.NodeID == n.ID {
+		release, claimed, busy := o.claimStray(ctx, id, n.ID, only)
+		if !claimed {
+			ok = ok && !busy
 			continue
 		}
 		if err := o.docker.RemoveNetwork(ctx, name); err != nil && !errors.Is(err, docker.ErrNotFound) {
 			slog.Warn("connectors: stray network not removed", "node", n.Name, "err", err)
 			ok = false
 		}
+		release()
 	}
 	return ok
 }
