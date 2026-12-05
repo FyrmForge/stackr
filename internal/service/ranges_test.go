@@ -468,14 +468,18 @@ func TestOrgKindRangesGuardNoOtherHost(t *testing.T) {
 		if _, err := env.Orch.AttachDomain(ctx, tg.ID, service.DomainSpec{Host: "open.globex.dev"}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := env.Orch.CreateExternalRoute(ctx, service.ExternalRouteSpec{Host: "ext.globex.dev", Mode: "http", Target: "192.0.2.50:8080"}); err != nil {
+			t.Fatal(err)
+		}
 		if err := env.Orch.RekindForTest(ctx, conn, "x-ranges", scope); err != nil {
 			t.Fatal(err)
 		}
 		j := proxyJSON(t, env)
-		if got := strings.Contains(j, `"value":"ingress"`) || strings.Contains(j, `"X-Real-IP"`); got != wide {
-			t.Errorf("%s: ingress guards or header dropping present = %v, want %v", scope, got, wide)
+		// the gate that drops forwarded headers and judges the connecting address
+		if got := strings.Contains(j, `"X-Real-IP"`) || strings.Contains(j, `{http.request.remote.host}`); got != wide {
+			t.Errorf("%s: ingress gate present = %v, want %v", scope, got, wide)
 		}
-		if got := guardRanges(t, j); !wide && (len(got["panel.example.org"]) > 0 || len(got["intra.globex.dev"]) > 0 || len(got["open.globex.dev"]) > 0) {
+		if got := guardRanges(t, j); !wide && (len(got["panel.example.org"]) > 0 || len(got["intra.globex.dev"]) > 0 || len(got["open.globex.dev"]) > 0 || len(got["ext.globex.dev"]) > 0) {
 			t.Errorf("%s: guards on other hosts: %v", scope, got)
 		}
 	}
