@@ -70,6 +70,9 @@ const (
 	// Taken is a domain managed through another connector: not this
 	// one's to manage.
 	Taken = "managed_elsewhere"
+	// Unavailable is a name another owner's connection manages, told to
+	// someone who is not that owner: it says no more than that.
+	Unavailable = "not_available"
 )
 
 // Domain is a domain on a connector's account as its manager sees it.
@@ -209,10 +212,15 @@ func (p locked) TakeOver(ctx context.Context, zone string) error {
 	return p.Provider.TakeOver(ctx, zone)
 }
 
+// NotAvailable is the one line an owner is told about a name that belongs to
+// somebody else's connection or is refused because of one.
+const NotAvailable = "That domain is not available."
+
 // Domains is every domain on connector id's account with its state, plus
 // managed ones the account no longer lists. One another connector manages
-// is Taken.
-func (l *Leaf) Domains(ctx context.Context, id string, p Provider) ([]Domain, error) {
+// is Taken, or Unavailable when that connection is not viewer's (nil: the
+// server admin's view, which sees every owner).
+func (l *Leaf) Domains(ctx context.Context, id string, p Provider, viewer *string) ([]Domain, error) {
 	zs, err := p.Zones(ctx)
 	if err != nil {
 		return nil, err
@@ -236,8 +244,14 @@ func (l *Leaf) Domains(ctx context.Context, id string, p Provider) ([]Domain, er
 		if d.State == Managed {
 			ds[i].Ingresses = offered
 		}
-		if d.State != Managed && slices.ContainsFunc(all, func(r store.DNSDomain) bool { return r.Name == d.Name }) {
+		if d.State == Managed {
+			continue
+		}
+		if j := slices.IndexFunc(all, func(r store.DNSDomain) bool { return r.Name == d.Name }); j >= 0 {
 			ds[i].State = Taken
+			if viewer != nil && (all[j].OrgID == nil || *all[j].OrgID != *viewer) {
+				ds[i].State = Unavailable
+			}
 		}
 	}
 	return ds, nil
@@ -364,6 +378,9 @@ func (l *Leaf) Manage(ctx context.Context, id string, orgID *string, p Provider,
 		CreatedAt:   time.Now().UTC(),
 	})
 	if _, ok := errs.IsConflict(err); ok {
+		if r, gerr := l.rows.GetByName(ctx, name); orgID != nil && (gerr != nil || r.OrgID == nil || *r.OrgID != *orgID) {
+			return Domain{}, false, errs.Conflictf(NotAvailable)
+		}
 		return Domain{}, false, errs.Conflictf("%s is managed through another connector", name)
 	}
 	return d, err == nil, err

@@ -25,10 +25,11 @@ import (
 
 // Domain states.
 const (
-	DNSManaged    = dnscap.Managed
-	DNSNotManaged = dnscap.NotManaged
-	DNSElsewhere  = dnscap.Elsewhere
-	DNSTaken      = dnscap.Taken
+	DNSManaged     = dnscap.Managed
+	DNSNotManaged  = dnscap.NotManaged
+	DNSElsewhere   = dnscap.Elsewhere
+	DNSTaken       = dnscap.Taken
+	DNSUnavailable = dnscap.Unavailable
 )
 
 // DNSDomain is a domain on a DNS connector's account and its state.
@@ -133,7 +134,7 @@ func (o *Orchestrator) DNSDomains(ctx context.Context, orgID *string, id string)
 	if err != nil {
 		return nil, err
 	}
-	ds, err := o.dns.Domains(ctx, c.ID, p)
+	ds, err := o.dns.Domains(ctx, c.ID, p, orgID)
 	o.failed(ctx, c.ID, err)
 	return ds, err
 }
@@ -330,6 +331,9 @@ func (o *Orchestrator) managedResource(ctx context.Context, orgID *string, domai
 	r := all[i]
 	mine := r.Level == res.Level && (orgID == nil || r.OrgID != nil && *r.OrgID == *orgID)
 	if !mine {
+		if orgID != nil { // an org is not told whose it is
+			return res, false, errs.Conflictf(dnscap.NotAvailable)
+		}
 		return res, false, errs.Conflictf("%s is already a domain resource of another level or organization", host)
 	}
 	return res, false, nil

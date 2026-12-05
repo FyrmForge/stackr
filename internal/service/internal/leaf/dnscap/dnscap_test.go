@@ -140,7 +140,7 @@ func TestManageStates(t *testing.T) {
 	if _, ok := errs.IsConflict(func() error { _, _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil, nil); return err }()); !ok {
 		t.Error("a DNS elsewhere domain: want a conflict")
 	}
-	ds, err := l.Domains(ctx, "c1", f)
+	ds, err := l.Domains(ctx, "c1", f, nil)
 	if err != nil || len(ds) != 3 || ds[0].State != Elsewhere || ds[1].State != NotManaged {
 		t.Errorf("domains = %+v %v", ds, err)
 	}

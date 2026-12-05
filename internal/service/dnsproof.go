@@ -253,6 +253,9 @@ func (o *Orchestrator) dnsOverlap(ctx context.Context, orgID *string, names ...s
 		for _, name := range names {
 			for _, u := range []string{r.Name, dnscap.Under(r)} {
 				if name == u || strings.HasSuffix(name, "."+u) || strings.HasSuffix(u, "."+name) {
+					if orgID != nil { // an org is not told whose domain it is
+						return errs.Refusedf(dnscap.NotAvailable)
+					}
 					return errs.Refusedf("%s overlaps a domain that is managed for someone else, so stackr will not manage it here.", name)
 				}
 			}

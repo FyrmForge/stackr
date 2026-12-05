@@ -222,3 +222,42 @@ func TestUnmanageRefusalHidesOtherOrgsTiles(t *testing.T) {
 		t.Errorf("refusal = %v", err)
 	}
 }
+
+// Whether another connection manages a name, or the overlap rule refuses it,
+// is told to the owner of that other connection and to the server admin
+// only: anybody else gets one neutral line.
+func TestManagedElsewhereIsNotAnOracle(t *testing.T) {
+	env, acme, other := dnsRig(t)
+	env.Proof(t)
+	ctx := context.Background()
+	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &other, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func(org *string, id, name string) string {
+		ds, err := env.Orch.DNSDomains(ctx, org, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range ds {
+			if d.Name == name {
+				return d.State
+			}
+		}
+		return "absent"
+	}
+	if got := state(&other, mine.Connector.ID, "shop.io"); got != service.DNSUnavailable {
+		t.Errorf("an org's list shows a name the server manages as %q", got)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &other, mine.Connector.ID, "shop.io", nil); err == nil || strings.Contains(err.Error(), "managed") || strings.Contains(err.Error(), "someone else") {
+		t.Errorf("the refusal tells why: %v", err)
+	}
+	_ = acme
+}
