@@ -1,6 +1,8 @@
 package v1
 
 import (
+	"net/http"
+
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -171,9 +173,15 @@ func (h *H) RemoveDNSDomainRecord(l Level) Endpoint {
 	})
 }
 
+// UnmanageDNSDomainOut carries a note when the provider's records were left.
+type UnmanageDNSDomainOut struct {
+	Note string `json:"note,omitempty"`
+}
+
 func (h *H) UnmanageDNSDomain(l Level) Endpoint {
-	return Done(func(c *echo.Context, _ None) error {
-		return h.Orch.UnmanageDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
+	return JSON(http.StatusOK, func(c *echo.Context, _ None) (UnmanageDNSDomainOut, error) {
+		note, err := h.Orch.UnmanageDNSDomainNoted(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
+		return UnmanageDNSDomainOut{Note: note}, err
 	})
 }
 

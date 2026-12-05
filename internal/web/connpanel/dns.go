@@ -308,8 +308,8 @@ func factsOf(d service.DNSDomain) []ui.FactRow {
 }
 
 func (p Panel) unmanage(c *echo.Context) error {
-	err := p.Orch.UnmanageDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"))
-	return p.done(c, "No longer managed.", err)
+	note, err := p.Orch.UnmanageDNSDomainNoted(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"))
+	return p.done(c, strings.TrimSpace("No longer managed. "+note), err)
 }
 
 func (p Panel) takeover(c *echo.Context) error {

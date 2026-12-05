@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 )
 
 // A server connection whose stored settings no longer open is still
@@ -31,5 +32,26 @@ func TestUnmanageOfAnUnsealableRowStillChecksTheOrg(t *testing.T) {
 	zs, _ := env.Store.DNSDomains.ListByConnector(ctx, srv.Connector.ID)
 	if len(zs) != 1 {
 		t.Errorf("domains left = %d, want 1", len(zs))
+	}
+}
+
+// An unmanage that cannot reach the provider says the records were left.
+func TestUnmanageSaysWhenTheProviderRecordsAreLeft(t *testing.T) {
+	env, _, _ := dnsRig(t)
+	env.Proof(t)
+	ctx := context.Background()
+	setIP(t, env, "198.51.100.1")
+	name := "x-test-left"
+	id := rekinded(t, env, nil, name, connectors.ServerScope)
+	if _, err := env.Orch.ManageDNSDomain(ctx, nil, id, "shop.io", nil); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if !env.Orch.RemoveConnectorKind(name) {
+		t.Fatal("setup: the kind was not registered")
+	}
+	note, err := env.Orch.UnmanageDNSDomainNoted(ctx, nil, id, "shop.io")
+	if err != nil || note != service.LeftAtProvider {
+		t.Errorf("note %q, err %v", note, err)
 	}
 }

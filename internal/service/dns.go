@@ -351,15 +351,29 @@ func (o *Orchestrator) managedResource(ctx context.Context, orgID *string, domai
 // (the error names them); else the records stackr made are deleted, then
 // the domain is forgotten.
 func (o *Orchestrator) UnmanageDNSDomain(ctx context.Context, orgID *string, id, domain string) error {
+	_, err := o.UnmanageDNSDomainNoted(ctx, orgID, id, domain)
+	return err
+}
+
+// LeftAtProvider is what a person is told when a clean up could not reach the
+// provider's side of it.
+const LeftAtProvider = "Records at the provider were left as they are."
+
+// UnmanageDNSDomainNoted is UnmanageDNSDomain that also returns a sentence
+// for the person when the provider's records were not touched.
+func (o *Orchestrator) UnmanageDNSDomainNoted(ctx context.Context, orgID *string, id, domain string) (string, error) {
 	c, p, err := o.dnsAccountLoose(ctx, orgID, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := o.forgetDomain(ctx, c, p, domain); err != nil {
-		return err
+		return "", err
 	}
 	o.dnsChanged(ctx)
-	return nil
+	if p == nil {
+		return LeftAtProvider, nil
+	}
+	return "", nil
 }
 
 // TakeOverDNSDomain switches domain to the provider's own DNS; confirm is
