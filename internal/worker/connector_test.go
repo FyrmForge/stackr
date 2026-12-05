@@ -206,3 +206,39 @@ func TestConnectorAddrFiltersByNameFirst(t *testing.T) {
 		t.Fatalf("the real container was hidden by a lookalike: %d, %d hits", rec.Code, hits.Load())
 	}
 }
+
+// A connector that answers with a status line like "HTTP/1.1 099" is passed
+// on as a 502, not handed to WriteHeader (which panics on it).
+func TestConnectorOddStatusIsABadGateway(t *testing.T) {
+	old := connectorAddrOK
+	connectorAddrOK = func(a netip.Addr) bool { return a.IsLoopback() }
+	defer func() { connectorAddrOK = old }()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 4096)
+			_, _ = c.Read(buf)
+			_, _ = c.Write([]byte("HTTP/1.1 099 Odd\r\nContent-Length: 0\r\n\r\n"))
+			_ = c.Close()
+		}
+	}()
+	host, ps, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(ps)
+	if st, _, _, err := CallConnector(context.Background(), host, port, "GET", "/healthz", nil); err != nil || st != http.StatusBadGateway {
+		t.Fatalf("CallConnector: %d %v", st, err)
+	}
+	s := New(Config{DockerSock: connDocker(t, ctrJSON(testInstall, "connector", nil, host, port)), StateDir: t.TempDir()})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", ConnectorRoute+testInstall+"/healthz", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("pass through: %d", rec.Code)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -64,6 +65,38 @@ type xinstall struct {
 	read func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error)
 	// wait and poll override installWait and installPoll when set.
 	wait, poll time.Duration
+	// held counts the digests of installs being updated: the old one must stay
+	// in the registry until the update is done, for the rollback.
+	held map[string]int
+}
+
+// keep marks digest as needed by an update that is running; call the result
+// when it ends.
+func (x *xinstall) keep(digest string) func() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.held == nil {
+		x.held = map[string]int{}
+	}
+	x.held[digest]++
+	return func() {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.held[digest]--; x.held[digest] <= 0 {
+			delete(x.held, digest)
+		}
+	}
+}
+
+// heldDigests are the digests an update in flight still needs.
+func (x *xinstall) heldDigests() []string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := make([]string, 0, len(x.held))
+	for d := range x.held {
+		out = append(out, d)
+	}
+	return out
 }
 
 // lock takes the install lock of one level (an org, or the server when org is
@@ -593,7 +626,8 @@ func grantsOf(id string, m *extmanifest.Manifest) []store.ConnectorGrant {
 // under regfront.ConnectorsOrg, which has no org row and no org may pull or run. The login
 // is used for this copy only.
 func (o *Orchestrator) importInstall(ctx context.Context, org *string, pinned, user, pass, by string) (localRef, digest string, err error) {
-	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by}
+	// the image is somebody else's: its registry may not send the copy to an internal address
+	req := registry.ImportRequest{OrgSlug: regfront.ConnectorsOrg, Ref: pinned, Platforms: o.clusterPlatforms(ctx), By: by, SrcTransport: lregistry.HTTP.Transport}
 	if org != nil {
 		og, err := o.store.Orgs.Get(ctx, *org)
 		if err != nil {
@@ -828,9 +862,17 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 		return ConnectorInstallView{}, errs.Conflictf("The image no longer matches the one that was reviewed. Review the install again.")
 	}
 
-	row, err := o.extconn.Create(ctx, store.ConnectorInstall{
-		OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
-		NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
+	var row store.ConnectorInstall
+	err = o.extconnTx(ctx, func(l *extconn.Leaf) error {
+		var err error
+		row, err = l.Create(ctx, store.ConnectorInstall{
+			OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
+			NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
+		})
+		if err != nil {
+			return err
+		}
+		return l.SetGrants(ctx, row.ID, grantsOf(row.ID, m))
 	})
 	if err != nil {
 		return ConnectorInstallView{}, stepFail(m.Label, "saving the install", err)
@@ -845,9 +887,6 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	fail := func(step string, err error) (ConnectorInstallView, error) {
 		undo()
 		return ConnectorInstallView{}, stepFail(m.Label, step, err)
-	}
-	if err := o.extconn.SetGrants(ctx, row.ID, grantsOf(row.ID, m)); err != nil {
-		return fail("saving its permissions", err)
 	}
 	if err := o.EnsureConnector(ctx, row.ID); err != nil {
 		return fail("starting it", err)
@@ -971,6 +1010,7 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
+	defer o.xinst.keep(in.Digest)()
 	pl, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, req.Digest, req.User, req.Password)
 	if err != nil {
 		return ConnectorInstallView{}, err
@@ -1041,16 +1081,10 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	row := in
 	row.Label, row.Image, row.Digest, row.Manifest, row.Port = m.Label, local, req.Digest, m.Raw, m.Run.Port
 	row.Source = sourceOf(pl.Image, req.Digest, req.Source, req.Image)
-	if _, err := o.extconn.Update(ctx, row); err != nil {
+	// one transaction: the token first so the old container's calls fail from
+	// the moment the new permissions exist, and a stop in between leaves nothing
+	if err := o.saveVersion(ctx, row, grantsOf(id, m)); err != nil {
 		return back("saving the new version", err)
-	}
-	// the token first: the old container's calls fail from here, so it never
-	// holds the new permissions
-	if _, err := o.extconn.NewToken(ctx, id); err != nil {
-		return back("replacing its token", err)
-	}
-	if err := o.extconn.SetGrants(ctx, id, grantsOf(id, m)); err != nil {
-		return back("saving its permissions", err)
 	}
 	cur, err := o.extconn.Get(ctx, id)
 	if err != nil {
@@ -1074,6 +1108,26 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	return o.installView(ctx, cur), nil
 }
 
+// extconnTx runs fn on the install leaf bound to one transaction.
+func (o *Orchestrator) extconnTx(ctx context.Context, fn func(*extconn.Leaf) error) error {
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		return fn(extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV))
+	})
+}
+
+// saveVersion writes an update's row, new token and permissions together.
+func (o *Orchestrator) saveVersion(ctx context.Context, row store.ConnectorInstall, grants []store.ConnectorGrant) error {
+	return o.extconnTx(ctx, func(l *extconn.Leaf) error {
+		if _, err := l.Update(ctx, row); err != nil {
+			return err
+		}
+		if _, err := l.NewToken(ctx, row.ID); err != nil {
+			return err
+		}
+		return l.SetGrants(ctx, row.ID, grants)
+	})
+}
+
 func (o *Orchestrator) waitFor() time.Duration {
 	if o.xinst.wait > 0 {
 		return o.xinst.wait
@@ -1089,6 +1143,9 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	// a request cut half way would leave the kind gone and the install there
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
+	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
 		return err
 	}
@@ -1117,16 +1174,35 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		putBack()
 		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
-	if err := o.RemoveConnectorRuntime(ctx, id, in.NodeID); err != nil {
+	// a node that is offline or forgotten cannot be asked: the row goes, and
+	// the stray sweep removes the container and network if the node returns
+	asked, err := o.nodeAskable(ctx, in.NodeID)
+	if err == nil && asked {
+		err = o.RemoveConnectorRuntime(ctx, id, in.NodeID)
+	}
+	if err != nil {
 		putBack()
 		return stepFail(in.Label, "stopping it", err)
 	}
 	if err := o.extconn.Delete(ctx, id); err != nil {
+		putBack()
 		return err
 	}
 	o.clearInstallProblems(ctx, id)
 	o.auditInstall(ctx, by, securitylog.ConnectorRemove, in, fmt.Sprintf("image=%s digest=%s", in.Image, in.Digest))
 	return nil
+}
+
+// nodeAskable is false for a node that is forgotten or an offline worker.
+func (o *Orchestrator) nodeAskable(ctx context.Context, nodeID string) (bool, error) {
+	n, err := o.store.Nodes.Get(ctx, nodeID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return n.Role != node.Worker || n.Status == node.StatusOnline, nil
 }
 
 // SetConnectorLimits sets an install's memory (MB) and CPU (cores), checked
@@ -1140,6 +1216,8 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 		return ConnectorInstallView{}, err
 	}
 	defer o.xinst.lock(org)()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
+	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	}

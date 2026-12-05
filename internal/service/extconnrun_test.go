@@ -165,7 +165,7 @@ func TestConnectorSpec(t *testing.T) {
 	if !s.NoNewPrivileges || !s.ReadOnlyRoot || len(s.Tmpfs) != 1 || s.Tmpfs["/tmp"] != "size=64m,mode=1777" {
 		t.Errorf("hardening: %v %v %v", s.NoNewPrivileges, s.ReadOnlyRoot, s.Tmpfs)
 	}
-	if _, tile := s.Labels["stackr.tile"]; tile || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
+	if s.Labels["stackr.tile"] != "" || s.Labels["stackr.member"] != "" || s.Labels[installspec.LabelRole] != "connector" || s.Labels[worker.LabelConnector] != in.ID {
 		t.Errorf("labels = %v", s.Labels)
 	}
 	want := map[string]string{"PORT": "8080", "STACKR_URL": "http://" + gw.String() + ":7411", "STACKR_TOKEN": in.Token}
@@ -178,6 +178,11 @@ func TestConnectorSpec(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("env missing %v", want)
+	}
+	for _, k := range []string{"stackr.tile", "stackr.member"} {
+		if v, ok := s.Labels[k]; !ok || v != "" {
+			t.Errorf("label %s must be set empty, so the image's value cannot survive: %q %v", k, v, ok)
+		}
 	}
 	for k, v := range s.Labels {
 		if strings.Contains(k+v, in.Token) || strings.Contains(k+v, in.TokenHash) {
@@ -580,6 +585,52 @@ func TestConnectorStraysWithNoInstalls(t *testing.T) {
 	}
 }
 
+// staleRows is an install store whose list was read before the install was
+// made: ListAll answers nothing, a read by id finds the row.
+type staleRows struct{ store.ConnectorInstallStore }
+
+func (staleRows) ListAll(context.Context) ([]store.ConnectorInstall, error) { return nil, nil }
+
+// An install made after the sweep read its rows is not a stray: its container
+// and network, found by the lists that came later, stay.
+func TestConnectorSweepKeepsAnInstallMadeSinceTheRowsWereRead(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.orch.extconn = extconn.New(staleRows{w.st.ConnectorInstalls}, w.st.ConnectorGrants, w.st.ConnectorKV)
+	w.ctlFake.Containers = []docker.Container{{ID: "new", Name: connectorName(in.ID), State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: in.ID}}}
+	w.ctlFake.Networks = []string{worker.ConnectorNetwork(in.ID)}
+	w.orch.removeStrayConnectors(ctx, "")
+	if sawCall(w.ctlFake, "StopRemove(") || sawCall(w.ctlFake, "RemoveNetwork(") {
+		t.Fatalf("a new install was swept as a stray: %v", callNames(w.ctlFake))
+	}
+}
+
+// The loop's sweep never removes the container of an install a flow is
+// working on (a move whose new node is still pulling, or its rollback): the
+// copy on the old node stays until the flow lets go, then it is a stray.
+func TestConnectorLoopSweepWaitsForTheInstallLock(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", "w1") // the row already says the new node
+	w.ctlFake.Containers = []docker.Container{{ID: "old", Name: connectorName(in.ID), State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: in.ID}}}
+	unlock, err := w.orch.xconn.lockInstall(ctx, in.ID)
+	must(t, err)
+	w.orch.removeStrayConnectors(ctx, "")
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the container went while a flow held the install: %v", callNames(w.ctlFake))
+	}
+	unlock()
+	w.orch.removeStrayConnectors(ctx, "")
+	if !sawCall(w.ctlFake, "StopRemove(old") {
+		t.Fatalf("the stray stayed after the flow ended: %v", callNames(w.ctlFake))
+	}
+}
+
 // A registry that fails when the image of a changed spec is pulled leaves the
 // working container where it is.
 func TestConnectorPullBeforeRemove(t *testing.T) {
@@ -603,6 +654,38 @@ func TestConnectorPullBeforeRemove(t *testing.T) {
 	}
 	if sawCall(w.ctlFake, "StopRemove(") {
 		t.Fatalf("the old container was removed before the pull: %v", callNames(w.ctlFake))
+	}
+}
+
+// A move whose new node cannot pull leaves the container on the old node
+// running: it goes only after the new copy runs.
+func TestConnectorMoveKeepsTheOldContainerUntilTheNewOneRuns(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.up(t, w.ctlFake, in)
+	ensure(t, w, in.ID)
+	row, err := w.orch.extconn.Get(ctx, in.ID)
+	must(t, err)
+	row.NodeID = "w1"
+	_, err = w.orch.extconn.Update(ctx, row)
+	must(t, err)
+	w.wFake.Locked(func() {
+		w.wFake.Gone = append(w.wFake.Gone, installRunRef(row))
+		w.wFake.Err = map[string]error{"Pull": errors.New("registry down")}
+	})
+	if err := w.orch.EnsureConnector(ctx, in.ID); err == nil {
+		t.Fatal("the pull did not fail")
+	}
+	if sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatalf("the old container went before the new node had the image: %v", callNames(w.ctlFake))
+	}
+	w.wFake.Locked(func() { w.wFake.Err = nil })
+	w.up(t, w.wFake, in)
+	ensure(t, w, in.ID)
+	if !sawCall(w.ctlFake, "StopRemove(") {
+		t.Fatal("the old container stayed after the new one ran")
 	}
 }
 

@@ -235,8 +235,18 @@ func (h *handler) xdone(c *echo.Context, x xinst, err error) error {
 	return h.xshow(c, http.StatusOK, x, "settings", "", "")
 }
 
+// detach drops the panel's 30 second request timeout and the client's
+// cancel from the request: the service bounds a limits change, a move and a
+// remove itself and goes on when the person leaves, and the drawer that
+// answers is drawn on what is left, not on a dead context after a slow
+// success.
+func detach(c *echo.Context) {
+	c.SetRequest(c.Request().WithContext(context.WithoutCancel(c.Request().Context())))
+}
+
 // POST <base>/limits (memory, cpu)
 func (h *handler) xLimits(c *echo.Context) error {
+	detach(c)
 	x, err := h.xinst(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -258,6 +268,7 @@ func (h *handler) xLimits(c *echo.Context) error {
 
 // POST <base>/node (node)
 func (h *handler) xNode(c *echo.Context) error {
+	detach(c)
 	x, err := h.xinst(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -271,6 +282,7 @@ func (h *handler) xNode(c *echo.Context) error {
 
 // POST <base>/remove
 func (h *handler) xRemove(c *echo.Context) error {
+	detach(c)
 	x, err := h.xinst(c)
 	if err != nil {
 		return middleware.HTTPError(err)

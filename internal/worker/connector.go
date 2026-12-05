@@ -117,7 +117,11 @@ func CallConnector(ctx context.Context, ip string, port int, method, path string
 	if len(out) > ConnectorMaxBody {
 		return 0, "", nil, ErrConnectorAnswerTooLarge
 	}
-	return resp.StatusCode, resp.Header.Get("Content-Type"), out, nil
+	status = resp.StatusCode
+	if status < 200 || status > 599 { // an image's own odd status line: WriteHeader panics on it
+		status = http.StatusBadGateway
+	}
+	return status, resp.Header.Get("Content-Type"), out, nil
 }
 
 // connectorAddr finds the one running container of an install on this node

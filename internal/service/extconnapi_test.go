@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,15 +198,45 @@ func TestConnectorAPIWrongNetwork(t *testing.T) {
 	}
 }
 
+// Bad tokens lock a source out; a good token from it is no guess and clears
+// the lock (an update's new container gets the old one's address), a bad one
+// is still refused as before.
 func TestConnectorAPILockout(t *testing.T) {
 	t.Parallel()
 	r := newAPIRig(t)
 	in := r.install(t, "ext1", nil)
+	bad := store.ConnectorInstall{Token: "stkconn_bad"}
 	for range 10 {
-		r.call(store.ConnectorInstall{Token: "stkconn_bad"}, "GET", "/v1/nodes", "")
+		r.call(bad, "GET", "/v1/nodes", "")
 	}
-	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != http.StatusTooManyRequests {
-		t.Errorf("after 10 bad tokens a good one from the same source: %d, want 429", w.Code)
+	if w := r.call(bad, "GET", "/v1/storage/keys", ""); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a bad token while locked out: %d, want 429", w.Code)
+	}
+	if w := r.call(in, "GET", "/v1/storage/keys", ""); w.Code != 200 {
+		t.Errorf("a good token from a locked out source: %d, want 200", w.Code)
+	}
+	if w := r.call(bad, "GET", "/v1/storage/keys", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("a bad token after the good one cleared the lock: %d, want 401 (counting again)", w.Code)
+	}
+}
+
+// After an update the old container keeps calling with the old token until it
+// is gone: its failures must not lock the new container out.
+func TestConnectorAPILockoutDoesNotCarryToTheNewToken(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	old := r.install(t, "ext1", nil)
+	cur, err := r.leaf.NewToken(context.Background(), old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if w := r.call(old, "GET", "/v1/storage/keys", ""); w.Code != 401 && w.Code != 429 {
+			t.Fatalf("old token: %d", w.Code)
+		}
+	}
+	if w := r.call(cur, "GET", "/v1/storage/keys", ""); w.Code != 200 {
+		t.Errorf("the new container with a good token: %d, want 200", w.Code)
 	}
 }
 
@@ -610,5 +642,39 @@ func TestOrgConnectorBannerLinesNameTheOrg(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no warning")
+	}
+}
+
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
+func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// An org install asking for addresses while another org has a tile with two
+// domains: nothing of that org shows and no ingress lookup is tried (and
+// warned about) for it.
+func TestConnectorAPIAddressesSkipAnotherOrgsTileWithTwoDomains(t *testing.T) {
+	buf := &logBuf{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	defer slog.SetDefault(old)
+	r := newAPIRig(t)
+	acme, globex := r.env.Org(t, "acme"), r.env.Org(t, "globex")
+	ta, tg := r.env.Tile(t, acme), r.env.Tile(t, globex)
+	r.env.Domain(t, ta.ID, "shop.acme.dev")
+	r.env.Domain(t, tg.ID, "shop.globex.dev")
+	r.env.Domain(t, tg.ID, "www.globex.dev")
+	org := r.install(t, "orgx", &acme, "addresses.read")
+	for range 3 {
+		w := r.call(org, "GET", "/v1/addresses", "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), "globex") || !strings.Contains(w.Body.String(), "shop.acme.dev") {
+			t.Fatalf("addresses: %d %s", w.Code, w.Body)
+		}
+	}
+	if strings.Contains(buf.String(), "connector api: ingress") {
+		t.Errorf("an ingress lookup failed for another org's tile:\n%s", buf.String())
 	}
 }

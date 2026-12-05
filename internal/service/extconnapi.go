@@ -148,9 +148,17 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the source address is only as good as the node that says it: a node
 	// can lock out its own callers, never another node's
 	lock := nodeID + "|" + src
-	if a.lockedOut(lock) {
-		apiErr(w, http.StatusTooManyRequests, "Too many bad tries. Wait a minute.")
-		return
+	locked := a.lockedOut(lock)
+	// a bad try from a locked out source is refused without being counted or
+	// looked at; a good token is no guess, see below
+	badTry := func(id, why string) {
+		if locked {
+			apiErr(w, http.StatusTooManyRequests, "Too many bad tries. Wait a minute.")
+			return
+		}
+		a.fail(lock)
+		a.refused(ctx, id, src, why)
+		apiErr(w, http.StatusUnauthorized, "Not signed in.")
 	}
 	netID, ok := connectorNetworkFrom(ctx)
 	if !ok {
@@ -163,9 +171,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	in, err := a.o.extconn.ByToken(ctx, token)
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
-		a.fail(lock)
-		a.refused(ctx, "", src, "bad token")
-		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		badTry("", "bad token")
 		return
 	case err != nil:
 		slog.Error("connector api: token lookup", "err", err)
@@ -173,16 +179,17 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.NodeID != nodeID {
-		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong node")
-		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		badTry(in.ID, "wrong node")
 		return
 	}
 	if in.ID != netID {
-		a.fail(lock)
-		a.refused(ctx, in.ID, src, "wrong network")
-		apiErr(w, http.StatusUnauthorized, "Not signed in.")
+		badTry(in.ID, "wrong network")
 		return
+	}
+	if locked {
+		// the new container of an update gets the old one's address: a good
+		// token clears what the old token's failures put there
+		a.unlock(lock)
 	}
 	if !a.allow(in.ID) {
 		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
@@ -260,6 +267,12 @@ func (a *connAPI) allowWrite(id string, n int) bool {
 	}
 	b.tokens -= float64(n)
 	return true
+}
+
+func (a *connAPI) unlock(src string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.fails, src)
 }
 
 func (a *connAPI) lockedOut(src string) bool {
@@ -465,7 +478,10 @@ func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([
 	envOf := map[string]string{}
 	var def string
 	for _, d := range ds {
-		if _, ok := scopes[d.TileID]; ok {
+		if sc, ok := scopes[d.TileID]; ok {
+			if sc == nil { // another org's tile, seen before
+				continue
+			}
 			byEnv[envOf[d.TileID]] = append(byEnv[envOf[d.TileID]], d)
 			continue
 		}

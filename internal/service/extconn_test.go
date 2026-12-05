@@ -27,8 +27,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	lregistry "github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 func dg(c string) string { return "sha256:" + strings.Repeat(c, 64) }
@@ -66,6 +68,8 @@ type xfake struct {
 	manifests map[string][]byte // digest -> manifest text
 	tags      map[string]string // image name with tag -> digest
 	copies    []copyCall
+	onCopy    func()   // called as a copy starts
+	guarded   []bool   // per copy: the source was reached through the guarded transport
 	logins    []string // user:password of every read and copy, to see none leaks
 	sick      func(image string) bool
 	copyAs    map[string]string // digest asked -> digest the copy reports
@@ -103,9 +107,13 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 		}
 		return extmanifest.Parse(b, builtin)
 	}
-	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(_ context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(cctx context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+		if x.onCopy != nil {
+			x.onCopy()
+		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
+		x.guarded = append(x.guarded, imgcopy.SourceTransport(cctx) == lregistry.HTTP.Transport)
 		x.copies = append(x.copies, copyCall{src, dst, auth, p})
 		_, d, _ := strings.Cut(src, "@")
 		if r, ok := x.copyAs[d]; ok {
@@ -871,39 +879,39 @@ func TestMakeServerRefusesOrgKind(t *testing.T) {
 	}
 }
 
-type grantSpy struct {
-	store.ConnectorGrantStore
-	onSet func(installID string)
-}
-
-func (g grantSpy) Set(ctx context.Context, id string, gs []store.ConnectorGrant) error {
-	g.onSet(id)
-	return g.ConnectorGrantStore.Set(ctx, id, gs)
-}
-
-// An update replaces the token before it sets the new permissions, so the old
-// container never holds them.
-func TestConnectorUpdateReplacesTokenBeforeGrants(t *testing.T) {
+// An update writes the row, the token and the permissions in one go: a
+// failing permission write leaves the old version, token and permissions.
+func TestConnectorUpdateSavesInOneTransaction(t *testing.T) {
 	t.Parallel()
 	w := newConnWorld(t)
 	x := xsetup(t, w)
 	ctx := context.Background()
 	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", "addresses.read"))
-	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
 	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
 	in.Approved = []string{"addresses.read"}
 	v, err := w.orch.InstallConnector(ctx, adminP(), in)
 	must(t, err)
 	before, _ := w.orch.extconn.Get(ctx, v.ID)
-	var tokenAtSet string
-	w.orch.extconn = extconn.New(w.st.ConnectorInstalls, grantSpy{w.st.ConnectorGrants, func(id string) {
-		r, _ := w.st.ConnectorInstalls.Get(ctx, id)
-		tokenAtSet = r.TokenHash
-	}}, w.st.ConnectorKV)
-	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
-	must(t, err)
-	if tokenAtSet == "" || tokenAtSet == before.TokenHash {
-		t.Fatalf("the grants were set while the old token was still valid")
+	row := before
+	row.Digest = "sha256:" + strings.Repeat("b", 64)
+	dup := []store.ConnectorGrant{{Permission: "nodes.read"}, {Permission: "nodes.read"}}
+	if err := w.orch.saveVersion(ctx, row, dup); err == nil {
+		t.Fatal("a duplicate permission was saved")
+	}
+	after, _ := w.orch.extconn.Get(ctx, v.ID)
+	if after.Digest != before.Digest || after.TokenHash != before.TokenHash {
+		t.Fatalf("a half written update: digest %s, token changed %v", after.Digest, after.TokenHash != before.TokenHash)
+	}
+	gs, _ := w.orch.extconn.Grants(ctx, v.ID)
+	if len(gs) != 1 || gs[0].Permission != "addresses.read" {
+		t.Fatalf("grants changed: %v", gs)
+	}
+	ok := []store.ConnectorGrant{{Permission: "nodes.read"}}
+	must(t, w.orch.saveVersion(ctx, row, ok))
+	after, _ = w.orch.extconn.Get(ctx, v.ID)
+	gs, _ = w.orch.extconn.Grants(ctx, v.ID)
+	if after.Digest != row.Digest || after.TokenHash == before.TokenHash || len(gs) != 1 || gs[0].Permission != "nodes.read" {
+		t.Fatalf("the update was not written whole: %v", gs)
 	}
 }
 
@@ -1038,5 +1046,160 @@ func TestConnectorMoveNeedsACheckedPlatform(t *testing.T) {
 		if !want && (err == nil || !strings.Contains(err.Error(), "another CPU type")) {
 			t.Fatalf("move to %s: %v", arch, err)
 		}
+	}
+}
+
+// delSpy watches the install store: Get can cancel the request, Delete
+// records whether its context was alive and can fail.
+type delSpy struct {
+	store.ConnectorInstallStore
+	gets      int
+	onGet     func(n int)
+	delErr    error
+	delCtxErr error
+}
+
+func (d *delSpy) Get(ctx context.Context, id string) (store.ConnectorInstall, error) {
+	d.gets++
+	if d.onGet != nil {
+		d.onGet(d.gets)
+	}
+	return d.ConnectorInstallStore.Get(ctx, id)
+}
+
+func (d *delSpy) Delete(ctx context.Context, id string) error {
+	d.delCtxErr = ctx.Err()
+	if d.delErr != nil {
+		return d.delErr
+	}
+	return d.ConnectorInstallStore.Delete(ctx, id)
+}
+
+func installOn(t *testing.T, w *connWorld, nodeID string) ConnectorInstallView {
+	t.Helper()
+	x := xsetup(t, w)
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	in := installIn(nil, "ghcr.io/acme/dns:1", dg("a"))
+	in.NodeID = nodeID
+	v, err := w.orch.InstallConnector(context.Background(), adminP(), in)
+	must(t, err)
+	return v
+}
+
+// An install whose node is offline or forgotten can still be removed; the
+// container it left behind goes, with its network, when the node is back.
+func TestConnectorRemoveWithTheNodeGone(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"offline", "forgotten"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			w := newConnWorld(t)
+			ctx := context.Background()
+			v := installOn(t, w, "w1")
+			n, err := w.st.Nodes.Get(ctx, "w1")
+			must(t, err)
+			if how == "offline" {
+				n.Status = node.StatusOffline
+				must(t, w.st.Nodes.Update(ctx, n))
+			} else {
+				must(t, w.st.Nodes.Delete(ctx, "w1"))
+			}
+			before := len(w.wFake.Calls())
+			must(t, w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID))
+			if _, err := w.orch.extconn.Get(ctx, v.ID); !errors.Is(err, errs.ErrNotFound) {
+				t.Fatalf("row after remove: %v", err)
+			}
+			if len(w.wFake.Calls()) != before {
+				t.Fatalf("the gone node was asked: %v", callNames(w.wFake)[before:])
+			}
+			if how == "forgotten" {
+				return
+			}
+			w.wFake.Locked(func() { w.wFake.Networks = append(w.wFake.Networks, worker.ConnectorNetwork(v.ID)) })
+			n.Status = node.StatusOnline
+			must(t, w.st.Nodes.Update(ctx, n))
+			w.orch.reconcileConnectors(ctx)
+			if !sawCall(w.wFake, "StopRemove(") || !sawCall(w.wFake, "RemoveNetwork("+worker.ConnectorNetwork(v.ID)) {
+				t.Fatalf("the node that came back kept the container or network: %v", callNames(w.wFake))
+			}
+		})
+	}
+}
+
+// A row that cannot be deleted leaves the install whole: its kind is back.
+func TestConnectorRemoveDeleteFailsKeepsTheKind(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	v := installOn(t, w, "")
+	spy := &delSpy{ConnectorInstallStore: w.st.ConnectorInstalls, delErr: errors.New("disk full")}
+	w.orch.extconn = extconn.New(spy, w.st.ConnectorGrants, w.st.ConnectorKV)
+	if err := w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID); err == nil {
+		t.Fatal("the delete failed and the remove did not")
+	}
+	if _, ok := w.orch.kinds.Get(v.Kind); !ok {
+		t.Fatal("the kind stayed gone while the install lives")
+	}
+}
+
+// A request that ends part way does not stop the remove before the row goes.
+func TestConnectorRemoveSurvivesACutRequest(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	v := installOn(t, w, "")
+	ctx, cut := context.WithCancel(context.Background())
+	defer cut()
+	spy := &delSpy{ConnectorInstallStore: w.st.ConnectorInstalls}
+	spy.onGet = func(n int) {
+		if n == 2 { // the read under the level lock, after the auth read
+			cut()
+		}
+	}
+	w.orch.extconn = extconn.New(spy, w.st.ConnectorGrants, w.st.ConnectorKV)
+	must(t, w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID))
+	if spy.delCtxErr != nil {
+		t.Fatalf("the row was deleted on the request's context: %v", spy.delCtxErr)
+	}
+}
+
+// The image of an install or an update is copied through the guarded client
+// of the registry reads, so its registry cannot send a blob fetch to an
+// internal address.
+func TestConnectorImportUsesTheGuardedTransport(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if len(x.guarded) != 2 || !x.guarded[0] || !x.guarded[1] {
+		t.Fatalf("copies through the guarded transport: %v", x.guarded)
+	}
+}
+
+// While an update runs its old digest is held for the registry sweep (the
+// row holds the new one by then), and not after.
+func TestConnectorUpdateHoldsTheOldDigest(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	x := xsetup(t, w)
+	ctx := context.Background()
+	x.release("ghcr.io/acme/dns:1", dg("a"), xManifest("1.0.0", allPerms...))
+	x.release("ghcr.io/acme/dns:2", dg("b"), xManifest("2.0.0", allPerms...))
+	v, err := w.orch.InstallConnector(ctx, adminP(), installIn(nil, "ghcr.io/acme/dns:1", dg("a")))
+	must(t, err)
+	var during []string
+	x.onCopy = func() { during = w.orch.xinst.heldDigests() }
+	_, err = w.orch.UpdateConnectorInstall(ctx, adminP(), nil, v.ID, ConnectorUpdateIn{Image: "ghcr.io/acme/dns:2", Digest: dg("b"), Approved: allPerms})
+	must(t, err)
+	if len(during) != 1 || during[0] != dg("a") {
+		t.Fatalf("held during the update: %v", during)
+	}
+	if left := w.orch.xinst.heldDigests(); len(left) != 0 {
+		t.Fatalf("held after the update: %v", left)
 	}
 }
