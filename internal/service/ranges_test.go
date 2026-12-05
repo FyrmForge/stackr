@@ -440,3 +440,72 @@ func TestDNSSyncSurvivesAConnectionWithNoKind(t *testing.T) {
 		t.Errorf("sync error %q should name only gone.dev", msg)
 	}
 }
+
+// An org level connector's ranges are not trusted server wide, so they are no
+// reason to refuse or strip anyone elsewhere: no ingress guard and no header
+// dropping on the panel or on another org's hosts. A server level install's
+// ranges are, and do guard them.
+func TestOrgKindRangesGuardNoOtherHost(t *testing.T) {
+	t.Parallel()
+	for scope, wide := range map[connectors.Scope]bool{connectors.OrgScope: false, connectors.ServerScope: true} {
+		env, tl, conn, _ := ingressRig(t)
+		ctx := context.Background()
+		env.DNS.SetTrusted(edge, nil)
+		if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.SetSetting(ctx, "panel_domain", "panel.example.org"); err != nil {
+			t.Fatal(err)
+		}
+		tg := env.Tile(t, env.Org(t, "globex"))
+		if _, err := env.Orch.AttachDomain(ctx, tg.ID, service.DomainSpec{Host: "intra.globex.dev", Extras: service.DomainExtras{Allow: []string{"203.0.113.77"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tg.ID, service.DomainSpec{Host: "open.globex.dev"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.RekindForTest(ctx, conn, "x-ranges", scope); err != nil {
+			t.Fatal(err)
+		}
+		j := proxyJSON(t, env)
+		if got := strings.Contains(j, `"value":"ingress"`) || strings.Contains(j, `"X-Real-IP"`); got != wide {
+			t.Errorf("%s: ingress guards or header dropping present = %v, want %v", scope, got, wide)
+		}
+		if got := guardRanges(t, j); !wide && (len(got["panel.example.org"]) > 0 || len(got["intra.globex.dev"]) > 0 || len(got["open.globex.dev"]) > 0) {
+			t.Errorf("%s: guards on other hosts: %v", scope, got)
+		}
+	}
+}
+
+// Under sites_through proxy the server lock is the admin's list: the ranges
+// of a connector's ingress, of any kind, are not added to an address's
+// through guard.
+func TestSitesThroughProxyIgnoresEveryKindsRanges(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []connectors.Scope{connectors.OrgScope, connectors.ServerScope} {
+		env, tl, conn, _ := ingressRig(t)
+		ctx := context.Background()
+		env.DNS.SetTrusted(edge, nil)
+		if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.SetSetting(ctx, "trusted_proxies", "203.0.113.5/32"); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.SetSetting(ctx, "sites_through", "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Orch.RekindForTest(ctx, conn, "x-ranges", scope); err != nil {
+			t.Fatal(err)
+		}
+		if g := guardRanges(t, proxyJSON(t, env))["shop.acme.dev"]; slices.Contains(g, "192.0.2.0/24") {
+			t.Errorf("%s: the through guard holds the connector range: %v", scope, g)
+		}
+	}
+}

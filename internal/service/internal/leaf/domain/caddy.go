@@ -866,15 +866,18 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 // foreignRanges are the connector ranges that stay trusted for X-Forwarded-For
 // server wide but belong to other hosts' ingresses and not to the admin's own
 // list: a request from them to this host is not from a front proxy of its.
+// A range that is not in TrustedProxies (an org's own connector) is no
+// concern of other hosts: nothing believes a forwarded address from it.
 func foreignRanges(in Install, host string) []string {
 	var out []string
 	admin := ExpandProxies(in.AdminProxies, false)
+	wide := ExpandProxies(in.TrustedProxies, false)
 	for h, rs := range in.HostRanges {
 		if h == host {
 			continue
 		}
 		for _, r := range rs {
-			if !slices.Contains(in.HostRanges[host], r) && !slices.Contains(admin, r) {
+			if !slices.Contains(in.HostRanges[host], r) && !slices.Contains(admin, r) && slices.Contains(wide, r) {
 				out = append(out, r)
 			}
 		}
