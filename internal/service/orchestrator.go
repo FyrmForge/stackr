@@ -355,6 +355,7 @@ type Orchestrator struct {
 	gitEnv          []string              // WithGit: clone env that replaces the connector's
 	trustedSeen     atomic.Value          // the trusted list the proxy config was last built with
 	inUseErr        func() error          // tests only: makes ingressesInUse fail
+	vipBudget       time.Duration         // tests only: vipBase's budget, a minute when zero
 	buildErr        func() error          // tests only: makes proxyConfigs fail late
 	proxyStarted    atomic.Value          // the proxy container's last seen start time
 	upgradeChecking atomic.Bool           // an update check runs (autoUpgradeCheck)

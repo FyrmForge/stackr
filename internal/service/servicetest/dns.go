@@ -42,6 +42,7 @@ type DNS struct {
 	ingress   []connectors.Ingress         // set by OfferIngress
 	trusted   []netip.Prefix               // set by SetTrusted
 	trustErr  error                        // set by SetTrusted
+	trustHook func()                       // set by SetTrustedHook
 	ingOpts   map[string]map[string]string // ingress -> its record options
 	recOpts   map[string]map[string]string // "zone|name|type|data" -> options of the record
 	facts     map[string][]connectors.Fact // set by SetFacts: zone -> its facts
@@ -147,6 +148,12 @@ func (a fakeAccount) RecordOptions(ingress string) map[string]string {
 
 func (a fakeAccount) Trusted(context.Context, string) ([]netip.Prefix, error) {
 	a.d.mu.Lock()
+	hook := a.d.trustHook
+	a.d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
 	return slices.Clone(a.d.trusted), a.d.trustErr
 }
@@ -157,6 +164,14 @@ func (d *DNS) SetTrusted(ps []netip.Prefix, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.trusted, d.trustErr = ps, err
+}
+
+// SetTrustedHook runs fn at the start of every Trusted call, with no lock held:
+// a stall to see calls overlap.
+func (d *DNS) SetTrustedHook(fn func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.trustHook = fn
 }
 
 // AfterNextGet runs fn once, right after the next zone read answered: what
