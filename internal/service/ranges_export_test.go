@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -43,4 +44,9 @@ func (o *Orchestrator) FailProxyBuildForTest(err error) {
 func (o *Orchestrator) TrustedSeenForTest() string {
 	s, _ := o.trustedSeen.Load().(string)
 	return s
+}
+
+// CheckRecordOptionsForTest is the records sync of the daily chores.
+func (o *Orchestrator) CheckRecordOptionsForTest(ctx context.Context) error {
+	return o.reconcileDNS(dnscap.WithOptionsCheck(ctx), nil)
 }

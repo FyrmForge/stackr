@@ -186,7 +186,7 @@ func TestTileIngressDriftPutBack(t *testing.T) {
 	}
 	env.Orch.WaitDNS()
 	env.DNS.SetOptions("acme.dev", "shop", "A", "198.51.100.1", nil)
-	if err := env.Orch.SyncProxy(ctx); err != nil {
+	if err := env.Orch.CheckRecordOptionsForTest(ctx); err != nil { // the daily chores' sync
 		t.Fatal(err)
 	}
 	env.Orch.WaitDNS()
@@ -197,12 +197,12 @@ func TestTileIngressDriftPutBack(t *testing.T) {
 		t.Errorf("zone = %v, want the record kept", z)
 	}
 	calls := env.DNS.Calls
-	if err := env.Orch.SyncProxy(ctx); err != nil {
+	if err := env.Orch.CheckRecordOptionsForTest(ctx); err != nil {
 		t.Fatal(err)
 	}
 	env.Orch.WaitDNS()
 	if env.DNS.Calls != calls+1 { // one zone read, no write
-		t.Errorf("a sync with nothing to fix made %d provider calls, want the one read", env.DNS.Calls-calls)
+		t.Errorf("a check with nothing to fix made %d provider calls, want the one read", env.DNS.Calls-calls)
 	}
 	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", ""); err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func TestTileIngressDriftPutBackWithoutReplace(t *testing.T) {
 		t.Fatalf("options = %v, want proxied", got)
 	}
 	env.DNS.SetOptions("acme.dev", "shop", "A", "198.51.100.1", nil)
-	if err := env.Orch.SyncProxy(ctx); err != nil {
+	if err := env.Orch.CheckRecordOptionsForTest(ctx); err != nil {
 		t.Fatal(err)
 	}
 	env.Orch.WaitDNS()

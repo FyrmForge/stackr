@@ -278,8 +278,9 @@ type Orchestrator struct {
 	store          *store.Store
 	sessions       *auth.SessionManager
 	docker         Docker
-	vip            tile.VIP  // the boot rebuild reads it (vipboot.go)
-	dnsKick        *coalesce // the records sync after a proxy push (dnssync.go)
+	vip            tile.VIP    // the boot rebuild reads it (vipboot.go)
+	dnsKick        *coalesce   // the records sync after a proxy push (dnssync.go)
+	dnsOptsDue     atomic.Bool // the next records sync also reads record options back (the daily chores set it)
 	dnsSync        dnsState
 
 	users       *user.Leaf

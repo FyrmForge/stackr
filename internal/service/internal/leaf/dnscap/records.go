@@ -69,6 +69,18 @@ func (e *RecordTaken) Error() string {
 	return strings.Join(e.Hosts, ", ") + " already has a DNS record stackr did not create; replace it to take it over"
 }
 
+type optionsCheckKey struct{}
+
+// WithOptionsCheck makes a Reconcile read back the options of the records of
+// every zone, also one with nothing else to do. Otherwise an idle sync makes
+// no provider call.
+func WithOptionsCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, optionsCheckKey{}, true)
+}
+
+// OptionsCheck says ctx carries WithOptionsCheck.
+func OptionsCheck(ctx context.Context) bool { return ctx.Value(optionsCheckKey{}) != nil }
+
 // ZoneError is one zone's failed reconcile.
 type ZoneError struct {
 	Zone string
@@ -265,6 +277,15 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		}
 		return zones[zone]
 	}
+	// Options are read back from the provider only for a zone opened anyway
+	// or on the slow check (WithOptionsCheck); a row whose options differ
+	// from the want is work at once, known without a read.
+	type fixes struct {
+		id  string
+		ws  []Want
+		due bool
+	}
+	fixAt := map[string]*fixes{}
 	want := map[string]Want{}
 	heldAt := map[string]bool{}
 	custom := map[string]bool{}
@@ -331,14 +352,24 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 			}
 		}
 		if ok && w.Value == r.Value && (len(w.Options) > 0 || len(r.Options) > 0) {
-			p := at(r.Zone, w.DNSDomainID)
-			p.fix = append(p.fix, w)
+			f := fixAt[r.Zone]
+			if f == nil {
+				f = &fixes{id: w.DNSDomainID}
+				fixAt[r.Zone] = f
+			}
+			f.ws = append(f.ws, w)
+			f.due = f.due || !maps.Equal(r.Options, w.Options)
 		}
 	}
 	for _, w := range wants {
 		if _, ok := have[w.key()]; !ok && !w.Hold && w.kind() != store.RecordCustom && sameWant(want[w.key()], w) {
 			p := at(w.Zone, w.DNSDomainID)
 			p.add = append(p.add, w)
+		}
+	}
+	for zone, f := range fixAt {
+		if f.due || zones[zone] != nil || OptionsCheck(ctx) {
+			at(zone, f.id).fix = f.ws
 		}
 	}
 	var taken []string
