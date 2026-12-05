@@ -112,3 +112,18 @@ func TestDiffDroppingTileIngressNeedsConfirm(t *testing.T) {
 		t.Errorf("risky = %v, auto = %v, changes = %+v", p.Risky(), p.AutoOK(), p.Changes)
 	}
 }
+
+// A rename and a tile_ingress change in one file: the change is named for the
+// new host (the file's entry), the live default is read at the old one.
+func TestDiffRenameWithTileIngressNamesTheNewHost(t *testing.T) {
+	p := diff(t, "domains:\n  - {host: new.com, from: example.com, tile_ingress: proxy}\n", ingressLive(""))
+	var got string
+	for _, c := range p.Changes {
+		if c.Field == "tile_ingress" {
+			got = c.Tile
+		}
+	}
+	if got != "new.com" || len(p.Blockers) > 0 {
+		t.Errorf("tile_ingress change for %q, blockers %v", got, p.Blockers)
+	}
+}
