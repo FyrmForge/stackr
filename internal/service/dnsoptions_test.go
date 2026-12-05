@@ -118,3 +118,93 @@ func TestOptionsCheckWritesNothingNextToACNAME(t *testing.T) {
 		t.Errorf("an A record was written at a name that holds a CNAME: %v", z)
 	}
 }
+
+// The daily chores set a flag; the next records sync reads the proxied zones
+// back, sets a flag changed at the provider again, and clears the flag.
+func TestDailyFlagRunsTheOptionsCheck(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	env.DNS.SetOptions("acme.dev", "shop", "A", "198.51.100.1", nil)
+	if err := env.Orch.SyncProxy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "198.51.100.1"); got["proxied"] == "true" {
+		t.Fatalf("an idle sync repaired the flag: %v", got)
+	}
+	env.Orch.SetOptionsDueForTest(true)
+	if err := env.Orch.SyncProxy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "198.51.100.1"); got["proxied"] != "true" {
+		t.Errorf("options = %v, want proxied set again by the flagged sync", got)
+	}
+	if env.Orch.OptionsDueForTest() {
+		t.Error("the flag stayed set after the sync that used it")
+	}
+}
+
+// A standing error that is no failed write (a name someone else holds) does
+// not bring back the read of the proxied zones on every sync.
+func TestStandingErrorDoesNotRaiseTheOptionsFlag(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "held.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	// someone else's record takes the name, then the node's address moves
+	dropRec(env.DNS.Records, "acme.dev", "held", "A")
+	env.DNS.Put("acme.dev", libdns.RR{Name: "held", Type: "A", Data: "203.0.113.9"})
+	setIP(t, env, "198.51.100.2")
+	for range 2 {
+		_ = env.Orch.SyncProxy(ctx)
+		env.Orch.WaitDNS()
+	}
+	if env.Orch.DNSSyncError() == "" {
+		t.Fatal("the taken name gave no sync error")
+	}
+	for range 3 {
+		_ = env.Orch.SyncProxy(ctx)
+		env.Orch.WaitDNS()
+		if env.Orch.OptionsDueForTest() {
+			t.Fatal("a standing error that is no failed write raised the options flag")
+		}
+	}
+}
+
+// A provider write that fails in a zone with proxied records raises the flag.
+func TestFailedWriteRaisesTheOptionsFlag(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	env.DNS.Fail(errors.New("provider down"))
+	_, _ = env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "new.acme.dev"}) // its records sync fails
+	env.Orch.WaitDNS()
+	if env.Orch.DNSSyncError() == "" || !env.Orch.OptionsDueForTest() {
+		t.Errorf("sync error %q, flag %v: want a failed sync that raised the flag", env.Orch.DNSSyncError(), env.Orch.OptionsDueForTest())
+	}
+}

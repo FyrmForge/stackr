@@ -85,6 +85,30 @@ func OptionsCheck(ctx context.Context) bool { return ctx.Value(optionsCheckKey{}
 type ZoneError struct {
 	Zone string
 	Err  error
+	// OptionsAtRisk: a provider write failed in a zone that has records with
+	// options, so a record may sit at the provider without them.
+	OptionsAtRisk bool
+}
+
+// writeError is a failed provider write.
+type writeError struct{ error }
+
+func (e writeError) Unwrap() error { return e.error }
+
+// OptionsAtRisk says whether any zone of a reconcile's error has a failed
+// provider write among records with options.
+func OptionsAtRisk(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *ZoneError:
+		return e.OptionsAtRisk
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), OptionsAtRisk)
+	case interface{ Unwrap() error }:
+		return OptionsAtRisk(e.Unwrap())
+	}
+	return false
 }
 
 func (e *ZoneError) Error() string { return "DNS for " + e.Zone + ": " + e.Err.Error() }
@@ -379,7 +403,8 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		t, err := l.apply(ctx, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
-			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err})
+			we := writeError{}
+			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err, OptionsAtRisk: fixAt[zone] != nil && errors.As(err, &we)})
 		}
 	}
 	if len(taken) > 0 {
@@ -551,7 +576,9 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 		// bare; a CNAME cannot share its name, so there the delete goes first.
 		if rp, ok := pv.(connectors.ReplaceDNS); ok {
 			if len(del)+len(put) > 0 {
-				return rp.Replace(ctx, zone, del, put)
+				if err := rp.Replace(ctx, zone, del, put); err != nil {
+					return writeError{err}
+				}
 			}
 			return nil
 		}
@@ -609,10 +636,10 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 				first, second = doDel, doPut
 			}
 			if err := first(); err != nil {
-				return err
+				return writeError{err}
 			}
 			if err := second(); err != nil {
-				return err
+				return writeError{err}
 			}
 		}
 		return nil

@@ -88,7 +88,7 @@ func (o *Orchestrator) syncDNS() {
 		ctx = dnscap.WithOptionsCheck(ctx)
 	}
 	err := o.reconcileDNS(ctx, nil)
-	if err != nil {
+	if dnscap.OptionsAtRisk(err) {
 		o.dnsOptsDue.Store(true) // a write may have half landed: the retry reads the records back
 	}
 	o.checkPanelName(ctx) // the panel's name, after every sync and the daily one

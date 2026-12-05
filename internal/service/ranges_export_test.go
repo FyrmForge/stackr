@@ -50,3 +50,8 @@ func (o *Orchestrator) TrustedSeenForTest() string {
 func (o *Orchestrator) CheckRecordOptionsForTest(ctx context.Context) error {
 	return o.reconcileDNS(dnscap.WithOptionsCheck(ctx), nil)
 }
+
+// OptionsDueForTest reads the flag the next records sync checks; SetOptionsDueForTest is what the daily chores do.
+func (o *Orchestrator) OptionsDueForTest() bool { return o.dnsOptsDue.Load() }
+
+func (o *Orchestrator) SetOptionsDueForTest(v bool) { o.dnsOptsDue.Store(v) }
