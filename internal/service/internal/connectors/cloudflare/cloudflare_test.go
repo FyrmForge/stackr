@@ -365,3 +365,38 @@ func TestTrustedCallerGivingUpIsNotRemembered(t *testing.T) {
 		t.Fatalf("next caller: %v %v", ps, err)
 	}
 }
+
+// Two records of one name and type differ by value: Delete and Replace of
+// one send only its id.
+func TestDeleteAndReplaceMatchByValue(t *testing.T) {
+	recs := func() []map[string]any {
+		return []map[string]any{
+			{"id": "r1", "name": "app.example.com", "type": "A", "content": "203.0.113.5", "ttl": 300},
+			{"id": "r2", "name": "app.example.com", "type": "A", "content": "203.0.113.6", "ttl": 300},
+		}
+	}
+	two := libdns.RR{Name: "app", Type: "A", Data: "203.0.113.6"}
+	for name, run := range map[string]func(a *Account) error{
+		"delete": func(a *Account) error {
+			_, err := a.Delete(context.Background(), "example.com", []libdns.Record{two})
+			return err
+		},
+		"replace": func(a *Account) error {
+			return a.Replace(context.Background(), "example.com", []libdns.Record{two}, []libdns.Record{libdns.RR{Name: "app", Type: "A", Data: "203.0.113.7"}})
+		},
+	} {
+		f := &fake{zones: 1, records: recs()}
+		srv := f.serve(t)
+		if err := run(acct(srv.URL, goodToken)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		srv.Close()
+		if len(f.batches) != 1 {
+			t.Fatalf("%s: %d batches", name, len(f.batches))
+		}
+		ds, _ := f.batches[0]["deletes"].([]any)
+		if len(ds) != 1 || ds[0].(map[string]any)["id"] != "r2" {
+			t.Errorf("%s: deletes = %v, want only r2", name, ds)
+		}
+	}
+}
