@@ -248,7 +248,7 @@ func TestProofRefusesOverlapWithAnotherOwner(t *testing.T) {
 	for _, zone := range []string{"team.acme.dev", "ops.team.acme.dev"} {
 		_, err := env.Orch.ManageDNSDomain(ctx, &acme, id, zone, nil)
 		var r errs.Refused
-		if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+		if !errors.As(err, &r) || !strings.Contains(r.Msg, "That domain is not available") {
 			t.Fatalf("%s: %v", zone, err)
 		}
 	}
@@ -472,7 +472,7 @@ func TestPlanAndTakeOverRefuseANameOfSomeoneElseBeforeAnyCall(t *testing.T) {
 	overlap := func(err error) {
 		t.Helper()
 		var r errs.Refused
-		if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+		if !errors.As(err, &r) || !strings.Contains(r.Msg, "That domain is not available") {
 			t.Errorf("got %v, want the overlap refusal", err)
 		}
 	}
@@ -500,7 +500,7 @@ func TestRescopeRefusesANameOfSomeoneElse(t *testing.T) {
 	calls := env.DNS.Calls
 	_, err := env.Orch.PlanRescopeDNSDomain(ctx, &acme, id, "team.acme.dev", "x.team.acme.dev")
 	var r errs.Refused
-	if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+	if !errors.As(err, &r) || !strings.Contains(r.Msg, "That domain is not available") {
 		t.Errorf("plan = %v", err)
 	}
 	if _, err := env.Orch.RescopeDNSDomain(ctx, &acme, id, "team.acme.dev", "x.team.acme.dev", nil, nil); !errors.As(err, &r) {

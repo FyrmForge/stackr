@@ -625,7 +625,11 @@ func (a *connAPI) warnSet(w http.ResponseWriter, r *http.Request, in store.Conne
 		apiErr(w, http.StatusConflict, "Too many warnings. Clear one first.")
 		return
 	}
-	a.o.openProblem(ctx, key, SevWarning, cmpLabel(in)+": "+b.Message)
+	who := cmpLabel(in)
+	if in.OrgID != nil {
+		who = a.o.connWho(ctx, in.OrgID, who)
+	}
+	a.o.openProblem(ctx, key, SevWarning, who+": "+b.Message)
 	a.auditOnce(ctx, securitylog.ConnectorWarn, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
 	apiOK(w)
 }

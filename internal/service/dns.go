@@ -25,10 +25,11 @@ import (
 
 // Domain states.
 const (
-	DNSManaged    = dnscap.Managed
-	DNSNotManaged = dnscap.NotManaged
-	DNSElsewhere  = dnscap.Elsewhere
-	DNSTaken      = dnscap.Taken
+	DNSManaged     = dnscap.Managed
+	DNSNotManaged  = dnscap.NotManaged
+	DNSElsewhere   = dnscap.Elsewhere
+	DNSTaken       = dnscap.Taken
+	DNSUnavailable = dnscap.Unavailable
 )
 
 // DNSDomain is a domain on a DNS connector's account and its state.
@@ -113,6 +114,19 @@ func (o *Orchestrator) dnsAccount(ctx context.Context, orgID *string, id string)
 	return c, p, err
 }
 
+// dnsAccountLoose is dnsAccount for a clean up: a connection that cannot be
+// opened comes back with no provider, so its domains can still be forgotten.
+// The provider side of that clean up is skipped; its records stay at the
+// provider and the log says so.
+func (o *Orchestrator) dnsAccountLoose(ctx context.Context, orgID *string, id string) (Connector, dnscap.Provider, error) {
+	c, p, err := o.dnsAccount(ctx, orgID, id)
+	if err != nil && c.ID != "" && connector.Has(c, CapDNS) {
+		slog.Warn("dns: connection cannot be opened, its records at the provider are left as they are", "connection", c.ID, "err", err)
+		return c, nil, nil
+	}
+	return c, p, err
+}
+
 // DNSDomains is every domain on connector id's account: managed, not
 // managed, or DNS elsewhere.
 func (o *Orchestrator) DNSDomains(ctx context.Context, orgID *string, id string) ([]DNSDomain, error) {
@@ -120,7 +134,7 @@ func (o *Orchestrator) DNSDomains(ctx context.Context, orgID *string, id string)
 	if err != nil {
 		return nil, err
 	}
-	ds, err := o.dns.Domains(ctx, c.ID, p)
+	ds, err := o.dns.Domains(ctx, c.ID, p, orgID)
 	o.failed(ctx, c.ID, err)
 	return ds, err
 }
@@ -209,7 +223,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 			}
 		}()
 	}
-	o.refreshFacts(ctx, c.ID, c.Name, p)
+	o.refreshFacts(ctx, c.ID, c.OrgID, c.Name, p)
 	if len(adopt) > 0 { // before the sync: the records are stackr's by then
 		plan, err := o.planManage(ctx, c, p, domain, d.Scope, orgIDs)
 		if err != nil {
@@ -317,6 +331,9 @@ func (o *Orchestrator) managedResource(ctx context.Context, orgID *string, domai
 	r := all[i]
 	mine := r.Level == res.Level && (orgID == nil || r.OrgID != nil && *r.OrgID == *orgID)
 	if !mine {
+		if orgID != nil { // an org is not told whose it is
+			return res, false, errs.Conflictf(dnscap.NotAvailable)
+		}
 		return res, false, errs.Conflictf("%s is already a domain resource of another level or organization", host)
 	}
 	return res, false, nil
@@ -326,7 +343,7 @@ func (o *Orchestrator) managedResource(ctx context.Context, orgID *string, domai
 // (the error names them); else the records stackr made are deleted, then
 // the domain is forgotten.
 func (o *Orchestrator) UnmanageDNSDomain(ctx context.Context, orgID *string, id, domain string) error {
-	c, p, err := o.dnsAccount(ctx, orgID, id)
+	c, p, err := o.dnsAccountLoose(ctx, orgID, id)
 	if err != nil {
 		return err
 	}
@@ -360,7 +377,8 @@ func (o *Orchestrator) TakeOverDNSDomain(ctx context.Context, orgID *string, id,
 func (o *Orchestrator) forgetAll(ctx context.Context, c store.Connector) error {
 	p, err := o.dnsOf(c)
 	if err != nil {
-		return err
+		slog.Warn("dns: connection cannot be opened, its records at the provider are left as they are", "connection", c.ID, "err", err)
+		p = nil
 	}
 	ds, err := o.dns.ByConnector(ctx, c.ID)
 	if err != nil {
@@ -368,7 +386,7 @@ func (o *Orchestrator) forgetAll(ctx context.Context, c store.Connector) error {
 	}
 	var users []Usage
 	for _, d := range ds {
-		u, err := o.domainUsers(ctx, dnscap.Under(d))
+		u, err := o.domainUsers(ctx, dnscap.Under(d), c.OrgID)
 		if err != nil {
 			return err
 		}

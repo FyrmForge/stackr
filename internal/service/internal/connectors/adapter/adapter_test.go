@@ -803,7 +803,7 @@ func TestRecordNamesInsideTheZone(t *testing.T) {
 		return adapter.NewKind("m", full, canned(200, body)).New().(connectors.DNS).Get(context.Background(), "example.com")
 	}
 	for in, want := range map[string]string{
-		"@": "@", "": "", "app": "app", "a.b": "a.b", "*": "*", "*.app": "*.app", "_acme-challenge.app": "_acme-challenge.app",
+		"@": "@", "": "@", "app": "app", "a.b": "a.b", "*": "*", "*.app": "*.app", "_acme-challenge.app": "_acme-challenge.app",
 		"app.example.com": "app", "a.b.EXAMPLE.com": "a.b",
 	} {
 		rs, err := get(in)

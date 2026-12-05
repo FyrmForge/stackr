@@ -211,7 +211,7 @@ func TestDomainManagedByAnotherConnector(t *testing.T) {
 		want := service.DNSNotManaged
 		switch d.Name {
 		case "acme.dev":
-			want = service.DNSTaken
+			want = service.DNSUnavailable
 		case "away.com":
 			want = service.DNSElsewhere
 		}

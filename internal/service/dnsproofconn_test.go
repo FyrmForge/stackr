@@ -97,7 +97,7 @@ func TestProofRefusesANameAboveAnotherOwnersDomain(t *testing.T) {
 	}
 	_, err = env.Orch.ManageDNSDomain(ctx, &acme, id, "acme.dev", nil)
 	var r errs.Refused
-	if !errors.As(err, &r) || !strings.Contains(r.Msg, "overlaps a domain that is managed for someone else") {
+	if !errors.As(err, &r) || !strings.Contains(r.Msg, "That domain is not available") {
 		t.Fatalf("manage = %v", err)
 	}
 	if app, _, _ := env.DNS.Log(); len(pr.Lookups) != 0 || checkRecords(app) != 0 {

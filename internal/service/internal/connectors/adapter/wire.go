@@ -163,7 +163,7 @@ func init() {
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_*@.-]{0,253}$`)
 
-// relativeName is name as a name inside zone: "@", "" or valid labels, or an
+// relativeName is name as a name inside zone: "@" (also for ""), or valid labels, or an
 // absolute name ending in "."+zone made relative. Empty labels, a trailing
 // dot, labels over 63 characters and "*" anywhere but as the whole first
 // label are refused. zone "" accepts relative names only.
@@ -172,7 +172,7 @@ func relativeName(name, zone string) (string, bool) {
 		name = name[:len(name)-len(zone)-1]
 	}
 	if name == "" || name == "@" {
-		return name, true
+		return "@", true
 	}
 	for i, l := range strings.Split(name, ".") {
 		if l == "" || len(l) > 63 || (strings.Contains(l, "*") && (l != "*" || i != 0)) || strings.Trim(l, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-*") != "" {
@@ -215,7 +215,7 @@ func checkZone(name string) error {
 
 func hasControl(s string, allowSpace bool) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) || (!allowSpace && r == ' ') {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || (!allowSpace && r == ' ') {
 			return true
 		}
 	}

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 )
 
 func bytesReader(b []byte) io.Reader {
@@ -76,7 +78,14 @@ func (k *Kind) retry(why string) error {
 	return Retry{errs.Refused{Msg: fmt.Sprintf("%s %s. Try again in a minute.", k.label, why)}}
 }
 
+// malformed is a refusal for an answer that cannot be used. why may quote
+// what the connector sent (the decoder names an unknown field), so only its
+// first 200 bytes are kept, as plain text.
 func (k *Kind) malformed(why string) error {
+	if len(why) > 200 {
+		why = strings.ToValidUTF8(why[:200], "") + "..."
+	}
+	why = connectors.PlainText(why)
 	return errs.Refusedf("%s sent an answer stackr could not use: %s", k.label, why)
 }
 

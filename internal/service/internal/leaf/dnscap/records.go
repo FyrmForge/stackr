@@ -58,10 +58,6 @@ func rowKey(r store.DNSRecord) string {
 
 func rowCKey(r store.DNSRecord) string { return rowKey(r) + "|" + valueKey(r.Type, r.Value) }
 
-// zoneFloor is the least time one zone gets of a reconcile's budget, so a
-// normal zone is never starved by the slow ones before it.
-var zoneFloor = 10 * time.Second
-
 // Accounts opens a connector's provider by connector id.
 type Accounts func(ctx context.Context, connectorID string, orgID *string) (Provider, error)
 
@@ -390,10 +386,10 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	for i, zone := range names {
 		p := zones[zone]
 		// a zone's provider calls get what is left of the budget shared by the
-		// zones still to do, at least zoneFloor: a slow one fails alone
+		// zones still to do, never more: a slow one fails alone
 		var slot time.Duration
 		if dl, ok := ctx.Deadline(); ok {
-			slot = max(time.Until(dl)/time.Duration(len(names)-i), zoneFloor)
+			slot = time.Until(dl) / time.Duration(len(names)-i)
 		}
 		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)
@@ -995,6 +991,13 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 		return d, err
 	}
 	d.Scope = scope
+	// the zone is read for the adoption before anything is committed: a fetch
+	// that fails leaves the old scope, and the same change can be run again
+	refs = slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) })
+	live, err := l.liveFor(ctx, d, refs, p)
+	if err != nil {
+		return d, err
+	}
 	if err := l.rows.Update(ctx, d); err != nil {
 		return d, err
 	}
@@ -1020,22 +1023,34 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 			}
 		}
 	}
-	return d, l.adopt(ctx, d, slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) }), p)
+	return d, l.adoptLive(ctx, d, refs, live)
 }
 
 // adopt is Adopt's write, the records lock held. A row keeps the options its
 // live record has (read from p), so the next reconcile sees a difference
 // from what the address wants and repairs the record.
 func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) error {
-	rows, err := l.recs.List(ctx)
+	live, err := l.liveFor(ctx, d, refs, p)
 	if err != nil {
 		return err
 	}
-	var live []libdns.Record
-	if p != nil && len(refs) > 0 {
-		if live, err = l.Locked(d.ConnectorID, p).Get(ctx, d.Name); err != nil {
-			return err
-		}
+	return l.adoptLive(ctx, d, refs, live)
+}
+
+// liveFor is the zone as the provider has it now, read for refs to adopt;
+// nil when there are none or no provider.
+func (l *Leaf) liveFor(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) ([]libdns.Record, error) {
+	if p == nil || len(refs) == 0 {
+		return nil, nil
+	}
+	return l.Locked(d.ConnectorID, p).Get(ctx, d.Name)
+}
+
+// adoptLive is adopt's write over live, the zone as liveFor read it.
+func (l *Leaf) adoptLive(ctx context.Context, d store.DNSDomain, refs []Ref, live []libdns.Record) error {
+	rows, err := l.recs.List(ctx)
+	if err != nil {
+		return err
 	}
 	for _, f := range refs {
 		r := store.DNSRecord{
@@ -1095,8 +1110,9 @@ func (l *Leaf) Forget(ctx context.Context, id string, a Provider, zone string, k
 			del = append(del, rr(r.Name, r.Type, r.Value))
 		}
 	}
-	// Delete matches name, type and value: a record edited since stays.
-	if len(del) > 0 {
+	// Delete matches name, type and value: a record edited since stays. No
+	// provider (its connection cannot be opened): the rows go, the records stay.
+	if len(del) > 0 && a != nil {
 		d, err := l.rows.GetByName(ctx, zone)
 		if err != nil {
 			return err

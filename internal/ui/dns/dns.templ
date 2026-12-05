@@ -78,8 +78,8 @@ type PlanAdopt struct {
 	On                         bool
 }
 
-// DomainRow is one domain. State is managed, not_managed, dns_elsewhere
-// or managed_elsewhere (through another connector); the action URLs post domain (and org, confirm). Scope is
+// DomainRow is one domain. State is managed, not_managed, dns_elsewhere,
+// managed_elsewhere (through another connector) or not_available (another owner's); the action URLs post domain (and org, confirm). Scope is
 // the name a managed domain is managed under, "" = all of it.
 type DomainRow struct {
 	Name, State, Scope         string
@@ -214,6 +214,8 @@ func stateWord(s string) (string, string) {
 		return "DNS elsewhere", "warn"
 	case "managed_elsewhere":
 		return "Managed by another connector", ""
+	case "not_available":
+		return "Not available", ""
 	}
 	return "Not managed", ""
 }

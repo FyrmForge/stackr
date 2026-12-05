@@ -150,6 +150,9 @@ type Conn struct {
 	name     string
 }
 
+// maxStored is the most a stored connection may take: the settings and room for the name.
+const maxStored = MaxSettings + 1<<10
+
 type stored struct {
 	Name     string          `json:"name"`
 	Settings json.RawMessage `json:"settings"`
@@ -169,7 +172,7 @@ func (c *Conn) MarshalJSON() ([]byte, error) {
 
 func (c *Conn) UnmarshalJSON(b []byte) error {
 	var s stored
-	if len(b) > MaxSettings+1<<10 || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
+	if len(b) > maxStored || decode(b, &s) != nil || !isObject(s.Settings) || len(s.Settings) > MaxSettings {
 		return errors.New("the stored connector settings are {name, settings} with settings one JSON object")
 	}
 	c.mu.Lock()
@@ -184,6 +187,17 @@ func (c *Conn) snapshot() json.RawMessage {
 	return c.settings
 }
 
+// Keep makes old's settings the ones the next Setup sends along, so a blank
+// secret on an update is the connector's to keep: it leaves secrets out of
+// its show answer.
+func (c *Conn) Keep(old connectors.Conn) {
+	if o, ok := old.(*Conn); ok && o != c {
+		c.mu.Lock()
+		c.settings = o.snapshot()
+		c.mu.Unlock()
+	}
+}
+
 // Setup sends the form values; the connector checks them and answers with
 // the settings to keep.
 func (c *Conn) Setup(values map[string]string) error {
@@ -196,12 +210,18 @@ func (c *Conn) Setup(values map[string]string) error {
 	if !isObject(a.Settings) {
 		return c.k.malformed("setup sent no settings object")
 	}
-	// the size that is stored: json.Marshal writes & < > as six bytes each
-	if esc, err := json.Marshal(a.Settings); err != nil || len(esc) > MaxSettings {
+	// the form that is stored, as it is written: json.Marshal writes & < > as
+	// six bytes each, and the load refuses what is over its limits
+	name := clean(a.Name)
+	esc, err := json.Marshal(a.Settings)
+	if err != nil || len(esc) > MaxSettings {
+		return c.k.malformed("setup sent settings over 64 KB")
+	}
+	if b, err := json.Marshal(stored{Name: name, Settings: esc}); err != nil || len(b) > maxStored {
 		return c.k.malformed("setup sent settings over 64 KB")
 	}
 	c.mu.Lock()
-	c.settings, c.name = a.Settings, clean(a.Name)
+	c.settings, c.name = a.Settings, name
 	c.mu.Unlock()
 	return nil
 }
@@ -393,12 +413,14 @@ const (
 var trustedKeep = 24 * time.Hour
 
 // trustedRetryNoList is how long a failure is remembered while there is no
-// good list yet: short, since the connector may only be starting, but long
-// enough that a dead one does not cost every proxy build its whole deadline.
-// A variable so a test can shorten it.
-var trustedRetryNoList = 30 * time.Second
+// good list yet: long enough that a dead connector does not cost every proxy
+// build its whole deadline. A variable so a test can shorten it.
+var trustedRetryNoList = 5 * time.Minute
 
+// trustedEntry is one connection's and ingress's answer; mu is held while
+// it is asked, so only the same question waits for itself.
 type trustedEntry struct {
+	mu         sync.Mutex
 	at, failAt time.Time
 	ps         []netip.Prefix
 	warn, fail error
@@ -413,11 +435,18 @@ func Carry(to, from connectors.Kind) {
 		return
 	}
 	f.trustedMu.Lock()
-	good := map[[32]byte]trustedEntry{}
+	type kept struct {
+		at   time.Time
+		ps   []netip.Prefix
+		warn error
+	}
+	good := map[[32]byte]kept{}
 	for key, e := range f.trusted {
+		e.mu.Lock()
 		if !e.at.IsZero() {
-			good[key] = trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
+			good[key] = kept{e.at, e.ps, e.warn}
 		}
+		e.mu.Unlock()
 	}
 	f.trustedMu.Unlock()
 	t.trustedMu.Lock()
@@ -426,9 +455,8 @@ func Carry(to, from connectors.Kind) {
 		t.trusted = map[[32]byte]*trustedEntry{}
 	}
 	for key, e := range good {
-		e := e
 		if t.trusted[key] == nil {
-			t.trusted[key] = &e
+			t.trusted[key] = &trustedEntry{at: e.at, ps: e.ps, warn: e.warn}
 		}
 	}
 }
@@ -446,7 +474,6 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	key := sha256.Sum256(append([]byte(ingress+"\x00"), c.snapshot()...))
 	k := c.k
 	k.trustedMu.Lock()
-	defer k.trustedMu.Unlock()
 	e := k.trusted[key]
 	if e == nil {
 		if k.trusted == nil {
@@ -455,6 +482,9 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 		e = &trustedEntry{}
 		k.trusted[key] = e
 	}
+	k.trustedMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if !e.at.IsZero() && time.Since(e.at) < trustedKeep {
 		return e.ps, e.warn
 	}
