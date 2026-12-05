@@ -585,6 +585,29 @@ func TestConnectorStraysWithNoInstalls(t *testing.T) {
 	}
 }
 
+// staleRows is an install store whose list was read before the install was
+// made: ListAll answers nothing, a read by id finds the row.
+type staleRows struct{ store.ConnectorInstallStore }
+
+func (staleRows) ListAll(context.Context) ([]store.ConnectorInstall, error) { return nil, nil }
+
+// An install made after the sweep read its rows is not a stray: its container
+// and network, found by the lists that came later, stay.
+func TestConnectorSweepKeepsAnInstallMadeSinceTheRowsWereRead(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	in := w.install(t, "dns-one", w.ctl.ID)
+	w.orch.extconn = extconn.New(staleRows{w.st.ConnectorInstalls}, w.st.ConnectorGrants, w.st.ConnectorKV)
+	w.ctlFake.Containers = []docker.Container{{ID: "new", Name: connectorName(in.ID), State: "running",
+		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: in.ID}}}
+	w.ctlFake.Networks = []string{worker.ConnectorNetwork(in.ID)}
+	w.orch.removeStrayConnectors(ctx, "")
+	if sawCall(w.ctlFake, "StopRemove(") || sawCall(w.ctlFake, "RemoveNetwork(") {
+		t.Fatalf("a new install was swept as a stray: %v", callNames(w.ctlFake))
+	}
+}
+
 // A registry that fails when the image of a changed spec is pulled leaves the
 // working container where it is.
 func TestConnectorPullBeforeRemove(t *testing.T) {
