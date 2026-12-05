@@ -96,7 +96,7 @@ func TestMalformedAnswerErrorIsShort(t *testing.T) {
 
 // A format character (a bidi override) in a field name is not plain text.
 func TestFieldNameWithFormatCharacterIsRefused(t *testing.T) {
-	body := `{"error":{"kind":"invalid","message":"x","fields":[{"field":"to‮ken","message":"Bad."}]}}`
+	body := `{"error":{"kind":"invalid","message":"x","fields":[{"field":"to` + "\u202e" + `ken","message":"Bad."}]}}`
 	c := adapter.NewKind("7", full, canned(400, body)).New()
 	err := c.Setup(map[string]string{"token": "x"})
 	var inv errs.Invalid

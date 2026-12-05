@@ -314,7 +314,7 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
-		if !(keeps && f.Secret && vals[f.Name] == "") {
+		if !keeps || !f.Secret || vals[f.Name] != "" {
 			check = append(check, f)
 		}
 	}
