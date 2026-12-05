@@ -97,7 +97,7 @@ func (o *Orchestrator) syncDNS() {
 	if err != nil {
 		slog.Warn("dns: records", "err", err)
 		o.dnsSync.err, o.dnsSync.at = err, time.Now()
-		o.openProblem(context.Background(), dnsAlertKey, SevWarning, "DNS records are not in sync: "+err.Error())
+		o.openProblem(context.Background(), dnsAlertKey, SevWarning, "DNS records are not in sync: "+o.syncBanner(context.Background(), err))
 		return
 	}
 	o.dnsSync.err = nil

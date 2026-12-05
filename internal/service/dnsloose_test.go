@@ -2,6 +2,8 @@ package service_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -54,4 +56,44 @@ func TestUnmanageSaysWhenTheProviderRecordsAreLeft(t *testing.T) {
 	if err != nil || note != service.LeftAtProvider {
 		t.Errorf("note %q, err %v", note, err)
 	}
+}
+
+// A zone error of an org's own connection starts with its org and connector
+// on the banner line.
+func TestSyncBannerNamesTheOrgOfAZoneError(t *testing.T) {
+	env, acme, _ := dnsRig(t)
+	env.Proof(t)
+	ctx := context.Background()
+	setIP(t, env, "198.51.100.1")
+	c, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "namecheap", Values: account()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.ManageDNSDomain(ctx, &acme, c.Connector.ID, "acme.dev", nil); err != nil {
+		t.Fatal(err)
+	}
+	tl := env.Tile(t, acme)
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	setIP(t, env, "198.51.100.2")
+	env.DNS.Fail(errors.New("the provider is down"))
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "app.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	ps, err := env.Orch.Problems(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.Key == "dns.records" {
+			if !strings.Contains(p.Message, "Org acme, connector ") || !strings.Contains(p.Message, "the provider is down") {
+				t.Errorf("banner = %q", p.Message)
+			}
+			return
+		}
+	}
+	t.Errorf("no banner problem for the failed sync: sync error %q, problems %+v", env.Orch.DNSSyncError(), ps)
 }

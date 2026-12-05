@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -357,4 +358,36 @@ func (o *Orchestrator) RenameConnectorAt(ctx context.Context, orgID *string, id,
 		return Connector{}, err
 	}
 	return o.conns.RenameAny(ctx, id, name)
+}
+
+// syncBanner is a records sync's error as the banner shows it: a zone error of
+// an org's own connection starts with who it is, so text the connector wrote
+// cannot read as a message from stackr.
+func (o *Orchestrator) syncBanner(ctx context.Context, err error) string {
+	zones, zerr := o.dns.All(ctx)
+	if zerr != nil {
+		return err.Error()
+	}
+	var parts []string
+	var walk func(error)
+	walk = func(e error) {
+		if j, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, x := range j.Unwrap() {
+				walk(x)
+			}
+			return
+		}
+		if ze := (*dnscap.ZoneError)(nil); errors.As(e, &ze) {
+			if i := slices.IndexFunc(zones, func(z store.DNSDomain) bool { return z.Name == ze.Zone && z.OrgID != nil }); i >= 0 {
+				name := zones[i].ConnectorID
+				if c, cerr := o.conns.Of(ctx, zones[i].OrgID, name); cerr == nil {
+					name = c.Name
+				}
+				e = fmt.Errorf("%s: %w", o.connWho(ctx, zones[i].OrgID, name), e)
+			}
+		}
+		parts = append(parts, e.Error())
+	}
+	walk(err)
+	return strings.Join(parts, "\n")
 }
