@@ -417,6 +417,11 @@ var trustedKeep = 24 * time.Hour
 // build its whole deadline. A variable so a test can shorten it.
 var trustedRetryNoList = 5 * time.Minute
 
+// trustedRetryDown is the same for a connector, or the node that hosts it,
+// that could not be reached: right after a panel restart the worker may not
+// be connected yet, and that passes within seconds. A variable for a test.
+var trustedRetryDown = 30 * time.Second
+
 // trustedEntry is one connection's and ingress's answer; mu is held while
 // it is asked, so only the same question waits for itself.
 type trustedEntry struct {
@@ -424,6 +429,7 @@ type trustedEntry struct {
 	at, failAt time.Time
 	ps         []netip.Prefix
 	warn, fail error
+	down       bool // the failure is one of not being reached
 }
 
 // Carry copies the good range lists of from into to when both are adapter
@@ -464,7 +470,8 @@ func Carry(to, from connectors.Kind) {
 // Trusted asks the connector for the ranges of one of its ingresses, kept a
 // day per connection and ingress. A failure is remembered for an hour once
 // there is a good list, and that list comes back with it; with none, for
-// trustedRetryNoList. A bad prefix is a refusal, no
+// trustedRetryNoList (trustedRetryDown when the connector
+// could not be reached). A bad prefix is a refusal, no
 // ranges. A connector's own warning comes back with the ranges it did
 // give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
@@ -491,6 +498,9 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	retry := trustedRetry
 	if e.at.IsZero() {
 		retry = trustedRetryNoList
+		if e.down {
+			retry = min(retry, trustedRetryDown)
+		}
 	}
 	if !e.failAt.IsZero() && time.Since(e.failAt) < retry {
 		return e.ps, e.fail
@@ -500,11 +510,11 @@ func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, err
 	ps, warn, err := c.fetchTrusted(fctx, ingress)
 	if err != nil {
 		if ctx.Err() == nil { // a caller that gave up says nothing about the connector
-			e.failAt, e.fail = time.Now(), err
+			e.failAt, e.fail, e.down = time.Now(), err, isUnreachable(err)
 		}
 		return e.ps, err
 	}
-	e.at, e.ps, e.warn, e.failAt, e.fail = time.Now(), ps, warn, time.Time{}, nil
+	e.at, e.ps, e.warn, e.failAt, e.fail, e.down = time.Now(), ps, warn, time.Time{}, nil, false
 	return ps, warn
 }
 

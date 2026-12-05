@@ -56,7 +56,7 @@ func (k *Kind) ask(ctx context.Context, write bool, path string, req request, ou
 	case r.err != nil && ctx.Err() != nil:
 		return k.retry("did not answer in time")
 	case r.err != nil:
-		return k.retry("could not be reached")
+		return unreachable{k.retry("could not be reached").(Retry)}
 	case len(r.body) > MaxBody:
 		return k.malformed("the answer is too large")
 	case r.status != http.StatusOK:
@@ -72,6 +72,17 @@ func (k *Kind) ask(ctx context.Context, write bool, path string, req request, ou
 		return k.malformed(err.Error())
 	}
 	return nil
+}
+
+// unreachable is a Retry for a connector, or the node that hosts it, that
+// could not be reached at all (not a slow or a refusing connector).
+type unreachable struct{ Retry }
+
+func (e unreachable) Unwrap() error { return e.Retry }
+
+func isUnreachable(err error) bool {
+	var u unreachable
+	return errors.As(err, &u)
 }
 
 func (k *Kind) retry(why string) error {

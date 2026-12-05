@@ -16,3 +16,11 @@ func SetKeep(d time.Duration) func() {
 	trustedKeep = d
 	return func() { trustedKeep = was }
 }
+
+// SetDownRetry sets how long a failure to reach the connector is remembered
+// while there is no good list, and returns what puts it back.
+func SetDownRetry(d time.Duration) func() {
+	was := trustedRetryDown
+	trustedRetryDown = d
+	return func() { trustedRetryDown = was }
+}
