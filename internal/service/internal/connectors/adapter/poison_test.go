@@ -104,3 +104,18 @@ func TestFieldNameWithFormatCharacterIsRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A record a connector reports with an empty name is the apex, "@", as the
+// records sync names it.
+func TestEmptyRecordNameIsTheApex(t *testing.T) {
+	body := `{"records":[{"name":"","type":"A","ttl":300,"data":"203.0.113.5"}]}`
+	c := adapter.NewKind("7", full, canned(200, body)).New()
+	if err := json.Unmarshal([]byte(`{"name":"n","settings":{}}`), c); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := connectors.DNSOf(c)
+	rs, err := d.Get(context.Background(), "example.com")
+	if err != nil || len(rs) != 1 || rs[0].RR().Name != "@" {
+		t.Fatalf("records %v, err %v", rs, err)
+	}
+}
