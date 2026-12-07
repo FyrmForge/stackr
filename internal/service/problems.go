@@ -217,7 +217,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID, "Promote a standby", true
 		}
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID + "&tab=database", "Open database", true
-	case "node", "disk", "diskmissing", "diskfull", "clock", "mem":
+	case "node", "disk", "diskmissing", "diskfull", "clock", "mem", "oomkill":
 		return onNode(rest)
 	case "certfail": // certfail.<node>.<host>
 		id, _, _ := strings.Cut(rest, ".")
@@ -251,7 +251,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/" + o.scopePath(ctx, ScopeOrg, id) + "?drawer=org:" + id + "&tab=config", "Open config", true
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
-	case "crash", "down", "allow": // allow.<tile id>: port sources that do not resolve
+	case "crash", "down", "allow", "oomapp": // allow.<tile id>: port sources that do not resolve
 		t, err := o.store.Tiles.Get(ctx, rest)
 		if errors.Is(err, errs.ErrNotFound) {
 			return "", "", false

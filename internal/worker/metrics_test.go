@@ -128,3 +128,53 @@ func TestMetricsNetUsesDockerPid(t *testing.T) {
 		t.Fatalf("containers = %+v", m.Containers)
 	}
 }
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for p, c := range files {
+		must(t, os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755))
+		must(t, os.WriteFile(filepath.Join(root, p), []byte(c), 0o644))
+	}
+	return root
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The kill counter is the cgroup's oom_kill (not oom_group_kill), else the
+// host's vmstat, else not reported.
+func TestOOMKillsSources(t *testing.T) {
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  int // -1 = nil
+	}{
+		"cgroup": {map[string]string{"sys/fs/cgroup/memory.events": "low 0\noom 4\noom_kill 3\noom_group_kill 9\n", "proc/vmstat": "oom_kill 77\n"}, 3},
+		"vmstat": {map[string]string{"proc/vmstat": "nr_free_pages 1\noom_kill 7\n"}, 7},
+		"none":   {map[string]string{"proc/vmstat": "nr_free_pages 1\n"}, -1},
+	} {
+		got := oomKills(writeTree(t, c.files))
+		if (got == nil) != (c.want < 0) || (got != nil && int(*got) != c.want) {
+			t.Errorf("%s: %v, want %d", name, got, c.want)
+		}
+	}
+}
+
+// In an LXC the cgroup root's memory.current is the whole box and its limit
+// can be under MemTotal; a bare host has no memory.current and keeps meminfo.
+func TestHostMem(t *testing.T) {
+	mi := "MemTotal: 1000 kB\nMemAvailable: 900 kB\n"
+	lxc := writeTree(t, map[string]string{"proc/meminfo": mi,
+		"sys/fs/cgroup/memory.current": "600000\n", "sys/fs/cgroup/memory.max": "512000\n", "sys/fs/cgroup/memory.stat": "anon 1\nfile 200000\n"})
+	if total, avail := hostMem(lxc); total != 512000 || avail != 112000 {
+		t.Errorf("lxc: %d %d", total, avail)
+	}
+	bare := writeTree(t, map[string]string{"proc/meminfo": mi})
+	if total, avail := hostMem(bare); total != 1000<<10 || avail != 900<<10 {
+		t.Errorf("bare: %d %d", total, avail)
+	}
+}

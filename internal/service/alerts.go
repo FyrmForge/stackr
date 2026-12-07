@@ -942,7 +942,57 @@ func (o *Orchestrator) memoryAlerts(ctx context.Context, now time.Time) {
 	for _, n := range ns {
 		if f, ok := o.mesh.factsOf(n.ID); ok {
 			o.memAlert(ctx, n, f.MemFree, f.MemBytes, now)
+			o.oomNodeAlert(ctx, n, f.OOMKills, now)
 		}
+	}
+}
+
+// oomLineFor is how long a kill's problem line stays after the last kill.
+const oomLineFor = 24 * time.Hour
+
+func killsText(n uint64, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.FormatUint(n, 10) + " " + many
+}
+
+// oomNodeAlert watches the node's kernel kill counter, which also counts kills
+// by a container's own limit and of containers that are not apps. A rise opens
+// a critical problem and sends one alert; the line clears oomLineFor after the
+// last kill. The row alert.oomkill.<node id> is "<count> <last kill unix>
+// <kills while open>". A count that drops is a reboot: kept, no alert. The
+// first sight stores the count: kills from before are not news.
+func (o *Orchestrator) oomNodeAlert(ctx context.Context, n store.Node, kills *uint64, now time.Time) {
+	if kills == nil {
+		return
+	}
+	key := "alert.oomkill." + n.ID
+	v, was, err := o.store.Settings.Get(ctx, key)
+	if err != nil {
+		return
+	}
+	var seen, open uint64
+	var last int64
+	if _, err := fmt.Sscan(v, &seen, &last, &open); was && err != nil {
+		seen, last, open = 0, 0, 0 // unreadable: start again
+	}
+	row := func(c uint64, at int64, k uint64) string { return fmt.Sprintf("%d %d %d", c, at, k) }
+	switch {
+	case *kills > seen && was:
+		delta := *kills - seen
+		open += delta
+		if o.store.Settings.Set(ctx, key, row(*kills, now.Unix(), open)) != nil {
+			return
+		}
+		o.openProblem(ctx, key, SevCritical, n.Name+": "+killsText(open, "process was", "processes were")+" killed for running out of memory.")
+		o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: n.Name,
+			Message: n.Name + ": " + killsText(delta, "process", "processes") + " killed for running out of memory."})
+	case open > 0 && *kills == seen && now.Sub(time.Unix(last, 0)) >= oomLineFor:
+		o.clearProblem(ctx, key)
+		_ = o.store.Settings.Set(ctx, key, row(*kills, last, 0))
+	case !was || *kills < seen:
+		_ = o.store.Settings.Set(ctx, key, row(*kills, last, open))
 	}
 }
 
@@ -1002,18 +1052,20 @@ func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
 			if o.crashSample(c.ID, d.RestartCount, now) {
 				looping[tid] = n.Name
 			}
-			o.oomAlert(ctx, tid, n, d)
+			o.oomAlert(ctx, tid, n, d, now)
 		}
 		return err
 	})
 	for tid := range seen {
 		o.crashAlert(ctx, tid, looping[tid])
+		o.oomAppExpire(ctx, tid, now)
 	}
 	if err != nil || partial {
 		return
 	}
 	// a looping tile that was stopped or deleted is never seen again: clear it
 	o.sweep(ctx, "crash.", func(id string) bool { return seen[id] })
+	o.sweep(ctx, "oomapp.", func(id string) bool { return seen[id] })
 }
 
 // crashSample records a container's restart count and says whether it went
@@ -1067,7 +1119,10 @@ func (o *Orchestrator) crashAlert(ctx context.Context, tileID, node string) {
 
 // oomAlert fires memory.low once per OOM kill (the container's restart count
 // at the kill is the mark); a kill is an event, so it has no recovery.
-func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node, d docker.Detail) {
+// It also opens a problem line, kept in alert.oomapp.<tile id> (the last kill
+// unix) and cleared by oomAppExpire, not by the flag reading false: Docker may
+// reset it on a restart.
+func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node, d docker.Detail, now time.Time) {
 	key := "alert.oom." + d.ID
 	last, was, err := o.store.Settings.Get(ctx, key)
 	if err != nil {
@@ -1086,6 +1141,23 @@ func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node
 	if t, err := o.store.Tiles.Get(ctx, tileID); err == nil {
 		app = t.Name
 	}
-	o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: app,
-		Message: app + " on " + n.Name + " was killed for running out of memory."})
+	msg := app + " on " + n.Name + " was killed for running out of memory."
+	if lk := "alert.oomapp." + tileID; o.store.Settings.Set(ctx, lk, strconv.FormatInt(now.Unix(), 10)) == nil {
+		o.openProblem(ctx, lk, SevCritical, msg)
+	}
+	o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: app, Message: msg})
+}
+
+// oomAppExpire clears a tile's kill line oomLineFor after its last kill.
+func (o *Orchestrator) oomAppExpire(ctx context.Context, tileID string, now time.Time) {
+	key := "alert.oomapp." + tileID
+	v, ok, err := o.store.Settings.Get(ctx, key)
+	if err != nil || !ok {
+		return
+	}
+	if at, err := strconv.ParseInt(v, 10, 64); err == nil && now.Sub(time.Unix(at, 0)) < oomLineFor {
+		return
+	}
+	o.clearProblem(ctx, key)
+	_ = o.store.Settings.Delete(ctx, key)
 }

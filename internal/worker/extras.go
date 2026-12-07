@@ -45,6 +45,10 @@ type Facts struct {
 	MemBytes uint64  `json:"mem_bytes"`
 	MemFree  uint64  `json:"mem_free"` // MemAvailable: what a build could use
 	UptimeS  float64 `json:"uptime_s"`
+	// OOMKills is the kernel's count of processes killed for running out of
+	// memory, since boot: the cgroup's oom_kill, else the host's. nil is not
+	// reported (an older worker, or no readable counter).
+	OOMKills *uint64 `json:"oom_kills,omitempty"`
 	// Seen is where each wg peer (by public key) sends from, for peers with a
 	// fresh handshake: a peer behind a NAT shows as the NAT's address.
 	Seen map[string]string `json:"seen,omitempty"`
@@ -281,7 +285,8 @@ func HostFacts() Facts {
 func (s *Server) Facts(ctx context.Context) Facts {
 	f := HostFacts()
 	f.Version, f.Interfaces = s.cfg.Version, Interfaces()
-	f.MemFree = meminfo("MemAvailable:")
+	f.MemBytes, f.MemFree = hostMem(s.cfg.HostRoot)
+	f.OOMKills = oomKills(s.cfg.HostRoot)
 	if f2 := strings.Fields(readFile("/proc/uptime")); len(f2) > 0 {
 		f.UptimeS, _ = strconv.ParseFloat(f2[0], 64)
 	}
@@ -315,6 +320,18 @@ func (s *Server) Facts(ctx context.Context) Facts {
 	s.diskFacts(&f)
 	f.TimeMS = time.Now().UnixMilli() // last: closest to the reply
 	return f
+}
+
+// oomKills is the node's kill count: the cgroup's memory.events (an LXC's
+// root counts its whole subtree), else the host's /proc/vmstat. nil if neither
+// has an oom_kill line.
+func oomKills(root string) *uint64 {
+	for _, p := range []string{"/sys/fs/cgroup/memory.events", "/proc/vmstat"} {
+		if n, ok := kv(readFile(filepath.Join(root, p)))["oom_kill"]; ok {
+			return &n
+		}
+	}
+	return nil
 }
 
 func readFile(p string) string { b, _ := os.ReadFile(p); return string(b) }

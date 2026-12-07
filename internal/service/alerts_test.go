@@ -555,3 +555,86 @@ func TestOrgConfigProblemLinksToConfigTab(t *testing.T) {
 		t.Errorf("link = %q %q %v", href, text, ok)
 	}
 }
+
+// The node's kernel kill counter: a rise opens a critical problem and one
+// alert, a drop (reboot) and a repeat are quiet, 24 hours without a kill clears.
+func TestNodeOOMKillCounter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := newWorld(t).orch
+	h := newHook(t)
+	alertsTo(t, o, h, "")
+	n := store.Node{ID: "n1", Name: "n1"}
+	u := func(v uint64) *uint64 { return &v }
+	now := time.Now()
+	key := "alert.oomkill.n1"
+	for i, s := range []struct {
+		at    time.Duration
+		count *uint64
+		fires int
+		line  string // "" = no problem open
+	}{
+		{0, nil, 0, ""},
+		{0, u(5), 0, ""}, // first sight: old kills are not news
+		{time.Minute, u(5), 0, ""},
+		{2 * time.Minute, u(6), 1, "n1: 1 process was killed for running out of memory."},
+		{3 * time.Minute, u(8), 1, "n1: 3 processes were killed for running out of memory."},
+		{4 * time.Minute, u(0), 0, "n1: 3 processes were killed for running out of memory."}, // rebooted
+		{5 * time.Minute, nil, 0, "n1: 3 processes were killed for running out of memory."},
+		{3*time.Minute + 24*time.Hour, u(0), 0, ""},
+		{4*time.Minute + 24*time.Hour, u(2), 1, "n1: 2 processes were killed for running out of memory."},
+	} {
+		o.oomNodeAlert(ctx, n, s.count, now.Add(s.at))
+		got := h.events(t, o)
+		if len(got) != s.fires || (s.fires == 1 && got[0] != AlertMemoryLow+":"+SevCritical) {
+			t.Errorf("step %d: %v", i, got)
+		}
+		v, ok, _ := o.store.Settings.Get(ctx, problemKey(key))
+		var r problemRow
+		_ = json.Unmarshal([]byte(v), &r)
+		if (s.line == "") == ok || r.Message != s.line || (ok && r.Severity != SevCritical) {
+			t.Errorf("step %d: problem %q (open %v), want %q", i, r.Message, ok, s.line)
+		}
+	}
+}
+
+// An app kill opens a problem line that a false flag does not clear and that
+// goes 24 hours after the kill.
+func TestOOMKillLineStaysFor24Hours(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	tl := w.tile(t, "api", true)
+	key := "alert.oomapp." + tl.ID
+	now := time.Now()
+	for i, s := range []struct {
+		at   time.Duration
+		oom  bool
+		open bool
+	}{{0, false, false}, {time.Minute, true, true}, {2 * time.Minute, false, true}, {23 * time.Hour, false, true}, {25 * time.Hour, false, false}} {
+		w.fake.Details = map[string]docker.Detail{"c-api": {ID: "c-api", Running: true, OOMKilled: s.oom, RestartCount: 1}}
+		w.orch.containerAlerts(ctx, now.Add(s.at))
+		if got := w.orch.hasProblem(ctx, key); got != s.open {
+			t.Errorf("step %d: problem open = %v, want %v", i, got, s.open)
+		}
+	}
+	if _, ok, _ := w.orch.store.Settings.Get(ctx, key); ok {
+		t.Error("the kill time row is left behind")
+	}
+}
+
+// A facts body from an older worker has no oom_kills: nil, so nothing changes.
+func TestOldFactsHaveNoOOMKills(t *testing.T) {
+	t.Parallel()
+	var f worker.Facts
+	must(t, json.Unmarshal([]byte(`{"mem_bytes":100,"mem_free":50}`), &f))
+	if f.OOMKills != nil {
+		t.Fatalf("OOMKills = %d", *f.OOMKills)
+	}
+	n := store.Node{ID: "n1", Name: "n1"}
+	o := newWorld(t).orch
+	o.oomNodeAlert(context.Background(), n, f.OOMKills, time.Now())
+	if _, ok, _ := o.store.Settings.Get(context.Background(), "alert.oomkill.n1"); ok {
+		t.Error("a row was written")
+	}
+}
