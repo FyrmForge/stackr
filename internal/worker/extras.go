@@ -323,20 +323,21 @@ func (s *Server) Facts(ctx context.Context) Facts {
 }
 
 // oomKills is the node's kill count: the cgroup's memory.events (an LXC's
-// root counts its whole subtree). Only a true cgroup v2 root, which has no
-// memory.current, reads /proc/vmstat: inside an LXC that is the whole
-// kernel's count, other machines' kills included, so there a missing counter
-// is nil. A cgroup v1 node has no counter and is nil too.
+// root counts its whole subtree). /proc/vmstat is read only on a true cgroup
+// v2 root, which has cgroup.controllers and no cgroup.events; in an LXC it is
+// the whole kernel's count, other machines' kills included, so there a missing
+// counter is nil. A cgroup v1 node has no counter and is nil too.
 func oomKills(root string) *uint64 {
 	cg := filepath.Join(root, "/sys/fs/cgroup")
-	file := ""
-	if _, err := os.Stat(filepath.Join(cg, "memory.current")); err == nil {
-		file = filepath.Join(cg, "memory.events")
-	} else if _, err := os.Stat(filepath.Join(cg, "cgroup.controllers")); err == nil {
-		file = filepath.Join(root, "/proc/vmstat")
-	}
-	if n, ok := kv(readFile(file))["oom_kill"]; ok && file != "" {
+	if n, ok := kv(readFile(filepath.Join(cg, "memory.events")))["oom_kill"]; ok {
 		return &n
+	}
+	_, errC := os.Stat(filepath.Join(cg, "cgroup.controllers"))
+	_, errE := os.Stat(filepath.Join(cg, "cgroup.events"))
+	if errC == nil && errE != nil {
+		if n, ok := kv(readFile(filepath.Join(root, "/proc/vmstat")))["oom_kill"]; ok {
+			return &n
+		}
 	}
 	return nil
 }

@@ -155,11 +155,12 @@ func TestOOMKillsSources(t *testing.T) {
 		files map[string]string
 		want  int // -1 = nil
 	}{
-		"lxc":         {map[string]string{cg + "cgroup.controllers": "memory", cg + "memory.current": "1", cg + "memory.events": "low 0\noom 4\noom_kill 3\noom_group_kill 9\n", "proc/vmstat": "oom_kill 77\n"}, 3},
-		"lxc no line": {map[string]string{cg + "cgroup.controllers": "memory", cg + "memory.current": "1", cg + "memory.events": "low 0\n", "proc/vmstat": "oom_kill 77\n"}, -1},
-		"v2 root":     {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\noom_kill 7\n"}, 7},
-		"v2 no line":  {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\n"}, -1},
-		"v1":          {map[string]string{"proc/vmstat": "oom_kill 7\n"}, -1},
+		"lxc":                      {map[string]string{cg + "cgroup.controllers": "memory", cg + "cgroup.events": "populated 1", cg + "memory.current": "1", cg + "memory.events": "low 0\noom 4\noom_kill 3\noom_group_kill 9\n", "proc/vmstat": "oom_kill 77\n"}, 3},
+		"lxc no line":              {map[string]string{cg + "cgroup.controllers": "memory", cg + "cgroup.events": "populated 1", cg + "memory.current": "1", cg + "memory.events": "low 0\n", "proc/vmstat": "oom_kill 77\n"}, -1},
+		"v2 root":                  {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\noom_kill 7\n"}, 7},
+		"v2 no line":               {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\n"}, -1},
+		"lxc no memory controller": {map[string]string{cg + "cgroup.controllers": "cpu", cg + "cgroup.events": "populated 1", "proc/vmstat": "oom_kill 77\n"}, -1},
+		"v1":                       {map[string]string{"proc/vmstat": "oom_kill 7\n"}, -1},
 	} {
 		got := oomKills(writeTree(t, c.files))
 		if (got == nil) != (c.want < 0) || (got != nil && int(*got) != c.want) {

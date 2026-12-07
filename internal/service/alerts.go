@@ -982,6 +982,7 @@ func (o *Orchestrator) oomNodeAlert(ctx context.Context, n store.Node, kills *ui
 	var last int64
 	if _, err := fmt.Sscan(v, &seen, &last, &open); err != nil {
 		was = false
+		o.clearProblem(ctx, key) // an unreadable row cannot say when the line ends
 	}
 	row := func(c uint64) string { return fmt.Sprintf("%d %d %d", c, last, open) }
 	expired := was && open > 0 && now.Sub(time.Unix(last, 0)) >= oomLineFor
