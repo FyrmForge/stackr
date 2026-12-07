@@ -35,3 +35,21 @@ func TestWatchPollEndsWithViewer(t *testing.T) {
 		t.Fatal("the poll kept reading for a viewer that left")
 	}
 }
+
+// A poll that returns ErrEnd ends the stream cleanly, after the events the
+// poll before it returned went out.
+func TestWatchEndsOnErrEnd(t *testing.T) {
+	PollEvery = 5 * time.Millisecond
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), rec)
+	n := 0
+	err := Watch(c, func(context.Context) ([]Msg, error) {
+		if n++; n == 1 {
+			return []Msg{{Name: "last", Body: HTML("bye")}}, nil
+		}
+		return nil, ErrEnd
+	})
+	if err != nil || rec.Body.String() != "event: last\ndata: bye\n\n" {
+		t.Fatalf("err %v body %q", err, rec.Body.String())
+	}
+}

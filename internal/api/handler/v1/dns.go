@@ -1,6 +1,9 @@
 package v1
 
 import (
+	"net/http"
+	"reflect"
+
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -100,7 +103,15 @@ func (h *H) DNSDomains(l Level) Endpoint {
 
 func (h *H) ManageDNSDomain(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
-		d, err := h.Orch.ManageDNSDomainAdopting(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
+		ctx := rc(c)
+		if h.Orch.ProofNeeded(ctx, l.org(c), c.Param("connector"), c.Param("zone")) {
+			// the check takes up to a minute, the request's clock is shorter
+			rest, work, cancel := service.DetachedProof(ctx)
+			defer cancel()
+			c.SetRequest(c.Request().WithContext(rest))
+			ctx = work
+		}
+		d, err := h.Orch.ManageDNSDomainAdopting(ctx, l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
 		return dnsDomainOut(d), err
 	})
 }
@@ -163,10 +174,29 @@ func (h *H) RemoveDNSDomainRecord(l Level) Endpoint {
 	})
 }
 
+// UnmanageDNSDomainOut carries a note when the provider's records were left.
+type UnmanageDNSDomainOut struct {
+	Note string `json:"note,omitempty"`
+}
+
+// UnmanageDNSDomain answers 204 as it always did, and 200 with a note only
+// when the provider's records were left.
 func (h *H) UnmanageDNSDomain(l Level) Endpoint {
-	return Done(func(c *echo.Context, _ None) error {
-		return h.Orch.UnmanageDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
-	})
+	return Endpoint{
+		Out:    reflect.TypeFor[UnmanageDNSDomainOut](),
+		Status: http.StatusOK,
+		Note:   "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.",
+		Handle: func(c *echo.Context) error {
+			note, err := h.Orch.UnmanageDNSDomainNoted(rc(c), l.org(c), c.Param("connector"), c.Param("zone"))
+			if err != nil {
+				return err
+			}
+			if note == "" {
+				return c.NoContent(http.StatusNoContent)
+			}
+			return c.JSON(http.StatusOK, UnmanageDNSDomainOut{Note: note})
+		},
+	}
 }
 
 func (h *H) TakeOverDNSDomain(l Level) Endpoint {

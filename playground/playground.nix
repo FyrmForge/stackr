@@ -6,6 +6,7 @@
     mocks.namecheap.enable = true;
     mocks.cloudflare.enable = true;
     mocks.github.enable = true;
+    mocks.connectorRegistry.enable = true;
     ext.latencyMs = 80;
   };
 }

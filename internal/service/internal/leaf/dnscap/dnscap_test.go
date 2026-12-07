@@ -2,6 +2,7 @@ package dnscap
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,7 +76,7 @@ func TestZoneLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p := l.Locked(f)
+			p := l.Locked("c1", f)
 			zone := "Example.com."
 			if i%2 == 0 {
 				zone = "example.com"
@@ -95,7 +96,7 @@ func TestZoneLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p := l2.Locked(f2)
+			p := l2.Locked("c1", f2)
 			_, _ = p.Set(context.Background(), z, nil)
 		}()
 	}
@@ -112,17 +113,17 @@ func TestTakeOver(t *testing.T) {
 	l := leafWith(t, f)
 	ctx := context.Background()
 	for _, typed := range []string{"", "away", "AWAY.COM ", "away.com.x"} {
-		if inv, ok := errs.IsInvalid(l.TakeOver(ctx, f, "Namecheap", "away.com", typed)); !ok || inv.Field != "confirm" {
+		if inv, ok := errs.IsInvalid(l.TakeOver(ctx, "c1", f, "Namecheap", "away.com", typed)); !ok || inv.Field != "confirm" {
 			t.Errorf("typed %q: want an Invalid on confirm", typed)
 		}
 	}
 	if n := f.calls.Load(); n != 0 {
 		t.Fatalf("provider called %d times without a confirm", n)
 	}
-	if _, ok := errs.IsConflict(l.TakeOver(ctx, f, "Namecheap", "home.com", "home.com")); !ok {
+	if _, ok := errs.IsConflict(l.TakeOver(ctx, "c1", f, "Namecheap", "home.com", "home.com")); !ok {
 		t.Error("taking over a domain already on Namecheap DNS: want a conflict")
 	}
-	if err := l.TakeOver(ctx, f, "Namecheap", "away.com", "away.com"); err != nil || len(f.tookOver) != 1 {
+	if err := l.TakeOver(ctx, "c1", f, "Namecheap", "away.com", "away.com"); err != nil || len(f.tookOver) != 1 {
 		t.Errorf("take over = %v, calls %v", err, f.tookOver)
 	}
 }
@@ -133,13 +134,13 @@ func TestManageStates(t *testing.T) {
 	f := &fake{zones: []Zone{{Name: "away.com"}, {Name: "home.com", OurDNS: true}, {Name: "free.com", OurDNS: true}}}
 	l := leafWith(t, f)
 	ctx := context.Background()
-	if _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil); err == nil {
+	if _, _, err := l.Manage(ctx, "c1", nil, f, "other.com", "", nil, nil); err == nil {
 		t.Error("a domain off the account was managed")
 	}
-	if _, ok := errs.IsConflict(func() error { _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil); return err }()); !ok {
+	if _, ok := errs.IsConflict(func() error { _, _, err := l.Manage(ctx, "c1", nil, f, "away.com", "", nil, nil); return err }()); !ok {
 		t.Error("a DNS elsewhere domain: want a conflict")
 	}
-	ds, err := l.Domains(ctx, "c1", f)
+	ds, err := l.Domains(ctx, "c1", f, nil)
 	if err != nil || len(ds) != 3 || ds[0].State != Elsewhere || ds[1].State != NotManaged {
 		t.Errorf("domains = %+v %v", ds, err)
 	}
@@ -181,6 +182,155 @@ func TestSetFactsKeepsOtherColumns(t *testing.T) {
 	must(err)
 	if got.TileIngress != "proxy" || len(got.Facts) != 1 {
 		t.Errorf("row = %+v, want the default kept and the facts set", got)
+	}
+}
+
+// Host takes one plain name and nothing that Normal would change twice.
+func TestHost(t *testing.T) {
+	for in, want := range map[string]string{"Acme.Dev": "acme.dev", "acme.dev.": "acme.dev", "a_b.c-d.io": "a_b.c-d.io"} {
+		if got, err := Host(in); err != nil || got != want {
+			t.Errorf("Host(%q) = %q %v, want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", ".", "acme.dev..", "acme.dev .", "a..dev", "*.acme.dev", "acme.dev/x", "ünï.dev"} {
+		if got, err := Host(in); err == nil {
+			t.Errorf("Host(%q) = %q, want a refusal", in, got)
+		}
+	}
+}
+
+type holding struct {
+	*fake
+	in, release chan struct{}
+}
+
+func (h holding) Get(ctx context.Context, z string) ([]libdns.Record, error) {
+	close(h.in)
+	<-h.release
+	return h.fake.Get(ctx, z)
+}
+
+// A slow call on one connection holds the zone of that connection only: the
+// same zone name on another connection is not made to wait.
+func TestZoneLockIsPerConnection(t *testing.T) {
+	l := leafWith(t, &fake{})
+	h := holding{&fake{}, make(chan struct{}), make(chan struct{})}
+	go func() { _, _ = l.Locked("c1", h).Get(context.Background(), "example.com") }()
+	<-h.in
+	done := make(chan struct{})
+	go func() {
+		_, _ = l.Locked("c2", &fake{}).Get(context.Background(), "Example.com.")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("another connection waited on the held zone")
+	}
+	close(h.release)
+}
+
+// A caller waiting for a zone's lock gives up with its context; a caller
+// with no deadline waits for the holder; the other zones are never held.
+func TestZoneLockWaitEndsWithTheContext(t *testing.T) {
+	l := New(nil, nil)
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ran := false
+	err := l.WithZone(ctx, "c1", &fake{}, "A.dev.", func(Provider) error { ran = true; return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || ran {
+		t.Fatalf("the waiter got %v, ran %v", err, ran)
+	}
+	if err := l.WithZone(context.Background(), "c1", &fake{}, "b.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another zone was held: %v", err)
+	}
+	if err := l.WithZone(context.Background(), "c2", &fake{}, "a.dev", func(Provider) error { return nil }); err != nil {
+		t.Errorf("another connection was held: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		_ = l.WithZone(context.Background(), "c1", &fake{}, "a.dev", func(Provider) error { return nil })
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("a caller with no deadline did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-waited
+}
+
+// Manage says whether it made the row: only the first call of a domain did.
+func TestManageSaysWhetherItMadeTheRow(t *testing.T) {
+	f := &fake{zones: []Zone{{Name: "home.com", OurDNS: true}}}
+	st := storetest.Store(t)
+	ctx := context.Background()
+	if err := st.Connectors.Create(ctx, store.Connector{ID: "c1", Kind: "x", Name: "x", Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	for i, want := range []bool{true, false} {
+		if _, created, err := l.Manage(ctx, "c1", nil, f, "home.com", "", nil, nil); err != nil || created != want {
+			t.Errorf("call %d: created %v, err %v, want created %v", i+1, created, err, want)
+		}
+	}
+}
+
+// The check Manage is given runs under one lock with the insert of the
+// row: a second manage's check waits for the first's row, so two names that
+// nest cannot both pass it.
+func TestManageCheckAndInsertAreOneStep(t *testing.T) {
+	f := &fake{zones: []Zone{{Name: "example.com", OurDNS: true}, {Name: "team.example.com", OurDNS: true}}}
+	st := storetest.Store(t)
+	ctx := context.Background()
+	for _, id := range []string{"c1", "c2"} {
+		if err := st.Connectors.Create(ctx, store.Connector{ID: id, Kind: "x", Name: id, Host: "x", Capabilities: store.StringList{"dns"}, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := New(st.DNSDomains, st.DNSRecords)
+	inFirst, secondAsked := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := l.Manage(ctx, "c1", nil, f, "example.com", "", nil, func(context.Context) error {
+			close(inFirst)
+			<-secondAsked
+			time.Sleep(150 * time.Millisecond) // the second arrives meanwhile and must wait
+			return nil
+		})
+		first <- err
+	}()
+	<-inFirst
+	sawFirst := false
+	second := make(chan error, 1)
+	go func() {
+		close(secondAsked)
+		_, _, err := l.Manage(ctx, "c2", nil, f, "team.example.com", "", nil, func(ctx context.Context) error {
+			rows, err := l.All(ctx)
+			sawFirst = len(rows) == 1
+			return err
+		})
+		second <- err
+	}()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if !sawFirst {
+		t.Error("the second check ran before the first row was made")
 	}
 }
 

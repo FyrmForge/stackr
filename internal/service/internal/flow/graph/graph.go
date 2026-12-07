@@ -90,6 +90,18 @@ type Flow struct {
 	// Entries are the outside services the env's addresses come in through,
 	// one per connection; nil = none asked.
 	Entries func(ctx context.Context, envID string) []Entry
+	// Installs are the outside connectors installed at a level the viewer
+	// may see: an org canvas gets the org's, home the server level ones;
+	// nil = none asked. status false skips every read of the container.
+	Installs func(ctx context.Context, s canvas.Scope, status bool) []Install
+}
+
+// Install is an installed outside connector's card. Detail is the line under
+// the label, Status one of running, starting, stopped or warning. Open says
+// the viewer may open its drawer.
+type Install struct {
+	ID, Label, Detail, Status string
+	Open                      bool
 }
 
 // Entry is an entry card: Name is the connection's kind label, Detail the
@@ -120,8 +132,9 @@ const (
 	KindShare     = "share"   // sub-tile only: a share mount
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
-	KindServer    = "server" // the node a tile's published ports open on
-	KindEntry     = "entry"  // an outside service in front of the proxy
+	KindServer    = "server"   // the node a tile's published ports open on
+	KindEntry     = "entry"    // an outside service in front of the proxy
+	KindInstall   = "xinstall" // an installed outside connector
 )
 
 // Edge kinds (data-edge-kind).
@@ -434,7 +447,26 @@ func (f *Flow) home(ctx context.Context, v *View, userID string, in In) error {
 		}
 		v.Nodes = append(v.Nodes, n)
 	}
+	f.installs(ctx, v, canvas.Scope{Kind: canvas.Home, ID: userID}, in.Status)
 	return nil
+}
+
+// installs draws the installed connectors of the level as cards, no lines.
+func (f *Flow) installs(ctx context.Context, v *View, s canvas.Scope, status bool) {
+	if f.Installs == nil {
+		return
+	}
+	for _, i := range f.Installs(ctx, s, status) {
+		n := card("xinstall:"+i.ID, KindInstall, i.Label)
+		n.Detail = i.Detail
+		if i.Open {
+			n.Slug = i.ID
+		}
+		if status {
+			n.Status = i.Status
+		}
+		v.Nodes = append(v.Nodes, n)
+	}
 }
 
 func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
@@ -454,6 +486,7 @@ func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
 		}
 		v.Nodes = append(v.Nodes, n)
 	}
+	f.installs(ctx, v, canvas.Scope{Kind: canvas.Org, ID: orgID}, in.Status)
 	live, err := f.Conns.ListConnected(ctx, orgID)
 	if err != nil {
 		return err

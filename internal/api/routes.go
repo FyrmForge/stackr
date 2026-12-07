@@ -101,6 +101,18 @@ func routes(h *v1.H) []Route {
 		{POST, org + "/dns-connectors/:connector/domains/:zone/records", "dns.record-add", "dns.manage", h.AddDNSDomainRecord(v1.OrgLevel)},
 		{DELETE, org + "/dns-connectors/:connector/domains/:zone/records/:record", "dns.record-rm", "dns.manage", h.RemoveDNSDomainRecord(v1.OrgLevel)},
 		// the Domains page: the managed domains the org may use, its own records on them
+		// installed connectors: the org's (owner)
+		{GET, org + "/connector-installs", "xconn.list", "connector.manage", h.ConnectorInstalls(v1.OrgLevel)},
+		{POST, org + "/connector-installs/plan", "xconn.plan", "connector.manage", h.PlanConnectorInstall(v1.OrgLevel)},
+		{POST, org + "/connector-installs", "xconn.install", "connector.manage", h.InstallConnector(v1.OrgLevel)},
+		{GET, org + "/connector-installs/nodes", "xconn.nodes", "connector.manage", h.ConnectorNodes(v1.OrgLevel)},
+		{GET, org + "/connector-installs/:install", "xconn.show", "connector.manage", h.ConnectorInstall(v1.OrgLevel)},
+		{POST, org + "/connector-installs/:install/update-plan", "xconn.update-plan", "connector.manage", h.PlanConnectorUpdate(v1.OrgLevel)},
+		{POST, org + "/connector-installs/:install/update", "xconn.update", "connector.manage", h.UpdateConnectorVersion(v1.OrgLevel)},
+		{PUT, org + "/connector-installs/:install/limits", "xconn.limits", "connector.manage", h.SetConnectorLimits(v1.OrgLevel)},
+		{PUT, org + "/connector-installs/:install/node", "xconn.move", "connector.manage", h.MoveConnector(v1.OrgLevel)},
+		{DELETE, org + "/connector-installs/:install", "xconn.remove", "connector.manage", h.RemoveConnectorInstall(v1.OrgLevel)},
+
 		{GET, org + "/managed-domains", "dns.managed-list", "dns.manage", h.ManagedDomains(v1.OrgLevel)},
 		{GET, org + "/managed-domains/:zone", "dns.managed-get", "dns.manage", h.ManagedDomain(v1.OrgLevel)},
 		{GET, org + "/backup-dests", "dest.list", "org.read", h.BackupDests()},
@@ -432,6 +444,18 @@ func routes(h *v1.H) []Route {
 		{POST, "/admin/dns-connectors/:connector/domains/:zone/records", "admin.dns-record-add", "connector.admin", h.AddDNSDomainRecord(v1.ServerLevel)},
 		{DELETE, "/admin/dns-connectors/:connector/domains/:zone/records/:record", "admin.dns-record-rm", "connector.admin", h.RemoveDNSDomainRecord(v1.ServerLevel)},
 		// the Domains page: every managed domain and the records stackr wrote
+		// installed connectors: the server's (admin)
+		{GET, "/admin/connector-installs", "admin.xconn-list", "connector.admin", h.ConnectorInstalls(v1.ServerLevel)},
+		{POST, "/admin/connector-installs/plan", "admin.xconn-plan", "connector.admin", h.PlanConnectorInstall(v1.ServerLevel)},
+		{POST, "/admin/connector-installs", "admin.xconn-install", "connector.admin", h.InstallConnector(v1.ServerLevel)},
+		{GET, "/admin/connector-installs/nodes", "admin.xconn-nodes", "connector.admin", h.ConnectorNodes(v1.ServerLevel)},
+		{GET, "/admin/connector-installs/:install", "admin.xconn-show", "connector.admin", h.ConnectorInstall(v1.ServerLevel)},
+		{POST, "/admin/connector-installs/:install/update-plan", "admin.xconn-update-plan", "connector.admin", h.PlanConnectorUpdate(v1.ServerLevel)},
+		{POST, "/admin/connector-installs/:install/update", "admin.xconn-update", "connector.admin", h.UpdateConnectorVersion(v1.ServerLevel)},
+		{PUT, "/admin/connector-installs/:install/limits", "admin.xconn-limits", "connector.admin", h.SetConnectorLimits(v1.ServerLevel)},
+		{PUT, "/admin/connector-installs/:install/node", "admin.xconn-move", "connector.admin", h.MoveConnector(v1.ServerLevel)},
+		{DELETE, "/admin/connector-installs/:install", "admin.xconn-remove", "connector.admin", h.RemoveConnectorInstall(v1.ServerLevel)},
+
 		{GET, "/admin/managed-domains", "admin.dns-managed-list", "admin.read", h.ManagedDomains(v1.ServerLevel)},
 		{GET, "/admin/managed-domains/:zone", "admin.dns-managed-get", "admin.read", h.ManagedDomain(v1.ServerLevel)},
 	}

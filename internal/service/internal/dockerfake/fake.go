@@ -54,19 +54,33 @@ type Fake struct {
 	// BlockList makes List wait for its context to end.
 	BlockList bool
 	// Scripted answers.
-	RunID         string
-	RunIDs        []string               // when set, each Run takes the next one instead of RunID
-	Specs         []docker.ContainerSpec // every spec Run was given
-	Containers    []docker.Container
-	Details       map[string]docker.Detail
-	Volumes       []docker.VolumeInfo
-	Created       []VolumeCreate    // every CreateVolume, with its driver, opts and labels
-	Digests       map[string]string // ref -> digest
-	Members       map[string][]string
-	Networks      []string
-	GatewayIPs    []string                // what Gateways answers
-	Used          []netip.Prefix          // what UsedSubnets answers
-	Subnets       map[string]netip.Prefix // network -> the subnet EnsureNetwork was last given
+	RunID      string
+	RunIDs     []string               // when set, each Run takes the next one instead of RunID
+	Specs      []docker.ContainerSpec // every spec Run was given
+	Containers []docker.Container
+	Details    map[string]docker.Detail
+	Volumes    []docker.VolumeInfo
+	Created    []VolumeCreate    // every CreateVolume, with its driver, opts and labels
+	Digests    map[string]string // ref -> digest
+	Members    map[string][]string
+	Networks   []string
+	GatewayIPs []string                // what Gateways answers
+	Used       []netip.Prefix          // what UsedSubnets answers
+	Subnets    map[string]netip.Prefix // network -> the subnet EnsureNetwork was last given
+	// Gateway and NetLabels are what a daemon keeps of a network it made: the
+	// bridge's gateway (the first usable address when the create asked for it, else the first address of
+	// the IPRange, which is the upper half of the subnet) and its labels. A
+	// network that exists keeps both when EnsureNetwork is asked again.
+	Gateway   map[string]netip.Addr
+	NetLabels map[string]map[string]string
+	// StrictNets makes networks real as far as a test needs: a zero subnet
+	// for a network not made is docker.ErrNeedsSubnet, a subnet that overlaps
+	// one in Used or made is docker.ErrSubnetTaken, UsedSubnets lists the
+	// networks made, and RemoveNetwork forgets one.
+	StrictNets bool
+	// Unlabeled names networks (made under StrictNets) that carry no label,
+	// as a network someone else made would.
+	Unlabeled     map[string]bool
 	Images        []docker.Image
 	Dangling      int // what PruneDangling removes
 	DanglingBytes int64
@@ -80,6 +94,7 @@ type Fake struct {
 	Copied        map[string][]byte         // CopyTo's files by container id + path
 	TarOut        []byte                    // what TarVolume writes
 	Untarred      []byte                    // what UntarVolume last read
+	OnList        func()                    // when set, runs at the start of every List, outside the lock
 	OnTar         func(name string)         // when set, runs inside TarVolume (a test changes the world mid-backup)
 	OnUntar       func(name string)         // when set, runs after UntarVolume read its source (a test writes the extracted files)
 	ExecHang      bool                      // ExecStream's output stays open until its ctx ends
@@ -91,6 +106,7 @@ type Fake struct {
 	StreamOut     []string             // the lines StreamLogs sends
 	ExitCode      int                  // what Wait answers
 	WaitBlock     bool                 // Wait blocks until its ctx ends
+	StreamHold    bool                 // StreamLogs keeps its channel open until stop is called
 	WaitFor       time.Duration        // Wait takes this long first (ctx ends it early)
 	PullFor       time.Duration        // Pull takes this long first (ctx ends it early)
 	Usages        []docker.Usage       // what Stats answers, one per call; the last repeats
@@ -110,9 +126,13 @@ type Fake struct {
 	// RunDetail, when set, is what Run and Create make each container come up
 	// as: a reused RunID is a fresh container, not the one a test stopped.
 	RunDetail *docker.Detail
-	made      map[string]bool   // ids Run and Create handed out: Inspect knows them
-	removed   map[string]bool   // ids StopRemove took away: Inspect no longer does
-	names     map[string]string // name -> id of what Run, Create and helpers made, kept after removal
+	// NetAddrs makes Run bring a container up running, at the second address
+	// of the subnet of each network it joins (with StrictNets, which keeps the
+	// subnets), as a daemon would.
+	NetAddrs bool
+	made     map[string]bool   // ids Run and Create handed out: Inspect knows them
+	removed  map[string]bool   // ids StopRemove took away: Inspect no longer does
+	names    map[string]string // name -> id of what Run, Create and helpers made, kept after removal
 }
 
 func New() *Fake { return &Fake{} }
@@ -159,6 +179,21 @@ func (f *Fake) Run(_ context.Context, s docker.ContainerSpec) (string, error) {
 		id, f.RunIDs = f.RunIDs[0], f.RunIDs[1:]
 	}
 	id = f.born(id, docker.Container{Name: s.Name, Image: s.Image, State: "running", Labels: s.Labels})
+	if f.NetAddrs {
+		if f.Details == nil {
+			f.Details = map[string]docker.Detail{}
+		}
+		d := f.Details[id]
+		d.Running, d.State, d.Started, d.Networks = true, "running", time.Now().Add(-time.Hour).Format(time.RFC3339Nano), map[string]string{}
+		for _, n := range s.Networks {
+			if p, ok := f.Subnets[n.Name]; ok && p.IsValid() {
+				a := p.Masked().Addr().As4()
+				a[3] = 2
+				d.Networks[n.Name] = netip.AddrFrom4(a).String()
+			}
+		}
+		f.Details[id] = d
+	}
 	f.mu.Unlock()
 	return id, nil
 }
@@ -347,6 +382,12 @@ func (f *Fake) Edit(fn func()) {
 func (f *Fake) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
 	var out []docker.Container
 	f.mu.Lock()
+	hook := f.OnList
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
 	for _, c := range f.Containers {
 		if f.removed[c.ID] { // StopRemove took it away: the daemon no longer lists it
 			continue
@@ -449,32 +490,118 @@ func (f *Fake) Inspect(_ context.Context, id string) (docker.Detail, error) {
 }
 
 // EnsureNetwork records the call and, like a daemon with the network already
-// there, never asks for a subnet; Subnets keeps the ones callers offered.
-func (f *Fake) EnsureNetwork(_ context.Context, name string, subnet netip.Prefix, _ map[string]string) error {
+// there, never asks for a subnet (unless StrictNets); Subnets keeps the ones callers offered.
+func (f *Fake) EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
+	f.mu.Lock()
+	if f.StrictNets {
+		err := f.strictNet(name, subnet)
+		if err == nil {
+			f.madeNet(ctx, name, subnet, labels)
+		}
+		f.mu.Unlock()
+		if err != nil {
+			_ = f.rec("EnsureNetwork", name)
+			return err
+		}
+		return f.rec("EnsureNetwork", name)
+	}
 	if subnet.IsValid() {
-		f.mu.Lock()
 		if f.Subnets == nil {
 			f.Subnets = map[string]netip.Prefix{}
 		}
 		f.Subnets[name] = subnet
-		f.mu.Unlock()
+		f.madeNet(ctx, name, subnet, labels)
 	}
+	f.mu.Unlock()
 	return f.rec("EnsureNetwork", name)
 }
 
+// madeNet records the gateway and labels of a network the way a daemon
+// gives them, unless it was made before. Callers hold f.mu.
+func (f *Fake) madeNet(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) {
+	if _, made := f.Gateway[name]; made || !subnet.IsValid() {
+		return
+	}
+	gw := docker.DynamicRange(subnet).Addr()
+	if docker.FirstGateway(ctx) {
+		gw = subnet.Masked().Addr().Next()
+	}
+	if f.Gateway == nil {
+		f.Gateway = map[string]netip.Addr{}
+		f.NetLabels = map[string]map[string]string{}
+	}
+	f.Gateway[name] = gw
+	f.NetLabels[name] = maps.Clone(labels)
+}
+
+// strictNet is EnsureNetwork under StrictNets. Callers hold f.mu.
+func (f *Fake) strictNet(name string, subnet netip.Prefix) error {
+	if _, made := f.Subnets[name]; made {
+		return nil
+	}
+	if !subnet.IsValid() {
+		return docker.ErrNeedsSubnet
+	}
+	for _, p := range append(slices.Clone(f.Used), slices.Collect(maps.Values(f.Subnets))...) {
+		if p.Overlaps(subnet) {
+			return docker.ErrSubnetTaken
+		}
+	}
+	if f.Subnets == nil {
+		f.Subnets = map[string]netip.Prefix{}
+	}
+	f.Subnets[name] = subnet
+	return nil
+}
+
 func (f *Fake) UsedSubnets(context.Context) ([]netip.Prefix, error) {
-	return f.Used, f.rec("UsedSubnets")
+	f.mu.Lock()
+	out := f.Used
+	if f.StrictNets {
+		out = append(slices.Clone(f.Used), slices.Collect(maps.Values(f.Subnets))...)
+	}
+	f.mu.Unlock()
+	return out, f.rec("UsedSubnets")
 }
 
-func (f *Fake) ListNetworks(context.Context, map[string]string) ([]string, error) {
-	return f.Networks, f.rec("ListNetworks")
+func (f *Fake) ListNetworks(_ context.Context, labels map[string]string) ([]string, error) {
+	out := f.Networks
+	if f.StrictNets { // the networks EnsureNetwork made carry the labels it was given, but for Unlabeled ones
+		out = slices.Clone(f.Networks)
+		for n := range f.Subnets {
+			if !slices.Contains(out, n) && (len(labels) == 0 || !f.Unlabeled[n]) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out, f.rec("ListNetworks")
 }
 
-func (f *Fake) Gateways(context.Context, map[string]string) ([]string, error) {
-	return f.GatewayIPs, f.rec("Gateways")
+func (f *Fake) Gateways(_ context.Context, labels map[string]string) ([]string, error) {
+	f.mu.Lock()
+	out := slices.Clone(f.GatewayIPs)
+	if len(labels) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(f.Gateway)) {
+			l := map[string]string{docker.LabelManaged: "true"}
+			maps.Copy(l, f.NetLabels[name])
+			if !subset(labels, l) {
+				continue
+			}
+			out = append(out, f.Gateway[name].String())
+		}
+	}
+	f.mu.Unlock()
+	return out, f.rec("Gateways")
 }
 
 func (f *Fake) RemoveNetwork(_ context.Context, name string) error {
+	f.mu.Lock()
+	if f.StrictNets {
+		delete(f.Subnets, name)
+	}
+	delete(f.Gateway, name)
+	delete(f.NetLabels, name)
+	f.mu.Unlock()
 	return f.rec("RemoveNetwork", name)
 }
 
@@ -714,6 +841,10 @@ func (f *Fake) StreamLogs(_ context.Context, id string, _ int) (<-chan string, f
 	for _, l := range f.StreamOut {
 		ch <- l
 	}
+	if f.StreamHold {
+		var once sync.Once
+		return ch, func() { once.Do(func() { close(ch) }) }, f.rec("StreamLogs", id)
+	}
 	close(ch)
 	return ch, func() {}, f.rec("StreamLogs", id)
 }
@@ -789,4 +920,14 @@ func (f *Fake) ResizeLog() [][2]uint {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([][2]uint(nil), f.Resizes...)
+}
+
+// subset: every label asked for is on the network.
+func subset(want, have map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
 }

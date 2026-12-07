@@ -560,6 +560,22 @@ func TestOrgConfigProblemLinksToConfigTab(t *testing.T) {
 	}
 }
 
+// The alert tick and the connector run loop both sample restarts.
+func TestCrashSampleConcurrent(t *testing.T) {
+	o := &Orchestrator{alertMem: &alertState{restarts: map[string][]restartSample{}}}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 200 {
+				o.crashSample(fmt.Sprint("c", i, j%5), j, time.Now())
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 func u64(v uint64) *uint64 { return &v }
 
 // problemMsg is the open problem's text behind an alert key, "" if none.

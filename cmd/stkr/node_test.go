@@ -108,7 +108,7 @@ func TestNodeReject(t *testing.T) {
 func TestNodeLs(t *testing.T) {
 	// /nodes never lists a pending node: a waiting worker is a join request.
 	pend := `[{"node_id":"n2","name":"nas","tags":["builder"],"facts":{"cpus":4,"mem_bytes":8589934592},"requested_at":"2026-10-16T10:00:00Z"}]`
-	was := time.Local // before the fake server starts: its goroutines read the clock
+	was := time.Local     // before the fake server starts: its goroutines read the clock
 	time.Local = time.UTC // requested_at reads on this machine's clock
 	t.Cleanup(func() { time.Local = was })
 	fake(t, map[string]string{"/nodes": `[` + nodeJSON + `]`, "/admin/join-requests": pend})
@@ -647,6 +647,19 @@ func TestAdminAudit(t *testing.T) {
 	}
 	if code, out, _ = cli(t, "--json", "admin", "audit", "--outcome", "ok"); code != 0 || !strings.Contains(out, `"outcome": "ok"`) || strings.Contains(out, "login.bad") {
 		t.Errorf("--json = %d %q", code, out)
+	}
+}
+
+// A connector's refused call names the connector, not "system", and reads
+// as refused.
+func TestAdminAuditConnector(t *testing.T) {
+	events := `[` +
+		`{"at":"2026-10-12T14:02:11Z","action":"connector.refused","actor_id":"connector:i1","target_kind":"connector_install","target_id":"i1","ip":"10.208.3.2","detail":"needs warnings.write"},` +
+		`{"at":"2026-10-12T14:01:11Z","action":"connector.refused","actor_id":"connector:","target_kind":"connector_install","target_id":"","ip":"10.208.3.2","detail":"bad token"}]`
+	fake(t, map[string]string{"/admin/security-log": events, "/admin/connector-installs": `[{"id":"i1","label":"Example DNS"}]`})
+	code, out, errw := cli(t, "admin", "audit")
+	if code != 0 || !strings.Contains(out, "connector Example DNS\tconnector.refused\ti1\trefused") || !strings.Contains(out, "an unknown connector\tconnector.refused") {
+		t.Fatalf("audit = %d %q %q", code, out, errw)
 	}
 }
 

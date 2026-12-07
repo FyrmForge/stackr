@@ -103,15 +103,19 @@ func (l *Leaf) Settle(ctx context.Context, id, name, blob string) error {
 
 // Of is connection id of orgID (nil = a server one), settings included for
 // the kind. Anything else is not found: an org never reaches a server
-// connection or another org's here.
+// connection or another org's here. The org check runs before any other
+// failure, and a failure comes back with an empty row.
 func (l *Leaf) Of(ctx context.Context, orgID *string, id string) (store.Connector, error) {
 	c, err := l.conns.Get(ctx, id)
-	if err != nil {
-		return c, err
+	if c.ID == "" && err != nil {
+		return store.Connector{}, err
 	}
 	same := (orgID == nil && c.OrgID == nil) || (orgID != nil && c.OrgID != nil && *orgID == *c.OrgID)
 	if !same {
 		return store.Connector{}, errs.ErrNotFound
+	}
+	if err != nil {
+		return store.Connector{}, err
 	}
 	return mark(c), nil
 }

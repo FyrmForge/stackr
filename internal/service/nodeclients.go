@@ -714,6 +714,7 @@ func (o *Orchestrator) watchNodeClients() {
 			o.retryDNS()
 			o.recheckPanelName(ctx)
 			o.detach(ctx, o.autoUpgradeCheck)
+			o.detach(ctx, o.reconcileConnectors)
 			// Off this goroutine: a push can run for minutes (domain.Timeout)
 			// and must not hold up the node refresh below. The Syncer
 			// serialises runs and folds the callers waiting behind one.

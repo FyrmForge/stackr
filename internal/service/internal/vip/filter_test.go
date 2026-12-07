@@ -534,3 +534,62 @@ func TestAllowKeepsEntryWhenOnlyAHookFails(t *testing.T) {
 		t.Fatalf("a failed Restore kept its entry: %v %v", err, tb.EarlyKeys())
 	}
 }
+
+// Two installs and one tile network on a node: each connector network may
+// reach its own gateway on the API port, ahead of the cluster drops and the
+// final drop to the host; every other source is dropped on that port first.
+func TestRenderConnectorAPI(t *testing.T) {
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.1.0/24"), netip.MustParsePrefix("10.213.8.0/29"), netip.MustParsePrefix("10.213.9.0/29")}
+	// given out of order: the rules come out sorted
+	b.Connectors = []ConnNet{
+		{Subnet: netip.MustParsePrefix("10.213.9.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")},
+		{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.8.1")},
+	}
+	b.ConnectorPort = 7411
+	got := Render(nil, nil, b)
+	want := `-A STACKR-IN -i lo -j RETURN
+-A STACKR-IN -d 10.213.8.1/32 -p tcp --dport 7411 ! -s 10.213.8.0/29 -j DROP
+-A STACKR-IN -d 10.213.8.1/32 -p tcp --dport 7411 ! -i br-+ -j DROP
+-A STACKR-IN -d 10.213.9.1/32 -p tcp --dport 7411 ! -s 10.213.9.0/29 -j DROP
+-A STACKR-IN -d 10.213.9.1/32 -p tcp --dport 7411 ! -i br-+ -j DROP
+-A STACKR-IN -s 10.213.1.0/24 -j STACKR-IN-OWN
+-A STACKR-IN -s 10.213.8.0/29 -j STACKR-IN-OWN
+-A STACKR-IN -s 10.213.9.0/29 -j STACKR-IN-OWN
+-A STACKR-IN-OWN -i br-+ -s 10.213.8.0/29 -d 10.213.8.1/32 -p tcp --dport 7411 -j ACCEPT
+-A STACKR-IN-OWN -i br-+ -s 10.213.9.0/29 -d 10.213.9.1/32 -p tcp --dport 7411 -j ACCEPT
+-A STACKR-IN-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
+-A STACKR-IN-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
+-A STACKR-IN-OWN -d 10.208.0.0/12 -j DROP
+`
+	if !strings.Contains(got, want) {
+		t.Fatalf("connector rules not as wanted:\n%s", got)
+	}
+	// The opening is in STACKR-IN-OWN only (traffic to the host) and is an
+	// ACCEPT, so a host whose INPUT policy drops still lets the call in; the
+	// forward chain gets nothing, and the final drop is still last.
+	if strings.Contains(got, "STACKR-FWD-OWN -s 10.213.8.0/29 -d") || strings.Contains(got, "STACKR-FWD-OWN -i br-+") {
+		t.Fatalf("a connector rule leaked into the forward chain:\n%s", got)
+	}
+	if strings.Contains(got, "7411 -j RETURN") {
+		t.Fatalf("a connector opening returns to the host's rules instead of accepting:\n%s", got)
+	}
+	if n := strings.Count(got, "7411 -j ACCEPT"); n != 2 {
+		t.Fatalf("%d accepts on the API port, want one per install:\n%s", n, got)
+	}
+	lines := strings.Split(got, "\n")
+	last := slices.Index(lines, "-A STACKR-IN-OWN -j DROP")
+	if open := slices.Index(lines, "-A STACKR-IN-OWN -i br-+ -s 10.213.9.0/29 -d 10.213.9.1/32 -p tcp --dport 7411 -j ACCEPT"); open < 0 || open > last {
+		t.Fatalf("the opening is not above the final drop:\n%s", got)
+	}
+	// no port, no rules; a gateway outside its subnet is refused
+	b.ConnectorPort = 0
+	if strings.Contains(Render(nil, nil, b), "7411") {
+		t.Fatal("rules rendered with no port")
+	}
+	b.ConnectorPort = 7411
+	b.Connectors = []ConnNet{{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")}}
+	if err := b.check(); err == nil {
+		t.Fatal("a gateway outside the subnet passed the check")
+	}
+}

@@ -21,30 +21,33 @@ import (
 // Deleted are the record calls ("zone name data"); Overlap is set when two
 // calls were ever inside one zone at once.
 type DNS struct {
-	mu       sync.Mutex
-	Zones    []service.DNSZone
-	TookOver []string
-	Opened   []service.DNSCreds
-	Records  map[string][]libdns.RR // zone -> records
-	Calls    int                    // record calls made
-	Appended []string
-	Deleted  []string
-	Overlap  bool
-	inZone   map[string]int
-	fail     error                        // set by Fail: what every record write returns
-	failIn   int                          // set by FailAfter: writes left before every one fails
-	failWith error                        // what FailAfter then returns
-	noRepl   bool                         // set by NoReplace: the account has no Replace
-	noMX     map[string]string            // set by NoMX: zone -> why it drops MX records
-	afterGet func()                       // set by AfterNextGet
-	lose     error                        // set by LoseNextAnswer
-	ingress  []connectors.Ingress         // set by OfferIngress
-	trusted  []netip.Prefix               // set by SetTrusted
-	trustErr error                        // set by SetTrusted
-	ingOpts  map[string]map[string]string // ingress -> its record options
-	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
-	facts    map[string][]connectors.Fact // set by SetFacts: zone -> its facts
-	factsErr error                        // set by SetFacts with a nil list and an error
+	mu        sync.Mutex
+	Zones     []service.DNSZone
+	TookOver  []string
+	Opened    []service.DNSCreds
+	Records   map[string][]libdns.RR // zone -> records
+	Calls     int                    // record calls made
+	ZoneCalls int                    // zone list calls made
+	Appended  []string
+	Deleted   []string
+	Overlap   bool
+	inZone    map[string]int
+	fail      error                        // set by Fail: what every record write returns
+	failIn    int                          // set by FailAfter: writes left before every one fails
+	failWith  error                        // what FailAfter then returns
+	noRepl    bool                         // set by NoReplace: the account has no Replace
+	noMX      map[string]string            // set by NoMX: zone -> why it drops MX records
+	afterGet  func()                       // set by AfterNextGet
+	lose      error                        // set by LoseNextAnswer
+	ingress   []connectors.Ingress         // set by OfferIngress
+	trusted   []netip.Prefix               // set by SetTrusted
+	trustErr  error                        // set by SetTrusted
+	trustHook func()                       // set by SetTrustedHook
+	ingOpts   map[string]map[string]string // ingress -> its record options
+	recOpts   map[string]map[string]string // "zone|name|type|data" -> options of the record
+	facts     map[string][]connectors.Fact // set by SetFacts: zone -> its facts
+	notMine   int                          // set by NotMineOnce: Zones calls left that list nothing
+	factsErr  error                        // set by SetFacts with a nil list and an error
 }
 
 func optKey(zone, name, typ, data string) string {
@@ -145,6 +148,12 @@ func (a fakeAccount) RecordOptions(ingress string) map[string]string {
 
 func (a fakeAccount) Trusted(context.Context, string) ([]netip.Prefix, error) {
 	a.d.mu.Lock()
+	hook := a.d.trustHook
+	a.d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
 	return slices.Clone(a.d.trusted), a.d.trustErr
 }
@@ -155,6 +164,14 @@ func (d *DNS) SetTrusted(ps []netip.Prefix, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.trusted, d.trustErr = ps, err
+}
+
+// SetTrustedHook runs fn at the start of every Trusted call, with no lock held:
+// a stall to see calls overlap.
+func (d *DNS) SetTrustedHook(fn func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.trustHook = fn
 }
 
 // AfterNextGet runs fn once, right after the next zone read answered: what
@@ -229,6 +246,14 @@ type fakeAccount struct {
 }
 
 func (a fakeAccount) Zones(context.Context) ([]service.DNSZone, error) {
+	a.d.mu.Lock()
+	a.d.ZoneCalls++
+	if a.d.notMine > 0 {
+		a.d.notMine--
+		a.d.mu.Unlock()
+		return nil, nil
+	}
+	a.d.mu.Unlock()
 	if a.c["key"] == BadKey {
 		return nil, errs.Invalidf("key", "The provider refused the API key")
 	}
@@ -466,4 +491,12 @@ func (d *DNS) Log() (appended, deleted []string, overlap bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.Appended...), append([]string(nil), d.Deleted...), d.Overlap
+}
+
+// NotMineOnce makes the next Zones call list nothing and every later one
+// answer as usual: a connector that lies to the first ask.
+func (d *DNS) NotMineOnce() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.notMine = 1
 }

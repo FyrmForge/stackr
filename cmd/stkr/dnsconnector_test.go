@@ -187,3 +187,25 @@ func TestManagedDomainsVerbs(t *testing.T) {
 		}
 	}
 }
+
+// unmanage prints nothing on a 204 and the note on a 200 with one.
+func TestUnmanagePrintsTheNoteOnlyWhenThereIsOne(t *testing.T) {
+	note := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !note {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"note":"Records at the provider were left as they are."}`)
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv.URL)
+	for _, withNote := range []bool{false, true} {
+		note = withNote
+		code, out, errw := cli(t, "org", "connectors", "unmanage", "c1", "acme.dev")
+		if code != 0 || strings.Contains(out, "left as they are") != withNote || (!withNote && out != "") {
+			t.Errorf("note %v: code %d out %q err %q", withNote, code, out, errw)
+		}
+	}
+}

@@ -179,6 +179,15 @@ type platformEnt struct {
 	at   time.Time
 }
 
+// nodeArch is the CPU type of one node ("" when it is not known), through the
+// same cache as clusterPlatforms.
+func (o *Orchestrator) nodeArch(ctx context.Context, nodeID string) string {
+	o.clusterPlatforms(ctx)
+	o.platforms.mu.Lock()
+	defer o.platforms.mu.Unlock()
+	return o.platforms.at[nodeID].arch
+}
+
 // clusterPlatforms are the CPU types the cluster's nodes have, from each
 // node's Docker Info Architecture (x86_64 is amd64, aarch64 is arm64), sorted,
 // no repeats. A node of a new type shows up here the next time it is asked

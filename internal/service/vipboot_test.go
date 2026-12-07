@@ -1777,3 +1777,23 @@ func TestStoppedStrayPortFollowsRow(t *testing.T) {
 		t.Fatalf("stray stopped port lost the row's list:\n%s", lastScript(r))
 	}
 }
+
+// A budget that ran out while the flows were read leaves the last table in
+// place: the node's Rebuild is not called.
+func TestRebuildNodeVIPsWithASpentBudgetKeepsTheLastTable(t *testing.T) {
+	t.Parallel()
+	r := newBootRig(t)
+	must(t, r.orch.rebuildVIPs(context.Background()))
+	if len(*r.scripts) == 0 {
+		t.Fatal("setup: the first rebuild applied nothing")
+	}
+	*r.scripts = nil
+	r.orch.vipBudget = 50 * time.Millisecond
+	r.orch.inUseErr = func() error { time.Sleep(150 * time.Millisecond); return nil } // the budget ends while the base is read
+	if err := r.orch.rebuildNodeVIPs(ctlCtx(t, r.orch), ctlNode(t, r.orch)); err == nil {
+		t.Error("a rebuild with a spent budget answered nil")
+	}
+	if len(*r.scripts) != 0 {
+		t.Errorf("a spent budget still applied a table:\n%v", *r.scripts)
+	}
+}

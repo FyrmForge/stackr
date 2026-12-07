@@ -5,7 +5,9 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,11 +50,33 @@ func Allowing(ctx context.Context, host string) context.Context {
 
 var errNotPublic = errors.New("registry: host is not a public address")
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
+	siteLocal = netip.MustParsePrefix("fec0::/10") // deprecated, still routed on some networks
+)
 
 func publicIP(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a) && !siteLocal.Contains(a)
+}
+
+// checkRedirect follows a redirect to an https address only (the one
+// exception: a plain http registry that stays on its own host), and never
+// carries the login to another host. The blob of an image often sits on a
+// CDN host, so another host over https is fine without it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("registry: too many redirects")
+	}
+	prev := via[len(via)-1].URL
+	same := strings.EqualFold(prev.Host, req.URL.Host)
+	if req.URL.Scheme != "https" && (!same || req.URL.Scheme != prev.Scheme) {
+		return errors.New("registry: redirected to a plain http address")
+	}
+	if !same {
+		req.Header.Del("Authorization")
+	}
+	return nil
 }
 
 func newClient() *http.Client {
@@ -75,7 +99,7 @@ func newClient() *http.Client {
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: tr}
+	return &http.Client{Timeout: 15 * time.Second, Transport: tr, CheckRedirect: checkRedirect}
 }
 
 // Typed failures, so a caller never reads an error as "no update".
@@ -388,27 +412,74 @@ func parseChallenge(h string) (string, map[string]string) {
 const VersionLabelKey = "org.opencontainers.image.version"
 
 // VersionLabel reads the version label of what ref points at, "" when the
-// image has none. A ref "repo:tag@sha256:..." is read by that digest, never by
+// image has none, trimmed and cut to 64 runes. See Label for how it reads.
+func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, error) {
+	v, err := Label(ctx, ref, VersionLabelKey, user, pass, arch)
+	if err != nil {
+		return "", err
+	}
+	v = strings.TrimSpace(v)
+	if r := []rune(v); len(r) > 64 {
+		v = string(r[:64])
+	}
+	return v, nil
+}
+
+// labelTimeout bounds one whole Label read, the token round trip included.
+const labelTimeout = 30 * time.Second
+
+// configBlobMax caps the image config blob Label reads.
+const configBlobMax = 8 << 20
+
+// Label reads one label of what ref points at, "" when the image has none.
+// Only the manifest and the config blob are fetched, over HTTP, nothing is
+// pulled or run. A ref "repo:tag@sha256:..." is read by that digest, never by
 // the tag, so a tag that moved cannot give another image's label. A multi-arch index is read at its linux/arch entry.
+// The value is returned as the image holds it: the caller caps and checks it.
 // ponytail: the caller passes the arch (the panel's own); a tile pinned to
 // another node's platform reads the panel's, whose label rarely differs.
-func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, error) {
+// ErrDigestMismatch is content a registry sent that is not what its digest says.
+var ErrDigestMismatch = errors.New("the registry sent content that does not match its digest")
+
+// Label is one label of the image config at ref ("" when it has none).
+func Label(ctx context.Context, ref, key, user, pass, arch string) (string, error) {
+	l, err := Labels(ctx, ref, user, pass, arch)
+	return l[key], err
+}
+
+// Labels are all the labels of the image config at ref, for one platform.
+func Labels(ctx context.Context, ref, user, pass, arch string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, labelTimeout)
+	defer cancel()
 	ref, dig, _ := strings.Cut(ref, "@")
 	host, repoPath, tag, ok := ParseRef(ref)
 	if !ok {
-		return "", fmt.Errorf("%w: %q", ErrBadRef, ref)
+		return nil, fmt.Errorf("%w: %q", ErrBadRef, ref)
 	}
 	if dig != "" {
 		tag = dig
 	}
 	base := "https://" + host + "/v2/" + repoPath
-	get := func(kind, id string, v any) error {
+	// want is the digest the body must have ("" = none to check)
+	get := func(kind, id, want string, v any) error {
 		resp, err := do(ctx, http.MethodGet, base+"/"+kind+"/"+id, repoPath, user, pass)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(v)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, configBlobMax+1))
+		if err != nil {
+			return err
+		}
+		if len(body) > configBlobMax {
+			return fmt.Errorf("registry %s: %s %s is too large", host, kind, id)
+		}
+		if want != "" {
+			if sum := sha256.Sum256(body); want != "sha256:"+hex.EncodeToString(sum[:]) {
+				return ErrDigestMismatch
+			}
+		}
+		return json.Unmarshal(body, v)
 	}
 	type manifest struct {
 		Manifests []struct {
@@ -423,8 +494,8 @@ func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, er
 		} `json:"config"`
 	}
 	var m manifest
-	if err := get("manifests", tag, &m); err != nil {
-		return "", err
+	if err := get("manifests", tag, dig, &m); err != nil {
+		return nil, err
 	}
 	if len(m.Manifests) > 0 { // an index: the entry of this platform
 		pick := ""
@@ -435,27 +506,23 @@ func VersionLabel(ctx context.Context, ref, user, pass, arch string) (string, er
 			}
 		}
 		if pick == "" {
-			return "", fmt.Errorf("registry %s: %s:%s has no linux/%s image", host, repoPath, tag, arch)
+			return nil, fmt.Errorf("registry %s: %s:%s has no linux/%s image", host, repoPath, tag, arch)
 		}
 		m = manifest{}
-		if err := get("manifests", pick, &m); err != nil {
-			return "", err
+		if err := get("manifests", pick, pick, &m); err != nil {
+			return nil, err
 		}
 	}
 	if m.Config.Digest == "" {
-		return "", fmt.Errorf("registry %s: %s:%s has no config", host, repoPath, tag)
+		return nil, fmt.Errorf("registry %s: %s:%s has no config", host, repoPath, tag)
 	}
 	var cfg struct {
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"config"`
 	}
-	if err := get("blobs", m.Config.Digest, &cfg); err != nil {
-		return "", err
+	if err := get("blobs", m.Config.Digest, m.Config.Digest, &cfg); err != nil {
+		return nil, err
 	}
-	v := strings.TrimSpace(cfg.Config.Labels[VersionLabelKey])
-	if r := []rune(v); len(r) > 64 {
-		v = string(r[:64])
-	}
-	return v, nil
+	return cfg.Config.Labels, nil
 }

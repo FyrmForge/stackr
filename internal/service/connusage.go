@@ -40,7 +40,10 @@ type InUse struct {
 func (e *InUse) Error() string {
 	paths := make([]string, len(e.Usages))
 	for i, u := range e.Usages {
-		paths[i] = u.Path + " (" + u.What + ")"
+		paths[i] = u.Path
+		if u.What != "" {
+			paths[i] += " (" + u.What + ")"
+		}
 	}
 	return e.Msg + " " + strings.Join(paths, ", ") + e.Tail
 }

@@ -64,6 +64,26 @@ func TestDNSConnectorRoutes(t *testing.T) {
 	if code, out := w.do(t, w.owner, "PUT", base+"/domains/acme.dev", ""); code != 200 || !strings.Contains(out, `"managed"`) {
 		t.Errorf("manage = %d %s", code, out)
 	}
+	// unmanage answers 204 with no body, 200 with a note only when the
+	// provider's records had to be left
+	if code, out := w.do(t, w.owner, "DELETE", base+"/domains/acme.dev", ""); code != 204 || out != "" {
+		t.Errorf("unmanage = %d %q, want 204 and no body", code, out)
+	}
+	if code, out := w.do(t, w.owner, "PUT", base+"/domains/acme.dev", ""); code != 200 {
+		t.Fatalf("manage again = %d %s", code, out)
+	}
+	if _, err := w.env.Store.DB().ExecContext(context.Background(), "UPDATE connectors SET kind = 'x-gone' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := w.do(t, w.owner, "DELETE", base+"/domains/acme.dev", ""); code != 200 || !strings.Contains(out, `"note"`) {
+		t.Errorf("unmanage of a connection whose kind is not loaded = %d %q, want 200 and a note", code, out)
+	}
+	if _, err := w.env.Store.DB().ExecContext(context.Background(), "UPDATE connectors SET kind = ? WHERE id = ?", "namecheap", id); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := w.do(t, w.owner, "PUT", base+"/domains/acme.dev", ""); code != 200 {
+		t.Fatalf("manage once more = %d %s", code, out)
+	}
 	// a rescope confirms a plan: no from, no stale check, so it is refused
 	for _, body := range []string{"", `{"adopt":[]}`} {
 		if code, out := w.do(t, w.owner, "POST", base+"/domains/acme.dev/rescope", body); code != 400 {

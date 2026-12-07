@@ -22,6 +22,22 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
 
+type srcTransportKey struct{}
+
+// WithSourceTransport makes a Copy under the returned context reach its
+// source (manifests and blobs, redirects included) through tr, for a caller
+// that must not let the source name an internal address. Without it the
+// default transport is used.
+func WithSourceTransport(ctx context.Context, tr http.RoundTripper) context.Context {
+	return context.WithValue(ctx, srcTransportKey{}, tr)
+}
+
+// SourceTransport is what WithSourceTransport set, nil when nothing was.
+func SourceTransport(ctx context.Context) http.RoundTripper {
+	tr, _ := ctx.Value(srcTransportKey{}).(http.RoundTripper)
+	return tr
+}
+
 // Result is what a copy left in the destination.
 type Result struct {
 	// Digest is the digest of what src's tag named: the index's for a
@@ -82,6 +98,9 @@ func Copy(ctx context.Context, src, dst string, srcAuth authn.Authenticator, dst
 		wanted = append(wanted, parseWant(p))
 	}
 	so := []remote.Option{remote.WithContext(ctx), remote.WithAuth(orAnon(srcAuth))}
+	if tr := SourceTransport(ctx); tr != nil {
+		so = append(so, remote.WithTransport(tr))
+	}
 	do := dstOpts(ctx, dstTr)
 
 	// A digest pin names fixed content: if dst holds it, src is not asked.

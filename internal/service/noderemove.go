@@ -48,6 +48,11 @@ func (o *Orchestrator) exitGuard(ctx context.Context, n store.Node) error {
 // removeGuards are the refusals of a remove, at the click and again when the
 // job runs.
 func (o *Orchestrator) removeGuards(ctx context.Context, n store.Node) error {
+	if is, err := o.extconn.ListByNode(ctx, n.ID); err != nil {
+		return err
+	} else if len(is) > 0 {
+		return errs.Conflictf("%s still runs the connector %s. Move it to another node, or remove it, first.", n.Name, is[0].Label)
+	}
 	es, err := o.store.Environments.ListByNode(ctx, n.ID)
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -38,6 +39,13 @@ type TileIngressView struct {
 type zoneIngress struct {
 	conn Connector
 	ti   connectors.TileIngress // nil: the connection offers none
+	// kindGone: the connection exists but its kind is not registered (a
+	// connector that is not loaded). Not the same as "offers none": a caller
+	// that writes records or builds the proxy must not read it as direct.
+	kindGone bool
+	// openErr: the connection's stored form cannot be opened. Handled like a
+	// kind that is gone, for its zones alone.
+	openErr error
 }
 
 // ingressMemo opens each connection once per call, by connector id.
@@ -49,10 +57,19 @@ func (o *Orchestrator) zoneIngress(ctx context.Context, z store.DNSDomain, m ing
 	}
 	c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID)
 	var v zoneIngress
+	if _, ok := o.kinds.Get(c.Kind); err == nil && !ok {
+		v.kindGone, v.conn = true, c
+		v.conn.Settings = ""
+		m[z.ConnectorID] = v
+		return v, nil
+	}
 	if err == nil {
 		v.ti, err = o.tileIngressOf(c)
 		c.Settings = ""
 		v.conn = c
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			v.kindGone, v.openErr, v.ti, err = true, err, nil, nil
+		}
 	}
 	if errors.Is(err, errs.ErrNotFound) {
 		err = nil
@@ -339,7 +356,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 		return DNSDomain{}, err
 	}
 	var offered []connectors.Ingress
-	if ti, ok := p.(connectors.TileIngress); ok {
+	if ti, ok := connectors.TileIngressOf(p); ok {
 		offered = ti.Ingresses()
 	}
 	name = normIngress(name)
@@ -368,6 +385,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 // ingressUse is a non direct ingress in use and the addresses that use it.
 type ingressUse struct {
 	ConnectorID, Connector, Ingress string
+	Kind                            string
 	Hosts                           []string
 	ti                              connectors.TileIngress
 	ranges                          []netip.Prefix // filled by ingressRanges
@@ -394,6 +412,7 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 	m := ingressMemo{}
 	orgs := map[string]string{}
 	var out []ingressUse
+	warned := map[string]bool{}
 	for _, d := range ds {
 		z, ok := dnscap.ZoneOf(d.Host, zones)
 		if !ok || strings.HasPrefix(d.Host, "*.") {
@@ -417,12 +436,19 @@ func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error)
 		if err != nil {
 			return nil, err
 		}
+		if pk.kindGone { // one broken connection never blocks a proxy build: this host gets no connector ranges
+			if !warned[pk.conn.ID] {
+				warned[pk.conn.ID] = true
+				slog.Warn("proxy: connection not usable, its hosts get no connector ranges", "connection", pk.conn.ID, "zone", z.Name)
+			}
+			continue
+		}
 		if pk.Name == tileingress.Direct {
 			continue
 		}
 		i := slices.IndexFunc(out, func(u ingressUse) bool { return u.ConnectorID == pk.conn.ID && u.Ingress == pk.Name })
 		if i < 0 {
-			out = append(out, ingressUse{ConnectorID: pk.conn.ID, Connector: pk.conn.Name, Ingress: pk.Name, ti: pk.ti})
+			out = append(out, ingressUse{ConnectorID: pk.conn.ID, Connector: pk.conn.Name, Ingress: pk.Name, Kind: pk.conn.Kind, ti: pk.ti})
 			i = len(out) - 1
 		}
 		out[i].Hosts = append(out[i].Hosts, d.Host)

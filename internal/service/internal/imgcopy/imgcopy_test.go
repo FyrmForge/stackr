@@ -415,3 +415,35 @@ func TestCopyNoReferrersTag(t *testing.T) {
 	_, err = remote.Head(ref(t, dst.host+"/org/lib/app:"+strings.Replace(h.String(), ":", "-", 1)))
 	isErr(t, err, "the image's digest tag must be absent")
 }
+
+type countTr struct{ n *int }
+
+func (c countTr) RoundTrip(r *http.Request) (*http.Response, error) {
+	*c.n++
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+type refuseTr struct{}
+
+func (refuseTr) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("not a public address")
+}
+
+// A transport given with WithSourceTransport carries every request to the
+// source (so a guarded one can refuse an internal address); the destination
+// does not use it, and without it the default transport is used.
+func TestCopySourceTransport(t *testing.T) {
+	src, dst := newRig(t, false, "", ""), newRig(t, true, "", "")
+	pushIndex(t, src, "lib/app:1", "amd64")
+	s, d := src.host+"/lib/app:1", dst.host+"/o/app:1"
+	n := 0
+	_, err := Copy(WithSourceTransport(context.Background(), countTr{&n}), s, d, nil, nil, []string{"amd64"})
+	noErr(t, err)
+	positive(t, n)
+	positive(t, dst.count("PUT /v2/o/app/manifests/"))
+	d2 := dst.host + "/o/other:1"
+	_, err = Copy(WithSourceTransport(context.Background(), refuseTr{}), s, d2, nil, nil, []string{"amd64"})
+	isErr(t, err)
+	errHas(t, err, "not a public address")
+	zero(t, dst.count("PUT /v2/o/other/manifests/"))
+}

@@ -132,3 +132,20 @@ func LogsSinceFrom(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(logsSinceKey{}).(time.Time)
 	return t, ok
 }
+
+type gatewayKey struct{}
+
+// WithFirstGateway asks EnsureNetwork to give the new network the first usable
+// address of its subnet as gateway, instead of leaving the choice to the
+// daemon. It rides in ctx so the Docker interface stays as it is (and the
+// subnet may still be chosen inside EnsureReserved); only connector networks
+// use it.
+func WithFirstGateway(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gatewayKey{}, true)
+}
+
+// FirstGateway says WithFirstGateway was set.
+func FirstGateway(ctx context.Context) bool {
+	v, _ := ctx.Value(gatewayKey{}).(bool)
+	return v
+}

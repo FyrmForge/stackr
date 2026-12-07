@@ -53,6 +53,7 @@ type PlanView struct {
 	UnderError string
 	Preview    string
 	Manage     string
+	Busy       string // said while the manage runs, "" = nothing to say
 	Writes     []PlanWrite
 	Adopt      []PlanAdopt
 	LeftAlone  []PlanWrite
@@ -77,8 +78,8 @@ type PlanAdopt struct {
 	On                         bool
 }
 
-// DomainRow is one domain. State is managed, not_managed, dns_elsewhere
-// or managed_elsewhere (through another connector); the action URLs post domain (and org, confirm). Scope is
+// DomainRow is one domain. State is managed, not_managed, dns_elsewhere,
+// managed_elsewhere (through another connector) or not_available (another owner's); the action URLs post domain (and org, confirm). Scope is
 // the name a managed domain is managed under, "" = all of it.
 type DomainRow struct {
 	Name, State, Scope         string
@@ -213,13 +214,15 @@ func stateWord(s string) (string, string) {
 		return "DNS elsewhere", "warn"
 	case "managed_elsewhere":
 		return "Managed by another connector", ""
+	case "not_available":
+		return "Not available", ""
 	}
 	return "Not managed", ""
 }
 
 // Domains is a connector's domain list; every action answers it again.
 templ Domains(v DomainsView) {
-	<div id={ listID(v.ID) } class="space-y-2">
+	<div id={ listID(v.ID) } class="group/dom space-y-2">
 		if v.InUse != nil {
 			@v.InUse
 		} else if v.Error != "" {
@@ -244,10 +247,11 @@ templ Domains(v DomainsView) {
 				Target:  "#" + listID(v.ID),
 				Vals:    planVals(*v.Plan),
 				Include: "input[name=adopt]:checked",
+				Busy:    v.Plan.Busy,
 				Body:    plan(v, *v.Plan),
 			})
 		}
-		<ul class="space-y-2">
+		<ul class="space-y-2 group-has-[.htmx-request]/dom:pointer-events-none group-has-[.htmx-request]/dom:opacity-40">
 			for _, d := range v.Rows {
 				<li class="border-t border-rw-border pt-2 space-y-2">
 					<div class="flex flex-wrap items-center gap-2">

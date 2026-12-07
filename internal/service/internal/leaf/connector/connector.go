@@ -26,7 +26,7 @@ import (
 
 type Leaf struct {
 	conns store.ConnectorStore
-	kinds []connectors.Kind
+	kinds *connectors.Registry
 
 	mu    sync.Mutex
 	lists map[string]map[string]bool // connector id -> the repos its last list named
@@ -34,7 +34,13 @@ type Leaf struct {
 
 // New is the leaf over conns, opening connections of kinds.
 func New(conns store.ConnectorStore, kinds []connectors.Kind) *Leaf {
-	return &Leaf{conns: conns, kinds: kinds, lists: map[string]map[string]bool{}}
+	return NewWith(conns, connectors.NewRegistry(kinds...))
+}
+
+// NewWith is the leaf over conns, opening connections of the kinds in reg,
+// which may change while it runs.
+func NewWith(conns store.ConnectorStore, reg *connectors.Registry) *Leaf {
+	return &Leaf{conns: conns, kinds: reg, lists: map[string]map[string]bool{}}
 }
 
 // NoConnector is a repo on a host that no connector of the org serves and
@@ -82,18 +88,18 @@ func Connected(c store.Connector) bool { p, _ := pendingOf(c); return p == nil &
 
 // open is c's kind and its connection, decoded from the settings.
 func (l *Leaf) open(c store.Connector) (connectors.Kind, connectors.Conn, error) {
-	i := slices.IndexFunc(l.kinds, func(k connectors.Kind) bool { return k.Name() == c.Kind })
-	if i < 0 {
+	k, ok := l.kinds.Get(c.Kind)
+	if !ok {
 		return nil, nil, errs.ErrNotFound
 	}
-	conn := l.kinds[i].New()
+	conn := k.New()
 	if p, _ := pendingOf(c); p != nil {
 		return nil, nil, NoConnector{Host: c.Host}
 	}
 	if err := json.Unmarshal([]byte(c.Settings), conn); err != nil {
 		return nil, nil, err
 	}
-	return l.kinds[i], conn, nil
+	return k, conn, nil
 }
 
 // git is c's Git source capability.
@@ -102,7 +108,7 @@ func (l *Leaf) git(c store.Connector) (connectors.GitSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, ok := conn.(connectors.GitSource)
+	g, ok := connectors.GitOf(conn)
 	if !ok {
 		return nil, NoConnector{Host: c.Host}
 	}
@@ -137,7 +143,7 @@ func (l *Leaf) Install(c store.Connector, state string) string {
 	if err != nil {
 		return ""
 	}
-	if i, ok := conn.(connectors.Installer); ok {
+	if i, ok := connectors.InstallerOf(conn); ok {
 		return i.Install(state)
 	}
 	return ""

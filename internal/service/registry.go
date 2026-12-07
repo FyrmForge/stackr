@@ -58,6 +58,10 @@ func (o *Orchestrator) RegistryHandler() http.Handler {
 	})
 }
 
+// connectorBodyDeadline is how long a connector API call has to send its body
+// through the mesh listener.
+const connectorBodyDeadline = 15 * time.Second
+
 // registryHostDir is the data dir the upgrade flow keeps the registry's
 // socket under: an installed box only (the installer's spec is there), never
 // dev or a test.
@@ -116,7 +120,8 @@ func (o *Orchestrator) serveRegistryWG(ctx context.Context) {
 }
 
 // meshHandler is the controller's mesh listener: node cert renewal and an
-// ingress worker's ACME DNS-01 calls, nothing else. The registry is not
+// ingress worker's ACME DNS-01 calls and a worker's connector API calls,
+// nothing else. The registry is not
 // served here: nodes get images loaded, never pull.
 func (o *Orchestrator) meshHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +131,12 @@ func (o *Orchestrator) meshHandler() http.Handler {
 		case worker.DNSAppendPath, worker.DNSDeletePath:
 			o.meshDNS(w, r)
 		default:
+			if strings.HasPrefix(r.URL.Path, worker.ConnectorAPIPrefix+"/") {
+				// the server only bounds the header: a slow body must not hold the call
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(connectorBodyDeadline))
+				o.meshConnectorAPI(w, r)
+				return
+			}
 			http.NotFound(w, r)
 		}
 	})

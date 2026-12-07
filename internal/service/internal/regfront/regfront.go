@@ -74,6 +74,12 @@ const (
 // and none may push it: the controller publishes straight to the registry.
 const SystemOrg = "stackr.system"
 
+// ConnectorsOrg holds the images of connectors the server admin installed.
+// Only nodes and admins may pull it (no org, no builder, no user), and nobody
+// may push it: the controller imports straight to the registry. It is not an
+// org slug, so a tile cannot name it as an image either.
+const ConnectorsOrg = "stackr.connectors"
+
 var slug = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
 
 // Repo is the repository of a tile's image.
@@ -197,6 +203,9 @@ func (f Facts) allowed(repo, action string) bool {
 	// writes them through the front, admins included.
 	if systemRepo(repo) {
 		return action == Pull
+	}
+	if owner, _, _ := strings.Cut(repo, "/"); owner == ConnectorsOrg {
+		return action == Pull && (f.Kind == KindNode || f.Kind == KindAdmin)
 	}
 	if f.Kind == KindAdmin {
 		return true

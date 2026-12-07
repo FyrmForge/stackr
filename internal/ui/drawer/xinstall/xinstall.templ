@@ -1,0 +1,367 @@
+// Package xinstall is the drawer of an installed outside connector: Status,
+// Logs and Settings, in the tile drawer's shell. Every text here that a
+// manifest or the connector wrote is drawn through templ's escaping only.
+package xinstall
+
+import (
+	"cmp"
+	"strconv"
+	"time"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+	"github.com/FyrmForge/stackr/internal/ui/connectors"
+)
+
+// Tabs are the drawer's tabs, in strip order.
+var Tabs = []string{"status", "logs", "settings"}
+
+// Root is the drawer's swap target.
+const Root = c.DrawerRoot
+
+// ModalID is where the update dialog opens: the slot the connector panel
+// opens its dialogs in.
+const ModalID = connectors.SlotID
+
+// Problem is an open warning: the connector's own words and when it opened.
+type Problem struct {
+	Message string
+	Since   time.Time
+}
+
+// StatusView is the Status tab. Word is running, starting, stopped or
+// warning; Sentence is the service's plain line about the container.
+type StatusView struct {
+	Word     string
+	Sentence string
+	Node     string
+	Since    time.Time // the container's start; zero = not running
+	Restarts int       // restarts since it started
+	Problems []Problem
+}
+
+// NodeChoice is a node an install may move to; Why is set when it cannot
+// be picked.
+type NodeChoice struct {
+	ID, Name, Why string
+	Current       bool
+}
+
+// Perm is a permission it holds, with the author's reason.
+type Perm struct{ Name, Words, Reason string }
+
+// Host is a host it says it reaches, with the author's reason.
+type Host struct{ Host, Reason string }
+
+// SettingsView is the Settings tab. Base is the drawer's path. Remove is
+// nil while the install still has connections (Connections says how many).
+type SettingsView struct {
+	Base        string
+	Label       string
+	Node        string
+	NodeID      string
+	Nodes       []NodeChoice
+	Memory      string // MB, as text
+	CPU         string // cores, as text
+	LimitsNote  string
+	Version     string
+	Image       string
+	Source      string // what the admin installed from; "" on older installs
+	Digest      string
+	UpdateURL   string
+	Perms       []Perm
+	Hosts       []Host
+	Connections int
+	ListURL     string // the connectors list of its level
+	Remove      *c.ConfirmView
+}
+
+// pen is the pencil that opens an editor.
+templ pen(label string) {
+	<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label={ "Edit " + label }>
+		@c.PenIcon()
+	</span>
+}
+
+// LiveStatus is the Status tab's one region: the page and the stream draw
+// the same markup.
+templ LiveStatus(s StatusView) {
+	<div class="grid grid-cols-2 gap-3">
+		<div class="panel p-4">
+			<div class="label">Status</div>
+			@c.TileBadge(s.Word)
+			<div class="text-xs text-rw-faint mt-1.5">
+				if s.Node != "" {
+					on <span class="font-mono">{ s.Node }</span>
+				} else {
+					{ s.Sentence }
+				}
+			</div>
+		</div>
+		<div class="panel p-4">
+			<div class="label">Running since</div>
+			if s.Since.IsZero() {
+				<span class="text-sm text-rw-faint">{ s.Sentence }</span>
+			} else {
+				<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
+				<div class="text-xs text-rw-faint mt-1.5">
+					if s.Restarts == 0 {
+						Not restarted since it started.
+					} else if s.Restarts == 1 {
+						Restarted once.
+					} else {
+						Restarted { strconv.Itoa(s.Restarts) } times.
+					}
+				</div>
+			}
+		</div>
+	</div>
+	<div>
+		<div class="label">Warnings</div>
+		if len(s.Problems) == 0 {
+			<p class="text-sm text-rw-faint">No warnings.</p>
+		} else {
+			<ul>
+				for _, p := range s.Problems {
+					<li class="flex items-start gap-2 py-1 text-sm">
+						<span class="mt-0.5 shrink-0 text-rw-danger">
+							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+						</span>
+						<span class="flex-1 min-w-0 break-words text-rw-text">
+							{ p.Message }
+							<span class="text-rw-muted">Since @c.Time(p.Since, "02-01 15:04")</span>
+						</span>
+					</li>
+				}
+			</ul>
+		}
+	</div>
+}
+
+// Status is the tab; live says the drawer holds a stream to swap the region.
+templ Status(s StatusView, live bool) {
+	<div class="space-y-5" id="tab-status">
+		if live {
+			<div class="space-y-5" sse-swap="status">
+				@LiveStatus(s)
+			</div>
+		} else {
+			@LiveStatus(s)
+		}
+	</div>
+}
+
+// Logs is the log pane on the install's container.
+templ Logs(pane c.LogPaneView) {
+	<div class="space-y-3" id="tab-logs">
+		@c.LogPane(pane)
+	</div>
+}
+
+// Settings is flat sections with dividers: limits and node, version, what
+// it may do, where it may connect, and last the remove action.
+templ Settings(v SettingsView) {
+	<div id="tab-settings" class="divide-y divide-rw-border">
+		<section class="py-5 first:pt-0 last:pb-0">
+			@limits(v)
+		</section>
+		<section class="py-5 first:pt-0 last:pb-0">
+			@version(v)
+		</section>
+		<section class="py-5 first:pt-0 last:pb-0">
+			@perms(v)
+		</section>
+		<section class="py-5 first:pt-0 last:pb-0">
+			@hosts(v)
+		</section>
+		<section class="py-5 first:pt-0 last:pb-0">
+			@remove(v)
+		</section>
+	</div>
+}
+
+templ row(label string) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">{ label }</span>
+		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
+			{ children... }
+		</div>
+		<span></span>
+	</div>
+}
+
+// cancel closes an open editor by drawing the tab again, as the tile's
+// editors do.
+templ cancel(v SettingsView) {
+	<div class="flex items-center gap-2 pt-2">
+		<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings" } hx-target={ "#" + Root } hx-swap="outerHTML">Cancel</button>
+	</div>
+}
+
+templ limits(v SettingsView) {
+	<div class="label">Limits and node</div>
+	<div class="divide-y divide-rw-border [&>*]:py-2">
+		<form novalidate id="xinstall-node" data-bar hx-post={ v.Base + "/node" } hx-target={ "#" + Root } hx-swap="outerHTML">
+			<details class="group/acc" open?={ c.Kept(ctx, "node", "") != "" }>
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+						<span class="col-span-2 settings-label sm:col-span-1">Node</span>
+						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.Node }</div>
+						<span class="flex items-center justify-end">@pen("Node")</span>
+					</div>
+				</summary>
+				<fieldset data-field class="space-y-2 py-1">
+					<legend class="settings-label">Node</legend>
+					for _, n := range v.Nodes {
+						<label class="flex items-center gap-2 text-sm text-rw-text">
+							<input type="radio" name="node" value={ n.ID } checked?={ n.ID == c.Kept(ctx, "node", v.NodeID) } disabled?={ n.Why != "" && n.ID != v.NodeID } class="accent-rw-accent"/>
+							{ n.Name }
+							if n.Why != "" {
+								<span class="text-xs text-rw-faint">{ n.Why }</span>
+							}
+						</label>
+					}
+					<span class="settings-help">Moving restarts it.</span>
+					@c.FieldError("node", c.KeptErr(ctx, "node", ""))
+					@cancel(v)
+				</fieldset>
+			</details>
+		</form>
+		<form novalidate id="xinstall-limits" data-bar hx-post={ v.Base + "/limits" } hx-target={ "#" + Root } hx-swap="outerHTML" class="divide-y divide-rw-border [&>*]:py-2">
+			<details class="group/acc" open?={ c.Kept(ctx, "memory", v.Memory) != v.Memory }>
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+						<span class="col-span-2 settings-label sm:col-span-1">Memory</span>
+						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.Memory } MB</div>
+						<span class="flex items-center justify-end">@pen("Memory")</span>
+					</div>
+				</summary>
+				<div data-field class="space-y-1 py-1">
+					<label for="xinstall-memory" class="settings-label">Memory in MB</label>
+					<input id="xinstall-memory" name="memory" type="number" min="16" step="1" value={ c.Kept(ctx, "memory", v.Memory) } class="input" { c.Invalid("memory", c.KeptErr(ctx, "memory", ""))... }/>
+					@c.FieldError("memory", c.KeptErr(ctx, "memory", ""))
+					@cancel(v)
+				</div>
+			</details>
+			<details class="group/acc" open?={ c.Kept(ctx, "cpu", v.CPU) != v.CPU }>
+				<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+					<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+						<span class="col-span-2 settings-label sm:col-span-1">CPU</span>
+						<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ v.CPU } cores</div>
+						<span class="flex items-center justify-end">@pen("CPU")</span>
+					</div>
+				</summary>
+				<div data-field class="space-y-1 py-1">
+					<label for="xinstall-cpu" class="settings-label">CPU in cores</label>
+					<input id="xinstall-cpu" name="cpu" type="number" min="0.05" step="any" value={ c.Kept(ctx, "cpu", v.CPU) } class="input" { c.Invalid("cpu", c.KeptErr(ctx, "cpu", ""))... }/>
+					@c.FieldError("cpu", c.KeptErr(ctx, "cpu", ""))
+					@cancel(v)
+				</div>
+			</details>
+		</form>
+	</div>
+	if v.LimitsNote != "" {
+		<p class="mt-1 text-xs text-rw-faint">{ v.LimitsNote }</p>
+	}
+}
+
+// short is a digest cut to its head and tail; the whole stays in the title.
+func short(d string) string {
+	if len(d) <= 20 {
+		return d
+	}
+	return d[:13] + "…" + d[len(d)-4:]
+}
+
+templ version(v SettingsView) {
+	<div class="label">Image</div>
+	<div class="divide-y divide-rw-border [&>*]:py-2">
+		@row("Version") {
+			if v.Version == "" {
+				<span class="text-rw-faint">Unknown</span>
+			} else {
+				{ v.Version }
+			}
+		}
+		@row("Image") {
+			<span class="font-mono text-xs">
+				for _, part := range connectors.Breaks(cmp.Or(v.Source, v.Image)) {
+					<span class="whitespace-nowrap">{ part }</span><wbr/>
+				}
+			</span>
+		}
+		@row("Digest") {
+			<span class="font-mono text-xs" title={ v.Digest }>{ short(v.Digest) }</span>
+		}
+	</div>
+	if v.UpdateURL != "" {
+		<div class="mt-3">
+			<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.UpdateURL } hx-target={ "#" + ModalID } hx-swap="innerHTML">Update</button>
+		</div>
+		<div id={ ModalID }></div>
+	}
+}
+
+templ perms(v SettingsView) {
+	<div class="label">What it may do</div>
+	if len(v.Perms) == 0 {
+		<p class="text-sm text-rw-faint">Nothing.</p>
+	} else {
+		<ul class="divide-y divide-rw-border">
+			for _, p := range v.Perms {
+				<li class="space-y-0.5 py-2">
+					<div class="flex items-start justify-between gap-2 text-sm text-rw-text">
+						<span class="min-w-0">{ p.Words }</span>
+						<span class="flex shrink-0 items-center gap-1">
+							<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+						</span>
+					</div>
+					if p.Reason != "" {
+						<p class="text-xs text-rw-faint">{ p.Reason }</p>
+					}
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ hosts(v SettingsView) {
+	<div class="label">Where it may connect</div>
+	for _, h := range v.Hosts {
+		<div class="space-y-0.5 py-1">
+			<div class="text-sm text-rw-text font-mono [overflow-wrap:anywhere]">{ h.Host }</div>
+			if h.Reason != "" {
+				<p class="text-xs text-rw-faint">{ h.Reason }</p>
+			}
+		</div>
+	}
+	<p class="text-xs text-rw-faint">stackr does not block other hosts yet.</p>
+}
+
+templ remove(v SettingsView) {
+	@c.DangerZone(removeWarning(v), v.Label, "") {
+		if v.Remove != nil {
+			@c.Confirm(*v.Remove)
+		} else if v.ListURL != "" {
+			<a href={ templ.SafeURL(v.ListURL) } class="link text-sm">Go to Connectors</a>
+		}
+	}
+}
+
+func removeWarning(v SettingsView) string {
+	if v.Remove == nil {
+		return "Remove its " + plural(v.Connections) + " first."
+	}
+	return "Removing it stops the container and drops its stored data."
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return "1 connection"
+	}
+	return strconv.Itoa(n) + " connections"
+}
+
+// Gone is the Status region of an install that was removed meanwhile.
+templ Gone() {
+	<p class="banner" role="status">This connector was removed.</p>
+}

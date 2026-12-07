@@ -25,6 +25,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -69,7 +71,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
 		ranges, uses = nil, nil
 	}
-	seen := strings.Join(trustedList(splitList(trusted), ranges), ",")
+	seen := seenRanges(trusted, ranges, uses)
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -134,23 +136,61 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	return cfgs, err
 }
 
-// ingressRanges are the ranges of every connector ingress in use, and the
-// connections whose fetch failed (their usable ranges are still here, never
-// more than Trusted answered).
+// ingressRanges are the ranges of every connector ingress in use that may
+// be trusted server wide, and the connections whose fetch failed (their
+// usable ranges are still here, never more than Trusted answered). The
+// ranges of a kind an org installed are only on its use (the host guard of
+// its hosts): that org's connector must not make X-Forwarded-For believed
+// for other sites or open the firewall. So with an org level install the
+// visitor's real address is not taken from X-Forwarded-For unless the admin
+// adds the proxy's ranges to the trusted proxies setting.
 func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ingressUse, map[string]error, error) {
 	uses, err := o.ingressesInUse(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Each connection is asked at the same moment as the others, its own
+	// ingresses one after another: one stalled connector costs one limit,
+	// never one per ingress, and never holds up another connection.
 	var out []netip.Prefix
 	failed := map[string]error{}
-	for i, u := range uses {
-		ps, err := u.ti.Trusted(ctx, u.Ingress)
-		if err != nil {
-			failed[u.ConnectorID] = err
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for first := 0; first < len(uses); {
+		last := first
+		for last < len(uses) && uses[last].ConnectorID == uses[first].ConnectorID {
+			last++
 		}
-		uses[i].ranges = ps
-		out = append(out, ps...)
+		wg.Add(1)
+		go func(group []ingressUse) {
+			defer wg.Done()
+			// after a connector that did not answer the others are only read
+			// from what is kept: a context that is already over
+			cctx := ctx
+			for i := range group {
+				ps, err := group[i].ti.Trusted(cctx, group[i].Ingress)
+				if err != nil {
+					mu.Lock()
+					if failed[group[i].ConnectorID] == nil {
+						failed[group[i].ConnectorID] = err
+					}
+					mu.Unlock()
+					if adapter.IsRetry(err) && cctx == ctx {
+						var cancel context.CancelFunc
+						cctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+				}
+				group[i].ranges = ps
+			}
+		}(uses[first:last])
+		first = last
+	}
+	wg.Wait()
+	for _, u := range uses {
+		if e, ok := o.kinds.Entry(u.Kind); ok && e.Owner.Scope != connectors.OrgScope {
+			out = append(out, u.ranges...)
+		}
 	}
 	return out, uses, failed, nil
 }
@@ -168,6 +208,12 @@ func hostRanges(uses []ingressUse) map[string][]string {
 }
 
 // trustedList is the trusted proxies setting plus the ranges, without doubles.
+// seenRanges is what the proxy config was built from: the server wide list
+// and each host's own ranges.
+func seenRanges(setting string, ranges []netip.Prefix, uses []ingressUse) string {
+	return fmt.Sprint(strings.Join(trustedList(splitList(setting), ranges), ","), hostRanges(uses))
+}
+
 func trustedList(set []string, ranges []netip.Prefix) []string {
 	out := slices.Clone(set)
 	for _, p := range ranges {
@@ -190,7 +236,11 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 	for _, u := range uses {
 		key := connAlertKey(u.ConnectorID) + ".ranges"
 		if ferr, bad := failed[u.ConnectorID]; bad {
-			o.openProblem(ctx, key, SevWarning, "Connector "+u.Connector+" could not fetch its proxy ranges: "+ferr.Error())
+			msg := "Connector " + u.Connector + " could not fetch its proxy ranges: " + ferr.Error()
+			if c, err := o.store.Connectors.Get(ctx, u.ConnectorID); err == nil && c.OrgID != nil {
+				msg = o.connWho(ctx, c.OrgID, u.Connector) + ": could not fetch its proxy ranges: " + ferr.Error()
+			}
+			o.openProblem(ctx, key, SevWarning, msg)
 		} else {
 			o.clearProblem(ctx, key)
 		}
@@ -203,7 +253,7 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if strings.Join(trustedList(splitList(raw), ranges), ",") != o.trustedSeen.Load() {
+	if seenRanges(raw, ranges, uses) != o.trustedSeen.Load() {
 		if err := o.sync.Sync(ctx); err != nil {
 			slog.Warn("proxy: push after ranges changed", "err", err)
 		}

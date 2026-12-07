@@ -12,10 +12,15 @@ package connectors
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/libdns/libdns"
 )
 
@@ -26,6 +31,20 @@ const (
 	// CapTileIngress: the connection offers ways for visitors to reach a
 	// tile other than straight to the node (a proxy in front).
 	CapTileIngress = "tile_ingress"
+)
+
+// Capabilities a connection or kind may be asked about that are not stored
+// on its row: the optional parts of the contract.
+const (
+	CapReplace  = "replace_dns"
+	CapMail     = "mail_dns"
+	CapFacts    = "domain_facts"
+	CapValues   = "values"
+	CapRedirect = "redirect"
+	CapSettled  = "settled"
+	CapInstall  = "install"
+	CapAlt      = "alt"
+	CapValidate = "validate"
 )
 
 // The panel routes the core owns. A provider reaches a connection on them.
@@ -88,6 +107,76 @@ type Field struct {
 	Prefill string `json:"prefill,omitempty"`
 	// Multiline: a text area (a pasted key).
 	Multiline bool `json:"multiline,omitempty"`
+	// Type is set by a kind whose fields are typed (an outside connector,
+	// from its manifest): FieldText, FieldSecret, FieldMultiline,
+	// FieldNumber, FieldSwitch or FieldChoice. "" is a built in kind's
+	// field: Secret and Multiline say what it is and stackr checks nothing
+	// before Setup. A typed field is also checked as required unless
+	// Optional.
+	Type string `json:"type,omitempty"`
+	// Lowest and Highest bound a number; nil = no bound.
+	Lowest  *float64 `json:"lowest,omitempty"`
+	Highest *float64 `json:"highest,omitempty"`
+	// Choices are the values a choice field may take.
+	Choices []string `json:"choices,omitempty"`
+}
+
+// Field types.
+const (
+	FieldText      = "text"
+	FieldSecret    = "secret"
+	FieldMultiline = "multiline"
+	FieldNumber    = "number"
+	FieldSwitch    = "switch"
+	FieldChoice    = "choice"
+)
+
+// Check is the refusal text for value v of a typed field, "" when it is
+// fine. An untyped field is never refused here. An empty optional value
+// passes; an empty switch is off.
+func (f Field) Check(v string) string {
+	if f.Type == "" {
+		return ""
+	}
+	if v == "" {
+		if f.Optional || f.Type == FieldSwitch {
+			return ""
+		}
+		return "Required."
+	}
+	switch f.Type {
+	case FieldNumber:
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		switch {
+		case err != nil || math.IsNaN(n) || math.IsInf(n, 0):
+			return "Enter a number."
+		case f.Lowest != nil && n < *f.Lowest:
+			return "Must be at least " + strconv.FormatFloat(*f.Lowest, 'f', -1, 64) + "."
+		case f.Highest != nil && n > *f.Highest:
+			return "Must be at most " + strconv.FormatFloat(*f.Highest, 'f', -1, 64) + "."
+		}
+	case FieldSwitch:
+		if v != "true" && v != "false" {
+			return "Must be on or off."
+		}
+	case FieldChoice:
+		if !slices.Contains(f.Choices, v) {
+			return "Pick one of the choices."
+		}
+	}
+	return ""
+}
+
+// CheckFields is every refusal of vals against fs, one errs.Invalid per
+// field (joined), nil when all pass.
+func CheckFields(fs []Field, vals map[string]string) error {
+	var all []error
+	for _, f := range fs {
+		if m := f.Check(vals[f.Name]); m != "" {
+			all = append(all, errs.Invalid{Field: f.Name, Msg: m})
+		}
+	}
+	return errors.Join(all...)
 }
 
 // Prefills a Field may ask for.
@@ -295,17 +384,69 @@ type PullRequest struct {
 	Fork            bool
 }
 
-// Caps is the capabilities k offers: the ones its connection implements.
+// Capable is a connection or kind that says itself which capabilities it
+// offers, whatever its Go type has: Has(cap) is false for one it does not
+// (an installed connector offers only what its manifest declared). Without
+// it, the methods decide.
+type Capable interface {
+	Has(cap string) bool
+}
+
+// Lister is a kind that lists its own stored capabilities (CapDNS, CapGit,
+// CapTileIngress), so Caps need not build a connection to find out.
+type Lister interface {
+	Capabilities() []string
+}
+
+// capOf is v as T when the type has the methods and, for a Capable v, it
+// says it has cap.
+func capOf[T any](v any, cap string) (T, bool) {
+	t, ok := v.(T)
+	if c, isC := v.(Capable); ok && isC && !c.Has(cap) {
+		var zero T
+		return zero, false
+	}
+	return t, ok
+}
+
+// One helper per capability: the way to ask a connection (or, for AlterOf,
+// a kind) whether it offers it. Nothing outside this package asserts the
+// interface itself.
+func DNSOf(v any) (DNS, bool)                 { return capOf[DNS](v, CapDNS) }
+func GitOf(v any) (GitSource, bool)           { return capOf[GitSource](v, CapGit) }
+func TileIngressOf(v any) (TileIngress, bool) { return capOf[TileIngress](v, CapTileIngress) }
+func ReplaceOf(v any) (ReplaceDNS, bool)      { return capOf[ReplaceDNS](v, CapReplace) }
+func MailOf(v any) (MailDNS, bool)            { return capOf[MailDNS](v, CapMail) }
+func FactsOf(v any) (DomainFacts, bool)       { return capOf[DomainFacts](v, CapFacts) }
+func ValuerOf(v any) (Valuer, bool)           { return capOf[Valuer](v, CapValues) }
+func RedirectorOf(v any) (Redirector, bool)   { return capOf[Redirector](v, CapRedirect) }
+func SettledOf(v any) (Settled, bool)         { return capOf[Settled](v, CapSettled) }
+func InstallerOf(v any) (Installer, bool)     { return capOf[Installer](v, CapInstall) }
+func AlterOf(v any) (Alter, bool)             { return capOf[Alter](v, CapAlt) }
+func ValidatorOf(v any) (Validator, bool)     { return capOf[Validator](v, CapValidate) }
+
+// Validator is a connection that can say whether its saved credentials still
+// work, apart from the check its capabilities make. An errs.Invalid answer
+// names the fields at fault.
+type Validator interface {
+	Validate(ctx context.Context) error
+}
+
+// Caps is the capabilities k offers: what it lists itself, else the ones
+// its connection has.
 func Caps(k Kind) []string {
+	if l, ok := k.(Lister); ok {
+		return l.Capabilities()
+	}
 	var out []string
 	c := k.New()
-	if _, ok := c.(DNS); ok {
+	if _, ok := DNSOf(c); ok {
 		out = append(out, CapDNS)
 	}
-	if _, ok := c.(GitSource); ok {
+	if _, ok := GitOf(c); ok {
 		out = append(out, CapGit)
 	}
-	if _, ok := c.(TileIngress); ok {
+	if _, ok := TileIngressOf(c); ok {
 		out = append(out, CapTileIngress)
 	}
 	return out
@@ -315,7 +456,7 @@ func Caps(k Kind) []string {
 func Redirects(k Kind) bool {
 	for _, s := range k.Steps() {
 		if s.Out {
-			_, ok := k.New().(Redirector)
+			_, ok := RedirectorOf(k.New())
 			return ok
 		}
 	}

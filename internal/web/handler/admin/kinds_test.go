@@ -94,3 +94,33 @@ func TestKindSetupAndCallback(t *testing.T) {
 	}
 	noSecret("the settings dialog", body)
 }
+
+// A kind added while stackr runs shows in the picker and takes a connection
+// through the same routes; removed, its routes answer not found.
+func TestKindAddedAndRemovedAtRunTime(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	const base = "/-/admin/connectors"
+	if rec := s.As(t, root, "GET", base+"/new/fake", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("before add = %d", rec.Code)
+	}
+	if err := s.Orch.AddConnectorKind(servicetest.FakeKind{}, service.ConnectorOwner{Scope: "server"}); err != nil {
+		t.Fatal(err)
+	}
+	if body := s.As(t, root, "GET", base+"/new", nil).Body.String(); !strings.Contains(body, base+`/new/fake"`) {
+		t.Fatalf("picker lacks the added kind:\n%s", body)
+	}
+	rec := s.As(t, root, "POST", base+"/new/fake", url.Values{"account": {"acme"}, "token": {"t0k"}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), servicetest.FakeOutURL) {
+		t.Fatalf("add through the panel = %d\n%s", rec.Code, rec.Body)
+	}
+	if !s.Orch.RemoveConnectorKind("fake") {
+		t.Fatal("kind not removed")
+	}
+	if rec := s.As(t, root, "GET", base+"/new/fake", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("after remove = %d", rec.Code)
+	}
+	if body := s.As(t, root, "GET", base+"/new", nil).Body.String(); strings.Contains(body, base+`/new/fake"`) {
+		t.Fatalf("picker still lists the removed kind:\n%s", body)
+	}
+}

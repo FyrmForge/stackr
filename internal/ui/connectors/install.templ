@@ -1,0 +1,466 @@
+package connectors
+
+import (
+	"cmp"
+	"strings"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+)
+
+// The install screens of an outside connector, in the add dialog's body:
+// step 1 the image, step 2 the review (the same one the update dialog
+// shows), step 3 done. Text from a manifest is untrusted: it only goes
+// through templ's escaping.
+
+// ImageView is step 1: the image name and, behind a button, a registry
+// login. The password is never filled back.
+type ImageView struct {
+	Post   string // POST: read the image
+	Back   string // GET the picker; "" = Cancel instead (the update dialog)
+	Image  string
+	Error  string // under the image field
+	User   string
+	Login  bool // the login fields are open
+	Total  int
+	Title  string // the step's name ("Image")
+	Button string // "Read it"
+}
+
+// Perm is a permission asked or granted.
+type Perm struct {
+	Name, Words, Reason string
+	Dangerous           bool
+}
+
+// Host is a host the connector says it reaches.
+type Host struct{ Host, Reason string }
+
+// NodeChoice is a node the install may run on; Why set = cannot be picked.
+type NodeChoice struct {
+	ID, Name, Why string
+	Picked        bool
+}
+
+// ChangeView is what an update changes against the running version.
+type ChangeView struct {
+	From, To     string
+	Added        []Perm
+	Removed      []Perm
+	HostsAdded   []Host
+	HostsRemoved []Host
+	Limits       string // what the new version suggests, as information; "" = none
+}
+
+// ReviewView is the review, and with Update the update's.
+type ReviewView struct {
+	Post, Back string
+	Update     bool
+	Total      int
+	Error      string // a refusal of the last try, over the review
+
+	Label, Hint, Version string
+	Jobs                 []string
+	Perms                []Perm
+	Hosts                []Host
+	SeesLogins           bool
+
+	Image, Digest string // what is posted: the pinned reference and the digest reviewed
+	Source        string // the reference as typed, shown and posted to be kept
+	Nodes         []NodeChoice
+	NodeName      string
+	Memory, CPU   string
+	LimitsNote    string
+	Editable      bool // node, memory and CPU have a pencil (an install; an update keeps its limits)
+
+	LoginUser  string // the install needs the registry login again
+	NeedLogin  bool
+	Change     *ChangeView
+	Button     string // "Install", "Update" or "Approve and update"
+	Busy       string // the line shown while it runs
+	BusyButton string // "Installing"
+}
+
+// InstalledView is the last step.
+type InstalledView struct {
+	Total   int
+	Title   string
+	Message string
+	Next    string // GET: the Add connector picker; "" = none
+}
+
+func shortDigest(d string) string {
+	if len(d) > 18 {
+		return d[:13] + "…" + d[len(d)-4:]
+	}
+	return d
+}
+
+// Breaks is an image reference cut after each "/" and ":", the only places
+// it may wrap.
+func Breaks(ref string) []string {
+	var out []string
+	for ref != "" {
+		i := strings.IndexAny(ref, "/:")
+		if i < 0 {
+			return append(out, ref)
+		}
+		out = append(out, ref[:i+1])
+		ref = ref[i+1:]
+	}
+	return out
+}
+
+templ warnIcon() {
+	<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+}
+
+// warnLine is a sentence with the warning mark.
+templ warnLine() {
+	<div class="flex items-start gap-2 text-sm">
+		<span class="mt-0.5 shrink-0 text-rw-warn">@warnIcon()</span>
+		<span class="flex-1 min-w-0 text-rw-text">{ children... }
+</span>
+	</div>
+}
+
+// busyFoot replaces the buttons while the form posts: the line that says what
+// is going on, then the busy button, on the one row the buttons use, so the
+// footer does not grow.
+templ busyFoot(label, line string) {
+	<div class="modal-foot hidden group-[.htmx-request]:flex" role="status">
+		if line != "" {
+			<p class="min-w-0 text-xs text-rw-muted">{ line }</p>
+		}
+		<span class="btn btn-primary btn-sm shrink-0 opacity-60 cursor-not-allowed" aria-disabled="true"><span class="spin" style="margin-top:0;margin-right:.4rem;border-color:currentColor;border-top-color:transparent"></span>{ label }</span>
+	</div>
+}
+
+// InstallImage is step 1.
+templ InstallImage(v ImageView) {
+	<div id={ BodyID }>
+		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
+			<div class="modal-body">
+				@stepLine(1, v.Total, v.Title)
+				@c.Field(c.FieldView{Name: "image", Label: "Image", Value: v.Image, Help: "The image name with its tag, as you would pull it.", Error: v.Error, Autocomplete: "off", Autofocus: true})
+				<details class="mb-1" open?={ v.Login }>
+					<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none"><span class="text-rw-accentHi">+</span> Add registry login</summary>
+					<div class="space-y-3 mt-3">
+						@c.Field(c.FieldView{Name: "reg_user", Label: "User name", Value: v.User, Autocomplete: "off"})
+						@c.Field(c.FieldView{Name: "reg_pass", Label: "Password", Type: "password", Autocomplete: "off"})
+					</div>
+				</details>
+			</div>
+			<div class="modal-foot group-[.htmx-request]:hidden">
+				if v.Back != "" {
+					@back(v.Back)
+				} else {
+					<button type="button" class="btn btn-ghost btn-sm mr-auto" data-cancel>Cancel</button>
+				}
+				<button type="submit" class="btn btn-primary btn-sm">{ v.Button }</button>
+			</div>
+			@busyFoot("Reading", "")
+		</form>
+	</div>
+}
+
+// InstallReview is step 2: the review in a form that posts the install.
+templ InstallReview(v ReviewView) {
+	<div id={ BodyID }>
+		<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
+			<div class="modal-body">
+				@stepLine(2, v.Total, "Review")
+				<div class="group-[.htmx-request]:pointer-events-none group-[.htmx-request]:opacity-40">
+					@Review(v)
+				</div>
+				if v.Error != "" {
+					<div tabindex="-1" autofocus class="group-[.htmx-request]:hidden">
+						@c.FormError(v.Error)
+					</div>
+				}
+			</div>
+			<div class="modal-foot group-[.htmx-request]:hidden">
+				if v.Back != "" {
+					@back(v.Back)
+				}
+				<button type="button" class={ "btn btn-ghost btn-sm", templ.KV("ml-auto", v.Back == "") } data-cancel>Cancel</button>
+				<button type="submit" class="btn btn-primary btn-sm">{ v.Button }</button>
+			</div>
+			@busyFoot(v.BusyButton, v.Busy)
+		</form>
+	</div>
+}
+
+// InstallDone is the last step.
+templ InstallDone(v InstalledView) {
+	<div id={ BodyID }>
+		<div class="modal-body">
+			@stepLine(3, v.Total, v.Title)
+			<p class="text-sm text-rw-text">{ v.Message }</p>
+		</div>
+		<div class="modal-foot">
+			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Close</button>
+			if v.Next != "" {
+				<button type="button" class="btn btn-primary btn-sm" hx-get={ v.Next } hx-target={ "#" + BodyID } hx-swap="outerHTML">Add connector</button>
+			}
+		</div>
+	</div>
+}
+
+// Review is what a connector is and asks for, in the order of the install
+// screen: who it is, what it does, what it may do, where it may connect,
+// what will run. Its hidden inputs are what the form posts, with the
+// permissions exactly as listed. An update's change block comes first.
+templ Review(v ReviewView) {
+	<input type="hidden" name="image" value={ v.Image }/>
+	<input type="hidden" name="digest" value={ v.Digest }/>
+	<input type="hidden" name="source" value={ v.Source }/>
+	for _, p := range v.Perms {
+		<input type="hidden" name="approved" value={ p.Name }/>
+	}
+	<div class="space-y-4">
+		if v.Change != nil {
+			@change(*v.Change)
+		}
+		<div class="space-y-2">
+			<p class="text-sm font-semibold text-rw-text">Who it is</p>
+			<div class="divide-y divide-rw-border [&>*]:py-2">
+				@fact("Name") {
+					{ v.Label }
+				}
+				if v.Hint != "" {
+					@fact("About") {
+						{ v.Hint }
+					}
+				}
+				@fact("Version") {
+					{ v.Version }
+				}
+			</div>
+		</div>
+		if len(v.Jobs) > 0 {
+			<div class="space-y-2 border-t border-rw-border pt-4">
+				<p class="text-sm font-semibold text-rw-text">What it does</p>
+				for _, j := range v.Jobs {
+					<p class="text-sm text-rw-text">{ j }</p>
+					if j == "Manages DNS records" && !v.SeesLogins {
+						<p class="text-xs text-rw-faint">stackr checks each domain is yours before it manages it.</p>
+					}
+				}
+			</div>
+		}
+		<div class="space-y-2 border-t border-rw-border pt-4">
+			<p class="text-sm font-semibold text-rw-text">What it may do</p>
+			if len(v.Perms) == 0 {
+				<p class="text-sm text-rw-text">It asks for no permissions.</p>
+			} else {
+				<ul class="divide-y divide-rw-border">
+					for _, p := range v.Perms {
+						<li class="space-y-0.5 py-2">
+							@perm(p)
+						</li>
+					}
+				</ul>
+			}
+		</div>
+		<div class="space-y-2 border-t border-rw-border pt-4">
+			<p class="text-sm font-semibold text-rw-text">Where it may connect</p>
+			for _, h := range v.Hosts {
+				<div class="space-y-0.5">
+					<div class="text-sm text-rw-text font-mono break-all">{ h.Host }</div>
+					if h.Reason != "" {
+						<p class="text-xs text-rw-faint">{ h.Reason }</p>
+					}
+				</div>
+			}
+			if len(v.Hosts) == 0 {
+				<p class="text-sm text-rw-text">It names no hosts.</p>
+			}
+			<p class="text-xs text-rw-faint">stackr does not block other hosts yet.</p>
+		</div>
+		if v.SeesLogins {
+			<div class="border-t border-rw-border pt-4">
+				@warnLine() {
+					It will see the provider logins of every org it is shared with.
+				}
+			</div>
+		}
+		<div class="space-y-2 border-t border-rw-border pt-4">
+			<p class="text-sm font-semibold text-rw-text">What will run</p>
+			<settings-read class="block">
+				<div class="divide-y divide-rw-border [&>*]:py-2">
+					@fact("Image") {
+						<span class="font-mono text-xs">
+							for _, part := range Breaks(cmp.Or(v.Source, v.Image)) {
+								<span class="whitespace-nowrap">{ part }</span><wbr/>
+							}
+						</span>
+					}
+					@fact("Digest") {
+						<span class="font-mono text-xs" title={ v.Digest }>{ shortDigest(v.Digest) }</span>
+					}
+					if v.Editable && len(v.Nodes) > 0 {
+						@nodeRow(v)
+					} else {
+						@fact("Node") {
+							{ v.NodeName }
+						}
+					}
+					if v.Editable {
+						@numberRow("Memory", "memory", v.Memory, " MB", "16", "1")
+						@numberRow("CPU", "cpu", v.CPU, "", "0.05", "any")
+					} else {
+						@fact("Memory") {
+							{ v.Memory } MB
+						}
+						@fact("CPU") {
+							{ v.CPU }
+						}
+					}
+				</div>
+			</settings-read>
+			if v.LimitsNote != "" {
+				<p class="text-xs text-rw-faint">{ v.LimitsNote }</p>
+			}
+		</div>
+		if v.NeedLogin {
+			<div class="space-y-3 border-t border-rw-border pt-4">
+				<p class="text-sm text-rw-text">Enter the registry password again to install.</p>
+				@c.Field(c.FieldView{Name: "reg_user", Label: "User name", Value: v.LoginUser, Autocomplete: "off"})
+				@c.Field(c.FieldView{Name: "reg_pass", Label: "Password", Type: "password", Autocomplete: "off"})
+			</div>
+		}
+	</div>
+}
+
+// perm is a permission: its words, its name as a chip, the reason under.
+templ perm(p Perm) {
+	<div class="flex items-start justify-between gap-2 text-sm text-rw-text">
+		<span class="min-w-0">{ p.Words }</span>
+		<span class="flex shrink-0 items-center gap-1">
+			<span class="chip bg-rw-inset text-rw-muted"><span class="font-mono">{ p.Name }</span></span>
+			if p.Dangerous {
+				@c.Chip("Dangerous", "warn")
+			}
+		</span>
+	</div>
+	if p.Reason != "" {
+		<p class="text-xs text-rw-faint">{ p.Reason }</p>
+	}
+}
+
+// fact is a label and its value, in the settings grid, with no pencil.
+templ fact(label string) {
+	<div>
+		<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+			<span class="col-span-2 settings-label sm:col-span-1">{ label }</span>
+			<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ children... }
+</div>
+			<span></span>
+		</div>
+	</div>
+}
+
+// readHead is the read side of a row with a pencil.
+templ readHead(label, value string) {
+	<div data-read>
+		<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+			<span class="col-span-2 settings-label sm:col-span-1">{ label }</span>
+			<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]"><span data-val>{ value }</span></div>
+			<span class="flex items-center justify-end">
+				<span data-undo hidden><button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Undo" aria-label={ "Undo " + label }>@c.UndoIcon()</button></span>
+				<button type="button" data-edit class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label={ "Edit " + label }>@c.PenIcon()</button>
+			</span>
+		</div>
+	</div>
+}
+
+// nodeRow is the node as text with a pencil; the pencil opens the radio
+// list, a node that cannot be picked disabled with its reason.
+templ nodeRow(v ReviewView) {
+	<div data-row data-label="Node" data-field>
+		@readHead("Node", v.NodeName)
+		<div data-editor hidden>
+			<fieldset class="space-y-2 text-sm">
+				<legend class="settings-label p-0">Node</legend>
+				for _, n := range v.Nodes {
+					<label class="flex items-center gap-2"><input type="radio" name="node" value={ n.ID } data-label={ n.Name } checked?={ n.Picked } disabled?={ n.Why != "" } class="accent-rw-accent"/> { n.Name }</label>
+					if n.Why != "" {
+						<p class="settings-help pl-6">{ n.Why }</p>
+					}
+				}
+			</fieldset>
+			<div class="flex items-center gap-2 pt-2">
+				<button type="button" data-cancel class="btn btn-ghost btn-sm">Cancel</button>
+			</div>
+		</div>
+	</div>
+}
+
+// numberRow is a number as text with a pencil; the pencil opens the input.
+templ numberRow(label, name, value, unit, min, step string) {
+	<div data-row data-label={ label } data-field>
+		@readHead(label, value+unit)
+		<div data-editor hidden>
+			<label for={ "review-" + name } class="settings-label">{ label }</label>
+			<input id={ "review-" + name } name={ name } type="number" min={ min } step={ step } value={ value } data-stored={ value } data-unit={ unit } class="input"/>
+			<div class="flex items-center gap-2 pt-2">
+				<button type="button" data-cancel class="btn btn-ghost btn-sm">Cancel</button>
+			</div>
+		</div>
+	</div>
+}
+
+// change is what an update changes, over the review.
+templ change(v ChangeView) {
+	<div class="space-y-3">
+		<p class="text-sm font-semibold text-rw-text">Update to { v.To }</p>
+		<div class="divide-y divide-rw-border [&>*]:py-2">
+			@fact("Version") {
+				if v.From == v.To {
+					Same version { v.To }, new image.
+				} else {
+					{ v.From } to { v.To }
+				}
+			}
+		</div>
+		if len(v.Added) > 0 {
+			@warnLine() {
+				It asks for more. The current version keeps running until you approve.
+			}
+			for _, p := range v.Added {
+				<div class="space-y-0.5">
+					@perm(p)
+				</div>
+			}
+		}
+		if len(v.Removed) > 0 {
+			<p class="text-sm text-rw-text">No longer asked:</p>
+			for _, p := range v.Removed {
+				<div class="space-y-0.5">
+					@perm(p)
+				</div>
+			}
+		}
+		if len(v.HostsAdded) > 0 {
+			<p class="text-sm text-rw-text">New hosts:</p>
+			for _, h := range v.HostsAdded {
+				<div class="space-y-0.5">
+					<div class="text-sm text-rw-text font-mono break-all">{ h.Host }</div>
+					if h.Reason != "" {
+						<p class="text-xs text-rw-faint">{ h.Reason }</p>
+					}
+				</div>
+			}
+		}
+		if len(v.HostsRemoved) > 0 {
+			<p class="text-sm text-rw-text">Hosts dropped:</p>
+			for _, h := range v.HostsRemoved {
+				<div class="text-sm text-rw-text font-mono break-all">{ h.Host }</div>
+			}
+		}
+		if v.Limits != "" {
+			<p class="text-xs text-rw-faint">{ v.Limits }</p>
+		}
+	</div>
+	<div class="border-t border-rw-border"></div>
+}
