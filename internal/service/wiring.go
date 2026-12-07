@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/worker"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -38,6 +38,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	"github.com/FyrmForge/stackr/internal/service/internal/regfront"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // Glue the flows take as funcs: the proxy config's install facts, the
@@ -61,6 +62,14 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		}
 		*dst = v
 	}
+	ranges, uses, _, err := o.ingressRanges(ctx)
+	if err != nil {
+		// Going on with the admin setting only is the closed direction: a
+		// site locked to a connector ingress refuses visitors, nothing opens.
+		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
+		ranges, uses = nil, nil
+	}
+	seen := strings.Join(trustedList(splitList(trusted), ranges), ",")
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -71,7 +80,9 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		IPv4Only:       !o.ipv6On(ctx),
 		PanelHost:      get("panel_domain"),
 		PanelUpstream:  o.cfg.PanelUpstream,
-		TrustedProxies: splitList(trusted),
+		TrustedProxies: trustedList(splitList(trusted), ranges),
+		AdminProxies:   splitList(trusted),
+		HostRanges:     hostRanges(uses),
 		SitesThrough:   through,
 		Custom:         custom,
 	}
@@ -108,7 +119,95 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	for i, r := range routes {
 		ext[i] = domain.NodeRoute{Route: r}
 	}
-	return o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if o.buildErr != nil {
+		if err := o.buildErr(); err != nil {
+			return nil, err
+		}
+	}
+	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if err == nil {
+		// Only a finished build counts as seen: the daily watch pushes again
+		// when a failed one left the proxy on the old list (the Syncer does
+		// not retry a failed build, only a failed push).
+		o.trustedSeen.Store(seen)
+	}
+	return cfgs, err
+}
+
+// ingressRanges are the ranges of every connector ingress in use, and the
+// connections whose fetch failed (their usable ranges are still here, never
+// more than Trusted answered).
+func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ingressUse, map[string]error, error) {
+	uses, err := o.ingressesInUse(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var out []netip.Prefix
+	failed := map[string]error{}
+	for i, u := range uses {
+		ps, err := u.ti.Trusted(ctx, u.Ingress)
+		if err != nil {
+			failed[u.ConnectorID] = err
+		}
+		uses[i].ranges = ps
+		out = append(out, ps...)
+	}
+	return out, uses, failed, nil
+}
+
+// hostRanges are the ranges of each host's picked connector ingress, for that
+// host's through guard only. Never nil: that is what turns the split on.
+func hostRanges(uses []ingressUse) map[string][]string {
+	out := map[string][]string{}
+	for _, u := range uses {
+		for _, h := range u.Hosts {
+			out[h] = trustedList(out[h], u.ranges)
+		}
+	}
+	return out
+}
+
+// trustedList is the trusted proxies setting plus the ranges, without doubles.
+func trustedList(set []string, ranges []netip.Prefix) []string {
+	out := slices.Clone(set)
+	for _, p := range ranges {
+		if s := p.Masked().String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// trustedWatch runs daily: it asks the ingresses in use for their ranges
+// again, warns on the connection whose fetch failed, and pushes the proxy
+// config when the list is not the one last built.
+func (o *Orchestrator) trustedWatch(ctx context.Context) {
+	ranges, uses, failed, err := o.ingressRanges(ctx)
+	if err != nil {
+		slog.Warn("proxy: ingress ranges not read", "err", err)
+		return
+	}
+	for _, u := range uses {
+		key := connAlertKey(u.ConnectorID) + ".ranges"
+		if ferr, bad := failed[u.ConnectorID]; bad {
+			o.openProblem(ctx, key, SevWarning, "Connector "+u.Connector+" could not fetch its proxy ranges: "+ferr.Error())
+		} else {
+			o.clearProblem(ctx, key)
+		}
+	}
+	o.sweep(ctx, "conn.", func(rest string) bool {
+		id, ok := strings.CutSuffix(rest, ".ranges")
+		return !ok || slices.ContainsFunc(uses, func(u ingressUse) bool { return u.ConnectorID == id })
+	})
+	raw, err := o.settings.Get(ctx, "trusted_proxies")
+	if err != nil {
+		return
+	}
+	if strings.Join(trustedList(splitList(raw), ranges), ",") != o.trustedSeen.Load() {
+		if err := o.sync.Sync(ctx); err != nil {
+			slog.Warn("proxy: push after ranges changed", "err", err)
+		}
+	}
 }
 
 // placement answers deploy.Placement: the tile's env node and, unless the

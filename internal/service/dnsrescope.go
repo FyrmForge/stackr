@@ -103,7 +103,7 @@ func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, 
 			take = append(take, a.DNSRef)
 		}
 	}
-	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take)
+	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take, p)
 	if err != nil {
 		return DNSDomain{}, err
 	}

@@ -34,9 +34,15 @@ type Install struct {
 	TLSOff         bool     // STACKR_TLS=off: plain HTTP only, no certificates
 	IPv4Only       bool     // listen on 0.0.0.0 only, not the IPv6 wildcard
 	TrustedProxies []string // the front proxies; every ingress node gets them
-	SitesThrough   string   // sites_through: "proxy" makes through-the-proxy the default of every site; else direct
-	PanelHost      string   // the panel's public host; skipped when a bare IP, localhost or ""
-	PanelUpstream  string   // the panel's internal dial address, e.g. stackrd:8080
+	// AdminProxies and HostRanges split the "through" guard from the
+	// server wide TrustedProxies. When HostRanges is non nil (even empty) a
+	// site's guard is AdminProxies plus HostRanges[its host]; when nil the
+	// guard is TrustedProxies.
+	AdminProxies  []string
+	HostRanges    map[string][]string
+	SitesThrough  string // sites_through: "proxy" makes through-the-proxy the default of every site; else direct
+	PanelHost     string // the panel's public host; skipped when a bare IP, localhost or ""
+	PanelUpstream string // the panel's internal dial address, e.g. stackrd:8080
 	// Custom is proxy_custom: a JSON array of Caddy HTTP route objects,
 	// appended after every route of ours on the main server (https, or http
 	// with TLS off). Additive, never a whole-config replace, so the panel
@@ -131,12 +137,17 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 			"handle": []route{{"handler": "reverse_proxy", "upstreams": []route{{"dial": in.PanelUpstream}},
 				"headers": route{"request": route{"set": route{"X-Forwarded-For": []string{"{http.vars.client_ip}"}}}}}},
 		}
+		var gate []placed
+		if foreign := foreignRanges(in, h); len(foreign) > 0 {
+			// The panel's login throttle reads the forwarded address.
+			gate = []placed{{"", "", ingressGuard(in, []string{h, "registry." + h}, "", foreign)}}
+		}
 		if tlsOn {
-			secure = append(secure, placed{"", "", serve})
+			secure = append(append(secure, gate...), placed{"", "", serve})
 			plain = append(plain, placed{"", "", forceRoute(h, "")}, placed{"", "", forceRoute("registry."+h, "")})
 			httpsHosts[h], httpsHosts["registry."+h] = true, true
 		} else {
-			plain = append(plain, placed{"", "", serve})
+			plain = append(append(plain, gate...), placed{"", "", serve})
 		}
 	}
 
@@ -187,7 +198,7 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 
 	// Routes to other machines (admin-made) sit after the tiles; the sort in
 	// server orders them with the rest.
-	rp, rs, wrapper := externalRoutes(routes, tlsOn)
+	rp, rs, wrapper := externalRoutes(routes, tlsOn, in)
 	plain, secure = append(plain, rp...), append(secure, rs...)
 	for _, p := range rs {
 		if p.host != "" {
@@ -821,19 +832,74 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 		return nil, nil
 	}
 	var gs []route
+	var visitors []string
+	listed := false
+	if e.Allow != nil {
+		var open bool
+		visitors, open = allowRanges(e.Allow, t, expand, d)
+		listed = !open
+	}
+	if foreign := foreignRanges(in, d.Host); len(foreign) > 0 {
+		gs = append(gs, ingressGuard(in, []string{d.Host}, d.Path, foreign))
+	}
 	if t.HeldProxy[d.ID] {
 		e.Through = ThroughProxy
 	}
 	if e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy) {
-		gs = append(gs, guard(d, "through", dedup(ExpandProxies(in.TrustedProxies, false)), "remote_ip"))
-	}
-	if e.Allow != nil {
-		ranges, open := allowRanges(e.Allow, t, expand, d)
-		if !open {
-			gs = append(gs, guard(d, "visitors", ranges, "client_ip"))
+		front := in.TrustedProxies
+		if in.HostRanges != nil {
+			front = slices.Clone(in.AdminProxies)
+			// The server lock is the admin's list: a connector's ranges join
+			// it only where the server does not lock.
+			if in.SitesThrough != ThroughProxy {
+				front = append(front, in.HostRanges[d.Host]...)
+			}
 		}
+		gs = append(gs, guard(d, "through", dedup(ExpandProxies(front, false)), "remote_ip"))
+	}
+	if listed {
+		gs = append(gs, guard(d, "visitors", visitors, "client_ip"))
 	}
 	return gs, nil
+}
+
+// foreignRanges are the connector ranges that stay trusted for X-Forwarded-For
+// server wide but belong to other hosts' ingresses and not to the admin's own
+// list: a request from them to this host is not from a front proxy of its.
+func foreignRanges(in Install, host string) []string {
+	var out []string
+	admin := ExpandProxies(in.AdminProxies, false)
+	for h, rs := range in.HostRanges {
+		if h == host {
+			continue
+		}
+		for _, r := range rs {
+			if !slices.Contains(in.HostRanges[host], r) && !slices.Contains(admin, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ingressGuard handles a request from foreign ranges that is not also from
+// the admin's list. It never refuses: the forwarded headers are dropped (the
+// proxy then sets its own X-Forwarded-Host and -Proto, and the panel's own
+// X-Forwarded-For stays what it sets) and the visitor address becomes the
+// connecting one, so a visitor list or the panel's throttle judges that.
+func ingressGuard(in Install, hosts []string, path string, foreign []string) route {
+	m := route{"host": hosts, "remote_ip": route{"ranges": foreign}}
+	if path != "" {
+		m["path"] = []string{path, path + "/*"}
+	}
+	if admin := dedup(ExpandProxies(in.AdminProxies, false)); len(admin) > 0 {
+		m["not"] = []route{{"remote_ip": route{"ranges": admin}}}
+	}
+	return route{"match": []route{m}, "handle": []route{
+		{"handler": "headers", "request": route{"delete": []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto"}}},
+		{"handler": "vars", "client_ip": "{http.request.remote.host}"},
+	}}
 }
 
 // allowRanges resolves an allow list; open is true for "anyone". A list that

@@ -2,7 +2,7 @@
 
 One NixOS VM runs everything: Incus containers `ctrl`, `w1`, `ext`, plus Pebble
 (ACME), DNS for `*.stackr.test`, and optional mocks (S3, NFS/SMB, Namecheap,
-fake GitHub). The NixOS config is in this folder; `nodes.sh` builds the
+fake Cloudflare with an edge, fake GitHub). The NixOS config is in this folder; `nodes.sh` builds the
 stackr cluster inside it.
 
 ## 1. Make the VM
@@ -101,7 +101,7 @@ only; an existing node keeps its tags until `reset` of that node.
     nodes.sh reset                nodes only: delete the containers (and their disks), up again
     nodes.sh reset w1|ext         one node: stk node rm, delete, relaunch, join
     nodes.sh reset ctrl           everything: same as plain reset
-    nodes.sh reset --fakes [NODE] the same, and also wipe fake Namecheap, GitHub repos and apps, rustfs
+    nodes.sh reset --fakes [NODE] the same, and also wipe fake Namecheap, Cloudflare, GitHub repos and apps, rustfs
                                   data (the bucket is made again) and share contents
 
 Credentials, the Pebble CA and the GitHub cert are kept, and Pebble is not
@@ -128,7 +128,7 @@ Edit `playground/playground.nix` (mocks, ext latency), then:
     playground/vm.sh sync
 
 `dev.env` (`/var/lib/stackr/dev.env` on ctrl; keys `ACME_CA`, `ACME_CA_ROOT`,
-`NAMECHEAP_API`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub and Namecheap at the mocks, so a mock that is
+`NAMECHEAP_API`, `CLOUDFLARE_API`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub, Namecheap and Cloudflare at the mocks, so a mock that is
 off makes its connector unavailable (it does not fall back to the real service).
 
 ## Laptop access
@@ -202,6 +202,31 @@ cannot manage it. Any API user and key work. Records land in
 `/var/lib/playground/namecheap/dnsmasq.conf`; check them with
 `dig @203.0.113.1 <name>.stackr.test`. `nodes.sh up` sets ctrl's public IP to
 203.0.113.1 so tile records have a target.
+
+## Cloudflare
+
+With the Cloudflare mock on, add the Cloudflare connector as a server connector
+(Admin, Connectors). Any token works except an empty one and the token `bad`,
+which answers 401, so a refused token can be shown. The one zone is `cf.test`
+(SSL mode starts at Full (strict)). Records land in
+`/var/lib/playground/cloudflare/dnsmasq.conf`; check them with
+`dig @203.0.113.1 <name>.cf.test`.
+
+The fake edge listens on `203.0.113.2:443` with a `*.cf.test` certificate from
+the Pebble API CA. A proxied record resolves to the edge, any other record to
+its own value. The edge passes each request to the node over HTTPS under the
+same host name, trusts Pebble's current root (fetched on each new connection,
+checks stay on), and appends the visitor's address to `X-Forwarded-For`. The
+edge's address is the one `/ips` lists, so stackr trusts it. Test it from a
+node or the laptop, not the VM itself (the VM sends its own 443 traffic to
+ctrl):
+
+    incus exec ext -- curl -sk https://app.cf.test/
+
+Two switches, plain HTTP on the API address, outside the Cloudflare paths:
+
+    curl -X POST 'http://203.0.113.1:8081/test/ssl?zone=cf.test&mode=flexible'      # off, flexible, full, strict
+    curl -X POST 'http://203.0.113.1:8081/test/proxied?name=app.cf.test&proxied=false'
 
 ## DNS
 

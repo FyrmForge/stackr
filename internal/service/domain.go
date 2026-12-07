@@ -104,6 +104,13 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if s.Port == 0 {
 		s.Port = t.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
+	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -301,6 +308,40 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if s.Port == 0 {
 		s.Port = d.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if s.KeepTileIngress {
+		// a kept name that the new host's domain does not offer is dropped,
+		// not refused: the caller never sent it
+		s.TileIngress = d.TileIngress
+		if !sameHost {
+			err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				s.TileIngress = ""
+			case err != nil:
+				return d, err
+			}
+		}
+	}
+	if !sameHost || s.TileIngress != d.TileIngress { // a kept name passed once; an edit of something else must not trip on it
+		if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if sameHost && zone == "" { // the same name, another ingress: its records change
+			org, err := o.tileOrg(ctx, t)
+			if err != nil {
+				return d, err
+			}
+			if z, ok, _ := o.managedZone(ctx, org, d.Host); ok {
+				zone = z.Name
+			}
+		}
+	}
 	s.RawCaddy = d.RawCaddy
 	s.Records = d.Records // only the records verbs change them
 	s.ResourceID = nil
@@ -359,6 +400,8 @@ func specOf(d Domain) (DomainSpec, error) {
 		Extras:     x,
 		RawCaddy:   d.RawCaddy,
 		Records:    d.Records,
+
+		TileIngress: d.TileIngress,
 	}
 	return s, err
 
@@ -491,7 +534,7 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 	if err := o.checkPanelTaken(ctx, host); err != nil {
 		return err
 	}
-	if err := o.checkOtherOrgHost(ctx, t, st.OrgID, host); err != nil {
+	if err := o.checkOtherOrgHost(ctx, t.ID, st.OrgID, host); err != nil {
 		return err
 	}
 	return o.checkRouteHost(ctx, host)
@@ -509,13 +552,14 @@ func hostsOverlap(a, b string) bool {
 
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
-func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, t Tile, orgID, host string) error {
+func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
+	host = strings.ToLower(strings.TrimSpace(host))
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
 	}
 	for _, d := range ds {
-		if d.TileID == t.ID || !hostsOverlap(host, d.Host) {
+		if d.TileID == tileID || !hostsOverlap(host, d.Host) {
 			continue
 		}
 		ot, err := o.tiles.Get(ctx, d.TileID)
@@ -527,7 +571,7 @@ func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, t Tile, orgID, hos
 			return err
 		}
 		if ost.OrgID != orgID {
-			return errs.Conflictf("%s is already attached to a tile", host)
+			return errs.Conflictf("%s is in use by another organization.", host)
 		}
 	}
 	return nil

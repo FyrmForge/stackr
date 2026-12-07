@@ -227,8 +227,9 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return onNode(id)
 		}
 		return "/-/admin/keys", "Open keys", true
-	case "conn": // conn.<connector id>
-		c, err := o.store.Connectors.Get(ctx, rest)
+	case "conn": // conn.<connector id>, conn.<connector id>.<zone>, conn.<connector id>.ranges
+		id, _, _ := strings.Cut(rest, ".")
+		c, err := o.store.Connectors.Get(ctx, id)
 		if err != nil {
 			return "", "", false
 		}

@@ -1506,6 +1506,52 @@
         ],
         "type": "object"
       },
+      "DNSDomainOut": {
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "type": "array"
+          },
+          "ingresses": {
+            "items": {
+              "$ref": "#/components/schemas/IngressOut"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "share_all": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ingresses",
+          "name",
+          "state",
+          "share_all",
+          "org_ids",
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "DNSHost": {
         "properties": {
           "connector": {
@@ -1513,6 +1559,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "here": {
+            "type": "boolean"
           },
           "host": {
             "type": "string"
@@ -1546,6 +1595,9 @@
               "$ref": "#/components/schemas/DNSRecord"
             },
             "type": "array"
+          },
+          "via": {
+            "type": "string"
           },
           "want": {
             "items": {
@@ -2041,6 +2093,12 @@
       },
       "Domain": {
         "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "type": "array"
+          },
           "name": {
             "type": "string"
           },
@@ -2058,13 +2116,17 @@
           },
           "state": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
           "name",
           "state",
           "share_all",
-          "org_ids"
+          "org_ids",
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -2116,6 +2178,16 @@
           },
           "sub": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2638,75 +2710,25 @@
       },
       "Fact": {
         "properties": {
-          "device": {
+          "label": {
             "type": "string"
           },
-          "device_bytes": {
-            "type": "integer"
-          },
-          "device_gone": {
-            "type": "boolean"
-          },
-          "empty": {
-            "type": "boolean"
-          },
-          "free": {
-            "type": "integer"
-          },
-          "fs_type": {
+          "link_label": {
             "type": "string"
           },
-          "fs_uuid": {
+          "link_url": {
             "type": "string"
           },
-          "io_err": {
-            "type": "boolean"
-          },
-          "mounted": {
-            "type": "boolean"
-          },
-          "network": {
-            "type": "boolean"
-          },
-          "path": {
+          "value": {
             "type": "string"
           },
-          "read_at": {
-            "format": "date-time",
+          "warning": {
             "type": "string"
-          },
-          "read_only": {
-            "type": "boolean"
-          },
-          "root_fs": {
-            "type": "boolean"
-          },
-          "stamp_id": {
-            "type": "string"
-          },
-          "stamp_install": {
-            "type": "string"
-          },
-          "stamp_owner": {
-            "type": "string"
-          },
-          "total": {
-            "type": "integer"
           }
         },
         "required": [
-          "path",
-          "stamp_id",
-          "stamp_owner",
-          "stamp_install",
-          "fs_type",
-          "mounted",
-          "root_fs",
-          "network",
-          "empty",
-          "free",
-          "total",
-          "read_at"
+          "label",
+          "value"
         ],
         "type": "object"
       },
@@ -2738,7 +2760,7 @@
           },
           "disks": {
             "items": {
-              "$ref": "#/components/schemas/Fact"
+              "$ref": "#/components/schemas/HostdiskFact"
             },
             "type": "array"
           },
@@ -3104,6 +3126,80 @@
         ],
         "type": "object"
       },
+      "HostdiskFact": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "device_bytes": {
+            "type": "integer"
+          },
+          "device_gone": {
+            "type": "boolean"
+          },
+          "empty": {
+            "type": "boolean"
+          },
+          "free": {
+            "type": "integer"
+          },
+          "fs_type": {
+            "type": "string"
+          },
+          "fs_uuid": {
+            "type": "string"
+          },
+          "io_err": {
+            "type": "boolean"
+          },
+          "mounted": {
+            "type": "boolean"
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "root_fs": {
+            "type": "boolean"
+          },
+          "stamp_id": {
+            "type": "string"
+          },
+          "stamp_install": {
+            "type": "string"
+          },
+          "stamp_owner": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "stamp_id",
+          "stamp_owner",
+          "stamp_install",
+          "fs_type",
+          "mounted",
+          "root_fs",
+          "network",
+          "empty",
+          "free",
+          "total",
+          "read_at"
+        ],
+        "type": "object"
+      },
       "Iface": {
         "properties": {
           "name": {
@@ -3230,30 +3326,20 @@
       },
       "IngressOut": {
         "properties": {
-          "dns": {
-            "$ref": "#/components/schemas/DNSMove"
-          },
-          "from": {
+          "hint": {
             "type": "string"
           },
-          "moved": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "placement": {
+          "label": {
             "type": "string"
           },
-          "scope": {
+          "name": {
             "type": "string"
           }
         },
         "required": [
-          "scope",
-          "placement",
-          "from",
-          "dns"
+          "name",
+          "label",
+          "hint"
         ],
         "type": "object"
       },
@@ -8394,6 +8480,35 @@
         ],
         "type": "object"
       },
+      "ServiceIngressOut": {
+        "properties": {
+          "dns": {
+            "$ref": "#/components/schemas/DNSMove"
+          },
+          "from": {
+            "type": "string"
+          },
+          "moved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "placement",
+          "from",
+          "dns"
+        ],
+        "type": "object"
+      },
       "SetPassIn": {
         "properties": {
           "password": {
@@ -9191,6 +9306,9 @@
           },
           "tile_id": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
@@ -9207,7 +9325,8 @@
           "proxy_json",
           "raw_caddy",
           "created_at",
-          "records"
+          "records",
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -9948,6 +10067,17 @@
         "required": [
           "name",
           "kind"
+        ],
+        "type": "object"
+      },
+      "TileIngressIn": {
+        "properties": {
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -12489,7 +12619,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Domain"
+                    "$ref": "#/components/schemas/DNSDomainOut"
                   },
                   "type": "array"
                 }
@@ -12585,7 +12715,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Domain"
+                  "$ref": "#/components/schemas/DNSDomainOut"
                 }
               }
             },
@@ -12954,6 +13084,62 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/dns-connectors/{connector}/domains/{zone}/tile-ingress": {
+      "put": {
+        "operationId": "admin.dns-tile-ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "zone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -18434,7 +18620,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Domain"
+                    "$ref": "#/components/schemas/DNSDomainOut"
                   },
                   "type": "array"
                 }
@@ -18546,7 +18732,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Domain"
+                  "$ref": "#/components/schemas/DNSDomainOut"
                 }
               }
             },
@@ -18986,6 +19172,70 @@
         "x-verb": "dns.manage"
       }
     },
+    "/api/v1/orgs/{org}/dns-connectors/{connector}/domains/{zone}/tile-ingress": {
+      "put": {
+        "operationId": "dns.tile-ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "zone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "dns.manage"
+      }
+    },
     "/api/v1/orgs/{org}/domain-resources": {
       "get": {
         "operationId": "domain-resource.list",
@@ -19307,7 +19557,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -19353,7 +19603,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -22166,7 +22416,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -22228,7 +22478,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -26052,7 +26302,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -26122,7 +26372,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -29693,7 +29943,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -29747,7 +29997,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },

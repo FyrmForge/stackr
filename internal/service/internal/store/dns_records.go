@@ -37,6 +37,29 @@ type DNSRecord struct {
 	// HandedBackAt is when a narrowing gave the record back to the user:
 	// List never returns such a row, ListHandedBack does.
 	HandedBackAt *time.Time `db:"handed_back_at" json:"handed_back_at"`
+	// Options are the provider options stackr set on the record, such as
+	// proxied=true.
+	Options RecordOptions `db:"options" json:"options"`
+}
+
+// RecordOptions is a JSON object column; none is stored as ” and reads
+// back as nil.
+type RecordOptions map[string]string
+
+func (m RecordOptions) Value() (driver.Value, error) {
+	if len(m) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(map[string]string(m))
+	return string(b), err
+}
+
+func (m *RecordOptions) Scan(src any) error {
+	if s, ok := src.(string); src == nil || ok && s == "" {
+		*m = nil
+		return nil
+	}
+	return scanJSON("RecordOptions", src, (*map[string]string)(m))
 }
 
 type DNSRecordStore interface {

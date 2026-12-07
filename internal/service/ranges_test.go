@@ -1,0 +1,299 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/servicetest"
+)
+
+var edge = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+
+// useProxy puts shop.acme.dev behind the fake proxy ingress.
+func useProxy(t *testing.T) (*servicetest.Env, string) {
+	t.Helper()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	return env, conn
+}
+
+func proxyJSON(t *testing.T, env *servicetest.Env) string {
+	t.Helper()
+	cfgs, err := env.Orch.ProxyConfigsForTest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sb strings.Builder
+	for _, c := range cfgs {
+		sb.Write(c)
+	}
+	return sb.String()
+}
+
+func front(t *testing.T, env *servicetest.Env) []string {
+	t.Helper()
+	ns, err := env.Store.Nodes.List(context.Background())
+	if err != nil || len(ns) == 0 {
+		t.Fatalf("nodes %v %v", ns, err)
+	}
+	return env.Orch.FrontForTest(context.Background(), ns[0])
+}
+
+// An address on a connector ingress makes its ranges trusted in the Caddy
+// config and, IPv4 only, in the firewall front list.
+func TestIngressRangesAreTrusted(t *testing.T) {
+	t.Parallel()
+	env, _ := useProxy(t)
+	if j := proxyJSON(t, env); !strings.Contains(j, "192.0.2.0/24") || !strings.Contains(j, "2001:db8::/32") {
+		t.Errorf("caddy config lacks the ranges: %s", j)
+	}
+	if f := front(t, env); !slices.Equal(f, []string{"192.0.2.0/24"}) {
+		t.Errorf("front = %v, want the IPv4 range only", f)
+	}
+}
+
+// With no address on a connector ingress the connector's ranges are not
+// trusted, whatever it answers.
+func TestNoIngressInUseTrustsNothingExtra(t *testing.T) {
+	t.Parallel()
+	env, tl, _, _ := ingressRig(t)
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.AttachDomain(context.Background(), tl.ID, service.DomainSpec{Host: "shop.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if j := proxyJSON(t, env); strings.Contains(j, "192.0.2.0/24") || strings.Contains(j, "2001:db8::/32") {
+		t.Errorf("caddy config trusts unused ranges: %s", j)
+	}
+	if f := front(t, env); len(f) != 0 {
+		t.Errorf("front = %v, want none", f)
+	}
+}
+
+// Ranges that come with an error are used, and the failure is a warning on
+// the connection until a clean answer clears it.
+func TestIngressRangesWithErrorWarn(t *testing.T) {
+	t.Parallel()
+	env, conn := useProxy(t)
+	ctx := context.Background()
+	key := "alert.conn." + conn + ".ranges"
+	env.DNS.SetTrusted(edge[:1], errors.New("fetch failed"))
+	env.Orch.TrustedWatchForTest(ctx)
+	if !env.Orch.ProblemOpenForTest(ctx, key) {
+		t.Error("a failed range fetch opened no warning")
+	}
+	if j := proxyJSON(t, env); !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("usable ranges dropped: %s", j)
+	}
+	env.DNS.SetTrusted(edge, nil)
+	env.Orch.TrustedWatchForTest(ctx)
+	if env.Orch.ProblemOpenForTest(ctx, key) {
+		t.Error("a clean answer left the warning open")
+	}
+}
+
+// A ranges warning goes when its connection's ingress is no longer in use;
+// a domain fact warning next to it stays.
+func TestRangesWarningSweptWhenUnused(t *testing.T) {
+	t.Parallel()
+	env, conn := useProxy(t)
+	ctx := context.Background()
+	rk, fk := "alert.conn."+conn+".ranges", "alert.conn."+conn+".acme.dev"
+	env.DNS.SetTrusted(edge[:1], errors.New("fetch failed"))
+	env.Orch.TrustedWatchForTest(ctx)
+	env.Orch.OpenProblemForTest(ctx, fk)
+	if !env.Orch.ProblemOpenForTest(ctx, rk) {
+		t.Fatal("no ranges warning")
+	}
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "direct"); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.TrustedWatchForTest(ctx)
+	if env.Orch.ProblemOpenForTest(ctx, rk) {
+		t.Error("the ranges warning outlived its ingress")
+	}
+	if !env.Orch.ProblemOpenForTest(ctx, fk) {
+		t.Error("the sweep removed a domain fact warning")
+	}
+}
+
+// guardRanges reads, per host, the remote_ip ranges of the "through" guards
+// in the config.
+func guardRanges(t *testing.T, j string) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if ms, ok := x["match"].([]any); ok {
+				for _, m := range ms {
+					mm, _ := m.(map[string]any)
+					hs, _ := mm["host"].([]any)
+					nots, _ := mm["not"].([]any)
+					for _, n := range nots {
+						ri, _ := n.(map[string]any)["remote_ip"].(map[string]any)
+						rs, _ := ri["ranges"].([]any)
+						for _, r := range rs {
+							if h := hs[0].(string); !slices.Contains(out[h], r.(string)) {
+								out[h] = append(out[h], r.(string))
+							}
+						}
+					}
+				}
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	for _, part := range strings.SplitAfter(j, "}\n") {
+		var v any
+		if json.Unmarshal([]byte(part), &v) == nil {
+			walk(v)
+		}
+	}
+	return out
+}
+
+// A connector's ranges open the through guard of the sites on its ingress
+// only; a direct site keeps the admin list, and the server wide trusted list
+// holds both.
+func TestIngressRangesOnlyInTheirHostsGuard(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.SetSetting(ctx, "trusted_proxies", "203.0.113.5/32"); err != nil {
+		t.Fatal(err)
+	}
+	through := service.DomainExtras{Through: "proxy"}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "plain.acme.dev", TileIngress: "direct", Extras: through}); err != nil {
+		t.Fatal(err)
+	}
+	j := proxyJSON(t, env)
+	g := guardRanges(t, j)
+	if want := []string{"203.0.113.5/32"}; !slices.Equal(g["plain.acme.dev"], want) {
+		t.Errorf("direct site guard = %v, want %v", g["plain.acme.dev"], want)
+	}
+	for _, w := range []string{"203.0.113.5/32", "192.0.2.0/24", "2001:db8::/32"} {
+		if !slices.Contains(g["shop.acme.dev"], w) {
+			t.Errorf("ingress site guard %v lacks %s", g["shop.acme.dev"], w)
+		}
+	}
+	if !strings.Contains(j, `"trusted_proxies"`) || !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("server wide trusted list lacks the ranges")
+	}
+}
+
+// An ingress that needs a public address stays direct while the node's
+// address is not one: no options on the record, no ranges trusted, and the
+// view says why. A public address turns it on.
+func TestNeedsPublicIngressStaysDirectOnPrivateAddress(t *testing.T) {
+	t.Parallel()
+	env, tl, _, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.OfferIngress(connectors.Ingress{Name: "edge", Label: "Edge", NeedsPublicIP: true, MaxDepth: 1}, map[string]string{"proxied": "true"})
+	env.DNS.SetTrusted(edge, nil)
+	setIP(t, env, "10.0.0.5")
+	d, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", TileIngress: "edge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "10.0.0.5"); len(got) != 0 {
+		t.Errorf("record options = %v, want none", got)
+	}
+	if v := viewOf(t, env, tl, d); v.Picked != "direct" || v.Why != "Needs a public address." {
+		t.Errorf("view = %+v", v)
+	}
+	if j := proxyJSON(t, env); strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges trusted for a direct address: %s", j)
+	}
+	setIP(t, env, "198.51.100.1")
+	if _, err := env.Orch.SetDomainTileIngress(ctx, d.ID, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if v := viewOf(t, env, tl, d); v.Picked != "edge" {
+		t.Errorf("view = %+v", v)
+	}
+	if j := proxyJSON(t, env); !strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges missing for a proxied address: %s", j)
+	}
+}
+
+// A connection whose ingress use cannot be read does not stop the proxy
+// push: the config is built from the trusted proxies setting only, so a site
+// locked to the connector ingress refuses visitors instead of opening up.
+func TestIngressesInUseFailureKeepsPushing(t *testing.T) {
+	t.Parallel()
+	env, tl, conn, _ := ingressRig(t)
+	ctx := context.Background()
+	env.DNS.SetTrusted(edge, nil)
+	if _, err := env.Orch.SetDNSDomainTileIngress(ctx, nil, conn, "acme.dev", "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Orch.SetSetting(ctx, "trusted_proxies", "203.0.113.5/32"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev", Extras: service.DomainExtras{Through: "proxy"}}); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.FailIngressesInUseForTest(errors.New("settings unreadable"))
+	j := proxyJSON(t, env)
+	if strings.Contains(j, "192.0.2.0/24") {
+		t.Errorf("ranges used although the read failed: %s", j)
+	}
+	if g := guardRanges(t, j)["shop.acme.dev"]; !slices.Equal(g, []string{"203.0.113.5/32"}) {
+		t.Errorf("guard = %v, want the admin setting only", g)
+	}
+}
+
+// A failed proxy build does not count as seen: the daily watch still finds
+// the list changed and pushes.
+func TestFailedBuildLeavesTrustedUnseen(t *testing.T) {
+	t.Parallel()
+	env, _ := useProxy(t)
+	proxyJSON(t, env)
+	seen := env.Orch.TrustedSeenForTest()
+	if !strings.Contains(seen, "192.0.2.0/24") {
+		t.Fatalf("seen = %q", seen)
+	}
+	env.DNS.SetTrusted(edge[:1], nil)
+	env.Orch.FailProxyBuildForTest(errors.New("build failed"))
+	if _, err := env.Orch.ProxyConfigsForTest(context.Background()); err == nil {
+		t.Fatal("build did not fail")
+	}
+	if got := env.Orch.TrustedSeenForTest(); got != seen {
+		t.Errorf("seen after a failed build = %q, want %q", got, seen)
+	}
+	env.Orch.FailProxyBuildForTest(nil)
+	proxyJSON(t, env)
+	if got := env.Orch.TrustedSeenForTest(); got == seen || strings.Contains(got, "2001:db8::/32") {
+		t.Errorf("seen after a good build = %q", got)
+	}
+}

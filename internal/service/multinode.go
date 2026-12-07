@@ -390,6 +390,7 @@ func (o *Orchestrator) dailyChores(ctx context.Context) {
 		slog.Warn("db: optimize", "err", err)
 	}
 	o.replanConfigs(ctx)
+	o.trustedWatch(ctx)
 	if err := o.store.RegistryTokens.DeleteExpiredBefore(ctx, time.Now().UTC().Add(-registryTokenKeep)); err != nil {
 		slog.Warn("registry: prune expired tokens", "err", err)
 	}

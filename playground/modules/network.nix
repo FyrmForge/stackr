@@ -36,7 +36,7 @@ in
     };
     "20-wan0" = {
       matchConfig.Name = "wan0";
-      address = [ "203.0.113.1/24" ];
+      address = [ "203.0.113.1/24" "203.0.113.2/24" ]; # .2 is the fake Cloudflare edge
       networkConfig.ConfigureWithoutCarrier = true;
       linkConfig.RequiredForOnline = "no";
     };

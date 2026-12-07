@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -58,7 +60,61 @@ func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Conne
 	}
 	o.noteCheck(ctx, &c, err)
 	o.connProblem(ctx, c)
+	if err == nil && slices.Contains(connectors.Caps(k), CapDNS) {
+		if p, perr := o.dnsConn(k, conn); perr == nil {
+			o.refreshFacts(ctx, c.ID, c.Name, p)
+		}
+	}
 	return c
+}
+
+// factAlertKey is the banner problem of a managed domain's fact warnings.
+func factAlertKey(id, zone string) string { return connAlertKey(id) + "." + zone }
+
+// refreshFacts asks provider p (the raw one: Locked hides DomainFacts) for
+// the facts of each domain connection id manages, saves them, and keeps a
+// banner problem open for the domains with a warning. An answer that fails
+// keeps the last facts and the problem as they were. Problems of domains no
+// longer managed are swept; the ones without a zone in the key are not
+// this pass's.
+func (o *Orchestrator) refreshFacts(ctx context.Context, id, name string, p dnscap.Provider) {
+	rows, err := o.dns.ByConnector(ctx, id)
+	if err != nil {
+		return
+	}
+	df, _ := p.(connectors.DomainFacts)
+	for _, r := range rows {
+		if df == nil {
+			break
+		}
+		fs, err := df.DomainFacts(ctx, r.Name)
+		if err != nil {
+			continue
+		}
+		facts := make(store.Facts, len(fs))
+		var warns []string
+		for i, f := range fs {
+			facts[i] = store.Fact(f)
+			if f.Warning != "" {
+				warns = append(warns, f.Warning)
+			}
+		}
+		if len(facts) == 0 {
+			facts = nil
+		}
+		if !slices.Equal(facts, r.Facts) {
+			_ = o.dns.SetFacts(ctx, id, r.Name, facts)
+		}
+		if len(warns) == 0 {
+			o.clearProblem(ctx, factAlertKey(id, r.Name))
+			continue
+		}
+		o.openProblem(ctx, factAlertKey(id, r.Name), SevWarning, "Connector "+name+", "+r.Name+": "+strings.Join(warns, " "))
+	}
+	o.sweep(ctx, "conn.", func(rest string) bool {
+		cid, zone, _ := strings.Cut(rest, ".")
+		return !strings.Contains(zone, ".") || cid != id || slices.ContainsFunc(rows, func(r store.DNSDomain) bool { return r.Name == zone })
+	})
 }
 
 // connCheckEvery is how often the background pass asks each provider.

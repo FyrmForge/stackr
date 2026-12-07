@@ -9,6 +9,7 @@ import (
 	"github.com/libdns/libdns"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
@@ -210,5 +211,29 @@ func TestAdoptHostOnLaterDomain(t *testing.T) {
 	rows, _ := env.Store.DNSRecords.List(ctx)
 	if len(rows) != 1 || !rows[0].Adopted {
 		t.Errorf("rows = %+v", rows)
+	}
+}
+
+// A record that is proxied at the provider when stackr adopts it keeps that
+// in its row, so a reconcile for an address that is direct sets it plain.
+func TestAdoptedRecordOptionsAreRepaired(t *testing.T) {
+	t.Parallel()
+	env, id := adoptRig(t)
+	ctx := context.Background()
+	env.DNS.OfferIngress(connectors.Ingress{Name: "proxy", Label: "Fake proxy", MaxDepth: 1}, map[string]string{"proxied": "true"})
+	env.DNS.SetOptions("acme.dev", "shop", "A", "198.51.100.1", map[string]string{"proxied": "true"})
+	adopt := []service.DNSRef{{Name: "shop", Type: "A", Value: "198.51.100.1"}}
+	if _, err := env.Orch.ManageDNSDomainAdopting(ctx, nil, id, "acme.dev", "", nil, adopt); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if got := env.DNS.OptionsOf("acme.dev", "shop", "A", "198.51.100.1"); len(got) != 0 {
+		t.Errorf("live options = %v, want none", got)
+	}
+	rows, _ := env.Store.DNSRecords.List(ctx)
+	for _, r := range rows {
+		if r.Name == "shop" && len(r.Options) != 0 {
+			t.Errorf("row options = %v, want none", r.Options)
+		}
 	}
 }

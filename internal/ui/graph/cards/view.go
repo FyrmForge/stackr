@@ -41,8 +41,9 @@ type CardView struct {
 	NoBackup   bool      // a volume with no schedule: the strip says so
 	CapMB      int64     // a volume's size cap in MB; 0 = none
 	LastBackup time.Time // a volume's newest finished backup; zero = none
-	Faded    bool // a removed volume: drawn faded
+	Faded      bool      // a removed volume: drawn faded
 
+	Via    string // the entry the tile's address comes in through: a chip
 	Aside  Aside
 	Footer FooterView
 	Subs   []SubView // attached volumes, replicas 2 to 4
@@ -137,7 +138,7 @@ func (l Lane) Width() string {
 // System says a kind lives in the column behind the divider: the node
 // wrapper sets <graph-node system> from it.
 func System(kind string) bool {
-	return kind == "proxy" || kind == "internet" || kind == "server"
+	return kind == "proxy" || kind == "internet" || kind == "server" || kind == "entry"
 }
 
 // Class is a card face's look by kind (v0 nodeClass). System cards and
@@ -194,7 +195,7 @@ const maxChips = 2
 
 // Chips are the tags a card's head shows, most important first ("Waiting for
 // an admin" folds last), cut to maxChips; more is how many folded into "+N".
-func Chips(kind string, host bool, acc Access, noted bool) (shown []Chip, more int) {
+func Chips(kind string, host bool, acc Access, noted bool, via string) (shown []Chip, more int) {
 	const danger = "border-rw-danger/40 bg-rw-danger/10 text-rw-danger"
 	var all []Chip
 	if acc.Waiting {
@@ -207,6 +208,9 @@ func Chips(kind string, host bool, acc Access, noted bool) (shown []Chip, more i
 	}
 	if l := KindLabel(kind); l != "" && !noted {
 		all = append(all, Chip{l, "border-rw-border bg-rw-inset text-rw-muted", ""})
+	}
+	if via != "" {
+		all = append(all, Chip{via, "border-rw-accent/40 bg-rw-accent/10 text-rw-accentHi", ""})
 	}
 	// "Waiting for an admin" takes most of the head's width: alone, the rest fold into "+N"
 	n := maxChips

@@ -2,7 +2,9 @@ package servicetest
 
 import (
 	"context"
+	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 )
 
 // DNS is the fake DNS account every harness wires in: Zones is what each
@@ -28,13 +31,130 @@ type DNS struct {
 	Deleted  []string
 	Overlap  bool
 	inZone   map[string]int
-	fail     error             // set by Fail: what every record write returns
-	failIn   int               // set by FailAfter: writes left before every one fails
-	failWith error             // what FailAfter then returns
-	noRepl   bool              // set by NoReplace: the account has no Replace
-	noMX     map[string]string // set by NoMX: zone -> why it drops MX records
-	afterGet func()            // set by AfterNextGet
-	lose     error             // set by LoseNextAnswer
+	fail     error                        // set by Fail: what every record write returns
+	failIn   int                          // set by FailAfter: writes left before every one fails
+	failWith error                        // what FailAfter then returns
+	noRepl   bool                         // set by NoReplace: the account has no Replace
+	noMX     map[string]string            // set by NoMX: zone -> why it drops MX records
+	afterGet func()                       // set by AfterNextGet
+	lose     error                        // set by LoseNextAnswer
+	ingress  []connectors.Ingress         // set by OfferIngress
+	trusted  []netip.Prefix               // set by SetTrusted
+	trustErr error                        // set by SetTrusted
+	ingOpts  map[string]map[string]string // ingress -> its record options
+	recOpts  map[string]map[string]string // "zone|name|type|data" -> options of the record
+	facts    map[string][]connectors.Fact // set by SetFacts: zone -> its facts
+	factsErr error                        // set by SetFacts with a nil list and an error
+}
+
+func optKey(zone, name, typ, data string) string {
+	return strings.ToLower(zone + "|" + name + "|" + typ + "|" + data)
+}
+
+// OfferProxy makes every account offer an ingress named proxy, labelled
+// "Fake proxy", whose records carry proxied=true.
+func (d *DNS) OfferProxy() {
+	d.OfferIngress(connectors.Ingress{Name: "proxy", Label: "Fake proxy", Hint: "Hidden behind the proxy.", MaxDepth: 1}, map[string]string{"proxied": "true"})
+}
+
+// OfferIngress makes every account offer ing, whose records carry opts
+// (what a TileIngress's RecordOptions answers).
+func (d *DNS) OfferIngress(ing connectors.Ingress, opts map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ingress = append(d.ingress, ing)
+	if d.ingOpts == nil {
+		d.ingOpts = map[string]map[string]string{}
+	}
+	d.ingOpts[ing.Name] = opts
+}
+
+// SetFacts sets what every account reports about zone (DomainFacts); a
+// non-nil err makes the call fail instead.
+func (d *DNS) SetFacts(zone string, fs []connectors.Fact, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.facts == nil {
+		d.facts = map[string][]connectors.Fact{}
+	}
+	d.facts[zone], d.factsErr = fs, err
+}
+
+func (a fakeAccount) DomainFacts(_ context.Context, zone string) ([]connectors.Fact, error) {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	if a.d.factsErr != nil {
+		return nil, a.d.factsErr
+	}
+	return slices.Clone(a.d.facts[zone]), nil
+}
+
+// OfferNamed is OfferIngress for callers that cannot name the ingress type.
+func (d *DNS) OfferNamed(name, label, hint string, opts map[string]string) {
+	d.OfferIngress(connectors.Ingress{Name: name, Label: label, Hint: hint}, opts)
+}
+
+// SetOptions sets the options of a record at the provider, as someone
+// flipping a switch in its dashboard (nil clears them).
+func (d *DNS) SetOptions(zone, name, typ, data string, opts map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.setOpts(zone, libdns.RR{Name: name, Type: typ, Data: data}, opts)
+}
+
+// OptionsOf is the options of a record now; none for a plain one.
+func (d *DNS) OptionsOf(zone, name, typ, data string) map[string]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.recOpts[optKey(zone, name, typ, data)]
+}
+
+// setOpts keeps r's options (mu held): a plain record has none.
+func (d *DNS) setOpts(zone string, r libdns.RR, opts map[string]string) {
+	k := optKey(zone, r.Name, r.Type, r.Data)
+	if len(opts) == 0 {
+		delete(d.recOpts, k)
+		return
+	}
+	if d.recOpts == nil {
+		d.recOpts = map[string]map[string]string{}
+	}
+	d.recOpts[k] = opts
+}
+
+// putOpts keeps rs's options as they come (mu held).
+func (d *DNS) putOpts(zone string, rs []libdns.Record) {
+	for _, r := range rs {
+		o, _ := r.(connectors.OptRecord)
+		d.setOpts(zone, r.RR(), o.Options)
+	}
+}
+
+// Ingresses, RecordOptions and Trusted make every account a TileIngress.
+func (a fakeAccount) Ingresses() []connectors.Ingress {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	return slices.Clone(a.d.ingress)
+}
+
+func (a fakeAccount) RecordOptions(ingress string) map[string]string {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	return a.d.ingOpts[ingress]
+}
+
+func (a fakeAccount) Trusted(context.Context, string) ([]netip.Prefix, error) {
+	a.d.mu.Lock()
+	defer a.d.mu.Unlock()
+	return slices.Clone(a.d.trusted), a.d.trustErr
+}
+
+// SetTrusted is what every ingress answers to Trusted: ranges, and an
+// error that may come with them.
+func (d *DNS) SetTrusted(ps []netip.Prefix, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.trusted, d.trustErr = ps, err
 }
 
 // AfterNextGet runs fn once, right after the next zone read answered: what
@@ -95,7 +215,10 @@ func (d *DNS) open(_ string, c service.DNSCreds) (service.DNSProvider, error) {
 	plain := d.noRepl
 	d.mu.Unlock()
 	if plain {
-		return struct{ service.DNSProvider }{fakeAccount{d, c}}, nil
+		return struct {
+			service.DNSProvider
+			connectors.TileIngress
+		}{fakeAccount{d, c}, fakeAccount{d, c}}, nil
 	}
 	return fakeAccount{d, c}, nil
 }
@@ -120,6 +243,10 @@ func (a fakeAccount) Get(_ context.Context, zone string) ([]libdns.Record, error
 	a.d.Calls++
 	var out []libdns.Record
 	for _, r := range a.d.Records[zone] {
+		if o := a.d.recOpts[optKey(zone, r.Name, r.Type, r.Data)]; len(o) > 0 {
+			out = append(out, connectors.OptRecord{Rec: r, Options: o})
+			continue
+		}
 		out = append(out, r)
 	}
 	fn := a.d.afterGet
@@ -204,6 +331,7 @@ func (a fakeAccount) Append(_ context.Context, zone string, rs []libdns.Record) 
 	for _, r := range rs {
 		if !slices.Contains(a.d.Records[zone], r.RR()) {
 			a.d.Records[zone] = append(a.d.Records[zone], r.RR())
+			a.d.putOpts(zone, []libdns.Record{r})
 		}
 	}
 	if e := a.d.lose; e != nil {
@@ -226,11 +354,18 @@ func (a fakeAccount) Set(_ context.Context, zone string, rs []libdns.Record) ([]
 	}
 	for _, r := range rs {
 		rr := r.RR()
-		a.d.Records[zone] = slices.DeleteFunc(a.d.Records[zone], func(x libdns.RR) bool { return x.Name == rr.Name && x.Type == rr.Type })
+		a.d.Records[zone] = slices.DeleteFunc(a.d.Records[zone], func(x libdns.RR) bool {
+			gone := x.Name == rr.Name && x.Type == rr.Type
+			if gone {
+				a.d.setOpts(zone, x, nil)
+			}
+			return gone
+		})
 	}
 	for _, r := range rs {
 		a.d.Records[zone] = append(a.d.Records[zone], r.RR())
 	}
+	a.d.putOpts(zone, rs)
 	return rs, nil
 }
 
@@ -249,14 +384,19 @@ func (a fakeAccount) Replace(_ context.Context, zone string, del, put []libdns.R
 		a.d.Records = map[string][]libdns.RR{}
 	}
 	a.d.Records[zone] = slices.DeleteFunc(a.d.Records[zone], func(x libdns.RR) bool {
-		return slices.ContainsFunc(del, func(r libdns.Record) bool {
+		gone := slices.ContainsFunc(del, func(r libdns.Record) bool {
 			o := r.RR()
 			return x.Name == o.Name && x.Type == o.Type && x.Data == o.Data
 		})
+		if gone {
+			a.d.setOpts(zone, x, nil)
+		}
+		return gone
 	})
 	for _, r := range put {
 		if p := r.RR(); !slices.Contains(a.d.Records[zone], p) {
 			a.d.Records[zone] = append(a.d.Records[zone], p)
+			a.d.putOpts(zone, []libdns.Record{r})
 		}
 	}
 	if e := a.d.lose; e != nil {
@@ -276,10 +416,14 @@ func (a fakeAccount) Delete(_ context.Context, zone string, rs []libdns.Record) 
 	defer a.d.mu.Unlock()
 	a.d.Calls++
 	a.d.Records[zone] = slices.DeleteFunc(a.d.Records[zone], func(x libdns.RR) bool {
-		return slices.ContainsFunc(rs, func(r libdns.Record) bool {
+		gone := slices.ContainsFunc(rs, func(r libdns.Record) bool {
 			rr := r.RR()
 			return rr.Name == x.Name && rr.Type == x.Type && rr.Data == x.Data
 		})
+		if gone {
+			a.d.setOpts(zone, x, nil)
+		}
+		return gone
 	})
 	if e := a.d.lose; e != nil {
 		a.d.lose = nil

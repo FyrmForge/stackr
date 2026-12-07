@@ -76,6 +76,21 @@ type Flow struct {
 	// one, or the plan error. It also refuses a host a custom record holds.
 	// Nil takes the file's records unchecked.
 	CheckDNS func(ctx context.Context, orgID, host string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error)
+	// CheckTileIngress refuses a tile ingress name the host's managed domain
+	// does not offer (the error lists the ones it does), or one too deep for
+	// it. Nil takes the file's name unchecked.
+	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// EffectiveIngress is the ingress an address uses given the name it
+	// sets ("" = its managed domain's default): "direct" or the name. Nil
+	// judges by the names alone.
+	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
+	// CheckIngressLock refuses a tile ingress name the server lock cannot
+	// open. Asked for a new row or a changed name only. Nil takes it unchecked.
+	CheckIngressLock func(ctx context.Context, orgID, host, name string) error
+	// CheckOtherOrgHost refuses a host another org's tile holds, on any path,
+	// wildcards counted; tileID is the tile asking ("" = a new one). Nil
+	// takes the file's host unchecked.
+	CheckOtherOrgHost func(ctx context.Context, tileID, orgID, host string) error
 	// WriteParams runs a params write through the service's change path, so
 	// readers in other envs than skipEnv (the env being rolled out) redeploy.
 	// Nil runs the write as is.

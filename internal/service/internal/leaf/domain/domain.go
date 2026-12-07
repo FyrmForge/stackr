@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -46,6 +46,9 @@ type Leaf struct {
 	// orgNames: the replica names of every tile in a tile's org, the only
 	// private hosts a forward-auth URL may name; set by WithOrgNames.
 	orgNames func(ctx context.Context, tileID string) ([]string, error)
+	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
+	// host is shared between its rows only inside one org.
+	orgOf func(ctx context.Context, tileID string) (string, error)
 	// Hold and Unhold are tile.Leaf's Hold and Unhold by tile id: for a tile
 	// with no internet, Hold picks the address on each of nets that has none,
 	// puts its drop in place and returns nets with the address pinned; any
@@ -63,6 +66,13 @@ const holdTries = 5
 // forward-auth URL may only name public hosts.
 func (l *Leaf) WithOrgNames(f func(ctx context.Context, tileID string) ([]string, error)) *Leaf {
 	l.orgNames = f
+	return l
+}
+
+// WithOrgOf sets how a tile's org is found, for the tile ingress shared by the
+// rows of one host. Without it every row of a host counts as one org.
+func (l *Leaf) WithOrgOf(f func(ctx context.Context, tileID string) (string, error)) *Leaf {
+	l.orgOf = f
 	return l
 }
 
@@ -115,6 +125,11 @@ type Spec struct {
 	// Records is the custom DNS records declared on the host, checked by
 	// the service; the row keeps them as given.
 	Records []store.CustomRecord
+	// TileIngress is the ingress the address names; "" = its domain's default.
+	TileIngress string
+	// KeepTileIngress, on an update, says the caller named none and means to
+	// keep the saved one (the service reads it; fill ignores it).
+	KeepTileIngress bool
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.
@@ -217,15 +232,34 @@ func (l *Leaf) Attach(ctx context.Context, tileID string, s Spec, dns01 bool, re
 			return d, err
 		}
 	}
-	return d, l.domains.Create(ctx, d)
+	if err := l.joinHost(ctx, &d); err != nil {
+		return d, err
+	}
+	if err := l.domains.Create(ctx, d); err != nil {
+		return d, err
+	}
+	return d, l.alignHost(ctx, d)
 }
 
 // Update replaces a domain with s; tile and position stay.
 func (l *Leaf) Update(ctx context.Context, d store.Domain, s Spec, dns01 bool) (store.Domain, error) {
+	was := d
 	if err := l.fill(ctx, &d, s, dns01); err != nil {
 		return d, err
 	}
-	return d, l.domains.Update(ctx, d)
+	moved := d.Host != was.Host
+	if moved {
+		if err := l.joinHost(ctx, &d); err != nil {
+			return d, err
+		}
+	}
+	if err := l.domains.Update(ctx, d); err != nil {
+		return d, err
+	}
+	if moved || d.TileIngress != was.TileIngress {
+		return d, l.alignHost(ctx, d)
+	}
+	return d, nil
 }
 
 // Detach removes a domain; the last one closes the tile's ingress network.
@@ -468,6 +502,7 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	d.ProxyJSON = string(extras)
 	d.RawCaddy = raw
 	d.Records = s.Records
+	d.TileIngress = strings.TrimSpace(s.TileIngress)
 	return nil
 }
 

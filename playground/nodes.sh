@@ -5,7 +5,7 @@
 #   nodes.sh up [--version vX.Y.Z | --local DIR]   create, install stackr on ctrl, join w1 and ext
 #   nodes.sh upgrade [--local DIR]                 load the bundle on all nodes, re-run stackr-install on ctrl
 #   nodes.sh reset [--fakes] [w1|ext|ctrl]         nodes only; w1 or ext alone; ctrl = everything. --fakes also
-#                                                  wipes Namecheap, GitHub, S3 and share contents
+#                                                  wipes Namecheap, Cloudflare, GitHub, S3 and share contents
 #   nodes.sh trust                                 put Pebble's current issuing root into every container
 #   nodes.sh disk add NODE NAME [2G] | rm NODE NAME   an ext4 loop disk, at /mnt/NAME in the node
 #   nodes.sh stk ARGS | x NODE CMD... | logs NODE [CONTAINER] [LINES]
@@ -195,6 +195,7 @@ dev_env() {
 ACME_CA=https://acme.$DOMAIN:14000/dir
 ACME_CA_ROOT=pebble-api-root.pem
 NAMECHEAP_API=http://203.0.113.1:8080/xml.response
+CLOUDFLARE_API=http://203.0.113.1:8081/client/v4
 GITHUB_URL=https://github.$DOMAIN:8443
 GITHUB_CA=/var/lib/stackr/proxy/pebble-api-root.pem
 EXTRA_CA_DIR=$CADIR
@@ -314,13 +315,15 @@ drop_disks() {
 # What the fakes remember. Credentials, the Pebble CA and the GitHub cert stay.
 wipe_fakes() {
 	local u units=()
-	for u in fake-namecheap fake-github podman-rustfs; do
+	for u in fake-namecheap fake-cloudflare fake-github podman-rustfs; do
 		systemctl cat "$u" >/dev/null 2>&1 && units+=("$u")
 	done
 	say "wipe the fakes"
 	((${#units[@]} == 0)) || systemctl stop "${units[@]}"
 	rm -f /var/lib/playground/namecheap/zones.json
 	[[ ! -f /var/lib/playground/namecheap/dnsmasq.conf ]] || : >/var/lib/playground/namecheap/dnsmasq.conf
+	rm -f /var/lib/playground/cloudflare/zones.json
+	[[ ! -f /var/lib/playground/cloudflare/dnsmasq.conf ]] || : >/var/lib/playground/cloudflare/dnsmasq.conf
 	[[ ! -f $DNSCONF ]] || : >$DNSCONF
 	rm -rf /var/lib/playground/github/state.json /var/lib/playground/github/repos
 	[[ ! -d /var/lib/playground/rustfs ]] || find /var/lib/playground/rustfs -mindepth 1 -delete
@@ -377,7 +380,7 @@ check() {
 
 status() {
 	local u n root sha v keys k img
-	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-github podman-rustfs; do
+	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-cloudflare fake-github podman-rustfs; do
 		case $u in dnsmasq | incus | pebble | playground-*) ;; *) systemctl cat "$u" >/dev/null 2>&1 || continue ;; esac
 		check "unit $u" systemctl is-enabled "$u"
 	done
@@ -403,7 +406,7 @@ status() {
 	check "nodes" stk node ls
 	keys=$(x ctrl sh -c 'grep -v "^#" /var/lib/stackr/dev.env | cut -d= -f1' 2>/dev/null | tr '\n' ' ') || keys=""
 	v=""
-	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
+	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API CLOUDFLARE_API GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
 	if [[ -z $v ]]; then ok "dev.env" "$keys"; else fail "dev.env" "missing: $v"; fi
 	if [[ -n ${sha:-} ]]; then check "panel ca" x ctrl bash -c 'test -f "$0/pebble-root-$1.crt" && echo "$1"' "$CADIR" "$sha"; fi
 	for img in "$DISKS"/*.img; do

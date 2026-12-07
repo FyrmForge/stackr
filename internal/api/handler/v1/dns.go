@@ -32,6 +32,23 @@ type (
 		From  *string          `json:"from" api:"required"`
 		Adopt []service.DNSRef `json:"adopt"`
 	}
+	// TileIngressIn is a managed domain's default ingress: "" or "direct"
+	// clears it.
+	TileIngressIn struct {
+		TileIngress string `json:"tile_ingress"`
+	}
+	// IngressOut is an ingress a managed domain's connection offers.
+	IngressOut struct {
+		Name  string `json:"name"`
+		Label string `json:"label"`
+		Hint  string `json:"hint"`
+	}
+	// DNSDomainOut is a domain as its connector sees it, with the ingresses
+	// the connection offers besides direct.
+	DNSDomainOut struct {
+		service.DNSDomain
+		Offered []IngressOut `json:"ingresses"`
+	}
 	// TakeOverIn is the domain typed out.
 	TakeOverIn struct {
 		Confirm string `json:"confirm"`
@@ -62,15 +79,38 @@ func (h *H) DNSConnectors(l Level) Endpoint {
 	})
 }
 
+func dnsDomainOut(d service.DNSDomain) DNSDomainOut {
+	o := DNSDomainOut{DNSDomain: d, Offered: make([]IngressOut, 0, len(d.Ingresses))}
+	for _, i := range d.Ingresses {
+		o.Offered = append(o.Offered, IngressOut{Name: i.Name, Label: i.Label, Hint: i.Hint})
+	}
+	return o
+}
+
 func (h *H) DNSDomains(l Level) Endpoint {
-	return Get(func(c *echo.Context) ([]service.DNSDomain, error) {
-		return list(h.Orch.DNSDomains(rc(c), l.org(c), c.Param("connector")))
+	return Get(func(c *echo.Context) ([]DNSDomainOut, error) {
+		ds, err := list(h.Orch.DNSDomains(rc(c), l.org(c), c.Param("connector")))
+		out := make([]DNSDomainOut, len(ds))
+		for i, d := range ds {
+			out[i] = dnsDomainOut(d)
+		}
+		return out, err
 	})
 }
 
 func (h *H) ManageDNSDomain(l Level) Endpoint {
-	return JSON(200, func(c *echo.Context, in ManageIn) (service.DNSDomain, error) {
-		return h.Orch.ManageDNSDomainAdopting(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
+	return JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
+		d, err := h.Orch.ManageDNSDomainAdopting(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
+		return dnsDomainOut(d), err
+	})
+}
+
+// SetDNSDomainTileIngress sets the ingress new addresses in the managed
+// domain use.
+func (h *H) SetDNSDomainTileIngress(l Level) Endpoint {
+	return JSON(200, func(c *echo.Context, in TileIngressIn) (DNSDomainOut, error) {
+		d, err := h.Orch.SetDNSDomainTileIngress(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), in.TileIngress)
+		return dnsDomainOut(d), err
 	})
 }
 

@@ -89,7 +89,26 @@ type DomainRow struct {
 	Open                       *RecordsView // the custom records, open under the row; nil = closed
 	All                        bool
 	Orgs                       []Org
+	Ingress                    *IngressView // the default tile ingress; nil = the connection offers none
+	Facts                      []FactRow
 }
+
+// IngressView is a managed domain's default tile ingress: Label what it
+// is now, Picked its name ("" = direct), Choices what the connection
+// offers besides direct. Open starts the editor open, Action posts domain
+// and ingress, Cancel redraws the list with the editor shut.
+type IngressView struct {
+	Action, Cancel, Label, Picked string
+	Choices               []IngressChoice
+	Open                  bool
+}
+
+// IngressChoice is an ingress the connection offers.
+type IngressChoice struct{ Name, Label, Hint string }
+
+// FactRow is something the connection reports about a domain. Warning, when
+// set, is drawn as a problem; Link is an https URL or "".
+type FactRow struct{ Label, Value, Warning, LinkLabel, Link string }
 
 // Org is an organization and whether a domain is available to it.
 type Org struct {
@@ -265,6 +284,21 @@ templ Domains(v DomainsView) {
 							}
 						</span>
 					</div>
+					if d.Ingress != nil || len(d.Facts) > 0 {
+						<div>
+							if d.Ingress != nil {
+								@ingressRow(v, d)
+							}
+							for _, f := range d.Facts {
+								@factRow(f)
+							}
+						</div>
+						for _, f := range d.Facts {
+							if f.Warning != "" {
+								@factProblem(f)
+							}
+						}
+					}
 					if d.Open != nil {
 						@Records(*d.Open)
 					}
@@ -275,6 +309,67 @@ templ Domains(v DomainsView) {
 			}
 		</ul>
 	</div>
+}
+
+// ingressRow is the default tile ingress as a fact with a pencil; the
+// choice opens in place and posts with its own Save.
+templ ingressRow(v DomainsView, d DomainRow) {
+	{{ i := d.Ingress }}
+	<details open?={ i.Open } class="group/ing relative">
+		<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/ing:absolute group-open/ing:inset-x-0 group-open/ing:top-0">
+			<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+				<span class="col-span-2 settings-label sm:col-span-1">Tile ingress for new addresses</span>
+				<div class="min-w-0 text-rw-text [overflow-wrap:anywhere] group-open/ing:invisible">{ i.Label }</div>
+				<span class="flex items-center justify-end">
+					<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Tile ingress for new addresses">@c.PenIcon()</span>
+				</span>
+			</div>
+		</summary>
+		<form class="space-y-1 pb-2 pt-1 max-sm:pt-8 sm:ml-[14.75rem] sm:mr-10" hx-post={ i.Action } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">
+			<input type="hidden" name="domain" value={ d.Name }/>
+			<fieldset class="space-y-1">
+				<legend class="sr-only">Tile ingress for new addresses</legend>
+				<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="ingress" value="direct" checked?={ i.Picked == "" } class="accent-rw-accent"/> Direct</label>
+				for _, ch := range i.Choices {
+					<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ i.Picked == ch.Name } class="accent-rw-accent"/> { ch.Label }</label>
+					if ch.Hint != "" {
+						<p class="pl-6 text-xs text-rw-faint">{ ch.Hint }</p>
+					}
+				}
+			</fieldset>
+			<div class="flex items-center gap-2 pt-1">
+				<button type="submit" class="btn btn-primary btn-sm">Save</button>
+				<button type="button" class="btn btn-ghost btn-sm" hx-post={ i.Cancel } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">Cancel</button>
+			</div>
+		</form>
+	</details>
+}
+
+// factRow is a fact the dialog only reads.
+templ factRow(f FactRow) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">{ f.Label }</span>
+		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ f.Value }</div>
+	</div>
+}
+
+// factProblem is a fact's warning as the problem banner draws one.
+templ factProblem(f FactRow) {
+	if f.Warning != "" {
+		<div class="flex items-start gap-2 py-1 text-sm" role="alert">
+			<span class="mt-0.5 shrink-0 text-rw-danger">
+				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
+					<path d="M12 9v4"></path>
+					<path d="M12 17h.01"></path>
+				</svg>
+			</span>
+			<span class="flex-1 min-w-0 break-words text-rw-text">{ f.Warning }</span>
+			if f.Link != "" {
+				<a href={ templ.SafeURL(f.Link) } target="_blank" rel="noopener noreferrer" class="shrink-0 underline hover:text-rw-text text-rw-danger">{ f.LinkLabel }</a>
+			}
+		</div>
+	}
 }
 
 templ stateChip(state string) {

@@ -40,7 +40,8 @@ class SaveBar extends HTMLElement {
 
   private label(c: Control): string {
     const field = c.closest("[data-field]");
-    const el = c.labels?.[0] ?? field?.querySelector("legend, .label");
+    const group = c instanceof HTMLInputElement && c.type === "radio" ? field?.querySelector("legend") : null; // a radio's own label is its choice, the bar names the group
+    const el = group ?? c.labels?.[0] ?? field?.querySelector("legend, .label");
     if (!el) return c.getAttribute("aria-label") ?? c.name;
     // the label's own words: not its changed and from marks
     const copy = el.cloneNode(true) as Element;

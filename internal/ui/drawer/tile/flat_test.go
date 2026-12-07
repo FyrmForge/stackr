@@ -19,8 +19,11 @@ func TestTileSettingsAreFlat(t *testing.T) {
 		Open:    "variables",
 		Volumes: []VolumeRow{{ID: "v1", Name: "uploads", Drawer: "/d"}},
 		Env:     EnvView{Rows: []EnvRow{{Name: "A", Value: "1"}}, Text: "A=1"},
-		Domains: &DomainsView{Admin: true, Rows: []DomainRow{{ID: "d1", Host: "api.acme.dev", Port: "80"}}},
-		Image:   &ImageView{Ref: "nginx:1"},
+		Domains: &DomainsView{Admin: true, Rows: []DomainRow{{ID: "d1", Host: "api.acme.dev", Port: "80", Ingress: &TileIngressView{
+			Picked: "proxy", Label: "Fake proxy", Why: "From acme.dev.", Edit: "/o/s/e/-/tiles/api/domains/d1/tile-ingress",
+			Choices: []IngressChoice{{Name: "direct", Label: "Direct"}, {Name: "proxy", Label: "Fake proxy", Hint: "Hidden."}},
+		}}}},
+		Image: &ImageView{Ref: "nginx:1"},
 	}).Render(t.Context(), &b)
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +31,7 @@ func TestTileSettingsAreFlat(t *testing.T) {
 	if err := Access(v, AccessView{Entries: []AccessEntry{{Slice: "main"}}}).Render(t.Context(), &b); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"uploads", "api.acme.dev", "nginx:1", "main"} {
+	for _, want := range []string{"uploads", "api.acme.dev", "Tile ingress", "tile-ingress-d1", "nginx:1", "main"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %s rendered", want)
 		}

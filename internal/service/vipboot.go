@@ -363,6 +363,15 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 			}
 		}
 	}
+	if ranges, _, _, err := o.ingressRanges(ctx); err != nil {
+		slog.Warn("vip: ingress ranges unknown", "err", err)
+	} else {
+		for _, p := range ranges {
+			if p.Addr().Is4() && !slices.Contains(b.Front, p.Masked().String()) {
+				b.Front = append(b.Front, p.Masked().String())
+			}
+		}
+	}
 	b.Flows = append(o.ingressFlows(ctx, n), o.linkFlows(ctx, n)...)
 	return b, nil
 }
