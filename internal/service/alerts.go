@@ -932,18 +932,25 @@ func memLow(free, total uint64) bool { return free > 0 && total > 0 && free*100 
 // memLowFor, and memory.ok when it recovers. Facts are the mesh's last
 // report; a node with none changes nothing.
 func (o *Orchestrator) memoryAlerts(ctx context.Context, now time.Time) {
-	if o.mesh == nil {
-		return
-	}
 	ns, err := o.nodeLeaf().List(ctx)
 	if err != nil {
 		return
 	}
 	for _, n := range ns {
-		if f, ok := o.mesh.factsOf(n.ID); ok {
-			o.memAlert(ctx, n, f.MemFree, f.MemBytes, now)
-			o.oomNodeAlert(ctx, n, f.OOMKills, now)
+		var f *worker.Facts
+		if n.Role == node.Controller { // a single node install has no mesh facts for it
+			f = o.controllerFacts(ctx, n)
+		} else if o.mesh != nil {
+			if mf, ok := o.mesh.factsOf(n.ID); ok {
+				f = &mf
+			}
 		}
+		if f == nil {
+			o.oomNodeAlert(ctx, n, nil, now) // still lets an old line expire
+			continue
+		}
+		o.memAlert(ctx, n, f.MemFree, f.MemBytes, now)
+		o.oomNodeAlert(ctx, n, f.OOMKills, now)
 	}
 }
 
@@ -958,15 +965,14 @@ func killsText(n uint64, one, many string) string {
 }
 
 // oomNodeAlert watches the node's kernel kill counter, which also counts kills
-// by a container's own limit and of containers that are not apps. A rise opens
-// a critical problem and sends one alert; the line clears oomLineFor after the
-// last kill. The row alert.oomkill.<node id> is "<count> <last kill unix>
-// <kills while open>". A count that drops is a reboot: kept, no alert. The
-// first sight stores the count: kills from before are not news.
+// by a container's own limit and of containers that are not apps. The first
+// rise opens a critical problem and sends one alert; later rises only update
+// the line's count. The line clears oomLineFor after the last kill, even when
+// the count stops arriving (nil). The row alert.oomkill.<node id> is
+// "<count> <last kill unix> <kills while open>". A count under the stored one
+// means the counter restarted from zero, so all of it is new. The first sight
+// (or an unreadable row) stores the count: kills from before are not news.
 func (o *Orchestrator) oomNodeAlert(ctx context.Context, n store.Node, kills *uint64, now time.Time) {
-	if kills == nil {
-		return
-	}
 	key := "alert.oomkill." + n.ID
 	v, was, err := o.store.Settings.Get(ctx, key)
 	if err != nil {
@@ -974,25 +980,42 @@ func (o *Orchestrator) oomNodeAlert(ctx context.Context, n store.Node, kills *ui
 	}
 	var seen, open uint64
 	var last int64
-	if _, err := fmt.Sscan(v, &seen, &last, &open); was && err != nil {
-		seen, last, open = 0, 0, 0 // unreadable: start again
+	if _, err := fmt.Sscan(v, &seen, &last, &open); err != nil {
+		was = false
 	}
-	row := func(c uint64, at int64, k uint64) string { return fmt.Sprintf("%d %d %d", c, at, k) }
+	row := func(c uint64) string { return fmt.Sprintf("%d %d %d", c, last, open) }
+	expired := was && open > 0 && now.Sub(time.Unix(last, 0)) >= oomLineFor
+	if expired {
+		o.clearProblem(ctx, key)
+		open = 0
+	}
 	switch {
-	case *kills > seen && was:
-		delta := *kills - seen
-		open += delta
-		if o.store.Settings.Set(ctx, key, row(*kills, now.Unix(), open)) != nil {
-			return
+	case kills == nil || (was && *kills == seen):
+		if expired {
+			_ = o.store.Settings.Set(ctx, key, row(seen))
 		}
-		o.openProblem(ctx, key, SevCritical, n.Name+": "+killsText(open, "process was", "processes were")+" killed for running out of memory.")
+		return
+	case !was:
+		last, open = 0, 0
+		_ = o.store.Settings.Set(ctx, key, row(*kills))
+		return
+	case *kills == 0: // rebooted, nothing killed yet
+		_ = o.store.Settings.Set(ctx, key, row(0))
+		return
+	}
+	delta := *kills
+	if *kills > seen {
+		delta -= seen
+	}
+	open += delta
+	last = now.Unix()
+	if o.store.Settings.Set(ctx, key, row(*kills)) != nil {
+		return
+	}
+	o.openProblem(ctx, key, SevCritical, n.Name+": "+killsText(open, "process was", "processes were")+" killed for running out of memory.")
+	if open == delta { // the line just opened
 		o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: n.Name,
 			Message: n.Name + ": " + killsText(delta, "process", "processes") + " killed for running out of memory."})
-	case open > 0 && *kills == seen && now.Sub(time.Unix(last, 0)) >= oomLineFor:
-		o.clearProblem(ctx, key)
-		_ = o.store.Settings.Set(ctx, key, row(*kills, last, 0))
-	case !was || *kills < seen:
-		_ = o.store.Settings.Set(ctx, key, row(*kills, last, open))
 	}
 }
 
@@ -1033,6 +1056,7 @@ func (o *Orchestrator) memAlert(ctx context.Context, n store.Node, free, total u
 // every node and hands them to crashAlert and oomAlert.
 // ponytail: one inspect per tile container a minute; a Docker events stream if that ever shows.
 func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
+	o.oomAppExpire(ctx, now)       // time based: needs no complete read
 	looping := map[string]string{} // tile id -> node name
 	seen := map[string]bool{}
 	partial := false // a node or a container that did not answer
@@ -1058,7 +1082,6 @@ func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
 	})
 	for tid := range seen {
 		o.crashAlert(ctx, tid, looping[tid])
-		o.oomAppExpire(ctx, tid, now)
 	}
 	if err != nil || partial {
 		return
@@ -1148,16 +1171,17 @@ func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node
 	o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: app, Message: msg})
 }
 
-// oomAppExpire clears a tile's kill line oomLineFor after its last kill.
-func (o *Orchestrator) oomAppExpire(ctx context.Context, tileID string, now time.Time) {
-	key := "alert.oomapp." + tileID
-	v, ok, err := o.store.Settings.Get(ctx, key)
-	if err != nil || !ok {
+// oomAppExpire clears every tile's kill line oomLineFor after its last kill.
+func (o *Orchestrator) oomAppExpire(ctx context.Context, now time.Time) {
+	rows, err := o.store.Settings.ListPrefix(ctx, "alert.oomapp.")
+	if err != nil {
 		return
 	}
-	if at, err := strconv.ParseInt(v, 10, 64); err == nil && now.Sub(time.Unix(at, 0)) < oomLineFor {
-		return
+	for key, v := range rows {
+		if at, err := strconv.ParseInt(v, 10, 64); err == nil && now.Sub(time.Unix(at, 0)) < oomLineFor {
+			continue
+		}
+		o.clearProblem(ctx, key)
+		_ = o.store.Settings.Delete(ctx, key)
 	}
-	o.clearProblem(ctx, key)
-	_ = o.store.Settings.Delete(ctx, key)
 }

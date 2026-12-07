@@ -78,8 +78,8 @@ func TestMetricsParse(t *testing.T) {
 	// reader's: memory comes from the root's memory.current minus page cache.
 	write(t, filepath.Join(cg, "memory.current"), "1500000\n")
 	write(t, filepath.Join(cg, "memory.max"), "max\n")
-	write(t, filepath.Join(cg, "memory.stat"), "anon 400000\nfile 1000000\nshmem 10000\n")
-	if h := hostSample(root); h.MemTotal != 2048<<10 || h.MemAvail != 2048<<10-500000 {
+	write(t, filepath.Join(cg, "memory.stat"), "anon 400000\nfile 1000000\ninactive_file 600000\nactive_file 400000\nshmem 10000\n")
+	if h := hostSample(root); h.MemTotal != 2048<<10 || h.MemAvail != 1024<<10 { // the cgroup says more, meminfo caps it
 		t.Fatalf("lxc host = %+v", h)
 	}
 	write(t, filepath.Join(cg, "memory.max"), "1000000\n")
@@ -146,16 +146,20 @@ func must(t *testing.T, err error) {
 	}
 }
 
-// The kill counter is the cgroup's oom_kill (not oom_group_kill), else the
-// host's vmstat, else not reported.
+// The kill counter is the cgroup's oom_kill (not oom_group_kill). Only a true
+// cgroup v2 root reads vmstat; an LXC style root without the line, and a
+// cgroup v1 root, report nothing.
 func TestOOMKillsSources(t *testing.T) {
+	const cg = "sys/fs/cgroup/"
 	for name, c := range map[string]struct {
 		files map[string]string
 		want  int // -1 = nil
 	}{
-		"cgroup": {map[string]string{"sys/fs/cgroup/memory.events": "low 0\noom 4\noom_kill 3\noom_group_kill 9\n", "proc/vmstat": "oom_kill 77\n"}, 3},
-		"vmstat": {map[string]string{"proc/vmstat": "nr_free_pages 1\noom_kill 7\n"}, 7},
-		"none":   {map[string]string{"proc/vmstat": "nr_free_pages 1\n"}, -1},
+		"lxc":         {map[string]string{cg + "cgroup.controllers": "memory", cg + "memory.current": "1", cg + "memory.events": "low 0\noom 4\noom_kill 3\noom_group_kill 9\n", "proc/vmstat": "oom_kill 77\n"}, 3},
+		"lxc no line": {map[string]string{cg + "cgroup.controllers": "memory", cg + "memory.current": "1", cg + "memory.events": "low 0\n", "proc/vmstat": "oom_kill 77\n"}, -1},
+		"v2 root":     {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\noom_kill 7\n"}, 7},
+		"v2 no line":  {map[string]string{cg + "cgroup.controllers": "memory", "proc/vmstat": "nr_free_pages 1\n"}, -1},
+		"v1":          {map[string]string{"proc/vmstat": "oom_kill 7\n"}, -1},
 	} {
 		got := oomKills(writeTree(t, c.files))
 		if (got == nil) != (c.want < 0) || (got != nil && int(*got) != c.want) {
@@ -167,14 +171,34 @@ func TestOOMKillsSources(t *testing.T) {
 // In an LXC the cgroup root's memory.current is the whole box and its limit
 // can be under MemTotal; a bare host has no memory.current and keeps meminfo.
 func TestHostMem(t *testing.T) {
+	const cg = "sys/fs/cgroup/"
 	mi := "MemTotal: 1000 kB\nMemAvailable: 900 kB\n"
-	lxc := writeTree(t, map[string]string{"proc/meminfo": mi,
-		"sys/fs/cgroup/memory.current": "600000\n", "sys/fs/cgroup/memory.max": "512000\n", "sys/fs/cgroup/memory.stat": "anon 1\nfile 200000\n"})
-	if total, avail := hostMem(lxc); total != 512000 || avail != 112000 {
-		t.Errorf("lxc: %d %d", total, avail)
+	for name, c := range map[string]struct {
+		files       map[string]string
+		total, free uint64
+	}{
+		"lxc": {map[string]string{"proc/meminfo": mi, cg + "memory.current": "600000", cg + "memory.max": "512000",
+			cg + "memory.stat": "anon 1\nfile 250000\ninactive_file 120000\nactive_file 80000\nshmem 50000\n"}, 512000, 112000},
+		"limit max, capped by meminfo": {map[string]string{"proc/meminfo": "MemTotal: 1000 kB\nMemAvailable: 100 kB\n", cg + "memory.current": "1000",
+			cg + "memory.max": "max", cg + "memory.stat": "inactive_file 0\n"}, 1000 << 10, 100 << 10},
+		"at the limit reads 1": {map[string]string{"proc/meminfo": mi, cg + "memory.current": "512000", cg + "memory.max": "512000",
+			cg + "memory.stat": "anon 1\n"}, 512000, 1},
+		"bare": {map[string]string{"proc/meminfo": mi}, 1000 << 10, 900 << 10},
+	} {
+		if total, avail := hostMem(writeTree(t, c.files)); total != c.total || avail != c.free {
+			t.Errorf("%s: %d %d, want %d %d", name, total, avail, c.total, c.free)
+		}
 	}
-	bare := writeTree(t, map[string]string{"proc/meminfo": mi})
-	if total, avail := hostMem(bare); total != 1000<<10 || avail != 900<<10 {
-		t.Errorf("bare: %d %d", total, avail)
+}
+
+// Facts carry the kill count and the memory, read under HostRoot.
+func TestFactsReadUnderHostRoot(t *testing.T) {
+	root := writeTree(t, map[string]string{"proc/meminfo": "MemTotal: 1000 kB\nMemAvailable: 900 kB\n",
+		"sys/fs/cgroup/cgroup.controllers": "memory", "proc/vmstat": "oom_kill 4\n"})
+	s := New(Config{StateDir: t.TempDir(), HostRoot: root, DockerSock: "/nonexistent"})
+	t.Cleanup(s.Stop)
+	f := s.Facts(context.Background())
+	if f.OOMKills == nil || *f.OOMKills != 4 || f.MemBytes != 1000<<10 || f.MemFree != 900<<10 {
+		t.Errorf("%v %d %d", f.OOMKills, f.MemBytes, f.MemFree)
 	}
 }

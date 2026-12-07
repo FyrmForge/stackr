@@ -261,7 +261,11 @@ func hostSample(root string) HostSample {
 	return h
 }
 
-// hostMem is the node's memory total and available, read under root.
+// hostMem is the node's memory total and available, read under root. Under a
+// cgroup root, available is the limit less what cannot be reclaimed (page
+// cache counts, tmpfs and shared memory do not), never more than meminfo says,
+// and never 0: the readers treat 0 as not reported, and a node at its limit
+// must read as low.
 func hostMem(root string) (total, avail uint64) {
 	mem := readFile(filepath.Join(root, "/proc/meminfo"))
 	total, avail = meminfoIn(mem, "MemTotal:"), meminfoIn(mem, "MemAvailable:")
@@ -274,8 +278,13 @@ func hostMem(root string) (total, avail uint64) {
 		if lim, err := strconv.ParseUint(strings.TrimSpace(readFile(filepath.Join(cg, "memory.max"))), 10, 64); err == nil && lim < total {
 			total = lim
 		}
-		used := cur - min(kv(readFile(filepath.Join(cg, "memory.stat")))["file"], cur)
-		avail = total - min(used, total)
+		st := kv(readFile(filepath.Join(cg, "memory.stat")))
+		used := cur - min(st["inactive_file"]+st["active_file"], cur)
+		free := total - min(used, total)
+		if avail > 0 {
+			free = min(free, avail)
+		}
+		avail = max(free, 1)
 	}
 	return total, avail
 }
