@@ -502,8 +502,12 @@ func TestRebuildVIPsSerialisedPerNode(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	ctl := n.orch.vipLock(docker.WithNode(context.Background(), n.ctl.ID)).(*sync.Mutex)
-	if !ctl.TryLock() {
-		t.Fatal("the controller's lock was held by w1's rebuild")
+	deadline := time.Now().Add(5 * time.Second)
+	for !ctl.TryLock() { // the controller's own rebuild may hold it for a moment
+		if time.Now().After(deadline) {
+			t.Fatal("the controller's lock was held by w1's rebuild")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	ctl.Unlock()
 	release()

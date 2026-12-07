@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -416,10 +417,10 @@ func TestCopyNoReferrersTag(t *testing.T) {
 	isErr(t, err, "the image's digest tag must be absent")
 }
 
-type countTr struct{ n *int }
+type countTr struct{ n *atomic.Int64 }
 
 func (c countTr) RoundTrip(r *http.Request) (*http.Response, error) {
-	*c.n++
+	c.n.Add(1)
 	return http.DefaultTransport.RoundTrip(r)
 }
 
@@ -436,10 +437,10 @@ func TestCopySourceTransport(t *testing.T) {
 	src, dst := newRig(t, false, "", ""), newRig(t, true, "", "")
 	pushIndex(t, src, "lib/app:1", "amd64")
 	s, d := src.host+"/lib/app:1", dst.host+"/o/app:1"
-	n := 0
+	var n atomic.Int64
 	_, err := Copy(WithSourceTransport(context.Background(), countTr{&n}), s, d, nil, nil, []string{"amd64"})
 	noErr(t, err)
-	positive(t, n)
+	positive(t, n.Load())
 	positive(t, dst.count("PUT /v2/o/app/manifests/"))
 	d2 := dst.host + "/o/other:1"
 	_, err = Copy(WithSourceTransport(context.Background(), refuseTr{}), s, d2, nil, nil, []string{"amd64"})
