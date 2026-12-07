@@ -23,8 +23,8 @@ import (
 // code a worker runs; a single node or a fake host has no mesh, so the
 // facts are built from the interfaces and the daemon it talks to.
 func (o *Orchestrator) controllerFacts(ctx context.Context, n store.Node) *worker.Facts {
-	if o.mesh != nil {
-		if f, ok := o.mesh.factsOf(n.ID); ok {
+	if o.mesh != nil { // only a fresh copy: a one node install stops refreshing it
+		if f, ok := o.mesh.factsOf(n.ID); ok && time.Since(o.mesh.seenAt(n.ID)) < factsFresh {
 			return &f
 		}
 	}
@@ -66,6 +66,10 @@ func (o *Orchestrator) buildControllerFacts(ctx context.Context, n store.Node) *
 	if o.localWorker != nil { // its own worker holds the disk registry and reads
 		if lf, err := (localMesh{o.localWorker}).Facts(ctx); err == nil {
 			f.Disks, f.DiskRegs, f.DisksRead, f.DisksStale = lf.Disks, lf.DiskRegs, lf.DisksRead, lf.DisksStale
+			if lf.MemBytes > 0 {
+				f.MemBytes = lf.MemBytes
+			}
+			f.MemFree, f.OOMKills = lf.MemFree, lf.OOMKills
 		}
 	}
 	return &f

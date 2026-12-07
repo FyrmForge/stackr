@@ -8,7 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -553,5 +557,300 @@ func TestOrgConfigProblemLinksToConfigTab(t *testing.T) {
 	href, text, ok := o.problemLink(ctx, "config.drift.o1", map[string]bool{})
 	if !ok || text != "Open config" || href != "/acme?drawer=org:o1&tab=config" {
 		t.Errorf("link = %q %q %v", href, text, ok)
+	}
+}
+
+func u64(v uint64) *uint64 { return &v }
+
+// problemMsg is the open problem's text behind an alert key, "" if none.
+func problemMsg(t *testing.T, o *Orchestrator, key string) string {
+	t.Helper()
+	v, ok, _ := o.store.Settings.Get(context.Background(), problemKey(key))
+	if !ok {
+		return ""
+	}
+	var r problemRow
+	must(t, json.Unmarshal([]byte(v), &r))
+	if r.Severity != SevCritical {
+		t.Errorf("severity %q", r.Severity)
+	}
+	return r.Message
+}
+
+// The node's kernel kill counter: the first rise opens a critical problem and
+// sends one alert, later rises only count; a drop (reboot) counts the new
+// kills from zero; 24 hours without a kill clears, even with no count coming.
+func TestNodeOOMKillCounter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := newWorld(t).orch
+	h := newHook(t)
+	alertsTo(t, o, h, "")
+	n := store.Node{ID: "n1", Name: "n1"}
+	now := time.Now()
+	one := "n1: 1 process was killed for running out of memory."
+	for i, s := range []struct {
+		at    time.Duration
+		count *uint64
+		fires int
+		line  string // "" = no problem open
+	}{
+		{0, nil, 0, ""},
+		{0, u64(5), 0, ""}, // first sight: old kills are not news
+		{time.Minute, u64(5), 0, ""},
+		{2 * time.Minute, u64(6), 1, one},
+		{3 * time.Minute, u64(8), 0, "n1: 3 processes were killed for running out of memory."}, // no second alert
+		{4 * time.Minute, u64(0), 0, "n1: 3 processes were killed for running out of memory."}, // rebooted
+		{5 * time.Minute, nil, 0, "n1: 3 processes were killed for running out of memory."},
+		{6 * time.Minute, u64(2), 0, "n1: 5 processes were killed for running out of memory."}, // all of 2 are new
+		{6*time.Minute + 24*time.Hour, nil, 0, ""},                                             // no count, still clears
+		{7*time.Minute + 24*time.Hour, u64(2), 0, ""},
+		{8*time.Minute + 24*time.Hour, u64(3), 1, one},                                                      // a new line, a new alert
+		{9*time.Minute + 24*time.Hour, u64(1), 0, "n1: 2 processes were killed for running out of memory."}, // drop to non-zero
+	} {
+		o.oomNodeAlert(ctx, n, s.count, now.Add(s.at))
+		got := h.events(t, o)
+		if len(got) != s.fires || (s.fires == 1 && got[0] != AlertMemoryLow+":"+SevCritical) {
+			t.Errorf("step %d: %v", i, got)
+		}
+		if m := problemMsg(t, o, "alert.oomkill.n1"); m != s.line {
+			t.Errorf("step %d: problem %q, want %q", i, m, s.line)
+		}
+	}
+}
+
+// The webhook says how many were killed, in the singular for one.
+func TestNodeOOMKillAlertText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := newWorld(t).orch
+	h := newHook(t)
+	alertsTo(t, o, h, "")
+	now := time.Now()
+	for _, c := range []struct {
+		id    string
+		delta uint64
+		want  string
+	}{{"a", 1, "a: 1 process killed for running out of memory."}, {"b", 3, "b: 3 processes killed for running out of memory."}} {
+		n := store.Node{ID: c.id, Name: c.id}
+		o.oomNodeAlert(ctx, n, u64(10), now)
+		o.oomNodeAlert(ctx, n, u64(10+c.delta), now)
+		if got := h.next(t).a; got.Message != c.want || got.Node != c.id || got.Subject != c.id {
+			t.Errorf("%+v, want %q", got, c.want)
+		}
+	}
+}
+
+// A row that does not parse is a first sight: no replay of every kill.
+func TestNodeOOMKillUnreadableRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := newWorld(t).orch
+	h := newHook(t)
+	alertsTo(t, o, h, "")
+	n := store.Node{ID: "n1", Name: "n1"}
+	must(t, o.store.Settings.Set(ctx, "alert.oomkill.n1", "junk"))
+	o.openProblem(ctx, "alert.oomkill.n1", SevCritical, "n1: 2 processes were killed for running out of memory.")
+	o.oomNodeAlert(ctx, n, u64(900), time.Now())
+	if got := h.events(t, o); len(got) != 0 || problemMsg(t, o, "alert.oomkill.n1") != "" {
+		t.Errorf("%v", got)
+	}
+	if v, _, _ := o.store.Settings.Get(ctx, "alert.oomkill.n1"); !strings.HasPrefix(v, "900 ") {
+		t.Errorf("row %q", v)
+	}
+}
+
+// The tick reads the mesh's facts: a rise in a worker's count opens its line.
+func TestMemoryAlertsTickOpensNodeLine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := quietWorld(t)
+	o := w.orch
+	must(t, o.store.Nodes.Create(ctx, store.Node{ID: "w1", Name: "h3", Slug: "h3", Role: node.Worker, Tags: "[]",
+		Status: node.StatusOnline, CreatedAt: time.Now()}))
+	set := func(k uint64) {
+		o.mesh.mu.Lock()
+		o.mesh.facts["w1"] = worker.Facts{OOMKills: u64(k)}
+		o.mesh.mu.Unlock()
+	}
+	set(1)
+	o.memoryAlerts(ctx, time.Now())
+	set(2)
+	o.memoryAlerts(ctx, time.Now())
+	if m := problemMsg(t, o, "alert.oomkill.w1"); m != "h3: 1 process was killed for running out of memory." {
+		t.Errorf("%q", m)
+	}
+	ps, err := o.Problems(ctx)
+	must(t, err)
+	if len(ps) != 1 || ps[0].Link != "?drawer=node:w1" {
+		t.Errorf("%+v", ps)
+	}
+}
+
+// A single node install has no mesh facts for the controller: the tick takes
+// them from its local worker (read under HostRoot).
+func TestMemoryAlertsOneNodeInstall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	o := w.orch
+	root := t.TempDir()
+	vm := filepath.Join(root, "proc", "vmstat")
+	must(t, os.MkdirAll(filepath.Dir(vm), 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "sys/fs/cgroup"), 0o755))
+	must(t, os.WriteFile(filepath.Join(root, "sys/fs/cgroup/cgroup.controllers"), []byte("memory\n"), 0o644))
+	lw := worker.New(worker.Config{StateDir: t.TempDir(), HostRoot: root, DockerSock: "/nonexistent"})
+	t.Cleanup(lw.Stop)
+	o.localWorker = lw
+	o.mesh = nil // no mesh at all
+	ctl := storetest.Controller(t, w.st)
+	for _, k := range []string{"4", "6"} {
+		must(t, os.WriteFile(vm, []byte("oom_kill "+k+"\n"), 0o644))
+		o.ctlFacts.mu.Lock()
+		o.ctlFacts.f = nil // the 15 s cache
+		o.ctlFacts.mu.Unlock()
+		o.memoryAlerts(ctx, time.Now())
+	}
+	if m := problemMsg(t, o, "alert.oomkill."+ctl.ID); !strings.HasSuffix(m, ": 2 processes were killed for running out of memory.") {
+		t.Errorf("%q", m)
+	}
+}
+
+// Node and app kill lines link to their node and app and go with them.
+func TestOOMKillLinesLinkAndGo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := quietWorld(t)
+	o := w.orch
+	must(t, o.store.Nodes.Create(ctx, store.Node{ID: "w1", Name: "h3", Slug: "h3", Role: node.Worker, Tags: "[]",
+		Status: node.StatusOnline, CreatedAt: time.Now()}))
+	tl := w.tile(t, "web", false)
+	o.openProblem(ctx, "alert.oomkill.w1", SevCritical, "h3: 1 process was killed for running out of memory.")
+	o.openProblem(ctx, "alert.oomapp."+tl.ID, SevCritical, "web on h3 was killed for running out of memory.")
+	links := map[string]string{}
+	ps, err := o.Problems(ctx)
+	must(t, err)
+	for _, p := range ps {
+		links[p.Key] = p.Link
+	}
+	if links["oomkill.w1"] != "?drawer=node:w1" || links["oomapp."+tl.ID] != "/acme/shop/dev?drawer="+tl.ID+"&tab=status" {
+		t.Errorf("%v", links)
+	}
+	must(t, o.store.Nodes.Delete(ctx, "w1"))
+	must(t, o.store.Tiles.Delete(ctx, tl.ID))
+	if ps, _ = o.Problems(ctx); len(ps) != 0 {
+		t.Errorf("left behind: %+v", ps)
+	}
+}
+
+// An app kill opens a problem line that a false flag does not clear, that a
+// later kill moves, and that goes 24 hours after the last kill.
+func TestOOMKillLineStaysFor24Hours(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	tl := w.tile(t, "api", true)
+	key := "alert.oomapp." + tl.ID
+	now := time.Now()
+	for i, s := range []struct {
+		at       time.Duration
+		oom      bool
+		restarts int
+		open     bool
+	}{
+		{0, false, 0, false}, {time.Minute, true, 1, true}, {2 * time.Minute, false, 1, true},
+		{10 * time.Hour, true, 2, true}, // a second kill moves the 24 hours
+		{25 * time.Hour, false, 2, true},
+		{35 * time.Hour, false, 2, false},
+	} {
+		w.fake.Details = map[string]docker.Detail{"c-api": {ID: "c-api", Running: true, OOMKilled: s.oom, RestartCount: s.restarts}}
+		w.orch.containerAlerts(ctx, now.Add(s.at))
+		if got := w.orch.hasProblem(ctx, key); got != s.open {
+			t.Errorf("step %d: problem open = %v, want %v", i, got, s.open)
+		}
+	}
+	if _, ok, _ := w.orch.store.Settings.Get(ctx, key); ok {
+		t.Error("the kill time row is left behind")
+	}
+}
+
+// A line expires on its own time when the read is incomplete (a failed inspect).
+func TestOOMKillLineExpiresUnseen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newWorld(t)
+	tl := w.tile(t, "api", true)
+	w.fake.Err = map[string]error{"Inspect": errors.New("daemon busy")} // an incomplete read: the sweep must not run
+	key := "alert.oomapp." + tl.ID
+	now := time.Now()
+	must(t, w.st.Settings.Set(ctx, key, strconv.FormatInt(now.Add(-25*time.Hour).Unix(), 10)))
+	w.orch.openProblem(ctx, key, SevCritical, "api was killed for running out of memory.")
+	w.orch.containerAlerts(ctx, now)
+	if w.orch.hasProblem(ctx, key) {
+		t.Error("the line is still open")
+	}
+}
+
+// A facts body from an older worker has no oom_kills: nil, so nothing changes.
+func TestOldFactsHaveNoOOMKills(t *testing.T) {
+	t.Parallel()
+	var f worker.Facts
+	must(t, json.Unmarshal([]byte(`{"mem_bytes":100,"mem_free":50}`), &f))
+	if f.OOMKills != nil {
+		t.Fatalf("OOMKills = %d", *f.OOMKills)
+	}
+	n := store.Node{ID: "n1", Name: "n1"}
+	o := newWorld(t).orch
+	o.oomNodeAlert(context.Background(), n, f.OOMKills, time.Now())
+	if _, ok, _ := o.store.Settings.Get(context.Background(), "alert.oomkill.n1"); ok {
+		t.Error("a row was written")
+	}
+}
+
+// A node with a line and no facts any more (offline) still clears it 24 hours on.
+func TestMemoryAlertsExpireLineOfNodeWithoutFacts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o := quietWorld(t).orch
+	must(t, o.store.Nodes.Create(ctx, store.Node{ID: "w1", Name: "h3", Slug: "h3", Role: node.Worker, Tags: "[]",
+		Status: node.StatusOffline, CreatedAt: time.Now()}))
+	now := time.Now()
+	key := "alert.oomkill.w1"
+	must(t, o.store.Settings.Set(ctx, key, fmt.Sprintf("5 %d 2", now.Add(-25*time.Hour).Unix())))
+	o.openProblem(ctx, key, SevCritical, "h3: 2 processes were killed for running out of memory.")
+	o.memoryAlerts(ctx, now)
+	if o.hasProblem(ctx, key) {
+		t.Error("the line is still open")
+	}
+}
+
+// A one node install's mesh copy of the controller's facts is never refreshed:
+// old, it is not used and the local worker's reading is.
+func TestMemoryAlertsIgnoreStaleMeshFactsOfController(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := quietWorld(t)
+	o := w.orch
+	root := t.TempDir()
+	vm := filepath.Join(root, "proc", "vmstat")
+	must(t, os.MkdirAll(filepath.Dir(vm), 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "sys/fs/cgroup"), 0o755))
+	must(t, os.WriteFile(filepath.Join(root, "sys/fs/cgroup/cgroup.controllers"), []byte("memory\n"), 0o644))
+	lw := worker.New(worker.Config{StateDir: t.TempDir(), HostRoot: root, DockerSock: "/nonexistent"})
+	t.Cleanup(lw.Stop)
+	o.localWorker = lw
+	ctl := storetest.Controller(t, w.st)
+	o.mesh.mu.Lock()
+	o.mesh.facts[ctl.ID], o.mesh.at[ctl.ID] = worker.Facts{OOMKills: u64(4)}, time.Now().Add(-48*time.Hour)
+	o.mesh.mu.Unlock()
+	for _, k := range []string{"4", "9"} {
+		must(t, os.WriteFile(vm, []byte("oom_kill "+k+"\n"), 0o644))
+		o.ctlFacts.mu.Lock()
+		o.ctlFacts.f = nil
+		o.ctlFacts.mu.Unlock()
+		o.memoryAlerts(ctx, time.Now())
+	}
+	if m := problemMsg(t, o, "alert.oomkill."+ctl.ID); !strings.HasSuffix(m, ": 5 processes were killed for running out of memory.") {
+		t.Errorf("%q", m)
 	}
 }

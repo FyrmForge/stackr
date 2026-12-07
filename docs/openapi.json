@@ -2800,6 +2800,16 @@
           "mem_free": {
             "type": "integer"
           },
+          "oom_kills": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ping": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PeerPing"

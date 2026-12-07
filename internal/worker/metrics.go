@@ -257,21 +257,36 @@ func hostSample(root string) HostSample {
 			h.CPUs++
 		}
 	}
+	h.MemTotal, h.MemAvail = hostMem(root)
+	return h
+}
+
+// hostMem is the node's memory total and available, read under root. Under a
+// cgroup root, available is the limit less what cannot be reclaimed (page
+// cache counts, tmpfs and shared memory do not), never more than meminfo says,
+// and never 0: the readers treat 0 as not reported, and a node at its limit
+// must read as low.
+func hostMem(root string) (total, avail uint64) {
 	mem := readFile(filepath.Join(root, "/proc/meminfo"))
-	h.MemTotal, h.MemAvail = meminfoIn(mem, "MemTotal:"), meminfoIn(mem, "MemAvailable:")
+	total, avail = meminfoIn(mem, "MemTotal:"), meminfoIn(mem, "MemAvailable:")
 	// In an LXC, lxcfs answers /proc/meminfo for the reader's own cgroup, so
 	// the panel container sees only itself. The cgroup root it mounts is the
 	// LXC's, whose memory.current is the whole box; a bare host's true root
 	// has none and keeps meminfo. Used is that minus page cache, as free has it.
 	cg := filepath.Join(root, "/sys/fs/cgroup")
 	if cur, err := strconv.ParseUint(strings.TrimSpace(readFile(filepath.Join(cg, "memory.current"))), 10, 64); err == nil && cur > 0 {
-		if lim, err := strconv.ParseUint(strings.TrimSpace(readFile(filepath.Join(cg, "memory.max"))), 10, 64); err == nil && lim < h.MemTotal {
-			h.MemTotal = lim
+		if lim, err := strconv.ParseUint(strings.TrimSpace(readFile(filepath.Join(cg, "memory.max"))), 10, 64); err == nil && lim < total {
+			total = lim
 		}
-		used := cur - min(kv(readFile(filepath.Join(cg, "memory.stat")))["file"], cur)
-		h.MemAvail = h.MemTotal - min(used, h.MemTotal)
+		st := kv(readFile(filepath.Join(cg, "memory.stat")))
+		used := cur - min(st["inactive_file"]+st["active_file"], cur)
+		free := total - min(used, total)
+		if avail > 0 {
+			free = min(free, avail)
+		}
+		avail = max(free, 1)
 	}
-	return h
+	return total, avail
 }
 
 func meminfoIn(s, key string) uint64 {
