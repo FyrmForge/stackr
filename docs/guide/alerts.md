@@ -16,7 +16,7 @@ stackr posts to one webhook when something needs you:
 | `config.invalid` | A bound config file (server or org) does not fetch or parse. Once, until it parses again. See [Config files](config-files.md). |
 | `cert.failing` | A host an ingress node serves over HTTPS has no certificate, one for another name, or one that expired or expires within 14 days. Checked daily, Let's Encrypt hosts included. A host added in the last 3 hours is given time. |
 | `cert.ok` | That host has a good certificate again. |
-| `memory.low` | A node's available memory stays under 10% of its total for 5 minutes (warning). Also fires, as critical, each time Docker kills an app for running out of memory (OOM). That one has no recovery event. |
+| `memory.low` | A node's available memory stays under 10% of its total for 5 minutes (warning). Also fires, as critical, when something is killed for running out of memory (OOM): once when a node's kill line opens, not once per kill, and once per kill of an app that Docker reports. The node's own kill counter also counts kills by the machine's limit and of containers that are not apps. It needs a worker of this version and cgroup v2. The line in the panel counts the kills and clears 24 hours after the last one. It shows with no webhook set. These have no recovery event. |
 | `memory.ok` | That node has memory to spare again. |
 | `container.crashloop` | An app container restarted 3 times within 10 minutes (critical). Checked once a minute. |
 | `container.recovered` | That app stopped restarting. |
