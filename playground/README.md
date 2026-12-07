@@ -55,19 +55,30 @@ over a hold that looks stale.
 The install prints a recovery key; it is saved to
 `/var/lib/playground/recovery.key` on the VM (mode 600) and never shown.
 
-Proxmox: build the qcow2 the same way (or take it from a laptop build), copy it
-to the node, and import it into a VM darthvader makes (OVMF/UEFI, virtio disk
-and NIC, 6 vCPU, 8 GB, no disk yet):
+Proxmox: `PLAYGROUND_TARGET=pve` (default `local`) runs the same commands against
+the Proxmox server. Credentials (`PVE_HOST`, `PVE_TOKEN`) come from
+`~/.config/proxmox/stackr-agent.env`, or the file in `PLAYGROUND_PVE_ENV`. The
+VMs live in pool `ai-playground/stackr` on node `pve`, disks on `nvme-mirror`:
+template `playground-template` (id 9000 or 9002, it alternates), rig VMs named by
+`PLAYGROUND_VM` on a free id in 9100-9199.
 
-    qm importdisk <vmid> nixos.qcow2 <storage>
-    # attach it as virtio0, set it first in the boot order, resize to 60G
+    PLAYGROUND_TARGET=pve playground/vm.sh template   # build the qcow2, upload, make the template
+    PLAYGROUND_TARGET=pve playground/vm.sh refresh    # fresh rig VM from the template, then nodes.sh up
 
-Then ssh in as root, copy this folder to `/etc/playground`, and continue below.
+`create` is `template` (only when there is none) plus `refresh`. `template`
+replaces an existing template. `refresh` deletes the rig VM first, clones it, runs the `sync` step, then `nodes up`, so the
+template is only a base NixOS and config changes need no new upload.
+`PLAYGROUND_VM=<name>` (default `playground`) gives each agent its own VM on pve too: it is found by name in the pool, and a new one takes a free id in 9100-9199. The template is `playground-template`, whichever id it has.
+`bake` turns the synced rig VM into the new template (no upload; nodes, loop disks, fake data and the bundle removed, image cache and Nix store kept), so the next `refresh` skips the downloads. `start stop status ip delete` go through the API,
+Node containers start from a local Incus image `stackr-node-<hash>` (packages and Docker), built on the first `up` and rebuilt when that script in `nodes.sh` changes.
+`ssh deploy sync nodes` through the VM's address (found by the guest agent);
+`console` is not supported, use the Proxmox web console. Locks and holds are per
+target.
 
 ## 2. Entry points
 
 On the laptop: `vm.sh ssh [cmd]`, `vm.sh nodes <args>` (runs `nodes.sh` on the
-VM), `start stop status ip console`, `delete [--yes]`. On the VM, `nodes.sh`:
+VM), `start stop status ip console`, `delete [--yes]`, and on pve `template`, `refresh`. On the VM, `nodes.sh`:
 
     up [--version vX.Y.Z | --local DIR]   default: the bundle in /root/out
     upgrade [--local DIR]       the installer's upgrade path, from a bundle

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Laptop side: the playground VM in libvirt.
+# Laptop side: the playground VM in libvirt (default) or on Proxmox (PLAYGROUND_TARGET=pve).
 #
 #   playground/vm.sh bundle                build this checkout into $PLAYGROUND_OUT (vX.Y.Z-dev.<stamp>)
 #   playground/vm.sh create                build the NixOS image in Docker, boot it, run nodes.sh up
@@ -10,15 +10,22 @@
 #   playground/vm.sh ssh [cmd]             a shell (or one command) on the VM
 #   playground/vm.sh start | stop          boot it, or shut it down cleanly
 #   playground/vm.sh status | ip           state, and its address on the default network
-#   playground/vm.sh console               serial console (leave with Ctrl+])
+#   playground/vm.sh console               serial console (leave with Ctrl+]; local only)
+#   playground/vm.sh template              pve only: build the image, upload it, make a template (shared by every VM name)
+#   playground/vm.sh refresh               pve only: delete the rig VM, clone it fresh, sync, run nodes.sh up
+#   playground/vm.sh bake                  pve only: turn the synced rig VM into the new template (no upload; refresh gets fast)
 #   playground/vm.sh delete --yes          remove the VM and its disk
 #   playground/vm.sh hold WHO [why] | release   keep the VM for a whole run; others get exit 75
 #
-# Commands that change the VM (create deploy sync start stop delete connector-example, nodes up|upgrade|reset|trust|disk|dns)
+# On pve, create = template (if there is none) + refresh. The other commands work through the VM's address.
+# Commands that change the VM (create template refresh deploy sync start stop delete connector-example, nodes up|upgrade|reset|trust|disk|dns)
 # take a lock; a second one exits 75 and prints the holder. bundle, ssh, status and the read-only nodes stay free.
 # Env: PLAYGROUND_OUT (bundle dir, default <checkout>-playground-out next to the checkout),
 # PLAYGROUND_ENV (.env holding UNIVERSAL_STACKR_PASSWORD, default the repo's .env, else the main checkout's),
-# PLAYGROUND_KEY (public key), PLAYGROUND_HOLDER (the WHO of your hold; lets your own commands through).
+# PLAYGROUND_KEY (public key), PLAYGROUND_HOLDER (the WHO of your hold; lets your own commands through),
+# PLAYGROUND_TARGET (local|pve, default local), pve only: PLAYGROUND_PVE_ENV (file with PVE_HOST and PVE_TOKEN,
+# default ~/.config/proxmox/stackr-agent.env), the template alternates between ids 9000 and 9002.
+# PLAYGROUND_VM (default playground) names the VM: on pve it is found by that name in the pool, new ones get a free id in 9100-9199.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,10 +38,109 @@ ENVFILE="${PLAYGROUND_ENV:-$ROOT/.env}"
 export LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///system}"
 SSH=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
 
+TARGET="${PLAYGROUND_TARGET:-local}"
+case $TARGET in local | pve) ;; *) echo "PLAYGROUND_TARGET must be local or pve" >&2; exit 1 ;; esac
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/stackr-playground"
-HOLD="$CACHE/$NAME.hold"
+KEYN="$NAME"
+[[ $TARGET == local ]] || KEYN="$NAME-$TARGET"
+HOLD="$CACHE/$KEYN.hold"
 
-ip() { virsh domifaddr "$NAME" --source lease 2>/dev/null | awk '/ipv4/ {split($4, a, "/"); print a[1]; exit}'; }
+# Proxmox: node pve, pool ai-playground/stackr, disks on nvme-mirror, uploads through local.
+if [[ $TARGET == pve ]]; then
+	# shellcheck disable=SC1090
+	. "${PLAYGROUND_PVE_ENV:-$HOME/.config/proxmox/stackr-agent.env}"
+	TID=9000
+	Q=/nodes/pve/qemu
+fi
+# api METHOD PATH [curl args]; the token goes through a config fd, never argv.
+api() {
+	local m=$1 p=$2 r
+	shift 2
+	r="$(curl -sS -w '\n%{http_code}' -X "$m" -K <(printf 'header = "Authorization: PVEAPIToken=%s"\n' "$PVE_TOKEN") "$@" "https://$PVE_HOST/api2/json$p")" || return 1
+	[[ ${r##*$'\n'} == 2* ]] || { echo "proxmox $m $p: ${r//$'\n'/ }" >&2; return 1; }
+	echo "${r%$'\n'*}"
+}
+# Wait for the UPID in $1 (an api reply) to stop; fail unless it ended OK.
+task() {
+	local u s
+	u="$(jq -r .data <<<"$1")"
+	for _ in $(seq 900); do
+		s="$(api GET "/nodes/pve/tasks/$u/status" | jq -r '.data | .status + " " + (.exitstatus // "")')"
+		case $s in
+		"stopped OK") return 0 ;;
+		stopped*) echo "proxmox task failed: $s" >&2; return 1 ;;
+		esac
+		sleep 2
+	done
+	echo "proxmox task timed out" >&2
+	return 1
+}
+# Live VM list (not /cluster/resources, which lags): only the pool's VMs are visible to the token.
+vms() { api GET "$Q"; }
+# 0 = exists, 1 = absent, 2 = the API call failed
+pve_has() {
+	local r
+	[[ -n $1 ]] || return 1
+	r="$(vms)" || return 2
+	jq -e --argjson i "$1" '.data[] | select(.vmid == $i)' <<<"$r" >/dev/null || return 1
+}
+pve_rm() {
+	local rc=0
+	pve_has "$1" || rc=$?
+	[[ $rc -ne 1 ]] || return 0
+	[[ $rc -eq 0 ]] || { echo "cannot look up VM $1" >&2; return 1; }
+	api POST "$Q/$1/status/stop" >/dev/null 2>&1 || true
+	for _ in $(seq 60); do [[ $(api GET "$Q/$1/status/current" | jq -r .data.status) == stopped ]] && break; sleep 1; done
+	task "$(api DELETE "$Q/$1?purge=1&destroy-unreferenced-disks=1")"
+}
+# The template is found by name, so it can move between ids ($TID and $TID+2) when baked.
+tpl() { vms | jq -r '[.data[] | select(.template == 1 and .name == "playground-template") | .vmid][0] // empty'; }
+# The rig VM is found by name among the qemu VMs in 9100-9199; empty when there is none. Set again after a clone.
+pve_find() { vms | jq -r --arg n "$NAME" '[.data[] | select((.template // 0) != 1 and .vmid >= 9100 and .vmid <= 9199 and .name == $n) | .vmid][0] // empty'; }
+if [[ $TARGET == pve ]]; then VMID="$(pve_find)"; fi
+# The template is shared by every VM name: take this for anything that replaces or reads it.
+tlock() {
+	mkdir -p "$CACHE"
+	exec 8>>"$CACHE/pve-template.lock"
+	flock -n 8 || { echo "waiting for the template lock" >&2; flock 8; }
+}
+tunlock() { flock -u 8; }
+need() { [[ -n $VMID ]] || { echo "no VM $NAME on pve; run: $0 refresh" >&2; exit 1; }; }
+# Full clone of template $1 as $NAME on the first free id in 9100-9199; sets VMID.
+pve_clone() {
+	local i t used
+	used="$(vms | jq -r '.data[].vmid')"
+	for i in $(seq 9100 9199); do
+		grep -qx "$i" <<<"$used" && continue
+		if t="$(api POST "$Q/$1/clone" --data-urlencode "newid=$i" --data-urlencode "name=$NAME" --data-urlencode pool=ai-playground/stackr \
+			--data-urlencode full=1 --data-urlencode storage=nvme-mirror 2>&1)"; then
+			VMID=$i
+			task "$t"
+			return
+		fi
+		[[ $t == *403 || $t == *"already exists"* ]] || { echo "$t" >&2; exit 1; }
+	done
+	echo "no free id in 9100-9199" >&2
+	exit 1
+}
+pve_status() { pve_has "$VMID" && api GET "$Q/$VMID/status/current" | jq -r .data.status || echo absent; }
+
+ip() {
+	if [[ $TARGET == pve ]]; then
+		local mac
+		mac="$(api GET "$Q/$VMID/config" 2>/dev/null | jq -r '.data.net0' | grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' || true)"
+		[[ -n $mac ]] || return 0
+		api GET "$Q/$VMID/agent/network-get-interfaces" 2>/dev/null | jq -r --arg m "$mac" '
+			.data.result[]? | select(.["hardware-address"] | ascii_downcase == ($m | ascii_downcase))
+			| .["ip-addresses"][]? | select(.["ip-address-type"] == "ipv4") | .["ip-address"]' | head -1 || true
+		return 0
+	fi
+	# the lease with the latest expiry: a recreated VM keeps its MAC but leaves older leases behind
+	local mac
+	mac="$(virsh domiflist "$NAME" 2>/dev/null | awk '/network/ {print $5; exit}')"
+	[[ -n $mac ]] || return 0
+	virsh net-dhcp-leases default --mac "$mac" 2>/dev/null | awk '/ipv4/ {split($5, a, "/"); print $1, $2, a[1]}' | sort | tail -n1 | cut -d' ' -f3
+}
 # shellcheck disable=SC2029
 vssh() { ssh "${SSH[@]}" "root@$(ip)" "$@"; }
 
@@ -43,20 +149,21 @@ lock() {
 	[[ -z ${LOCKED:-} ]] || return 0
 	LOCKED=1
 	mkdir -p "$CACHE"
-	exec 9>>"$CACHE/$NAME.lock"
+	exec 9>>"$CACHE/$KEYN.lock"
 	if [[ -s $HOLD && $(cut -d' ' -f1 "$HOLD") != "${PLAYGROUND_HOLDER:-}" ]]; then
 		echo "playground held: $(cat "$HOLD")" >&2
 		exit 75
 	fi
 	if ! flock -n 9; then
-		echo "playground busy: $(cat "$CACHE/$NAME.lock")" >&2
+		echo "playground busy: $(cat "$CACHE/$KEYN.lock")" >&2
 		exit 75
 	fi
-	echo "pid $$ $ROOT $0 $* $(date '+%F %T')" >"$CACHE/$NAME.lock"
+	echo "pid $$ $ROOT $0 $* $(date '+%F %T')" >"$CACHE/$KEYN.lock"
 }
 
 # playground/ with the laptop key appended to ssh-keys; the repo copy stays a placeholder.
 stage() {
+	[[ -z ${STAGE:-} ]] || return 0
 	[[ -f $KEY ]] || { echo "no public key at $KEY" >&2; exit 1; }
 	mkdir -p "$CACHE"
 	STAGE="$(mktemp -d "$CACHE/stage.XXXXXX")"
@@ -78,6 +185,100 @@ wait_ssh() {
 	done
 	echo "no ssh after 6 minutes; try: $0 console" >&2
 	exit 1
+}
+
+# The NixOS qcow2 for this checkout, built in Docker; sets $img.
+build_image() {
+	command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
+	stage
+	img="$STAGE/nixos.qcow2"
+	# /nix lives in a named volume, so rebuilds are cached.
+	docker run --rm --device /dev/kvm -v playground-nix:/nix -v "$STAGE/playground:/src:ro" -v "$STAGE:/out" \
+		nixos/nix sh -euc '
+			nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths \
+				/src#nixosConfigurations.playground.config.system.build.images.qemu-efi >/out/path
+			cp -L "$(cat /out/path)"/*.qcow2 /out/nixos.qcow2
+			chown '"$(id -u):$(id -g)"' /out/nixos.qcow2'
+}
+
+switch() { vssh 'nixos-rebuild switch --flake /etc/playground#playground'; }
+
+# Boot is done: ssh, config (and with an argument, the sync step), bundle, cluster.
+provision() {
+	wait_ssh
+	push_config
+	[[ -z ${1:-} ]] || switch
+	push_bundle
+	nodes up
+	echo "VM $NAME at $(ip); run: $0 nodes hosts"
+}
+
+pve_only() { [[ $TARGET == pve ]] || { echo "$1 is for PLAYGROUND_TARGET=pve" >&2; exit 1; }; }
+
+# Upload the image, make a template from it on the id the current one does not use, then drop the old one.
+pve_template() {
+	local f t cur new t0
+	tlock
+	build_image
+	f="$NAME.qcow2"
+	# the token may not delete uploads, so a stale same-size file is also ruled out by its ctime
+	api DELETE "/nodes/pve/storage/local/content/local:import/$f" >/dev/null 2>&1 || true
+	t0=$(date +%s)
+	# A 4 GB upload through the proxy can end in an error reply after the file landed: trust the listing, not the reply.
+	t="$(api POST /nodes/pve/storage/local/upload -F content=import -F "filename=@$img;filename=$f" 2>&1)" || true
+	[[ $t != *UPID* ]] || task "$t" || true
+	api GET "/nodes/pve/storage/local/content?content=import" | jq -e --arg v "local:import/$f" --argjson n "$(stat -c %s "$img")" --argjson t "$((t0 - 120))" \
+		'.data[] | select(.volid == $v and .size == $n and .ctime >= $t)' >/dev/null || { echo "upload failed: $t" >&2; exit 1; }
+	cur="$(tpl)"
+	new=$TID
+	[[ $cur != "$TID" ]] || new=$((TID + 2))
+	pve_rm "$new"
+	t="$(api POST "$Q" --data-urlencode "vmid=$new" --data-urlencode name=playground-template --data-urlencode pool=ai-playground/stackr \
+		--data-urlencode cores=6 --data-urlencode memory=8192 --data-urlencode cpu=host --data-urlencode bios=ovmf --data-urlencode machine=q35 \
+		--data-urlencode "efidisk0=nvme-mirror:1,efitype=4m,pre-enrolled-keys=0" --data-urlencode scsihw=virtio-scsi-single \
+		--data-urlencode "scsi0=nvme-mirror:0,import-from=local:import/$f" --data-urlencode "net0=virtio,bridge=vmbr0" \
+		--data-urlencode agent=1 --data-urlencode serial0=socket --data-urlencode boot=order=scsi0 --data-urlencode ostype=l26)"
+	task "$t" || exit 1
+	api DELETE "/nodes/pve/storage/local/content/local:import/$f" >/dev/null 2>&1 || echo "could not delete the upload local:import/$f; remove it by hand" >&2
+	task "$(api PUT "$Q/$new/resize" --data-urlencode disk=scsi0 --data-urlencode size=60G)"
+	task "$(api POST "$Q/$new/template")"
+	[[ -z $cur ]] || pve_rm "$cur"
+	echo "template $new ready"
+}
+
+# A fresh rig VM from the template.
+pve_refresh() {
+	local t
+	[[ -f $OUT/images.tar && -f $OUT/stackr-install-linux-amd64 ]] || bundle
+	stage
+	pve_rm "$VMID"
+	tlock
+	t="$(tpl)"
+	[[ -n $t ]] || { echo "no template; run: $0 template" >&2; exit 1; }
+	pve_clone "$t"
+	tunlock
+	task "$(api POST "$Q/$VMID/status/start")"
+	provision sync
+}
+
+# The synced rig VM becomes the new template, with no upload: the nodes' instances go, Incus's
+# image cache and the Nix store stay. It lands on the other id, and the old template goes last.
+pve_bake() {
+	local cur new
+	need
+	tlock
+	cur="$(tpl)"
+	new=$TID
+	[[ $cur != "$TID" ]] || new=$((TID + 2))
+	pve_rm "$new"
+	# rig state goes (nodes, loop disks, fake services' data, the bundle); an empty machine-id gives every clone its own DHCP lease
+	vssh 'set -e; /etc/playground/nodes.sh clean; rm -rf /root/out /root/.playground.env; : >/etc/machine-id'
+	task "$(api POST "$Q/$VMID/status/shutdown" --data-urlencode timeout=60)"
+	task "$(api POST "$Q/$VMID/clone" --data-urlencode "newid=$new" --data-urlencode name=playground-template --data-urlencode pool=ai-playground/stackr \
+		--data-urlencode full=1 --data-urlencode storage=nvme-mirror)"
+	task "$(api POST "$Q/$new/template")"
+	[[ -z $cur ]] || pve_rm "$cur"
+	echo "template $new baked from $VMID"
 }
 
 # Highest release tag with its patch plus one, and a UTC stamp: unreleased builds are always -dev.N.
@@ -143,22 +344,18 @@ nodes() {
 }
 
 case "${1:-}" in
-create | deploy | sync | start | stop | delete | connector-example) lock "$@" ;;
+create | template | refresh | bake | deploy | sync | start | stop | delete | connector-example) lock "$@" ;;
 esac
 case "${1:-}" in
 create)
-	command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 	[[ -f $OUT/images.tar && -f $OUT/stackr-install-linux-amd64 ]] || bundle
+	if [[ $TARGET == pve ]]; then
+		[[ -n $(tpl) ]] || pve_template
+		pve_refresh
+		exit
+	fi
 	virsh dominfo "$NAME" >/dev/null 2>&1 && { echo "VM $NAME exists; run: $0 delete" >&2; exit 1; }
-	stage
-	img="$STAGE/nixos.qcow2"
-	# /nix lives in a named volume, so rebuilds are cached.
-	docker run --rm --device /dev/kvm -v playground-nix:/nix -v "$STAGE/playground:/src:ro" -v "$STAGE:/out" \
-		nixos/nix sh -euc '
-			nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths \
-				/src#nixosConfigurations.playground.config.system.build.images.qemu-efi >/out/path
-			cp -L "$(cat /out/path)"/*.qcow2 /out/nixos.qcow2
-			chown '"$(id -u):$(id -g)"' /out/nixos.qcow2'
+	build_image
 	# QEMU cannot read the home folder: upload into libvirt's own pool, then grow.
 	vol="$NAME.qcow2"
 	virsh vol-delete "$vol" --pool default >/dev/null 2>&1 || true
@@ -168,12 +365,11 @@ create)
 	virt-install --name "$NAME" --vcpus 6 --memory 8192 --import \
 		--disk "vol=default/$vol,bus=virtio" --os-variant nixos-unstable --boot uefi \
 		--network network=default,model=virtio,mac=52:54:00:77:00:01 --noautoconsole
-	wait_ssh
-	push_config
-	push_bundle
-	nodes up
-	echo "VM $NAME at $(ip); run: $0 nodes hosts"
+	provision
 	;;
+template) pve_only template; pve_template ;;
+refresh) pve_only refresh; pve_refresh ;;
+bake) pve_only bake; pve_bake ;;
 bundle) bundle ;;
 connector-example) connector_example ;;
 deploy) wait_ssh; push_bundle; nodes upgrade --local /root/out ;;
@@ -182,11 +378,17 @@ sync)
 	stage
 	wait_ssh
 	push_config
-	vssh 'nixos-rebuild switch --flake /etc/playground#playground'
+	switch
 	;;
 nodes) shift; nodes "$@" ;;
-start) virsh start "$NAME" ;;
+start) if [[ $TARGET == pve ]]; then need; task "$(api POST "$Q/$VMID/status/start")"; else virsh start "$NAME"; fi ;;
 stop)
+	if [[ $TARGET == pve ]]; then
+		need
+		task "$(api POST "$Q/$VMID/status/shutdown" --data-urlencode timeout=60)"
+		echo "stopped"
+		exit 0
+	fi
 	virsh shutdown "$NAME"
 	for _ in $(seq 60); do
 		[[ $(virsh domstate "$NAME") == "shut off" ]] && { echo "stopped"; exit 0; }
@@ -196,7 +398,7 @@ stop)
 	exit 1
 	;;
 status)
-	echo "$(virsh domstate "$NAME") $(ip)"
+	if [[ $TARGET == pve ]]; then echo "$(pve_status) $(ip)"; else echo "$(virsh domstate "$NAME") $(ip)"; fi
 	[[ ! -s $HOLD ]] || echo "held: $(cat "$HOLD")"
 	;;
 hold)
@@ -210,14 +412,18 @@ release)
 	rm -f "$HOLD"
 	;;
 ip) ip ;;
-console) virsh console "$NAME" ;;
+console)
+	[[ $TARGET == local ]] || { echo "not supported on pve, use the Proxmox web console" >&2; exit 1; }
+	virsh console "$NAME"
+	;;
 delete)
 	if [[ ${2:-} != --yes ]]; then
 		read -rp "delete VM $NAME and its disk? [y/N] " a
 		[[ $a == y ]] || exit 1
 	fi
+	if [[ $TARGET == pve ]]; then pve_rm "$VMID"; exit; fi
 	virsh destroy "$NAME" 2>/dev/null || true
 	virsh undefine "$NAME" --nvram --remove-all-storage
 	;;
-*) sed -n '2,20p' "$0"; exit 1 ;;
+*) sed -n '2,27p' "$0"; exit 1 ;;
 esac

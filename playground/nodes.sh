@@ -6,6 +6,7 @@
 #   nodes.sh upgrade [--local DIR]                 load the bundle on all nodes, re-run stackr-install on ctrl
 #   nodes.sh reset [--fakes] [w1|ext|ctrl]         nodes only; w1 or ext alone; ctrl = everything. --fakes also
 #                                                  wipes Namecheap, Cloudflare, GitHub, S3 and share contents
+#   nodes.sh clean                                 delete every instance, loop disk and fake data, no up (for baking)
 #   nodes.sh trust                                 put Pebble's current issuing root into every container
 #   nodes.sh disk add NODE NAME [2G] | rm NODE NAME   an ext4 loop disk, at /mnt/NAME in the node
 #   nodes.sh stk ARGS | x NODE CMD... | logs NODE [CONTAINER] [LINES]
@@ -45,14 +46,35 @@ die() { echo "$*" >&2; exit 1; }
 
 exists() { incus info "$1" >/dev/null 2>&1; }
 
-launch() {
-	local n=$1 br=$2 ip=$3 gw=$4
-	exists "$n" && return
-	say "create $n"
-	incus init -q images:debian/13 "$n" -p stackr
+# The generic part of a node: packages and Docker, nothing node-specific. It is built once into
+# a local image named by the hash of this text, so editing it builds a new image. The cleanup keeps
+# machine-id and Docker's engine id from being shared between nodes.
+BASE='export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq && apt-get install -y -qq ca-certificates curl iptables >/dev/null
+mkdir -p /usr/local/share/ca-certificates
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+. /etc/os-release
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" >/etc/apt/sources.list.d/docker.list
+apt-get update -qq && apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin >/dev/null
+systemctl stop docker docker.socket
+rm -f /var/lib/docker/engine-id
+: >/etc/machine-id'
+
+# boot NAME IMAGE BRIDGE IP GATEWAY: a container with its address and working DNS.
+boot() {
+	local n=$1 img=$2 br=$3 ip=$4 gw=$5
+	# a pull from the image server sometimes stalls with no traffic: retry it
+	local ok=""
+	for _ in 1 2 3; do
+		timeout 300 incus init -q "$img" "$n" -p stackr && { ok=1; break; }
+		incus delete -f "$n" 2>/dev/null || true
+	done
+	[[ -n $ok ]] || die "incus init $img failed for $n after 3 tries"
 	incus config device add "$n" eth0 nic nictype=bridged parent="$br" name=eth0
 	incus start "$n"
 	until x "$n" true 2>/dev/null; do sleep 1; done
+	x "$n" systemctl is-system-running --wait >/dev/null 2>&1 || true
 	x "$n" sh -c "cat >/etc/systemd/network/10-eth0.network" <<NET
 [Match]
 Name=eth0
@@ -64,10 +86,31 @@ NET
 	x "$n" sh -c "systemctl enable --now systemd-networkd; systemctl restart systemd-networkd; rm -f /etc/resolv.conf; echo nameserver $gw >/etc/resolv.conf"
 	for _ in $(seq 60); do x "$n" getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
 	x "$n" getent hosts deb.debian.org >/dev/null 2>&1 || { echo "$n: no network after 60s" >&2; exit 1; }
-	# trust() needs the cert store to exist before docker is installed
-	x "$n" bash -euc 'export DEBIAN_FRONTEND=noninteractive
-		apt-get update -qq && apt-get install -y -qq ca-certificates curl >/dev/null
-		mkdir -p /usr/local/share/ca-certificates'
+}
+
+# Sets $BASEIMG to the local image of BASE, building it on a throwaway container if missing.
+base_image() {
+	local old src
+	BASEIMG=stackr-node-$(printf %s "$BASE" | sha256sum | cut -c1-10)
+	incus image alias list -f csv | cut -d, -f1 | grep -qx "$BASEIMG" && return
+	say "build image $BASEIMG"
+	incus delete -f stackr-build 2>/dev/null || true
+	# a cached Debian image skips the image server, which can be slow
+	src=$(incus image list -f csv -c lfd | awk -F, '/Debian trixie/ && !/stackr-node-/ {print $2; exit}')
+	boot stackr-build "${src:-images:debian/13}" lan0 10.77.0.250 10.77.0.1
+	x stackr-build bash -euc "$BASE"
+	incus stop stackr-build
+	for old in $(incus image alias list -f csv | cut -d, -f1 | grep '^stackr-node-'); do incus image delete "$old"; done
+	incus publish -q stackr-build --alias "$BASEIMG"
+	incus delete stackr-build
+}
+
+launch() {
+	local n=$1 br=$2 ip=$3 gw=$4
+	exists "$n" && return
+	say "create $n"
+	base_image
+	boot "$n" "$BASEIMG" "$br" "$ip" "$gw"
 }
 
 # Pebble's issuing root, live; it changes on every Pebble restart.
@@ -75,7 +118,13 @@ NET
 # issued before a Pebble restart still chain to an older root.
 ROOTS=$PEBBLE/roots.pem
 pebble_root() {
-	curl -fsS --cacert $PEBBLE/api-root.pem "https://acme.$DOMAIN:15000/roots/0" -o "$1" || return
+	# Pebble may still be starting (first boot, restart): retry for 30s
+	local i
+	for i in $(seq 15); do
+		curl -fs --cacert $PEBBLE/api-root.pem "https://acme.$DOMAIN:15000/roots/0" -o "$1" && break
+		[[ $i -lt 15 ]] || { echo "pebble root: fetch failed for 30s" >&2; return 1; }
+		sleep 2
+	done
 	grep -qF "$(sed -n 2p "$1")" $ROOTS 2>/dev/null || cat "$1" >>$ROOTS
 }
 
@@ -122,17 +171,11 @@ wait_panel() {
 }
 
 docker_in() {
-	local n=$1
-	x "$n" sh -c 'command -v docker' >/dev/null 2>&1 && return
-	say "docker on $n"
-	x "$n" bash -euc '
-		export DEBIAN_FRONTEND=noninteractive
-		apt-get update -qq && apt-get install -y -qq ca-certificates curl iptables >/dev/null
-		install -m 0755 -d /etc/apt/keyrings
-		curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-		. /etc/os-release
-		echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" >/etc/apt/sources.list.d/docker.list
-		apt-get update -qq && apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin >/dev/null'
+	x "$1" sh -c 'command -v docker' >/dev/null 2>&1 && return
+	# a node from an interrupted older run: install what the image would have had
+	say "docker on $1"
+	x "$1" bash -euc "$BASE"
+	x "$1" systemctl start docker
 }
 
 # installer puts /usr/local/bin/stackr-install on a container: from DIR, or the release.
@@ -250,6 +293,8 @@ up() {
 	for f in stackr-install-linux-amd64 images.tar; do
 		[[ -z $LOCAL || -f $LOCAL/$f ]] || { echo "$LOCAL/$f missing" >&2; exit 1; }
 	done
+	# the Incus preseed (the stackr profile) may still be applying on a fresh VM
+	for _ in $(seq 30); do incus profile show stackr >/dev/null 2>&1 && break; sleep 2; done
 	for e in "${NODES[@]}"; do IFS=: read -r n br ip gw <<<"$e"; launch "$n" "$br" "$ip" "$gw"; done
 	trust
 	for e in "${NODES[@]}"; do docker_in "${e%%:*}"; done
@@ -353,6 +398,12 @@ wipe_fakes() {
 	if systemctl cat rustfs-bucket >/dev/null 2>&1; then systemctl restart rustfs-bucket; fi
 }
 
+# Back to the baked state, without bringing the nodes up again: no instances, loop disks or fake data.
+clean() {
+	incus list -c n -f csv | xargs -r -n1 incus delete -f
+	for e in "${NODES[@]}"; do drop_disks "${e%%:*}"; done
+	wipe_fakes
+}
 reset() {
 	local fakes=0 target="" rest=() a
 	for a in "$@"; do
@@ -464,6 +515,7 @@ case ${1:-} in
 up) shift; up "$@" ;;
 upgrade) shift; upgrade "$@" ;;
 reset) shift; reset "$@" ;;
+clean) clean ;;
 trust) trust ;;
 connector-example) connector_example ;;
 disk) shift; disk "$@" ;;
