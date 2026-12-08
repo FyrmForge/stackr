@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
 
@@ -72,6 +74,33 @@ func (s *Site) DoCtx(
 ) *httptest.ResponseRecorder {
 	t.Helper()
 	return s.send(ctx, s.session, method, path, form)
+}
+
+// streamWindow is the fake time a stream runs after the action: about five polls at the tests' 10 ms beat.
+const streamWindow = 50 * time.Millisecond
+
+// Stream reads the event stream at path as the owner and returns what it
+// sent. act, if not nil, runs once the stream has sent its first events and
+// sleeps, so it starts while the stream is asleep; the stream then runs streamWindow more
+// before it is cancelled. Call it inside a synctest bubble.
+func (s *Site) Stream(t *testing.T, path string, act func()) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var rec *httptest.ResponseRecorder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec = s.DoCtx(ctx, t, "GET", path, nil)
+	}()
+	synctest.Wait()
+	if act != nil {
+		act()
+	}
+	time.Sleep(streamWindow)
+	cancel()
+	<-done
+	return rec.Body.String()
 }
 
 // As is Do with another session; "" = a visitor.
