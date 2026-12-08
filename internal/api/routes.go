@@ -205,6 +205,8 @@ func routes(h *v1.H) []Route {
 		{PUT, env + "/from", "env.from", "env.write", h.SetEnvFrom()},
 		{PUT, env + "/settings", "env.settings", "env.write", h.SetEnvSettings()},
 		{DELETE, env, "env.delete", "env.write", h.DeleteEnv()},
+		{GET, env + "/network", "env.network", "tile.read", h.EnvNetwork().Describe("Says whether the env's networks need the one-time upgrade that lets a tile run without internet, and which other envs restart with it.")},
+		{POST, env + "/network-upgrade", "env.network-upgrade", "tile.write", h.UpgradeEnvNetwork().Describe("Rebuilds the env's networks on the closed-range layout and redeploys the tiles that ran on them; answers the redeploys.")},
 		{GET, env + "/plan/:release", "promote.plan", "deployment.read", h.PlanPromote()},
 		{POST, env + "/promote/:release", "promote.run", "env.write", h.Promote()},
 		{POST, env + "/rollback/:release", "promote.rollback", "env.write", h.Rollback()},

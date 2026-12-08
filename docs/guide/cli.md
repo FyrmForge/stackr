@@ -868,6 +868,20 @@ stkr env ls [flags]
       --stack string   the stack (default: the linked one)
 ```
 
+### `stkr env network-upgrade`
+
+One-time network upgrade so a tile can run without internet; restarts the env's tiles
+
+```
+stkr env network-upgrade [env] [flags]
+```
+
+```
+      --env string          the environment (default: the linked one)
+      --stack string        the stack (default: the linked one)
+      --wait[=true|false]   follow the redeploys to their end; exit 1 if one fails
+```
+
 ### `stkr env rename`
 
 Rename the environment

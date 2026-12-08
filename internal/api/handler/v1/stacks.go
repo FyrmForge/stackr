@@ -2,6 +2,7 @@ package v1
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -240,6 +241,18 @@ func (h *H) PlanEnvSync() Endpoint {
 func (h *H) EnvSync() Endpoint {
 	return Job(func(c *echo.Context, in SyncIn) (service.Job, error) {
 		return h.Orch.EnvSync(rc(c), envID(c), c.Param("from"), in.Keep, in.Sig)
+	})
+}
+
+func (h *H) EnvNetwork() Endpoint {
+	return Get(func(c *echo.Context) (service.NetworkUpgrade, error) {
+		return h.Orch.EnvNetwork(rc(c), envID(c))
+	})
+}
+
+func (h *H) UpgradeEnvNetwork() Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, _ None) ([]service.Redeploy, error) {
+		return h.Orch.UpgradeEnvNetworks(rc(c), envID(c))
 	})
 }
 

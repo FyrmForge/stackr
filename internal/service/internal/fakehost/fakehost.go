@@ -638,6 +638,15 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	return d.save()
 }
 
+// DowngradeNetwork turns a network back into one made before layout 2 (tests).
+func (d *Docker) DowngradeNetwork(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if n, ok := d.st.Networks[name]; ok {
+		delete(n.Labels, docker.LabelLayout)
+	}
+}
+
 // UsedSubnets are the subnets of the fake's networks; it has no host
 // interfaces to add.
 func (d *Docker) UsedSubnets(ctx context.Context) ([]netip.Prefix, error) {

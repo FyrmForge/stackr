@@ -229,6 +229,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err := o.runGateTile(ctx, p.TileID); err != nil {
 				return err
 			}
+			if err := o.checkTileLayout(ctx, p.TileID); err != nil {
+				return err
+			}
 			o.ensureMesh(ctx)
 			if p.Rebuild {
 				if err := o.deploy.Rebuild(ctx, p.TileID, r.Log); err != nil {
@@ -246,6 +249,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			ctx = startguard.With(ctx, func() error { return o.runGateTile(ctx, p.TileID) })
 			swap := gatedSwap(r.Swap, func() error { return o.runGateTile(ctx, p.TileID) })
 			if err := o.deploy.Redeploy(ctx, p.TileID, r.Log, swap); err != nil {
+				err = o.friendlyUpgrade(ctx, o.tileEnvID(ctx, p.TileID), err)
 				if ph := deploy.PhaseOf(err); ph == deploy.PhasePooler || ph == deploy.PhaseReconcile {
 					// the instance runs; only a step after its start failed
 					err = errors.Join(err, o.afterDeploy(ctx, []string{p.TileID}, false))
@@ -265,6 +269,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err := o.runGateEnv(ctx, p.EnvID); err != nil {
 				return err
 			}
+			if err := o.checkLayout(ctx, p.EnvID); err != nil {
+				return err
+			}
 			ctx = startguard.With(ctx, func() error { return o.runGateEnv(ctx, p.EnvID) })
 			o.ensureMesh(ctx)
 			pre, _ := o.tiles.List(ctx, p.EnvID)
@@ -273,6 +280,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				guard = o.cleanGuard(ctx, p.EnvID, p.ReleaseID)
 			}
 			plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
+			err = o.friendlyUpgrade(ctx, p.EnvID, err)
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
 			}
@@ -291,6 +299,9 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if err := o.runGateEnv(ctx, p.EnvID); err != nil {
 				return err
 			}
+			if err := o.checkLayout(ctx, p.EnvID); err != nil {
+				return err
+			}
 			ctx = startguard.With(ctx, func() error { return o.runGateEnv(ctx, p.EnvID) })
 			var plan *promote.Sync
 			pre, _ := o.tiles.List(ctx, p.EnvID)
@@ -300,6 +311,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			} else {
 				plan, err = o.promote.SyncApply(ctx, p.EnvID, p.FromID, p.Keep, p.Sig, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
 			}
+			err = o.friendlyUpgrade(ctx, p.EnvID, err)
 			_, unset := errs.IsUnset(err)
 			_, approval := errs.IsNeedsApproval(err)
 			if (unset || approval) && plan != nil && len(plan.Owed) > 0 {
