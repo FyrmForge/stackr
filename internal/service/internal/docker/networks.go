@@ -64,7 +64,8 @@ func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	}
 	all := map[string]string{LabelManaged: "true"}
 	maps.Copy(all, labels)
-	cfg := network.IPAMConfig{Subnet: subnet.Masked().String(), IPRange: DynamicRange(subnet).String()}
+	all[LabelLayout] = "2"
+	cfg := network.IPAMConfig{Subnet: subnet.Masked().String(), IPRange: OpenRange(subnet).String()}
 	if FirstGateway(ctx) {
 		cfg.Gateway = subnet.Masked().Addr().Next().String()
 	}
@@ -124,6 +125,38 @@ func DynamicRange(subnet netip.Prefix) netip.Prefix {
 	bit := p.Bits() // the first host bit
 	a[bit/8] |= 0x80 >> (bit % 8)
 	return netip.PrefixFrom(netip.AddrFrom4(a), half.Bits())
+}
+
+// LabelLayout marks how a network's addresses are split. Missing means layout
+// 1 (Docker picks anywhere in the upper half); "2" is the quarter split, see
+// OpenRange and ClosedRange. EnsureNetwork sets it on every network it creates.
+const LabelLayout = "stackr.layout"
+
+// Layout is the address layout a network's labels declare: 1 when missing.
+func Layout(labels map[string]string) int {
+	if labels[LabelLayout] == "2" {
+		return 2
+	}
+	return 1
+}
+
+// OpenRange is the third quarter of subnet (.128/26 of a /24): where Docker
+// picks for a layout 2 network.
+func OpenRange(subnet netip.Prefix) netip.Prefix { return quarter(subnet, 2) }
+
+// ClosedRange is the top quarter of subnet (.192/26 of a /24): addresses of
+// containers with no internet, which one firewall rule drops.
+func ClosedRange(subnet netip.Prefix) netip.Prefix { return quarter(subnet, 3) }
+
+func quarter(subnet netip.Prefix, i uint32) netip.Prefix {
+	p := subnet.Masked()
+	if p.Bits() > 29 {
+		return p
+	}
+	b := p.Addr().As4()
+	n := binary.BigEndian.Uint32(b[:]) + i<<(32-p.Bits()-2)
+	binary.BigEndian.PutUint32(b[:], n)
+	return netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+2)
 }
 
 // StaticAddr is the pinned address for key in subnet's lower half (past the

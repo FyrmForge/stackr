@@ -29,3 +29,26 @@ func TestStaticAddr(t *testing.T) {
 		t.Fatalf("full half gave %s", got)
 	}
 }
+
+func TestLayoutRanges(t *testing.T) {
+	for _, c := range []struct{ sub, open, closed string }{
+		{"10.208.3.0/24", "10.208.3.128/26", "10.208.3.192/26"},
+		{"10.208.3.77/24", "10.208.3.128/26", "10.208.3.192/26"},
+		{"10.208.2.0/23", "10.208.3.0/25", "10.208.3.128/25"},
+		{"10.208.0.0/16", "10.208.128.0/18", "10.208.192.0/18"},
+	} {
+		sub := netip.MustParsePrefix(c.sub)
+		if got := OpenRange(sub).String(); got != c.open {
+			t.Errorf("OpenRange(%s) = %s, want %s", c.sub, got, c.open)
+		}
+		if got := ClosedRange(sub).String(); got != c.closed {
+			t.Errorf("ClosedRange(%s) = %s, want %s", c.sub, got, c.closed)
+		}
+	}
+}
+
+func TestLayout(t *testing.T) {
+	if Layout(nil) != 1 || Layout(map[string]string{LabelLayout: "2"}) != 2 || Layout(map[string]string{LabelLayout: "x"}) != 1 {
+		t.Fatal("Layout reads the label wrong")
+	}
+}
