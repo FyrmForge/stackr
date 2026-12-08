@@ -279,8 +279,21 @@ func TestCanvasEventsFollowRenameAndDelete(t *testing.T) {
 // page when a second env appears or the sole env is deleted.
 func TestFoldedStreamMovesToStack(t *testing.T) {
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
+	bg := context.Background()
 	for name, act := range map[string]func(*testing.T, *webtest.Site){
-		"second env": func(t *testing.T, s *webtest.Site) { stagingOf(t, s) },
+		"second env":    func(t *testing.T, s *webtest.Site) { stagingOf(t, s) },
+		"env renamed":   func(t *testing.T, s *webtest.Site) { _, _, _ = s.Orch.RenameEnv(bg, s.Tile.Env, "staging") },
+		"stack renamed": func(t *testing.T, s *webtest.Site) { _, _, _ = s.Orch.RenameStack(bg, s.Tile.Stack, "store") },
+		"stack deleted": func(t *testing.T, s *webtest.Site) {
+			_, _ = s.Orch.DeleteTile(bg, s.Tile.ID)
+			synctest.Wait() // the tile job ends with no fake time passing, so no poll sees a half deleted stack
+			if err := s.Orch.DeleteEnv(bg, s.Tile.Env); err != nil {
+				t.Fatalf("delete env: %v", err)
+			}
+			if err := s.Orch.DeleteStack(bg, s.Tile.Stack); err != nil {
+				t.Fatalf("delete stack: %v", err)
+			}
+		},
 		"deleted": func(t *testing.T, s *webtest.Site) { // the env's tile goes first, a job
 			bg := context.Background()
 			_, _ = s.Orch.DeleteTile(bg, s.Tile.ID)
@@ -300,8 +313,21 @@ func TestFoldedStreamMovesToStack(t *testing.T) {
 					t.Fatalf("%s: events url %q is not marked folded", name, events)
 				}
 				body := s.Stream(t, events, func() { act(t, s) })
-				if !strings.Contains(body, `hx-get="/acme/shop"`) || strings.Contains(body, "was deleted") {
-					t.Errorf("%s: want a move to /acme/shop in\n%s", name, body)
+				want, gone := `hx-get="/acme/shop"`, false
+				switch name {
+				case "stack renamed":
+					want = `hx-get="/acme/store"`
+				case "stack deleted":
+					want, gone = "This stack was deleted.", true
+				}
+				if !strings.Contains(body, want) || strings.Contains(body, "was deleted") != gone {
+					t.Errorf("%s: want %s in\n%s", name, want, body)
+				}
+				if gone && strings.Contains(body, `hx-get="/acme/shop"`) {
+					t.Errorf("%s: moved to the deleted stack in\n%s", name, body)
+				}
+				if strings.Contains(body, "/staging") || strings.Contains(body, "/acme/store/dev") {
+					t.Errorf("%s: moved to an env address in\n%s", name, body)
 				}
 			})
 		})

@@ -470,14 +470,11 @@ func (h *handler) Poll(c *echo.Context) producer {
 		if over {
 			return nil, nil
 		}
+		gone := h.subjectGone
 		if fold && l.scope.Kind == service.CanvasEnv {
-			if e, ok := h.orch.SoleEnv(ctx, l.stack); !ok || e.ID != l.scope.ID { // a second env, or none: the stack's own page
-				body, err := render.Event(ctx, ui.Moved(path.Dir(l.base)))
-				over = true
-				return []stream.Msg{{Name: "graph", Body: body}}, err
-			}
+			gone = h.foldedGone
 		}
-		if body, ok, err := h.subjectGone(ctx, l, fold); err != nil || ok {
+		if body, ok, err := gone(ctx, l); err != nil || ok {
 			over = ok
 			return []stream.Msg{{Name: "graph", Body: body}}, err
 		}
@@ -525,15 +522,10 @@ func (h *handler) Poll(c *echo.Context) producer {
 }
 
 // subjectGone answers an env or stack page whose subject was renamed (the
-// page at its new URL) or deleted (a line and a way up), once. A folded
-// page's deleted env leaves for the stack's own page, as Poll's sole env
-// check does, never the line.
-func (h *handler) subjectGone(ctx context.Context, l level, fold bool) (stream.HTML, bool, error) {
+// page at its new URL) or deleted (a line and a way up), once.
+func (h *handler) subjectGone(ctx context.Context, l level) (stream.HTML, bool, error) {
 	to, err := h.orch.CanvasPath(ctx, l.scope)
 	switch {
-	case errors.Is(err, errs.ErrNotFound) && fold && l.scope.Kind == service.CanvasEnv:
-		body, err := render.Event(ctx, ui.Moved(path.Dir(l.base)))
-		return body, true, err
 	case errors.Is(err, errs.ErrNotFound):
 		what, up := "stack", "org"
 		if l.scope.Kind == service.CanvasEnv {
@@ -543,6 +535,27 @@ func (h *handler) subjectGone(ctx context.Context, l level, fold bool) (stream.H
 		return body, true, err
 	case err != nil || to == "" || to == l.base:
 		return "", false, err
+	}
+	body, err := render.Event(ctx, ui.Moved(to))
+	return body, true, err
+}
+
+// foldedGone is subjectGone for a folded page, whose every answer is about
+// the stack: its deleted line, or a move to its current address when the
+// sole env is gone, a second env came, or the env or the stack was renamed.
+func (h *handler) foldedGone(ctx context.Context, l level) (stream.HTML, bool, error) {
+	to, err := h.orch.CanvasPath(ctx, service.CanvasScope{Kind: service.CanvasStack, ID: l.stack})
+	if errors.Is(err, errs.ErrNotFound) {
+		body, err := render.Event(ctx, ui.Gone("This stack was deleted.", "Back to the org", path.Dir(path.Dir(l.base))))
+		return body, true, err
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if e, ok := h.orch.SoleEnv(ctx, l.stack); ok && e.ID == l.scope.ID {
+		if at, err := h.orch.CanvasPath(ctx, l.scope); err != nil || at == l.base {
+			return "", false, nil // nothing moved (or a read failed: the next poll asks again)
+		}
 	}
 	body, err := render.Event(ctx, ui.Moved(to))
 	return body, true, err
