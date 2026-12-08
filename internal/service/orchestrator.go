@@ -647,6 +647,11 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			c.SetClusterSource(orch.clusterImage)
 		}
 		r.Gate = orch.gate
+		r.Closed = orch.tileClosed
+		r.Used = func(ctx context.Context) (map[netip.Addr]bool, error) {
+			node, _ := docker.NodeFrom(ctx)
+			return orch.usedAddrs(ctx, node)
+		}
 		r.ToolReady = func(ctx context.Context, nodeID string) error {
 			if nodeID == ctl.ID {
 				return nil // the controller pulls ToolImage from its own registry

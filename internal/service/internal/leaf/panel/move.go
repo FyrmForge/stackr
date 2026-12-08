@@ -114,7 +114,7 @@ func (h HelperDisk) Disk(ctx context.Context, r hostdisk.Request) (hostdisk.Resu
 	deadline := strconv.FormatInt(time.Now().Add(wait+time.Minute).Unix(), 10)
 	id, err := h.D.Run(ctx, docker.ContainerSpec{
 		Name: name, Image: h.Image, Cmd: []string{"host-run", "disk", hostdisk.EncodeRequest(r)},
-		Labels:     map[string]string{LabelRole: "disk-helper", "stackr.disk-deadline": deadline},
+		Labels:     map[string]string{LabelRole: "disk-helper", "stackr.disk-deadline": deadline, docker.LabelSystem: "host-helper"},
 		Privileged: true, PidHost: true, HostNetwork: true, Volumes: []string{"/:/host"}, Restart: "no",
 	})
 	defer func() {
@@ -216,7 +216,7 @@ func (l *Leaf) Move(ctx context.Context, spec docker.ContainerSpec, mv Move) err
 	if spec.Labels == nil {
 		m.spec.Labels = map[string]string{}
 	}
-	m.spec.Labels[LabelRole] = "panel"
+	m.spec.Labels[LabelRole], m.spec.Labels[docker.LabelSystem] = "panel", "panel"
 	switch {
 	case j.Direction == mv.Dir && j.Phase == paneldb.PhaseRollingBack:
 		return m.rollback(ctx, errors.New("an earlier try was rolling back"))

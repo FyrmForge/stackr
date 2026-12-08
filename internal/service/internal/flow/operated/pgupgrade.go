@@ -292,7 +292,7 @@ func (r UpgradeRun) Spec() (docker.ContainerSpec, error) {
 	}
 	return docker.ContainerSpec{
 		Name: r.Name, Image: image, Cmd: []string{"bash", "-c", pgUpgradeScript},
-		Env: env, Labels: map[string]string{LabelPGUpgrade: r.Instance}, Volumes: vols, Restart: "no",
+		Env: env, Labels: map[string]string{LabelPGUpgrade: r.Instance, docker.LabelSystem: "pg-upgrade"}, Volumes: vols, Restart: "no",
 	}, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -189,7 +190,7 @@ func (f *Flow) StandbyPooler(ctx context.Context, it store.Tile, mem store.Opera
 	spec = poolerSpec(i, ini, operated.Network(m.ID))
 	spec.Name = "stackr-" + ReadAlias(i.Host) + "-pooler"
 	spec.Networks[0].Aliases = []string{ReadPoolerAlias(i)}
-	spec.Labels = map[string]string{LabelMemberPooler: mem.ID}
+	spec.Labels = map[string]string{tile.LabelTile: it.ID, LabelMemberPooler: mem.ID}
 	return spec, ini, true, nil
 }
 

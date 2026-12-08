@@ -87,6 +87,7 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		Privileged:    spec.Privileged,
 		CapAdd:        spec.CapAdd,
 		ExtraHosts:    spec.ExtraHosts,
+		DNS:           spec.DNS,
 		CapDrop:       spec.CapDrop,
 		ShmSize:       int64(spec.ShmSizeMB) << 20,
 		Resources: container.Resources{
@@ -122,7 +123,19 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		}
 	}
 
-	resp, err := d.cli.ContainerCreate(ctx, cfg, hostCfg, netCfg, nil, spec.Name)
+	return d.createContainer(ctx, cfg, hostCfg, netCfg, spec.Name)
+}
+
+// createContainer is the one place a container is created: the source scan
+// test fails on a ContainerCreate call anywhere else.
+func (d *Client) createContainer(
+	ctx context.Context,
+	cfg *container.Config,
+	hostCfg *container.HostConfig,
+	netCfg *network.NetworkingConfig,
+	name string,
+) (string, error) {
+	resp, err := d.cli.ContainerCreate(ctx, cfg, hostCfg, netCfg, nil, name)
 	if err != nil {
 		return "", maskErr(wrap(err))
 	}

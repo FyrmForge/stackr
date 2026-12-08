@@ -252,7 +252,7 @@ func (d *Client) toolContainer(
 ) (io.Reader, func() error, error) {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
-	created, err := d.cli.ContainerCreate(
+	created, err := d.createContainer(
 		ctx,
 		&container.Config{
 			Image: d.toolImage(),
@@ -265,22 +265,21 @@ func (d *Client) toolContainer(
 			StdinOnce:    stdin != nil,
 			AttachStdout: true,
 			AttachStderr: true,
-			Labels:       map[string]string{LabelManaged: "true"},
+			Labels:       map[string]string{LabelManaged: "true", LabelSystem: "volume-tool"},
 		},
 		// AutoRemove off: the exit code has to be readable after the process
 		// ends, and a self-removing container races ContainerWait.
 		&container.HostConfig{Binds: []string{bind}, LogConfig: logConfig},
 		nil,
-		nil,
 		"stkr-vol-"+hex.EncodeToString(b),
 	) // random: overlapping ops must not collide
 	if err != nil {
-		return nil, nil, maskErr(err)
+		return nil, nil, err
 	}
 	remove := func() {
-		_ = d.cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+		_ = d.cli.ContainerRemove(context.WithoutCancel(ctx), created, container.RemoveOptions{Force: true, RemoveVolumes: true})
 	}
-	att, err := d.cli.ContainerAttach(ctx, created.ID, container.AttachOptions{
+	att, err := d.cli.ContainerAttach(ctx, created, container.AttachOptions{
 		Stream: true,
 		Stdin:  stdin != nil,
 		Stdout: true,
@@ -292,8 +291,8 @@ func (d *Client) toolContainer(
 	}
 	// Wait BEFORE start, with NextExit: a created container is already "not
 	// running", so NotRunning would answer 0 at once.
-	okC, errC := d.cli.ContainerWait(context.WithoutCancel(ctx), created.ID, container.WaitConditionNextExit)
-	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+	okC, errC := d.cli.ContainerWait(context.WithoutCancel(ctx), created, container.WaitConditionNextExit)
+	if err := d.cli.ContainerStart(ctx, created, container.StartOptions{}); err != nil {
 		att.Close()
 		remove()
 		return nil, nil, maskErr(err)

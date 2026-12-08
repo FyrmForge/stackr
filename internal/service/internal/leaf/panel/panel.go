@@ -207,7 +207,7 @@ func (l *Leaf) Swap(ctx context.Context, spec docker.ContainerSpec) error {
 	if spec.Labels == nil {
 		spec.Labels = map[string]string{}
 	}
-	spec.Labels[LabelRole] = "panel"
+	spec.Labels[LabelRole], spec.Labels[docker.LabelSystem] = "panel", "panel"
 	db := dbPath(spec)
 	origDB := db
 	dataDir := specEnv(spec, "DATA_DIR")
@@ -688,7 +688,7 @@ func RemoveFailure(db string) {
 
 // helperLabels is the upgrade helper's labels: its role, and extra ones.
 func helperLabels(extra map[string]string) map[string]string {
-	m := map[string]string{LabelRole: "upgrader"}
+	m := map[string]string{LabelRole: "upgrader", docker.LabelSystem: "upgrader"}
 	maps.Copy(m, extra)
 	return m
 }

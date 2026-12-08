@@ -22,9 +22,26 @@ import (
 // creates carries it, so a sweep can find its own droppings.
 const LabelManaged = "stackr.managed"
 
+// LabelSystem marks a container that belongs to stackr itself (its value is
+// the role). With the tile label it is one of the two owners the router's gate
+// asks for; a container with neither is refused.
+const LabelSystem = "stackr.system"
+
+// System is a copy of labels with the system owner role added. Use it where
+// a spec from the installer is run, so the installer's own stamp is unchanged.
+func System(labels map[string]string, role string) map[string]string {
+	out := map[string]string{LabelSystem: role}
+	for k, v := range labels {
+		out[k] = v
+	}
+	return out
+}
+
 // ContainerSpec is a resolved container: every value is final, nothing here
 // is looked up, defaulted from a row, or validated against a domain rule.
 type ContainerSpec struct {
+	// DNS are the upstream resolvers of Docker's embedded DNS (docker run --dns).
+	DNS   []string
 	Name  string
 	Image string   // by digest when the caller pins one
 	Cmd   []string // override image CMD (nil = image default)

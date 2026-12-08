@@ -177,8 +177,9 @@ func connectorSpec(in store.ConnectorInstall, gw netip.Addr) docker.ContainerSpe
 			worker.LabelConnector:     in.ID,
 			worker.LabelConnectorPort: strconv.Itoa(in.Port),
 			// Docker merges the image's labels in: empty, so an inherited tile or member never counts
-			"stackr.tile":   "",
-			"stackr.member": "",
+			docker.LabelSystem: "connector",
+			"stackr.tile":      "",
+			"stackr.member":    "",
 		},
 		Networks:   []docker.NetAttach{{Name: worker.ConnectorNetwork(in.ID)}},
 		CapDrop:    []string{"ALL"},

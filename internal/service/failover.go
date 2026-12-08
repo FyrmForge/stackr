@@ -964,7 +964,7 @@ func (o *Orchestrator) foPromote(ctx context.Context, t store.Tile, inst store.O
 			return err
 		}
 	}
-	if c.Labels[tile.LabelTile] != "" {
+	if c.Labels[tile.LabelRole] != "" {
 		return nil // already recreated as the primary
 	}
 	exec := func(sql string) (string, error) {
@@ -1017,7 +1017,7 @@ func (o *Orchestrator) foRecreate(ctx context.Context, t store.Tile, _ store.Ope
 		return err
 	}
 	for _, c := range cs {
-		if c.Labels[tile.LabelTile] != "" { // the primary's container already
+		if c.Labels[tile.LabelRole] != "" { // the primary's container already
 			if c.State != "running" {
 				return o.docker.Start(nctx, c.ID)
 			}
@@ -1030,7 +1030,11 @@ func (o *Orchestrator) foRecreate(ctx context.Context, t store.Tile, _ store.Ope
 			return err
 		}
 	}
-	ip, err := o.pinMemberAddr(ctx, target)
+	closed, err := o.tileClosed(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	ip, err := o.pinMemberAddr(ctx, target, closed)
 	if err != nil {
 		return err
 	}
@@ -1067,8 +1071,9 @@ func (o *Orchestrator) foRecreate(ctx context.Context, t store.Tile, _ store.Ope
 }
 
 // pinMemberAddr is a stable free address in the lower half of member m's
-// network on its node, "" when there is no block to pick from.
-func (o *Orchestrator) pinMemberAddr(ctx context.Context, m InstanceMember) (string, error) {
+// network on its node (the closed range when the tile has no internet), "" when
+// there is no block to pick from.
+func (o *Orchestrator) pinMemberAddr(ctx context.Context, m InstanceMember, closed bool) (string, error) {
 	sub, err := netip.ParsePrefix(m.Subnet)
 	if err != nil {
 		return "", nil
@@ -1084,7 +1089,11 @@ func (o *Orchestrator) pinMemberAddr(ctx context.Context, m InstanceMember) (str
 			used[a] = true
 		}
 	}
-	return docker.StaticAddr(sub, m.InstanceID, func(a netip.Addr) bool { return used[a] }), nil
+	pick := docker.StaticAddr
+	if closed {
+		pick = docker.StaticClosedAddr
+	}
+	return pick(sub, m.InstanceID, func(a netip.Addr) bool { return used[a] }), nil
 }
 
 // foSwap exchanges the two rows in one transaction, so there is never no

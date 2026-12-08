@@ -181,6 +181,27 @@ func StaticAddr(subnet netip.Prefix, key string, taken func(netip.Addr) bool) st
 	return ""
 }
 
+// StaticClosedAddr is StaticAddr inside ClosedRange (the broadcast address
+// left out): the stable pin of a container that has no internet.
+func StaticClosedAddr(subnet netip.Prefix, key string, taken func(netip.Addr) bool) string {
+	p := subnet.Masked()
+	if !p.Addr().Is4() || p.Bits() > 29 {
+		return ""
+	}
+	rng := ClosedRange(p)
+	n := uint32(1) << (32 - rng.Bits())
+	base := binary.BigEndian.Uint32(rng.Addr().AsSlice())
+	h := fnv32(key)
+	for i := uint32(0); i < n-1; i++ {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], base+(h+i)%(n-1))
+		if a := netip.AddrFrom4(b); !taken(a) {
+			return a.String()
+		}
+	}
+	return ""
+}
+
 func fnv32(s string) uint32 {
 	h := uint32(2166136261)
 	for i := 0; i < len(s); i++ {

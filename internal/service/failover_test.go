@@ -203,12 +203,16 @@ func (s *sim) ExecStream(_ context.Context, _ string, cmd []string, stdin io.Rea
 }
 
 func (s *sim) MemberAddr(context.Context, string, string) (string, string, error) {
+	if s.rig.cidr != "" {
+		return "", s.rig.cidr, nil
+	}
 	return "", "10.209.4.0/24", nil
 }
 
 // failRig is a postgres instance on the controller with a streaming standby
 // on w1, over two sims and one event log.
 type failRig struct {
+	cidr   string // what the sims answer for a network's subnet; "" = 10.209.4.0/24
 	n      *twoNodes
 	t      *testing.T
 	mu     sync.Mutex

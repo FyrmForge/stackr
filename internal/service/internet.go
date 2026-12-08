@@ -40,6 +40,27 @@ func (o *Orchestrator) tileNoInternet(ctx context.Context, t store.Tile, e store
 	return deploy.NoInternet(t, g, lv...), nil
 }
 
+// tileClosed is tileNoInternet for the tile with this id, as the Docker
+// router's gate asks it. A tile that is gone has no rule to apply.
+func (o *Orchestrator) tileClosed(ctx context.Context, tileID string) (bool, error) {
+	t, err := o.tiles.Get(ctx, tileID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return false, err
+	}
+	g, err := o.hostgrant.Of(ctx, t.StackID)
+	if err != nil {
+		return false, err
+	}
+	return o.tileNoInternet(ctx, t, e, g)
+}
+
 // tileLevels are the server, org, stack and env rungs over t.
 func (o *Orchestrator) tileLevels(ctx context.Context, t store.Tile, e store.Environment) ([]settings.Settings, error) {
 	st, err := o.store.Stacks.Get(ctx, t.StackID)

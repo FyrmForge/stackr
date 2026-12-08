@@ -26,7 +26,7 @@ const (
 	LabelTile   = "stackr.tile"
 	LabelRole   = "stackr.role" // replica | pause | run | pooler
 	LabelRun    = "stackr.run"  // a run container's run id
-	LabelSystem = "stackr.system"
+	LabelSystem = docker.LabelSystem
 
 	// PauseImage holds the VIP: a do-nothing container whose only job is an
 	// IP on the env network with the tile's slug as its alias.

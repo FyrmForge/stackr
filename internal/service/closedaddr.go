@@ -50,13 +50,13 @@ func (o *Orchestrator) usedAddrs(ctx context.Context, node string) (map[netip.Ad
 	return used, nil
 }
 
-// pickAddr is the highest free address in the dynamic upper half of sub,
-// leaving the broadcast address alone.
+// pickAddr is the highest free address in the closed range of sub, leaving
+// the broadcast address alone.
 func pickAddr(sub netip.Prefix, used map[netip.Addr]bool) (netip.Addr, bool) {
 	if !sub.Addr().Is4() || sub.Bits() > 29 {
 		return netip.Addr{}, false
 	}
-	rng := docker.DynamicRange(sub)
+	rng := docker.ClosedRange(sub)
 	last := lastAddr(rng).Prev() // not the broadcast
 	for a := last; rng.Contains(a); a = a.Prev() {
 		if !used[a] {
