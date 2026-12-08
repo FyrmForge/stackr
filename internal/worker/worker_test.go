@@ -246,7 +246,7 @@ func TestStateReplayOrder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.StateDir, "applied.json")); err != nil {
 		t.Fatal(err)
 	}
-	if ents, _ := os.ReadDir(cfg.StateDir); len(ents) != 1 {
+	if ents, _ := os.ReadDir(cfg.StateDir); len(ents) != 2 { // applied.json and closed.txt
 		t.Fatalf("temp file left behind: %v", ents)
 	}
 	resp, _ := c.Get(ts.URL + "/v1/state")

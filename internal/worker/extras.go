@@ -547,6 +547,10 @@ func (s *Server) putState(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	if err := SaveClosed(s.cfg.StateDir, st.Chains); err != nil {
+		fail(w, 500, err)
+		return
+	}
 	w.WriteHeader(204)
 }
 

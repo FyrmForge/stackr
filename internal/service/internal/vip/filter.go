@@ -61,6 +61,7 @@ type Entry struct {
 type Base struct {
 	Range     netip.Prefix   // the cluster pool every stackr network comes from (the supernet); zero = no filter table
 	Own       []netip.Prefix // this node's stackr networks (env, shared, ingress): the containers the filter is about
+	Closed    []netip.Prefix // the closed ranges (docker.ClosedRange) of this node's layout 2 networks: dropped from unless the destination is stackr's own
 	Cluster   netip.Prefix   // the cluster supernet; with the transit net it is kept out of every grant. Zero = no cluster drops
 	Resolvers []string       // DNS servers a container may reach on :53
 	ProxyIP   string         // Caddy on docker0; "" = unknown, the hairpin rule is left out
@@ -229,6 +230,11 @@ func (b Base) check() error {
 	if b.WGPanelPort < 0 || b.WGPanelPort > 65535 {
 		return fmt.Errorf("vip: panel port %d out of range", b.WGPanelPort)
 	}
+	for _, c := range b.Closed {
+		if !c.Addr().Is4() {
+			return fmt.Errorf("vip: closed range %s is not IPv4", c)
+		}
+	}
 	for _, a := range []string{b.ProxyIP, b.PanelBind} {
 		if a == "" {
 			continue
@@ -335,6 +341,16 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range clusterDrops {
 		f("-d %s -j DROP", c)
 	}
+	// LAN grants still apply to closed tiles. Every rule from here to the
+	// closed drops is a RETURN, so their order among themselves is free; the
+	// cluster drops above stay in front of all of them.
+	lans := lanRules(next, b.early)
+	for _, r := range lans {
+		f("%s", r)
+	}
+	for _, c := range b.Closed {
+		f("-s %s -j DROP", c.Masked())
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		f("-d %s -p udp --dport 53 -j RETURN", d)
@@ -346,10 +362,6 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, fr := range b.Front {
 		d, _ := target(fr)
 		f("-d %s -p tcp -m multiport --dports 80,443 -j RETURN", d)
-	}
-	lans := lanRules(next, b.early)
-	for _, r := range lans {
-		f("%s", r)
 	}
 	for _, p := range private {
 		f("-d %s -j DROP", p)
@@ -394,6 +406,13 @@ func renderFilter(next map[string]Entry, b Base) string {
 	// bridge interface, the one gateway address and the one port.
 	for _, c := range b.connNets() {
 		in("-i br-+ -s %s -d %s/32 -p tcp --dport %d -j ACCEPT", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
+	}
+	for _, c := range b.Closed {
+		for _, r := range b.Resolvers {
+			d, _ := target(r)
+			in("-s %s -d %s -p udp --dport 53 -j DROP", c.Masked(), d)
+			in("-s %s -d %s -p tcp --dport 53 -j DROP", c.Masked(), d)
+		}
 	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
