@@ -522,7 +522,7 @@ func (f *Fake) madeNet(ctx context.Context, name string, subnet netip.Prefix, la
 	if _, made := f.Gateway[name]; made || !subnet.IsValid() {
 		return
 	}
-	gw := docker.DynamicRange(subnet).Addr()
+	gw := docker.OpenRange(subnet).Addr()
 	if docker.FirstGateway(ctx) {
 		gw = subnet.Masked().Addr().Next()
 	}
@@ -532,6 +532,10 @@ func (f *Fake) madeNet(ctx context.Context, name string, subnet netip.Prefix, la
 	}
 	f.Gateway[name] = gw
 	f.NetLabels[name] = maps.Clone(labels)
+	if f.NetLabels[name] == nil {
+		f.NetLabels[name] = map[string]string{}
+	}
+	f.NetLabels[name][docker.LabelLayout] = "2"
 }
 
 // strictNet is EnsureNetwork under StrictNets. Callers hold f.mu.
