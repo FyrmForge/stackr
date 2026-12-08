@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,9 @@ type Flow struct {
 	// HostGrants is the stack's approved host access (host: mounts,
 	// devices, privileged); nil = nothing is granted.
 	HostGrants *hostgrant.Leaf
+	// Closed says whether t runs without internet now (its effective value);
+	// nil = every tile is open.
+	Closed func(ctx context.Context, t store.Tile) (bool, error)
 	// LookupHost resolves a share's server name; nil = the system resolver.
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 
@@ -545,6 +549,31 @@ func (f *Flow) rollout(
 	if err != nil {
 		return err
 	}
+	flip, err := f.opensToNone(ctx, t, old)
+	if err != nil {
+		return err
+	}
+	if flip {
+		// Never rolling: whatever fails after this leaves the tile down, not
+		// open.
+		var done bool
+		marker := swap
+		swap = func() error {
+			if done {
+				return nil
+			}
+			done = true
+			return marker()
+		}
+		if err := swap(); err != nil {
+			return err
+		}
+		logf(log, "stopping %d replica(s): this tile has no internet now, so the old ones stop first\n", len(old))
+		if err := f.remove(ctx, t, old); err != nil {
+			return err
+		}
+		old = nil
+	}
 	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && !r.hostNet
 	if !overlap {
 		return f.stopFirst(ctx, t, e, r, old, log, swap)
@@ -581,6 +610,29 @@ func (f *Flow) rollout(
 		return f.route(ctx, t, e)
 	}
 	return nil
+}
+
+// opensToNone is whether t is closed now while a running replica still holds
+// an address outside the closed range: its internet is being switched off.
+func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Container) (bool, error) {
+	if f.Closed == nil {
+		return false, nil
+	}
+	open := false
+	for _, c := range old {
+		if c.State != "running" {
+			continue
+		}
+		for _, ip := range c.Nets {
+			if a, err := netip.ParseAddr(ip); err == nil && !docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+				open = true
+			}
+		}
+	}
+	if !open {
+		return false, nil
+	}
+	return f.Closed(ctx, t)
 }
 
 func (f *Flow) remove(ctx context.Context, t store.Tile, cs []docker.Container) error {

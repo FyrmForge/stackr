@@ -668,3 +668,38 @@ func TestSpecAlwaysJoinsEnvNetwork(t *testing.T) {
 		}
 	}
 }
+
+// An open tile that turns none is replaced stop-first: the old replica is gone
+// before the new one is made, and a create that fails leaves the tile down.
+func TestOpenToNoneStopsTheOldReplicaFirst(t *testing.T) {
+	for _, create := range []error{nil, errors.New("network needs an upgrade")} {
+		w := setup(t)
+		w.fake.Containers[0].State = "running"
+		w.fake.Containers[0].Nets = map[string]string{"n": "10.208.3.5"} // open range
+		w.f.Closed = func(context.Context, store.Tile) (bool, error) { return true, nil }
+		if create != nil {
+			w.fake.Err = map[string]error{"Run": create}
+		}
+		_, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil)
+		c := w.fake.Calls()
+		gone, made := at(c, "StopRemove", "old"), at(c, "Run", "")
+		if gone < 0 || (made >= 0 && gone > made) {
+			t.Fatalf("create err %v: want the old replica removed before any create: %v", create, c)
+		}
+		if (err != nil) != (create != nil) || (create != nil && at(c, "Start", "old") >= 0) {
+			t.Fatalf("create err %v: run = %v, calls %v; want a failed run to leave the old one down", create, err, c)
+		}
+	}
+}
+
+// A tile that was already closed rolls as before: a failed create keeps the old.
+func TestClosedToClosedStillRolls(t *testing.T) {
+	w := mountWorld(t)
+	w.fake.Containers[0].Nets = map[string]string{"n": "10.208.3.200"} // closed range
+	w.f.Closed = func(context.Context, store.Tile) (bool, error) { return true, nil }
+	w.fake.Err = map[string]error{"Create": errors.New("refused")}
+	_, _ = w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil)
+	if c := w.fake.Calls(); at(c, "StopRemove", "old") >= 0 || at(c, "Stop", "old") >= 0 {
+		t.Fatalf("want the old replica untouched: %v", c)
+	}
+}

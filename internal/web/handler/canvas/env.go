@@ -325,7 +325,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		return h.after(c, cd, cmp.Or(c.FormValue("tab"), "settings"), "Saved.", err)
 	}, a.Require("env.lock"))
 	site.POST(e+"/network-upgrade", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
-		_, err := h.orch.UpgradeEnvNetworks(c.Request().Context(), cd.s.Env.ID)
+		_, err := h.orch.UpgradeEnvNetworks(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID)
 		return "Upgrading. The tiles restart once.", err
 	}), a.Require("tile.write"))
 	site.POST(e+"/order", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {

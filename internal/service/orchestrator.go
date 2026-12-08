@@ -369,6 +369,7 @@ type Orchestrator struct {
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
 	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
+	closedApplied   sync.Map              // node ID -> []netip.Prefix: the closed ranges its last applied rules drop
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
 	// downSince is when each instance's primary was first seen down (the
@@ -648,6 +649,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		r.Gate = orch.gate
 		r.Closed = orch.tileClosed
+		r.Rules = orch.closedRulesReady
 		r.Used = func(ctx context.Context) (map[netip.Addr]bool, error) {
 			node, _ := docker.NodeFrom(ctx)
 			return orch.usedAddrs(ctx, node)
@@ -787,6 +789,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			},
 			PublicBase:      orch.publicBase,
 			NodeMemMB:       orch.nodeMemMB,
+			Stale:           orch.staleOpen,
 			NodeDiskMB:      orch.nodeDiskMB,
 			NodeDiskTotalMB: orch.nodeDiskTotalMB,
 			Pull: func(ctx context.Context, ref string) error {
@@ -835,6 +838,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Settings:        orch.settings,
 			Jobs:            orch.jobRows,
 			HostGrants:      orch.hostgrant,
+			Closed:          func(ctx context.Context, t store.Tile) (bool, error) { return orch.tileClosed(ctx, t.ID) },
 			VIPLock:         orch.vipLock,
 			DataDir:         cfg.DataDir,
 			Sync:            orch.sync.Sync,

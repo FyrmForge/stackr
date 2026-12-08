@@ -525,8 +525,10 @@ func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]s
 		return err
 	}
 	var protectErr error
+	var merged string
 	if next, err := settings.Merge(cur, vals, settings.Server); err == nil { // a refused merge is SetDefaults' to say
 		protectErr = checkProtect(nil, cur.JSON(), next.JSON())
+		merged = next.JSON()
 	}
 	if err := errors.Join(o.checkValLimits(ctx, vals), protectErr); err != nil {
 		return err
@@ -542,6 +544,11 @@ func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]s
 			return err
 		}
 		all = append(all, ts...)
+	}
+	if merged != "" && setsNone(cur.JSON(), merged) {
+		if err := o.checkClosable(ctx, all); err != nil {
+			return err
+		}
 	}
 	before, err := o.closedMap(ctx, all)
 	if err != nil {

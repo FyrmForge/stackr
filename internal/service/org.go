@@ -145,6 +145,11 @@ func (o *Orchestrator) SetOrgSettings(ctx context.Context, orgID, blob string) (
 	if err != nil {
 		return og, err
 	}
+	if setsNone(was, blob) {
+		if err := o.checkClosable(ctx, ts); err != nil {
+			return og, err
+		}
+	}
 	before, err := o.closedMap(ctx, ts)
 	if err != nil {
 		return og, err

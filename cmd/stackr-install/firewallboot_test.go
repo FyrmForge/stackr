@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -214,5 +215,22 @@ func TestFirewallBootHooksInputOnlyWhenDeclared(t *testing.T) {
 		if strings.Contains(c.cmd, "INPUT") {
 			t.Fatalf("hooked INPUT without a STACKR-IN chain: %q", c.cmd)
 		}
+	}
+}
+
+// A closed list that cannot be read drops the whole pool's outbound traffic
+// until the first rebuild; a missing one drops nothing extra.
+func TestFirewallBootUnreadableClosedListFailsClosed(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "applied.json")
+	var logs bytes.Buffer
+	if got := fallbackScript(state, &logs); strings.Contains(got, "-s ") || logs.Len() != 0 {
+		t.Fatalf("missing closed list: script %q, log %q", got, logs.String())
+	}
+	if err := os.Mkdir(filepath.Join(filepath.Dir(state), worker.ClosedFile), 0o700); err != nil { // reading a directory fails
+		t.Fatal(err)
+	}
+	got := fallbackScript(state, &logs)
+	if !strings.Contains(got, "-A STACKR-FWD -s "+mesh.Supernet.String()+" -j DROP\n") || !strings.Contains(logs.String(), "not usable") {
+		t.Fatalf("unreadable closed list: script %q, log %q", got, logs.String())
 	}
 }

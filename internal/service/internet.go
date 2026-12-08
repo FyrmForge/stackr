@@ -175,6 +175,16 @@ func (o *Orchestrator) afterRungSave(ctx context.Context, was, now string, ts []
 	return o.redeployRunning(ctx, moved)
 }
 
+// setsNone is whether a rung save sets internet to none where it was not.
+func setsNone(was, now string) bool {
+	b, err := settings.Parse(now)
+	if err != nil || b.Internet == nil || *b.Internet != settings.InternetNone {
+		return false
+	}
+	a, err := settings.Parse(was)
+	return err != nil || a.Internet == nil || *a.Internet != settings.InternetNone
+}
+
 // opensInternet is whether a rung save sets internet to open where it was not:
 // a server admin doing it grants the tiles it opens.
 func opensInternet(was, now string) bool {

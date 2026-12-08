@@ -167,6 +167,11 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 	if err := o.checkTileInternet(ctx, Tile{StackID: t.StackID}, t.Internet); err != nil {
 		return Tile{}, err
 	}
+	if t.Internet == settings.InternetNone {
+		if err := o.checkClosable(ctx, []Tile{t}); err != nil {
+			return Tile{}, err
+		}
+	}
 	return o.tiles.Create(ctx, t)
 }
 
@@ -318,6 +323,9 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	if cur.Internet != old.Internet {
 		bad = append(bad, o.checkTileInternet(ctx, old, cur.Internet))
+		if cur.Internet == settings.InternetNone {
+			bad = append(bad, o.checkClosable(ctx, []Tile{cur}))
+		}
 	}
 	for _, err := range bad {
 		if _, ok := errs.IsInvalid(err); err != nil && !ok {
@@ -765,10 +773,15 @@ func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
 
 // redeploy is redeployRunning that names what it queued.
 func (o *Orchestrator) redeploy(ctx context.Context, ts []Tile) ([]Redeploy, error) {
+	return o.redeployVia(ctx, ts, o.redeployIfRunning)
+}
+
+// redeployVia is redeploy with its own pick of what to queue per tile (nil job = none).
+func (o *Orchestrator) redeployVia(ctx context.Context, ts []Tile, queue func(context.Context, Tile) (*Job, error)) ([]Redeploy, error) {
 	ctx = context.WithValue(ctx, cascadeKey{}, true)
 	out := []Redeploy{}
 	for _, t := range ts {
-		j, err := o.redeployIfRunning(ctx, t)
+		j, err := queue(ctx, t)
 		if err != nil {
 			return out, err
 		}

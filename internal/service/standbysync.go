@@ -218,8 +218,9 @@ func (o *Orchestrator) refreshStandby(ctx context.Context, t store.Tile, m Insta
 	}
 	// a settings-stale container is made again at once, whatever its image
 	// (it is made from the current spec); only an image-only change waits
-	img := staleImage(c, spec) && !staleConf(c, spec)
-	if !img && !staleConf(c, spec) {
+	open := o.staleOpen(ctx, t, c) // made before the tile lost its internet
+	img := staleImage(c, spec) && !staleConf(c, spec) && !open
+	if !img && !staleConf(c, spec) && !open {
 		return false, false, nil
 	}
 	if img && !o.primaryOnImage(ctx, t, spec.Image) {
@@ -230,11 +231,11 @@ func (o *Orchestrator) refreshStandby(ctx context.Context, t store.Tile, m Insta
 		return false, false, err
 	}
 	live, _, err := o.engines.LiveSettings(ctx, t, slices.Sorted(maps.Keys(recoveryLimits)))
-	if err != nil || !standbyMayRestart(inst.Settings, live) {
+	if err != nil || (!open && !standbyMayRestart(inst.Settings, live)) {
 		return false, false, nil // the primary cannot be asked, or has not taken the lower limit yet
 	}
 	nctx := docker.WithNode(ctx, m.NodeID)
-	if running && !img {
+	if running && !img && !open {
 		exec := func(_ context.Context, cmd []string) (string, error) { return o.docker.Exec(nctx, c.ID, cmd) }
 		if pending, err := o.engines.StandbyPending(ctx, t, exec); err != nil || !pending {
 			return false, false, err

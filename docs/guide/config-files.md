@@ -347,6 +347,7 @@ tiles:
 - The first use in an env made before this release needs `stkr env network-upgrade`. All its tiles restart once. It is refused while a Postgres standby sits on another node.
 - Changing the setting redeploys the tiles it moves.
 - Builds keep internet unless the tile sets `build_internet: none`.
+- `build_internet: none` stops downloads in `RUN` steps. `ADD <url>` is still fetched by the builder, and the buildx builder container is stackr's own and stays open.
 - A tile on `network: host` cannot use `none`.
 
 ### Approval

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/netip"
 
+	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // usedAddrs is every address taken on node: the containers' own, the ones
@@ -42,12 +44,38 @@ func (o *Orchestrator) usedAddrs(ctx context.Context, node string) (map[netip.Ad
 			add(ip)
 		}
 	}
+	o.earlyMu.Lock()
+	defer o.earlyMu.Unlock()
 	for _, ent := range o.earlyIPs {
 		if ent.node == node {
 			add(ent.ip)
 		}
 	}
 	return used, nil
+}
+
+// holdsOpenAddr says whether c has an address of a stackr network outside that
+// network's closed range: what a container of a tile with no internet must
+// not keep.
+func holdsOpenAddr(c docker.Container) bool {
+	for _, ip := range c.Nets {
+		if a, err := netip.ParseAddr(ip); err == nil && mesh.Supernet.Contains(a) &&
+			!docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// staleOpen is whether tile t is closed now while its container c still holds
+// an open address: a container the owning flow would reuse has to be made
+// again through the gate.
+func (o *Orchestrator) staleOpen(ctx context.Context, t store.Tile, c docker.Container) bool {
+	if !holdsOpenAddr(c) {
+		return false
+	}
+	closed, err := o.tileClosed(ctx, t.ID)
+	return err == nil && closed
 }
 
 // pickAddr is the highest free address in the closed range of sub, leaving

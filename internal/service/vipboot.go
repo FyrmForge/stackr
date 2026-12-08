@@ -224,6 +224,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	if err != nil {
 		return err // keep the rules in place: a partial set would loosen them
 	}
+	o.stopOpenStrays(ctx, rows, base.Closed)
 	for _, pt := range todo {
 		t, e := pt.t, pt.e
 		g, ok := grants[t.StackID]
@@ -256,14 +257,71 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 		if err := r.Merge(ctx, all, drop, base); err != nil {
 			return err
 		}
+		o.closedApplied.Store(n.ID, base.Closed)
 		o.dropRouted(n.ID, all, t)
 		return fmt.Errorf("vip: rebuild kept the old rules of %v: could not read them", failed)
 	}
 	if err := r.Rebuild(ctx, all, base); err != nil {
 		return err
 	}
+	o.closedApplied.Store(n.ID, base.Closed)
 	o.dropRouted(n.ID, all, t)
 	return nil
+}
+
+// stopOpenStrays stops the running containers of a tile with no internet that
+// still hold an open address on a layout 2 network (closed lists those
+// networks' closed ranges): the rules cannot drop them, so they must not run.
+// The owning flow makes them again through the gate. Failures are logged.
+func (o *Orchestrator) stopOpenStrays(ctx context.Context, rows []docker.Container, closed []netip.Prefix) {
+	verdict := map[string]bool{}
+	for _, c := range rows {
+		id := c.Labels[tile.LabelTile]
+		if id == "" || c.State != "running" || c.Labels[tile.LabelRole] == "pause" || !holdsOpenAddr(c) {
+			continue
+		}
+		onL2 := false
+		for _, ip := range c.Nets {
+			if a, err := netip.ParseAddr(ip); err == nil && slices.Contains(closed, docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits))) {
+				onL2 = true
+			}
+		}
+		if !onL2 {
+			continue
+		}
+		v, seen := verdict[id]
+		if !seen {
+			var err error
+			if v, err = o.tileClosed(ctx, id); err != nil {
+				v = false
+			}
+			verdict[id] = v
+		}
+		if !v {
+			continue
+		}
+		slog.Warn("vip: stopping a container of a tile with no internet that holds an open address", "container", c.Name)
+		if err := o.docker.Stop(ctx, c.ID); err != nil {
+			slog.Warn("vip: stop failed", "container", c.Name, "err", err)
+		}
+	}
+}
+
+// closedRulesReady is the router's Rules hook: a closed container may only
+// land on a network whose closed range the node's applied rules already drop.
+// A network made since the last rebuild is not covered, so the rules are built
+// now; a failed rebuild refuses the create.
+func (o *Orchestrator) closedRulesReady(ctx context.Context, closed []netip.Prefix) error {
+	id, ok := docker.NodeFrom(ctx)
+	if !ok {
+		return nil
+	}
+	have, _ := o.closedApplied.Load(id)
+	got, _ := have.([]netip.Prefix)
+	if !slices.ContainsFunc(closed, func(c netip.Prefix) bool { return !slices.Contains(got, c) }) {
+		return nil
+	}
+	return o.filterBuildNode(ctx)
 }
 
 // filterBuildNode applies the filter of the node in ctx now: a build's network

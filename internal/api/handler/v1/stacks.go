@@ -252,7 +252,7 @@ func (h *H) EnvNetwork() Endpoint {
 
 func (h *H) UpgradeEnvNetwork() Endpoint {
 	return JSON(http.StatusAccepted, func(c *echo.Context, _ None) ([]service.Redeploy, error) {
-		return h.Orch.UpgradeEnvNetworks(rc(c), envID(c))
+		return h.Orch.UpgradeEnvNetworks(rc(c), middleware.Principal(c), envID(c))
 	})
 }
 

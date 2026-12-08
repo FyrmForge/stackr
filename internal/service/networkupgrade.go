@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -53,6 +57,12 @@ func upgradeMessage(env string, neighbours []string) string {
 // the containers on them, and the other envs' tiles among those. ctx is on
 // the env's node.
 func (o *Orchestrator) planUpgrade(ctx context.Context, e Environment) (upgradePlan, error) {
+	return o.planUpgradeFor(ctx, e, nil)
+}
+
+// planUpgradeFor is planUpgrade; only, when set, names the tiles whose
+// networks count as upgrade candidates (the rest of the env is untouched).
+func (o *Orchestrator) planUpgradeFor(ctx context.Context, e Environment, only []Tile) (upgradePlan, error) {
 	var p upgradePlan
 	ts, err := o.tiles.List(ctx, e.ID)
 	if err != nil {
@@ -60,8 +70,15 @@ func (o *Orchestrator) planUpgrade(ctx context.Context, e Environment) (upgradeP
 	}
 	mine := map[string]bool{}
 	cand := []string{e.Network}
+	watched := map[string]bool{}
+	for _, t := range only {
+		watched[t.ID] = true
+	}
 	for _, t := range ts {
 		mine[t.ID] = true
+		if only != nil && !watched[t.ID] {
+			continue
+		}
 		cand = append(cand, domain.Ingress(t.ID))
 		if inst, err := o.operated.GetByTile(ctx, t.ID); err == nil {
 			cand = append(cand, operated.Network(inst.ID))
@@ -74,7 +91,7 @@ func (o *Orchestrator) planUpgrade(ctx context.Context, e Environment) (upgradeP
 		return p, err
 	}
 	for _, c := range all {
-		if mine[c.Labels[tile.LabelTile]] {
+		if id := c.Labels[tile.LabelTile]; mine[id] && (only == nil || watched[id]) {
 			for n := range c.Nets {
 				cand = append(cand, n)
 			}
@@ -192,7 +209,7 @@ func (o *Orchestrator) EnvNetwork(ctx context.Context, envID string) (NetworkUpg
 // same subnets and redeploys what ran on them: the env's tiles and the other
 // envs' tiles that share one. Deploy puts the pinned VIPs and member
 // addresses back. An env with nothing to upgrade is left alone.
-func (o *Orchestrator) UpgradeEnvNetworks(ctx context.Context, envID string) ([]Redeploy, error) {
+func (o *Orchestrator) UpgradeEnvNetworks(ctx context.Context, by *Principal, envID string) ([]Redeploy, error) {
 	e, err := o.envs.Get(ctx, envID)
 	if err != nil {
 		return nil, err
@@ -201,10 +218,21 @@ func (o *Orchestrator) UpgradeEnvNetworks(ctx context.Context, envID string) ([]
 		return nil, err
 	}
 	p, err := o.planUpgrade(ctx, e)
-	if err != nil || len(p.nets) == 0 {
+	if err != nil {
 		return []Redeploy{}, err
 	}
+	if len(p.nets) == 0 {
+		// Nothing to rebuild; an earlier run may have been cut off after it
+		// took the tiles down, so the ones that ran and have nothing now go out.
+		return o.reviveEnvTiles(ctx, e)
+	}
+	if err := o.mayRestartAll(ctx, by, p); err != nil {
+		return nil, err
+	}
 	if err := o.membersStay(ctx, p); err != nil {
+		return nil, err
+	}
+	if err := o.noLiveDeploy(ctx, p); err != nil {
 		return nil, err
 	}
 	var again []Tile
@@ -215,8 +243,10 @@ func (o *Orchestrator) UpgradeEnvNetworks(ctx context.Context, envID string) ([]
 			again = append(again, t)
 		}
 	}
-	// From here on the env is half taken apart: whatever fails, the deploys
-	// still go out so nothing stays down, and the first error comes back.
+	// From here on the env is half taken apart: a cancelled request must not
+	// cut it short, whatever fails the deploys still go out so nothing stays
+	// down, and the first error comes back.
+	ctx = context.WithoutCancel(ctx)
 	var first error
 	keep := func(err error) {
 		if first == nil {
@@ -271,6 +301,83 @@ func (o *Orchestrator) UpgradeEnvNetworks(ctx context.Context, envID string) ([]
 	o.startMembers(ctx)
 	o.syncStandbyPoolers(ctx)
 	return out, first
+}
+
+// mayRestartAll refuses the upgrade unless by may redeploy every env whose
+// containers it stops: the env's own and those of other stacks and envs that
+// share a stale network.
+func (o *Orchestrator) mayRestartAll(ctx context.Context, by *Principal, p upgradePlan) error {
+	if by == nil {
+		return errs.Refusedf("sign in to upgrade a network")
+	}
+	seen := map[string]bool{}
+	for _, t := range p.tiles {
+		if seen[t.EnvironmentID] {
+			continue
+		}
+		seen[t.EnvironmentID] = true
+		e, err := o.envs.Get(ctx, t.EnvironmentID)
+		if err != nil {
+			return err
+		}
+		st, err := o.stacks.Get(ctx, e.StackID)
+		if err != nil {
+			return err
+		}
+		if authz.Can(by.Access, "tile.write", authz.Resource{OrgID: st.OrgID, StackID: st.ID}) != nil {
+			return errs.Refusedf("The upgrade restarts tiles of %s/%s, which you may not redeploy.", st.Slug, e.Slug)
+		}
+	}
+	return nil
+}
+
+// noLiveDeploy refuses the upgrade while a deploy of a tile it restarts is
+// queued or running: that deploy would put containers on the network while it
+// is taken apart.
+func (o *Orchestrator) noLiveDeploy(ctx context.Context, p upgradePlan) error {
+	for _, t := range p.tiles {
+		j, ok, err := o.jobRows.Last(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if ok && j.Kind == string(kindDeploy) && (j.State == job.Queued || j.State == job.Running) {
+			return errs.Conflictf("%s is deploying. Try the upgrade again when it is done.", t.Slug)
+		}
+	}
+	return nil
+}
+
+// reviveEnvTiles queues a deploy for each tile of e that has run but has no
+// container now: what a cut-off upgrade left down. A stopped tile keeps its
+// containers, so it is not one of them.
+func (o *Orchestrator) reviveEnvTiles(ctx context.Context, e Environment) ([]Redeploy, error) {
+	out := []Redeploy{}
+	ts, err := o.tiles.List(ctx, e.ID)
+	if err != nil {
+		return out, err
+	}
+	var down []Tile
+	for _, t := range ts {
+		if t.Kind == tile.Slice || tile.RunToCompletion(t.Kind) || o.envForgotten(ctx, t.EnvironmentID) {
+			continue
+		}
+		cs, err := o.tiles.Replicas(ctx, t)
+		if err != nil {
+			return out, err
+		}
+		if len(cs) > 0 {
+			continue
+		}
+		if _, ok, err := o.jobRows.LastDone(ctx, t.ID, string(kindDeploy)); err != nil {
+			return out, err
+		} else if ok {
+			down = append(down, t)
+		}
+	}
+	return o.redeployVia(ctx, down, func(ctx context.Context, t Tile) (*Job, error) {
+		j, err := o.Deploy(ctx, t.ID)
+		return &j, err
+	})
 }
 
 // membersStay refuses the upgrade while an operated instance of the env has a
@@ -339,12 +446,82 @@ func (o *Orchestrator) checkLayout(ctx context.Context, envID string) error {
 	return errs.Conflictf("%s", upgradeMessage(e.Name, p.neighbours))
 }
 
+// checkClosable refuses to save a value that closes the tiles ts while a
+// network they would join is still on layout 1: the closed address cannot be
+// given there, so the tile would keep its internet. The message is the
+// upgrade's.
+func (o *Orchestrator) checkClosable(ctx context.Context, ts []Tile) error {
+	byEnv := map[string][]Tile{}
+	for _, t := range ts {
+		byEnv[t.EnvironmentID] = append(byEnv[t.EnvironmentID], t)
+	}
+	for _, envID := range slices.Sorted(maps.Keys(byEnv)) {
+		e, err := o.envs.Get(ctx, envID)
+		if err != nil {
+			return err
+		}
+		nctx, err := o.withEnvNode(ctx, e)
+		if err != nil {
+			return err
+		}
+		p, err := o.planUpgradeFor(nctx, e, byEnv[envID])
+		if err != nil {
+			return err
+		}
+		if len(p.nets) > 0 {
+			return errs.Conflictf("%s", upgradeMessage(e.Name, p.neighbours))
+		}
+	}
+	return nil
+}
+
+// checkTileLayout stops the deploy of a tile that runs without internet while
+// one of its own networks is still on layout 1. An open tile never fails on a
+// closed sibling.
 func (o *Orchestrator) checkTileLayout(ctx context.Context, tileID string) error {
+	err := o.checkTileLayoutRead(ctx, tileID)
+	if err != nil {
+		o.stopOpenReplicas(ctx, tileID) // refused while open replicas run: down, not open
+	}
+	return err
+}
+
+// stopOpenReplicas stops the running replicas of a tile that is closed now but
+// still holds an open address. Failures are logged.
+func (o *Orchestrator) stopOpenReplicas(ctx context.Context, tileID string) {
+	if c, err := o.tileClosed(ctx, tileID); err != nil || !c {
+		return
+	}
+	t, err := o.tiles.Get(ctx, tileID)
+	if err != nil {
+		return
+	}
+	cs, err := o.tiles.Replicas(ctx, t)
+	if err != nil {
+		return
+	}
+	for _, c := range cs {
+		if c.State == "running" && slices.ContainsFunc(slices.Collect(maps.Values(c.Nets)), func(ip string) bool {
+			a, err := netip.ParseAddr(ip)
+			return err == nil && !docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a)
+		}) {
+			if err := o.tiles.Stop(context.WithoutCancel(ctx), t.ID, c.ID); err != nil {
+				slog.Warn("stop an open replica of a closed tile", "tile", t.Slug, "err", err)
+			}
+		}
+	}
+}
+
+func (o *Orchestrator) checkTileLayoutRead(ctx context.Context, tileID string) error {
 	t, err := o.tiles.Get(ctx, tileID)
 	if err != nil {
 		return nil // gone: the job's own lookup says so
 	}
-	return o.checkLayout(ctx, t.EnvironmentID)
+	closed, err := o.tileClosed(ctx, tileID)
+	if err != nil || !closed {
+		return err
+	}
+	return o.checkClosable(ctx, []Tile{t})
 }
 
 func (o *Orchestrator) tileEnvID(ctx context.Context, tileID string) string {

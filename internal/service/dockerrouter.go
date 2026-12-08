@@ -51,6 +51,10 @@ type DockerRouter struct {
 	Closed func(ctx context.Context, tileID string) (bool, error)
 	// Used lists the addresses taken on ctx's node, for picking closed ones.
 	Used func(ctx context.Context) (map[netip.Addr]bool, error)
+	// Rules makes sure the node's firewall drops these closed ranges, building
+	// it now when it does not yet; its error refuses the create. nil = nothing
+	// to do.
+	Rules func(ctx context.Context, closed []netip.Prefix) error
 }
 
 // NewRouter routes to the given clients, by node id.
@@ -206,7 +210,10 @@ func (r *DockerRouter) Connect(ctx context.Context, network, containerID string,
 		if r.Closed == nil {
 			return c.Connect(ctx, network, containerID, aliases, ipv4)
 		}
-		tileID, role := r.ownerOf(ctx, c, containerID)
+		tileID, role, err := r.ownerOf(ctx, c, containerID)
+		if err != nil {
+			return err
+		}
 		if tileID == "" || role == "pause" {
 			return c.Connect(ctx, network, containerID, aliases, ipv4)
 		}
@@ -523,6 +530,7 @@ func (r *DockerRouter) withClosed(ctx context.Context, c Docker, nets []docker.N
 func (r *DockerRouter) closeNets(ctx context.Context, c Docker, nets []docker.NetAttach, skip map[netip.Addr]bool) ([]docker.NetAttach, error) {
 	out := slices.Clone(nets)
 	var used map[netip.Addr]bool
+	var ranges []netip.Prefix
 	for i, n := range out {
 		_, cidr, err := c.MemberAddr(ctx, n.Name, "-")
 		if err != nil {
@@ -539,6 +547,7 @@ func (r *DockerRouter) closeNets(ctx context.Context, c Docker, nets []docker.Ne
 		if !slices.Contains(layout2, n.Name) {
 			return nil, fmt.Errorf("%w: %s", ErrNetworkUpgrade, n.Name)
 		}
+		ranges = append(ranges, docker.ClosedRange(sub))
 		if used == nil {
 			if r.Used == nil {
 				return nil, errors.New("no address book to pick a closed address from")
@@ -562,20 +571,26 @@ func (r *DockerRouter) closeNets(ctx context.Context, c Docker, nets []docker.Ne
 		used[a] = true
 		out[i].IPv4 = a.String()
 	}
+	if len(ranges) > 0 && r.Rules != nil {
+		if err := r.Rules(ctx, ranges); err != nil {
+			return nil, fmt.Errorf("the firewall does not drop the closed range yet: %w", err)
+		}
+	}
 	return out, nil
 }
 
 // ownerOf is the tile label and role of container id, "" when it is not
-// listed (the daemon then answers the connect itself).
-func (r *DockerRouter) ownerOf(ctx context.Context, c Docker, id string) (tileID, role string) {
+// listed (the daemon then answers the connect itself). A failed read is an
+// error: the container may be a closed tile's.
+func (r *DockerRouter) ownerOf(ctx context.Context, c Docker, id string) (tileID, role string, err error) {
 	cs, err := c.List(ctx, nil)
 	if err != nil {
-		return "", ""
+		return "", "", err
 	}
 	for _, x := range cs {
 		if x.ID == id || x.Name == id {
-			return x.Labels[tile.LabelTile], x.Labels[tile.LabelRole]
+			return x.Labels[tile.LabelTile], x.Labels[tile.LabelRole], nil
 		}
 	}
-	return "", ""
+	return "", "", nil
 }

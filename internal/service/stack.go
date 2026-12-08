@@ -216,6 +216,11 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 	if err != nil {
 		return st, err
 	}
+	if setsNone(was, blob) {
+		if err := o.checkClosable(ctx, ts); err != nil {
+			return st, err
+		}
+	}
 	before, err := o.closedMap(ctx, ts)
 	if err != nil {
 		return st, err

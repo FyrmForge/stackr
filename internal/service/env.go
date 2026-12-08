@@ -194,6 +194,11 @@ func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Env
 			o.checkInternetRung(ctx, above, e.Settings, blob)); err != nil {
 			return e, err
 		}
+		if setsNone(e.Settings, blob) {
+			if err := o.checkClosable(ctx, ts); err != nil {
+				return e, err
+			}
+		}
 		return o.envs.SetSettings(ctx, e, blob)
 	})
 	if err != nil {

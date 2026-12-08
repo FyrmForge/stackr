@@ -80,6 +80,19 @@ func (o *Orchestrator) syncStandbyPooler(ctx context.Context, m InstanceMember) 
 		return o.docker.Start(nctx, id)
 	}
 	c := cs[0]
+	if o.staleOpen(ctx, t, c) { // made before the tile lost its internet: made again
+		if err := o.docker.StopRemove(nctx, c.ID); err != nil {
+			return err
+		}
+		if err := o.ensureHelperImage(nctx, spec.Image); err != nil {
+			return err
+		}
+		id, err := o.docker.Create(nctx, spec)
+		if err != nil {
+			return err
+		}
+		return o.docker.Start(nctx, id)
+	}
 	if c.State != "running" {
 		return o.docker.Start(nctx, c.ID) // current from the ini it keeps; the next pass reloads a stale one
 	}

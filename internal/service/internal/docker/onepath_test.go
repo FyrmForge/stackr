@@ -26,10 +26,10 @@ func TestContainerCreateAndNetworkConnectHaveOneHome(t *testing.T) {
 			if dir == "dockerfake" || dir == "fakehost" {
 				return nil
 			}
-			if strings.Contains(string(b), "cli.ContainerCreate(") && !(dir == "docker" && base == "containers.go") {
+			if strings.Contains(string(b), "cli.ContainerCreate(") && (dir != "docker" || base != "containers.go") {
 				bad = append(bad, p+": ContainerCreate")
 			}
-			if strings.Contains(string(b), "cli.NetworkConnect(") && !(dir == "docker" && base == "networks.go") {
+			if strings.Contains(string(b), "cli.NetworkConnect(") && (dir != "docker" || base != "networks.go") {
 				bad = append(bad, p+": NetworkConnect")
 			}
 			return nil

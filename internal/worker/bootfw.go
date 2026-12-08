@@ -63,16 +63,26 @@ func SaveClosed(stateDir, chains string) error {
 	return writeAtomic(filepath.Join(stateDir, ClosedFile), []byte(b.String()))
 }
 
-// LoadClosed reads ClosedFile; a missing file or a bad line gives no range.
-func LoadClosed(stateDir string) []netip.Prefix {
-	b, _ := os.ReadFile(filepath.Join(stateDir, ClosedFile))
+// LoadClosed reads ClosedFile. A missing file gives no range (no closed tile
+// existed before the first apply); a file that cannot be read or has a bad
+// line is an error, so the caller can fail closed.
+func LoadClosed(stateDir string) ([]netip.Prefix, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, ClosedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var out []netip.Prefix
 	for _, l := range strings.Fields(string(b)) {
-		if p, err := netip.ParsePrefix(l); err == nil && p.Addr().Is4() && mesh.Supernet.Contains(p.Addr()) {
-			out = append(out, p.Masked())
+		p, err := netip.ParsePrefix(l)
+		if err != nil || !p.Addr().Is4() || !mesh.Supernet.Contains(p.Addr()) {
+			return nil, fmt.Errorf("%s: bad line %q", ClosedFile, l)
 		}
+		out = append(out, p.Masked())
 	}
-	return out
+	return out, nil
 }
 
 // FilterSection is the *filter table of a saved Chains script, ready for
