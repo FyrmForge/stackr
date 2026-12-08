@@ -8,12 +8,16 @@
 // retries on its own. Only when polls keep failing for RECONNECT_MS does
 // one "Reconnecting..." warning show; the next
 // poll that works clears it. A panel restart is a few seconds of 502s.
+// A poll gets a time limit (htmx has none): a frozen background tab can leave
+// its XHR hanging, and htmx queues the next poll behind it. Timing out counts
+// as failing; time spent hidden does not.
 const DISMISS_MS = 4000;
 const FADE_MS = 500;
 const RECONNECT_MS = 10000;
+const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
 
-type ReqDetail = { elt?: Element; successful?: boolean };
+type ReqDetail = { elt?: Element; successful?: boolean; timeout?: number };
 
 // background: the request comes from an `every` poll. Polls and `load`
 // triggers both start without a user event, so the event can't tell them
@@ -42,6 +46,19 @@ class FlashToast extends HTMLElement {
     this.show("error", "The server did not answer. Check your connection and try again.");
   };
 
+  private onConfigRequest = (e: Event): void => {
+    const d = (e as CustomEvent<ReqDetail>).detail;
+    if (background(d)) d.timeout = POLL_TIMEOUT_MS;
+  };
+
+  private onTimeout = (e: Event): void => {
+    if (background((e as CustomEvent<ReqDetail>).detail)) this.backgroundFailed();
+  };
+
+  private onVisible = (): void => {
+    if (document.visibilityState === "visible") this.failingSince = 0;
+  };
+
   private onAfterRequest = (e: Event): void => {
     const d = (e as CustomEvent<ReqDetail>).detail;
     if (!d.successful || !background(d)) return;
@@ -65,6 +82,9 @@ class FlashToast extends HTMLElement {
     document.addEventListener("htmx:responseError", this.onResponseError);
     document.addEventListener("htmx:sendError", this.onSendError);
     document.addEventListener("htmx:afterRequest", this.onAfterRequest);
+    document.addEventListener("htmx:configRequest", this.onConfigRequest);
+    document.addEventListener("htmx:timeout", this.onTimeout);
+    document.addEventListener("visibilitychange", this.onVisible);
     this.arm();
   }
 
@@ -74,6 +94,9 @@ class FlashToast extends HTMLElement {
     document.removeEventListener("htmx:responseError", this.onResponseError);
     document.removeEventListener("htmx:sendError", this.onSendError);
     document.removeEventListener("htmx:afterRequest", this.onAfterRequest);
+    document.removeEventListener("htmx:configRequest", this.onConfigRequest);
+    document.removeEventListener("htmx:timeout", this.onTimeout);
+    document.removeEventListener("visibilitychange", this.onVisible);
   }
 
   private show(kind: string, message: string): void {
