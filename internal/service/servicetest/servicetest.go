@@ -151,14 +151,14 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 	}
 }
 
-// emptyRegistry is the address of a registry with no repositories.
-func emptyRegistry(t *testing.T) string {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"repositories":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
-}
+// emptyRegistryURL is the address of a registry with no repositories. It
+// starts at package init, outside any synctest bubble: a listener made inside
+// one is never durably blocked, so fake time would stand still.
+var emptyRegistryURL = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	_, _ = w.Write([]byte(`{"repositories":[]}`))
+})).URL
+
+func emptyRegistry(*testing.T) string { return emptyRegistryURL }
 
 // Store is a fresh migrated store with no orchestrator (storetest.Store).
 func Store(t *testing.T) *store.Store {

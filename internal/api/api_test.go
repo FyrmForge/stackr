@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
@@ -295,20 +296,30 @@ func TestDeployIsAccepted(t *testing.T) {
 // empty list, never null) and runs until the client leaves.
 func TestEnvEvents(t *testing.T) {
 	stream.PollEvery = 10 * time.Millisecond
-	w := newWorld(t)
-	if code, body := w.do(t, w.owner, "GET", "/orgs/acme/stacks/shop/envs/dev/traffic", ""); code != 200 ||
-		body != "[]\n" {
-		t.Fatalf("traffic = %d %q", code, body)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	req := httptest.NewRequest("GET", "/api/v1/orgs/acme/stacks/shop/envs/dev/events", nil).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+w.owner)
-	rec := httptest.NewRecorder()
-	w.h.ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "event: traffic\ndata: []\n\n") {
-		t.Errorf("events = %d %q", rec.Code, rec.Body.String())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		if code, body := w.do(t, w.owner, "GET", "/orgs/acme/stacks/shop/envs/dev/traffic", ""); code != 200 ||
+			body != "[]\n" {
+			t.Fatalf("traffic = %d %q", code, body)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req := httptest.NewRequest("GET", "/api/v1/orgs/acme/stacks/shop/envs/dev/events", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+w.owner)
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.h.ServeHTTP(rec, req)
+		}()
+		synctest.Wait() // the stream has sent its first events and sleeps
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		<-done
+		if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "event: traffic\ndata: []\n\n") {
+			t.Errorf("events = %d %q", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // A job's events read end to end: updates as its log grows, then one end
