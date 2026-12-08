@@ -1,6 +1,7 @@
 const DISMISS_MS = 4000;
 const FADE_MS = 500;
 const RECONNECT_MS = 10000;
+const POLL_TIMEOUT_MS = 15000;
 const RECONNECTING = "Reconnecting\u2026";
 function background(d) {
     const t = d.elt?.closest("[hx-trigger]")?.getAttribute("hx-trigger") ?? "";
@@ -23,6 +24,19 @@ class FlashToast extends HTMLElement {
         if (background(e.detail))
             return this.backgroundFailed();
         this.show("error", "The server did not answer. Check your connection and try again.");
+    };
+    onConfigRequest = (e) => {
+        const d = e.detail;
+        if (background(d))
+            d.timeout = POLL_TIMEOUT_MS;
+    };
+    onTimeout = (e) => {
+        if (background(e.detail))
+            this.backgroundFailed();
+    };
+    onVisible = () => {
+        if (document.visibilityState === "visible")
+            this.failingSince = 0;
     };
     onAfterRequest = (e) => {
         const d = e.detail;
@@ -48,6 +62,9 @@ class FlashToast extends HTMLElement {
         document.addEventListener("htmx:responseError", this.onResponseError);
         document.addEventListener("htmx:sendError", this.onSendError);
         document.addEventListener("htmx:afterRequest", this.onAfterRequest);
+        document.addEventListener("htmx:configRequest", this.onConfigRequest);
+        document.addEventListener("htmx:timeout", this.onTimeout);
+        document.addEventListener("visibilitychange", this.onVisible);
         this.arm();
     }
     disconnectedCallback() {
@@ -56,6 +73,9 @@ class FlashToast extends HTMLElement {
         document.removeEventListener("htmx:responseError", this.onResponseError);
         document.removeEventListener("htmx:sendError", this.onSendError);
         document.removeEventListener("htmx:afterRequest", this.onAfterRequest);
+        document.removeEventListener("htmx:configRequest", this.onConfigRequest);
+        document.removeEventListener("htmx:timeout", this.onTimeout);
+        document.removeEventListener("visibilitychange", this.onVisible);
     }
     show(kind, message) {
         this.removeAttribute("leaving");
