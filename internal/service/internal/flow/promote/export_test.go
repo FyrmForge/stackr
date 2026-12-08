@@ -45,10 +45,11 @@ func TestExportPlansClean(t *testing.T) {
 	}}, false, nil)
 	must(t, err)
 	web := w.mk(t, w.dev, "web", store.Tile{
-		Kind:      tile.Service,
-		GitURL:    w.st.ConfigRepo,
-		GitBranch: "main",
-		DependsOn: "api",
+		Kind:          tile.Service,
+		GitURL:        w.st.ConfigRepo,
+		GitBranch:     "main",
+		DependsOn:     "api",
+		BuildInternet: "none",
 	})
 	w.running(api)
 	w.running(web)
@@ -57,7 +58,7 @@ func TestExportPlansClean(t *testing.T) {
 	must(t, err)
 	got := string(out)
 	// the two guard fields leave as written, refs included
-	for _, want := range []string{"through: proxy", "- 10.0.0.0/8", "- ${{ params.app.mode }}", "published_allow:", "- 203.0.113.0/24", "internet: none"} {
+	for _, want := range []string{"through: proxy", "- 10.0.0.0/8", "- ${{ params.app.mode }}", "published_allow:", "- 203.0.113.0/24", "internet: none", "build_internet: none"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("export lacks %q:\n%s", want, got)
 		}

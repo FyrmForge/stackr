@@ -46,7 +46,7 @@ func (c Changed) NeedsCronReload() bool { return c["schedule"] || c["paused"] ||
 
 // watcherOnly keys feed the image watcher or the build path and nothing that
 // runs: they earn no effect (the old differ redeployed on them, a wart).
-var watcherOnly = map[string]bool{"watch_paths": true, "update_policy": true, "tag_policy": true}
+var watcherOnly = map[string]bool{"watch_paths": true, "update_policy": true, "tag_policy": true, "build_internet": true}
 
 // Effect is what a write earns, cheapest first.
 type Effect string
@@ -123,6 +123,7 @@ func Diff(old, cur store.Tile) Changed {
 	mark("dockerfile", old.DockerfilePath == cur.DockerfilePath)
 	mark("build_context", old.BuildContext == cur.BuildContext)
 	mark("build_args", old.BuildArgs == cur.BuildArgs)
+	mark("build_internet", old.BuildInternet == cur.BuildInternet)
 	mark("watch_paths", old.WatchPaths == cur.WatchPaths)
 	mark("update_policy", canonPolicy(old.UpdatePolicy) == canonPolicy(cur.UpdatePolicy))
 	mark("tag_policy", old.TagPolicy == cur.TagPolicy)

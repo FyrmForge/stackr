@@ -470,6 +470,7 @@ func (f *Flow) exportTile(ctx context.Context, st store.Stack, t store.Tile, res
 	list("devices", t.Devices)
 	list("lan", t.Lan)
 	str("internet", t.Internet)
+	str("build_internet", t.BuildInternet)
 	if t.HostNetwork {
 		b.put("network", "host")
 	}

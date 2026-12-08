@@ -53,6 +53,7 @@ type TilePatch struct {
 	Devices                *string          `json:"devices,omitempty"`
 	Lan                    *string          `json:"lan,omitempty"`
 	Internet               *string          `json:"internet,omitempty"` // "" inherit | open | none
+	BuildInternet          *string          `json:"build_internet,omitempty"` // "" or open | none: the image build has no network
 	HostNetwork            *bool            `json:"host_network,omitempty"`
 	RestartPolicy          *string          `json:"restart_policy,omitempty"`
 	DependsOn              *json.RawMessage `json:"depends_on,omitempty"`

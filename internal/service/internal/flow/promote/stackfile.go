@@ -419,20 +419,21 @@ type TileConf struct {
 		CPU      float64 `yaml:"cpu"`
 		MemoryMB int     `yaml:"memory_mb"`
 	} `yaml:"limits"`
-	User       string       `yaml:"user"`
-	ShmSizeMB  int          `yaml:"shm_size_mb"`
-	Privileged bool         `yaml:"privileged"`
-	Devices    []string     `yaml:"devices"`
-	LAN        []string     `yaml:"lan"`      // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
-	Network    string       `yaml:"network"`  // "" or host; needs an admin's approval
-	Internet   string       `yaml:"internet"` // "" inherit | open | none
-	Restart    string       `yaml:"restart"`
-	DependsOn  []string     `yaml:"depends_on"`
-	Files      []string     `yaml:"files"`
-	Volumes    []string     `yaml:"volumes"` // "volume-slug:/path[:ro]"
-	Replicas   int          `yaml:"replicas"`
-	Env        EnvMap       `yaml:"env"`
-	Domains    []DomainConf `yaml:"domains"`
+	User          string       `yaml:"user"`
+	ShmSizeMB     int          `yaml:"shm_size_mb"`
+	Privileged    bool         `yaml:"privileged"`
+	Devices       []string     `yaml:"devices"`
+	LAN           []string     `yaml:"lan"`            // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
+	Network       string       `yaml:"network"`        // "" or host; needs an admin's approval
+	Internet      string       `yaml:"internet"`       // "" inherit | open | none
+	BuildInternet string       `yaml:"build_internet"` // "" or open | none: the image build has no network
+	Restart       string       `yaml:"restart"`
+	DependsOn     []string     `yaml:"depends_on"`
+	Files         []string     `yaml:"files"`
+	Volumes       []string     `yaml:"volumes"` // "volume-slug:/path[:ro]"
+	Replicas      int          `yaml:"replicas"`
+	Env           EnvMap       `yaml:"env"`
+	Domains       []DomainConf `yaml:"domains"`
 	// Slices is gone (DECIDE 194); kept only to refuse it by name.
 	Slices any `yaml:"slices"`
 	// operated: who may cut slices (org:stack:env:tile patterns) and the
@@ -1024,6 +1025,9 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 	}
 	if tc.Internet != "" && tc.Internet != settings.InternetOpen && tc.Internet != settings.InternetNone {
 		return fmt.Errorf("tile %s: internet %q must be open or none (or left out)", name, tc.Internet)
+	}
+	if tc.BuildInternet != "" && tc.BuildInternet != settings.InternetOpen && tc.BuildInternet != settings.InternetNone {
+		return fmt.Errorf("tile %s: build_internet %q must be open or none (or left out)", name, tc.BuildInternet)
 	}
 	if tc.PublishedAllow != nil && len(tile.Lines(lines(*tc.PublishedAllow))) == 0 {
 		return fmt.Errorf("tile %s: published_allow is empty; list who may reach the ports, or write anyone (or drop the key)", name)

@@ -17,7 +17,7 @@ import (
 // picks which fields the form draws. env is the Variables tab's, paused the
 // header's.
 var (
-	buildForm   = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "watch_paths"}
+	buildForm   = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "build_internet", "watch_paths"}
 	watchForm   = []string{"image", "update_policy", "tag_policy"}
 	oneShotForm = []string{"image", "entrypoint", "command", "timeout_minutes", "files", "volumes", "depends_on", "cpu_limit", "mem_limit_mb", "shm_size_mb"}
 	runForm     = []string{
@@ -124,6 +124,8 @@ func field(t *service.Tile, key string) any {
 		return &t.Lan
 	case "internet":
 		return &t.Internet
+	case "build_internet":
+		return &t.BuildInternet
 	case "host_network":
 		return &t.HostNetwork
 	case "files":

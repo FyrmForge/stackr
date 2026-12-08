@@ -337,8 +337,8 @@ func TestDependsOnUnknownTileRefused(t *testing.T) {
 	}
 }
 
-// A change to the internet default alone rewrites the firewall rules and
-// restarts nothing, at the server, org and stack rungs; a value that is not
+// A change to the internet default alone redeploys only the tiles whose
+// effective value moved, at the server, org and stack rungs; a value that is not
 // open or none is refused at every rung; only a server admin sets open over a
 // none the server holds.
 func TestInternetDefaultRulesOnly(t *testing.T) {
@@ -360,14 +360,9 @@ func TestInternetDefaultRulesOnly(t *testing.T) {
 	must(t, err)
 	_, err = o.SetStackSettings(ctx, r.tile.Stack, `{"internet":"none"}`)
 	must(t, err)
-	if n := jobs(); n != base {
-		t.Fatalf("an internet default queued %d deploys, want none", n-base)
-	}
-	// control: another knob still redeploys
-	_, err = o.SetStackSettings(ctx, r.tile.Stack, `{"internet":"none","cpu_limit":0.5}`)
-	must(t, err)
+	// only the server rung moved the tile's effective value
 	if n := jobs(); n != base+1 {
-		t.Fatalf("a limit change queued %d deploys, want 1", n-base)
+		t.Fatalf("an internet default queued %d deploys, want 1", n-base)
 	}
 
 	for what, err := range map[string]error{
@@ -391,6 +386,33 @@ func TestInternetDefaultRulesOnly(t *testing.T) {
 	admin := store.WithActor(ctx, r.env.User(t, "root@acme.test", true), "")
 	if _, err := o.SetOrgSettings(admin, r.org, `{"internet":"open"}`); err != nil {
 		t.Errorf("an admin was refused: %v", err)
+	}
+}
+
+// A rung change that leaves a tile's effective internet where it was restarts
+// nothing: the tile holds none itself, so a server none moves no tile.
+func TestInternetRungUnchangedEffectiveNoRedeploy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newLimitRig(t)
+	o := r.env.Orch
+	seedDeploy(t, r.env, r.tile.ID, "done", time.Now().Add(-time.Hour))
+	seedDeploy(t, r.env, r.tile.ID, "failed", time.Now().Add(-time.Minute))
+	jobs := func() int {
+		js, err := o.TileJobs(ctx, []string{r.tile.ID}, 20)
+		must(t, err)
+		return len(js)
+	}
+	was := jobs()
+	_, _, err := o.UpdateTile(ctx, r.tile.ID, func(t *service.Tile) error { t.Internet = "none"; return nil })
+	must(t, err)
+	base := jobs()
+	if base != was+1 {
+		t.Fatalf("flipping a tile's own internet queued %d deploys, want 1", base-was)
+	}
+	must(t, o.SetSettingDefaults(ctx, map[string]string{"internet": "none"}))
+	if n := jobs(); n != base {
+		t.Fatalf("a server none under a tile none queued %d deploys, want none", n-base)
 	}
 }
 

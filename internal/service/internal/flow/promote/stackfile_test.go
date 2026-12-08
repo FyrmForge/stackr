@@ -64,6 +64,9 @@ func TestHostNetworkRefusals(t *testing.T) {
 		{"type: image\nimage: nginx:1\nnetwork: host\ninternet: none\n", "drop internet"},
 		{"type: image\nimage: nginx:1\ninternet: closed\n", "open or none"},
 		{"type: image\nimage: nginx:1\ninternet: none\n", ""},
+		{"type: service\nbuild_internet: none\n", ""},
+		{"type: service\nbuild_internet: open\n", ""},
+		{"type: service\nbuild_internet: closed\n", "open or none"},
 		{"type: image\nimage: nginx:1\npublished_allow: []\n", "empty"},
 		{"type: image\nimage: nginx:1\npublished_allow: [anyone]\n", ""},
 	} {

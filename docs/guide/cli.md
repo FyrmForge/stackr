@@ -1845,6 +1845,7 @@ stkr operated create <name> [flags]
 ```
 
 ```
+      --build-internet string       internet during the image build: open or none (empty is open)
       --cpus float                  CPU limit
       --devices string              devices, one per line: host[:container[:perms]] (needs admin approval)
       --engine string               postgres or s3
@@ -4064,6 +4065,7 @@ stkr tile create <name> [flags]
 ```
       --branch string                  git branch
       --build-args string              build args, a JSON object of strings: '{"ARG":"value"}'
+      --build-internet string          internet during the image build: open or none (empty is open)
       --command string                 the command, split like a shell would (quotes work, nothing expands)
       --context string                 build context
       --cpus float                     CPU limit
@@ -4549,6 +4551,7 @@ stkr tile set [tile] [flags]
 ```
       --branch string                  git branch
       --build-args string              build args, a JSON object of strings: '{"ARG":"value"}'
+      --build-internet string          internet during the image build: open or none (empty is open)
       --command string                 the command, split like a shell would (quotes work, nothing expands)
       --context string                 build context
       --cpus float                     CPU limit

@@ -38,6 +38,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/panel"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/regfront"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/worker"
@@ -713,6 +714,9 @@ func (o *Orchestrator) buildInto(
 	log io.Writer,
 ) (_ string, err error) {
 	defer func(start time.Time) { selfmetrics.Build(err, time.Since(start)) }(time.Now())
+	if t.BuildInternet == settings.InternetNone {
+		ctx = docker.WithNoNetwork(ctx)
+	}
 	og, err := o.orgs.Get(ctx, st.OrgID)
 	if err != nil {
 		return "", err
