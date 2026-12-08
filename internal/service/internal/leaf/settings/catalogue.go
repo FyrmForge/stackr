@@ -123,7 +123,7 @@ var Catalogue = []Knob{
 		Type:    TStr,
 		Default: "open",
 		Scopes:  All | Tile,
-		Desc:    "open; none (cutting containers off from the internet) is not available yet",
+		Desc:    "open, or none to cut containers off from the internet",
 	},
 
 	// Install-wide rows.

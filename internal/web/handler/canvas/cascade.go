@@ -115,7 +115,7 @@ func cascadeRows(knobs []service.Knob, own string, above []rung) ([]comp.Setting
 	}
 	var rows []comp.SettingRowView
 	for _, k := range knobs {
-		if !cascadeKeys[k.Key] || (k.Key == "internet" && !service.InternetNoneEnabled()) { // open is all there is: no control
+		if !cascadeKeys[k.Key] {
 			continue
 		}
 		r := comp.SettingRowView{

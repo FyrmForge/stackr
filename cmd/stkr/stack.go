@@ -60,7 +60,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"user", "run as user"},
 		{"devices", "devices, one per line: host[:container[:perms]] (needs admin approval)"},
 		{"lan", "LAN access, one ip|cidr[:port] per line (needs admin approval)"},
-		{"internet", "internet access: open (none is not available yet; empty inherits the cascade)"},
+		{"internet", "internet access: open or none (empty inherits the cascade)"},
 		{"build-internet", "internet during the image build: open or none (empty is open)"},
 		{"restart", "restart policy"},
 		{"depends-on", "tiles to start first, one per line: tile[:started|healthy|completed]"},
