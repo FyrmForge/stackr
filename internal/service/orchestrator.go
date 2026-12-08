@@ -789,7 +789,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			},
 			PublicBase:      orch.publicBase,
 			NodeMemMB:       orch.nodeMemMB,
-			Stale:           orch.staleOpen,
+			Stale:           orch.staleRange,
 			NodeDiskMB:      orch.nodeDiskMB,
 			NodeDiskTotalMB: orch.nodeDiskTotalMB,
 			Pull: func(ctx context.Context, ref string) error {

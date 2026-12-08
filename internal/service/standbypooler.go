@@ -74,7 +74,7 @@ func (o *Orchestrator) syncStandbyPooler(ctx context.Context, m InstanceMember) 
 		return o.makeStandbyPooler(nctx, spec)
 	}
 	c := cs[0]
-	if o.staleOpen(ctx, t, c) { // made before the tile lost its internet: made again
+	if o.staleRange(nctx, t, c) { // made for the tile's other state: made again
 		if err := o.docker.StopRemove(nctx, c.ID); err != nil {
 			return err
 		}

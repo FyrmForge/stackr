@@ -218,7 +218,7 @@ func (o *Orchestrator) refreshStandby(ctx context.Context, t store.Tile, m Insta
 	}
 	// a settings-stale container is made again at once, whatever its image
 	// (it is made from the current spec); only an image-only change waits
-	open := o.staleOpen(ctx, t, c) // made before the tile lost its internet
+	open := o.staleRange(docker.WithNode(ctx, m.NodeID), t, c) // made for the tile's other internet state
 	img := staleImage(c, spec) && !staleConf(c, spec) && !open
 	if !img && !staleConf(c, spec) && !open {
 		return false, false, nil

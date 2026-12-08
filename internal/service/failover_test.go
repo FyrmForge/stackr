@@ -1882,3 +1882,77 @@ func TestStandbyPoolerIsMadeAgainAfterAFlip(t *testing.T) {
 		t.Errorf("%d poolers made, want 1", made)
 	}
 }
+
+// After the tile flips back to open, a standby's pooler that kept a closed
+// address is made again by the tick; one in the open range is left alone.
+func TestStandbyPoolerIsMadeAgainAfterAFlipBack(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ip   string
+		want int
+	}{
+		"closed address": {"10.208.4.200", 1},
+		"open address":   {"10.208.4.130", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r := newFailRig(t, false)
+			o := r.n.orch
+			_, err := o.operated.SetPoolerPassword(ctx, r.inst, "pw")
+			must(t, err)
+			_, rep := r.members()
+			net := operated.Network(r.inst.ID)
+			r.sims["w1"].cs = append(r.sims["w1"].cs,
+				simCtr{Container: docker.Container{ID: "sb", State: "running", Labels: map[string]string{LabelMember: rep.ID}}},
+				simCtr{Container: docker.Container{ID: "rp", Name: "rp", State: "running", Nets: map[string]string{net: tc.ip},
+					Labels: map[string]string{mflow.LabelMemberPooler: rep.ID}}})
+			r.cidr = rep.Subnet
+			for _, f := range []*dockerfake.Fake{r.n.ctlFake, r.n.wFake} {
+				f.Networks = []string{net}
+			}
+			_ = o.syncStandbyPooler(ctx, rep)
+			var made int
+			for _, s := range r.specs {
+				if s.Labels[mflow.LabelMemberPooler] == rep.ID {
+					made++
+				}
+			}
+			if made != tc.want {
+				t.Errorf("%d poolers made, want %d:\n%s", made, tc.want, strings.Join(r.events, "\n"))
+			}
+		})
+	}
+}
+
+// staleRange flags the wrong range both ways, and a closed-range address on a
+// layout 1 network is not one.
+func TestStaleRangeBothWays(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newFailRig(t, false)
+	o := r.n.orch
+	net := operated.Network(r.inst.ID)
+	ctlNd := ctlNode(t, o).ID
+	nctx := WithNode(ctx, ctlNd)
+	r.n.ctlFake.Networks = []string{net}
+	tl := r.tile()
+	c := func(n, ip string) docker.Container { return docker.Container{Nets: map[string]string{n: ip}} }
+	for name, tc := range map[string]struct {
+		internet string
+		c        docker.Container
+		want     bool
+	}{
+		"open tile, closed address":   {"", c(net, "10.208.4.200"), true},
+		"open tile, open address":     {"", c(net, "10.208.4.130"), false},
+		"open tile, layout 1 network": {"", c("old", "10.208.4.200"), false},
+		"closed tile, open address":   {"none", c(net, "10.208.4.130"), true},
+		"closed tile, closed address": {"none", c(net, "10.208.4.200"), false},
+	} {
+		tl.Internet = tc.internet
+		must(t, r.n.st.Tiles.Update(ctx, tl))
+		if got := o.staleRange(nctx, tl, tc.c); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}

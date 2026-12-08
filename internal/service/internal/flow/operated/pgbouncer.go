@@ -403,7 +403,7 @@ func (f *Flow) pooler(ctx context.Context, it store.Tile, create bool, log io.Wr
 	}
 	c := cs[0]
 	if f.Stale != nil && f.Stale(ctx, it, c) {
-		logf(log, "making the pooler for %s again: it has no internet now\n", it.Slug)
+		logf(log, "making the pooler for %s again: its tile changed internet state\n", it.Slug)
 		if err := f.Tiles.Remove(ctx, it.ID, c.ID); err != nil {
 			return err
 		}

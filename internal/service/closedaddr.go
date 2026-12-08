@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/netip"
+	"slices"
 
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
@@ -67,15 +68,35 @@ func holdsOpenAddr(c docker.Container) bool {
 	return false
 }
 
-// staleOpen is whether tile t is closed now while its container c still holds
-// an open address: a container the owning flow would reuse has to be made
-// again through the gate.
-func (o *Orchestrator) staleOpen(ctx context.Context, t store.Tile, c docker.Container) bool {
-	if !holdsOpenAddr(c) {
+// staleRange is whether container c sits in the wrong address range for tile
+// t's state now: a closed tile whose container holds an open address, or an
+// open tile whose container holds a closed address on a layout 2 network. A
+// container the owning flow would reuse has to be made again through the gate.
+func (o *Orchestrator) staleRange(ctx context.Context, t store.Tile, c docker.Container) bool {
+	closed, err := o.tileClosed(ctx, t.ID)
+	if err != nil {
 		return false
 	}
-	closed, err := o.tileClosed(ctx, t.ID)
-	return err == nil && closed
+	if closed {
+		return holdsOpenAddr(c)
+	}
+	var l2 []string
+	for n, ip := range c.Nets {
+		a, err := netip.ParseAddr(ip)
+		if err != nil || !mesh.Supernet.Contains(a) || !docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+			continue
+		}
+		if l2 == nil {
+			if l2, err = o.docker.ListNetworks(ctx, map[string]string{docker.LabelLayout: "2"}); err != nil {
+				return false
+			}
+			l2 = append(l2, "") // listed, maybe none
+		}
+		if slices.Contains(l2, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // pickAddr is the highest free address in the closed range of sub, leaving

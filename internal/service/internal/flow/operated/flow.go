@@ -59,7 +59,7 @@ type Flow struct {
 	// pooler's. nil = no pooler can be made.
 	Pull func(ctx context.Context, ref string) error
 	// Stale says a container the flow would reuse of tile t has to be made
-	// again (t has no internet now and the container holds an open address);
+	// again (its address range does not match t's internet state now);
 	// nil = never.
 	Stale func(ctx context.Context, t store.Tile, c docker.Container) bool
 	// poolerMu is one lock per instance, see poolerLock.
