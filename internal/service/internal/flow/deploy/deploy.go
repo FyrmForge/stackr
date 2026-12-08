@@ -732,30 +732,7 @@ func (f *Flow) routeVIP(ctx context.Context, t store.Tile, e store.Environment) 
 		}
 		lan = LanLines(g, t)
 	}
-	none, err := f.noInternet(ctx, t, e, g)
-	if err != nil {
-		return err
-	}
-	return f.Tiles.Route(ctx, t, e.Network, lan, none)
-}
-
-// noInternet is whether t has no internet access: its own value over the env,
-// stack, org and server rungs, and open over a server or org none only once
-// g holds internet:open (a PR env holds no grants). A tile on the host
-// network is exempt only once g holds network:host.
-func (f *Flow) noInternet(ctx context.Context, t store.Tile, e store.Environment, g hostgrant.Set) (bool, error) {
-	st, err := f.Stacks.Get(ctx, t.StackID)
-	if err != nil {
-		return false, err
-	}
-	if e.Type == environment.Ephemeral {
-		g = hostgrant.Set{}
-	}
-	lv, err := f.Levels(ctx, st, st.Settings, e.Settings)
-	if err != nil {
-		return false, err
-	}
-	return NoInternet(t, g, lv...), nil
+	return f.Tiles.Route(ctx, t, e.Network, lan)
 }
 
 // LanLines are the "lan:..." perms (slug stripped) t asks for and g holds.

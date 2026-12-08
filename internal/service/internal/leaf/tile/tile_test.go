@@ -25,16 +25,11 @@ import (
 var ctx = context.Background()
 
 type vipStub struct {
-	set    map[string][]string
-	closed map[string][]string
+	set map[string][]string
 }
 
-func (v *vipStub) Set(_ context.Context, ip string, rs, _, closed []string) error {
+func (v *vipStub) Set(_ context.Context, ip string, rs, _ []string) error {
 	v.set[ip] = rs
-	if v.closed == nil {
-		v.closed = map[string][]string{}
-	}
-	v.closed[ip] = closed
 	return nil
 }
 
@@ -789,7 +784,7 @@ func TestRouteAndTeardown(t *testing.T) {
 		"r1": {Running: true, Networks: map[string]string{"n": "10.0.0.3"}},
 		"r2": {Networks: map[string]string{"n": "10.0.0.4"}},
 	}
-	must(t, l.Route(ctx, api, "n", nil, false))
+	must(t, l.Route(ctx, api, "n", nil))
 	if got := v.set["10.0.0.2"]; !slices.Equal(got, []string{"10.0.0.3"}) {
 		t.Errorf("vip = %v, want only the running replica", got)
 	}

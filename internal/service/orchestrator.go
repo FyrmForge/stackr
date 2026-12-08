@@ -729,31 +729,6 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		return err
 	}
-	orch.domains.Hold = func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
-		t, err := orch.store.Tiles.Get(ctx, tileID)
-		if err != nil {
-			return nil, err
-		}
-		return orch.holdIngress(ctx, t, name, nets)
-	}
-	orch.domains.Unhold = func(ctx context.Context, tileID, name, net string) {
-		if t, err := orch.store.Tiles.Get(ctx, tileID); err == nil {
-			orch.unhold(ctx, t, name, net)
-			// The tile's VIP still lists the address as closed until its
-			// next route: apply the node's rules now, not at the next tick.
-			// ponytail: a full node rebuild per released hold; a domain
-			// change is rare, a targeted VIP re-route if it ever shows.
-			if e, err := orch.store.Environments.Get(ctx, t.EnvironmentID); err == nil {
-				if nctx, err := orch.withEnvNode(context.WithoutCancel(ctx), e); err == nil {
-					if err := orch.filterBuildNode(nctx); err != nil {
-						slog.Warn("vip: rules after releasing a hold", "tile", t.Slug, "err", err)
-					}
-				}
-			}
-		}
-	}
-	orch.tiles.Hold = orch.holdNone
-	orch.tiles.Unhold = orch.unholdNone
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute

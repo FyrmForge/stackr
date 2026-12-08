@@ -1364,7 +1364,7 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, _ []string) (
 // leaves out Rebuild, Allow and Legacy, so the boot rebuild skips it.
 type VIP struct{}
 
-func (VIP) Set(context.Context, string, []string, []string, []string) error { return nil }
+func (VIP) Set(context.Context, string, []string, []string) error { return nil }
 func (VIP) Remove(context.Context, string) error                            { return nil }
 
 // Stats answers zero: the fake host has no resources to meter.

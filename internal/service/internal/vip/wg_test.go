@@ -61,10 +61,10 @@ func TestTableFull(t *testing.T) {
 	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.4", []string{"10.213.1.5"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.4", []string{"10.213.1.5"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.Remove(ctx, "10.213.1.4"); err != nil {

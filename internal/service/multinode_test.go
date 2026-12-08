@@ -149,14 +149,14 @@ func TestWorkerVIPTable(t *testing.T) {
 	tbl, err := o.vipFor(wctx)
 	must(t, err)
 	must(t, tbl.(*workerVIP).Merge(wctx, nil, nil, vip.Base{})) // a table takes Set only once built
-	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.3"}, nil, nil))
+	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.3"}, nil))
 	if rr.count("--to-destination 10.208.1.3") != 1 {
 		t.Fatalf("the DNAT did not reach the worker: %q", rr.restores)
 	}
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Fatalf("jump sent %d times, want 1: %q", rr.count("-I PREROUTING 1 -j STACKR-VIP"), rr.restores)
 	}
-	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.4"}, nil, nil))
+	must(t, tbl.Set(wctx, "10.208.1.2", []string{"10.208.1.4"}, nil))
 	must(t, tbl.Remove(wctx, "10.208.9.9"))
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Error("a later change sent the jump again")
@@ -173,7 +173,7 @@ func TestWorkerVIPTable(t *testing.T) {
 
 	again := newWorkerVIP(ctx, ext)
 	must(t, again.Merge(ctx, nil, nil, vip.Base{}))
-	must(t, again.Set(ctx, "10.208.2.2", []string{"10.208.2.3"}, nil, nil))
+	must(t, again.Set(ctx, "10.208.2.2", []string{"10.208.2.3"}, nil))
 	if rr.count("-I PREROUTING 1 -j STACKR-VIP") != 1 {
 		t.Error("a table made after a restart inserted the jump again")
 	}
