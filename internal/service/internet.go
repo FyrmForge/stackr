@@ -153,15 +153,40 @@ func internetOnly(was, now string) bool {
 	return changed && reflect.DeepEqual(a, b)
 }
 
-// afterRungSave is the end of a rung's settings write: an internet-only change
-// rewrites the rules (the minute rebuild reads the new value) and restarts
-// nothing; any other change runs redeploy.
-func (o *Orchestrator) afterRungSave(ctx context.Context, was, now string, redeploy func() error) error {
-	if internetOnly(was, now) {
-		o.rerouteVIPsAsync(ctx)
-		return nil
+// closedMap is whether each of ts is cut off from the internet now, taken
+// before a rung's write so afterRungSave can see which tiles it moved.
+func (o *Orchestrator) closedMap(ctx context.Context, ts []store.Tile) (map[string]bool, error) {
+	m := make(map[string]bool, len(ts))
+	for _, t := range ts {
+		c, err := o.tileClosed(ctx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		m[t.ID] = c
 	}
-	return redeploy()
+	return m, nil
+}
+
+// afterRungSave is the end of a rung's settings write. A tile's address is
+// fixed when its container is created, so an internet-only change redeploys
+// exactly the tiles of ts whose effective value moved (before is closedMap
+// from before the write); any other change runs redeploy.
+func (o *Orchestrator) afterRungSave(ctx context.Context, was, now string, ts []store.Tile, before map[string]bool, redeploy func() error) error {
+	if !internetOnly(was, now) {
+		return redeploy()
+	}
+	var moved []store.Tile
+	for _, t := range ts {
+		c, err := o.tileClosed(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if c != before[t.ID] {
+			moved = append(moved, t)
+		}
+	}
+	o.rerouteVIPsAsync(ctx)
+	return o.redeployRunning(ctx, moved)
 }
 
 // opensInternet is whether a rung save sets internet to open where it was not:

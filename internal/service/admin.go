@@ -518,7 +518,7 @@ func (o *Orchestrator) SettingDefaults(ctx context.Context) (settings.Settings, 
 
 // SetSettingDefaults merges into the server rung; every running tile
 // redeploys (B34) and the proxy is re-pushed (protect). A change to internet
-// alone rewrites the firewall rules and restarts nothing.
+// alone redeploys only the tiles whose effective value moved.
 func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]string) error {
 	cur, err := o.settings.Defaults(ctx)
 	if err != nil {
@@ -531,31 +531,33 @@ func (o *Orchestrator) SetSettingDefaults(ctx context.Context, vals map[string]s
 	if err := errors.Join(o.checkValLimits(ctx, vals), protectErr); err != nil {
 		return err
 	}
-	if err := o.settings.SetDefaults(ctx, vals); err != nil {
-		return err
-	}
-	if next, err := o.settings.Defaults(ctx); err == nil && opensInternet(cur.JSON(), next.JSON()) {
-		orgs, err := o.orgs.ListAll(ctx)
-		if err != nil {
-			return err
-		}
-		for _, og := range orgs {
-			ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: og.ID})
-			if err != nil {
-				return err
-			}
-			if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
-				return err
-			}
-		}
-	}
-	if next, err := o.settings.Defaults(ctx); err == nil && internetOnly(cur.JSON(), next.JSON()) {
-		o.rerouteVIPsAsync(ctx)
-		return nil
-	}
 	orgs, err := o.orgs.ListAll(ctx)
 	if err != nil {
 		return err
+	}
+	var all []Tile
+	for _, og := range orgs {
+		ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: og.ID})
+		if err != nil {
+			return err
+		}
+		all = append(all, ts...)
+	}
+	before, err := o.closedMap(ctx, all)
+	if err != nil {
+		return err
+	}
+	if err := o.settings.SetDefaults(ctx, vals); err != nil {
+		return err
+	}
+	next, nerr := o.settings.Defaults(ctx)
+	if nerr == nil && opensInternet(cur.JSON(), next.JSON()) {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, all...); err != nil {
+			return err
+		}
+	}
+	if nerr == nil && internetOnly(cur.JSON(), next.JSON()) {
+		return o.afterRungSave(ctx, cur.JSON(), next.JSON(), all, before, nil)
 	}
 	for _, og := range orgs {
 		if err := o.redeployScope(ctx, ParamScope{Kind: "org", ID: og.ID}); err != nil {

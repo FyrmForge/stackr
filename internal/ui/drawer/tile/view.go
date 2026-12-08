@@ -501,7 +501,7 @@ var (
 	storageKeys  = []string{"volumes", "files"}
 	healthKeys   = []string{"health_http_path", "health_http_status", "health_http_interval_s", "health_http_timeout_s", "health_http_retries", "health_exec_cmd", "health_exec_interval_s", "health_exec_timeout_s", "health_exec_retries", "health_exec_start_period_s"}
 	resourceKeys = []string{"cpu_limit", "mem_limit_mb"}
-	hostKeys     = []string{"privileged", "devices", "lan", "internet", "published_ports", "published_allow", "host_network"}
+	hostKeys     = []string{"privileged", "devices", "lan", "internet", "build_internet", "published_ports", "published_allow", "host_network"}
 	// the row's own form leaves published_allow out: its editor saves apart,
 	// and a save of the form must never write it
 	hostFormKeys = []string{"privileged", "devices", "lan", "published_ports", "host_network"}
@@ -730,6 +730,9 @@ func hostSummary(s SettingsView) string {
 	if s.Internet != nil && s.Internet.Eff == "none" {
 		parts = append(parts, "no internet")
 	}
+	if s.Vals["build_internet"] == "none" {
+		parts = append(parts, "build: no internet")
+	}
 	if n := lines(s.Vals["published_ports"]); n > 0 {
 		parts = append(parts, count(n, "server port", "server ports"))
 	}
@@ -740,6 +743,9 @@ func hostSummary(s SettingsView) string {
 		parts = append(parts, "host network")
 	}
 	if len(parts) == 0 {
+		if s.Has("build_internet") && !s.Any(hostFormKeys...) { // only build internet here: it needs no approval
+			return "none"
+		}
 		return "none, needs an admin"
 	}
 	return strings.Join(parts, ", ")

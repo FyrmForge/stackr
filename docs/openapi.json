@@ -5805,6 +5805,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -10183,6 +10193,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -10742,6 +10762,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -11204,6 +11234,9 @@
           "build_context": {
             "type": "string"
           },
+          "build_internet": {
+            "type": "string"
+          },
           "command": {
             "type": "string"
           },
@@ -11520,7 +11553,8 @@
           "created_at",
           "updated_at",
           "published_allow",
-          "internet"
+          "internet",
+          "build_internet"
         ],
         "type": "object"
       },

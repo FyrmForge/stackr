@@ -1058,6 +1058,11 @@ templ hostRow(v View, s SettingsView) {
 			@internetAccess(v, *s.Internet)
 		</div>
 	}
+	if s.Has("build_internet") {
+		<div class="mb-4">
+			@buildInternet(v, s)
+		</div>
+	}
 	@rowForm(v, s, "host", hostFormKeys) {
 		<p class="text-xs text-rw-faint" data-hint>A server admin approves these before the deploy goes on.</p>
 		@check(s, "privileged", "Privileged", "can do anything root on the host can")
@@ -1103,6 +1108,55 @@ templ internetAccess(v View, a InternetView) {
 			</form>
 		</details>
 	}
+}
+
+// buildInternet is "Build internet": Open or None for the image build. It
+// only narrows, so it needs no approval.
+templ buildInternet(v View, s SettingsView) {
+	if v.ReadOnly {
+		@buildInternetRead(s, false)
+	} else {
+		<details class="group/acc" data-find-key="build_internet">
+			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
+				@buildInternetRead(s, true)
+			</summary>
+			<form novalidate hx-post={ v.Base + "/settings?open=host" } hx-target={ "#" + Root } hx-swap="outerHTML" class="space-y-4 py-1">
+				<input type="hidden" name="fields" value="build_internet"/>
+				<span class="settings-label">Build internet</span>
+				<div data-field>
+					<div role="radiogroup" aria-label="Build internet" class="space-y-2">
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="build_internet" value="" checked?={ s.Vals["build_internet"] != "none" } class="accent-rw-accent"/> Open</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="build_internet" value="none" checked?={ s.Vals["build_internet"] == "none" } class="accent-rw-accent"/> None</label>
+					</div>
+					<span class="settings-help">None blocks downloads during the build.</span>
+				</div>
+				<div class="flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+					<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?tab=settings&open=host" } hx-target={ "#" + Root } hx-swap="outerHTML">Discard</button>
+				</div>
+			</form>
+		</details>
+	}
+}
+
+templ buildInternetRead(s SettingsView, pen bool) {
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
+		<span class="col-span-2 settings-label sm:col-span-1">Build internet</span>
+		<div class="min-w-0 text-rw-text">
+			if s.Vals["build_internet"] == "none" {
+				<span>None</span>
+			} else {
+				<span class="text-rw-faint">Open</span>
+			}
+		</div>
+		<span class="flex items-center justify-end">
+			if pen {
+				<span class="inline-flex h-7 w-7 items-center justify-center rounded-md text-rw-faint hover:text-rw-text hover:bg-rw-inset transition-colors" title="Edit" aria-label="Edit Build internet">
+					@c.PenIcon()
+				</span>
+			}
+		</span>
+	</div>
 }
 
 templ internetRead(a InternetView, pen bool) {

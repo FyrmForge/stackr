@@ -308,7 +308,7 @@ func (h *handler) saveRung(kind string, own func(service.Scope) string, set func
 		v.Note = "Nothing changed."
 		switch {
 		case changed && service.InternetOnly(own(cd.s), stored):
-			v.Note = "Saved."
+			v.Note = "Saved. Tiles whose internet access changed redeploy."
 		case changed:
 			v.Note = "Saved. Running tiles below redeploy with it."
 		}
