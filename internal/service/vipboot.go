@@ -320,11 +320,15 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 	if err != nil {
 		return vip.Base{}, err
 	}
+	closed, err := o.closedNets(ctx, n)
+	if err != nil {
+		return vip.Base{}, err
+	}
 	conns, err := o.connectorNetsOf(ctx, n)
 	if err != nil {
 		return vip.Base{}, err
 	}
-	b := vip.Base{Range: rng, Own: own, Connectors: conns, ConnectorPort: extconn.APIPort, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
+	b := vip.Base{Range: rng, Own: own, Closed: closed, Connectors: conns, ConnectorPort: extconn.APIPort, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
 		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
 		Ports: ports}
 	id, err := o.controllerID(ctx)
@@ -423,6 +427,28 @@ func (o *Orchestrator) ownNets(ctx context.Context, n store.Node) ([]netip.Prefi
 	}
 	for _, p := range used {
 		add(p)
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	return out, nil
+}
+
+// closedNets are the closed ranges of node n's layout 2 networks (label
+// stackr.layout=2, a /24 inside the supernet): the ranges the firewall drops
+// from. Layout 1 networks have none.
+func (o *Orchestrator) closedNets(ctx context.Context, n store.Node) ([]netip.Prefix, error) {
+	gws, err := o.docker.Gateways(WithNode(ctx, n.ID), map[string]string{docker.LabelLayout: "2"})
+	if err != nil {
+		return nil, fmt.Errorf("vip: node networks of %s unknown: %w", n.Name, err)
+	}
+	var out []netip.Prefix
+	for _, g := range gws {
+		a, err := netip.ParseAddr(g)
+		if err != nil || !a.Is4() || !mesh.Supernet.Contains(a) {
+			continue
+		}
+		if c := docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)); !slices.Contains(out, c) {
+			out = append(out, c)
+		}
 	}
 	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
 	return out, nil

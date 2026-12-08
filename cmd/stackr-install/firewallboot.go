@@ -126,7 +126,13 @@ func bootScript(ctx context.Context, state string, run runFn) (script string, wh
 			}
 		}
 	}
-	return worker.BootFallback(mesh.Supernet.String()), err
+	return fallbackScript(state), err
+}
+
+// fallbackScript is the fail-closed fallback, with the closed ranges the last
+// apply saved next to the state file.
+func fallbackScript(state string) string {
+	return worker.BootFallback(mesh.Supernet.String(), worker.LoadClosed(filepath.Dir(state))...)
 }
 
 // The unit's TimeoutStartSec is 20. One boot was seen to burn all 20 s of CPU
@@ -189,7 +195,7 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 	if script == "" && why == nil {
 		return nil
 	}
-	fallback := worker.BootFallback(mesh.Supernet.String())
+	fallback := fallbackScript(state)
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackDeadline)
 	defer fcancel()
 	if why == nil {

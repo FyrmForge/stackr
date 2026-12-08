@@ -46,16 +46,16 @@ func TestRenderFilter(t *testing.T) {
 -A STACKR-FWD-OWN -j STACKR-XN
 -A STACKR-FWD-OWN -d 10.208.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 10.207.255.0/24 -j DROP
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
--A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
--A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
+-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
+-A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -d 10.0.0.0/8 -j DROP
 -A STACKR-FWD-OWN -d 172.16.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 192.168.0.0/16 -j DROP
@@ -463,5 +463,51 @@ func TestRenderConnectorAPI(t *testing.T) {
 	b.Connectors = []ConnNet{{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")}}
 	if err := b.check(); err == nil {
 		t.Fatal("a gateway outside the subnet passed the check")
+	}
+}
+
+func TestRenderClosedRules(t *testing.T) {
+	b := testBase
+	b.Closed = []netip.Prefix{netip.MustParsePrefix("10.213.2.192/26")}
+	b.Resolvers = []string{"192.168.1.1"}
+	got := Render(nil, map[string]Entry{
+		"10.213.2.2": {Replicas: []string{"10.213.2.3"}, Lan: []string{"lan:10.1.2.5/24"}},
+	}, b)
+	idx := func(rule string) int {
+		i := strings.Index(got, rule+"\n")
+		if i < 0 {
+			t.Fatalf("missing %q in:\n%s", rule, got)
+		}
+		return i
+	}
+	drop := idx("-A STACKR-FWD-OWN -s 10.213.2.192/26 -j DROP")
+	for _, before := range []string{
+		"-A STACKR-FWD-OWN -d 10.213.2.0/24 -j RETURN",
+		"-A STACKR-FWD-OWN -j STACKR-XN",
+		"-A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN",
+	} {
+		if idx(before) > drop {
+			t.Errorf("%q must come before the closed drop", before)
+		}
+	}
+	for _, after := range []string{
+		"-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN",
+		"-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT",
+		"-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN",
+	} {
+		if idx(after) < drop {
+			t.Errorf("%q must come after the closed drop", after)
+		}
+	}
+	for _, proto := range []string{"udp", "tcp"} {
+		d := idx("-A STACKR-IN-OWN -s 10.213.2.192/26 -d 192.168.1.1/32 -p " + proto + " --dport 53 -j DROP")
+		if r := idx("-A STACKR-IN-OWN -d 192.168.1.1/32 -p " + proto + " --dport 53 -j RETURN"); d > r {
+			t.Errorf("%s dns drop after its return", proto)
+		}
+	}
+	// a layout 1 network (no Closed) gets no closed rules
+	none := Render(nil, nil, testBase)
+	if strings.Contains(none, "/26") || strings.Contains(none, "--dport 53 -j DROP") {
+		t.Errorf("layout 1 base rendered closed rules:\n%s", none)
 	}
 }

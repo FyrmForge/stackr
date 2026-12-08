@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/FyrmForge/stackr/internal/mesh"
 )
 
 // StateFile is the saved applied state in a state dir. The boot unit
@@ -36,7 +39,40 @@ func SaveChains(stateDir, chains string) error {
 	if b, err = json.Marshal(st); err != nil {
 		return err
 	}
-	return writeAtomic(path, b)
+	if err := writeAtomic(path, b); err != nil {
+		return err
+	}
+	return SaveClosed(stateDir, chains)
+}
+
+// ClosedFile sits next to StateFile: one closed range per line, what the
+// boot fallback drops from when applied.json is unusable.
+const ClosedFile = "closed.txt"
+
+// SaveClosed writes the closed ranges of a chains script (its
+// "-A STACKR-FWD-OWN -s <range> -j DROP" lines) to ClosedFile, on every save.
+func SaveClosed(stateDir, chains string) error {
+	var b strings.Builder
+	for _, l := range strings.Split(chains, "\n") {
+		if f := strings.Fields(l); len(f) == 6 && f[0] == "-A" && f[1] == "STACKR-FWD-OWN" && f[2] == "-s" && f[4] == "-j" && f[5] == "DROP" {
+			if _, err := netip.ParsePrefix(f[3]); err == nil {
+				b.WriteString(f[3] + "\n")
+			}
+		}
+	}
+	return writeAtomic(filepath.Join(stateDir, ClosedFile), []byte(b.String()))
+}
+
+// LoadClosed reads ClosedFile; a missing file or a bad line gives no range.
+func LoadClosed(stateDir string) []netip.Prefix {
+	b, _ := os.ReadFile(filepath.Join(stateDir, ClosedFile))
+	var out []netip.Prefix
+	for _, l := range strings.Fields(string(b)) {
+		if p, err := netip.ParsePrefix(l); err == nil && p.Addr().Is4() && mesh.Supernet.Contains(p.Addr()) {
+			out = append(out, p.Masked())
+		}
+	}
+	return out
 }
 
 // FilterSection is the *filter table of a saved Chains script, ready for
@@ -74,8 +110,20 @@ func joinFilter(lines []string) string {
 // connections DNAT'd from outside the stackr pool (published ports) are
 // dropped until the first real apply, whose STACKR-FWD declaration flushes
 // this away. Traffic addressed inside the pool (VIPs, mesh) is not touched.
-func BootFallback(pool string) string {
-	return fmt.Sprintf("*filter\n:%s - [0:0]\n"+
-		"-A %[1]s -m conntrack ! --ctstate NEW -j RETURN\n"+
-		"-A %[1]s -m conntrack --ctstate DNAT ! --ctorigdst %s -j DROP\nCOMMIT\n", "STACKR-FWD", pool)
+// closed are the closed ranges of the layout 2 networks the node has: from
+// them only the pool and the transit net are reachable, so a no-internet
+// tile fails closed after a reboot too.
+func BootFallback(pool string, closed ...netip.Prefix) string {
+	var w strings.Builder
+	fmt.Fprintf(&w, "*filter\n:STACKR-FWD - [0:0]\n"+
+		"-A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN\n"+
+		"-A STACKR-FWD -m conntrack --ctstate DNAT ! --ctorigdst %s -j DROP\n", pool)
+	if len(closed) > 0 {
+		fmt.Fprintf(&w, "-A STACKR-FWD -d %s -j RETURN\n-A STACKR-FWD -d %s -j RETURN\n", pool, mesh.Transit)
+		for _, c := range closed {
+			fmt.Fprintf(&w, "-A STACKR-FWD -s %s -j DROP\n", c.Masked())
+		}
+	}
+	w.WriteString("COMMIT\n")
+	return w.String()
 }
