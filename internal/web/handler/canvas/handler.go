@@ -477,7 +477,7 @@ func (h *handler) Poll(c *echo.Context) producer {
 				return []stream.Msg{{Name: "graph", Body: body}}, err
 			}
 		}
-		if body, ok, err := h.subjectGone(ctx, l); err != nil || ok {
+		if body, ok, err := h.subjectGone(ctx, l, fold); err != nil || ok {
 			over = ok
 			return []stream.Msg{{Name: "graph", Body: body}}, err
 		}
@@ -525,10 +525,15 @@ func (h *handler) Poll(c *echo.Context) producer {
 }
 
 // subjectGone answers an env or stack page whose subject was renamed (the
-// page at its new URL) or deleted (a line and a way up), once.
-func (h *handler) subjectGone(ctx context.Context, l level) (stream.HTML, bool, error) {
+// page at its new URL) or deleted (a line and a way up), once. A folded
+// page's deleted env leaves for the stack's own page, as Poll's sole env
+// check does, never the line.
+func (h *handler) subjectGone(ctx context.Context, l level, fold bool) (stream.HTML, bool, error) {
 	to, err := h.orch.CanvasPath(ctx, l.scope)
 	switch {
+	case errors.Is(err, errs.ErrNotFound) && fold && l.scope.Kind == service.CanvasEnv:
+		body, err := render.Event(ctx, ui.Moved(path.Dir(l.base)))
+		return body, true, err
 	case errors.Is(err, errs.ErrNotFound):
 		what, up := "stack", "org"
 		if l.scope.Kind == service.CanvasEnv {
