@@ -138,7 +138,65 @@ func (r *DockerRouter) HostInfo(ctx context.Context) (docker.HostInfo, error) {
 }
 
 func (r *DockerRouter) Start(ctx context.Context, id string) error {
-	return r.do(ctx, func(c Docker) error { return c.Start(ctx, id) })
+	return r.do(ctx, func(c Docker) error {
+		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+			return err
+		}
+		return c.Start(ctx, id)
+	})
+}
+
+// ErrStaleOpen is a start refused: the container of a tile with no internet
+// holds an open address, so it was removed. Its owner makes it again through
+// Create on its next pass.
+var ErrStaleOpen = errors.New("the container was made while its tile had internet; it was removed and is made again")
+
+// refuseOpenStart is the gate of a start of an existing container, which
+// Create does not see: a closed tile's container with an open address on a
+// layout 2 network is removed, never started. Unreadable = refused.
+func (r *DockerRouter) refuseOpenStart(ctx context.Context, c Docker, id string) error {
+	if r.Closed == nil {
+		return nil
+	}
+	tileID, role, err := r.ownerOf(ctx, c, id)
+	if err != nil {
+		return err
+	}
+	if tileID == "" || role == "pause" {
+		return nil
+	}
+	closed, err := r.Closed(ctx, tileID)
+	if err != nil || !closed {
+		return err
+	}
+	d, err := c.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	l2, err := c.ListNetworks(ctx, map[string]string{docker.LabelLayout: "2"})
+	if err != nil {
+		return err
+	}
+	// A stopped container lists no address, and an unpinned one gets an open
+	// address on start: on a layout 2 network only a closed pin or a closed
+	// current address is safe to start.
+	for n, ip := range d.Networks {
+		if !slices.Contains(l2, n) {
+			continue
+		}
+		if p := d.Pinned[n]; p != "" {
+			ip = p
+		}
+		if a, perr := netip.ParseAddr(ip); perr == nil && mesh.Supernet.Contains(a) &&
+			docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+			continue
+		}
+		if err := c.StopRemove(ctx, id); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s on %s", ErrStaleOpen, id, n)
+	}
+	return nil
 }
 
 func (r *DockerRouter) Stop(ctx context.Context, id string) error {
@@ -146,7 +204,12 @@ func (r *DockerRouter) Stop(ctx context.Context, id string) error {
 }
 
 func (r *DockerRouter) Restart(ctx context.Context, id string) error {
-	return r.do(ctx, func(c Docker) error { return c.Restart(ctx, id) })
+	return r.do(ctx, func(c Docker) error {
+		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+			return err
+		}
+		return c.Restart(ctx, id)
+	})
 }
 
 func (r *DockerRouter) UpdateRestart(ctx context.Context, id, policy string) error {

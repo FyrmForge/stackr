@@ -1846,3 +1846,39 @@ func TestFailoverCheckWritesNoCursor(t *testing.T) {
 		t.Error("the tick ran a failover nobody started")
 	}
 }
+
+// After the tile flips to none, a standby's pooler made while it had internet
+// is made again by the tick, not kept.
+func TestStandbyPoolerIsMadeAgainAfterAFlip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newFailRig(t, false)
+	o := r.n.orch
+	_, err := o.operated.SetPoolerPassword(ctx, r.inst, "pw")
+	must(t, err)
+	_, rep := r.members()
+	r.sims["w1"].cs = append(r.sims["w1"].cs,
+		simCtr{Container: docker.Container{ID: "sb", State: "running", Labels: map[string]string{LabelMember: rep.ID}}},
+		simCtr{Container: docker.Container{ID: "rp", Name: "rp", State: "running", Nets: map[string]string{"n": "10.208.4.130"},
+			Labels: map[string]string{mflow.LabelMemberPooler: rep.ID}}})
+	tl := r.tile()
+	tl.Internet = "none"
+	must(t, r.n.st.Tiles.Update(ctx, tl))
+	r.cidr = rep.Subnet
+	for _, f := range []*dockerfake.Fake{r.n.ctlFake, r.n.wFake} {
+		f.Networks = []string{operated.Network(r.inst.ID)} // listed with the layout label
+	}
+	must(t, o.syncStandbyPooler(ctx, rep))
+	if !r.saw("w1 remove rp") && !r.saw("w1 remove stackr-") {
+		t.Errorf("the open pooler was not removed:\n%s", strings.Join(r.events, "\n"))
+	}
+	var made int
+	for _, s := range r.specs {
+		if s.Labels[mflow.LabelMemberPooler] == rep.ID {
+			made++
+		}
+	}
+	if made != 1 {
+		t.Errorf("%d poolers made, want 1", made)
+	}
+}

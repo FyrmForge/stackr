@@ -88,3 +88,46 @@ func TestConnectRefusesWhenTheOwnerCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// Start of an existing container of a closed tile with an open address
+// removes it and errors; one in the closed range starts; an unreadable
+// container is refused.
+func TestStartRefusesAStaleOpenContainer(t *testing.T) {
+	t.Parallel()
+	ctx := WithNode(context.Background(), "n")
+	for name, tc := range map[string]struct {
+		nets, pinned map[string]string
+		inspect      error
+		want         error
+		removed      bool
+	}{
+		"open address":            {nets: map[string]string{"net": "10.208.3.5"}, want: ErrStaleOpen, removed: true},
+		"stopped, pinned open":    {nets: map[string]string{"net": ""}, pinned: map[string]string{"net": "10.208.3.5"}, want: ErrStaleOpen, removed: true},
+		"stopped, unpinned":       {nets: map[string]string{"net": ""}, want: ErrStaleOpen, removed: true},
+		"stopped, pinned closed":  {nets: map[string]string{"net": ""}, pinned: map[string]string{"net": "10.208.3.200"}},
+		"running in closed range": {nets: map[string]string{"net": "10.208.3.200"}},
+		"unreadable":              {nets: map[string]string{"net": "10.208.3.5"}, inspect: errors.New("daemon down"), want: errors.New("daemon down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := dockerfake.New()
+			r := closedRouter(f)
+			f.Containers = []docker.Container{{ID: "c1", Name: "c1", State: "exited", Labels: map[string]string{tile.LabelTile: "t1", tile.LabelRole: "replica"}}}
+			f.Details = map[string]docker.Detail{"c1": {Networks: tc.nets, Pinned: tc.pinned}}
+			if tc.inspect != nil {
+				f.Err = map[string]error{"Inspect": tc.inspect}
+			}
+			err := r.Start(ctx, "c1")
+			if (tc.want == nil) != (err == nil) || (tc.want == ErrStaleOpen && !errors.Is(err, ErrStaleOpen)) {
+				t.Fatalf("start = %v, want %v", err, tc.want)
+			}
+			var gone, started bool
+			for _, c := range f.Calls() {
+				gone = gone || c.Method == "StopRemove"
+				started = started || c.Method == "Start"
+			}
+			if gone != tc.removed || started != (tc.want == nil) {
+				t.Errorf("removed %v started %v, want removed %v started %v", gone, started, tc.removed, tc.want == nil)
+			}
+		})
+	}
+}

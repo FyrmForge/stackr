@@ -404,7 +404,7 @@ func TestRevokeOpenGrantRedeploysTheTile(t *testing.T) {
 }
 
 // The rebuild's safety net: a running container of a closed tile with an open
-// address is stopped; an open tile's is left alone.
+// address is removed; an open tile's is left alone.
 func TestStopOpenStraysOfAClosedTile(t *testing.T) {
 	t.Parallel()
 	r := newFHRig(t)
@@ -421,10 +421,8 @@ func TestStopOpenStraysOfAClosedTile(t *testing.T) {
 	for _, tl := range []Tile{web, api} {
 		cs, err := r.orch.docker.List(nctx, map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"})
 		must(t, err)
-		for _, c := range cs {
-			if running := c.State == "running"; running == (tl.ID == web.ID) {
-				t.Errorf("%s running = %v after the net", tl.Slug, running)
-			}
+		if want := tl.ID == api.ID; (len(cs) == 1) != want {
+			t.Errorf("%s has %d replicas after the net, want it removed only for the closed tile", tl.Slug, len(cs))
 		}
 	}
 }

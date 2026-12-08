@@ -269,7 +269,7 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	return nil
 }
 
-// stopOpenStrays stops the running containers of a tile with no internet that
+// stopOpenStrays removes the running containers of a tile with no internet that
 // still hold an open address on a layout 2 network (closed lists those
 // networks' closed ranges): the rules cannot drop them, so they must not run.
 // The owning flow makes them again through the gate. Failures are logged.
@@ -300,9 +300,9 @@ func (o *Orchestrator) stopOpenStrays(ctx context.Context, rows []docker.Contain
 		if !v {
 			continue
 		}
-		slog.Warn("vip: stopping a container of a tile with no internet that holds an open address", "container", c.Name)
-		if err := o.docker.Stop(ctx, c.ID); err != nil {
-			slog.Warn("vip: stop failed", "container", c.Name, "err", err)
+		slog.Warn("vip: removing a container of a tile with no internet that holds an open address", "container", c.Name)
+		if err := o.docker.StopRemove(ctx, c.ID); err != nil {
+			slog.Warn("vip: remove failed", "container", c.Name, "err", err)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -70,31 +71,21 @@ func (o *Orchestrator) syncStandbyPooler(ctx context.Context, m InstanceMember) 
 		return err
 	}
 	if len(cs) == 0 {
-		if err := o.ensureHelperImage(nctx, spec.Image); err != nil {
-			return err
-		}
-		id, err := o.docker.Create(nctx, spec)
-		if err != nil {
-			return err
-		}
-		return o.docker.Start(nctx, id)
+		return o.makeStandbyPooler(nctx, spec)
 	}
 	c := cs[0]
 	if o.staleOpen(ctx, t, c) { // made before the tile lost its internet: made again
 		if err := o.docker.StopRemove(nctx, c.ID); err != nil {
 			return err
 		}
-		if err := o.ensureHelperImage(nctx, spec.Image); err != nil {
-			return err
-		}
-		id, err := o.docker.Create(nctx, spec)
-		if err != nil {
-			return err
-		}
-		return o.docker.Start(nctx, id)
+		return o.makeStandbyPooler(nctx, spec)
 	}
 	if c.State != "running" {
-		return o.docker.Start(nctx, c.ID) // current from the ini it keeps; the next pass reloads a stale one
+		err := o.docker.Start(nctx, c.ID)
+		if errors.Is(err, ErrStaleOpen) { // removed by the gate: made again now, not next minute
+			return o.makeStandbyPooler(nctx, spec)
+		}
+		return err // current from the ini it keeps; the next pass reloads a stale one
 	}
 	cur, err := o.docker.Exec(nctx, c.ID, mflow.PoolerIniArgv())
 	if err != nil || strings.TrimSpace(cur) == strings.TrimSpace(ini) {
@@ -102,6 +93,17 @@ func (o *Orchestrator) syncStandbyPooler(ctx context.Context, m InstanceMember) 
 	}
 	_, err = o.docker.Exec(nctx, c.ID, mflow.PoolerReload(ini))
 	return err
+}
+
+func (o *Orchestrator) makeStandbyPooler(nctx context.Context, spec docker.ContainerSpec) error {
+	if err := o.ensureHelperImage(nctx, spec.Image); err != nil {
+		return err
+	}
+	id, err := o.docker.Create(nctx, spec)
+	if err != nil {
+		return err
+	}
+	return o.docker.Start(nctx, id)
 }
 
 // removePoolers stops and removes member m's pooler containers.
