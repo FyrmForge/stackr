@@ -15,8 +15,8 @@ import (
 var elements = map[string]int{
 	"confirm-dialog":  150,
 	"flash-toast":     150,
-	"graph-canvas":    470, // the world layer, its dot grid and the label backings
-	"graph-node":      150,
+	"graph-canvas":    480, // the world layer, its dot grid, the label backings and touch pan over cards
+	"graph-node":      170, // touch: hold to pick up
 	"local-time":      150,
 	"log-pane":        150,
 	"metric-chart":    275, // its own 24-hour time format (local-time.ts cannot be imported) and round value axes
