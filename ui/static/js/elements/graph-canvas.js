@@ -33,6 +33,7 @@ class GraphCanvas extends HTMLElement {
     pan = null;
     panFrom = [0, 0];
     moved = false;
+    slop = 3;
     marquee = null;
     pinch = null;
     sizing = null;
@@ -49,7 +50,7 @@ class GraphCanvas extends HTMLElement {
     sizer = new ResizeObserver(() => !this.touched && this.fit());
     wire(on) {
         const pairs = [
-            [this, "pointerdown", this.onDown], [this, "mousedown", this.onMouseDown], [this, "wheel", this.onWheel], [this, "click", this.onClick],
+            [this, "pointerdown", this.onDown], [this, "mousedown", this.onMouseDown], [this, "wheel", this.onWheel], [this, "click", this.onClick], [this, "node-held", this.onHeld],
             [this, "change", this.onChange], [this, "focusout", this.onFocusOut], [this, "pointerover", this.onOver], [this, "pointerleave", this.onOver],
             [window, "pointermove", this.onMove], [window, "pointerup", this.onUp], [window, "pointercancel", this.onUp],
             [window, "resize", this.onResize], [document, "keydown", this.onKey], [document, "htmx:beforeRequest", this.onRefresh], [document, "htmx:sseBeforeMessage", this.onRefresh],
@@ -191,11 +192,17 @@ class GraphCanvas extends HTMLElement {
         if (this.pointers.size === 2) {
             this.pinch = this.fingers();
             this.pan = null;
+            const z = this.sizing;
+            if (z)
+                ["user-w", "user-h"].forEach((k, i) => (z.was[i] === null ? z.box.removeAttribute(k) : z.box.setAttribute(k, z.was[i])));
+            this.sizing = null;
+            window.dispatchEvent(new Event("graph-pinch"));
             return this.endMarquee();
         }
         const t = e.target;
         this.moved = false;
         this.panFrom = p;
+        this.slop = e.pointerType === "touch" ? 10 : 3;
         if (e.button === 1) {
             if (t.closest(TEXT))
                 return;
@@ -204,8 +211,8 @@ class GraphCanvas extends HTMLElement {
         }
         const box = t.closest("[data-resize]")?.parentElement;
         if (box && e.button === 0)
-            return void (this.sizing = { box, p, w: num(box, "w"), h: num(box, "h") });
-        if (e.button !== 0 || this.pointers.size > 2 || t.closest("a, button, input, label, select, textarea, [data-zoom], [popover]"))
+            return void (this.sizing = { box, p, w: num(box, "w"), h: num(box, "h"), was: ["user-w", "user-h"].map((k) => box.getAttribute(k)) });
+        if (e.button !== 0 || this.pointers.size > 2 || t.closest(e.pointerType === "touch" ? "button, input, label, select, textarea, [data-zoom], [popover]" : "a, button, input, label, select, textarea, [data-zoom], [popover]"))
             return;
         const card = t.closest("graph-node");
         const note = card !== null && idOf(this.top(card)).startsWith("note:");
@@ -216,11 +223,13 @@ class GraphCanvas extends HTMLElement {
             this.marquee = { x: p[0], y: p[1], el };
             this.lasso(p);
         }
-        else if (!card) {
+        else if (!card || e.pointerType === "touch") {
             this.pan = [p[0] - this.px, p[1] - this.py];
-            this.select(new Set());
+            if (!card)
+                this.select(new Set());
         }
     };
+    onHeld = () => { this.pan = null; this.moved = false; };
     onMouseDown = (e) => {
         if (e.button === 1 && !e.target.closest(TEXT))
             e.preventDefault();
@@ -243,9 +252,10 @@ class GraphCanvas extends HTMLElement {
             this.py += now.mid[1] - this.pinch.mid[1];
             this.zoomAt(now.mid, now.dist / (this.pinch.dist || 1));
             this.pinch = now;
+            this.moved = this.touched = true;
         }
         else if (this.pan) {
-            if (Math.hypot(p[0] - this.panFrom[0], p[1] - this.panFrom[1]) > 3)
+            if (Math.hypot(p[0] - this.panFrom[0], p[1] - this.panFrom[1]) >= this.slop)
                 this.moved = this.touched = true;
             this.px = p[0] - this.pan[0];
             this.py = p[1] - this.pan[1];
@@ -259,6 +269,8 @@ class GraphCanvas extends HTMLElement {
                 z.box.setAttribute(k, String(Math.round(Math.max(v, 120))));
     };
     onUp = (e) => {
+        if (!this.pointers.has(e.pointerId))
+            return;
         this.pointers.delete(e.pointerId);
         if (this.pointers.size < 2)
             this.pinch = null;

@@ -1,4 +1,4 @@
-const [GRID, GAP, RINGS] = [22, 12, 12];
+const [GRID, GAP, RINGS, HOLD] = [22, 12, 12, 450];
 class GraphNode extends HTMLElement {
     static observedAttributes = ["x", "y", "w", "h"];
     drag = null;
@@ -19,6 +19,7 @@ class GraphNode extends HTMLElement {
         this.addEventListener("click", this.onClick, true);
         this.addEventListener("dragstart", this.onNativeDrag);
         this.addEventListener("keydown", this.onKey);
+        this.addEventListener("contextmenu", this.onMenu);
     }
     disconnectedCallback() {
         this.end();
@@ -26,6 +27,7 @@ class GraphNode extends HTMLElement {
         this.removeEventListener("click", this.onClick, true);
         this.removeEventListener("dragstart", this.onNativeDrag);
         this.removeEventListener("keydown", this.onKey);
+        this.removeEventListener("contextmenu", this.onMenu);
     }
     num = (name) => Number(this.getAttribute(name)) || 0;
     members = () => (this.getAttribute("members") ?? "").split(" ").filter(Boolean)
@@ -55,17 +57,32 @@ class GraphNode extends HTMLElement {
             ? [...canvas.querySelectorAll(":scope > [data-world] > graph-node[selected]:not([static])")]
             : [this];
         const group = [...new Set(picked.flatMap((n) => [n, ...n.members()]))];
+        const touch = e.pointerType === "touch";
+        if (touch && e.target.closest("button, input, label, select, textarea, [popover]"))
+            return;
         this.drag = {
-            id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false,
+            id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, touch, held: !touch,
+            timer: touch ? window.setTimeout(this.onHold, HOLD) : 0,
             slop: e.pointerType === "touch" ? 10 : 3,
             scale: this.getBoundingClientRect().width / (this.offsetWidth || 1) || 1,
             start: group.map((n) => [n, n.num("x"), n.num("y")]),
         };
         this.wire(true);
     };
+    onMenu = (e) => {
+        if (e.pointerType === "touch" && !e.target.closest("input, textarea, select, [contenteditable]"))
+            e.preventDefault();
+    };
+    onHold = () => {
+        if (!this.drag)
+            return;
+        this.drag.held = true;
+        navigator.vibrate?.(10);
+        this.dispatchEvent(new CustomEvent("node-held", { bubbles: true }));
+    };
     wire(on) {
         const pairs = [
-            ["pointermove", this.onMove], ["pointerup", this.onUp], ["pointercancel", this.onCancel], ["pointerdown", this.onSecond],
+            ["pointermove", this.onMove], ["pointerup", this.onUp], ["pointercancel", this.onCancel], ["pointerdown", this.onSecond], ["graph-pinch", this.onCancel],
         ];
         for (const [name, fn] of pairs)
             (on ? window.addEventListener : window.removeEventListener).call(window, name, fn);
@@ -77,6 +94,8 @@ class GraphNode extends HTMLElement {
         const [dx, dy] = [e.clientX - d.sx, e.clientY - d.sy];
         if (!d.moved && Math.hypot(dx, dy) < d.slop)
             return;
+        if (!d.held)
+            return this.end();
         d.moved = true;
         this.setAttribute("dragging", "");
         for (const [n, x, y] of d.start)
@@ -87,6 +106,8 @@ class GraphNode extends HTMLElement {
         if (!d || e.pointerId !== d.id)
             return;
         this.end();
+        if (d.touch && d.held)
+            this.swallow = true;
         if (!d.moved)
             return;
         this.swallow = true;
@@ -102,12 +123,13 @@ class GraphNode extends HTMLElement {
     };
     onSecond = (e) => void (this.drag && e.pointerId !== this.drag.id && this.onCancel());
     onCancel = () => {
-        const start = this.drag?.start ?? [];
+        const start = this.drag?.moved ? this.drag.start : [];
         this.end();
         for (const [n, x, y] of start)
             n.moveTo(x, y);
     };
     end() {
+        clearTimeout(this.drag?.timer);
         this.drag = null;
         this.removeAttribute("dragging");
         this.wire(false);

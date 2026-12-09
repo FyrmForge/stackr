@@ -4,7 +4,7 @@ package components
 
 // StaticManifest maps original asset paths to fingerprinted paths.
 var StaticManifest = map[string]string{
-	"css/output.css": "css/output.c71b5cfaed23.css",
+	"css/output.css": "css/output.0a156430ed0a.css",
 	"css/uplot.min.css": "css/uplot.min.df630c6a8d6f.css",
 	"css/xterm.css": "css/xterm.854a7c0fb70e.css",
 	"images/apple-touch-icon.png": "images/apple-touch-icon.bf7ad3fd7ca1.png",
@@ -12,8 +12,8 @@ var StaticManifest = map[string]string{
 	"images/logo-mark.png": "images/logo-mark.c7991eef2bbb.png",
 	"js/elements/confirm-dialog.js": "js/elements/confirm-dialog.ec3e4f3108d6.js",
 	"js/elements/flash-toast.js": "js/elements/flash-toast.501050e8900f.js",
-	"js/elements/graph-canvas.js": "js/elements/graph-canvas.01ece0cdb091.js",
-	"js/elements/graph-node.js": "js/elements/graph-node.ed9177732c49.js",
+	"js/elements/graph-canvas.js": "js/elements/graph-canvas.1f0412f2c20d.js",
+	"js/elements/graph-node.js": "js/elements/graph-node.1f8fc46a398f.js",
 	"js/elements/local-time.js": "js/elements/local-time.8c2649648e5f.js",
 	"js/elements/log-pane.js": "js/elements/log-pane.695cb2926c42.js",
 	"js/elements/metric-chart.js": "js/elements/metric-chart.05d6564a1e3f.js",

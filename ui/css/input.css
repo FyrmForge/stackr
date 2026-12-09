@@ -795,7 +795,7 @@ graph-canvas > [data-world] { position: absolute; left: 0; top: 0; width: 0; hei
     width: 1px; height: 1px; overflow: visible; pointer-events: none;
     z-index: 1; /* over network boxes and notes, under cards */
 }
-graph-node { display: block; }
+graph-node { display: block; -webkit-touch-callout: none; }
 [data-world] > graph-node {
     z-index: 2;
     left: var(--x, 0px); top: var(--y, 0px); /* not a transform: 150 transform nodes cost the layerizer 5 ms on every pan */
