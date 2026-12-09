@@ -314,6 +314,11 @@ func TestEnvEvents(t *testing.T) {
 		}()
 		synctest.Wait() // the stream has sent its first events and sleeps
 		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-done:
+			t.Error("the stream ended by itself, it should run until the client leaves")
+		default:
+		}
 		cancel()
 		<-done
 		if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "event: traffic\ndata: []\n\n") {

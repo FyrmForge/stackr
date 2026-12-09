@@ -69,6 +69,13 @@ jobs:
             exit 1
           fi
 
+      - name: Verify the static manifest is committed
+        run: |
+          if ! git diff --quiet -- internal/ui/components/staticmanifest.go; then
+            echo "::error::The static manifest is out of date. Run 'hamr gen static' and commit."
+            exit 1
+          fi
+
       - name: Verify generated static pages are committed
         run: |
           if ! git diff --quiet -- 'generated/'; then

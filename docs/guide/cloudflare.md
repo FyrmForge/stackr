@@ -15,7 +15,7 @@ The token reaches only the zones you picked. Treat it like a password.
 
 ## Add the connector
 
-In the panel, open Admin, Connectors, Add a DNS connector: Cloudflare. Setup has one step, API token. Paste the token and connect. stackr lists the zones the token reaches. An org owner can add the org's own Cloudflare connector under the org's Connectors tab. As with any connector, it is added in the panel only.
+In the panel, open Admin, Connectors, Add a DNS connector: Cloudflare. Setup has two steps. Step 1 of 2 is the API token: paste it and connect. Step 2 of 2 is Domains, where stackr lists the zones the token reaches. An org owner can add the org's own Cloudflare connector under the org's Connectors tab. As with any connector, it is added in the panel only.
 
 Then pick the domains stackr manages, as described in [Domains and DNS](domains.md#pick-the-domains-stackr-manages).
 

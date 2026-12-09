@@ -173,7 +173,8 @@ func TestEnvEventsCarryLanes(t *testing.T) {
 			!strings.Contains(page, `sse-connect="/acme/shop/dev/-/events?n=`) {
 			t.Fatalf("env page has no lanes layer or stream under /-/:\n%s", page)
 		}
-		body := s.Stream(t, "/acme/shop/dev/-/events", nil)
+		events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(page)[1])
+		body := s.Stream(t, events, nil)
 		if !strings.Contains(body, "event: traffic\ndata: <svg data-lanes id=\"graph-lanes\"") ||
 			!strings.Contains(body, "event: footer:"+s.Tile.ID) {
 			t.Fatalf("env events:\n%s", body)

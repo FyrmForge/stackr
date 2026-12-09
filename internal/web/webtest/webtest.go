@@ -82,7 +82,7 @@ const streamWindow = 50 * time.Millisecond
 // Stream reads the event stream at path as the owner and returns what it
 // sent. act, if not nil, runs once the stream has sent its first events and
 // sleeps, so it starts while the stream is asleep; the stream then runs streamWindow more
-// before it is cancelled. Call it inside a synctest bubble.
+// before it is cancelled; it is an error if it ended sooner. Call it inside a synctest bubble.
 func (s *Site) Stream(t *testing.T, path string, act func()) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -98,6 +98,11 @@ func (s *Site) Stream(t *testing.T, path string, act func()) string {
 		act()
 	}
 	time.Sleep(streamWindow)
+	select {
+	case <-done:
+		t.Errorf("stream %s ended by itself, it should run until cancelled", path)
+	default:
+	}
 	cancel()
 	<-done
 	return rec.Body.String()
