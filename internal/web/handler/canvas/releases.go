@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -32,7 +32,7 @@ type queued struct {
 // the stack's releases newest first, a Promote / Roll back per env on each
 // row (the env card: its own only), and with ?env=&plan= the question for
 // one move, open (the env card asks for itself).
-func (h *handler) releasesTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, st := c.Request().Context(), cd.s.Stack
 	rs, err := h.orch.Releases(ctx, st.ID)
 	if err != nil {
@@ -325,7 +325,7 @@ func accessView(lines []string, admin bool) *comp.ReviewAccess {
 // fillPromoteGap saves the value of one secret the plan of release in env
 // waits on (the review's "Save and re-plan"). Only a secret the plan names
 // can be set here; the value is never logged or echoed.
-func (h *handler) fillPromoteGap(c echo.Context, envID, release string) error {
+func (h *handler) fillPromoteGap(c *echo.Context, envID, release string) error {
 	ctx := c.Request().Context()
 	p, err := h.orch.PlanPromote(ctx, middleware.Principal(c), envID, release)
 	if err != nil {

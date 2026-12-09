@@ -472,7 +472,8 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 		addr string
 		ext  *workerclient.Client
 		up   bool
-		ver  string // the version its facts reported
+		sent time.Time // when the facts request started, on this clock
+		ver  string    // the version its facts reported
 		f    worker.Facts
 		skew time.Duration
 		// skewOK: the worker reported its time, so skew is known
@@ -506,6 +507,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			sent := time.Now()
+			cd.sent = sent
 			f, err := cd.ext.Facts(pctx)
 			cd.up, cd.ver, cd.f = err == nil, f.Version, f
 			if cd.up {
@@ -598,7 +600,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 			if err := o.reconcileDisks(ctx, n, cd.f); err != nil {
 				slog.Warn("nodes: disk registry not pushed", "node", n.Name, "err", err)
 			}
-			o.diskWatch(ctx, n, cd.f)
+			o.diskWatch(ctx, n, cd.f, cd.sent)
 			o.diskAlert(ctx, n, cd.f.DiskFree, cd.f.DiskTotal)
 			o.clockAlert(ctx, n, cd.skew, cd.skewOK)
 		}
@@ -703,7 +705,8 @@ func (o *Orchestrator) watchNodeClients() {
 				o.dailyChores(ctx)
 				o.reconcileShares(ctx)
 				o.checkPGExtUpdates(ctx)
-				o.dnsKick.Kick() // releases held DNS hosts that now match
+				o.dnsOptsDue.Store(true) // a flag changed at the provider is set again
+				o.dnsKick.Kick()         // releases held DNS hosts that now match
 			})
 		case <-t.C:
 			o.controllerDiskAlert(ctx)
@@ -711,6 +714,7 @@ func (o *Orchestrator) watchNodeClients() {
 			o.retryDNS()
 			o.recheckPanelName(ctx)
 			o.detach(ctx, o.autoUpgradeCheck)
+			o.detach(ctx, o.reconcileConnectors)
 			// Off this goroutine: a push can run for minutes (domain.Timeout)
 			// and must not hold up the node refresh below. The Syncer
 			// serialises runs and folds the callers waiting behind one.

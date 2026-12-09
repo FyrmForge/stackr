@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -47,7 +48,7 @@ var (
 // on the host with whatever an org owner writes here, so only options that
 // tune the transport or the file view pass.
 var shareOpts = map[string][]string{
-	NFS: {"nfsvers", "vers", "ro", "rw", "soft", "hard", "timeo", "retrans", "rsize", "wsize", "proto", "port", "nolock", "noatime", "nconnect", "sec", "noresvport", "actimeo", "lookupcache"},
+	NFS: {"nfsvers", "vers", "ro", "rw", "soft", "hard", "timeo", "retrans", "rsize", "wsize", "proto", "port", "nolock", "noatime", "nconnect", "sec", "noresvport", "actimeo", "lookupcache", "noac", "sync"},
 	SMB: {"vers", "ro", "rw", "uid", "gid", "file_mode", "dir_mode", "domain", "sec", "iocharset", "noperm", "nounix", "cache", "soft", "hard", "rsize", "wsize", "actimeo", "mfsymlinks", "seal", "nobrl", "port"},
 }
 
@@ -245,7 +246,7 @@ func (l *Leaf) ReconcileShares(ctx context.Context, usesByOrg map[string][]Share
 		return nil, err
 	}
 	for _, v := range vs {
-		if _, ok := v.Labels[ShareLabel]; !ok || kept(keep, v.Name) {
+		if _, ok := v.Labels[ShareLabel]; !ok || kept(keep, v.Name) || probeLive(v) {
 			continue
 		}
 		switch err := l.docker.RemoveVolume(ctx, v.Name); {
@@ -256,6 +257,17 @@ func (l *Leaf) ReconcileShares(ctx context.Context, usesByOrg map[string][]Share
 		}
 	}
 	return held, nil
+}
+
+// probeLive: v is a share test's throwaway volume that is not old yet. A
+// sweep that removed it before the probe container starts would let Docker
+// recreate it empty and local, and the test would read it as the share.
+func probeLive(v docker.VolumeInfo) bool {
+	if !strings.HasPrefix(v.Name, shareProbePrefix) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, v.Created)
+	return err == nil && time.Since(at) < shareProbeGrace // no usable time: sweepable
 }
 
 // kept: name is a keep name or a pinned-address volume of one.
@@ -295,7 +307,7 @@ func (l *Leaf) SweepShares(ctx context.Context, orgID string, uses []ShareUse) (
 			return held, err
 		}
 		for _, v := range vs {
-			if kept(keep, v.Name) {
+			if kept(keep, v.Name) || probeLive(v) {
 				continue
 			}
 			switch err := l.docker.RemoveVolume(ctx, v.Name); {
@@ -317,7 +329,7 @@ func ShareOpts(s store.Share, sub, addr, user, password string) (map[string]stri
 	if sub != "" && (path.IsAbs(sub) || path.Clean(sub) != sub || sub == ".." || strings.HasPrefix(sub, "../")) {
 		return nil, errs.Invalidf("volumes", "share %s: %q is not a plain sub path", s.Slug, sub)
 	}
-	if strings.ContainsAny(user+password, ", \n") {
+	if strings.ContainsFunc(user+password, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		return nil, errs.Conflictf("share %s: a user or password with a comma or space cannot go in a mount option", s.Slug)
 	}
 	var host, root, o string
@@ -396,13 +408,43 @@ func shareVolume(s store.Share, sub, addr string) string {
 // EnsureShare makes the Docker volume for sub inside s, mounting addr (the
 // approved IP, "" = the server name), and returns its name.
 func (l *Leaf) EnsureShare(ctx context.Context, s store.Share, sub, addr, user, password string) (string, error) {
+	return l.ensureShareAs(ctx, s, shareVolume(s, sub, addr), sub, addr, user, password)
+}
+
+const (
+	shareProbePrefix = "stackr-sharetest-"
+	shareProbeGrace  = 10 * time.Minute // a leaked probe volume is swept after this
+)
+
+// EnsureShareProbe makes a throwaway volume (stackr-sharetest-<id>) with the
+// share's recipe for the Test button. It never touches the deploy's volume of
+// the same recipe, which a running tile may hold; the share label lets a
+// sweep clear one a crash leaked.
+func (l *Leaf) EnsureShareProbe(ctx context.Context, s store.Share, addr, user, password string) (string, error) {
+	return l.ensureShareAs(ctx, s, shareProbePrefix+uuid.NewString()[:8], "", addr, user, password)
+}
+
+func (l *Leaf) ensureShareAs(ctx context.Context, s store.Share, name, sub, addr, user, password string) (string, error) {
 	opts, err := ShareOpts(s, sub, addr, user, password)
 	if err != nil {
 		return "", err
 	}
-	name := shareVolume(s, sub, addr)
 	if ctx, err = l.orController(ctx); err != nil {
 		return name, err
 	}
 	return name, l.docker.CreateVolume(ctx, name, "local", opts, map[string]string{ShareLabel: s.ID})
 }
+
+// ShareDenied is the plain text for a share that refused the mount with
+// "permission denied". NFS: the NAS maps root to nobody. SMB: the login or
+// the access was refused.
+func ShareDenied(s store.Share) string {
+	if s.Kind == SMB {
+		return fmt.Sprintf("The NAS refused the login or access for share %s (%s).", s.Slug, s.Source)
+	}
+	return fmt.Sprintf("The NAS refused access to share %s (%s). It likely maps root to nobody: give Other read and execute on the export's top folder, or set maproot.", s.Slug, s.Source)
+}
+
+// MaskMount strips credentials out of a mount error; the one copy lives in
+// docker, which masks at the daemon boundary (Run, Start).
+func MaskMount(raw string, secrets ...string) string { return docker.MaskMount(raw, secrets...) }

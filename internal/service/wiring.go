@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
@@ -35,8 +38,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/panel"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/regfront"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // Glue the flows take as funcs: the proxy config's install facts, the
@@ -50,6 +55,24 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		v, _ := o.settings.Get(ctx, k)
 		return v
 	}
+	// An unreadable guard setting must not read as empty (no guards): the
+	// Syncer keeps the config it pushed last.
+	var trusted, through, custom string
+	for k, dst := range map[string]*string{"trusted_proxies": &trusted, "sites_through": &through, "proxy_custom": &custom} {
+		v, err := o.settings.Get(ctx, k)
+		if err != nil {
+			return nil, fmt.Errorf("proxy config: reading %s: %w", k, err)
+		}
+		*dst = v
+	}
+	ranges, uses, _, err := o.ingressRanges(ctx)
+	if err != nil {
+		// Going on with the admin setting only is the closed direction: a
+		// site locked to a connector ingress refuses visitors, nothing opens.
+		slog.Warn("proxy config: ingress ranges not read, using the trusted proxies setting only", "err", err)
+		ranges, uses = nil, nil
+	}
+	seen := seenRanges(trusted, ranges, uses)
 	in := domain.Install{
 		AdminListen:    ProxyAdmin,
 		ACMEEmail:      get("acme_email"),
@@ -60,8 +83,11 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		IPv4Only:       !o.ipv6On(ctx),
 		PanelHost:      get("panel_domain"),
 		PanelUpstream:  o.cfg.PanelUpstream,
-		TrustedProxies: splitList(get("trusted_proxies")),
-		Custom:         get("proxy_custom"),
+		TrustedProxies: trustedList(splitList(trusted), ranges),
+		AdminProxies:   splitList(trusted),
+		HostRanges:     hostRanges(uses),
+		SitesThrough:   through,
+		Custom:         custom,
 	}
 	on := func(k string) bool { b, _ := strconv.ParseBool(get(k)); return b }
 	in.AccessLog = on("observe_enabled") && on("observe_logs_enabled")
@@ -84,7 +110,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	in.Probe, in.Controller = probePath(ctl), ctl
+	in.Probe = probePath(ctl)
 	in.IngressNodes = o.ingressNodes(ctx)
 	routes, err := o.externalRoutes(ctx)
 	if err != nil {
@@ -96,7 +122,143 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	for i, r := range routes {
 		ext[i] = domain.NodeRoute{Route: r}
 	}
-	return o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if o.buildErr != nil {
+		if err := o.buildErr(); err != nil {
+			return nil, err
+		}
+	}
+	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if err == nil {
+		// Only a finished build counts as seen: the daily watch pushes again
+		// when a failed one left the proxy on the old list (the Syncer does
+		// not retry a failed build, only a failed push).
+		o.trustedSeen.Store(seen)
+	}
+	return cfgs, err
+}
+
+// ingressRanges are the ranges of every connector ingress in use that may
+// be trusted server wide, and the connections whose fetch failed (their
+// usable ranges are still here, never more than Trusted answered). The
+// ranges of a kind an org installed are only on its use (the host guard of
+// its hosts): that org's connector must not make X-Forwarded-For believed
+// for other sites or open the firewall. So with an org level install the
+// visitor's real address is not taken from X-Forwarded-For unless the admin
+// adds the proxy's ranges to the trusted proxies setting.
+func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ingressUse, map[string]error, error) {
+	uses, err := o.ingressesInUse(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// Each connection is asked at the same moment as the others, its own
+	// ingresses one after another: one stalled connector costs one limit,
+	// never one per ingress, and never holds up another connection.
+	var out []netip.Prefix
+	failed := map[string]error{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for first := 0; first < len(uses); {
+		last := first
+		for last < len(uses) && uses[last].ConnectorID == uses[first].ConnectorID {
+			last++
+		}
+		wg.Add(1)
+		go func(group []ingressUse) {
+			defer wg.Done()
+			// after a connector that did not answer the others are only read
+			// from what is kept: a context that is already over
+			cctx := ctx
+			for i := range group {
+				ps, err := group[i].ti.Trusted(cctx, group[i].Ingress)
+				if err != nil {
+					mu.Lock()
+					if failed[group[i].ConnectorID] == nil {
+						failed[group[i].ConnectorID] = err
+					}
+					mu.Unlock()
+					if adapter.IsRetry(err) && cctx == ctx {
+						var cancel context.CancelFunc
+						cctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+				}
+				group[i].ranges = ps
+			}
+		}(uses[first:last])
+		first = last
+	}
+	wg.Wait()
+	for _, u := range uses {
+		if e, ok := o.kinds.Entry(u.Kind); ok && e.Owner.Scope != connectors.OrgScope {
+			out = append(out, u.ranges...)
+		}
+	}
+	return out, uses, failed, nil
+}
+
+// hostRanges are the ranges of each host's picked connector ingress, for that
+// host's through guard only. Never nil: that is what turns the split on.
+func hostRanges(uses []ingressUse) map[string][]string {
+	out := map[string][]string{}
+	for _, u := range uses {
+		for _, h := range u.Hosts {
+			out[h] = trustedList(out[h], u.ranges)
+		}
+	}
+	return out
+}
+
+// trustedList is the trusted proxies setting plus the ranges, without doubles.
+// seenRanges is what the proxy config was built from: the server wide list
+// and each host's own ranges.
+func seenRanges(setting string, ranges []netip.Prefix, uses []ingressUse) string {
+	return fmt.Sprint(strings.Join(trustedList(splitList(setting), ranges), ","), hostRanges(uses))
+}
+
+func trustedList(set []string, ranges []netip.Prefix) []string {
+	out := slices.Clone(set)
+	for _, p := range ranges {
+		if s := p.Masked().String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// trustedWatch runs daily: it asks the ingresses in use for their ranges
+// again, warns on the connection whose fetch failed, and pushes the proxy
+// config when the list is not the one last built.
+func (o *Orchestrator) trustedWatch(ctx context.Context) {
+	ranges, uses, failed, err := o.ingressRanges(ctx)
+	if err != nil {
+		slog.Warn("proxy: ingress ranges not read", "err", err)
+		return
+	}
+	for _, u := range uses {
+		key := connAlertKey(u.ConnectorID) + ".ranges"
+		if ferr, bad := failed[u.ConnectorID]; bad {
+			msg := "Connector " + u.Connector + " could not fetch its proxy ranges: " + ferr.Error()
+			if c, err := o.store.Connectors.Get(ctx, u.ConnectorID); err == nil && c.OrgID != nil {
+				msg = o.connWho(ctx, c.OrgID, u.Connector) + ": could not fetch its proxy ranges: " + ferr.Error()
+			}
+			o.openProblem(ctx, key, SevWarning, msg)
+		} else {
+			o.clearProblem(ctx, key)
+		}
+	}
+	o.sweep(ctx, "conn.", func(rest string) bool {
+		id, ok := strings.CutSuffix(rest, ".ranges")
+		return !ok || slices.ContainsFunc(uses, func(u ingressUse) bool { return u.ConnectorID == id })
+	})
+	raw, err := o.settings.Get(ctx, "trusted_proxies")
+	if err != nil {
+		return
+	}
+	if seenRanges(raw, ranges, uses) != o.trustedSeen.Load() {
+		if err := o.sync.Sync(ctx); err != nil {
+			slog.Warn("proxy: push after ranges changed", "err", err)
+		}
+	}
 }
 
 // placement answers deploy.Placement: the tile's env node and, unless the
@@ -552,6 +714,9 @@ func (o *Orchestrator) buildInto(
 	log io.Writer,
 ) (_ string, err error) {
 	defer func(start time.Time) { selfmetrics.Build(err, time.Since(start)) }(time.Now())
+	if t.BuildInternet == settings.InternetNone {
+		ctx = docker.WithNoNetwork(ctx)
+	}
 	og, err := o.orgs.Get(ctx, st.OrgID)
 	if err != nil {
 		return "", err
@@ -688,7 +853,14 @@ func RunPanelSwap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = panel.New(d).Swap(ctx, spec)
+	leaf := panel.New(d)
+	if mv, ok, merr := panel.MoveFromEnv(); merr != nil {
+		return merr
+	} else if ok {
+		err = leaf.Move(ctx, spec, mv)
+	} else {
+		err = leaf.Swap(ctx, spec)
+	}
 	if errors.Is(err, panel.ErrRolledBack) && os.Getenv(panel.RetryEnv) != "" {
 		// The panel's helper (it has a restart policy): the old panel runs
 		// again, and a non-zero exit would make Docker run the whole swap
@@ -730,28 +902,51 @@ func (o *Orchestrator) controllerLogCap(ctx context.Context) {
 	if o.cfg.PanelSpec == nil || o.cfg.FakeHost != "" || o.cfg.Version == "" {
 		return // not an installed panel: no host to touch
 	}
-	if v, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion); v == o.cfg.Version {
+	capDone, _, _ := o.store.Settings.Get(ctx, keyLogCapVersion)
+	fwDone, _, _ := o.store.Settings.Get(ctx, keyFirewallVersion)
+	if capDone == o.cfg.Version && fwDone == o.cfg.Version {
 		return
 	}
 	ctx, err := o.withController(ctx)
+	var image string
 	if err == nil {
-		var image string
-		if image, err = o.runningPanelImage(ctx); err == nil {
-			if err = o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version); err == nil {
-				err = o.runLogCap(ctx, image)
-			}
-		}
+		image, err = o.runningPanelImage(ctx)
 	}
 	if err != nil {
 		slog.Warn("docker log cap: not set", "err", err)
+		return
+	}
+	// The boot firewall unit first: the log cap may restart Docker and with it
+	// this panel. Recorded only once it is in, so a failure is retried.
+	if fwDone != o.cfg.Version {
+		state := filepath.Join(o.cfg.DataDir, "keys", worker.StateFile)
+		if err := o.runHostHelper(ctx, image, "host-run", "firewall-unit", state); err != nil {
+			slog.Warn("boot firewall unit: not installed", "err", err)
+		} else if err := o.store.Settings.Set(ctx, keyFirewallVersion, o.cfg.Version); err != nil {
+			slog.Warn("boot firewall unit: not recorded", "err", err)
+		}
+	}
+	if capDone != o.cfg.Version {
+		err := o.store.Settings.Set(ctx, keyLogCapVersion, o.cfg.Version)
+		if err == nil {
+			err = o.runHostHelper(ctx, image, "host-run", "docker-logcap")
+		}
+		if err != nil {
+			slog.Warn("docker log cap: not set", "err", err)
+		}
 	}
 }
 
-// runLogCap runs `stackrd host-run docker-logcap` from image on this host and
-// waits for it: the helper waits for the cap's unit, Docker's restart included.
-func (o *Orchestrator) runLogCap(ctx context.Context, image string) error {
+// keyFirewallVersion is the build whose boot last installed the boot
+// firewall unit on the controller.
+const keyFirewallVersion = "controller_firewall_version"
+
+// runHostHelper runs `stackrd <args>` from image on this host and waits for
+// it (docker-logcap: the helper waits for the cap's unit, Docker's restart
+// included).
+func (o *Orchestrator) runHostHelper(ctx context.Context, image string, args ...string) error {
 	_ = o.docker.StopRemove(ctx, hostHelperName) // a leftover of an earlier run
-	id, err := o.docker.Run(ctx, hostHelperSpec(image, "host-run", "docker-logcap"))
+	id, err := o.docker.Run(ctx, hostHelperSpec(image, args...))
 	if err != nil {
 		return err
 	}

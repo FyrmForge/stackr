@@ -109,6 +109,9 @@ func TestCatalogueMatchesSettings(t *testing.T) {
 			TBool:  "true",
 			TStr:   "x",
 		}[k.Type]
+		if k.Key == "internet" {
+			raw = InternetNone
+		}
 		if err := Set(&s, k.Key, raw); err != nil {
 			t.Errorf("Set(%s): %v", k.Key, err)
 		}
@@ -118,5 +121,48 @@ func TestCatalogueMatchesSettings(t *testing.T) {
 	}
 	if f := reflect.TypeFor[Settings]().NumField(); f != n {
 		t.Errorf("Settings has %d fields, catalogue %d cascade knobs", f, n)
+	}
+}
+
+func TestInternetCascade(t *testing.T) {
+	none, open := ptr(InternetNone), ptr(InternetOpen)
+	tests := []struct {
+		name   string
+		levels []Settings
+		tile   string
+		want   bool
+	}{
+		{"nothing set reads as open", nil, "", false},
+		{"server none", []Settings{{Internet: none}}, "", true},
+		{"a lower rung opens it", []Settings{{Internet: none}, {Internet: open}}, "", false},
+		{"an empty rung inherits", []Settings{{Internet: none}, {Internet: ptr("")}}, "", true},
+		{"the tile beats the rungs", []Settings{{Internet: none}}, InternetOpen, false},
+		{"the tile closes an open default", []Settings{{Internet: open}}, InternetNone, true},
+	}
+	for _, tt := range tests {
+		if got := Resolve(tt.levels...).InternetNone(tt.tile); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	var s Settings
+	if err := Set(&s, "internet", "closed"); err == nil {
+		t.Error("a bad value was accepted")
+	}
+	if err := Set(&s, "internet", ""); err != nil || s.Internet != nil {
+		t.Errorf("empty must clear: %v %v", err, s.Internet)
+	}
+	if err := (Settings{Internet: ptr("x")}).Check(); err == nil {
+		t.Error("Check let a blob with a bad value through")
+	}
+}
+
+func TestInternetAcceptsOpenAndEmpty(t *testing.T) {
+	for _, v := range []string{"", "open"} {
+		if err := (Settings{Internet: &v}).CheckInternet(); err != nil {
+			t.Fatalf("%q refused: %v", v, err)
+		}
+		if _, err := Merge(Settings{}, map[string]string{"internet": v}, Server); err != nil {
+			t.Fatalf("knob %q refused: %v", v, err)
+		}
 	}
 }

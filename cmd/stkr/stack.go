@@ -50,7 +50,9 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"build-args", "build args, a JSON object of strings: '{\"ARG\":\"value\"}'"},
 		{"volumes", "mounts, one per line: volume:/path[:ro], host:/host/path:/path[:ro] (needs admin approval) or share:name/sub:/path[:ro]"},
 		{"command", "the command, split like a shell would (quotes work, nothing expands)"},
+		{"entrypoint", "the entrypoint, split like a shell would (quotes work, nothing expands)"},
 		{"published-ports", "ports published on the host, one per line: host:container[/udp]"},
+		{"published-allow", "who may reach the published ports, one address, range, ${{ }} param ref or the word anyone per line (IPv4)"},
 		{"protocol", "endpoint protocol"},
 		{"health-http-path", "HTTP health check path"},
 		{"health-http-status", "HTTP health check expected status: a code like 200 or a class like 2xx"},
@@ -58,6 +60,8 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"user", "run as user"},
 		{"devices", "devices, one per line: host[:container[:perms]] (needs admin approval)"},
 		{"lan", "LAN access, one ip|cidr[:port] per line (needs admin approval)"},
+		{"internet", "internet access: open or none (empty inherits the cascade)"},
+		{"build-internet", "internet during the image build: open or none (empty is open)"},
 		{"restart", "restart policy"},
 		{"depends-on", "tiles to start first, one per line: tile[:started|healthy|completed]"},
 		{"files", "files from the repo to mount, one per line: repo/path:/container/path[:template]"},
@@ -99,7 +103,9 @@ func tileFlags(c *cobra.Command) map[string]string {
 		"build-args":               "build_args",
 		"volumes":                  "volumes",
 		"command":                  "command",
+		"entrypoint":               "entrypoint",
 		"published-ports":          "published_ports",
+		"published-allow":          "published_allow",
 		"protocol":                 "endpoint_protocol",
 		"health-http-path":         "health_http_path",
 		"health-http-status":       "health_http_status",
@@ -107,6 +113,8 @@ func tileFlags(c *cobra.Command) map[string]string {
 		"user":                     "user",
 		"devices":                  "devices",
 		"lan":                      "lan",
+		"internet":                 "internet",
+		"build-internet":           "build_internet",
 		"host-network":             "host_network",
 		"restart":                  "restart_policy",
 		"depends-on":               "depends_on",
@@ -531,6 +539,7 @@ func (a *app) envs() *cobra.Command {
 				_, err := a.call(PUT, p+"/envs-order", map[string]any{"slugs": slugs})
 				return err
 			})),
+		a.envNetworkUpgrade(),
 		leaf("rm [env]", "env.delete", "Delete the environment", upTo(1),
 			named("env", a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
 				if err := a.confirm("Remove environment " + last(p) + "? It must be empty of tiles first."); err != nil {
@@ -760,6 +769,34 @@ func (a *app) envSync() *cobra.Command {
 	c.Flags().StringSliceVar(&tiles, "tile", nil, "sync only these tiles (slugs, comma list)")
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
 	return c
+}
+
+// envNetworkUpgrade rebuilds the env's old networks; it asks first, naming
+// the other envs that restart with it.
+func (a *app) envNetworkUpgrade() *cobra.Command {
+	return waitFlag(leaf("network-upgrade [env]", "env.network,env.network-upgrade",
+		"One-time network upgrade so a tile can run without internet; restarts the env's tiles", upTo(1),
+		named("env", a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
+			v, err := a.call(GET, p+"/network", nil)
+			if err != nil {
+				return err
+			}
+			m, _ := v.(map[string]any)
+			if needed, _ := m["needed"].(bool); !needed {
+				if !a.json {
+					a.say("nothing to upgrade")
+				}
+				return nil
+			}
+			if err := a.confirm(cell(m["message"]) + " Continue?"); err != nil {
+				return err
+			}
+			v, err = a.call(POST, p+"/network-upgrade", nil)
+			if err != nil {
+				return err
+			}
+			return a.redeploying(c, v)
+		}))))
 }
 
 // syncTiles is the tagged tiles of a sync plan.
@@ -1154,6 +1191,26 @@ func (a *app) tiles() *cobra.Command {
 	), true)
 }
 
+// guardFlags writes --through and --allow under the body's proxy object, the
+// rest of it kept.
+func guardFlags(c *cobra.Command, body map[string]any) {
+	th, al := c.Flags().Changed("through"), c.Flags().Changed("allow")
+	if !th && !al {
+		return
+	}
+	px, _ := body["proxy"].(map[string]any)
+	if px == nil {
+		px = map[string]any{}
+	}
+	if th {
+		px["through"], _ = c.Flags().GetString("through")
+	}
+	if al {
+		px["allow"], _ = c.Flags().GetStringArray("allow")
+	}
+	body["proxy"] = px
+}
+
 func (a *app) domains() *cobra.Command {
 	domainFlags := func(c *cobra.Command) map[string]string {
 		c.Flags().String("path", "", "a path prefix")
@@ -1161,12 +1218,16 @@ func (a *app) domains() *cobra.Command {
 		c.Flags().Bool("https", true, "serve HTTPS")
 		c.Flags().Bool("force-https", true, "redirect HTTP to HTTPS")
 		c.Flags().String("redirect-to", "", "redirect every request here")
+		c.Flags().String("through", "", "server, direct or proxy: whether visitors must come through the trusted proxies")
+		c.Flags().String("tile-ingress", "", "the ingress visitors come through: direct, or one the domain's connection offers (empty on set: the domain's default)")
+		c.Flags().StringArray("allow", nil, "who may visit: an address, a range, a ${{ params.* }} ref or anyone; repeat for more")
 		return map[string]string{
-			"path":        "path",
-			"port":        "port",
-			"https":       "https",
-			"force-https": "force_https",
-			"redirect-to": "redirect_to",
+			"path":         "path",
+			"port":         "port",
+			"https":        "https",
+			"force-https":  "force_https",
+			"redirect-to":  "redirect_to",
+			"tile-ingress": "tile_ingress",
 		}
 	}
 	add := leaf("add [host]", "domain.attach", "Route a host to the tile; --auto names one under the nearest domain resource, --domain one in a managed domain", upTo(1), nil)
@@ -1203,6 +1264,7 @@ func (a *app) domains() *cobra.Command {
 		default:
 			body["host"] = args[0]
 		}
+		guardFlags(c, body)
 		v, err := a.call(POST, p+"/domains", body)
 		if err != nil {
 			return err
@@ -1222,7 +1284,8 @@ func (a *app) domains() *cobra.Command {
 	setKeys["host"], setKeys["replace"] = "host", "replace"
 	set.RunE = a.at(atTile, func(c *cobra.Command, p string, args []string) error {
 		ch, err := changed(c, setKeys)
-		if err != nil || ch == nil {
+		guard := c.Flags().Changed("through") || c.Flags().Changed("allow")
+		if err != nil || ch == nil && !guard {
 			if err == nil {
 				err = usage("nothing to set; pass a flag (stkr tile domain set --help)")
 			}
@@ -1240,6 +1303,9 @@ func (a *app) domains() *cobra.Command {
 			"force_https": cur["force_https"],
 			"redirect_to": cur["redirect_to"],
 		}
+		if v, ok := cur["tile_ingress"]; ok { // an older panel refuses a key it does not know
+			body["tile_ingress"] = v
+		}
 		if pj, _ := cur["proxy_json"].(string); pj != "" {
 			var x any
 			if json.Unmarshal([]byte(pj), &x) == nil {
@@ -1249,6 +1315,7 @@ func (a *app) domains() *cobra.Command {
 		for k, v := range ch {
 			body[k] = v
 		}
+		guardFlags(c, body)
 		v, err := a.call(PUT, p+"/domains/"+cell(cur["id"]), body)
 		if err != nil {
 			return err
@@ -1909,7 +1976,7 @@ func (a *app) operated() *cobra.Command {
 	create := waits(leaf("create <name>", "operated.create,operated.from-dump", "Make an operated tile (postgres, s3) in --env", exact(1), nil))
 	keys := tileFlags(create)
 	// ponytail: the flags stay accepted (changed() reads them); they are only hidden from help.
-	for _, n := range []string{"git", "branch", "dockerfile", "context", "watch-paths", "build-args", "schedule", "trigger", "timeout", "command", "files", "protocol", "health-http-path", "health-http-status", "health-http-interval", "health-http-timeout", "health-http-retries", "health-exec-cmd", "health-exec-interval", "health-exec-timeout", "health-exec-retries", "health-exec-start-period", "published-ports", "depends-on", "update-policy", "tag-policy"} {
+	for _, n := range []string{"git", "branch", "dockerfile", "context", "watch-paths", "build-args", "schedule", "trigger", "timeout", "command", "entrypoint", "files", "protocol", "health-http-path", "health-http-status", "health-http-interval", "health-http-timeout", "health-http-retries", "health-exec-cmd", "health-exec-interval", "health-exec-timeout", "health-exec-retries", "health-exec-start-period", "published-ports", "published-allow", "depends-on", "update-policy", "tag-policy"} {
 		_ = create.Flags().MarkHidden(n)
 	}
 	create.Flags().StringVar(&engine, "engine", "", "postgres or s3")
@@ -2342,19 +2409,64 @@ func (a *app) volumes() *cobra.Command {
 		a.volumeMoveToDisk(),
 		a.volumeCap(),
 		a.volumeDiscard(),
-		leaf("rm <volume>", "org.volumes,stack.volumes,env.volumes,volume.delete", "Delete a volume (its data is kept for the retention window, then backed up and removed)", exact(1),
-			a.at(atOrg, func(c *cobra.Command, p string, args []string) error {
-				id, name, err := a.volume(c, args[0])
-				if err != nil {
-					return err
-				}
-				if err := a.confirm("Delete volume " + name + " and the data in it? Backups already taken are kept."); err != nil {
-					return err
-				}
-				_, err = a.call(DELETE, p+"/volumes/"+id, nil)
-				return err
-			})),
+		a.volumeRm(),
+		a.volumeWipe(),
+		a.volumeRestore(),
 	), false)
+}
+
+func (a *app) volumeRm() *cobra.Command {
+	var backupFirst bool
+	c := waits(leaf("rm <volume>", "org.volumes,stack.volumes,env.volumes,volume.delete,volume.delete-backed",
+		"Delete a volume and its data now; --backup-first backs it up before it goes", exact(1),
+		a.at(atOrg, func(c *cobra.Command, p string, args []string) error {
+			id, name, err := a.volume(c, args[0])
+			if err != nil {
+				return err
+			}
+			if err := a.confirm("Delete volume " + name + " and its data now? Backups already taken are kept."); err != nil {
+				return err
+			}
+			if backupFirst {
+				return a.job(c, p, POST, p+"/volumes/"+id+"/delete", nil, "volume delete")
+			}
+			_, err = a.call(DELETE, p+"/volumes/"+id, nil)
+			return err
+		})))
+	c.Flags().BoolVar(&backupFirst, "backup-first", false, "back the volume up first; nothing is deleted if the backup fails")
+	return c
+}
+
+func (a *app) volumeWipe() *cobra.Command {
+	var stop, backupFirst bool
+	c := waits(leaf("wipe <volume>", "volume.wipe",
+		"Empty a volume's contents; the volume, its cap and its schedules stay", exact(1),
+		a.at(atOrg, func(c *cobra.Command, p string, args []string) error {
+			id, name, err := a.volume(c, args[0])
+			if err != nil {
+				return err
+			}
+			if err := a.confirm("Wipe all data in volume " + name + "? The volume itself stays."); err != nil {
+				return err
+			}
+			return a.job(c, p, POST, p+"/volumes/"+id+"/wipe",
+				map[string]bool{"stop_tiles": stop, "backup_first": backupFirst}, "volume wipe")
+		})))
+	c.Flags().BoolVar(&stop, "stop-tiles", false, "stop the tiles that mount it for the wipe, then start them again")
+	c.Flags().BoolVar(&backupFirst, "backup-first", false, "back the volume up first; nothing is wiped if the backup fails")
+	return c
+}
+
+func (a *app) volumeRestore() *cobra.Command {
+	return leaf("restore <volume>", "volume.restore", "Take an orphaned volume (one a stack file dropped) back", exact(1),
+		a.at(atOrg, func(c *cobra.Command, p string, args []string) error {
+			id, _, err := a.volume(c, args[0])
+			if err != nil {
+				return err
+			}
+			_, err = a.call(POST, p+"/volumes/"+id+"/restore-orphan", nil)
+			return err
+		}))
 }
 
 // volume finds a volume by id or slug at the linked env, stack and org, in

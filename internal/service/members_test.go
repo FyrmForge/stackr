@@ -21,8 +21,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
-	"github.com/FyrmForge/stackr/internal/worker"
 	"github.com/FyrmForge/stackr/internal/service/internal/vip"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // subnetFake asks for a subnet the way a daemon does for a network that is
@@ -116,7 +116,8 @@ func TestStandbyPlumbing(t *testing.T) {
 	w1, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)
 	want.Out = true
-	if got := n.orch.vipBase(ctx, w1).Flows; !slices.Contains(got, want) {
+	b, _ := n.orch.vipBase(ctx, w1, nil)
+	if got := b.Flows; !slices.Contains(got, want) {
 		t.Errorf("w1 flows = %+v, want %+v", got, want)
 	}
 	if h, err := n.orch.memberHost(ctx, r, "w1"); err != nil || h != operated.Alias(n.devT.Slug, m.ID)+":10.208.1.2" {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -21,7 +21,7 @@ import (
 // page for a kind installed there, else back where the setup began; a
 // refusal is a flash on the home canvas, a real failure the error page.
 func Callback(orch *service.Orchestrator) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		ret, err := orch.ConnectorBack(c.Request().Context(), middleware.Principal(c).User.ID, c.QueryParams())
 		if err != nil {
 			var he *echo.HTTPError
@@ -50,8 +50,8 @@ func Callback(orch *service.Orchestrator) echo.HandlerFunc {
 // path the step began on; with none (a change made at the provider), back
 // is where to go: the level the connection lives on. Each of those pages
 // checks access itself.
-func Installed(orch *service.Orchestrator, back func(c echo.Context, orgID *string, id string) (string, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func Installed(orch *service.Orchestrator, back func(c *echo.Context, orgID *string, id string) (string, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		ctx, id := c.Request().Context(), c.Param("connector")
 		orgID, err := orch.ConnectorOrgID(ctx, id)
 		if errors.Is(err, errs.ErrNotFound) {

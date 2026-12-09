@@ -41,9 +41,18 @@ func CustomName(name string) (string, error) {
 		if !nameLabelRE.MatchString(l) {
 			return "", errs.Invalidf("name", "Use letters, digits, dashes and underscores, dot between names.")
 		}
+		if strings.HasPrefix(l, CheckPrefix) {
+			return "", errs.Invalidf("name", "Names starting with %s are stackr's own.", CheckPrefix)
+		}
 	}
 	return name, nil
 }
+
+// CheckPrefix starts the label of a proof of control record: stackr writes
+// one before it manages a domain through an org's connector. No custom
+// record may carry it, or someone could plant the answer in a zone they only
+// share.
+const CheckPrefix = "_stackr-check-"
 
 // CustomValue checks value for typ and returns both as stored: an A is an
 // IPv4, an AAAA an IPv6, a CNAME a host, an MX "priority host", a TXT any
@@ -188,9 +197,9 @@ func clash(live []libdns.Record, zone, name, typ, value string) error {
 
 // MXRefused is Fit's refusal of an MX at zone, whose mail setting drops
 // MX records; nil when it takes them. A read, no write.
-func (l *Leaf) MXRefused(ctx context.Context, p Provider, zone string) error {
+func (l *Leaf) MXRefused(ctx context.Context, id string, p Provider, zone string) error {
 	var noMX string
-	if err := l.WithZone(ctx, p, zone, func(p Provider) (err error) {
+	if err := l.WithZone(ctx, id, p, zone, func(p Provider) (err error) {
 		_, noMX, err = readZone(ctx, p, zone)
 		return err
 	}); err != nil {
@@ -207,10 +216,10 @@ func (l *Leaf) MXRefused(ctx context.Context, p Provider, zone string) error {
 // stay)" next to others, "" on a name of its own; a *RecordClash when the
 // name cannot hold it; a conflict for an MX on a zone whose mail setting
 // drops MX records. A read, no write.
-func (l *Leaf) Fit(ctx context.Context, p Provider, zone, name, typ, value string) (string, error) {
+func (l *Leaf) Fit(ctx context.Context, id string, p Provider, zone, name, typ, value string) (string, error) {
 	var live []libdns.Record
 	var noMX string
-	if err := l.WithZone(ctx, p, zone, func(p Provider) (err error) {
+	if err := l.WithZone(ctx, id, p, zone, func(p Provider) (err error) {
 		live, noMX, err = readZone(ctx, p, zone)
 		return err
 	}); err != nil {

@@ -41,6 +41,7 @@ func (o *Orchestrator) CreateTier(ctx context.Context, orgID, slug string) (Tier
 	if err != nil {
 		return t, err
 	}
+	o.resyncAllows(ctx, ParamScope{Kind: "org", ID: orgID})
 	return t, o.redeployUnion(ctx, pre, live)
 }
 
@@ -103,6 +104,7 @@ func (o *Orchestrator) RenameTier(ctx context.Context, orgID, slug, newSlug stri
 	if err != nil {
 		return t, err
 	}
+	o.resyncAllows(ctx, ParamScope{Kind: "org", ID: orgID})
 	return t, o.redeployUnion(ctx, old, now)
 }
 
@@ -151,6 +153,7 @@ func (o *Orchestrator) DeleteTier(ctx context.Context, orgID, slug string) error
 			return err
 		}
 	}
+	o.resyncAllows(ctx, ParamScope{Kind: "org", ID: orgID})
 	return o.redeployUnion(ctx, refs, org)
 }
 
@@ -164,6 +167,7 @@ func (o *Orchestrator) SetTierLock(ctx context.Context, orgID, slug string, lock
 	if t, err = o.tiers.SetLocked(ctx, t, locked); err != nil || was == locked {
 		return t, err
 	}
+	o.resyncAllows(ctx, ParamScope{Kind: "tier", ID: t.ID})
 	ts, err := o.readersOf(ctx, ParamScope{Kind: "tier", ID: t.ID}, true)
 	if err != nil {
 		return t, err
@@ -196,6 +200,7 @@ func (o *Orchestrator) SetEnvLock(ctx context.Context, envID string, locked bool
 	if err != nil || was == locked {
 		return e, err
 	}
+	o.resyncAllows(ctx, ParamScope{Kind: "env", ID: e.ID})
 	ts, err := o.readersOf(ctx, ParamScope{Kind: "env", ID: e.ID}, true)
 	if err != nil {
 		return e, err

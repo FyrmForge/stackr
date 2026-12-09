@@ -427,13 +427,20 @@ func (o *Orchestrator) applyRename(ctx context.Context, p renamePlan, orgs []sto
 			}
 		}
 		for i, d := range p.rows {
-			_, err := doms.Attach(ctx, d.TileID, DomainSpec{
-				Host:       d.Host,
-				Path:       d.Path,
-				HTTPS:      &d.HTTPS,
-				ForceHTTPS: &d.ForceHTTPS,
-				RedirectTo: p.rowTo[i],
-				Auto:       true,
+			// the old host's redirect keeps who may reach it
+			ex, err := domain.ExtrasOf(d)
+			if err != nil {
+				return err
+			}
+			_, err = doms.Attach(ctx, d.TileID, DomainSpec{
+				Host:        d.Host,
+				Path:        d.Path,
+				HTTPS:       &d.HTTPS,
+				ForceHTTPS:  &d.ForceHTTPS,
+				RedirectTo:  p.rowTo[i],
+				Auto:        true,
+				Extras:      domain.Extras{Through: ex.Through, Allow: ex.Allow},
+				TileIngress: d.TileIngress,
 			}, wild[d.Host], nil)
 			if err != nil {
 				return err

@@ -10,7 +10,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -83,7 +83,7 @@ var securityWindows = []struct {
 
 // securityTab lists the log, newest first, filtered by ?action=, ?actor=
 // (user id) and ?window=; ?limit= grows the page.
-func (h *handler) securityTab(c echo.Context) (templ.Component, error) {
+func (h *handler) securityTab(c *echo.Context) (templ.Component, error) {
 	ctx := c.Request().Context()
 	q := ui.SecurityFilter{Action: c.QueryParam("action"), Actor: c.QueryParam("actor"), Window: c.QueryParam("window")}
 	limit := securityPage
@@ -125,6 +125,10 @@ func (h *handler) securityTab(c echo.Context) (templ.Component, error) {
 		for _, k := range ks {
 			keys[k.ID] = k.Name
 		}
+	}
+	actors, err := h.orch.ConnectorActors(ctx)
+	if err != nil {
+		return nil, err
 	}
 	label := map[string]string{}
 	for _, a := range securityActions {
@@ -193,7 +197,17 @@ func (h *handler) securityTab(c echo.Context) (templ.Component, error) {
 	}
 	for _, e := range evs {
 		actor := "system"
-		if e.ActorID != "" {
+		switch {
+		case service.IsConnectorActor(e.ActorID):
+			if l := actors[e.ActorID]; l != "" {
+				actor = "connector " + l
+			} else {
+				actor = "a removed connector"
+				if e.ActorID == service.ConnectorActorID("") {
+					actor = "an unknown connector" // a token that matched no install
+				}
+			}
+		case e.ActorID != "":
 			actor = cmp.Or(who[e.ActorID], "a removed user")
 		}
 		r := ui.SecurityRow{
@@ -201,7 +215,10 @@ func (h *handler) securityTab(c echo.Context) (templ.Component, error) {
 			Actor:   actor,
 			Action:  actionWord(label, e.Action),
 			Target:  target(e),
-			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject",
+			Refused: e.Action == "login.bad" || e.Action == "login.limited" || e.Action == "node.reject" || e.Action == "connector.refused",
+		}
+		if e.Action == "connector.refused" {
+			r.Note = e.Detail // why, never the token
 		}
 		if r.Target == r.Actor { // a sign-in names its own user
 			r.Target = ""
@@ -231,7 +248,7 @@ func (h *handler) masterKeyView() ui.MasterKeyView {
 // RotateMasterKey is POST /-/admin/security/master-key/rotate. The section
 // comes back with the refusal on a wrong password or an environment key, or
 // with a note that the panel is restarting.
-func (h *handler) RotateMasterKey(c echo.Context) error {
+func (h *handler) RotateMasterKey(c *echo.Context) error {
 	v, status := h.masterKeyView(), http.StatusOK
 	if err := h.orch.RotateMasterKey(c.Request().Context(), middleware.Principal(c).User.ID, c.FormValue("password")); err != nil {
 		msg, ok := render.Refused(err)

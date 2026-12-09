@@ -9,6 +9,7 @@ package tile
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -31,7 +32,11 @@ type Leaf struct {
 	// Early, when set, is told when a replica or run container is up (on) and
 	// when it is gone or failed its gate (!on), so the tile's lan rules can
 	// exist before the replica is routed.
-	Early func(ctx context.Context, t store.Tile, id string, on bool)
+	Early func(ctx context.Context, t store.Tile, id string, on bool) error
+	// Rules, when set, rebuilds the firewall rules of the node in ctx. It runs
+	// before every start of a tile with server ports and a port source list,
+	// so the list holds from the first packet; a failure aborts the start.
+	Rules func(ctx context.Context) error
 	// Node, when set, is the node an env runs on ("" = the controller): every
 	// Docker call the leaf makes for a tile goes to its env's node.
 	Node func(ctx context.Context, envID string) (nodeID string, err error)
@@ -47,6 +52,8 @@ type Leaf struct {
 	// Pin, when set, is the address a new pause container is pinned to on
 	// network ("" = Docker picks): a pinned VIP survives restarts and reboots.
 	Pin func(ctx context.Context, t store.Tile, network string) string
+	// Ledger, when set, keeps the pauses a backup makes across a restart.
+	Ledger Ledger
 }
 
 // atOf is at for tile t's replicas: where Reroute says they run (an operated
@@ -96,10 +103,19 @@ func (l *Leaf) atTile(ctx context.Context, tileID, id string) (context.Context, 
 	return rctx, nil
 }
 
-func (l *Leaf) early(ctx context.Context, t store.Tile, id string, on bool) {
-	if l.Early != nil {
-		l.Early(ctx, t, id, on)
+// earlyWarn is early for the callers that go on whatever it says: a failure is
+// logged, never silent.
+func (l *Leaf) earlyWarn(ctx context.Context, t store.Tile, id string, on bool) {
+	if err := l.early(ctx, t, id, on); err != nil {
+		slog.Warn("early rules not applied", "tile", t.Slug, "container", id, "on", on, "err", err)
 	}
+}
+
+func (l *Leaf) early(ctx context.Context, t store.Tile, id string, on bool) error {
+	if l.Early != nil {
+		return l.Early(ctx, t, id, on)
+	}
+	return nil
 }
 
 func New(tiles store.TileStore, d Docker, v VIP) *Leaf {

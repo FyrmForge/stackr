@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -14,7 +14,7 @@ import (
 // takes the At that names the scope (org, stack, env or tile).
 
 // AtTile names the tile in the path.
-func AtTile(c echo.Context) (string, string) { return "tile", tileID(c) }
+func AtTile(c *echo.Context) (string, string) { return "tile", tileID(c) }
 
 // Pins, ingress picks and exit lists name placements, never nodes.
 
@@ -31,7 +31,7 @@ type PlacementsIn struct {
 
 // Pin answers where new envs of an org or stack go.
 func (h *H) Pin(at At) Endpoint {
-	return Get(func(c echo.Context) (service.PinOut, error) {
+	return Get(func(c *echo.Context) (service.PinOut, error) {
 		k, id := at(c)
 		return h.Orch.PinOf(rc(c), k, id)
 	})
@@ -59,8 +59,8 @@ type PinSetOut struct {
 // answers 409 with one move plan per env, until the body's confirm is the
 // scope's slug; then the moves start.
 func (h *H) SetPin(at At) Endpoint {
-	e := JSON(http.StatusOK, func(echo.Context, PinIn) (PinSetOut, error) { return PinSetOut{}, nil })
-	e.Handle = func(c echo.Context) error {
+	e := JSON(http.StatusOK, func(*echo.Context, PinIn) (PinSetOut, error) { return PinSetOut{}, nil })
+	e.Handle = func(c *echo.Context) error {
 		var in PinIn
 		if err := decode(c, &in); err != nil {
 			return err
@@ -90,7 +90,7 @@ func (h *H) SetPin(at At) Endpoint {
 // PinPlan is the moves pinning the org or stack to ?to=<placement> would
 // cause: one plan per env that changes node; none when nothing moves.
 func (h *H) PinPlan(at At) Endpoint {
-	return Get(func(c echo.Context) ([]MovePlanOut, error) {
+	return Get(func(c *echo.Context) ([]MovePlanOut, error) {
 		k, id := at(c)
 		ps, err := h.Orch.PlanPin(rc(c), middleware.Principal(c), k, id, c.QueryParam("to"))
 		return movePlansOut(h.looked(c, ps...)), err
@@ -99,7 +99,7 @@ func (h *H) PinPlan(at At) Endpoint {
 
 // Ingress answers the placement public traffic of a scope enters through.
 func (h *H) Ingress(at At) Endpoint {
-	return Get(func(c echo.Context) (service.IngressOut, error) {
+	return Get(func(c *echo.Context) (service.IngressOut, error) {
 		k, id := at(c)
 		return h.Orch.IngressGet(rc(c), k, id)
 	})
@@ -107,7 +107,7 @@ func (h *H) Ingress(at At) Endpoint {
 
 // SetIngress picks the ingress placement of a scope; empty clears it.
 func (h *H) SetIngress(at At) Endpoint {
-	return JSON(200, func(c echo.Context, in PlacementRef) (service.IngressOut, error) {
+	return JSON(200, func(c *echo.Context, in PlacementRef) (service.IngressOut, error) {
 		k, id := at(c)
 		return h.Orch.IngressSet(rc(c), middleware.Principal(c), k, id, in.Placement)
 	})
@@ -115,7 +115,7 @@ func (h *H) SetIngress(at At) Endpoint {
 
 // Exits answers the exit list in force for a scope.
 func (h *H) Exits(at At) Endpoint {
-	return Get(func(c echo.Context) (service.ExitOut, error) {
+	return Get(func(c *echo.Context) (service.ExitOut, error) {
 		k, id := at(c)
 		return h.Orch.ExitGet(rc(c), k, id)
 	})
@@ -124,7 +124,7 @@ func (h *H) Exits(at At) Endpoint {
 // SetExits replaces the scope's exit list; an empty list goes back to the
 // env's own placement.
 func (h *H) SetExits(at At) Endpoint {
-	return JSON(200, func(c echo.Context, in PlacementsIn) (service.ExitOut, error) {
+	return JSON(200, func(c *echo.Context, in PlacementsIn) (service.ExitOut, error) {
 		k, id := at(c)
 		return h.Orch.ExitSet(rc(c), middleware.Principal(c), k, id, in.Placements)
 	})

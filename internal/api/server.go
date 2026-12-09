@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/server"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/handler/health"
 	"github.com/FyrmForge/stackr/internal/api/handler/v1"
@@ -72,7 +72,7 @@ func gate(a *middleware.Access, r Route, version func() string) echo.MiddlewareF
 	// Stackr-Version rides only past the gate, so a caller the gate turns away
 	// learns nothing; the CLI warns when its own build differs.
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return auth(func(c echo.Context) error {
+		return auth(func(c *echo.Context) error {
 			c.Response().Header().Set("Stackr-Version", version())
 			return next(c)
 		})
@@ -83,7 +83,7 @@ func gate(a *middleware.Access, r Route, version func() string) echo.MiddlewareF
 // hold back bytes a follow must see now.
 var Gzip = server.GzipConfig{
 	Enabled: true,
-	Skipper: func(c echo.Context) bool {
+	Skipper: func(c *echo.Context) bool {
 		p := c.Request().URL.Path
 		return strings.HasSuffix(p, "/events") || strings.HasSuffix(p, "/logs/stream") || strings.HasSuffix(p, "/exec") ||
 			strings.HasSuffix(p, "/terminal") || strings.HasSuffix(p, "/forward")

@@ -65,6 +65,8 @@ type ConnectorStore interface {
 	ListByOrg(ctx context.Context, orgID string) ([]Connector, error)
 	// ListAll is every connector, org and server.
 	ListAll(ctx context.Context) ([]Connector, error)
+	// CountByKind is how many connectors have kind, without reading their settings.
+	CountByKind(ctx context.Context, kind string) (int, error)
 	// ListServer is the server connectors (no org), by name.
 	ListServer(ctx context.Context) ([]Connector, error)
 	// ListSharedWith is the server connectors an org may read: shared with
@@ -149,6 +151,12 @@ func (s connectors) ListByOrg(ctx context.Context, orgID string) ([]Connector, e
 
 func (s connectors) ListAll(ctx context.Context) ([]Connector, error) {
 	return s.many(ctx, "1 = 1 ORDER BY id")
+}
+
+func (s connectors) CountByKind(ctx context.Context, kind string) (int, error) {
+	var n int
+	err := s.q.GetContext(ctx, &n, "SELECT COUNT(*) FROM connectors WHERE kind = ?", kind)
+	return n, mapErr(err)
 }
 
 func (s connectors) ListServer(ctx context.Context) ([]Connector, error) {

@@ -5,11 +5,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func TestPaged(t *testing.T) {
-	get := func(q string) (echo.Context, *httptest.ResponseRecorder) {
+	get := func(q string) (*echo.Context, *httptest.ResponseRecorder) {
 		rec := httptest.NewRecorder()
 		return echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/?"+q, nil), rec), rec
 	}

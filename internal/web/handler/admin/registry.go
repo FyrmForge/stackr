@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -15,7 +15,7 @@ import (
 )
 
 func (h *handler) mountRegistry(g *echo.Group, a *middleware.Access) {
-	g.POST(ui.Base+"/registry/clean", h.act("registry", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(ui.Base+"/registry/clean", h.act("registry", func(c *echo.Context) (string, *service.Job, error) {
 		j, err := h.orch.CleanRegistryNow(c.Request().Context(), middleware.Principal(c).User.ID)
 		return "Cleanup queued.", &j, err
 	}), a.Require("container.admin"))
@@ -23,7 +23,7 @@ func (h *handler) mountRegistry(g *echo.Group, a *middleware.Access) {
 
 // registryTab is what every org holds in the registry and the last cleanup.
 // The registry being down is the tab's text.
-func (h *handler) registryTab(c echo.Context, job *comp.JobStatusView) (templ.Component, error) {
+func (h *handler) registryTab(c *echo.Context, job *comp.JobStatusView) (templ.Component, error) {
 	v := ui.RegistryView{Job: job, Clean: comp.ConfirmView{
 		Button:  "Clean up now",
 		Title:   "Clean up the registry now?",

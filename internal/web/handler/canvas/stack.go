@@ -9,7 +9,7 @@ import (
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -22,7 +22,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-func (h *handler) stackTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, st := c.Request().Context(), cd.s.Stack
 	g, err := h.orch.HostGrant(ctx, st.ID)
 	if err != nil {
@@ -160,11 +160,11 @@ func ladderView(es []service.Environment, moved string) stackui.OrderView {
 	return v
 }
 
-func (h *handler) stackAction(tab string, do func(echo.Context, card) (string, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) stackAction(tab string, do func(*echo.Context, card) (string, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "stack")
 		note, err := do(c, cd)
-		if err == nil && c.Response().Committed {
+		if err == nil && hamrmw.ResponseCommitted(c) {
 			return nil
 		}
 		return h.after(c, cd, tab, note, err)
@@ -172,7 +172,7 @@ func (h *handler) stackAction(tab string, do func(echo.Context, card) (string, e
 }
 
 // redirect sends the page to url (a moved slug, a deleted card).
-func redirect(c echo.Context, url string) (string, error) {
+func redirect(c *echo.Context, url string) (string, error) {
 	c.Response().Header().Set("HX-Redirect", url)
 	return "", c.NoContent(http.StatusOK)
 }
@@ -182,7 +182,7 @@ func redirect(c echo.Context, url string) (string, error) {
 // URL, own) that is the page at its new URL (moved); anywhere else, its
 // card's canvas (canvas). query is the drawer's ?drawer=&tab=&open=. warn
 // is what the rename could not carry, read with the flash.
-func renamed(c echo.Context, name string, warn []string, own, moved, canvas, query string) (string, error) {
+func renamed(c *echo.Context, name string, warn []string, own, moved, canvas, query string) (string, error) {
 	said := "Renamed to " + name
 	if !strings.ContainsAny(name[len(name)-1:], ".!?") { // "Bad Name!" ends its own sentence
 		said += "."
@@ -202,7 +202,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 	s := "/:org/:stack/-/drawer"
 	site.GET(s, h.drawerRoute("stack"), a.Require("org.read"))
 	write := a.Require("stack.write")
-	site.POST(s+"/rename", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/rename", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
 		st, warn, err := h.orch.RenameStack(c.Request().Context(), cd.s.Stack.ID, c.FormValue("name"))
 		if err != nil {
 			return "", err
@@ -210,7 +210,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		org := "/" + cd.s.Org.Slug
 		return renamed(c, st.Name, warn, urlOf(cd.s), org+"/"+st.Slug, org, "drawer=stack:"+st.ID+"&tab=settings&open=general")
 	}), write)
-	site.POST(s+"/config", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/config", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
 		f := c.FormValue
 		_, err := h.orch.SetConfigRepo(
 			c.Request().Context(),
@@ -222,12 +222,12 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		)
 		return "Saved.", err
 	}), write)
-	site.POST(s+"/order", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
-		form, _ := c.FormParams()
+	site.POST(s+"/order", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
+		form, _ := c.FormValues()
 		return "Saved.", h.orch.ReorderEnvs(c.Request().Context(), cd.s.Stack.ID, form["ids"])
 	}), write)
-	site.POST(s+"/host-grant/approve", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
-		f, _ := c.FormParams()
+	site.POST(s+"/host-grant/approve", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
+		f, _ := c.FormValues()
 		pending, grant, msg := access.Read(f, cd.s.Stack.Name)
 		if msg != "" {
 			return "", errs.Invalidf("grant", "%s", msg)
@@ -235,7 +235,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		_, err := h.orch.ApproveHostGrant(c.Request().Context(), cd.s.Stack.ID, middleware.Principal(c).User.ID, pending, grant)
 		return "Host access approved.", err
 	}), a.Require("hostgrant.approve"))
-	site.POST(s+"/unbind", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/unbind", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
 		_, err := h.orch.SetConfigRepo(c.Request().Context(), cd.s.Stack.ID, "", "", "", "")
 		return "Unbound: the stack is managed from the UI.", err
 	}), write)
@@ -248,7 +248,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		},
 	), write)
 	// a promote from the stack's releases: :env is a slug, resolved inside this stack
-	site.POST(s+"/promote/:env/:release", h.stackAction("releases", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/promote/:env/:release", h.stackAction("releases", func(c *echo.Context, cd card) (string, error) {
 		e := cd.s.Env
 		if e == nil {
 			return "", errs.ErrNotFound
@@ -260,13 +260,13 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		c.Set(jobKey, queued{job: j, page: urlOf(cd.s)})
 		return "Queued: the job below follows it.", nil
 	}), a.Require("env.write"))
-	site.POST(s+"/promote/:env/:release/secret", h.stackAction("releases", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/promote/:env/:release/secret", h.stackAction("releases", func(c *echo.Context, cd card) (string, error) {
 		if cd.s.Env == nil {
 			return "", errs.ErrNotFound
 		}
 		return "Saved.", h.fillPromoteGap(c, cd.s.Env.ID, c.Param("release"))
 	}), a.Require("env.write"))
-	site.POST(s+"/delete", h.stackAction("settings", func(c echo.Context, cd card) (string, error) {
+	site.POST(s+"/delete", h.stackAction("settings", func(c *echo.Context, cd card) (string, error) {
 		j, err := h.orch.TeardownStack(c.Request().Context(), cd.s.Stack.ID, c.FormValue("confirm"))
 		if err != nil {
 			return "", err

@@ -2,6 +2,7 @@ package tile_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -186,10 +187,12 @@ func TestSettingsRefusedInItsRow(t *testing.T) {
 	rec = s.Do(t, "POST", drawer+"/settings?open=storage", url.Values{"fields": {"files volumes"}, "volumes": {"data:/data"}})
 	body := rec.Body.String()
 	_, storage, _ := strings.Cut(body, `id="tile-settings-storage"`)
-	storage, _, _ = strings.Cut(storage, "</details>")
+	head, rest, _ := strings.Cut(storage, "</summary>") // the row's own id is in its summary
+	rest, _, _ = strings.Cut(rest, `id="tile-settings-`)
+	storage = head + rest
 	_, run, _ := strings.Cut(body, `id="tile-settings-run"`)
 	run, _, _ = strings.Cut(run, "</details>")
-	for _, w := range []string{`data-acc="storage" open`, `role="alert">A tile with a volume runs one replica`, `<option value="data" selected>data</option>`, `name="mount_path" value="/data"`, "no mounts · no files"} {
+	for _, w := range []string{`data-acc="storage" open`, `role="alert">A tile with a volume runs one replica`, `<option value="v:data" selected>data</option>`, `name="mount_path" value="/data"`, "no mounts · no files"} {
 		if !strings.Contains(storage, w) {
 			t.Errorf("storage row lacks %q\n%s", w, storage)
 		}
@@ -361,7 +364,7 @@ func TestViewerDrawerReadOnly(t *testing.T) {
 		}
 	}
 	body := s.As(t, vs, "GET", drawer+"?tab=settings", nil).Body.String()
-	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "Tiles mount the env's volumes.", "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
+	for _, w := range []string{`id="tab-settings"`, `data-acc="general"`, `data-acc="network"`, `data-acc="variables"`, `data-acc="dbaccess"`, `data-acc="storage"`, "app.acme.dev", "<fieldset disabled", "Only members and owners can change"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("viewer settings lacks %q\n%s", w, body)
 		}
@@ -453,29 +456,27 @@ func TestCancelJobLookup(t *testing.T) {
 	}
 }
 
-// Storage's volume rows fold into the volumes lines; a volume the env does
-// not declare is refused on the field, the rows kept as typed, and the row
-// links to the env's Volumes to declare one.
+// Storage's mount rows fold into the volumes lines; a volume the env does
+// not declare is refused on the field, the rows kept as typed. A "new
+// volume" row creates the volume first.
 func TestStorageMounts(t *testing.T) {
 	s := webtest.New(t)
 	if _, err := s.Orch.DeclareVolume(context.Background(), service.VolumeScope{Kind: "env", ID: s.Tile.Env}, "uploads"); err != nil {
 		t.Fatal(err)
 	}
 	form := url.Values{
-		"fields":       {"files volumes"},
-		"mount_volume": {"uploads", "ghost", ""},
-		"mount_path":   {"/data", "/ghost", ""},
-		"mount_mode":   {"ro", "", ""},
-		"mount_other":  {""},
+		"fields":     {"files volumes"},
+		"mount_src":  {"v:uploads", "v:ghost", ""},
+		"mount_path": {"/data", "/ghost", ""},
+		"mount_mode": {"ro", "", ""},
 	}
 	rec := s.Do(t, "POST", drawer+"/settings?open=storage", form)
 	b := rec.Body.String()
 	for _, w := range []string{
 		"does not declare ghost",
-		`<option value="ghost" selected>ghost</option>`,
+		`<option value="v:ghost" selected>ghost</option>`,
 		`name="mount_path" value="/ghost"`,
 		`aria-invalid="true"`,
-		`?drawer=env:` + s.Tile.Env + `&amp;tab=settings&amp;open=volumes`,
 	} {
 		if !strings.Contains(b, w) {
 			t.Errorf("refused mounts lack %q\n%s", w, b)
@@ -484,50 +485,56 @@ func TestStorageMounts(t *testing.T) {
 	if rec.Code != 422 {
 		t.Errorf("undeclared = %d", rec.Code)
 	}
-	if n := strings.Count(b, `aria-invalid="true"`); n != 2 || strings.Index(b, `aria-invalid="true"`) < strings.Index(b, `aria-label="Volume 2"`) {
+	if n := strings.Count(b, `aria-invalid="true"`); n != 2 || strings.Index(b, `aria-invalid="true"`) < strings.Index(b, `aria-label="Source 2"`) {
 		t.Errorf("want only the ghost row marked, got %d marks", n)
 	}
-	// "/", a doubled path (any spelling) and a missing share: each refused
-	// on its own row, the line kept where it was typed
+	// "/", a doubled path (any spelling), a missing share and a half row:
+	// each refused on its own row, kept where it was typed
 	for _, c := range []struct {
-		vols, paths, other, says, marked string
+		srcs, paths, says, marked string
 	}{
-		{"uploads", "/", "", "not at / itself", `aria-label="Volume 1"`},
-		{"uploads uploads", "/data /data/", "", "Two mounts use /data.", `aria-label="Volume 2"`},
-		{"uploads", "/data", "host:/srv/x:/data", "Two mounts use /data.", `id="set-mount_other"`},
-		{"uploads", "/data", "share:nope/x:/s", "no share nope", `id="set-mount_other"`},
-		{"", "/data", "", "Pick a volume for /data.", `aria-label="Volume 1"`},
-		{"uploads", "data", "", "Start the path for uploads with /.", `aria-label="Volume 1"`},
+		{"v:uploads", "/", "not at / itself", `aria-label="Source 1"`},
+		{"v:uploads v:uploads", "/data /data/", "Two mounts use /data.", `aria-label="Source 2"`},
+		{"v:uploads s:nope", "/data /s", "no share nope", `aria-label="Source 2"`},
+		{"-", "/data", "Pick a volume for /data.", `aria-label="Source 1"`},
+		{"v:uploads", "data", "Start the path for uploads with /.", `aria-label="Source 1"`},
+		{"v:uploads", "-", "Add a path for uploads", `aria-label="Source 1"`},
 	} {
-		f := url.Values{"fields": {"files volumes"}, "mount_volume": strings.Fields(c.vols), "mount_path": strings.Fields(c.paths), "mount_other": {c.other}}
-		if c.vols == "" {
-			f["mount_volume"] = []string{""}
+		f := url.Values{"fields": {"files volumes"}, "mount_src": strings.Fields(c.srcs), "mount_path": strings.Fields(c.paths)}
+		for _, k := range []string{"mount_src", "mount_path"} {
+			for i, v := range f[k] {
+				if v == "-" {
+					f[k][i] = ""
+				}
+			}
 		}
 		f["mount_mode"] = make([]string, len(f["mount_path"]))
+		f["mount_sub"] = make([]string, len(f["mount_path"]))
+		f["mount_sub"][len(f["mount_sub"])-1] = "x"
 		rec := s.Do(t, "POST", drawer+"/settings?open=storage", f)
 		b := rec.Body.String()
 		at := strings.Index(b, c.marked)
 		mark := strings.Index(b, `aria-invalid="true"`)
-		if rec.Code != 422 || !strings.Contains(b, c.says) || mark < at || (c.other != "" && !strings.Contains(b, c.other+"</textarea>")) {
-			t.Errorf("%v %v %q = %d, want %q marked from %s\n%s", c.vols, c.paths, c.other, rec.Code, c.says, c.marked, b)
+		if rec.Code != 422 || !strings.Contains(b, c.says) || at < 0 || mark < at {
+			t.Errorf("%v %v = %d, want %q marked from %s\n%s", c.srcs, c.paths, rec.Code, c.says, c.marked, b)
 		}
-		if c.marked != `aria-label="Volume 1"` && strings.Contains(b[:at], `aria-invalid="true"`) {
-			t.Errorf("%v %v %q: a row before the bad one is marked", c.vols, c.paths, c.other)
+		if c.marked != `aria-label="Source 1"` && at > 0 && strings.Contains(b[:at], `aria-invalid="true"`) {
+			t.Errorf("%v %v: a row before the bad one is marked", c.srcs, c.paths)
 		}
 	}
-	// a row with no path stays a row, refused, never moved to the other mounts
-	half := url.Values{"fields": {"files volumes"}, "mount_volume": {"uploads"}, "mount_path": {""}, "mount_mode": {""}, "mount_other": {""}}
-	rec = s.Do(t, "POST", drawer+"/settings?open=storage", half)
-	if b := rec.Body.String(); rec.Code != 422 || !strings.Contains(b, `<option value="uploads" selected>uploads</option>`) || !strings.Contains(b, `></textarea><span class="field-error" id="error-volumes" data-has-error="true"`) {
-		t.Errorf("half row = %d\n%s", rec.Code, b)
-	}
-	form["mount_volume"], form["mount_path"], form["mount_mode"] = []string{"uploads", ""}, []string{"/data", ""}, []string{"ro", ""}
-	form["mount_other"] = []string{"host:/srv/x:/x"}
-	if rec := s.Do(t, "POST", drawer+"/settings?open=storage", form); rec.Code != 200 {
+	// a new volume is declared, then mounted next to a host path
+	form["mount_src"], form["mount_path"], form["mount_mode"] = []string{"v:uploads", "+", "h"}, []string{"/data", "/cache", "/x"}, []string{"ro", "", ""}
+	form["mount_new"], form["mount_host"], form["mount_sub"] = []string{"", "cache", ""}, []string{"", "", "/srv/x"}, []string{"", "", ""}
+	rec = s.Do(t, "POST", drawer+"/settings?open=storage", form)
+	if rec.Code != 200 {
 		t.Fatalf("declared = %d\n%s", rec.Code, rec.Body)
 	}
+	// saved, the new volume row reads as the volume it became, not "+ New volume"
+	if b := rec.Body.String(); strings.Contains(b, `value="+" data-k="n" selected`) {
+		t.Errorf("a saved new-volume row still shows +")
+	}
 	ts, err := s.Orch.Tiles(context.Background(), s.Tile.Env)
-	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\nhost:/srv/x:/x" {
+	if err != nil || len(ts) != 1 || ts[0].Volumes != "uploads:/data:ro\ncache:/cache\nhost:/srv/x:/x" {
 		t.Errorf("stored = %+v %v", ts, err)
 	}
 }
@@ -587,5 +594,257 @@ func TestAddDomainGateNeedsUserAndInherits(t *testing.T) {
 	rec := s.Do(t, "POST", drawer+"/domains?open=network", url.Values{"host": {"app.acme.dev"}, "port": {"80"}, "gate_pw": {"${{ params.gate.inherited }}"}})
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add a gate user") || strings.Contains(rec.Body.String(), "org-s3cret") {
 		t.Fatalf("a password with no user = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Who can reach it": the row reads as text, a save writes through and allow,
+// an address is staged without saving, an empty list is refused, and a
+// non-admin cannot pick Direct while the server sends sites through the proxy.
+func TestDomainAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	d, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "app.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := drawer + "/domains/" + d.ID + "/access?open=network"
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "Server default, anyone") || !strings.Contains(body, `hx-post="`+at+`"`) {
+		t.Fatalf("read state\n%s", body)
+	}
+	stored := func() service.DomainExtras {
+		ds, err := s.Orch.Domains(ctx, s.Tile.ID)
+		if err != nil || len(ds) != 1 {
+			t.Fatalf("domains = %v %v", ds, err)
+		}
+		var x service.DomainExtras
+		if err := json.Unmarshal([]byte(ds[0].ProxyJSON), &x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	// staging an address changes nothing stored and keeps the editor open
+	rec := s.Do(t, "POST", at, url.Values{"op": {"add"}, "visitors_mode": {"only"}, "new_address": {"198.51.100.0/24"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="address" value="198.51.100.0/24"`) || !strings.Contains(rec.Body.String(), "<details class=\"group/acc\" open") {
+		t.Fatalf("stage = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Allow != nil {
+		t.Fatalf("staging wrote %v", x.Allow)
+	}
+	// save
+	rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}})
+	if rec.Code != 200 {
+		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Through != "proxy" || len(x.Allow) != 2 {
+		t.Fatalf("stored = %+v", x)
+	}
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "Trusted proxies, 2 addresses") {
+		t.Errorf("read after save\n%s", body)
+	}
+	// a ref that names nothing shows on the row: the site answers nobody
+	if rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"${{ org.params.net.nope }}"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nobody can reach it:") {
+		t.Fatalf("unresolved ref = %d\n%s", rec.Code, rec.Body)
+	}
+	if rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}}); rec.Code != 200 {
+		t.Fatalf("save = %d\n%s", rec.Code, rec.Body)
+	}
+	// an empty list is refused, in the editor, and stores nothing
+	rec = s.Do(t, "POST", at, url.Values{"through": {"proxy"}, "visitors_mode": {"only"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add an address, or pick Anyone.") || stored().Allow == nil {
+		t.Fatalf("empty list = %d\n%s", rec.Code, rec.Body)
+	}
+	// anyone clears the list
+	if rec = s.Do(t, "POST", at, url.Values{"through": {""}, "visitors_mode": {"anyone"}, "address": {"1.2.3.4"}}); rec.Code != 200 {
+		t.Fatalf("anyone = %d\n%s", rec.Code, rec.Body)
+	}
+	if x := stored(); x.Through != "" || x.Allow != nil {
+		t.Fatalf("stored = %+v", x)
+	}
+	// the owner is no server admin: Direct is out under a proxy default
+	if err := s.Orch.SetSettings(ctx, map[string]string{"sites_through": "proxy", "trusted_proxies": "10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
+		t.Errorf("no direct hint\n%s", body)
+	}
+	rec = s.Do(t, "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Only a server admin can set a site to direct") || stored().Through != "" {
+		t.Fatalf("direct by a non-admin = %d\n%s", rec.Code, rec.Body)
+	}
+	// a server admin may
+	adm := s.User(t, "root@acme.test", true)
+	if rec = s.As(t, s.Session(t, adm), "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}}); rec.Code != 200 || stored().Through != "direct" {
+		t.Fatalf("direct by an admin = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Allowed sources": the editor shows only where a tile has server ports,
+// saves the stored list with no job, refuses an empty list or an IPv6 entry,
+// and never clears a list by way of the host row's own form.
+func TestPortAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	at := drawer + "/ports/access?open=host"
+	stored := func() string {
+		ts, err := s.Orch.Tiles(ctx, s.Tile.Env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range ts {
+			if tl.ID == s.Tile.ID {
+				return tl.PublishedAllow
+			}
+		}
+		t.Fatal("tile gone")
+		return ""
+	}
+	// no server ports: nothing to limit, no editor
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); strings.Contains(body, "Allowed sources") {
+		t.Fatalf("editor without ports\n%s", body)
+	}
+	if _, _, err := s.Orch.UpdateTile(ctx, s.Tile.ID, func(x *service.Tile) error { x.PublishedPorts = "5432:5432"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Allowed sources") || !strings.Contains(body, `hx-post="`+at+`"`) || !strings.Contains(body, ">Anyone<") {
+		t.Fatalf("read state\n%s", body)
+	}
+	// the host row's form never posts the list
+	if strings.Contains(body, `name="fields" value="host_network lan`) && strings.Contains(body, "published_allow published_ports") {
+		t.Errorf("host form carries published_allow")
+	}
+	// staging stores nothing
+	rec := s.Do(t, "POST", at, url.Values{"op": {"add"}, "visitors_mode": {"only"}, "new_address": {"198.51.100.0/24"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="address" value="198.51.100.0/24"`) || stored() != "" {
+		t.Fatalf("stage = %d stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	// save
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"198.51.100.0/24", "${{ org.params.net.office }}"}})
+	if rec.Code != 200 || stored() != "198.51.100.0/24\n${{ org.params.net.office }}" || strings.Contains(rec.Body.String(), "redeploy") {
+		t.Fatalf("save = %d stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "2 addresses") || !strings.Contains(body, "2 allowed sources") {
+		t.Errorf("read after save\n%s", body)
+	}
+	// an empty list and an IPv6 entry are refused, in the editor
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Add an address or pick Anyone.") || stored() == "" {
+		t.Fatalf("empty = %d\n%s", rec.Code, rec.Body)
+	}
+	rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"2001:db8::1"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "IPv6") || !strings.Contains(rec.Body.String(), "2001:db8::1") || stored() != "198.51.100.0/24\n${{ org.params.net.office }}" {
+		t.Fatalf("ipv6 = %d\n%s", rec.Code, rec.Body)
+	}
+	// anyone is the word
+	if rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"anyone"}}); rec.Code != 200 || stored() != "anyone" {
+		t.Fatalf("anyone = %d stored %q", rec.Code, stored())
+	}
+	// a list that names nothing closes the ports, and the row says so
+	if rec = s.Do(t, "POST", at, url.Values{"visitors_mode": {"only"}, "address": {"${{ org.params.net.nope }}"}}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nobody can reach the ports:") {
+		t.Fatalf("closed = %d\n%s", rec.Code, rec.Body)
+	}
+}
+
+// "Internet access": read as text naming where an inherited value comes
+// from, saved by the settings route, and Open is out for a non-admin under a
+// server none (disabled, and refused if posted anyway).
+func TestInternetAccess(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	at := drawer + "/settings?open=host"
+	stored := func() string {
+		ts, err := s.Orch.Tiles(ctx, s.Tile.Env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range ts {
+			if tl.ID == s.Tile.ID {
+				return tl.Internet
+			}
+		}
+		t.Fatal("tile gone")
+		return ""
+	}
+	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Internet access") || !strings.Contains(body, "Inherit (Open)") {
+		t.Fatalf("read state\n%s", body)
+	}
+	if err := s.Orch.SetSettingDefaults(ctx, map[string]string{"internet": "none"}); err != nil {
+		t.Fatal(err)
+	}
+	body = s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+	if !strings.Contains(body, "Inherit (None)") || !strings.Contains(body, "from server") || !strings.Contains(body, "A server admin sets Open.") || !strings.Contains(body, "no internet") {
+		t.Errorf("inherited none\n%s", body)
+	}
+	if rec := s.Do(t, "POST", at, url.Values{"fields": {"internet"}, "internet": {"open"}}); rec.Code != 422 || stored() != "" {
+		t.Fatalf("open by a non-admin = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	if rec := s.Do(t, "POST", at, url.Values{"fields": {"internet"}, "internet": {"none"}}); rec.Code != 200 || stored() != "none" {
+		t.Fatalf("none = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+	adm := s.User(t, "root@acme.test", true)
+	if rec := s.As(t, s.Session(t, adm), "POST", at, url.Values{"fields": {"internet"}, "internet": {"open"}}); rec.Code != 200 || stored() != "open" {
+		t.Fatalf("open by an admin = %d, stored %q\n%s", rec.Code, stored(), rec.Body)
+	}
+}
+
+// The Variables rows edit a value in place and add one; a credential-like
+// name is plain; Raw shows the text; refs lists names for the popup.
+func TestEnvRows(t *testing.T) {
+	s := webtest.New(t)
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"GREETING=hi\nAPI_TOKEN=abc123"}})
+	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"var.GREETING": {"hello"}, "var.API_TOKEN": {"abc123"}, "new_name": {"URL"}, "new_value": {"${{ tile.api.url }}"}})
+	b := rec.Body.String()
+	for _, w := range []string{`value="hello"`, `name="var.API_TOKEN" value="abc123"`, "Not secret.", `aria-label="Delete URL"`, "reference"} {
+		if rec.Code != 200 || !strings.Contains(b, w) {
+			t.Fatalf("rows save lacks %q (%d)\n%s", w, rec.Code, b)
+		}
+	}
+	if strings.Contains(b, `name="env"`) {
+		t.Error("the rows form drew the raw text too")
+	}
+	rec = s.Do(t, "GET", drawer+"?tab=settings&open=variables&raw=1", nil)
+	if b = rec.Body.String(); !strings.Contains(b, `name="env"`) || !strings.Contains(b, "GREETING=hello") {
+		t.Errorf("raw = %d\n%s", rec.Code, b)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"new_name": {"9bad"}, "new_value": {"x"}})
+	if rec.Code != 422 {
+		t.Errorf("bad name = %d", rec.Code)
+	}
+	rec = s.Do(t, "GET", drawer+"/refs", nil)
+	if b = rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `data-ref="stackr.PROXY_IP"`) || !strings.Contains(b, `data-ref="self.url"`) {
+		t.Errorf("refs = %d\n%s", rec.Code, b)
+	}
+}
+
+// A stale drawer writes back only the rows it changed, a new name that
+// exists is refused, and × keeps the other typed edits.
+func TestEnvRowsStaleDupAndDrop(t *testing.T) {
+	s := webtest.New(t)
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"A=1\nB=2\nC=3"}})
+	// the drawer drew A=1 B=2; another save has since made A=9
+	s.Do(t, "POST", drawer+"/env", url.Values{"env": {"A=9\nB=2\nC=3"}})
+	rec := s.Do(t, "POST", drawer+"/env?open=variables", url.Values{
+		"var.A": {"1"}, "orig.A": {"1"}, "var.B": {"20"}, "orig.B": {"2"}})
+	if b := rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `name="var.A" value="9"`) || !strings.Contains(b, `name="var.B" value="20"`) {
+		t.Fatalf("stale save = %d\n%s", rec.Code, b)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"new_name": {"A"}, "new_value": {"x"}})
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "already exists") {
+		t.Fatalf("duplicate new_name = %d", rec.Code)
+	}
+	rec = s.Do(t, "POST", drawer+"/env?open=variables", url.Values{"drop": {"C"}, "var.B": {"21"}, "orig.B": {"20"}})
+	if b := rec.Body.String(); rec.Code != 200 || !strings.Contains(b, `name="var.B" value="21"`) || strings.Contains(b, `name="var.C"`) {
+		t.Fatalf("drop = %d\n%s", rec.Code, b)
+	}
+}
+
+// The tile drawer has an Internet access section.
+func TestInternetAccessSection(t *testing.T) {
+	s := webtest.New(t)
+	marker := "Inherit (Open)"
+	if b := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(b, marker) {
+		t.Fatalf("no internet section\n%s", b)
 	}
 }

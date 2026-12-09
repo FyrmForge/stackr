@@ -9,12 +9,12 @@ import (
 	"net/http"
 
 	hamrauth "github.com/FyrmForge/hamr/pkg/auth"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // SetSession writes the session cookie using the session manager's config.
 // Called after Login and Register hand off to the user's session.
-func SetSession(c echo.Context, sm *hamrauth.SessionManager, session *hamrauth.Session) {
+func SetSession(c *echo.Context, sm *hamrauth.SessionManager, session *hamrauth.Session) {
 	c.SetCookie(&http.Cookie{
 		Name:     sm.CookieName(),
 		Value:    session.Token,
@@ -27,7 +27,7 @@ func SetSession(c echo.Context, sm *hamrauth.SessionManager, session *hamrauth.S
 }
 
 // ClearSession deletes the session cookie. Called by Logout.
-func ClearSession(c echo.Context, sm *hamrauth.SessionManager) {
+func ClearSession(c *echo.Context, sm *hamrauth.SessionManager) {
 	c.SetCookie(&http.Cookie{
 		Name:     sm.CookieName(),
 		Value:    "",

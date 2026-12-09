@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
@@ -50,7 +49,7 @@ func TestRebuildVIPsKeepsOtherTiles(t *testing.T) {
 	)
 	must(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
-	st := storetest.Open(t, filepath.Join(dir, "stackr.db"))
+	st := storetest.Open(t, dbAt(dir))
 	org, stack, env := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	now := time.Now()
 	must(t, st.Orgs.Create(ctx, store.Org{ID: org, Name: "acme", Slug: "acme", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
@@ -153,7 +152,7 @@ func newBootRig(t *testing.T) bootRig {
 	)
 	must(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
-	st := storetest.Open(t, filepath.Join(dir, "stackr.db"))
+	st := storetest.Open(t, dbAt(dir))
 	org, stack, env := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	now := time.Now()
 	must(t, st.Orgs.Create(ctx, store.Org{ID: org, Name: "acme", Slug: "acme", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
@@ -303,7 +302,7 @@ func lanRig(t *testing.T) bootRig {
 		r.tiles[slug] = tl
 	}
 	now := time.Now()
-	must(t, r.st.Users.Create(context.Background(), store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	must(t, r.st.Users.Create(context.Background(), store.User{ID: "adm", Email: "adm@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
 	return r
 }
 
@@ -379,14 +378,13 @@ func TestResolversReadsBothResolvConfs(t *testing.T) {
 // Caddy, front proxy or panel port (a remote box has no 192.168.1.100).
 func TestVipBaseWorkerUsesItsOwnFacts(t *testing.T) {
 	ctx := context.Background()
-	r := newBootRig(t)
-	must(t, r.orch.SetSetting(ctx, "trusted_proxies", "192.168.1.100"))
-	w := store.Node{ID: "w-vipbase", Name: "w1", Slug: "w1", Role: node.Worker, Tags: "[]",
-		RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2", Status: node.StatusOnline, CreatedAt: time.Now()}
-	must(t, r.orch.store.Nodes.Create(ctx, w))
-	clusterFactsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
-	t.Cleanup(func() { clusterFactsCache.Delete(w.ID) })
-	b := r.orch.vipBase(ctx, w)
+	n := newTwoNodes(t)
+	must(t, n.orch.SetSetting(ctx, "trusted_proxies", "192.168.1.100"))
+	w, err := n.st.Nodes.Get(ctx, "w1")
+	must(t, err)
+	n.orch.factsCache.Store(w.ID, cachedFacts{f: worker.Facts{Resolvers: []string{"185.12.64.1"}}, at: time.Now()})
+	b, err := n.orch.vipBase(ctx, w, nil)
+	must(t, err)
 	if !slices.Equal(b.Resolvers, []string{"185.12.64.1"}) || len(b.Front) != 0 || b.ProxyIP != "" || b.WGPanelPort != 0 {
 		t.Fatalf("resolvers %v front %v proxy %q panel %d", b.Resolvers, b.Front, b.ProxyIP, b.WGPanelPort)
 	}
@@ -397,7 +395,8 @@ func TestVipBaseExpandsCloudflare(t *testing.T) {
 	t.Parallel()
 	r := newBootRig(t)
 	must(t, r.orch.SetSetting(context.Background(), "trusted_proxies", "192.168.1.100,cloudflare"))
-	got := r.orch.vipBase(context.Background(), ctlNode(t, r.orch)).Front
+	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch), nil)
+	got := b.Front
 	if len(got) != 1+len(domain.CloudflareV4) || got[0] != "192.168.1.100" || !slices.Contains(got, "173.245.48.0/20") {
 		t.Fatalf("front = %v", got)
 	}
@@ -502,8 +501,12 @@ func TestRebuildVIPsSerialisedPerNode(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	ctl := n.orch.vipLock(docker.WithNode(context.Background(), n.ctl.ID)).(*sync.Mutex)
-	if !ctl.TryLock() {
-		t.Fatal("the controller's lock was held by w1's rebuild")
+	deadline := time.Now().Add(5 * time.Second)
+	for !ctl.TryLock() { // the controller's own rebuild may hold it for a moment
+		if time.Now().After(deadline) {
+			t.Fatal("the controller's lock was held by w1's rebuild")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	ctl.Unlock()
 	release()
@@ -525,11 +528,11 @@ func TestEarlyLanRules(t *testing.T) {
 	}
 	must(t, r.orch.rebuildVIPs(ctx))
 	r.fake.Details["rnew"] = docker.Detail{Running: true, Networks: map[string]string{"n": "10.0.0.20"}}
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	if !strings.Contains(lastScript(r), "-s 10.0.0.20/32 -d 192.168.1.50") {
 		t.Fatalf("early replica has no lan rule:\n%s", lastScript(r))
 	}
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
 	if strings.Contains(lastScript(r), "10.0.0.20") {
 		t.Fatalf("early rule outlived the replica:\n%s", lastScript(r))
 	}
@@ -540,7 +543,8 @@ func TestVipBasePanelPort(t *testing.T) {
 	t.Parallel()
 	r := newBootRig(t)
 	r.orch.cfg.PanelPort = 9191
-	if got := r.orch.vipBase(context.Background(), ctlNode(t, r.orch)).PanelPort; got != 9191 {
+	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch), nil)
+	if got := b.PanelPort; got != 9191 {
 		t.Fatalf("panel port %d", got)
 	}
 }
@@ -556,9 +560,9 @@ func TestEarlyLanClearedAfterStop(t *testing.T) {
 	}
 	must(t, r.orch.rebuildVIPs(ctx))
 	r.fake.Details["rnew"] = docker.Detail{Running: true, Networks: map[string]string{"n": "10.0.0.20"}}
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	must(t, r.fake.StopRemove(ctx, "rnew"))
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
 	must(t, r.orch.rebuildVIPs(ctx))
 	if strings.Contains(lastScript(r), "10.0.0.20") {
 		t.Fatalf("early rule outlived the stopped run:\n%s", lastScript(r))
@@ -576,8 +580,8 @@ func TestEarlyLanRevokeAndCrashAtRebuild(t *testing.T) {
 	}
 	r.fake.Details["rnew"] = docker.Detail{Running: true, Networks: map[string]string{"n": "10.0.0.20"}}
 	r.fake.Details["rdead"] = docker.Detail{Running: true, Networks: map[string]string{"n": "10.0.0.21"}}
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
-	r.orch.earlyLan(ctx, r.tiles["a"], "rdead", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rdead", true)
 	must(t, r.orch.rebuildVIPs(ctx))
 	s := lastScript(r)
 	if !strings.Contains(s, "-s 10.0.0.20/32 -d 192.168.1.50") || !strings.Contains(s, "-s 10.0.0.21/32 -d 192.168.1.50") {
@@ -649,12 +653,12 @@ func TestSweepEarlyOffPathInterleaved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := earlyRig(t)
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	h := inspectHook{Docker: r.orch.docker}
 	h.fn = func(id string) {
 		if id == "rnew" {
 			h.fn = nil
-			r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
+			_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
 		}
 	}
 	r.orch.docker = &h
@@ -675,7 +679,7 @@ func TestEarlyLanOnPathRevokedMeanwhile(t *testing.T) {
 	h := inspectHook{Docker: r.orch.docker}
 	h.fn = func(string) { must(t, r.orch.hostgrant.Revoke(ctx, r.stack, "a")) }
 	r.orch.docker = &h
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	if strings.Contains(lastScript(r), "10.0.0.20") || len(r.orch.earlyIPs) != 0 {
 		t.Fatalf("stale early rule added after revoke:\n%s", lastScript(r))
 	}
@@ -687,7 +691,7 @@ func TestEarlyEntryDroppedWhenRouted(t *testing.T) {
 	ctx := context.Background()
 	r := earlyRig(t)
 	r.fake.Details["rnew"] = docker.Detail{Running: true, Networks: map[string]string{"n": "10.0.0.3"}} // a's routed replica
-	r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
+	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	if len(r.orch.earlyIPs) != 1 {
 		t.Fatalf("early entry missing: %v", r.orch.earlyIPs)
 	}
@@ -708,5 +712,515 @@ func TestAfterDeployRebuildsRules(t *testing.T) {
 	r.orch.vipAsync.Wait()
 	if len(*r.scripts) == 0 {
 		t.Fatal("deploy did not request a flow rebuild")
+	}
+}
+
+// portRig is a boot rig whose tile a publishes 5432 with a source list.
+func portRig(t *testing.T, allow string) bootRig {
+	t.Helper()
+	r := newBootRig(t)
+	tl := r.tiles["a"]
+	tl.PublishedPorts, tl.PublishedAllow = "5432:5432", allow
+	must(t, r.st.Tiles.Update(context.Background(), tl))
+	r.tiles["a"] = tl
+	return r
+}
+
+// A tile's port sources reach the node's rules; the ports a running container
+// really binds are limited too; a change rewrites the rules with no redeploy.
+func TestPortSourcesReachRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24\n198.51.100.7")
+	d := r.fake.Details["ra"]
+	d.Ports = []string{"0.0.0.0:6000 -> 5432/tcp"} // the parked port change still runs the old binding
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	for _, want := range []string{
+		"-A STACKR-FWD -m conntrack --ctstate DNAT ! --ctorigdst 10.208.0.0/12 -j STACKR-PUB",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 198.51.100.7/32 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 6000 -j DROP",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("rules lack %q:\n%s", want, s)
+		}
+	}
+	// b has no list: its ports stay open
+	if strings.Count(s, "-A STACKR-PUB ") != 6 {
+		t.Errorf("unexpected PUB rules:\n%s", s)
+	}
+
+	// an edit rewrites the rules and does not redeploy
+	*r.scripts = nil
+	_, j, err := r.orch.UpdateTile(ctx, r.tiles["a"].ID, func(t *Tile) error {
+		t.PublishedAllow = "192.0.2.9"
+		return nil
+	})
+	must(t, err)
+	r.orch.vipAsync.Wait()
+	if j != nil {
+		t.Errorf("a port source change queued a job: %+v", j)
+	}
+	s = lastScript(r)
+	if !strings.Contains(s, "--ctorigdstport 5432 -s 192.0.2.9/32 -j RETURN") || strings.Contains(s, "203.0.113.0/24") {
+		t.Errorf("edit not applied:\n%s", s)
+	}
+}
+
+// A list that does not resolve, or has no IPv4 source, drops every source and
+// opens a problem on the tile; "anyone" renders nothing.
+func TestPortSourcesClosedAndAnyone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, allow string
+		closed      bool
+	}{
+		{"unset ref", "${{ params.net.office }}", true},
+		{"anyone", "anyone", false},
+	} {
+		r := portRig(t, c.allow)
+		must(t, r.orch.rebuildVIPs(ctx))
+		s := lastScript(r)
+		if got := strings.Contains(s, "-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP"); got != c.closed {
+			t.Errorf("%s: closed rule = %v, want %v:\n%s", c.name, got, c.closed, s)
+		}
+		if strings.Contains(s, "5432 -s ") {
+			t.Errorf("%s: a source was let through:\n%s", c.name, s)
+		}
+		if got := r.orch.hasProblem(ctx, allowProblemKey(r.tiles["a"].ID)); got != c.closed {
+			t.Errorf("%s: problem open = %v, want %v", c.name, got, c.closed)
+		}
+	}
+}
+
+// IPv6-only list (a param value can hold one): closed, since nothing IPv4 is left.
+func TestPortSourcesIPv6OnlyParamClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "${{ params.net.office }}")
+	_, err := r.orch.SetParams(ctx, ParamScope{Kind: "env", ID: r.env}, []ParamEntry{{Collection: "net", Name: "office", Kind: "param", Value: "2001:db8::/32"}})
+	must(t, err)
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	if !strings.Contains(s, "--ctorigdstport 5432 -j DROP") || strings.Contains(s, "2001:db8") {
+		t.Errorf("an IPv6-only list did not close the port:\n%s", s)
+	}
+	if !r.orch.hasProblem(ctx, allowProblemKey(r.tiles["a"].ID)) {
+		t.Error("no problem opened")
+	}
+}
+
+// A read that fails while the port rules are gathered keeps the rules in
+// place: a partial set would drop restrictions.
+func TestPortRulesErrorKeepsRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	must(t, r.orch.rebuildVIPs(ctx))
+	*r.scripts = nil
+	r.fake.Err["Inspect"] = errors.New("docker busy")
+	if err := r.orch.rebuildVIPs(ctx); err == nil {
+		t.Fatal("rebuild went through on a failed port read")
+	}
+	if len(*r.scripts) != 0 {
+		t.Fatalf("rules were rewritten:\n%s", lastScript(r))
+	}
+	n := ctlNode(t, r.orch)
+	if _, err := r.orch.portRules(ctx, n, nil); err == nil {
+		t.Fatal("portRules hid the error")
+	}
+	if err := r.orch.filterBuildNode(docker.WithNode(ctx, n.ID)); err == nil {
+		t.Fatal("a start would go on")
+	}
+}
+
+// A stopped container still configured with an older host port is limited
+// too: starting it must not expose that port.
+func TestPortRulesCoverStoppedContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	r.fake.Edit(func() {
+		for i := range r.fake.Containers {
+			if r.fake.Containers[i].ID == "ra" {
+				r.fake.Containers[i].State = "exited"
+			}
+		}
+	})
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports, d.Bound = false, nil, []string{"0.0.0.0:6000 -> 5432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "--ctorigdstport 6000 -j DROP") {
+		t.Fatalf("the stopped container's port is open:\n%s", lastScript(r))
+	}
+}
+
+// A container removed between the list and the inspect (the daemon's own
+// not-found) is skipped, not a failed build.
+func TestPortRulesSkipVanishedContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	r.fake.Err["Inspect(ra)"] = docker.ErrNotFound
+	must(t, r.orch.rebuildVIPs(ctx))
+}
+
+// A panel restart loses the early maps: a running run container of a granted
+// tile that no VIP routes gets its rule back in the first rebuild, an ungranted
+// tile's gets nothing, a routed replica is not left in early, the reconcile
+// right after keeps the entry, and it happens once per process.
+func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	b := r.tiles["b"]
+	run := func(id, ip string, tl store.Tile) {
+		r.fake.Containers = append(r.fake.Containers,
+			docker.Container{ID: id, State: "running", Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "run"}})
+		r.fake.Details[id] = docker.Detail{Name: id, Running: true, Networks: map[string]string{"n": ip}}
+	}
+	run("runa", "10.0.0.9", a)
+	run("runb", "10.0.0.11", b)
+	// the restart: new process, empty maps, a table that was never rebuilt
+	r.orch.earlyAdopted.Clear()
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	fresh := vip.New()
+	fresh.Restore = r.table.Restore
+	fresh.Exec = r.table.Exec
+	r.orch.vip.(*nodeVIPs).Attach(ctlNode(t, r.orch).ID, fresh)
+	*r.scripts = nil
+	// adoption alone applies nothing: a ruleset with no filter table would
+	// flush STACKR-FWD until the rebuild lands
+	r.orch.adoptEarly(ctx, ctlNode(t, r.orch).ID)
+	if len(*r.scripts) != 0 || len(r.orch.earlyIPs) != 2 { // the run container and the unrouted-yet replica
+		t.Fatalf("adoption applied rules before the first rebuild: %v %+v", *r.scripts, r.orch.earlyIPs)
+	}
+	r.orch.earlyAdopted.Clear() // the rebuild below adopts for itself
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if len(*r.scripts) != 1 || !strings.Contains((*r.scripts)[0], "*filter\n:STACKR-FWD") {
+		t.Fatalf("first restore must carry the filter table: %v", *r.scripts)
+	}
+	s := lastScript(r)
+	if !strings.Contains(s, "-s 10.0.0.9/32 -d 192.168.1.50") {
+		t.Fatalf("the granted run container has no lan rule after the restart:\n%s", s)
+	}
+	if strings.Contains(s, "-s 10.0.0.11/32 -d 192.168.1.60") {
+		t.Fatalf("an ungranted tile's container got a lan rule:\n%s", s)
+	}
+	node := ctlNode(t, r.orch).ID
+	if _, ok := r.orch.earlyIPs[earlyKey(node, "runa")]; !ok || len(r.orch.earlyIPs) != 1 {
+		t.Fatalf("early entries (routed replica must not stay): %+v", r.orch.earlyIPs)
+	}
+	// the next tick's reconcile keeps it
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.9/32 -d 192.168.1.50") || len(r.orch.earlyIPs) != 1 {
+		t.Fatalf("the reconcile dropped the entry:\n%s", lastScript(r))
+	}
+	// once per process: a lost entry is not adopted again
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	must(t, r.orch.rebuildVIPs(ctx))
+	if len(r.orch.earlyIPs) != 0 {
+		t.Fatalf("adopted twice: %+v", r.orch.earlyIPs)
+	}
+}
+
+func TestSweepReconcilesUntrackedEarlyEntries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	node := ctlNode(t, r.orch).ID
+	// a by-id entry of a running container
+	r.fake.Details["rid"] = docker.Detail{ID: "rid", Name: "rid-n", Running: true, Networks: map[string]string{"n": "10.0.0.9"}}
+	must(t, r.orch.earlyLan(ctx, a, "rid", true))
+	// an orphan: a table entry with no map entry
+	must(t, r.table.Allow(ctx, "10.0.0.77", []string{"lan:192.168.1.50:445"}))
+	if !strings.Contains(lastScript(r), "-s 10.0.0.77/32 -d 192.168.1.50") {
+		t.Fatalf("setup: no orphan rule:\n%s", lastScript(r))
+	}
+	r.orch.sweepEarly(ctx, node)
+	s := lastScript(r)
+	if strings.Contains(s, "10.0.0.77/32") {
+		t.Fatalf("orphan kept:\n%s", s)
+	}
+	if !strings.Contains(r.table.Full(), "-s 10.0.0.9/32 -d 192.168.1.50") {
+		t.Errorf("tracked entry lost its rule:\n%s", r.table.Full())
+	}
+}
+func TestEarlyOffAfterRemovalReleasesByID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	r.fake.Details["c1"] = docker.Detail{ID: "c1", Name: "api-1", Running: true, Networks: map[string]string{"n": "10.0.0.20"}}
+	must(t, r.orch.earlyLan(ctx, a, "c1", true))
+	if s := lastScript(r); !strings.Contains(s, "-s 10.0.0.20/32 -d 192.168.1.50") || len(r.orch.earlyIPs) != 1 {
+		t.Fatalf("entries %+v:\n%s", r.orch.earlyIPs, s)
+	}
+	must(t, r.fake.StopRemove(ctx, "c1"))
+	delete(r.fake.Details, "c1")
+	r.fake.Err["Inspect(c1)"] = docker.ErrNotFound
+	must(t, r.orch.earlyLan(ctx, a, "c1", false))
+	if s := lastScript(r); len(r.orch.earlyIPs) != 0 || strings.Contains(s, "10.0.0.20/32") {
+		t.Fatalf("off left entries %+v:\n%s", r.orch.earlyIPs, s)
+	}
+}
+
+// A first rebuild on a fresh table that could not read a tile applies nothing:
+// a Merge would overwrite the DROPs the boot unit restored. The adopted
+// entries stay declared for the retry, which applies everything.
+func TestFirstRebuildWithFailedTileAppliesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	r.fake.Containers = append(r.fake.Containers,
+		docker.Container{ID: "runa", State: "running", Labels: map[string]string{tile.LabelTile: a.ID, tile.LabelRole: "run"}})
+	r.fake.Details["runa"] = docker.Detail{Name: "runa", Running: true, Networks: map[string]string{"n": "10.0.0.9"}}
+	r.orch.earlyAdopted.Clear()
+	r.orch.earlyIPs = map[string]earlyEnt{}
+	fresh := vip.New()
+	fresh.Restore = r.table.Restore
+	fresh.Exec = r.table.Exec
+	r.orch.vip.(*nodeVIPs).Attach(ctlNode(t, r.orch).ID, fresh)
+	*r.scripts = nil
+	good := r.fake.Details["pa"]
+	r.fake.Details["pa"] = docker.Detail{Running: true, Networks: map[string]string{}}
+	if err := r.orch.rebuildVIPs(ctx); err == nil {
+		t.Fatal("a rebuild with an unreadable tile reported success")
+	}
+	if len(*r.scripts) != 0 || fresh.Built() {
+		t.Fatalf("a fresh table applied rules: %v built=%v", *r.scripts, fresh.Built())
+	}
+	r.fake.Details["pa"] = good
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !fresh.Built() || !strings.Contains(lastScript(r), "-s 10.0.0.9/32 -d 192.168.1.50") {
+		t.Fatalf("the retry lost the adopted entry:\n%v", *r.scripts)
+	}
+}
+
+// A failing subnet read keeps the rules: a subnet missing from Own would
+// never reach the none DROPs.
+func TestOwnNetsReadErrorKeepsRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBootRig(t)
+	r.fake.Err["UsedSubnets"] = errors.New("docker busy")
+	if err := r.orch.rebuildVIPs(ctx); err == nil {
+		t.Fatal("rebuild went through on a failed subnet read")
+	}
+	if len(*r.scripts) != 0 {
+		t.Fatalf("rules were applied:\n%s", lastScript(r))
+	}
+}
+
+// failingSetting answers a read error for one key.
+type failingSetting struct {
+	store.SettingStore
+	key string
+}
+
+func (f failingSetting) Get(ctx context.Context, key string) (string, bool, error) {
+	if key == f.key {
+		return "", false, errors.New("db busy")
+	}
+	return f.SettingStore.Get(ctx, key)
+}
+
+// An unreadable sites_through must not read as "direct": no proxy config is
+// built, a loosening save is refused.
+func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBootRig(t)
+	r.orch.settings = settings.New(failingSetting{r.st.Settings, "sites_through"}, nil)
+	if _, err := r.orch.proxyConfigs(ctx); err == nil {
+		t.Error("proxyConfigs built a config without the proxy guards")
+	}
+	loose := DomainExtras{Through: domain.ThroughDirect}
+	if err := r.orch.checkLoosen(ctx, loose, DomainExtras{}); err == nil {
+		t.Error("checkLoosen let a site go direct on an unreadable policy")
+	}
+}
+
+// A non-admin cannot set open under a server none, whatever the org says.
+func TestCheckLoosenInternetServerNoneOrgOpen(t *testing.T) {
+	t.Parallel()
+	r := newBootRig(t)
+	none, open := "none", "open"
+	lv := []settings.Settings{{Internet: &none}, {Internet: &open}}
+	if err := r.orch.checkLoosenInternet(WithActor(context.Background(), "", ""), lv); err == nil {
+		t.Fatal("an org open hid the server's none")
+	}
+}
+
+// A tile with nothing to declare never touches Docker in early(on): its
+// container may live on another node (a failover's pooler), where the env
+// node's Inspect says "no such container". A lan-only tile that cannot be
+// declared is not stopped either: the minute rebuild brings the rule.
+func TestEarlyOnNeedsNothingOrOnlyLanIsNotFatal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := lanRig(t)
+	a := r.tiles["a"]
+	r.fake.Err["Inspect(c1)"] = docker.ErrNotFound
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err != nil { // lan line asked, not granted
+		t.Fatalf("open tile: %v", err)
+	}
+	for _, c := range r.fake.Calls() {
+		if c.String() == "Inspect(c1)" {
+			t.Fatalf("an open tile inspected its container: %v", r.fake.Calls())
+		}
+	}
+	_, err := r.orch.hostgrant.Approve(ctx, a.StackID, "adm", hostgrant.Set{Lines: []string{"a lan:192.168.1.50:445"}})
+	must(t, err)
+	if err := r.orch.earlyLan(ctx, a, "c1", true); err != nil {
+		t.Fatalf("lan-only tile on another node: %v", err)
+	}
+}
+
+// Removing the last published port rewrites STACKR-PUB empty: the chain is
+// still named in the restore, or its old rules would stay on the node.
+func TestRemovingLastPortFlushesPortRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "-A STACKR-PUB ") {
+		t.Fatalf("no port rules to remove:\n%s", lastScript(r))
+	}
+	a := r.tiles["a"]
+	a.PublishedPorts, a.PublishedAllow = "", ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	if !strings.Contains(s, ":STACKR-PUB - [0:0]") || strings.Contains(s, "-A STACKR-PUB ") {
+		t.Fatalf("the chain is not flushed:\n%s", s)
+	}
+}
+
+// A port a container binds that the row does not list follows the row's list
+// like a listed one while the row still has ports; with no port left in the
+// row it is closed until the container is gone. Another container's port is
+// untouched, and a row with no ports and no published container costs no
+// Inspect.
+func TestRemovedPortClosedWhileContainerBindsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports = true, []string{"0.0.0.0:5432 -> 5432/tcp", "0.0.0.0:6432 -> 6432/tcp"}
+	r.fake.Details["ra"] = d
+	r.fake.Containers = append(r.fake.Containers, docker.Container{ID: "other", State: "running"})
+	r.fake.Details["other"] = docker.Detail{Name: "other", Running: true, Ports: []string{"0.0.0.0:80 -> 80/tcp"}}
+	must(t, r.orch.rebuildVIPs(ctx))
+	s := lastScript(r)
+	for _, want := range []string{
+		"--ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"--ctorigdstport 6432 -s 203.0.113.0/24 -j RETURN",
+		"--ctorigdstport 6432 -j DROP",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("rules lack %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "ctorigdstport 80 ") {
+		t.Errorf("a non-stackr port was touched:\n%s", s)
+	}
+
+	// the row lists no port at all: the container's ports are closed
+	a := r.tiles["a"]
+	a.PublishedPorts, a.PublishedAllow = "", ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	must(t, r.orch.rebuildVIPs(ctx))
+	s = lastScript(r)
+	for _, p := range []string{"5432", "6432"} {
+		if !strings.Contains(s, "--ctorigdstport "+p+" -j DROP") || strings.Contains(s, p+" -s ") {
+			t.Fatalf("%s not closed:\n%s", p, s)
+		}
+	}
+
+	// the container is removed: no rule at all
+	kept := r.fake.Containers[:0]
+	for _, c := range r.fake.Containers {
+		if c.ID != "ra" {
+			kept = append(kept, c)
+		}
+	}
+	r.fake.Containers = kept
+	delete(r.fake.Details, "ra")
+	must(t, r.orch.rebuildVIPs(ctx))
+	if s := lastScript(r); strings.Contains(s, "ctorigdstport 5432") || strings.Contains(s, "-A STACKR-PUB ") {
+		t.Fatalf("rule outlived the container:\n%s", s)
+	}
+}
+
+// A port change parked for approval: the row says 7000, the old container
+// still serves 6000, the tile has no list: 6000 stays reachable.
+func TestParkedPortChangeKeepsOldPortOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "")
+	a := r.tiles["a"]
+	a.PublishedPorts = "7000:5432"
+	must(t, r.st.Tiles.Update(ctx, a))
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports = true, []string{"0.0.0.0:6000 -> 5432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if s := lastScript(r); strings.Contains(s, "ctorigdstport 6000") || strings.Contains(s, "ctorigdstport 7000") {
+		t.Fatalf("a port was restricted:\n%s", s)
+	}
+}
+
+// A stopped container still binding a port of a row that lists others keeps
+// the row's policy; with the row emptied, a stopped one is not read (the node
+// list shows no binding for it) and its rule is gone.
+func TestStoppedStrayPortFollowsRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "203.0.113.0/24")
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports, d.Bound = false, nil, []string{"0.0.0.0:6432 -> 6432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if !strings.Contains(lastScript(r), "--ctorigdstport 6432 -s 203.0.113.0/24 -j RETURN") {
+		t.Fatalf("stray stopped port lost the row's list:\n%s", lastScript(r))
+	}
+}
+
+// A budget that ran out while the flows were read leaves the last table in
+// place: the node's Rebuild is not called.
+func TestRebuildNodeVIPsWithASpentBudgetKeepsTheLastTable(t *testing.T) {
+	t.Parallel()
+	r := newBootRig(t)
+	must(t, r.orch.rebuildVIPs(context.Background()))
+	if len(*r.scripts) == 0 {
+		t.Fatal("setup: the first rebuild applied nothing")
+	}
+	*r.scripts = nil
+	r.orch.vipBudget = 50 * time.Millisecond
+	r.orch.inUseErr = func() error { time.Sleep(150 * time.Millisecond); return nil } // the budget ends while the base is read
+	if err := r.orch.rebuildNodeVIPs(ctlCtx(t, r.orch), ctlNode(t, r.orch)); err == nil {
+		t.Error("a rebuild with a spent budget answered nil")
+	}
+	if len(*r.scripts) != 0 {
+		t.Errorf("a spent budget still applied a table:\n%v", *r.scripts)
 	}
 }

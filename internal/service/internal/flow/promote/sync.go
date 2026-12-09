@@ -372,7 +372,7 @@ func (f *Flow) syncWork(
 	}
 	dangling(p, rows)
 	envNotes(p, items)
-	if err := f.syncHostAccess(ctx, p, st, wants); err != nil {
+	if err := f.syncHostAccess(ctx, p, w, st, wants); err != nil {
 		return nil, nil, err
 	}
 	s.Creates = w.creates
@@ -382,7 +382,7 @@ func (f *Flow) syncWork(
 
 // syncHostAccess blocks, as a promote does, when the tiles the sync adds or
 // edits ask for host access the stack's grant lacks. Apply parks on it.
-func (f *Flow) syncHostAccess(ctx context.Context, p *Plan, st store.Stack, wants map[string]store.Tile) error {
+func (f *Flow) syncHostAccess(ctx context.Context, p *Plan, w *work, st store.Stack, wants map[string]store.Tile) error {
 	if f.D.HostGrants == nil {
 		return nil
 	}
@@ -395,6 +395,15 @@ func (f *Flow) syncHostAccess(ctx context.Context, p *Plan, st store.Stack, want
 		rows = append(rows, wants[n])
 	}
 	want, _ := f.D.PinnedHostSet(ctx, st, rows...) // a share that does not resolve keeps its bare line; the deploy reports it
+	if w.e.Type != environment.Ephemeral { // a tile asks to be open; a sync never touches domains
+		lv, err := f.D.Levels(ctx, st, st.Settings, w.e.Settings)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			want = want.Union(deploy.WidenSet(r, nil, "", lv...))
+		}
+	}
 	if m := want.Missing(have); len(m) > 0 {
 		p.block("%s", hostgrant.Text(m))
 	}
@@ -475,14 +484,15 @@ func instMoved(a, b store.OperatedInstance) bool {
 func thinConf(t store.Tile, m store.OperatedInstance) TileConf {
 	lim := cmp.Or(m.SyncLimitMS, 10)
 	tc := TileConf{
-		Type:     t.Kind,
-		Engine:   m.Engine,
-		Allow:    m.Allow,
-		EnvPairs: m.EnvPairs,
-		Command:  t.Command,
-		PITRDays: &m.PITRDays,
-		Settings: map[string]string{},
-		Sync:     &m.PreferSync, SyncRequired: &m.SyncRequired, SyncLimitMS: &lim,
+		Type:       t.Kind,
+		Engine:     m.Engine,
+		Allow:      m.Allow,
+		EnvPairs:   m.EnvPairs,
+		Command:    t.Command,
+		Entrypoint: Argv(t.Entrypoint),
+		PITRDays:   &m.PITRDays,
+		Settings:   map[string]string{},
+		Sync:       &m.PreferSync, SyncRequired: &m.SyncRequired, SyncLimitMS: &lim,
 	}
 	maps.Copy(tc.Settings, m.Settings) // never nil: a plan reads nil as "untouched"
 	if m.Engine == "postgres" {

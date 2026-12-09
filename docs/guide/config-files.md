@@ -44,7 +44,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 | Key | Holds |
 |---|---|
 | `settings` | Install knobs by key (below). A key left out is not touched; `null` or `""` resets it. |
-| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`. |
+| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open` or `none`, see Internet access). |
 | `params` | Server params: collection, then name, `{type: param|secret}`. A secret has no value here. |
 | `routes` | External routes: `host`, `mode` (passthrough, http, https), `target`, `insecure`. |
 | `backup_dests` | Global S3 destinations: `name`, `endpoint`, `region`, `bucket`, `access_key`, `secret_key`, `archive_key` (refs), `shared`. |
@@ -57,7 +57,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 Settings keys:
 
 - Cascade and limits: `workers`, `image_check_interval`, `orphan_retention_days`.
-- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `trusted_proxies`, `proxy_custom`.
+- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `trusted_proxies`, `sites_through` (`direct` or `proxy`), `proxy_custom`.
 - Updates: `update_check` (`off`, `1h`, `6h`, `daily` or `weekly`).
 - Cleanup: `cleanup_enabled`, `cleanup_schedule`, `registry_cleanup_schedule`, `registry_keep`, `orphans_enabled`, `orphans_schedule`.
 - Panel backup: `panel_backup_enabled`, `panel_backup_schedule`, `panel_backup_keep`, `panel_backup_dest` (a destination name).
@@ -92,6 +92,8 @@ domains:
 
 An entry claims the host for the org. Its tiles get names under it, like `web.shop.apps.example.com`. It writes no DNS by itself. If the host sits in a managed domain the org may use (Managed DNS in the org settings), stackr writes the records for the tiles on the next proxy push. Otherwise point the name at the server yourself. Like any key that holds a list, a host you drop from the list becomes a removal row.
 
+On a managed domain, `tile_ingress` sets the default ingress for new addresses: `direct`, or a name the domain's connection offers. See [Cloudflare](cloudflare.md#tile-ingress).
+
 ## Start in the panel, move to files later
 
 You do not have to write a file first. Build the org in the panel, then adopt files when you want them.
@@ -105,7 +107,17 @@ A plan never deletes anything on its own. A removal row applies only when you ti
 
 ## stackr-compose.yml
 
-Written by hand or with `stkr stack export [--env ENV]`. An export is a starting point, not something to apply directly: commit it to a repo the org file lists under `stacks:` (or bind the repo with `stkr stack config-repo`), then plan and approve the org file, or push or promote. Top level: `version`, `stack`, `include`, `ladder`, `head`, `params`, `defaults`, `domains`, `volumes`, `base.tiles`, `environments`, `pr_envs`, `shared`, `pin`, `ingress`, `exits`. A tile's keys follow the panel's tile settings (`image` or `build`, `port`, `env`, `volumes`, `domains`, `health`, `limits`, `depends_on`, and so on). A tile's `build` takes `context` (a repo folder) and `dockerfile`. With no `dockerfile:`, stackr uses `Dockerfile` in the context folder, then `Dockerfile` at the repo root; if neither exists the build error names both paths. An explicit `dockerfile:` is always relative to the repo root. `volumes.<name>.backup` is refused: set a volume's backup schedule in the panel. `volumes.<name>.max_size_mb` is the volume's size cap in MB: absent leaves the cap as it is, `0` removes it. See [Size caps](nodes.md#size-caps).
+Written by hand or with `stkr stack export [--env ENV]`. An export is a starting point, not something to apply directly: commit it to a repo the org file lists under `stacks:` (or bind the repo with `stkr stack config-repo`), then plan and approve the org file, or push or promote. Top level: `version`, `stack`, `include`, `ladder`, `head`, `params`, `defaults`, `domains`, `volumes`, `base.tiles`, `environments`, `pr_envs`, `shared`, `pin`, `ingress`, `exits`. A tile's keys follow the panel's tile settings (`image` or `build`, `port`, `env`, `volumes`, `domains`, `health`, `limits`, `depends_on`, and so on). A tile's `build` takes `context` (a repo folder) and `dockerfile`. With no `dockerfile:`, stackr uses `Dockerfile` in the context folder, then `Dockerfile` at the repo root; if neither exists the build error names both paths. An explicit `dockerfile:` is always relative to the repo root. `volumes.<name>.backup` sets the volume's backup schedule. Absent leaves the volume's schedules as they are. `none` removes them. A map with `schedule` (a cron expression) and `keep` (how many backups to keep, 0 or absent keeps everything) makes it exactly that one schedule. With the key set, the file owns the volume's schedules, except a point-in-time base schedule, which stays. Backups go to the org's off-box destination when it has one, else to the node. An export writes `backup:` only for a volume with exactly one schedule; with several it leaves the key out and warns. A tile's `entrypoint` overrides the image's entrypoint: a string (split like `command`) or a list (used as is, the compose list form, for example `entrypoint: [/bin/app, --serve]`). It takes no `${{ }}` refs. `volumes.<name>.max_size_mb` is the volume's size cap in MB: absent leaves the cap as it is, `0` removes it. See [Size caps](nodes.md#size-caps).
+
+```yaml
+volumes:
+  data:
+    backup:
+      schedule: "0 3 * * *"
+      keep: 7
+  scratch:
+    backup: none
+```
 
 ### Health checks
 
@@ -219,7 +231,7 @@ base:
 
 ### Slice tile
 
-A database or bucket cut from an operated tile. It runs nothing, so it takes no `image`, `build`, `port`, `env`, `domains`, `volumes`, `command`, `schedule` or `trigger`.
+A database or bucket cut from an operated tile. It runs nothing, so it takes no `image`, `build`, `port`, `env`, `domains`, `volumes`, `entrypoint`, `command`, `schedule` or `trigger`.
 
 | Key | Holds |
 |---|---|
@@ -286,6 +298,65 @@ base:
       env:
         SONARR_URL: ${{ tile.sonarr.url }}
 ```
+
+## Network rules
+
+Three rules limit who reaches a tile and what a tile reaches. Each is a tile or domain key in the stack file, with a panel field and an API field of the same name.
+
+```yaml
+base:
+  tiles:
+    db:
+      image: postgres:17
+      port: 5432
+      published_ports:
+        - 5432:5432
+      published_allow:
+        - 10.0.0.0/8
+        - ${{ params.net.office }}
+    web:
+      image: nginx:1
+      port: 80
+      domains:
+        - host: shop.example.com
+          proxy:
+            through: proxy
+            allow:
+              - 203.0.113.0/24
+```
+
+- `published_allow` lists who may reach the tile's published ports. One entry per line: an IPv4 address, an IPv4 range, `anyone`, or a `${{ }}` param ref. IPv6 is not accepted. An empty list is refused, so write `anyone` to open the ports. A change rewrites the firewall rules and does not redeploy the tile. A list that is not set keeps today's behaviour.
+- `proxy.through` on a domain is `server` (follow the server setting), `direct` or `proxy`. `proxy` serves the site only to requests that came through the trusted proxies. `proxy.allow` lists the visitors let in, in the same form as `published_allow`. Left out, anyone may visit.
+- `sites_through` in the server settings (`direct` or `proxy`) is the default for every domain set to `server`. `proxy` needs `trusted_proxies` to be set.
+- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open` or `none`. See Internet access below.
+- A ref that does not resolve closes the rule (fail closed) and the deploy reports it. A param change reaches the rules without restarting the tile.
+
+### Internet access
+
+```yaml
+tiles:
+  worker:
+    internet: none
+    build_internet: none
+```
+
+- `internet: none` blocks the internet, outside DNS lookups and public domains through the proxy.
+- It keeps siblings in the env and their names, linked envs (cross-node links too) and approved `lan` grants.
+- A closed tile gets an address from a closed range. A network holds about 60 closed containers, replicas count.
+- There is no allow list yet, so a closed tile cannot reach a chosen outside host.
+- The first use in an env made before this release needs `stkr env network-upgrade`. All its tiles restart once. It is refused while a Postgres standby sits on another node.
+- Changing the setting redeploys the tiles it moves.
+- Builds keep internet unless the tile sets `build_internet: none`.
+- `build_internet: none` stops downloads in `RUN` steps. `ADD <url>` is still fetched by the builder, and the buildx builder container is stackr's own and stays open.
+- A tile on `network: host` cannot use `none`.
+
+### Approval
+
+A rule that is looser than the server or org rule needs a server admin: `proxy.through: direct` under `sites_through: proxy`. The stack file is the way to ask. Plan and apply it as usual and the deploy parks on the missing line until an admin approves it in the panel, or the admin applies the server file, which grants the domains already set to direct. The panel and the API refuse these settings from anyone who is not a server admin. An admin saving them is approved in the same save.
+
+### Release note
+
+With `sites_through: proxy` the visitor address in the access logs is now read strictly from the trusted proxies, so it can differ from before. Workers now receive `trusted_proxies` as well.
 
 ## What a file cannot say
 

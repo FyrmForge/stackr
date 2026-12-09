@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -41,7 +41,7 @@ var (
 	installCache = map[string]installAnswer{}
 )
 
-func (p Panel) installKey(c echo.Context, id string) string {
+func (p Panel) installKey(c *echo.Context, id string) string {
 	org := ""
 	if o := p.Org(c); o != nil {
 		org = *o
@@ -64,7 +64,7 @@ func (p Panel) mountGit(g *echo.Group, prefix string, gate, repos echo.Middlewar
 
 // shares is the server's git connections by id, with who they are shared
 // with; none at an org level.
-func (p Panel) shares(c echo.Context) (map[string]service.ServerConnector, error) {
+func (p Panel) shares(c *echo.Context) (map[string]service.ServerConnector, error) {
 	if p.Org(c) != nil {
 		return nil, nil
 	}
@@ -85,7 +85,7 @@ func sharedWith(k service.ServerConnector) string {
 // its provider delivers events and its install page; a connected one gets
 // its install status as the row loads. At a level with a Drawer the row
 // opens that instead of the dialog.
-func (p Panel) gitRow(c echo.Context, k service.Connector, shares map[string]service.ServerConnector, r *connectors.Row) error {
+func (p Panel) gitRow(c *echo.Context, k service.Connector, shares map[string]service.ServerConnector, r *connectors.Row) error {
 	if p.Drawer != nil {
 		r.Settings, r.Drawer, r.Push = "", p.Drawer(c, k), "?drawer=connector:"+k.ID
 	}
@@ -110,7 +110,7 @@ func (p Panel) gitRow(c echo.Context, k service.Connector, shares map[string]ser
 }
 
 // gitView is k's Git tab.
-func (p Panel) gitView(c echo.Context, k service.Connector) (connectors.GitView, error) {
+func (p Panel) gitView(c *echo.Context, k service.Connector) (connectors.GitView, error) {
 	ctx, org := c.Request().Context(), p.Org(c)
 	v := connectors.GitView{ID: k.ID, Label: p.label(k), HookURL: p.Orch.ConnectorHookURL(ctx, k.ID)}
 	var err error
@@ -144,11 +144,11 @@ func (p Panel) gitView(c echo.Context, k service.Connector) (connectors.GitView,
 
 // POST <base>/:connector/share (scope=all|only, org...): who may use a
 // server git connection; the tab again with the answer.
-func (p Panel) share(c echo.Context) error {
+func (p Panel) share(c *echo.Context) error {
 	if p.Org(c) != nil { // only the server admin shares a server connector
-		return echo.NewHTTPError(http.StatusNotFound)
+		return echo.NewHTTPError(http.StatusNotFound, "")
 	}
-	form, err := c.FormParams()
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -182,7 +182,7 @@ func (p Panel) share(c echo.Context) error {
 
 // repos asks the provider what connection id may read: none for one
 // installed nowhere; a provider that does not answer is the list's text.
-func (p Panel) reposOf(c echo.Context) ([]service.Repo, error) {
+func (p Panel) reposOf(c *echo.Context) ([]service.Repo, error) {
 	ctx, id := c.Request().Context(), c.Param("connector")
 	if org := p.Org(c); org != nil {
 		return p.Orch.ConnectorRepos(ctx, *org, id)
@@ -191,7 +191,7 @@ func (p Panel) reposOf(c echo.Context) ([]service.Repo, error) {
 }
 
 // POST <base>/:connector/repos: the Git tab's repo list.
-func (p Panel) repos(c echo.Context) error {
+func (p Panel) repos(c *echo.Context) error {
 	rs, err := p.reposOf(c)
 	if errors.Is(err, errs.ErrNotFound) {
 		return middleware.HTTPError(err)
@@ -213,7 +213,7 @@ func (p Panel) repos(c echo.Context) error {
 // POST <base>/:connector/installed: a row's install status, asked of the
 // provider as the row loads. One that does not answer is a chip, not an
 // error page: the rest of the tab still works.
-func (p Panel) installed(c echo.Context) error {
+func (p Panel) installed(c *echo.Context) error {
 	id := c.Param("connector")
 	key := p.installKey(c, id)
 	a, ok := cachedInstall(key)

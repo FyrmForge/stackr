@@ -209,7 +209,7 @@ import (
     "net/http"
 
     "github.com/FyrmForge/hamr/pkg/respond"
-    "github.com/labstack/echo/v4"
+    "github.com/labstack/echo/v5"
 
     "github.com/FyrmForge/stackr/internal/service"
     "github.com/FyrmForge/stackr/internal/web/render"
@@ -225,7 +225,7 @@ func NewHandler(orch *service.Orchestrator) *handler {
 }
 
 // GET /things
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
     things, err := h.orch.ListThings(c.Request().Context())
     if err != nil {
         return err
@@ -235,7 +235,7 @@ func (h *handler) Page(c echo.Context) error {
 }
 
 // POST /things
-func (h *handler) Submit(c echo.Context) error {
+func (h *handler) Submit(c *echo.Context) error {
     var f CreateForm
     if err := c.Bind(&f); err != nil {
         return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
@@ -357,7 +357,7 @@ func NewHandler(orch *service.Orchestrator) *Handler {
 }
 
 // POST /things
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
     var f CreateForm
     if err := c.Bind(&f); err != nil {
         return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
@@ -404,7 +404,7 @@ of the same form agreeing, never a lookup):
 
 ```go
 validate.Field("password_confirm", validate.Required).
-    WithCtx(func(c echo.Context, value string) string {
+    WithCtx(func(c *echo.Context, value string) string {
         if value != c.FormValue("password") {
             return "Passwords do not match"
         }
@@ -426,7 +426,7 @@ No need for manual switch statements. Unknown fields return an empty response.
 The `components.OOBValidator` helper renders OOB error swaps:
 
 ```go
-func OOBValidator(c echo.Context, field, errMsg string) error {
+func OOBValidator(c *echo.Context, field, errMsg string) error {
     status := http.StatusOK
     if errMsg != "" {
         status = http.StatusUnprocessableEntity
@@ -448,7 +448,7 @@ Separate the **page** (wraps layout) from the **form** (what HTMX swaps).
 Pass the form struct and errors map:
 
 ```
-templ createForm(c echo.Context, f CreateForm, errors map[string]string) {
+templ createForm(c *echo.Context, f CreateForm, errors map[string]string) {
     <form
         id="create-form"
         hx-post="/things"
@@ -595,7 +595,7 @@ live in `internal/auth/`.
 
 ```go
 // Login handler — POST /login
-func (h *handler) Submit(c echo.Context) error {
+func (h *handler) Submit(c *echo.Context) error {
     var f LoginForm
     if err := c.Bind(&f); err != nil {
         return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
@@ -656,15 +656,15 @@ and `serverconfig_apply.go`.
   ref; a literal is refused at parse. An export drops a stored literal
   instead of writing it, and the stack export swaps a secret-looking env or
   build arg value for a `params` ref and warns to create the param.
-- Migrations: 005 (server connectors, server plans) and 006 (server params)
-  are applied on dev boxes and frozen; the next one is 007.
+- Migrations: everything through 027 is applied on dev boxes and frozen;
+  the next one is 028.
 - Generated files stay generated: `go run ./cmd/stackrd --dump-openapi >
   docs/openapi.json` after a route change, `go tool templ generate` after a `.templ`.
 
 ## Environment
 
 - `DATA_DIR` — database, job logs and other state (default `./data`)
-- `DATABASE_PATH` — overrides `$DATA_DIR/stackr.db`
+- `DATABASE_PATH` — overrides `$DATA_DIR/db/stackr.db`
 - `STACKR_MASTER_KEY` — 64 hex chars, encrypts secrets at rest. Unset,
   stackrd reads `$DATA_DIR/keys/master.key` (the installer writes it) and
   refuses to start with neither. It never generates one. Dev: `openssl rand

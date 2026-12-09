@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -30,6 +30,7 @@ func (p Panel) MountDNS(g *echo.Group, prefix string, gate echo.MiddlewareFunc) 
 	g.POST(prefix+"/:connector/records", p.openRecords, gate)
 	g.POST(prefix+"/:connector/record-add", p.addRecord, gate)
 	g.POST(prefix+"/:connector/record-rm", p.removeRecord, gate)
+	g.POST(prefix+"/:connector/tile-ingress", p.tileIngress, gate)
 	g.POST(prefix+"/:connector/unmanage", p.unmanage, gate)
 	g.POST(prefix+"/:connector/takeover", p.takeover, gate)
 }
@@ -46,21 +47,21 @@ func managed(n int) string {
 
 // Synced is the last records sync's failure, at an org level only the
 // parts about its own connectors' domains.
-func (p Panel) Synced(c echo.Context) string {
+func (p Panel) Synced(c *echo.Context) string {
 	return p.Orch.DNSSyncErrorFor(c.Request().Context(), p.Org(c))
 }
 
 // POST <dns>/:connector/domains (not_now): the list, asked of the
 // provider; not_now leaves the setup suggestion out. This list and a
 // manage, unmanage or take over that worked (done) offer it.
-func (p Panel) domains(c echo.Context) error {
+func (p Panel) domains(c *echo.Context) error {
 	return p.list(c, "", nil, nil, nil, c.FormValue("not_now") == "")
 }
 
 // under is the scope a form asks for: the name under the domain typed in
 // under (the full name pasted reads the same), unless part is all ("" =
 // the whole domain).
-func under(c echo.Context, domain string) string {
+func under(c *echo.Context, domain string) string {
 	if c.FormValue("part") == "all" {
 		return ""
 	}
@@ -71,7 +72,7 @@ func under(c echo.Context, domain string) string {
 // managing it, listing the records stackr writes, the existing ones it may
 // adopt and the ones it leaves alone outside the scope. With none of them,
 // there is nothing to ask: it manages the domain.
-func (p Panel) preview(c echo.Context) error {
+func (p Panel) preview(c *echo.Context) error {
 	domain := c.FormValue("domain")
 	base := p.DNSBase(c) + "/" + c.Param("connector")
 	v := planView(c, domain, base+"/preview", base+"/manage")
@@ -83,6 +84,9 @@ func (p Panel) preview(c echo.Context) error {
 	if err != nil {
 		return p.answer(c, "", err)
 	}
+	if p.Orch.ProofNeeded(c.Request().Context(), p.Org(c), c.Param("connector"), domain) {
+		v.Busy = "Checking that " + domain + " is yours. This can take a minute."
+	}
 	v.Scope = plan.Scope
 	v.Writes, v.LeftAlone, v.Adopt = planWrites(plan.Writes), planWrites(plan.LeftAlone), planAdopts(plan.Adopt)
 	v.Nothing = len(plan.Writes) == 0 && len(plan.Adopt) == 0 && len(plan.LeftAlone) == 0
@@ -92,7 +96,7 @@ func (p Panel) preview(c echo.Context) error {
 // POST <dns>/:connector/rescope-preview (domain, part, under): the confirm
 // before changing a managed domain's scope, listing the records handed
 // back, the ones stackr writes and the ones it may adopt.
-func (p Panel) rescopePreview(c echo.Context) error {
+func (p Panel) rescopePreview(c *echo.Context) error {
 	domain := c.FormValue("domain")
 	base := p.DNSBase(c) + "/" + c.Param("connector")
 	v := planView(c, domain, base+"/rescope-preview", base+"/rescope")
@@ -112,7 +116,7 @@ func (p Panel) rescopePreview(c echo.Context) error {
 }
 
 // planView is a confirm's scope form for domain as the form asks it.
-func planView(c echo.Context, domain, preview, act string) *ui.PlanView {
+func planView(c *echo.Context, domain, preview, act string) *ui.PlanView {
 	v := &ui.PlanView{Domain: domain, Preview: preview, Manage: act}
 	if u := under(c, domain); u != "" {
 		v.Under = strings.TrimSuffix(u, "."+strings.ToLower(strings.Trim(strings.TrimSpace(domain), ".")))
@@ -154,8 +158,8 @@ func adoptOf(form url.Values) []service.DNSRef {
 // adopt...): manage it, or set who may use it (all: every org, as none
 // ticked is). part and under are what to manage, as preview reads them;
 // adopt is name|type|value of the existing records to take over.
-func (p Panel) manage(c echo.Context) error {
-	form, err := c.FormParams()
+func (p Panel) manage(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -163,15 +167,23 @@ func (p Panel) manage(c echo.Context) error {
 	if form.Get("scope") == "all" {
 		orgs = nil
 	}
-	_, err = p.Orch.ManageDNSDomainAdopting(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
+	ctx := c.Request().Context()
+	if p.Orch.ProofNeeded(ctx, p.Org(c), c.Param("connector"), form.Get("domain")) {
+		// the check takes up to a minute, the request's clock is 30 seconds
+		rest, work, cancel := service.DetachedProof(ctx)
+		defer cancel()
+		c.SetRequest(c.Request().WithContext(rest))
+		ctx = work
+	}
+	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
 	return p.done(c, "Saved.", err)
 }
 
 // POST <dns>/:connector/rescope (domain, part, under, from, adopt...):
 // change what part of a managed domain stackr manages. from is the scope
 // the confirm was planned from.
-func (p Panel) rescope(c echo.Context) error {
-	form, err := c.FormParams()
+func (p Panel) rescope(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -186,23 +198,23 @@ func (p Panel) rescope(c echo.Context) error {
 
 // POST <dns>/:connector/records (domain): openRecords is the list with the domain's
 // custom records open under its row.
-func (p Panel) openRecords(c echo.Context) error { return p.withRecords(c, "", nil) }
+func (p Panel) openRecords(c *echo.Context) error { return p.withRecords(c, "", nil) }
 
 // POST <dns>/:connector/record-add (domain, rec_name, rec_type, rec_value).
-func (p Panel) addRecord(c echo.Context) error {
+func (p Panel) addRecord(c *echo.Context) error {
 	r, err := p.Orch.AddDNSDomainRecord(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), RecordIn(c))
 	return p.withRecords(c, RecordNote(r), err)
 }
 
 // POST <dns>/:connector/record-rm (domain, record).
-func (p Panel) removeRecord(c echo.Context) error {
+func (p Panel) removeRecord(c *echo.Context) error {
 	err := p.Orch.RemoveDNSDomainRecord(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("record"))
 	return p.withRecords(c, "Record removed.", err)
 }
 
 // withRecords is the list with the posted domain's records open, the
 // action's refusal or note in them.
-func (p Panel) withRecords(c echo.Context, note string, actErr error) error {
+func (p Panel) withRecords(c *echo.Context, note string, actErr error) error {
 	id, domain := c.Param("connector"), c.FormValue("domain")
 	rs, err := p.Orch.DNSDomainRecords(c.Request().Context(), p.Org(c), id, domain)
 	if err != nil {
@@ -223,7 +235,7 @@ func (p Panel) withRecords(c echo.Context, note string, actErr error) error {
 }
 
 // RecordIn is the posted add record form.
-func RecordIn(c echo.Context) service.CustomRecordIn {
+func RecordIn(c *echo.Context) service.CustomRecordIn {
 	return service.CustomRecordIn{Name: c.FormValue("rec_name"), Type: c.FormValue("rec_type"), Value: c.FormValue("rec_value")}
 }
 
@@ -252,12 +264,55 @@ func Records(rs service.CustomRecords, key, add, remove, target string) ui.Recor
 	return v
 }
 
-func (p Panel) unmanage(c echo.Context) error {
-	err := p.Orch.UnmanageDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"))
-	return p.done(c, "No longer managed.", err)
+// POST <dns>/:connector/tile-ingress (domain, ingress): the domain's default
+// tile ingress ("direct" = none).
+func (p Panel) tileIngress(c *echo.Context) error {
+	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"))
+	return p.answer(c, "Saved.", err)
 }
 
-func (p Panel) takeover(c echo.Context) error {
+// ingressOf is d's tile ingress as the list draws it; nil when its
+// connection offers none. A refused save leaves the editor open on what was
+// picked.
+func ingressOf(c *echo.Context, d service.DNSDomain, action string, refused bool) *ui.IngressView {
+	if len(d.Ingresses) == 0 {
+		return nil
+	}
+	v := &ui.IngressView{Action: action, Label: "Direct", Picked: d.TileIngress}
+	if refused && c.FormValue("domain") == d.Name {
+		v.Open = true
+		if in := c.FormValue("ingress"); in != "direct" {
+			v.Picked = in
+		}
+	}
+	for _, i := range d.Ingresses {
+		v.Choices = append(v.Choices, ui.IngressChoice{Name: i.Name, Label: i.Label, Hint: i.Hint})
+		if i.Name == d.TileIngress {
+			v.Label = i.Label
+		}
+	}
+	return v
+}
+
+// factsOf is d's facts; a link out only when it is https.
+func factsOf(d service.DNSDomain) []ui.FactRow {
+	var out []ui.FactRow
+	for _, f := range d.Facts {
+		r := ui.FactRow{Label: f.Label, Value: f.Value, Warning: f.Warning}
+		if u, err := url.Parse(f.LinkURL); err == nil && u.Scheme == "https" && u.Host != "" {
+			r.Link, r.LinkLabel = f.LinkURL, f.LinkLabel
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (p Panel) unmanage(c *echo.Context) error {
+	note, err := p.Orch.UnmanageDNSDomainNoted(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"))
+	return p.done(c, strings.TrimSpace("No longer managed. "+note), err)
+}
+
+func (p Panel) takeover(c *echo.Context) error {
 	err := p.Orch.TakeOverDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("confirm"))
 	return p.done(c, "Switched to %s DNS.", err)
 }
@@ -265,19 +320,19 @@ func (p Panel) takeover(c echo.Context) error {
 // answer is the list again, the action's refusal or note on top (%s in a
 // note is the provider). A provider that does not answer is the list's
 // text, not an error page.
-func (p Panel) answer(c echo.Context, note string, actErr error) error {
+func (p Panel) answer(c *echo.Context, note string, actErr error) error {
 	return p.list(c, note, actErr, nil, nil, false)
 }
 
 // done is answer after a manage, unmanage or take over: once it worked,
 // the next setup suggestion comes with it.
-func (p Panel) done(c echo.Context, note string, actErr error) error {
+func (p Panel) done(c *echo.Context, note string, actErr error) error {
 	return p.list(c, note, actErr, nil, nil, actErr == nil)
 }
 
 // list is answer with a manage confirm on top when plan is set, and the
 // setup suggestion when suggest.
-func (p Panel) list(c echo.Context, note string, actErr error, plan *ui.PlanView, recs *ui.RecordsView, suggest bool) error {
+func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanView, recs *ui.RecordsView, suggest bool) error {
 	ctx, id := c.Request().Context(), c.Param("connector")
 	org := p.Org(c)
 	k, err := p.Orch.ConnectorAt(ctx, org, id)
@@ -342,6 +397,11 @@ func (p Panel) list(c echo.Context, note string, actErr error, plan *ui.PlanView
 		}
 		if d.State == service.DNSManaged {
 			r.Rescope, r.Records = base+"/rescope-preview", base+"/records"
+			r.Ingress = ingressOf(c, d, base+"/tile-ingress", actErr != nil && strings.HasSuffix(c.Request().URL.Path, "/tile-ingress"))
+			if r.Ingress != nil {
+				r.Ingress.Cancel = base + "/domains"
+			}
+			r.Facts = factsOf(d)
 			if recs != nil && recs.Key == d.Name {
 				r.Open = recs
 			}

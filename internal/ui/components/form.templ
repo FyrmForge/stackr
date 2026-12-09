@@ -20,6 +20,7 @@ type FieldView struct {
 	Min, Max, Step string // number and date inputs; "" = none
 	Required    bool
 	Disabled    bool
+	Autofocus   bool
 	Why         string
 	Key         string // the config/CLI key when it differs from a label: settings-find matches it
 	Changed     bool   // set here, not inherited: the dot, and data-changed for settings-find
@@ -80,6 +81,7 @@ templ fieldInput(f FieldView) {
 		class={ "input", templ.KV("pr-14", f.Type == "password") }
 		required?={ f.Required }
 		disabled?={ f.Disabled }
+		autofocus?={ f.Autofocus }
 		if f.Min != "" {
 			min={ f.Min }
 		}
@@ -257,4 +259,17 @@ func scopeLabel(scope string) string {
 		return "server"
 	}
 	return scope
+}
+
+// AddFold is a create form behind its "+ Add X" button: closed at rest,
+// open again when the form it holds was refused (the typed values show).
+// The summary hides only when its own details is open, so a fold nested in
+// another fold keeps its button.
+templ AddFold(label string) {
+	<details class="group/add" open?={ RefusedHere(ctx) != nil }>
+		<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none [details[open]>&]:hidden"><span class="text-rw-accentHi">+</span> { label }</summary>
+		<div class="mt-3">
+			{ children... }
+		</div>
+	</details>
 }

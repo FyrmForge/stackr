@@ -11,11 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -36,14 +37,14 @@ import (
 // connector drawer).
 type Panel struct {
 	Orch    *service.Orchestrator
-	Org     func(c echo.Context) *string
-	Base    func(c echo.Context) string
-	DNSBase func(c echo.Context) string
-	Back    func(c echo.Context) string
-	Refresh func(c echo.Context) string
-	Return  func(c echo.Context) string
-	Delete  func(c echo.Context, conn service.Connector) comp.ConfirmView
-	Drawer  func(c echo.Context, conn service.Connector) string
+	Org     func(c *echo.Context) *string
+	Base    func(c *echo.Context) string
+	DNSBase func(c *echo.Context) string
+	Back    func(c *echo.Context) string
+	Refresh func(c *echo.Context) string
+	Return  func(c *echo.Context) string
+	Delete  func(c *echo.Context, conn service.Connector) comp.ConfirmView
+	Drawer  func(c *echo.Context, conn service.Connector) string
 	Only    string // the capability the level lists ("" = every connector)
 }
 
@@ -54,17 +55,26 @@ type Panel struct {
 // whoever may add one sees its Done screen, which lists them.
 func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add func(service.ConnectorKind) echo.MiddlewareFunc) {
 	repos := gate
-	for _, k := range p.Orch.ConnectorKinds() {
-		kg := gate
-		if add != nil {
-			kg = add(k)
+	if add != nil {
+		for _, k := range p.Orch.ConnectorKinds() {
 			if slices.Contains(k.Caps, service.CapGit) {
-				repos = kg
+				repos = add(k)
 			}
 		}
-		g.GET(prefix+"/new/"+k.Name, p.form(k.Name), kg)
-		g.POST(prefix+"/new/"+k.Name, p.add(k.Name), kg)
 	}
+	kg := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if add != nil {
+				// The org is not resolved yet here: the kind's own level is checked by form and add.
+				if k, err := p.Orch.ConnectorKindOf(c.Param("kind")); err == nil {
+					return add(k)(next)(c)
+				}
+			}
+			return gate(next)(c)
+		}
+	}
+	g.GET(prefix+"/new/:kind", p.form, kg)
+	g.POST(prefix+"/new/:kind", p.add, kg)
 	g.GET(prefix+"/:connector/resume", p.resume, gate)
 	g.POST(prefix+"/:connector/cancel", p.cancel, gate)
 	g.GET(prefix+"/:connector/settings", p.Settings, gate)
@@ -76,20 +86,32 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 
 // Kinds is the add dialog's picker entries for the registered kinds, those
 // with capability cp ("" = every kind).
-func (p Panel) Kinds(c echo.Context, cp string) []connectors.Kind {
+func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	var out []connectors.Kind
-	for _, k := range p.Orch.ConnectorKinds() {
+	for _, k := range p.Orch.ConnectorKindsFor(p.Org(c)) {
 		if cp == "" || slices.Contains(k.Caps, cp) {
-			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: p.Base(c) + "/new/" + k.Name})
+			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: p.Base(c) + "/new/" + k.Name})
 		}
 	}
 	return out
 }
 
-// KindsWith is the registered kinds with capability cp.
+// KindsWith is the kinds with capability cp as the server level sees them:
+// the git screens and the setup wizards count on it. An org's screen asks
+// KindsFor, which holds that org's installed kinds too.
 func (p Panel) KindsWith(cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(nil), cp)
+}
+
+// KindsFor is the kinds with capability cp that this request's level may
+// add.
+func (p Panel) KindsFor(c *echo.Context, cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(p.Org(c)), cp)
+}
+
+func (p Panel) kindsWith(ks []service.ConnectorKind, cp string) []service.ConnectorKind {
 	var out []service.ConnectorKind
-	for _, k := range p.Orch.ConnectorKinds() {
+	for _, k := range ks {
 		if slices.Contains(k.Caps, cp) {
 			out = append(out, k)
 		}
@@ -128,7 +150,7 @@ func total(k service.ConnectorKind, alt bool) int {
 
 // ret is where a redirect setup begun from this request comes back to: the
 // page that opened the dialog (?return=, a panel path), else the level's.
-func (p Panel) ret(c echo.Context) string {
+func (p Panel) ret(c *echo.Context) string {
 	if r := c.QueryParam("return"); r != "" {
 		return r
 	}
@@ -145,7 +167,7 @@ func (p Panel) ret(c echo.Context) string {
 // prefill); a secret is never filled. vals set without errs is a saved
 // connection's form: its secrets are stored, shown as dots. A field with a
 // fact to prefill and a value is read-only until the admin asks to type it.
-func (p Panel) fieldsOf(c echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
+func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
 	var out []connectors.Field
 	for _, f := range fs {
 		fv := comp.FieldView{
@@ -153,6 +175,15 @@ func (p Panel) fieldsOf(c echo.Context, fs []service.ConnectorField, vals, errs 
 			Error: comp.GetError(errs, f.Name), Autocomplete: "off",
 		}
 		cf := connectors.Field{Multiline: f.Multiline}
+		switch f.Type {
+		case service.FieldNumber:
+			fv.Type, fv.Step = "number", "any"
+			fv.Min, fv.Max = bound(f.Lowest), bound(f.Highest)
+		case service.FieldSwitch:
+			cf.Switch = true
+		case service.FieldChoice:
+			cf.Choices = f.Choices
+		}
 		switch {
 		case f.Secret && !f.Multiline:
 			fv.Type = "password"
@@ -172,9 +203,17 @@ func (p Panel) fieldsOf(c echo.Context, fs []service.ConnectorField, vals, errs 
 	return out
 }
 
+// bound is a number field's limit as an input attribute, "" for none.
+func bound(n *float64) string {
+	if n == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*n, 'f', -1, 64)
+}
+
 // view is k's screens with vals in the fields (nil = each one's prefill)
 // and the refusals in errs.
-func (p Panel) view(c echo.Context, k service.ConnectorKind, alt bool, vals, errs map[string]string) connectors.SetupView {
+func (p Panel) view(c *echo.Context, k service.ConnectorKind, alt bool, vals, errs map[string]string) connectors.SetupView {
 	post := p.Base(c) + "/new/" + k.Name
 	v := connectors.SetupView{
 		Post: post, Total: total(k, alt), Errors: errs, Connect: "Connect",
@@ -205,7 +244,7 @@ func (p Panel) view(c echo.Context, k service.ConnectorKind, alt bool, vals, err
 
 // outView is the screen that sends the browser to the provider for pending
 // connection id; closing the dialog before the provider answered cancels it.
-func (p Panel) outView(c echo.Context, k service.ConnectorKind, id string, out service.ConnectorOut) *connectors.OutView {
+func (p Panel) outView(c *echo.Context, k service.ConnectorKind, id string, out service.ConnectorOut) *connectors.OutView {
 	i := len(formSteps(k, false)) - 1
 	return &connectors.OutView{
 		Step: i + 1, Title: k.Steps[i].Title, Intro: k.Steps[i].Intro,
@@ -216,7 +255,7 @@ func (p Panel) outView(c echo.Context, k service.ConnectorKind, id string, out s
 
 // GET <base>/:connector/resume: the screen that sends the browser to the
 // provider again, for a setup that was left unfinished.
-func (p Panel) resume(c echo.Context) error {
+func (p Panel) resume(c *echo.Context) error {
 	id := c.Param("connector")
 	out, k, err := p.Orch.ResumeConnector(c.Request().Context(), p.Org(c), middleware.Principal(c).User.ID, id)
 	if err != nil {
@@ -228,7 +267,7 @@ func (p Panel) resume(c echo.Context) error {
 
 // POST <base>/:connector/cancel: drop a setup the provider never answered,
 // then reload the page so the list is as it is.
-func (p Panel) cancel(c echo.Context) error {
+func (p Panel) cancel(c *echo.Context) error {
 	if err := p.Orch.CancelConnectorSetup(c.Request().Context(), p.Org(c), c.Param("connector")); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -236,81 +275,80 @@ func (p Panel) cancel(c echo.Context) error {
 }
 
 // Open is the add dialog opened straight on kind (a wizard's, the canvas's).
-func (p Panel) Open(c echo.Context, k service.ConnectorKind) templ.Component {
+func (p Panel) Open(c *echo.Context, k service.ConnectorKind) templ.Component {
 	return connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), connectors.Setup(p.view(c, k, false, nil, nil)))
 }
 
 // GET <base>/new/<kind> (?alt=1 its second way, ?modal=1 a whole dialog,
 // ?return= where a redirect setup comes back to): the kind's screens.
-func (p Panel) form(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		k, err := p.Orch.ConnectorKindOf(kind)
-		if err != nil {
-			return middleware.HTTPError(err)
-		}
-		body := connectors.Setup(p.view(c, k, c.QueryParam("alt") != "", nil, nil))
-		if c.QueryParam("modal") != "" {
-			return respond.HTML(c, http.StatusOK, connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), body))
-		}
-		return respond.HTML(c, http.StatusOK, body)
+func (p Panel) form(c *echo.Context) error {
+	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	if err != nil {
+		return middleware.HTTPError(err)
 	}
+	body := connectors.Setup(p.view(c, k, c.QueryParam("alt") != "", nil, nil))
+	if c.QueryParam("modal") != "" {
+		return respond.HTML(c, http.StatusOK, connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), body))
+	}
+	return respond.HTML(c, http.StatusOK, body)
 }
 
 // POST <base>/new/<kind> (the kind's fields, alt, return): check and save
 // it, then its capability's screen; or for a redirect setup the screen
 // that sends the browser to the provider. A refusal shows the screens
 // again on the step with the first error, every value kept but a secret's.
-func (p Panel) add(kind string) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		k, err := p.Orch.ConnectorKindOf(kind)
-		if err != nil {
-			return middleware.HTTPError(err)
+func (p Panel) add(c *echo.Context) error {
+	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	form, err := c.FormValues()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	alt := form.Get("alt") != "" && k.Alt != nil
+	vals := map[string]string{}
+	for _, s := range formSteps(k, alt) {
+		for _, f := range s.Fields {
+			vals[f.Name] = form.Get(f.Name)
 		}
-		form, err := c.FormParams()
-		if err != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, "bad form")
-		}
-		alt := form.Get("alt") != "" && k.Alt != nil
-		vals := map[string]string{}
-		for _, s := range formSteps(k, alt) {
-			for _, f := range s.Fields {
-				vals[f.Name] = form.Get(f.Name)
-			}
-		}
-		ctx := c.Request().Context()
-		a, err := p.Orch.AddConnector(ctx, service.ConnectorAdd{
-			OrgID: p.Org(c), Kind: k.Name, Alt: alt, Values: vals,
-			User: middleware.Principal(c).User.ID, Return: p.ret(c),
-		})
-		if err == nil {
-			v := connectors.SetupView{Total: total(k, alt)}
-			id := a.Connector.ID
-			switch {
-			case a.Out != nil:
-				v.Out = p.outView(c, k, id, *a.Out)
-			case hasDNS(k):
-				v.Done = &connectors.DoneView{Step: v.Total, Title: dnsui.Title, Body: dnsui.Connected(id, p.DNSBase(c)+"/"+id+"/domains", k.Label)}
-			case slices.Contains(k.Caps, service.CapGit):
-				gv, err := p.gitView(c, a.Connector)
-				if err != nil {
-					return middleware.HTTPError(err)
-				}
-				v.Done = &connectors.DoneView{Step: v.Total, Title: "Connected", Body: connectors.Git(gv)}
-			default:
-				v.Done = &connectors.DoneView{Step: v.Total, Title: k.Steps[len(k.Steps)-1].Title}
-			}
-			return respond.HTML(c, http.StatusOK, connectors.Setup(v))
-		}
-		errs := fields(err, vals)
-		if len(errs) == 0 {
-			msg, ok := render.Refusal(err)
-			if !ok {
+	}
+	ctx := c.Request().Context()
+	a, err := p.Orch.AddConnector(ctx, service.ConnectorAdd{
+		OrgID: p.Org(c), Kind: k.Name, Alt: alt, Values: vals,
+		User: middleware.Principal(c).User.ID, Return: p.ret(c),
+	})
+	if err == nil {
+		v := connectors.SetupView{Total: total(k, alt)}
+		id := a.Connector.ID
+		switch {
+		case a.Out != nil:
+			v.Out = p.outView(c, k, id, *a.Out)
+		case hasDNS(k):
+			v.Done = &connectors.DoneView{Step: v.Total, Title: dnsui.Title, Body: dnsui.Connected(id, p.DNSBase(c)+"/"+id+"/domains", k.Label)}
+		case slices.Contains(k.Caps, service.CapGit):
+			gv, err := p.gitView(c, a.Connector)
+			if err != nil {
 				return middleware.HTTPError(err)
 			}
-			errs["general"] = msg
+			v.Done = &connectors.DoneView{Step: v.Total, Title: "Connected", Body: connectors.Git(gv)}
+		default:
+			v.Done = &connectors.DoneView{Step: v.Total, Title: "Connected"}
+			if n := len(k.Steps); n > 0 {
+				v.Done.Title = k.Steps[n-1].Title
+			}
 		}
-		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.Setup(p.view(c, k, alt, vals, errs)))
+		return respond.HTML(c, http.StatusOK, connectors.Setup(v))
 	}
+	errs := fields(err, vals)
+	if len(errs) == 0 {
+		msg, ok := render.Refusal(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		errs["general"] = msg
+	}
+	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.Setup(p.view(c, k, alt, vals, errs)))
 }
 
 // fields is every field error in err, which may join several; one on a
@@ -346,7 +384,7 @@ func (p Panel) label(k service.Connector) string {
 
 // Rows is the level's connectors in the list, each summed up by its
 // capabilities: a pending one waits, one whose last check failed says so.
-func (p Panel) Rows(c echo.Context) ([]connectors.Row, error) {
+func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 	ctx, org := c.Request().Context(), p.Org(c)
 	cs, err := p.Orch.ConnectorRows(ctx, org)
 	if err != nil {

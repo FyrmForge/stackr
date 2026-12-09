@@ -1,7 +1,7 @@
 package admin
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 )
@@ -12,7 +12,7 @@ import (
 
 // POST …/nodes/:node/disk/forget: forget the disk, or resume a forgetting row.
 // The record of a forgotten node's disk goes at once (no job).
-func (h *handler) diskForget(c echo.Context) error {
+func (h *handler) diskForget(c *echo.Context) error {
 	j, err := h.orch.ForgetNodeDisk(c.Request().Context(), middleware.Principal(c),
 		c.FormValue("disk"), c.FormValue("confirm"))
 	if err != nil {

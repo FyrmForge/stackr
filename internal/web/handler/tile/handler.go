@@ -4,6 +4,7 @@
 package tile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/authz"
@@ -45,6 +46,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET(d, h.Drawer, read)
 	g.GET(d+"/logs/stream", h.LogStream, read)
 	g.GET(d+"/live", h.Live, read)
+	g.GET(d+"/refs", h.Refs, read)
 	g.GET(d+"/metrics/events", h.MetricsEvents, read)
 	for verb, f := range map[string]func(context.Context, string) (service.Job, error){
 		"deploy":  h.orch.Deploy,
@@ -64,8 +66,11 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(d+"/domains/:domain/detach", h.DetachDomain, require("domain.write"))
 	g.POST(d+"/domains/:domain/recheck", h.RecheckCert, require("domain.write"))
 	g.POST(d+"/domains/:domain/raw", h.SetRawCaddy, require("proxy.admin"))
+	g.POST(d+"/domains/:domain/access", h.SetDomainAccess, require("domain.write"))
+	g.POST(d+"/domains/:domain/tile-ingress", h.SetDomainTileIngress, require("domain.write"))
 	g.POST(d+"/domains/:domain/records", h.AddRecord, require("domain.write"))
 	g.POST(d+"/domains/:domain/records/remove", h.RemoveRecord, require("domain.write"))
+	g.POST(d+"/ports/access", h.SetPortAccess, write)
 	g.POST(d+"/env", h.SetEnv, write)
 	g.POST(d+"/access", h.SetAccess, write)
 	g.POST(d+"/settings", h.SetSettings, write)
@@ -73,23 +78,23 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(d+"/image/check", h.CheckImage, write)
 }
 
-func tileOf(c echo.Context) *service.Tile {
+func tileOf(c *echo.Context) *service.Tile {
 	return middleware.ScopeOf(c).Tile
 }
 
-func base(c echo.Context) string {
+func base(c *echo.Context) string {
 	return render.EnvURL(c) + "/-/tiles/" + tileOf(c).Slug
 }
 
 // canShell is whether the viewer may open a shell: the verb the terminal
 // endpoint itself needs.
-func canShell(c echo.Context, s service.Scope) bool {
+func canShell(c *echo.Context, s service.Scope) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, "tile.write", authz.Resource{OrgID: s.Org.ID}) == nil
 }
 
 // can is whether the viewer holds verb in this org.
-func can(c echo.Context, verb string) bool {
+func can(c *echo.Context, verb string) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, authz.Verb(verb), authz.Resource{OrgID: middleware.ScopeOf(c).Org.ID}) == nil
 }
@@ -105,11 +110,24 @@ type typed struct {
 	replace *ui.ReplaceOffer  // the Settings tab asks "Replace it"
 	noIP    *ui.NoIPRefusal   // the ingress node has no public IP
 	kept    map[string]string // a refused add's form, drawn again
+	access  *accessStage      // a domain's open "Who can reach it" editor
+	ports   *accessStage      // the open "Allowed sources" editor
+	ingress *ingressStage     // a domain's open "Tile ingress" editor
+}
+
+// ingressStage is a refused "Tile ingress" save: the editor stays open with why.
+type ingressStage struct{ id, err string }
+
+// accessStage is what the editor of one domain holds: the form as it stands
+// (an address added or removed, or a refused save), drawn over the stored row.
+type accessStage struct {
+	id, through, mode, err string
+	addrs                  []string
 }
 
 // view is the drawer frame for tab: v0's header (status, source, where it
 // runs, the image strip) over the tab the kind has.
-func (h *handler) view(c echo.Context, tab string) (ui.View, head, error) {
+func (h *handler) view(c *echo.Context, tab string) (ui.View, head, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	t := s.Tile
 	st, err := h.orch.TileStatus(ctx, t.ID)
@@ -150,7 +168,7 @@ func (h *handler) view(c echo.Context, tab string) (ui.View, head, error) {
 }
 
 // GET …/-/tiles/:tile?tab=
-func (h *handler) Drawer(c echo.Context) error {
+func (h *handler) Drawer(c *echo.Context) error {
 	if ok, err := render.ToShell(c, tileOf(c).ID); ok {
 		return err
 	}
@@ -162,7 +180,7 @@ func (h *handler) Drawer(c echo.Context) error {
 }
 
 // show renders v's tab: each case is one read verb and its view.
-func (h *handler) show(c echo.Context, status int, v ui.View, hd head, ty *typed) error {
+func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *typed) error {
 	ctx, t := c.Request().Context(), tileOf(c)
 	var body templ.Component
 	switch v.Tab {
@@ -210,8 +228,11 @@ func (h *handler) show(c echo.Context, status int, v ui.View, hd head, ty *typed
 			return middleware.HTTPError(err)
 		}
 		if ty != nil {
+			ty.ports.drawPorts(sv.Ports)
 			if sv.Domains != nil {
 				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept = ty.replace, ty.noIP, ty.kept
+				ty.access.draw(sv.Domains.Rows)
+				ty.ingress.draw(sv.Domains.Rows)
 			}
 		}
 		body = ui.Settings(v, sv)
@@ -257,7 +278,7 @@ func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile
 
 // GET …/-/tiles/:tile/metrics/events: the Metrics tab's new points
 // (tile.read, as the tab).
-func (h *handler) MetricsEvents(c echo.Context) error {
+func (h *handler) MetricsEvents(c *echo.Context) error {
 	s, err := h.orch.TileScope(c.Request().Context(), tileOf(c).ID)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -269,11 +290,23 @@ func (h *handler) MetricsEvents(c echo.Context) error {
 // it inherits, its variables, database access, volumes and ingress, the
 // domains of a kind with an endpoint, a pulled image's watch. ?open= (or
 // a row action's) is the row open.
-func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.SettingsView, error) {
+func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.SettingsView, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	sv := settingsView(t)
 	sv.Open = c.FormValue("open")
+	sv.ConfigRepo = s.Stack.ConfigRepo != ""
 	sv.Env = envView(t.EnvJSON)
+	sv.Env.Raw = c.FormValue("raw") == "1"
+	sv.Env.Refs = base(c) + "/refs"
+	sv.Refs = sv.Env.Refs
+	if t.ContainerPort == 0 && sv.Has("port") {
+		for _, p := range h.orch.TileExposed(ctx, t) {
+			if n, proto, _ := strings.Cut(p, "/"); proto != "udp" {
+				sv.Exposed = n
+				break
+			}
+		}
+	}
 	server, err := h.orch.SettingDefaults(ctx)
 	if err != nil {
 		return sv, err
@@ -298,9 +331,10 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			return sv, err
 		}
 		// a save just posted shows as typed: refused, it was not stored
-		f, _ := c.FormParams()
+		f, _ := c.FormValues()
 		switch post := c.Request().Method == http.MethodPost; {
-		case post && f.Has("mount_path"):
+		// (a saved post was stored: it shows as stored, its new volume now a real one)
+		case post && f.Has("mount_path") && f.Get("volumes") != t.Volumes:
 			sv.Mounts = typedMounts(f)
 		case post && f.Has("volumes"):
 			sv.Mounts = mountRows(f.Get("volumes"))
@@ -308,8 +342,29 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			sv.Mounts = mountRows(t.Volumes)
 		}
 		sv.Mounts.Declared = declared
+		if ss, err := h.orch.Shares(ctx, s.Org.ID); err == nil {
+			for _, x := range ss {
+				sv.Mounts.Shares = append(sv.Mounts.Shares, x.Slug)
+			}
+		}
+		sv.Mounts.Host = middleware.Principal(c) != nil && middleware.Principal(c).Access.Admin
 		sv.Mounts.Managed = s.Stack.ConfigRepo != ""
 		sv.Mounts.Declare = render.EnvURL(c) + "?drawer=env:" + t.EnvironmentID + "&tab=settings&open=volumes"
+	}
+	if sv.Has("published_allow") && sv.Vals["published_ports"] != "" && !t.HostNetwork {
+		sv.Ports = portsView(t, h.orch.PortSourcesProblem(ctx, t.ID))
+		if can(c, "tile.write") {
+			sv.Ports.Edit = base(c) + "/ports/access?open=host"
+		}
+	}
+	if sv.Has("internet") {
+		inh := cmp.Or(sv.Inherit["internet"], "open")
+		in := &ui.InternetView{Own: t.Internet, Eff: cmp.Or(t.Internet, inh), Inherit: inh, From: sv.From["internet"]}
+		if can(c, "tile.write") {
+			in.Edit = base(c) + "/settings?open=host"
+			in.NoOpen = h.orch.InternetOpenLocked(ctx, t)
+		}
+		sv.Internet = in
 	}
 	pv, err := h.orch.Placement(ctx, service.ScopeTile, t.ID)
 	if err != nil {
@@ -339,8 +394,25 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			ids[i] = rows[i].ID
 		}
 		gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
+		access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
+		ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
+		if err != nil {
+			return sv, err
+		}
 		for i := range rows {
+			if ti, ok := ingress[rows[i].ID]; ok && rows[i].Raw == "" {
+				rows[i].Ingress = ingressView(ti)
+				if len(ti.Choices) > 0 && can(c, "domain.write") && can(c, "tile.write") {
+					rows[i].Ingress.Edit = base(c) + "/domains/" + rows[i].ID + "/tile-ingress?open=network"
+				}
+			}
 			rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
+			if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
+				rows[i].Access = accessView(a)
+				if can(c, "domain.write") && can(c, "tile.write") {
+					rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
+				}
+			}
 			cs, ok := h.orch.CertState(rows[i].Host)
 			rc := ""
 			if can(c, "domain.write") {
@@ -354,6 +426,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 			if rs.Source == "" {
 				continue // no managed domain covers the host: no records
 			}
+			rows[i].Source = rs.Source
 			at := base(c) + "/domains/" + rows[i].ID + "/records"
 			v := connpanel.Records(rs, rows[i].ID, at+"?open=network", at+"/remove?open=network", "#"+ui.Root)
 			if !can(c, "domain.write") {
@@ -365,7 +438,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 		if err != nil {
 			return sv, err
 		}
-		sv.Domains = &ui.DomainsView{GateRefs: refs, Rows: rows, Admin: p != nil && p.Access.Admin, Managed: managed, AutoHost: auto}
+		sv.Domains = &ui.DomainsView{Refs: base(c) + "/refs?for=domain", GateRefs: refs, Rows: rows, Admin: p != nil && p.Access.Admin, Managed: managed, AutoHost: auto}
 		if t.ContainerPort != 0 {
 			sv.Domains.Port = strconv.Itoa(t.ContainerPort)
 		}
@@ -379,7 +452,7 @@ func (h *handler) settings(c echo.Context, t service.Tile, hd head) (ui.Settings
 
 // access is the Database access row: the tile's slice_access entries, the creds
 // it holds, and the env's slice tiles, each linked to its drawer.
-func (h *handler) access(c echo.Context, t service.Tile) (ui.AccessView, error) {
+func (h *handler) access(c *echo.Context, t service.Tile) (ui.AccessView, error) {
 	ctx := c.Request().Context()
 	env := render.EnvURL(c)
 	var a ui.AccessView
@@ -426,7 +499,7 @@ func (h *handler) access(c echo.Context, t service.Tile) (ui.AccessView, error) 
 
 // after answers an action with its tab: a refusal shows over it (422), a
 // done action says what it did.
-func (h *handler) after(c echo.Context, tab, note string, err error) error {
+func (h *handler) after(c *echo.Context, tab, note string, err error) error {
 	v, hd, verr := h.view(c, tab)
 	if verr != nil {
 		return middleware.HTTPError(verr)
@@ -444,7 +517,7 @@ func (h *handler) after(c echo.Context, tab, note string, err error) error {
 }
 
 func (h *handler) tileJob(verb string, f func(context.Context, string) (service.Job, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		_, err := f(c.Request().Context(), tileOf(c).ID)
 		return h.after(c, "status", verb+" queued", err)
 	}
@@ -452,7 +525,7 @@ func (h *handler) tileJob(verb string, f func(context.Context, string) (service.
 
 // Delete queues the tile's removal and goes back to its env's canvas: the
 // drawer would poll a tile that is about to be gone (a 404).
-func (h *handler) Delete(c echo.Context) error {
+func (h *handler) Delete(c *echo.Context) error {
 	t := tileOf(c)
 	if _, err := h.orch.DeleteTile(c.Request().Context(), t.ID); err != nil {
 		return h.after(c, "settings", "", err)
@@ -462,7 +535,7 @@ func (h *handler) Delete(c echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 
-func (h *handler) Run(c echo.Context) error {
+func (h *handler) Run(c *echo.Context) error {
 	j, _, err := h.orch.RunTile(c.Request().Context(), tileOf(c).ID)
 	note := "run queued"
 	if err == nil && j.ID == "" {
@@ -471,7 +544,7 @@ func (h *handler) Run(c echo.Context) error {
 	return h.after(c, "runs", note, err)
 }
 
-func (h *handler) Pause(c echo.Context) error {
+func (h *handler) Pause(c *echo.Context) error {
 	paused := c.FormValue("paused") == "true"
 	t, err := h.orch.PauseTile(c.Request().Context(), tileOf(c).ID, paused)
 	if err == nil {
@@ -481,7 +554,7 @@ func (h *handler) Pause(c echo.Context) error {
 }
 
 // CancelJob cancels one of this tile's own jobs, then shows the Deployments tab.
-func (h *handler) CancelJob(c echo.Context) error {
+func (h *handler) CancelJob(c *echo.Context) error {
 	ctx := c.Request().Context()
 	j, err := h.orch.GetJob(ctx, c.Param("job"))
 	if err != nil {
@@ -493,7 +566,7 @@ func (h *handler) CancelJob(c echo.Context) error {
 	return h.after(c, "jobs", "job cancelled", h.orch.CancelJob(ctx, c.Param("job")))
 }
 
-func (h *handler) StopRun(c echo.Context) error {
+func (h *handler) StopRun(c *echo.Context) error {
 	err := h.orch.StopRun(c.Request().Context(), tileOf(c).ID, c.Param("run"))
 	return h.after(c, "runs", "run stopped", err)
 }
@@ -502,7 +575,7 @@ func (h *handler) StopRun(c echo.Context) error {
 // names an auto host. A managed domain picked from the list plus its
 // subdomain is the host; "Other" (no domain) keeps the typed one. A host
 // whose name has a DNS record stackr did not create asks "Replace it".
-func (h *handler) AttachDomain(c echo.Context) error {
+func (h *handler) AttachDomain(c *echo.Context) error {
 	if c.FormValue("auto") != "" {
 		d, err := h.orch.AttachDomain(c.Request().Context(), tileOf(c).ID, service.DomainSpec{Auto: true})
 		return h.after(c, "settings", "Attached "+d.Host+".", autoRefusal(err))
@@ -569,7 +642,7 @@ func (h *handler) AttachDomain(c echo.Context) error {
 // gateRefs are the variable and secret names the env resolves, as
 // references: the only values a gate password may take from the form. Only a
 // viewer who may write variables sees them; others get none.
-func (h *handler) gateRefs(c echo.Context, envID string) ([]string, error) {
+func (h *handler) gateRefs(c *echo.Context, envID string) ([]string, error) {
 	if !can(c, "variable.write") {
 		return nil, nil
 	}
@@ -578,7 +651,7 @@ func (h *handler) gateRefs(c echo.Context, envID string) ([]string, error) {
 
 // refuseDomain answers a refused add: the add form opens again with what
 // was typed, the reason over its row.
-func (h *handler) refuseDomain(c echo.Context, err error) error {
+func (h *handler) refuseDomain(c *echo.Context, err error) error {
 	v, hd, verr := h.view(c, "settings")
 	if verr != nil {
 		return middleware.HTTPError(verr)
@@ -589,7 +662,7 @@ func (h *handler) refuseDomain(c echo.Context, err error) error {
 
 // refuseNoIP answers an add refused on an ingress node with no public IP:
 // the node named, and for a server admin a link to its Network tab.
-func (h *handler) refuseNoIP(c echo.Context, np *service.NoPublicIP) error {
+func (h *handler) refuseNoIP(c *echo.Context, np *service.NoPublicIP) error {
 	v, hd, err := h.view(c, "settings")
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -605,7 +678,7 @@ func (h *handler) refuseNoIP(c echo.Context, np *service.NoPublicIP) error {
 // the Settings tab asking whether to replace it, the form kept. When the
 // record already points at our node (adopt) the question is whether to let
 // stackr manage it, and yes adopts it before the retry.
-func (h *handler) offerReplace(c echo.Context, host string, adopt bool) error {
+func (h *handler) offerReplace(c *echo.Context, host string, adopt bool) error {
 	form := domainForm(c)
 	vals := maps.Clone(form)
 	vals["replace"] = "1"
@@ -625,7 +698,7 @@ func (h *handler) offerReplace(c echo.Context, host string, adopt bool) error {
 }
 
 // domainForm is the add domain form as posted, for drawing it again.
-func domainForm(c echo.Context) map[string]string {
+func domainForm(c *echo.Context) map[string]string {
 	form := map[string]string{}
 	for _, k := range []string{"host", "domain", "sub", "path", "port", "redirect_to", "forward_auth", "gate_user", "gate_pw", "https"} {
 		if v := c.FormValue(k); v != "" {
@@ -648,26 +721,26 @@ func autoRefusal(err error) error {
 	return errs.Invalid{Msg: bad.Msg}
 }
 
-func (h *handler) DetachDomain(c echo.Context) error {
+func (h *handler) DetachDomain(c *echo.Context) error {
 	err := h.orch.DetachDomain(c.Request().Context(), c.Param("domain"))
 	return h.after(c, "settings", "Detached.", err)
 }
 
 // POST …/domains/:domain/records (rec_name, rec_type, rec_value): a custom
 // DNS record on the host; the note says how it landed.
-func (h *handler) AddRecord(c echo.Context) error {
+func (h *handler) AddRecord(c *echo.Context) error {
 	r, err := h.orch.AddTileDomainRecord(c.Request().Context(), tileOf(c).ID, c.Param("domain"), connpanel.RecordIn(c))
 	return h.after(c, "settings", connpanel.RecordNote(r), err)
 }
 
 // POST …/domains/:domain/records/remove (record).
-func (h *handler) RemoveRecord(c echo.Context) error {
+func (h *handler) RemoveRecord(c *echo.Context) error {
 	err := h.orch.RemoveTileDomainRecord(c.Request().Context(), tileOf(c).ID, c.Param("domain"), c.FormValue("record"))
 	return h.after(c, "settings", "Record removed.", err)
 }
 
 // POST …/domains/:domain/recheck: probe the host's certificate now.
-func (h *handler) RecheckCert(c echo.Context) error {
+func (h *handler) RecheckCert(c *echo.Context) error {
 	ctx := c.Request().Context()
 	ds, err := h.orch.Domains(ctx, tileOf(c).ID)
 	if err != nil {
@@ -682,13 +755,145 @@ func (h *handler) RecheckCert(c echo.Context) error {
 	return middleware.HTTPError(errs.ErrNotFound)
 }
 
-func (h *handler) SetRawCaddy(c echo.Context) error {
+// POST …/domains/:domain/access: save "Who can reach it", or, with op=add or
+// op=remove, stage an address in the open editor without saving. The service
+// decides who may pick Direct.
+func (h *handler) SetDomainAccess(c *echo.Context) error {
+	ctx := c.Request().Context()
+	ds, err := h.orch.Domains(ctx, tileOf(c).ID)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	st, op := readStage(c, &accessStage{id: c.Param("domain"), through: c.FormValue("through")})
+	if op == "add" || op == "remove" {
+		return h.stageAccess(c, st)
+	}
+	if st.mode == "only" && len(st.addrs) == 0 {
+		st.err = "Add an address, or pick Anyone."
+		return h.stageAccess(c, st)
+	}
+	var allow []string
+	if st.mode == "only" {
+		allow = append([]string{}, st.addrs...) // empty stays empty: the service refuses it
+	}
+	_, err = h.orch.SetDomainAccess(ctx, st.id, st.through, allow)
+	if msg, ok := render.Refused(err); err != nil && ok {
+		st.err = msg
+		return h.stageAccess(c, st)
+	}
+	return h.after(c, "settings", "Saved.", err)
+}
+
+// POST …/domains/:domain/tile-ingress: save "Tile ingress". A refusal draws
+// the editor again, open, with the reason.
+func (h *handler) SetDomainTileIngress(c *echo.Context) error {
+	ctx := c.Request().Context()
+	ds, err := h.orch.Domains(ctx, tileOf(c).ID)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"))
+	if msg, ok := render.Refused(err); err != nil && ok {
+		v, hd, err := h.view(c, "settings")
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg}})
+	}
+	return h.after(c, "settings", "Saved.", err)
+}
+
+// readStage reads the editor's form into st: the mode, the addresses, and
+// an add or remove (op) applied; the op is "" for a save.
+func readStage(c *echo.Context, st *accessStage) (*accessStage, string) {
+	form, _ := c.FormValues()
+	st.mode = c.FormValue("visitors_mode")
+	for _, a := range form["address"] {
+		if a = strings.TrimSpace(a); a != "" {
+			st.addrs = append(st.addrs, a)
+		}
+	}
+	op := c.FormValue("op")
+	if op == "remove" {
+		if i, err := strconv.Atoi(c.FormValue("at")); err == nil && i >= 0 && i < len(st.addrs) {
+			st.addrs = slices.Delete(st.addrs, i, i+1)
+		}
+	}
+	if a := strings.TrimSpace(c.FormValue("new_address")); a != "" && op != "remove" {
+		st.addrs = append(st.addrs, a)
+	}
+	return st, op
+}
+
+// POST …/ports/access: save "Allowed sources" of the server ports, or, with
+// op=add or op=remove, stage an address in the open editor. Anyone is stored
+// as the word; the service refuses an empty list. No deploy runs: the
+// firewall is rerouted.
+func (h *handler) SetPortAccess(c *echo.Context) error {
+	st, op := readStage(c, &accessStage{})
+	if op == "add" || op == "remove" {
+		return h.stagePorts(c, st)
+	}
+	if st.mode == "only" && len(st.addrs) == 0 {
+		st.err = "Add an address or pick Anyone."
+		return h.stagePorts(c, st)
+	}
+	val := "anyone"
+	if st.mode == "only" {
+		val = strings.Join(st.addrs, "\n")
+	}
+	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, func(t *service.Tile) error {
+		t.PublishedAllow = val
+		return nil
+	})
+	if msg, ok := render.Refused(err); err != nil && ok {
+		st.err = msg
+		return h.stagePorts(c, st)
+	}
+	if err == nil {
+		*tileOf(c) = t
+	}
+	return h.after(c, "settings", savedNote(j), err)
+}
+
+func (h *handler) stagePorts(c *echo.Context, st *accessStage) error {
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	status := http.StatusOK
+	if st.err != "" {
+		status = http.StatusUnprocessableEntity
+	}
+	return h.show(c, status, v, hd, &typed{ports: st})
+}
+
+// stageAccess draws the drawer with the domain's editor open over st.
+func (h *handler) stageAccess(c *echo.Context, st *accessStage) error {
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	status := http.StatusOK
+	if st.err != "" {
+		status = http.StatusUnprocessableEntity
+	}
+	return h.show(c, status, v, hd, &typed{access: st})
+}
+
+func (h *handler) SetRawCaddy(c *echo.Context) error {
 	_, err := h.orch.SetRawCaddy(c.Request().Context(), c.Param("domain"), c.FormValue("raw_caddy"))
 	return h.after(c, "settings", "Saved.", err)
 }
 
 // update applies edit through UpdateTile and says whether it redeploys.
-func (h *handler) update(c echo.Context, tab string, edit func(*service.Tile) error) error {
+func (h *handler) update(c *echo.Context, tab string, edit func(*service.Tile) error) error {
 	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, edit)
 	if err == nil {
 		*tileOf(c) = t // the tab shows the edited row, not the scope's
@@ -708,15 +913,46 @@ func savedNote(j *service.Job) string {
 	return "Saved. A redeploy is queued."
 }
 
-// POST …/env: the editor's KEY=VALUE lines, or one row's × (drop).
-func (h *handler) SetEnv(c echo.Context) error {
-	drop, text := c.FormValue("drop"), c.FormValue("env")
+// GET …/refs: the references a value of this tile may take, for the
+// <ref-hint> popup. ?for=domain narrows it to what a domain may read. Names
+// only; a viewer who cannot read variables gets no param names.
+func (h *handler) Refs(c *echo.Context) error {
+	t := tileOf(c)
+	all, err := h.orch.RefNames(c.Request().Context(), t.EnvironmentID, t.ID, c.QueryParam("for") == "domain")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	out := []comp.Ref{}
+	vars := can(c, "variable.write")
+	for _, r := range all {
+		if vars || !strings.Contains(r.Ref, "params.") {
+			out = append(out, comp.Ref{Name: r.Ref, Secret: r.Secret})
+		}
+	}
+	return respond.HTML(c, http.StatusOK, comp.RefList(out))
+}
+
+// POST …/env: the raw editor's KEY=VALUE lines, one row's × (drop), or the
+// rows form: var.NAME values and a new_name, new_value pair.
+func (h *handler) SetEnv(c *echo.Context) error {
+	form, err := c.FormValues()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	drop := form.Get("drop")
 	return h.update(c, "settings", func(t *service.Tile) error {
-		if drop != "" {
-			t.EnvJSON = without(t.EnvJSON, drop)
-			return nil
+		// the typed rows first, then the drop: its × never loses the other edits
+		text := form.Get("env")
+		if !form.Has("env") {
+			if err := newDup(t.EnvJSON, form); err != nil {
+				return err
+			}
+			text = rowLines(t.EnvJSON, form)
 		}
 		blob, err := withLines("env", t.EnvJSON, text)
+		if drop != "" {
+			blob = without(blob, drop)
+		}
 		t.EnvJSON = blob
 		return err
 	})
@@ -724,7 +960,7 @@ func (h *handler) SetEnv(c echo.Context) error {
 
 // POST …/access: slice (a slice tile slug of this env) and access; an
 // entry already there is replaced, access=default drops it.
-func (h *handler) SetAccess(c echo.Context) error {
+func (h *handler) SetAccess(c *echo.Context) error {
 	t, err := h.orch.SetSliceAccess(c.Request().Context(), tileOf(c).ID, c.FormValue("slice"), c.FormValue("access"))
 	if err == nil {
 		*tileOf(c) = t
@@ -734,7 +970,7 @@ func (h *handler) SetAccess(c echo.Context) error {
 
 // POST …/rename: the General row's name. The slug and the drawer's URL
 // move with it.
-func (h *handler) Rename(c echo.Context) error {
+func (h *handler) Rename(c *echo.Context) error {
 	t, warn, err := h.orch.RenameTile(c.Request().Context(), tileOf(c).ID, strings.TrimSpace(c.FormValue("name")))
 	if err == nil {
 		*tileOf(c) = t
@@ -742,7 +978,7 @@ func (h *handler) Rename(c echo.Context) error {
 	return h.after(c, "settings", strings.Join(append([]string{"Saved."}, warn...), " "), err)
 }
 
-func (h *handler) CheckImage(c echo.Context) error {
+func (h *handler) CheckImage(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	_, err := h.orch.CheckImages(c.Request().Context(), s.Stack.ID, s.Tile.ID)
 	return h.after(c, "settings", "Check queued.", err)
@@ -750,14 +986,14 @@ func (h *handler) CheckImage(c echo.Context) error {
 
 // POST …/settings: the one settings form. A refusal draws the form again
 // with what was typed, the reason under its field when the form has it.
-func (h *handler) SetSettings(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) SetSettings(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
 	joinMounts(form)
 	keys := posted(form)
-	t, j, err := h.orch.UpdateTile(c.Request().Context(), tileOf(c).ID, func(t *service.Tile) error {
+	t, j, err := h.orch.UpdateTileNewVolumes(c.Request().Context(), tileOf(c).ID, newVolumes(form), func(t *service.Tile) error {
 		return apply(t, keys, form)
 	})
 	if err == nil {
@@ -792,7 +1028,7 @@ func rowRefusal(err error, fields string) error {
 }
 
 // GET …/logs/stream?container=&run=: one rendered LogLine per "line".
-func (h *handler) LogStream(e echo.Context) error {
+func (h *handler) LogStream(e *echo.Context) error {
 	ctx := context.WithoutCancel(e.Request().Context())
 	t := tileOf(e)
 	var lines <-chan string

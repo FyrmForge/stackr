@@ -6,7 +6,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -15,7 +15,7 @@ import (
 	connui "github.com/FyrmForge/stackr/internal/ui/drawer/connector"
 )
 
-func (h *handler) connectorTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) connectorTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	install, err := h.installURL(c, cd)
 	if err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func (h *handler) connectorTab(c echo.Context, cd card, f *comp.DrawerView) (tem
 // installURL is the provider's install page for the connector, coming back
 // to its drawer's Repos tab; "" for a shared server connector, whose
 // install is the admin's to manage.
-func (h *handler) installURL(c echo.Context, cd card) (string, error) {
+func (h *handler) installURL(c *echo.Context, cd card) (string, error) {
 	if cd.conn.Shared {
 		return "", nil
 	}
@@ -65,7 +65,7 @@ func (h *handler) mountConnector(site *echo.Group, a *middleware.Access) {
 	site.GET(k, h.drawerRoute("connector"), a.Require("org.read"))
 	// the install check: one provider round trip, so only when the Repos tab
 	// opens or a button asks, never on the drawer's default tab
-	site.POST(k+"/check", func(c echo.Context) error {
+	site.POST(k+"/check", func(c *echo.Context) error {
 		cd, err := h.cardOf(c, "connector")
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -93,7 +93,7 @@ func (h *handler) mountConnector(site *echo.Group, a *middleware.Access) {
 		return respond.HTML(c, http.StatusOK, comp.Drawer(cd.frame("repos"), connui.Repos(v)))
 	}, a.Require("org.read"))
 	write := a.Require("connector.write")
-	site.POST(k+"/rename", func(c echo.Context) error {
+	site.POST(k+"/rename", func(c *echo.Context) error {
 		cd, err := h.cardOf(c, "connector")
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -108,7 +108,7 @@ func (h *handler) mountConnector(site *echo.Group, a *middleware.Access) {
 		}
 		return h.after(c, cd, "settings", "Renamed.", err)
 	}, write)
-	site.POST(k+"/make-server", func(c echo.Context) error {
+	site.POST(k+"/make-server", func(c *echo.Context) error {
 		cd, err := h.cardOf(c, "connector")
 		if err == nil {
 			_, err = h.orch.MakeServerConnector(c.Request().Context(), cd.s.Org.ID, cd.conn.ID)
@@ -119,7 +119,7 @@ func (h *handler) mountConnector(site *echo.Group, a *middleware.Access) {
 		cd, _ = h.cardOf(c, "connector")
 		return h.after(c, cd, "settings", "It is a server connector now, shared with this organization.", nil)
 	}, a.Require("connector.admin"))
-	site.POST(k+"/delete", func(c echo.Context) error {
+	site.POST(k+"/delete", func(c *echo.Context) error {
 		cd, err := h.cardOf(c, "connector")
 		if err == nil {
 			err = h.orch.DeleteConnector(c.Request().Context(), cd.s.Org.ID, cd.conn.ID)

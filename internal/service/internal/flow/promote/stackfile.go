@@ -9,13 +9,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/robfig/cron/v3"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/address"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -57,6 +60,7 @@ type Defaults struct {
 	Protect         *bool    `yaml:"protect" json:"protect,omitempty"`
 	ProtectUser     *string  `yaml:"protect_user" json:"protect_user,omitempty"`
 	ProtectPassword *string  `yaml:"protect_password" json:"protect_password,omitempty"`
+	Internet        *string  `yaml:"internet" json:"internet,omitempty"`
 }
 
 // check refuses half a basic-auth pair: a user with no password locks every
@@ -64,6 +68,9 @@ type Defaults struct {
 func (d Defaults) check() error {
 	if (d.ProtectUser == nil) != (d.ProtectPassword == nil) {
 		return fmt.Errorf("protect_user and protect_password go together")
+	}
+	if err := settings.Settings(d).CheckInternet(); err != nil {
+		return err
 	}
 	if d.ProtectPassword != nil {
 		return planfile.CheckSecretRef("protect_password", *d.ProtectPassword)
@@ -78,16 +85,79 @@ type Reservation struct {
 	Host                string `yaml:"host"`
 	ACMEEmail           string `yaml:"acme_email"`
 	IncludeEnvOnDefault bool   `yaml:"include_env_on_default"`
+	// TileIngress sets the default of the managed domain tied to the
+	// resource. A stack's own resource is never one, so the plan refuses it.
+	TileIngress string `yaml:"tile_ingress"`
 }
 
 // VolumeConf is one entry of volumes:. A volume is its own thing, scoped to
 // its env; promote never carries one across envs.
 type VolumeConf struct {
-	// Backup is read only to refuse it with a reason; schedules are set from the panel.
-	Backup any `yaml:"backup"`
+	// Backup: absent leaves the volume's schedules alone; none removes them;
+	// a map is exactly one schedule.
+	Backup *VolumeBackup `yaml:"backup"`
 	// MaxSizeMB is the volume's size cap in MB. Absent or null leaves the cap
 	// as it is; 0 removes it. Enforced only on an xfs disk, saved either way.
 	MaxSizeMB *int `yaml:"max_size_mb"`
+}
+
+// VolumeBackup is a volume's backup: none, or one schedule with how many
+// backups to keep (0 = keep everything).
+type VolumeBackup struct {
+	None     bool
+	Schedule string
+	Keep     int
+}
+
+func (b *VolumeBackup) UnmarshalYAML(n *yaml.Node) error {
+	bad := func() error {
+		return planfile.LineError(n.Line, "backup is none, or a map with schedule and keep")
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Value != "none" {
+			return bad()
+		}
+		*b = VolumeBackup{None: true}
+		return nil
+	case yaml.MappingNode:
+		var m struct {
+			Schedule string `yaml:"schedule"`
+			Keep     int    `yaml:"keep"`
+		}
+		if err := strictNode(n, &m); err != nil || m.Schedule == "" {
+			return bad()
+		}
+		*b = VolumeBackup{Schedule: strings.Join(strings.Fields(m.Schedule), " "), Keep: m.Keep}
+		return nil
+	}
+	return bad()
+}
+
+// Argv is an entrypoint: a string (split like command) or a list (used as
+// is). It is kept as one string, the form the tile row stores.
+type Argv string
+
+func (a *Argv) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if _, err := deploy.SplitCommand(n.Value); err != nil {
+			return planfile.LineError(n.Line, "entrypoint: %s", err)
+		}
+		*a = Argv(n.Value)
+		return nil
+	case yaml.SequenceNode:
+		var l []string
+		for _, c := range n.Content {
+			if c.Kind != yaml.ScalarNode {
+				return planfile.LineError(n.Line, "entrypoint: a list holds plain words")
+			}
+			l = append(l, c.Value)
+		}
+		*a = Argv(deploy.JoinCommand(l))
+		return nil
+	}
+	return planfile.LineError(n.Line, "entrypoint is a string or a list")
 }
 
 // VolumeNode is a volumes: entry: a body, or false to drop a base volume.
@@ -338,28 +408,32 @@ type TileConf struct {
 	WatchPaths       []string          `yaml:"watch_paths"` // regex per line, "!" = ignore
 	UpdatePolicy     string            `yaml:"update_policy"`
 	TagPolicy        string            `yaml:"tag_policy"`
+	Entrypoint       Argv              `yaml:"entrypoint"`
 	Command          string            `yaml:"command"`
 	Port             int               `yaml:"port"`
 	PublishedPorts   []string          `yaml:"published_ports"`
+	PublishedAllow   *[]string         `yaml:"published_allow"` // who may reach the published ports: addresses, ranges, a ${{ }} ref or anyone; nil = not set, empty is refused
 	EndpointProtocol string            `yaml:"endpoint_protocol"`
 	Health           *HealthConf       `yaml:"health"`
 	Limits           *struct {
 		CPU      float64 `yaml:"cpu"`
 		MemoryMB int     `yaml:"memory_mb"`
 	} `yaml:"limits"`
-	User       string       `yaml:"user"`
-	ShmSizeMB  int          `yaml:"shm_size_mb"`
-	Privileged bool         `yaml:"privileged"`
-	Devices    []string     `yaml:"devices"`
-	LAN        []string     `yaml:"lan"`     // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
-	Network    string       `yaml:"network"` // "" or host; needs an admin's approval
-	Restart    string       `yaml:"restart"`
-	DependsOn  []string     `yaml:"depends_on"`
-	Files      []string     `yaml:"files"`
-	Volumes    []string     `yaml:"volumes"` // "volume-slug:/path[:ro]"
-	Replicas   int          `yaml:"replicas"`
-	Env        EnvMap       `yaml:"env"`
-	Domains    []DomainConf `yaml:"domains"`
+	User          string       `yaml:"user"`
+	ShmSizeMB     int          `yaml:"shm_size_mb"`
+	Privileged    bool         `yaml:"privileged"`
+	Devices       []string     `yaml:"devices"`
+	LAN           []string     `yaml:"lan"`            // ip|cidr[:port], any IPv4 address or range (stored masked); needs an admin's approval
+	Network       string       `yaml:"network"`        // "" or host; needs an admin's approval
+	Internet      string       `yaml:"internet"`       // "" inherit | open | none
+	BuildInternet string       `yaml:"build_internet"` // "" or open | none: the image build has no network
+	Restart       string       `yaml:"restart"`
+	DependsOn     []string     `yaml:"depends_on"`
+	Files         []string     `yaml:"files"`
+	Volumes       []string     `yaml:"volumes"` // "volume-slug:/path[:ro]"
+	Replicas      int          `yaml:"replicas"`
+	Env           EnvMap       `yaml:"env"`
+	Domains       []DomainConf `yaml:"domains"`
 	// Slices is gone (DECIDE 194); kept only to refuse it by name.
 	Slices any `yaml:"slices"`
 	// operated: who may cut slices (org:stack:env:tile patterns) and the
@@ -437,6 +511,9 @@ type DomainConf struct {
 	// records: the plan refuses a host no managed domain covers.
 	Records []RecordConf `yaml:"records"`
 	DNS     string       `yaml:"dns"`
+	// TileIngress is direct or a name the host's managed domain offers; ""
+	// takes the domain's default.
+	TileIngress string `yaml:"tile_ingress"`
 }
 
 // RecordConf is one custom DNS record: TXT, MX ("10 mx.example.net"),
@@ -469,6 +546,8 @@ type ProxyConf struct {
 		URL         string   `yaml:"url"`
 		CopyHeaders []string `yaml:"copy_headers"`
 	} `yaml:"forward_auth"`
+	Through string   `yaml:"through"` // server | direct | proxy; "" = server
+	Allow   []string `yaml:"allow"`   // addresses, ranges, ${{ }} refs or "anyone"; absent = anyone
 }
 
 // SliceAccessConf is one slice_access entry: a slice tile of the env and
@@ -566,7 +645,7 @@ var removedKeys = map[string]string{
 	"healthcheck_timeout":      "use health:",
 	"healthcheck_retries":      "use health:",
 	"healthcheck_start_period": "use health:",
-	"backup":                   "backup: is not applied from the file; set a volume's schedule in the panel",
+	"backup":                   "backup: belongs on a volume, under volumes.<name>",
 }
 
 // Parse decodes and checks the top level.
@@ -838,6 +917,9 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 	if err := checkSliceKeys(name, tc); err != nil {
 		return err
 	}
+	if strings.Contains(string(tc.Entrypoint), "${{") {
+		return fmt.Errorf("tile %s: entrypoint takes no ${{ }} refs", name)
+	}
 	switch tc.Type {
 	case "service", "image":
 		if tc.Engine != "" {
@@ -931,8 +1013,21 @@ func checkTile(name string, tc TileConf, orgSlug string) error {
 		return fmt.Errorf("tile %s: network: host runs one replica", name)
 	case len(tc.PublishedPorts) > 0:
 		return fmt.Errorf("tile %s: network: host binds the server's ports itself; drop published_ports", name)
+	case tc.PublishedAllow != nil:
+		return fmt.Errorf("tile %s: network: host binds the server's ports itself; drop published_allow", name)
 	case len(tc.LAN) > 0:
 		return fmt.Errorf("tile %s: network: host already reaches the whole LAN; drop lan", name)
+	case tc.Internet != "":
+		return fmt.Errorf("tile %s: network: host is outside the firewall rules; drop internet", name)
+	}
+	if tc.Internet != "" && tc.Internet != settings.InternetOpen && tc.Internet != settings.InternetNone {
+		return fmt.Errorf("tile %s: internet %q must be open or none (or left out)", name, tc.Internet)
+	}
+	if tc.BuildInternet != "" && tc.BuildInternet != settings.InternetOpen && tc.BuildInternet != settings.InternetNone {
+		return fmt.Errorf("tile %s: build_internet %q must be open or none (or left out)", name, tc.BuildInternet)
+	}
+	if tc.PublishedAllow != nil && len(tile.Lines(lines(*tc.PublishedAllow))) == 0 {
+		return fmt.Errorf("tile %s: published_allow is empty; list who may reach the ports, or write anyone (or drop the key)", name)
 	}
 	for _, a := range tc.SliceAccess {
 		switch {
@@ -1021,6 +1116,7 @@ func checkSlice(name string, tc TileConf) error {
 		{"env", len(tc.Env) > 0},
 		{"domains", len(tc.Domains) > 0},
 		{"volumes", len(tc.Volumes) > 0},
+		{"entrypoint", tc.Entrypoint != ""},
 		{"command", tc.Command != ""},
 		{"schedule", tc.Schedule != ""},
 		{"trigger", tc.Trigger != ""},
@@ -1057,8 +1153,16 @@ func checkVolume(name string, v VolumeConf) error {
 	if len(name) > volume.MaxName {
 		return fmt.Errorf("volume %s: keep the name to %d characters or fewer", name, volume.MaxName)
 	}
-	if v.Backup != nil {
-		return fmt.Errorf("volume %s: backup: is not applied from the file; set the schedule on the volume in the panel", name)
+	if b := v.Backup; b != nil && !b.None {
+		if _, ok := backup.NormCron(b.Schedule); !ok {
+			return fmt.Errorf("volume %s: backup schedule %q is not a cron line", name, b.Schedule)
+		}
+		if _, err := cron.ParseStandard(b.Schedule); err != nil {
+			return fmt.Errorf("volume %s: backup schedule %q is not a cron expression: %w", name, b.Schedule, err)
+		}
+		if b.Keep < 0 {
+			return fmt.Errorf("volume %s: backup keep is 0 (everything) or more", name)
+		}
 	}
 	if v.MaxSizeMB != nil && (*v.MaxSizeMB < 0 || *v.MaxSizeMB > 1<<30) {
 		return fmt.Errorf("volume %s: max_size_mb is 1 MB to 1 PB, or 0 for no cap", name)

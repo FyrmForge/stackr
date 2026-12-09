@@ -14,7 +14,7 @@ func TestDevSettings(t *testing.T) {
 	dir := t.TempDir()
 	var cfg service.Config
 	devSettings(slog.Default(), dir, &cfg) // no file: untouched
-	if cfg.ACMECA != "" || cfg.ACMECARoot != "" || cfg.NamecheapAPI != "" || cfg.GitHubURL != "" || cfg.GitHubCA != "" {
+	if cfg.ACMECA != "" || cfg.ACMECARoot != "" || len(cfg.KindOptions) != 0 {
 		t.Fatalf("missing file changed config: %+v", cfg)
 	}
 	if got := os.Getenv("SSL_CERT_DIR"); got != "" {
@@ -25,11 +25,32 @@ func TestDevSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	devSettings(slog.Default(), dir, &cfg)
-	if cfg.ACMECA != "https://ca/dir" || cfg.ACMECARoot != "/run/stackr-admin/root.pem" || cfg.NamecheapAPI != "http://nc/xml.response" ||
-		cfg.GitHubURL != "https://gh:8443" || cfg.GitHubCA != "/ca/gh.pem" {
+	if cfg.ACMECA != "https://ca/dir" || cfg.ACMECARoot != "/run/stackr-admin/root.pem" || cfg.KindOptions["namecheap"]["api"] != "http://nc/xml.response" ||
+		cfg.KindOptions["github"]["url"] != "https://gh:8443" || cfg.KindOptions["github"]["ca"] != "/ca/gh.pem" {
 		t.Errorf("got %+v", cfg)
 	}
 	if got := os.Getenv("SSL_CERT_DIR"); got != "/etc/ssl/certs:/x/ca" {
 		t.Errorf("SSL_CERT_DIR = %q", got)
+	}
+}
+
+// Developer mode comes from dev.env alone: with no file, the same names in
+// the process environment do nothing; with the file, the two keys set it.
+func TestDevConnectorKeysOnlyFromDevEnv(t *testing.T) {
+	t.Setenv("DEV_CONNECTOR_MANIFEST", "/m.yml")
+	t.Setenv("DEV_CONNECTOR_URL", "http://x:8080")
+	dir := t.TempDir()
+	var cfg service.Config
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.DevConnector != (service.DevConnector{}) {
+		t.Fatalf("a production config switched developer mode on: %+v", cfg.DevConnector)
+	}
+	body := "DEV_CONNECTOR_MANIFEST=/m.yml\nDEV_CONNECTOR_URL=http://x:8080\n"
+	if err := os.WriteFile(filepath.Join(dir, "dev.env"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.DevConnector != (service.DevConnector{Manifest: "/m.yml", URL: "http://x:8080"}) {
+		t.Fatalf("got %+v", cfg.DevConnector)
 	}
 }

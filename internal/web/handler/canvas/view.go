@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/a-h/templ"
@@ -22,6 +23,10 @@ func drawerPath(n service.GraphNode) string {
 		return "/-/connectors/" + n.Slug
 	case "vars":
 		return "/-/vars"
+	case "xinstall": // no slug = the viewer may see the card and not open it
+		if n.Slug != "" {
+			return "/-/xconnectors/" + n.Slug
+		}
 	}
 	return ""
 }
@@ -45,6 +50,9 @@ func mapView(gv service.GraphView, l level, sh service.GraphShow, focus string, 
 	}
 	v.Query = v.Show.Query()
 	for _, n := range gv.Nodes {
+		if n.Kind == "xinstall" && l.scope.Kind == service.CanvasOrg && !l.installs {
+			continue
+		}
 		u := ui.Node{
 			ID:     n.ID,
 			Kind:   n.Kind,
@@ -202,8 +210,21 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		Name:   n.Name,
 		Detail: n.Detail,
 		Host:   n.Host,
+
+		NoBackup: n.NoBackup,
+		CapMB:    n.CapMB,
+		Faded:    n.Orphan,
 	}
-	if p, ok := access.Strongest(g.Lines, n.Slug); ok {
+	if n.LastBackup != nil {
+		cv.LastBackup = *n.LastBackup
+	}
+	// a published port (text on the tile) or share mount (a row under it) is never a red chip;
+	// the image-and-command line only binds the approval and grants nothing
+	lines := slices.DeleteFunc(slices.Clone(g.Lines), func(l string) bool {
+		p := access.Parse(l)
+		return p.Tile == n.Slug && (p.Kind == access.KindPort || p.Kind == access.KindShare || p.Kind == access.KindSource)
+	})
+	if p, ok := access.Strongest(lines, n.Slug); ok {
 		cv.Access.Chip, cv.Access.Title = p.Chip, p.Hint()
 	}
 	cv.Access.Waiting = access.Waits(g.Pending, n.Slug)
@@ -238,7 +259,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	case r != nil && r.Status == "running":
 		f.LastRun, f.LastAt, f.LastFmt = "running · since ", r.CreatedAt, "15:04"
 	case r != nil:
-		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "Jan 2 15:04"
+		f.LastRun, f.LastAt, f.LastFmt = r.Status+" · ", r.CreatedAt, "02-01 15:04"
 	case n.Kind == "cron" || n.Kind == "function":
 		f.LastRun = "never run"
 	}
@@ -252,7 +273,16 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.ExtUpdates = n.ExtUpdates
 	f.NewVersion = n.NewVersion
 	cv.Footer = f
+	cv.Aside.Text, cv.Aside.Title = n.PortsText()
+	if n.Kind == "server" {
+		cv.Aside = cards.Aside{Chip: n.Chip, Text: n.Aside}
+	}
 	u.Subs = u.Subs[:0]
+	cv.Via = n.Via
+	u.Facts = "via=" + n.Via + " aside=" + cv.Aside.Chip + "|" + cv.Aside.Text + "|" + cv.Aside.Title + " nb=" + strconv.FormatBool(n.NoBackup) + " cap=" + strconv.FormatInt(n.CapMB, 10)
+	if n.LastBackup != nil {
+		u.Facts += " lb=" + n.LastBackup.Format("02-01")
+	}
 	for _, s := range n.Subs {
 		sv := cards.SubView{
 			ID:     s.ID,
@@ -260,6 +290,8 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 			Label:  s.Name,
 			Detail: s.Detail,
 			Status: s.Status,
+
+			NoBackup: s.NoBackup,
 		}
 		var url, tab string
 		switch s.Kind {
@@ -271,6 +303,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 		if url != "" && !cv.Ghost {
 			sv.Drawer, sv.Tab = url+"?tab="+tab, tab
 		}
+		u.Facts += " [" + s.ID + "|" + s.Kind + "|" + s.Name + "|" + s.Detail + "|" + s.Status + "|" + strconv.FormatBool(s.NoBackup) + "]"
 		cv.Subs = append(cv.Subs, sv)
 		u.Subs = append(u.Subs, ui.Sub{
 			ID:     s.ID,

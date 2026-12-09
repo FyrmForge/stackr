@@ -302,6 +302,8 @@ func TestRoundTrip(t *testing.T) {
 		Replicas:               2,
 		UpdatePolicy:           "auto",
 		TagPolicy:              "semver",
+		PublishedAllow:         "10.0.0.1\n10.0.0.0/8",
+		Internet:               "none",
 		CreatedAt:              t0,
 		UpdatedAt:              t0,
 	}, func(ti *store.Tile) {
@@ -309,6 +311,7 @@ func TestRoundTrip(t *testing.T) {
 		ti.CPULimit = 0.25
 		ti.Privileged = false
 		ti.UpdatePolicy = "manual"
+		ti.PublishedAllow, ti.Internet = "", "open"
 		ti.SliceAccess = store.SliceAccessList{
 			{
 				From:   "api-db",

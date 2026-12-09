@@ -3,8 +3,9 @@ package v1
 import (
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
@@ -46,7 +47,7 @@ func shareOut(s service.Share) ShareOut {
 }
 
 func (h *H) Shares() Endpoint {
-	return Get(func(c echo.Context) ([]ShareOut, error) {
+	return Get(func(c *echo.Context) ([]ShareOut, error) {
 		ss, err := h.Orch.Shares(rc(c), orgID(c))
 		out := make([]ShareOut, 0, len(ss))
 		for _, s := range ss {
@@ -57,7 +58,7 @@ func (h *H) Shares() Endpoint {
 }
 
 func (h *H) CreateShare() Endpoint {
-	return JSON(201, func(c echo.Context, in ShareIn) (ShareOut, error) {
+	return JSON(201, func(c *echo.Context, in ShareIn) (ShareOut, error) {
 		s, err := h.Orch.CreateShare(rc(c), orgID(c), service.ShareSpec{
 			Slug:        in.Slug,
 			Kind:        in.Kind,
@@ -70,9 +71,17 @@ func (h *H) CreateShare() Endpoint {
 	})
 }
 
+// TestShare mounts the share once, read-only, and answers whether it can be
+// read: 200 with ok false for an unreadable one, refusals are errors.
+func (h *H) TestShare() Endpoint {
+	return Get(func(c *echo.Context) (service.ShareTest, error) {
+		return h.Orch.TestShare(rc(c), middleware.Principal(c), orgID(c), c.Param("share"))
+	})
+}
+
 // DeleteShare takes the share's slug or id; another org's is a 404.
 func (h *H) DeleteShare() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.DeleteShare(rc(c), orgID(c), c.Param("share"))
 	})
 }

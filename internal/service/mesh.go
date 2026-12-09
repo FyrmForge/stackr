@@ -394,6 +394,16 @@ func (m *meshSvc) taken(ctx context.Context) ([]netip.Prefix, error) {
 			out = append(out, p)
 		}
 	}
+	// an installed connector's network: written before the network is made
+	cs, err := m.st.ConnectorInstalls.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		if p, err := netip.ParsePrefix(c.Subnet); err == nil {
+			out = append(out, p)
+		}
+	}
 	// a standby's network on its node: written before the network is made
 	ms, err := m.st.OperatedMembers.List(ctx)
 	if err != nil {
@@ -709,6 +719,11 @@ func (m *meshSvc) keepPublic(ctx context.Context, id string, as []netip.Addr) {
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
+// isPublicAddr: global unicast, not private, not CGNAT.
+func isPublicAddr(a netip.Addr) bool {
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+}
+
 func publicAddrs(f worker.Facts) []netip.Addr {
 	var out []netip.Addr
 	for _, i := range f.Interfaces {
@@ -717,8 +732,7 @@ func publicAddrs(f worker.Facts) []netip.Addr {
 		}
 		for _, s := range i.Prefixes {
 			if p, err := netip.ParsePrefix(s); err == nil {
-				a := p.Addr().Unmap()
-				if a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a) {
+				if a := p.Addr().Unmap(); isPublicAddr(a) {
 					out = append(out, a)
 				}
 			}

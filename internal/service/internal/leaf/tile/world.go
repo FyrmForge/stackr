@@ -1,15 +1,18 @@
 package tile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -23,7 +26,7 @@ const (
 	LabelTile   = "stackr.tile"
 	LabelRole   = "stackr.role" // replica | pause | run | pooler
 	LabelRun    = "stackr.run"  // a run container's run id
-	LabelSystem = "stackr.system"
+	LabelSystem = docker.LabelSystem
 
 	// PauseImage holds the VIP: a do-nothing container whose only job is an
 	// IP on the env network with the tile's slug as its alias.
@@ -99,6 +102,11 @@ func (l *Leaf) StartRole(ctx context.Context, t store.Tile, role string, spec do
 	if err != nil {
 		return "", err
 	}
+	if role == "replica" {
+		if err := l.rules(ctx, t); err != nil {
+			return "", err
+		}
+	}
 	spec = replica(t, spec)
 	spec.Labels[LabelRole] = role
 	id, err := l.docker.Run(ctx, spec)
@@ -129,11 +137,28 @@ func (l *Leaf) Launch(ctx context.Context, t store.Tile, id string, log io.Write
 	if err != nil {
 		return err
 	}
+	if err := l.rules(ctx, t); err != nil {
+		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
+		return err
+	}
 	if err := l.docker.Start(ctx, id); err != nil {
+		l.earlyWarn(context.WithoutCancel(ctx), t, id, false) // before the removal: it reads the name
 		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
 	return l.gated(ctx, t, id, log)
+}
+
+// rules runs the Rules step for a tile whose published ports have a source
+// list; ctx names the node the container starts on.
+func (l *Leaf) rules(ctx context.Context, t store.Tile) error {
+	if l.Rules == nil || strings.TrimSpace(t.PublishedAllow) == "" || strings.TrimSpace(t.PublishedPorts) == "" {
+		return nil
+	}
+	if err := l.Rules(ctx); err != nil {
+		return fmt.Errorf("%s: the port source rules are not in place: %w", t.Slug, err)
+	}
+	return nil
 }
 
 // replica is spec with the labels that make it t's replica.
@@ -149,28 +174,54 @@ func replica(t store.Tile, spec docker.ContainerSpec) docker.ContainerSpec {
 // gated waits for the replica to pass the health gate; one that does not is
 // removed, its last output copied into log first.
 func (l *Leaf) gated(ctx context.Context, t store.Tile, id string, log io.Writer) error {
-	l.early(ctx, t, id, true)
+	if err := l.early(ctx, t, id, true); err != nil {
+		// Its rules are not in place: it must not run. Stop it; the entry
+		// goes only if the removal worked.
+		l.stopThenRelease(ctx, t, id)
+		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
 	if err := l.gate(ctx, id, time.Duration(t.HealthExecStartPeriodS)*time.Second); err != nil {
 		if ctx.Err() == nil {
 			err = l.lastWords(ctx, id, err, log)
 		}
-		l.early(context.WithoutCancel(ctx), t, id, false)
-		_ = l.docker.StopRemove(context.WithoutCancel(ctx), id)
+		l.stopThenRelease(ctx, t, id)
 		return fmt.Errorf("%s: %w", t.Slug, err)
 	}
 	return nil
 }
 
+// stopThenRelease removes the container, then clears its early entry. The
+// rule outlives the container: if the removal fails the entry stays (the
+// sweep clears it once the container is really gone), or it would run open.
+func (l *Leaf) stopThenRelease(ctx context.Context, t store.Tile, id string) {
+	ctx = context.WithoutCancel(ctx)
+	if err := l.docker.StopRemove(ctx, id); err != nil {
+		slog.Warn("tile: container not removed, its early rule stays until the sweep", "tile", t.Slug, "container", id, "err", err)
+		return
+	}
+	l.earlyWarn(ctx, t, id, false)
+}
+
 // lastWords copies a failed replica's last output into log before it is
 // removed, and puts its last line in front of err: most often the app
 // saying why, so it comes first where a narrow column cuts.
+// A health check that failed while the app kept running speaks for itself:
+// its own output leads, not the app's log.
 func (l *Leaf) lastWords(ctx context.Context, id string, err error, log io.Writer) error {
 	out, lerr := l.docker.Logs(ctx, id, 200)
 	out = strings.TrimSpace(out)
+	if out != "" && lerr == nil {
+		_, _ = io.WriteString(log, "its last output:\n"+out+"\n")
+	}
+	if d, ierr := l.docker.Inspect(ctx, id); ierr == nil && d.Running && d.RestartCount == 0 && (d.Health == "unhealthy" || d.Health == "starting" || strings.TrimSpace(d.HealthOutput) != "") {
+		said := strings.TrimSpace(d.HealthOutput)
+		_, _ = io.WriteString(log, "its health check said:\n"+said+"\n")
+		reason := "health check: " + cmp.Or(reasonLine(said), map[bool]string{true: "no result before the deadline", false: "failed with no output"}[d.Health == "starting"])
+		return fmt.Errorf("%s (%w)", reason[:min(len(reason), 200)], err)
+	}
 	if lerr != nil || out == "" {
 		return err
 	}
-	_, _ = io.WriteString(log, "its last output:\n"+out+"\n")
 	reason := reasonLine(out)
 	return fmt.Errorf("%s (%w)", reason[:min(len(reason), 200)], err)
 }
@@ -216,9 +267,10 @@ func (l *Leaf) RunOnce(
 	if err != nil {
 		return -1, docker.Usage{}, err
 	}
-	defer func() { _ = l.docker.StopRemove(context.WithoutCancel(ctx), id) }()
-	l.early(ctx, t, id, true)
-	defer l.early(context.WithoutCancel(ctx), t, id, false)
+	defer l.stopThenRelease(ctx, t, id) // the container goes first, then its early entry
+	if err := l.early(ctx, t, id, true); err != nil {
+		return -1, docker.Usage{}, fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
 	lines, stop, err := l.docker.StreamLogs(context.WithoutCancel(ctx), id, -1)
 	if err != nil {
 		return -1, docker.Usage{}, err
@@ -314,6 +366,24 @@ func (l *Leaf) atRole(ctx context.Context, t store.Tile, role string) (context.C
 // Inspect is docker's live read of one container (a replica from Replicas).
 func (l *Leaf) Inspect(ctx context.Context, id string) (docker.Detail, error) {
 	return l.docker.Inspect(ctx, id)
+}
+
+// Exposed is the EXPOSE ports of t's image, read off its first replica;
+// nil = none runs or the image declares none.
+func (l *Leaf) Exposed(ctx context.Context, t store.Tile) []string {
+	ctx, err := l.atOf(ctx, t)
+	if err != nil {
+		return nil
+	}
+	cs, err := l.Replicas(ctx, t)
+	if err != nil || len(cs) == 0 {
+		return nil
+	}
+	d, err := l.docker.Inspect(ctx, cs[0].ID)
+	if err != nil {
+		return nil
+	}
+	return d.Exposed
 }
 
 // Mounts are the "src -> dst" mounts of every replica of t.
@@ -467,6 +537,20 @@ func (l *Leaf) RouteFrom(ctx context.Context, t store.Tile, network string, lan 
 	return l.vip.Set(ctx, v, ips, lan)
 }
 
+// AddrsOf is every address of a container: one per network it joined.
+func AddrsOf(nets map[string]string) []string { return addrsOf(nets) }
+
+func addrsOf(nets map[string]string) []string {
+	var out []string
+	for _, ip := range nets {
+		if a, err := netip.ParseAddr(ip); err == nil && a.Is4() { // the script takes IPv4 only
+			out = append(out, ip)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Teardown removes every container of the tile and its VIP rules.
 func (l *Leaf) Teardown(ctx context.Context, t store.Tile, network string) error {
 	ctx, err := l.at(ctx, t.EnvironmentID)
@@ -520,7 +604,9 @@ func (l *Leaf) DropPause(ctx context.Context, t store.Tile, network string) erro
 }
 
 // State is container truth only (DECIDE 8); the orchestrator layers the
-// last job on top. Word: none | running | stopped | degraded | unhealthy.
+// last job on top. Word: none | running | stopped | paused | degraded |
+// unhealthy. paused: no replica runs and at least one is Docker-paused (a
+// backup's Freeze holds it); this is not the cron tile's Paused schedule.
 type State struct {
 	Word     string
 	Replicas []docker.Container
@@ -531,27 +617,33 @@ func (l *Leaf) State(ctx context.Context, t store.Tile) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	s := State{Word: "none", Replicas: cs}
-	running := 0
+	return State{Word: stateWord(cs), Replicas: cs}, nil
+}
+
+func stateWord(cs []docker.Container) string {
+	running, paused := 0, 0
 	for _, c := range cs {
 		if c.Health == "unhealthy" {
-			s.Word = "unhealthy"
-			return s, nil
+			return "unhealthy"
 		}
-		if c.State == "running" {
+		switch c.State {
+		case "running":
 			running++
+		case "paused":
+			paused++
 		}
 	}
 	switch {
 	case len(cs) == 0:
+		return "none"
 	case running == len(cs):
-		s.Word = "running"
+		return "running"
+	case running == 0 && paused > 0:
+		return "paused"
 	case running == 0:
-		s.Word = "stopped"
-	default:
-		s.Word = "degraded"
+		return "stopped"
 	}
-	return s, nil
+	return "degraded"
 }
 
 // The container verbs. id is a container of this tile; tileID "" is the
@@ -564,7 +656,13 @@ func (l *Leaf) Stop(ctx context.Context, tileID, id string) error {
 	if err := l.guard(ctx, tileID, id, "stopped"); err != nil {
 		return err
 	}
-	return l.docker.Stop(ctx, id)
+	// Gone between the lookup and the daemon: the same miss the lookup reports.
+	if err := l.docker.Stop(ctx, id); errors.Is(err, docker.ErrNotFound) {
+		return errs.ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
@@ -575,7 +673,30 @@ func (l *Leaf) StartContainer(ctx context.Context, tileID, id string) error {
 	if err := l.guard(ctx, tileID, id, "started"); err != nil {
 		return err
 	}
-	return l.docker.Start(ctx, id)
+	if tileID == "" || (l.Rules == nil && l.Early == nil) {
+		return l.docker.Start(ctx, id)
+	}
+	// A tile that cannot be read cannot be checked: the start aborts.
+	t, err := l.tiles.Get(ctx, tileID)
+	if err != nil {
+		return err
+	}
+	if err := l.rules(ctx, t); err != nil {
+		return err
+	}
+	if err := l.docker.Start(ctx, id); err != nil {
+		return err
+	}
+	// As Launch: the early entry (lan lines) goes in with the container's
+	// addresses, which exist only once it runs. If it cannot be declared the
+	// container goes down again.
+	if err := l.early(ctx, t, id, true); err != nil {
+		if serr := l.docker.Stop(context.WithoutCancel(ctx), id); serr != nil {
+			slog.Warn("tile: container not stopped", "tile", t.Slug, "container", id, "err", serr)
+		}
+		return fmt.Errorf("%s: the firewall rules for the container are not in place: %w", t.Slug, err)
+	}
+	return nil
 }
 
 func (l *Leaf) Restart(ctx context.Context, tileID, id string) error {
@@ -678,8 +799,21 @@ func (l *Leaf) Remove(ctx context.Context, tileID, id string) error {
 		return err
 	}
 	// A gated replica not yet routed still holds early lan rules.
-	l.early(context.WithoutCancel(ctx), store.Tile{ID: tileID}, c.ID, false)
-	return l.docker.StopRemove(ctx, c.ID)
+	// The tile is read for its env: Early finds the node and rules by it.
+	if tileID == "" {
+		tileID = c.Labels[LabelTile]
+	}
+	et := store.Tile{ID: tileID}
+	if t, err := l.tiles.Get(ctx, tileID); err == nil {
+		et = t
+	}
+	// The rule outlives the container; one that is still there keeps it.
+	// Gone since the lookup counts as removed: the rules still go.
+	if err := l.docker.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+		return err
+	}
+	l.earlyWarn(context.WithoutCancel(ctx), et, c.ID, false)
+	return nil
 }
 
 // systemNames is the guard's wording. v1 has no node agent, so it names two.
@@ -746,54 +880,383 @@ func (l *Leaf) running(ctx context.Context, ts []store.Tile) ([]string, error) {
 	return ids, nil
 }
 
+// active is every replica of ts that still holds its volumes: running,
+// paused or restarting.
+func (l *Leaf) active(ctx context.Context, ts []store.Tile) ([]docker.Container, error) {
+	var out []docker.Container
+	for _, t := range ts {
+		cs, err := l.Replicas(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range cs {
+			switch c.State {
+			case "running", "paused", "restarting":
+				out = append(out, c)
+			}
+		}
+	}
+	return out, nil
+}
+
+// AnyRunning says whether any replica of ts is running, paused or restarting:
+// all of them hold the volume.
+func (l *Leaf) AnyRunning(ctx context.Context, ts []store.Tile) (bool, error) {
+	if len(ts) == 0 {
+		return false, nil
+	}
+	ctx, err := l.atFirst(ctx, ts)
+	if err != nil {
+		return false, err
+	}
+	cs, err := l.active(ctx, ts)
+	return len(cs) > 0, err
+}
+
+// hold is one container's Freeze count. Its own lock is held across that
+// container's Pause/Unpause (and boot's recovery of it), so a second Freeze of
+// it waits for the first to finish pausing, while a dead node never blocks
+// another tile's. Who owns a pause is not kept here: only the Ledger says.
+type hold struct {
+	sync.Mutex
+	n int
+}
+
+// frozen holds one hold per container id. Package level because tile.New runs
+// at several sites: two volumes of one tile back up concurrently and must
+// share it.
+// ponytail: entries are never deleted (a few bytes per container id ever frozen).
+var frozen = struct {
+	sync.Mutex
+	m map[string]*hold
+}{m: map[string]*hold{}}
+
+func holdOf(id string) *hold {
+	frozen.Lock()
+	defer frozen.Unlock()
+	h := frozen.m[id]
+	if h == nil {
+		h = &hold{}
+		frozen.m[id] = h
+	}
+	return h
+}
+
+// Ledger is the one truth of who paused a container: a record exists exactly
+// while a pause stackr made may still be on it. It outlives the panel, so a
+// pause a dead panel left is still known as ours and a person's `docker pause`
+// never is. Keys are the node and the container id.
+type Ledger interface {
+	// Mark records a pause about to be made and says whether the record was
+	// already there (a pause an earlier run left).
+	Mark(ctx context.Context, node, id string) (existed bool, err error)
+	Unmark(ctx context.Context, node, id string) error
+	Marked(ctx context.Context, node string) ([]string, error)
+}
+
+// memLedger is the ledger of a leaf with none set: in memory, shared like
+// frozen, so it still outlives a Leaf but not the process.
+type memLedger struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+var mem = &memLedger{m: map[string]bool{}}
+
+func (g *memLedger) Mark(_ context.Context, node, id string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	was := g.m[node+"/"+id]
+	g.m[node+"/"+id] = true
+	return was, nil
+}
+
+func (g *memLedger) Unmark(_ context.Context, node, id string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.m, node+"/"+id)
+	return nil
+}
+
+func (g *memLedger) Marked(_ context.Context, node string) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for k := range g.m {
+		if id, ok := strings.CutPrefix(k, node+"/"); ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (l *Leaf) ledger() Ledger {
+	if l.Ledger != nil {
+		return l.Ledger
+	}
+	return mem
+}
+
+const (
+	// freezeCallTimeout bounds each Docker call Freeze and thaw make.
+	freezeCallTimeout = 30 * time.Second
+	// ledgerTimeout bounds each record read, write and delete: a slow Docker
+	// call never eats the deadline of the record that follows it.
+	ledgerTimeout = 10 * time.Second
+)
+
+// rec runs one ledger call on a context of its own (it keeps ctx's node).
+func rec[T any](ctx context.Context, f func(context.Context, string) (T, error)) (T, error) {
+	n, _ := docker.NodeFrom(ctx)
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
+	defer cancel()
+	return f(c, n)
+}
+
+// forget drops id's record.
+func (l *Leaf) forget(ctx context.Context, id string) error {
+	_, err := rec(ctx, func(c context.Context, n string) (struct{}, error) {
+		return struct{}{}, l.ledger().Unmark(c, n, id)
+	})
+	if err != nil {
+		return fmt.Errorf("dropping the pause record of %s: %w", id, err)
+	}
+	return nil
+}
+
+// release unpauses a container whose pause is on record, then drops the
+// record. A failed unpause keeps it, so the next Freeze or boot retries.
+func (l *Leaf) release(ctx, call context.Context, id string) error {
+	if err := l.docker.Unpause(call, id); err != nil {
+		return fmt.Errorf("unpausing %s: %w", id, err)
+	}
+	return l.forget(ctx, id)
+}
+
 // Freeze pauses every running replica of ts (a backup's pause mode); thaw
-// unpauses them and runs even after the caller's context is gone.
-func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func(), err error) {
+// releases them and runs even after the caller's context is gone; its error
+// names a replica that stayed paused (the next Freeze or boot retries it).
+// Overlapping Freezes share a pause: the container unpauses when the last
+// thaw runs.
+//
+// Per container, under its hold, while the count is 0: record the pause (no
+// record, no pause), then Pause. Paused now, or "already paused" with the
+// record there before: ours. "Already paused" with a new record: a person's,
+// the record is dropped and thaw leaves it alone.
+func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, err error) {
 	if ctx, err = l.atFirst(ctx, ts); err != nil {
 		return nil, err
 	}
-	ids, err := l.running(ctx, ts)
-	if err != nil {
-		return nil, err
+	bound := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), freezeCallTimeout)
+	}
+	var cs []docker.Container
+	for _, t := range ts {
+		rctx, cancel := bound()
+		rs, err := l.Replicas(rctx, t)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		cs = append(cs, rs...)
 	}
 	var done []string
-	thaw = func() {
+	thaw = func() error {
+		var failed []error
+		var ours []string
+		read := false
 		for _, id := range done {
-			_ = l.docker.Unpause(context.WithoutCancel(ctx), id)
+			h := holdOf(id)
+			h.Lock()
+			if h.n--; h.n <= 0 {
+				h.n = 0
+				// the records are read once, only when a count reaches zero
+				// (under that container's lock); a failed read is retried
+				if !read {
+					var err error
+					if ours, err = rec(ctx, func(c context.Context, n string) ([]string, error) { return l.ledger().Marked(c, n) }); err != nil {
+						failed = append(failed, fmt.Errorf("reading the pause records: %w", err))
+					} else {
+						read = true
+					}
+				}
+				if slices.Contains(ours, id) {
+					uctx, cancel := bound()
+					if err := l.release(ctx, uctx, id); err != nil {
+						slog.Error("unpausing after a backup", "container", id, "err", err)
+						failed = append(failed, err)
+					}
+					cancel()
+				}
+			}
+			h.Unlock()
 		}
+		done = nil
+		return errors.Join(failed...)
 	}
-	for _, id := range ids {
-		if err := l.docker.Pause(ctx, id); err != nil {
-			thaw()
-			return nil, fmt.Errorf("pausing %s: %w", id, err)
+	for _, c := range cs {
+		if c.State != "running" && c.State != "paused" {
+			continue
 		}
-		done = append(done, id)
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Join(err, thaw())
+		}
+		// decided under the container's lock by the hold count, never by the
+		// state read before it: a thaw mid-Unpause has finished by now
+		h := holdOf(c.ID)
+		h.Lock()
+		if h.n == 0 {
+			if err := l.pause(ctx, c.ID, bound); err != nil {
+				h.Unlock()
+				return nil, errors.Join(err, thaw())
+			}
+		}
+		h.n++
+		h.Unlock()
+		done = append(done, c.ID)
 	}
 	return thaw, nil
+}
+
+// pause records and makes one container's pause (see Freeze).
+func (l *Leaf) pause(ctx context.Context, id string, bound func() (context.Context, context.CancelFunc)) error {
+	existed, err := rec(ctx, func(c context.Context, n string) (bool, error) { return l.ledger().Mark(c, n, id) })
+	if err != nil {
+		return fmt.Errorf("recording the pause of %s: %w", id, err)
+	}
+	pctx, cancel := bound()
+	err = l.docker.Pause(pctx, id)
+	cancel()
+	already := err != nil && strings.Contains(err.Error(), "already paused")
+	switch {
+	case err == nil, already && existed:
+		return nil // ours; the record stays until thaw releases it
+	case already:
+		return l.forget(ctx, id) // a person's pause: never ours to lift
+	}
+	// the daemon may have paused it anyway: undo, or leave the record for the
+	// next Freeze or boot and say it may still be paused
+	uctx, ucancel := bound()
+	defer ucancel()
+	if uerr := l.docker.Unpause(uctx, id); uerr != nil {
+		return errors.Join(fmt.Errorf("pausing %s: %w", id, err), fmt.Errorf("%s may still be paused: %w", id, uerr))
+	}
+	return errors.Join(fmt.Errorf("pausing %s: %w", id, err), l.forget(ctx, id))
+}
+
+// Unpause is boot's recovery on the node in ctx: it releases every paused
+// replica the ledger holds a record of (what a backup left when the panel
+// died), the same release a thaw does. A record of a container that is gone
+// or not paused is just dropped; a pause with no record stays. Each container
+// is handled under its Freeze hold, and ctx is checked inside it, so nothing
+// is released once the boot moved on, and a Freeze of it waits for a call in
+// flight.
+func (l *Leaf) Unpause(ctx context.Context) error {
+	node, _ := docker.NodeFrom(ctx)
+	mctx, cancel := context.WithTimeout(ctx, ledgerTimeout) // cut short with the boot, never the whole budget
+	ids, err := l.ledger().Marked(mctx, node)
+	cancel()
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	cs, err := l.docker.List(ctx, map[string]string{LabelRole: "replica"})
+	if err != nil {
+		return err // the records stay for the next boot
+	}
+	paused := map[string]bool{}
+	for _, c := range cs {
+		paused[c.ID] = c.State == "paused"
+	}
+	var failed []error
+	for _, id := range ids {
+		if err := l.recover(ctx, id, paused[id]); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (l *Leaf) recover(ctx context.Context, id string, paused bool) error {
+	h := holdOf(id)
+	h.Lock()
+	defer h.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.n > 0 { // a Freeze here holds it
+		return nil
+	}
+	if !paused {
+		return l.forget(ctx, id)
+	}
+	return l.release(ctx, ctx, id)
 }
 
 // Quiesce stops every running replica of ts and waits for each to exit (a
 // stop that returns early gives a torn tar); resume starts them again.
 func (l *Leaf) Quiesce(ctx context.Context, ts []store.Tile) (resume func(), err error) {
-	if ctx, err = l.atFirst(ctx, ts); err != nil {
-		return nil, err
-	}
-	ids, err := l.running(ctx, ts)
+	r, err := l.quiesce(ctx, ts, false)
 	if err != nil {
 		return nil, err
 	}
-	var done []string
-	resume = func() {
-		for _, id := range done {
-			_ = l.docker.Start(context.WithoutCancel(ctx), id)
+	return func() { _ = r() }, nil
+}
+
+// QuiesceChecked is Quiesce whose resume reports the replicas that did not
+// start again, so a caller can tell the user. It also stops restarting
+// replicas (they hold the volume too); a paused one is a backup's, so it
+// refuses.
+func (l *Leaf) QuiesceChecked(ctx context.Context, ts []store.Tile) (resume func() error, err error) {
+	return l.quiesce(ctx, ts, true)
+}
+
+func (l *Leaf) quiesce(ctx context.Context, ts []store.Tile, all bool) (resume func() error, err error) {
+	if ctx, err = l.atFirst(ctx, ts); err != nil {
+		return nil, err
+	}
+	var cs []docker.Container
+	if all {
+		cs, err = l.active(ctx, ts)
+	} else {
+		var ids []string
+		if ids, err = l.running(ctx, ts); err == nil {
+			for _, id := range ids {
+				cs = append(cs, docker.Container{ID: id, State: "running"})
+			}
 		}
 	}
-	for _, id := range ids {
-		if err := l.docker.Stop(ctx, id); err != nil {
-			resume()
-			return nil, fmt.Errorf("stopping %s: %w", id, err)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cs {
+		// A backup holds its replica paused while it reads the volume:
+		// stopping it now would tear the backup.
+		if c.State == "paused" {
+			name := c.Name
+			for _, t := range ts {
+				if t.ID == c.Labels[LabelTile] {
+					name = t.Slug
+				}
+			}
+			return nil, errs.Conflictf("%s is paused by a backup. Try again when it is done.", name)
 		}
-		done = append(done, id)
+	}
+	var done []string
+	resume = func() error {
+		var failed []error
+		for _, id := range done {
+			if err := l.docker.Start(context.WithoutCancel(ctx), id); err != nil {
+				failed = append(failed, fmt.Errorf("starting %s: %w", id, err))
+			}
+		}
+		return errors.Join(failed...)
+	}
+	for _, c := range cs {
+		if err := l.docker.Stop(ctx, c.ID); err != nil {
+			rerr := resume()
+			return nil, errors.Join(fmt.Errorf("stopping %s: %w", c.ID, err), rerr)
+		}
+		done = append(done, c.ID)
 	}
 	return resume, nil
 }

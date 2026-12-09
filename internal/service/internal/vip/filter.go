@@ -1,6 +1,7 @@
 package vip
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -32,6 +33,10 @@ const (
 	// each at rule 1. Empty for now: the mesh (step 3) fills them (the mesh
 	// accept for the supernet, the no-SNAT accept into the mesh interface).
 	RawChain = "STACKR-RAW"
+	// PubChain is jumped to from FwdChain for connections DNAT'd from outside
+	// the pool (published ports), and holds the port source rules. It falls
+	// through, so a port with no rule stays open.
+	PubChain = "STACKR-PUB"
 	NATChain = "STACKR-NAT"
 )
 
@@ -56,6 +61,7 @@ type Entry struct {
 type Base struct {
 	Range     netip.Prefix   // the cluster pool every stackr network comes from (the supernet); zero = no filter table
 	Own       []netip.Prefix // this node's stackr networks (env, shared, ingress): the containers the filter is about
+	Closed    []netip.Prefix // the closed ranges (docker.ClosedRange) of this node's layout 2 networks: dropped from unless the destination is stackr's own
 	Cluster   netip.Prefix   // the cluster supernet; with the transit net it is kept out of every grant. Zero = no cluster drops
 	Resolvers []string       // DNS servers a container may reach on :53
 	ProxyIP   string         // Caddy on docker0; "" = unknown, the hairpin rule is left out
@@ -77,7 +83,43 @@ type Base struct {
 	// accept in STACKR-XN on the pre-NAT VIP and port.
 	Flows []Flow
 
-	early map[string][]string // set by Table: replica IP -> lan lines, before it is routed
+	// Connectors are the installed connectors' networks on this node, each
+	// with the address of its bridge, and ConnectorPort the one port the
+	// node's connector API listens on there. A source in a network's subnet
+	// may reach its own gateway on that port, no other source may.
+	Connectors    []ConnNet
+	ConnectorPort int
+
+	// Ports limit who may reach a published port of this node: one rule per
+	// (protocol, host port). A port with no rule is open to anyone.
+	Ports []PortRule
+
+	early map[string]Entry // set by Table: replica IP -> its lan lines and addresses to close, before it is routed
+}
+
+// ConnNet is one connector network: its subnet and the gateway address the
+// node's connector API listens on.
+type ConnNet struct {
+	Subnet  netip.Prefix
+	Gateway netip.Addr
+}
+
+// connNets are the connector networks sorted by subnet, none when the port is unset.
+func (b Base) connNets() []ConnNet {
+	if b.ConnectorPort == 0 {
+		return nil
+	}
+	return slices.SortedFunc(slices.Values(b.Connectors), func(x, y ConnNet) int { return x.Subnet.Addr().Compare(y.Subnet.Addr()) })
+}
+
+// PortRule is the source list of one published host port. Closed drops every
+// source (a list that does not resolve); otherwise Sources are the IPv4
+// ranges let through, all others are dropped.
+type PortRule struct {
+	Proto   string // tcp or udp
+	Port    int
+	Sources []netip.Prefix
+	Closed  bool
 }
 
 // Flow is one cross-node connection: Src (a node's transit /32 or an env's
@@ -148,12 +190,30 @@ func (b Base) check() error {
 			return fmt.Errorf("vip: network %s is not IPv4", o)
 		}
 	}
+	if b.ConnectorPort < 0 || b.ConnectorPort > 65535 {
+		return fmt.Errorf("vip: connector port %d out of range", b.ConnectorPort)
+	}
+	for _, c := range b.Connectors {
+		if !c.Subnet.Addr().Is4() || !c.Gateway.Is4() || !c.Subnet.Contains(c.Gateway) {
+			return fmt.Errorf("vip: connector network %s with gateway %s is not usable", c.Subnet, c.Gateway)
+		}
+	}
 	if b.Cluster.IsValid() && !b.Cluster.Addr().Is4() {
 		return fmt.Errorf("vip: cluster range %s is not IPv4", b.Cluster)
 	}
 	for _, r := range b.Resolvers {
 		if _, err := target(r); err != nil {
 			return err
+		}
+	}
+	for _, r := range b.Ports {
+		if (r.Proto != "tcp" && r.Proto != "udp") || r.Port < 1 || r.Port > 65535 {
+			return fmt.Errorf("vip: port rule %s/%d is not a tcp or udp port", r.Proto, r.Port)
+		}
+		for _, p := range r.Sources {
+			if !p.Addr().Is4() {
+				return fmt.Errorf("vip: port source %s is not IPv4", p)
+			}
 		}
 	}
 	for _, f := range b.Front {
@@ -169,6 +229,11 @@ func (b Base) check() error {
 	}
 	if b.WGPanelPort < 0 || b.WGPanelPort > 65535 {
 		return fmt.Errorf("vip: panel port %d out of range", b.WGPanelPort)
+	}
+	for _, c := range b.Closed {
+		if !c.Addr().Is4() {
+			return fmt.Errorf("vip: closed range %s is not IPv4", c)
+		}
 	}
 	for _, a := range []string{b.ProxyIP, b.PanelBind} {
 		if a == "" {
@@ -195,14 +260,12 @@ func (b Base) clusterNets() []string {
 
 // lanRules are the match specs of every replica's lan grants, shared by
 // STACKR-FWD and STACKR-IN.
-func lanRules(next map[string]Entry, early map[string][]string) []string {
+// want picks the entries: a tile with no internet has its lines in the block
+// that precedes its drops, the rest after the front proxy.
+func lanRules(next, early map[string]Entry) []string {
 	var out []string
 	// A replica still at its health gate has no VIP entry yet.
-	pending := map[string]Entry{}
-	for ip, lan := range early {
-		pending[ip] = Entry{Replicas: []string{ip}, Lan: lan}
-	}
-	next = merged(next, pending)
+	next = merged(next, early)
 	for _, v := range slices.Sorted(maps.Keys(next)) {
 		e := next[v]
 		for _, rep := range e.Replicas {
@@ -227,6 +290,7 @@ func renderFilter(next map[string]Entry, b Base) string {
 	var w strings.Builder
 	w.WriteString("*filter\n:" + FwdChain + " - [0:0]\n:" + InChain + " - [0:0]\n:" + XNChain + " - [0:0]\n")
 	w.WriteString(":" + FwdOwnChain + " - [0:0]\n:" + InOwnChain + " - [0:0]\n")
+	w.WriteString(":" + PubChain + " - [0:0]\n") // always declared: restore --noflush leaves a chain it does not name, so the last port rule would stay
 	own := make([]string, len(b.Own))
 	for i, o := range b.Own {
 		own[i] = o.Masked().String()
@@ -243,6 +307,12 @@ func renderFilter(next map[string]Entry, b Base) string {
 		}
 	}
 	f("-m conntrack ! --ctstate NEW -j RETURN")
+	if len(b.Ports) > 0 {
+		// A published port: a connection DNAT'd from outside the pool. A
+		// tile's own internal traffic (its VIP, the proxy) was addressed in
+		// the pool and never enters.
+		f("-m conntrack --ctstate DNAT ! --ctorigdst %s -j %s", b.Range.Masked(), PubChain)
+	}
 	if b.meshOn() {
 		// from the mesh, the per-flow accepts are the only way in: the raw
 		// accept for the supernet skips Docker's per-container drop, so
@@ -271,6 +341,16 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range clusterDrops {
 		f("-d %s -j DROP", c)
 	}
+	// LAN grants still apply to closed tiles. Every rule from here to the
+	// closed drops is a RETURN, so their order among themselves is free; the
+	// cluster drops above stay in front of all of them.
+	lans := lanRules(next, b.early)
+	for _, r := range lans {
+		f("%s", r)
+	}
+	for _, c := range b.Closed {
+		f("-s %s -j DROP", c.Masked())
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		f("-d %s -p udp --dport 53 -j RETURN", d)
@@ -282,10 +362,6 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, fr := range b.Front {
 		d, _ := target(fr)
 		f("-d %s -p tcp -m multiport --dports 80,443 -j RETURN", d)
-	}
-	lans := lanRules(next, b.early)
-	for _, r := range lans {
-		f("%s", r)
 	}
 	for _, p := range private {
 		f("-d %s -j DROP", p)
@@ -309,11 +385,35 @@ func renderFilter(next map[string]Entry, b Base) string {
 		in("-i %s -s %s -d %s -p icmp --icmp-type echo-request -j RETURN", b.WGIface, mesh.Transit.String(), mesh.Transit.String())
 		in("-i %s -j DROP", b.WGIface)
 	}
+	// A connector network's gateway on the API port is for that network's
+	// own sources, and only from its bridge: whatever else sends there (a
+	// tile network, a lan grant, the mesh, a host interface) is dropped
+	// before any own-network rule can let it through.
+	for _, c := range b.connNets() {
+		in("-d %s/32 -p tcp --dport %d ! -s %s -j DROP", c.Gateway, b.ConnectorPort, c.Subnet.Masked())
+		in("-d %s/32 -p tcp --dport %d ! -i br-+ -j DROP", c.Gateway, b.ConnectorPort)
+	}
 	// From the node's own networks: the rules below, in InOwnChain.
 	for _, o := range own {
 		in("-s %s -j %s", o, InOwnChain)
 	}
 	in = func(format string, a ...any) { fmt.Fprintf(&w, "-A "+InOwnChain+" "+format+"\n", a...) }
+	// A connector reaches its own gateway on the API port. First, above the
+	// cluster drops that cover the gateway and the final drop to the host.
+	// An ACCEPT, not a RETURN: a RETURN falls through to the host's own INPUT
+	// rules, and a host whose policy drops (ufw, the NixOS firewall) would
+	// then refuse the call. It is matched on the one source network, the
+	// bridge interface, the one gateway address and the one port.
+	for _, c := range b.connNets() {
+		in("-i br-+ -s %s -d %s/32 -p tcp --dport %d -j ACCEPT", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
+	}
+	for _, c := range b.Closed {
+		for _, r := range b.Resolvers {
+			d, _ := target(r)
+			in("-s %s -d %s -p udp --dport 53 -j DROP", c.Masked(), d)
+			in("-s %s -d %s -p tcp --dport 53 -j DROP", c.Masked(), d)
+		}
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		in("-d %s -p udp --dport 53 -j RETURN", d)
@@ -343,6 +443,17 @@ func renderFilter(next map[string]Entry, b Base) string {
 		}
 		fmt.Fprintf(&w, "-A %s -i %s -s %s -p tcp -m conntrack --ctstate NEW --ctorigdst %s --ctorigdstport %d -j ACCEPT\n",
 			XNChain, b.WGIface, fl.Src.Masked(), fl.VIP, fl.Port)
+	}
+	for _, r := range slices.SortedFunc(slices.Values(b.Ports), func(a, c PortRule) int {
+		return cmp.Or(cmp.Compare(a.Port, c.Port), cmp.Compare(a.Proto, c.Proto))
+	}) {
+		m := fmt.Sprintf("-p %s -m conntrack --ctorigdstport %d", r.Proto, r.Port)
+		if !r.Closed {
+			for _, src := range r.Sources {
+				fmt.Fprintf(&w, "-A %s %s -s %s -j RETURN\n", PubChain, m, src.Masked())
+			}
+		}
+		fmt.Fprintf(&w, "-A %s %s -j DROP\n", PubChain, m)
 	}
 	w.WriteString("COMMIT\n")
 	return w.String()

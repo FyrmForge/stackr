@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -94,6 +95,7 @@ func fetchS3(ctx context.Context, u, dir string, getenv func(string) string) (st
 		Region:       cmp.Or(getenv(s3RegionEnv), "us-east-1"),
 		BaseEndpoint: aws.String(endpoint),
 		UsePathStyle: true, // RustFS/Garage; real S3 accepts it too
+		Retryer:      retryer(),
 		Credentials:  credentials.NewStaticCredentialsProvider(ak, sk, ""),
 	})
 	if key == "" || strings.HasSuffix(key, "/") {
@@ -131,4 +133,13 @@ func fetchS3(ctx context.Context, u, dir string, getenv func(string) string) (st
 		return "", "", err
 	}
 	return f.Name(), key, nil
+}
+
+// retryer keeps the SDK's pre-1.48 backoff (random up to 2s, then 4s over 3
+// attempts): 1.48 defaults to 50ms steps, too short to ride out an S3 blip.
+func retryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.MaxAttempts = 3
+		o.Backoff = retry.NewExponentialJitterBackoff(retry.DefaultMaxBackoff)
+	})
 }

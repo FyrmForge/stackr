@@ -99,7 +99,8 @@ func (o *Orchestrator) ensureNodeProxy(ctx context.Context, nodeID string) error
 		}
 	}
 	if _, err := o.docker.Run(nctx, docker.ContainerSpec{
-		Name: spec.Name, Image: spec.Image, Cmd: spec.Cmd, Env: spec.Env, Labels: spec.Labels,
+		Name: spec.Name, Image: spec.Image, Cmd: spec.Cmd, Env: spec.Env,
+		Labels:  docker.System(spec.Labels, "proxy"),
 		Volumes: spec.Volumes, HostNetwork: true, Restart: spec.Restart,
 	}); err != nil {
 		return fmt.Errorf("start proxy on %s: %w", n.Name, err)

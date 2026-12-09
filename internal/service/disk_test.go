@@ -19,6 +19,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -1133,5 +1134,75 @@ func TestXFSAdoptResumeSkipsTheBindCheck(t *testing.T) {
 	must(t, d.st.NodeDisks.Update(ctx, row))
 	if _, err := d.orch.AdoptDisk(ctx, adminP(), d.ctl.ID, "xd1", row.MountPath, ""); err != nil && strings.Contains(err.Error(), cannot) {
 		t.Fatalf("an adopt under way was refused: %v", err)
+	}
+}
+
+type ioHost struct{}
+
+func (ioHost) Disk(context.Context, string, hostdisk.Request) (hostdisk.Result, error) {
+	return hostdisk.Result{Error: &hostdisk.Error{Code: hostdisk.CodeIO, Message: "read the stamp: read /host/var/lib/stackr-disks/d1/.stackr-disk: input/output error"}}, nil
+}
+
+// Check disk on a disk that still gives I/O errors says so in one sentence;
+// the raw error goes to the job log.
+func TestDiskCheckIOErrorIsReadable(t *testing.T) {
+	ctx := context.Background()
+	d := newDiskTest(t)
+	d.addDisk(t)
+	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, ioHost{})
+	var log strings.Builder
+	err := d.orch.runDiskCheck(ctx, &jobs.Run{Log: &log}, diskJob{NodeID: "w1"})
+	if err == nil || err.Error() != "The disk still gives I/O errors. Fix it, then check again." {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(log.String(), "input/output error") {
+		t.Errorf("log = %q, want the raw error", log.String())
+	}
+}
+
+type mountRefuseHost struct{}
+
+func (mountRefuseHost) Disk(_ context.Context, _ string, r hostdisk.Request) (hostdisk.Result, error) {
+	if r.Op == "list" {
+		return hostdisk.Result{Devices: []hostdisk.Device{{ID: "dev1", FSUUID: "uuid-1"}}}, nil
+	}
+	return hostdisk.Result{Error: &hostdisk.Error{Code: hostdisk.CodeBusy, Message: "mount /x: busy"}}, nil
+}
+
+// Check disk on a missing xfs disk mounts it first; a refused mount shows the
+// refusal and the raw error goes to the job log.
+func TestDiskCheckMissingXFSMountsFirst(t *testing.T) {
+	ctx := context.Background()
+	d := newDiskTest(t)
+	row := d.addDisk(t)
+	row.Kind, row.FSUUID, row.State = disk.KindXFS, "uuid-1", disk.StateMissing
+	must(t, d.st.NodeDisks.Update(ctx, row))
+	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, mountRefuseHost{})
+	var log strings.Builder
+	err := d.orch.runDiskCheck(ctx, &jobs.Run{Log: &log}, diskJob{NodeID: "w1"})
+	if err == nil || err.Error() != "The mount point or the disk is in use by something else." {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(log.String(), "mount /x: busy") {
+		t.Errorf("log = %q, want the raw error", log.String())
+	}
+}
+
+// The drawer's last check time is the newer of the erroring latch and the
+// failed check job.
+func TestLastCheckAtIsTheNewerOfLatchAndFailedCheck(t *testing.T) {
+	ctx := context.Background()
+	d := newDiskTest(t)
+	row := d.addDisk(t)
+	failed := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	must(t, d.st.Jobs.Create(ctx, store.Job{
+		ID: "chk1", Kind: string(kindDiskCheck), State: job.Failed, Error: "still bad",
+		Payload: `{"node_id":"w1"}`, CreatedAt: failed, FinishedAt: &failed,
+	}))
+	d.orch.latchErroring(ctx, row)
+	p, err := d.orch.NodeDiskPanel(ctx, "w1")
+	must(t, err)
+	if p.LastCheckErr != "still bad" || !p.LastCheckAt.After(failed) {
+		t.Errorf("LastCheckAt = %v (err %q), want the latch time after %v", p.LastCheckAt, p.LastCheckErr, failed)
 	}
 }

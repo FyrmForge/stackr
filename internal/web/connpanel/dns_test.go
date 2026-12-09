@@ -2,6 +2,7 @@ package connpanel
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -21,5 +22,28 @@ func TestRecordsNotLive(t *testing.T) {
 	}
 	if n := strings.Count(b.String(), "Not live: this domain uses Namecheap mail forwarding."); n != 1 {
 		t.Errorf("not live shown %d times:\n%s", n, b.String())
+	}
+}
+
+// A fact's link goes out only when it is https; its text is escaped.
+func TestFactsOf(t *testing.T) {
+	var d service.DNSDomain
+	if err := json.Unmarshal([]byte(`[
+{"label":"SSL mode","value":"<b>Flexible</b>","warning":"w","link_label":"Open","link_url":"https://dash.example.com/x"},
+{"label":"A","value":"1","link_label":"Bad","link_url":"javascript:alert(1)"},
+{"label":"B","value":"2","link_label":"Plain","link_url":"http://example.com"}]`), &d.Facts); err != nil {
+		t.Fatal(err)
+	}
+	rows := factsOf(d)
+	if rows[0].Link == "" || rows[1].Link != "" || rows[2].Link != "" {
+		t.Fatalf("links = %+v", rows)
+	}
+	var b strings.Builder
+	if err := ui.Domains(ui.DomainsView{ID: "c", Rows: []ui.DomainRow{{Name: "a.dev", State: "managed", Facts: rows}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if strings.Contains(out, "<b>Flexible") || !strings.Contains(out, `rel="noopener noreferrer"`) || strings.Contains(out, "javascript:") {
+		t.Errorf("rendered:\n%s", out)
 	}
 }

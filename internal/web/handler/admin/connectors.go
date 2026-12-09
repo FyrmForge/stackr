@@ -5,7 +5,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -24,7 +24,7 @@ func (h *handler) mountConnectors(g *echo.Group, a *middleware.Access) {
 	admin := a.Require("connector.admin")
 	g.GET(connBase+"/new", h.newConnector, admin)
 	// Remove: refused because it is used, the usages, linked, in the dialog
-	g.POST(connBase+"/:connector/delete", func(c echo.Context) error {
+	g.POST(connBase+"/:connector/delete", func(c *echo.Context) error {
 		err := h.orch.DeleteServerConnector(c.Request().Context(), c.Param("connector"))
 		if done, rerr := connpanel.RemoveRefused(c, err); done {
 			return rerr
@@ -32,6 +32,7 @@ func (h *handler) mountConnectors(g *echo.Group, a *middleware.Access) {
 		return h.answer(c, "connectors", "Connector removed.", extra{}, err)
 	}, admin)
 	h.panel().Mount(g, connBase, admin, nil)
+	h.panel().MountInstall(g, connBase, admin)
 	h.panel().MountDNS(g, dnsBase, admin)
 }
 
@@ -39,16 +40,16 @@ func (h *handler) mountConnectors(g *echo.Group, a *middleware.Access) {
 const dnsBase = ui.Base + "/dns"
 
 // refresh is the tab, whose list a closing dialog swaps in.
-func refresh(echo.Context) string { return ui.Href("connectors") }
+func refresh(*echo.Context) string { return ui.Href("connectors") }
 
 // panel is the server level of the connectors.
 func (h *handler) panel() connpanel.Panel {
 	return connpanel.Panel{
 		Orch:    h.orch,
-		Org:     func(echo.Context) *string { return nil },
-		Base:    func(echo.Context) string { return connBase },
-		DNSBase: func(echo.Context) string { return dnsBase },
-		Delete: func(_ echo.Context, k service.Connector) comp.ConfirmView {
+		Org:     func(*echo.Context) *string { return nil },
+		Base:    func(*echo.Context) string { return connBase },
+		DNSBase: func(*echo.Context) string { return dnsBase },
+		Delete: func(_ *echo.Context, k service.Connector) comp.ConfirmView {
 			return comp.ConfirmView{
 				Button:  "Remove",
 				Title:   "Remove " + k.Name + "?",
@@ -57,15 +58,15 @@ func (h *handler) panel() connpanel.Panel {
 				Target:  ui.Target,
 			}
 		},
-		Back:    func(echo.Context) string { return connBase + "/new?pick=1" },
+		Back:    func(*echo.Context) string { return connBase + "/new?pick=1" },
 		Refresh: refresh,
 	}
 }
 
 // GET /-/admin/connectors/new: the add dialog on its kind picker. Its Back
 // (?pick=1) answers only the picker, into the open dialog.
-func (h *handler) newConnector(c echo.Context) error {
-	kinds := h.panel().Kinds(c, "")
+func (h *handler) newConnector(c *echo.Context) error {
+	kinds := append(h.panel().Kinds(c, ""), h.panel().InstallKind(c))
 	if c.QueryParam("pick") != "" {
 		return respond.HTML(c, http.StatusOK, connectors.Picker(kinds))
 	}
@@ -74,7 +75,7 @@ func (h *handler) newConnector(c echo.Context) error {
 
 // connectorsTab is the list: every server connector, each summed up by its
 // capabilities.
-func (h *handler) connectorsTab(c echo.Context) (templ.Component, error) {
+func (h *handler) connectorsTab(c *echo.Context) (templ.Component, error) {
 	// no title or help: the section heading says both
 	v := connectors.ListView{
 		Add:    connBase + "/new",

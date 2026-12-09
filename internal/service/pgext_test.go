@@ -129,7 +129,8 @@ func TestPGExtPutBackFails(t *testing.T) {
 	t.Parallel()
 	r := newPGExtRig(t)
 	old := r.rows(t)
-	r.fake.Details["c-pool"] = docker.Detail{Running: true, Health: "healthy"} // no address: every rollout fails
+	noAddr := docker.Detail{Running: true, Health: "healthy"} // no address: every rollout fails
+	r.fake.Details["c-pool"], r.fake.RunDetail = noAddr, &noAddr
 	err := r.apply(t, r.queue(t, pgExtVals{Image: pgStock}))
 	if err == nil || !strings.Contains(err.Error(), "did not start either") {
 		t.Fatalf("err = %v, want 7b", err)

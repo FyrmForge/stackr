@@ -6,6 +6,7 @@ import (
 
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -32,11 +33,17 @@ type Want struct {
 	Value       string
 	DomainID    string // the tile domain
 	Kind        string // store.RecordApp ("" reads the same), RecordName or RecordCustom
+	// Options are the provider options the record carries (an ingress's
+	// RecordOptions); a live record that differs is set again.
+	Options map[string]string
 	// Hold keeps whatever stackr has at Zone and Name as it is: the
 	// serving node has no address to point at right now, and deleting a
 	// live record over that would take the host down.
 	Hold bool
 }
+
+// sameWant is a == b, as Want holds a map.
+func sameWant(a, b Want) bool { return reflect.DeepEqual(a, b) }
 
 func (w Want) key() string { return w.Zone + "|" + strings.ToLower(w.Name) + "|" + w.Type }
 
@@ -62,10 +69,46 @@ func (e *RecordTaken) Error() string {
 	return strings.Join(e.Hosts, ", ") + " already has a DNS record stackr did not create; replace it to take it over"
 }
 
+type optionsCheckKey struct{}
+
+// WithOptionsCheck makes a Reconcile read back the options of the records of
+// every zone, also one with nothing else to do. Otherwise an idle sync makes
+// no provider call.
+func WithOptionsCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, optionsCheckKey{}, true)
+}
+
+// OptionsCheck says ctx carries WithOptionsCheck.
+func OptionsCheck(ctx context.Context) bool { return ctx.Value(optionsCheckKey{}) != nil }
+
 // ZoneError is one zone's failed reconcile.
 type ZoneError struct {
 	Zone string
 	Err  error
+	// OptionsAtRisk: a provider write failed in a zone that has records with
+	// options, so a record may sit at the provider without them.
+	OptionsAtRisk bool
+}
+
+// writeError is a failed provider write.
+type writeError struct{ error }
+
+func (e writeError) Unwrap() error { return e.error }
+
+// OptionsAtRisk says whether any zone of a reconcile's error has a failed
+// provider write among records with options.
+func OptionsAtRisk(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *ZoneError:
+		return e.OptionsAtRisk
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), OptionsAtRisk)
+	case interface{ Unwrap() error }:
+		return OptionsAtRisk(e.Unwrap())
+	}
+	return false
 }
 
 func (e *ZoneError) Error() string { return "DNS for " + e.Zone + ": " + e.Err.Error() }
@@ -100,8 +143,12 @@ func ZoneOf(host string, zones []store.DNSDomain) (store.DNSDomain, bool) {
 // WithZone runs fn with zone's lock held: fn's provider is the raw one, so
 // a read and the write it decides stay one step. A provider may rewrite the
 // whole zone on every write; a writer between the two would be lost.
-func (l *Leaf) WithZone(_ context.Context, p Provider, zone string, fn func(Provider) error) error {
-	defer l.lock(zone)()
+func (l *Leaf) WithZone(ctx context.Context, id string, p Provider, zone string, fn func(Provider) error) error {
+	unlock, err := l.lock(ctx, id, zone)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return fn(p)
 }
 
@@ -185,8 +232,10 @@ func fqdn(zone, name string) string {
 }
 
 // Taken says whether host's name in zone has a record stackr did not make.
-func (l *Leaf) Taken(ctx context.Context, a Provider, zone, host string) (bool, error) {
-	l.recMu.Lock()
+func (l *Leaf) Taken(ctx context.Context, id string, a Provider, zone, host string) (bool, error) {
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return false, err
+	}
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
 	if err != nil {
@@ -194,7 +243,7 @@ func (l *Leaf) Taken(ctx context.Context, a Provider, zone, host string) (bool, 
 	}
 	name := Name(host, zone)
 	var taken bool
-	err = l.WithZone(ctx, a, zone, func(p Provider) error {
+	err = l.WithZone(ctx, id, a, zone, func(p Provider) error {
 		live, err := p.Get(ctx, zone)
 		taken = len(foreign(live, rows, zone, name)) > 0
 		return err
@@ -220,7 +269,9 @@ func (l *Leaf) Taken(ctx context.Context, a Provider, zone, host string) (bool, 
 // wantsFn is called under the records lock: wants read before it could name
 // a scope a rescope has since narrowed, and write back what it handed back.
 func (l *Leaf) Reconcile(ctx context.Context, wantsFn func(context.Context) ([]Want, error), replace map[string]bool, acct Accounts) error {
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	wants, werr := wantsFn(ctx)
 	if wants == nil && werr != nil {
@@ -246,6 +297,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		move        []store.DNSRecord // rows whose value changes, the old value
 		drop        []store.DNSRecord
 		custom      []Want // every custom want: checked against the zone each time
+		fix         []Want // wants whose row has the right value: their options are checked against the zone
 	}
 	zones := map[string]*plan{}
 	at := func(zone, id string) *plan {
@@ -257,6 +309,15 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		}
 		return zones[zone]
 	}
+	// Options are read back from the provider only for a zone opened anyway
+	// or on the slow check (WithOptionsCheck); a row whose options differ
+	// from the want is work at once, known without a read.
+	type fixes struct {
+		id  string
+		ws  []Want
+		due bool
+	}
+	fixAt := map[string]*fixes{}
 	want := map[string]Want{}
 	heldAt := map[string]bool{}
 	custom := map[string]bool{}
@@ -322,21 +383,43 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 				return false, err
 			}
 		}
+		if ok && w.Value == r.Value && (len(w.Options) > 0 || len(r.Options) > 0) {
+			f := fixAt[r.Zone]
+			if f == nil {
+				f = &fixes{id: w.DNSDomainID}
+				fixAt[r.Zone] = f
+			}
+			f.ws = append(f.ws, w)
+			f.due = f.due || !maps.Equal(r.Options, w.Options)
+		}
 	}
 	for _, w := range wants {
-		if _, ok := have[w.key()]; !ok && !w.Hold && w.kind() != store.RecordCustom && want[w.key()] == w {
+		if _, ok := have[w.key()]; !ok && !w.Hold && w.kind() != store.RecordCustom && sameWant(want[w.key()], w) {
 			p := at(w.Zone, w.DNSDomainID)
 			p.add = append(p.add, w)
 		}
 	}
+	for zone, f := range fixAt {
+		if f.due || zones[zone] != nil || OptionsCheck(ctx) {
+			at(zone, f.id).fix = f.ws
+		}
+	}
 	var taken []string
 	var errsOut []error
-	for _, zone := range slices.Sorted(maps.Keys(zones)) {
+	names := slices.Sorted(maps.Keys(zones))
+	for i, zone := range names {
 		p := zones[zone]
-		t, err := l.apply(ctx, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom}, rows, replace, acct)
+		// a zone's provider calls get what is left of the budget shared by the
+		// zones still to do, never more: a slow one fails alone
+		var slot time.Duration
+		if dl, ok := ctx.Deadline(); ok {
+			slot = time.Until(dl) / time.Duration(len(names)-i)
+		}
+		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
-			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err})
+			we := writeError{}
+			errsOut = append(errsOut, &ZoneError{Zone: zone, Err: err, OptionsAtRisk: fixAt[zone] != nil && errors.As(err, &we)})
 		}
 	}
 	if len(taken) > 0 {
@@ -351,10 +434,12 @@ type zoneWork struct {
 	add        []Want
 	move, drop []store.DNSRecord
 	custom     []Want
+	fix        []Want
 }
 
-// apply is one zone's changes under its lock, then the table.
-func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
+// apply is one zone's changes under its lock, then the table. slot (0 = no
+// limit) is how long its provider calls may take together.
+func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID string, zw zoneWork,
 	rows []store.DNSRecord, replace map[string]bool, acct Accounts) ([]string, error) {
 	add, move, drop := zw.add, zw.move, zw.drop
 	d, err := l.rows.Get(ctx, dnsDomainID)
@@ -381,8 +466,18 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 	// connectors.ReplaceDNS fails step by step); ran: the writes began
 	delPending, putPending, ran := map[string]bool{}, map[string]bool{}, false
 	kept := map[string]bool{}     // moved rows that stay as they are
+	var fixed []Want              // wants whose live options are right now
+	setAgain := map[string]bool{} // names whose record is deleted and put again for its options
+	var again []Want              // those wants
 	var liveOld []store.DNSRecord // moved rows whose old record is live
-	err = l.WithZone(ctx, a, zone, func(pv Provider) error {
+	pctx := ctx                   // the wait for the zone and the provider calls: the table below keeps the whole budget
+	if slot > 0 {
+		var cancel context.CancelFunc
+		pctx, cancel = context.WithTimeout(ctx, slot)
+		defer cancel()
+	}
+	err = l.WithZone(pctx, d.ConnectorID, a, zone, func(pv Provider) error {
+		ctx := pctx
 		live, noMX, err := readZone(ctx, pv, zone)
 		if err != nil {
 			return err
@@ -461,8 +556,30 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 				continue
 			}
 			del = append(del, f...)
-			put = append(put, rr(w.Name, w.Type, w.Value))
+			put = append(put, wantRR(w))
 			made = append(made, w)
+		}
+		for _, w := range zw.fix {
+			i := slices.IndexFunc(live, func(x libdns.Record) bool {
+				y := x.RR()
+				return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type && sameData(w.Type, y.Data, w.Value)
+			})
+			if i < 0 {
+				continue // edited or gone at the provider: left alone
+			}
+			if !ours(live[i].RR(), rows, zone) {
+				continue // someone else's now: left alone
+			}
+			j := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() })
+			if sameOpts(optsOf(live[i]), w.Options, rows[j].Options) {
+				fixed = append(fixed, w)
+				continue
+			}
+			del = append(del, live[i].RR())
+			put = append(put, wantRR(w))
+			setAgain[strings.ToLower(w.Name)] = true
+			again = append(again, w)
+			fixed = append(fixed, w)
 		}
 		cw = customs(zone, live, del, zw.custom, rows, noMX)
 		del, put = append(del, cw.del...), append(put, cw.put...)
@@ -480,16 +597,18 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 		// the puts in one write): nothing is half done. Else per name, the
 		// put first and the delete after, so a failure never leaves a name
 		// bare; a CNAME cannot share its name, so there the delete goes first.
-		if rp, ok := pv.(connectors.ReplaceDNS); ok {
+		if rp, ok := connectors.ReplaceOf(pv); ok {
 			if len(del)+len(put) > 0 {
-				return rp.Replace(ctx, zone, del, put)
+				if err := rp.Replace(ctx, zone, del, put); err != nil {
+					return writeError{err}
+				}
 			}
 			return nil
 		}
 		// a record that is both deleted and put stays: the put is a no-op
 		// and the delete would leave the name bare
 		del = slices.DeleteFunc(del, func(x libdns.Record) bool {
-			return slices.ContainsFunc(put, func(p libdns.Record) bool {
+			return !setAgain[strings.ToLower(x.RR().Name)] && slices.ContainsFunc(put, func(p libdns.Record) bool {
 				a, b := x.RR(), p.RR()
 				return strings.EqualFold(a.Name, b.Name) && a.Type == b.Type && sameData(a.Type, a.Data, b.Data)
 			})
@@ -514,7 +633,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 		}
 		for _, n := range slices.Sorted(maps.Keys(steps)) {
 			s := steps[n]
-			delFirst := slices.ContainsFunc(append(slices.Clone(s.del), s.put...), func(r libdns.Record) bool { return r.RR().Type == "CNAME" })
+			delFirst := setAgain[n] || slices.ContainsFunc(append(slices.Clone(s.del), s.put...), func(r libdns.Record) bool { return r.RR().Type == "CNAME" })
 			doDel := func() error {
 				if len(s.del) == 0 {
 					return nil
@@ -540,10 +659,10 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 				first, second = doDel, doPut
 			}
 			if err := first(); err != nil {
-				return err
+				return writeError{err}
 			}
 			if err := second(); err != nil {
-				return err
+				return writeError{err}
 			}
 		}
 		return nil
@@ -562,9 +681,31 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 			return taken, errors.Join(werr, err)
 		}
 	}
+	// a set again whose delete landed and whose put did not: the row goes, so
+	// the next sync adds the record like a new one, with its clash checks
+	for _, w := range again {
+		n := strings.ToLower(w.Name)
+		if i := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }); i >= 0 && putPending[n] && !delPending[n] {
+			if err := l.recs.Delete(ctx, rows[i].ID); err != nil {
+				return taken, errors.Join(werr, err)
+			}
+		}
+	}
 	if werr == nil {
 		if err := l.customRows(ctx, d, cw); err != nil {
 			return taken, err
+		}
+	}
+	if werr == nil {
+		for _, w := range fixed {
+			i := slices.IndexFunc(rows, func(r store.DNSRecord) bool { return rowKey(r) == w.key() })
+			if i >= 0 && !maps.Equal(rows[i].Options, w.Options) {
+				r := rows[i]
+				r.Options = w.Options
+				if err := l.recs.Update(ctx, r); err != nil {
+					return taken, err
+				}
+			}
 		}
 	}
 	for _, w := range made {
@@ -581,7 +722,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 					return taken, err
 				}
 			}
-			r.Value, r.DomainID = w.Value, optID(w.DomainID)
+			r.Value, r.DomainID, r.Options = w.Value, optID(w.DomainID), w.Options
 			if err := l.recs.Update(ctx, r); err != nil {
 				return taken, err
 			}
@@ -589,7 +730,7 @@ func (l *Leaf) apply(ctx context.Context, zone, dnsDomainID string, zw zoneWork,
 		}
 		if err := l.recs.Create(ctx, store.DNSRecord{
 			ID: uuid.NewString(), DNSDomainID: &d.ID, Zone: zone, Name: w.Name, Type: w.Type,
-			Value: w.Value, TTL: TTL, DomainID: optID(w.DomainID), Kind: w.kind(), CreatedAt: time.Now().UTC(),
+			Value: w.Value, TTL: TTL, DomainID: optID(w.DomainID), Kind: w.kind(), Options: w.Options, CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			return taken, err
 		}
@@ -732,6 +873,36 @@ func optID(s string) *string {
 	return &s
 }
 
+// wantRR is w as the record to write: an OptRecord when it has options.
+func wantRR(w Want) libdns.Record {
+	r := rr(w.Name, w.Type, w.Value)
+	if len(w.Options) == 0 {
+		return r
+	}
+	return connectors.OptRecord{Rec: r.RR(), Options: w.Options}
+}
+
+// optsOf is the options a live record reports; none for a plain record.
+func optsOf(r libdns.Record) map[string]string {
+	if o, ok := r.(connectors.OptRecord); ok {
+		return o.Options
+	}
+	return nil
+}
+
+// sameOpts says whether live has want's options and none of the options the
+// row carried that want drops. Options neither side set are the provider's.
+func sameOpts(live, want, row map[string]string) bool {
+	for _, m := range []map[string]string{want, row} {
+		for k := range m {
+			if live[k] != want[k] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func rr(name, typ, value string) libdns.Record {
 	return libdns.RR{Name: name, Type: typ, Data: value, TTL: TTL * time.Second}
 }
@@ -745,14 +916,14 @@ type Ref struct {
 
 // Existing is the A, AAAA and CNAME records live in zone, the ones that
 // can be adopted or that block a name.
-func (l *Leaf) Existing(ctx context.Context, p Provider, zone string) ([]libdns.RR, error) {
-	live, err := l.Live(ctx, p, zone)
+func (l *Leaf) Existing(ctx context.Context, id string, p Provider, zone string) ([]libdns.RR, error) {
+	live, err := l.Live(ctx, id, p, zone)
 	return Addresses(live), err
 }
 
 // Live is every record in zone.
-func (l *Leaf) Live(ctx context.Context, p Provider, zone string) ([]libdns.RR, error) {
-	live, err := l.Locked(p).Get(ctx, zone)
+func (l *Leaf) Live(ctx context.Context, id string, p Provider, zone string) ([]libdns.RR, error) {
+	live, err := l.Locked(id, p).Get(ctx, zone)
 	out := make([]libdns.RR, 0, len(live))
 	for _, r := range live {
 		out = append(out, r.RR())
@@ -786,17 +957,19 @@ func Adoptable(live []libdns.RR, rows []store.DNSRecord, zone string, ips map[st
 // Adopt records refs in zone of connector id as stackr's own, adopted: it
 // repoints them with their host's ingress and never deletes them. Records
 // already in the table are left as they are.
-func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref) error {
+func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provider) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	d, err := l.byName(ctx, id, zone)
 	if err != nil {
 		return err
 	}
-	return l.adopt(ctx, d, refs)
+	return l.adopt(ctx, d, refs, p)
 }
 
 // byName is the managed domain zone of connector id.
@@ -833,18 +1006,27 @@ func HandBack(d store.DNSDomain, rows []store.DNSRecord) []store.DNSRecord {
 // (customWants filters them) until a widening brings them back. One step under the
 // records lock, so a reconcile never sees the new scope without its rows.
 // Running it again is harmless.
-func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref) (store.DNSDomain, error) {
+func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, p Provider) (store.DNSDomain, error) {
 	scope, err := Scope(zone, scope)
 	if err != nil {
 		return store.DNSDomain{}, err
 	}
-	l.recMu.Lock()
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return store.DNSDomain{}, err
+	}
 	defer l.recMu.Unlock()
 	d, err := l.byName(ctx, id, zone)
 	if err != nil {
 		return d, err
 	}
 	d.Scope = scope
+	// the zone is read for the adoption before anything is committed: a fetch
+	// that fails leaves the old scope, and the same change can be run again
+	refs = slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) })
+	live, err := l.liveFor(ctx, d, refs, p)
+	if err != nil {
+		return d, err
+	}
 	if err := l.rows.Update(ctx, d); err != nil {
 		return d, err
 	}
@@ -870,11 +1052,31 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref) 
 			}
 		}
 	}
-	return d, l.adopt(ctx, d, slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) }))
+	return d, l.adoptLive(ctx, d, refs, live)
 }
 
-// adopt is Adopt's write, the records lock held.
-func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref) error {
+// adopt is Adopt's write, the records lock held. A row keeps the options its
+// live record has (read from p), so the next reconcile sees a difference
+// from what the address wants and repairs the record.
+func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) error {
+	live, err := l.liveFor(ctx, d, refs, p)
+	if err != nil {
+		return err
+	}
+	return l.adoptLive(ctx, d, refs, live)
+}
+
+// liveFor is the zone as the provider has it now, read for refs to adopt;
+// nil when there are none or no provider.
+func (l *Leaf) liveFor(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) ([]libdns.Record, error) {
+	if p == nil || len(refs) == 0 {
+		return nil, nil
+	}
+	return l.Locked(d.ConnectorID, p).Get(ctx, d.Name)
+}
+
+// adoptLive is adopt's write over live, the zone as liveFor read it.
+func (l *Leaf) adoptLive(ctx context.Context, d store.DNSDomain, refs []Ref, live []libdns.Record) error {
 	rows, err := l.recs.List(ctx)
 	if err != nil {
 		return err
@@ -886,6 +1088,11 @@ func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref) error {
 		}
 		if slices.ContainsFunc(rows, func(x store.DNSRecord) bool { return rowKey(x) == rowKey(r) }) {
 			continue
+		}
+		for _, x := range live {
+			if o, ok := x.(connectors.OptRecord); ok && o.Rec.Type == f.Type && o.Rec.Data == f.Value && strings.EqualFold(o.Rec.Name, f.Name) {
+				r.Options = maps.Clone(o.Options)
+			}
 		}
 		if err := l.recs.Create(ctx, r); err != nil {
 			return err
@@ -901,8 +1108,10 @@ func (l *Leaf) Records(ctx context.Context) ([]store.DNSRecord, error) { return 
 // the table: what unmanaging a domain does before the domain row goes.
 // Records at keep's names (relative, lower case: the panel's and nodes'
 // own) stay in the zone; only their rows go, so the names keep working.
-func (l *Leaf) Forget(ctx context.Context, a Provider, zone string, keep map[string]bool) error {
-	l.recMu.Lock()
+func (l *Leaf) Forget(ctx context.Context, id string, a Provider, zone string, keep map[string]bool) error {
+	if err := l.recMu.LockCtx(ctx); err != nil {
+		return err
+	}
 	defer l.recMu.Unlock()
 	rows, err := l.recs.List(ctx)
 	if err != nil {
@@ -930,13 +1139,14 @@ func (l *Leaf) Forget(ctx context.Context, a Provider, zone string, keep map[str
 			del = append(del, rr(r.Name, r.Type, r.Value))
 		}
 	}
-	// Delete matches name, type and value: a record edited since stays.
-	if len(del) > 0 {
+	// Delete matches name, type and value: a record edited since stays. No
+	// provider (its connection cannot be opened): the rows go, the records stay.
+	if len(del) > 0 && a != nil {
 		d, err := l.rows.GetByName(ctx, zone)
 		if err != nil {
 			return err
 		}
-		if err := l.WithZone(ctx, a, zone, func(p Provider) error {
+		if err := l.WithZone(ctx, id, a, zone, func(p Provider) error {
 			live, err := p.Get(ctx, zone)
 			if err != nil {
 				return err

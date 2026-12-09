@@ -4,12 +4,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -103,7 +105,7 @@ func (l *tryLimiter) allow(ip string) (bool, time.Duration) {
 // limited wraps a public endpoint in l's per-address limit.
 func limited(l *tryLimiter, e Endpoint) Endpoint {
 	next := e.Handle
-	e.Handle = func(c echo.Context) error {
+	e.Handle = func(c *echo.Context) error {
 		if ok, wait := l.allow(c.RealIP()); !ok {
 			c.Response().Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 			return echo.NewHTTPError(http.StatusTooManyRequests, "too many join attempts; try again later")
@@ -121,7 +123,7 @@ func nodeLimited(e Endpoint) Endpoint { return limited(nodeTries, e) }
 // when the direct peer is one of TRUSTED_PROXIES. echo's RealIP is the peer
 // itself unless the peer is trusted (then it is the forwarded client), so a
 // difference means a trusted proxy sent this.
-func isHTTPS(c echo.Context) bool {
+func isHTTPS(c *echo.Context) bool {
 	r := c.Request()
 	if r.TLS != nil {
 		return true
@@ -136,7 +138,7 @@ func isHTTPS(c echo.Context) bool {
 // CreateJoinToken (server admin) mints a single use token for a new worker
 // and answers the one line to run on that machine.
 func (h *H) CreateJoinToken() Endpoint {
-	return JSON(http.StatusCreated, func(c echo.Context, in service.JoinTokenSpec) (service.JoinTokenOut, error) {
+	return JSON(http.StatusCreated, func(c *echo.Context, in service.JoinTokenSpec) (service.JoinTokenOut, error) {
 		return h.Orch.CreateJoinToken(rc(c), middleware.Principal(c), in)
 	})
 }
@@ -145,7 +147,7 @@ func (h *H) CreateJoinToken() Endpoint {
 // its token, CSR, WireGuard key and facts. It answers pending; the machine
 // then polls JoinStatus.
 func (h *H) RequestJoin() Endpoint {
-	return joinLimited(JSON(http.StatusAccepted, func(c echo.Context, in service.JoinRequest) (service.JoinStatus, error) {
+	return joinLimited(JSON(http.StatusAccepted, func(c *echo.Context, in service.JoinRequest) (service.JoinStatus, error) {
 		r := c.Request()
 		return h.Orch.RequestJoin(rc(c), service.JoinMeta{
 			IP: c.RealIP(), UserAgent: r.UserAgent(), HTTPS: isHTTPS(c),
@@ -161,7 +163,7 @@ type JoinStatusIn struct {
 // JoinStatus (public, rate limited) is where a join request stands; once
 // confirmed it carries the node's cert and the CA cert.
 func (h *H) JoinStatus() Endpoint {
-	return joinLimited(JSON(http.StatusOK, func(c echo.Context, in JoinStatusIn) (service.JoinStatus, error) {
+	return joinLimited(JSON(http.StatusOK, func(c *echo.Context, in JoinStatusIn) (service.JoinStatus, error) {
 		return h.Orch.JoinStatus(rc(c), in.Token)
 	}))
 }
@@ -169,7 +171,7 @@ func (h *H) JoinStatus() Endpoint {
 // RecoverNode (public, rate limited apart from join) is a worker whose controller
 // went quiet fetching its mesh spec; the request is signed with its node key.
 func (h *H) RecoverNode() Endpoint {
-	return nodeLimited(JSON(http.StatusOK, func(c echo.Context, in worker.RecoverRequest) (worker.RecoverAnswer, error) {
+	return nodeLimited(JSON(http.StatusOK, func(c *echo.Context, in worker.RecoverRequest) (worker.RecoverAnswer, error) {
 		return h.Orch.RecoverNode(rc(c), in)
 	}))
 }
@@ -177,28 +179,28 @@ func (h *H) RecoverNode() Endpoint {
 // RenewNodeCert (public, rate limited) is a worker renewing its node cert
 // through the panel, signed with its current key.
 func (h *H) RenewNodeCert() Endpoint {
-	return nodeLimited(JSON(http.StatusOK, func(c echo.Context, in worker.RecoverRequest) (worker.RenewAnswer, error) {
+	return nodeLimited(JSON(http.StatusOK, func(c *echo.Context, in worker.RecoverRequest) (worker.RenewAnswer, error) {
 		return h.Orch.RenewNodeCert(rc(c), in)
 	}))
 }
 
 // PendingJoins (server admin) lists the nodes waiting to be confirmed.
 func (h *H) PendingJoins() Endpoint {
-	return Get(func(c echo.Context) ([]service.PendingJoin, error) {
+	return Get(func(c *echo.Context) ([]service.PendingJoin, error) {
 		return list(h.Orch.PendingJoins(rc(c), middleware.Principal(c)))
 	})
 }
 
 // ConfirmJoin (server admin) allocates the node's range and issues its cert.
 func (h *H) ConfirmJoin() Endpoint {
-	return JSON(http.StatusOK, func(c echo.Context, _ None) (service.JoinedNode, error) {
+	return JSON(http.StatusOK, func(c *echo.Context, _ None) (service.JoinedNode, error) {
 		return h.Orch.ConfirmJoin(rc(c), middleware.Principal(c), c.Param("node"))
 	})
 }
 
 // RejectJoin (server admin) turns a pending node away.
 func (h *H) RejectJoin() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RejectJoin(rc(c), middleware.Principal(c), c.Param("node"))
 	})
 }
@@ -211,7 +213,7 @@ var scriptTries = newTryLimiter(joinPerWindow)
 // JoinScript (public, rate limited, mounted at /join/:token outside the API)
 // is the shell script the panel's one-line join pipes into sh. A refusal is
 // a plain non-2xx, which curl -f turns into running nothing.
-func (h *H) JoinScript(c echo.Context) error {
+func (h *H) JoinScript(c *echo.Context) error {
 	return joinFile(c, func() error {
 		s, err := h.Orch.JoinScript(rc(c), joinMeta(c), c.Param("token"))
 		if err != nil {
@@ -223,22 +225,28 @@ func (h *H) JoinScript(c echo.Context) error {
 
 // JoinInstaller (public, rate limited) is the stackr-install the join script
 // downloads, for a live token only.
-func (h *H) JoinInstaller(c echo.Context) error {
+func (h *H) JoinInstaller(c *echo.Context) error {
 	return joinFile(c, func() error {
 		p, err := h.Orch.JoinInstaller(rc(c), joinMeta(c), c.Param("token"))
 		if err != nil {
 			return err
 		}
-		c.Response().Header().Set(echo.HeaderContentType, "application/octet-stream")
-		return c.File(p)
+		return sendInstaller(c, p)
 	})
 }
 
-func joinMeta(c echo.Context) service.JoinMeta {
+// sendInstaller serves p by absolute path: echo v5's c.File resolves against
+// the working directory, so the file is read through its own directory.
+func sendInstaller(c *echo.Context, p string) error {
+	c.Response().Header().Set(echo.HeaderContentType, "application/octet-stream")
+	return c.FileFS(filepath.Base(p), os.DirFS(filepath.Dir(p)))
+}
+
+func joinMeta(c *echo.Context) service.JoinMeta {
 	return service.JoinMeta{IP: c.RealIP(), UserAgent: c.Request().UserAgent(), HTTPS: isHTTPS(c)}
 }
 
-func joinFile(c echo.Context, serve func() error) error {
+func joinFile(c *echo.Context, serve func() error) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
 	if ok, wait := scriptTries.allow(c.RealIP()); !ok {
 		c.Response().Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
@@ -255,8 +263,8 @@ func joinFile(c echo.Context, serve func() error) error {
 	msg := http.StatusText(he.Code)
 	if he.Code == http.StatusNotFound {
 		msg = "this join command is used, expired or unknown; get a new one in the panel"
-	} else if s, ok := he.Message.(string); ok {
-		msg = s
+	} else if he.Message != "" {
+		msg = he.Message
 	}
 	return c.String(he.Code, msg+"\n")
 }

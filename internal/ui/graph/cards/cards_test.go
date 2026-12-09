@@ -208,3 +208,59 @@ func TestFooterLive(t *testing.T) {
 		t.Errorf("live internet footer: %s", out)
 	}
 }
+
+func TestPausedWord(t *testing.T) {
+	if tone, text := word("paused", ""); tone != "warn" || text != "Paused" {
+		t.Fatalf("%q %q", tone, text)
+	}
+}
+
+// A volume with no schedule says so, on its card and on its sub-tile; a
+// removed one is drawn faded.
+func TestVolumeNoBackupAndFaded(t *testing.T) {
+	out := render(t, Card(CardView{ID: "v1", Kind: "volume", Name: "uploads", Detail: "Removed on 02-01", NoBackup: true, Faded: true}))
+	for _, w := range []string{"No backup", "Removed on 02-01", "opacity-70"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("card lacks %q\n%s", w, out)
+		}
+	}
+	plain := render(t, Card(CardView{ID: "v1", Kind: "volume", Name: "uploads", Detail: "detached"}))
+	if strings.Contains(plain, "No backup") || strings.Contains(plain, "opacity-70") {
+		t.Errorf("a scheduled volume reads no backup or faded\n%s", plain)
+	}
+	sub := render(t, Subs(CardView{Subs: []SubView{{ID: "v1", Kind: "volume", Label: "uploads", Detail: "/data", NoBackup: true}}}))
+	if !strings.Contains(sub, "No backup") || !strings.Contains(sub, "/data") {
+		t.Errorf("sub-tile\n%s", sub)
+	}
+}
+
+// A volume card says its cap and last backup, and keeps its whole name.
+func TestVolFacts(t *testing.T) {
+	at := time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		v    CardView
+		want string
+	}{
+		{CardView{CapMB: 2048, LastBackup: at}, "Backup 21-11 · 2 GB cap"},
+		{CardView{CapMB: 500}, "Not backed up yet · 500 MB cap"},
+		{CardView{NoBackup: true}, "No backup · no cap"},
+	} {
+		if got := VolFacts(tc.v); got != tc.want {
+			t.Errorf("%+v: got %q want %q", tc.v, got, tc.want)
+		}
+	}
+	html := render(t, Card(CardView{ID: "v", Kind: "volume", Name: "openclaw-data-long-name", Detail: "detached"}))
+	if !strings.Contains(html, "openclaw-data-long-name") || strings.Contains(html, "truncate") {
+		t.Errorf("volume card: %s", html)
+	}
+}
+
+// An entry card is a dashed system card with its name, the ingress and a status dot.
+func TestEntryCard(t *testing.T) {
+	out := render(t, Card(CardView{ID: "entry:c1", Kind: "entry", Name: "Cloudflare", Detail: "proxy", Footer: FooterView{Kind: "entry", Status: "running"}}))
+	for _, want := range []string{"card-system", "border-dashed", ">Cloudflare<", ">proxy<", "Online"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("entry card lacks %q", want)
+		}
+	}
+}

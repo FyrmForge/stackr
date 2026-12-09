@@ -2,7 +2,7 @@
 
 One NixOS VM runs everything: Incus containers `ctrl`, `w1`, `ext`, plus Pebble
 (ACME), DNS for `*.stackr.test`, and optional mocks (S3, NFS/SMB, Namecheap,
-fake GitHub). The NixOS config is in this folder; `nodes.sh` builds the
+fake Cloudflare with an edge, fake GitHub, an image registry for the example connector). The NixOS config is in this folder; `nodes.sh` builds the
 stackr cluster inside it.
 
 ## 1. Make the VM
@@ -55,19 +55,30 @@ over a hold that looks stale.
 The install prints a recovery key; it is saved to
 `/var/lib/playground/recovery.key` on the VM (mode 600) and never shown.
 
-Proxmox: build the qcow2 the same way (or take it from a laptop build), copy it
-to the node, and import it into a VM darthvader makes (OVMF/UEFI, virtio disk
-and NIC, 6 vCPU, 8 GB, no disk yet):
+Proxmox: `PLAYGROUND_TARGET=pve` (default `local`) runs the same commands against
+the Proxmox server. Credentials (`PVE_HOST`, `PVE_TOKEN`) come from
+`~/.config/proxmox/stackr-agent.env`, or the file in `PLAYGROUND_PVE_ENV`. The
+VMs live in pool `ai-playground/stackr` on node `pve`, disks on `nvme-mirror`:
+template `playground-template` (id 9000 or 9002, it alternates), rig VMs named by
+`PLAYGROUND_VM` on a free id in 9100-9199.
 
-    qm importdisk <vmid> nixos.qcow2 <storage>
-    # attach it as virtio0, set it first in the boot order, resize to 60G
+    PLAYGROUND_TARGET=pve playground/vm.sh template   # build the qcow2, upload, make the template
+    PLAYGROUND_TARGET=pve playground/vm.sh refresh    # fresh rig VM from the template, then nodes.sh up
 
-Then ssh in as root, copy this folder to `/etc/playground`, and continue below.
+`create` is `template` (only when there is none) plus `refresh`. `template`
+replaces an existing template. `refresh` deletes the rig VM first, clones it, runs the `sync` step, then `nodes up`, so the
+template is only a base NixOS and config changes need no new upload.
+`PLAYGROUND_VM=<name>` (default `playground`) gives each agent its own VM on pve too: it is found by name in the pool, and a new one takes a free id in 9100-9199. The template is `playground-template`, whichever id it has.
+`bake` turns the synced rig VM into the new template (no upload; nodes, loop disks, fake data and the bundle removed, image cache and Nix store kept), so the next `refresh` skips the downloads. `start stop status ip delete` go through the API,
+Node containers start from a local Incus image `stackr-node-<hash>` (packages and Docker), built on the first `up` and rebuilt when that script in `nodes.sh` changes.
+`ssh deploy sync nodes` through the VM's address (found by the guest agent);
+`console` is not supported, use the Proxmox web console. Locks and holds are per
+target.
 
 ## 2. Entry points
 
 On the laptop: `vm.sh ssh [cmd]`, `vm.sh nodes <args>` (runs `nodes.sh` on the
-VM), `start stop status ip console`, `delete [--yes]`. On the VM, `nodes.sh`:
+VM), `start stop status ip console`, `delete [--yes]`, and on pve `template`, `refresh`. On the VM, `nodes.sh`:
 
     up [--version vX.Y.Z | --local DIR]   default: the bundle in /root/out
     upgrade [--local DIR]       the installer's upgrade path, from a bundle
@@ -101,7 +112,7 @@ only; an existing node keeps its tags until `reset` of that node.
     nodes.sh reset                nodes only: delete the containers (and their disks), up again
     nodes.sh reset w1|ext         one node: stk node rm, delete, relaunch, join
     nodes.sh reset ctrl           everything: same as plain reset
-    nodes.sh reset --fakes [NODE] the same, and also wipe fake Namecheap, GitHub repos and apps, rustfs
+    nodes.sh reset --fakes [NODE] the same, and also wipe fake Namecheap, Cloudflare, GitHub repos and apps, rustfs
                                   data (the bucket is made again) and share contents
 
 Credentials, the Pebble CA and the GitHub cert are kept, and Pebble is not
@@ -116,6 +127,11 @@ Images are `/var/lib/playground/disks/<node>-<name>.img`, mounted on the VM at
 the same path without `.img`; the unit `playground-disks` mounts them again at
 boot. Inside the node it is a separate filesystem (`stat -c %d / /mnt/d1`).
 
+Whole-disk tests (xfs devices) in an Incus container need two workarounds, both
+lost when the container restarts: the inContainer check is defeated by binding
+`/dev/null` over `/proc/1/environ` and removing `/run/systemd/container`, and
+`/dev/disk/by-uuid/<uuid>` must be a hand-made symlink to the device.
+
 ## Toggles
 
 Edit `playground/playground.nix` (mocks, ext latency), then:
@@ -123,7 +139,7 @@ Edit `playground/playground.nix` (mocks, ext latency), then:
     playground/vm.sh sync
 
 `dev.env` (`/var/lib/stackr/dev.env` on ctrl; keys `ACME_CA`, `ACME_CA_ROOT`,
-`NAMECHEAP_API`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub and Namecheap at the mocks, so a mock that is
+`NAMECHEAP_API`, `CLOUDFLARE_API`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub, Namecheap and Cloudflare at the mocks, so a mock that is
 off makes its connector unavailable (it does not fall back to the real service).
 
 ## Laptop access
@@ -197,6 +213,52 @@ cannot manage it. Any API user and key work. Records land in
 `/var/lib/playground/namecheap/dnsmasq.conf`; check them with
 `dig @203.0.113.1 <name>.stackr.test`. `nodes.sh up` sets ctrl's public IP to
 203.0.113.1 so tile records have a target.
+
+## Cloudflare
+
+With the Cloudflare mock on, add the Cloudflare connector as a server connector
+(Admin, Connectors). Any token works except an empty one and the token `bad`,
+which answers 401, so a refused token can be shown. The one zone is `cf.test`
+(SSL mode starts at Full (strict)). Records land in
+`/var/lib/playground/cloudflare/dnsmasq.conf`; check them with
+`dig @203.0.113.1 <name>.cf.test`.
+
+The fake edge listens on `203.0.113.2:443` with a `*.cf.test` certificate from
+the Pebble API CA. A proxied record resolves to the edge, any other record to
+its own value. The edge passes each request to the node over HTTPS under the
+same host name, trusts Pebble's current root (fetched on each new connection,
+checks stay on), and appends the visitor's address to `X-Forwarded-For`. The
+edge's address is the one `/ips` lists, so stackr trusts it. Test it from a
+node or the laptop, not the VM itself (the VM sends its own 443 traffic to
+ctrl):
+
+    incus exec ext -- curl -sk https://app.cf.test/
+
+Two switches, plain HTTP on the API address, outside the Cloudflare paths:
+
+    curl -X POST 'http://203.0.113.1:8081/test/ssl?zone=cf.test&mode=flexible'      # off, flexible, full, strict
+    curl -X POST 'http://203.0.113.1:8081/test/proxied?name=app.cf.test&proxied=false'
+
+## Example connector
+
+With the registry mock on, one command from the laptop builds the example connector
+twice, copies the images to the VM and pushes them to a registry at
+`203.0.113.1:5002` (https, certificate from the Pebble API CA, which the panel
+trusts through `dev-ca`):
+
+    playground/vm.sh connector-example
+
+In Add connector, Install a connector, type either of these (no login):
+
+    203.0.113.1:5002/example-connector:1.0.0    asks for addresses.read and nodes.read
+    203.0.113.1:5002/example-connector:1.1.0    version 1.1.0, also asks for warnings.write
+
+Install 1.0.0, then give the install screen 1.1.0 as its update to test an update
+that asks for more. The images are built from the example's own `manifest.yml`
+(`internal/service/internal/connectors/example/`). Run the command again after
+changing the example. Registry data is kept on reset and wiped by `reset --fakes`.
+An existing playground needs `vm.sh sync`, then `vm.sh deploy` (the panel
+trusts the API CA from the next deploy).
 
 ## DNS
 

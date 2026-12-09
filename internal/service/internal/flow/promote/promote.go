@@ -36,6 +36,12 @@ type Flow struct {
 	// SetVolumeCap sets or clears (nil) a volume's size cap through the
 	// service, which puts it on the host. Nil = the file's caps are ignored.
 	SetVolumeCap func(ctx context.Context, volumeID string, mb *int64) error
+	// VolumeBackup reads a volume's non-base schedules: the cron and keep of
+	// the first, n = how many. Nil = the file's backup: is ignored.
+	VolumeBackup func(ctx context.Context, volumeID string) (cron string, keep, n int, err error)
+	// SetVolumeBackup makes the volume's non-base schedules exactly one with
+	// cron and keep; cron "" = none. Nil = the file's backup: is ignored.
+	SetVolumeBackup func(ctx context.Context, volumeID, cron string, keep int) error
 	// Tx runs fn in one store transaction: a new instance and its primary row
 	// are written together.
 	Tx func(ctx context.Context, fn func(store.Tx) error) error
@@ -58,6 +64,9 @@ type Flow struct {
 	// DNS01 reports whether a wildcard host can get its certificate: it
 	// is under a managed DNS domain.
 	DNS01 func(ctx context.Context, host string) bool
+	// Reroute rebuilds every node's firewall rules, off the request (port
+	// source changes need no redeploy). Nil = nothing to rebuild.
+	Reroute func(ctx context.Context)
 	// RouteHeld reports whether an external route holds a host: a stack
 	// file domain on it is blocked, as a UI domain is refused.
 	RouteHeld func(ctx context.Context, host string) (bool, error)
@@ -67,6 +76,21 @@ type Flow struct {
 	// one, or the plan error. It also refuses a host a custom record holds.
 	// Nil takes the file's records unchecked.
 	CheckDNS func(ctx context.Context, orgID, host string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error)
+	// CheckTileIngress refuses a tile ingress name the host's managed domain
+	// does not offer (the error lists the ones it does), or one too deep for
+	// it. Nil takes the file's name unchecked.
+	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// EffectiveIngress is the ingress an address uses given the name it
+	// sets ("" = its managed domain's default): "direct" or the name. Nil
+	// judges by the names alone.
+	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
+	// CheckIngressLock refuses a tile ingress name the server lock cannot
+	// open. Asked for a new row or a changed name only. Nil takes it unchecked.
+	CheckIngressLock func(ctx context.Context, orgID, host, name string) error
+	// CheckOtherOrgHost refuses a host another org's tile holds, on any path,
+	// wildcards counted; tileID is the tile asking ("" = a new one). Nil
+	// takes the file's host unchecked.
+	CheckOtherOrgHost func(ctx context.Context, tileID, orgID, host string) error
 	// WriteParams runs a params write through the service's change path, so
 	// readers in other envs than skipEnv (the env being rolled out) redeploy.
 	// Nil runs the write as is.
@@ -306,6 +330,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		return err
 	}
 	dns01 := func(host string) bool { return f.DNS01 != nil && f.DNS01(ctx, host) }
+	reroute := false
 	for _, name := range slices.Sorted(maps.Keys(w.domains)) {
 		t, err := d.Tiles.GetBySlug(ctx, e.ID, name)
 		if err != nil {
@@ -340,6 +365,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
 				return fmt.Errorf("%s: domain %s: %w", name, sp.Host, err)
 			}
+			// the replicas joined an ingress network after they started: the
+			// rules of a tile with no internet must name that address now
+			reroute = reroute || len(reps) > 0
 		}
 	}
 	if err := f.deleteTiles(ctx, w, e, log); err != nil {
@@ -353,6 +381,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 		if err := d.Sync(ctx); err != nil {
 			return err
 		}
+	}
+	if (w.rules || reroute) && f.Reroute != nil {
+		f.Reroute(ctx)
 	}
 	if err := f.rollout(ctx, w, e, log, swap); err != nil {
 		return err

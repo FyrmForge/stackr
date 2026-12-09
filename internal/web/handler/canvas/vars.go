@@ -12,7 +12,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -106,7 +106,7 @@ func pick(cs []col, token string) (col, bool) {
 // vars is the grid of s's own params. A secret's value never reaches the view.
 // ponytail: no drift chip; the file's value per cell is not returned by any
 // verb the editor can call cheaply (the plan computes it per apply).
-func (h *handler) vars(c echo.Context, s service.Scope, errMsg, note string, mods ...func(*vars.Grid)) (templ.Component, error) {
+func (h *handler) vars(c *echo.Context, s service.Scope, errMsg, note string, mods ...func(*vars.Grid)) (templ.Component, error) {
 	ctx := c.Request().Context()
 	write := can(c, s, "variable.write")
 	cs, name, err := h.cols(ctx, s)
@@ -123,7 +123,7 @@ func (h *handler) vars(c echo.Context, s service.Scope, errMsg, note string, mod
 	if !write {
 		g.ReadOnly, g.Why = true, "Only members and owners can change variables or see secrets."
 	}
-	if form, _ := c.FormParams(); c.Request().Method == http.MethodPost && errMsg == "" && form.Has("add_form") {
+	if form, _ := c.FormValues(); c.Request().Method == http.MethodPost && errMsg == "" && form.Has("add_form") {
 		group := form.Get("add_form") // the note right after the add form that posted
 		g.Added, g.Note = &group, note
 	}
@@ -206,10 +206,10 @@ func (h *handler) grid(ctx context.Context, cs []col, write, waits bool) (vars.G
 
 // POST <level>/-/vars: one cell (scope + param./secret. fields), or an Add
 // row (add_group, add_name, add_kind, add_value.<scope>). Answers the editor into #vars-editor.
-func (h *handler) SetVars(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) SetVars(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	s := middleware.ScopeOf(c)
 	ctx := c.Request().Context()
@@ -222,7 +222,7 @@ func (h *handler) SetVars(c echo.Context) error {
 	}
 	col, ok := pick(cs, cmp.Or(form.Get("held_scope"), form.Get("scope")))
 	if !ok {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	if form.Get("restart") == "later" {
 		names, waiting, err := h.orch.SetParamsLater(ctx, col.ps, entriesOf(form))
@@ -246,12 +246,12 @@ func (h *handler) SetVars(c echo.Context) error {
 // addVar is an Add row: a group, a name and a value in at least one
 // column. Every refusal comes at once, each under its own input; nothing is
 // written until all pass.
-func (h *handler) addVar(c echo.Context, s service.Scope, cs []col, form url.Values) error {
+func (h *handler) addVar(c *echo.Context, s service.Scope, cs []col, form url.Values) error {
 	ctx := c.Request().Context()
 	e := service.ParamEntry{Collection: strings.TrimSpace(form.Get("add_group")), Name: strings.TrimSpace(form.Get("add_name")), Kind: "param"}
-	field := "add_value."
+	const field = "add_value."
 	if form.Get("add_kind") == "secret" {
-		e.Kind, field = "secret", "add_secret."
+		e.Kind = "secret"
 	}
 	bad := []error{render.AsFields(h.orch.CheckParam(e), map[string]string{"collection": "add_group", "name": "add_name"})}
 	var set []col
@@ -279,7 +279,7 @@ func (h *handler) addVar(c echo.Context, s service.Scope, cs []col, form url.Val
 }
 
 // POST <level>/-/vars/delete (collection, name).
-func (h *handler) DeleteVar(c echo.Context) error {
+func (h *handler) DeleteVar(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	ctx := c.Request().Context()
 	cs, _, err := h.cols(ctx, s)
@@ -288,7 +288,7 @@ func (h *handler) DeleteVar(c echo.Context) error {
 	}
 	col, ok := pick(cs, c.FormValue("scope"))
 	if !ok {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	rs, err := h.orch.DeleteParam(ctx, col.ps, c.FormValue("collection"), c.FormValue("name"))
 	return h.varsAfter(c, s, saved("Deleted.", rs), err)
@@ -308,7 +308,7 @@ func saved(note string, rs []service.Redeploy) string {
 	return note + " Redeploying " + strings.Join(names, ", ") + "."
 }
 
-func (h *handler) varsAfter(c echo.Context, s service.Scope, note string, err error) error {
+func (h *handler) varsAfter(c *echo.Context, s service.Scope, note string, err error) error {
 	status, msg := http.StatusOK, ""
 	if err != nil {
 		var ok bool
@@ -317,7 +317,7 @@ func (h *handler) varsAfter(c echo.Context, s service.Scope, note string, err er
 		}
 		status, note = http.StatusUnprocessableEntity, ""
 		// an add or cell form shows its own refusal, open with what was typed
-		if form, _ := c.FormParams(); vars.Takes(form) {
+		if form, _ := c.FormValues(); vars.Takes(form) {
 			// a held change reopens as an input too, with its refusal under it
 			for k, v := range form {
 				if rest, ok := strings.CutPrefix(k, "held."); ok && !form.Has(rest) {

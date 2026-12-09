@@ -15,7 +15,7 @@ type ConfirmView struct {
 	Target  string
 	Quiet   bool   // the opener is a ghost button (a header Stop / Restart)
 	Vals    string // hx-vals JSON posted with the action; "" = none
-	Include string // hx-include selector, searched inside the dialog (the plan's ticks)
+	Include string // every field inside the dialog matching it is posted too (the plan's ticks)
 	Yes     string // the yes button's words; "" = Button
 	Cancel  string // the no button's words; "" = Cancel
 	Label   string // aria-label of the opener when its text is not enough
@@ -23,6 +23,7 @@ type ConfirmView struct {
 	Open    bool            // asked on arrival, no opener (the promote question)
 	Primary bool            // the yes is not destructive: primary, not danger
 	Body    templ.Component // more than Warning (a plan), under it
+	Busy    string          // said beside the opener while the answer comes; "" = nothing
 }
 
 // Confirm wraps <confirm-dialog>. The element fires "confirmed" (bubbling)
@@ -32,15 +33,6 @@ func Confirm(v ConfirmView) templ.Component {
 		panic("components.Confirm: a type-the-name confirm must say what is kept")
 	}
 	return confirm(v, swapOf(v.Target))
-}
-
-// disinherit is what the wrapper keeps from Body: its Include. hx-vals
-// ignores hx-disinherit; a form in Body sets hx-vals="unset" instead.
-func disinherit(v ConfirmView) string {
-	if v.Include != "" {
-		return "hx-include"
-	}
-	return ""
 }
 
 func or(a, b string) string {
@@ -57,13 +49,21 @@ func swapOf(target string) string {
 	return "outerHTML"
 }
 
+// CopyWord is a typed-confirm word you can click to copy (main.js data-copy).
+// It sits outside any <label>: a button inside one would take the label's clicks.
+templ CopyWord(word string) {
+	<button type="button" class="font-mono text-rw-text cursor-pointer px-1 rounded" data-copy={ word } title="Copy">{ word }</button>
+}
+
 // confirm is v0's typed Modal look (.modal-panel/head/body/foot) on a
 // native <dialog>; the opener renders disabled and confirm-dialog enables it
-// when it upgrades, so a click before the element is defined is never lost; the X in the head is a second [data-cancel]. Vals and
-// Include stay on the wrapper; a form in Body (the plan's scope) posts its
+// when it upgrades, so a click before the element is defined is never lost; the X in the head is a second [data-cancel]. Vals stays on the wrapper, Include on the element (it adds every match on the wrapper's request); a form in Body (the plan's scope) posts its
 // own fields and sets hx-vals="unset".
 templ confirm(v ConfirmView, swap string) {
 	<div
+		if v.Busy != "" {
+			class="group"
+		}
 		if v.Action != "" {
 			hx-post={ v.Action }
 			hx-trigger="confirmed"
@@ -73,14 +73,8 @@ templ confirm(v ConfirmView, swap string) {
 		if v.Vals != "" {
 			hx-vals={ v.Vals }
 		}
-		if v.Include != "" {
-			hx-include={ "find " + v.Include }
-		}
-		if d := disinherit(v); d != "" {
-			hx-disinherit={ d }
-		}
 	>
-		<confirm-dialog word={ v.Word } open?={ v.Open }>
+		<confirm-dialog word={ v.Word } open?={ v.Open } if v.Include != "" { include={ v.Include } }>
 			if !v.Open {
 				<button type="button" class={ "btn btn-sm", templ.KV("btn-ghost", v.Quiet), templ.KV("btn-primary", !v.Quiet && v.Primary), templ.KV("btn-danger", !v.Quiet && !v.Primary) } data-open disabled if v.Label != "" { aria-label={ v.Label } }>{ v.Button }</button>
 			}
@@ -106,16 +100,20 @@ templ confirm(v ConfirmView, swap string) {
 					if len(v.Kept) > 0 {
 						<div>
 							<p class="mb-1.5 text-xs font-medium text-rw-muted">Kept:</p>
-							<ul class="modal-list">
+							<ul class="space-y-1 text-xs text-rw-text">
 								for _, k := range v.Kept {
-									<li class="modal-list-row text-rw-text">{ k }</li>
+									<li>{ k }</li>
 								}
 							</ul>
 						</div>
 					}
 					if v.Word != "" {
 						<div>
-							<label class="label">Type <span class="font-mono text-rw-text">{ v.Word }</span> to confirm</label>
+							<p class="label">
+								{ "Type " }
+								@CopyWord(v.Word)
+								{ " to confirm" }
+							</p>
 							<input type="text" class="input font-mono" data-word autocomplete="off" aria-label={ "Type " + v.Word + " to confirm" }/>
 						</div>
 					}
@@ -128,5 +126,11 @@ templ confirm(v ConfirmView, swap string) {
 				</div>
 			</dialog>
 		</confirm-dialog>
+		if v.Busy != "" {
+			<p class="hidden items-center gap-2 text-sm text-rw-muted group-[.htmx-request]:flex" role="status">
+				<span class="inline-block size-3.5 rounded-full border-2 border-rw-muted border-t-transparent animate-spin shrink-0" aria-hidden="true"></span>
+				<span>{ v.Busy }</span>
+			</p>
+		}
 	</div>
 }

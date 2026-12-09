@@ -23,6 +23,7 @@ func TestIptables(t *testing.T) {
 		return string(out)
 	}
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	t.Cleanup(func() {
 		_ = tb.Rebuild(ctx, nil, Base{})
 		for _, hook := range []string{"PREROUTING", "OUTPUT"} {

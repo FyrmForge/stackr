@@ -291,6 +291,9 @@ func splitTag(ref string) (repo, tag string, ok bool) {
 // known, or a panel upgrade is under way (its new image is neither yet).
 func (o *Orchestrator) stackrKeep(ctx context.Context) ([]string, error) {
 	img, err := o.controllerStackrImage(ctx)
+	if errors.Is(err, docker.ErrNotFound) { // no proxy container: the running build is not known
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

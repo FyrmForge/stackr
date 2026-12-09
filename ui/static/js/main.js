@@ -150,15 +150,32 @@ document.addEventListener('input', function(evt) {
     el._hamrRevalidate = setTimeout(function() { htmx.trigger(el, 'hamr:revalidate'); }, 300);
 });
 
+// The add-variable form's Secret toggle: a secret's value is a password input
+// (not only CSS-masked), so it is not readable by the page's text tools.
+document.addEventListener('change', function (evt) {
+    var el = evt.target;
+    if (!el.matches || !el.matches('input[type=checkbox][name=add_kind]')) return;
+    var form = el.closest('form');
+    if (!form) return;
+    form.querySelectorAll('input[name^="add_value."]').forEach(function (v) {
+        v.type = el.checked ? 'password' : 'text';
+    });
+});
+
 // Copy-to-clipboard buttons: any element with data-copy copies its value and
 // flashes "Copied" for a moment.
 document.addEventListener('click', function (evt) {
     var btn = evt.target.closest('[data-copy]');
-    if (!btn) return;
+    if (!btn || !navigator.clipboard) return; // plain http has no clipboard
     navigator.clipboard.writeText(btn.dataset.copy).then(function () {
-        var old = btn.textContent;
+        // the original text is kept once: a second click inside the window must not capture "Copied"
+        if (btn.dataset.copyWas === undefined) btn.dataset.copyWas = btn.textContent;
         btn.textContent = 'Copied';
-        setTimeout(function () { btn.textContent = old; }, 1500);
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(function () {
+            btn.textContent = btn.dataset.copyWas;
+            delete btn.dataset.copyWas;
+        }, 1500);
     });
 });
 
@@ -491,4 +508,33 @@ document.addEventListener('graph-stale', function () {
     var u = new URL(location.href);
     u.searchParams.delete('drawer');
     htmx.ajax('GET', u.pathname + u.search, { target: '#graph', select: '#graph > *', swap: 'innerHTML' });
+});
+
+// Idiomorph keeps element instances, so custom elements that draw themselves in
+// connectedCallback (local-time, waiting-select, confirm-dialog) would keep the
+// server's raw markup. Re-create them, as the old outerHTML swap did, keeping focus.
+function remount(root) {
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (e) {
+        if (e.localName.indexOf('-') < 0 || !e.isConnected) return;
+        var a = document.activeElement, i = a && e.contains(a) ? Array.prototype.indexOf.call(e.querySelectorAll('*'), a) : -1;
+        var c = e.cloneNode(true);
+        e.replaceWith(c);
+        htmx.process(c);
+        if (i >= 0) c.querySelectorAll('*')[i].focus();
+    });
+}
+function morph(target, fragment, style) {
+    var nodes = Idiomorph.morph(target, fragment.children, { morphStyle: style });
+    Array.prototype.forEach.call(style === 'innerHTML' ? [target] : nodes, function (n) { if (n.querySelectorAll) remount(n); });
+    return nodes;
+}
+
+htmx.defineExtension('morph', {
+    isInlineSwap: function(swapStyle) {
+        return swapStyle === 'morph' || swapStyle === 'morph:outerHTML';
+    },
+    handleSwap: function(swapStyle, target, fragment) {
+        if (swapStyle === 'morph' || swapStyle === 'morph:outerHTML') return morph(target, fragment, 'outerHTML');
+        if (swapStyle === 'morph:innerHTML') return morph(target, fragment, 'innerHTML');
+    }
 });

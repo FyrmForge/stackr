@@ -16,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/stack"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -206,17 +207,33 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 	if err != nil {
 		return st, err
 	}
-	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, st.Settings, blob)); err != nil {
+	if err := errors.Join(o.checkBlobLimits(ctx, blob), checkProtect(above, st.Settings, blob),
+		o.checkInternetRung(ctx, above, st.Settings, blob)); err != nil {
+		return st, err
+	}
+	was := st.Settings
+	ts, err := o.tiles.ListByStack(ctx, id)
+	if err != nil {
+		return st, err
+	}
+	if setsNone(was, blob) {
+		if err := o.checkClosable(ctx, ts); err != nil {
+			return st, err
+		}
+	}
+	before, err := o.closedMap(ctx, ts)
+	if err != nil {
 		return st, err
 	}
 	if st, err = o.stacks.SetSettings(ctx, st, blob); err != nil {
 		return st, err
 	}
-	ts, err := o.tiles.ListByStack(ctx, id)
-	if err != nil {
-		return st, err
+	if opensInternet(was, blob) {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
+			return st, err
+		}
 	}
-	return st, o.redeployRunning(ctx, ts)
+	return st, o.afterRungSave(ctx, was, blob, ts, before, func() error { return o.redeployRunning(ctx, ts) })
 }
 
 // Webhook delivery errors, re-exported for handlers.
@@ -292,4 +309,70 @@ func (o *Orchestrator) usesRepo(ctx context.Context, st store.Stack, repo string
 		return true, nil
 	}
 	return false, err
+}
+
+// StackSetup is the new-stack dialog's answers: a name, then either a
+// config repo to bind (Config) or the first environment.
+type StackSetup struct {
+	Name                          string
+	Config                        bool
+	Connector, Repo, Branch, Path string
+	Env, EnvBranch                string
+}
+
+// CreateStackSetup makes the stack and its first step: the config repo
+// bound, or the first env made from a branch. A refusal after the stack
+// exists removes it again, so the dialog can be sent once more as it was.
+func (o *Orchestrator) CreateStackSetup(ctx context.Context, by *Principal, orgID string, in StackSetup) (Stack, error) {
+	switch {
+	case !in.Config && strings.TrimSpace(in.Env) == "":
+		return Stack{}, errs.Invalidf("env", "Name the first environment.")
+	case in.Config && strings.TrimSpace(in.Repo) == "":
+		return Stack{}, errs.Invalidf("repo", "Pick the repo that holds the config.")
+	}
+	if !in.Config {
+		st, err := o.CreateStack(ctx, orgID, in.Name, "")
+		if err != nil {
+			return Stack{}, err
+		}
+		if err = o.JoinsLockedTier(ctx, by, st.ID, in.Env, ""); err == nil {
+			_, err = o.CreateEnv(ctx, st.ID, in.Env, EnvSpec{Type: "static", FromKind: "branch", FromBranch: in.EnvBranch})
+		}
+		if err != nil {
+			_ = o.DeleteStack(ctx, st.ID)
+			if inv, ok := errs.IsInvalid(err); ok {
+				field := map[string]string{"name": "env", "branch": "env_branch"}[inv.Field]
+				if field != "" {
+					return Stack{}, errs.Invalidf(field, "%s", inv.Msg)
+				}
+			}
+			return Stack{}, err
+		}
+		return st, nil
+	}
+	st, err := o.CreateStack(ctx, orgID, in.Name, "")
+	if err != nil || !in.Config {
+		return st, err
+	}
+	if st, err = o.SetConfigRepo(ctx, st.ID, in.Connector, in.Repo, in.Branch, in.Path); err != nil {
+		_ = o.DeleteStack(ctx, st.ID)
+		return Stack{}, err
+	}
+	return st, nil
+}
+
+// SoleEnv is the stack's one environment when its page should open straight
+// into it: one env, and no way for another to appear. PR envs come only from
+// a stack file, so a stack with a config repo is never folded (reading the
+// file on every page load is too dear).
+func (o *Orchestrator) SoleEnv(ctx context.Context, stackID string) (Environment, bool) {
+	st, err := o.stacks.Get(ctx, stackID)
+	if err != nil || st.ConfigRepo != "" {
+		return Environment{}, false
+	}
+	es, err := o.envs.List(ctx, stackID)
+	if err != nil || len(es) != 1 {
+		return Environment{}, false
+	}
+	return es[0], true
 }

@@ -185,6 +185,10 @@ const (
 	// InGate is a domain's basic-auth login: params, plain or secret. The
 	// password is bcrypt-hashed before it reaches the proxy config.
 	InGate Where = "gate"
+	// InAllowList is an address list (published_allow, a domain's allow list):
+	// stack and org params, never a secret, since the list shows in the panel
+	// and the proxy config.
+	InAllowList Where = "allow_list"
 	// InProvisionFrom is a slice tile's target: params and env.name only.
 	InProvisionFrom Where = "provision_from"
 	// InServerFile is an item of stackr-server.yml (a backup dest key, later a
@@ -200,7 +204,7 @@ func allowed(w Where, k Kind) bool {
 		return k != KindBackup && k != KindEnv && k != KindServerParam
 	case InProvisionFrom:
 		return k == KindParam || k == KindEnv
-	case InDomain, InGate:
+	case InDomain, InGate, InAllowList:
 		return k == KindParam || k == KindOrgParam
 	case InBackupDest:
 		return k == KindBackup
@@ -353,6 +357,8 @@ func (rr *Resolver) lookup(w Where, r Ref) (string, error) {
 			return "", errs.Unset{Param: unset}
 		case v.Secret && w == InDomain:
 			return "", fmt.Errorf("%s: %s is a secret, and a domain is public", r.Source, key)
+		case v.Secret && w == InAllowList:
+			return "", fmt.Errorf("%s: %s is a secret, and an allow list shows in the panel and the proxy config", r.Source, key)
 		case v.Secret && w == InProvisionFrom:
 			return "", fmt.Errorf("%s: %s is a secret, and a provision_from target reaches plans and logs", r.Source, key)
 		}

@@ -477,7 +477,7 @@ func (o *Orchestrator) pgResolveAt(ctx context.Context, t Tile, m OperatedInstan
 func (o *Orchestrator) pgOneShot(ctx context.Context, node, name, image, script string, env []string, wait time.Duration) (string, int, error) {
 	spec := docker.ContainerSpec{
 		Name: name, Image: image, Restart: "no", Cmd: []string{"sh", "-c", script}, Env: env,
-		Labels: map[string]string{mflow.LabelPGBootCheck: name},
+		Labels: map[string]string{mflow.LabelPGBootCheck: name, docker.LabelSystem: "pg-extension"},
 	}
 	return o.oneShotFor(ctx, node, spec, nil, wait, 2000)
 }

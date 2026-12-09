@@ -10,6 +10,10 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 )
 
+// ObserveDiskMissing is observe's last error, and the banner's text, while its
+// data is on the node disk and the disk is not ready: observe stays down.
+const ObserveDiskMissing = "The node disk is missing, so logs and metrics are off."
+
 // ObserveOff: no observe container on this box (dev, tests), so ensure and
 // remove do nothing.
 func (f *Flow) ObserveOff() bool {
@@ -48,7 +52,7 @@ func (f *Flow) EnsureObserve(ctx context.Context, o installspec.ObserveOpts) err
 		return err
 	}
 	_, err = f.Docker.Run(ctx, docker.ContainerSpec{
-		Name: want.Name, Image: want.Image, Cmd: want.Cmd, Env: want.Env, Labels: want.Labels,
+		Name: want.Name, Image: want.Image, Cmd: want.Cmd, Env: want.Env, Labels: docker.System(want.Labels, "observe"),
 		Volumes: want.Volumes, Networks: []docker.NetAttach{{Name: want.Network}}, Restart: want.Restart,
 		MemLimitMB: want.MemoryMB,
 	})

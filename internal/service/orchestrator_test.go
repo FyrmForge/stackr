@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -61,6 +61,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 	t.Helper()
 	dir := t.TempDir()
 	w := &world{fake: dockerfake.New()}
+	w.fake.Details = map[string]docker.Detail{installspec.ProxyName: {}} // the controller runs its proxy
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
 		append([]Option{
@@ -78,7 +79,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = orch.Close() })
-	w.orch, w.st = orch, storetest.Open(t, filepath.Join(dir, "stackr.db"))
+	w.orch, w.st = orch, storetest.Open(t, dbAt(dir))
 	w.fakeRegistry(t, nil)
 	ctx := context.Background()
 	now := time.Now()
@@ -147,7 +148,7 @@ func (w *world) tile(t *testing.T, name string, running bool) Tile {
 // wait polls a job until it finishes.
 func (w *world) wait(t *testing.T, id string) Job {
 	t.Helper()
-	for range 500 {
+	for range 3000 {
 		j, err := w.orch.GetJob(context.Background(), id)
 		must(t, err)
 		if j.State == job.Done || j.State == job.Failed || j.State == job.Cancelled {

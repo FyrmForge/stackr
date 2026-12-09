@@ -10,7 +10,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/server"
 	"github.com/docker/docker/client"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -176,7 +176,7 @@ func TestChildIDsStayInTheirOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 	access := middleware.NewAccess(env.Orch)
-	ok := func(c echo.Context) error { return c.NoContent(http.StatusNoContent) }
+	ok := func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) }
 	srv.Echo().GET("/orgs/:org/jobs/:job", ok, access.Load(), access.Require("org.read"))
 	srv.Echo().GET("/orgs/:org/things/:thing", ok, access.Load(), access.Require("org.read"))
 

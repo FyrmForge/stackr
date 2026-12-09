@@ -17,10 +17,10 @@ Typed env-var accessors. Use these instead of bare `os.Getenv`.
 - `ParseBaseURL(raw string) (origin, hostname string, err error)`
 
 ### `server`
-Echo v4 wrapper with functional options and graceful shutdown.
+Echo v5 wrapper with functional options and graceful shutdown.
 
 - `New(opts ...Option) (*Server, error)`
-- Options: `WithHost`, `WithPort`, `WithDevMode`, `WithMiddleware`, `WithStaticDir`, `WithStaticDistDir`, `WithEmbeddedStatic`, `WithErrorHandler`, `WithTimeout`, `WithMaxBodySize`, `WithShutdownTimeout`, `WithGeneratedDir`
+- Options: `WithHost`, `WithPort`, `WithDevMode`, `WithMiddleware`, `WithStaticDir`, `WithStaticDistDir`, `WithEmbeddedStatic`, `WithErrorHandler`, `WithTimeout`, `WithMaxBodySize`, `WithShutdownTimeout`, `WithGeneratedDir`, `WithHTTPServer`
 - Methods: `Echo()`, `Addr()`, `Start()`, `Shutdown(ctx)`, `GET/POST/PUT/DELETE/PATCH`, `Group(prefix, mw...)`, `StaticPage(path, handler)`, `GenerateStatic(dir)`
 
 ### `logging`
@@ -54,7 +54,7 @@ Composable validators. Use this for forms, API inputs, and anywhere you'd otherw
 - Multi-arg: `MinLength`, `MaxLength`, `OneOf`, `IntRange`, `MinAge`, `MaxAge`
 - Password rule helpers: `HasUpper`, `HasLower`, `HasDigit`, `HasSpecial`, `CheckPasswordRequirements`
 - Curried constructors returning `Rule`: `MinLen(n)`, `MaxLen(n)`, `In(vals...)`, `AgeMin(n)`, `AgeMax(n)`
-- Types: `type Rule = func(string) string`, `type CtxRule = func(echo.Context, string) string`
+- Types: `type Rule = func(string) string`, `type CtxRule = func(*echo.Context, string) string`
 - `WithMsg(rule, msg)` — wrap a rule with a custom message
 - `RunRules(value, rules...)` — runs in order, returns first error
 - Custom validator registry: `Register(name, fn)`, `Run(name, value)`
@@ -83,6 +83,7 @@ PostgreSQL (and SQLite) connection with retry + golang-migrate integration.
 ### `middleware`
 HTTP middleware. Most projects wire a subset of these in `cmd/site/main.go`.
 
+- **Response status**: `ResponseStatus(c, err)` in post-`next(c)` middleware instead of `c.Response()` (correct under gzip); `RecordResponseStatus()` is installed by `server.New`
 - **Error pages**: `ErrorPages(defaultPage, overrides...)`, `Page(code, page)` — per-group error rendering
 - **Auth**: `NewBrowserAuth(sm, opts...)`, `Load()`, `RequireAuth()`, `RequireNotAuth()`
 - **Subject**: `GetSubjectID(c)`, `GetSubject(c)`, `TrustedSubject()`
@@ -137,6 +138,16 @@ Library backing `hamr lint templ`. Also usable programmatically.
 
 ## Optional (scaffold flag-gated)
 
+### `flags` (`--feature-flags`)
+Feature flags for safe rollout; rules live in the app's `feature_flags` table, reads come from memory. Import as `hflags` (the app's own package is `internal/flags`).
+
+- Declare once in `internal/flags`: `hflags.Bool/Int/String(key, def)`, `hflags.JSON[T](key, def)`; read with `Flag.Get(ctx)` (never errors; no match → code default)
+- `Rule{Key, Enabled, Value, Subjects, Roles, Percent}`; sticky % rollout; enabled bool flag with no value reads `true`
+- `New(store, opts...)`, `Start(ctx)`, `Set(ctx, Rule)` (validation errors wrap `ErrInvalid`; store errors do not), `Rules()`, `For(ctx, Who)` for jobs, `Middleware(WhoFunc)` after auth (adds a `flags` log group)
+- Tests: `NewMemStore(rules...)`, `Override(ctx, flag, v)`
+- Options: `WithPostgres(db)` / `WithSQLite(db)` (live updates), `WithDirectURL(url)` (PgBouncer), `WithPollInterval`, `WithAnonymousCookie(name)` (may need cookie consent)
+- Scaffold also adds the `set-flag` dev widget action and, with auth, `/admin/flags`. Guide: `docs/guide/pkg/flags.md`
+
 ### `e2e` (`--e2e`)
 Reusable go-rod browser helpers for Playwright-free E2E testing.
 
@@ -171,7 +182,7 @@ JSON translation files, CLDR plural rules, `text/template` interpolation.
 ### `storage` (`--storage local|s3`)
 Pluggable file storage interface.
 
-- `FileStorage` interface: `Save`, `Open`, `Delete`, `Exists`, `List`
+- `FileStorage` interface: `Save`, `Open`, `Delete`, `Exists`, `List`, `ListInfo`
 - `SignableStorage` extends with `SignURL(ctx, path, expiry, opts...)` — `WithAttachment(filename)` signs a forced-download URL (Content-Disposition: attachment)
 - `NewLocalStorage(basePath, opts...)`, `NewS3Storage(cfg, opts...)`
 
@@ -234,6 +245,7 @@ File-watching and S3-syncing for static assets.
 | Fire-and-forget goroutine (safely)            | `async.Fire`                |
 | Concurrent fan-out with first-error cancel    | `async.All`                 |
 | Cron jobs                                     | `janitor`                   |
+| Roll out a feature gradually                  | `flags`                     |
 | Upload an image/video                         | `media`                     |
 | Save a file locally or to S3                  | `storage`                   |
 | Live server→client push                       | `websocket`                 |

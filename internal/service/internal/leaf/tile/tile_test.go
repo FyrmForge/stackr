@@ -3,10 +3,12 @@ package tile_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +24,9 @@ import (
 
 var ctx = context.Background()
 
-type vipStub struct{ set map[string][]string }
+type vipStub struct {
+	set map[string][]string
+}
 
 func (v *vipStub) Set(_ context.Context, ip string, rs, _ []string) error {
 	v.set[ip] = rs
@@ -178,6 +182,19 @@ func TestKindWhitelist(t *testing.T) {
 		{"host network ok", func(t *store.Tile) { t.HostNetwork = true }, ""},
 		{"host network with replicas", func(t *store.Tile) { t.HostNetwork, t.Replicas = true, 2 }, "replicas"},
 		{"host network with ports", func(t *store.Tile) { t.HostNetwork, t.PublishedPorts = true, "80:80" }, "published_ports"},
+		{"allow ok", func(t *store.Tile) {
+			t.PublishedPorts, t.PublishedAllow = "5432:5432", "203.0.113.0/24\n198.51.100.7\n${{ params.net.office }}"
+		}, ""},
+		{"allow anyone", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "anyone" }, ""},
+		{"allow anyone mixed", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "anyone\n10.0.0.1" }, "published_allow"},
+		{"allow bad entry", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "office" }, "published_allow"},
+		{"allow half a ref", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "10.${{ params.a.b }}" }, "published_allow"},
+		{"allow ipv6", func(t *store.Tile) { t.PublishedPorts, t.PublishedAllow = "5432:5432", "2001:db8::/32" }, "published_allow"},
+		{"allow without server ports", func(t *store.Tile) { t.PublishedAllow = "10.0.0.1" }, "published_allow"},
+		{"allow with host network", func(t *store.Tile) { t.HostNetwork, t.PublishedAllow = true, "10.0.0.1" }, "published_allow"},
+		{"allow on a cron", func(t *store.Tile) {
+			t.Kind, t.GitURL, t.Schedule, t.PublishedAllow = tile.Cron, "https://github.com/a/b", "* * * * *", "10.0.0.1"
+		}, "published_allow"},
 		{"host network with lan", func(t *store.Tile) { t.HostNetwork, t.Lan = true, "10.0.0.0/8" }, "lan"},
 		{"operated with host network", func(t *store.Tile) { t.Kind, t.GitURL, t.HostNetwork = tile.Operated, "", true }, "host_network"},
 	} {
@@ -439,6 +456,15 @@ func TestRunKinds(t *testing.T) {
 			"operated tiles do not take replicas. For postgres copies, list nodes under standbys:",
 			func(t *store.Tile) { t.Kind, t.GitURL, t.Replicas = tile.Operated, "", 2 },
 		},
+		{"service with an entrypoint", "", func(t *store.Tile) { t.Entrypoint = "sh -c" }},
+		{"image with an entrypoint", "", func(t *store.Tile) { t.Kind, t.GitURL, t.ImageRef, t.Entrypoint = tile.Image, "", "alpine:3", "sh" }},
+		{"cron with an entrypoint", "", then(cronRow, func(t *store.Tile) { t.Entrypoint = "sh" })},
+		{"function with an entrypoint", "", then(fnRow, func(t *store.Tile) { t.Entrypoint = "sh" })},
+		{
+			"operated with an entrypoint",
+			"entrypoint does not apply to operated tiles",
+			func(t *store.Tile) { t.Kind, t.GitURL, t.Entrypoint = tile.Operated, "", "x" },
+		},
 		{
 			"operated with a command",
 			"command does not apply to operated tiles",
@@ -615,6 +641,9 @@ func TestSideEffects(t *testing.T) {
 		{tile.Cron, tile.Changed{"git_url": true}, []tile.Effect{tile.Redeploy}},
 		{tile.Function, tile.Changed{"trigger": true, "env": true}, nil},
 		{tile.Function, tile.Changed{"branch": true}, []tile.Effect{tile.Redeploy}},
+		{tile.Service, tile.Changed{"published_allow": true}, []tile.Effect{tile.Rules}},
+		{tile.Service, tile.Changed{"published_allow": true, "env": true}, []tile.Effect{tile.Rules, tile.Route, tile.Redeploy}},
+		{tile.Operated, tile.Changed{"published_allow": true, "limits": true}, []tile.Effect{tile.Rules, tile.Redeploy}},
 	} {
 		if e := tile.Effects(c.kind, c.c); !slices.Equal(e, c.want) {
 			t.Errorf("%s %v = %v, want %v", c.kind, c.c, e, c.want)
@@ -662,6 +691,48 @@ func TestGateKeepsLastWords(t *testing.T) {
 	}
 	if log.String() != "its last output:\nbooting\nfatal: QUEUE_URL is not set\n" {
 		t.Errorf("log = %q", log.String())
+	}
+}
+
+// A failing health check of a running app leads with the check's own
+// output, not the app's last log line.
+func TestGateUnhealthySaysTheCheck(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "unhealthy", HealthOutput: "exec: \"/bin/sh\": no such file\n"}}
+	fake.LogsOut = "level=info msg=serving\n"
+	var log strings.Builder
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &log)
+	if err == nil || !strings.HasSuffix(err.Error(), `: health check: exec: "/bin/sh": no such file (the container reported unhealthy)`) {
+		t.Errorf("err = %v", err)
+	}
+	if !strings.Contains(log.String(), "its last output:\nlevel=info msg=serving\n") || !strings.Contains(log.String(), "its health check said:\n") {
+		t.Errorf("log = %q", log.String())
+	}
+}
+
+// A check that fails with no output still names the check, not the app log.
+func TestGateSilentCheck(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "unhealthy"}}
+	fake.LogsOut = "[notice] start worker process 35\n"
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &strings.Builder{})
+	if err == nil || !strings.HasSuffix(err.Error(), ": health check: failed with no output (the container reported unhealthy)") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A check still starting at the deadline is named too, not the app's log.
+func TestGateCheckNeverPassed(t *testing.T) {
+	l, fake, _, base := setup(t)
+	l.Gate.Deadline, l.Gate.Grace = time.Millisecond, time.Hour
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "starting"}}
+	fake.LogsOut = "server ready\n"
+	_, err := l.Start(ctx, svc(base, "api"), docker.ContainerSpec{Name: "api-1"}, &strings.Builder{})
+	if err == nil || !strings.Contains(err.Error(), "health check: no result before the deadline") {
+		t.Errorf("err = %v", err)
 	}
 }
 
@@ -728,12 +799,18 @@ func TestRouteAndTeardown(t *testing.T) {
 func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	l, fake, _, base := setup(t)
 	var on, off []string
-	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) {
+	var offEnv string
+	l.Early = func(_ context.Context, tl store.Tile, id string, v bool) error {
 		if v {
 			on = append(on, id)
 		} else {
+			if !slices.ContainsFunc(fake.Calls(), func(k dockerfake.Call) bool { return k.String() == "StopRemove("+id+")" }) {
+				t.Errorf("early off for %s before its StopRemove", id)
+			}
 			off = append(off, id)
+			offEnv = tl.EnvironmentID
 		}
+		return nil
 	}
 	fake.RunID = "bad"
 	fake.Details = map[string]docker.Detail{"bad": {Running: true, Health: "unhealthy"}}
@@ -749,6 +826,46 @@ func TestEarlyOffOnGateFailureAndRemove(t *testing.T) {
 	must(t, l.Remove(ctx, tl.ID, "ok"))
 	if !slices.Equal(off, []string{"bad", "ok"}) {
 		t.Fatalf("remove: off %v", off)
+	}
+	if offEnv == "" || offEnv != tl.EnvironmentID {
+		t.Fatalf("remove told Early off without the tile's env: %q", offEnv)
+	}
+}
+
+// The rules step runs before a start only for a tile with server ports and a
+// port source list; a failure aborts the start before the container exists.
+func TestRulesBeforeStart(t *testing.T) {
+	l, fake, _, base := setup(t)
+	fake.RunID = "c1"
+	fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy"}}
+	calls := 0
+	var fail error
+	l.Rules = func(context.Context) error { calls++; return fail }
+	n := 0
+	start := func(allow string) error {
+		n++
+		row := svc(base, fmt.Sprintf("api%d", n))
+		row.PublishedPorts, row.PublishedAllow = "5432:5432", allow
+		tl, err := l.Create(ctx, row)
+		must(t, err)
+		_, err = l.Start(ctx, tl, docker.ContainerSpec{Name: "api-1"}, io.Discard)
+		return err
+	}
+	must(t, start(""))
+	if calls != 0 {
+		t.Fatalf("no list: rules ran %d times", calls)
+	}
+	must(t, start("10.0.0.1"))
+	if calls != 1 {
+		t.Fatalf("list: rules ran %d times", calls)
+	}
+	fail = errors.New("restore failed")
+	runs := len(fake.Calls())
+	if err := start("10.0.0.2"); err == nil || !strings.Contains(err.Error(), "restore failed") {
+		t.Fatalf("a failed rules step did not abort the start: %v", err)
+	}
+	if slices.ContainsFunc(fake.Calls()[runs:], func(k dockerfake.Call) bool { return k.Method == "Run" }) {
+		t.Error("a container was started despite the failed rules step")
 	}
 }
 
@@ -856,6 +973,31 @@ func TestValidateTrimsHealth(t *testing.T) {
 	}
 }
 
+// Port sources are rules, not a container setting: alone they rewrite the
+// node's rules; with anything else the rules come first, then the usual redeploy.
+func TestPublishedAllowEffect(t *testing.T) {
+	old, cur := store.Tile{PublishedPorts: "80:80"}, store.Tile{PublishedPorts: "80:80", PublishedAllow: "10.0.0.1"}
+	c := tile.Diff(old, cur)
+	for _, kind := range []string{tile.Service, tile.Image, tile.Operated} {
+		if fx := tile.Effects(kind, c); len(fx) != 1 || fx[0] != tile.Rules {
+			t.Errorf("%s: effects = %v, want rules only", kind, fx)
+		}
+	}
+	c["port"] = true
+	if fx := tile.Effects(tile.Service, c); !slices.Equal(fx, []tile.Effect{tile.Rules, tile.Route, tile.Redeploy}) {
+		t.Errorf("with a port change: %v", fx)
+	}
+}
+
+// Removing a published port rewrites the rules first, so the port closes at
+// the edit, not at the end of the redeploy.
+func TestRemovedPortEmitsRules(t *testing.T) {
+	c := tile.Diff(store.Tile{PublishedPorts: "5432:5432"}, store.Tile{})
+	if fx := tile.Effects(tile.Service, c); len(fx) == 0 || fx[0] != tile.Rules {
+		t.Errorf("effects = %v, want rules first", fx)
+	}
+}
+
 // A slice has no container, so only a moved bucket setting redeploys it (to
 // re-sync its bucket); a moved default access does not.
 func TestSliceBucketEffects(t *testing.T) {
@@ -865,4 +1007,500 @@ func TestSliceBucketEffects(t *testing.T) {
 	if fx := tile.Effects(tile.Slice, tile.Changed{"default_access": true}); len(fx) != 0 {
 		t.Errorf("default_access = %v", fx)
 	}
+}
+
+func called(fake *dockerfake.Fake, method string) bool {
+	return slices.ContainsFunc(fake.Calls(), func(k dockerfake.Call) bool { return k.Method == method })
+}
+
+// A start of a container whose tile cannot be read aborts: the rules and the
+// early entry cannot be checked.
+func TestStartContainerAbortsWithoutTile(t *testing.T) {
+	l, fake, _, _ := setup(t)
+	l.Rules = func(context.Context) error { return nil }
+	fake.Containers = []docker.Container{{ID: "c1", Labels: map[string]string{tile.LabelTile: "ghost"}}}
+	if err := l.StartContainer(ctx, "ghost", "c1"); err == nil {
+		t.Fatal("a start with an unreadable tile went through")
+	}
+	if called(fake, "Start") {
+		t.Error("the container was started")
+	}
+}
+
+// A started container gets its early entry as Launch does; one that cannot
+// be declared goes down again.
+func TestStartContainerEarlyEntry(t *testing.T) {
+	l, fake, _, base := setup(t)
+	tl, err := l.Create(ctx, svc(base, "api"))
+	must(t, err)
+	fake.Containers = []docker.Container{{ID: "c1", Labels: map[string]string{tile.LabelTile: tl.ID}}}
+	var on []string
+	var fail error
+	l.Early = func(_ context.Context, _ store.Tile, id string, v bool) error {
+		if v {
+			on = append(on, id)
+		}
+		return fail
+	}
+	must(t, l.StartContainer(ctx, tl.ID, "c1"))
+	if !slices.Equal(on, []string{"c1"}) {
+		t.Fatalf("early entries: %v", on)
+	}
+	fail = errors.New("no rules")
+	if err := l.StartContainer(ctx, tl.ID, "c1"); err == nil || !called(fake, "Stop") {
+		t.Fatalf("a failed early entry left the container up: %v", err)
+	}
+}
+
+// Two volumes of one tile back up at once: both Freezes succeed, the replica
+// is paused once and stays paused until the last thaw.
+func TestFreezeOverlap(t *testing.T) {
+	l, fake, _, base := setup(t)
+	tl := svc(base, "jelly")
+	tl.ID = uuid.NewString()
+	fake.Containers = []docker.Container{{
+		ID: "c1", State: "running",
+		Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"},
+	}}
+	count := func(m string) (n int) {
+		for _, c := range fake.Calls() {
+			if c.Method == m {
+				n++
+			}
+		}
+		return
+	}
+	thaw1, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	var wg sync.WaitGroup
+	var thaw2 func() error
+	var err2 error
+	wg.Go(func() { thaw2, err2 = l.Freeze(ctx, []store.Tile{tl}) })
+	wg.Wait()
+	must(t, err2)
+	_ = thaw1()
+	if count("Pause") != 1 || count("Unpause") != 0 {
+		t.Fatalf("after first thaw: pause %d unpause %d", count("Pause"), count("Unpause"))
+	}
+	_ = thaw2()
+	_ = thaw2() // a repeat thaw is harmless
+	if count("Pause") != 1 || count("Unpause") != 1 {
+		t.Fatalf("after last thaw: pause %d unpause %d", count("Pause"), count("Unpause"))
+	}
+
+	// A failed Freeze leaves no count behind: the next one pauses afresh.
+	fake.Edit(func() { fake.Containers[0].State = "running"; fake.Err = map[string]error{"Pause": errors.New("boom")} })
+	if _, err := l.Freeze(ctx, []store.Tile{tl}); err == nil {
+		t.Fatal("want pause error")
+	}
+	fake.Edit(func() { fake.Err = nil })
+	thaw3, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	_ = thaw3()
+	// (the failed Pause is followed by a best-effort Unpause: one extra)
+	if count("Pause") != 3 || count("Unpause") != 3 {
+		t.Fatalf("after failure: pause %d unpause %d", count("Pause"), count("Unpause"))
+	}
+}
+
+// hungUnpause blocks Unpause of one container until its ctx ends.
+type hungUnpause struct {
+	*dockerfake.Fake
+	id string
+}
+
+func (h hungUnpause) Unpause(ctx context.Context, id string) error {
+	if id == h.id {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return h.Fake.Unpause(ctx, id)
+}
+
+// A thaw hung on a dead node's tile does not block a Freeze of another tile.
+func TestFreezeHungUnpauseDoesNotBlockOtherTile(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := dockerfake.New()
+	l := tile.New(st.Tiles, hungUnpause{fake, "ca"}, &vipStub{set: map[string][]string{}})
+	s, e := seed(t, st)
+	a, b := svc(store.Tile{StackID: s, EnvironmentID: e}, "a"), svc(store.Tile{StackID: s, EnvironmentID: e}, "b")
+	a.ID, b.ID = uuid.NewString(), uuid.NewString()
+	fake.Containers = []docker.Container{
+		{ID: "ca", State: "running", Labels: map[string]string{tile.LabelTile: a.ID, tile.LabelRole: "replica"}},
+		{ID: "cb", State: "running", Labels: map[string]string{tile.LabelTile: b.ID, tile.LabelRole: "replica"}},
+	}
+	thawA, err := l.Freeze(ctx, []store.Tile{a})
+	must(t, err)
+	go func() { _ = thawA() }() // hangs in Unpause for up to the call timeout
+	time.Sleep(50 * time.Millisecond)
+	got := make(chan error, 1)
+	go func() {
+		thawB, err := l.Freeze(ctx, []store.Tile{b})
+		if err == nil {
+			_ = thawB()
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Freeze of tile B blocked behind a hung Unpause of tile A")
+	}
+}
+
+// slowUnpause makes Unpause of one container wait for release, then succeed.
+type slowUnpause struct {
+	*dockerfake.Fake
+	started, release chan struct{}
+}
+
+func (h slowUnpause) Unpause(ctx context.Context, id string) error {
+	select {
+	case <-h.started:
+	default:
+		close(h.started)
+	}
+	<-h.release
+	return h.Fake.Unpause(ctx, id)
+}
+
+// A Freeze that listed the replica as paused while a thaw is mid-Unpause still pauses it.
+func TestFreezeDuringThawStillPauses(t *testing.T) {
+	st := servicetest.Store(t)
+	fake := dockerfake.New()
+	h := slowUnpause{fake, make(chan struct{}), make(chan struct{})}
+	l := tile.New(st.Tiles, h, &vipStub{set: map[string][]string{}})
+	s, e := seed(t, st)
+	a := svc(store.Tile{StackID: s, EnvironmentID: e}, "a")
+	a.ID = uuid.NewString()
+	fake.Containers = []docker.Container{
+		{ID: "cz", State: "running", Labels: map[string]string{tile.LabelTile: a.ID, tile.LabelRole: "replica"}},
+	}
+	thaw1, err := l.Freeze(ctx, []store.Tile{a})
+	must(t, err)
+	fake.Edit(func() { fake.Containers[0].State = "paused" }) // what the second Freeze lists
+	go func() { _ = thaw1() }()
+	<-h.started
+	var thaw2 func() error
+	var err2 error
+	done := make(chan struct{})
+	go func() { thaw2, err2 = l.Freeze(ctx, []store.Tile{a}); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	close(h.release)
+	<-done
+	must(t, err2)
+	n := 0
+	for _, c := range fake.Calls() {
+		if c.Method == "Pause" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("Pause calls = %d, want 2 (the second Freeze pauses afresh)", n)
+	}
+	_ = thaw2()
+}
+
+func freezeFixture(t *testing.T, id string) (*tile.Leaf, *dockerfake.Fake, store.Tile, func(string) int) {
+	l, fake, _, base := setup(t)
+	tl := svc(base, "frz")
+	tl.ID = uuid.NewString()
+	fake.Containers = []docker.Container{{
+		ID: id, State: "running",
+		Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"},
+	}}
+	return l, fake, tl, func(m string) (n int) {
+		for _, c := range fake.Calls() {
+			if c.Method == m {
+				n++
+			}
+		}
+		return
+	}
+}
+
+// A failed Unpause leaves the container stuck; if it runs again by the next
+// Freeze, that Freeze pauses it rather than trusting the old pause.
+func TestFreezeStuckThenRunningPausesAgain(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "cs")
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	fake.Edit(func() { fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	_ = thaw()
+	fake.Edit(func() { fake.Err = nil; fake.Containers[0].State = "running" })
+	thaw2, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if count("Pause") != 2 {
+		t.Fatalf("Pause calls = %d, want 2", count("Pause"))
+	}
+	_ = thaw2()
+	if count("Unpause") != 2 {
+		t.Fatalf("Unpause calls = %d, want 2 (the stuck one retried)", count("Unpause"))
+	}
+}
+
+// A container something else paused is held but never unpaused here.
+func TestFreezeForeignPauseIsNotUnpaused(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "cf")
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container cf is already paused")}
+	})
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	_ = thaw()
+	if count("Unpause") != 0 {
+		t.Fatalf("Unpause calls = %d, want 0", count("Unpause"))
+	}
+}
+
+func TestDiffMarksEntrypoint(t *testing.T) {
+	old := store.Tile{Kind: tile.Service}
+	cur := old
+	cur.Entrypoint = "sh -c"
+	if !tile.Diff(old, cur)["entrypoint"] {
+		t.Error("a changed entrypoint is not marked")
+	}
+	if tile.Diff(old, old)["entrypoint"] {
+		t.Error("an unchanged entrypoint is marked")
+	}
+}
+
+// ledger is an in-memory pause ledger.
+type ledger struct {
+	mu      sync.Mutex
+	m       map[string]bool
+	markErr error
+}
+
+func (g *ledger) Mark(_ context.Context, node, id string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.markErr != nil {
+		return false, g.markErr
+	}
+	if g.m == nil {
+		g.m = map[string]bool{}
+	}
+	was := g.m[node+"/"+id]
+	g.m[node+"/"+id] = true
+	return was, nil
+}
+
+func (g *ledger) Unmark(_ context.Context, node, id string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.m, node+"/"+id)
+	return nil
+}
+
+func (g *ledger) Marked(_ context.Context, node string) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for k := range g.m {
+		if id, ok := strings.CutPrefix(k, node+"/"); ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (g *ledger) has(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.m["/"+id]
+}
+
+// Boot lifts only the pauses this panel recorded (a dead panel's backup): a
+// pause with no record (a person's) stays, and a record of a container that is
+// gone is dropped.
+func TestUnpauseLeftovers(t *testing.T) {
+	l, fake, _, count := freezeFixture(t, "mine")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Containers = append(fake.Containers,
+			docker.Container{ID: "manual", State: "paused", Labels: map[string]string{tile.LabelRole: "replica"}},
+			docker.Container{ID: "other", State: "paused"})
+	})
+	_, _ = g.Mark(ctx, "", "mine")
+	_, _ = g.Mark(ctx, "", "gone")
+	must(t, l.Unpause(ctx))
+	if count("Unpause") != 1 {
+		t.Fatalf("Unpause calls = %d, want 1", count("Unpause"))
+	}
+	for _, c := range fake.Calls() {
+		if c.Method == "Unpause" && c.Args[0] != "mine" {
+			t.Fatalf("unpaused %v", c.Args)
+		}
+	}
+	if g.has("mine") || g.has("gone") {
+		t.Error("records of a released and of a gone container stayed")
+	}
+}
+
+// Freeze records the pause before making it, thaw drops the record, and a
+// record that cannot be written means no pause.
+func TestFreezeRecordsPause(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "rec")
+	g := &ledger{}
+	l.Ledger = g
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if !g.has("rec") {
+		t.Fatal("pause not recorded")
+	}
+	must(t, thaw())
+	if g.has("rec") {
+		t.Fatal("record stayed after the unpause")
+	}
+	g.markErr = errors.New("db down")
+	fake.Edit(func() { fake.Containers[0].State = "running" })
+	before := count("Pause")
+	if _, err := l.Freeze(ctx, []store.Tile{tl}); err == nil {
+		t.Fatal("Freeze went on without a record")
+	}
+	if count("Pause") != before {
+		t.Fatal("paused a container it could not record")
+	}
+}
+
+// A thaw that fails to unpause says so and keeps the record for boot.
+func TestThawErrorKeepsRecord(t *testing.T) {
+	l, fake, tl, _ := freezeFixture(t, "keep")
+	g := &ledger{}
+	l.Ledger = g
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	fake.Edit(func() { fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	if err := thaw(); err == nil {
+		t.Error("thaw hid a failed unpause")
+	}
+	if !g.has("keep") {
+		t.Error("record dropped while the container is still paused")
+	}
+}
+
+// A node whose list answers after the boot budget ended unpauses nothing.
+func TestUnpauseLeftoversAfterBudgetDoesNothing(t *testing.T) {
+	l, fake, _, count := freezeFixture(t, "late")
+	g := &ledger{}
+	l.Ledger = g
+	_, _ = g.Mark(ctx, "", "late")
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	late, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := l.Unpause(late); err == nil {
+		t.Error("a cancelled recovery reported success")
+	}
+	if count("Unpause") != 0 {
+		t.Fatalf("Unpause calls = %d, want 0", count("Unpause"))
+	}
+}
+
+// After a restart (no in-memory state, the record and the pause still there) a
+// Freeze and its thaw release the pause and drop the record; a person's pause
+// with no record is left paused and leaves no record.
+func TestFreezeAfterRestartReleasesOwnLeftover(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "left")
+	g := &ledger{}
+	l.Ledger = g
+	_, _ = g.Mark(ctx, "", "left") // the dead panel's record
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container left is already paused")}
+	})
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	must(t, thaw())
+	if count("Unpause") != 1 || g.has("left") {
+		t.Fatalf("Unpause calls = %d, record = %v: the leftover was not released", count("Unpause"), g.has("left"))
+	}
+}
+
+func TestFreezeForeignPauseLeavesNoRecord(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "person")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() {
+		fake.Containers[0].State = "paused"
+		fake.Err = map[string]error{"Pause": errors.New("container person is already paused")}
+	})
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if g.has("person") {
+		t.Fatal("a person's pause got a record")
+	}
+	must(t, thaw())
+	if count("Unpause") != 0 {
+		t.Fatal("a person's pause was lifted")
+	}
+}
+
+// A pause that errors and cannot be undone says the container may still be
+// paused and keeps its record.
+func TestFreezeAmbiguousPauseAndFailedUndo(t *testing.T) {
+	l, fake, tl, _ := freezeFixture(t, "amb")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() {
+		fake.Err = map[string]error{"Pause": errors.New("timeout"), "Unpause": errors.New("daemon down")}
+	})
+	_, err := l.Freeze(ctx, []store.Tile{tl})
+	if err == nil || !strings.Contains(err.Error(), "may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if !g.has("amb") {
+		t.Fatal("record dropped for a container that may be paused")
+	}
+}
+
+// Boot recovery waits for a Freeze that holds the container and leaves it.
+func TestUnpauseSkipsContainerAFreezeHolds(t *testing.T) {
+	l, fake, tl, count := freezeFixture(t, "held")
+	g := &ledger{}
+	l.Ledger = g
+	thaw, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	must(t, l.Unpause(ctx))
+	if count("Unpause") != 0 {
+		t.Fatal("recovery unpaused a container a live Freeze holds")
+	}
+	must(t, thaw())
+}
+
+// failingMarked is a ledger whose Marked read always fails.
+type failingMarked struct{ *ledger }
+
+func (f failingMarked) Marked(context.Context, string) ([]string, error) {
+	return nil, errors.New("settings down")
+}
+
+// A thaw that releases nothing never reads the records: with two overlapping
+// Freezes the first thaw (count 2 to 1) succeeds although the ledger is down.
+func TestThawReadsRecordsOnlyWhenACountReachesZero(t *testing.T) {
+	l, _, tl, count := freezeFixture(t, "two")
+	l.Ledger = failingMarked{&ledger{}}
+	thaw1, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	thaw2, err := l.Freeze(ctx, []store.Tile{tl})
+	must(t, err)
+	if err := thaw1(); err != nil {
+		t.Fatalf("first thaw failed on a ledger it did not need: %v", err)
+	}
+	if count("Unpause") != 0 {
+		t.Fatal("unpaused while another backup holds it")
+	}
+	if err := thaw2(); err == nil {
+		t.Error("the last thaw hid a failed record read")
+	}
+	// a Freeze of nothing needs no ledger at all
+	thaw3, err := l.Freeze(ctx, nil)
+	must(t, err)
+	must(t, thaw3())
 }

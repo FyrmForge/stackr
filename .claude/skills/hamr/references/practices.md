@@ -102,10 +102,12 @@ templ Layout(title string) {
         <head>
             <title>{ title }</title>
             <link rel="stylesheet" href={ StaticURL("css/app.css") }/>
-            <script src={ StaticURL("js/htmx.min.js") } defer></script>
         </head>
-        <body>
+        <body hx-ext="morph">
             { children... }
+            <script src={ StaticURL("js/htmx.min.js") }></script>
+            <script src={ StaticURL("js/idiomorph.min.js") }></script>
+            <script src={ StaticURL("js/main.js") }></script>
         </body>
     </html>
 }
@@ -138,7 +140,7 @@ HAMR is HTMX-first. Handlers return HTML fragments; HTMX swaps them into the DOM
 Every "this page can be hit directly or loaded via HTMX" handler follows the same shape:
 
 ```go
-func (h *Handler) UserList(c echo.Context) error {
+func (h *Handler) UserList(c *echo.Context) error {
     users, err := h.store.List(c.Request().Context())
     if err != nil {
         return err
@@ -167,6 +169,7 @@ func (h *Handler) UserList(c echo.Context) error {
 
 - `htmx.Reswap(c.Response(), "outerHTML")` — change swap mode from the server.
 - `htmx.Retarget(c.Response(), "#error-box")` — change target from the server.
+- `hx-swap="morph"` / `morph:innerHTML` (extension defined in `frontend/static/js/main.js`, `hx-ext="morph"` on `<body>`) updates only changed nodes so focus/scroll/typed input survive; the response must be element-rooted (text-only empties/removes the target); keep `outerHTML` where state must reset. Extra keep-state callbacks go in the `Idiomorph.morph` calls in `main.js`.
 - `htmx.PushURL(...)`, `htmx.ReplaceURL(...)` — URL bar control.
 
 ### OOB swaps

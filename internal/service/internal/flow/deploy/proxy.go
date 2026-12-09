@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
@@ -20,7 +23,7 @@ import (
 // tile's params for basic-auth refs), plus the admin-made external routes ext,
 // turned into one whole Caddy config.
 func (f *Flow) ProxyConfig(ctx context.Context, in domain.Install, ext []domain.Route) (json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx)
+	routes, err := f.tileRoutes(ctx, in.SitesThrough)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +39,7 @@ type Placement func(tileID string) (ingressNode, node, vip string)
 // the result, keyed by node id. Configs that built are returned with the
 // error naming the ones that did not.
 func (f *Flow) ProxyConfigs(ctx context.Context, in domain.Install, ext []domain.NodeRoute, place Placement) (map[string]json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx)
+	routes, err := f.tileRoutes(ctx, in.SitesThrough)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +51,7 @@ func (f *Flow) ProxyConfigs(ctx context.Context, in domain.Install, ext []domain
 	return domain.BuildAll(in, routes, ext, nil)
 }
 
-func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
+func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.TileRoute, error) {
 	ds, err := f.Domains.List(ctx)
 	if err != nil {
 		return nil, err
@@ -72,6 +75,12 @@ func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
 			return nil, err
 		}
 		r.Domains = byTile[id]
+		if sitesThrough == domain.ThroughProxy {
+			r.HeldProxy, err = f.heldProxy(ctx, id, r.Domains)
+			if err != nil {
+				return nil, err
+			}
+		}
 		for _, d := range r.Domains {
 			if x, err := domain.ExtrasOf(d); err == nil && x.ForwardAuth != nil {
 				// A public host needs no names; a private one that is not an org
@@ -85,6 +94,36 @@ func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
 		routes = append(routes, r)
 	}
 	return routes, nil
+}
+
+// heldProxy is the rows of tile id that say direct while the server sends
+// sites through the proxy and the stack's grant lacks their line (a PR env
+// holds no grants): the proxy build serves them as proxy until it is approved.
+func (f *Flow) heldProxy(ctx context.Context, id string, ds []store.Domain) (map[string]bool, error) {
+	t, err := f.Tiles.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	e, err := f.Envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	var g hostgrant.Set
+	if f.HostGrants != nil && e.Type != environment.Ephemeral {
+		if g, err = f.HostGrants.Of(ctx, t.StackID); err != nil {
+			return nil, err
+		}
+	}
+	var held map[string]bool
+	for _, d := range ds {
+		if x, err := domain.ExtrasOf(d); err == nil && x.Through == domain.ThroughDirect && !g.Has(DirectLine(t.Slug, d.Host, d.Path)) {
+			if held == nil {
+				held = map[string]bool{}
+			}
+			held[d.ID] = true
+		}
+	}
+	return held, nil
 }
 
 func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Settings) (domain.TileRoute, error) {
@@ -144,6 +183,8 @@ func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Setting
 	}
 	rr := params.NewResolver(snap)
 	r.Expand = func(s string) (string, error) { return rr.Expand(params.InGate, s) }
+	// An allow list is public: the same snapshot, but the resolver refuses secrets.
+	r.ExpandList = func(s string) (string, error) { return rr.Expand(params.InAllowList, s) }
 	return r, nil
 }
 
@@ -208,6 +249,96 @@ func (f *Flow) Gates(ctx context.Context, ds []store.Domain, tiles map[string]st
 		f.gateCache.Store(d.ID, gateVerdict{key, out[d.ID]})
 	}
 	return out
+}
+
+// AllowProblems reports why a domain's allow list cannot be resolved (a ref
+// that names nothing, a secret, a bad entry): the proxy then answers 403 to
+// everyone. Only domains with a problem are in the map. Shaped like Gates: one
+// fingerprint per env, a verdict kept until the env's params or the domain's own
+// row change, so the panel's poll decrypts nothing while nothing moved.
+func (f *Flow) AllowProblems(ctx context.Context, ds []store.Domain, tiles map[string]store.Tile) map[string]string {
+	type envAllow struct {
+		fp  string
+		ex  domain.Expand
+		err error
+		ok  bool
+	}
+	out := map[string]string{}
+	envs := map[string]*envAllow{}
+	for _, d := range ds {
+		x, err := domain.ExtrasOf(d)
+		if err != nil {
+			out[d.ID] = err.Error()
+			continue
+		}
+		if x.Allow == nil {
+			continue
+		}
+		anyone, _, refs, err := allowlist.Parse(x.Allow)
+		if err != nil {
+			out[d.ID] = err.Error()
+			continue
+		}
+		if anyone || len(refs) == 0 {
+			continue
+		}
+		t, found := tiles[d.TileID]
+		if !found {
+			out[d.ID] = "its tile is gone"
+			continue
+		}
+		g := envs[t.EnvironmentID]
+		if g == nil {
+			g = &envAllow{}
+			g.fp, g.err = f.gateFingerprint(ctx, t)
+			envs[t.EnvironmentID] = g
+		}
+		key := g.fp + "\x00" + d.ProxyJSON
+		if g.err == nil {
+			if v, hit := f.allowCache.Load(d.ID); hit && v.(allowVerdict).key == key {
+				if why := v.(allowVerdict).why; why != "" {
+					out[d.ID] = why
+				}
+				continue
+			}
+		}
+		if g.err == nil && !g.ok {
+			g.ex, g.err = f.allowExpand(ctx, t)
+			g.ok = g.err == nil
+		}
+		if g.err != nil {
+			out[d.ID] = g.err.Error()
+			continue
+		}
+		why := ""
+		if _, err := allowlist.Resolve(refs, g.ex); err != nil {
+			why = err.Error()
+			out[d.ID] = why
+		}
+		f.allowCache.Store(d.ID, allowVerdict{key, why})
+	}
+	return out
+}
+
+// allowVerdict is a kept AllowProblems answer ("" = resolves) and what it was
+// computed from.
+type allowVerdict struct{ key, why string }
+
+func (f *Flow) allowExpand(ctx context.Context, t store.Tile) (domain.Expand, error) {
+	e, err := f.Envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stacks.Get(ctx, t.StackID)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := f.ParamSnapshot(ctx, e, st, true)
+	if err != nil {
+		return nil, err
+	}
+	rr := params.NewResolver(snap)
+	return func(s string) (string, error) { return rr.Expand(params.InAllowList, s) }, nil
 }
 
 // gateVerdict is a kept Gates answer and what it was computed from.

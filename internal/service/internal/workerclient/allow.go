@@ -16,3 +16,13 @@ func (c *Client) AllowTCP(ctx context.Context, src string, lo, hi int, on bool) 
 	}
 	return c.call(ctx, "POST", "/v1/allow-tcp", "application/json", b, nil)
 }
+
+// CutConntrack deletes the established flows the cuts name on the node (POST
+// /v1/conntrack-cut).
+func (c *Client) CutConntrack(ctx context.Context, cuts []worker.Cut) error {
+	b, err := json.Marshal(cuts)
+	if err != nil {
+		return err
+	}
+	return c.call(ctx, "POST", "/v1/conntrack-cut", "application/json", b, nil)
+}

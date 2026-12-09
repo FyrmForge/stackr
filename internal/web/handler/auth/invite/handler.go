@@ -9,7 +9,7 @@ import (
 
 	hamrauth "github.com/FyrmForge/hamr/pkg/auth"
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/auth"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -24,12 +24,12 @@ func NewHandler(orch *service.Orchestrator) *handler {
 	return &handler{orch: orch}
 }
 
-func base(c echo.Context) string {
+func base(c *echo.Context) string {
 	return "/invite/" + c.Param("token")
 }
 
 // GET /invite/:token
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	inv, err := h.orch.LookupInvite(c.Request().Context(), c.Param("token"))
 	if errors.Is(err, errs.ErrNotFound) {
 		return render.Page(c, http.StatusNotFound, "Invite", page(View{Gone: true}))
@@ -55,7 +55,7 @@ func (h *handler) Page(c echo.Context) error {
 
 // orgName names the invite's org for a visitor, who can not read it.
 // ponytail: one list read; an org getter when this gets hot.
-func (h *handler) orgName(c echo.Context, orgID string) (string, error) {
+func (h *handler) orgName(c *echo.Context, orgID string) (string, error) {
 	orgs, err := h.orch.AllOrgs(c.Request().Context())
 	if err != nil {
 		return "", err
@@ -69,7 +69,7 @@ func (h *handler) orgName(c echo.Context, orgID string) (string, error) {
 }
 
 // POST /invite/:token: the signed-in user joins.
-func (h *handler) Accept(c echo.Context) error {
+func (h *handler) Accept(c *echo.Context) error {
 	ctx, token := c.Request().Context(), c.Param("token")
 	inv, err := h.orch.LookupInvite(ctx, token)
 	if me := middleware.Principal(c).User; err == nil && !strings.EqualFold(me.Email, inv.Email) {
@@ -92,7 +92,7 @@ func (h *handler) Accept(c echo.Context) error {
 }
 
 // POST /invite/:token/register: the account and the join are one verb.
-func (h *handler) Register(c echo.Context) error {
+func (h *handler) Register(c *echo.Context) error {
 	ctx, token := c.Request().Context(), c.Param("token")
 	f := Form{Name: c.FormValue("name"), Email: c.FormValue("email")}
 	inv, err := h.orch.LookupInvite(ctx, token)
@@ -129,7 +129,7 @@ func (h *handler) Register(c echo.Context) error {
 }
 
 // toOrg sends the new member to the org's canvas.
-func (h *handler) toOrg(c echo.Context, userID, orgID string) error {
+func (h *handler) toOrg(c *echo.Context, userID, orgID string) error {
 	orgs, err := h.orch.Orgs(c.Request().Context(), userID)
 	if err != nil {
 		return middleware.HTTPError(err)

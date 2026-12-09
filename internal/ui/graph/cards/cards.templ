@@ -12,7 +12,7 @@ import (
 // opens it on click and pushes ?drawer=&tab=.
 templ Card(v CardView) {
 	<div
-		class={ Class(v.Kind), templ.KV("border-dashed opacity-70", v.Ghost) }
+		class={ Class(v.Kind), templ.KV("border-dashed opacity-70", v.Ghost), templ.KV("opacity-70", v.Faded) }
 		data-kind={ v.Kind }
 		if v.Drawer != "" {
 			hx-get={ v.Drawer }
@@ -23,16 +23,19 @@ templ Card(v CardView) {
 		}
 	>
 		if v.Kind == "volume" {
-			<div class="absolute inset-x-0 bottom-0 flex items-center gap-2 px-3.5 py-1.5 min-w-0 text-rw-muted">
-				<span class="shrink-0">
-					@Icon(v.Kind)
-				</span>
-				<span class="text-xs font-medium text-rw-text truncate">{ v.Name }</span>
-				<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ v.Detail }</span>
+			<div class="flex h-full flex-col gap-1 p-3 min-w-0 text-rw-muted">
+				<div class="flex items-start gap-2 min-w-0">
+					<span class="shrink-0 pt-px">
+						@Icon(v.Kind)
+					</span>
+					<span class="text-xs font-medium text-rw-text break-words min-w-0 leading-tight">{ v.Name }</span>
+				</div>
+				<span class="text-[11px] text-rw-faint">{ v.Detail }</span>
+				<span class="text-[11px] text-rw-faint">{ VolFacts(v) }</span>
 			</div>
 		} else {
 			<div class="flex h-full flex-col p-3.5">
-				@top(v.Kind, v.Name, v.Detail, v.Host, v.Access, v.Footer.Fail != "" || v.Footer.StoppedAt != "" || v.Footer.Note != "")
+				@top(v.Kind, v.Name, v.Detail, v.Host, v.Access, v.Footer.Fail != "" || v.Footer.StoppedAt != "" || v.Footer.Note != "", v.Aside, v.Via)
 				if v.Sync != "" {
 					{{ text, class := syncChip(v.Sync) }}
 					<span class={ "absolute -top-2.5 right-3 z-10 rounded-md border bg-rw-surface px-1.5 py-0.5 text-[10px]", class }>{ text }</span>
@@ -49,14 +52,18 @@ templ Card(v CardView) {
 // Top is a card's head: the icon, the name, the detail (the image) on its
 // own line, and one line of tags.
 templ Top(kind, name, detail string, host bool) {
-	@top(kind, name, detail, host, Access{}, false)
+	@top(kind, name, detail, host, Access{}, false, Aside{}, "")
 }
 
 // top: noted drops the kind chip, so the line above the footer (it sits over
 // the head's last row in the card's fixed height) never lands on it. The tags
 // stay on one line: past maxChips the rest fold into "+N".
-templ top(kind, name, detail string, host bool, acc Access, noted bool) {
-	{{ chips, more := Chips(kind, host, acc, noted) }}
+templ top(kind, name, detail string, host bool, acc Access, noted bool, aside Aside, via string) {
+	{{ chips, more := Chips(kind, host, acc, noted, via) }}
+	// the footer's note line sits over the head's last row: a noted tile's ports text yields to it
+	if noted {
+		{{ aside = Aside{} }}
+	}
 	<div class="flex items-center gap-2.5">
 		<span class="node-icon flex h-7 w-7 items-center justify-center rounded-md bg-rw-inset text-rw-muted shrink-0">
 			@Icon(kind)
@@ -64,13 +71,22 @@ templ top(kind, name, detail string, host bool, acc Access, noted bool) {
 		<div class="min-w-0">
 			<div class="font-semibold text-rw-text truncate text-sm leading-tight">{ name }</div>
 			<div class="text-[11px] leading-[14px] text-rw-faint truncate">{ detail }</div>
-			if len(chips) > 0 {
+			if len(chips) > 0 || aside.Chip != "" || aside.Text != "" {
 				<div class="node-chips flex flex-nowrap items-center gap-1 min-w-0 overflow-hidden">
 					for _, ch := range chips {
 						<span class={ "shrink-0 rounded-md border px-1.5 py-px text-[10px] leading-none", ch.Class } title={ ch.Title }>{ ch.Text }</span>
 					}
 					if more > 0 {
 						<span class="shrink-0 text-[10px] text-rw-faint">+{ itoa(more) }</span>
+					}
+					if aside.Chip != "" {
+						<span class="shrink-0 rounded-md border px-1.5 py-px text-[10px] leading-none border-rw-border bg-rw-inset text-rw-muted">{ aside.Chip }</span>
+					}
+					if aside.Text != "" && aside.Title != "" {
+						<span class="min-w-0 truncate text-[10px] text-rw-faint" title={ aside.Title } aria-hidden="true">{ aside.Text }</span>
+						<span class="sr-only">{ aside.Title }</span>
+					} else if aside.Text != "" {
+						<span class="min-w-0 truncate text-[10px] text-rw-faint">{ aside.Text }</span>
 					}
 				</div>
 			}
@@ -228,7 +244,7 @@ templ line(tone, text string) {
 // mark is line with the dot of a phase: hollow while it waits, a spinner
 // while it runs.
 templ mark(tone, text string, hollow, spin bool) {
-	<span class={ "node-status flex items-center gap-2 text-xs", toneText(tone) }>
+	<span class={ "node-status flex min-w-0 items-center gap-2 text-xs", toneText(tone) }>
 		if spin {
 			<span class={ "h-3 w-3 rounded-full shrink-0 border-2 border-t-transparent animate-spin", toneBorder(tone) } aria-hidden="true"></span>
 		} else if hollow {
@@ -287,8 +303,13 @@ templ Subs(v CardView) {
 							@glyph(s.Kind)
 						</svg>
 					}
-					<span class="text-xs font-medium text-rw-text truncate">{ s.Label }</span>
-					<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ s.Detail }</span>
+					<span class="text-xs font-medium text-rw-text truncate shrink-0 max-w-[65%]">{ s.Label }</span>
+					if s.NoBackup {
+						<span class="text-[10px] text-rw-faint truncate ml-auto">No backup</span>
+						<span class="text-[10px] text-rw-faint font-mono truncate">{ s.Detail }</span>
+					} else {
+						<span class="text-[10px] text-rw-faint font-mono truncate ml-auto">{ s.Detail }</span>
+					}
 				</div>
 			</div>
 		</graph-node>
@@ -308,6 +329,8 @@ templ glyph(kind string) {
 			<path d="M22 12H2"></path>
 			<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
 			<line x1="6" x2="6.01" y1="16" y2="16"></line>
+		case "share":
+			<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path>
 		case "cron":
 			<circle cx="12" cy="12" r="10"></circle>
 			<path d="M12 6v6l4 2"></path>
@@ -316,6 +339,12 @@ templ glyph(kind string) {
 		case "proxy", "internet":
 			<circle cx="12" cy="12" r="10"></circle>
 			<path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20z"></path>
+		case "entry":
+			<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
+		case "server":
+			<rect width="20" height="8" x="2" y="2" rx="2"></rect>
+			<rect width="20" height="8" x="2" y="14" rx="2"></rect>
+			<path d="M6 6h.01M6 18h.01"></path>
 		case "operated", "ref":
 			<ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
 			<path d="M3 5v14a9 3 0 0 0 18 0V5"></path>
@@ -327,7 +356,7 @@ templ glyph(kind string) {
 			<path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"></path>
 			<path d="M9 20h6"></path>
 			<path d="M12 4v16"></path>
-		case "connector":
+		case "connector", "xinstall":
 			<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
 			<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
 		case "org":

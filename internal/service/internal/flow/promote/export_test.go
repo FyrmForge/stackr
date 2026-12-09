@@ -29,20 +29,27 @@ func TestExportPlansClean(t *testing.T) {
 	must(t, err)
 
 	api := w.mk(t, w.dev, "api", store.Tile{
-		Kind:          tile.Image,
-		ImageRef:      "nginx:1",
-		ContainerPort: 80,
-		Volumes:       "data:/srv",
-		EnvJSON:       `{"KEY":"${{ params.app.key }}","MODE":"${{ params.app.mode }}"}`,
-		MemLimitMB:    256,
+		Kind:           tile.Image,
+		ImageRef:       "nginx:1",
+		ContainerPort:  80,
+		PublishedPorts: "5432:5432",
+		PublishedAllow: "203.0.113.0/24\n${{ params.app.mode }}",
+		Internet:       "none",
+		Volumes:        "data:/srv",
+		EnvJSON:        `{"KEY":"${{ params.app.key }}","MODE":"${{ params.app.mode }}"}`,
+		MemLimitMB:     256,
 	})
-	_, err = w.f.D.Domains.Attach(ctx, api.ID, domain.Spec{Host: "api.example.com", Port: 80}, false, nil)
+	_, err = w.f.D.Domains.Attach(ctx, api.ID, domain.Spec{Host: "api.example.com", Port: 80, Extras: domain.Extras{
+		Through: "proxy",
+		Allow:   []string{"10.0.0.0/8", "${{ params.app.mode }}"},
+	}}, false, nil)
 	must(t, err)
 	web := w.mk(t, w.dev, "web", store.Tile{
-		Kind:      tile.Service,
-		GitURL:    w.st.ConfigRepo,
-		GitBranch: "main",
-		DependsOn: "api",
+		Kind:          tile.Service,
+		GitURL:        w.st.ConfigRepo,
+		GitBranch:     "main",
+		DependsOn:     "api",
+		BuildInternet: "none",
 	})
 	w.running(api)
 	w.running(web)
@@ -50,6 +57,12 @@ func TestExportPlansClean(t *testing.T) {
 	out, _, err := w.f.Export(ctx, w.st.ID, w.dev.ID)
 	must(t, err)
 	got := string(out)
+	// the two guard fields leave as written, refs included
+	for _, want := range []string{"through: proxy", "- 10.0.0.0/8", "- ${{ params.app.mode }}", "published_allow:", "- 203.0.113.0/24", "internet: none", "build_internet: none"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("export lacks %q:\n%s", want, got)
+		}
+	}
 	if strings.Contains(got, "s3cret-value") || !strings.Contains(got, "type: secret") {
 		t.Errorf("secret leaked or missing:\n%s", got)
 	}

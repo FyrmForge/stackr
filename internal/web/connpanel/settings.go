@@ -9,7 +9,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -39,7 +39,7 @@ func tabs(k service.Connector) [][2]string {
 
 // Settings (GET <base>/:connector/settings?tab=): the settings dialog on
 // a tab; asked from inside it (a tab), only its body.
-func (p Panel) Settings(c echo.Context) error {
+func (p Panel) Settings(c *echo.Context) error {
 	ctx := c.Request().Context()
 	k, err := p.Orch.ConnectorStatus(ctx, p.Org(c), c.Param("connector"))
 	if err != nil {
@@ -67,7 +67,7 @@ func (p Panel) Settings(c echo.Context) error {
 }
 
 // settingsView is k's settings dialog on tab, body its content.
-func (p Panel) settingsView(c echo.Context, k service.Connector, tab string, body templ.Component) connectors.SettingsView {
+func (p Panel) settingsView(c *echo.Context, k service.Connector, tab string, body templ.Component) connectors.SettingsView {
 	url := p.Base(c) + "/" + k.ID + "/settings?tab="
 	v := connectors.SettingsView{Body: body}
 	for _, t := range tabs(k) {
@@ -84,7 +84,7 @@ func (p Panel) settingsView(c echo.Context, k service.Connector, tab string, bod
 // tab with Change scope on the domain's scope (act=rescope, under its
 // name below the domain, "" all of it) or its records (act=records) open.
 // nil without conn.
-func (p Panel) OpenDomain(c echo.Context) (templ.Component, error) {
+func (p Panel) OpenDomain(c *echo.Context) (templ.Component, error) {
 	id, domain := c.QueryParam("conn"), c.QueryParam("domain")
 	if id == "" {
 		return nil, nil
@@ -108,7 +108,7 @@ func (p Panel) OpenDomain(c echo.Context) (templ.Component, error) {
 	return connectors.Modal(k.Name, p.Refresh(c), connectors.Settings(p.settingsView(c, k, "domains", body))), nil
 }
 
-func (p Panel) tab(c echo.Context, k service.Connector, tab string) (templ.Component, error) {
+func (p Panel) tab(c *echo.Context, k service.Connector, tab string) (templ.Component, error) {
 	switch tab {
 	case "domains":
 		return dnsui.Load(k.ID, p.DNSBase(c)+"/"+k.ID+"/domains", p.label(k)), nil
@@ -127,7 +127,7 @@ func (p Panel) tab(c echo.Context, k service.Connector, tab string) (templ.Compo
 
 // connection is the Connection tab of k; vals, set, refill the credentials
 // form after a refusal (never a secret).
-func (p Panel) connection(c echo.Context, k service.Connector, vals map[string]string) (connectors.ConnectionView, error) {
+func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]string) (connectors.ConnectionView, error) {
 	base := p.Base(c) + "/" + k.ID
 	v := connectors.ConnectionView{ID: k.ID, Name: k.Name, Kind: p.label(k), Rename: base + "/rename"}
 	if k.Pending {
@@ -173,7 +173,7 @@ func ago(t time.Time) string {
 	case d < 48*time.Hour:
 		return itoa(int(d.Hours())) + " h ago"
 	}
-	return t.Local().Format("Jan 2 15:04")
+	return t.Local().Format("02-01 15:04")
 }
 
 func itoa(n int) string {
@@ -185,7 +185,7 @@ func itoa(n int) string {
 
 // answerConn is the Connection tab again, an action's note or refusal on
 // top; a provider's refusal is its text, not an error page.
-func (p Panel) answerConn(c echo.Context, k service.Connector, note string, actErr error, vals map[string]string) error {
+func (p Panel) answerConn(c *echo.Context, k service.Connector, note string, actErr error, vals map[string]string) error {
 	if k.ID == "" {
 		var err error
 		if k, err = p.Orch.ConnectorStatus(c.Request().Context(), p.Org(c), c.Param("connector")); err != nil {
@@ -210,7 +210,7 @@ func (p Panel) answerConn(c echo.Context, k service.Connector, note string, actE
 }
 
 // POST <base>/:connector/check: Check now.
-func (p Panel) check(c echo.Context) error {
+func (p Panel) check(c *echo.Context) error {
 	k, err := p.Orch.CheckConnector(c.Request().Context(), p.Org(c), c.Param("connector"))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -219,14 +219,14 @@ func (p Panel) check(c echo.Context) error {
 }
 
 // POST <base>/:connector/rename (name).
-func (p Panel) rename(c echo.Context) error {
+func (p Panel) rename(c *echo.Context) error {
 	_, err := p.Orch.RenameConnectorAt(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("name"))
 	return p.answerConn(c, service.Connector{}, "Renamed.", err, nil)
 }
 
 // POST <base>/:connector/credentials (the kind's fields): checked, then
 // saved; a refusal keeps the old ones and refills the form but a secret.
-func (p Panel) update(c echo.Context) error {
+func (p Panel) update(c *echo.Context) error {
 	ctx, org, id := c.Request().Context(), p.Org(c), c.Param("connector")
 	fs, _, err := p.Orch.ConnectorCredentials(ctx, org, id)
 	if err != nil {
@@ -257,8 +257,12 @@ func Usages(us []service.Usage) []connectors.UsageRow {
 	return out
 }
 
-// Href is the drawer a usage opens: its level's page with the drawer.
+// Href is the drawer a usage opens: its level's page with the drawer. A
+// usage that names no org (the "another org" row) opens nothing.
 func Href(u service.Usage) string {
+	if u.Org == "" {
+		return ""
+	}
 	page := "/" + u.Org
 	switch u.Level {
 	case service.ScopeOrg:
@@ -294,7 +298,7 @@ func sentence(tail string) string {
 // RemoveRefused answers a Remove refused because the connection is used:
 // the usages, linked, on top of the settings dialog it was asked from.
 // false: err is no such refusal, the level answers it.
-func RemoveRefused(c echo.Context, err error) (bool, error) {
+func RemoveRefused(c *echo.Context, err error) (bool, error) {
 	in := InUse(err)
 	if in == nil {
 		return false, nil
@@ -305,7 +309,7 @@ func RemoveRefused(c echo.Context, err error) (bool, error) {
 }
 
 // records is the Records tab: stackr's own records, by domain.
-func (p Panel) records(c echo.Context, k service.Connector) (templ.Component, error) {
+func (p Panel) records(c *echo.Context, k service.Connector) (templ.Component, error) {
 	rs, err := p.Orch.ConnectorRecords(c.Request().Context(), p.Org(c), k.ID)
 	if err != nil {
 		return nil, err

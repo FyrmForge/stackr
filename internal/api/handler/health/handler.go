@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -19,7 +19,7 @@ func NewHandler(orch *service.Orchestrator) *handler {
 }
 
 // GET /api/health
-func (h *handler) Health(c echo.Context) error {
+func (h *handler) Health(c *echo.Context) error {
 	if err := h.orch.Ping(c.Request().Context()); err != nil {
 		// Public: the error names the database path. The log has it.
 		slog.Warn("health: ping failed", "err", err)

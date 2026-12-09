@@ -18,6 +18,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/address"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/slug"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -105,13 +106,16 @@ var fields = []field{
 	{"dockerfile", str(func(t *store.Tile) string { return t.DockerfilePath })},
 	{"build_context", str(func(t *store.Tile) string { return t.BuildContext })},
 	{"build_args", obj(func(t *store.Tile) string { return t.BuildArgs })},
+	{"build_internet", str(func(t *store.Tile) string { return t.BuildInternet })},
 	{"watch_paths", str(func(t *store.Tile) string { return t.WatchPaths })},
 	{"image", str(func(t *store.Tile) string { return t.ImageRef })},
 	{"update_policy", func(t *store.Tile) bool { return t.UpdatePolicy == "auto" }},
 	{"tag_policy", str(func(t *store.Tile) string { return t.TagPolicy })},
+	{"entrypoint", str(func(t *store.Tile) string { return t.Entrypoint })},
 	{"command", str(func(t *store.Tile) string { return t.Command })},
 	{"port", func(t *store.Tile) bool { return t.ContainerPort != 0 }},
 	{"published_ports", str(func(t *store.Tile) string { return t.PublishedPorts })},
+	{"published_allow", str(func(t *store.Tile) string { return t.PublishedAllow })},
 	{"endpoint_protocol", str(func(t *store.Tile) string { return t.EndpointProtocol })},
 	{"health.http", func(t *store.Tile) bool {
 		return t.HealthHTTPPath != "" || t.HealthHTTPStatus != 0 || t.HealthHTTPIntervalS != 0 ||
@@ -125,6 +129,7 @@ var fields = []field{
 	{"privileged", func(t *store.Tile) bool { return t.Privileged }},
 	{"devices", str(func(t *store.Tile) string { return t.Devices })},
 	{"lan", str(func(t *store.Tile) string { return t.Lan })},
+	{"internet", str(func(t *store.Tile) string { return t.Internet })},
 	{"host_network", func(t *store.Tile) bool { return t.HostNetwork }},
 	{"files", str(func(t *store.Tile) string { return t.Files })},
 	{"volumes", str(func(t *store.Tile) string { return t.Volumes })},
@@ -155,6 +160,7 @@ var refusals = map[string]string{
 	"schedule":       "schedule applies to cron tiles only",
 	"trigger":        "run_on_deploy applies to function tiles only",
 	"paused":         "only cron tiles have a schedule to pause",
+	"entrypoint":     "entrypoint does not apply to %s tiles",
 	"command":        "command does not apply to %s tiles",
 	"port":           "%s tiles have no endpoint; port does not apply",
 	"user":           "user applies to service tiles only",
@@ -199,12 +205,14 @@ func keys(ks ...[]string) map[string]bool {
 }
 
 var (
-	buildKeys = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "watch_paths"}
+	buildKeys = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "build_internet", "watch_paths"}
 	watchKeys = []string{"image", "update_policy", "tag_policy"}
 	runKeys   = []string{
+		"entrypoint",
 		"command",
 		"port",
 		"published_ports",
+		"published_allow",
 		"endpoint_protocol",
 		"health.http",
 		"health.exec",
@@ -212,6 +220,7 @@ var (
 		"privileged",
 		"devices",
 		"lan",
+		"internet",
 		"host_network",
 		"files",
 		"volumes",
@@ -226,8 +235,10 @@ var (
 	// health gate, one container; the source is a git build or an image.
 	oneShotKeys = []string{
 		"image",
+		"entrypoint",
 		"command",
 		"timeout_minutes",
+		"internet",
 		"files",
 		"volumes",
 		"depends_on",
@@ -245,7 +256,7 @@ var (
 var Carries = map[string]map[string]bool{
 	Service:  keys(buildKeys, runKeys, []string{"slice_access"}),
 	Image:    keys(watchKeys, runKeys, []string{"slice_access"}),
-	Operated: keys([]string{"image", "env", "limits", "shm_size_mb", "published_ports"}),
+	Operated: keys([]string{"image", "env", "limits", "shm_size_mb", "published_ports", "published_allow", "internet"}),
 	Cron:     keys(buildKeys, oneShotKeys, []string{"schedule", "paused", "slice_access"}),
 	Function: keys(buildKeys, oneShotKeys, []string{"trigger", "slice_access"}),
 	Slice:    keys([]string{"provision_from", "default_access", "on_remove", "version_days", "quota_gb", "cors_origins", "url", "extensions"}),
@@ -390,9 +401,21 @@ func Validate(t *store.Tile) error {
 		if strings.TrimSpace(t.PublishedPorts) != "" {
 			add(errs.Invalidf("published_ports", "On the host network the tile binds the server's ports itself: leave server ports empty."))
 		}
+		if strings.TrimSpace(t.PublishedAllow) != "" {
+			add(errs.Invalidf("published_allow", "On the host network the tile binds the server's ports itself: leave the port sources empty."))
+		}
 		if strings.TrimSpace(t.Lan) != "" {
 			add(errs.Invalidf("lan", "On the host network the tile already reaches the whole LAN: leave LAN access empty."))
 		}
+		if t.Internet != "" {
+			add(errs.Invalidf("internet", "On the host network the firewall rules do not reach the tile: leave internet access empty."))
+		}
+	}
+	if t.BuildInternet != "" && t.BuildInternet != "open" && t.BuildInternet != "none" {
+		add(errs.Invalidf("build_internet", "Use open or none, or leave it empty."))
+	}
+	if t.Internet != "" && t.Internet != "open" && t.Internet != "none" {
+		add(errs.Invalidf("internet", "Use open or none, or leave it empty to inherit."))
 	}
 	add(checkLists(t))
 	return errors.Join(bad...)
@@ -539,6 +562,7 @@ func checkLists(t *store.Tile) error {
 		}
 	}
 	bad = append(bad, checkMounts(t.Volumes)...)
+	bad = append(bad, checkAllow(t)...)
 	for _, list := range []struct {
 		key   string
 		v     string
@@ -570,6 +594,29 @@ func checkLists(t *store.Tile) error {
 		}
 	}
 	return errors.Join(bad...)
+}
+
+// checkAllow: published_allow is a port source list (allowlist.Parse), for
+// a tile with server ports. IPv6 is refused: server ports bind IPv4 only and
+// stackr writes no IPv6 rules (IPv6 parts of a param value are skipped at render).
+func checkAllow(t *store.Tile) []error {
+	lines := Lines(t.PublishedAllow)
+	if len(lines) == 0 || t.HostNetwork {
+		return nil
+	}
+	if len(Lines(t.PublishedPorts)) == 0 {
+		return []error{errs.Invalidf("published_allow", "The tile has no server ports: add one before limiting who may reach it.")}
+	}
+	_, prefixes, _, err := allowlist.Parse(lines)
+	if err != nil {
+		return []error{errs.Invalidf("published_allow", "%s.", err.Error())}
+	}
+	for _, p := range prefixes {
+		if !p.Addr().Is4() {
+			return []error{errs.Invalidf("published_allow", "%s is IPv6: server ports take IPv4 sources only.", p)}
+		}
+	}
+	return nil
 }
 
 // Lines is the tile-column list convention: one item per line, blanks dropped.

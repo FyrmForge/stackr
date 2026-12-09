@@ -25,8 +25,9 @@ const (
 	OrgDelete            = "org.delete"
 	StackDelete          = "stack.delete"
 	EnvDelete            = "env.delete"
-	ParamSet             = "param.set"    // detail: scope and entry names, never values
-	ParamDelete          = "param.delete" // detail: scope and entry name
+	EnvNetworkUpgrade    = "env.network_upgrade" // an env's networks were rebuilt on the closed-range layout (detail: networks)
+	ParamSet             = "param.set"           // detail: scope and entry names, never values
+	ParamDelete          = "param.delete"        // detail: scope and entry name
 	DomainAttach         = "domain.attach"
 	DomainUpdate         = "domain.update"
 	DomainDetach         = "domain.detach"
@@ -34,7 +35,12 @@ const (
 	MemberRole           = "member.role"
 	MemberRemove         = "member.remove"
 	GrantApprove         = "grant.approve"
-	ConnectorServer      = "connector.server" // an org connector moved up to the server (detail: org)
+	ConnectorServer      = "connector.server"  // an org connector moved up to the server (detail: org)
+	ConnectorInstall     = "connector.install" // an outside connector was installed (detail: level, image, digest, node)
+	ConnectorUpdate      = "connector.update"  // an installed connector got a new version (detail: image, digest)
+	ConnectorMove        = "connector.move"    // an installed connector moved to another node (detail: from, to)
+	ConnectorRemove      = "connector.remove"  // an installed connector was removed (detail: image, digest)
+	ConnectorLimits      = "connector.limits"  // an installed connector's limits changed (detail: memory, cpu)
 	GrantRevoke          = "grant.revoke"
 	SecretReveal         = "secrets.reveal"
 	SliceBranch          = "slice.branch"     // a slice was copied as of now (detail: source, target, instance)
@@ -58,6 +64,12 @@ const (
 	RootRolloverPush     = "root.rollover_push"     // the trust list went to the workers
 	RootRolloverNode     = "root.rollover_node"     // a worker was marked needs-rejoin by a forced finish
 	RootRolloverFinish   = "root.rollover_finish"   // the old root was dropped (detail says whether forced)
+	ConnectorRefused     = "connector.refused"      // an outside connector's call was turned away (detail: why, never the token)
+	ConnectorWarn        = "connector.warn"         // an outside connector opened a banner warning (detail: name)
+	ConnectorWarnClear   = "connector.warn_clear"   // an outside connector cleared a banner warning (detail: name)
+	DNSProofPass         = "dns.proof_pass"         // a connector's zone was proven the org's before it was managed (detail: connector, org)
+	DNSProofFail         = "dns.proof_fail"         // the proof of a zone failed and nothing was managed (detail: connector, org, why)
+	ConnectorRefresh     = "connector.refresh"      // an outside connector asked for its connections to be checked again
 )
 
 // Event is what a caller records; Append stamps the id and time.

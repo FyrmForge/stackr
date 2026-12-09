@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -24,7 +24,7 @@ import (
 // adoptDialog is the dialog for the node and path: step one when path is
 // empty or the folder cannot be adopted, the plan when it can. msg is a
 // refusal that came with the press.
-func (h *handler) adoptDialog(c echo.Context, path, msg string) (ui.AdoptDialog, error) {
+func (h *handler) adoptDialog(c *echo.Context, path, msg string) (ui.AdoptDialog, error) {
 	ctx := c.Request().Context()
 	base := nodesBase + "/" + c.Param("node")
 	a := ui.AdoptDialog{PlanURL: base + "/disk/adopt/plan", Adopt: base + "/disk/adopt", Path: path, Msg: msg}
@@ -79,7 +79,7 @@ func adoptPlanView(base, path string, p service.DiskAdoptPlan, msg string) *ui.A
 		where[x.ID] = x.Where
 		r := ui.DlgPair{Name: x.Slug, Where: x.Where, Note: "starts empty", Warn: true}
 		if x.HasBackup {
-			r.Note, r.Warn = "restored from backup of "+x.Backup.Format("Jan 2"), false
+			r.Note, r.Warn = "restored from backup of "+x.Backup.Format("02-01"), false
 		}
 		v.Elsewhere = append(v.Elsewhere, r)
 	}
@@ -139,7 +139,7 @@ func adoptRefusalText(p service.DiskAdoptPlan) string {
 }
 
 // POST …/nodes/:node/disk/adopt/plan: what the adopt would do.
-func (h *handler) diskAdoptPlan(c echo.Context) error {
+func (h *handler) diskAdoptPlan(c *echo.Context) error {
 	a, err := h.adoptDialog(c, strings.TrimSpace(c.FormValue("path")), "")
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -149,7 +149,7 @@ func (h *handler) diskAdoptPlan(c echo.Context) error {
 
 // POST …/nodes/:node/disk/adopt/discard-copy: remove a plain copy that blocks
 // the adopt, then draw the plan again.
-func (h *handler) diskAdoptDiscard(c echo.Context) error {
+func (h *handler) diskAdoptDiscard(c *echo.Context) error {
 	path := strings.TrimSpace(c.FormValue("path"))
 	err := h.orch.DiscardAdoptCopy(c.Request().Context(), middleware.Principal(c), c.Param("node"),
 		path, c.FormValue("disk"), c.FormValue("volume"), c.FormValue("confirm"))
@@ -170,7 +170,7 @@ func (h *handler) diskAdoptDiscard(c echo.Context) error {
 // POST …/nodes/:node/disk/adopt: adopt, or resume an adopting row. A refusal
 // of the dialog's press lands in the dialog; the strip's Resume answers the
 // drawer.
-func (h *handler) diskAdopt(c echo.Context) error {
+func (h *handler) diskAdopt(c *echo.Context) error {
 	path := strings.TrimSpace(c.FormValue("path"))
 	j, err := h.orch.AdoptDisk(c.Request().Context(), middleware.Principal(c), c.Param("node"),
 		c.FormValue("disk"), path, c.FormValue("confirm"))

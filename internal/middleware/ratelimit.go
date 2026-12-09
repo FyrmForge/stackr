@@ -2,7 +2,7 @@ package middleware
 
 import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Per-caller budget for /api/v1: a minute's worth plus a burst. Generous
@@ -21,7 +21,7 @@ func APIRateLimit() echo.MiddlewareFunc {
 		Store: hamrmw.NewMemoryStore(hamrmw.WithMaxSize(10_000)),
 		Rate:  apiRate,
 		Burst: apiBurst,
-		KeyFunc: func(c echo.Context) (string, error) {
+		KeyFunc: func(c *echo.Context) (string, error) {
 			switch p := Principal(c); {
 			case p == nil:
 				return "ip:" + c.RealIP(), nil

@@ -14,7 +14,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -75,7 +75,7 @@ func (h *handler) MountServer(site *echo.Group, a *middleware.Access) {
 // Load, before the org gate.
 func ServerPending(orch *service.Orchestrator) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			r := c.Request()
 			p := middleware.Principal(c)
 			if p == nil || !p.Access.Admin || r.Method != http.MethodGet || isHTMX(c) ||
@@ -102,7 +102,7 @@ func serverFrame(title, subtitle string) pages.Frame {
 }
 
 // GET /-/setup/server: the branch question, or the branch already picked.
-func (h *handler) serverStart(c echo.Context) error {
+func (h *handler) serverStart(c *echo.Context) error {
 	s, err := h.orch.ServerSetupState(c.Request().Context())
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -123,7 +123,7 @@ func (h *handler) serverStart(c echo.Context) error {
 }
 
 // POST /-/setup/server/mode (mode): the branch.
-func (h *handler) serverMode(c echo.Context) error {
+func (h *handler) serverMode(c *echo.Context) error {
 	s, err := h.orch.SetServerSetupMode(c.Request().Context(), middleware.Principal(c), c.FormValue("mode"))
 	if err != nil {
 		return back(c, err, ServerBase+"?pick=1")
@@ -133,7 +133,7 @@ func (h *handler) serverMode(c echo.Context) error {
 
 // GET /-/setup/server/ui: the by-hand branch resumes on the screen it was
 // left on, else starts on its first.
-func (h *handler) serverHand(c echo.Context) error {
+func (h *handler) serverHand(c *echo.Context) error {
 	s, err := h.orch.ServerSetupState(c.Request().Context())
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -169,9 +169,9 @@ func (h *handler) stepTitle(step string) [2]string {
 
 // GET /-/setup/server/ui/:step: one by-hand screen. A finished server still
 // gets it: Admin's Setup guide links here.
-func (h *handler) serverStep(c echo.Context) error { return h.showServerStep(c, c.Param("step")) }
+func (h *handler) serverStep(c *echo.Context) error { return h.showServerStep(c, c.Param("step")) }
 
-func (h *handler) showServerStep(c echo.Context, step string) error {
+func (h *handler) showServerStep(c *echo.Context, step string) error {
 	ctx := c.Request().Context()
 	steps := service.ServerSetupSteps
 	i := slices.Index(steps, step)
@@ -289,7 +289,7 @@ func (h *handler) serverSteps() []pages.StepLink {
 }
 
 // refillStep answers a refused save with its by-hand step, as posted.
-func (h *handler) refillStep(c echo.Context, err error, step string) error {
+func (h *handler) refillStep(c *echo.Context, err error, step string) error {
 	return refill(c, err, func() error { return h.showServerStep(c, step) })
 }
 
@@ -313,7 +313,7 @@ func (h *handler) settings(ctx context.Context, keys map[string]*string) error {
 // gitStep is the server's git connections, each with where its provider
 // delivers events and its install page, and the add dialog; Done once one
 // is connected (one its provider never confirmed is no connector).
-func (h *handler) gitStep(c echo.Context, s pages.ServerStep) (pages.ServerGitView, error) {
+func (h *handler) gitStep(c *echo.Context, s pages.ServerStep) (pages.ServerGitView, error) {
 	p := h.gitPanel()
 	v := pages.ServerGitView{ServerStep: s, Label: gitLabel(p)}
 	v.List = connectors.ListView{
@@ -425,7 +425,7 @@ func pendingRow(p service.PendingNode) admin.PendingRow {
 
 // adderStep1 is Admin's first add-node step, answering into the panel;
 // refused is the mint's refusal, as Admin's step one shows it.
-func (h *handler) adderStep1(c echo.Context, name string, picked []string, refused error) (*admin.AddNodeView, error) {
+func (h *handler) adderStep1(c *echo.Context, name string, picked []string, refused error) (*admin.AddNodeView, error) {
 	v := &admin.AddNodeView{
 		Step: 1, Name: name, Picked: picked, Tags: service.NodeTags,
 		Create: nodesBase + "/add", Cancel: nodesBase, Target: "#" + pages.NodesPanelID,
@@ -445,7 +445,7 @@ func (h *handler) adderStep1(c echo.Context, name string, picked []string, refus
 }
 
 // answerNodes is the panel, the add-node steps as adder leaves them.
-func (h *handler) answerNodes(c echo.Context, adder *admin.AddNodeView, skip string) error {
+func (h *handler) answerNodes(c *echo.Context, adder *admin.AddNodeView, skip string) error {
 	v, err := h.nodesPanel(c.Request().Context(), adder, skip)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -455,7 +455,7 @@ func (h *handler) answerNodes(c echo.Context, adder *admin.AddNodeView, skip str
 
 // GET /-/setup/server/nodes (add=1 opens the add-node steps; skip= is the
 // machine open steps wait for): the panel, which the list polls.
-func (h *handler) serverNodes(c echo.Context) error {
+func (h *handler) serverNodes(c *echo.Context) error {
 	var adder *admin.AddNodeView
 	if c.QueryParam("add") != "" {
 		var err error
@@ -468,8 +468,8 @@ func (h *handler) serverNodes(c echo.Context) error {
 
 // POST /-/setup/server/nodes/add (name, tag): Admin's mint, step two in
 // the panel.
-func (h *handler) serverMintNode(c echo.Context) error {
-	f, err := c.FormParams()
+func (h *handler) serverMintNode(c *echo.Context) error {
+	f, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -492,7 +492,7 @@ func (h *handler) serverMintNode(c echo.Context) error {
 
 // GET /-/setup/server/nodes/add/poll (name): 204 until the machine calls
 // in, then step three.
-func (h *handler) serverPollNode(c echo.Context) error {
+func (h *handler) serverPollNode(c *echo.Context) error {
 	p, err := h.orch.PendingNodeByName(c.Request().Context(), c.QueryParam("name"))
 	if errors.Is(err, errs.ErrNotFound) {
 		// The join command is dead past its expiry: 286 stops htmx polling.
@@ -511,7 +511,7 @@ func (h *handler) serverPollNode(c echo.Context) error {
 // POST /-/setup/server/nodes/pending/:node/confirm and …/reject: the
 // panel again, the steps closed; a refusal shows over a reopened step one.
 func (h *handler) serverJoin(confirm bool) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		ctx, by, id := c.Request().Context(), middleware.Principal(c), c.Param("node")
 		var err error
 		if confirm {
@@ -545,14 +545,14 @@ const (
 func (h *handler) stepPanel(cp, base, step string) connpanel.Panel {
 	p := connpanel.Panel{
 		Orch:    h.orch,
-		Org:     func(echo.Context) *string { return nil },
-		Base:    func(echo.Context) string { return base },
-		DNSBase: func(echo.Context) string { return dnsBase },
-		Refresh: func(echo.Context) string { return stepURL(step) },
+		Org:     func(*echo.Context) *string { return nil },
+		Base:    func(*echo.Context) string { return base },
+		DNSBase: func(*echo.Context) string { return dnsBase },
+		Refresh: func(*echo.Context) string { return stepURL(step) },
 		Only:    cp,
 	}
 	if len(p.KindsWith(cp)) > 1 {
-		p.Back = func(echo.Context) string { return base + "/new?pick=1" }
+		p.Back = func(*echo.Context) string { return base + "/new?pick=1" }
 	}
 	return p
 }
@@ -569,7 +569,7 @@ func (h *handler) gitPanel() connpanel.Panel {
 // straight on its kind when there is one, else on a picker of them
 // (?pick=1: the picker alone, into the open dialog).
 func newConnector(p connpanel.Panel, title string) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		ks := p.KindsWith(p.Only)
 		switch {
 		case len(ks) == 1:
@@ -599,7 +599,7 @@ func gitLabel(p connpanel.Panel) string {
 }
 
 // POST /-/setup/server/domains (root_domain, panel_domain, acme_email).
-func (h *handler) serverDomains(c echo.Context) error {
+func (h *handler) serverDomains(c *echo.Context) error {
 	vals := map[string]string{}
 	for _, k := range []string{"root_domain", "panel_domain", "acme_email"} {
 		vals[k] = strings.TrimSpace(c.FormValue(k))
@@ -613,7 +613,7 @@ func (h *handler) serverDomains(c echo.Context) error {
 
 // POST /-/setup/server/panel-address (panel_address): where the panel's own
 // name points.
-func (h *handler) serverPanelAddress(c echo.Context) error {
+func (h *handler) serverPanelAddress(c *echo.Context) error {
 	if err := h.orch.SetSettings(c.Request().Context(), map[string]string{"panel_address": strings.TrimSpace(c.FormValue("panel_address"))}); err != nil {
 		return h.refillStep(c, err, "certificates")
 	}
@@ -623,7 +623,7 @@ func (h *handler) serverPanelAddress(c echo.Context) error {
 
 // POST /-/setup/server/observe: the switch and the knobs shown, nothing else
 // (the access log flags keep their values).
-func (h *handler) serverObserve(c echo.Context) error {
+func (h *handler) serverObserve(c *echo.Context) error {
 	f, on := c.FormValue, "false"
 	if f("observe_enabled") == "1" {
 		on = "true"
@@ -643,7 +643,7 @@ func (h *handler) serverObserve(c echo.Context) error {
 
 // POST /-/setup/server/dest: a global backup destination, offered to every
 // org when shared is ticked (the form ticks it).
-func (h *handler) serverDest(c echo.Context) error {
+func (h *handler) serverDest(c *echo.Context) error {
 	f := c.FormValue
 	d, err := h.orch.CreateBackupDest(c.Request().Context(), nil, service.BackupDestSpec{
 		Name: f("dest_name"), Endpoint: f("endpoint"), Region: f("region"),
@@ -663,7 +663,7 @@ func (h *handler) serverDest(c echo.Context) error {
 
 // POST /-/setup/server/dest/test: the check a save runs (a test write and
 // delete), without saving. The form stays as typed; only the answer moves.
-func (h *handler) serverDestTest(c echo.Context) error {
+func (h *handler) serverDestTest(c *echo.Context) error {
 	f := c.FormValue
 	err := h.orch.TestBackupDest(c.Request().Context(), nil, service.BackupDestSpec{
 		Name: f("dest_name"), Endpoint: f("endpoint"), Region: f("region"),
@@ -684,7 +684,7 @@ func (h *handler) serverDestTest(c echo.Context) error {
 
 // POST /-/setup/server/panel-backup: the panel's own backup switch,
 // schedule and destination; how many are kept stays as it is.
-func (h *handler) serverPanelBackup(c echo.Context) error {
+func (h *handler) serverPanelBackup(c *echo.Context) error {
 	f, on := c.FormValue, "false"
 	if f("panel_backup_enabled") != "" {
 		on = "true"
@@ -701,7 +701,7 @@ func (h *handler) serverPanelBackup(c echo.Context) error {
 }
 
 // GET /-/setup/server/config: the file branch.
-func (h *handler) serverFile(c echo.Context) error {
+func (h *handler) serverFile(c *echo.Context) error {
 	ctx := c.Request().Context()
 	b, err := h.orch.ServerConfigBinding(ctx)
 	if err != nil {
@@ -733,7 +733,7 @@ func (h *handler) serverFile(c echo.Context) error {
 }
 
 // POST /-/setup/server/bind (connector_id, repo, branch, path): bind and plan.
-func (h *handler) serverBind(c echo.Context) error {
+func (h *handler) serverBind(c *echo.Context) error {
 	f := c.FormValue
 	repo := strings.TrimSpace(f("repo"))
 	if repo == "" {
@@ -747,7 +747,7 @@ func (h *handler) serverBind(c echo.Context) error {
 }
 
 // GET /-/setup/server/config/plan: the latest plan, on the org wizard's plan screen.
-func (h *handler) serverPlan(c echo.Context) error {
+func (h *handler) serverPlan(c *echo.Context) error {
 	ctx := c.Request().Context()
 	ps, err := h.orch.ServerPlans(ctx, 1)
 	if err != nil {
@@ -809,8 +809,8 @@ func cmpNote(impact, note string) string {
 
 // POST /-/setup/server/config/gaps/secret (secret.<collection>.<name>): saves
 // the values and plans the file again so the gaps close.
-func (h *handler) serverFillGaps(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) serverFillGaps(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -831,7 +831,7 @@ func (h *handler) serverFillGaps(c echo.Context) error {
 }
 
 // POST …/config/plan/:plan/approve
-func (h *handler) serverApprove(c echo.Context) error {
+func (h *handler) serverApprove(c *echo.Context) error {
 	opts := render.ApproveOpts(c)
 	opts.ApproverID = middleware.Principal(c).User.ID // owns the orgs the apply creates
 	if _, err := h.orch.ApproveServerPlan(c.Request().Context(), c.Param("plan"), opts); err != nil {
@@ -841,7 +841,7 @@ func (h *handler) serverApprove(c echo.Context) error {
 }
 
 // POST …/config/plan/:plan/reject
-func (h *handler) serverReject(c echo.Context) error {
+func (h *handler) serverReject(c *echo.Context) error {
 	if _, err := h.orch.RejectServerPlan(c.Request().Context(), c.Param("plan")); err != nil {
 		return back(c, err, ServerBase+"/config/plan")
 	}
@@ -850,7 +850,7 @@ func (h *handler) serverReject(c echo.Context) error {
 }
 
 // POST /-/setup/server/done: stamp it; org setup follows as today.
-func (h *handler) serverDone(c echo.Context) error {
+func (h *handler) serverDone(c *echo.Context) error {
 	if err := h.orch.FinishServerSetup(c.Request().Context(), middleware.Principal(c)); err != nil {
 		return middleware.HTTPError(err)
 	}

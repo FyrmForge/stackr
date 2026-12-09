@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -224,7 +225,7 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 	first, err := New(cfg, WithDocker(dockerfake.New()), WithVIP(vipStub{}), proxy)
 	must(t, err)
 	must(t, first.Close())
-	st := storetest.Open(t, filepath.Join(dir, "stackr.db"))
+	st := storetest.Open(t, dbAt(dir))
 	ctl := storetest.Controller(t, st)
 	must(t, st.Nodes.Create(ctx, store.Node{
 		ID: "w1", Name: "w1", Slug: "w1", Role: node.Worker, Tags: "[]", RangeCIDR: "10.209.0.0/16",
@@ -232,6 +233,7 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 	}))
 
 	n := &twoNodes{st: st, ctl: ctl, ctlFake: dockerfake.New(), wFake: dockerfake.New(), dir: dir, pushes: pushes}
+	n.ctlFake.Details = map[string]docker.Detail{installspec.ProxyName: {}} // the controller runs its proxy
 	router := NewRouter(map[string]Docker{ctl.ID: n.ctlFake, "w1": n.wFake})
 	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), proxy}, opts...)...)
 	must(t, err)
@@ -311,14 +313,19 @@ func (n *twoNodes) wait(t *testing.T, j Job) Job {
 func TestEnvRunsOnItsNode(t *testing.T) {
 	t.Parallel()
 	n := newTwoNodes(t)
-	for _, c := range []struct {
+	cases := []struct {
 		tl   Tile
 		env  Environment
 		f    *dockerfake.Fake
 		skip *dockerfake.Fake
-	}{{n.edgeT, n.edge, n.wFake, n.ctlFake}, {n.devT, n.dev, n.ctlFake, n.wFake}} {
+	}{{n.edgeT, n.edge, n.wFake, n.ctlFake}, {n.devT, n.dev, n.ctlFake, n.wFake}}
+	// The fakes are not synchronized and a deploy starts background VIP work
+	// that reads them, so both are set up before the first deploy.
+	for _, c := range cases {
 		c.f.RunID = "c-" + c.env.Slug
 		c.f.Details = map[string]docker.Detail{c.f.RunID: {Running: true, Networks: map[string]string{c.env.Network: "10.0.0.2"}}}
+	}
+	for _, c := range cases {
 		j, err := n.orch.Deploy(context.Background(), c.tl.ID)
 		must(t, err)
 		if j = n.wait(t, j); j.State == job.Failed && strings.Contains(j.Error, docker.ErrNoNode.Error()) {

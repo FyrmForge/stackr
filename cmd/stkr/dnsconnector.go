@@ -188,7 +188,16 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 			if err != nil {
 				return err
 			}
-			_, err = a.call(DELETE, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1]), nil)
+			v, err := a.call(DELETE, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1]), nil)
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.show(v)
+			}
+			if note, _ := asMap(v)["note"].(string); note != "" {
+				_, err = fmt.Fprintln(c.OutOrStdout(), note)
+			}
 			return err
 		})
 
@@ -214,7 +223,22 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 		})
 	takeover.Flags().StringVar(&confirm, "confirm", "", "the domain, typed out (-y does not skip this)")
 
-	return []*cobra.Command{domains, plan, manage, rescope, unmanage, takeover, a.dnsRecords(op, base)}
+	tileIngress := leaf("tile-ingress <connector> <domain> <name>", op("tile-ingress"),
+		"Set the ingress new addresses in a managed domain use; direct clears it", exact(3),
+		func(c *cobra.Command, args []string) error {
+			b, err := base(c)
+			if err != nil {
+				return err
+			}
+			v, err := a.call(PUT, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1])+"/tile-ingress",
+				map[string]any{"tile_ingress": args[2]})
+			if err != nil {
+				return err
+			}
+			return a.showDomains(v)
+		})
+
+	return []*cobra.Command{domains, plan, manage, rescope, unmanage, takeover, tileIngress, a.dnsRecords(op, base)}
 }
 
 // showRescope prints a rescope plan: the records handed back first, then

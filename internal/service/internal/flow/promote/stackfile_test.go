@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 )
 
 // A domain's proxy.forward_auth reaches the spec's extras.
@@ -21,6 +23,35 @@ func TestSpecOfForwardAuth(t *testing.T) {
 	}
 }
 
+// through and allow reach the spec's extras as written; "server" is stored as "".
+func TestSpecOfGuard(t *testing.T) {
+	for _, c := range []struct {
+		src, through string
+		allow        []string
+	}{
+		{"host: a.io\nproxy:\n  through: proxy\n  allow: [10.0.0.0/8, '${{ params.net.office }}']\n", "proxy", []string{"10.0.0.0/8", "${{ params.net.office }}"}},
+		{"host: a.io\nproxy:\n  through: server\n", "", nil},
+		{"host: a.io\nproxy:\n  through: direct\n", "direct", nil},
+	} {
+		var dc DomainConf
+		if err := yaml.Unmarshal([]byte(c.src), &dc); err != nil {
+			t.Fatal(err)
+		}
+		e := specOf(dc, "a.io", 80).Extras
+		if e.Through != c.through || !reflect.DeepEqual(e.Allow, c.allow) {
+			t.Errorf("%q: through %q allow %v", c.src, e.Through, e.Allow)
+		}
+	}
+	// a written-out empty list is not "anyone": it is told apart and refused
+	var dc DomainConf
+	if err := yaml.Unmarshal([]byte("host: a.io\nproxy:\n  allow: []\n"), &dc); err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.CheckGuard(specOf(dc, "a.io", 80).Extras, false); err == nil {
+		t.Error("an empty allow list passed")
+	}
+}
+
 // network: host runs one replica and takes no published ports or lan lines.
 func TestHostNetworkRefusals(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
@@ -29,6 +60,15 @@ func TestHostNetworkRefusals(t *testing.T) {
 		{"type: image\nimage: nginx:1\nnetwork: host\nreplicas: 2\n", "one replica"},
 		{"type: image\nimage: nginx:1\nnetwork: host\npublished_ports: [\"80:80\"]\n", "published_ports"},
 		{"type: image\nimage: nginx:1\nnetwork: host\nlan: [all]\n", "drop lan"},
+		{"type: image\nimage: nginx:1\nnetwork: host\npublished_allow: [anyone]\n", "published_allow"},
+		{"type: image\nimage: nginx:1\nnetwork: host\ninternet: none\n", "drop internet"},
+		{"type: image\nimage: nginx:1\ninternet: closed\n", "open or none"},
+		{"type: image\nimage: nginx:1\ninternet: none\n", ""},
+		{"type: service\nbuild_internet: none\n", ""},
+		{"type: service\nbuild_internet: open\n", ""},
+		{"type: service\nbuild_internet: closed\n", "open or none"},
+		{"type: image\nimage: nginx:1\npublished_allow: []\n", "empty"},
+		{"type: image\nimage: nginx:1\npublished_allow: [anyone]\n", ""},
 	} {
 		var tc TileConf
 		if err := yaml.Unmarshal([]byte(c.src), &tc); err != nil {

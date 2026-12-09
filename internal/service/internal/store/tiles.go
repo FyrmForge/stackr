@@ -26,6 +26,7 @@ type Tile struct {
 	BuildArgs              string          `db:"build_args" json:"build_args"`
 	Volumes                string          `db:"volumes" json:"volumes"`
 	Command                string          `db:"command" json:"command"`
+	Entrypoint             string          `db:"entrypoint" json:"entrypoint"`
 	ContainerPort          int             `db:"container_port" json:"container_port"`
 	PublishedPorts         string          `db:"published_ports" json:"published_ports"`
 	EndpointProtocol       string          `db:"endpoint_protocol" json:"endpoint_protocol"`
@@ -69,8 +70,11 @@ type Tile struct {
 	Extensions             NameList        `db:"extensions" json:"extensions"`           // postgres slice: the extensions its database lists
 	CreatedAt              time.Time       `db:"created_at" json:"created_at"`
 	UpdatedAt              time.Time       `db:"updated_at" json:"updated_at"`
-	ExpiresAt              *time.Time      `db:"expires_at" json:"expires_at"` // a branch slice: swept after this; nil = never
-	BranchOf               *string         `db:"branch_of" json:"branch_of"`   // a branch slice: the slice tile id it was copied from
+	ExpiresAt              *time.Time      `db:"expires_at" json:"expires_at"`           // a branch slice: swept after this; nil = never
+	BranchOf               *string         `db:"branch_of" json:"branch_of"`             // a branch slice: the slice tile id it was copied from
+	PublishedAllow         string          `db:"published_allow" json:"published_allow"` // who may reach the published ports, one entry per line; "" = anyone
+	Internet               string          `db:"internet" json:"internet"`               // "" inherit | open | none
+	BuildInternet          string          `db:"build_internet" json:"build_internet"`   // "" open | none: the image build has no network
 }
 
 // SliceAccess is one consumer's access to a slice tile of its env.
@@ -213,6 +217,8 @@ type Domain struct {
 	CreatedAt     time.Time `db:"created_at" json:"created_at"`
 	// Records is the custom DNS records declared on the host.
 	Records CustomRecords `db:"records" json:"records"`
+	// TileIngress is the ingress this address names; "" = its domain's default.
+	TileIngress string `db:"tile_ingress" json:"tile_ingress"`
 }
 
 type DomainStore interface {

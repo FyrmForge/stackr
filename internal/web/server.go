@@ -8,7 +8,7 @@ import (
 	"github.com/FyrmForge/hamr/pkg/email"
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/server"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -97,7 +97,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	// Site routes.
 	site := e.Group("")
 	site.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			r := c.Request()
 			c.SetRequest(r.WithContext(components.WithAvatarHost(r.Context(), avatars)))
 			return next(c)
@@ -112,7 +112,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 		// Browsers ignore this over plain http; over https the panel is
 		// https-only for a year.
 		site.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c echo.Context) error {
+			return func(c *echo.Context) error {
 				c.Response().Header().Set("Strict-Transport-Security", "max-age=31536000")
 				return next(c)
 			}

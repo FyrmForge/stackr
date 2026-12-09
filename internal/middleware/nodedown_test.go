@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -26,7 +26,7 @@ func TestHTTPErrorNodeDown(t *testing.T) {
 	if got := fmt.Sprint(he.Message); got != middleware.NodeOfflineMsg || strings.Contains(got, "h3") {
 		t.Errorf("message = %q", got)
 	}
-	if !errors.Is(he.Internal, down) {
-		t.Errorf("internal = %v, want the node-down error", he.Internal)
+	if !errors.Is(he, down) {
+		t.Errorf("wrapped = %v, want the node-down error", he)
 	}
 }

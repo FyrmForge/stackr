@@ -17,7 +17,7 @@ import (
 
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/server"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -47,8 +47,8 @@ func newSrvSite(t *testing.T) srvSite {
 	site.Use(a.LoadSession())
 	site.Use(render.Theme)
 	site.Use(setup.ServerPending(env.Orch))
-	site.GET("/", func(c echo.Context) error { return c.String(http.StatusOK, "home") })
-	site.GET("/settings/github/installed/:id", func(c echo.Context) error { return c.String(http.StatusOK, "installed") })
+	site.GET("/", func(c *echo.Context) error { return c.String(http.StatusOK, "home") })
+	site.GET("/settings/github/installed/:id", func(c *echo.Context) error { return c.String(http.StatusOK, "installed") })
 	setup.NewHandler(env.Orch).MountServer(site, a)
 	return srvSite{env, srv.Echo()}
 }
@@ -514,15 +514,26 @@ func TestServerWizardCertificates(t *testing.T) {
 			t.Errorf("manual card lacks the record %s", w)
 		}
 	}
-	// the add dialog opens straight on Namecheap: no kind picker, no Back to one
+	// two DNS kinds: the add dialog opens on a picker of just them, inside the wizard
 	body = s.do(adm, "GET", setup.ServerBase+"/connectors/new", nil, true).Body.String()
-	for _, w := range []string{"<confirm-dialog open>", `hx-post="/-/setup/server/connectors/new/namecheap"`, "Controls your whole Namecheap account.", `hx-get="` + step + `"`} {
+	for _, w := range []string{"<confirm-dialog open>", "Add a DNS connector", "Pick what to connect.", `hx-get="/-/setup/server/connectors/new/namecheap"`, `hx-get="/-/setup/server/connectors/new/cloudflare"`, `hx-get="` + step + `"`} {
 		if !strings.Contains(body, w) {
-			t.Fatalf("dialog lacks %s\n%s", w, body)
+			t.Fatalf("picker lacks %s\n%s", w, body)
 		}
 	}
-	if strings.Contains(body, "?pick=1") {
-		t.Errorf("the wizard's dialog goes back to a picker:\n%s", body)
+	if strings.Contains(body, "/git") {
+		t.Errorf("the DNS picker lists a git kind:\n%s", body)
+	}
+	// picking Namecheap gives its form, with a way back to the picker alone
+	body = s.do(adm, "GET", setup.ServerBase+"/connectors/new/namecheap", nil, true).Body.String()
+	for _, w := range []string{`hx-post="/-/setup/server/connectors/new/namecheap"`, "Controls your whole Namecheap account.", `hx-get="/-/setup/server/connectors/new?pick=1"`} {
+		if !strings.Contains(body, w) {
+			t.Fatalf("form lacks %s\n%s", w, body)
+		}
+	}
+	body = s.do(adm, "GET", setup.ServerBase+"/connectors/new?pick=1", nil, true).Body.String()
+	if !strings.Contains(body, `hx-get="/-/setup/server/connectors/new/cloudflare"`) || strings.Contains(body, "<confirm-dialog") {
+		t.Errorf("Back does not give the picker alone:\n%s", body)
 	}
 	bad := url.Values{"user": {"jo"}, "key": {servicetest.BadKey}, "client_ip": {"203.0.113.7"}}
 	rec := s.do(adm, "POST", setup.ServerBase+"/connectors/new/namecheap", bad, true)
@@ -551,7 +562,7 @@ func TestServerWizardCertificates(t *testing.T) {
 	if strings.Contains(body, "DNS connectors") || strings.Contains(body, "Namecheap · jo") || strings.Contains(body, "Connect a DNS provider") || strings.Contains(body, "Webhook") {
 		t.Errorf("step after add keeps the old box or a repeat:\n%s", body)
 	}
-	if !strings.Contains(body, "+ Add Namecheap") || !strings.Contains(body, `class="btn btn-sm w-full btn-ghost"`) {
+	if !strings.Contains(body, "+ Add connector") || !strings.Contains(body, `class="btn btn-sm w-full btn-ghost"`) {
 		t.Errorf("Add is not secondary after a connector exists:\n%s", body)
 	}
 	// a closing dialog refreshes the list from the step, Continue with it

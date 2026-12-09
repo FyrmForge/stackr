@@ -17,6 +17,7 @@ type (
 	GraphNode   = graph.Node
 	GraphEdge   = graph.Edge
 	GraphSub    = graph.Sub
+	GraphPort   = graph.Port
 	GraphRung   = graph.Rung
 	RolloutStop = graph.Stopped
 	GraphShow   = graph.Show

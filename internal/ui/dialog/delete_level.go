@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"encoding/json"
+	"strings"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
@@ -68,5 +69,22 @@ func DeleteConnector(name, label, action, target string) c.ConfirmView {
 		Warning: "stackr forgets it; uninstall it on " + label + " too.",
 		Action:  action,
 		Target:  target,
+	}
+}
+
+// UpgradeNetwork confirms the one-time network upgrade of an env; neighbours
+// are the other envs whose tiles restart with it.
+func UpgradeNetwork(env string, neighbours []string, action, target string) c.ConfirmView {
+	w := "Its tiles restart once."
+	if len(neighbours) > 0 {
+		w += " So do the tiles of " + strings.Join(neighbours, ", ") + ", which share a network with it."
+	}
+	return c.ConfirmView{
+		Button:  "Upgrade network",
+		Title:   "Upgrade the network of " + env + "?",
+		Warning: w,
+		Action:  action,
+		Target:  target,
+		Primary: true,
 	}
 }

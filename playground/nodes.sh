@@ -5,13 +5,16 @@
 #   nodes.sh up [--version vX.Y.Z | --local DIR]   create, install stackr on ctrl, join w1 and ext
 #   nodes.sh upgrade [--local DIR]                 load the bundle on all nodes, re-run stackr-install on ctrl
 #   nodes.sh reset [--fakes] [w1|ext|ctrl]         nodes only; w1 or ext alone; ctrl = everything. --fakes also
-#                                                  wipes Namecheap, GitHub, S3 and share contents
+#                                                  wipes Namecheap, Cloudflare, GitHub, S3 and share contents
+#   nodes.sh clean                                 delete every instance, loop disk and fake data, no up (for baking)
 #   nodes.sh trust                                 put Pebble's current issuing root into every container
 #   nodes.sh disk add NODE NAME [2G] | rm NODE NAME   an ext4 loop disk, at /mnt/NAME in the node
 #   nodes.sh stk ARGS | x NODE CMD... | logs NODE [CONTAINER] [LINES]
 #   nodes.sh dns [NAME NODE]                       list the extra DNS names, or point NAME.stackr.test at NODE
 #                                                  (ctrl = the default, drops it)
 #   nodes.sh hosts                                 /etc/hosts lines for the laptop
+#   nodes.sh connector-example                     load /root/connector-example.tar into the connector registry
+#                                                  (vm.sh connector-example builds and sends it, then runs this)
 #   nodes.sh pr REPO N ACTION HEAD [BASE]          send a pull_request event from the fake GitHub
 #   nodes.sh status                                one ok|FAIL line per check; exit 1 on any FAIL
 #
@@ -34,6 +37,7 @@ DISKS=/var/lib/playground/disks
 KEYFILE=/var/lib/playground/recovery.key
 DNSCONF=/var/lib/playground/dns.conf
 CADIR=/var/lib/stackr/dev-ca
+CONNREG=203.0.113.1:5002
 VERSION="" LOCAL=""
 
 x() { local n=$1; shift; incus exec "$n" -- "$@"; }
@@ -42,14 +46,35 @@ die() { echo "$*" >&2; exit 1; }
 
 exists() { incus info "$1" >/dev/null 2>&1; }
 
-launch() {
-	local n=$1 br=$2 ip=$3 gw=$4
-	exists "$n" && return
-	say "create $n"
-	incus init -q images:debian/13 "$n" -p stackr
+# The generic part of a node: packages and Docker, nothing node-specific. It is built once into
+# a local image named by the hash of this text, so editing it builds a new image. The cleanup keeps
+# machine-id and Docker's engine id from being shared between nodes.
+BASE='export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq && apt-get install -y -qq ca-certificates curl iptables >/dev/null
+mkdir -p /usr/local/share/ca-certificates
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+. /etc/os-release
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" >/etc/apt/sources.list.d/docker.list
+apt-get update -qq && apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin >/dev/null
+systemctl stop docker docker.socket
+rm -f /var/lib/docker/engine-id
+: >/etc/machine-id'
+
+# boot NAME IMAGE BRIDGE IP GATEWAY: a container with its address and working DNS.
+boot() {
+	local n=$1 img=$2 br=$3 ip=$4 gw=$5
+	# a pull from the image server sometimes stalls with no traffic: retry it
+	local ok=""
+	for _ in 1 2 3; do
+		timeout 300 incus init -q "$img" "$n" -p stackr && { ok=1; break; }
+		incus delete -f "$n" 2>/dev/null || true
+	done
+	[[ -n $ok ]] || die "incus init $img failed for $n after 3 tries"
 	incus config device add "$n" eth0 nic nictype=bridged parent="$br" name=eth0
 	incus start "$n"
 	until x "$n" true 2>/dev/null; do sleep 1; done
+	x "$n" systemctl is-system-running --wait >/dev/null 2>&1 || true
 	x "$n" sh -c "cat >/etc/systemd/network/10-eth0.network" <<NET
 [Match]
 Name=eth0
@@ -61,10 +86,31 @@ NET
 	x "$n" sh -c "systemctl enable --now systemd-networkd; systemctl restart systemd-networkd; rm -f /etc/resolv.conf; echo nameserver $gw >/etc/resolv.conf"
 	for _ in $(seq 60); do x "$n" getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
 	x "$n" getent hosts deb.debian.org >/dev/null 2>&1 || { echo "$n: no network after 60s" >&2; exit 1; }
-	# trust() needs the cert store to exist before docker is installed
-	x "$n" bash -euc 'export DEBIAN_FRONTEND=noninteractive
-		apt-get update -qq && apt-get install -y -qq ca-certificates curl >/dev/null
-		mkdir -p /usr/local/share/ca-certificates'
+}
+
+# Sets $BASEIMG to the local image of BASE, building it on a throwaway container if missing.
+base_image() {
+	local old src
+	BASEIMG=stackr-node-$(printf %s "$BASE" | sha256sum | cut -c1-10)
+	incus image alias list -f csv | cut -d, -f1 | grep -qx "$BASEIMG" && return
+	say "build image $BASEIMG"
+	incus delete -f stackr-build 2>/dev/null || true
+	# a cached Debian image skips the image server, which can be slow
+	src=$(incus image list -f csv -c lfd | awk -F, '/Debian trixie/ && !/stackr-node-/ {print $2; exit}')
+	boot stackr-build "${src:-images:debian/13}" lan0 10.77.0.250 10.77.0.1
+	x stackr-build bash -euc "$BASE"
+	incus stop stackr-build
+	for old in $(incus image alias list -f csv | cut -d, -f1 | grep '^stackr-node-'); do incus image delete "$old"; done
+	incus publish -q stackr-build --alias "$BASEIMG"
+	incus delete stackr-build
+}
+
+launch() {
+	local n=$1 br=$2 ip=$3 gw=$4
+	exists "$n" && return
+	say "create $n"
+	base_image
+	boot "$n" "$BASEIMG" "$br" "$ip" "$gw"
 }
 
 # Pebble's issuing root, live; it changes on every Pebble restart.
@@ -72,7 +118,13 @@ NET
 # issued before a Pebble restart still chain to an older root.
 ROOTS=$PEBBLE/roots.pem
 pebble_root() {
-	curl -fsS --cacert $PEBBLE/api-root.pem "https://acme.$DOMAIN:15000/roots/0" -o "$1" || return
+	# Pebble may still be starting (first boot, restart): retry for 30s
+	local i
+	for i in $(seq 15); do
+		curl -fs --cacert $PEBBLE/api-root.pem "https://acme.$DOMAIN:15000/roots/0" -o "$1" && break
+		[[ $i -lt 15 ]] || { echo "pebble root: fetch failed for 30s" >&2; return 1; }
+		sleep 2
+	done
 	grep -qF "$(sed -n 2p "$1")" $ROOTS 2>/dev/null || cat "$1" >>$ROOTS
 }
 
@@ -119,17 +171,11 @@ wait_panel() {
 }
 
 docker_in() {
-	local n=$1
-	x "$n" sh -c 'command -v docker' >/dev/null 2>&1 && return
-	say "docker on $n"
-	x "$n" bash -euc '
-		export DEBIAN_FRONTEND=noninteractive
-		apt-get update -qq && apt-get install -y -qq ca-certificates curl iptables >/dev/null
-		install -m 0755 -d /etc/apt/keyrings
-		curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-		. /etc/os-release
-		echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" >/etc/apt/sources.list.d/docker.list
-		apt-get update -qq && apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin >/dev/null'
+	x "$1" sh -c 'command -v docker' >/dev/null 2>&1 && return
+	# a node from an interrupted older run: install what the image would have had
+	say "docker on $1"
+	x "$1" bash -euc "$BASE"
+	x "$1" systemctl start docker
 }
 
 # installer puts /usr/local/bin/stackr-install on a container: from DIR, or the release.
@@ -191,10 +237,13 @@ upgrade() {
 # panel and proxy start with them (the installer accepts an existing data dir).
 dev_env() {
 	incus file push -q $PEBBLE/api-root.pem ctrl/var/lib/stackr/proxy/pebble-api-root.pem --create-dirs
+	# the panel trusts the API CA too, for the connector registry
+	incus file push -q $PEBBLE/api-root.pem ctrl$CADIR/pebble-api-root.crt --create-dirs
 	x ctrl sh -c 'cat >/var/lib/stackr/dev.env' <<ENV
 ACME_CA=https://acme.$DOMAIN:14000/dir
 ACME_CA_ROOT=pebble-api-root.pem
 NAMECHEAP_API=http://203.0.113.1:8080/xml.response
+CLOUDFLARE_API=http://203.0.113.1:8081/client/v4
 GITHUB_URL=https://github.$DOMAIN:8443
 GITHUB_CA=/var/lib/stackr/proxy/pebble-api-root.pem
 EXTRA_CA_DIR=$CADIR
@@ -244,6 +293,8 @@ up() {
 	for f in stackr-install-linux-amd64 images.tar; do
 		[[ -z $LOCAL || -f $LOCAL/$f ]] || { echo "$LOCAL/$f missing" >&2; exit 1; }
 	done
+	# the Incus preseed (the stackr profile) may still be applying on a fresh VM
+	for _ in $(seq 30); do incus profile show stackr >/dev/null 2>&1 && break; sleep 2; done
 	for e in "${NODES[@]}"; do IFS=: read -r n br ip gw <<<"$e"; launch "$n" "$br" "$ip" "$gw"; done
 	trust
 	for e in "${NODES[@]}"; do docker_in "${e%%:*}"; done
@@ -269,6 +320,20 @@ pr() {
 		--data-urlencode "repo=$1" --data-urlencode "number=$2" --data-urlencode "action=$3" \
 		--data-urlencode "head=$4" --data-urlencode "base=${5:-main}" \
 		"https://github.$DOMAIN:8443/_dev/pr"
+}
+
+# ---- connector example ----
+
+# The two example images (1.0.0, and 1.1.0 which asks for one more permission) into the connector registry.
+connector_example() {
+	local tar=/root/connector-example.tar t
+	[[ -f $tar ]] || die "$tar missing; run on the laptop: playground/vm.sh connector-example"
+	command -v podman >/dev/null || die "no podman or registry; enable mocks.connectorRegistry, then vm.sh sync"
+	podman load -q -i $tar >/dev/null
+	for t in 1.0.0 1.1.0; do
+		podman push -q --tls-verify=false $CONNREG/example-connector:$t
+		echo "pushed $CONNREG/example-connector:$t"
+	done
 }
 
 # ---- disks ----
@@ -314,15 +379,18 @@ drop_disks() {
 # What the fakes remember. Credentials, the Pebble CA and the GitHub cert stay.
 wipe_fakes() {
 	local u units=()
-	for u in fake-namecheap fake-github podman-rustfs; do
+	for u in fake-namecheap fake-cloudflare fake-github podman-rustfs podman-connreg; do
 		systemctl cat "$u" >/dev/null 2>&1 && units+=("$u")
 	done
 	say "wipe the fakes"
 	((${#units[@]} == 0)) || systemctl stop "${units[@]}"
 	rm -f /var/lib/playground/namecheap/zones.json
 	[[ ! -f /var/lib/playground/namecheap/dnsmasq.conf ]] || : >/var/lib/playground/namecheap/dnsmasq.conf
+	rm -f /var/lib/playground/cloudflare/zones.json
+	[[ ! -f /var/lib/playground/cloudflare/dnsmasq.conf ]] || : >/var/lib/playground/cloudflare/dnsmasq.conf
 	[[ ! -f $DNSCONF ]] || : >$DNSCONF
 	rm -rf /var/lib/playground/github/state.json /var/lib/playground/github/repos
+	[[ ! -d /var/lib/playground/connreg/data ]] || find /var/lib/playground/connreg/data -mindepth 1 -delete
 	[[ ! -d /var/lib/playground/rustfs ]] || find /var/lib/playground/rustfs -mindepth 1 -delete
 	find /srv/shares -mindepth 2 -delete 2>/dev/null || true
 	((${#units[@]} == 0)) || systemctl start "${units[@]}"
@@ -330,6 +398,12 @@ wipe_fakes() {
 	if systemctl cat rustfs-bucket >/dev/null 2>&1; then systemctl restart rustfs-bucket; fi
 }
 
+# Back to the baked state, without bringing the nodes up again: no instances, loop disks or fake data.
+clean() {
+	incus list -c n -f csv | xargs -r -n1 incus delete -f
+	for e in "${NODES[@]}"; do drop_disks "${e%%:*}"; done
+	wipe_fakes
+}
 reset() {
 	local fakes=0 target="" rest=() a
 	for a in "$@"; do
@@ -377,7 +451,7 @@ check() {
 
 status() {
 	local u n root sha v keys k img
-	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-github podman-rustfs; do
+	for u in dnsmasq incus pebble playground-disks playground-trust fake-namecheap fake-cloudflare fake-github podman-rustfs podman-connreg; do
 		case $u in dnsmasq | incus | pebble | playground-*) ;; *) systemctl cat "$u" >/dev/null 2>&1 || continue ;; esac
 		check "unit $u" systemctl is-enabled "$u"
 	done
@@ -403,7 +477,7 @@ status() {
 	check "nodes" stk node ls
 	keys=$(x ctrl sh -c 'grep -v "^#" /var/lib/stackr/dev.env | cut -d= -f1' 2>/dev/null | tr '\n' ' ') || keys=""
 	v=""
-	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
+	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API CLOUDFLARE_API GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
 	if [[ -z $v ]]; then ok "dev.env" "$keys"; else fail "dev.env" "missing: $v"; fi
 	if [[ -n ${sha:-} ]]; then check "panel ca" x ctrl bash -c 'test -f "$0/pebble-root-$1.crt" && echo "$1"' "$CADIR" "$sha"; fi
 	for img in "$DISKS"/*.img; do
@@ -441,7 +515,9 @@ case ${1:-} in
 up) shift; up "$@" ;;
 upgrade) shift; upgrade "$@" ;;
 reset) shift; reset "$@" ;;
+clean) clean ;;
 trust) trust ;;
+connector-example) connector_example ;;
 disk) shift; disk "$@" ;;
 dns) shift; dns "$@" ;;
 hosts) hosts ;;

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
@@ -34,6 +35,7 @@ func get(t *testing.T, s *webtest.Site, path string) string {
 // Every level renders its canvas with the cards the service decided.
 func TestCanvasLevels(t *testing.T) {
 	s := webtest.New(t)
+	stagingOf(t, s) // two envs: the stack page is its own canvas
 	for path, want := range map[string]string{
 		"/":              `node-id="org:` + s.Org + `"`,
 		"/acme":          `node-id="stack:` + s.Tile.Stack + `"`,
@@ -57,6 +59,7 @@ func TestCanvasLevels(t *testing.T) {
 // The env page loads the DNS banner on arrival; the stack page has no such slot.
 func TestEnvPageLoadsDNSBanner(t *testing.T) {
 	s := webtest.New(t)
+	stagingOf(t, s)
 	if body := get(t, s, "/acme/shop/dev"); !strings.Contains(body, `hx-get="/acme/shop/dev/-/dns-banner"`) {
 		t.Error("the env page does not load the DNS banner")
 	}
@@ -126,60 +129,59 @@ func TestCanvasPositionsAndNotes(t *testing.T) {
 // a failed deploy of a tile that never ran turns the env card footer to "Deploy failed".
 func TestCanvasEventsSwapFooter(t *testing.T) {
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
-	s := webtest.New(t)
-	events := html.UnescapeString(
-		regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop"))[1],
-	)
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(60*time.Millisecond, func() { s.FailedJob(t, s.Tile.ID) })
-	time.AfterFunc(250*time.Millisecond, cancel)
-	body := s.DoCtx(ctx, t, "GET", events, nil).Body.String()
-	name := "event: footer:env:" + s.Tile.Env + "\n"
-	if strings.Count(body, name) != 2 || strings.Contains(body, "event: graph") {
-		t.Fatalf("want the env footer at connect and once more on change, no graph event:\n%s", body)
-	}
-	last := body[strings.LastIndex(body, name):]
-	if !strings.Contains(last, `sse-swap="footer:env:`+s.Tile.Env+`"`) || !strings.Contains(last, ">Deploy failed<") {
-		t.Errorf("second footer is not the error one:\n%s", last)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		stagingOf(t, s)
+		events := html.UnescapeString(
+			regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop"))[1],
+		)
+		body := s.Stream(t, events, func() { s.FailedJob(t, s.Tile.ID) })
+		name := "event: footer:env:" + s.Tile.Env + "\n"
+		if strings.Count(body, name) != 2 || strings.Contains(body, "event: graph") {
+			t.Fatalf("want the env footer at connect and once more on change, no graph event:\n%s", body)
+		}
+		last := body[strings.LastIndex(body, name):]
+		if !strings.Contains(last, `sse-swap="footer:env:`+s.Tile.Env+`"`) || !strings.Contains(last, ">Deploy failed<") {
+			t.Errorf("second footer is not the error one:\n%s", last)
+		}
+	})
 }
 
 // A card added under the page swaps the whole canvas.
 func TestCanvasEventsSwapGraph(t *testing.T) {
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
-	s := webtest.New(t)
-	events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme"))[1])
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(60*time.Millisecond, func() { _, _ = s.Orch.CreateStack(context.Background(), s.Org, "blog", "") })
-	time.AfterFunc(2*time.Second, cancel) // a poll renders the releases window too, slow under -race
-	body := s.DoCtx(ctx, t, "GET", events, nil).Body.String()
-	if !strings.Contains(body, "event: graph\ndata: <graph-canvas") ||
-		!strings.Contains(body, `href="/acme/blog"`) ||
-		!strings.Contains(body, ">blog</div>") {
-		t.Fatalf("no graph event with the new stack:\n%s", body)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme"))[1])
+		body := s.Stream(t, events, func() { _, _ = s.Orch.CreateStack(context.Background(), s.Org, "blog", "") })
+		if !strings.Contains(body, "event: graph\ndata: <graph-canvas") ||
+			!strings.Contains(body, `href="/acme/blog"`) ||
+			!strings.Contains(body, ">blog</div>") {
+			t.Fatalf("no graph event with the new stack:\n%s", body)
+		}
+	})
 }
 
 // The env canvas draws a lanes layer and its one stream carries the
 // footers and the rendered lanes ("traffic", HTML, not JSON).
 func TestEnvEventsCarryLanes(t *testing.T) {
 	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
-	s := webtest.New(t)
-	page := get(t, s, "/acme/shop/dev")
-	if !strings.Contains(page, `id="graph-lanes"`) ||
-		!strings.Contains(page, `sse-connect="/acme/shop/dev/-/events?n=`) {
-		t.Fatalf("env page has no lanes layer or stream under /-/:\n%s", page)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(time.Second, cancel) // room for the first footer poll under a loaded -race run
-	body := s.DoCtx(ctx, t, "GET", "/acme/shop/dev/-/events", nil).Body.String()
-	if !strings.Contains(body, "event: traffic\ndata: <svg data-lanes id=\"graph-lanes\"") ||
-		!strings.Contains(body, "event: footer:"+s.Tile.ID) {
-		t.Fatalf("env events:\n%s", body)
-	}
-	if strings.Contains(get(t, s, "/acme/shop/dev?traffic=0"), `id="graph-lanes"`) {
-		t.Error("traffic=0 still draws lanes")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		page := get(t, s, "/acme/shop/dev")
+		if !strings.Contains(page, `id="graph-lanes"`) ||
+			!strings.Contains(page, `sse-connect="/acme/shop/dev/-/events?n=`) {
+			t.Fatalf("env page has no lanes layer or stream under /-/:\n%s", page)
+		}
+		body := s.Stream(t, "/acme/shop/dev/-/events", nil)
+		if !strings.Contains(body, "event: traffic\ndata: <svg data-lanes id=\"graph-lanes\"") ||
+			!strings.Contains(body, "event: footer:"+s.Tile.ID) {
+			t.Fatalf("env events:\n%s", body)
+		}
+		if strings.Contains(get(t, s, "/acme/shop/dev?traffic=0"), `id="graph-lanes"`) {
+			t.Error("traffic=0 still draws lanes")
+		}
+	})
 }
 
 // Env nodes wear session C's cards: the body opens the tile drawer under
@@ -242,26 +244,117 @@ func TestCanvasEventsFollowRenameAndDelete(t *testing.T) {
 	bg := context.Background()
 	for _, tc := range []struct {
 		page, want string
-		add        func(*webtest.Site) string // makes the empty subject to delete, returns its id
+		add        func(*testing.T, *webtest.Site) string // makes the empty subject to delete, returns its id
 		act        func(*webtest.Site, string)
 	}{
 		{"/acme/shop/dev", `hx-get="/acme/shop/staging"`, nil, func(s *webtest.Site, _ string) { _, _, _ = s.Orch.RenameEnv(bg, s.Tile.Env, "staging") }},
 		{"/acme/shop", `hx-get="/acme/store"`, nil, func(s *webtest.Site, _ string) { _, _, _ = s.Orch.RenameStack(bg, s.Tile.Stack, "store") }},
-		{"/acme/shop/staging", "This environment was deleted.", func(s *webtest.Site) string { return stagingOf(t, s).ID }, func(s *webtest.Site, id string) { _ = s.Orch.DeleteEnv(bg, id) }},
-		{"/acme/blog", "This stack was deleted.", func(s *webtest.Site) string { st, _ := s.Orch.CreateStack(bg, s.Org, "blog", ""); return st.ID }, func(s *webtest.Site, id string) { _ = s.Orch.DeleteStack(bg, id) }},
+		{"/acme/shop/staging", "This environment was deleted.", func(t *testing.T, s *webtest.Site) string { return stagingOf(t, s).ID }, func(s *webtest.Site, id string) { _ = s.Orch.DeleteEnv(bg, id) }},
+		{"/acme/blog", "This stack was deleted.", func(_ *testing.T, s *webtest.Site) string {
+			st, _ := s.Orch.CreateStack(bg, s.Org, "blog", "")
+			return st.ID
+		}, func(s *webtest.Site, id string) { _ = s.Orch.DeleteStack(bg, id) }},
 	} {
-		s := webtest.New(t)
-		id := ""
-		if tc.add != nil {
-			id = tc.add(s)
+		t.Run(tc.page, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := webtest.New(t)
+				if tc.page == "/acme/shop" {
+					stagingOf(t, s) // one env would open the stack's page as that env's
+				}
+				id := ""
+				if tc.add != nil {
+					id = tc.add(t, s)
+				}
+				events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, tc.page))[1])
+				body := s.Stream(t, events, func() { tc.act(s, id) })
+				if !strings.Contains(body, "event: graph\n") || !strings.Contains(body, tc.want) {
+					t.Errorf("%s: want %q in\n%s", tc.page, tc.want, body)
+				}
+			})
+		})
+	}
+}
+
+// A folded stack page (one env) leaves the env canvas for the stack's own
+// page when a second env appears or the sole env is deleted.
+func TestFoldedStreamMovesToStack(t *testing.T) {
+	stream.PollEvery, canvas.Every = 10*time.Millisecond, 0
+	bg := context.Background()
+	for name, act := range map[string]func(*testing.T, *webtest.Site){
+		"second env":    func(t *testing.T, s *webtest.Site) { stagingOf(t, s) },
+		"env renamed":   func(t *testing.T, s *webtest.Site) { _, _, _ = s.Orch.RenameEnv(bg, s.Tile.Env, "staging") },
+		"stack renamed": func(t *testing.T, s *webtest.Site) { _, _, _ = s.Orch.RenameStack(bg, s.Tile.Stack, "store") },
+		"stack deleted": func(t *testing.T, s *webtest.Site) {
+			_, _ = s.Orch.DeleteTile(bg, s.Tile.ID)
+			synctest.Wait() // the tile job ends with no fake time passing, so no poll sees a half deleted stack
+			if err := s.Orch.DeleteEnv(bg, s.Tile.Env); err != nil {
+				t.Fatalf("delete env: %v", err)
+			}
+			if err := s.Orch.DeleteStack(bg, s.Tile.Stack); err != nil {
+				t.Fatalf("delete stack: %v", err)
+			}
+		},
+		"deleted": func(t *testing.T, s *webtest.Site) { // the env's tile goes first, a job
+			bg := context.Background()
+			_, _ = s.Orch.DeleteTile(bg, s.Tile.ID)
+			for range 50 {
+				if s.Orch.DeleteEnv(bg, s.Tile.Env) == nil {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := webtest.New(t)
+				events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop"))[1])
+				if !strings.Contains(events, "fold=1") {
+					t.Fatalf("%s: events url %q is not marked folded", name, events)
+				}
+				body := s.Stream(t, events, func() { act(t, s) })
+				want, gone := `hx-get="/acme/shop"`, false
+				switch name {
+				case "stack renamed":
+					want = `hx-get="/acme/store"`
+				case "stack deleted":
+					want, gone = "This stack was deleted.", true
+				}
+				if !strings.Contains(body, want) || strings.Contains(body, "was deleted") != gone {
+					t.Errorf("%s: want %s in\n%s", name, want, body)
+				}
+				if gone && strings.Contains(body, `hx-get="/acme/shop"`) {
+					t.Errorf("%s: moved to the deleted stack in\n%s", name, body)
+				}
+				if strings.Contains(body, "/staging") || strings.Contains(body, "/acme/store/dev") {
+					t.Errorf("%s: moved to an env address in\n%s", name, body)
+				}
+			})
+		})
+	}
+}
+
+// A stack with one env and no config repo opens straight into that env, at
+// the stack's own address; the top bar keeps the stack's settings and its
+// add-env dialog. A second env, or a drawer link, gives the stack canvas.
+func TestStackOpensIntoSoleEnv(t *testing.T) {
+	s := webtest.New(t)
+	body := get(t, s, "/acme/shop")
+	for _, w := range []string{
+		`node-id="` + s.Tile.ID + `"`,
+		`href="/acme/shop?drawer=stack:` + s.Tile.Stack + `&amp;tab=settings"`,
+		`hx-get="/acme/shop/-/new-env"`,
+		`hx-get="/acme/shop/dev/-/new-tile"`,
+	} {
+		if !strings.Contains(body, w) {
+			t.Errorf("no %s in\n%s", w, body)
 		}
-		events := html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, tc.page))[1])
-		ctx, cancel := context.WithCancel(bg)
-		time.AfterFunc(60*time.Millisecond, func() { tc.act(s, id) })
-		time.AfterFunc(400*time.Millisecond, cancel)
-		body := s.DoCtx(ctx, t, "GET", events, nil).Body.String()
-		if !strings.Contains(body, "event: graph\n") || !strings.Contains(body, tc.want) {
-			t.Errorf("%s: want %q in\n%s", tc.page, tc.want, body)
-		}
+	}
+	if strings.Contains(body, `node-id="env:`) {
+		t.Error("the folded page also draws the env card")
+	}
+	stagingOf(t, s)
+	if body := get(t, s, "/acme/shop"); !strings.Contains(body, `node-id="env:`+s.Tile.Env+`"`) {
+		t.Error("two envs: the stack canvas")
 	}
 }

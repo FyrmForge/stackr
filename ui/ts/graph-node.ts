@@ -5,13 +5,13 @@
 // boxes don't count); then it writes its hidden x/y inputs and fires a
 // bubbling "node-moved". A "selected" card drags every selected card, each
 // fires its own; a container ([members]) drags its cards. Static sub-tiles
-// ride inside. Enter or Space on a card's [role=button] body clicks it.
-const [GRID, GAP, RINGS] = [22, 12, 12];
+// ride inside. Touch: a finger on a card pans the canvas until held 450 ms in place, then it drags. Enter or Space on a card's [role=button] body clicks it.
+const [GRID, GAP, RINGS, HOLD] = [22, 12, 12, 450];
 type Start = [GraphNode, number, number];
 
 class GraphNode extends HTMLElement {
   static observedAttributes = ["x", "y", "w", "h"];
-  private drag: { id: number; sx: number; sy: number; slop: number; scale: number; moved: boolean; start: Start[] } | null = null;
+  private drag: { id: number; sx: number; sy: number; slop: number; scale: number; moved: boolean; touch: boolean; held: boolean; timer: number; start: Start[] } | null = null;
   private swallow = false;
   attributeChangedCallback(): void {
     if (this.hasAttribute("x")) this.style.setProperty("--x", `${this.num("x")}px`);
@@ -25,6 +25,7 @@ class GraphNode extends HTMLElement {
     this.addEventListener("click", this.onClick, true);
     this.addEventListener("dragstart", this.onNativeDrag);
     this.addEventListener("keydown", this.onKey);
+    this.addEventListener("contextmenu", this.onMenu);
   }
   disconnectedCallback(): void {
     this.end();
@@ -32,6 +33,7 @@ class GraphNode extends HTMLElement {
     this.removeEventListener("click", this.onClick, true);
     this.removeEventListener("dragstart", this.onNativeDrag);
     this.removeEventListener("keydown", this.onKey);
+    this.removeEventListener("contextmenu", this.onMenu);
   }
   private num = (name: string): number => Number(this.getAttribute(name)) || 0;
   private members = (): GraphNode[] => (this.getAttribute("members") ?? "").split(" ").filter(Boolean)
@@ -62,17 +64,31 @@ class GraphNode extends HTMLElement {
       ? [...canvas.querySelectorAll<GraphNode>(":scope > [data-world] > graph-node[selected]:not([static])")]
       : [this];
     const group = [...new Set(picked.flatMap((n) => [n, ...n.members()]))];
+    const touch = e.pointerType === "touch";
+    if (touch && (e.target as Element).closest("button, input, label, select, textarea, [popover]")) return;
     this.drag = {
-      id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false,
+      id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, touch, held: !touch,
+      timer: touch ? window.setTimeout(this.onHold, HOLD) : 0,
       slop: e.pointerType === "touch" ? 10 : 3,
       scale: this.getBoundingClientRect().width / (this.offsetWidth || 1) || 1,
       start: group.map((n): Start => [n, n.num("x"), n.num("y")]),
     };
     this.wire(true);
   };
+  // A long press on a card must not open the browser menu or select text.
+  private onMenu = (e: Event): void => {
+    if ((e as PointerEvent).pointerType === "touch" && !(e.target as Element).closest("input, textarea, select, [contenteditable]")) e.preventDefault();
+  };
+  // Held still: the card is picked up and the canvas lets go of this finger.
+  private onHold = (): void => {
+    if (!this.drag) return;
+    this.drag.held = true;
+    navigator.vibrate?.(10);
+    this.dispatchEvent(new CustomEvent("node-held", { bubbles: true }));
+  };
   private wire(on: boolean): void {
     const pairs: [string, (e: PointerEvent) => void][] = [
-      ["pointermove", this.onMove], ["pointerup", this.onUp], ["pointercancel", this.onCancel], ["pointerdown", this.onSecond],
+      ["pointermove", this.onMove], ["pointerup", this.onUp], ["pointercancel", this.onCancel], ["pointerdown", this.onSecond], ["graph-pinch", this.onCancel],
     ];
     for (const [name, fn] of pairs) (on ? window.addEventListener : window.removeEventListener).call(window, name, fn as EventListener);
   }
@@ -81,6 +97,7 @@ class GraphNode extends HTMLElement {
     if (!d || e.pointerId !== d.id) return;
     const [dx, dy] = [e.clientX - d.sx, e.clientY - d.sy];
     if (!d.moved && Math.hypot(dx, dy) < d.slop) return;
+    if (!d.held) return this.end(); // moved before the hold: the canvas pans
     d.moved = true;
     this.setAttribute("dragging", "");
     for (const [n, x, y] of d.start) n.moveTo(x + dx / d.scale, y + dy / d.scale);
@@ -89,6 +106,7 @@ class GraphNode extends HTMLElement {
     const d = this.drag;
     if (!d || e.pointerId !== d.id) return;
     this.end();
+    if (d.touch && d.held) this.swallow = true; // a hold, even without a drag, is not a tap
     if (!d.moved) return;
     this.swallow = true;
     if (d.start.length === 1 && this.canvas()?.hasAttribute("nooverlap")) this.nudge();
@@ -102,11 +120,12 @@ class GraphNode extends HTMLElement {
   // A second finger means a pinch: put the cards back, the canvas zooms.
   private onSecond = (e: PointerEvent): void => void (this.drag && e.pointerId !== this.drag.id && this.onCancel());
   private onCancel = (): void => {
-    const start = this.drag?.start ?? [];
+    const start = this.drag?.moved ? this.drag.start : [];
     this.end();
     for (const [n, x, y] of start) n.moveTo(x, y);
   };
   private end(): void {
+    clearTimeout(this.drag?.timer);
     this.drag = null;
     this.removeAttribute("dragging");
     this.wire(false);

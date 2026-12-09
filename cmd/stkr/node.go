@@ -767,7 +767,7 @@ func (a *app) cluster() *cobra.Command {
 func (a *app) adminAudit() *cobra.Command {
 	var since, until, action, actor, target, outcome string
 	var limit int
-	c := leaf("audit", "admin.security-log,admin.users,node.list", "The security audit log (server admin)", exact(0),
+	c := leaf("audit", "admin.security-log,admin.users,admin.xconn-list,node.list", "The security audit log (server admin)", exact(0),
 		func(*cobra.Command, []string) error {
 			q := url.Values{}
 			for k, d := range map[string]string{"since": since, "until": until} {
@@ -801,12 +801,20 @@ func (a *app) adminAudit() *cobra.Command {
 					users[cell(um["id"])] = cell(um["email"])
 				}
 			}
+			if is, err := a.call(GET, "/admin/connector-installs", nil); err == nil {
+				for _, in := range asList(is) {
+					im := asMap(in)
+					users["connector:"+cell(im["id"])] = "connector " + cell(im["label"])
+				}
+			}
 			nodes, _ := a.nodeNames()
 			rows := []any{}
 			for _, e := range asList(v) {
 				m := asMap(e)
 				who := "system"
-				if id := cell(m["actor_id"]); id != "(none)" {
+				if id := cell(m["actor_id"]); id == "connector:" {
+					who = "an unknown connector" // a token that matched no install
+				} else if id != "(none)" {
 					who = id
 					if em := users[id]; em != "" {
 						who = em
@@ -833,7 +841,7 @@ func (a *app) adminAudit() *cobra.Command {
 			}
 			for _, r := range rows {
 				m := asMap(r)
-				m["time"] = a.stamp(cell(m["at"]), "Jan 02 15:04:05")
+				m["time"] = a.stamp(cell(m["at"]), "02-01 15:04:05")
 			}
 			return a.show(rows, "time", "actor", "action", "target", "outcome")
 		})
@@ -864,7 +872,7 @@ func auditOutcome(action string) string {
 	switch action {
 	case "login.bad":
 		return "failed"
-	case "login.limited":
+	case "login.limited", "connector.refused":
 		return "refused"
 	}
 	return "ok"

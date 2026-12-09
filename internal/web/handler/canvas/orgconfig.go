@@ -9,7 +9,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -23,7 +23,7 @@ import (
 // configTab is the org's config file: the binding for everyone to read,
 // the plans for owners (org.owner.read, as the API), the answers for
 // orgplan.approve holders.
-func (h *handler) configTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) configTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, og := c.Request().Context(), cd.s.Org
 	// the picker: the org's own connectors and the server ones shared with it
 	cs, err := h.orch.ConfigConnectors(ctx, og.ID)
@@ -146,11 +146,11 @@ func planRow(p service.OrgPlan) comp.PlanRow {
 func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 	o := "/:org/-/drawer"
 	bind, approve := a.Require("org.config.bind"), a.Require("orgplan.approve")
-	unbind := func(c echo.Context, og *service.Org) (string, error) {
+	unbind := func(c *echo.Context, og *service.Org) (string, error) {
 		_, err := h.orch.SetOrgConfigRepo(c.Request().Context(), og.ID, "", "", "", "", false)
 		return "Unbound: the organization is managed from the UI.", err
 	}
-	site.POST(o+"/config", h.orgAction("config", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/config", h.orgAction("config", func(c *echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
 		if f("connector") == "" { // v0's "(unbind)"
 			return unbind(c, og)
@@ -170,18 +170,18 @@ func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 	// the guided bind: the dialog's body loads when it opens, its lookups are the wizard's
 	site.GET(o+"/config/picker", h.orgPicker, bind)
 	setup.PickerRoutes(site, h.orch, o+"/config/connector/:connector", bind)
-	site.POST(o+"/config/bind", h.orgAction("config", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/config/bind", h.orgAction("config", func(c *echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
 		_, err := h.orch.SetOrgConfigRepo(c.Request().Context(), og.ID, f("connector_id"), strings.TrimSpace(f("repo")), f("branch"), f("path"), false)
 		return "Config file saved and planned.", err
 	}), bind)
-	site.POST(o+"/plan", h.orgAction("config", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/plan", h.orgAction("config", func(c *echo.Context, og *service.Org) (string, error) {
 		p, err := h.orch.PlanOrgConfig(c.Request().Context(), og.ID)
 		return "Planned: " + p.Summary + ".", err
 	}), bind)
 	// a secret the pending plan is missing: saved on its env key's scope, then re-planned
-	site.POST(o+"/gaps/secret", h.orgAction("config", func(c echo.Context, og *service.Org) (string, error) {
-		form, err := c.FormParams()
+	site.POST(o+"/gaps/secret", h.orgAction("config", func(c *echo.Context, og *service.Org) (string, error) {
+		form, err := c.FormValues()
 		if err != nil {
 			return "", errs.Invalidf("value", "bad form")
 		}
@@ -197,7 +197,7 @@ func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 		p, err := h.orch.FillOrgGap(c.Request().Context(), og.ID, c.QueryParam("env"), es)
 		return "Saved and planned: " + p.Summary + ".", err
 	}), bind)
-	site.POST(o+"/plans/:plan/approve", h.orgAction("config", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/plans/:plan/approve", h.orgAction("config", func(c *echo.Context, og *service.Org) (string, error) {
 		j, err := h.orch.ApproveOrgPlan(c.Request().Context(), c.Param("plan"), render.ApproveOpts(c))
 		if err != nil {
 			return "", err
@@ -205,15 +205,15 @@ func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 		c.Set(jobKey, queued{job: j, page: "/" + og.Slug})
 		return "Approved: the apply is queued.", nil
 	}), approve)
-	site.POST(o+"/plans/:plan/reject", h.orgAction("config", func(c echo.Context, _ *service.Org) (string, error) {
+	site.POST(o+"/plans/:plan/reject", h.orgAction("config", func(c *echo.Context, _ *service.Org) (string, error) {
 		_, err := h.orch.RejectOrgPlan(c.Request().Context(), c.Param("plan"))
 		return "Plan rejected.", err
 	}), approve)
 	// the apply's status stream, as an env page has its jobs'
-	site.GET("/:org/-/jobs/:job/events", func(c echo.Context) error {
+	site.GET("/:org/-/jobs/:job/events", func(c *echo.Context) error {
 		return render.JobStream(c, h.orch, "/"+middleware.ScopeOf(c).Org.Slug)
 	}, a.Require("deployment.read"))
-	orgLog := func(c echo.Context) error {
+	orgLog := func(c *echo.Context) error {
 		return render.JobLogPage(c, h.orch, "/"+middleware.ScopeOf(c).Org.Slug)
 	}
 	site.GET("/:org/-/jobs/:job", orgLog, a.Require("deployment.read"))
@@ -222,7 +222,7 @@ func (h *handler) mountOrgConfig(site *echo.Group, a *middleware.Access) {
 
 // orgPicker is the bind dialog's body: the org's connectors and every repo
 // they can read, as the setup wizard lists them.
-func (h *handler) orgPicker(c echo.Context) error {
+func (h *handler) orgPicker(c *echo.Context) error {
 	og, ctx := middleware.ScopeOf(c).Org, c.Request().Context()
 	cs, err := h.orch.ConfigConnectors(ctx, og.ID)
 	if err != nil {

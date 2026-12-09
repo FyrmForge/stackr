@@ -63,6 +63,7 @@ func Export(live Live) ([]byte, error) {
 			Host:                d.Host,
 			ACMEEmail:           d.ACMEEmail,
 			IncludeEnvOnDefault: d.IncludeEnvOnDefault,
+			TileIngress:         live.Ingress[d.Host].Have,
 		})
 	}
 	for _, sh := range live.Shares {

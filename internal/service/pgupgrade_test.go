@@ -89,7 +89,9 @@ func newPGUpRigOn(t *testing.T, b *branchRig) *pgupRig {
 	}
 	// whatever is deployed comes up healthy, with an address on the env's network
 	r.fake.RunID = "c-up"
-	r.fake.Details = map[string]docker.Detail{"c-up": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}}
+	up := docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
+	r.fake.Details["c-up"] = up // keeps the pause the rig deployed
+	r.fake.RunDetail = &up
 	r.mark = len(r.fake.Calls())
 	return r
 }

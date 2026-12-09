@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -22,7 +22,7 @@ import (
 // draws the drawer again for its badge. With tab=slices (Overview) the
 // overview's regions ride along: postgres reads them all (shared among
 // viewers), another engine only its endpoint, slices and last job.
-func (h *handler) InstanceLive(c echo.Context) error {
+func (h *handler) InstanceLive(c *echo.Context) error {
 	s, by := scope(c), middleware.Principal(c)
 	canAdd := can(c, s, "placement.write")
 	envURL := render.EnvURL(c)
@@ -134,7 +134,7 @@ func (h *handler) InstanceLive(c echo.Context) error {
 
 // headOf is what a stream needs without the postgres overview: the status
 // word and last job, and with overview the endpoint and slices.
-func (h *handler) headOf(ctx context.Context, c echo.Context, overview bool) instance.OverviewView {
+func (h *handler) headOf(ctx context.Context, c *echo.Context, overview bool) instance.OverviewView {
 	s := scope(c)
 	o := instance.OverviewView{Unread: map[string]string{}}
 	if st, err := h.orch.TileStatus(ctx, s.Tile.ID); err != nil {
@@ -161,7 +161,7 @@ func (h *handler) headOf(ctx context.Context, c echo.Context, overview bool) ins
 // sent once at connect and again only when its markup changes. A failed
 // read keeps the last good markup until it has failed unreadAfter times
 // running.
-func (h *handler) SliceLive(c echo.Context) error {
+func (h *handler) SliceLive(c *echo.Context) error {
 	id := scope(c).Tile.ID
 	var sent stream.HTML
 	var last time.Time

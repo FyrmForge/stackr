@@ -414,7 +414,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Image:   RsyncImage,
 		Cmd:     []string{"sh", "-c", daemonScript},
 		Env:     []string{"RSYNC_ALLOW=" + srcAddr},
-		Labels:  map[string]string{docker.LabelManaged: "true"},
+		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
 		Volumes: []string{v.Name + ":/data"},
 		Ports:   map[string]string{fmt.Sprint(port): "873"},
 	})
@@ -431,7 +431,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Name:    client,
 		Image:   RsyncImage,
 		Cmd:     []string{"sh", "-c", fmt.Sprintf(clientScript, flags, dstAddr, port)},
-		Labels:  map[string]string{docker.LabelManaged: "true"},
+		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
 		Volumes: []string{v.Name + ":/data:ro"},
 	})
 	if err != nil {

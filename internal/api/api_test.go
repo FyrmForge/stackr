@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
@@ -243,6 +244,21 @@ func TestTilePatch(t *testing.T) {
 			t.Errorf("after %s: %s", in, body)
 		}
 	}
+	// port sources go in as the stored lines and come out as written; one
+	// that does not parse is a 400
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"203.0.113.0/24\n198.51.100.7"}`); code != 200 || !strings.Contains(body, `"published_allow":"203.0.113.0/24\n198.51.100.7"`) {
+		t.Errorf("published_allow patch = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"office"}`); code != 400 || !strings.Contains(body, "published_allow") {
+		t.Errorf("bad published_allow = %d %s", code, body)
+	}
+	// clearing a list to nothing is refused; anyone is the way to open it
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":""}`); code != 400 || !strings.Contains(body, "published_allow") || !strings.Contains(body, "anyone") {
+		t.Errorf("empty published_allow = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.owner, "PATCH", path, `{"published_allow":"anyone"}`); code != 200 || !strings.Contains(body, `"published_allow":"anyone"`) {
+		t.Errorf("anyone published_allow = %d %s", code, body)
+	}
 	var e middleware.APIError
 	code, body := w.do(t, w.owner, "PATCH", path, `{"kind":"git"}`)
 	if err := json.Unmarshal([]byte(body), &e); err != nil || code != 400 || e.Status != 400 || e.Error == "" {
@@ -280,20 +296,30 @@ func TestDeployIsAccepted(t *testing.T) {
 // empty list, never null) and runs until the client leaves.
 func TestEnvEvents(t *testing.T) {
 	stream.PollEvery = 10 * time.Millisecond
-	w := newWorld(t)
-	if code, body := w.do(t, w.owner, "GET", "/orgs/acme/stacks/shop/envs/dev/traffic", ""); code != 200 ||
-		body != "[]\n" {
-		t.Fatalf("traffic = %d %q", code, body)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	req := httptest.NewRequest("GET", "/api/v1/orgs/acme/stacks/shop/envs/dev/events", nil).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+w.owner)
-	rec := httptest.NewRecorder()
-	w.h.ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "event: traffic\ndata: []\n\n") {
-		t.Errorf("events = %d %q", rec.Code, rec.Body.String())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		if code, body := w.do(t, w.owner, "GET", "/orgs/acme/stacks/shop/envs/dev/traffic", ""); code != 200 ||
+			body != "[]\n" {
+			t.Fatalf("traffic = %d %q", code, body)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req := httptest.NewRequest("GET", "/api/v1/orgs/acme/stacks/shop/envs/dev/events", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+w.owner)
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.h.ServeHTTP(rec, req)
+		}()
+		synctest.Wait() // the stream has sent its first events and sleeps
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		<-done
+		if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "event: traffic\ndata: []\n\n") {
+			t.Errorf("events = %d %q", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // A job's events read end to end: updates as its log grows, then one end

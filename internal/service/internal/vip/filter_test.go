@@ -2,6 +2,7 @@ package vip
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ func TestRenderFilter(t *testing.T) {
 :STACKR-XN - [0:0]
 :STACKR-FWD-OWN - [0:0]
 :STACKR-IN-OWN - [0:0]
+:STACKR-PUB - [0:0]
 -A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN
 -A STACKR-FWD -s 10.213.1.0/24 -j STACKR-FWD-OWN
 -A STACKR-FWD -s 10.213.2.0/24 -j STACKR-FWD-OWN
@@ -44,16 +46,16 @@ func TestRenderFilter(t *testing.T) {
 -A STACKR-FWD-OWN -j STACKR-XN
 -A STACKR-FWD-OWN -d 10.208.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 10.207.255.0/24 -j DROP
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
--A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
--A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
+-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
+-A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -d 10.0.0.0/8 -j DROP
 -A STACKR-FWD-OWN -d 172.16.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 192.168.0.0/16 -j DROP
@@ -88,6 +90,7 @@ func TestFilterTable(t *testing.T) {
 	var scripts, argvs []string
 	top := "" // what `iptables -S <hook> 1` prints
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	deleted := map[string]bool{} // -D succeeds once per jump, then fails like iptables
 	tb.Exec = func(_ context.Context, argv ...string) error {
@@ -165,6 +168,7 @@ func TestFilterTable(t *testing.T) {
 
 func TestFilterRefusesBadAddress(t *testing.T) {
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { t.Fatal("bad input reached the script"); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
@@ -216,6 +220,7 @@ func TestFilterHostProxy(t *testing.T) {
 func TestFilterJumpFallsBackToForward(t *testing.T) {
 	var argvs []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(context.Context, string) error { return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		argvs = append(argvs, strings.Join(argv, " "))
@@ -238,6 +243,7 @@ func TestFilterJumpFallsBackToForward(t *testing.T) {
 func TestAllowEarlyLan(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(_ context.Context, argv ...string) error {
 		if has(argv, "-D") {
@@ -279,6 +285,7 @@ func TestAllowEarlyLan(t *testing.T) {
 func TestMergeDrops(t *testing.T) {
 	var scripts []string
 	tb := New()
+	tb.built = true // these tests drive Set directly
 	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
@@ -300,3 +307,207 @@ func TestMergeDrops(t *testing.T) {
 // has reports whether argv carries the word w; a -t table flag shifts the
 // positions, so stubs look for the verb instead of indexing.
 func has(argv []string, w string) bool { return slices.Contains(argv, w) }
+
+func TestFilterPortRules(t *testing.T) {
+	filter := func(rules ...PortRule) string {
+		b := testBase
+		b.Ports = rules
+		got := Render(nil, nil, b)
+		_, rest, _ := strings.Cut(got, "*filter")
+		return "*filter" + rest
+	}
+	pub := func(s string) []string {
+		var out []string
+		for _, l := range strings.Split(s, "\n") {
+			if strings.HasPrefix(l, "-A STACKR-PUB ") || l == ":STACKR-PUB - [0:0]" || strings.Contains(l, "-j STACKR-PUB") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	ps := func(s ...string) []netip.Prefix {
+		var out []netip.Prefix
+		for _, x := range s {
+			out = append(out, netip.MustParsePrefix(x))
+		}
+		return out
+	}
+
+	// no rule: no jump, every port stays open; the chain is still declared, so
+	// a restore flushes the rules of a port that was just closed to nobody
+	if got := pub(filter()); !slices.Equal(got, []string{":STACKR-PUB - [0:0]"}) {
+		t.Errorf("no rules rendered %q", got)
+	}
+
+	// two sources, a udp port, a closed rule; ports in order, the jump
+	// directly after the established return
+	got := filter(
+		PortRule{Proto: "udp", Port: 5353, Sources: ps("198.51.100.7/32")},
+		PortRule{Proto: "tcp", Port: 5432, Sources: ps("203.0.113.0/24", "198.51.100.7/32")},
+		PortRule{Proto: "tcp", Port: 9000, Closed: true, Sources: ps("10.0.0.1/32")},
+	)
+	want := []string{
+		":STACKR-PUB - [0:0]",
+		"-A STACKR-FWD -m conntrack --ctstate DNAT ! --ctorigdst 10.208.0.0/12 -j STACKR-PUB",
+		"-A STACKR-PUB -p udp -m conntrack --ctorigdstport 5353 -s 198.51.100.7/32 -j RETURN",
+		"-A STACKR-PUB -p udp -m conntrack --ctorigdstport 5353 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 203.0.113.0/24 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -s 198.51.100.7/32 -j RETURN",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 5432 -j DROP",
+		"-A STACKR-PUB -p tcp -m conntrack --ctorigdstport 9000 -j DROP",
+	}
+	if !slices.Equal(pub(got), want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(pub(got), "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(got, "-A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN\n-A STACKR-FWD -m conntrack --ctstate DNAT") {
+		t.Errorf("the jump is not directly after the established return:\n%s", got)
+	}
+
+	// refused: a bad protocol, an IPv6 source
+	for _, r := range []PortRule{
+		{Proto: "icmp", Port: 1},
+		{Proto: "tcp", Port: 0},
+		{Proto: "tcp", Port: 5432, Sources: ps("2001:db8::/32")},
+	} {
+		b := testBase
+		b.Ports = []PortRule{r}
+		if err := b.check(); err == nil {
+			t.Errorf("rule %+v passed the check", r)
+		}
+	}
+}
+
+// A hook failure after Restore succeeded keeps the new early entry: memory
+// matches the rules in place, so the next Rebuild does not render the old one.
+// A failed Restore still rolls it back.
+func TestAllowKeepsEntryWhenOnlyAHookFails(t *testing.T) {
+	tb := New()
+	tb.built = true
+	tb.Restore = func(context.Context, string) error { return nil }
+	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
+	tb.Exec = func(_ context.Context, argv ...string) error {
+		if has(argv, "-D") || has(argv, "-C") {
+			return context.Canceled
+		}
+		if has(argv, "-I") {
+			return errors.New("xtables busy")
+		}
+		return nil
+	}
+	ctx := context.Background()
+	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}); err == nil {
+		t.Fatal("the hook failure was not reported")
+	}
+	if len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("the entry was rolled back though the rules are in place: %v", tb.EarlyKeys())
+	}
+	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
+	if err := tb.Allow(ctx, "10.213.1.10", []string{"lan:192.168.1.10"}); err == nil || len(tb.EarlyKeys()) != 1 {
+		t.Fatalf("a failed Restore kept its entry: %v %v", err, tb.EarlyKeys())
+	}
+}
+
+// Two installs and one tile network on a node: each connector network may
+// reach its own gateway on the API port, ahead of the cluster drops and the
+// final drop to the host; every other source is dropped on that port first.
+func TestRenderConnectorAPI(t *testing.T) {
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.1.0/24"), netip.MustParsePrefix("10.213.8.0/29"), netip.MustParsePrefix("10.213.9.0/29")}
+	// given out of order: the rules come out sorted
+	b.Connectors = []ConnNet{
+		{Subnet: netip.MustParsePrefix("10.213.9.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")},
+		{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.8.1")},
+	}
+	b.ConnectorPort = 7411
+	got := Render(nil, nil, b)
+	want := `-A STACKR-IN -i lo -j RETURN
+-A STACKR-IN -d 10.213.8.1/32 -p tcp --dport 7411 ! -s 10.213.8.0/29 -j DROP
+-A STACKR-IN -d 10.213.8.1/32 -p tcp --dport 7411 ! -i br-+ -j DROP
+-A STACKR-IN -d 10.213.9.1/32 -p tcp --dport 7411 ! -s 10.213.9.0/29 -j DROP
+-A STACKR-IN -d 10.213.9.1/32 -p tcp --dport 7411 ! -i br-+ -j DROP
+-A STACKR-IN -s 10.213.1.0/24 -j STACKR-IN-OWN
+-A STACKR-IN -s 10.213.8.0/29 -j STACKR-IN-OWN
+-A STACKR-IN -s 10.213.9.0/29 -j STACKR-IN-OWN
+-A STACKR-IN-OWN -i br-+ -s 10.213.8.0/29 -d 10.213.8.1/32 -p tcp --dport 7411 -j ACCEPT
+-A STACKR-IN-OWN -i br-+ -s 10.213.9.0/29 -d 10.213.9.1/32 -p tcp --dport 7411 -j ACCEPT
+-A STACKR-IN-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
+-A STACKR-IN-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
+-A STACKR-IN-OWN -d 10.208.0.0/12 -j DROP
+`
+	if !strings.Contains(got, want) {
+		t.Fatalf("connector rules not as wanted:\n%s", got)
+	}
+	// The opening is in STACKR-IN-OWN only (traffic to the host) and is an
+	// ACCEPT, so a host whose INPUT policy drops still lets the call in; the
+	// forward chain gets nothing, and the final drop is still last.
+	if strings.Contains(got, "STACKR-FWD-OWN -s 10.213.8.0/29 -d") || strings.Contains(got, "STACKR-FWD-OWN -i br-+") {
+		t.Fatalf("a connector rule leaked into the forward chain:\n%s", got)
+	}
+	if strings.Contains(got, "7411 -j RETURN") {
+		t.Fatalf("a connector opening returns to the host's rules instead of accepting:\n%s", got)
+	}
+	if n := strings.Count(got, "7411 -j ACCEPT"); n != 2 {
+		t.Fatalf("%d accepts on the API port, want one per install:\n%s", n, got)
+	}
+	lines := strings.Split(got, "\n")
+	last := slices.Index(lines, "-A STACKR-IN-OWN -j DROP")
+	if open := slices.Index(lines, "-A STACKR-IN-OWN -i br-+ -s 10.213.9.0/29 -d 10.213.9.1/32 -p tcp --dport 7411 -j ACCEPT"); open < 0 || open > last {
+		t.Fatalf("the opening is not above the final drop:\n%s", got)
+	}
+	// no port, no rules; a gateway outside its subnet is refused
+	b.ConnectorPort = 0
+	if strings.Contains(Render(nil, nil, b), "7411") {
+		t.Fatal("rules rendered with no port")
+	}
+	b.ConnectorPort = 7411
+	b.Connectors = []ConnNet{{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")}}
+	if err := b.check(); err == nil {
+		t.Fatal("a gateway outside the subnet passed the check")
+	}
+}
+
+func TestRenderClosedRules(t *testing.T) {
+	b := testBase
+	b.Closed = []netip.Prefix{netip.MustParsePrefix("10.213.2.192/26")}
+	b.Resolvers = []string{"192.168.1.1"}
+	got := Render(nil, map[string]Entry{
+		"10.213.2.2": {Replicas: []string{"10.213.2.3"}, Lan: []string{"lan:10.1.2.5/24"}},
+	}, b)
+	idx := func(rule string) int {
+		i := strings.Index(got, rule+"\n")
+		if i < 0 {
+			t.Fatalf("missing %q in:\n%s", rule, got)
+		}
+		return i
+	}
+	drop := idx("-A STACKR-FWD-OWN -s 10.213.2.192/26 -j DROP")
+	for _, before := range []string{
+		"-A STACKR-FWD-OWN -d 10.213.2.0/24 -j RETURN",
+		"-A STACKR-FWD-OWN -j STACKR-XN",
+		"-A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN",
+	} {
+		if idx(before) > drop {
+			t.Errorf("%q must come before the closed drop", before)
+		}
+	}
+	for _, after := range []string{
+		"-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN",
+		"-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT",
+		"-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN",
+	} {
+		if idx(after) < drop {
+			t.Errorf("%q must come after the closed drop", after)
+		}
+	}
+	for _, proto := range []string{"udp", "tcp"} {
+		d := idx("-A STACKR-IN-OWN -s 10.213.2.192/26 -d 192.168.1.1/32 -p " + proto + " --dport 53 -j DROP")
+		if r := idx("-A STACKR-IN-OWN -d 192.168.1.1/32 -p " + proto + " --dport 53 -j RETURN"); d > r {
+			t.Errorf("%s dns drop after its return", proto)
+		}
+	}
+	// a layout 1 network (no Closed) gets no closed rules
+	none := Render(nil, nil, testBase)
+	if strings.Contains(none, "/26") || strings.Contains(none, "--dport 53 -j DROP") {
+		t.Errorf("layout 1 base rendered closed rules:\n%s", none)
+	}
+}

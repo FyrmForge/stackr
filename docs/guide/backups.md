@@ -71,7 +71,13 @@ The recovery key can also come on stdin with `--key-stdin`, or at the prompt in 
 
 After a restore the key you restored with stays the box's recovery key, so it opens every new backup too. The key the fresh install printed is dropped. A box that rotated its key after the archive was made keeps its newer one, and restore says so. Restore also brings back the old install's id, so new backups land under the same `_panel/<install id>/` prefix and old scheduled ones keep being pruned. It removes a leftover `master.key.next`.
 
-The old database is kept as `stackr.db.before-restore-<time>`, with its `-wal` file beside it. Workers reconnect by themselves and keep their tiles running.
+A restore is refused while the panel database is on a healthy node disk: move it back to the system disk first (`stkr node disk move-panel <node> --back`). If the disk is gone or failing, give it up and restore onto the system disk in one step:
+
+```bash
+stackr-install restore --abandon-disk <archive>
+```
+
+It first checks and stages the archive, then stops and disables the database's bind unit (the disk's own mount unit file stays), lifts the immutable flag on the empty `db/` folder, writes the layout back to the unmoved one, and runs the normal restore. It refuses when the disk is mounted and answers a write: that disk is healthy, so move back instead. If it stops half way, `move.journal` says `abandoning`, the panel and the installer refuse to start, and running the same command again finishes it. The old database is kept in `swap/` under the data dir as `stackr.db.before-restore-<time>`, with its `-wal` file beside it. Workers reconnect by themselves and keep their tiles running.
 
 On its first boot the restored panel deploys again every tile on the controller that ran before and has no container now. Before those deploys it restores each of their env's empty volumes, operated databases too, from the newest finished backup. The restore jobs run first and the deploys wait for them, so no app starts on an empty volume. Tiles you had stopped stay stopped.
 
@@ -79,7 +85,11 @@ The newest backup has to be reachable from the new box. A backup on an S3 destin
 
 The CLI on the controller is logged in as the admin again: restore makes a new API key and writes `/var/lib/stackr/cli.json`, on the admin's first org (the oldest one they are a member of, else the oldest org). The admin's older `installer` and `restore` keys are revoked, and the security log records each one.
 
+The pre-update and pre-move archives are taken before the panel restarts. While the database is on a node disk, backups still go where you set them: put one destination off that disk, since the disk then holds the live database. The old copy a move leaves in `swap/` (`stackr.db.moved-<time>`) is not a backup and is not pruned; Remove old copy deletes it.
+
 ## Volumes
+
+A new volume has no backup schedule. The volume shows No backup until you set one: in the volume's Backups tab, or with `backup` on the volume in the stack file. A volume with no schedule is not a problem and raises no warning.
 
 Back up one volume now, list its runs, and restore one:
 
@@ -93,7 +103,7 @@ stkr backup restore <volume-id> --run <run-id>
 
 ## Point-in-time recovery
 
-A postgres instance can keep its write-ahead log (WAL) and a weekly base backup, so the archive covers every moment of the last N days, not only the nightly dump. It is on (7 days) for a new instance when the org can use a destination that is not this server's disk, the rule the daily backup follows; otherwise it is off and opt-in. With only the local disk the archive shares the box with the data: it covers a bad migration, not a lost server.
+A postgres instance can keep its write-ahead log (WAL) and a weekly base backup, so the archive covers every moment of the last N days, not only the nightly dump. It is on (7 days) for a new instance when the org can use a destination that is not this server's disk, the rule that picks a schedule's destination; otherwise it is off and opt-in. With only the local disk the archive shares the box with the data: it covers a bad migration, not a lost server.
 
 Postgres writes each finished WAL segment (at least one a minute while the database is busy) to a second volume, `<instance>-wal`. The panel ships what is there every minute, encrypted with the destination's key, to the destination of the instance's weekly base backup, and then deletes it from the box.
 
@@ -103,7 +113,7 @@ stkr operated pitr set pg --days off   # off; archived objects stay on the desti
 stkr operated pitr status pg           # restorable range, last base backup, archive size
 ```
 
-In the panel, the instance's Backups tab shows the same and has the switch. Turning it on adds a weekly `base` schedule next to the daily dump (edit its time like any schedule) and takes the first base backup as soon as the instance is up. Base backups and WAL sit under `stackr/<org>/<data volume id>/pitr/` on the destination. After each good base backup, bases older than the window are removed, keeping the newest one outside it, with the WAL only they needed. You cannot restore to before PITR was turned on.
+In the panel, the instance's Backups tab shows the same and has the switch. Turning it on adds a weekly `base` schedule (edit its time like any schedule) and takes the first base backup as soon as the instance is up. Base backups and WAL sit under `stackr/<org>/<data volume id>/pitr/` on the destination. After each good base backup, bases older than the window are removed, keeping the newest one outside it, with the WAL only they needed. You cannot restore to before PITR was turned on.
 
 In a stack file the window is `pitr_days` on the operated tile (`0` is off; leave it out and the file does not touch it), and `stkr stack export` writes it. Changing it restarts the instance once.
 

@@ -1,7 +1,7 @@
 package env
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -12,13 +12,13 @@ import (
 // are in the drawer (vol_ghost.templ); these are the presses.
 
 // POST …/-/volumes/:volume/discard-copy: remove the plain copy, keep the folder.
-func (h *handler) DiscardCopy(c echo.Context) error {
+func (h *handler) DiscardCopy(c *echo.Context) error {
 	err := h.orch.DiscardPlainCopy(c.Request().Context(), middleware.Principal(c), c.Param("volume"), c.FormValue("confirm"))
 	return h.volume(c, "overview", "the Docker storage copy is gone", err)
 }
 
 // POST …/-/volumes/:volume/discard-object: remove an object bound elsewhere.
-func (h *handler) DiscardObject(c echo.Context) error {
+func (h *handler) DiscardObject(c *echo.Context) error {
 	err := h.orch.DiscardBoundObject(c.Request().Context(), middleware.Principal(c), c.Param("volume"), c.FormValue("confirm"))
 	return h.volume(c, "overview", "the wrong link is gone", err)
 }
@@ -26,7 +26,7 @@ func (h *handler) DiscardObject(c echo.Context) error {
 // ghost is the banner of the volume's drawer: two copies, or an object bound
 // to the wrong folder. nil when the last gate decision found none. Memory
 // only. The button is the tile writer's; the paths are the node admin's.
-func (h *handler) ghost(c echo.Context, volumeID, name string, write bool) *volume.GhostView {
+func (h *handler) ghost(c *echo.Context, volumeID, name string, write bool) *volume.GhostView {
 	st, err := h.orch.VolumeStorage(c.Request().Context(), volumeID)
 	if err != nil || st.Ghost == "" {
 		return nil

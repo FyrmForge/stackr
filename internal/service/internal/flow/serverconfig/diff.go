@@ -48,6 +48,9 @@ type Live struct {
 	TLSOff bool // STACKR_TLS=off: pass-through routes need TLS
 
 	Managed []string // managed DNS domains: wildcards under them get certificates
+	// Ingress is the managed DNS domain tied to each domain resource, by
+	// resource host. A resource with no entry is not managed.
+	Ingress map[string]IngressLive
 
 	// PGRecipes is every recipe the server knows: the built-ins (Enabled
 	// unless a switch-off row says otherwise) and the admin-added ones.
@@ -60,6 +63,13 @@ type Live struct {
 	Placements []PlacementLive
 	Moves      map[string][]planfile.Check // "placement->node": checks for each repoint the file asks for
 	MoveEnvs   map[string][]string         // "placement->node": env paths it moves
+}
+
+// IngressLive is the tile ingress default of a managed DNS domain. Have is ""
+// for direct. Check refuses a name the domain's connection does not offer.
+type IngressLive struct {
+	Have  string
+	Check func(name string) error
 }
 
 // RecipeLive is one Postgres recipe. Conf is its definition (Share and Enabled
@@ -468,6 +478,19 @@ func norm(key, v string) string {
 // settings compares each key the file names with its effective value. An
 // omitted key is not touched. Risky ones carry an impact line.
 func (d *differ) settings() {
+	// the pair is checked on the values as the apply leaves them
+	after := func(k string) string {
+		if _, in := d.f.Settings[k]; in {
+			w, _ := d.f.setting(k)
+			return w
+		}
+		return d.live.eff(k)
+	}
+	_, a := d.f.Settings["sites_through"]
+	_, b := d.f.Settings["trusted_proxies"]
+	if (a || b) && after("sites_through") == "proxy" && len(strings.FieldsFunc(after("trusted_proxies"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })) == 0 {
+		d.block("settings.sites_through: proxy needs trusted_proxies, which is empty")
+	}
 	for _, key := range slices.Sorted(maps.Keys(d.f.Settings)) {
 		want, _ := d.f.setting(key)
 		have := d.live.eff(key)
@@ -556,6 +579,11 @@ func (d *differ) settingImpact(key, have, want string) string {
 		return d.renameImpact("the root domain", from, rootHost(want), n)
 	case "proxy_custom":
 		return "replaces the extra Caddy routes"
+	case "sites_through":
+		if want == "proxy" {
+			return "sites answer 403 to direct visits, except those set to direct"
+		}
+		return "sites answer direct visits again, except those set to proxy"
 	case "trusted_proxies":
 		return "X-Forwarded-For is trusted from these addresses; a wrong list lets clients spoof their IP"
 	case "acme_email":
@@ -604,6 +632,7 @@ func (d *differ) defaults() {
 	field("mem_limit_mb", intText(have.MemLimitMB), intText(want.MemLimitMB), !eqPtr(have.MemLimitMB, want.MemLimitMB))
 	field("protect", boolText(have.Protect), boolText(want.Protect), !eqPtr(have.Protect, want.Protect))
 	field("protect_user", strText(have.ProtectUser), strText(want.ProtectUser), !eqPtr(have.ProtectUser, want.ProtectUser))
+	field("internet", strText(have.Internet), strText(want.Internet), !eqPtr(have.Internet, want.Internet))
 	// values never shown: protect_password is a credential
 	field("protect_password", "", "", !eqPtr(have.ProtectPassword, want.ProtectPassword))
 	if len(rows) == 0 {
@@ -615,7 +644,10 @@ func (d *differ) defaults() {
 		}
 	}
 	var parts []string
-	if d.live.Tiles > 0 {
+	// internet alone redeploys only the tiles whose effective value moves
+	if internetOnly := !slices.ContainsFunc(rows, func(c Change) bool { return c.Field != "internet" }); internetOnly {
+		parts = append(parts, "redeploys the tiles whose internet access changes")
+	} else if d.live.Tiles > 0 {
 		parts = append(parts, "redeploys "+plural(d.live.Tiles, "tile"))
 	}
 	if slices.ContainsFunc(rows, func(c Change) bool { return strings.HasPrefix(c.Field, "protect") }) {
@@ -829,9 +861,14 @@ func (d *differ) domains() {
 				d.block("domains: %s is an external route", want.Host)
 				continue
 			}
+			if fd.TileIngress != "" {
+				d.block("domains: %s is not managed by a DNS connector.", want.Host)
+				continue
+			}
 			d.add(Change{Kind: "domain", New: want.Host})
 			continue
 		}
+		d.tileIngress(want.Host, row.Host, fd.TileIngress)
 		if row.IncludeEnvOnDefault != want.IncludeEnvOnDefault {
 			d.add(Change{
 				Kind:  "domain-update",
@@ -862,6 +899,49 @@ func (d *differ) domains() {
 		}
 		d.remove(Change{Kind: "domain-delete", Tile: host, Key: "domain:" + host})
 	}
+}
+
+// tileIngress compares a domains: entry's tile_ingress with the default of
+// the managed DNS domain tied to the resource at host. Absent is direct.
+func (d *differ) tileIngress(host, was, want string) {
+	want = normIngress(want)
+	live, ok := d.live.Ingress[was] // a rename: read at the old host, named for the new
+	if !ok {
+		if want != "" {
+			d.block("domains: %s is not managed by a DNS connector.", host)
+		}
+		return
+	}
+	if want == live.Have {
+		return
+	}
+	if want != "" && live.Check != nil {
+		if err := live.Check(want); err != nil {
+			d.block("domains: %s: %v", host, err)
+			return
+		}
+	}
+	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
+	if want == "" && live.Have != "" {
+		c.Impact = "the node's address becomes public"
+	}
+	d.add(c)
+}
+
+// normIngress folds a file's name to the stored form: direct is "".
+func normIngress(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "direct" {
+		return ""
+	}
+	return s
+}
+
+func orDirect(s string) string {
+	if s == "" {
+		return "direct"
+	}
+	return s
 }
 
 // renameTarget blocks a host a rename or a root_domain move cannot take, the

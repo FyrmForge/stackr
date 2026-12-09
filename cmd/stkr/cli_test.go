@@ -1506,6 +1506,9 @@ func TestTileRestoreAndPromoteFollowTheirJob(t *testing.T) {
 		mu.Unlock()
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/events"):
+			if a := req.Header.Get("Accept"); a != "text/event-stream" { // else the server cuts the stream at its timeout
+				t.Errorf("events Accept = %q, want text/event-stream", a)
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "event: end\ndata: {\"job\":{\"id\":\"j1\",\"state\":\"done\"},\"log\":\"replayed\\n\"}\n\n")
 		case strings.HasSuffix(req.URL.Path, "/restore"):

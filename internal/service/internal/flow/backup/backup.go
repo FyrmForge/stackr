@@ -144,6 +144,7 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	}
 	var key string
 	var size int64
+	var stuck error
 	if s.Base && s.Image != nil {
 		// Before the base, but never in its way: a base without its image
 		// still restores, the image is then rebuilt from its pins.
@@ -154,7 +155,7 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		}
 	}
 	if err == nil {
-		key, size, err = f.write(ctx, s, sp, walStart, log)
+		key, size, err = f.write(ctx, s, sp, walStart, log, &stuck)
 	}
 	if err == nil && s.Base && len(s.WalStop) > 0 {
 		var stop string
@@ -162,7 +163,15 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 			r.WalStop = &stop // Finish writes the row
 		}
 	}
+	// The advisory is never the run's error when the archive is good: the run
+	// stays done and restorable. Every return below carries it.
+	if err != nil {
+		err = errors.Join(err, pausedErr(s, "", stuck))
+	}
 	if r, ferr := f.Backups.Finish(ctx, r, key, size, err); ferr != nil || err != nil {
+		if err == nil {
+			err = pausedErr(s, "", stuck)
+		}
 		return r, errors.Join(err, ferr)
 	}
 	if s.Base {
@@ -179,7 +188,7 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		if s.Image != nil && !f.held(path.Dir(sp.Prefix)) {
 			f.pruneImages(ctx, sp.Dest, s.Image.Key, log)
 		}
-		return f.Backups.GetRun(ctx, r.ID)
+		return f.stuckResult(ctx, r.ID, s, stuck)
 	}
 	// Never on the pre-restore run: it is the newest under the prefix, and
 	// pruning to keep could delete the very archive about to be restored.
@@ -190,7 +199,30 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 			logf(log, "pruned %d old archive(s)\n", len(gone))
 		}
 	}
-	return f.Backups.GetRun(ctx, r.ID)
+	return f.stuckResult(ctx, r.ID, s, stuck)
+}
+
+// stuckResult is the finished run, with an error when an unpause failed: the
+// run stays done and restorable, the job still ends failed and says so, and a
+// failed read of the run does not hide it.
+func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck error) (store.BackupRun, error) {
+	r, err := f.Backups.GetRun(ctx, runID)
+	if err != nil {
+		return r, errors.Join(err, pausedErr(s, "", stuck))
+	}
+	return r, pausedErr(s, "the backup is saved, but ", stuck)
+}
+
+// pausedErr is the advisory that stuck left a holder paused; nil for no stuck.
+func pausedErr(s Subject, prefix string, stuck error) error {
+	if stuck == nil {
+		return nil
+	}
+	var names []string
+	for _, t := range s.Holders {
+		names = append(names, t.Slug)
+	}
+	return fmt.Errorf("%s%s may still be paused: %w", prefix, strings.Join(names, ", "), stuck)
 }
 
 // walSegment runs argv (a psql query) in the engine and returns the WAL
@@ -214,7 +246,8 @@ func (f *Flow) pruneHeld(ctx context.Context, prefix, runID string) bool {
 
 // write produces the archive and uploads it: streamed for a live copy or a
 // dump, spooled first otherwise (see the package comment).
-func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, log io.Writer) (string, int64, error) {
+// stuck gets the error of an unpause that failed: the archive is still good.
+func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, log io.Writer, stuck *error) (string, int64, error) {
 	name, ext := s.Volume.Slug, ".tar.gz.age"
 	if sp.GroupID != "" {
 		name = s.Volume.Name // unique on the node; slugs repeat across envs
@@ -242,7 +275,7 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 		if s.dumps() {
 			err = f.dump(ctx, s, enc, log)
 		} else {
-			err = f.tar(ctx, s, sp.Mode, sp.Held, enc, log)
+			err = f.tar(ctx, s, sp.Mode, sp.Held, enc, log, stuck)
 		}
 		if err == nil {
 			err = enc.Close()
@@ -343,7 +376,7 @@ func (f *Flow) dump(ctx context.Context, s Subject, w io.Writer, log io.Writer) 
 }
 
 // tar freezes the holders by mode and tars the volume (the helper gzips).
-func (f *Flow) tar(ctx context.Context, s Subject, mode string, held bool, w io.Writer, log io.Writer) error {
+func (f *Flow) tar(ctx context.Context, s Subject, mode string, held bool, w io.Writer, log io.Writer, stuck *error) error {
 	// Before the freeze: a pull inside the pause window is downtime.
 	if err := f.Volumes.EnsureTool(ctx, s.Volume); err != nil {
 		return err
@@ -362,11 +395,15 @@ func (f *Flow) tar(ctx context.Context, s Subject, mode string, held bool, w io.
 		defer resume()
 	default:
 		logf(log, "pausing holders of %s\n", s.Volume.Slug)
-		thaw, err := f.Tiles.Freeze(ctx, s.Holders)
-		if err != nil {
-			return err
+		thaw, ferr := f.Tiles.Freeze(ctx, s.Holders)
+		if ferr != nil {
+			return ferr
 		}
-		defer thaw()
+		defer func() {
+			if terr := thaw(); terr != nil { // the app may stay paused: the job must say so
+				*stuck = terr
+			}
+		}()
 	}
 	return f.Volumes.Tar(ctx, s.Volume, w, mode == bk.Live)
 }
@@ -639,8 +676,16 @@ func (f *Flow) Orphans(ctx context.Context, retention time.Duration, dest store.
 				continue
 			}
 		}
-		if err := f.Volumes.Delete(ctx, v, nil); err != nil {
+		// The backup can take long: a Restore meanwhile makes the volume
+		// live again, so the row delete is conditional on it still being
+		// the orphan this loop saw.
+		ok, err := f.Volumes.DeleteOrphan(ctx, v)
+		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", v.Slug, err))
+			continue
+		}
+		if !ok {
+			logf(log, "kept %s: no longer an orphan\n", v.Slug)
 			continue
 		}
 		logf(log, "deleted orphan %s\n", v.Slug)

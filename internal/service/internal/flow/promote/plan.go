@@ -128,7 +128,10 @@ var shownValues = map[string]func(store.Tile) string{
 	"replicas":        func(t store.Tile) string { return strconv.Itoa(t.Replicas) },
 	"port":            func(t store.Tile) string { return strconv.Itoa(t.ContainerPort) },
 	"published_ports": func(t store.Tile) string { return t.PublishedPorts },
+	"published_allow": func(t store.Tile) string { return t.PublishedAllow },
 	"lan":             func(t store.Tile) string { return t.Lan },
+	"internet":        func(t store.Tile) string { return t.Internet },
+	"build_internet":  func(t store.Tile) string { return t.BuildInternet },
 	"host_network":    func(t store.Tile) string { return strconv.FormatBool(t.HostNetwork) },
 	"update_policy":   func(t store.Tile) string { return t.UpdatePolicy },
 	"tag_policy":      func(t store.Tile) string { return t.TagPolicy },
@@ -215,16 +218,20 @@ type work struct {
 	creates     []store.Tile
 	updates     [][2]store.Tile // old, new
 	deletes     []store.Tile
-	domains     map[string]domainWork   // by tile slug
-	hosts       []string                // the file's literal hostnames, for the records checks
-	instances   map[string]instanceWork // operated tiles whose allow or env_pairs moved, by slug
-	newStandbys map[string]StandbyDiff  // new instances' standbys, added once the primary runs
-	list        Lister                  // reads the config repo's tree at the pinned commit
-	sliced      []string                // slice tiles created or moved: their consumers redeploy
-	base        string                  // a PR env's base env slug; "" on a static env
+	domains     map[string]domainWork          // by tile slug
+	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	hostIngress map[string]string              // the tile_ingress the file names per host, as planned so far
+	fileIngress map[string]string              // the same over the whole file, read before any tile is planned
+	hosts       []string                       // the file's literal hostnames, for the records checks
+	instances   map[string]instanceWork        // operated tiles whose allow or env_pairs moved, by slug
+	newStandbys map[string]StandbyDiff         // new instances' standbys, added once the primary runs
+	list        Lister                         // reads the config repo's tree at the pinned commit
+	sliced      []string                       // slice tiles created or moved: their consumers redeploy
+	base        string                         // a PR env's base env slug; "" on a static env
 	redeploy    map[string]bool
 	unpin       map[string]bool // image tiles whose tag moved: run the tag, pin again
 	sync        bool
+	rules       bool           // port sources moved: the nodes' firewall rules are rebuilt
 	place       *PlacementLive // the placement facts, when the file names a pin, ingress or exits
 	placing     []placeStep    // the pin, ingress and exits changes apply hands to place.Set
 	deployed    []string       // tile ids rolled out, filled by apply
@@ -532,7 +539,13 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 		if vc, ok := re.Volumes[slug]; ok && vc.MaxSizeMB != nil && *vc.MaxSizeMB > 0 {
 			out += ", " + capWord(int64(*vc.MaxSizeMB))
 		}
+		if vc, ok := re.Volumes[slug]; ok && vc.Backup != nil {
+			out += ", backup " + backupWord(vc.Backup.None, vc.Backup.Schedule, vc.Backup.Keep, 1)
+		}
 		return out
+	}
+	if err := f.readFileIngress(ctx, w, re.Tiles); err != nil {
+		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(re.Tiles)) {
 		tc := re.Tiles[name]
@@ -698,6 +711,8 @@ func (f *Flow) planUpdate(ctx context.Context, p *Plan, w *work, old, row store.
 			w.redeploy[name] = true
 		case tile.Route:
 			w.sync = true
+		case tile.Rules:
+			w.rules = true
 		}
 	}
 	if c["image"] && tile.Pulls(row) {
@@ -730,6 +745,10 @@ func (f *Flow) planResources(ctx context.Context, p *Plan, w *work, r *Resolved)
 		row, err := domainres.Prepare(spec, w.st.OrgID, w.orgs)
 		if err != nil {
 			p.block("domains: %s: %v", x.Host, err)
+			continue
+		}
+		if x.TileIngress != "" {
+			p.block("domains: %s is not managed by a DNS connector.", row.Host)
 			continue
 		}
 		i := slices.IndexFunc(all, func(h store.DomainResource) bool { return h.Host == row.Host })
@@ -829,6 +848,36 @@ func orgSlug(w *work) string {
 	return w.orgs[i].Slug
 }
 
+// readFileIngress notes the tile_ingress each host of the file names on any
+// of its entries, so an entry of that host naming none takes it whatever the
+// order. Problems are the planning pass's to report.
+func (f *Flow) readFileIngress(ctx context.Context, w *work, tiles map[string]TileConf) error {
+	rr, err := f.resolver(ctx, w)
+	if err != nil {
+		return err
+	}
+	w.fileIngress = map[string]string{}
+	scratch := &Plan{}
+	for _, name := range slices.Sorted(maps.Keys(tiles)) {
+		tc := tiles[name]
+		if tc.Type == tile.Operated || tc.Type == tile.Slice {
+			continue
+		}
+		for _, dc := range tc.Domains {
+			v := strings.ToLower(strings.TrimSpace(dc.TileIngress))
+			if v == "" {
+				continue
+			}
+			if host, _, ok := claimHost(scratch, w, rr, name, dc); ok {
+				if h := strings.ToLower(host); w.fileIngress[h] == "" {
+					w.fileIngress[h] = v
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // planDomains: the file's domains vs the tile's rows, by host+path.
 func (f *Flow) planDomains(
 	ctx context.Context,
@@ -867,7 +916,17 @@ func (f *Flow) planDomains(
 		sp := specOf(dc, host, tc.Port)
 		sp.Auto = dc.Auto
 		sp.ResourceID = resID
+		if sp.TileIngress == "" {
+			sp.TileIngress = w.fileIngress[strings.ToLower(host)]
+		}
 		warnGate(p, rr, name, host, sp.Extras.BasicAuth)
+		if err := domain.CheckGuard(sp.Extras, false); err != nil {
+			p.block("tile %s: %s: %v", name, host, err)
+		}
+		if w.wants == nil {
+			w.wants = map[string][]deploy.DomainWant{}
+		}
+		w.wants[name] = append(w.wants[name], deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through})
 		key := strings.ToLower(host) + normPath(dc.Path)
 		want[key] = true
 		for _, o := range all {
@@ -876,6 +935,45 @@ func (f *Flow) planDomains(
 			}
 		}
 		row, ok := findDomain(have, key)
+		if !ok && f.CheckOtherOrgHost != nil {
+			err := f.CheckOtherOrgHost(ctx, old.ID, w.st.OrgID, host)
+			if _, conflict := errs.IsConflict(err); conflict {
+				p.block("tile %s: %v", name, err)
+			} else if err != nil {
+				return err
+			}
+		}
+		if sp.TileIngress != "" {
+			if w.hostIngress == nil {
+				w.hostIngress = map[string]string{}
+			}
+			h := strings.ToLower(host)
+			if prev := w.hostIngress[h]; prev != "" && prev != sp.TileIngress {
+				p.block("tile %s: %s names tile_ingress %s and %s on its rows; one host has one", name, host, prev, sp.TileIngress)
+			}
+			w.hostIngress[h] = sp.TileIngress
+		}
+		if sp.TileIngress != "" && f.CheckTileIngress != nil {
+			err := f.CheckTileIngress(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
+		if sp.TileIngress != "" && f.CheckIngressLock != nil && (!ok || row.TileIngress != sp.TileIngress) {
+			err := f.CheckIngressLock(ctx, w.st.OrgID, host, sp.TileIngress)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
 			return err
@@ -894,17 +992,25 @@ func (f *Flow) planDomains(
 			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
-			det, what := domainDiff(row, sp)
+			public, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
+			if err != nil {
+				return err
+			}
+			det, what := domainDiffPublic(row, sp, public)
 			if what == "" {
 				what = "settings change"
 			}
-			p.add(Change{
+			c := Change{
 				Kind:    "domain",
 				Tile:    name,
 				New:     key,
 				Note:    strings.TrimSuffix(what+"; "+notes, "; "),
 				Details: det,
-			})
+			}
+			if public {
+				c.Impact = publicImpact
+			}
+			p.add(c)
 			dw.update[row.ID] = sp
 		}
 	}
@@ -1809,7 +1915,7 @@ func capWord(mb int64) string {
 }
 
 // applyVolumes declares the volumes the plan names and sets the caps the
-// file gives. A cap that already matches is not touched.
+// file gives, and their backup schedule. A cap that already matches is not touched.
 func (f *Flow) applyVolumes(ctx context.Context, w *work) error {
 	scope := volume.Scope{Kind: "env", ID: w.e.ID}
 	for _, n := range slices.Sorted(maps.Keys(w.declare)) {
@@ -1817,20 +1923,41 @@ func (f *Flow) applyVolumes(ctx context.Context, w *work) error {
 		if err != nil {
 			return err
 		}
-		mb := w.declare[n].MaxSizeMB
-		if mb == nil || f.SetVolumeCap == nil || int64(*mb) == capOf(v.MaxSizeMB) {
-			continue
+		if mb := w.declare[n].MaxSizeMB; mb != nil && f.SetVolumeCap != nil && int64(*mb) != capOf(v.MaxSizeMB) {
+			var set *int64
+			if *mb > 0 {
+				set = new(int64)
+				*set = int64(*mb)
+			}
+			if err := f.SetVolumeCap(ctx, v.ID, set); err != nil {
+				return fmt.Errorf("volume %s: %w", n, err)
+			}
 		}
-		var set *int64
-		if *mb > 0 {
-			set = new(int64)
-			*set = int64(*mb)
-		}
-		if err := f.SetVolumeCap(ctx, v.ID, set); err != nil {
-			return fmt.Errorf("volume %s: %w", n, err)
+		if b := w.declare[n].Backup; b != nil && f.SetVolumeBackup != nil {
+			cron := b.Schedule
+			if b.None {
+				cron = ""
+			}
+			if err := f.SetVolumeBackup(ctx, v.ID, cron, b.Keep); err != nil {
+				return fmt.Errorf("volume %s: %w", n, err)
+			}
 		}
 	}
 	return nil
+}
+
+// backupWord names a volume's backup in a plan row: none, "<cron>, keep N"
+// (keep 0 = everything), or the count when there are several schedules.
+func backupWord(none bool, cron string, keep, n int) string {
+	switch {
+	case none:
+		return "none"
+	case n > 1:
+		return fmt.Sprintf("%d schedules", n)
+	case keep == 0:
+		return cron + ", keep all"
+	}
+	return fmt.Sprintf("%s, keep %d", cron, keep)
 }
 
 func (f *Flow) planVolumes(ctx context.Context, p *Plan, w *work) error {
@@ -1848,14 +1975,31 @@ func (f *Flow) planVolumes(ctx context.Context, p *Plan, w *work) error {
 	for _, n := range slices.Sorted(maps.Keys(w.re.Volumes)) {
 		vc := w.re.Volumes[n]
 		v, ok := byslug[n]
+		changed := false
 		switch {
 		case !ok:
 			p.add(Change{Kind: "volume", New: n})
+			changed = true
 		case v.OrphanedAt != nil:
 			p.add(Change{Kind: "volume", New: n, Note: "re-adopts the orphaned volume and its data"})
-		case vc.MaxSizeMB != nil && int64(*vc.MaxSizeMB) != capOf(v.MaxSizeMB):
-			p.add(Change{Kind: "volume cap", Tile: n, Old: capWord(capOf(v.MaxSizeMB)), New: capWord(int64(*vc.MaxSizeMB))})
+			changed = true
 		default:
+			if vc.MaxSizeMB != nil && int64(*vc.MaxSizeMB) != capOf(v.MaxSizeMB) {
+				p.add(Change{Kind: "volume cap", Tile: n, Old: capWord(capOf(v.MaxSizeMB)), New: capWord(int64(*vc.MaxSizeMB))})
+				changed = true
+			}
+			if vc.Backup != nil && f.VolumeBackup != nil {
+				cron, keep, cnt, err := f.VolumeBackup(ctx, v.ID)
+				if err != nil {
+					return err
+				}
+				if old, want := backupWord(cnt == 0, cron, keep, cnt), backupWord(vc.Backup.None, vc.Backup.Schedule, vc.Backup.Keep, 1); old != want {
+					p.add(Change{Kind: "volume backup", Tile: n, Old: old, New: want})
+					changed = true
+				}
+			}
+		}
+		if !changed {
 			continue
 		}
 		w.declare[n] = vc
@@ -2039,15 +2183,19 @@ func toRow(name string, tc TileConf, st store.Stack, e store.Environment) store.
 		Slug:             name,
 		Kind:             tc.Type,
 		ImageRef:         tc.Image,
+		Entrypoint:       string(tc.Entrypoint),
 		Command:          tc.Command,
 		ContainerPort:    tc.Port,
 		PublishedPorts:   lines(tc.PublishedPorts),
+		PublishedAllow:   lines(allowEntries(tc)),
 		EndpointProtocol: tc.EndpointProtocol,
 		User:             tc.User,
 		ShmSizeMB:        tc.ShmSizeMB,
 		Privileged:       tc.Privileged,
 		Devices:          lines(tc.Devices),
 		Lan:              lines(tc.LAN),
+		Internet:         tc.Internet,
+		BuildInternet:    tc.BuildInternet,
 		HostNetwork:      tc.Network == "host",
 		RestartPolicy:    tc.Restart,
 		DependsOn:        lines(tc.DependsOn),
@@ -2107,12 +2255,13 @@ func toRow(name string, tc TileConf, st store.Stack, e store.Environment) store.
 
 func specOf(dc DomainConf, host string, port int) domain.Spec {
 	sp := domain.Spec{
-		Host:       host,
-		Path:       dc.Path,
-		Port:       or(dc.Port, port),
-		HTTPS:      dc.HTTPS,
-		ForceHTTPS: dc.ForceHTTPS,
-		RedirectTo: dc.RedirectTo,
+		Host:        host,
+		Path:        dc.Path,
+		Port:        or(dc.Port, port),
+		HTTPS:       dc.HTTPS,
+		ForceHTTPS:  dc.ForceHTTPS,
+		RedirectTo:  dc.RedirectTo,
+		TileIngress: strings.ToLower(strings.TrimSpace(dc.TileIngress)),
 	}
 	if x := dc.Proxy; x != nil {
 		sp.Extras = domain.Extras{
@@ -2122,6 +2271,8 @@ func specOf(dc DomainConf, host string, port int) domain.Spec {
 			Methods:     x.Methods,
 			StripPrefix: x.StripPrefix,
 			SecHeaders:  x.SecHeaders,
+			Through:     domain.ThroughOf(x.Through),
+			Allow:       x.Allow,
 		}
 		if x.BasicAuth != nil {
 			sp.Extras.BasicAuth = &domain.BasicAuth{User: x.BasicAuth.User, Password: x.BasicAuth.Password}
@@ -2145,6 +2296,7 @@ func sigOf(s domain.Spec) string {
 		domain.On(s.ForceHTTPS),
 		strings.ToLower(s.RedirectTo),
 		string(x),
+		s.TileIngress,
 		s.Auto,
 		deref(s.ResourceID),
 		sigRecords(s.Records),
@@ -2153,7 +2305,7 @@ func sigOf(s domain.Spec) string {
 }
 
 func sigRow(d store.Domain) string {
-	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
+	return fmt.Sprint(d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.TileIngress, d.Auto, deref(d.ResourceID), sigRecords(d.Records))
 }
 
 // sigRecords is records in one comparable form: ids aside, order aside.
@@ -2213,6 +2365,14 @@ func jsonMap(m map[string]string) string {
 		return ""
 	}
 	return jsonOf(m)
+}
+
+// allowEntries is the file's published_allow, nil when the key is missing.
+func allowEntries(tc TileConf) []string {
+	if tc.PublishedAllow == nil {
+		return nil
+	}
+	return *tc.PublishedAllow
 }
 
 func lines(l []string) string { return strings.Join(l, "\n") }

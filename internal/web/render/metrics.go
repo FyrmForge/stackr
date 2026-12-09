@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -62,7 +62,7 @@ func pick(body any, measures []string) any {
 
 // MetricsEvents streams each sampler round's points in scope as a "points"
 // event, shaped like the window the page holds.
-func MetricsEvents(c echo.Context, orch *service.Orchestrator, s service.MetricsScope) error {
+func MetricsEvents(c *echo.Context, orch *service.Orchestrator, s service.MetricsScope) error {
 	seq, _ := strconv.ParseInt(c.QueryParam("after"), 10, 64)
 	seq = min(seq, orch.MetricsSeq()) // a restarted panel counts from 0 again
 	return stream.Watch(c, func(context.Context) ([]stream.Msg, error) {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -21,24 +21,24 @@ import (
 // connection opens its own drawer (its Repos tab); the others their
 // settings dialog.
 
-func orgSlug(c echo.Context) string { return "/" + middleware.ScopeOf(c).Org.Slug }
+func orgSlug(c *echo.Context) string { return "/" + middleware.ScopeOf(c).Org.Slug }
 
 // connBase is where the tab's add dialog and settings hang.
-func connBase(c echo.Context) string { return orgSlug(c) + "/-/drawer/connectors" }
+func connBase(c *echo.Context) string { return orgSlug(c) + "/-/drawer/connectors" }
 
-func orgRefresh(c echo.Context) string { return orgSlug(c) + "/-/drawer?tab=connectors" }
+func orgRefresh(c *echo.Context) string { return orgSlug(c) + "/-/drawer?tab=connectors" }
 
 // panel is the org level of the connectors.
 func (h *handler) panel() connpanel.Panel {
 	return connpanel.Panel{
 		Orch: h.orch,
-		Org: func(c echo.Context) *string {
+		Org: func(c *echo.Context) *string {
 			id := middleware.ScopeOf(c).Org.ID
 			return &id
 		},
 		Base:    connBase,
-		DNSBase: func(c echo.Context) string { return orgSlug(c) + "/-/drawer/dns" },
-		Delete: func(c echo.Context, k service.Connector) comp.ConfirmView {
+		DNSBase: func(c *echo.Context) string { return orgSlug(c) + "/-/drawer/dns" },
+		Delete: func(c *echo.Context, k service.Connector) comp.ConfirmView {
 			return comp.ConfirmView{
 				Button:  "Remove",
 				Title:   "Remove " + k.Name + "?",
@@ -47,20 +47,20 @@ func (h *handler) panel() connpanel.Panel {
 				Target:  "#" + comp.DrawerRoot,
 			}
 		},
-		Back:    func(c echo.Context) string { return connBase(c) + "/new?pick=1" },
+		Back:    func(c *echo.Context) string { return connBase(c) + "/new?pick=1" },
 		Refresh: orgRefresh,
-		Return: func(c echo.Context) string {
+		Return: func(c *echo.Context) string {
 			s := middleware.ScopeOf(c)
 			return "/" + s.Org.Slug + "?drawer=org:" + s.Org.ID + "&tab=connectors"
 		},
-		Drawer: func(c echo.Context, k service.Connector) string { return orgSlug(c) + "/-/connectors/" + k.ID },
+		Drawer: func(c *echo.Context, k service.Connector) string { return orgSlug(c) + "/-/connectors/" + k.ID },
 	}
 }
 
 func (h *handler) mountDNS(site *echo.Group, a *middleware.Access) {
 	const conn = "/:org/-/drawer/connectors"
 	owner, write := a.Require("connector.manage"), a.Require("connector.write")
-	site.POST(conn+"/:connector/delete", h.orgAction("connectors", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(conn+"/:connector/delete", h.orgAction("connectors", func(c *echo.Context, og *service.Org) (string, error) {
 		err := h.orch.RemoveConnector(c.Request().Context(), &og.ID, c.Param("connector"))
 		// refused because it is used: the usages, linked, in the dialog
 		if done, rerr := connpanel.RemoveRefused(c, err); done {
@@ -75,7 +75,8 @@ func (h *handler) mountDNS(site *echo.Group, a *middleware.Access) {
 		}
 		return owner
 	})
-	site.POST(conn+"/pick", h.orgAction("connectors", func(c echo.Context, og *service.Org) (string, error) {
+	h.panel().MountInstall(site, conn, owner)
+	site.POST(conn+"/pick", h.orgAction("connectors", func(c *echo.Context, og *service.Org) (string, error) {
 		_, err := h.orch.SetOrgConnector(c.Request().Context(), og.ID, c.FormValue("connector"))
 		return "", err
 	}), owner)
@@ -85,28 +86,29 @@ func (h *handler) mountDNS(site *echo.Group, a *middleware.Access) {
 }
 
 // kinds is the add dialog's picker, by what the viewer may add.
-func (h *handler) kinds(c echo.Context) []connectors.Kind {
+func (h *handler) kinds(c *echo.Context) []connectors.Kind {
 	s := middleware.ScopeOf(c)
 	var out []connectors.Kind
 	if can(c, s, "connector.write") {
 		out = append(out, h.panel().Kinds(c, service.CapGit)...)
 	}
 	if can(c, s, "connector.manage") {
-		for _, k := range h.panel().KindsWith(service.CapDNS) {
-			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, URL: connBase(c) + "/new/" + k.Name})
+		for _, k := range h.panel().KindsFor(c, service.CapDNS) {
+			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: connBase(c) + "/new/" + k.Name})
 		}
+		out = append(out, h.panel().InstallKind(c))
 	}
 	return out
 }
 
 // addDialog is the add dialog on its kind picker.
-func (h *handler) addDialog(c echo.Context) templ.Component {
+func (h *handler) addDialog(c *echo.Context) templ.Component {
 	return connectors.Modal("Add a connector", orgRefresh(c), connectors.Picker(h.kinds(c)))
 }
 
 // GET /:org/-/drawer/connectors/new: the add dialog. Its Back (?pick=1)
 // answers only the picker, into the open dialog.
-func (h *handler) newOrgConnector(c echo.Context) error {
+func (h *handler) newOrgConnector(c *echo.Context) error {
 	if c.QueryParam("pick") != "" {
 		return respond.HTML(c, http.StatusOK, connectors.Picker(h.kinds(c)))
 	}
@@ -116,7 +118,7 @@ func (h *handler) newOrgConnector(c echo.Context) error {
 // connectorsTab is the list: the org's own connectors (a git one opens its
 // drawer, the others their dialog), then the server git connections shared
 // with it once connected. add opens the add dialog.
-func (h *handler) connectorsTab(c echo.Context, og *service.Org) (templ.Component, error) {
+func (h *handler) connectorsTab(c *echo.Context, og *service.Org) (templ.Component, error) {
 	v := connectors.ListView{
 		Title: "Connectors", Scope: "organization",
 		Help:   "Git hosts and DNS accounts this organization uses.",

@@ -3,7 +3,7 @@ package v1
 import (
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -17,7 +17,7 @@ type SecurityEventOut = service.SecurityEvent
 // ?action=, ?actor= (user id), ?target_kind= and ?target=, ?since= and
 // ?until= (RFC 3339), ?limit=.
 func (h *H) SecurityLog() Endpoint {
-	return Get(func(c echo.Context) ([]SecurityEventOut, error) {
+	return Get(func(c *echo.Context) ([]SecurityEventOut, error) {
 		f := service.SecurityFilter{
 			Action:     c.QueryParam("action"),
 			ActorID:    c.QueryParam("actor"),

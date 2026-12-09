@@ -1,5 +1,6 @@
 class ConfirmDialog extends HTMLElement {
     form = null;
+    wrapper = null;
     onClick = (e) => {
         const target = e.target;
         const dialog = this.querySelector("dialog");
@@ -42,21 +43,60 @@ class ConfirmDialog extends HTMLElement {
         e.preventDefault();
         this.querySelector("[data-open]")?.click();
     };
+    onStepSubmit = (e) => {
+        const next = [...this.querySelectorAll("[data-step]")].find((s) => !s.hidden)?.querySelector("[data-next]");
+        if (!next || e.target.closest("confirm-dialog") !== this)
+            return;
+        e.preventDefault();
+        e.stopPropagation();
+        next.click();
+    };
+    onConfig = (e) => {
+        const sel = this.getAttribute("include");
+        if (!sel || e.target !== this.parentElement)
+            return;
+        const params = e.detail.parameters;
+        const fields = new Set();
+        this.querySelectorAll(sel).forEach((m) => {
+            if (m instanceof HTMLElement && "elements" in m)
+                [...m.elements].forEach((f) => fields.add(f));
+            else if (m.hasAttribute("name"))
+                fields.add(m);
+            else
+                m.querySelectorAll("[name]").forEach((f) => fields.add(f));
+        });
+        fields.forEach((f) => {
+            const i = f;
+            if (!i.name || i.disabled || i.type === "file")
+                return;
+            if ((i.type === "checkbox" || i.type === "radio") && !i.checked)
+                return;
+            params.append(i.name, i.value);
+        });
+    };
     connectedCallback() {
+        this.wrapper = this.parentElement;
+        this.wrapper?.addEventListener("htmx:configRequest", this.onConfig);
         this.form = this.closest("form");
         this.form?.addEventListener("submit", this.onSubmit);
         this.addEventListener("click", this.onClick);
+        this.addEventListener("submit", this.onStepSubmit, true);
         this.addEventListener("input", this.onInput);
         this.addEventListener("cancel", this.onEscape, true);
         this.querySelectorAll("button[data-open]").forEach((b) => (b.disabled = false));
         if (this.hasAttribute("open")) {
             this.reset();
             this.querySelector("dialog")?.showModal();
+            const f = this.querySelector("input[type=text]:focus");
+            f?.setSelectionRange(f.value.length, f.value.length);
         }
     }
     disconnectedCallback() {
+        this.wrapper?.removeEventListener("htmx:configRequest", this.onConfig);
+        this.wrapper = null;
         this.form?.removeEventListener("submit", this.onSubmit);
         this.removeEventListener("click", this.onClick);
+        this.removeEventListener("submit", this.onStepSubmit, true);
         this.removeEventListener("input", this.onInput);
         this.removeEventListener("cancel", this.onEscape, true);
     }

@@ -55,3 +55,18 @@ func TestTileSetHealthFlags(t *testing.T) {
 		t.Errorf("bad status = %d %s, want refused", code, errw)
 	}
 }
+
+// --published-allow sends one stored value, lines kept; the server refuses an empty one.
+func TestTileSetPublishedAllow(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.0/24\n198.51.100.7": `"published_allow":"203.0.113.0/24\n198.51.100.7"`,
+		"anyone":                       `"published_allow":"anyone"`,
+		"":                             `"published_allow":""`,
+	} {
+		r := fake(t, map[string]string{"/tiles/api": `{"tile":{"slug":"api"}}`})
+		code, _, errw := cli(t, "tile", "set", "api", "--stack", "shop", "--env", "dev", "--published-allow", in)
+		if w := writes(r); code != 0 || len(w) != 1 || !strings.Contains(w[0], want) {
+			t.Errorf("%q = %d %s %v, want %s", in, code, errw, w, want)
+		}
+	}
+}

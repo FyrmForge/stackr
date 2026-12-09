@@ -16,7 +16,7 @@ g.document = {
   body: {},
 };
 g.window = g;
-g.htmx = { trigger: noop };
+g.htmx = { trigger: noop, defineExtension: noop };
 await import("../static/js/main.js");
 
 const field = (o: Record<string, unknown>) => ({ type: "text", tagName: "INPUT", value: "", defaultValue: "", ...o });

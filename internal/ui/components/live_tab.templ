@@ -15,5 +15,5 @@ templ LiveTab(url, id string) {
 // passes "rows": a ticked box is focused and dirty, and the poll must go on
 // (the page rehydrates its ticks); only an open dialog or details pause it.
 templ LiveTabGuard(url, id, guard string) {
-	<span hidden data-live-tab data-poll-guard={ guard } hx-get={ url } hx-trigger="every 3s" hx-select={ "#" + id } hx-target={ "#" + id } hx-swap="outerHTML"></span>
+	<span hidden data-live-tab data-poll-guard={ guard } hx-get={ url } hx-trigger="every 3s" hx-select={ "#" + id } hx-target={ "#" + id } hx-swap="morph"></span>
 }

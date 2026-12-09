@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
@@ -21,7 +21,7 @@ import (
 // ?from=tile it is one tile's (?tile= its slug), with a Live button back to
 // the tile's live tail. The lines come from SearchLogs under s, so the org is
 // the caller's own whatever the query says.
-func LogHistory(c echo.Context, orch *service.Orchestrator, s service.Scope) (components.LogHistoryView, error) {
+func LogHistory(c *echo.Context, orch *service.Orchestrator, s service.Scope) (components.LogHistoryView, error) {
 	q := c.QueryParam
 	env := "/" + s.Org.Slug + "/" + s.Stack.Slug + "/" + s.Env.Slug
 	v := components.LogHistoryView{

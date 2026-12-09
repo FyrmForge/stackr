@@ -17,7 +17,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -54,7 +54,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 var Every = 3 * time.Second
 
 // view is the map and its window; the viewer's ?rel= opens it.
-func (h *handler) view(c echo.Context) (ui.View, cluster.Map, error) {
+func (h *handler) view(c *echo.Context) (ui.View, cluster.Map, error) {
 	ctx := c.Request().Context()
 	v, m, err := h.mapView(ctx)
 	if err != nil {
@@ -121,7 +121,7 @@ func (h *handler) mapView(ctx context.Context) (ui.View, cluster.Map, error) {
 // GET /-/cluster/events?n=<sig>: the page's stream, as a canvas has one.
 // "graph" with the whole map when it moves away from the one the page drew
 // (n), "releases" with the window's rows and counts when they change.
-func (h *handler) Events(c echo.Context) error {
+func (h *handler) Events(c *echo.Context) error {
 	drawn, sent := c.QueryParam("n"), ""
 	var last time.Time
 	var keep components.RelKeeper // a failed read of the window keeps its last counts
@@ -165,7 +165,7 @@ func sig(ctx context.Context, v ui.View) (string, error) {
 
 // GET /-/cluster. A fresh load of ?drawer=node:<id>&tab= comes with that
 // node's drawer open (lane U1 serves it at cluster.NodeDrawer).
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	v, m, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -185,7 +185,7 @@ func (h *handler) Page(c echo.Context) error {
 }
 
 // GET /-/cluster/map: the canvas alone, for the timer's swap into #graph.
-func (h *handler) Map(c echo.Context) error {
+func (h *handler) Map(c *echo.Context) error {
 	v, _, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -195,7 +195,7 @@ func (h *handler) Map(c echo.Context) error {
 
 // GET /-/cluster/internet?from=node:<id>|nat:<net>: what comes in and goes
 // out at that internet card.
-func (h *handler) Internet(c echo.Context) error {
+func (h *handler) Internet(c *echo.Context) error {
 	_, m, err := h.view(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -211,7 +211,7 @@ func (h *handler) Internet(c echo.Context) error {
 
 // GET /-/cluster/tunnel?a=&b=: one node pair's tunnel, read from the map's
 // pairs (routed ones included) so a pair with no line still has a page.
-func (h *handler) Tunnel(c echo.Context) error {
+func (h *handler) Tunnel(c *echo.Context) error {
 	cm, err := h.orch.ClusterMap(c.Request().Context())
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -233,7 +233,7 @@ func (h *handler) Tunnel(c echo.Context) error {
 }
 
 // GET /-/cluster/tunnel/events?a=&b=: the tunnel drawer's new ping points.
-func (h *handler) TunnelEvents(c echo.Context) error {
+func (h *handler) TunnelEvents(c *echo.Context) error {
 	s, err := h.orch.LinkScope(c.Request().Context(), c.QueryParam("a"), c.QueryParam("b"))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -257,7 +257,7 @@ func tunnelDrawer(cm service.ClusterMap, a, b string, mv components.MetricsView)
 
 // POST …/-/positions (node_id, x, y): a note, node, NAT, internet or backup
 // card, or a network box, saves where it was dropped.
-func (h *handler) Positions(c echo.Context) error {
+func (h *handler) Positions(c *echo.Context) error {
 	id := c.FormValue("node_id")
 	x, errX := strconv.Atoi(c.FormValue("x"))
 	y, errY := strconv.Atoi(c.FormValue("y"))
@@ -289,7 +289,7 @@ func (h *handler) Positions(c echo.Context) error {
 }
 
 // POST …/-/reset: every network and node back to its computed place.
-func (h *handler) Reset(c echo.Context) error {
+func (h *handler) Reset(c *echo.Context) error {
 	if err := h.orch.ResetPositions(c.Request().Context(), service.ClusterScope); err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -298,7 +298,7 @@ func (h *handler) Reset(c echo.Context) error {
 
 // POST …/-/notes (id?, kind, text, x, y, w, h): create or save a note or
 // box; an emptied note is deleted. Answers the canvas.
-func (h *handler) Notes(c echo.Context) error {
+func (h *handler) Notes(c *echo.Context) error {
 	var n [4]int
 	for i, k := range []string{"x", "y", "w", "h"} {
 		if v := c.FormValue(k); v != "" {
@@ -319,7 +319,7 @@ func (h *handler) Notes(c echo.Context) error {
 }
 
 // POST …/-/notes/delete (id).
-func (h *handler) DeleteNote(c echo.Context) error {
+func (h *handler) DeleteNote(c *echo.Context) error {
 	if err := h.orch.DeleteAnnotation(c.Request().Context(), service.ClusterScope, c.FormValue("id")); err != nil {
 		return middleware.HTTPError(err)
 	}

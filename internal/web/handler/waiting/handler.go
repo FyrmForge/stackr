@@ -10,7 +10,7 @@ import (
 
 	hamrctx "github.com/FyrmForge/hamr/pkg/ctx"
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -23,13 +23,13 @@ type handler struct{ orch *service.Orchestrator }
 func NewHandler(orch *service.Orchestrator) *handler { return &handler{orch: orch} }
 
 // GET /-/waiting
-func (h *handler) Page(c echo.Context) error { return h.page(c, "", nil) }
+func (h *handler) Page(c *echo.Context) error { return h.page(c, "", nil) }
 
 // POST /-/waiting/promote: pair=<release>:<env>, one or many. Each pair is
 // planned again and promoted on its own (the service checks env.write and
 // refuses a plan that needs the full review); the answer is the page's rows.
-func (h *handler) Promote(c echo.Context) error {
-	form, _ := c.FormParams()
+func (h *handler) Promote(c *echo.Context) error {
+	form, _ := c.FormValues()
 	var pairs []service.PromotePair
 	for _, v := range form["pair"] {
 		if rel, env, ok := strings.Cut(v, ":"); ok && rel != "" && env != "" {
@@ -103,7 +103,7 @@ func contains(xs []string, x string) bool {
 
 // page draws the Waiting page; status is a pair's refusal from the promote
 // just made, notice its summary.
-func (h *handler) page(c echo.Context, notice string, status map[string]string) error {
+func (h *handler) page(c *echo.Context, notice string, status map[string]string) error {
 	w, err := h.orch.WaitingOnYou(c.Request().Context(), middleware.Principal(c))
 	if err != nil {
 		return middleware.HTTPError(err)

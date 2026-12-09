@@ -17,13 +17,15 @@ import (
 // picks which fields the form draws. env is the Variables tab's, paused the
 // header's.
 var (
-	buildForm   = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "watch_paths"}
+	buildForm   = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "build_internet", "watch_paths"}
 	watchForm   = []string{"image", "update_policy", "tag_policy"}
-	oneShotForm = []string{"image", "command", "timeout_minutes", "files", "volumes", "depends_on", "cpu_limit", "mem_limit_mb", "shm_size_mb"}
+	oneShotForm = []string{"image", "entrypoint", "command", "timeout_minutes", "files", "volumes", "depends_on", "cpu_limit", "mem_limit_mb", "shm_size_mb"}
 	runForm     = []string{
+		"entrypoint",
 		"command",
 		"port",
 		"published_ports",
+		"published_allow",
 		"endpoint_protocol",
 		"health_http_path",
 		"health_http_status",
@@ -39,6 +41,7 @@ var (
 		"privileged",
 		"devices",
 		"lan",
+		"internet",
 		"host_network",
 		"files",
 		"volumes",
@@ -79,12 +82,16 @@ func field(t *service.Tile, key string) any {
 		return &t.UpdatePolicy
 	case "tag_policy":
 		return &t.TagPolicy
+	case "entrypoint":
+		return &t.Entrypoint
 	case "command":
 		return &t.Command
 	case "port":
 		return &t.ContainerPort
 	case "published_ports":
 		return &t.PublishedPorts
+	case "published_allow":
+		return &t.PublishedAllow
 	case "endpoint_protocol":
 		return &t.EndpointProtocol
 	case "health_http_path":
@@ -115,6 +122,10 @@ func field(t *service.Tile, key string) any {
 		return &t.Devices
 	case "lan":
 		return &t.Lan
+	case "internet":
+		return &t.Internet
+	case "build_internet":
+		return &t.BuildInternet
 	case "host_network":
 		return &t.HostNetwork
 	case "files":
@@ -233,6 +244,9 @@ func parseStatus(v string) (int, error) {
 func settingsView(t service.Tile) ui.SettingsView {
 	s := ui.SettingsView{Name: t.Name, Kind: t.Kind, Vals: map[string]string{}}
 	for _, k := range carries[t.Kind] {
+		if k == "internet" && t.HostNetwork {
+			continue // the rules do not reach the host network: no row
+		}
 		s.Vals[k] = shown(k, field(&t, k))
 	}
 	return s
@@ -324,54 +338,82 @@ func formKey(field string) string {
 	return field
 }
 
-// joinMounts folds the Storage row's mount rows and its host and share
-// lines into the one volumes value the tile stores. A row with neither a
-// volume nor a path is the blank one, left out. The mount_ keys stay, so a
-// refused save draws the rows as typed (typedMounts).
+// joinMounts folds the Storage row's mount rows into the one volumes value
+// the tile stores. A row with neither a source nor a path is the blank one,
+// left out. The mount_ keys stay, so a refused save draws the rows as typed
+// (typedMounts).
 func joinMounts(form url.Values) {
 	if !form.Has("mount_path") {
 		return
 	}
 	var ls []string
-	rows, other := postedMounts(form)
-	for _, r := range rows {
-		l := r.Volume + ":" + r.Path
-		if r.RO {
-			l += ":ro"
-		}
-		ls = append(ls, l)
+	for _, r := range postedMounts(form) {
+		ls = append(ls, mountLine(r))
 	}
-	form["volumes"] = []string{strings.Join(append(ls, other...), "\n")}
+	form["volumes"] = []string{strings.Join(ls, "\n")}
 }
 
-// postedMounts are the posted mount rows, the blank ones left out, and the
-// host and share lines; rows numbered by their line in the joined value.
-func postedMounts(form url.Values) (rows []ui.MountRow, other []string) {
-	vols, paths, modes := form["mount_volume"], form["mount_path"], form["mount_mode"]
-	for i, p := range paths {
-		name, p := at(vols, i), strings.TrimSpace(p)
-		if name == "" && p == "" {
+// mountLine is a row as its stored line: "vol:/path", "share:slug/sub:/path"
+// or "host:/h:/path", each with :ro for read-only. A row with no source is
+// ":/path", which the service refuses by name.
+func mountLine(r ui.MountRow) string {
+	var l string
+	switch r.Kind {
+	case "share":
+		l = "share:" + r.Src
+		if sub := strings.Trim(r.Sub, "/"); sub != "" {
+			l += "/" + sub
+		}
+	case "host":
+		l = "host:" + r.Sub
+	case "new":
+		l = r.Sub
+	default:
+		l = r.Src
+	}
+	l += ":" + r.Path
+	if r.RO {
+		l += ":ro"
+	}
+	return l
+}
+
+// postedMounts are the posted mount rows, the blank ones left out, numbered
+// by their line in the joined value. The source value says the kind: v:name,
+// s:slug, h (host path) or + (a new volume).
+func postedMounts(form url.Values) (rows []ui.MountRow) {
+	for i, p := range form["mount_path"] {
+		src, p := at(form["mount_src"], i), strings.TrimSpace(p)
+		if src == "" && p == "" {
 			continue
 		}
-		rows = append(rows, ui.MountRow{Volume: name, Path: p, RO: at(modes, i) == "ro", Line: len(rows) + 1})
-	}
-	for l := range strings.SplitSeq(form.Get("mount_other"), "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			other = append(other, l)
+		r := ui.MountRow{Path: p, RO: at(form["mount_mode"], i) == "ro", Line: len(rows) + 1}
+		switch kind, name, _ := strings.Cut(src, ":"); kind {
+		case "v":
+			r.Kind, r.Src = "vol", name
+		case "s":
+			r.Kind, r.Src, r.Sub = "share", name, strings.TrimSpace(at(form["mount_sub"], i))
+		case "h":
+			r.Kind, r.Sub = "host", strings.TrimSpace(at(form["mount_host"], i))
+		case "+":
+			r.Kind, r.Sub = "new", strings.TrimSpace(at(form["mount_new"], i))
 		}
+		rows = append(rows, r)
 	}
-	return rows, other
+	return rows
 }
 
-// typedMounts are the Storage rows as a refused save posted them: each row
-// where it was typed, the host and share lines in their box.
-func typedMounts(form url.Values) (m ui.Mounts) {
-	rows, other := postedMounts(form)
-	m.Rows, m.Other = rows, strings.Join(other, "\n")
-	for i := range other {
-		m.OtherLines = append(m.OtherLines, len(rows)+i+1)
+// typedMounts are the Storage rows as a refused save posted them.
+func typedMounts(form url.Values) ui.Mounts { return ui.Mounts{Rows: postedMounts(form)} }
+
+// newVolumes are the volumes a save asks to create first, once each.
+func newVolumes(form url.Values) (out []string) {
+	for _, r := range postedMounts(form) {
+		if r.Kind == "new" && r.Sub != "" && !slices.Contains(out, r.Sub) {
+			out = append(out, r.Sub)
+		}
 	}
-	return m
+	return out
 }
 
 func at(vs []string, i int) string {
@@ -381,11 +423,9 @@ func at(vs []string, i int) string {
 	return ""
 }
 
-// mountRows splits a volumes value into its volume lines, as rows (one
-// that does not parse too, so a refused row stays where it was typed), and
-// the host: and share: lines.
+// mountRows reads a volumes value as rows: a volume, share or host line each
+// (one that does not parse too, so a refused row stays where it was typed).
 func mountRows(v string) (m ui.Mounts) {
-	var rest []string
 	n := 0
 	for l := range strings.SplitSeq(v, "\n") {
 		l = strings.TrimSpace(l)
@@ -393,19 +433,30 @@ func mountRows(v string) (m ui.Mounts) {
 			continue
 		}
 		n++
-		name, path, ok := service.MountedVolume(l)
-		switch {
-		case ok:
-		case strings.HasPrefix(l, "host:"), strings.HasPrefix(l, "share:"):
-			rest = append(rest, l)
-			m.OtherLines = append(m.OtherLines, n)
-			continue
-		default: // a row typed half ("uploads:") stays a row
-			name, path, _ = strings.Cut(l, ":")
-			path = strings.TrimSuffix(path, ":ro")
-		}
-		m.Rows = append(m.Rows, ui.MountRow{Volume: name, Path: path, RO: strings.HasSuffix(l, ":ro"), Line: n})
+		r := mountRow(l)
+		r.Line = n
+		m.Rows = append(m.Rows, r)
 	}
-	m.Other = strings.Join(rest, "\n")
 	return m
+}
+
+func mountRow(l string) ui.MountRow {
+	ps := strings.Split(l, ":")
+	ro := len(ps) > 2 && ps[len(ps)-1] == "ro"
+	if ro {
+		ps = ps[:len(ps)-1]
+	}
+	switch {
+	case len(ps) == 3 && ps[0] == "host" && strings.HasPrefix(ps[2], "/"):
+		return ui.MountRow{Kind: "host", Sub: ps[1], Path: ps[2], RO: ro}
+	case len(ps) == 3 && ps[0] == "share" && !strings.HasPrefix(ps[1], "/"):
+		name, sub, _ := strings.Cut(ps[1], "/")
+		return ui.MountRow{Kind: "share", Src: name, Sub: sub, Path: ps[2], RO: ro}
+	}
+	name, path, ok := service.MountedVolume(l)
+	if !ok { // a row typed half ("uploads:") stays a row
+		name, path, _ = strings.Cut(l, ":")
+		path = strings.TrimSuffix(path, ":ro")
+	}
+	return ui.MountRow{Kind: "vol", Src: name, Path: path, RO: strings.HasSuffix(l, ":ro")}
 }

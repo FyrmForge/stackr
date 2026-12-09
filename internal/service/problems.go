@@ -178,11 +178,8 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "?drawer=node:" + id, "Open node", nodes[id]
 	}
 	switch kind {
-	case "backup": // backup.panel, backup.schedule.<id>, backup.stale.<volume id>, backup.none.<volume id>
+	case "backup": // backup.panel, backup.schedule.<id>, backup.stale.<volume id>
 		vid, stale := strings.CutPrefix(rest, "stale.")
-		if !stale {
-			vid, stale = strings.CutPrefix(rest, "none.")
-		}
 		if stale {
 			v, err := o.volumes.Get(ctx, vid)
 			if errors.Is(err, errs.ErrNotFound) || (err == nil && v.OrphanedAt != nil) {
@@ -220,7 +217,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID, "Promote a standby", true
 		}
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID + "&tab=database", "Open database", true
-	case "node", "disk", "diskmissing", "diskfull", "clock", "mem":
+	case "node", "disk", "diskmissing", "diskfull", "clock", "mem", "oomkill":
 		return onNode(rest)
 	case "certfail": // certfail.<node>.<host>
 		id, _, _ := strings.Cut(rest, ".")
@@ -230,13 +227,24 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return onNode(id)
 		}
 		return "/-/admin/keys", "Open keys", true
-	case "conn": // conn.<connector id>
-		c, err := o.store.Connectors.Get(ctx, rest)
+	case "conn": // conn.<connector id>, conn.<connector id>.<zone>, conn.<connector id>.ranges
+		id, _, _ := strings.Cut(rest, ".")
+		c, err := o.store.Connectors.Get(ctx, id)
 		if err != nil {
 			return "", "", false
 		}
 		if c.OrgID != nil {
 			return "/" + o.scopePath(ctx, ScopeOrg, *c.OrgID), "Open org", true
+		}
+		return "/-/admin/connectors", "Open connectors", true
+	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
+		id, _, _ := strings.Cut(rest, ".")
+		in, err := o.extconn.Get(ctx, id)
+		if err != nil {
+			return "", "", false
+		}
+		if in.OrgID != nil {
+			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns": // dns.records
@@ -254,7 +262,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/" + o.scopePath(ctx, ScopeOrg, id) + "?drawer=org:" + id + "&tab=config", "Open config", true
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
-	case "crash", "down":
+	case "crash", "down", "allow", "oomapp": // allow.<tile id>: port sources that do not resolve
 		t, err := o.store.Tiles.Get(ctx, rest)
 		if errors.Is(err, errs.ErrNotFound) {
 			return "", "", false

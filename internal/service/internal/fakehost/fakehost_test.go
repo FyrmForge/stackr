@@ -42,7 +42,7 @@ func TestStateSurvivesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	det, err := d.Inspect(ctx, "web")
-	if err != nil || det.ID != id || !det.Running || det.Networks["env-a"] != "10.213.0.2" {
+	if err != nil || det.ID != id || !det.Running || det.Networks["env-a"] != "10.213.0.128" {
 		t.Fatalf("after reload: %+v %v", det, err)
 	}
 	if _, err := d.Inspect(ctx, installspec.ProxyName); err != nil {
@@ -141,5 +141,33 @@ func TestVolumeDeviceAndFirstOptsWin(t *testing.T) {
 	}
 	if _, dev, _ := d.VolumeDevice(ctx, "b"); dev != "/mnt/d/b" {
 		t.Fatalf("after reload: %q", dev)
+	}
+}
+
+func TestAssignHonoursIPRange(t *testing.T) {
+	ctx := context.Background()
+	d, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := netip.MustParsePrefix("10.213.0.0/24")
+	if err := d.EnsureNetwork(ctx, "env-a", sub, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.ListNetworks(ctx, map[string]string{docker.LabelLayout: "2"}); len(got) != 1 {
+		t.Fatalf("layout label missing: %v", got)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rng := docker.OpenRange(sub)
+	for range 64 {
+		ip, err := d.assign(d.st.Networks["env-a"])
+		if err != nil || !rng.Contains(netip.MustParseAddr(ip)) {
+			t.Fatalf("assign = %s, %v; want inside %s", ip, err, rng)
+		}
+		d.st.Containers[ip] = &ctr{Nets: map[string]string{"env-a": ip}}
+	}
+	if ip, err := d.assign(d.st.Networks["env-a"]); err == nil {
+		t.Fatalf("range should be full, got %s", ip)
 	}
 }

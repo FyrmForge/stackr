@@ -72,7 +72,7 @@ const (
 func hostHelperSpec(image string, cmd ...string) docker.ContainerSpec {
 	return docker.ContainerSpec{
 		Name: hostHelperName, Image: image, Cmd: cmd,
-		Labels:     map[string]string{installspec.LabelRole: "host-helper"},
+		Labels:     map[string]string{installspec.LabelRole: "host-helper", docker.LabelSystem: "host-helper"},
 		Privileged: true, PidHost: true, HostNetwork: true,
 		Volumes: []string{"/:/host"}, Restart: "no",
 	}

@@ -4,11 +4,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
@@ -91,54 +92,142 @@ func (o *Orchestrator) DeclareEnvVolume(ctx context.Context, envID, name string)
 	return o.volumes.Declare(ctx, sc, name, nil)
 }
 
-// RemoveEnvVolume orphans a volume of the env: its data stays for the
-// retention window, and declaring the name again takes it back. Refused
-// while a tile mounts it or an operated instance owns it.
-func (o *Orchestrator) RemoveEnvVolume(ctx context.Context, envID, volumeID string) error {
+// EnvVolumeSpec is a new env volume: its name, an optional size cap in MB and
+// an optional backup schedule (Cron "" = none).
+type EnvVolumeSpec struct {
+	Name  string
+	CapMB *int64
+	Cron  string
+	Keep  int
+}
+
+// CreateEnvVolume declares a volume (DeclareEnvVolume) and sets its cap and
+// backup schedule. The cap and the cron line are checked first, so a refusal
+// creates nothing.
+func (o *Orchestrator) CreateEnvVolume(ctx context.Context, envID string, sp EnvVolumeSpec) (v Volume, adopted bool, err error) {
+	if err := CheckVolumeCap(sp.CapMB); err != nil {
+		return v, false, err
+	}
+	if _, ok := backup.NormCron(sp.Cron); sp.Cron != "" && !ok {
+		return v, false, errs.Invalidf("schedule", "%q is not a cron line", sp.Cron)
+	}
+	if sp.Keep < 0 {
+		return v, false, errs.Invalidf("keep", "Keep must not be negative.")
+	}
+	if v, adopted, err = o.DeclareEnvVolume(ctx, envID, sp.Name); err != nil {
+		return v, adopted, err
+	}
+	// ponytail: a cap or schedule refused after the declare leaves the volume
+	// standing (no rollback that could delete data); the refusal says so.
+	if sp.CapMB != nil {
+		if err = o.SetVolumeCap(ctx, v.ID, sp.CapMB); err != nil {
+			return v, adopted, fmt.Errorf("volume %s was made, but its cap was not set: %w", v.Slug, err)
+		}
+	}
+	if sp.Cron != "" {
+		if err = o.setVolumeBackup(ctx, v.ID, sp.Cron, sp.Keep); err != nil {
+			return v, adopted, fmt.Errorf("volume %s was made, but its backup was not set: %w", v.Slug, err)
+		}
+	}
+	return v, adopted, nil
+}
+
+// UpdateTileNewVolumes is UpdateTile for a save that also asks for new env
+// volumes (the "+ New volume" mount): each volume is declared (a live one of
+// that name is fine, an orphan is re-adopted), then the tile is saved, its
+// own checks being the ones that decide. A refused save leaves the declared
+// volumes standing (never a delete that could race another save); a retry
+// finds them live and goes on.
+func (o *Orchestrator) UpdateTileNewVolumes(ctx context.Context, id string, names []string, edit func(*Tile) error) (Tile, *Job, error) {
+	old, err := o.tiles.Get(ctx, id)
+	if err != nil {
+		return old, nil, err
+	}
+	sc := VolumeScope{Kind: "env", ID: old.EnvironmentID}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if cur, err := o.volumes.BySlug(ctx, sc, name); err == nil && cur.OrphanedAt == nil {
+			continue
+		}
+		if _, _, err := o.DeclareEnvVolume(ctx, old.EnvironmentID, name); err != nil {
+			if inv, ok := errs.IsInvalid(err); ok {
+				return old, nil, errs.Invalidf("volumes", "New volume %s: %s", name, inv.Msg)
+			}
+			return old, nil, err
+		}
+	}
+	return o.UpdateTile(ctx, id, edit)
+}
+
+// MountVolume appends "<volume>:<path>[:ro]" to a tile's volumes, as a
+// settings save would (a running tile redeploys). The volume must be a live
+// env volume of the tile's env that no operated instance owns; the tile a
+// service, image, cron or function.
+func (o *Orchestrator) MountVolume(ctx context.Context, volumeID, tileID, path string, ro bool) (Tile, *Job, error) {
+	v, err := o.volumes.Get(ctx, volumeID)
+	if err != nil {
+		return Tile{}, nil, err
+	}
+	if v.ScopeKind != "env" || v.OrphanedAt != nil || v.InstanceID != nil {
+		return Tile{}, nil, errs.Invalidf("tile", "This volume cannot be mounted.")
+	}
+	if err := o.envVolumesWritable(ctx, v.ScopeID); err != nil {
+		return Tile{}, nil, err
+	}
+	t, err := o.tiles.Get(ctx, tileID)
+	if err != nil {
+		return t, nil, err
+	}
+	if t.EnvironmentID != v.ScopeID {
+		return t, nil, errs.ErrNotFound
+	}
+	switch t.Kind {
+	case tile.Service, tile.Image, tile.Cron, tile.Function:
+	default:
+		return t, nil, errs.Invalidf("tile", "This tile cannot mount a volume.")
+	}
+	path = strings.TrimSpace(path)
+	line := v.Slug + ":" + path
+	if ro {
+		line += ":ro"
+	}
+	if _, err := tile.ParseMount(line); err != nil {
+		return t, nil, errs.Invalidf("path", "%s.", err)
+	}
+	return o.UpdateTile(ctx, tileID, func(t *Tile) error {
+		t.Volumes = strings.Join(append(tile.Lines(t.Volumes), line), "\n")
+		return nil
+	})
+}
+
+// RemoveEnvVolume deletes a volume of the env at once (DeleteVolume): data,
+// row and schedules go, its backup archives stay. Refused while a tile mounts
+// it or an operated instance owns it. backupFirst makes it a job that backs
+// up first; a failed backup deletes nothing.
+func (o *Orchestrator) RemoveEnvVolume(ctx context.Context, envID, volumeID string, backupFirst bool) (Job, error) {
 	if err := o.envVolumesWritable(ctx, envID); err != nil {
-		return err
+		return Job{}, err
 	}
 	v, err := o.volumes.Get(ctx, volumeID)
 	if err != nil {
-		return err
+		return Job{}, err
 	}
 	if v.ScopeKind != "env" || v.ScopeID != envID || v.OrphanedAt != nil {
-		return errs.ErrNotFound
+		return Job{}, errs.ErrNotFound
 	}
-	if v.InstanceID != nil {
-		return errs.Conflictf("%s belongs to an operated instance; it goes when the instance does", v.Slug)
-	}
-	ts, err := o.tiles.List(ctx, envID)
-	if err != nil {
-		return err
-	}
-	// a tile whose delete is queued or running lets go: right after a
-	// tile delete, its row is still there for a few seconds
-	var keep []Tile
-	for _, t := range ts {
-		j, ok, err := o.jobRows.Last(ctx, t.ID)
-		if err != nil {
-			return err
+	if by, _, err := o.deleteChecks(ctx, v); err != nil {
+		if len(by) > 0 {
+			return Job{}, errs.Conflictf("%s is mounted by %s; take it out of their Volumes & mounts first", v.Slug, strings.Join(by, ", "))
 		}
-		if !ok || j.Kind != string(kindDelete) || !job.Live(j.State) {
-			keep = append(keep, t)
-		}
+		return Job{}, err
 	}
-	if by := mountedBy(keep, v.Slug); len(by) > 0 {
-		return errs.Conflictf("%s is mounted by %s; take it out of their Storage first", v.Slug, strings.Join(by, ", "))
-	}
-	_, err = o.volumes.Orphan(ctx, v)
-	return err
+	return o.deleteVolume(ctx, v, backupFirst)
 }
 
 // envVolumesWritable refuses a config-managed stack: its file declares
 // the env's volumes, and a sync would orphan one added here.
 func (o *Orchestrator) envVolumesWritable(ctx context.Context, envID string) error {
-	e, err := o.envs.Get(ctx, envID)
-	if err != nil {
-		return err
-	}
-	st, err := o.stacks.Get(ctx, e.StackID)
+	st, err := o.envStack(ctx, envID)
 	if err != nil {
 		return err
 	}
@@ -146,6 +235,14 @@ func (o *Orchestrator) envVolumesWritable(ctx context.Context, envID string) err
 		return errs.Conflictf("stack %s is config-managed; declare volumes in its stack file", st.Slug)
 	}
 	return nil
+}
+
+func (o *Orchestrator) envStack(ctx context.Context, envID string) (Stack, error) {
+	e, err := o.envs.Get(ctx, envID)
+	if err != nil {
+		return Stack{}, err
+	}
+	return o.stacks.Get(ctx, e.StackID)
 }
 
 // checkTileVolumes refuses a volumes line naming a volume the env does not

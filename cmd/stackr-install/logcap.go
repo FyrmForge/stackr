@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -170,11 +171,39 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 // dockerLogCap is `stackr-install docker-logcap`: what a worker upgrade runs
 // on the node once the new worker is committed (stackrd worker-swap starts
 // it in a transient unit, which outlives the helper container a Docker
-// restart kills).
+// restart kills). It also installs the boot firewall unit of a worker node
+// (the controller's is its own step, `firewall-unit`); a failure of one does
+// not stop the other.
 func dockerLogCap(ctx context.Context, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run as root")
 	}
-	_, err := runner{out: out}.ensureLogCap(ctx)
-	return err
+	r := runner{out: out}
+	var ferr error
+	if state := workerStateFile(); state != "" {
+		ferr = r.ensureFirewallBoot(ctx, state)
+	}
+	_, err := r.ensureLogCap(ctx)
+	return errors.Join(err, ferr)
+}
+
+// firewallUnitCmd is `stackr-install firewall-unit [--state <applied.json>]`:
+// installs the boot firewall unit. The controller's panel names its state
+// file; a worker's is found in its unit.
+func firewallUnitCmd(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("stackr-install firewall-unit", flag.ContinueOnError)
+	state := fs.String("state", "", "the applied state file of this node (default: its worker's)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("run as root")
+	}
+	if *state == "" {
+		*state = workerStateFile()
+	}
+	if *state == "" {
+		return errors.New("--state is missing and this host has no worker unit")
+	}
+	return runner{out: out}.ensureFirewallBoot(ctx, *state)
 }

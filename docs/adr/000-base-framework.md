@@ -10,7 +10,7 @@ This project was scaffolded using the HAMR framework (`github.com/FyrmForge/hamr
 ## Stack
 
 - **Language**: Go 1.27.1
-- **HTTP**: Echo v4 (via `hamr/pkg/server`)
+- **HTTP**: Echo v5 (via `hamr/pkg/server`)
 - **Templates**: Templ + HTMX
 - **Database**: SQLite (via `hamr/pkg/db/sqlite`, pure-Go `modernc.org/sqlite` driver)
 - **CSS**: tailwind

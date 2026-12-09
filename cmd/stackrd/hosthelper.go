@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/hostdisk"
+	"github.com/FyrmForge/stackr/internal/hostdisk/sqliteops"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -262,6 +263,16 @@ func (h hostRun) logCap(ctx context.Context) error {
 		"/usr/local/bin/stackr-install", "docker-logcap")
 }
 
+// firewallUnit installs the boot firewall unit on the controller and waits
+// for it: the unit needs the panel's state file path, which only it knows.
+func (h hostRun) firewallUnit(ctx context.Context, state string) error {
+	if err := h.stage(); err != nil {
+		return err
+	}
+	return h.run(ctx, "chroot", h.host, "systemd-run", "--collect", "--wait", "--unit", "stackr-firewall-unit",
+		"/usr/local/bin/stackr-install", "firewall-unit", "--state", state)
+}
+
 // runDisk is `stackrd host-run disk <base64 JSON request>`: one disk op on
 // the host's filesystem, answered as one result line on stdout. An error
 // return is a crash; a refusal is a result with Error set and exit 0.
@@ -270,7 +281,7 @@ func runDisk(arg string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(hostdisk.EncodeResult(hostdisk.Run(context.Background(), hostdisk.Env{Root: "/host"}, req)))
+	fmt.Println(hostdisk.EncodeResult(hostdisk.Run(context.Background(), hostdisk.Env{Root: "/host", Checkpoint: sqliteops.Checkpoint, Integrity: sqliteops.Integrity}, req)))
 	return nil
 }
 
@@ -281,8 +292,9 @@ func runHostRun(args []string) error {
 		return runDisk(args[1])
 	}
 	uninstall := len(args) == 2 && args[0] == "uninstall" && args[1] == "--yes"
-	if !uninstall && (len(args) != 1 || args[0] != "docker-logcap") {
-		return errors.New("usage: host-run uninstall --yes | host-run docker-logcap | host-run disk <request>")
+	fw := len(args) == 2 && args[0] == "firewall-unit"
+	if !uninstall && !fw && (len(args) != 1 || args[0] != "docker-logcap") {
+		return errors.New("usage: host-run uninstall --yes | host-run docker-logcap | host-run firewall-unit <state file> | host-run disk <request>")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -297,6 +309,9 @@ func runHostRun(args []string) error {
 	}}
 	if uninstall {
 		return h.uninstall(context.Background())
+	}
+	if fw {
+		return h.firewallUnit(context.Background(), args[1])
 	}
 	return h.logCap(context.Background())
 }

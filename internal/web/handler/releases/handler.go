@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -44,7 +44,7 @@ func href(scope, state, source, q string, page int) string {
 }
 
 // GET /-/releases?scope=&state=&source=&q=&page=
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	ctx := c.Request().Context()
 	q := service.ScreenQuery{Scope: c.QueryParam("scope"), State: c.QueryParam("state"), Source: c.QueryParam("source"), Q: strings.TrimSpace(c.QueryParam("q"))}
 	q.Page, _ = strconv.Atoi(c.QueryParam("page")) // a bad one is 0, which is page 1
@@ -157,6 +157,7 @@ func row(r service.ScreenRow, who map[string]string) components.ReleaseLineView 
 			out.Link = components.RelLink{Label: verb + " plan", Href: "/-/admin/config?plan=" + url.QueryEscape(r.ID)}
 			if r.Org != "" {
 				out.Link.Href = "/" + r.Org + "?drawer=" + url.QueryEscape("org:"+r.OrgID) + "&tab=config&plan=" + url.QueryEscape(r.ID)
+				out.Link.Ask = "/" + r.Org + "/-/drawer?tab=config&plan=" + url.QueryEscape(r.ID)
 			}
 		}
 	}

@@ -1,0 +1,61 @@
+package dialog
+
+import (
+	"strconv"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+)
+
+// CreateStackView is the guided new-stack dialog: a name, then whether a
+// repo holds the stack's config. Yes binds that repo (its plan is the next
+// page); no asks for the first environment. Changing the answer re-GETs the
+// form on its second step with the typed values kept. A refusal re-renders
+// it (422) on the step holding the field.
+type CreateStackView struct {
+	Action     string
+	Name       string
+	Config     string // yes | no
+	Connectors []c.Option
+	Connector  string
+	Repo       string
+	Branch     string
+	Path       string
+	Env        string
+	EnvBranch  string
+	Step       int
+	Errors     map[string]string // field -> message; "general" = the form's
+}
+
+const stackSteps = 2
+
+var stackStepOf = map[string]int{"name": 1}
+
+templ CreateStack(v CreateStackView) {
+	@Wizard("New stack") {
+		<form id="create-stack" hx-post={ v.Action } hx-target="#create-stack" hx-swap="outerHTML" novalidate>
+			if v.Errors["general"] != "" {
+				<div class="px-5 pt-4">
+					@c.FormError(v.Errors["general"])
+				</div>
+			}
+			@Step(1, stackSteps, "Name", stepAt(v.Errors, stackStepOf, stackSteps, v.Step) == 1, nil) {
+				<p>A stack is one app: its environments and the tiles that run in them.</p>
+				@c.Field(c.FieldView{Name: "name", Label: "Name", Value: v.Name, Required: true, Error: v.Errors["name"]})
+			}
+			@Step(2, stackSteps, "Config", stepAt(v.Errors, stackStepOf, stackSteps, v.Step) == 2, submitFoot("Create stack")) {
+				<fieldset class="space-y-2 text-sm" hx-get={ v.Action } hx-trigger="change" hx-include="#create-stack" hx-vals={ `{"step":"` + strconv.Itoa(stackSteps) + `"}` } hx-target="#create-stack" hx-swap="outerHTML">
+					<legend class="label">Does a repo hold this stack's config?</legend>
+					<label class="flex items-center gap-2"><input type="radio" name="config" value="no" checked?={ v.Config != "yes" }/> No, set up the environments here</label>
+					<label class="flex items-center gap-2"><input type="radio" name="config" value="yes" checked?={ v.Config == "yes" }/> Yes, a repo with stackr-compose.yml</label>
+				</fieldset>
+				if v.Config == "yes" {
+					@c.ConfigRepoFields(c.ConfigRepoView{ID: "new-stack-config", Connectors: v.Connectors, Connector: v.Connector, Repo: v.Repo, Branch: v.Branch, Path: v.Path, File: "stackr-compose.yml", Placeholder: "acme/infra"})
+					<p class="text-xs text-rw-faint" data-hint>Its plan opens next.</p>
+				} else {
+					@c.Field(c.FieldView{Name: "env", Label: "First environment", Value: v.Env, Required: true, Error: v.Errors["env"]})
+					@c.Field(c.FieldView{Name: "env_branch", Label: "Branch", Value: v.EnvBranch, Help: "Pushes to this branch build the environment.", Error: v.Errors["env_branch"]})
+				}
+			}
+		</form>
+	}
+}

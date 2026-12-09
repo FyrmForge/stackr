@@ -8,7 +8,8 @@ const g = globalThis as Record<string, unknown>;
 g.HTMLElement = class {};
 class Sel {}
 g.HTMLSelectElement = Sel;
-g.HTMLInputElement = class {};
+class Inp {}
+g.HTMLInputElement = Inp;
 g.HTMLTextAreaElement = class {};
 let Read: new () => Record<string, any>;
 g.customElements = { define: (_: string, c: typeof Read) => (Read = c) };
@@ -38,4 +39,51 @@ test("a select compares its value with the stored one, option 0 when none matche
   assert.equal(r.dirty(sel("true", "")), true);
   assert.equal(r.dirty(sel("true", "true")), false);
   assert.equal(r.dirty(sel("", "gone")), false);
+});
+
+test("a group of radios is held by the checked one against the one checked when sent", () => {
+  const r = new Read();
+  const all: Record<string, any>[] = [];
+  const radio = (value: string, checked: boolean) => {
+    const o = Object.assign(new Inp(), {
+      type: "radio", value, checked, defaultChecked: checked, dataset: { label: "node " + value },
+      closest: () => ({ querySelectorAll: () => all }),
+    });
+    all.push(o);
+    return o;
+  };
+  const a = radio("a", true);
+  const b = radio("b", false);
+  assert.equal(r.dirty(a), false);
+  a.checked = false;
+  b.checked = true;
+  assert.equal(r.dirty(b), true);
+  assert.equal(r.said(b), "node b");
+  r.reset(b);
+  assert.equal(a.checked, true);
+  assert.equal(b.checked, false);
+});
+
+test("a row held without a pending footer shows its undo, and refresh has nothing to list", () => {
+  g.document = { createElement: () => ({ className: "", textContent: "", append() {} }) };
+  const r = new Read();
+  const c = text({ value: "8", defaultValue: "4", dataset: { stored: "4" } });
+  const undo = { hidden: true };
+  const val = { childNodes: [], replaceChildren() {}, append() {} };
+  const parts: Record<string, unknown> = { "[data-val]": val, "[data-undo]": undo, "[data-editor]": { querySelector: () => c } };
+  const row = { querySelector: (s: string) => parts[s] ?? null };
+  r.paint(row);
+  assert.equal(undo.hidden, false);
+  c.value = "4";
+  r.paint(row);
+  assert.equal(undo.hidden, true);
+  r.querySelector = () => null;
+  r.refresh();
+});
+
+test("a held value reads with the unit of the row at rest", () => {
+  const r = new Read();
+  assert.equal(r.said(text({ value: "96", dataset: { unit: " MB" } })), "96 MB");
+  assert.equal(r.said(text({ value: "0.5", dataset: { unit: "" } })), "0.5");
+  assert.equal(r.said(text({ value: "7" })), "7");
 });

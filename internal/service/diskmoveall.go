@@ -119,6 +119,9 @@ func (o *Orchestrator) MoveAllToDisk(ctx context.Context, by *Principal, nodeID 
 	// as Busy.
 	// ponytail: in-process, so one controller process is the ceiling; a second
 	// controller needs the guard in the job store (an exclusive enqueue).
+	if err := o.erroringDiskGate(ctx, nodeID); err != nil {
+		return nil, err
+	}
 	mu, _ := o.moveAllLocks.LoadOrStore(nodeID, &sync.Mutex{})
 	if !mu.(*sync.Mutex).TryLock() {
 		return nil, errs.Conflictf("Volumes are already moving to the disk.")
@@ -132,7 +135,7 @@ func (o *Orchestrator) MoveAllToDisk(ctx context.Context, by *Principal, nodeID 
 		return nil, errs.Conflictf("Volumes are already moving to the disk.")
 	}
 	if !p.Fits {
-		return nil, errs.Conflictf("The disk has %s free and the moves need %s (the data and a tenth over).", gb(p.Free), gb(uint64(p.Need)))
+		return nil, errs.Conflictf("The disk has %s free and the moves need %s.", gb(p.Free), gb(uint64(p.Need)))
 	}
 	if len(p.Groups) == 0 {
 		return nil, errs.Refusedf("Nothing to move.")

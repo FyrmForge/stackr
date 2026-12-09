@@ -8,12 +8,15 @@ package vip
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // Chain is the one chain PREROUTING and OUTPUT jump to; each VIP gets its own
@@ -30,12 +33,30 @@ type Table struct {
 	base Base
 	// early are replicas at their health gate: their lan rules exist before
 	// the VIP routes to them (Allow); apply drops one once a VIP lists it.
-	early map[string][]string
+	// Replicas is the one address.
+	early map[string]Entry
 	// Restore applies a restore script, Exec runs an argv, Read runs one and
 	// returns its output; tests swap all three.
 	Restore func(ctx context.Context, script string) error
 	Exec    func(ctx context.Context, argv ...string) error
 	Read    func(ctx context.Context, argv ...string) (string, error)
+	// Flush deletes the established flows a tightening leaves alive (nil =
+	// none): the filter returns every non-NEW packet before the port and
+	// internet drops. Cuts that fail stay pending and are retried by the next
+	// apply.
+	Flush func(ctx context.Context, cuts []worker.Cut) error
+	cuts  []worker.Cut
+	// built is set once a Rebuild or Merge has been applied. Until then Set,
+	// Remove and Allow only record their state: a ruleset rendered from the
+	// zero base would flush STACKR-FWD. The first Rebuild or Merge renders it.
+	built bool
+	// committed is set by apply once Restore succeeded and the state was
+	// swapped: an error after that (a hook, the flush) leaves the rules in place.
+	committed bool
+	// Save, when set, gets the full rule script after every applied change
+	// (nil = none): the controller keeps it for the boot unit. A failure is
+	// only logged: the rules are in place.
+	Save func(full string) error
 }
 
 func New() *Table {
@@ -47,7 +68,11 @@ func (t *Table) Set(ctx context.Context, vip string, replicas, lan []string) err
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	next := clone(t.vips)
-	next[vip] = Entry{slices.Clone(replicas), slices.Clone(lan)}
+	next[vip] = Entry{Replicas: slices.Clone(replicas), Lan: slices.Clone(lan)}
+	if !t.built {
+		t.vips = next
+		return nil
+	}
 	return t.apply(ctx, next, t.base)
 }
 
@@ -94,7 +119,18 @@ func (t *Table) Full() string {
 	defer t.mu.Unlock()
 	b := t.base
 	b.early = t.early
-	return Render(nil, t.vips, b)
+	return withFwdCleared(Render(nil, t.vips, b), b)
+}
+
+// withFwdCleared adds, to a script that renders no filter table (no Range),
+// the declaration that flushes STACKR-FWD: a boot fallback (stackr-install
+// firewall-boot) must never outlive a running stackr. Declaring creates the
+// chain when it is missing, which is harmless.
+func withFwdCleared(script string, b Base) string {
+	if b.Range.IsValid() {
+		return script
+	}
+	return script + "*filter\n:" + FwdChain + " - [0:0]\nCOMMIT\n"
 }
 
 // Allow opens a tile's lan grants to one replica address before the VIP
@@ -111,22 +147,41 @@ func (t *Table) Allow(ctx context.Context, ip string, lan []string) error {
 		return nil
 	}
 	if t.early == nil {
-		t.early = map[string][]string{}
+		t.early = map[string]Entry{}
 	}
 	if len(lan) == 0 {
 		delete(t.early, ip)
 	} else {
-		t.early[ip] = slices.Clone(lan)
+		t.early[ip] = Entry{Replicas: []string{ip}, Lan: slices.Clone(lan)}
 	}
-	if err := t.apply(ctx, clone(t.vips), t.base); err != nil {
+	if !t.built { // declared; the first Rebuild or Merge renders it
+		return nil
+	}
+	err := t.apply(ctx, clone(t.vips), t.base)
+	if err != nil && !t.committed {
+		// Only a Restore that failed puts the old entry back: after it, the
+		// rules are in place and memory must match them.
 		if had {
 			t.early[ip] = old
 		} else {
 			delete(t.early, ip)
 		}
-		return err
 	}
-	return nil
+	return err
+}
+
+// Built reports whether a Rebuild or Merge has been applied.
+func (t *Table) Built() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.built
+}
+
+// EarlyKeys lists the addresses holding an early entry (Allow's keys).
+func (t *Table) EarlyKeys() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Sorted(maps.Keys(t.early))
 }
 
 // Legacy reports a host whose iptables lacks DOCKER-USER while Docker runs:
@@ -142,6 +197,10 @@ func (t *Table) Remove(ctx context.Context, vip string) error {
 	defer t.mu.Unlock()
 	next := clone(t.vips)
 	delete(next, vip)
+	if !t.built {
+		t.vips = next
+		return nil
+	}
 	return t.apply(ctx, next, t.base)
 }
 
@@ -169,7 +228,8 @@ func (t *Table) Merge(ctx context.Context, all map[string]Entry, drop []string, 
 	return t.apply(ctx, next, b)
 }
 
-func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) error {
+func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (err error) {
+	t.committed = false
 	// The script is text: an address that is not one must never reach it.
 	for v, e := range next {
 		for _, ip := range append([]string{v}, e.Replicas...) {
@@ -183,18 +243,18 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) err
 			}
 		}
 	}
-	// Replicas a VIP routes to are no longer early.
+	// A VIP that routes an address takes its early entry over.
 	early := maps.Clone(t.early)
 	if early == nil {
-		early = map[string][]string{}
+		early = map[string]Entry{}
 	}
 	for _, e := range next {
 		for _, ip := range e.Replicas {
 			delete(early, ip)
 		}
 	}
-	for _, l := range early {
-		for _, line := range l {
+	for _, e := range early {
+		for _, line := range e.Lan {
 			if _, err := parseLan(line); err != nil {
 				return err
 			}
@@ -205,10 +265,25 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) err
 	}
 	withEarly := base
 	withEarly.early = early
-	if err := t.Restore(ctx, Render(t.vips, next, withEarly)); err != nil {
+	if err := t.Restore(ctx, withFwdCleared(Render(t.vips, next, withEarly), withEarly)); err != nil {
 		return err
 	}
+	t.cuts = append(t.cuts, tightened(t.base, base)...)
 	t.vips, t.base, t.early = next, base, early
+	t.built, t.committed = true, true
+	if t.Save != nil {
+		wb := base
+		wb.early = early
+		if err := t.Save(withFwdCleared(Render(nil, next, wb), wb)); err != nil {
+			slog.Warn("vip: boot rules not saved", "err", err)
+		}
+	}
+	// Rules are in place whatever happens next; the flush reports its own failure.
+	defer func() {
+		if ferr := t.flush(ctx); err == nil {
+			err = ferr
+		}
+	}()
 	for _, hook := range []string{"PREROUTING", "OUTPUT"} {
 		// -C fails when the jump is missing; only then insert it.
 		if t.Exec(ctx, "iptables", "-t", "nat", "-C", hook, "-j", Chain) != nil {
@@ -323,6 +398,46 @@ func Render(prev, next map[string]Entry, base Base) string {
 	return b.String()
 }
 
+func (t *Table) flush(ctx context.Context) error {
+	if t.Flush == nil || len(t.cuts) == 0 {
+		return nil
+	}
+	if err := t.Flush(ctx, t.cuts); err != nil {
+		return fmt.Errorf("vip: rules are in, established flows were not cut: %w", err)
+	}
+	t.cuts = nil
+	return nil
+}
+
+// tightened are the cuts a change from the old rules to the new ones needs:
+// a port rule that is new or changed cuts the flows from sources it no longer
+// admits.
+func tightened(old, base Base) []worker.Cut {
+	var out []worker.Cut
+	type key struct {
+		proto string
+		port  int
+	}
+	was := map[key]PortRule{}
+	for _, r := range old.Ports {
+		was[key{r.Proto, r.Port}] = r
+	}
+	for _, r := range base.Ports {
+		o, had := was[key{r.Proto, r.Port}]
+		if had && (o.Closed || (!r.Closed && slices.Equal(o.Sources, r.Sources))) {
+			continue
+		}
+		c := worker.Cut{Proto: r.Proto, Port: r.Port, NotDst: []string{base.Range.String()}}
+		if !r.Closed {
+			for _, p := range r.Sources {
+				c.Keep = append(c.Keep, p.String())
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 func restore(ctx context.Context, script string) error {
 	cmd := exec.CommandContext(ctx, "iptables-restore", "--noflush")
 	cmd.Stdin = strings.NewReader(script)
@@ -347,7 +462,7 @@ func read(ctx context.Context, argv ...string) (string, error) {
 func clone(m map[string]Entry) map[string]Entry {
 	out := make(map[string]Entry, len(m))
 	for k, v := range m {
-		out[k] = Entry{slices.Clone(v.Replicas), slices.Clone(v.Lan)}
+		out[k] = Entry{Replicas: slices.Clone(v.Replicas), Lan: slices.Clone(v.Lan)}
 	}
 	return out
 }

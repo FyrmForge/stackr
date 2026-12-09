@@ -38,9 +38,20 @@ type CardView struct {
 	Sync  string // env sync review: new | edited | removed; "" = none
 	Ghost bool   // a tile the sync would add: dashed, no drawer, nothing running
 
+	NoBackup   bool      // a volume with no schedule: the strip says so
+	CapMB      int64     // a volume's size cap in MB; 0 = none
+	LastBackup time.Time // a volume's newest finished backup; zero = none
+	Faded      bool      // a removed volume: drawn faded
+
+	Via    string // the entry the tile's address comes in through: a chip
+	Aside  Aside
 	Footer FooterView
 	Subs   []SubView // attached volumes, replicas 2 to 4
 }
+
+// Aside is the head's last row after the kind chip: the server card's chip
+// and faint text, or a tile's published ports (Title is the full list).
+type Aside struct{ Chip, Text, Title string }
 
 // Access is a tile's elevated access on its card: the chip naming the
 // strongest permission it holds (red like "host", which it replaces), and
@@ -74,7 +85,7 @@ type FooterView struct {
 	Up, Want                 int       // replica roll-up, drawn when Want > 1
 	LastRun                  string    // cron/function: "ok · ", "never run", "running · since ", LastAt follows
 	LastAt                   time.Time // the last run's start; zero = none
-	LastFmt                  string    // LastAt's layout: "15:04" while running, else "Jan 2 15:04"
+	LastFmt                  string    // LastAt's layout: "15:04" while running, else "02-01 15:04"
 	NextRun                  time.Time // cron: the next tick; zero = paused
 	Trigger                  string    // function: "manual" / "on deploy", where a cron's next run goes
 	Domain                   string    // exposure: the first domain
@@ -96,6 +107,8 @@ type SubView struct {
 	Status string // replica state: the dot
 	Drawer string
 	Tab    string
+
+	NoBackup bool // a volume with no schedule
 }
 
 // Lane is one traffic direction at the last sample (the Traffic verb's
@@ -125,7 +138,7 @@ func (l Lane) Width() string {
 // System says a kind lives in the column behind the divider: the node
 // wrapper sets <graph-node system> from it.
 func System(kind string) bool {
-	return kind == "proxy" || kind == "internet"
+	return kind == "proxy" || kind == "internet" || kind == "server" || kind == "entry"
 }
 
 // Class is a card face's look by kind (v0 nodeClass). System cards and
@@ -169,6 +182,8 @@ func KindLabel(kind string) string {
 		return "service"
 	case "cron", "function", "slice", "proxy", "connector":
 		return kind
+	case "xinstall":
+		return "connector"
 	case "operated":
 		return "database"
 	}
@@ -182,7 +197,7 @@ const maxChips = 2
 
 // Chips are the tags a card's head shows, most important first ("Waiting for
 // an admin" folds last), cut to maxChips; more is how many folded into "+N".
-func Chips(kind string, host bool, acc Access, noted bool) (shown []Chip, more int) {
+func Chips(kind string, host bool, acc Access, noted bool, via string) (shown []Chip, more int) {
 	const danger = "border-rw-danger/40 bg-rw-danger/10 text-rw-danger"
 	var all []Chip
 	if acc.Waiting {
@@ -195,6 +210,9 @@ func Chips(kind string, host bool, acc Access, noted bool) (shown []Chip, more i
 	}
 	if l := KindLabel(kind); l != "" && !noted {
 		all = append(all, Chip{l, "border-rw-border bg-rw-inset text-rw-muted", ""})
+	}
+	if via != "" {
+		all = append(all, Chip{via, "border-rw-accent/40 bg-rw-accent/10 text-rw-accentHi", ""})
 	}
 	// "Waiting for an admin" takes most of the head's width: alone, the rest fold into "+N"
 	n := maxChips
@@ -245,11 +263,23 @@ func word(status, waiting string) (tone, text string) {
 		return "warn", "Degraded"
 	case "offline":
 		return "danger", "Placement offline"
+	case "unreachable": // a server card's node
+		return "danger", "Not answering"
+	case "tunnel-down":
+		return "warn", "Tunnel down, host alive"
 	case "waiting":
 		if waiting == "" {
 			return "warn", "Waiting for a value"
 		}
 		return "warn", "Waiting for " + waiting
+	case "paused":
+		return "warn", "Paused"
+	case "starting": // an installed connector's container
+		return "warn", "Starting"
+	case "stopped":
+		return "faint", "Stopped"
+	case "warning":
+		return "warn", "Has a warning"
 	case "building":
 		return "warn", "Building"
 	case "queued":
@@ -382,4 +412,22 @@ func domains(n int) string {
 
 func itoa(n int) string {
 	return strconv.Itoa(n)
+}
+
+// VolFacts is a volume card's second line: its last backup and its cap.
+func VolFacts(v CardView) string {
+	cap := "no cap"
+	switch {
+	case v.CapMB > 0 && v.CapMB%1024 == 0:
+		cap = itoa(int(v.CapMB/1024)) + " GB cap"
+	case v.CapMB > 0:
+		cap = itoa(int(v.CapMB)) + " MB cap"
+	}
+	switch {
+	case v.NoBackup:
+		return "No backup · " + cap
+	case v.LastBackup.IsZero():
+		return "Not backed up yet · " + cap
+	}
+	return "Backup " + v.LastBackup.Format("02-01") + " · " + cap
 }

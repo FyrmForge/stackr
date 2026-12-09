@@ -46,7 +46,7 @@ func (c Changed) NeedsCronReload() bool { return c["schedule"] || c["paused"] ||
 
 // watcherOnly keys feed the image watcher or the build path and nothing that
 // runs: they earn no effect (the old differ redeployed on them, a wart).
-var watcherOnly = map[string]bool{"watch_paths": true, "update_policy": true, "tag_policy": true}
+var watcherOnly = map[string]bool{"watch_paths": true, "update_policy": true, "tag_policy": true, "build_internet": true}
 
 // Effect is what a write earns, cheapest first.
 type Effect string
@@ -55,6 +55,7 @@ const (
 	Route      Effect = "route"       // rewrite the proxy route only
 	Redeploy   Effect = "redeploy"    // recreate the containers from the image on disk
 	CronReload Effect = "cron-reload" // rebuild the schedule table
+	Rules      Effect = "rules"       // rewrite the node's firewall rules only (port sources)
 )
 
 // Effects: nothing moved (or only watcher keys) → nothing. A serving tile
@@ -90,8 +91,11 @@ func Effects(kind string, c Changed) []Effect {
 			rest[k] = true
 		}
 	}
+	if rest["published_allow"] || rest["published_ports"] { // first, so a new port restriction (or a removed port closing) lands before a redeploy
+		out = append(out, Rules)
+	}
 	switch {
-	case !rest.Any():
+	case !rest.Any(), len(rest) == 1 && rest["published_allow"]:
 		return out
 	case kind == Operated:
 		return append(out, Redeploy)
@@ -119,14 +123,18 @@ func Diff(old, cur store.Tile) Changed {
 	mark("dockerfile", old.DockerfilePath == cur.DockerfilePath)
 	mark("build_context", old.BuildContext == cur.BuildContext)
 	mark("build_args", old.BuildArgs == cur.BuildArgs)
+	mark("build_internet", old.BuildInternet == cur.BuildInternet)
 	mark("watch_paths", old.WatchPaths == cur.WatchPaths)
 	mark("update_policy", canonPolicy(old.UpdatePolicy) == canonPolicy(cur.UpdatePolicy))
 	mark("tag_policy", old.TagPolicy == cur.TagPolicy)
 	mark("env", old.EnvJSON == cur.EnvJSON)
 	mark("volumes", old.Volumes == cur.Volumes)
+	mark("entrypoint", old.Entrypoint == cur.Entrypoint)
 	mark("command", old.Command == cur.Command)
 	mark("port", old.ContainerPort == cur.ContainerPort)
 	mark("published_ports", old.PublishedPorts == cur.PublishedPorts)
+	mark("published_allow", old.PublishedAllow == cur.PublishedAllow)
+	mark("internet", old.Internet == cur.Internet)
 	mark("endpoint_protocol", old.EndpointProtocol == cur.EndpointProtocol)
 	mark("health.http", old.HealthHTTPPath == cur.HealthHTTPPath &&
 		old.HealthHTTPStatus == cur.HealthHTTPStatus &&

@@ -213,6 +213,13 @@ func (o *Orchestrator) ShareConnector(
 // follows, and nothing is asked of the provider. Admin only: the route is
 // mounted with connector.admin, so the verb does not check.
 func (o *Orchestrator) MakeServerConnector(ctx context.Context, orgID, id string) (ServerConnector, error) {
+	// A kind an org installed runs in a container its owner controls: other
+	// orgs' traffic must not go through it.
+	if row, err := o.store.Connectors.Get(ctx, id); err == nil && row.OrgID != nil && *row.OrgID == orgID {
+		if _, err := o.kindFor(nil, row.Kind); err != nil {
+			return ServerConnector{}, errs.Refusedf("This connection is of a connector the organization installed, so it cannot be moved to the server.")
+		}
+	}
 	c, err := o.conns.MakeServer(ctx, orgID, id)
 	if err := o.noted(ctx, err, securitylog.ConnectorServer, "connector", id, "org="+orgID); err != nil {
 		return ServerConnector{}, err

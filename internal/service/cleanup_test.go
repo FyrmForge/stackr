@@ -276,6 +276,22 @@ func TestCleanupStackrImagesFailClosed(t *testing.T) {
 	}
 }
 
+// A controller with no proxy container leaves the running build unknown: the
+// job still succeeds and no stackr release image goes.
+func TestCleanupStackrImagesNoProxyContainer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.SetSetting(ctx, "cleanup_enabled", "true"))
+	w.orch.cfg.Version = "0.8.2"
+	w.fake.Images = append(w.fake.Images, docker.Image{ID: "sha256:i0", Tags: []string{installspec.Repo + ":0.8.0"}})
+	w.fake.Details = map[string]docker.Detail{}
+	w.cleanup(t)
+	if got := w.removedImages(); len(got) != 0 {
+		t.Errorf("no proxy container: removed %v", got)
+	}
+}
+
 // The nightly build-cache prune names the system builder and one per org from
 // the store, never what buildx lists.
 func TestCleanupPrunesEveryBuilder(t *testing.T) {

@@ -12,7 +12,9 @@
     ./modules/disks.nix
     ./modules/shares.nix
     ./modules/namecheap.nix
+    ./modules/cloudflare.nix
     ./modules/github.nix
+    ./modules/connreg.nix
   ];
 
   # Same labels as the nixpkgs qemu-efi disk image, so the built image and

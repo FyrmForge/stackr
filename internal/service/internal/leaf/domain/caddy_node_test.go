@@ -61,22 +61,21 @@ func TestBuildAllPerIngressNode(t *testing.T) {
 	}
 }
 
-// Trusted proxies are the controller's front proxies: a worker's Caddy
-// never trusts them.
-func TestBuildAllTrustedProxiesOnControllerOnly(t *testing.T) {
+// Every ingress node gets the trusted proxies: "through" and "visitors" on a
+// worker's Caddy read the same list.
+func TestBuildAllTrustedProxiesOnEveryIngress(t *testing.T) {
 	in := install
-	in.DefaultIngress, in.Controller = "ctl", "ctl"
+	in.DefaultIngress = "ctl"
 	in.TrustedProxies = []string{"192.168.1.100/32"}
 	in.IngressNodes = []string{"w1"}
 	all, err := domain.BuildAll(in, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(all["ctl"]), "192.168.1.100/32") {
-		t.Error("the controller lost its trusted proxy")
-	}
-	if strings.Contains(string(all["w1"]), "192.168.1.100/32") {
-		t.Error("a worker trusts the controller's front proxy")
+	for _, n := range []string{"ctl", "w1"} {
+		if !strings.Contains(string(all[n]), "192.168.1.100/32") {
+			t.Errorf("%s lost the trusted proxy", n)
+		}
 	}
 }
 
@@ -85,7 +84,7 @@ func TestBuildAllTrustedProxiesOnControllerOnly(t *testing.T) {
 // and issues only the wildcards of the hosts it serves.
 func TestBuildAllDNSChallengeOnEveryIngress(t *testing.T) {
 	in := install
-	in.DefaultIngress, in.Controller, in.Managed = "ctl", "ctl", []string{"example.com"}
+	in.DefaultIngress, in.Managed = "ctl", []string{"example.com"}
 	ctl := one(row("api.a.example.com", domain.Extras{}))[0]
 	ctl.IngressNode = "ctl"
 	w := one(row("web.b.example.com", domain.Extras{}))[0]

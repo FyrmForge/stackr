@@ -42,7 +42,9 @@ var (
 // subnet, which the caller reserved. One that already exists is fine (its
 // labels and subnet are left as they are), so a zero subnet only asks
 // whether it is there: ErrNeedsSubnet when it is not. Docker refusing the
-// subnet as an overlap is ErrSubnetTaken.
+// subnet as an overlap is ErrSubnetTaken. WithFirstGateway in ctx sets the
+// subnet's first usable address as the gateway; without one a daemon takes the first address of the
+// IPRange, which is not the subnet's first address.
 func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
 	// Every network, not a name filter: the filter is a SUBSTRING match.
 	nets, err := d.cli.NetworkList(ctx, network.ListOptions{})
@@ -62,10 +64,15 @@ func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	}
 	all := map[string]string{LabelManaged: "true"}
 	maps.Copy(all, labels)
+	all[LabelLayout] = "2"
+	cfg := network.IPAMConfig{Subnet: subnet.Masked().String(), IPRange: OpenRange(subnet).String()}
+	if FirstGateway(ctx) {
+		cfg.Gateway = subnet.Masked().Addr().Next().String()
+	}
 	_, err = d.cli.NetworkCreate(ctx, name, network.CreateOptions{
 		Driver: "bridge",
 		Labels: all,
-		IPAM:   &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet.Masked().String(), IPRange: DynamicRange(subnet).String()}}},
+		IPAM:   &network.IPAM{Config: []network.IPAMConfig{cfg}},
 	})
 	// A concurrent create of the same name reports "already exists"; both
 	// callers wanted it.
@@ -120,6 +127,38 @@ func DynamicRange(subnet netip.Prefix) netip.Prefix {
 	return netip.PrefixFrom(netip.AddrFrom4(a), half.Bits())
 }
 
+// LabelLayout marks how a network's addresses are split. Missing means layout
+// 1 (Docker picks anywhere in the upper half); "2" is the quarter split, see
+// OpenRange and ClosedRange. EnsureNetwork sets it on every network it creates.
+const LabelLayout = "stackr.layout"
+
+// Layout is the address layout a network's labels declare: 1 when missing.
+func Layout(labels map[string]string) int {
+	if labels[LabelLayout] == "2" {
+		return 2
+	}
+	return 1
+}
+
+// OpenRange is the third quarter of subnet (.128/26 of a /24): where Docker
+// picks for a layout 2 network.
+func OpenRange(subnet netip.Prefix) netip.Prefix { return quarter(subnet, 2) }
+
+// ClosedRange is the top quarter of subnet (.192/26 of a /24): addresses of
+// containers with no internet, which one firewall rule drops.
+func ClosedRange(subnet netip.Prefix) netip.Prefix { return quarter(subnet, 3) }
+
+func quarter(subnet netip.Prefix, i uint32) netip.Prefix {
+	p := subnet.Masked()
+	if p.Bits() > 29 {
+		return p
+	}
+	b := p.Addr().As4()
+	n := binary.BigEndian.Uint32(b[:]) + i<<(32-p.Bits()-2)
+	binary.BigEndian.PutUint32(b[:], n)
+	return netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+2)
+}
+
 // StaticAddr is the pinned address for key in subnet's lower half (past the
 // gateway): a stable hash, stepped past taken ones. "" when the half is full.
 func StaticAddr(subnet netip.Prefix, key string, taken func(netip.Addr) bool) string {
@@ -136,6 +175,27 @@ func StaticAddr(subnet netip.Prefix, key string, taken func(netip.Addr) bool) st
 		binary.BigEndian.PutUint32(b[:], base+off)
 		a := netip.AddrFrom4(b)
 		if !taken(a) {
+			return a.String()
+		}
+	}
+	return ""
+}
+
+// StaticClosedAddr is StaticAddr inside ClosedRange (the broadcast address
+// left out): the stable pin of a container that has no internet.
+func StaticClosedAddr(subnet netip.Prefix, key string, taken func(netip.Addr) bool) string {
+	p := subnet.Masked()
+	if !p.Addr().Is4() || p.Bits() > 29 {
+		return ""
+	}
+	rng := ClosedRange(p)
+	n := uint32(1) << (32 - rng.Bits())
+	base := binary.BigEndian.Uint32(rng.Addr().AsSlice())
+	h := fnv32(key)
+	for i := uint32(0); i < n-1; i++ {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], base+(h+i)%(n-1))
+		if a := netip.AddrFrom4(b); !taken(a) {
 			return a.String()
 		}
 	}
@@ -268,13 +328,17 @@ func (d *Client) Gateways(ctx context.Context, labels map[string]string) ([]stri
 	return out, nil
 }
 
-// Connect joins a container to a network with optional DNS aliases.
-// Already-connected is not an error: treating it as one made a reattach
+// Connect joins a container to a network with optional DNS aliases and, when
+// ipv4 is set, that address (the endpoint's IPAMConfig, as a created
+// container's pinned address is). Already-connected is not an error: treating it as one made a reattach
 // abandon the rest of its networks halfway through.
-func (d *Client) Connect(ctx context.Context, netName, containerID string, aliases []string) error {
+func (d *Client) Connect(ctx context.Context, netName, containerID string, aliases []string, ipv4 string) error {
 	var cfg *network.EndpointSettings
-	if len(aliases) > 0 {
+	if len(aliases) > 0 || ipv4 != "" {
 		cfg = &network.EndpointSettings{Aliases: aliases}
+		if ipv4 != "" {
+			cfg.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ipv4}
+		}
 	}
 	err := d.cli.NetworkConnect(ctx, netName, containerID, cfg)
 	if err != nil && (strings.Contains(err.Error(), "already exists") ||

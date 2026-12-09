@@ -7,7 +7,7 @@ description: Use this skill when working in a HAMR project or in the HAMR framew
 
 HAMR is a Go full-stack framework for server-rendered HTML apps. The stack is:
 
-- **Go + Echo v4** on the server
+- **Go + Echo v5** on the server
 - **templ** for compile-time type-safe HTML (NOT Go's `html/template`)
 - **HTMX** for server-driven interactivity
 - **PostgreSQL** by default, with SQLite support in newer scaffolds
@@ -37,7 +37,7 @@ Default to loading no reference files until the task needs one. When in doubt, p
 4. **POST handlers follow PRG**: after a successful write, redirect with `respond.Redirect(c, url)` (which sets `HX-Redirect` for HTMX requests and falls back to 303).
 5. **Validators come from `pkg/validate`** — do not roll your own. `validate.NewForm(...)` + `Field(name, rules...)` is the path for form validation; it also renders field errors as HTMX OOB swaps.
 6. **Config comes from `pkg/config`** helpers (`GetEnvOrDefault`, `GetEnvOrPanic`, etc.), not ad-hoc `os.Getenv` calls.
-7. **Never add JS libraries beyond the vendored set** (`htmx`, `idiomorph`; `alpine` is available via `hamr vendor alpine` when needed). Use `hamr vendor` to manage them; do not check unvendored JS into `frontend/static/js/`.
+7. **Never add JS libraries beyond the vendored set** (the set recorded in `hamr.vendor.json`). Use `hamr vendor` to manage them; do not check unvendored JS into `frontend/static/js/`.
 8. **Build & test go through the Makefile.** Use `make build`, `make test`, `make lint`, `make templint` — never call `go build` / `go test` on individual packages.
 
 ## Project layout cheat-sheet

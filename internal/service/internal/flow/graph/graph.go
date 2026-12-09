@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,21 +39,25 @@ import (
 )
 
 type Flow struct {
-	Orgs     *org.Leaf
-	Stacks   *stack.Leaf
-	Envs     *environment.Leaf
-	Tiles    *tile.Leaf
-	Params   *params.Leaf
-	Tiers    *tier.Leaf
-	Volumes  *volume.Leaf
-	Domains  *domain.Leaf
-	Operated *operated.Leaf
-	Conns    *connector.Leaf
-	Releases *release.Leaf
-	Jobs     *job.Leaf
-	Runs     *lrun.Leaf
-	Canvas   *canvas.Leaf
-	Images   *image.Leaf
+	// NoBackup marks live, non-archive volumes with no schedule; nil = none asked.
+	NoBackup func(ctx context.Context, vs []store.Volume) map[string]bool
+	// LastBackup is when the volume's newest finished backup began; false = none.
+	LastBackup func(ctx context.Context, volumeID string) (time.Time, bool)
+	Orgs       *org.Leaf
+	Stacks     *stack.Leaf
+	Envs       *environment.Leaf
+	Tiles      *tile.Leaf
+	Params     *params.Leaf
+	Tiers      *tier.Leaf
+	Volumes    *volume.Leaf
+	Domains    *domain.Leaf
+	Operated   *operated.Leaf
+	Conns      *connector.Leaf
+	Releases   *release.Leaf
+	Jobs       *job.Leaf
+	Runs       *lrun.Leaf
+	Canvas     *canvas.Leaf
+	Images     *image.Leaf
 	// Target is a slice tile's instance tile as a deploy resolves it
 	// (flow/deploy); an error is why it does not resolve.
 	Target func(ctx context.Context, s store.Tile) (store.Tile, error)
@@ -64,6 +69,9 @@ type Flow struct {
 	// RestartPending says a saved change waits for the tile's next restart;
 	// nil = none.
 	RestartPending func(tileID string) bool
+	// PausedFor is the volume whose running backup holds a tile paused, and
+	// since when; nil = none asked.
+	PausedFor func(ctx context.Context, t store.Tile) (string, time.Time, bool)
 	// Phase is the step a live job of a tile is at ("Pulling image");
 	// "" = no word beyond the job's own. nil = none asked.
 	Phase func(ctx context.Context, j store.Job, tileSlug string) string
@@ -76,7 +84,38 @@ type Flow struct {
 	// Parked is the first value a job of the stack (of one env when envID is
 	// not "") waits for, and where to set it; nil = none asked.
 	Parked func(ctx context.Context, stackID, envID string) (param, href string, ok bool)
+	// Server is the node the env runs on, as its published ports reach it;
+	// ok false (or nil) = no server card.
+	Server func(ctx context.Context, envID string) (Server, bool)
+	// Entries are the outside services the env's addresses come in through,
+	// one per connection; nil = none asked.
+	Entries func(ctx context.Context, envID string) []Entry
+	// Installs are the outside connectors installed at a level the viewer
+	// may see: an org canvas gets the org's, home the server level ones;
+	// nil = none asked. status false skips every read of the container.
+	Installs func(ctx context.Context, s canvas.Scope, status bool) []Install
 }
+
+// Install is an installed outside connector's card. Detail is the line under
+// the label, Status one of running, starting, stopped or warning. Open says
+// the viewer may open its drawer.
+type Install struct {
+	ID, Label, Detail, Status string
+	Open                      bool
+}
+
+// Entry is an entry card: Name is the connection's kind label, Detail the
+// ingress it offers, Status a node word, Hosts the addresses that use it
+// (each tile with one gets Name as a chip).
+type Entry struct {
+	ID, Name, Detail, Status string
+	Hosts                    []string
+}
+
+// Server is the server card's facts. Addr is the address the ports open on
+// ("host ports" when unknown), Chip says how it is reached ("public", "NAT",
+// "" = unknown), Aside is the faint word after it. Status is a node word.
+type Server struct{ Name, Addr, Chip, Aside, Status string }
 
 // Node kinds besides the tile kinds (service, image, operated, cron,
 // function), which a tile card carries as is.
@@ -90,8 +129,12 @@ const (
 	KindRef       = "ref" // ghost: lives up the tree or in another env
 	KindVolume    = "volume"
 	KindReplica   = "replica" // sub-tile only
+	KindShare     = "share"   // sub-tile only: a share mount
 	KindProxy     = "proxy"
 	KindInternet  = "internet"
+	KindServer    = "server"   // the node a tile's published ports open on
+	KindEntry     = "entry"    // an outside service in front of the proxy
+	KindInstall   = "xinstall" // an installed outside connector
 )
 
 // Edge kinds (data-edge-kind).
@@ -102,19 +145,22 @@ const (
 	EdgeShared  = "shared"
 	EdgeStartup = "startup"
 	EdgeSource  = "source"
+	EdgePort    = "port"  // server -> a tile with published ports
+	EdgeEntry   = "entry" // entry card -> proxy, plain, not in the legend
 )
 
 // Card sizes and gaps in world pixels, v0's geometry (graph-ref §6).
 const (
-	CardW  = 220
-	CardH  = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
-	ShortH = 62  // a detached volume
-	SubH   = 30  // the room each sub-tile strip takes when placing (never drawn height)
-	Grid   = 22
-	GapX   = 40 // clear space a placement keeps around a card
-	GapY   = 30
+	CardW = 220
+	CardH = 124 // border 2 + p-3.5 28 + head 54.5 (name, image, one chip row) + footer 23 with its 16px fail/stop/note line above it, which must clear the chip row; was 104 before UI 10
+	VolH  = 96  // a detached volume card: wrapped name, state, cap, last backup
+	SubH  = 30  // the room each sub-tile strip takes when placing (never drawn height)
+	Grid  = 22
+	GapX  = 40 // clear space a placement keeps around a card
+	GapY  = 30
 
 	colSystemX = -280
+	colEntryX  = colSystemX - 280 // the entry cards, left of the system column
 	colGap     = 360
 	rowStart   = 80
 	rowGap     = CardH + 36 // a row pitch that clears a card and GapY, 140 at the old 104 height
@@ -148,6 +194,12 @@ type Node struct {
 	Color  string
 	Deck   int // 0-2 layers behind a drill-down card
 	Subs   []Sub
+	// Ports are a tile's published ports in declared order; Chip and Aside
+	// are the server card's chip and the faint text after it.
+	Ports       []Port
+	Chip, Aside string
+	// Via is the entry a tile's address comes in through ("Cloudflare"); "" = none.
+	Via string
 
 	// Tile facts (session C's footers and chips).
 	Replicas       int
@@ -177,6 +229,12 @@ type Node struct {
 	// Vars card counts; never a value.
 	Params, Secrets int
 	Consumers       int // slice: the tiles that ref it, name it in slice_access or hold a cred on it
+
+	// Volume card facts.
+	NoBackup   bool       // live volume with no schedule
+	CapMB      int64      // size cap in MB; 0 = uncapped
+	LastBackup *time.Time // newest finished backup; nil = none
+	Orphan     bool       // removed by a stack file or a move: drawn faded
 }
 
 // note puts the stack's build in flight, or else the value a parked job
@@ -205,7 +263,31 @@ func (f *Flow) note(ctx context.Context, n *Node, stackID string) {
 
 // Sub is a sub-tile (an attached volume, a replica); Detail is the strip's
 // right-hand word.
-type Sub struct{ ID, Kind, Name, Status, Detail string }
+type Sub struct {
+	ID, Kind, Name, Status, Detail string
+	NoBackup                       bool // a volume with no schedule
+}
+
+// Port is a published host port ("53/udp") and the container port it maps to.
+type Port struct {
+	Name string
+	To   int
+}
+
+// PortsText is the ports as the tile card's chip row says them: all joined
+// when at most two and short, else the first and "+N". Title is the full list.
+func (n Node) PortsText() (text, title string) {
+	var names, full []string
+	for _, p := range n.Ports {
+		names = append(names, p.Name)
+		full = append(full, p.Name+" -> "+strconv.Itoa(p.To))
+	}
+	text = strings.Join(names, ", ")
+	if len(names) > 1 && (len(names) > 2 || len(text) > 14) {
+		text = names[0] + " +" + strconv.Itoa(len(names)-1)
+	}
+	return text, strings.Join(full, ", ")
+}
 
 type Edge struct{ Kind, From, To string }
 
@@ -365,7 +447,26 @@ func (f *Flow) home(ctx context.Context, v *View, userID string, in In) error {
 		}
 		v.Nodes = append(v.Nodes, n)
 	}
+	f.installs(ctx, v, canvas.Scope{Kind: canvas.Home, ID: userID}, in.Status)
 	return nil
+}
+
+// installs draws the installed connectors of the level as cards, no lines.
+func (f *Flow) installs(ctx context.Context, v *View, s canvas.Scope, status bool) {
+	if f.Installs == nil {
+		return
+	}
+	for _, i := range f.Installs(ctx, s, status) {
+		n := card("xinstall:"+i.ID, KindInstall, i.Label)
+		n.Detail = i.Detail
+		if i.Open {
+			n.Slug = i.ID
+		}
+		if status {
+			n.Status = i.Status
+		}
+		v.Nodes = append(v.Nodes, n)
+	}
 }
 
 func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
@@ -385,6 +486,7 @@ func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
 		}
 		v.Nodes = append(v.Nodes, n)
 	}
+	f.installs(ctx, v, canvas.Scope{Kind: canvas.Org, ID: orgID}, in.Status)
 	live, err := f.Conns.ListConnected(ctx, orgID)
 	if err != nil {
 		return err
@@ -730,6 +832,7 @@ var rank = map[string]int{
 	"degraded":  4,
 	"failed":    4,
 	"stopped":   3,
+	"paused":    3,
 	"running":   2,
 	"done":      1,
 	"none":      0,
@@ -866,6 +969,12 @@ func (f *Flow) status(ctx context.Context, t store.Tile) (status, error) {
 		// only a tile that reads the value waits; the rest keep their word
 		if param, _, ok := f.Parked(ctx, t.StackID, t.EnvironmentID); ok && readsParam(t, param) {
 			s.word, s.waiting = "waiting", param
+		}
+	}
+	// a backup holds it paused: say whose, and for how long
+	if s.word == "paused" && f.PausedFor != nil {
+		if vol, since, ok := f.PausedFor(ctx, t); ok {
+			s.phase, s.since = "Paused for backup of "+vol, since
 		}
 	}
 	return s, nil
@@ -1031,13 +1140,21 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	for _, vol := range vs {
 		vols[vol.Slug] = vol.ID
 	}
+	var noBackup map[string]bool // nil = unknown, reads as "has one"
+	if f.NoBackup != nil {
+		noBackup = f.NoBackup(ctx, vs)
+	}
 
 	mounted := map[string]bool{}
 	proxied := false
+	var ported []string
 	for _, t := range ts {
 		n, err := f.tileCard(ctx, t, vols, in.Status)
 		if err != nil {
 			return err
+		}
+		if len(n.Ports) > 0 {
+			ported = append(ported, n.ID)
 		}
 		n.Sync = in.Sync[t.Slug]
 		for _, sl := range n.Volumes {
@@ -1133,16 +1250,38 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 			continue
 		}
 		n := card(vol.ID, KindVolume, vol.Slug)
-		n.Slug, n.H, n.Detail = vol.Slug, ShortH, "detached"
-		if vol.OrphanedAt != nil {
-			n.Detail = "orphaned"
+		n.Slug, n.H, n.Detail = vol.Slug, VolH, "detached"
+		n.NoBackup = noBackup[vol.ID]
+		if vol.MaxSizeMB != nil {
+			n.CapMB = *vol.MaxSizeMB
 		}
-		if f.Volumes.OnDisk(ctx, vol) {
-			n.Detail += " · node disk"
-		} else {
-			n.Detail += " · Docker storage"
+		if f.LastBackup != nil {
+			if at, ok := f.LastBackup(ctx, vol.ID); ok {
+				n.LastBackup = &at
+			}
+		}
+		switch {
+		case vol.OrphanedAt == nil:
+		case volume.OldCopy(vol): // a move's old copy, held or released: not a removal
+			n.Detail, n.Orphan = "Old copy from a move", true
+		default:
+			n.Detail, n.Orphan = "Removed on "+vol.OrphanedAt.Format("02-01"), true
+		}
+		if !n.Orphan {
+			if f.Volumes.OnDisk(ctx, vol) {
+				n.Detail += " · node disk"
+			} else {
+				n.Detail += " · Docker storage"
+			}
 		}
 		v.Nodes = append(v.Nodes, n)
+	}
+	for i := range v.Nodes {
+		for j, s := range v.Nodes[i].Subs {
+			if s.Kind == KindVolume {
+				v.Nodes[i].Subs[j].NoBackup = noBackup[s.ID]
+			}
+		}
 	}
 
 	// The system column: the proxy when anything is proxied, the internet
@@ -1167,6 +1306,7 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	}
 	if proxied {
 		v.Nodes = append(v.Nodes, proxyCard())
+		f.entries(ctx, v, envID, in.Status)
 	}
 	if len(egress) > 0 {
 		n := card(KindInternet, KindInternet, "Internet")
@@ -1175,6 +1315,19 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 			n.Status = "live" // its egress edge shows live rates, so the box says so
 		}
 		v.Nodes = append(v.Nodes, n)
+	}
+	if len(ported) > 0 && f.Server != nil {
+		if sv, ok := f.Server(ctx, envID); ok {
+			n := card(KindServer, KindServer, sv.Name)
+			n.Detail, n.Chip, n.Aside, n.System = sv.Addr, sv.Chip, sv.Aside, true
+			if in.Status {
+				n.Status = sv.Status
+			}
+			v.Nodes = append(v.Nodes, n)
+			for _, id := range ported {
+				v.Edges = append(v.Edges, Edge{EdgePort, KindServer, id})
+			}
+		}
 	}
 	return nil
 }
@@ -1285,6 +1438,29 @@ func (f *Flow) sliceTarget(ctx context.Context, s store.Tile) (store.Tile, bool,
 	return it, err == nil, err
 }
 
+// entries draws the entry cards, a plain line each to the proxy, and the
+// chip on each tile that has an address through one.
+func (f *Flow) entries(ctx context.Context, v *View, envID string, status bool) {
+	if f.Entries == nil {
+		return
+	}
+	for _, e := range f.Entries(ctx, envID) {
+		n := card(e.ID, KindEntry, e.Name)
+		n.Detail, n.System = e.Detail, true
+		if status {
+			n.Status = e.Status
+		}
+		v.Nodes = append(v.Nodes, n)
+		v.Edges = append(v.Edges, Edge{EdgeEntry, e.ID, KindProxy})
+		for i := range v.Nodes {
+			t := &v.Nodes[i]
+			if t.Via == "" && slices.ContainsFunc(t.Domains, func(h string) bool { return slices.Contains(e.Hosts, h) }) {
+				t.Via = e.Name
+			}
+		}
+	}
+}
+
 // proxyCard is the system card in front of whatever has a domain, the
 // same card on the org, stack and env canvas (v0 proxyNode).
 func proxyCard() Node {
@@ -1356,6 +1532,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	}
 	for _, l := range tile.Lines(t.Volumes) {
 		m, err := tile.ParseMount(strings.TrimSpace(l))
+		if err == nil && m.Kind == tile.MountShare {
+			n.Subs = append(n.Subs, Sub{ID: t.ID + ":share:" + m.Share + ":" + m.Path, Kind: KindShare, Name: strings.TrimSuffix(m.Share+"/"+m.Sub, "/"), Detail: m.Path})
+		}
 		if err != nil || m.Kind != tile.MountVolume {
 			continue // host: and share: lines are no env volume
 		}
@@ -1371,6 +1550,11 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 			Name:   sl,
 			Detail: path,
 		})
+	}
+	for _, l := range tile.Lines(t.PublishedPorts) {
+		if h, cont, proto, err := tile.ParsePort(strings.TrimSpace(l)); err == nil {
+			n.Ports = append(n.Ports, Port{strconv.Itoa(h) + "/" + proto, cont})
+		}
 	}
 	if t.Kind == tile.Operated {
 		if in, err := f.Operated.GetByTile(ctx, t.ID); err == nil {

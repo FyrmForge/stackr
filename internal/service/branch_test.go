@@ -57,7 +57,9 @@ func newBranchRig(t *testing.T, opts ...Option) *branchRig {
 	})
 	// a slice's deploy makes the instance's pooler: its container comes up healthy
 	w.fake.RunID = "c-pool"
+	w.fake.ListRuns = true // the daemon lists what Run and Create made
 	w.fake.Details = map[string]docker.Detail{"c-pool": {Running: true, Health: "healthy"}}
+	w.fake.RunDetail = &docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.7"}}
 	return &branchRig{world: w, pg: pg, db: db, api: api, inst: m}
 }
 

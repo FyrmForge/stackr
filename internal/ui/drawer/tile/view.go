@@ -117,12 +117,16 @@ var labels = map[string]string{
 type StatusView struct {
 	Word     string
 	Replicas []ReplicaView
-	Job      *c.JobStatusView // the newest job; nil = none yet
-	JobWhen  time.Time
-	URLs     []DomainRow
-	Port     string        // the container port; "" = none
-	Ports    []string      // published host:container pairs
-	Access   []access.Perm // elevated access held or waiting, strongest first
+	// PausedFor is the volume whose backup holds it paused, since
+	// PausedSince; "" = none.
+	PausedFor   string
+	PausedSince time.Time
+	Job         *c.JobStatusView // the newest job; nil = none yet
+	JobWhen     time.Time
+	URLs        []DomainRow
+	Port        string        // the container port; "" = none
+	Ports       []string      // published host:container pairs
+	Access      []access.Perm // elevated access held or waiting, strongest first
 }
 
 // Tag is "old" or "new" while a deploy overlaps the tile's containers; "" = a replica.
@@ -146,6 +150,7 @@ type TerminalView struct {
 }
 
 type DomainsView struct {
+	Refs    string            // where the ${{ popup loads from, for a domain
 	Rows    []DomainRow
 	Admin   bool              // raw Caddy snippets are an admin's
 	Managed []string          // the managed domains the tile may use: the add form's list
@@ -201,10 +206,128 @@ type DomainRow struct {
 	// Gate is the basic-auth user ("" = none); Locked is why the address
 	// answers nobody ("" = not locked).
 	Gate, Locked string
-	Cert         c.CertView // an HTTPS host's certificate state
+	// Source is where the name's DNS comes from: a managed domain's
+	// connector ("managed by example.com via Namecheap (server)"); "" = set
+	// by hand. A generated name says so on its own.
+	Source string
+	Cert   c.CertView // an HTTPS host's certificate state
 	// Records is the host's custom DNS records; nil = no managed domain
 	// covers it.
 	Records *dnsui.RecordsView
+	// Access is "Who can reach it"; nil for a raw Caddy row, which no guard covers.
+	Access *DomainAccessView
+	// Ingress is "Tile ingress"; nil for a raw Caddy row.
+	Ingress *TileIngressView
+}
+
+// TileIngressView is an address's "Tile ingress": what applies, why, and
+// what it may be set to.
+type TileIngressView struct {
+	Picked  string // the name that applies
+	Label   string // Picked as text
+	Why     string // where the value comes from; "" = none to say
+	Choices []IngressChoice
+	Edit    string // where the editor posts; "" = no pencil
+	Open    bool   // the editor is open after a refusal
+	Error   string // a refused save's reason
+}
+
+// IngressChoice is one radio of the editor.
+type IngressChoice struct{ Name, Label, Hint string }
+
+// DomainAccessView is a domain's "Who can reach it": its stored values and, while
+// the editor is open, what is staged in it.
+type DomainAccessView struct {
+	Through   string   // "" (server default), direct or proxy
+	Mode      string   // anyone or only
+	Addresses []string // as written; refs stay refs
+	Default   string   // what the server default resolves to: direct or proxy
+	NoDirect  bool     // the viewer may not pick Direct
+	Problem   string   // why the allow list cannot be resolved; "" = it can
+	Edit      string   // where the editor posts; "" = read only
+	Open      bool     // the editor is open (a staged add or remove, a refusal)
+	Error     string   // a refused save's reason
+}
+
+// InternetView is a tile's "Internet access": its own value and, left empty,
+// what it inherits and from where.
+type InternetView struct {
+	Own     string // "", open or none
+	Eff     string // the value in effect: open or none
+	Inherit string // what an empty Own would be: open or none
+	From    string // the rung Inherit comes from; "" = the default
+	NoOpen  bool   // the viewer may not pick Open
+	Edit    string // where the editor posts; "" = read only
+}
+
+// Word is the value in effect as text.
+func (a InternetView) Word() string {
+	if a.Eff == "none" {
+		return "None"
+	}
+	return "Open"
+}
+
+// InheritWord is what an empty value would be: the rung's, else open.
+func (a InternetView) InheritWord() string {
+	if a.Inherit == "none" {
+		return "None"
+	}
+	return "Open"
+}
+
+// Tag is the rung marker of an inherited value.
+func (a InternetView) Tag() string {
+	if a.Own != "" {
+		return ""
+	}
+	return a.From
+}
+
+func throughWord(t string) string {
+	switch t {
+	case "direct":
+		return "Direct"
+	case "proxy":
+		return "Trusted proxies"
+	}
+	return "Server default"
+}
+
+// Read is the row as text: how it is reached, who may visit.
+func (a DomainAccessView) Read() string {
+	who := "anyone"
+	switch n := len(a.Addresses); {
+	case a.Mode != "only":
+	case n == 1:
+		who = "1 address"
+	default:
+		who = strconv.Itoa(n) + " addresses"
+	}
+	return throughWord(a.Through) + ", " + who
+}
+
+// PortsRead is the port sources as text.
+func (a DomainAccessView) PortsRead() string {
+	switch n := len(a.Addresses); {
+	case a.Mode != "only":
+		return "Anyone"
+	case n == 1:
+		return "1 address"
+	default:
+		return strconv.Itoa(n) + " addresses"
+	}
+}
+
+// Quiet says the row holds nothing of its own: the server default, anyone.
+func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" }
+
+// DefaultWord is what the server default resolves to, for its radio.
+func (a DomainAccessView) DefaultWord() string {
+	if a.Default == "proxy" {
+		return "Server default (trusted proxies)"
+	}
+	return "Server default (direct)"
 }
 
 // RedirectCode is the status the Caddy route sends: a generated redirect
@@ -220,11 +343,15 @@ type EnvView struct {
 	Rows []EnvRow
 	Text string   // KEY=VALUE per line, for the editor
 	Kept []string // multi-line values the editor cannot hold; they stay as they are
+	Raw  bool     // the KEY=VALUE text instead of the rows
+	// Refs is where the ${{ popup loads the references from.
+	Refs string
 }
 
 type EnvRow struct {
 	Name, Value string
 	Ref         bool // the value holds a ${{ }} reference
+	Multi       bool // the value is on more than one line: shown, edited in the raw text
 }
 
 // AccessView is the slices a tile reaches: the entries its slice_access
@@ -277,6 +404,7 @@ type ImageView struct {
 // access, ingress and exits) sits in its row.
 type SettingsView struct {
 	Name, Kind string
+	Refs       string            // where the ${{ popup loads the references from
 	Vals       map[string]string // form key → stored value; a key the kind does not carry is absent
 	From       map[string]string // an empty limit: the rung it inherits from ("org")
 	Inherit    map[string]string // an empty limit: the value it inherits ("2 cores")
@@ -288,10 +416,19 @@ type SettingsView struct {
 	Volumes    []VolumeRow
 	Mounts     Mounts
 	Placement  string // the ingress and exits fragment's URL
-	Ingress    string // where traffic comes in, "h4 (from env)"; "" = not known
-	OwnExits   bool   // the tile lists its own exits
+	// Ports is "Allowed sources" of the server ports; nil = nothing to limit
+	// (no published ports, or the host network).
+	Ports *DomainAccessView
+	// Internet is the "Internet access" row; nil = the tile has none (host
+	// network, or a kind that runs nothing long).
+	Internet *InternetView
+	Exposed string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
+	Ingress  string // where traffic comes in, "h4 (from env)"; "" = not known
+	OwnExits bool   // the tile lists its own exits
 	// PlacementSet: the tile picks its own ingress or exits
 	PlacementSet bool
+	// ConfigRepo: the stack has a config repo, so Files has something to read
+	ConfigRepo bool
 }
 
 // rowRefused: the refusal drawn here came from a row's settings form (it
@@ -333,6 +470,13 @@ func (s SettingsView) Has(key string) bool {
 	return ok
 }
 
+// ShowFiles: the Files field draws when the stack has a config repo or the
+// tile already holds files lines; its key is then left out of Keys, so a
+// save leaves the stored value alone.
+func (s SettingsView) ShowFiles() bool {
+	return s.ConfigRepo || s.Vals["files"] != ""
+}
+
 // Any: the kind carries one of keys, so their row draws.
 func (s SettingsView) Any(keys ...string) bool {
 	return slices.ContainsFunc(keys, s.Has)
@@ -342,7 +486,7 @@ func (s SettingsView) Any(keys ...string) bool {
 // writes only these (an unticked checkbox posts nothing, and still
 // clears).
 func (s SettingsView) Keys(keys ...string) string {
-	ks := slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !s.Has(k) })
+	ks := slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !s.Has(k) || k == "files" && !s.ShowFiles() })
 	slices.Sort(ks)
 	return strings.Join(ks, " ")
 }
@@ -352,12 +496,15 @@ var (
 	sourceKeys   = []string{"git_url", "branch", "image", "update_policy", "tag_policy"}
 	buildKeys    = []string{"dockerfile", "build_context", "watch_paths", "build_args"}
 	scheduleKeys = []string{"schedule", "trigger", "timeout_minutes"}
-	runKeys      = []string{"command", "user", "restart_policy", "replicas", "shm_size_mb", "depends_on"}
+	runKeys      = []string{"entrypoint", "command", "user", "restart_policy", "replicas", "shm_size_mb", "depends_on"}
 	networkKeys  = []string{"port", "endpoint_protocol"}
 	storageKeys  = []string{"volumes", "files"}
 	healthKeys   = []string{"health_http_path", "health_http_status", "health_http_interval_s", "health_http_timeout_s", "health_http_retries", "health_exec_cmd", "health_exec_interval_s", "health_exec_timeout_s", "health_exec_retries", "health_exec_start_period_s"}
 	resourceKeys = []string{"cpu_limit", "mem_limit_mb"}
-	hostKeys     = []string{"privileged", "devices", "lan", "published_ports", "host_network"}
+	hostKeys     = []string{"privileged", "devices", "lan", "internet", "build_internet", "published_ports", "published_allow", "host_network"}
+	// the row's own form leaves published_allow out: its editor saves apart,
+	// and a save of the form must never write it
+	hostFormKeys = []string{"privileged", "devices", "lan", "published_ports", "host_network"}
 )
 
 // defaults are what a field holds when nobody set it; every other key's
@@ -460,6 +607,12 @@ func runSummary(s SettingsView) string {
 	cmdWord := "image command"
 	if s.Vals["command"] != "" {
 		cmdWord = "own command"
+	}
+	if s.Vals["entrypoint"] != "" {
+		cmdWord = "own entrypoint"
+		if s.Vals["command"] != "" {
+			cmdWord = "own entrypoint and command"
+		}
 	}
 	restart, reps := "", ""
 	if s.Has("restart_policy") {
@@ -574,13 +727,25 @@ func hostSummary(s SettingsView) string {
 	if s.Vals["lan"] != "" {
 		parts = append(parts, "LAN")
 	}
+	if s.Internet != nil && s.Internet.Eff == "none" {
+		parts = append(parts, "no internet")
+	}
+	if s.Vals["build_internet"] == "none" {
+		parts = append(parts, "build: no internet")
+	}
 	if n := lines(s.Vals["published_ports"]); n > 0 {
 		parts = append(parts, count(n, "server port", "server ports"))
+	}
+	if n := lines(s.Vals["published_allow"]); n > 0 && strings.TrimSpace(s.Vals["published_allow"]) != "anyone" {
+		parts = append(parts, count(n, "allowed source", "allowed sources"))
 	}
 	if s.Vals["host_network"] != "" {
 		parts = append(parts, "host network")
 	}
 	if len(parts) == 0 {
+		if s.Has("build_internet") && !s.Any(hostFormKeys...) { // only build internet here: it needs no approval
+			return "none"
+		}
 		return "none, needs an admin"
 	}
 	return strings.Join(parts, ", ")
@@ -616,7 +781,7 @@ func settingsRows(v View, s SettingsView) []c.AccRow {
 		{s.Any(scheduleKeys...), "schedule", "Schedule", scheduleSummary, scheduleKeys, scheduleRow(v, s)},
 		{s.Any(runKeys...), "run", "Run", runSummary, runKeys, runRow(v, s)},
 		{true, "network", "Network", networkSummary, networkKeys, networkRow(v, s)},
-		{s.Any(storageKeys...), "storage", "Storage", storageSummary, storageKeys, storageRow(v, s)},
+		{s.Any(storageKeys...), "storage", "Volumes & mounts", storageSummary, storageKeys, storageRow(v, s)},
 		{s.Any(healthKeys...), "health", "Health", healthSummary, healthKeys, healthRow(v, s)},
 		{s.Any(resourceKeys...), "resources", "Resources", resourcesSummary, resourceKeys, resourcesRow(v, s)},
 		{true, "variables", "Variables", variablesSummary, nil, Env(v, s.Env)},
@@ -652,36 +817,68 @@ type VolumeRow struct {
 	OnDisk                  bool // stored on the node disk
 }
 
-// Mounts is the Storage row's volumes field: one row per volume line, as
-// stored or as typed into a refused save; Other the host: and share: lines,
-// OtherLines their lines in the volumes value. Declared are the volumes the
-// env offers; Declare links to its Settings. Managed: the stack file
-// declares them, so there is nothing to link to.
+// Mounts is the Storage row's mounts: one row per volumes line, as stored
+// or as typed into a refused save. Declared are the env's volumes and
+// Shares the org's shares a row's source picker offers; Host: the viewer
+// may pick a host path. Declare links to env Settings. Managed: the stack
+// file declares the volumes, so a new one cannot be made here.
 type Mounts struct {
-	Rows       []MountRow
-	Other      string
-	OtherLines []int
-	Declared   []string
-	Declare    string
-	Managed    bool
+	Rows     []MountRow
+	Declared []string
+	Shares   []string
+	Host     bool
+	Declare  string
+	Managed  bool
 }
 
-// MountRow is one volume line; Line is its line in the volumes value
-// (1-based), 0 for the blank row.
+// MountRow is one volumes line; Line is its line in the volumes value
+// (1-based), 0 for the blank row. Kind is "vol", "share" or "host" ("" for
+// the blank row, "new" for a volume the save creates first). Src is the
+// volume or share name; Sub the share subfolder, the host path or the new
+// volume's name.
 type MountRow struct {
-	Volume, Path string
-	RO           bool
-	Line         int
+	Kind, Src, Sub, Path string
+	RO                   bool
+	Line                 int
 }
 
-// options are the volumes a row's select offers: the declared ones, and
+// Pick is the source select's value for the row.
+func (r MountRow) Pick() string {
+	switch r.Kind {
+	case "vol":
+		return "v:" + r.Src
+	case "share":
+		return "s:" + r.Src
+	case "host":
+		return "h"
+	case "new":
+		return "+"
+	}
+	return ""
+}
+
+// Volumes are the volumes the row's picker offers: the declared ones, and
 // the row's own when the env does not declare it, so it stays as saved.
-func (m Mounts) options(cur string) []string {
-	if cur == "" || slices.Contains(m.Declared, cur) {
+func (m Mounts) Volumes(r MountRow) []string {
+	if r.Kind != "vol" || r.Src == "" || slices.Contains(m.Declared, r.Src) {
 		return m.Declared
 	}
-	return append(slices.Clone(m.Declared), cur)
+	return append(slices.Clone(m.Declared), r.Src)
 }
+
+// ShareNames is the same for shares.
+func (m Mounts) ShareNames(r MountRow) []string {
+	if r.Kind != "share" || r.Src == "" || slices.Contains(m.Shares, r.Src) {
+		return m.Shares
+	}
+	return append(slices.Clone(m.Shares), r.Src)
+}
+
+// HostOK says the row may pick a host path: an admin, or a row that has one.
+func (m Mounts) HostOK(r MountRow) bool { return m.Host || r.Kind == "host" }
+
+// NewOK says the picker offers "New volume": the env's volumes are ours to add.
+func (m Mounts) NewOK() bool { return !m.Managed }
 
 // lineErr is the refusal on one line of the volumes value ("volumes.2").
 // A refusal that names no line marks every line, as it is about them all.
@@ -699,24 +896,100 @@ func lineErr(ctx context.Context, line int) string {
 	return keptErr(ctx, "volumes")
 }
 
-// mountErr is the refusal on a row: the blank one stays clean.
-func mountErr(ctx context.Context, m MountRow) string { return lineErr(ctx, m.Line) }
-
-// otherErr is the refusal on any of the host and share lines.
-func (m Mounts) otherErr(ctx context.Context) string {
-	for _, l := range m.OtherLines {
-		if e := lineErr(ctx, l); e != "" {
-			return e
-		}
+func shareSub(m MountRow) string {
+	if m.Kind == "share" {
+		return m.Sub
 	}
 	return ""
 }
 
-// withBlank is the rows plus an empty one to add a volume with; a reader
-// gets none.
-func (m Mounts) withBlank(readOnly bool) []MountRow {
-	if readOnly {
-		return m.Rows
+func hostPath(m MountRow) string {
+	if m.Kind == "host" {
+		return m.Sub
 	}
-	return append(slices.Clone(m.Rows), MountRow{})
+	return ""
+}
+
+func newName(m MountRow) string {
+	if m.Kind == "new" {
+		return m.Sub
+	}
+	return ""
+}
+
+// mountErr is the refusal on a row: the blank one stays clean.
+func mountErr(ctx context.Context, m MountRow) string { return lineErr(ctx, m.Line) }
+
+// portHint is the Container port's: what it is, and the image's own port.
+func portHint(exposed string) string {
+	h := "Where the proxy sends traffic inside the container. Nothing opens on the node."
+	if exposed != "" {
+		h += " The image listens on " + exposed + "."
+	}
+	return h
+}
+
+func placementWord(set bool) string {
+	if set {
+		return ": set on this tile"
+	}
+	return ": inherited"
+}
+
+// domainSource says where a domain row's name comes from (item 34).
+func domainSource(r DomainRow) string {
+	switch {
+	case r.Auto:
+		return "Generated name."
+	case r.Source != "":
+		return "DNS " + r.Source + "."
+	}
+	return "DNS set by hand."
+}
+
+// PortRow is one published host port: the mapping, the protocol and its
+// grant (nil = none read).
+type PortRow struct {
+	Map, Proto string
+	Grant      *access.Perm
+}
+
+// PortRows pairs each published "host:container[/udp]" line with its port
+// grant, and returns the other perms untouched.
+func PortRows(ports []string, perms []access.Perm) (rows []PortRow, rest []access.Perm) {
+	used := map[int]bool{}
+	for _, l := range ports {
+		m, proto := l, "tcp"
+		if a, p, ok := strings.Cut(l, "/"); ok {
+			m, proto = a, p
+		}
+		host, _, _ := strings.Cut(m, ":")
+		want := host
+		if proto == "udp" {
+			want += "/udp"
+		}
+		r := PortRow{Map: strings.Replace(m, ":", " to ", 1), Proto: proto}
+		for i, p := range perms {
+			if p.Kind == access.KindPort && p.Detail == want && !used[i] {
+				used[i], r.Grant = true, &perms[i]
+				break
+			}
+		}
+		rows = append(rows, r)
+	}
+	for i, p := range perms {
+		if used[i] {
+			continue
+		}
+		// An old and a new src: line both read "Image and command"; one row,
+		// waiting if either waits.
+		if p.Kind == access.KindSource {
+			if j := slices.IndexFunc(rest, func(r access.Perm) bool { return r.Kind == access.KindSource }); j >= 0 {
+				rest[j].Waiting = rest[j].Waiting || p.Waiting
+				continue
+			}
+		}
+		rest = append(rest, p)
+	}
+	return rows, rest
 }

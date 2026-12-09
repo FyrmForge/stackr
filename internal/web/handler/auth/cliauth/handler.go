@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -31,7 +31,7 @@ func port(raw string) string {
 }
 
 // GET /cli/authorize?port=&state=&name=
-func (h *handler) Page(c echo.Context) error {
+func (h *handler) Page(c *echo.Context) error {
 	v := View{Name: c.QueryParam("name"), Port: port(c.QueryParam("port")), State: c.QueryParam("state")}
 	if v.Port == "" || v.State == "" {
 		v.Error = "This link is not one the stackr CLI made. Run stkr login again."
@@ -42,7 +42,7 @@ func (h *handler) Page(c echo.Context) error {
 
 // POST /cli/authorize (signed in): mint the code and send the browser to
 // the CLI's listener on this machine, never anywhere else.
-func (h *handler) Approve(c echo.Context) error {
+func (h *handler) Approve(c *echo.Context) error {
 	p := port(c.FormValue("port"))
 	state := c.FormValue("state")
 	if p == "" || state == "" {

@@ -70,12 +70,17 @@ templ ReleaseLine(v ReleaseLineView) {
 			<button type="button" hx-get={ v.Open } hx-target="#rel-modal" hx-swap="outerHTML" class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
 				@relLineBody(v)
 			</button>
+		} else if v.Link.Ask != "" {
+			// a plan: the row opens its review in the drawer, in place
+			<a href={ templ.SafeURL(v.Link.Href) } hx-get={ v.Link.Ask } hx-target="#drawer-body" data-full aria-label={ v.Link.Label } class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
+				@relLineBody(v)
+			</a>
 		} else {
 			<div class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-sm">
 				@relLineBody(v)
 			</div>
 		}
-		if v.Link.Label != "" {
+		if v.Link.Label != "" && v.Link.Ask == "" {
 			<span class="shrink-0 pr-3 text-sm">@relLink(v.Link, "link whitespace-nowrap")</span>
 		}
 		if len(v.Moves) > 0 {
@@ -154,7 +159,7 @@ func relSegs(v ReleaseLineView) []relSeg {
 	if v.Age != "" || via != "" {
 		g := relSeg{Text: strings.TrimSpace(v.Age + via)}
 		if !v.At.IsZero() {
-			g.Title = v.At.UTC().Format("Jan 2 2006, 15:04 UTC")
+			g.Title = v.At.UTC().Format("2006-01-02, 15:04 UTC")
 		}
 		out = append(out, g)
 	}
@@ -202,7 +207,7 @@ type ReleaseModalView struct {
 	Who, Via, Age string
 	Avatar             Avatar
 	At                 time.Time
-	// Commit is the config commit ("Config at <sha>"), CommitURL its page.
+	// Commit is the commit the release was cut from ("Commit <sha>"), CommitURL its page.
 	Commit, CommitURL, Message string
 	// Problems are the plan's reasons for the full review; set = risky, and
 	// the modal offers no Promote. The groups below are the same facts apart.
@@ -248,7 +253,7 @@ templ ReleaseModal(v ReleaseModalView) {
 			</p>
 			if v.Commit != "" {
 				<p class="text-xs text-rw-muted">
-					Config at
+					Commit
 					if v.CommitURL != "" {
 						{ " " }<a href={ templ.SafeURL(v.CommitURL) } target="_blank" rel="noopener" class="link font-mono">{ v.Commit }</a>
 					} else {

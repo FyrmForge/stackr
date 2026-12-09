@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,16 +15,20 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/graph"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	lbackup "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -51,6 +56,10 @@ type TileStatus struct {
 	LastRun    *Run              `json:"last_run,omitempty"`
 	NextRun    *time.Time        `json:"next_run,omitempty"` // unpaused cron only
 	Paused     bool              `json:"paused"`
+	// PausedFor is the volume whose running backup holds the tile paused,
+	// since PausedSince; "" = none.
+	PausedFor   string     `json:"paused_for,omitempty"`
+	PausedSince *time.Time `json:"paused_since,omitempty"`
 }
 
 func (o *Orchestrator) Tiles(ctx context.Context, envID string) ([]Tile, error) {
@@ -74,6 +83,11 @@ func (o *Orchestrator) TileStatus(ctx context.Context, id string) (TileStatus, e
 		return TileStatus{}, err
 	}
 	out := TileStatus{Word: s.Word, Replicas: s.Replicas}
+	if out.Word == "paused" {
+		if vol, since, ok := o.PausedFor(ctx, t); ok {
+			out.PausedFor, out.PausedSince = vol, &since
+		}
+	}
 	if t.Kind == tile.Slice {
 		// No containers of its own: it is up when its instance is.
 		if out.Word, err = o.engines.SliceWord(ctx, t); errors.Is(err, errs.ErrBusy) {
@@ -129,6 +143,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 	if err := refuseServerRefs(t); err != nil {
 		return Tile{}, err
 	}
+	if err := refuseControlChars(t, true, true); err != nil {
+		return Tile{}, err
+	}
 	if err := o.envBranch(ctx, &t); err != nil {
 		return Tile{}, err
 	}
@@ -144,6 +161,14 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 			return Tile{}, err
 		}
 		if err := o.checkLimits(ctx, n, t.CPULimit, t.MemLimitMB, "limits.cpu", "limits.memory_mb"); err != nil {
+			return Tile{}, err
+		}
+	}
+	if err := o.checkTileInternet(ctx, Tile{StackID: t.StackID}, t.Internet); err != nil {
+		return Tile{}, err
+	}
+	if t.Internet == settings.InternetNone {
+		if err := o.checkClosable(ctx, []Tile{t}); err != nil {
 			return Tile{}, err
 		}
 	}
@@ -210,6 +235,30 @@ func refuseServerRefs(t Tile) error {
 	if err := params.RefuseServerRefs(params.InCommand, t.Command); err != nil {
 		return errs.Invalidf("command", "%s", err.Error())
 	}
+	if err := params.RefuseServerRefs(params.InAllowList, t.PublishedAllow); err != nil {
+		return errs.Invalidf("published_allow", "%s", err.Error())
+	}
+	if strings.Contains(t.Entrypoint, "${{") {
+		return errs.Invalidf("entrypoint", "Entrypoint takes no ${{ }} refs. Put them in Command or env.")
+	}
+	if _, err := deploy.SplitCommand(t.Entrypoint); err != nil {
+		return errs.Invalidf("entrypoint", "%s", err.Error())
+	}
+	return nil
+}
+
+// refuseControlChars: a NUL or other control character in the command or
+// entrypoint would blur the host-grant fingerprint, which joins them with a
+// NUL. Tab and line breaks stay (a script). Only the fields set in check are
+// looked at: an edit never trips over the other one's stored value.
+func refuseControlChars(t Tile, command, entrypoint bool) error {
+	bad := func(r rune) bool { return (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f }
+	if command && strings.IndexFunc(t.Command, bad) >= 0 {
+		return errs.Invalidf("command", "Command takes no control characters.")
+	}
+	if entrypoint && strings.IndexFunc(t.Entrypoint, bad) >= 0 {
+		return errs.Invalidf("entrypoint", "Entrypoint takes no control characters.")
+	}
 	return nil
 }
 
@@ -249,6 +298,17 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	// every refusal at once: an edit's own (a line that does not parse)
 	// and each check here come back with the row's Validate, none written
 	bad := []error{edit(&cur), refuseServerRefs(cur)}
+	// removing every server port takes the list with it: nothing is left to guard
+	if strings.TrimSpace(old.PublishedPorts) != "" && strings.TrimSpace(cur.PublishedPorts) == "" {
+		cur.PublishedAllow = ""
+	}
+	// a list is never cleared to nothing while ports remain: "anyone" is the way to open them
+	if strings.TrimSpace(old.PublishedAllow) != "" && strings.TrimSpace(cur.PublishedAllow) == "" && strings.TrimSpace(cur.PublishedPorts) != "" {
+		bad = append(bad, errs.Invalidf("published_allow", "Add an address, or write anyone."))
+	}
+	if cmd, ep := cur.Command != old.Command, cur.Entrypoint != old.Entrypoint; cmd || ep { // a stored value never blocks an unrelated edit
+		bad = append(bad, refuseControlChars(cur, cmd, ep))
+	}
 	if cur.GitBranch != old.GitBranch || cur.Kind != old.Kind || cur.GitURL != old.GitURL {
 		bad = append(bad, o.envBranch(ctx, &cur))
 	}
@@ -260,6 +320,12 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	}
 	if cur.Volumes != old.Volumes {
 		bad = append(bad, o.checkTileVolumes(ctx, cur))
+	}
+	if cur.Internet != old.Internet {
+		bad = append(bad, o.checkTileInternet(ctx, old, cur.Internet))
+		if cur.Internet == settings.InternetNone {
+			bad = append(bad, o.checkClosable(ctx, []Tile{cur}))
+		}
 	}
 	for _, err := range bad {
 		if _, ok := errs.IsInvalid(err); err != nil && !ok {
@@ -304,6 +370,11 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 	if err != nil {
 		return t, nil, err
 	}
+	if cur.Internet != old.Internet && cur.Internet == settings.InternetOpen {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, t); err != nil { // a server admin's open is approved with it
+			return t, nil, err
+		}
+	}
 	var j *Job
 	for _, e := range effects {
 		switch e {
@@ -313,6 +384,8 @@ func (o *Orchestrator) UpdateTile(ctx context.Context, id string, edit func(*Til
 			j, err = o.redeployIfRunning(ctx, t)
 		case tile.CronReload:
 			o.sched.Reload(ctx)
+		case tile.Rules:
+			o.rerouteVIPsAsync(ctx) // new port sources, no redeploy
 		}
 		if err != nil {
 			return t, j, err
@@ -423,7 +496,8 @@ func (o *Orchestrator) deployNoted(ctx context.Context, id, note string) (Job, e
 	if err := o.gateTile(ctx, id, true); err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note}, id)
+	_, cascade := ctx.Value(cascadeKey{}).(bool)
+	return o.enqueue(ctx, kindDeploy, tileJob{TileID: id, Note: note, Cascade: cascade}, id)
 }
 
 // RebuildTile queues a build of the commit the env runs, without the build
@@ -472,6 +546,9 @@ func (o *Orchestrator) replicaVerb(ctx context.Context, id, verb string, kind jo
 		return Job{}, errs.Invalidf("kind", "a %s has no long-running container to %s; use run instead", t.Kind, verb)
 	}
 	if err := o.gateTile(ctx, id, false); err != nil {
+		return Job{}, err
+	}
+	if err := o.runGateTile(ctx, id); err != nil {
 		return Job{}, err
 	}
 	return o.enqueue(ctx, kind, tileJob{TileID: id}, id)
@@ -684,6 +761,9 @@ type Redeploy struct {
 // Path is stack/env/tile, unambiguous across stacks.
 func (r Redeploy) Path() string { return r.Stack + "/" + r.Env + "/" + r.Tile }
 
+// cascadeKey marks a ctx whose deploys are side effects of another change.
+type cascadeKey struct{}
+
 // redeployRunning: a param or settings change reaches every running tile
 // it may touch, on the image its env's release pins (B34).
 func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
@@ -693,9 +773,15 @@ func (o *Orchestrator) redeployRunning(ctx context.Context, ts []Tile) error {
 
 // redeploy is redeployRunning that names what it queued.
 func (o *Orchestrator) redeploy(ctx context.Context, ts []Tile) ([]Redeploy, error) {
+	return o.redeployVia(ctx, ts, o.redeployIfRunning)
+}
+
+// redeployVia is redeploy with its own pick of what to queue per tile (nil job = none).
+func (o *Orchestrator) redeployVia(ctx context.Context, ts []Tile, queue func(context.Context, Tile) (*Job, error)) ([]Redeploy, error) {
+	ctx = context.WithValue(ctx, cascadeKey{}, true)
 	out := []Redeploy{}
 	for _, t := range ts {
-		j, err := o.redeployIfRunning(ctx, t)
+		j, err := queue(ctx, t)
 		if err != nil {
 			return out, err
 		}
@@ -757,4 +843,52 @@ func (o *Orchestrator) checkDeps(ctx context.Context, t Tile) error {
 		}
 	}
 	return nil
+}
+
+// TileExposed is the EXPOSE ports of the tile's running image ("9200/tcp");
+// nil = none known. The Container port field offers them.
+func (o *Orchestrator) TileExposed(ctx context.Context, t store.Tile) []string {
+	return o.tiles.Exposed(ctx, t)
+}
+
+// PausedFor is the volume of t whose running backup holds t paused, and
+// when that backup started. ok=false: no backup of its volumes runs.
+// ponytail: reads every running job per call; fine while few run at once.
+func (o *Orchestrator) PausedFor(ctx context.Context, t store.Tile) (volume string, since time.Time, ok bool) {
+	js, err := o.jobRows.List(ctx, job.Running)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	mounted := map[string]bool{}
+	for l := range strings.SplitSeq(t.Volumes, "\n") {
+		if m, err := tile.ParseMount(strings.TrimSpace(l)); err == nil && m.Kind == tile.MountVolume {
+			mounted[m.Volume] = true
+		}
+	}
+	for _, j := range js {
+		var p backupJob
+		if j.Kind != string(kindBackup) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+			continue
+		}
+		// only a pause backup pauses; a scheduled run's mode is its schedule's
+		mode := p.Mode
+		if p.ScheduleID != "" {
+			if sc, err := o.backups.GetSchedule(ctx, p.ScheduleID); err == nil {
+				mode = sc.Mode
+			}
+		}
+		if mode == lbackup.Live || mode == lbackup.Stop {
+			continue
+		}
+		v, err := o.volumes.Get(ctx, p.VolumeID)
+		if err != nil || !mounted[v.Slug] || v.ScopeID != t.EnvironmentID {
+			continue
+		}
+		since = j.CreatedAt
+		if j.StartedAt != nil {
+			since = *j.StartedAt
+		}
+		return v.Slug, since, true
+	}
+	return "", time.Time{}, false
 }

@@ -9,8 +9,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -57,7 +59,9 @@ func TestHostNetworkDeploy(t *testing.T) {
 		t.Errorf("%d containers created, want only the replica (no pause): %+v", len(w.fake.Specs), w.fake.Specs)
 	}
 
-	w.fake.Containers[0].State = "running"
+	// the daemon lists the replica Run made now that the old one is removed
+	w.fake.Containers = append(w.fake.Containers, docker.Container{ID: "new", State: "running", Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"}})
+	last := len(w.fake.Containers) - 1
 	must(t, w.st.Domains.Create(ctx, store.Domain{ID: uuid.NewString(), TileID: tl.ID, Host: "a.example.com", ContainerPort: 80, CreatedAt: now}))
 	cfg, err := w.f.ProxyConfig(ctx, domain.Install{AdminListen: "127.0.0.1:2019", TLSOff: true}, nil)
 	must(t, err)
@@ -65,7 +69,7 @@ func TestHostNetworkDeploy(t *testing.T) {
 	if strings.Contains(string(cfg), domain.HostUpstream+`:80`) {
 		t.Errorf("a bridged replica is dialled as the host: %s", cfg)
 	}
-	w.fake.Containers[0].HostNetwork = true
+	w.fake.Containers[last].HostNetwork = true
 	cfg, err = w.f.ProxyConfig(ctx, domain.Install{AdminListen: "127.0.0.1:2019", TLSOff: true}, nil)
 	must(t, err)
 	if !strings.Contains(string(cfg), `"dial":"`+domain.HostUpstream+`:80"`) {

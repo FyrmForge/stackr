@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -548,7 +549,7 @@ func (f *Flow) StandbySpec(ctx context.Context, it store.Tile, mem store.Operate
 		Image:      img,
 		Cmd:        standbyCommand(i),
 		Env:        env,
-		Labels:     map[string]string{LabelMember: mem.ID, LabelConf: hex.EncodeToString(sum[:8]), LabelImage: img},
+		Labels:     map[string]string{tile.LabelTile: it.ID, LabelMember: mem.ID, LabelConf: hex.EncodeToString(sum[:8]), LabelImage: img},
 		Volumes:    []string{mem.Volume + ":" + pgMount(i.Major)},
 		Networks:   []docker.NetAttach{{Name: operated.Network(m.ID), Aliases: []string{ReadAlias(i.Host)}}},
 		ExtraHosts: []string{hostLine},

@@ -15,15 +15,17 @@ import (
 var elements = map[string]int{
 	"confirm-dialog":  150,
 	"flash-toast":     150,
-	"graph-canvas":    470, // the world layer, its dot grid and the label backings
-	"graph-node":      150,
+	"graph-canvas":    480, // the world layer, its dot grid, the label backings and touch pan over cards
+	"graph-node":      170, // touch: hold to pick up
 	"local-time":      150,
 	"log-pane":        150,
 	"metric-chart":    275, // its own 24-hour time format (local-time.ts cannot be imported) and round value axes
 	"password-toggle": 150,
 	"settings-find":   170, // opens nested details on a hit, redraws row heads after an in-row save
 	"settings-read":   200, // read mode: rows are facts behind a pencil, edits held (against the stored value) until Apply
-	"side-drawer":     185,
+	"ref-hint":        150, // the popup over a field and the unknown-reference check
+	"save-bar":        225, // the posts in turn, redirecting renames last: each answer redraws the drawer, so the next form is found and refilled
+	"side-drawer":     245, // dirty state: edited forms, filters and auto-saves skipped, recomputed on a child swap, a refused save keeps its form edited, a discard resets
 	"tab-strip":       150,
 	"term-pane":       150,
 	"theme-toggle":    150,
@@ -100,6 +102,7 @@ var contract = map[string][]string{
 	"metric-chart":    {`"measures"`, `"labels"`, `"unit"`, `"range"`, `"sse:points"`, `"metrics-refill"`, `script[type="application/json"]`, "No data yet."},
 	"theme-toggle":    {`"theme"`},
 	"password-toggle": {"[data-toggle]", `"aria-pressed"`},
+	"ref-hint":        {"[data-refs]", "[data-menu]", "[data-warn]", `"htmx:afterSwap"`},
 	"waiting-select":  {"[data-pick]", "[data-all]", "[data-count]", "[data-bulk]"},
 	"settings-find": {
 		`"open"`,

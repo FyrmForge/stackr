@@ -43,6 +43,18 @@ func WithNoCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noCacheKey{}, true)
 }
 
+type noNetworkKey struct{}
+
+// WithNoNetwork makes a Build in ctx run with no network (build_internet: none).
+func WithNoNetwork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noNetworkKey{}, true)
+}
+
+func noNetwork(ctx context.Context) bool {
+	b, _ := ctx.Value(noNetworkKey{}).(bool)
+	return b
+}
+
 func noCache(ctx context.Context) bool {
 	b, _ := ctx.Value(noCacheKey{}).(bool)
 	return b
@@ -131,4 +143,21 @@ func WithLogsSince(ctx context.Context, t time.Time) context.Context {
 func LogsSinceFrom(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(logsSinceKey{}).(time.Time)
 	return t, ok
+}
+
+type gatewayKey struct{}
+
+// WithFirstGateway asks EnsureNetwork to give the new network the first usable
+// address of its subnet as gateway, instead of leaving the choice to the
+// daemon. It rides in ctx so the Docker interface stays as it is (and the
+// subnet may still be chosen inside EnsureReserved); only connector networks
+// use it.
+func WithFirstGateway(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gatewayKey{}, true)
+}
+
+// FirstGateway says WithFirstGateway was set.
+func FirstGateway(ctx context.Context) bool {
+	v, _ := ctx.Value(gatewayKey{}).(bool)
+	return v
 }

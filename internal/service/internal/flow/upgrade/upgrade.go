@@ -285,6 +285,7 @@ func (f *Flow) EnsureProxy(ctx context.Context, image string) error {
 	if err := f.Docker.Stop(ctx, cur.ID); err != nil {
 		return f.rollback(ctx, cur.ID, want.Name, fmt.Errorf("stop old proxy: %w", err))
 	}
+	want.Labels = docker.System(want.Labels, "proxy")
 	if _, err := f.Docker.Run(ctx, want); err != nil {
 		return f.rollback(ctx, cur.ID, want.Name, fmt.Errorf("run new proxy: %w", err))
 	}

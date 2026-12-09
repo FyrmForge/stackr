@@ -1,0 +1,440 @@
+package canvas
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/FyrmForge/hamr/pkg/respond"
+	"github.com/a-h/templ"
+	"github.com/labstack/echo/v5"
+
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	comp "github.com/FyrmForge/stackr/internal/ui/components"
+	adminui "github.com/FyrmForge/stackr/internal/ui/drawer/admin"
+	xui "github.com/FyrmForge/stackr/internal/ui/drawer/xinstall"
+	"github.com/FyrmForge/stackr/internal/web/render"
+)
+
+// The drawer of an installed outside connector. An org install lives at
+// /:org/-/xconnectors/:install (the org owner's, connector.manage), a
+// server level one at /-/xconnectors/:install (an admin's: anyone else gets
+// 404, as for an install that is not there). The service checks the right
+// again on every call.
+
+// xLiveEvery is how often an open drawer's stream reads the install again.
+var xLiveEvery = 3 * time.Second
+
+// xinst is one request's install: who asks, at which level, its drawer's
+// path and the connector panel's, and the view the service answered.
+type xinst struct {
+	p     *service.Principal
+	org   *string
+	id    string
+	base  string
+	panel string
+	list  string // the connectors list of the install's level
+	v     service.ConnectorInstallView
+	// session is the cookie the request came with: a stream asks the session
+	// store about it on each look, so a logout or an expired session in
+	// another tab ends the stream
+	session string
+}
+
+// recheck is the install as the viewer sees it now: the session and the
+// principal are checked again, the way the request middleware does, so a
+// logout, an expired session, a role taken away or a user switched off while
+// a stream is open ends it. Errors that mean "no longer yours" are
+// errs.ErrNotFound and errs.Refused.
+func (h *handler) recheck(ctx context.Context, x *xinst) (service.ConnectorInstallView, error) {
+	if x.session != "" {
+		sess, err := h.orch.Sessions().ValidateSession(ctx, x.session)
+		if err != nil {
+			return service.ConnectorInstallView{}, err
+		}
+		if sess == nil {
+			return service.ConnectorInstallView{}, errs.ErrNotFound
+		}
+	}
+	p, err := h.orch.SessionPrincipal(ctx, x.p.User.ID)
+	if err != nil {
+		return service.ConnectorInstallView{}, err
+	}
+	x.p = p
+	return h.orch.ConnectorInstallOf(ctx, p, x.org, x.id)
+}
+
+// lostAccess says err is the viewer losing the install, not a failed read.
+func lostAccess(err error) bool {
+	return errors.Is(err, errs.ErrNotFound) || errors.Is(err, errs.ErrRefused)
+}
+
+func (h *handler) xinst(c *echo.Context) (xinst, error) {
+	p := middleware.Principal(c)
+	if p == nil {
+		return xinst{}, echo.NewHTTPError(http.StatusUnauthorized, "")
+	}
+	x := xinst{p: p, id: c.Param("install")}
+	if ck, err := c.Cookie(h.orch.Sessions().CookieName()); err == nil {
+		x.session = ck.Value
+	}
+	if s := middleware.ScopeOf(c); s.Org != nil {
+		id := s.Org.ID
+		x.org, x.base, x.panel = &id, "/"+s.Org.Slug+"/-/xconnectors/"+x.id, connBase(c)
+		x.list = "/" + s.Org.Slug + "/-/drawer?tab=connectors"
+	} else {
+		if !p.Access.Admin {
+			return x, errs.ErrNotFound
+		}
+		x.base, x.panel = "/-/xconnectors/"+x.id, adminui.Base+"/connectors"
+		x.list = x.panel
+	}
+	var err error
+	x.v, err = h.orch.ConnectorInstallOf(c.Request().Context(), p, x.org, x.id)
+	return x, err
+}
+
+// frame is the shell the tile drawer uses: title, status word, the tab strip
+// and the stream that keeps the header and the Status tab current.
+func (x xinst) frame(tab string) comp.DrawerView {
+	f := comp.DrawerView{
+		Node:     "xinstall:" + x.id,
+		Title:    x.v.Label,
+		Icon:     "connector",
+		Kind:     x.v.Version,
+		Base:     x.base,
+		Tabs:     xui.Tabs,
+		Tab:      tab,
+		Status:   x.v.Word(),
+		Stream:   x.base + "/live?tab=" + tab,
+		Actions:  comp.LiveHead(x.base, tab, templ.NopComponent),
+		Location: "on " + x.v.NodeName,
+	}
+	if !contains(xui.Tabs, tab) {
+		f.Tab = xui.Tabs[0]
+		f.Stream = x.base + "/live?tab=" + f.Tab
+		f.Actions = comp.LiveHead(x.base, f.Tab, templ.NopComponent)
+	}
+	return f
+}
+
+func contains(s []string, v string) bool {
+	for _, e := range s {
+		if e == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (x xinst) status() xui.StatusView {
+	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName}
+	if x.v.Running && x.v.Since != nil {
+		s.Since = *x.v.Since
+		s.Restarts = x.v.Restarts
+	}
+	for _, p := range x.v.Problems {
+		s.Problems = append(s.Problems, xui.Problem{Message: p.Message, Since: p.Since})
+	}
+	return s
+}
+
+func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
+	v := xui.SettingsView{
+		Base:        x.base,
+		Label:       x.v.Label,
+		Node:        x.v.NodeName,
+		NodeID:      x.v.NodeID,
+		Memory:      strconv.Itoa(x.v.MemoryMB),
+		CPU:         strconv.FormatFloat(x.v.CPU, 'f', -1, 64),
+		LimitsNote:  x.v.LimitsNote,
+		Version:     x.v.Version,
+		Image:       x.v.Image,
+		Source:      x.v.Source,
+		Digest:      x.v.Digest,
+		UpdateURL:   x.panel + "/installs/" + x.id + "/update?modal=1",
+		Connections: x.v.Connections,
+		ListURL:     x.list,
+	}
+	if ns, err := h.orch.ConnectorNodes(ctx, x.p, x.org, x.id); err == nil {
+		for _, n := range ns {
+			v.Nodes = append(v.Nodes, xui.NodeChoice{ID: n.ID, Name: n.Name, Why: n.Why, Current: n.ID == x.v.NodeID})
+		}
+	}
+	if len(v.Nodes) == 0 {
+		v.Nodes = []xui.NodeChoice{{ID: x.v.NodeID, Name: x.v.NodeName, Current: true}}
+	}
+	for _, p := range x.v.Permissions {
+		v.Perms = append(v.Perms, xui.Perm{Name: p.Name, Words: p.Words, Reason: p.Reason})
+	}
+	for _, p := range x.v.Hosts {
+		v.Hosts = append(v.Hosts, xui.Host{Host: p.Host, Reason: p.Reason})
+	}
+	if x.v.Connections == 0 {
+		v.Remove = &comp.ConfirmView{
+			Button:  "Remove connector",
+			Title:   "Remove " + x.v.Label + "?",
+			Warning: "It stops the container and drops its stored data.",
+			Action:  x.base + "/remove",
+			Target:  "#" + comp.DrawerRoot,
+		}
+	}
+	return v
+}
+
+func (h *handler) xbody(c *echo.Context, x xinst, f comp.DrawerView) templ.Component {
+	switch f.Tab {
+	case "logs":
+		return xui.Logs(comp.LogPaneView{StreamURL: x.base + "/logs/stream", Level: c.QueryParam("level"), Search: c.QueryParam("q")})
+	case "settings":
+		return xui.Settings(h.xsettings(c.Request().Context(), x))
+	}
+	return xui.Status(x.status(), true)
+}
+
+// xshow draws the drawer on a tab; note and msg are what an action says.
+func (h *handler) xshow(c *echo.Context, status int, x xinst, tab, note, msg string) error {
+	f := x.frame(tab)
+	f.Note, f.Error = note, msg
+	return respond.HTML(c, status, comp.Drawer(f, h.xbody(c, x, f)))
+}
+
+// GET <base>?tab=status|logs|settings
+func (h *handler) xDrawer(c *echo.Context) error {
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if ok, err := render.ToShell(c, "xinstall:"+x.id); ok {
+		return err
+	}
+	return h.xshow(c, http.StatusOK, x, c.QueryParam("tab"), "", "")
+}
+
+// xdone answers a settings action: a refusal shows over the drawer in plain
+// words (422) with what was typed kept; a done action redraws the values
+// and the save bar goes away, with no note to push the content down.
+func (h *handler) xdone(c *echo.Context, x xinst, err error) error {
+	if err != nil {
+		msg, ok := render.Refuse(c, "", err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		// the row may have moved while it was refused (a move put back)
+		if cur, gerr := h.orch.ConnectorInstallOf(c.Request().Context(), x.p, x.org, x.id); gerr == nil {
+			x.v = cur
+		}
+		return h.xshow(c, http.StatusUnprocessableEntity, x, "settings", "", msg)
+	}
+	return h.xshow(c, http.StatusOK, x, "settings", "", "")
+}
+
+// detach drops the panel's 30 second request timeout and the client's
+// cancel from the request: the service bounds a limits change, a move and a
+// remove itself and goes on when the person leaves, and the drawer that
+// answers is drawn on what is left, not on a dead context after a slow
+// success.
+func detach(c *echo.Context) {
+	c.SetRequest(c.Request().WithContext(context.WithoutCancel(c.Request().Context())))
+}
+
+// POST <base>/limits (memory, cpu)
+func (h *handler) xLimits(c *echo.Context) error {
+	detach(c)
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	mem, merr := strconv.Atoi(strings.TrimSpace(c.FormValue("memory")))
+	cpu, cerr := strconv.ParseFloat(strings.TrimSpace(c.FormValue("cpu")), 64)
+	switch {
+	case merr != nil:
+		return h.xdone(c, x, errs.Invalidf("memory", "Memory is a whole number of MB."))
+	case cerr != nil:
+		return h.xdone(c, x, errs.Invalidf("cpu", "CPU is a number of cores."))
+	}
+	v, err := h.orch.SetConnectorLimits(c.Request().Context(), x.p, x.org, x.id, mem, cpu)
+	if err == nil {
+		x.v = v
+	}
+	return h.xdone(c, x, err)
+}
+
+// POST <base>/node (node)
+func (h *handler) xNode(c *echo.Context) error {
+	detach(c)
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	v, err := h.orch.MoveConnector(c.Request().Context(), x.p, x.org, x.id, c.FormValue("node"))
+	if err == nil {
+		x.v = v
+	}
+	return h.xdone(c, x, err)
+}
+
+// POST <base>/remove
+func (h *handler) xRemove(c *echo.Context) error {
+	detach(c)
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if err := h.orch.RemoveConnectorInstall(c.Request().Context(), x.p, x.org, x.id); err != nil {
+		return h.xdone(c, x, err)
+	}
+	to := "/"
+	if s := middleware.ScopeOf(c); s.Org != nil {
+		to = "/" + s.Org.Slug
+	}
+	_, err = redirect(c, to)
+	return err
+}
+
+// GET <base>/logs/stream: ConnectorLogs takes no principal, so the route
+// asks for the install first. A line is the connector's own text, drawn by
+// LogLine's escaping.
+func (h *handler) xLogStream(c *echo.Context) error {
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	ctx := context.WithoutCancel(c.Request().Context())
+	lines, stop, err := h.orch.ConnectorLogs(ctx, x.id, 200)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	out, done := make(chan stream.HTML), make(chan struct{})
+	go func() {
+		defer close(out)
+		tick := time.NewTicker(stream.Heartbeat)
+		defer tick.Stop()
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					return
+				}
+				b, err := render.Event(ctx, comp.LogLine(xLogLine(l)))
+				if err != nil {
+					return
+				}
+				select {
+				case out <- b:
+				case <-done:
+					return
+				}
+			case <-tick.C:
+				// on the heartbeat the right is read again: the log ends with it
+				rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				_, err := h.recheck(rctx, &x)
+				cancel()
+				if lostAccess(err) {
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return stream.Lines(c, out, func() {
+		close(done)
+		stop()
+	})
+}
+
+// xLogLine splits docker's stream mark and RFC 3339 timestamp off a line.
+func xLogLine(l string) comp.LogLineView {
+	rest := l
+	for _, s := range []string{"O ", "E "} {
+		if r, ok := strings.CutPrefix(l, s); ok {
+			rest = r
+		}
+	}
+	if ts, msg, ok := strings.Cut(rest, " "); ok {
+		if at, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			return comp.NewLogLine(at, msg)
+		}
+	}
+	return comp.NewLogLine(time.Time{}, l)
+}
+
+// GET <base>/live[?tab=status]: the open drawer's stream. "word" when what
+// the header or the Settings tab shows moves (the drawer is drawn again
+// while no field is dirty), and with tab=status the "status" region, sent at
+// connect and whenever its markup changes. An install removed meanwhile ends
+// the stream with a line in that region.
+func (h *handler) xLive(c *echo.Context) error {
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	withStatus := c.QueryParam("tab") == "status"
+	var last time.Time
+	var word, sent string
+	var over bool
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		if over { // the Gone line went out with the last poll: the stream ends
+			return nil, stream.ErrEnd
+		}
+		if time.Since(last) < xLiveEvery {
+			return nil, nil
+		}
+		last = time.Now()
+		cur, err := h.recheck(ctx, &x)
+		switch {
+		case lostAccess(err):
+			over = true
+			body, rerr := render.Event(ctx, xui.Gone())
+			return []stream.Msg{{Name: "status", Body: body}}, rerr
+		case err != nil:
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			return nil, nil // a failed read keeps the last view; the next poll tries again
+		}
+		x.v = cur
+		var out []stream.Msg
+		w := cur.Word() + "/" + cur.NodeID + "/" + strconv.Itoa(cur.MemoryMB) + "/" + strconv.FormatFloat(cur.CPU, 'f', -1, 64) +
+			"/" + cur.Digest + "/" + cur.Version + "/" + strconv.Itoa(cur.Connections)
+		if word != "" && w != word {
+			out = append(out, stream.Msg{Name: "word", Body: stream.HTML(w)})
+		}
+		word = w
+		if withStatus {
+			body, err := render.Event(ctx, xui.LiveStatus(x.status()))
+			if err != nil {
+				return nil, err
+			}
+			if string(body) != sent {
+				sent = string(body)
+				out = append(out, stream.Msg{Name: "status", Body: body})
+			}
+		}
+		return out, nil
+	})
+}
+
+func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
+	for _, l := range []struct {
+		path string
+		gate echo.MiddlewareFunc
+	}{
+		{"/:org/-/xconnectors/:install", a.Require("connector.manage")},
+		{"/-/xconnectors/:install", a.Authed()}, // the admin check is in xinst: anyone else is not found
+	} {
+		site.GET(l.path, h.xDrawer, l.gate)
+		site.GET(l.path+"/live", h.xLive, l.gate)
+		site.GET(l.path+"/logs/stream", h.xLogStream, l.gate)
+		site.POST(l.path+"/limits", h.xLimits, l.gate)
+		site.POST(l.path+"/node", h.xNode, l.gate)
+		site.POST(l.path+"/remove", h.xRemove, l.gate)
+	}
+}

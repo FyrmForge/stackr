@@ -14,11 +14,21 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
+// kindOptionKeys maps a dev.env key to a connector kind's option. A new
+// kind's dev endpoint is one row. GITHUB_CA is a full path inside the panel
+// container.
+var kindOptionKeys = map[string]struct{ kind, option string }{
+	"NAMECHEAP_API":  {"namecheap", "api"},
+	"GITHUB_URL":     {"github", "url"},
+	"GITHUB_CA":      {"github", "ca"},
+	"CLOUDFLARE_API": {"cloudflare", "api"},
+}
+
 // devSettings reads <dataDir>/dev.env once at start: KEY=VALUE lines, #
 // comments and blank lines ignored. A missing file changes nothing. It is
 // the playground's way to point stackrd at a private ACME CA, a fake
 // Namecheap and a fake GitHub; production has no such file. Keys: ACME_CA,
-// ACME_CA_ROOT, NAMECHEAP_API, GITHUB_URL, GITHUB_AVATARS, GITHUB_CA, EXTRA_CA_DIR.
+// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
 func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 	f, err := os.Open(filepath.Join(dataDir, "dev.env"))
 	if err != nil {
@@ -40,19 +50,28 @@ func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 		if v == "" {
 			continue
 		}
+		if o, ok := kindOptionKeys[k]; ok {
+			if cfg.KindOptions == nil {
+				cfg.KindOptions = map[string]map[string]string{}
+			}
+			if cfg.KindOptions[o.kind] == nil {
+				cfg.KindOptions[o.kind] = map[string]string{}
+			}
+			cfg.KindOptions[o.kind][o.option] = v
+			active = append(active, k)
+			continue
+		}
 		switch k {
+		case "DEV_CONNECTOR_MANIFEST": // a manifest file path inside the panel container
+			cfg.DevConnector.Manifest = v
+		case "DEV_CONNECTOR_URL": // where the developer's own connector listens
+			cfg.DevConnector.URL = v
 		case "ACME_CA":
 			cfg.ACMECA = v
 		case "ACME_CA_ROOT": // a file name in the proxy admin dir, same on every node
 			cfg.ACMECARoot = path.Join(installspec.ProxyAdminDir, v)
-		case "NAMECHEAP_API":
-			cfg.NamecheapAPI = v
-		case "GITHUB_URL":
-			cfg.GitHubURL = v
 		case "GITHUB_AVATARS":
 			cfg.GitHubAvatars = v
-		case "GITHUB_CA": // a full path inside the panel container
-			cfg.GitHubCA = v
 		case "EXTRA_CA_DIR": // a dir of PEM roots inside the panel container, read once by Go at first TLS use
 			if err := os.Setenv("SSL_CERT_DIR", "/etc/ssl/certs:"+v); err != nil {
 				log.Warn("dev.env: EXTRA_CA_DIR not applied", "err", err)

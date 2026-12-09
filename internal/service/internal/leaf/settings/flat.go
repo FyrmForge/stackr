@@ -118,6 +118,9 @@ func validate(k Knob, raw string) error {
 			return invalid(k, "Use off, 1h, 6h, daily or weekly.")
 		}
 	}
+	if k.Key == "sites_through" && !slices.Contains(SitesThroughs, raw) {
+		return invalid(k, "Use direct or proxy.")
+	}
 	if k.Key == "proxy_custom" {
 		// ponytail: shape only; Caddy rejects a route it cannot load at the push.
 		var rs []map[string]any

@@ -6,7 +6,7 @@ import (
 )
 
 // tileWords spell a tile word the way a person says it.
-var tileWords = map[string]string{"none": "not deployed"}
+var tileWords = map[string]string{"none": "not deployed", "warning": "has a warning"}
 
 // TileBadge and JobBadge colour one status word. The set of words is the
 // service's (leaf/tile State.Word, leaf/job states); the badge only picks a
@@ -49,7 +49,9 @@ var tileTone = map[string]string{
 	"provisioned": "ok",
 	"done":        "ok",
 	"degraded":    "warn",
+	"warning":     "warn",
 	"unhealthy":   "warn",
+	"paused":      "warn",
 	"error":       "bad",
 	"failed":      "bad",
 	"offline":     "bad",

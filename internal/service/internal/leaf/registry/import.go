@@ -32,6 +32,8 @@ type ImportRequest struct {
 	// Log gets the warning when an unreachable upstream is answered from our
 	// own copy; nil = none.
 	Log io.Writer
+	// SrcTransport, when set, is the only way to the upstream (a guarded one).
+	SrcTransport http.RoundTripper
 }
 
 // Imported is what an import left behind.
@@ -70,7 +72,11 @@ func (l *Leaf) Import(ctx context.Context, req ImportRequest) (Imported, error) 
 	defer leave()
 	repo, tag := regfront.ImportName(req.OrgSlug, req.Ref)
 	dst := strings.TrimPrefix(l.base, "http://") + "/" + repo + ":" + tag
-	res, err := l.copy(ctx, req.Ref, dst, req.Auth, l.tr, req.Platforms)
+	cctx := ctx
+	if req.SrcTransport != nil {
+		cctx = imgcopy.WithSourceTransport(ctx, req.SrcTransport)
+	}
+	res, err := l.copy(cctx, req.Ref, dst, req.Auth, l.tr, req.Platforms)
 	var down *imgcopy.UnreachableError
 	if errors.As(err, &down) && ctx.Err() == nil {
 		// The upstream is down, not saying no: a tag we already hold in full

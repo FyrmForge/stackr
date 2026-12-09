@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -41,7 +42,7 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 	g.GET(nodesBase+"/add", h.addNode, m)
 	g.POST(nodesBase+"/add", h.mintNode, m)
 	g.GET(nodesBase+"/add/poll", h.pollNode, m)
-	g.POST(nodesBase+"/pending/:node/confirm", h.act("nodes", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/pending/:node/confirm", h.act("nodes", func(c *echo.Context) (string, *service.Job, error) {
 		ctx := c.Request().Context()
 		n, err := h.orch.ConfirmJoin(ctx, middleware.Principal(c), c.Param("node"))
 		if err != nil {
@@ -54,13 +55,13 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		}
 		return n.Name + " added.", nil, nil
 	}), m)
-	g.POST(nodesBase+"/pending/:node/reject", h.act("nodes", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/pending/:node/reject", h.act("nodes", func(c *echo.Context) (string, *service.Job, error) {
 		return "Rejected.", nil, h.orch.RejectJoin(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
 	g.GET(nodesBase+"/:node", h.nodeDrawer, m)
 	g.GET(nodesBase+"/:node/metrics/events", h.nodeMetricsEvents, m)
-	g.POST(nodesBase+"/:node/tags", h.nodeAct("tags", "Saved.", func(c echo.Context) error {
-		f, err := c.FormParams()
+	g.POST(nodesBase+"/:node/tags", h.nodeAct("tags", "Saved.", func(c *echo.Context) error {
+		f, err := c.FormValues()
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 		}
@@ -72,20 +73,20 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		}
 		return h.orch.SaveNodeTags(c.Request().Context(), middleware.Principal(c), c.Param("node"), f["tag"], exits)
 	}), m)
-	g.POST(nodesBase+"/:node/public-ip", h.nodeAct("network", "Saved.", func(c echo.Context) error {
+	g.POST(nodesBase+"/:node/public-ip", h.nodeAct("network", "Saved.", func(c *echo.Context) error {
 		_, err := h.orch.SetNodePublicIP(c.Request().Context(), middleware.Principal(c), c.Param("node"), c.FormValue("public_ip"))
 		return err
 	}), m)
 	g.POST(nodesBase+"/default-ingress/preview", h.previewIngress, m)
-	g.POST(nodesBase+"/default-ingress", h.act("traffic", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/default-ingress", h.act("traffic", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.SetDefaultIngress(c.Request().Context(), middleware.Principal(c), c.FormValue("node"), c.FormValue("confirm"))
 		return "Default ingress saved.", nil, err
 	}), m)
-	g.POST(nodesBase+"/default-exit", h.act("traffic", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/default-exit", h.act("traffic", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.SetDefaultExit(c.Request().Context(), middleware.Principal(c), c.FormValue("node"))
 		return "Default exit saved.", nil, err
 	}), m)
-	g.POST(nodesBase+"/:node/rejoin", func(c echo.Context) error {
+	g.POST(nodesBase+"/:node/rejoin", func(c *echo.Context) error {
 		out, err := h.orch.RejoinNode(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 		if err != nil {
 			return h.nodeAnswer(c, "security", "", err)
@@ -93,11 +94,11 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		c.Set("rejoin", out)
 		return h.nodeAnswer(c, "security", "New join command below.", nil)
 	}, m)
-	g.POST(nodesBase+"/rotate", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/rotate", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		err := h.orch.RotateNodeKeys(c.Request().Context(), middleware.Principal(c), "")
 		return "Rotating every node's keys, one at a time. The security log shows each.", nil, err
 	}), m)
-	g.POST(nodesBase+"/rotate-every", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/rotate-every", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		days, err := strconv.Atoi(c.FormValue("days"))
 		if err != nil {
 			return "", nil, errs.Invalidf("days", "Use a whole number of days.")
@@ -110,19 +111,19 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		}
 		return fmt.Sprintf("Keys rotate every %d days.", days), nil, nil
 	}), m)
-	g.POST(nodesBase+"/trust/rotate-root", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/trust/rotate-root", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		err := h.orch.RotateRoot(c.Request().Context(), middleware.Principal(c))
 		return "Rotating the root. Every node gets a new certificate; the security log shows each step.", nil, err
 	}), m)
-	g.POST(nodesBase+"/trust/finish-rollover", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/trust/finish-rollover", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		err := h.orch.FinishRollover(c.Request().Context(), middleware.Principal(c))
 		return "Rollover finished. Nodes still on the old root need a rejoin.", nil, err
 	}), m)
-	g.POST(nodesBase+"/trust/revoke-controller-cert", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/trust/revoke-controller-cert", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		err := h.orch.RevokeControllerCert(c.Request().Context(), middleware.Principal(c))
 		return "Replacing the controller certificate. Workers stop accepting the old one within minutes.", nil, err
 	}), m)
-	g.POST(nodesBase+"/trust/break-glass", h.act("keys", func(c echo.Context) (string, *service.Job, error) {
+	g.POST(nodesBase+"/trust/break-glass", h.act("keys", func(c *echo.Context) (string, *service.Job, error) {
 		if c.FormValue("confirm") != breakGlassWord {
 			return "", nil, errs.Invalidf("confirm", "type %q to confirm", breakGlassWord)
 		}
@@ -133,7 +134,7 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		err := h.orch.BreakGlass(c.Request().Context(), middleware.Principal(c))
 		return "Break glass done. Get a rejoin command for each node below.", nil, err
 	}), m)
-	g.POST(nodesBase+"/:node/trust-rejoin", func(c echo.Context) error {
+	g.POST(nodesBase+"/:node/trust-rejoin", func(c *echo.Context) error {
 		out, err := h.orch.RejoinNode(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 		if err != nil {
 			return h.answer(c, "keys", "", extra{}, err)
@@ -141,7 +142,7 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		c.Set("rejoin", out)
 		return h.answer(c, "keys", "New join command below.", extra{}, nil)
 	}, m)
-	g.POST(nodesBase+"/:node/rotate", func(c echo.Context) error {
+	g.POST(nodesBase+"/:node/rotate", func(c *echo.Context) error {
 		err := h.orch.RotateNodeKeys(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 		return h.nodeAnswer(c, "security", "Rotating keys. The security log shows when it is done.", err)
 	}, m)
@@ -152,7 +153,7 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 	g.POST(nodesBase+"/:node/disk/pick", h.diskPick, m)
 	g.POST(nodesBase+"/:node/disk/format/plan", h.diskFormatPlan, m)
 	g.POST(nodesBase+"/:node/disk/format", h.diskFormat, m)
-	g.POST(nodesBase+"/:node/disk/grow", h.nodeJob("overview", "Growing the disk.", func(c echo.Context) (service.Job, error) {
+	g.POST(nodesBase+"/:node/disk/grow", h.nodeJob("overview", "Growing the disk.", func(c *echo.Context) (service.Job, error) {
 		return h.orch.GrowNodeDisk(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
 	g.POST(nodesBase+"/:node/disk/adopt/plan", h.diskAdoptPlan, m)
@@ -161,18 +162,23 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 	g.POST(nodesBase+"/:node/disk/forget", h.diskForget, m)
 	g.POST(nodesBase+"/:node/disk/move-all/plan", h.diskMoveAllPlan, m)
 	g.POST(nodesBase+"/:node/disk/move-all", h.diskMoveAll, m)
-	g.POST(nodesBase+"/:node/disk/check", h.nodeJob("overview", "Disk check queued.", func(c echo.Context) (service.Job, error) {
+	g.POST(nodesBase+"/:node/disk/move-observe/plan", h.diskMoveObservePlan, m)
+	g.POST(nodesBase+"/:node/disk/move-observe", h.diskMoveObserve, m)
+	g.POST(nodesBase+"/:node/disk/move-paneldb/plan", h.diskMovePanelPlan, m)
+	g.POST(nodesBase+"/:node/disk/move-paneldb", h.diskMovePanel, m)
+	g.POST(nodesBase+"/:node/disk/move-paneldb/remove-old", h.diskRemoveOldCopy, m)
+	g.POST(nodesBase+"/:node/disk/check", h.nodeJob("overview", "Disk check queued.", func(c *echo.Context) (service.Job, error) {
 		return h.orch.CheckNodeDisk(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
-	g.POST(nodesBase+"/:node/remove", h.nodeJob("security", "Node removal queued.", func(c echo.Context) (service.Job, error) {
+	g.POST(nodesBase+"/:node/remove", h.nodeJob("security", "Node removal queued.", func(c *echo.Context) (service.Job, error) {
 		return h.orch.RemoveNode(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
-	g.POST(nodesBase+"/:node/backup", h.nodeJob("overview", "Node backup queued.", func(c echo.Context) (service.Job, error) {
+	g.POST(nodesBase+"/:node/backup", h.nodeJob("overview", "Node backup queued.", func(c *echo.Context) (service.Job, error) {
 		return h.orch.BackupNode(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
 	// An offline node is forgotten at once: the Nodes section. One still online
 	// is cleaned by a job first: its drawer, with the job.
-	g.POST(nodesBase+"/:node/forget", func(c echo.Context) error {
+	g.POST(nodesBase+"/:node/forget", func(c *echo.Context) error {
 		j, err := h.orch.ForgetNode(c.Request().Context(), middleware.Principal(c), c.Param("node"), c.FormValue("confirm"))
 		switch {
 		case err != nil:
@@ -189,8 +195,8 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 
 // nodeJob runs an action that queues a job and answers the node drawer on a
 // tab with the job's status; a refusal answers it with the banner.
-func (h *handler) nodeJob(tab, note string, do func(echo.Context) (service.Job, error)) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) nodeJob(tab, note string, do func(*echo.Context) (service.Job, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		j, err := do(c)
 		if err != nil {
 			return h.nodeAnswer(c, tab, "", err)
@@ -201,18 +207,19 @@ func (h *handler) nodeJob(tab, note string, do func(echo.Context) (service.Job, 
 }
 
 // nodeAct runs an action and answers the node drawer on a tab.
-func (h *handler) nodeAct(tab, note string, do func(echo.Context) error) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) nodeAct(tab, note string, do func(*echo.Context) error) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		n := note
 		err := do(c)
 		if err != nil {
-			note = ""
+			n = ""
 		}
-		return h.nodeAnswer(c, tab, note, err)
+		return h.nodeAnswer(c, tab, n, err)
 	}
 }
 
 // GET /-/admin/nodes/add
-func (h *handler) addNode(c echo.Context) error {
+func (h *handler) addNode(c *echo.Context) error {
 	// the plan's "Add this node" link prefills the name and tags from the file
 	var tags []string
 	for _, t := range strings.Split(c.QueryParam("tags"), ",") {
@@ -228,7 +235,7 @@ func (h *handler) addNode(c echo.Context) error {
 }
 
 // step1 is the first add-node step; refused is the mint's refusal.
-func (h *handler) step1(c echo.Context, name string, picked []string, refused error) (*ui.AddNodeView, error) {
+func (h *handler) step1(c *echo.Context, name string, picked []string, refused error) (*ui.AddNodeView, error) {
 	v := &ui.AddNodeView{
 		Step: 1, Name: name, Picked: picked, Tags: service.NodeTags,
 		Create: nodesBase + "/add", Cancel: ui.Href("nodes"),
@@ -248,8 +255,8 @@ func (h *handler) step1(c echo.Context, name string, picked []string, refused er
 }
 
 // POST /-/admin/nodes/add
-func (h *handler) mintNode(c echo.Context) error {
-	f, err := c.FormParams()
+func (h *handler) mintNode(c *echo.Context) error {
+	f, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -274,7 +281,7 @@ func (h *handler) mintNode(c echo.Context) error {
 
 // GET /-/admin/nodes/add/poll: 204 until the machine has called in, then
 // step three in place of step two.
-func (h *handler) pollNode(c echo.Context) error {
+func (h *handler) pollNode(c *echo.Context) error {
 	p, err := h.orch.PendingNodeByName(c.Request().Context(), c.QueryParam("name"))
 	if errors.Is(err, errs.ErrNotFound) {
 		// The join command is dead past its expiry: 286 stops htmx polling.
@@ -313,7 +320,7 @@ func pendingRow(p service.PendingNode) ui.PendingRow {
 
 func gb(b uint64) string { return fmt.Sprintf("%.0f GB", float64(b)/(1<<30)) }
 
-func (h *handler) nodesTab(c echo.Context, x extra) (templ.Component, error) {
+func (h *handler) nodesTab(c *echo.Context, x extra) (templ.Component, error) {
 	ctx := c.Request().Context()
 	ns, err := h.orch.Nodes(ctx)
 	if err != nil {
@@ -343,7 +350,12 @@ func (h *handler) nodesTab(c echo.Context, x extra) (templ.Component, error) {
 			Name: n.Name, Role: n.Role, Status: n.Status, Tags: n.Tags, Envs: n.Envs,
 			Open: nodesBase + "/" + n.ID, Push: "?drawer=node:" + n.ID, Hint: ui.NodeHint(n.Status, n.Stalled),
 		}
-		if dk.State != "ready" { // a ready disk shows nothing
+		switch {
+		case dk.State == "missing": // one badge for both: the disk has failed
+			r.DiskState = "failed"
+		case dk.State == "ready" && erroring(ctx, h.orch, n.ID):
+			r.DiskState = "failed"
+		case dk.State != "ready": // a ready disk shows nothing
 			r.DiskState = dk.State
 		}
 		v.Rows = append(v.Rows, r)
@@ -356,7 +368,7 @@ func (h *handler) nodesTab(c echo.Context, x extra) (templ.Component, error) {
 
 // trafficTab is the default ingress and exit (with more than one node),
 // then the external routes.
-func (h *handler) trafficTab(c echo.Context, x extra) (templ.Component, error) {
+func (h *handler) trafficTab(c *echo.Context, x extra) (templ.Component, error) {
 	ctx := c.Request().Context()
 	ns, err := h.orch.Nodes(ctx)
 	if err != nil {
@@ -411,7 +423,7 @@ func (h *handler) trafficTab(c echo.Context, x extra) (templ.Component, error) {
 
 // keysTab is every key the server holds: master, recovery, the node tunnel
 // keys (with more than one node) and the cluster root.
-func (h *handler) keysTab(c echo.Context) (templ.Component, error) {
+func (h *handler) keysTab(c *echo.Context) (templ.Component, error) {
 	ctx := c.Request().Context()
 	v := ui.KeysView{Master: h.masterKeyView(), Recovery: h.recoveryView()}
 	ns, err := h.orch.Nodes(ctx)
@@ -436,7 +448,7 @@ func (h *handler) keysTab(c echo.Context) (templ.Component, error) {
 
 // POST /-/admin/nodes/default-ingress/preview: where each host that would
 // enter by the node points now, then the typed-name confirm.
-func (h *handler) previewIngress(c echo.Context) error {
+func (h *handler) previewIngress(c *echo.Context) error {
 	p, err := h.orch.IngressSwitchPlan(c.Request().Context(), middleware.Principal(c), c.FormValue("node"))
 	if err != nil {
 		return h.answer(c, "traffic", "", extra{}, err)
@@ -469,7 +481,7 @@ func (h *handler) previewIngress(c echo.Context) error {
 
 // trustView is the cluster trust section: the root, the buttons with what
 // each one costs, and the nodes break glass left unjoined.
-func (h *handler) trustView(c echo.Context) (ui.TrustView, error) {
+func (h *handler) trustView(c *echo.Context) (ui.TrustView, error) {
 	t, err := h.orch.ClusterTrust(c.Request().Context(), middleware.Principal(c))
 	if err != nil {
 		return ui.TrustView{}, err
@@ -523,7 +535,7 @@ func (h *handler) trustView(c echo.Context) (ui.TrustView, error) {
 }
 
 // GET …/nodes/:node/metrics/events: the Metrics tab's new points.
-func (h *handler) nodeMetricsEvents(c echo.Context) error {
+func (h *handler) nodeMetricsEvents(c *echo.Context) error {
 	s, err := h.orch.NodeScope(c.Request().Context(), c.Param("node"))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -533,7 +545,7 @@ func (h *handler) nodeMetricsEvents(c echo.Context) error {
 
 // nodeDrawer: a plain load (the link opened in a new tab) lands on the
 // Nodes section with the drawer open over it.
-func (h *handler) nodeDrawer(c echo.Context) error {
+func (h *handler) nodeDrawer(c *echo.Context) error {
 	if !htmx.IsHTMX(c.Request()) {
 		q := url.Values{"drawer": {"node:" + c.Param("node")}}
 		if t := c.QueryParam("tab"); t != "" {
@@ -544,7 +556,7 @@ func (h *handler) nodeDrawer(c echo.Context) error {
 	return h.nodeAnswer(c, c.QueryParam("tab"), "", nil)
 }
 
-func (h *handler) nodeAnswer(c echo.Context, tab, note string, actErr error) error {
+func (h *handler) nodeAnswer(c *echo.Context, tab, note string, actErr error) error {
 	ctx := c.Request().Context()
 	d, err := h.orch.NodeDetail(ctx, c.Param("node"))
 	if err != nil {
@@ -574,7 +586,7 @@ func (h *handler) nodeAnswer(c echo.Context, tab, note string, actErr error) err
 	return respond.HTML(c, status, comp.Drawer(f, ui.NodeBody(tab, v)))
 }
 
-func (h *handler) nodeView(c echo.Context, d service.NodeDetail, base, tab string) (ui.NodeView, error) {
+func (h *handler) nodeView(c *echo.Context, d service.NodeDetail, base, tab string) (ui.NodeView, error) {
 	v := ui.NodeView{
 		ID: d.ID, Name: d.Name, Role: d.Role, Status: d.Status, Hint: ui.NodeHint(d.Status, d.Stalled), Controller: d.Controller, Tags: d.Tags,
 		Range: d.Range, WGAddress: d.WGAddress, AllTags: service.NodeTags, TagsAction: base + "/tags",
@@ -701,12 +713,12 @@ func (h *handler) nodeView(c echo.Context, d service.NodeDetail, base, tab strin
 		}
 		v.Certs = append(v.Certs, ui.CertRow{
 			Serial: ce.Serial, State: st,
-			Issued: ce.IssuedAt, Expires: ce.NotAfter.Format("Jan 2, 2006"),
-			RenewFrom: ce.RenewFrom.Format("Jan 2"),
+			Issued: ce.IssuedAt, Expires: ce.NotAfter.Format("2006-01-02"),
+			RenewFrom: ce.RenewFrom.Format("02-01"),
 		})
 	}
 	if !newest.IsZero() {
-		v.CertExpiry = newest.Format("Jan 2, 2006")
+		v.CertExpiry = newest.Format("2006-01-02")
 	}
 	v.Rotate = base + "/rotate"
 	if !d.Controller {
@@ -797,4 +809,11 @@ func lastBytes(s service.Series, m string) string {
 		return ""
 	}
 	return service.HumanBytes(int64(xs[len(xs)-1].V))
+}
+
+// erroring is whether the node's disk is latched erroring. A read that fails
+// shows it as failed: the page never says "fine" for a disk it could not read.
+func erroring(ctx context.Context, o *service.Orchestrator, nodeID string) bool {
+	e, err := o.DiskErroring(ctx, nodeID)
+	return e || err != nil
 }

@@ -441,6 +441,79 @@ func TestOrphans(t *testing.T) {
 	}
 }
 
+// A Restore during the final backup keeps the volume: the job re-reads the row.
+func TestOrphansSkipsRestored(t *testing.T) {
+	w := setup(t)
+	w.fake.Volumes = []docker.VolumeInfo{{Name: w.vol.Name, SizeBytes: 10}}
+	o, err := w.f.Volumes.Orphan(ctx, w.vol)
+	must(t, err)
+	w.fake.OnTar = func(string) {
+		_, err := w.f.Volumes.Restore(ctx, o)
+		must(t, err)
+	}
+	must(t, w.f.Orphans(ctx, 0, w.dest, io.Discard))
+	if _, err := w.f.Volumes.Get(ctx, w.vol.ID); err != nil {
+		t.Errorf("restored volume was deleted: %v", err)
+	}
+}
+
+// A Restore landing after the job's snapshot but before the delete keeps the
+// row and the data: the delete is conditional on the orphan still standing.
+func TestDeleteOrphanKeepsRestored(t *testing.T) {
+	w := setup(t)
+	snap, err := w.f.Volumes.Orphan(ctx, w.vol)
+	must(t, err)
+	_, err = w.f.Volumes.Restore(ctx, snap)
+	must(t, err)
+	n := len(w.fake.Calls())
+	ok, err := w.f.Volumes.DeleteOrphan(ctx, snap)
+	must(t, err)
+	if ok {
+		t.Fatal("deleted a restored volume")
+	}
+	if _, err := w.f.Volumes.Get(ctx, w.vol.ID); err != nil {
+		t.Errorf("row gone: %v", err)
+	}
+	for _, c := range w.fake.Calls()[n:] {
+		if c.Method == "RemoveVolume" {
+			t.Errorf("data removed: %+v", c)
+		}
+	}
+}
+
+// A failed data removal leaves the row alone: its schedules and the link of
+// its backup history stay, and the next run retries.
+func TestDeleteOrphanFailedRemovalKeepsRow(t *testing.T) {
+	w := setup(t)
+	sch := store.BackupSchedule{ID: "s1", VolumeID: w.vol.ID, Method: "stop", Cron: "0 3 * * *", Keep: 3, Mode: "full", CreatedAt: time.Now().UTC()}
+	must(t, w.st.BackupSchedules.Create(ctx, sch))
+	run := store.BackupRun{ID: "r1", Kind: "volume", VolumeID: &w.vol.ID, DestID: w.dest.ID, Trigger: "manual", Status: "done", CreatedAt: time.Now().UTC()}
+	must(t, w.st.BackupRuns.Create(ctx, run))
+	snap, err := w.f.Volumes.Orphan(ctx, w.vol)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"RemoveVolume": errors.New("busy")} })
+	if _, err := w.f.Volumes.DeleteOrphan(ctx, snap); err == nil {
+		t.Fatal("a failed removal reported success")
+	}
+	if _, err := w.f.Volumes.Get(ctx, w.vol.ID); err != nil {
+		t.Errorf("row gone: %v", err)
+	}
+	if ss, _ := w.st.BackupSchedules.ListByVolume(ctx, w.vol.ID); len(ss) != 1 {
+		t.Errorf("schedules = %d, want 1", len(ss))
+	}
+	got, err := w.st.BackupRuns.Get(ctx, "r1")
+	must(t, err)
+	if got.VolumeID == nil || *got.VolumeID != w.vol.ID {
+		t.Errorf("run lost its volume link: %v", got.VolumeID)
+	}
+	w.fake.Edit(func() { w.fake.Err = nil })
+	ok, err := w.f.Volumes.DeleteOrphan(ctx, snap)
+	must(t, err)
+	if !ok {
+		t.Error("retry did not delete")
+	}
+}
+
 func newTestKey(t *testing.T) *age.X25519Identity {
 	t.Helper()
 	id, err := age.GenerateX25519Identity()
@@ -641,5 +714,60 @@ func TestRestoreSwapsBeforeTheWipe(t *testing.T) {
 		if c.Method == "Stop" || c.Method == "UntarVolume" {
 			t.Errorf("%s ran after a refused swap", c.Method)
 		}
+	}
+}
+
+// A backup whose unpause fails keeps its archive: the run is done and
+// restorable, and the job still ends with an error naming the paused tile.
+func TestBackupFailedUnpauseKeepsArchive(t *testing.T) {
+	w := setup(t)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the backup is saved, but api may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Status != bk.Done || r.ObjectKey == "" {
+		t.Fatalf("run = %+v, want done with its key", r)
+	}
+	if _, err := w.f.Backups.Restorable(ctx, r.ID, w.vol.ID); err != nil {
+		t.Fatalf("run not restorable: %v", err)
+	}
+}
+
+// A tar that fails while the unpause fails too reports both: the job must not
+// lose the news that the app is paused.
+func TestBackupTarAndUnpauseBothFail(t *testing.T) {
+	w := setup(t)
+	w.fake.Edit(func() {
+		w.fake.Err = map[string]error{"TarVolume": errors.New("tar broke"), "Unpause": errors.New("daemon down")}
+	})
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "tar broke") || !strings.Contains(err.Error(), "api may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Status != bk.Failed {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
+// A restore's pre-restore backup that leaves the app paused stops the restore
+// before anything is wiped.
+func TestRestoreStopsWhenPreBackupLeavesAppPaused(t *testing.T) {
+	w := setup(t)
+	sub := Subject{Volume: w.vol, Holders: []store.Tile{w.api}}
+	r, err := w.f.Backup(ctx, sub, w.spec(0), io.Discard)
+	must(t, err)
+	w.fake.Edit(func() { w.fake.Err = map[string]error{"Unpause": errors.New("daemon down")} })
+	err = w.f.Restore(ctx, Restore{
+		RunID: r.ID, SourceVolumeID: w.vol.ID, Target: sub,
+		Pre: Spec{Dest: w.dest, Prefix: bk.Prefix("o1", w.vol.ID, "")},
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "may still be paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if w.fake.Untarred != nil {
+		t.Error("the volume was wiped after a failed unpause")
 	}
 }

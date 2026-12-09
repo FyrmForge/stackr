@@ -28,7 +28,7 @@ func TestRouteSegmentsAreReservedOrgSlugs(t *testing.T) {
 	api.RegisterRoutes(srv, &api.Deps{Orch: env.Orch, Access: acc, CSRFCookie: "csrf"})
 	org := env.Org(t, "acme")
 	segs := map[string]bool{"static": true}
-	for _, r := range srv.Echo().Routes() {
+	for _, r := range srv.Echo().Router().Routes() {
 		seg, _, _ := strings.Cut(strings.TrimPrefix(r.Path, "/"), "/")
 		if seg != "" && !strings.HasPrefix(seg, ":") && !strings.HasPrefix(seg, "*") {
 			segs[seg] = true

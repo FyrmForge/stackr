@@ -24,15 +24,17 @@ templ LogPane(v LogPaneView) {
 				<svg class="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-rw-faint pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
 				<input type="search" class="input !pl-9 !py-1.5 text-sm font-mono !w-64" placeholder="Filter and search logs" value={ v.Search } data-search aria-label="Filter and search logs"/>
 			</div>
-			<select class="input !w-auto !py-1.5 text-xs" data-level aria-label="Minimum level">
-				<option value="">all levels</option>
-				<option value="info">info+</option>
-				<option value="warn">warn+</option>
-				<option value="error">errors</option>
-			</select>
-			<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="timestamps" checked/> timestamps</label>
-			<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="wrap" checked/> wrap</label>
-			<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="follow" checked/> follow</label>
+			@Cog("Log options") {
+				<select class="input !w-auto !py-1.5 text-xs" data-level aria-label="Minimum level">
+					<option value="">all levels</option>
+					<option value="info">info+</option>
+					<option value="warn">warn+</option>
+					<option value="error">errors</option>
+				</select>
+				<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="timestamps" checked/> timestamps</label>
+				<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="wrap" checked/> wrap</label>
+				<label class="flex items-center gap-1.5 text-xs text-rw-muted cursor-pointer"><input type="checkbox" class="accent-rw-accent" data-toggle="follow" checked/> follow</label>
+			}
 			<span data-status aria-live="polite"></span>
 		</div>
 		<div
@@ -122,4 +124,17 @@ templ logFields(fs []LogField, pad string) {
 			<dd class="min-w-0 whitespace-pre-wrap break-all">{ f.Val }</dd>
 		}
 	</dl>
+}
+
+// Cog folds a pane's less used controls behind a gear: the filter stays out,
+// the rest open in a small panel under it.
+templ Cog(label string) {
+	<details class="relative group/cog">
+		<summary class="btn btn-ghost btn-sm !px-2 cursor-pointer list-none select-none" title={ label } aria-label={ label }>
+			<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+		</summary>
+		<div class="absolute left-0 z-20 mt-1 flex w-max flex-col gap-2 rounded-lg border border-rw-border bg-rw-surface p-3 shadow-lg">
+			{ children... }
+		</div>
+	</details>
 }

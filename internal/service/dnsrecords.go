@@ -12,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -137,8 +138,11 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		err       error
 	}
 	tiles := map[string]tileFacts{}
+	hi := domain.HostIngresses(ds)
+	memo := ingressMemo{}
 	var out []dnscap.Want
 	var bad []error
+	goneZone := map[string]bool{}
 	noIP := map[string]*NoPublicIP{}
 	held := o.DNSHeld(ctx)
 	for _, d := range ds {
@@ -188,7 +192,23 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
-		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID}
+		pk, err := o.pickHost(ctx, z, d, hi[d.Host], memo)
+		if err != nil {
+			return nil, err
+		}
+		if pk.kindGone { // its record stays as it is: never rewritten without the ingress options
+			if !goneZone[z.Name] {
+				goneZone[z.Name] = true
+				if pk.openErr != nil {
+					bad = append(bad, &dnscap.ZoneError{Zone: z.Name, Err: errs.Conflictf("its connection cannot be opened, so its records were left as they are")})
+				} else {
+					bad = append(bad, errs.Conflictf("The connector of %s is not loaded, so its records were left as they are.", z.Name))
+				}
+			}
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
+			continue
+		}
+		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID, Options: pk.options()}
 		out = append(out, addrWants(w, v4, v6)...)
 	}
 	names, err := o.nameWants(ctx, zones)
@@ -259,8 +279,10 @@ func (o *Orchestrator) nameWants(ctx context.Context, zones []store.DNSDomain) (
 // reconcileDNS brings the managed domains' records to the tile domains.
 // replace names the hosts whose foreign records may be taken over.
 func (o *Orchestrator) reconcileDNS(ctx context.Context, replace map[string]bool) error {
-	ctx = o.withPanelFacts(ctx, false) // asked here, not inside the records lock
-	o.panelMu.Lock()                   // a panel check never sees a write half done
+	ctx = o.withPanelFacts(ctx, false)             // asked here, not inside the records lock
+	if err := o.panelMu.LockCtx(ctx); err != nil { // a panel check never sees a write half done
+		return err
+	}
 	defer o.panelMu.Unlock()
 	before := o.panelRecordValues(ctx)
 	if err := o.releaseMatchedHolds(ctx); err != nil {
@@ -301,7 +323,7 @@ func (o *Orchestrator) checkRecordFree(ctx context.Context, z store.DNSDomain, h
 	if err != nil {
 		return err
 	}
-	taken, err := o.dns.Taken(ctx, a, z.Name, host)
+	taken, err := o.dns.Taken(ctx, z.ConnectorID, a, z.Name, host)
 	if err != nil {
 		return err
 	}
@@ -326,13 +348,16 @@ func (o *Orchestrator) TileDNSDomains(ctx context.Context, tileID string) ([]str
 }
 
 // domainUsers is the tile domains that sit in zone, for the refusal that
-// keeps a domain in use managed.
-func (o *Orchestrator) domainUsers(ctx context.Context, zone string) ([]Usage, error) {
+// keeps a domain in use managed. viewer is the org whose connection it is
+// (nil = the server's): the tiles of any other org are told as one line,
+// "another org", with no names.
+func (o *Orchestrator) domainUsers(ctx context.Context, zone string, viewer *string) ([]Usage, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []Usage
+	hidden := false
 	for _, d := range ds {
 		if dnscap.Name(d.Host, zone) == "" {
 			continue
@@ -340,6 +365,13 @@ func (o *Orchestrator) domainUsers(ctx context.Context, zone string) ([]Usage, e
 		u, err := o.usageOf(ctx, ScopeTile, d.TileID, d.Host)
 		if err != nil {
 			return nil, err
+		}
+		if viewer != nil && u.OrgID != *viewer {
+			if !hidden {
+				hidden = true
+				out = append(out, Usage{Path: "another org"})
+			}
+			continue
 		}
 		out = append(out, u)
 	}
@@ -355,28 +387,29 @@ func (o *Orchestrator) forgetDomain(ctx context.Context, c Connector, p dnscap.P
 	if err != nil {
 		return err
 	}
-	under := dnscap.Normal(name)
-	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == under }); i >= 0 {
-		under = dnscap.Under(rows[i]) // tiles outside the scope do not use it
+	name = dnscap.Normal(name)
+	i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == name })
+	if i < 0 {
+		return errs.ErrNotFound // before anything is read or acted on: a name this connection does not manage
 	}
-	users, err := o.domainUsers(ctx, under)
+	under := dnscap.Under(rows[i]) // tiles outside the scope do not use it
+	defer o.rowLock(rows[i].ID)()  // a manage of the same row sees it go, never remake it unproven
+	users, err := o.domainUsers(ctx, under, c.OrgID)
 	if err != nil {
 		return err
 	}
 	if len(users) > 0 {
-		return &InUse{Msg: dnscap.Normal(name) + " is in use by", Tail: "; remove those domains first", Usages: users}
+		return &InUse{Msg: name + " is in use by", Tail: "; remove those domains first", Usages: users}
 	}
 	keep := map[string]bool{} // the panel's name keeps resolving
-	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == dnscap.Normal(name) }); i >= 0 {
-		names, err := o.nameWants(ctx, rows[i:i+1])
-		if err != nil {
-			return err
-		}
-		for _, w := range names {
-			keep[strings.ToLower(w.Name)] = true
-		}
+	names, err := o.nameWants(ctx, rows[i:i+1])
+	if err != nil {
+		return err
 	}
-	if err := o.dns.Forget(ctx, p, dnscap.Normal(name), keep); err != nil {
+	for _, w := range names {
+		keep[strings.ToLower(w.Name)] = true
+	}
+	if err := o.dns.Forget(ctx, c.ID, p, name, keep); err != nil {
 		return err
 	}
 	row, err := o.dns.Unmanage(ctx, c.ID, name)

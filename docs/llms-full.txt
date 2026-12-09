@@ -9,26 +9,43 @@
   Files use .templ extension. Components are Go functions returning templ.Component.
 - **HTMX**: JavaScript library for HTML-over-the-wire. Attributes like hx-post,
   hx-swap, hx-target drive server interaction without writing JS.
+- **Morph swap**: hx-swap="morph" / "morph:innerHTML" (htmx extension defined in
+  the scaffold's frontend/static/js/main.js, hx-ext="morph" on body, backed by
+  vendored idiomorph). Updates only changed DOM nodes so focus/scroll/typed input
+  survive; response must be element-rooted (text-only empties/removes the target); use
+  outerHTML where state must reset.
 - **OOB swap**: HTMX out-of-band swap. Element with hx-swap-oob="true" replaces
   a matching element by ID anywhere in the DOM, independent of the main swap target.
 - **PRG pattern**: Post-Redirect-Get. POST handlers redirect with 303 to prevent
   form resubmission.
 - **PHC format**: Password Hash Competition format string for Argon2id hashes.
-- **Echo context (echo.Context)**: The request/response wrapper in Echo v4.
+- **Echo context (*echo.Context)**: The request/response wrapper in Echo v5.
   NOT Go's context.Context. Use c.Request().Context() for the stdlib context.
 - **functional options**: Constructor pattern using variadic Option functions
   (e.g., server.New(server.WithPort(8080))).
 - **Store interface**: Repository pattern used in scaffolded projects.
   Generated projects define a Store interface in their internal/repo/repo.go;
   it is not part of the hamr framework itself.
-- **hamr dev**: Dev server with file watching, auto-rebuild, and live reload. Any file event on a watched path reruns its `[[dev.watch]]` rule, including timestamp-only ones (`touch .env` restarts the app) but not a bare `chmod`/`chown`.
+  Grouped one sub-store per entity behind an accessor:
+  `store.Users().GetByID(ctx, id)` (not `store.GetUserByID`). A new entity is a
+  `FooStore` interface beside its model, a `Foo()` accessor on `Store`, and a
+  `fooStore` in each database package. Only `internal/service/` holds a Store —
+  handlers call services (exceptions: health probes and the auth
+  `SubjectLoader` in server.go route wiring). With `--db-connector gorm` the
+  models live in `internal/repo/` and their `gorm` tags are the schema;
+  `internal/db/models.go` only registers them for auto-migration. Never put a
+  `default:` tag on a field whose zero value matters (a `bool`, a counter):
+  GORM omits zero values from the INSERT when a default is declared.
+- **hamr dev**: Dev server with file watching, auto-rebuild, and live reload. On the local listener `/__hamr/*` answers only for Host `localhost`, `*.localhost` or an IP literal (403 otherwise; DNS-rebinding guard, `loopbackOnlyHamr` in `internal/devserver/proxy.go`); the tunnel listener is unaffected. Any file event on a watched path reruns its `[[dev.watch]]` rule, including timestamp-only ones (`touch .env` restarts the app) but not a bare `chmod`/`chown`.
   `--headless` (automatic when stdout is not a terminal) skips the TUI and
   streams every line — hamr, rules, daemons, docker logs — to stdout, for
   agents/CI running `hamr dev --headless > dev.log &`; no hotkeys, stop
   with SIGTERM. Mirrors its recent output to a rolling log file (default
   `.hamr/dev_logs.txt`, 200 lines) for LLM consumption. The file contains
   `[hamr dev]` messages plus watched command/daemon stdout-stderr with terminal
-  escapes stripped. The injected reload script also pipes browser
+  escapes stripped. The reload script is injected as
+  `<script src="/__hamr/client.js">` (a file, so an app CSP of
+  `script-src 'self'` allows it), and it also pipes browser
   `window.console.*` calls + uncaught JS errors + unhandled promise
   rejections + resource-load failures (`<img>`/`<script>`/`<link>` 404s)
   + CSP violations back to the dev server over a WebSocket at
@@ -49,7 +66,10 @@
   `[dev].hamr_console_filter = true` to drop frames whose message
   contains `[hamr]` (the reload script's own chatter — `[hamr] page
   swapped`, `[hamr] CSS reloaded`, etc.); default false shows
-  everything. `[dev].dark_filter` (default false) seeds the dev panel's
+  everything. The widget is not built in sandboxed (opaque-origin)
+  frames; same-origin frames keep it. Its panel's "Tuck widget" checkbox
+  shrinks it to a slim left-edge tab (localStorage `__hamr_tucked`).
+  `[dev].dark_filter` (default false) seeds the dev panel's
   "Dark filter" checkbox: an `invert(1) hue-rotate(180deg)` filter on
   `<html>` (media, iframes and hamr's own overlay re-inverted) so a
   light-mode app is bearable to work on. The SSE config payload carries
@@ -65,14 +85,16 @@
   (`provider` = `cloudflared` default | `ngrok`, `args` appended to the built-in
   command, or `cmd` with a `{port}` placeholder whose first printed https URL is
   used; `env` default `["BASE_URL"]`). On: a loopback tunnel listener serves the
-  proxy handler with an allow-list (`tunnelAllowedPrefixes`: `/__hamr/reload`,
+  proxy handler with an allow-list (`tunnelAllowedPrefixes`: `/__hamr/reload`, `/__hamr/client.js`,
   `/__hamr/logo.png`, `/__hamr/mail`, `/__hamr/sms`, `/__hamr/stripe`); every
   other `/__hamr/*` route, including ones added later, returns 403 and
   tunnel requests flagged in context so `/__hamr/reload` drops `output` events,
   sends a names-only config, and the reload stream and error page hide build
   error output; the `env` vars are set to
   the public URL, and running `run` rules + daemons restart (no rebuild). Off,
-  or the tunnel process exiting, reverts. Off at every start. Progress goes out
+  or the tunnel process exiting, reverts. With built-in `cloudflared`, a
+  `Tunnel not found` output line (quick tunnel expired on Cloudflare's side, e.g. after
+  sleep) makes hamr stop the process, so the same revert runs, with a warning to press `T`. Off at every start. Progress goes out
   on the event bus (`EvTunnelStart` "starting"/"stopping", `EvTunnelUp` with the
   URL, `EvTunnelDown`): the ticker shows `tunnel starting`/`tunnel stopping`, and
   while on the public URL replaces the localhost URL in the status bar (`o`
@@ -147,9 +169,26 @@
   error loudly rather than silently falling back to a default. Both listeners bind all interfaces by
   default (correct in a container, where siblings reach it by service name); `HAMR_MOCK_BIND` restricts
   the bind host — set `127.0.0.1` when running outside a container on a shared host, because the mock
-  surfaces are unauthenticated (the UI serves every captured email, which may contain reset tokens /
+  surfaces are open by default (the UI serves every captured email, which may contain reset tokens /
   magic links, over plain GET, and the Stripe surface fires a correctly-signed webhook at the app on
-  request). Stripe needs
+  request). Two optional gates for ports that must be reachable beyond the compose network:
+  `HAMR_MOCK_UI_PASSWORD` puts a password gate (constant-time compare)
+  on every `/__hamr/*` dashboard route: browser password page at `/__hamr/gate` sets HttpOnly SameSite=Lax
+  cookie `__hamr_gate` (7 days, server-enforced via issue time in the token; changing the password invalidates
+  all cookies; Secure when `HAMR_BASE_URL` is https), scripts send `X-Hamr-Gate: <password>`; cookie and header
+  are stripped before reaching the app, the app's `Authorization` passes untouched; HTML GETs redirect to the
+  gate, others get 401 JSON. BREAKING: this was HTTP basic auth. The UI routes are mounted on their own mux under `/__hamr/`
+  so one handler covers them, and on a shared port the exact-pattern ingest sinks win over the prefix
+  and stay open to the app; `HAMR_MOCK_API_ALLOW` (csv of IPs and CIDRs, v4-mapped v6 peers unmapped
+  so v4 CIDRs match on a dual-stack listener) restricts the app-facing listener by TCP peer address,
+  ignoring `X-Forwarded-For` because it is client-set — behind a public proxy keep the port
+  unpublished and use private networking. Zoned (link-local) peers have the zone stripped before
+  matching. Allow the app's exact address (e.g. a compose `ipv4_address`), never a whole subnet or
+  `172.16.0.0/12`: those contain the Docker bridge gateway, and with Docker Desktop, rootless Docker
+  or the userland proxy, published-port traffic arrives from that gateway, so the list would admit
+  everyone. Each rejected request logs a warning with its `remote` address, which is how to find the
+  app's source address on other platforms (e.g. an IPv6 private network). The gate password is cleartext
+  over plain HTTP; put the UI behind TLS across untrusted networks. Stripe needs
   `HAMR_STRIPE_BASE_URL` (browser-reachable origin of the mock UI — required
   because `localhost:<port>` has no container-safe default: not reachable via the
   host's published port or from sibling containers), plus `HAMR_STRIPE_WEBHOOK_URL`
@@ -161,6 +200,31 @@
   only); stripe persist:
   `HAMR_STRIPE_PERSIST_PATH`. Graceful shutdown on SIGINT/SIGTERM. Reuses the
   same mock implementations as `hamr dev` via split route-registration methods.
+  **Front-door mode (staging):** `HAMR_MOCK_UPSTREAM=http://host:port` (http only) turns `hamr mock-serve`
+  into the public entry point. `HAMR_MOCK_UI_PORT` becomes the public port: `/__hamr/*` (dashboards, gate,
+  widget) is served by hamr and everything else is reverse-proxied to the app with the widget injected
+  (60s upstream response-header timeout). Requires `HAMR_MOCK_UI_PORT` and `HAMR_MOCK_UI_PASSWORD` — startup
+  error otherwise (fails closed). `HAMR_MOCK_PORT` stays the private API/ingest port (Stripe `/v1` `/v2`, mail/SMS
+  ingest), never gated. `/_devactions` always 404s on the public port; `/__hamr/app/actions` + `/__hamr/app/whoami` are served behind the gate when `HAMR_ACTIONS_TOKEN` is set. `HAMR_BASE_URL`
+  is the public origin: in front-door mode it is the default for `HAMR_STRIPE_BASE_URL` (which still overrides), and
+  `https://` makes the gate cookie Secure. `HAMR_GATE_BYPASS` is a csv of paths that skip the gate, matched on
+  whole path segments after path cleaning (`/payments` covers `/payments/x`, not `/payments-admin`). In plain
+  mode (no upstream) the gate covers `/__hamr/*` only. `HAMR_ACTIONS_TOKEN` (same value as the app's) enables the
+  app's dev actions in the widget. Client IP behind the front door: `X-Forwarded-For` keeps the edge's
+  value plus the edge address (first entry is client-set, forgeable); `X-Real-IP` passes through untouched — on
+  Railway read it (edge-overwritten; measured 2026-11-24, Railway documents it).
+- **dev actions** (`pkg/devactions`, see `### devactions`): the app mounts the package's handler at `/_devactions`;
+  it only exists when `HAMR_ACTIONS_TOKEN` is set AND `HAMR_ACTIONS_ENV` is `development` or `staging`. `hamr dev`
+  generates a per-run random token and injects `HAMR_ACTIONS_TOKEN` + `HAMR_ACTIONS_ENV=development` into the app
+  (`buildHamrInjectedEnv` in `internal/devserver/devserver.go`); the dev tunnel blocks `/__hamr/app/`. The widget
+  proxies through `/__hamr/app/actions` (list, `POST .../<name>`), which forwards with `X-Hamr-Actions-Token`, and
+  `/__hamr/app/whoami`, which also forwards the browser's cookies (minus `__hamr_gate`) so the app resolves its
+  session: the panel shows "Logged in as" with mail/texts links to `/__hamr/mail?to=` / `/__hamr/sms?to=`
+  (exact-recipient filters; SMS compared on digits).
+  Widget: actions panel, test-accounts list, and login-form detection (a form with a password field not
+  `autocomplete="new-password"`, re-checked after htmx swaps) with a count badge; clicking an account fills email +
+  password and submits. Scaffolded `internal/devactions`: reseed (dangerous), create-account, logout-everyone;
+  accounts `admin@test.com` / `user@test.com` (`Test1234!`); seed `internal/devactions/seed.sql`, loaded by `make seed`.
 - **hamr ai capture**: Browser screenshot capture with HTML/text/metadata sidecars.
 - **hamr ai upgrade**: Git-based scaffold upgrade report. Clones the HAMR repo and diffs between version tags to produce a unified diff and stat summary of all changes between the project's baseline and current HAMR.
 - **.pref.hamr.toml**: Optional per-developer override file sitting next to `hamr.toml`, merged over it at load time. Gitignored by the scaffold so local preferences never reach the team's committed config. Covers the dev-server config (`[proxy]`, `[dev]`, `[dev.*]`) read by `hamr dev`/`compose`/`mcp`/`add service`, plus `[static].dir`. Does NOT cover `[lint.templ]` (loaded via `pkg/templint`) or `[hamr]`/`[options]`/`[ai]` (scaffold metadata, not preferences); `hamr setup` ignores it too, since it writes the values it shows back into hamr.toml (`devserver.LoadConfigNoPrefs`). Merge is per-key at any depth — write only the keys you want changed. Arrays of tables (`[[dev.watch]]`, `[[dev.daemon]]`, `[[dev.docker_compose]]`) replace the whole list rather than merging, so a `hamr add service` rule appended to hamr.toml is invisible while the override defines watch rules. An override must use the same spelling as the base file: `[proxy].listen` vs `[dev].proxy_listen` across the two files is a load error. Editing it hot-reloads `hamr dev`.
@@ -241,7 +305,7 @@ trimmed, empty entries dropped). Returns `nil` when unset/empty.
 
 ### server
 
-> Package server wraps Echo v4 with functional options, production-safe
+> Package server wraps Echo v5 with functional options, production-safe
 > defaults, and graceful shutdown.
 
 #### Types
@@ -258,6 +322,8 @@ func New(opts ...Option) (*Server, error)
 ```
 Creates a Server with sensible defaults, applies options, and configures
 production middleware. Returns an error if any option value is invalid.
+HEAD requests are answered by the GET handler with no body; an app's own
+HEAD route takes precedence, and handlers see Method HEAD.
 
 #### Option Functions
 
@@ -274,18 +340,34 @@ func WithTimeout(d time.Duration) Option                 // request context time
 func WithMaxBodySize(size string) Option                 // e.g. "2M", "500K"
 func WithShutdownTimeout(d time.Duration) Option         // graceful shutdown (default 10s)
 func WithGeneratedDir(dir string) Option                 // pre-rendered static pages dir
-func WithTrustedProxies(cidrs ...string) Option          // proxy CIDRs trusted for X-Forwarded-For; unset = ignore XFF (RealIP unspoofable); "cloudflare" = Cloudflare ranges, refreshed 24h
+func WithHTTPServer(fn func(*http.Server)) Option        // customise http.Server (defaults ReadHeaderTimeout 10s, IdleTimeout 120s; no Read/WriteTimeout)
+func WithNoIndex(on bool) Option                         // X-Robots-Tag: noindex, nofollow on every response incl. errors/static; staging/preview deploys; scaffold env NOINDEX=true (logs a startup warning)
+func WithTrustedProxies(cidrs ...string) Option          // proxy CIDRs trusted for X-Forwarded-For and X-Forwarded-Proto (also drives c.Scheme()); unset = ignore XFF (RealIP unspoofable) and Scheme() trusts X-Forwarded-Proto only from loopback/private peers (echo default); "cloudflare" = Cloudflare ranges, refreshed 24h; "railway" = Railway (see below)
+func WithOriginSecret(cfg OriginSecretConfig) Option     // origin lock: empty 403 for any request without the shared-secret header the CDN/proxy adds; empty Secret = off
+type OriginSecretConfig struct {
+	Secret      string   // empty = off
+	Header      string   // empty = DefaultOriginSecretHeader
+	ExemptPaths []string // exact path matches let through (health checks); no prefix/case/trailing-slash/encoded variants
+}
+const DefaultOriginSecretHeader = "X-Origin-Secret"
 var CloudflareCIDRs []string                             // Cloudflare edge ranges pinned at release (static)
 ```
 
 Behind a proxy you MUST pass its range (`WithTrustedProxies` / `TRUSTED_PROXIES`
 env, comma-separated CIDRs) or `RealIP()` returns the proxy IP, not the client:
 nginx/Caddy on-host → `127.0.0.1/32` (loopback is NOT auto-trusted); Docker →
-the proxy's subnet; AWS ALB/GCP LB → the VPC/subnet CIDR; PaaS (Railway/Fly/
-Render) → the platform's internal proxy range, which you often can't pin and may
-change, so verify it. Requirements: the proxy must actually emit
-`X-Forwarded-For`; never trust `0.0.0.0/0` (re-enables IP spoofing). Verify by
-dumping `c.Request().RemoteAddr` (the peer → CIDR to trust) vs `c.RealIP()`.
+the proxy's subnet; AWS ALB/GCP LB → the VPC/subnet CIDR; other PaaS (Fly/
+Render/Heroku) → the platform's internal proxy range, which you often can't pin and
+may change; unverified, so verify it (Railway: see below). If the platform
+delivers the client in a single header rather than a walkable X-Forwarded-For,
+that advice cannot work: set `e.IPExtractor` yourself.
+Requirements: the proxy must actually emit
+`X-Forwarded-For`; never trust `0.0.0.0/0` (re-enables IP spoofing). Verify (any
+platform): temporary route printing `RemoteAddr`, `c.RealIP()` and the
+X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers; request via the public domain
+and directly at the platform, with and without forged headers; remove it. With a
+walkable X-Forwarded-For, RemoteAddr's IP is the CIDR to trust; a platform that
+delivers the client in one header (Railway: X-Real-IP) cannot be fixed with a CIDR list.
 
 Cloudflare proxy → `cloudflare` entry: trusts `CloudflareCIDRs` at startup;
 `Start()` refetches `api.cloudflare.com/client/v4/ips` immediately and every 24h
@@ -296,7 +378,55 @@ current list. No egress → pass `CloudflareCIDRs...` (static). Stacked proxies
 XFF (`$proxy_add_x_forwarded_for`), not overwrite it. Cloudflare Tunnel
 (`cloudflared`)/ngrok on-host → `127.0.0.1/32`; unset, every client is
 `127.0.0.1` and shares one rate-limit bucket. Never trust `CF-Connecting-IP`
-alone (forgeable by direct origin hits).
+alone (forgeable by direct origin hits). Cloudflare directly in front of the
+app (VPS, nginx) is where `cloudflare` alone is enough.
+
+Railway → `railway` entry (case-insensitive; combinable with CIDRs and
+`cloudflare`). Railway's proxy connects from 100.64.0.0/10 and rewrites
+`X-Forwarded-For` to "<address that connected to its edge>, <edge address>"
+(unpublished edge addresses), so no CIDR list can make the XFF walk return the
+visitor; the client is in `X-Real-IP`. With `railway`: direct peer in
+100.64.0.0/10 → client IP = `X-Real-IP` (missing/invalid/several values → peer
+address; IPv6 zone stripped), and `c.Scheme()` trusts X-Forwarded-Proto from that
+range; like any non-empty trusted list, `railway` replaces the loopback/private
+default for the scheme (trusted only from 100.64.0.0/10 plus what else is listed, so
+a local nginx must be listed too); other peers behave as without the keyword. Echo's
+default scheme trust covers only loopback/link-local/private peers; 100.64.0.0/10
+is not one, so on Railway `c.Scheme()` needs `railway` (or that range) to report
+https. `railway,cloudflare`: if X-Real-IP is itself a Cloudflare address →
+`CF-Connecting-IP` (missing/invalid → that X-Real-IP address; only the keyword
+enables this, not a static `CloudflareCIDRs` list; the 24h refresh keeps working).
+Settings: Railway alone `TRUSTED_PROXIES=railway`; Cloudflare in front of Railway
+`TRUSTED_PROXIES=railway,cloudflare`. Measured on Railway only (2026-11-24);
+Railway unwrapping Cloudflare into X-Real-IP is observed, not documented;
+unverified on other platforms. Assumed, not verified: hamr decides by peer address
+only and assumes every peer in 100.64.0.0/10 is Railway's proxy or one of your own
+services (a caller in that range would have its X-Real-IP believed).
+
+Origin lock → `WithOriginSecret`. Opt-in, not wired by the scaffold. Purpose: refuse traffic that skips the CDN
+(which would bypass its firewall/bot rules); on platforms like Railway the origin
+stays reachable directly even with a custom domain. Not needed for a correct
+client IP and does not replace `TRUSTED_PROXIES=railway`. First thing for every
+request (before routing and static files); no/wrong header → empty 403;
+constant-time compare; one Info log at startup (header name, exempt paths), one
+Warn on the first refusal; the secret is never logged. Generic: any CDN/proxy that
+can add a request header. hamr never reads env
+vars for it. Where you control the network (VPS, cloud firewall), allowing only the
+CDN's address ranges at the firewall is simpler; the lock is for platforms that
+cannot filter by source address. Add to `cmd/site/main.go`:
+`server.WithOriginSecret(server.OriginSecretConfig{Secret: config.GetEnvOrDefault("ORIGIN_SECRET", ""), ExemptPaths: []string{"/api/health"}})`
+(`ORIGIN_SECRET` is the app's own example variable; exempt whatever health route
+the platform probes). Rollout: `openssl rand -hex 32` → create the proxy rule FIRST
+(Cloudflare: Rules → Transform Rules → Modify Request Header → static header
+`X-Origin-Secret`, all incoming requests) → THEN set `ORIGIN_SECRET` (other order
+403s the whole site). Verify: site loads on its domain; a direct request to the
+platform (`curl -k --resolve <domain>:443:<platform-ip> https://<domain>/`, or the
+platform's own domain) gets 403. Health checks hit the container directly → exempt
+their path; PR/preview deploys on a platform domain and private-network
+service-to-service calls skip the CDN → leave the secret unset there or send the
+header; external uptime monitors use the public domain. Rotation: unset
+`ORIGIN_SECRET` → change the proxy rule → set the new value (lock is off in
+between); two simultaneous secrets are unsupported.
 
 #### Methods
 
@@ -307,11 +437,11 @@ func (s *Server) Start() error                           // blocks, graceful shu
 func (s *Server) Shutdown(ctx context.Context) error     // manual shutdown
 
 // Route registration
-func (s *Server) GET(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Route
-func (s *Server) POST(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Route
-func (s *Server) PUT(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Route
-func (s *Server) DELETE(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Route
-func (s *Server) PATCH(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) *echo.Route
+func (s *Server) GET(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) echo.RouteInfo
+func (s *Server) POST(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) echo.RouteInfo
+func (s *Server) PUT(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) echo.RouteInfo
+func (s *Server) DELETE(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) echo.RouteInfo
+func (s *Server) PATCH(path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) echo.RouteInfo
 func (s *Server) Group(prefix string, m ...echo.MiddlewareFunc) *echo.Group
 
 // Static page generation
@@ -365,20 +495,20 @@ type Key[T any] struct{ /* unexported: name string */ }
 func NewKey[T any](name string) Key[T]
 func (k Key[T]) String() string
 
-func Set[T any](c echo.Context, key Key[T], value T)
-func Get[T any](c echo.Context, key Key[T]) (T, bool)
-func MustGet[T any](c echo.Context, key Key[T]) T
+func Set[T any](c *echo.Context, key Key[T], value T)
+func Get[T any](c *echo.Context, key Key[T]) (T, bool)
+func MustGet[T any](c *echo.Context, key Key[T]) T
 
-func GetAs[T any](c echo.Context, key Key[any]) (T, bool)
-func MustGetAs[T any](c echo.Context, key Key[any]) T
+func GetAs[T any](c *echo.Context, key Key[any]) (T, bool)
+func MustGetAs[T any](c *echo.Context, key Key[any]) T
 ```
 
-`Get`/`GetAs` tolerate a nil `echo.Context`, returning `(zero, false)`:
+`Get`/`GetAs` tolerate a nil `*echo.Context`, returning `(zero, false)`:
 components render outside a request in normal use — `middleware.ErrorPages`
 renders from a `func(code int, message string)`, so the scaffold's error page
 calls `@Layout(nil, ...)` and every accessor built on `Get` (`GetFlash`,
 `GetSubject`, `GetSubjectID`) hits it. `MustGet`/`MustGetAs` still panic, with
-`ctx: nil echo.Context for key <name>`.
+`ctx: nil *echo.Context for key <name>`.
 
 #### Pre-defined Keys
 
@@ -404,17 +534,17 @@ var (
 #### Functions
 
 ```go
-func HTML(c echo.Context, status int, component templ.Component) error
+func HTML(c *echo.Context, status int, component templ.Component) error
 ```
 Renders a templ component with the given status code.
 
 ```go
-func JSON(c echo.Context, status int, data any) error
+func JSON(c *echo.Context, status int, data any) error
 ```
 Sends a JSON response with the given status code.
 
 ```go
-func Redirect(c echo.Context, url string) error
+func Redirect(c *echo.Context, url string) error
 ```
 HTMX-aware redirect. For HTMX requests: sets HX-Redirect header, returns 200.
 For regular requests: returns 303.
@@ -422,7 +552,7 @@ For regular requests: returns 303.
 #### Pagination
 
 ```go
-func ParsePagination(c echo.Context, defaultSize int) (page, size int)
+func ParsePagination(c *echo.Context, defaultSize int) (page, size int)
 ```
 Reads page and size query params. Defaults page to 1, clamps size to [1, 100].
 
@@ -482,8 +612,8 @@ const (
 
 ```go
 type Rule = func(string) string                          // alias — existing validators satisfy it
-type CtxRule = func(echo.Context, string) string          // context-aware rule
-type FieldRenderer func(c echo.Context, field, errMsg string) error
+type CtxRule = func(*echo.Context, string) string          // context-aware rule
+type FieldRenderer func(c *echo.Context, field, errMsg string) error
 
 type PasswordRequirement struct {
     Description string
@@ -617,7 +747,7 @@ func (fb FieldBuilder) WithCtx(rules ...CtxRule) FieldBuilder
 Form methods:
 
 ```go
-func (f Form) Validate(c echo.Context) map[string]string          // nil when all pass
+func (f Form) Validate(c *echo.Context) map[string]string          // nil when all pass
 func (f Form) ValidationHandler(paramName string) echo.HandlerFunc // HTMX per-field endpoint
 ```
 
@@ -646,7 +776,7 @@ Cross-field via WithCtx (runs after standard rules, only if all pass):
 
 ```go
 validate.Field("password_confirm", validate.Required).
-    WithCtx(func(c echo.Context, value string) string {
+    WithCtx(func(c *echo.Context, value string) string {
         if value != c.FormValue("password") {
             return "Passwords do not match"
         }
@@ -837,6 +967,8 @@ type ConnectConfig struct {
     ForeignKeys  bool          // default true
     BusyTimeout  time.Duration // default 5s
     MaxOpenConns int           // default 1 (SQLite is single-writer)
+    TxLock       string        // default "immediate"; "" omits _txlock
+    Pragmas      [][2]string   // see WithPragma
 }
 
 type ConnectOption func(*ConnectConfig)
@@ -868,7 +1000,22 @@ func WithJournalMode(mode string) ConnectOption  // PRAGMA journal_mode
 func WithForeignKeys(enabled bool) ConnectOption // PRAGMA foreign_keys
 func WithBusyTimeout(d time.Duration) ConnectOption // PRAGMA busy_timeout
 func WithMaxOpenConns(n int) ConnectOption
+func WithTxLock(mode string) ConnectOption       // _txlock: deferred|immediate|exclusive; "" omits
+func WithPragma(name, value string) ConnectOption // any pragma, e.g. ("cache_size","-20000"), ("synchronous","NORMAL")
 ```
+Further defaults: `temp_store=MEMORY`, `journal_size_limit=67108864`,
+`_txlock=immediate` (write lock taken at BEGIN, avoids instant SQLITE_BUSY when
+MaxOpenConns > 1). WithPragma replaces hamr's value when the name matches a
+pragma it already sets (journal_mode, foreign_keys, busy_timeout, temp_store,
+journal_size_limit), otherwise appends; a later call for the same name wins.
+The driver runs pragmas in its own order (busy_timeout first, then alphabetical),
+so order-sensitive pragmas such as page_size do not take effect on a new WAL DB.
+SQLite silently ignores unknown pragma names and invalid values; check with
+`PRAGMA name` if unsure.
+`synchronous=NORMAL` in WAL can lose the last commits on power loss but cannot
+corrupt the database. ConnectContext runs `PRAGMA optimize=0x10002` once after
+the ping (not per pooled connection; errors ignored, read-only DBs reject it). Apps can skip ConnectContext, open with
+`sqlx.Open("sqlite", dsn)` and still pass the `*sqlx.DB` to Migrate.
 
 #### Migration
 
@@ -919,6 +1066,8 @@ type PageOverride struct {
 
 func Page(code int, page ErrorPage) PageOverride
 func ErrorPages(defaultPage ErrorPage, overrides ...PageOverride) echo.MiddlewareFunc
+func ResponseStatus(c *echo.Context, err error) int // status the client got/will get; use after next(c), correct under gzip
+func RecordResponseStatus() echo.MiddlewareFunc  // installed by server.New after gzip
 ```
 Per-group middleware that catches errors and renders error pages. Extracts
 code/message from `*echo.HTTPError` (default 500), skips committed responses,
@@ -964,8 +1113,8 @@ Usage: `site.GET("/login", loginHandler.Page, auth.RequireNotAuth())`
 #### Subject Helpers
 
 ```go
-func GetSubjectID(c echo.Context) string   // from session or trusted header
-func GetSubject(c echo.Context) any        // only when SubjectLoader is configured
+func GetSubjectID(c *echo.Context) string   // from session or trusted header
+func GetSubject(c *echo.Context) any        // only when SubjectLoader is configured
 func TrustedSubject() echo.MiddlewareFunc  // reads X-Subject-ID with NO verification — internal networks only
 
 // Gated variant: ignores X-Subject-ID unless the request passes the configured
@@ -984,9 +1133,10 @@ func TrustedSubjectWithConfig(cfg TrustedSubjectConfig) echo.MiddlewareFunc
 type CSRFConfig struct {
     CookieName  string         // default: "csrf"
     TokenLookup string         // default: "form:csrf_token,header:X-CSRF-Token"
-    Secure      bool           // default: true
+    Secure      bool           // CSRF() sets true; CSRFWithConfig uses the value given (zero = false)
     SameSite    http.SameSite  // default: Lax
 }
+// Cookie is always Path=/; "__Host-" names work with Secure: true (the CSRF() default).
 
 func CSRF() echo.MiddlewareFunc
 func CSRFWithConfig(cfg CSRFConfig) echo.MiddlewareFunc
@@ -1033,8 +1183,8 @@ const FlashCookieName = "hamr_flash"
 
 func Flash() echo.MiddlewareFunc
 func FlashWithConfig(cfg FlashConfig) echo.MiddlewareFunc
-func SetFlash(c echo.Context, message string, flashType FlashType)
-func GetFlash(c echo.Context) *FlashMessage  // nil if none
+func SetFlash(c *echo.Context, message string, flashType FlashType)
+func GetFlash(c *echo.Context) *FlashMessage  // nil if none
 ```
 
 #### Cache Control
@@ -1112,7 +1262,7 @@ type AuditLogger interface {
 
 type AuditConfig struct {
     Logger      AuditLogger
-    ActorIDFunc func(c echo.Context) string  // default: GetSubjectID
+    ActorIDFunc func(c *echo.Context) string  // default: GetSubjectID
 }
 
 func Audit(logger AuditLogger) echo.MiddlewareFunc
@@ -1136,7 +1286,7 @@ type RateLimitConfig struct {
     Rate       int                                   // max requests per window (default: 60)
     Burst      int                                   // additional burst (default: 10)
     Window     time.Duration                         // sliding window (default: 1 minute)
-    KeyFunc    func(c echo.Context) (string, error)  // default: c.RealIP()
+    KeyFunc    func(c *echo.Context) (string, error)  // default: c.RealIP()
     FailClosed bool                                  // deny on store errors (default: false)
 }
 
@@ -1179,7 +1329,7 @@ type LocaleConfig struct {
     CookieMaxAge   int                          // default: 31536000 (1 year)
     CookieSecure   bool
     DefaultLocale  string                       // from bundle if empty
-    UserLocaleFunc func(c echo.Context) string  // optional: user preference
+    UserLocaleFunc func(c *echo.Context) string  // optional: user preference
 }
 
 func LocaleFromPath(cfg LocaleConfig) echo.MiddlewareFunc
@@ -1193,8 +1343,8 @@ func LocaleFromPreference(cfg LocaleConfig) echo.MiddlewareFunc
 Resolves locale from: UserLocaleFunc > cookie > Accept-Language > default.
 
 ```go
-func GetLocale(c echo.Context) string
-func GetDirection(c echo.Context) string
+func GetLocale(c *echo.Context) string
+func GetDirection(c *echo.Context) string
 ```
 
 ---
@@ -1774,9 +1924,9 @@ Falls back to fallback translator, then returns key as-is.
 #### Context Helpers
 
 ```go
-func FromContext(c echo.Context) *Translator   // panics if not set
-func LocaleFromContext(c echo.Context) string
-func DirectionFromContext(c echo.Context) string
+func FromContext(c *echo.Context) *Translator   // panics if not set
+func LocaleFromContext(c *echo.Context) string
+func DirectionFromContext(c *echo.Context) string
 ```
 
 ---
@@ -1795,6 +1945,13 @@ type FileStorage interface {
     Delete(ctx context.Context, path string) error
     Exists(ctx context.Context, path string) (bool, error)
     List(ctx context.Context, prefix string) ([]string, error)
+    ListInfo(ctx context.Context, prefix string) ([]FileInfo, error)  // List + size and last-written time
+}
+
+type FileInfo struct {
+    Path    string    // relative to storage root, same form List returns
+    Size    int64     // bytes
+    ModTime time.Time // last WRITTEN (not created; re-save moves it to now), UTC
 }
 
 type SignableStorage interface {
@@ -1806,7 +1963,8 @@ type SignOption func(*signConfig)
 func WithAttachment(filename string) SignOption  // sign with Content-Disposition: attachment; filename=... to force download (RFC 6266; non-ASCII names get authoritative UTF-8 filename* plus ASCII fallback; empty name emits bare "attachment")
 ```
 Save overwrites existing files. Delete is idempotent. List returns all file
-paths under the given prefix.
+paths under the given prefix. LocalStorage hides in-flight `.hamr-upload-*` temp files (ones older than 24h are listed).
+On LocalStorage the prefix is a directory (or file) path; on S3 it is a plain string prefix (`photo` matches `photos/a.jpg` on S3 only). Use a trailing `/` for the same result on both.
 
 #### Local Storage
 
@@ -1817,7 +1975,7 @@ type LocalOption func(*LocalStorage)
 func NewLocalStorage(basePath string, opts ...LocalOption) (*LocalStorage, error)
 func WithLocalLogger(l *slog.Logger) LocalOption
 ```
-Methods: Save, Open, Delete, Exists, List (implementing FileStorage).
+Methods: Save, Open, Delete, Exists, List, ListInfo (implementing FileStorage).
 
 #### S3 Storage
 
@@ -1841,7 +1999,7 @@ func WithMaxUploadBuffer(n int64) S3Option  // cap for buffering non-seekable Sa
 
 func (s *S3Storage) EnsureBucket(ctx context.Context) error
 ```
-Methods: Save, Open, Delete, Exists, List, SignURL (implementing SignableStorage).
+Methods: Save, Open, Delete, Exists, List, ListInfo, SignURL (implementing SignableStorage).
 `Save` streams seekable bodies straight to S3; a non-seekable body (e.g. an `Open` result piped into `Save`) is buffered into memory first because the AWS signer needs a seekable body to hash it. The buffer is bounded by `WithMaxUploadBuffer` (default 64 MiB) — a larger non-seekable body fails the upload rather than allocating unbounded memory.
 
 ---
@@ -2291,6 +2449,40 @@ from config alone, not from the runtime listener.
 - `POST /v1/checkout/sessions/{id}/expire` — the SDK's `Expire`. Open →
   expired, fires `checkout.session.expired`, returns the session. 400 when
   the session is not open, 404 when unknown.
+- `mode` is `payment` (default) or `subscription`. Subscription mode needs
+  `price_data.recurring{interval, interval_count}` on every line item and
+  one interval per session; payment mode refuses recurring prices.
+  `subscription_data.metadata` is copied onto the subscription.
+- Discounts: `discounts[0].coupon` or `discounts[0].promotion_code` (one,
+  resolved at create — unknown / expired / exhausted is a 400), or
+  `allow_promotion_codes=true` (the hosted page shows a code input on the
+  Pay form; a rejected code re-renders with Stripe's inline message and
+  leaves the session open); never both. The stored session keeps
+  `AmountTotal` (gross; JSON name kept for old state files) and a
+  snapshotted `AmountDiscount`; `Total()` is what the buyer pays. Response:
+  `amount_subtotal`, `amount_total`, `total_details.amount_discount`,
+  `discounts[]`, `allow_promotion_codes`. `times_redeemed` on the coupon and
+  code bump on completion (`redeemDiscount`), not on create; it re-runs
+  the coupon and code validation first, so a limit reached or a code
+  deactivated while the session sat open fails the payment with the same
+  inline message (`errPromotionCode`). `findPromotionCode` prefers an
+  active code over an inactive one with the same text, so reused text
+  resolves deterministically. A zero total completes as
+  `payment_status=no_payment_required` with `payment_intent` null and no
+  PI/Charge. `payment_intent` is null on every session until it is paid
+  (`PaymentIntentID` is set in `completeCheckout`, not at create) and
+  stays null for a subscription session, whose PI is linked from the
+  invoice only — as Stripe has done since API 2022-08-01.
+- After a subscription-mode session completes the response also carries
+  `customer` (the `customer=` given at create, else a Customer minted at
+  payment with the session's `customer_email`) and `subscription`.
+  `customer_details` is null while open with no customer attached, else
+  `{email, name}` from the Customer or `customer_email`.
+- `line_items[].price=<id>` references a stored Price (resolved at create:
+  unknown → 400 `resource_missing`, inactive → 400; `price` and
+  `price_data` are mutually exclusive, as are `customer` and
+  `customer_email`). The subscription item then carries the real price and
+  product ids and `items[].price` is the stored Price object.
 
 **API surface (Connect accounts v2).** The default for new projects: Stripe
 refuses v1 Express account creation for new platforms. Implemented in
@@ -2549,6 +2741,213 @@ the app sees the same event id again.
   This is the canonical marketplace dashboard query: "show all payouts to
   this seller's connected account".
 
+**API surface (Coupons and promotion codes).** `stripemock_coupon.go`,
+maps `coupons` and `promotion_codes` in the state file.
+- `POST /v1/coupons` — `id` (optional, else 8 uppercase hex), `name`,
+  exactly one of `percent_off` (0 < x ≤ 100) / `amount_off` + `currency`,
+  `duration` `once` (default) | `repeating` + `duration_in_months` |
+  `forever`, `max_redemptions`, `redeem_by`, metadata. Duplicate id → 400
+  `resource_already_exists`. `GET /v1/coupons` (newest first, `limit` +
+  `starting_after`), `GET /v1/coupons/{id}`, `DELETE /v1/coupons/{id}`
+  (sessions and subscriptions keep their snapshotted discount).
+  `valid` = not past `redeem_by` and not at `max_redemptions`.
+- `POST /v1/promotion_codes` — `promotion[type]=coupon` +
+  `promotion[coupon]` (this API version has no top-level `coupon`),
+  `code` (generated when omitted; an active duplicate, any case, is a 400),
+  `active` (default true), `max_redemptions`, `expires_at`, metadata.
+  Response inlines the coupon under `promotion.coupon`.
+  `GET /v1/promotion_codes` filters `code` (case-insensitive), `coupon`,
+  `active`; paged. `GET` / `POST /v1/promotion_codes/{id}` (update
+  `active`, metadata).
+- `applyDiscount(sess, couponID, promoID, code)` (caller holds the write
+  lock) resolves whichever is set, runs the redemption checks (code
+  `active` / `expires_at` / `max_redemptions`, then coupon `redeem_by` /
+  `max_redemptions`), computes the amount (`percent_off` rounds to nearest
+  minor unit; `amount_off` capped at the subtotal and must match the
+  session currency) and stores `Discounts[0]` + `AmountDiscount`. Errors
+  carry Stripe's wording via `stripeText` so the hosted page can show them
+  inline (`*errPromotionCode`).
+- Not modelled: minimum amount, first-purchase-only, customer/product
+  restrictions, currency options.
+
+**API surface (Subscriptions and invoices).** `stripemock_subscription.go`,
+maps `subscriptions` and `invoices`.
+- Created only by `completeCheckout` on a `mode=subscription` session
+  (`createSubscriptionLocked`): `sub_test_…` active, one
+  `stripeSubscriptionItem` per line item (the referenced Price / Product
+  ids for a `price=<id>` line item, synthesised `price_test_` /
+  `prod_test_` ids for inline `price_data`), `BillingCycleAnchor` = completion time, period 0 =
+  [anchor, `periodEnd(0)`), `Cycles` counts completed periods so period
+  bounds derive from the anchor (`addMonthsClamped`: a Jan 31 anchor bills
+  Feb 28 then Mar 31; day/week are plain durations). The session's coupon is
+  snapshotted as `stripeSubscriptionDiscount` (`once` → removed after the
+  first invoice; `repeating` → `End` = start + N months; `forever` → no
+  end). First invoice: `in_test_…`, `MOCK-0001`-style number,
+  `subscription_create`, paid, `PaymentIntentID` = the PI
+  `completeCheckout` creates for it (empty for a zero total; passed in as
+  `piID`, the session's own `payment_intent` stays null). Creation fires,
+  between `checkout.session.completed` and the payment events,
+  `customer.subscription.created`, `invoice.paid` and
+  `invoice.payment_succeeded`; the session response then also carries
+  `customer` and `subscription`. `POST /v1/subscriptions` → 400 pointing at
+  Checkout.
+- `GET /v1/subscriptions/{id}` — `items.data[]` carry `price` (`recurring`,
+  `unit_amount`, `unit_amount_decimal` as a string, `product` id) and
+  `current_period_start/end` (on the item on this API version),
+  `latest_invoice` id, `discounts[]` (Discount object, coupon inlined under
+  `source.coupon`, `end` for repeating), `cancel_at`, `cancel_at_period_end`,
+  `canceled_at`, `ended_at`, `default_payment_method` `pm_card_visa`.
+- `POST /v1/subscriptions/{id}` — `cancel_at_period_end`, `cancel_at`
+  (`cancel_at=` clears), `metadata`, `description`; fires
+  `customer.subscription.updated`; 400 on a canceled subscription.
+  `DELETE /v1/subscriptions/{id}` — `cancelSubscriptionLocked` now:
+  `canceled`, `canceled_at` = `ended_at` = now, any `open` invoice of the
+  subscription → `void` (`status_transitions.voided_at`, `payments[].status`
+  `canceled`), fires `customer.subscription.deleted` then `invoice.voided`;
+  400 `resource_missing` when already
+  canceled (Stripe's answer). `GET /v1/subscriptions` — `customer`,
+  `status` (default hides `canceled`; `all` shows everything; else exact),
+  `price`; paged.
+- `GET /v1/invoices/{id}`, `GET /v1/invoices` (`subscription`, `customer`,
+  `status`; paged). Invoice shape on this API version:
+  `parent.subscription_details.subscription`, `payments.data[]` (one
+  `invoice_payment` with `payment.payment_intent`, status paid | open),
+  `lines.data[]` (`pricing.price_details.{price,product}`,
+  `parent.subscription_item_details`, `period`), `total_discount_amounts`,
+  `discounts[]` (discount ids), `status_transitions.{finalized_at,paid_at}`,
+  `amount_due` / `amount_paid` / `amount_remaining`, `attempt_count`,
+  `next_payment_attempt` always null (no automatic retry; only the
+  `retry` action pays an open invoice).
+- Lifecycle (caller holds the write lock; each returns the events to fire):
+  `cycleSubscriptionLocked(sub, at)` — cancel when `cancel_at_period_end`,
+  `cancel_at` reached, or still `past_due` (dunning gave up; the open
+  invoice is voided, `invoice.voided`); else drop an
+  expired repeating discount, `Cycles++`, new period, `newInvoiceLocked`
+  (`subscription_cycle`), then either `FailNextRenewal` with a non-zero
+  total (a zero invoice cannot fail; the flag is cleared either way) —
+  invoice `open`, `attempt_count` 1, PI
+  `requires_payment_method` + `Failed`, subscription `past_due`; events
+  `invoice.payment_failed`, `customer.subscription.updated`,
+  `payment_intent.payment_failed`) or `payInvoiceLocked` (new PI + Charge
+  `succeeded`; events `invoice.paid`, `invoice.payment_succeeded`,
+  `customer.subscription.updated`, `payment_intent.succeeded`,
+  `charge.succeeded`). `retrySubscriptionLocked` pays a `past_due`
+  subscription's open invoice (409 otherwise) → active with the paid
+  events. Renewal PIs and Charges carry `customer` and `description`
+  `Invoice <number>` and feed the ledgers like any charge.
+- `subscriptionAction(id, action)` is the shared entry for the dashboard
+  row and `stripe.subscription`: `next` (advance the clock to
+  `nextPeriodTarget(id)`: `sub.dueAt()`, or now when real time already
+  passed it; 409 for a canceled subscription), `retry`, `fail_next`
+  (toggle; active or trialing), `cancel`. `POST /v1/subscriptions/{id}`
+  validates `cancel_at` before it touches anything, so a 400 leaves the
+  subscription untouched.
+- Trials: session `subscription_data[trial_end]` (mode=subscription only, ≥ mock now + 48h at create and again at pay, else 400) → `trialing`, `trial_start/end`, period end = anchor = trial end, £0 paid first invoice, `no_payment_required`, no PI/Charge; checkout page shows £0 due today then the price from trial end; `once` coupon survives to the first real invoice; at `trial_end` → `active` + `subscription_cycle` invoice (Cycles not incremented); cancel in trial never charges.
+- Not modelled: `trial_period_days`, `trial_settings`, proration, quantity / plan changes, pausing,
+  invoice items, `/v1/test_helpers/test_clocks`.
+
+**API surface (Customers).** `stripemock_customer.go`, map `customers`.
+- `POST /v1/customers` — `email`, `name`, `description`, metadata →
+  `cus_test_…`. `GET /v1/customers` — `email` filter (exact,
+  case-insensitive), newest first, paged. `GET` / `POST
+  /v1/customers/{id}` — retrieve / update the same fields; unknown id →
+  404 `resource_missing`.
+- `completeCheckout` on a `mode=subscription` session without `customer=`
+  mints one carrying the session's `customer_email` and stores it, so the
+  id on `checkout.session.completed` resolves. Invoices serialize
+  `customer_email` / `customer_name` from the stored Customer
+  (`customerEmailLocked`); a checkout session with `customer=` copies
+  email and name onto the session for `customer_details`.
+- Not modelled: delete, payment methods, tax ids, test clocks per
+  customer. Subscriptions paid before Customers existed keep a customer
+  id with no record behind it; `rm .hamr/stripe/state.json` to reset.
+
+**API surface (Products and Prices).** `stripemock_price.go`, maps
+`products` and `prices`; a price stores `product_id`, `interval` (empty =
+one-time), `interval_count`, `lookup_key`, `active`.
+- `POST /v1/products` — `name` (required), `description`, metadata,
+  `active` (default true). `GET /v1/products/{id}`; `GET /v1/products`
+  (`active`; paged). No update endpoint.
+- `POST /v1/prices` — `currency` and `unit_amount` required (non-negative
+  integer); `recurring[interval]` day|week|month|year +
+  `recurring[interval_count]` (default 1) make it recurring; exactly one
+  of `product=<id>` (unknown → 400 `resource_missing`) or
+  `product_data[name]` (creates the product inline); `nickname`,
+  `lookup_key` (`claimLookupKeyLocked`: a key held by another price is a
+  400 unless `transfer_lookup_key=true` moves it), metadata, `active`.
+- `GET /v1/prices/{id}`; `POST /v1/prices/{id}` — update `active`,
+  metadata, `nickname`, `lookup_key` (+ `transfer_lookup_key`).
+- `GET /v1/prices` — filters `active`, `product`, `type`
+  (`one_time|recurring`), `lookup_keys[]` (stripe-go sends
+  `lookup_keys[0]=…`); paged.
+- Checkout `line_items[].price=<id>` is resolved under the lock in
+  `createCheckoutSession` (`resolvePriceLocked`): unknown → 400
+  `resource_missing`, inactive → 400; the line item takes the product
+  name, amount, currency and interval from the price, then
+  `validateLineItems` runs the mode / interval / currency checks for
+  both kinds. A recurring price needs `mode=subscription`; a one-off
+  price works in `mode=payment`. `serializeSubscription` emits the stored
+  Price object for an item whose id is known, else the synthesised one.
+- Serialized as `billing_scheme=per_unit`, `usage_type=licensed`. Not
+  modelled: tiers, metered usage, `currency_options`, product update.
+
+**API surface (Billing portal).** `stripemock_portal.go`, map
+`portal_sessions` and one global `portal_config`
+(`CancelEnabled`, default true).
+- `POST /v1/billing_portal/sessions` — `customer` required and must be a
+  stored Customer (else 400 `resource_missing`), `return_url`; returns
+  `bps_test_…` with `url` = `<baseURL>/__hamr/stripe/portal?session=<id>`.
+- `POST /v1/billing_portal/configurations` — creates or replaces the
+  single configuration; only `features[subscription_cancel][enabled]` is
+  read. `GET /v1/billing_portal/configurations` lists it (empty until
+  one was posted; sessions always report `configuration` =
+  `bpc_test_default`).
+- Dev page `GET /__hamr/stripe/portal?session=<id>` (400 without the
+  param, 404 unknown): customer email/name, the customer's subscriptions
+  (plan text, status, period end, cancel-at-period-end) and invoices
+  (number, status, total, date). `POST /__hamr/stripe/portal/action`
+  (`session=`, `subscription=`, `action=cancel|keep|card`, same-origin
+  guarded): `cancel` / `keep` flip `cancel_at_period_end` and fire
+  `customer.subscription.updated` (403 when `CancelEnabled` is false —
+  the buttons are hidden too —, 403 when the subscription belongs to
+  another customer, 409 once canceled); `card` is a no-op that redirects
+  back with a notice. "Back" links to `return_url` (`/` when unset).
+- Not modelled: plan switching, payment-method collection, any other
+  configuration feature, `flow`.
+
+**Mock clock.** `stripemock_clock.go`. `now()` = `time.Now()` + persisted
+`clockOffset` seconds, truncated to the second so a period end computed from
+it is reached exactly by an advance to that second. Every object timestamp
+in the mock comes from `now()`, including each event's `created`; the one
+`time.Now()` left in `stripemock_webhook.go` (`deliverEvent`) signs with
+real time so stripe-go's 5-minute tolerance passes. `advanceClock(to)`:
+under the write lock refuses `to` < now (never backwards; `to` == now
+only runs what is already due) and `to` more than `maxClockAdvanceYears`
+(5) ahead, sets the offset from the truncated real time so `now()` lands
+on `to`,
+then repeatedly picks the earliest due subscription
+(`dueSubscriptionsLocked`: live and `dueAt()` — period end, or an earlier
+`cancel_at` — ≤ `to`) and runs `cycleSubscriptionLocked(sub, sub.dueAt())`
+until none is due, so several periods of one subscription and interleaved
+periods of many run in time order, each stamped at its own period end;
+events fire once after the lock is released, each delivery under its own
+30s deadline (`fireEventsAsync`). `parseClockTarget(by, to)`: `by` =
+`<n>d|w|m|y` matched as a whole (months and years via `addMonthsClamped`,
+the same clamping as subscription periods, so "+1 month" from Jan 29
+cannot skip past a Feb 28 period end) else a Go duration (`1m30s`,
+`90m`), `to` = RFC 3339 or all-digit unix seconds; anything else is a
+400. Entry points: `POST /__hamr/stripe/clock` (`by=` | `to=`),
+the subscription row's "Next period", MCP `stripe.advance` (`by` | `to`;
+returns `{now, cycled}`: every subscription the advance acted on, renewed
+or ended). The offset is persisted as
+`clock_offset`; deleting the state file resets it. ponytail: one global
+clock, not per customer as Stripe's test clocks are; map
+`/v1/test_helpers/test_clocks` onto it if an app's tests need that API.
+Consequence for apps: after an advance the mock's timestamps sit ahead of
+the app's wall clock, exactly as under a Stripe test clock — gate access on
+subscription `status` and the `customer.subscription.*` events, not on
+`now < current_period_end`.
+
 **Dev UI (Payout).**
 - `GET /__hamr/stripe/payout?id=<po_id>` — renders amount, expected
   arrival date, connected account tag (if any), method, and Mark
@@ -2593,7 +2992,9 @@ which clears stripe-go's release-train compatibility check.
 **Outcome → event mapping (checkout).**
 | Button | Event(s) | Status, payment_status | Redirect |
 |---|---|---|---|
-| Pay Successfully | `checkout.session.completed`, `payment_intent.succeeded`, `charge.succeeded` (PI + Charge materialised) | complete, paid | success_url |
+| Pay Successfully | `checkout.session.completed`, `payment_intent.succeeded`, `charge.succeeded` (PI + Charge created now; the PI id arrives on `checkout.session.completed`, `session.payment_intent` is null before) | complete, paid | success_url |
+| Pay Successfully (`mode=subscription`) | `checkout.session.completed`, `customer.subscription.created`, `invoice.paid`, `invoice.payment_succeeded`, then `payment_intent.succeeded`, `charge.succeeded` (PI hangs off the invoice; `session.payment_intent` stays null) | complete, paid | success_url |
+| Pay Successfully (zero total / 100% coupon) | `checkout.session.completed` only (no PI, no Charge) | complete, no_payment_required | success_url |
 | Card Declined | *(none — synchronous decline)* | stays open | back to checkout page |
 | Cancel Payment | `checkout.session.expired` | expired, unpaid | cancel_url |
 
@@ -2634,7 +3035,7 @@ prevent re-use from a stale browser tab.
 `internal/devserver/stripemock.go` must equal `stripe.APIVersion` from the
 SDK in `go.mod`. A CI test (`TestStripeAPIVersionMatchesSDK`) enforces the
 link, so a `stripe-go` bump fails the build until the constant is bumped in
-lockstep. Current pinned value: `2026-08-26.dahlia` (matches `stripe-go/v86`).
+lockstep. Current pinned value: `2026-11-18.endive` (matches `stripe-go/v87`).
 
 **CSRF guard.** Outcome-recording POST rejects requests whose `Origin`
 header is set and doesn't match the request's `Host`. Requests without an
@@ -2700,9 +3101,11 @@ crash). Schema is forward-compatible — `encoding/json` ignores unknown
 fields and zeroes missing ones, so adding fields is safe. Set
 `persist = false` for in-memory-only mode. The file holds sessions,
 accounts, `v2_accounts`, payment intents, charges, transfers (with
-reversals), refunds, payouts, `balance_settings` and `disputes`. The event
-log and idempotency cache are memory-only (async webhook goroutines never
-write the file).
+reversals), refunds, payouts, `balance_settings`, `disputes`, `coupons`,
+`promotion_codes`, `subscriptions`, `invoices`, `customers`, `products`,
+`prices`, `portal_sessions`, `portal_config` and `clock_offset` (seconds
+the mock clock runs ahead). The event log and idempotency cache are
+memory-only (async webhook goroutines never write the file).
 
 Why JSON not mbox: Stripe state is plain Go structs (no MIME equivalent),
 so a single JSON document is the natural shape. The file is human-readable
@@ -2715,6 +3118,10 @@ disputes and events (`#events`; type with a thin tag, object, account,
 delivered / failed with error on hover / not sent, attempt count) —
 newest-first, capped at 25 rows per table. Designed both for human dev use and for
 LLMs reading the page to inspect prior state.
+MCP `stripe.list` (`stateSummary`) returns the same state as JSON, with
+`customers` (id, email, name, subscription count) and `prices` (id,
+product name, amount, currency, interval, lookupKey, active) so an agent
+can pick a price id for `line_items[].price`.
 
 Per-row actions (all POST endpoints, same-origin guarded):
 - `POST /__hamr/stripe/resend` (`resource=`, `id=`) — re-fires the
@@ -2730,6 +3137,25 @@ Per-row actions (all POST endpoints, same-origin guarded):
   all behave identically.
 - `POST /__hamr/stripe/expire` (`session=`) — marks an open session as
   expired and fires `checkout.session.expired`. 409 on already-terminal.
+- `POST /__hamr/stripe/clock` (`by=` or `to=`) — advances the mock clock
+  (see **Mock clock**); 400 when backwards or unparsable. Rendered as a bar
+  above the tables with the mock time, how far ahead it runs, +1 day /
+  +1 week / +1 month buttons and an advance-to-date input.
+- `POST /__hamr/stripe/subscription` (`subscription=`, `action=next |
+  retry | fail_next | cancel`) — `subscriptionAction`. Rendered per row as
+  "Next period" (not canceled), "Retry payment" (`past_due`), "Fail next
+  renewal" / "Renew normally" (active), "Cancel" (not canceled). Row tags
+  show `trial`, `cancels at period end` and `next renewal fails`. Resend on a
+  subscription re-fires `customer.subscription.updated` (`.deleted` once
+  canceled); on an invoice `invoice.paid` + `invoice.payment_succeeded`,
+  `invoice.payment_failed` while open, or `invoice.voided` once void.
+- Tables added for customers (id, email, name, subscription count),
+  prices (id, product name, amount + interval or one-time, lookup key,
+  active), subscriptions (status, customer, plan text, period end),
+  invoices (number, subscription, status, total with discount tag, period,
+  billing reason) and coupons (id, name, off, duration, redeemed / max,
+  promotion codes with an `inactive` tag). Session rows show the amount
+  after discount with the coupon id as a tag.
 - `POST /__hamr/stripe/resend` (`event=`) — redelivers a logged event by
   id (synchronously, result shown on the row); 404 for an unknown id.
 - `POST /__hamr/stripe/dispute`, `/__hamr/stripe/dispute/close`,
@@ -2832,17 +3258,23 @@ already-set env), so users can't accidentally drift the mock URL from
 the actual proxy port. Hamr knows its own URL — nothing in `.env` should
 be more authoritative than that.
 
-**Known limits.** Mocked today: checkout sessions (incl. expire), Connect
+**Known limits.** Mocked today: checkout sessions (incl. expire, payment
+and subscription mode, discounts), coupons and promotion codes, Connect
 account onboarding on v1 (`Account` + `AccountLink`) and v2
 (`/v2/core/accounts`, `/v2/core/account_links`, thin events),
 Connect-aware PaymentIntents (with auto-cascade to Charge + Transfer on
 success), Refunds (create, retrieve, list; `reverse_transfer` and
 `refund_application_fee`), Transfers + reversals, balance transactions and
-balance settings, dashboard-driven disputes, and Payouts (manual create +
-paid/failed outcomes, scoped list, dashboard balance payout). Not yet
-mocked: Customer, Price, Subscription, Invoice, transfer/reversal list
-endpoints, v2 account update/close, dispute evidence, GET endpoints for
-Charge / ApplicationFee. Patterns are established in
+balance settings, dashboard-driven disputes, Payouts (manual create +
+paid/failed outcomes, scoped list, dashboard balance payout),
+subscriptions and invoices driven by the mock clock, Customers, Products
+and Prices (`line_items[].price=<id>` at checkout), the billing portal
+(sessions, one configuration, a dev page that cancels at period end). Not
+yet mocked: `POST /v1/subscriptions`, `trial_period_days`, proration, plan changes,
+Customer delete, product update, metered / tiered prices, portal plan
+switching and payment-method collection, `/v1/test_helpers/test_clocks`, transfer/reversal list endpoints, v2
+account update/close, dispute evidence, GET endpoints for Charge /
+ApplicationFee. Patterns are established in
 `internal/devserver/stripemock*.go` — add as needed. State is persisted
 by default to `.hamr/stripe/state.json` and reloaded across `hamr dev`
 restarts; set `persist = false` for ephemeral in-memory-only mode.
@@ -3143,6 +3575,223 @@ don't bind the proxy to a public interface.
 
 ---
 
+### devactions
+
+> Package devactions exposes app-defined dev/staging actions (wipe, reseed,
+> create account, ...) and test accounts to hamr over one token-gated endpoint.
+
+```go
+const Prefix = "/_devactions"
+
+type InputType string // InputText "text", InputNumber "number", InputBool "bool", InputSelect "select"
+
+type Input struct {
+    Name, Label string
+    Type        InputType
+    Options     []string // InputSelect only
+    Default     string
+    Required    bool
+}
+
+type Action struct {
+    Name, Label, Description string
+    Inputs    []Input
+    Dangerous bool
+    Run       func(ctx context.Context, in map[string]string) (message string, err error)
+}
+
+type Account struct{ Email, Password, Label, Phone string } // Phone optional
+
+type Registry struct {
+    Accounts   func(ctx context.Context) ([]Account, error)
+    Disposable func(ctx context.Context) (bool, error)
+    WhoAmI     func(r *http.Request) (*Account, error) // optional; SessionWhoAmI(sm, lookup) builds it from pkg/auth
+}
+
+func (r *Registry) Register(a Action) // panics on empty or duplicate Name, "whoami" (reserved), or a Name outside [A-Za-z0-9._-] / "." / ".."
+func (r *Registry) Handler() http.Handler
+```
+
+`Handler()` returns nil unless `HAMR_ACTIONS_TOKEN` is non-empty and
+`HAMR_ACTIONS_ENV` is `development` or `staging`. It panics if a `Dangerous`
+action is registered without `Registry.Disposable`. Mount it on the root echo
+instance at `Prefix` and `Prefix+"/*"` (it matches the full path), outside
+CSRF/session/auth middleware — the scaffold does this in `internal/web/server.go`
+via `Deps.DevActions` (nil when the gate fails).
+
+**Wire format.** Every request needs `X-Hamr-Actions-Token` (constant-time
+compare; 401 otherwise).
+```
+GET  /_devactions        → 200 {"actions":[{name,label,description,dangerous,inputs:[{name,label,type,options,default,required}]}],
+                                "accounts":[{email,password,label}]}
+POST /_devactions/<name> {"inputs":{...},"confirm":true} → 200 {"message":"..."}
+GET  /_devactions/whoami → 200 {"account":{email,label,phone}} | {"account":null}; 404 without WhoAmI (no password)
+errors {"error":"..."}: 400 bad input/body | 401 token | 404 unknown action | 405 method
+                        | 409 dangerous without confirm | 412 not disposable | 500 Run/Accounts error
+```
+Inputs reach `Run` as strings; empty falls back to `Default`; `Required`,
+number, bool (`true`/`false`) and select-option validation happens before `Run`.
+
+**Dangerous actions** need `"confirm": true` and `Disposable()` returning true.
+The scaffold's `Disposable` checks for the `hamr_disposable` table, which only
+the dev seed creates. On a fresh database run `make seed` (`go run ./cmd/site --seed`) once, after
+migrations, before dangerous actions unlock.
+
+**Staging.** Set the same `HAMR_ACTIONS_TOKEN` on `hamr mock-serve` (front-door
+mode) and on the app, plus `HAMR_ACTIONS_ENV=staging` on the app. `hamr dev`
+injects both automatically.
+
+---
+
+### flags
+
+> Package flags provides feature flags stored in the app's own database:
+> typed flags declared in code, per-user evaluation with an allow-list,
+> roles and sticky percentage rollout, and an in-memory cache kept fresh by
+> database change listeners.
+
+For safe rollout (ship dark, 10% then 100%, or off). Not experimentation: hamr
+never measures outcomes. Opt-in at scaffold with `hamr new --feature-flags`
+(wizard question "Feature flags"). Import as `hflags`
+(`github.com/FyrmForge/hamr/pkg/flags`); the app's own package is also named
+`flags`.
+
+#### Declaring and reading
+
+```go
+// internal/flags/flags.go
+var (
+    NewCheckout = hflags.Bool("new_checkout", false)
+    MaxUploads  = hflags.Int("max_uploads", 5)
+    Banner      = hflags.String("banner", "")
+    Theme       = hflags.JSON("theme", ThemeCfg{})
+)
+
+func Bool(key string, def bool) *Flag[bool]   // also Int, String, JSON[T any]
+func (f *Flag[T]) Get(ctx context.Context) T
+func (f *Flag[T]) Key() string
+func (f *Flag[T]) Default() T
+func Definitions() []Definition // {Key, Type (bool|int|string|json), Default json.RawMessage}, sorted by key
+func Override[T any](ctx context.Context, f *Flag[T], v T) context.Context // tests
+```
+
+Declaring a key twice, or a key outside `^[a-z0-9][a-z0-9_.-]*$`, panics at init. JSON `Get` decodes a fresh `T` per call (safe to mutate). `cmd/site/main.go` must import the flags
+package (blank import is fine) or its flags never register. `Get` never errors
+or panics: no client on ctx, no rule, disabled rule, user does not match, or a
+stored value that does not decode (one warning logged per load) → code
+default.
+
+#### Rules and matching
+
+```go
+type Rule struct {
+    Key      string
+    Enabled  bool
+    Value    json.RawMessage // served when the rule matches
+    Subjects []string        // allow-list of subject IDs
+    Roles    []string
+    Percent  int             // 0-100
+}
+```
+
+A disabled rule never matches. An enabled rule matches when the subject ID is
+in `Subjects`, or any role is in `Roles`, or `Percent >= 100`, or
+`hash(key + "\x00" + subjectID) % 100 < Percent`. The bucket is sticky: a user
+keeps the same value with no stored assignment.
+
+Empty or `null` value: a bool flag reads `true` (enabling means "on"); int,
+string and JSON flags serve the code default.
+
+Logged-out visitors have no subject ID. By default only ID-free rules apply
+(enabled at 100%, or off); a partial percent serves the code default. Opt in
+with `WithAnonymousCookie(name)`: a random first-party ID cookie (HttpOnly,
+SameSite Lax, 1 year, Secure when `Scheme()` is https incl. X-Forwarded-Proto from a private peer or `WithTrustedProxies` peer) is hashed instead. This cookie is likely not "strictly
+necessary" under ePrivacy, so the app may need consent / a cookie banner.
+
+#### Client
+
+```go
+type Store interface {
+    List(ctx context.Context) ([]Rule, error)
+    Save(ctx context.Context, r Rule) error // upsert by key
+}
+func NewMemStore(rules ...Rule) Store       // tests; real Client over it evaluates like prod
+
+func New(store Store, opts ...Option) *Client
+func (c *Client) Start(ctx context.Context) error // load, watcher, safety poll until ctx ends
+func (c *Client) Set(ctx context.Context, r Rule) error
+func (c *Client) Rules() []Rule
+func (c *Client) For(ctx context.Context, w Who) context.Context // background jobs
+func (c *Client) Middleware(who WhoFunc) echo.MiddlewareFunc
+
+type Who struct{ SubjectID string; Roles []string }
+type WhoFunc func(c *echo.Context) Who
+```
+
+`Start` returns a load error but the client stays usable (serves code defaults,
+keeps retrying). `Set` rejects unknown keys, `Percent` outside 0-100 and values
+that do not decode into the flag's type (each error wraps `ErrInvalid`, safe
+to show to users; other errors come from the store); it saves, then updates the local cache
+at once. `Middleware` must run after the auth middleware; it puts the client
+and `Who` on the request ctx and adds a `flags` group (every declared flag's
+value) to the context logger (`pkg/logging`), so each log line of the request
+traces back to flag values. Scaffold mounts it on site routes only; `/api`
+and `hamr add service` handlers get code defaults unless they use
+`client.For`. `WhoFunc` is app code: map the auth subject to ID
+and roles.
+
+#### Options
+
+| Option | Effect |
+|---|---|
+| `WithLogger(*slog.Logger)` | Logger for warnings. Default `slog.Default()` |
+| `WithPollInterval(d)` | Safety-net full reload. Default 5m |
+| `WithPostgres(*sql.DB)` | `LISTEN` on a pgx-backed DB; reload on every notify and after every reconnect. Pins one pooled connection: pool needs at least 2, or use `WithDirectURL`; on a 1-conn pool it logs an error and stays poll-only |
+| `WithDirectURL(url)` | Postgres: open an own pgx connection for LISTEN. Needed behind PgBouncer in transaction mode (scaffold env `FLAGS_DIRECT_DATABASE_URL`) |
+| `WithSQLite(*sql.DB)` | Poll `PRAGMA data_version` ~1s, reload when it changes (other processes' writes). On a single-connection pool the connection is borrowed per tick |
+| `WithAnonymousCookie(name)` | Anonymous ID cookie for logged-out percent rollout (consent warning above) |
+
+#### Table and trigger
+
+```go
+const Table = "feature_flags"
+const Channel = "hamr_feature_flags"
+const PostgresTriggerSQL = `...` // idempotent, multi-statement
+```
+
+Columns: `key TEXT PRIMARY KEY`, `enabled` (pg `BOOLEAN NOT NULL DEFAULT FALSE`,
+sqlite `INTEGER NOT NULL DEFAULT 0`), `value TEXT NOT NULL DEFAULT 'null'`,
+`subjects TEXT NOT NULL DEFAULT '[]'`, `roles TEXT NOT NULL DEFAULT '[]'`
+(JSON arrays), `percent INTEGER NOT NULL DEFAULT 0`, `updated_at` (pg
+`TIMESTAMPTZ NOT NULL DEFAULT NOW()`, sqlite `TEXT NOT NULL DEFAULT
+CURRENT_TIMESTAMP`). On Postgres the trigger runs `pg_notify(Channel, '')` on
+every insert/update/delete/truncate, so hand-written SQL notifies too. Existing
+projects create the table and run `PostgresTriggerSQL` by hand (full SQL and a
+`Store` sketch in `docs/guide/pkg/flags.md`).
+
+#### Scaffold and dev widget
+
+`hamr new --feature-flags` (`ProjectConfig.IncludeFlags`) adds: the table in
+`001_initial` (trigger SQL via `ProjectConfig.FlagsTriggerSQL()`; gorm runs it
+after AutoMigrate in one advisory-locked transaction), `internal/repo/.../flags.go` (`Store.Flags()`),
+`internal/flags/flags.go` (example flag `example_banner`), client wiring in
+`cmd/site/main.go` (`Deps.Flags`, env `FLAGS_DIRECT_DATABASE_URL` on
+Postgres), the middleware in `internal/web/server.go` after `auth.Load()`, and
+a `set-flag` dev action. With auth and user tables it also adds `/admin/flags`
+behind `RequireRoles(..., "admin")`: `GET /admin/flags` lists every declared flag (key, type, Rule badge No rule / Disabled / Everyone / Listed only / N%, Serving = what the rule's audience gets or the code default) with a one-click button (`POST /admin/flags/:key/toggle`: bool flags always show "Serve <opposite of what users get now>", which enables the rule, sets that value, keeps the audience, and creates an Everyone rule when none exists; other types show "Enable rule"/"Disable rule", flipping Enabled only, hidden without a saved value) and Edit (`GET /admin/flags/:key`, saved by `POST /admin/flags/:key`, 422 re-render on error, redirect to the list on success). On the edit form the value input follows the flag type (On/Off select for bool, saving `true`/`false`; number, text without quotes, JSON textarea; empty saves `null`); an "Audience" radio
+(Everyone saves Percent 100; Only listed users & roles saves 0 and needs a subject or role; Percentage of users plus listed uses the percent field, 0 allowed; no rule
+shows Everyone and the edit form pre-ticks Enabled) and saves through `Client.Set`. `ErrInvalid` errors show as
+"Could not save: <reason>."; store errors are logged and show a generic
+message.
+
+`DevAction(c *Client) devactions.Action` returns the `set-flag` action (key
+select, enabled, value JSON, percent, subjects, roles) for the hamr dev widget.
+Empty percent means 0 when subjects or roles are given, else 100.
+The reply is "<key>: <value> for N%" when a value is set, "on for N%" otherwise, "off" when disabled.
+Build it after flags are declared: it reads the flag list when called.
+
+---
+
 ## CLI Commands
 
 ### Version gating
@@ -3158,6 +3807,13 @@ Two commands refuse to run on version mismatch (released CLI builds only):
 
 Both accept `--skip-version-check` to bypass. Dev builds of the CLI (no
 release tag) skip both checks entirely.
+
+### `hamr new --feature-flags`
+
+Opt-in feature flags (`pkg/flags`): `feature_flags` table, store, client
+wiring, `set-flag` dev widget action, and an `/admin/flags` page when auth with
+user tables is on. Also asked by the interactive wizard ("Feature flags",
+default no). See `### flags`.
 
 ### `[dev].port_walk` and `hamr env`
 
@@ -3223,11 +3879,13 @@ Per entry, hamr decides between two paths:
 
 - **Adopt** — every expected service (`dc.Services` if set; otherwise
   every service in the compose file) is `running` AND ready (`healthy`
-  or no healthcheck defined). hamr skips `compose up -d` entirely and
-  leaves the override file alone. Shifts for env injection come from
-  diffing the `compose ps` published ports against the base compose
-  file, so `DATABASE_URL` on the spawned app still points at whatever
-  port a prior session walked the db to.
+  or no healthcheck defined). hamr skips `compose up -d` entirely.
+  Shifts for env injection come from diffing the `compose ps` published
+  ports against the base compose file (docker's IPv4 and IPv6 rows for
+  one binding count once), so `DATABASE_URL` on the spawned app still
+  points at whatever port a prior session walked the db to. The override
+  file is rewritten to those live ports, so a deleted override comes
+  back.
 - **Apply** — at least one expected service is missing, exited,
   `unhealthy`, or `starting`. hamr walks only the non-running services
   (peers stay on whatever ports they're already bound to), passes the
@@ -3243,9 +3901,11 @@ Per entry, hamr decides between two paths:
   unhealthy peer.
 
 Override management is state-aware: a stale `.hamr/compose.<name>.override.yaml`
-is only auto-removed when the project has zero running containers AND
-nothing drifted. Anything running → leave the override alone. This
-keeps `keep_running` containers from bouncing on the next session.
+is only auto-removed when nothing drifted from base AND every running
+service's declared ports were matched to a live published port. If a
+running service's ports can't be matched, hamr keeps the override and
+logs a `WARN` (its `.env` rewrite may be missing). This keeps
+`keep_running` containers from bouncing on the next session.
 
 Adoption applies regardless of `keep_running` — that flag governs
 shutdown only. If a `keep_running = false` stack is somehow already up
@@ -3258,7 +3918,7 @@ up, the running containers keep their old config; hamr logs a `WARN`
 per adopted-on-non-base-port service. To apply edits, wipe the stack
 from the browser dev panel, run `docker compose down -v` directly, or
 wire it into a Makefile target and trigger it via the TUI's `m`
-fuzzy palette.
+make palette.
 
 The file is the contract surface between the writer (hamr dev) and the
 readers (`hamr env`, `hamr sync`, scaffold Makefile, scaffold
@@ -3292,8 +3952,9 @@ this automatically.
 ### hamr dev (terminal hotkeys)
 
 `hamr dev` runs as a bubbletea-driven TUI with a scrollable log viewport,
-a status bar, modal overlays, and an `m` hotkey opening a fuzzy palette
-over the project's `./Makefile` targets so docker wipes, migrations,
+a status bar, modal overlays, a `:` command palette (fuzzy list of hamr
+commands plus `make:<target>` entries), and an `m` hotkey opening it
+pre-filtered to the project's `./Makefile` targets so docker wipes, migrations,
 and any other project-defined scripts can be triggered from inside dev.
 
 | Key                | Action                                                 |
@@ -3303,7 +3964,9 @@ and any other project-defined scripts can be triggered from inside dev.
 | `R` (parked)       | Retry now when stuck on a `hamr.toml` parse error      |
 | `o`                | Open the proxy URL (the tunnel URL while it's on)      |
 | `c`                | Clear the active tab's log buffer                      |
-| `m`                | Run a Makefile target (fuzzy palette over `./Makefile`)|
+| `:`                | Command palette: hamr commands + `make:<target>`, fuzzy |
+| `m`                | Palette pre-filtered `make:` (no-op without a Makefile)|
+| `M`                | Toggle the MCP gateway (`[dev.mcp]`)                   |
 | `T`                | Toggle the public tunnel (`[dev.tunnel]`)              |
 | `S`                | Flip Stripe mock ⇄ `stripe listen` (`[dev.stripe]`)    |
 | `Tab` / Shift+Tab  | Cycle log tabs (hamr ↔ docker stacks)                  |
@@ -3328,6 +3991,19 @@ The dev server has exactly one event stream — `SSEBroker` in
 `internal/devserver/sse.go` — and every consumer subscribes to it: the
 browser dev panel over HTTP (`Handler()`), the TUI in-process
 (`Subscribe()`, which returns a buffered channel and a cancel func).
+Each subscriber's buffer holds 16 events and never blocks the sender, so
+a rebuild's output burst would otherwise discard the state events a
+status bar needs and strand a finished build as still running. Two rules
+prevent that. `Broadcast` drops `EvOutput` on a full buffer but lets any
+other event evict the oldest entry to make room — a lost log line costs
+one line of scrollback, a lost `build_ok` leaves a build showing as
+running. Eviction is serialized per client by a mutex, since `Broadcast`
+runs under a read lock and an unguarded evict-then-retry lets a
+concurrent sender take the freed slot. And
+`Subscribe(exclude ...string)` takes event types to leave out: the TUI
+passes `EvOutput`, since process output reaches its viewport through the
+`ProcessManager` sinks, not the bus. The browser panel renders the log
+overlay, so it keeps output and relies on eviction.
 Events are typed constants (`EvBuilding`, `EvBuildOK`, `EvBuildError`,
 `EvOutput`, `EvReload`, `EvShutdown`, `EvDarkFilter`, `EvRestarting`,
 `EvMakeStart`, `EvMakeDone`, `EvComposeUp`, `EvComposeOK`,
@@ -3349,6 +4025,10 @@ MCP access control stays at the edge: `[dev.mcp] make_targets` is
 checked in the `make.run` handler, not inside `RunMake`, so the
 whitelist that governs agents doesn't silently restrict the developer's
 own `m` hotkey.
+
+The hint bar lists only `r` rebuild, `o` open, `m` make (if a Makefile
+exists), `:` commands, `/` search, `? help`, `q` quit; every other binding
+is in `?` help and the palette.
 
 The TUI hint bar carries a single system indicator, pinned bottom-right
 (the hints to its left truncate first on a narrow terminal), fed entirely by
@@ -3387,11 +4067,16 @@ The runner also spawns one `docker compose --ansi=always -f <file> logs -f --tai
 
 Search (`/`) is per-tab, case-insensitive substring, and incremental — matches recompute on every keystroke and the viewport jumps to the first hit as you type, with yellow highlights for matches and a brighter orange for the cursored one. `↩` locks the query in so `n`/`N` start navigating instead of being treated as more query characters; `Esc` cancels. After commit, `f` toggles a filter view that shows only lines containing the search term (press `f` again to restore the full view); n/N still navigates inside the filtered view. New log lines arriving while a search is in progress are scanned and the `[k/n]` counter updates automatically.
 
-`m` opens a fuzzy palette listing every target in the project-root
-`./Makefile` (parsed lazily on press; targets appear in declaration
-order on empty query, ranked by `sahilm/fuzzy` as the user types).
-The hotkey is hidden from the hint bar and ignored when no Makefile
-exists. Selecting a target closes the palette and asks the dev server to
+`:` opens a command palette: hamr commands (`rebuild`, `restart`, `open browser`, `clear logs`,
+`toggle mcp`, `toggle tunnel`, `stripe mode`, `help`, `quit`; each row shows
+its hotkey on the right; `toggle mcp` only when the gateway is known,
+`toggle tunnel` only when the dev proxy is up, `stripe mode` only with
+`[dev.stripe]`) followed by
+`make:<target>` for every target in the project-root `./Makefile` (parsed
+lazily on press, declaration order on empty query, ranked by
+`sahilm/fuzzy` as the user types, so `db-see` finds `make:db-seed`). `m`
+opens the same palette pre-filtered with `make:`; backspace widens it. `m`
+is ignored when no Makefile exists. Selecting a target closes the palette and asks the dev server to
 run `make <target>` from the
 project root via `DevActions.RunMake` — the TUI never spawns make
 itself, so the output fans out through the ProcessManager to the hamr
@@ -3439,6 +4124,7 @@ Flags:
 - `--auth` — wire session auth middleware against the shared store (`api`/`html` only; requires `--db` and a project scaffolded with session auth). The site keeps owning login; the service only validates sessions.
 - `--locale` — load the project's locale bundle + middleware (`html` only; requires a project scaffolded with locale)
 - `--port` — listen port for `api`/`html` (default `8081`), read from `<NAME>_PORT` (name upper-snake-cased: `billing-svc` → `BILLING_SVC_PORT`)
+- `--skip-version-check` — bypass the `--auth` guard below
 
 Examples:
 ```bash
@@ -3452,6 +4138,7 @@ Behavior notes:
 - HTTP services are **not** behind the `hamr dev` proxy (`:3000` targets the site only) — hit them directly at `http://localhost:<port>`. Live-reload injection and browser console capture apply to the proxied site; the appended watch rule still rebuilds and restarts the service on file changes.
 - The service name becomes the binary (`bin/<name>`), the watch-rule name, and the env prefix. Names colliding with an existing `cmd/`/`internal/` directory or a `[[dev.watch]]`/`[[dev.daemon]]` name are rejected.
 - Migrations stay owned by the site / `cmd/migrate`; services connect to the schema as-is.
+- `--auth` (released builds only) refuses when the CLI is newer than the project's `[hamr] version`: the generated `SubjectLoader` calls `deps.Store.Users().GetByID`, and `internal/repo` is project-owned code that does not upgrade with the CLI. Migrate it by hand (`hamr ai upgrade` shows the diff), then `hamr ai upgrade --applied`, or pass `--skip-version-check`. An explicit `--auth` fails before the wizard prompts.
 - The `html` type's home page renders through the project's shared `components.Layout`, so it picks up the project CSS and static asset pipeline.
 
 ### hamr add skill
@@ -3459,7 +4146,7 @@ Behavior notes:
 > Install AI agent skills for working on a HAMR project.
 
 Three skills are available, each a self-contained directory the target AI coding tool can load:
-- `hamr` — the framework skill: the `hamr` CLI, the `github.com/FyrmForge/hamr/pkg/*` packages, and HAMR's Go + templ + HTMX coding practices (plus Alpine.js guidance when the project opted in via `hamr new --alpine`). Rendered per project: project installs read `hamr.toml` to decide which sections to include; `--global` installs default Alpine off. Contains `SKILL.md` plus three progressive-disclosure references under `references/` (CLI, packages, practices).
+- `hamr` — the framework skill: the `hamr` CLI, the `github.com/FyrmForge/hamr/pkg/*` packages, and HAMR's Go + templ + HTMX coding practices. Contains `SKILL.md` plus three progressive-disclosure references under `references/` (CLI, packages, practices).
 - `qa-loop` — an iterative QA test-and-fix loop: drives the app with Playwright MCP across device profiles, checks functional + UI/UX watch-lists, scores each round on a 1–10 scorecard, fixes findings root-cause-first, and loops (3 rounds default). All server-side actions go through hamr MCP (`dev.info`, `logs.read`, `make.run`, `mail.*`, `sms.*`, `stripe.*`).
 - `pr-publish` — creates or refreshes a GitHub PR with a short structured body, gist-hosted screenshots (uploaded via the gist's git remote — the gist API is text-only), and a stepped flow GIF captured live at 1440×900.
 
@@ -3574,7 +4261,6 @@ e2e = false
 stripe = false
 locale = false
 storage = "local"
-alpine = false
 
 [ai]
 # dir = ".hamr/ai"

@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -285,6 +286,9 @@ type Reservation struct {
 	Host                string `yaml:"host"`
 	ACMEEmail           string `yaml:"acme_email,omitempty"`
 	IncludeEnvOnDefault bool   `yaml:"include_env_on_default"`
+	// TileIngress is the default of the managed DNS domain tied to the
+	// resource: direct or a name its connection offers. Absent clears it.
+	TileIngress string `yaml:"tile_ingress,omitempty"`
 }
 
 // Share is one network share (leaf/volume). User and Password are plain text
@@ -365,6 +369,9 @@ func Parse(data []byte) (*File, error) {
 	}
 	if f.Defaults != nil {
 		if err := f.Defaults.CheckProtect(); err != nil {
+			return nil, fmt.Errorf("defaults: %w", err)
+		}
+		if err := settings.Settings(*f.Defaults).CheckInternet(); err != nil {
 			return nil, fmt.Errorf("defaults: %w", err)
 		}
 	}

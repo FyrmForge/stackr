@@ -19,7 +19,7 @@ import (
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -72,13 +72,13 @@ func (h *handler) Mount(site *echo.Group, a *middleware.Access) {
 func (h *handler) orgGitPanel() connpanel.Panel {
 	p := connpanel.Panel{
 		Orch: h.orch,
-		Org: func(c echo.Context) *string {
+		Org: func(c *echo.Context) *string {
 			id := middleware.ScopeOf(c).Org.ID
 			return &id
 		},
-		Base:    func(c echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connectors" },
-		DNSBase: func(c echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connectors" },
-		Refresh: func(c echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connector" },
+		Base:    func(c *echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connectors" },
+		DNSBase: func(c *echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connectors" },
+		Refresh: func(c *echo.Context) string { return base(middleware.ScopeOf(c).Org) + "/connector" },
 		Only:    service.CapGit,
 	}
 	return p
@@ -86,7 +86,7 @@ func (h *handler) orgGitPanel() connpanel.Panel {
 
 // GET /:org/-/setup/connectors/new: the add dialog, straight on the git
 // kind when there is one, else on a picker of them.
-func (h *handler) newGitConnector(c echo.Context) error {
+func (h *handler) newGitConnector(c *echo.Context) error {
 	p := h.orgGitPanel()
 	if ks := p.KindsWith(service.CapGit); len(ks) == 1 {
 		return respond.HTML(c, http.StatusOK, p.Open(c, ks[0]))
@@ -99,10 +99,10 @@ func (h *handler) newGitConnector(c echo.Context) error {
 // the holding page. A drawer or a stream has nowhere to draw a page, so an
 // htmx request navigates to the org, which then holds. Mount after Load.
 func Pending(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		err := next(c)
 		var sp middleware.SetupPending
-		if !errors.As(err, &sp) || c.Response().Committed {
+		if !errors.As(err, &sp) || hamrmw.ResponseCommitted(c) {
 			return err
 		}
 		if sp.Owner {
@@ -115,12 +115,12 @@ func Pending(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-func isHTMX(c echo.Context) bool { return c.Request().Header.Get("HX-Request") == "true" }
+func isHTMX(c *echo.Context) bool { return c.Request().Header.Get("HX-Request") == "true" }
 
 // GET /setup, the branch question, where "+ Create organization" points.
 // It writes nothing: POST /setup makes the draft. Someone who may not
 // create an org goes to theirs, or is told how to get into one.
-func (h *handler) start(c echo.Context) error {
+func (h *handler) start(c *echo.Context) error {
 	p := middleware.Principal(c)
 	if authz.Can(p.Access, "org.create", authz.Resource{}) == nil {
 		return render.Bare(c, http.StatusOK, "Setup: Set up your organization", pages.Branch())
@@ -136,7 +136,7 @@ func (h *handler) start(c echo.Context) error {
 }
 
 // POST /setup (mode): the caller's draft, on the branch picked.
-func (h *handler) create(c echo.Context) error {
+func (h *handler) create(c *echo.Context) error {
 	ctx := c.Request().Context()
 	og, err := h.orch.CreateOrg(ctx, middleware.Principal(c).User.ID)
 	if err != nil {
@@ -151,9 +151,9 @@ func (h *handler) create(c echo.Context) error {
 // GET /:org/-/setup/:step. A finished org's step is a stale copy of a
 // drawer tab, so it goes there, said out loud; a step the other branch
 // owns lands on the summary.
-func (h *handler) step(c echo.Context) error { return h.showStep(c, c.Param("step")) }
+func (h *handler) step(c *echo.Context) error { return h.showStep(c, c.Param("step")) }
 
-func (h *handler) showStep(c echo.Context, st string) error {
+func (h *handler) showStep(c *echo.Context, st string) error {
 	og := middleware.ScopeOf(c).Org
 	if og.SetupDoneAt != nil {
 		hamrmw.SetFlash(c, "Setup is already finished.", hamrmw.FlashInfo)
@@ -192,7 +192,7 @@ func (h *handler) showStep(c echo.Context, st string) error {
 // provider's repo list, so the frame renders at once and the body loads
 // into it (?body=1); no connector means no provider call, and the body is
 // inline.
-func (h *handler) git(c echo.Context, og *service.Org, st string) error {
+func (h *handler) git(c *echo.Context, og *service.Org, st string) error {
 	ctx := c.Request().Context()
 	conns, err := h.orch.ConnectedConnectors(ctx, og.ID)
 	if err != nil {
@@ -253,7 +253,7 @@ func (h *handler) git(c echo.Context, og *service.Org, st string) error {
 // domainPage prefills <slug>.<instance host>, else the base URL's host; a
 // LAN install has neither and gets an empty box. A config-managed org is
 // shown its file's domains rather than asked for one.
-func (h *handler) domainPage(c echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
+func (h *handler) domainPage(c *echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
 	rs, err := h.orch.DomainResources(c.Request().Context(), og.ID)
 	if err != nil {
 		return pages.Frame{}, nil, err
@@ -302,7 +302,7 @@ func (h *handler) panelURL(ctx context.Context, path string) string {
 // in one list; a server admin also gets the accounts not in it yet (v0
 // addCandidates).
 // ponytail: names come from the user list (one read), as the Members tab's.
-func (h *handler) team(c echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
+func (h *handler) team(c *echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
 	ctx := c.Request().Context()
 	v := pages.TeamView{
 		Frame: frame(og, "team", "Add people", "Everyone gets an invitation to accept, whether or not they already have an account."),
@@ -371,7 +371,7 @@ func (h *handler) team(c echo.Context, og *service.Org) (pages.Frame, templ.Comp
 
 // summary is the done step: what the wizard set up, each row linking back
 // to its step, since the drawers stay closed until Finish.
-func (h *handler) summary(c echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
+func (h *handler) summary(c *echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
 	ctx := c.Request().Context()
 	b := base(og) + "/"
 	v := pages.DoneView{
@@ -448,14 +448,14 @@ func doneSubtitle(og *service.Org) string {
 // names :connector): the setup wizard's, and the org drawer's bind dialog's.
 // GET <prefix>/branches?repo= and <prefix>/files?repo=&ref=.
 func PickerRoutes(site *echo.Group, orch *service.Orchestrator, prefix string, mw ...echo.MiddlewareFunc) {
-	site.GET(prefix+"/branches", func(c echo.Context) error {
+	site.GET(prefix+"/branches", func(c *echo.Context) error {
 		bs, err := orch.ConnectorBranches(c.Request().Context(), middleware.ScopeOf(c).Org.ID, c.Param("connector"), c.QueryParam("repo"))
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
 		return respond.JSON(c, http.StatusOK, bs)
 	}, mw...)
-	site.GET(prefix+"/files", func(c echo.Context) error {
+	site.GET(prefix+"/files", func(c *echo.Context) error {
 		fs, err := orch.ConnectorYAMLFiles(c.Request().Context(), middleware.ScopeOf(c).Org.ID, c.Param("connector"), c.QueryParam("repo"), c.QueryParam("ref"))
 		if err != nil {
 			return middleware.HTTPError(err)
@@ -472,7 +472,7 @@ func PickerRoutes(site *echo.Group, orch *service.Orchestrator, prefix string, m
 // apply runs; without one it is the latest plan still waiting. The org is
 // addressed by id there: the apply renames it under the wait. While the
 // apply runs the banner polls this URL every 2s (v0's PlanBody).
-func (h *handler) plan(c echo.Context) error {
+func (h *handler) plan(c *echo.Context) error {
 	og, ctx := middleware.ScopeOf(c).Org, c.Request().Context()
 	if og.SetupDoneAt != nil {
 		return respond.Redirect(c, settingsTab(og, "config"))
@@ -607,7 +607,7 @@ func planRows(p service.OrgConfigPlan) []pages.Change {
 
 // pickPlan is the plan named in the query, or the latest while it waits
 // or failed; ok false = none.
-func (h *handler) pickPlan(c echo.Context, og *service.Org) (service.OrgPlan, bool, error) {
+func (h *handler) pickPlan(c *echo.Context, og *service.Org) (service.OrgPlan, bool, error) {
 	ctx := c.Request().Context()
 	if id := c.QueryParam("plan"); id != "" {
 		pl, err := h.orch.OrgPlan(ctx, id)
@@ -634,7 +634,7 @@ func planURL(og *service.Org, planID, jobID string) string {
 
 // POST /:org/-/setup/name: the first name the org has had, so the step
 // moves on. A refusal comes back as the form with what was typed.
-func (h *handler) name(c echo.Context) error {
+func (h *handler) name(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	n, _, err := h.orch.RenameOrg(c.Request().Context(), og.ID, c.FormValue("name")) // setup: no stacks yet
 	if err == nil {
@@ -656,7 +656,7 @@ func (h *handler) name(c echo.Context) error {
 
 // POST /:org/-/setup/mode: the branch switch. To by hand drops the binding
 // and the plan waiting on it.
-func (h *handler) mode(c echo.Context) error {
+func (h *handler) mode(c *echo.Context) error {
 	og, err := h.orch.SetOrgSetupMode(c.Request().Context(), middleware.ScopeOf(c).Org.ID, c.FormValue("mode"))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -667,7 +667,7 @@ func (h *handler) mode(c echo.Context) error {
 // POST /:org/-/setup/config: bind the file and plan it (connector_id, repo,
 // branch, path), or plan the bound file again (plan_only). The plan is the
 // decision, so it goes straight to it.
-func (h *handler) bind(c echo.Context) error {
+func (h *handler) bind(c *echo.Context) error {
 	og, ctx, f := middleware.ScopeOf(c).Org, c.Request().Context(), c.FormValue
 	var err error
 	if f("plan_only") != "" {
@@ -710,9 +710,9 @@ func (h *handler) bind(c echo.Context) error {
 
 // POST /:org/-/setup/config/gaps/secret?env= (secret.<collection>.<name>):
 // saves the values and plans the file again so the gap closes.
-func (h *handler) fillGap(c echo.Context) error {
+func (h *handler) fillGap(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
-	form, err := c.FormParams()
+	form, err := c.FormValues()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
@@ -735,7 +735,7 @@ func (h *handler) fillGap(c echo.Context) error {
 
 // POST …/config/plan/:plan/approve: back to the plan screen, which waits on
 // the apply and moves on when it lands.
-func (h *handler) approve(c echo.Context) error {
+func (h *handler) approve(c *echo.Context) error {
 	og, id := middleware.ScopeOf(c).Org, c.Param("plan")
 	j, err := h.orch.ApproveOrgPlan(c.Request().Context(), id, render.ApproveOpts(c))
 	if err != nil {
@@ -746,7 +746,7 @@ func (h *handler) approve(c echo.Context) error {
 
 // POST …/config/plan/:plan/reject: back to the form that made it; the org
 // this branch describes does not exist until a plan is applied.
-func (h *handler) reject(c echo.Context) error {
+func (h *handler) reject(c *echo.Context) error {
 	og, id := middleware.ScopeOf(c).Org, c.Param("plan")
 	if _, err := h.orch.RejectOrgPlan(c.Request().Context(), id); err != nil {
 		return back(c, err, planURL(og, id, ""))
@@ -757,7 +757,7 @@ func (h *handler) reject(c echo.Context) error {
 
 // POST /:org/-/setup/domain (host, include_env_on_default): the wizard asks
 // for one domain; having it is the step done.
-func (h *handler) domain(c echo.Context) error {
+func (h *handler) domain(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	host := c.FormValue("host")
 	if d := c.FormValue("domain"); d != "" { // a managed domain and the name under it
@@ -785,7 +785,7 @@ func (h *handler) domain(c echo.Context) error {
 
 // POST /:org/-/setup/team/members (email, role): an invite, whoever the
 // address is. Its link is on the row's Copy invite.
-func (h *handler) invite(c echo.Context) error {
+func (h *handler) invite(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	i, err := h.orch.Invite(
 		c.Request().Context(),
@@ -801,7 +801,7 @@ func (h *handler) invite(c echo.Context) error {
 	return respond.Redirect(c, base(og)+"/team")
 }
 
-func (h *handler) role(c echo.Context) error {
+func (h *handler) role(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	if err := h.orch.SetRole(c.Request().Context(), og.ID, c.Param("user"), c.FormValue("role")); err != nil {
 		return back(c, err, base(og)+"/team")
@@ -810,7 +810,7 @@ func (h *handler) role(c echo.Context) error {
 	return respond.Redirect(c, base(og)+"/team")
 }
 
-func (h *handler) remove(c echo.Context) error {
+func (h *handler) remove(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	if err := h.orch.RemoveMember(c.Request().Context(), og.ID, c.Param("user")); err != nil {
 		return back(c, err, base(og)+"/team")
@@ -821,10 +821,10 @@ func (h *handler) remove(c echo.Context) error {
 
 // POST /:org/-/setup/done, the only thing that closes the wizard. An org
 // nobody named yet goes back to the step that names it.
-func (h *handler) done(c echo.Context) error {
+func (h *handler) done(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	ctx := c.Request().Context()
-	form, _ := c.FormParams()
+	form, _ := c.FormValues()
 	n, err := h.orch.FinishOrgSetup(ctx, middleware.Principal(c), og.ID, form["placement"])
 	if err != nil && n.SetupDoneAt == nil {
 		return back(c, err, first(og))
@@ -838,7 +838,7 @@ func (h *handler) done(c echo.Context) error {
 
 // POST /:org/-/setup/discard: a real delete. A draft whose file already
 // built stacks is refused, and the refusal lands on the summary.
-func (h *handler) discard(c echo.Context) error {
+func (h *handler) discard(c *echo.Context) error {
 	og := middleware.ScopeOf(c).Org
 	if err := h.orch.DeleteOrg(c.Request().Context(), og.ID); err != nil {
 		return back(c, err, base(og)+"/done")
@@ -848,7 +848,7 @@ func (h *handler) discard(c echo.Context) error {
 
 // back flashes a refusal the owner can act on and returns to url; anything
 // else is the error page.
-func back(c echo.Context, err error, url string) error {
+func back(c *echo.Context, err error, url string) error {
 	msg, ok := render.Refused(err)
 	if !ok {
 		return middleware.HTTPError(err)
@@ -865,7 +865,7 @@ func back(c echo.Context, err error, url string) error {
 // and the message sits under the field it names, else over the form. show
 // renders the step; htmx swaps its shell in place of the old one. Anything
 // but a refusal is the error page.
-func refill(c echo.Context, err error, show func() error) error {
+func refill(c *echo.Context, err error, show func() error) error {
 	msg, ok := render.Refused(err)
 	if !ok {
 		return middleware.HTTPError(err)
@@ -874,7 +874,7 @@ func refill(c echo.Context, err error, show func() error) error {
 	if inv, ok := errs.IsInvalid(err); ok {
 		r.Field, r.Msg = inv.Field, inv.Msg
 	}
-	if r.Form, err = c.FormParams(); err != nil {
+	if r.Form, err = c.FormValues(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
 	}
 	req := c.Request()
@@ -887,7 +887,7 @@ func refill(c echo.Context, err error, show func() error) error {
 }
 
 // status is a step page's: 422 when it answers a refused save.
-func status(c echo.Context) int {
+func status(c *echo.Context) int {
 	if pages.Refilled(c.Request().Context()) {
 		return http.StatusUnprocessableEntity
 	}

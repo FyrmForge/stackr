@@ -15,7 +15,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -65,7 +65,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 }
 
 // kind and id of the scope the middleware resolved.
-func scopeOf(c echo.Context) (string, string) {
+func scopeOf(c *echo.Context) (string, string) {
 	s := middleware.ScopeOf(c)
 	switch {
 	case s.Tile != nil:
@@ -83,7 +83,7 @@ func envURL(s service.Scope) string {
 }
 
 // base is the route all of this tab's actions hang off.
-func base(c echo.Context) string {
+func base(c *echo.Context) string {
 	s := middleware.ScopeOf(c)
 	u := "/" + s.Org.Slug
 	if s.Stack != nil {
@@ -98,12 +98,12 @@ func base(c echo.Context) string {
 	return u + "/-/placement"
 }
 
-func can(c echo.Context, v authz.Verb) bool {
+func can(c *echo.Context, v authz.Verb) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, v, authz.Resource{OrgID: middleware.ScopeOf(c).Org.ID}) == nil
 }
 
-func admin(c echo.Context) bool {
+func admin(c *echo.Context) bool {
 	p := middleware.Principal(c)
 	return p != nil && p.Access.Admin
 }
@@ -112,8 +112,8 @@ func admin(c echo.Context) bool {
 func refused(err error) (string, bool) {
 	var he *echo.HTTPError
 	if errors.As(middleware.HTTPError(err), &he) && he.Code < 500 && he.Code != http.StatusNotFound {
-		if m, ok := he.Message.(string); ok {
-			return m, true
+		if he.Message != "" {
+			return he.Message, true
 		}
 	}
 	return "", false
@@ -137,7 +137,7 @@ func hint(o service.PlacementOffer) string {
 }
 
 // offers is the org's placement list, by name and in order.
-func (h *handler) offers(c echo.Context) (map[string]service.PlacementOffer, []service.PlacementOffer, error) {
+func (h *handler) offers(c *echo.Context) (map[string]service.PlacementOffer, []service.PlacementOffer, error) {
 	list, err := h.orch.OrgPlacements(c.Request().Context(), middleware.ScopeOf(c).Org.ID)
 	if err != nil {
 		return nil, nil, err
@@ -160,7 +160,7 @@ func options(ns []service.PlacementNode, by map[string]service.PlacementOffer, k
 }
 
 // build is the tab for the resolved scope.
-func (h *handler) build(c echo.Context) (ui.View, error) {
+func (h *handler) build(c *echo.Context) (ui.View, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	kind, id := scopeOf(c)
 	pv, err := h.orch.Placement(ctx, kind, id)
@@ -215,12 +215,12 @@ func (h *handler) build(c echo.Context) (ui.View, error) {
 	return v, nil
 }
 
-func (h *handler) show(c echo.Context, status int, note, errMsg string) error {
+func (h *handler) show(c *echo.Context, status int, note, errMsg string) error {
 	return h.showWith(c, status, note, errMsg, nil)
 }
 
 // showWith is show with the pin change dialog over the tab.
-func (h *handler) showWith(c echo.Context, status int, note, errMsg string, dialog *ui.MoveView) error {
+func (h *handler) showWith(c *echo.Context, status int, note, errMsg string, dialog *ui.MoveView) error {
 	v, err := h.build(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -233,7 +233,7 @@ func (h *handler) showWith(c echo.Context, status int, note, errMsg string, dial
 }
 
 // showIngressAsk is the tab with the ingress question open.
-func (h *handler) showIngressAsk(c echo.Context, d templ.Component) error {
+func (h *handler) showIngressAsk(c *echo.Context, d templ.Component) error {
 	v, err := h.build(c)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -289,7 +289,7 @@ func confirmVals(m map[string]string, dns ui.DNSView) string {
 }
 
 // dnsView is the move's DNS list as the dialog shows it, each host looked up.
-func (h *handler) dnsView(c echo.Context, m service.DNSMove) ui.DNSView {
+func (h *handler) dnsView(c *echo.Context, m service.DNSMove) ui.DNSView {
 	m = h.orch.CheckDNS(c.Request().Context(), m)
 	v := ui.DNSView{CheckAction: base(c) + "/dnscheck"}
 	raw, _ := json.Marshal(m)
@@ -327,7 +327,7 @@ func (h *handler) dnsView(c echo.Context, m service.DNSMove) ui.DNSView {
 
 // keepCtx is the request's context; with the DNS question asked and its tick
 // off, the move leaves managed records alone.
-func keepCtx(c echo.Context) context.Context {
+func keepCtx(c *echo.Context) context.Context {
 	ctx := c.Request().Context()
 	if c.FormValue("dnsask") != "" && c.FormValue("repoint") == "" {
 		ctx = service.KeepDNS(ctx)
@@ -340,7 +340,7 @@ const maxDNSCheck = 50
 
 // DNSCheck is POST …/dnscheck (dns): look the list up again and answer the
 // list's checked part.
-func (h *handler) DNSCheck(c echo.Context) error {
+func (h *handler) DNSCheck(c *echo.Context) error {
 	var m service.DNSMove
 	if err := json.Unmarshal([]byte(c.FormValue("dns")), &m); err != nil || len(m.Hand)+len(m.Managed) > maxDNSCheck {
 		return middleware.HTTPError(errs.Invalidf("dns", "the list is not valid"))
@@ -357,7 +357,7 @@ func count(n int, noun string) string {
 
 // Get is the tab: the org drawer's Placement tab, a stack's or env's
 // Settings Placement row, a tile's Settings Network row.
-func (h *handler) Get(c echo.Context) error {
+func (h *handler) Get(c *echo.Context) error {
 	tab, open := "settings", "placement"
 	switch kind, _ := scopeOf(c); kind {
 	case service.ScopeOrg:
@@ -373,7 +373,7 @@ func (h *handler) Get(c echo.Context) error {
 
 // drawerNode is the canvas node whose drawer holds the scope's tab: a
 // tile's id, else "<kind>:<id>".
-func drawerNode(c echo.Context) string {
+func drawerNode(c *echo.Context) string {
 	kind, id := scopeOf(c)
 	if kind == service.ScopeTile {
 		return id
@@ -382,8 +382,8 @@ func drawerNode(c echo.Context) string {
 }
 
 // act answers an action with the tab: a refusal shows over it (422).
-func (h *handler) act(note string, do func(echo.Context, string, string) error) echo.HandlerFunc {
-	return func(c echo.Context) error {
+func (h *handler) act(note string, do func(*echo.Context, string, string) error) echo.HandlerFunc {
+	return func(c *echo.Context) error {
 		kind, id := scopeOf(c)
 		if err := do(c, kind, id); err != nil {
 			var mv *service.MoveNeeded
@@ -409,34 +409,34 @@ func (h *handler) act(note string, do func(echo.Context, string, string) error) 
 
 // pin sets the scope's pin; with confirm (the scope's slug, from the move
 // dialog) a pin that moves envs starts their moves.
-func (h *handler) pin(c echo.Context, kind, id string) error {
+func (h *handler) pin(c *echo.Context, kind, id string) error {
 	_, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), kind, id, c.FormValue("placement"), c.FormValue("confirm"))
 	return err
 }
 
 // ingress saves the scope's ingress pick; one that moves hosts to another
 // proxy asks first (*service.IngressHostsMove), confirm=yes answers it.
-func (h *handler) ingress(c echo.Context, kind, id string) error {
+func (h *handler) ingress(c *echo.Context, kind, id string) error {
 	return h.orch.PickIngress(keepCtx(c), middleware.Principal(c), kind, id, c.FormValue("placement"), c.FormValue("confirm") == "yes")
 }
 
-func (h *handler) reorder(c echo.Context, kind, id string) error {
-	form, _ := c.FormParams()
+func (h *handler) reorder(c *echo.Context, kind, id string) error {
+	form, _ := c.FormValues()
 	return h.orch.SetExits(c.Request().Context(), middleware.Principal(c), kind, id, form["ids"])
 }
 
-func (h *handler) add(c echo.Context, kind, id string) error {
+func (h *handler) add(c *echo.Context, kind, id string) error {
 	return h.orch.ExitsAdd(c.Request().Context(), middleware.Principal(c), kind, id, c.FormValue("placement"))
 }
 
-func (h *handler) remove(c echo.Context, kind, id string) error {
+func (h *handler) remove(c *echo.Context, kind, id string) error {
 	return h.orch.ExitsRemove(c.Request().Context(), middleware.Principal(c), kind, id, c.FormValue("placement"))
 }
 
 // moved answers a pin change that moves envs with the plan of each and,
 // when every check passes, the confirm. An env's confirm goes to its move
 // route; an org's or stack's back to its pin route.
-func (h *handler) moved(c echo.Context, kind string, mv *service.MoveNeeded) error {
+func (h *handler) moved(c *echo.Context, kind string, mv *service.MoveNeeded) error {
 	s := middleware.ScopeOf(c)
 	action, word := base(c)+"/pin", s.Org.Slug
 	switch kind {
@@ -455,7 +455,7 @@ func (h *handler) moved(c echo.Context, kind string, mv *service.MoveNeeded) err
 
 // Move is POST …/move (placement, confirm): queue the env's move and open
 // the progress tab.
-func (h *handler) Move(c echo.Context) error {
+func (h *handler) Move(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	_, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), service.ScopeEnv, s.Env.ID, c.FormValue("placement"), c.FormValue("confirm"))
 	if err != nil {
@@ -470,7 +470,7 @@ func (h *handler) Move(c echo.Context) error {
 }
 
 // Status is the progress tab; it polls itself while the move runs.
-func (h *handler) Status(c echo.Context) error {
+func (h *handler) Status(c *echo.Context) error {
 	if ok, err := render.ToShellTab(c, drawerNode(c), "moving", ""); ok {
 		return err
 	}

@@ -1269,6 +1269,334 @@
         ],
         "type": "object"
       },
+      "ConnectorChange": {
+        "properties": {
+          "cpu_from": {
+            "type": "number"
+          },
+          "cpu_to": {
+            "type": "number"
+          },
+          "hosts_added": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "hosts_removed": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "limits_changed": {
+            "type": "boolean"
+          },
+          "memory_from_mb": {
+            "type": "integer"
+          },
+          "memory_to_mb": {
+            "type": "integer"
+          },
+          "permissions_added": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "permissions_removed": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "version_from": {
+            "type": "string"
+          },
+          "version_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_from",
+          "version_to",
+          "permissions_added",
+          "permissions_removed",
+          "hosts_added",
+          "hosts_removed",
+          "limits_changed",
+          "memory_from_mb",
+          "memory_to_mb",
+          "cpu_from",
+          "cpu_to"
+        ],
+        "type": "object"
+      },
+      "ConnectorHost": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ConnectorInstallIn": {
+        "properties": {
+          "approved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "digest",
+          "approved"
+        ],
+        "type": "object"
+      },
+      "ConnectorInstallView": {
+        "properties": {
+          "connections": {
+            "type": "integer"
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorJob"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limits_note": {
+            "type": "string"
+          },
+          "manifest_ok": {
+            "type": "boolean"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorProblem"
+            },
+            "type": "array"
+          },
+          "restarts": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "since": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "level",
+          "kind",
+          "name",
+          "label",
+          "hint",
+          "version",
+          "image",
+          "digest",
+          "node_id",
+          "node",
+          "memory_mb",
+          "cpu",
+          "port",
+          "jobs",
+          "permissions",
+          "hosts",
+          "running",
+          "status",
+          "restarts",
+          "problems",
+          "connections",
+          "manifest_ok",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ConnectorJob": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "words"
+        ],
+        "type": "object"
+      },
+      "ConnectorLimitsIn": {
+        "properties": {
+          "cpu": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "memory_mb",
+          "cpu"
+        ],
+        "type": "object"
+      },
+      "ConnectorNodeIn": {
+        "properties": {
+          "node_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "type": "object"
+      },
+      "ConnectorNodeOption": {
+        "properties": {
+          "controller": {
+            "type": "boolean"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "controller",
+          "default"
+        ],
+        "type": "object"
+      },
       "ConnectorPatch": {
         "properties": {
           "name": {
@@ -1277,6 +1605,183 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "ConnectorPermission": {
+        "properties": {
+          "dangerous": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "server_only": {
+            "type": "boolean"
+          },
+          "words": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "words",
+          "reason",
+          "dangerous",
+          "server_only"
+        ],
+        "type": "object"
+      },
+      "ConnectorPlan": {
+        "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectorChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cpu": {
+            "type": "number"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorHost"
+            },
+            "type": "array"
+          },
+          "hosts_enforced": {
+            "type": "boolean"
+          },
+          "image": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorJob"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "limits_note": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorNodeOption"
+            },
+            "type": "array"
+          },
+          "org_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "sees_provider_logins": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "name",
+          "label",
+          "hint",
+          "version",
+          "jobs",
+          "permissions",
+          "hosts",
+          "hosts_enforced",
+          "image",
+          "digest",
+          "memory_mb",
+          "cpu",
+          "port",
+          "nodes",
+          "sees_provider_logins"
+        ],
+        "type": "object"
+      },
+      "ConnectorPlanIn": {
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image"
+        ],
+        "type": "object"
+      },
+      "ConnectorProblem": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "severity",
+          "message",
+          "since"
         ],
         "type": "object"
       },
@@ -1295,6 +1800,37 @@
         "required": [
           "org_ids",
           "all"
+        ],
+        "type": "object"
+      },
+      "ConnectorUpdateIn": {
+        "properties": {
+          "approved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "digest",
+          "approved"
         ],
         "type": "object"
       },
@@ -1506,6 +2042,52 @@
         ],
         "type": "object"
       },
+      "DNSDomainOut": {
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "type": "array"
+          },
+          "ingresses": {
+            "items": {
+              "$ref": "#/components/schemas/IngressOut"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "share_all": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ingresses",
+          "name",
+          "state",
+          "share_all",
+          "org_ids",
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "DNSHost": {
         "properties": {
           "connector": {
@@ -1513,6 +2095,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "here": {
+            "type": "boolean"
           },
           "host": {
             "type": "string"
@@ -1546,6 +2131,9 @@
               "$ref": "#/components/schemas/DNSRecord"
             },
             "type": "array"
+          },
+          "via": {
+            "type": "string"
           },
           "want": {
             "items": {
@@ -2041,6 +2629,12 @@
       },
       "Domain": {
         "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "type": "array"
+          },
           "name": {
             "type": "string"
           },
@@ -2058,13 +2652,17 @@
           },
           "state": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
           "name",
           "state",
           "share_all",
-          "org_ids"
+          "org_ids",
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -2116,6 +2714,16 @@
           },
           "sub": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2570,6 +3178,12 @@
       },
       "Extras": {
         "properties": {
+          "allow": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "basic_auth": {
             "oneOf": [
               {
@@ -2611,6 +3225,9 @@
           "strip_prefix": {
             "type": "boolean"
           },
+          "through": {
+            "type": "string"
+          },
           "timeouts": {
             "oneOf": [
               {
@@ -2629,66 +3246,25 @@
       },
       "Fact": {
         "properties": {
-          "device": {
+          "label": {
             "type": "string"
           },
-          "device_bytes": {
-            "type": "integer"
-          },
-          "empty": {
-            "type": "boolean"
-          },
-          "free": {
-            "type": "integer"
-          },
-          "fs_type": {
+          "link_label": {
             "type": "string"
           },
-          "fs_uuid": {
+          "link_url": {
             "type": "string"
           },
-          "mounted": {
-            "type": "boolean"
-          },
-          "network": {
-            "type": "boolean"
-          },
-          "path": {
+          "value": {
             "type": "string"
           },
-          "read_at": {
-            "format": "date-time",
+          "warning": {
             "type": "string"
-          },
-          "root_fs": {
-            "type": "boolean"
-          },
-          "stamp_id": {
-            "type": "string"
-          },
-          "stamp_install": {
-            "type": "string"
-          },
-          "stamp_owner": {
-            "type": "string"
-          },
-          "total": {
-            "type": "integer"
           }
         },
         "required": [
-          "path",
-          "stamp_id",
-          "stamp_owner",
-          "stamp_install",
-          "fs_type",
-          "mounted",
-          "root_fs",
-          "network",
-          "empty",
-          "free",
-          "total",
-          "read_at"
+          "label",
+          "value"
         ],
         "type": "object"
       },
@@ -2720,7 +3296,7 @@
           },
           "disks": {
             "items": {
-              "$ref": "#/components/schemas/Fact"
+              "$ref": "#/components/schemas/HostdiskFact"
             },
             "type": "array"
           },
@@ -2759,6 +3335,16 @@
           },
           "mem_free": {
             "type": "integer"
+          },
+          "oom_kills": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ping": {
             "additionalProperties": {
@@ -2952,6 +3538,9 @@
           "node": {
             "type": "string"
           },
+          "observe_on": {
+            "type": "boolean"
+          },
           "refusal": {
             "type": "string"
           },
@@ -2967,7 +3556,8 @@
           "node",
           "gone",
           "volumes",
-          "refusal"
+          "refusal",
+          "observe_on"
         ],
         "type": "object"
       },
@@ -3069,6 +3659,80 @@
           "approved_by",
           "created_at",
           "pending"
+        ],
+        "type": "object"
+      },
+      "HostdiskFact": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "device_bytes": {
+            "type": "integer"
+          },
+          "device_gone": {
+            "type": "boolean"
+          },
+          "empty": {
+            "type": "boolean"
+          },
+          "free": {
+            "type": "integer"
+          },
+          "fs_type": {
+            "type": "string"
+          },
+          "fs_uuid": {
+            "type": "string"
+          },
+          "io_err": {
+            "type": "boolean"
+          },
+          "mounted": {
+            "type": "boolean"
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "root_fs": {
+            "type": "boolean"
+          },
+          "stamp_id": {
+            "type": "string"
+          },
+          "stamp_install": {
+            "type": "string"
+          },
+          "stamp_owner": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "stamp_id",
+          "stamp_owner",
+          "stamp_install",
+          "fs_type",
+          "mounted",
+          "root_fs",
+          "network",
+          "empty",
+          "free",
+          "total",
+          "read_at"
         ],
         "type": "object"
       },
@@ -3198,30 +3862,20 @@
       },
       "IngressOut": {
         "properties": {
-          "dns": {
-            "$ref": "#/components/schemas/DNSMove"
-          },
-          "from": {
+          "hint": {
             "type": "string"
           },
-          "moved": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "placement": {
+          "label": {
             "type": "string"
           },
-          "scope": {
+          "name": {
             "type": "string"
           }
         },
         "required": [
-          "scope",
-          "placement",
-          "from",
-          "dns"
+          "name",
+          "label",
+          "hint"
         ],
         "type": "object"
       },
@@ -4307,6 +4961,68 @@
         ],
         "type": "object"
       },
+      "MovePanelIn": {
+        "properties": {
+          "back": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "back"
+        ],
+        "type": "object"
+      },
+      "MovePanelPlanOut": {
+        "properties": {
+          "back": {
+            "type": "boolean"
+          },
+          "disk_free": {
+            "type": "integer"
+          },
+          "disk_id": {
+            "type": "string"
+          },
+          "fits": {
+            "type": "boolean"
+          },
+          "need": {
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "refusal": {
+            "type": "string"
+          },
+          "restarts": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "system_free": {
+            "type": "integer"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "disk_id",
+          "back",
+          "size_bytes",
+          "disk_free",
+          "system_free",
+          "need",
+          "fits",
+          "restarts",
+          "warning",
+          "refusal"
+        ],
+        "type": "object"
+      },
       "MovePlanOut": {
         "properties": {
           "checks": {
@@ -4418,6 +5134,35 @@
         ],
         "type": "object"
       },
+      "NetworkUpgrade": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "needed": {
+            "type": "boolean"
+          },
+          "neighbours": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "needed",
+          "networks",
+          "neighbours",
+          "message"
+        ],
+        "type": "object"
+      },
       "NodeCertOut": {
         "properties": {
           "not_after": {
@@ -4449,6 +5194,9 @@
           },
           "device_bytes": {
             "type": "integer"
+          },
+          "erroring": {
+            "type": "boolean"
           },
           "formatted": {
             "type": "boolean"
@@ -4511,7 +5259,8 @@
           "new_space",
           "damaged",
           "was_bytes",
-          "formatted"
+          "formatted",
+          "erroring"
         ],
         "type": "object"
       },
@@ -4880,6 +5629,45 @@
         ],
         "type": "object"
       },
+      "ObserveMovePlanOut": {
+        "properties": {
+          "back": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "cap": {
+            "type": "integer"
+          },
+          "fits": {
+            "type": "boolean"
+          },
+          "free": {
+            "type": "integer"
+          },
+          "need": {
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "node_id",
+          "back",
+          "size_bytes",
+          "cap",
+          "need",
+          "free",
+          "fits",
+          "busy"
+        ],
+        "type": "object"
+      },
       "ObserveStatus": {
         "properties": {
           "access_headers": {
@@ -5046,6 +5834,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -5116,6 +5914,16 @@
           },
           "engine": {
             "type": "string"
+          },
+          "entrypoint": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "env_json": {
             "oneOf": [
@@ -5273,6 +6081,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lan": {
             "oneOf": [
               {
@@ -5303,6 +6121,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -6650,6 +7478,50 @@
         },
         "required": [
           "dest"
+        ],
+        "type": "object"
+      },
+      "PanelDBOut": {
+        "properties": {
+          "applicable": {
+            "type": "boolean"
+          },
+          "disk_id": {
+            "type": "string"
+          },
+          "moving": {
+            "type": "boolean"
+          },
+          "old_copy": {
+            "type": "boolean"
+          },
+          "old_copy_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "old_copy_on_disk": {
+            "type": "boolean"
+          },
+          "on_disk": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "stuck": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "applicable",
+          "reason",
+          "on_disk",
+          "moving",
+          "stuck",
+          "disk_id",
+          "old_copy",
+          "old_copy_on_disk",
+          "old_copy_at"
         ],
         "type": "object"
       },
@@ -8183,6 +9055,35 @@
         ],
         "type": "object"
       },
+      "ServiceIngressOut": {
+        "properties": {
+          "dns": {
+            "$ref": "#/components/schemas/DNSMove"
+          },
+          "from": {
+            "type": "string"
+          },
+          "moved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "placement",
+          "from",
+          "dns"
+        ],
+        "type": "object"
+      },
       "SetPassIn": {
         "properties": {
           "password": {
@@ -8235,6 +9136,16 @@
             "oneOf": [
               {
                 "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -8352,6 +9263,29 @@
           "user",
           "password_ref",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "ShareTest": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "raw": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "node",
+          "message",
+          "raw"
         ],
         "type": "object"
       },
@@ -8947,6 +9881,9 @@
           },
           "tile_id": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
@@ -8963,7 +9900,8 @@
           "proxy_json",
           "raw_caddy",
           "created_at",
-          "records"
+          "records",
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -9284,6 +10222,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -9343,6 +10291,16 @@
             ]
           },
           "endpoint_protocol": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entrypoint": {
             "oneOf": [
               {
                 "type": "string"
@@ -9508,6 +10466,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "type": "string"
           },
@@ -9538,6 +10506,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -9677,6 +10655,17 @@
         ],
         "type": "object"
       },
+      "TileIngressIn": {
+        "properties": {
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "TileMetricsOut": {
         "properties": {
           "replicas": {
@@ -9749,6 +10738,20 @@
           "paused": {
             "type": "boolean"
           },
+          "paused_for": {
+            "type": "string"
+          },
+          "paused_since": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "replicas": {
             "items": {
               "$ref": "#/components/schemas/Container"
@@ -9779,6 +10782,16 @@
             ]
           },
           "build_context": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "build_internet": {
             "oneOf": [
               {
                 "type": "string"
@@ -9847,6 +10860,16 @@
             ]
           },
           "endpoint_protocol": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entrypoint": {
             "oneOf": [
               {
                 "type": "string"
@@ -10012,6 +11035,16 @@
               }
             ]
           },
+          "internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lan": {
             "oneOf": [
               {
@@ -10046,6 +11079,16 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_allow": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10220,6 +11263,9 @@
           "build_context": {
             "type": "string"
           },
+          "build_internet": {
+            "type": "string"
+          },
           "command": {
             "type": "string"
           },
@@ -10262,6 +11308,9 @@
             "type": "string"
           },
           "endpoint_protocol": {
+            "type": "string"
+          },
+          "entrypoint": {
             "type": "string"
           },
           "env_json": {
@@ -10341,6 +11390,9 @@
           "image_ref": {
             "type": "string"
           },
+          "internet": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },
@@ -10378,6 +11430,9 @@
                 "type": "null"
               }
             ]
+          },
+          "published_allow": {
+            "type": "string"
           },
           "published_ports": {
             "items": {
@@ -10491,6 +11546,7 @@
           "watch_paths",
           "build_args",
           "command",
+          "entrypoint",
           "container_port",
           "endpoint_protocol",
           "health_http_path",
@@ -10524,7 +11580,10 @@
           "cors_origins",
           "extensions",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "published_allow",
+          "internet",
+          "build_internet"
         ],
         "type": "object"
       },
@@ -10555,6 +11614,14 @@
           "id",
           "name"
         ],
+        "type": "object"
+      },
+      "UnmanageDNSDomainOut": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpgradeOut": {
@@ -10726,6 +11793,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "from_instance": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -10783,7 +11853,8 @@
           "slug",
           "name",
           "created_at",
-          "node_id"
+          "node_id",
+          "from_instance"
         ],
         "type": "object"
       },
@@ -10873,6 +11944,21 @@
           "free",
           "fits",
           "finish"
+        ],
+        "type": "object"
+      },
+      "WipeIn": {
+        "properties": {
+          "backup_first": {
+            "type": "boolean"
+          },
+          "stop_tiles": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stop_tiles",
+          "backup_first"
         ],
         "type": "object"
       }
@@ -11634,6 +12720,437 @@
         "x-verb": "serverplan.approve"
       }
     },
+    "/api/v1/admin/connector-installs": {
+      "get": {
+        "operationId": "admin.xconn-list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorInstallView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "post": {
+        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "operationId": "admin.xconn-install",
+        "parameters": [
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorInstallIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/nodes": {
+      "get": {
+        "operationId": "admin.xconn-nodes",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "install",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorNodeOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/plan": {
+      "post": {
+        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "operationId": "admin.xconn-plan",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}": {
+      "delete": {
+        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "admin.xconn-remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      },
+      "get": {
+        "operationId": "admin.xconn-show",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/limits": {
+      "put": {
+        "operationId": "admin.xconn-limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLimitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/node": {
+      "put": {
+        "operationId": "admin.xconn-move",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorNodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/update": {
+      "post": {
+        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "operationId": "admin.xconn-update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/update-plan": {
+      "post": {
+        "description": "Stores nothing. The plan lists what changes against the running version.",
+        "operationId": "admin.xconn-update-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
     "/api/v1/admin/connectors": {
       "get": {
         "operationId": "admin.connector-list",
@@ -12140,7 +13657,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Domain"
+                    "$ref": "#/components/schemas/DNSDomainOut"
                   },
                   "type": "array"
                 }
@@ -12164,7 +13681,7 @@
     },
     "/api/v1/admin/dns-connectors/{connector}/domains/{zone}": {
       "delete": {
-        "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "admin.dns-unmanage",
         "parameters": [
           {
@@ -12185,8 +13702,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmanageDNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -12236,7 +13760,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Domain"
+                  "$ref": "#/components/schemas/DNSDomainOut"
                 }
               }
             },
@@ -12605,6 +14129,62 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/dns-connectors/{connector}/domains/{zone}/tile-ingress": {
+      "put": {
+        "operationId": "admin.dns-tile-ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "zone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -14260,6 +15840,224 @@
         "x-verb": "node.manage"
       }
     },
+    "/api/v1/admin/nodes/{node}/disk/move-observe": {
+      "post": {
+        "operationId": "admin.node-disk-move-observe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/disk/move-observe-plan": {
+      "get": {
+        "operationId": "admin.node-disk-move-observe-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObserveMovePlanOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/disk/move-panel": {
+      "post": {
+        "operationId": "admin.node-disk-move-panel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovePanelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/disk/move-panel-plan": {
+      "get": {
+        "operationId": "admin.node-disk-move-panel-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MovePanelPlanOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/disk/panel-db": {
+      "get": {
+        "operationId": "admin.node-disk-panel-db",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelDBOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
     "/api/v1/admin/nodes/{node}/disk/probe": {
       "post": {
         "operationId": "admin.node-disk-probe",
@@ -14293,6 +16091,37 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/disk/remove-panel-copy": {
+      "post": {
+        "operationId": "admin.node-disk-remove-panel-copy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
           },
           "default": {
             "content": {
@@ -17412,6 +19241,519 @@
         "x-verb": "orgplan.approve"
       }
     },
+    "/api/v1/orgs/{org}/connector-installs": {
+      "get": {
+        "operationId": "xconn.list",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorInstallView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      },
+      "post": {
+        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "operationId": "xconn.install",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorInstallIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/nodes": {
+      "get": {
+        "operationId": "xconn.nodes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "install",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorNodeOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/plan": {
+      "post": {
+        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "operationId": "xconn.plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}": {
+      "delete": {
+        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "operationId": "xconn.remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      },
+      "get": {
+        "operationId": "xconn.show",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/limits": {
+      "put": {
+        "operationId": "xconn.limits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLimitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/node": {
+      "put": {
+        "operationId": "xconn.move",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorNodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/update": {
+      "post": {
+        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "operationId": "xconn.update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorInstallView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/update-plan": {
+      "post": {
+        "description": "Stores nothing. The plan lists what changes against the running version.",
+        "operationId": "xconn.update-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
     "/api/v1/orgs/{org}/connectors": {
       "get": {
         "operationId": "connector.list",
@@ -17836,7 +20178,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Domain"
+                    "$ref": "#/components/schemas/DNSDomainOut"
                   },
                   "type": "array"
                 }
@@ -17860,7 +20202,7 @@
     },
     "/api/v1/orgs/{org}/dns-connectors/{connector}/domains/{zone}": {
       "delete": {
-        "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Answers 204 with no body, or 200 with a note when the provider's records were left as they are.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "dns.unmanage",
         "parameters": [
           {
@@ -17889,8 +20231,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmanageDNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -17948,7 +20297,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Domain"
+                  "$ref": "#/components/schemas/DNSDomainOut"
                 }
               }
             },
@@ -18388,6 +20737,70 @@
         "x-verb": "dns.manage"
       }
     },
+    "/api/v1/orgs/{org}/dns-connectors/{connector}/domains/{zone}/tile-ingress": {
+      "put": {
+        "operationId": "dns.tile-ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connector",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "zone",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TileIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DNSDomainOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "dns.manage"
+      }
+    },
     "/api/v1/orgs/{org}/domain-resources": {
       "get": {
         "operationId": "domain-resource.list",
@@ -18709,7 +21122,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -18755,7 +21168,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -20585,6 +22998,52 @@
         "x-verb": "share.write"
       }
     },
+    "/api/v1/orgs/{org}/shares/{share}/test": {
+      "post": {
+        "operationId": "share.test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "share",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareTest"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "share.write"
+      }
+    },
     "/api/v1/orgs/{org}/stacks": {
       "get": {
         "operationId": "stack.list",
@@ -21522,7 +23981,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -21584,7 +24043,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -21835,6 +24294,119 @@
           }
         },
         "x-verb": "tile.read"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/network": {
+      "get": {
+        "description": "Says whether the env's networks need the one-time upgrade that lets a tile run without internet, and which other envs restart with it.",
+        "operationId": "env.network",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkUpgrade"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.read"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/network-upgrade": {
+      "post": {
+        "description": "Rebuilds the env's networks on the closed-range layout and redeploys the tiles that ran on them; answers the redeploys.",
+        "operationId": "env.network-upgrade",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Redeploy"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.write"
       }
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/operated": {
@@ -25408,7 +27980,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -25478,7 +28050,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -29049,7 +31621,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -29103,7 +31675,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IngressOut"
+                  "$ref": "#/components/schemas/ServiceIngressOut"
                 }
               }
             },
@@ -30663,6 +33235,61 @@
         "x-verb": "tile.write"
       }
     },
+    "/api/v1/orgs/{org}/volumes/{volume}/delete": {
+      "post": {
+        "operationId": "volume.delete-backed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "volume",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.write"
+      }
+    },
     "/api/v1/orgs/{org}/volumes/{volume}/discard-bound": {
       "post": {
         "operationId": "volume.discard-bound",
@@ -30976,6 +33603,45 @@
         "x-verb": "backup.write"
       }
     },
+    "/api/v1/orgs/{org}/volumes/{volume}/restore-orphan": {
+      "post": {
+        "operationId": "volume.restore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "volume",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.write"
+      }
+    },
     "/api/v1/orgs/{org}/volumes/{volume}/runs": {
       "get": {
         "operationId": "backup.list",
@@ -31126,6 +33792,71 @@
           }
         },
         "x-verb": "backup.write"
+      }
+    },
+    "/api/v1/orgs/{org}/volumes/{volume}/wipe": {
+      "post": {
+        "operationId": "volume.wipe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "volume",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WipeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.write"
       }
     },
     "/api/v1/registry/login": {

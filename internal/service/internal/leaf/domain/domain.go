@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -28,7 +29,7 @@ type Docker interface {
 	EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error
 	UsedSubnets(ctx context.Context) ([]netip.Prefix, error)
 	RemoveNetwork(ctx context.Context, name string) error
-	Connect(ctx context.Context, netName, containerID string, aliases []string) error
+	Connect(ctx context.Context, netName, containerID string, aliases []string, ipv4 string) error
 	Disconnect(ctx context.Context, netName, containerID string) error
 	NetworkMembers(ctx context.Context, name string) ([]string, error)
 	MemberAddr(ctx context.Context, netName, containerID string) (ip, cidr string, err error)
@@ -44,12 +45,22 @@ type Leaf struct {
 	// orgNames: the replica names of every tile in a tile's org, the only
 	// private hosts a forward-auth URL may name; set by WithOrgNames.
 	orgNames func(ctx context.Context, tileID string) ([]string, error)
+	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
+	// host is shared between its rows only inside one org.
+	orgOf func(ctx context.Context, tileID string) (string, error)
 }
 
 // WithOrgNames sets who names the tiles of a tile's org. Without it a
 // forward-auth URL may only name public hosts.
 func (l *Leaf) WithOrgNames(f func(ctx context.Context, tileID string) ([]string, error)) *Leaf {
 	l.orgNames = f
+	return l
+}
+
+// WithOrgOf sets how a tile's org is found, for the tile ingress shared by the
+// rows of one host. Without it every row of a host counts as one org.
+func (l *Leaf) WithOrgOf(f func(ctx context.Context, tileID string) (string, error)) *Leaf {
+	l.orgOf = f
 	return l
 }
 
@@ -102,6 +113,11 @@ type Spec struct {
 	// Records is the custom DNS records declared on the host, checked by
 	// the service; the row keeps them as given.
 	Records []store.CustomRecord
+	// TileIngress is the ingress the address names; "" = its domain's default.
+	TileIngress string
+	// KeepTileIngress, on an update, says the caller named none and means to
+	// keep the saved one (the service reads it; fill ignores it).
+	KeepTileIngress bool
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.
@@ -119,6 +135,28 @@ type Extras struct {
 	StripPrefix bool              `json:"strip_prefix,omitempty"`
 	SecHeaders  bool              `json:"sec_headers,omitempty"`
 	ForwardAuth *ForwardAuth      `json:"forward_auth,omitempty"`
+	// Through says whether the site must come through the trusted proxies:
+	// "" or "server" follows the sites_through setting, "direct" opts out,
+	// "proxy" requires them.
+	Through string `json:"through,omitempty"`
+	// Allow is who may visit: addresses, ranges and whole ${{ }} refs, stored
+	// as written. nil = anyone; a written-out empty list is refused.
+	Allow []string `json:"allow,omitempty"`
+}
+
+// Through values.
+const (
+	ThroughServer = "server"
+	ThroughDirect = "direct"
+	ThroughProxy  = "proxy"
+)
+
+// ThroughOf is Through with "server" folded to "" (the stored form).
+func ThroughOf(s string) string {
+	if s == ThroughServer {
+		return ""
+	}
+	return s
 }
 
 // ForwardAuth hands each request to an auth provider by its public URL first;
@@ -182,15 +220,34 @@ func (l *Leaf) Attach(ctx context.Context, tileID string, s Spec, dns01 bool, re
 			return d, err
 		}
 	}
-	return d, l.domains.Create(ctx, d)
+	if err := l.joinHost(ctx, &d); err != nil {
+		return d, err
+	}
+	if err := l.domains.Create(ctx, d); err != nil {
+		return d, err
+	}
+	return d, l.alignHost(ctx, d)
 }
 
 // Update replaces a domain with s; tile and position stay.
 func (l *Leaf) Update(ctx context.Context, d store.Domain, s Spec, dns01 bool) (store.Domain, error) {
+	was := d
 	if err := l.fill(ctx, &d, s, dns01); err != nil {
 		return d, err
 	}
-	return d, l.domains.Update(ctx, d)
+	moved := d.Host != was.Host
+	if moved {
+		if err := l.joinHost(ctx, &d); err != nil {
+			return d, err
+		}
+	}
+	if err := l.domains.Update(ctx, d); err != nil {
+		return d, err
+	}
+	if moved || d.TileIngress != was.TileIngress {
+		return d, l.alignHost(ctx, d)
+	}
+	return d, nil
 }
 
 // Detach removes a domain; the last one closes the tile's ingress network.
@@ -217,8 +274,11 @@ func (l *Leaf) OpenIngress(ctx context.Context, tileID string, replicas []string
 	if _, err := docker.EnsureReserved(ctx, l.docker, l.res, net, labels, nil, nil); err != nil {
 		return err
 	}
-	for _, c := range append([]string{l.proxy}, replicas...) {
-		if err := l.docker.Connect(ctx, net, c, nil); err != nil {
+	if err := l.docker.Connect(ctx, net, l.proxy, nil, ""); err != nil {
+		return err
+	}
+	for _, c := range replicas {
+		if err := l.docker.Connect(ctx, net, c, nil, ""); err != nil {
 			return err
 		}
 	}
@@ -352,10 +412,11 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 			}
 		}
 	}
-	if err := checkExtras(s.Extras, names); err != nil {
+	raw := strings.TrimSpace(s.RawCaddy)
+	if err := checkExtras(s.Extras, names, raw != ""); err != nil {
 		return err
 	}
-	raw := strings.TrimSpace(s.RawCaddy)
+	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
 		var route map[string]any
 		if json.Unmarshal([]byte(raw), &route) != nil {
@@ -384,10 +445,38 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	d.ProxyJSON = string(extras)
 	d.RawCaddy = raw
 	d.Records = s.Records
+	d.TileIngress = strings.TrimSpace(s.TileIngress)
 	return nil
 }
 
-func checkExtras(e Extras, orgNames []string) error {
+func checkExtras(e Extras, orgNames []string, raw bool) error {
+	if err := CheckGuard(e, raw); err != nil {
+		return err
+	}
+	return checkRest(e, orgNames)
+}
+
+// CheckGuard validates through and allow; raw says the row carries raw Caddy
+// config, which takes neither. The plan calls it too, so a bad file is
+// refused at plan time.
+func CheckGuard(e Extras, raw bool) error {
+	switch e.Through {
+	case "", ThroughServer, ThroughDirect, ThroughProxy:
+	default:
+		return errs.Invalidf("proxy.through", "must be server, direct or proxy")
+	}
+	if e.Allow != nil {
+		if _, _, _, err := allowlist.Parse(e.Allow); err != nil {
+			return errs.Invalidf("proxy.allow", "%s", err.Error())
+		}
+	}
+	if raw && (e.Through != "" || e.Allow != nil) {
+		return errs.Invalidf("proxy.through", "a raw Caddy route cannot take through or allow; its matcher may not be the host and path")
+	}
+	return nil
+}
+
+func checkRest(e Extras, orgNames []string) error {
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
 	}

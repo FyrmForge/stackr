@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -67,7 +69,8 @@ type Flow struct {
 	// VIP, or the network of a standby on the consumer's node. nil = none.
 	ReadTarget func(ctx context.Context, e store.Environment, instanceID string) (host, network string, err error)
 
-	gateCache sync.Map // domain id -> gateVerdict (Gates)
+	gateCache  sync.Map // domain id -> gateVerdict (Gates)
+	allowCache sync.Map // domain id -> allowVerdict (AllowProblems)
 
 	Tiles    *tile.Leaf
 	Envs     *environment.Leaf
@@ -88,6 +91,9 @@ type Flow struct {
 	// HostGrants is the stack's approved host access (host: mounts,
 	// devices, privileged); nil = nothing is granted.
 	HostGrants *hostgrant.Leaf
+	// Closed says whether t runs without internet now (its effective value);
+	// nil = every tile is open.
+	Closed func(ctx context.Context, t store.Tile) (bool, error)
 	// LookupHost resolves a share's server name; nil = the system resolver.
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 
@@ -344,6 +350,15 @@ func (f *Flow) Run(ctx context.Context, t store.Tile, ref string, log io.Writer,
 	if swap == nil {
 		swap = func() error { return nil }
 	}
+	// whatever the job's swap marker was told, the storage guard runs right
+	// before the first container change
+	marker := swap
+	swap = func() error {
+		if err := startguard.Check(ctx); err != nil {
+			return err
+		}
+		return marker()
+	}
 	if t.Kind == tile.Slice {
 		if err := swap(); err != nil {
 			return "", err
@@ -534,6 +549,31 @@ func (f *Flow) rollout(
 	if err != nil {
 		return err
 	}
+	flip, err := f.opensToNone(ctx, t, old)
+	if err != nil {
+		return err
+	}
+	if flip {
+		// Never rolling: whatever fails after this leaves the tile down, not
+		// open.
+		var done bool
+		marker := swap
+		swap = func() error {
+			if done {
+				return nil
+			}
+			done = true
+			return marker()
+		}
+		if err := swap(); err != nil {
+			return err
+		}
+		logf(log, "stopping %d replica(s): this tile has no internet now, so the old ones stop first\n", len(old))
+		if err := f.remove(ctx, t, old); err != nil {
+			return err
+		}
+		old = nil
+	}
 	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && !r.hostNet
 	if !overlap {
 		return f.stopFirst(ctx, t, e, r, old, log, swap)
@@ -549,6 +589,7 @@ func (f *Flow) rollout(
 		logf(log, "starting %s\n", s.Name)
 		id, err := f.Tiles.Start(ctx, t, s, log)
 		if err != nil {
+			err = r.shareDenied(err, log)
 			// Whatever ran before keeps running (overlap), and no half set of
 			// new replicas is left behind.
 			for _, id := range started {
@@ -569,6 +610,29 @@ func (f *Flow) rollout(
 		return f.route(ctx, t, e)
 	}
 	return nil
+}
+
+// opensToNone is whether t is closed now while a running replica still holds
+// an address outside the closed range: its internet is being switched off.
+func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Container) (bool, error) {
+	if f.Closed == nil {
+		return false, nil
+	}
+	open := false
+	for _, c := range old {
+		if c.State != "running" {
+			continue
+		}
+		for _, ip := range c.Nets {
+			if a, err := netip.ParseAddr(ip); err == nil && !docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+				open = true
+			}
+		}
+	}
+	if !open {
+		return false, nil
+	}
+	return f.Closed(ctx, t)
 }
 
 func (f *Flow) remove(ctx context.Context, t store.Tile, cs []docker.Container) error {
@@ -619,6 +683,7 @@ func (f *Flow) stopFirst(
 	}
 	logf(log, "starting %s\n", s.Name)
 	if err := f.Tiles.Launch(ctx, t, id, log); err != nil {
+		err = r.shareDenied(err, log)
 		f.revive(ctx, t, e, stopped, "", log)
 		return err
 	}
@@ -711,9 +776,10 @@ func (f *Flow) routeVIP(ctx context.Context, t store.Tile, e store.Environment) 
 		defer l.Unlock()
 	}
 	var lan []string
+	var g hostgrant.Set
 	if f.HostGrants != nil {
-		g, err := f.HostGrants.Of(ctx, t.StackID)
-		if err != nil {
+		var err error
+		if g, err = f.HostGrants.Of(ctx, t.StackID); err != nil {
 			return err
 		}
 		lan = LanLines(g, t)
@@ -758,7 +824,7 @@ func (f *Flow) resolve(
 
 	// Host access first: a tile the grant does not cover parks before
 	// anything else is read or changed.
-	g, err := f.checkAccess(ctx, st, t)
+	g, err := f.checkAccess(ctx, st, e, t)
 	if err != nil {
 		return r, err
 	}
@@ -802,7 +868,14 @@ func (f *Flow) resolve(
 		var src string
 		switch m.Kind {
 		case tile.MountShare:
-			src, err = f.shareBind(ctx, o, e, st, t, m)
+			var sh store.Share
+			src, sh, err = f.shareBindOf(ctx, o, e, st, t, m)
+			if err == nil {
+				if r.shareVols == nil {
+					r.shareVols = map[string]store.Share{}
+				}
+				r.shareVols[strings.SplitN(src, ":", 2)[0]] = sh
+			}
 		case tile.MountHost:
 			src, err = f.hostBind(ctx, st, t, m)
 		default:
@@ -826,6 +899,13 @@ func (f *Flow) resolve(
 			return r, err
 		}
 		if r.cmd, err = splitCommand(c); err != nil {
+			return r, err
+		}
+	}
+
+	// The entrypoint is literal: no param refs (refused at save).
+	if strings.TrimSpace(t.Entrypoint) != "" {
+		if r.entrypoint, err = splitCommand(t.Entrypoint); err != nil {
 			return r, err
 		}
 	}

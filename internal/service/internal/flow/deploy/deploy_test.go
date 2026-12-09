@@ -240,6 +240,34 @@ func TestStopFirstGateFailureBringsOldBack(t *testing.T) {
 	}
 }
 
+// An old replica that vanishes between the lookup and the daemon call is
+// already gone: the stop does not fail the rollout nor revive anything.
+func TestStopFirstOldReplicaVanishes(t *testing.T) {
+	w := mountWorld(t)
+	w.fake.Err = map[string]error{"Stop(old)": docker.ErrNotFound}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatalf("want the rollout to carry on: %v", err)
+	}
+	if at(w.fake.Calls(), "Start", "new") < 0 {
+		t.Errorf("want the new replica started: %v", w.fake.Calls())
+	}
+}
+
+// The same for the removal of an old replica after an overlap rollout.
+func TestOverlapOldReplicaVanishes(t *testing.T) {
+	w := setup(t)
+	w.fake.Err = map[string]error{"StopRemove(old)": docker.ErrNotFound}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatalf("want the rollout to carry on: %v", err)
+	}
+	cs, _ := w.fake.List(ctx, nil)
+	for _, c := range cs {
+		if c.ID == "old" || c.Name == "old" {
+			t.Errorf("old replica still listed: %v", cs)
+		}
+	}
+}
+
 func TestGateFailureKeepsOld(t *testing.T) {
 	w := setup(t)
 	w.fake.Details["new"] = docker.Detail{Running: true, Health: "unhealthy"}
@@ -618,5 +646,60 @@ func TestFirstImageRunKeepsAWaitingReleaseInFront(t *testing.T) {
 	must(t, err)
 	if pins[release.ConfigSlug].CommitSHA != "c2" || pins["api"].Digest != "sha256:now" || r2.ID == top {
 		t.Errorf("pins = %+v", pins)
+	}
+}
+
+// Replicas (start and create), and a one-off run, all take their spec from the
+// same builder: a tile off the host network always joins the env network, so
+// the firewall hold (which pins addresses per network) always has one to pin.
+func TestSpecAlwaysJoinsEnvNetwork(t *testing.T) {
+	w := setup(t)
+	s, err := w.f.Spec(ctx, w.tile, "nginx@sha256:aa", io.Discard)
+	must(t, err)
+	if len(s.Networks) == 0 || s.Networks[0].Name != "n" || s.HostNetwork {
+		t.Fatalf("run spec networks = %+v", s.Networks)
+	}
+	if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range w.fake.Specs {
+		if len(sp.Networks) == 0 {
+			t.Fatalf("a replica spec has no network: %+v", sp)
+		}
+	}
+}
+
+// An open tile that turns none is replaced stop-first: the old replica is gone
+// before the new one is made, and a create that fails leaves the tile down.
+func TestOpenToNoneStopsTheOldReplicaFirst(t *testing.T) {
+	for _, create := range []error{nil, errors.New("network needs an upgrade")} {
+		w := setup(t)
+		w.fake.Containers[0].State = "running"
+		w.fake.Containers[0].Nets = map[string]string{"n": "10.208.3.5"} // open range
+		w.f.Closed = func(context.Context, store.Tile) (bool, error) { return true, nil }
+		if create != nil {
+			w.fake.Err = map[string]error{"Run": create}
+		}
+		_, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil)
+		c := w.fake.Calls()
+		gone, made := at(c, "StopRemove", "old"), at(c, "Run", "")
+		if gone < 0 || (made >= 0 && gone > made) {
+			t.Fatalf("create err %v: want the old replica removed before any create: %v", create, c)
+		}
+		if (err != nil) != (create != nil) || (create != nil && at(c, "Start", "old") >= 0) {
+			t.Fatalf("create err %v: run = %v, calls %v; want a failed run to leave the old one down", create, err, c)
+		}
+	}
+}
+
+// A tile that was already closed rolls as before: a failed create keeps the old.
+func TestClosedToClosedStillRolls(t *testing.T) {
+	w := mountWorld(t)
+	w.fake.Containers[0].Nets = map[string]string{"n": "10.208.3.200"} // closed range
+	w.f.Closed = func(context.Context, store.Tile) (bool, error) { return true, nil }
+	w.fake.Err = map[string]error{"Create": errors.New("refused")}
+	_, _ = w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil)
+	if c := w.fake.Calls(); at(c, "StopRemove", "old") >= 0 || at(c, "Stop", "old") >= 0 {
+		t.Fatalf("want the old replica untouched: %v", c)
 	}
 }

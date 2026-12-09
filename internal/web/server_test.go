@@ -135,6 +135,29 @@ func TestWebRefusesKeys(t *testing.T) {
 	}
 }
 
+// A real browser sends Sec-Fetch-Site, and echo decides on it before the
+// token: a cross-site POST is refused even with a valid session, cookie and
+// token; same-origin goes through.
+func TestCSRFSecFetchSite(t *testing.T) {
+	s := webtest.New(t)
+	u := s.User(t, "fetch@acme.test", false)
+	s.Member(t, s.Org, u, "owner")
+	sess := s.Session(t, u)
+	for site, want := range map[string]bool{"cross-site": false, "same-origin": true} {
+		req := httptest.NewRequest(http.MethodPost, "/acme/-/drawer/keys", strings.NewReader("name=laptop"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Sec-Fetch-Site", site)
+		req.Header.Set("X-CSRF-Token", "tok")
+		req.AddCookie(&http.Cookie{Name: "__Host-csrf", Value: "tok"})
+		req.AddCookie(&http.Cookie{Name: s.Orch.Sessions().CookieName(), Value: sess})
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if got := rec.Code != http.StatusForbidden; got != want {
+			t.Errorf("POST with Sec-Fetch-Site %s = %d, passes = %v, want %v", site, rec.Code, got, want)
+		}
+	}
+}
+
 // Only a bare https origin (http in dev mode) is let into the CSP.
 func TestAvatarOriginValidated(t *testing.T) {
 	for set, want := range map[string]string{

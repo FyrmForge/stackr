@@ -1,9 +1,9 @@
 package tile_test
 
 import (
-	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
@@ -16,36 +16,36 @@ import (
 // markup changes.
 func TestTileLiveStream(t *testing.T) {
 	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
-	s := webtest.New(t)
-	page := s.Do(t, "GET", drawer+"?tab=status", nil).Body.String()
-	if n := strings.Count(page, "sse-connect="); n != 1 {
-		t.Errorf("the drawer holds %d streams, want 1", n)
-	}
-	for _, want := range []string{
-		`sse-connect="` + drawer + `/live?tab=status"`,
-		`sse-swap="actions"`, `sse-swap="status"`, `sse-swap="lastjob"`, `sse-swap="urls"`, `sse-swap="access"`,
-		`hx-trigger="sse:word"`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("status tab lacks %q", want)
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		page := s.Do(t, "GET", drawer+"?tab=status", nil).Body.String()
+		if n := strings.Count(page, "sse-connect="); n != 1 {
+			t.Errorf("the drawer holds %d streams, want 1", n)
 		}
-	}
-	for tab, regions := range map[string][]string{
-		"jobs":   {"actions"},
-		"status": {"actions", "status", "lastjob", "urls", "access"},
-	} {
-		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(300*time.Millisecond, cancel)
-		body := s.DoCtx(ctx, t, "GET", drawer+"/live?tab="+tab, nil).Body.String()
-		for _, region := range regions {
-			if n := strings.Count(body, "event: "+region+"\n"); n != 1 {
-				t.Errorf("%s: %s sent %d times, want once (it did not change):\n%s", tab, region, n, body)
+		for _, want := range []string{
+			`sse-connect="` + drawer + `/live?tab=status"`,
+			`sse-swap="actions"`, `sse-swap="status"`, `sse-swap="lastjob"`, `sse-swap="urls"`, `sse-swap="access"`,
+			`hx-trigger="sse:word"`,
+		} {
+			if !strings.Contains(page, want) {
+				t.Errorf("status tab lacks %q", want)
 			}
 		}
-		if strings.Contains(body, "event: word") {
-			t.Errorf("%s: the status word did not change, yet word was sent", tab)
+		for tab, regions := range map[string][]string{
+			"jobs":   {"actions"},
+			"status": {"actions", "status", "lastjob", "urls", "access"},
+		} {
+			body := s.Stream(t, drawer+"/live?tab="+tab, nil)
+			for _, region := range regions {
+				if n := strings.Count(body, "event: "+region+"\n"); n != 1 {
+					t.Errorf("%s: %s sent %d times, want once (it did not change):\n%s", tab, region, n, body)
+				}
+			}
+			if strings.Contains(body, "event: word") {
+				t.Errorf("%s: the status word did not change, yet word was sent", tab)
+			}
 		}
-	}
+	})
 }
 
 // The Jobs tab polls itself, the Runs tab and the empty Logs tab too.

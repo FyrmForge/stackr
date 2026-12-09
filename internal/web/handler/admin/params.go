@@ -7,7 +7,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -27,7 +27,7 @@ func (h *handler) mountParams(g *echo.Group, a *middleware.Access) {
 }
 
 // params is the server scope's editor. A secret's value never reaches the view.
-func (h *handler) params(c echo.Context, errMsg, note string) (templ.Component, error) {
+func (h *handler) params(c *echo.Context, errMsg, note string) (templ.Component, error) {
 	rows, err := h.orch.MaskedParams(c.Request().Context(), service.ServerParamScope) // names only: a view reveals nothing and logs nothing
 	if err != nil {
 		return nil, err
@@ -71,10 +71,10 @@ func (h *handler) params(c echo.Context, errMsg, note string) (templ.Component, 
 }
 
 // POST /-/admin/params: merge the form; answers the editor into #vars-editor.
-func (h *handler) SetParams(c echo.Context) error {
-	form, err := c.FormParams()
+func (h *handler) SetParams(c *echo.Context) error {
+	form, err := c.FormValues()
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest)
+		return echo.NewHTTPError(http.StatusBadRequest, "")
 	}
 	// the new row's shape: a group and a name once anything is typed in it
 	coll, name := strings.TrimSpace(form.Get("new_collection")), strings.TrimSpace(form.Get("new_name"))
@@ -93,12 +93,12 @@ func (h *handler) SetParams(c echo.Context) error {
 }
 
 // POST /-/admin/params/delete (collection, name).
-func (h *handler) DeleteParam(c echo.Context) error {
+func (h *handler) DeleteParam(c *echo.Context) error {
 	_, err := h.orch.DeleteParam(c.Request().Context(), service.ServerParamScope, c.FormValue("collection"), c.FormValue("name"))
 	return h.paramsAfter(c, "Deleted.", err)
 }
 
-func (h *handler) paramsAfter(c echo.Context, note string, err error) error {
+func (h *handler) paramsAfter(c *echo.Context, note string, err error) error {
 	status, msg := http.StatusOK, ""
 	if err != nil {
 		var ok bool
@@ -109,7 +109,7 @@ func (h *handler) paramsAfter(c echo.Context, note string, err error) error {
 		c.Set(refusedKey, true)
 		// a refusal of the new row's names sits under them
 		if more := render.FieldErrs(err); more["new_collection"] != "" || more["new_name"] != "" {
-			form, _ := c.FormParams()
+			form, _ := c.FormValues()
 			c.SetRequest(c.Request().WithContext(comp.WithRefused(c.Request().Context(), &comp.Refused{Vals: form, More: more})))
 			msg = ""
 		}

@@ -34,6 +34,24 @@ func TestCreateDetailsVolumes(t *testing.T) {
 	}
 }
 
+// through and allow changes are named; "server" and unset are the same.
+func TestDomainDiffGuard(t *testing.T) {
+	row := store.Domain{ContainerPort: 80, HTTPS: true, ForceHTTPS: true, ProxyJSON: `{"through":"proxy","allow":["10.0.0.0/8"]}`}
+	det, note := domainDiff(row, domain.Spec{Port: 80, Extras: domain.Extras{Allow: []string{"10.0.0.0/8", "192.168.0.1"}}})
+	for _, w := range []string{"through: removed", "allow: 10.0.0.0/8 to 10.0.0.0/8,192.168.0.1"} {
+		if !strings.Contains(det, w) {
+			t.Errorf("details %q lack %q", det, w)
+		}
+	}
+	if note != "through removed, allow changed" {
+		t.Errorf("note = %q", note)
+	}
+	row.ProxyJSON = `{}`
+	if det, _ := domainDiff(row, domain.Spec{Port: 80, Extras: domain.Extras{Through: "server"}}); det != "" {
+		t.Errorf("server vs unset: %q", det)
+	}
+}
+
 // A changed domain names each field, never a password; an equal row says nothing.
 func TestDomainDiff(t *testing.T) {
 	row := store.Domain{ContainerPort: 8080, HTTPS: true, ForceHTTPS: true, ProxyJSON: `{"basic_auth":{"user":"u","password":"s3cret"}}`}

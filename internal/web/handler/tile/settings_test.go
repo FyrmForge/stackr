@@ -3,6 +3,7 @@ package tile
 import (
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +31,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 				*p = true
 			}
 		}
+		want.Internet = "" // the walk sets host_network: that row is not drawn
 		want.BuildArgs = ""
 		if strings.Contains(strings.Join(keys, " "), "build_args") {
 			want.BuildArgs = `{"A":"1","B":"x=y"}`
@@ -50,6 +52,27 @@ func TestSettingsRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s round trip:\n got %+v\nwant %+v", kind, got, want)
 		}
+	}
+}
+
+// Internet access is drawn and round trips on a bridge tile; a host network
+// tile has no such row.
+func TestSettingsInternet(t *testing.T) {
+	row := service.Tile{Kind: "service", Internet: "none"}
+	s := settingsView(row)
+	if s.Vals["internet"] != "none" {
+		t.Errorf("internet = %q, want none", s.Vals["internet"])
+	}
+	form := url.Values{"fields": {"internet"}, "internet": {"open"}}
+	if err := apply(&row, posted(form), form); err != nil || row.Internet != "open" {
+		t.Errorf("after the editor: %q, %v", row.Internet, err)
+	}
+	form = url.Values{"fields": {"internet"}, "internet": {""}}
+	if err := apply(&row, posted(form), form); err != nil || row.Internet != "" {
+		t.Errorf("after Inherit: %q, %v", row.Internet, err)
+	}
+	if s := settingsView(service.Tile{Kind: "service", HostNetwork: true}); s.Has("internet") {
+		t.Error("a host network tile draws internet")
 	}
 }
 
@@ -180,5 +203,34 @@ func TestHealthFormKey(t *testing.T) {
 		if got := formKey(in); got != want {
 			t.Errorf("formKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Mount rows post back as the stored line formats, and stored lines read
+// back as the rows that post them.
+func TestMountRowsRoundTrip(t *testing.T) {
+	stored := "data:/data\nshare:media/photos:/p:ro\nshare:media:/m\nhost:/srv/x:/x"
+	form := url.Values{}
+	for _, r := range mountRows(stored).Rows {
+		pick := map[string]string{"vol": "v:" + r.Src, "share": "s:" + r.Src, "host": "h"}[r.Kind]
+		form.Add("mount_src", pick)
+		form.Add("mount_sub", r.Sub)
+		form.Add("mount_host", r.Sub)
+		form.Add("mount_new", "")
+		form.Add("mount_path", r.Path)
+		mode := ""
+		if r.RO {
+			mode = "ro"
+		}
+		form.Add("mount_mode", mode)
+	}
+	joinMounts(form)
+	if got := form.Get("volumes"); got != stored {
+		t.Errorf("got %q want %q", got, stored)
+	}
+	form = url.Values{"mount_src": {"+", ""}, "mount_new": {"cache", ""}, "mount_path": {"/c", ""}}
+	joinMounts(form)
+	if got := form.Get("volumes"); got != "cache:/c" || !slices.Equal(newVolumes(form), []string{"cache"}) {
+		t.Errorf("new volume: %q %v", got, newVolumes(form))
 	}
 }

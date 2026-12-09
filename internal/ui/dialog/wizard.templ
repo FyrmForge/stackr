@@ -1,0 +1,68 @@
+package dialog
+
+import "strconv"
+
+// Wizard is a guided create dialog, open as it lands in a .create-slot: a
+// modal on <confirm-dialog> whose [data-step] sections the form inside it
+// shows one at a time (Back and Next are the element's).
+templ Wizard(title string) {
+	<confirm-dialog open>
+		<dialog class="modal-panel text-rw-text" aria-labelledby="wizard-title">
+			<div class="modal-head">
+				<h2 id="wizard-title" class="modal-title">{ title }</h2>
+				<button type="button" class="ml-auto text-rw-faint hover:text-rw-text transition-colors" data-cancel aria-label="Close">
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<line x1="18" y1="6" x2="6" y2="18"></line>
+						<line x1="6" y1="6" x2="18" y2="18"></line>
+					</svg>
+				</button>
+			</div>
+			{ children... }
+		</dialog>
+	</confirm-dialog>
+}
+
+// Step is one screen of a Wizard form (siblings, in order). foot is the last
+// screen's buttons; every other has Next.
+templ Step(n, total int, title string, shown bool, foot templ.Component) {
+	<section data-step hidden?={ !shown }>
+		<div class="modal-body">
+			<p class="text-xs text-rw-faint">Step { strconv.Itoa(n) } of { strconv.Itoa(total) }: { title }</p>
+			{ children... }
+		</div>
+		<div class="modal-foot">
+			if n > 1 {
+				<button type="button" class="btn btn-ghost btn-sm mr-auto" data-back>Back</button>
+			}
+			if foot != nil {
+				@foot
+			} else {
+				<button type="button" class="btn btn-primary btn-sm" data-next>Next</button>
+			}
+		</div>
+	</section>
+}
+
+// stepAt is the screen a form opens on: want when asked, else the one
+// holding its first refusal (steps maps a field to its screen), else the
+// last, where a general refusal shows.
+func stepAt(errs map[string]string, steps map[string]int, total, want int) int {
+	if want > 0 {
+		return min(want, total)
+	}
+	at := 0
+	for f := range errs {
+		n, ok := steps[f]
+		if !ok {
+			n = total
+		}
+		if at == 0 || n < at {
+			at = n
+		}
+	}
+	return max(at, 1)
+}
+
+templ submitFoot(label string) {
+	<button type="submit" class="btn btn-primary btn-sm">{ label }</button>
+}

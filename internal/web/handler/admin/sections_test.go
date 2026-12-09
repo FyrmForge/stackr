@@ -25,7 +25,7 @@ func TestAdminSections(t *testing.T) {
 		"nodes":        {`id="tab-nodes"`, "Add node"},
 		"placements":   {`id="tab-placements"`, `name="share" value="all"`},
 		"traffic":      {"External routes", `name="route_host"`},
-		"domains":      {`name="panel_domain"`, `name="root_domain"`, `name="acme_email"`, `name="trusted_proxies"`, `name="ipv6"`, `<textarea id="proxy_custom"`, "/-/admin/caddy/sync"},
+		"domains":      {`name="panel_domain"`, `name="root_domain"`, `name="acme_email"`, `name="trusted_proxies"`, `name="sites_through"`, `name="ipv6"`, `<textarea id="proxy_custom"`, "/-/admin/caddy/sync"},
 		"connectors":   {"/-/admin/connectors/new"},
 		"managed-dns":  {"No managed domains yet.", "Only records stackr wrote are listed."},
 		"backups":      {`name="panel_backup_schedule"`, `name="panel_backup_dest"`, "Encrypted to recovery key generation", `href="/-/admin/keys"`, "History"},
@@ -165,5 +165,15 @@ func TestAdminBadges(t *testing.T) {
 	}
 	if len(b) != 3 {
 		t.Errorf("badges = %+v", b)
+	}
+}
+
+// The Internet row is on the org-defaults page.
+func TestAdminInternetRow(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	row := `name="internet"`
+	if b := s.As(t, root, "GET", "/-/admin/org-defaults", nil).Body.String(); !strings.Contains(b, row) {
+		t.Error("no internet row")
 	}
 }

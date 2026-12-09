@@ -171,10 +171,17 @@ func (p Plan) Approvable(ticked []string, confirm bool) error {
 
 // Summary is "2 to add, 1 to change, 2 removals to review, needs confirm, 1
 // blocker". isAdd says which kinds add; removal rows count only as removals.
+// A rebind's rows (repo, branch, path, connector) are one change of its stack.
 func (p Plan) Summary(isAdd func(kind string) bool) string {
 	var add, change, remove int
+	rebound := map[string]bool{}
 	for _, c := range p.Changes {
 		switch {
+		case c.Kind == "rebind" && !c.Optional:
+			if !rebound[c.Tile] {
+				rebound[c.Tile] = true
+				change++
+			}
 		case c.Optional:
 			remove++
 		case isAdd(c.Kind):
@@ -388,6 +395,7 @@ type Defaults struct {
 	Protect         *bool    `yaml:"protect,omitempty" json:"protect,omitempty"`
 	ProtectUser     *string  `yaml:"protect_user,omitempty" json:"protect_user,omitempty"`
 	ProtectPassword *string  `yaml:"protect_password,omitempty" json:"protect_password,omitempty"`
+	Internet        *string  `yaml:"internet,omitempty" json:"internet,omitempty"`
 }
 
 // CheckSecretRef refuses a credential that is a literal: it must be one

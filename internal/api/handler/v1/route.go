@@ -1,7 +1,7 @@
 package v1
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -20,15 +20,15 @@ type (
 
 // Routes is every external route (admin).
 func (h *H) Routes() Endpoint {
-	return Get(func(c echo.Context) ([]RouteOut, error) { return list(h.Orch.ExternalRoutes(rc(c))) })
+	return Get(func(c *echo.Context) ([]RouteOut, error) { return list(h.Orch.ExternalRoutes(rc(c))) })
 }
 
 func (h *H) CreateRoute() Endpoint {
-	return JSON(201, func(c echo.Context, in RouteIn) (RouteOut, error) {
+	return JSON(201, func(c *echo.Context, in RouteIn) (RouteOut, error) {
 		return h.Orch.CreateExternalRoute(rc(c), service.ExternalRouteSpec(in))
 	})
 }
 
 func (h *H) DeleteRoute() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DeleteExternalRoute(rc(c), c.Param("route")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DeleteExternalRoute(rc(c), c.Param("route")) })
 }

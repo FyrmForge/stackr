@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
+	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -19,6 +22,7 @@ import (
 	orgui "github.com/FyrmForge/stackr/internal/ui/drawer/org"
 	placementui "github.com/FyrmForge/stackr/internal/ui/placement"
 	"github.com/FyrmForge/stackr/internal/web/connpanel"
+	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
 // panelURL is path on the panel's public address (comp.PanelURL with the
@@ -38,13 +42,13 @@ const mintedKey = "minted-key"
 const openKey = "open-row"
 
 // openRow is the accordion row open on load: ?open=, else the action's.
-func openRow(c echo.Context) string {
+func openRow(c *echo.Context) string {
 	o, _ := c.Get(openKey).(string)
 	return cmp.Or(c.FormValue("open"), o)
 }
 
 // orgTabs are the tabs the viewer's role can use; the rest are not drawn.
-func orgTabs(c echo.Context, s service.Scope) []string {
+func orgTabs(c *echo.Context, s service.Scope) []string {
 	return slices.DeleteFunc(slices.Clone(orgui.Tabs), func(t string) bool {
 		switch t {
 		case "domains":
@@ -60,7 +64,7 @@ func orgTabs(c echo.Context, s service.Scope) []string {
 
 // orgTab is one verb read per tab; a tab the role cannot use is hidden and
 // asking for it opens General.
-func (h *handler) orgTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
+func (h *handler) orgTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, og := c.Request().Context(), cd.s.Org
 	f.Tabs, f.Labels = orgTabs(c, cd.s), orgui.Labels
 	if !slices.Contains(f.Tabs, f.Tab) {
@@ -164,7 +168,7 @@ func (h *handler) orgTab(c echo.Context, cd card, f *comp.DrawerView) (templ.Com
 
 // tiersView is the ladder; an owner (tier.write) also gets the verbs' base.
 // ponytail: stack counts walk every stack's envs; a count verb replaces it.
-func (h *handler) tiersView(c echo.Context, cd card, base string) (orgui.TiersView, error) {
+func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersView, error) {
 	ctx, og := c.Request().Context(), cd.s.Org
 	v := orgui.TiersView{Managed: og.ConfigRepo != ""}
 	ts, err := h.orch.Tiers(ctx, og.ID)
@@ -222,7 +226,7 @@ func (h *handler) tiersView(c echo.Context, cd card, base string) (orgui.TiersVi
 
 // orgDests is the org's own destinations and the install's shared ones,
 // which it may use but never change.
-func (h *handler) orgDests(c echo.Context, cd card, base string) (comp.DestsView, error) {
+func (h *handler) orgDests(c *echo.Context, cd card, base string) (comp.DestsView, error) {
 	v := comp.DestsView{}
 	ds, err := h.orch.BackupDests(c.Request().Context(), cd.s.Org.ID)
 	if err != nil {
@@ -256,8 +260,11 @@ func (h *handler) orgDests(c echo.Context, cd card, base string) (comp.DestsView
 	return v, nil
 }
 
+// probeKey names the share just added: its row runs Test on load.
+const probeKey = "probe-share"
+
 // orgShares is the org's network shares; an owner adds and removes them.
-func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesView, error) {
+func (h *handler) orgShares(c *echo.Context, cd card, base string) (orgui.SharesView, error) {
 	ss, err := h.orch.Shares(c.Request().Context(), cd.s.Org.ID)
 	if err != nil {
 		return orgui.SharesView{}, err
@@ -277,6 +284,8 @@ func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesV
 			Password: s.PasswordRef,
 		}
 		if owner {
+			row.Test = base + "/shares/" + s.ID + "/test"
+			row.Probe = c.Get(probeKey) == s.Slug
 			row.Delete = comp.ConfirmView{
 				Button:  "Remove",
 				Title:   "Remove share \"" + s.Slug + "\"?",
@@ -293,7 +302,7 @@ func (h *handler) orgShares(c echo.Context, cd card, base string) (orgui.SharesV
 
 // orgDomains is the org's domain resources and the instance's, which it
 // names tiles under but never changes; an owner adds and deletes its own.
-func (h *handler) orgDomains(c echo.Context, cd card, base string) (templ.Component, error) {
+func (h *handler) orgDomains(c *echo.Context, cd card, base string) (templ.Component, error) {
 	rs, err := h.orch.DomainResources(c.Request().Context(), cd.s.Org.ID)
 	if err != nil {
 		return nil, err
@@ -336,7 +345,7 @@ func (h *handler) orgDomains(c echo.Context, cd card, base string) (templ.Compon
 
 // ponytail: emails come from the user list (one read); a verb that joins
 // members to users replaces it.
-func (h *handler) membersView(c echo.Context, cd card, base string) (orgui.MembersView, error) {
+func (h *handler) membersView(c *echo.Context, cd card, base string) (orgui.MembersView, error) {
 	ctx, id := c.Request().Context(), cd.s.Org.ID
 	v := orgui.MembersView{
 		Base:   base,
@@ -378,37 +387,65 @@ func (h *handler) membersView(c echo.Context, cd card, base string) (orgui.Membe
 
 // orgAction is a POST on the org drawer: one verb, then its tab again.
 // "tab/row" also opens that accordion row.
-func (h *handler) orgAction(tab string, do func(echo.Context, *service.Org) (string, error)) echo.HandlerFunc {
+func (h *handler) orgAction(tab string, do func(*echo.Context, *service.Org) (string, error)) echo.HandlerFunc {
 	tab, row, _ := strings.Cut(tab, "/")
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		c.Set(openKey, row)
 		cd, _ := h.cardOf(c, "org")
 		note, err := do(c, cd.s.Org)
-		if err == nil && c.Response().Committed {
+		if err == nil && hamrmw.ResponseCommitted(c) {
 			return nil
 		}
 		return h.after(c, cd, tab, note, err)
 	}
 }
 
+// shareTest answers the Test button of a share row with the line that
+// replaces the row's slot. A refusal is the line too, not the drawer's banner.
+func (h *handler) shareTest(c *echo.Context) error {
+	cd, _ := h.cardOf(c, "org")
+	ctx := c.Request().Context()
+	ref := c.Param("share")
+	slug := ref
+	if ss, err := h.orch.Shares(ctx, cd.s.Org.ID); err == nil {
+		for _, s := range ss {
+			if s.ID == ref {
+				slug = s.Slug
+			}
+		}
+	}
+	v := orgui.ShareTestView{Slug: slug}
+	r, err := h.orch.TestShare(ctx, middleware.Principal(c), cd.s.Org.ID, ref)
+	if err != nil {
+		msg, ok := render.Refused(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		v.Msg = msg
+	} else {
+		v.OK, v.Msg, v.Raw = r.OK, r.Message, r.Raw
+	}
+	return respond.HTML(c, http.StatusOK, orgui.ShareTestLine(v))
+}
+
 func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 	o := "/:org/-/drawer"
 	site.GET(o, h.drawerRoute("org"), a.Require("org.read"))
 	owner, manage := a.Require("org.write"), a.Require("member.manage")
-	site.POST(o+"/rename", h.orgAction("general/name", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/rename", h.orgAction("general/name", func(c *echo.Context, og *service.Org) (string, error) {
 		n, warn, err := h.orch.RenameOrg(c.Request().Context(), og.ID, c.FormValue("name"))
 		if err != nil {
 			return "", err
 		}
 		return renamed(c, n.Name, warn, "/"+og.Slug, "/"+n.Slug, "/", "drawer=org:"+n.ID+"&tab=general&open=name") // org cards are on home
 	}), owner)
-	site.POST(o+"/delete", h.orgAction("general/delete", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/delete", h.orgAction("general/delete", func(c *echo.Context, og *service.Org) (string, error) {
 		if err := h.orch.DeleteOrg(c.Request().Context(), og.ID); err != nil {
 			return "", err
 		}
 		return redirect(c, "/")
 	}), owner)
-	site.POST(o+"/invite", h.orgAction("people", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/invite", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		i, err := h.orch.Invite(
 			c.Request().Context(),
 			og.ID,
@@ -418,16 +455,16 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		)
 		return "Invite link: " + h.panelURL(c.Request().Context(), "/invite/"+i.ID), err
 	}), manage)
-	site.POST(o+"/invites/:invite/revoke", h.orgAction("people", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/invites/:invite/revoke", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Invite revoked.", h.orch.RevokeInvite(c.Request().Context(), og.ID, c.Param("invite"))
 	}), manage)
-	site.POST(o+"/members/:user/role", h.orgAction("people", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/members/:user/role", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Role changed.", h.orch.SetRole(c.Request().Context(), og.ID, c.Param("user"), c.FormValue("role"))
 	}), manage)
-	site.POST(o+"/members/:user/remove", h.orgAction("people", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/members/:user/remove", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Member removed.", h.orch.RemoveMember(c.Request().Context(), og.ID, c.Param("user"))
 	}), manage)
-	site.POST(o+"/keys", h.orgAction("people", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/keys", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		tok, _, err := h.orch.MintKey(
 			c.Request().Context(),
 			middleware.Principal(c),
@@ -439,11 +476,11 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		c.Set(mintedKey, tok) // the keys tab shows it once, with a Copy
 		return "", err
 	}), a.Require("org.read"))
-	site.POST(o+"/keys/:key/revoke", h.orgAction("people", func(c echo.Context, _ *service.Org) (string, error) {
+	site.POST(o+"/keys/:key/revoke", h.orgAction("people", func(c *echo.Context, _ *service.Org) (string, error) {
 		return "Key revoked.", h.orch.RevokeKey(c.Request().Context(), middleware.Principal(c), c.Param("key"))
 	}), a.Require("org.read"))
 	res := a.Require("domain.resource")
-	site.POST(o+"/domains", h.orgAction("domains", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/domains", h.orgAction("domains", func(c *echo.Context, og *service.Org) (string, error) {
 		r, err := h.orch.CreateDomainResource(
 			c.Request().Context(),
 			"org",
@@ -454,30 +491,29 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		)
 		return "Domain " + r.Host + " added. This organization's tiles can now claim auto hostnames under it.", err
 	}), res)
-	site.POST(o+"/domains/:resource/delete", h.orgAction("domains", func(c echo.Context, _ *service.Org) (string, error) {
+	site.POST(o+"/domains/:resource/delete", h.orgAction("domains", func(c *echo.Context, _ *service.Org) (string, error) {
 		return "Domain resource removed.", h.orch.DeleteDomainResource(c.Request().Context(), c.Param("resource"))
 	}), res)
-	site.POST(o+"/domains/:resource/rename", h.orgAction("domains", func(c echo.Context, _ *service.Org) (string, error) {
+	site.POST(o+"/domains/:resource/rename", h.orgAction("domains", func(c *echo.Context, _ *service.Org) (string, error) {
 		r, err := h.orch.RenameDomainResource(c.Request().Context(), c.Param("resource"), c.FormValue("host"))
 		return "Domain renamed to " + r.Host + ". Old names redirect until removed.", err
 	}), res)
 	shr := a.Require("share.write")
-	site.POST(o+"/shares", h.orgAction("storage/shares", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/shares", h.orgAction("storage/shares", func(c *echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
-		s, err := h.orch.CreateShare(c.Request().Context(), og.ID, service.ShareSpec{
-			Slug:        f("slug"),
-			Kind:        f("kind"),
-			Source:      f("source"),
-			Options:     f("options"),
-			User:        f("user"),
-			PasswordRef: f("password"),
-		})
+		spec := service.ShareSpec{Slug: f("slug"), Kind: f("kind"), Source: f("source"), Options: f("options")}
+		if spec.Kind == "smb" { // the form hides these for nfs; a leftover must not refuse the share
+			spec.User, spec.PasswordRef = f("user"), f("password")
+		}
+		s, err := h.orch.CreateShare(c.Request().Context(), og.ID, spec)
+		c.Set(probeKey, s.Slug) // the redrawn row tests it at once (item 44)
 		return "Share " + s.Slug + " added.", err
 	}), shr)
-	site.POST(o+"/shares/:share/delete", h.orgAction("storage/shares", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/shares/:share/delete", h.orgAction("storage/shares", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Share removed.", h.orch.DeleteShare(c.Request().Context(), og.ID, c.Param("share"))
 	}), shr)
-	site.POST(o+"/backups", h.orgAction("storage/backups", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/shares/:share/test", h.shareTest, shr)
+	site.POST(o+"/backups", h.orgAction("storage/backups", func(c *echo.Context, og *service.Org) (string, error) {
 		f := c.FormValue
 		_, err := h.orch.CreateBackupDest(c.Request().Context(), &og.ID, service.BackupDestSpec{
 			Name:      f("dest_name"),
@@ -489,26 +525,26 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		})
 		return "Destination added.", err
 	}), a.Require("destination.write"))
-	site.POST(o+"/backups/:dest/delete", h.orgAction("storage/backups", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/backups/:dest/delete", h.orgAction("storage/backups", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Destination deleted.", h.orch.DeleteBackupDest(c.Request().Context(), og.ID, c.Param("dest"))
 	}), a.Require("destination.write"))
 	tw := a.Require("tier.write")
-	site.POST(o+"/tiers", h.orgAction("general/tiers", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/tiers", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		t, err := h.orch.CreateTier(c.Request().Context(), og.ID, c.FormValue("slug"))
 		return "Tier " + t.Slug + " added.", err
 	}), tw)
-	site.POST(o+"/tiers/order", h.orgAction("general/tiers", func(c echo.Context, og *service.Org) (string, error) {
-		form, _ := c.FormParams()
+	site.POST(o+"/tiers/order", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
+		form, _ := c.FormValues()
 		return "Saved.", h.orch.ReorderTiers(c.Request().Context(), og.ID, form["slugs"])
 	}), tw)
-	site.POST(o+"/tiers/:tier/rename", h.orgAction("general/tiers", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/tiers/:tier/rename", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		_, err := h.orch.RenameTier(c.Request().Context(), og.ID, c.Param("tier"), c.FormValue("name"))
 		return "Tier renamed.", err
 	}), tw)
-	site.POST(o+"/tiers/:tier/delete", h.orgAction("general/tiers", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/tiers/:tier/delete", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Tier deleted.", h.orch.DeleteTier(c.Request().Context(), og.ID, c.Param("tier"))
 	}), tw)
-	site.POST(o+"/tiers/:tier/lock", h.orgAction("general/tiers", func(c echo.Context, og *service.Org) (string, error) {
+	site.POST(o+"/tiers/:tier/lock", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		_, err := h.orch.SetTierLock(c.Request().Context(), og.ID, c.Param("tier"), c.FormValue("locked") != "")
 		return "Saved.", err
 	}), tw)

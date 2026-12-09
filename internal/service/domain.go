@@ -12,6 +12,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -70,6 +71,9 @@ func (o *Orchestrator) AttachDomain(ctx context.Context, tileID string, s Domain
 func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s DomainSpec, replace bool) (Domain, error) {
 	s.RawCaddy = ""
 	s.ResourceID = nil
+	if err := o.checkLoosen(ctx, s.Extras, DomainExtras{}); err != nil {
+		return Domain{}, err
+	}
 	t, err := o.tiles.Get(ctx, tileID)
 	if err != nil {
 		return Domain{}, err
@@ -100,6 +104,13 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if s.Port == 0 {
 		s.Port = t.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
+	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -115,6 +126,14 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	}
 	d, err := o.domains.Attach(ctx, tileID, s, o.dns01(ctx, s.Host), ids)
 	if err != nil {
+		return d, err
+	}
+	if len(ids) > 0 {
+		// The replicas joined the ingress network after they started: a tile
+		// with no internet has that address dropped now, not at the minute tick.
+		o.rerouteVIPs(ctx)
+	}
+	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
 	err = o.syncWithDNS(ctx, zone, d.Host, replace)
@@ -225,6 +244,27 @@ func dnsErrFor(err error, zone, host string) error {
 	return errors.Join(out...)
 }
 
+// checkLoosen refuses "direct" on a site to anyone but a server admin while
+// the server sends sites through the proxy: it opens the site to visitors the
+// server rule keeps out. A row already direct may be saved again. The stack
+// file is the way to ask.
+func (o *Orchestrator) checkLoosen(ctx context.Context, now, was DomainExtras) error {
+	if now.Through != domain.ThroughDirect || was.Through == domain.ThroughDirect {
+		return nil
+	}
+	v, err := o.settings.Get(ctx, "sites_through")
+	if err != nil {
+		return err // an unreadable policy is not "direct"
+	}
+	if v != domain.ThroughProxy {
+		return nil
+	}
+	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {
+		return nil
+	}
+	return errs.Refusedf("The server sends sites through the proxy. Only a server admin can set a site to direct; ask in the stack file.")
+}
+
 // UpdateDomain replaces the domain's spec; the stored raw Caddy route stays
 // (only SetRawCaddy, an admin verb, writes it), and so do the resource that
 // named the host and its auto mark while the host stays. Only a new host
@@ -242,6 +282,10 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	}
 	t, err := o.tiles.Get(ctx, d.TileID)
 	if err != nil {
+		return d, err
+	}
+	was, _ := domain.ExtrasOf(d)
+	if err := o.checkLoosen(ctx, s.Extras, was); err != nil {
 		return d, err
 	}
 	sameHost := strings.EqualFold(strings.TrimSpace(s.Host), d.Host)
@@ -264,6 +308,40 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if s.Port == 0 {
 		s.Port = d.ContainerPort
 	}
+	s.TileIngress = normIngress(s.TileIngress)
+	if s.KeepTileIngress {
+		// a kept name that the new host's domain does not offer is dropped,
+		// not refused: the caller never sent it
+		s.TileIngress = d.TileIngress
+		if !sameHost {
+			err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress)
+			_, invalid := errs.IsInvalid(err)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case invalid || conflict:
+				s.TileIngress = ""
+			case err != nil:
+				return d, err
+			}
+		}
+	}
+	if !sameHost || s.TileIngress != d.TileIngress { // a kept name passed once; an edit of something else must not trip on it
+		if err := o.checkTileIngress(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if sameHost && zone == "" { // the same name, another ingress: its records change
+			org, err := o.tileOrg(ctx, t)
+			if err != nil {
+				return d, err
+			}
+			if z, ok, _ := o.managedZone(ctx, org, d.Host); ok {
+				zone = z.Name
+			}
+		}
+	}
 	s.RawCaddy = d.RawCaddy
 	s.Records = d.Records // only the records verbs change them
 	s.ResourceID = nil
@@ -279,6 +357,10 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		}
 	}
 	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+		return d, err
+	}
+	if err := errors.Join(o.retainGrant(ctx, t, true), // a moved host loses its line: the new one asks
+		o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
 		return d, err
 	}
 	return redact(d), o.noted(ctx, o.syncWithDNS(ctx, zone, d.Host, replace), securitylog.DomainUpdate, "domain", d.ID, "host="+d.Host)
@@ -318,6 +400,8 @@ func specOf(d Domain) (DomainSpec, error) {
 		Extras:     x,
 		RawCaddy:   d.RawCaddy,
 		Records:    d.Records,
+
+		TileIngress: d.TileIngress,
 	}
 	return s, err
 
@@ -364,7 +448,16 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
-			if _, err := o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+			if err != nil {
+				return err
+			}
+			// The admin chose this rename, not the user: the direct approval
+			// follows the host (same tile, same path; a user's edit asks again).
+			if _, err := o.hostgrant.Move(ctx, t.StackID, deploy.DirectLine(t.Slug, d.Host, d.Path), deploy.DirectLine(t.Slug, host, d.Path)); err != nil {
+				return err
+			}
+			if err := o.retainGrant(ctx, t, true); err != nil {
 				return err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
@@ -411,6 +504,11 @@ func (o *Orchestrator) DetachDomain(ctx context.Context, id string) error {
 	if err := o.domains.Detach(ctx, d); err != nil {
 		return err
 	}
+	if t, err := o.tiles.Get(ctx, d.TileID); err == nil {
+		if err := o.retainGrant(ctx, t, true); err != nil { // its direct line goes with it
+			return err
+		}
+	}
 	return o.noted(ctx, o.sync.Sync(ctx), securitylog.DomainDetach, "domain", id, "host="+d.Host)
 }
 
@@ -436,7 +534,7 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 	if err := o.checkPanelTaken(ctx, host); err != nil {
 		return err
 	}
-	if err := o.checkOtherOrgHost(ctx, t, st.OrgID, host); err != nil {
+	if err := o.checkOtherOrgHost(ctx, t.ID, st.OrgID, host); err != nil {
 		return err
 	}
 	return o.checkRouteHost(ctx, host)
@@ -454,13 +552,14 @@ func hostsOverlap(a, b string) bool {
 
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
-func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, t Tile, orgID, host string) error {
+func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
+	host = strings.ToLower(strings.TrimSpace(host))
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
 	}
 	for _, d := range ds {
-		if d.TileID == t.ID || !hostsOverlap(host, d.Host) {
+		if d.TileID == tileID || !hostsOverlap(host, d.Host) {
 			continue
 		}
 		ot, err := o.tiles.Get(ctx, d.TileID)
@@ -472,7 +571,7 @@ func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, t Tile, orgID, hos
 			return err
 		}
 		if ost.OrgID != orgID {
-			return errs.Conflictf("%s is already attached to a tile", host)
+			return errs.Conflictf("%s is in use by another organization.", host)
 		}
 	}
 	return nil
@@ -561,4 +660,14 @@ func (o *Orchestrator) Routes(ctx context.Context, envID string) ([]Route, error
 		}
 	}
 	return out, nil
+}
+
+// RefName is one reference a value may take (names only, a secret's value
+// never leaves).
+type RefName = deploy.RefName
+
+// RefNames are the references a value in env envID may take, for the
+// autocomplete and the unknown-ref check; see deploy.Flow.RefNames.
+func (o *Orchestrator) RefNames(ctx context.Context, envID, tileID string, forDomain bool) ([]RefName, error) {
+	return o.deploy.RefNames(ctx, envID, tileID, forDomain)
 }

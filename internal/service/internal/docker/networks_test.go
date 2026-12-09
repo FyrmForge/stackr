@@ -336,3 +336,44 @@ func TestEnsureReserved(t *testing.T) {
 		t.Errorf("give up: err=%v attempts=%v", err, f.attempts)
 	}
 }
+
+// A gateway in ctx reaches the create call's IPAM config; without one the
+// config carries no Gateway key at all, so tile and builder networks are
+// created exactly as before.
+func TestEnsureNetworkGateway(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/networks/create"):
+			var o network.CreateOptions
+			_ = json.NewDecoder(r.Body).Decode(&o)
+			b, _ := json.Marshal(map[string]any{"Config": o.IPAM.Config})
+			body = string(b)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"abc"}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.NewClientWithOpts(client.WithHost("tcp://"+srv.Listener.Addr().String()), client.WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := &Client{cli: c}
+	sub := netip.MustParsePrefix("10.208.3.0/24")
+	if err := cli.EnsureNetwork(context.Background(), "env-a", sub, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/26"}]}`; body != want {
+		t.Errorf("plain create sent %s, want %s", body, want)
+	}
+	ctx := WithFirstGateway(context.Background())
+	if err := cli.EnsureNetwork(ctx, "env-b", sub, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/26","Gateway":"10.208.3.1"}]}`; body != want {
+		t.Errorf("gateway create sent %s, want %s", body, want)
+	}
+}

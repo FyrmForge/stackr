@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web/handler/admin"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
@@ -30,6 +31,27 @@ func TestAdminSecurityTab(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
 			t.Fatalf("tab = %d, no %q in\n%s", rec.Code, want, body)
 		}
+	}
+	// a refused call of an outside connector has no user: its actor is the connector (here an install since removed), its mark refused
+	s.RefusedConnectorCall(t, "11111111-1111-1111-1111-111111111111", "bad token")
+	body = s.As(t, root, "GET", "/-/admin/security-log?action=connector.refused", nil).Body.String()
+	for _, want := range []string{"a removed connector", "connector refused", "bad token", `refused</span>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a refused connector call lacks %q\n%s", want, body)
+		}
+	}
+	if !strings.Contains(body, `<span class="text-xs text-rw-faint">bad token</span>`) {
+		t.Errorf("the reason is not in the collapsed row\n%s", body)
+	}
+	if strings.Contains(body, ">system<") || strings.Contains(body, ">ok<") {
+		t.Errorf("a refused connector call reads as system or ok\n%s", body)
+	}
+	// an install labelled like another actor reads as a connector
+	id := s.Install(t, servicetest.InstallSpec{Label: "system"})
+	s.RefusedConnectorCall(t, id, "needs warnings.write")
+	body = s.As(t, root, "GET", "/-/admin/security-log?action=connector.refused", nil).Body.String()
+	if !strings.Contains(body, "connector system") {
+		t.Errorf("a connector labelled system lacks its prefix\n%s", body)
 	}
 	body = s.As(t, root, "GET", "/-/admin/security-log?action=key.mint", nil).Body.String()
 	if strings.Contains(body, "203.0.113.9") || !strings.Contains(body, "Nothing matches") {

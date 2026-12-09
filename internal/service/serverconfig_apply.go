@@ -82,6 +82,16 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 			live.DomainHosts[*d.ResourceID]++
 		}
 	}
+	ing, err := o.resourceIngress(ctx, live.Domains)
+	if err != nil {
+		return live, err
+	}
+	for h, v := range ing {
+		if live.Ingress == nil {
+			live.Ingress = map[string]serverconfig.IngressLive{}
+		}
+		live.Ingress[h] = serverconfig.IngressLive(v)
+	}
 	if live.Taken, err = o.domainHosts(ctx); err != nil {
 		return live, err
 	}
@@ -500,7 +510,11 @@ func (w *serverWalk) settings() error {
 	if len(vals) == 0 {
 		return nil
 	}
-	return w.o.SetSettings(w.ctx, vals)
+	ctx := w.ctx
+	if w.approver != "" {
+		ctx = WithActor(ctx, w.approver, "") // a server admin's approval grants a widening, as a panel save does
+	}
+	return w.o.SetSettings(ctx, vals)
 }
 
 // defaults writes the server rung of the cascade from the file's block; a
@@ -521,6 +535,7 @@ func (w *serverWalk) defaults() error {
 		"protect":          "",
 		"protect_user":     "",
 		"protect_password": "",
+		"internet":         "",
 	}
 	if d.CPULimit != nil {
 		vals["cpu_limit"] = strconv.FormatFloat(*d.CPULimit, 'f', -1, 64)
@@ -536,6 +551,9 @@ func (w *serverWalk) defaults() error {
 	}
 	if d.ProtectPassword != nil {
 		vals["protect_password"] = *d.ProtectPassword
+	}
+	if d.Internet != nil {
+		vals["internet"] = *d.Internet
 	}
 	return w.o.SetSettingDefaults(w.ctx, vals)
 }
@@ -681,8 +699,10 @@ func (w *serverWalk) updateDomain(host string) error {
 	if err != nil || !ok {
 		return cmp.Or(err, fmt.Errorf("no instance domain %s", fd.Host))
 	}
-	_, err = w.o.UpdateDomainResource(w.ctx, r.ID, fd.IncludeEnvOnDefault, fd.ACMEEmail)
-	return err
+	if _, err = w.o.UpdateDomainResource(w.ctx, r.ID, fd.IncludeEnvOnDefault, fd.ACMEEmail); err != nil {
+		return err
+	}
+	return w.o.setResourceTileIngress(w.ctx, r.ID, fd.TileIngress)
 }
 
 func (w *serverWalk) routes() error {

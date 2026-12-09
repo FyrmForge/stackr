@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -23,7 +23,7 @@ func span(v string) (time.Duration, error) {
 
 // metricsIn reads ?range= (default 1h, max 24h, or the history retention when on) and ?step= (default
 // range/120), both durations like 15m, 24h or 7d.
-func metricsIn(c echo.Context) (service.MetricsIn, error) {
+func metricsIn(c *echo.Context) (service.MetricsIn, error) {
 	var in service.MetricsIn
 	for name, d := range map[string]*time.Duration{"range": &in.Range, "step": &in.Step} {
 		if v := c.QueryParam(name); v != "" {
@@ -40,7 +40,7 @@ func metricsIn(c echo.Context) (service.MetricsIn, error) {
 // NodeMetrics (server admin) is a node's host series: cpu_pct, mem_used,
 // mem_total, disk_used, disk_total.
 func (h *H) NodeMetrics() Endpoint {
-	return Get(func(c echo.Context) (service.Series, error) {
+	return Get(func(c *echo.Context) (service.Series, error) {
 		in, err := metricsIn(c)
 		if err != nil {
 			return nil, err
@@ -52,7 +52,7 @@ func (h *H) NodeMetrics() Endpoint {
 // LinkMetrics (server admin) is the tunnel between the node and ?peer=:
 // rtt_ms, loss, rx_bps, tx_bps, handshake_age_s.
 func (h *H) LinkMetrics() Endpoint {
-	return Get(func(c echo.Context) (service.Series, error) {
+	return Get(func(c *echo.Context) (service.Series, error) {
 		in, err := metricsIn(c)
 		if err != nil {
 			return nil, err
@@ -66,7 +66,7 @@ func (h *H) LinkMetrics() Endpoint {
 // plus its HTTP traffic over every ingress node (req_s, 4xx_s, 5xx_s,
 // latency_ms).
 func (h *H) TileMetrics() Endpoint {
-	return Get(func(c echo.Context) (service.TileMetricsOut, error) {
+	return Get(func(c *echo.Context) (service.TileMetricsOut, error) {
 		in, err := metricsIn(c)
 		if err != nil {
 			return service.TileMetricsOut{}, err
@@ -81,7 +81,7 @@ func (h *H) TileMetrics() Endpoint {
 // duration like 24h or 7d, up to the log retention (default 1h); ?before= is an RFC 3339 time, to page
 // past the oldest line of the last answer.
 func (h *H) LogSearch() Endpoint {
-	return Get(func(c echo.Context) ([]service.LogLine, error) {
+	return Get(func(c *echo.Context) ([]service.LogLine, error) {
 		q := c.QueryParam
 		in := service.LogsIn{Tile: q("tile"), Kind: q("kind"), Source: q("source"), Stream: q("stream"), Run: q("run"), Text: q("text")}
 		if v := q("since"); v != "" {
@@ -104,5 +104,5 @@ func (h *H) LogSearch() Endpoint {
 
 // PurgeLogs deletes every stored log line of the env. Owners and admins only.
 func (h *H) PurgeLogs() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.PurgeLogs(rc(c), scope(c)) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.PurgeLogs(rc(c), scope(c)) })
 }

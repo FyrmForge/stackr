@@ -84,14 +84,20 @@ func (o *Orchestrator) syncDNS() {
 	ctx, cancel := context.WithTimeout(context.Background(), domain.Timeout)
 	defer cancel()
 	ctx = o.withPanelFacts(ctx, true) // the outside is asked once, before the records lock
+	if o.dnsOptsDue.Swap(false) {
+		ctx = dnscap.WithOptionsCheck(ctx)
+	}
 	err := o.reconcileDNS(ctx, nil)
+	if dnscap.OptionsAtRisk(err) {
+		o.dnsOptsDue.Store(true) // a write may have half landed: the retry reads the records back
+	}
 	o.checkPanelName(ctx) // the panel's name, after every sync and the daily one
 	o.dnsSync.mu.Lock()
 	defer o.dnsSync.mu.Unlock()
 	if err != nil {
 		slog.Warn("dns: records", "err", err)
 		o.dnsSync.err, o.dnsSync.at = err, time.Now()
-		o.openProblem(context.Background(), dnsAlertKey, SevWarning, "DNS records are not in sync: "+err.Error())
+		o.openProblem(context.Background(), dnsAlertKey, SevWarning, "DNS records are not in sync: "+o.syncBanner(context.Background(), err))
 		return
 	}
 	o.dnsSync.err = nil

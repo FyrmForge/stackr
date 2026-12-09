@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -30,8 +30,10 @@ type TilePatch struct {
 	BuildArgs              *string          `json:"build_args,omitempty"`
 	Volumes                *json.RawMessage `json:"volumes,omitempty"`
 	Command                *string          `json:"command,omitempty"`
+	Entrypoint             *string          `json:"entrypoint,omitempty"`
 	ContainerPort          *int             `json:"container_port,omitempty"`
 	PublishedPorts         *json.RawMessage `json:"published_ports,omitempty"`
+	PublishedAllow         *string          `json:"published_allow,omitempty"` // who may reach the published ports, one entry per line
 	EndpointProtocol       *string          `json:"endpoint_protocol,omitempty"`
 	HealthHTTPPath         *string          `json:"health_http_path,omitempty"`
 	HealthHTTPStatus       *int             `json:"health_http_status,omitempty"`
@@ -50,6 +52,8 @@ type TilePatch struct {
 	Privileged             *bool            `json:"privileged,omitempty"`
 	Devices                *string          `json:"devices,omitempty"`
 	Lan                    *string          `json:"lan,omitempty"`
+	Internet               *string          `json:"internet,omitempty"`       // "" inherit | open | none
+	BuildInternet          *string          `json:"build_internet,omitempty"` // "" or open | none: the image build has no network
 	HostNetwork            *bool            `json:"host_network,omitempty"`
 	RestartPolicy          *string          `json:"restart_policy,omitempty"`
 	DependsOn              *json.RawMessage `json:"depends_on,omitempty"`
@@ -134,7 +138,11 @@ type (
 		ForceHTTPS *bool                `json:"force_https"`
 		RedirectTo string               `json:"redirect_to"`
 		Extras     service.DomainExtras `json:"proxy"`
-		Auto       bool                 `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
+		// TileIngress names the ingress visitors come through ("" = the
+		// domain's default, "direct" = straight to the node). Absent on an
+		// update keeps the saved one.
+		TileIngress *string `json:"tile_ingress,omitempty"`
+		Auto        bool    `json:"auto,omitempty"` // attach only: the generated name under the nearest domain resource; Host is ignored
 		// Domain and Sub name the host in a managed domain (Sub "" = the
 		// domain itself); Host is ignored when Domain is set.
 		Domain string `json:"domain,omitempty"`
@@ -186,6 +194,13 @@ type (
 	}
 )
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func (in DomainIn) spec() service.DomainSpec {
 	if in.Domain != "" {
 		in.Host = service.ManagedHost(in.Domain, in.Sub)
@@ -199,6 +214,8 @@ func (in DomainIn) spec() service.DomainSpec {
 		RedirectTo: in.RedirectTo,
 		Extras:     in.Extras,
 		Auto:       in.Auto,
+
+		TileIngress: deref(in.TileIngress),
 	}
 }
 
@@ -207,18 +224,18 @@ func tileView(t service.Tile, err error) (service.TileView, error) {
 	return service.NewTileView(t), err
 }
 
-func tileID(c echo.Context) string { return scope(c).Tile.ID }
+func tileID(c *echo.Context) string { return scope(c).Tile.ID }
 
 // ---- tiles ----
 
 func (h *H) Tiles() Endpoint {
-	return Get(func(c echo.Context) ([]service.TileView, error) {
+	return Get(func(c *echo.Context) ([]service.TileView, error) {
 		return service.TileViews(h.Orch.Tiles(rc(c), envID(c)))
 	})
 }
 
 func (h *H) CreateTile() Endpoint {
-	return JSON(201, func(c echo.Context, in TileIn) (service.TileView, error) {
+	return JSON(201, func(c *echo.Context, in TileIn) (service.TileView, error) {
 		t := service.Tile{
 			StackID:       stackID(c),
 			EnvironmentID: envID(c),
@@ -233,13 +250,13 @@ func (h *H) CreateTile() Endpoint {
 }
 
 func (h *H) OperatedInstances() Endpoint {
-	return Get(func(c echo.Context) ([]service.OperatedInstance, error) {
+	return Get(func(c *echo.Context) ([]service.OperatedInstance, error) {
 		return list(h.Orch.OperatedInstances(rc(c), envID(c)))
 	})
 }
 
 func (h *H) CreateOperatedTile() Endpoint {
-	return JSON(201, func(c echo.Context, in OperatedIn) (service.TileView, error) {
+	return JSON(201, func(c *echo.Context, in OperatedIn) (service.TileView, error) {
 		t := service.Tile{StackID: stackID(c), EnvironmentID: envID(c), Name: in.Name}
 		if err := in.apply(&t); err != nil {
 			return service.NewTileView(t), err
@@ -264,7 +281,7 @@ func (h *H) CreateOperatedFromDump() Endpoint {
 		Status: http.StatusAccepted,
 		Out:    reflect.TypeFor[OperatedSeeded](),
 		InRaw:  "application/octet-stream",
-		Handle: func(c echo.Context) error {
+		Handle: func(c *echo.Context) error {
 			t := service.Tile{StackID: stackID(c), EnvironmentID: envID(c), Name: c.QueryParam("name")}
 			major, err := strconv.Atoi(cmp.Or(c.QueryParam("major"), "0"))
 			if err != nil {
@@ -288,7 +305,7 @@ func (h *H) CreateOperatedFromDump() Endpoint {
 }
 
 func (h *H) GetTile() Endpoint {
-	return Get(func(c echo.Context) (service.TileView, error) { return service.NewTileView(*scope(c).Tile), nil })
+	return Get(func(c *echo.Context) (service.TileView, error) { return service.NewTileView(*scope(c).Tile), nil })
 }
 
 // TileUpdate is PATCH on a tile: the rename and every field of TilePatch;
@@ -299,7 +316,7 @@ type TileUpdate struct {
 }
 
 func (h *H) UpdateTile() Endpoint {
-	return JSON(200, func(c echo.Context, in TileUpdate) (TileUpdated, error) {
+	return JSON(200, func(c *echo.Context, in TileUpdate) (TileUpdated, error) {
 		t := *scope(c).Tile
 		if in.Name != nil {
 			var err error
@@ -316,12 +333,12 @@ func (h *H) UpdateTile() Endpoint {
 }
 
 func (h *H) DeleteTile() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) { return h.Orch.DeleteTile(rc(c), tileID(c)) })
+	return Job(func(c *echo.Context, _ None) (service.Job, error) { return h.Orch.DeleteTile(rc(c), tileID(c)) })
 }
 
 // tileJob is the shape of every one-verb container op on a tile.
 func tileJob(f func(ctx context.Context, id string) (service.Job, error)) Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) { return f(rc(c), tileID(c)) })
+	return Job(func(c *echo.Context, _ None) (service.Job, error) { return f(rc(c), tileID(c)) })
 }
 
 func (h *H) Deploy() Endpoint {
@@ -345,19 +362,19 @@ func (h *H) StartTile() Endpoint {
 }
 
 func (h *H) CheckTileImages() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.CheckImages(rc(c), stackID(c), tileID(c))
 	})
 }
 
 func (h *H) TileStatus() Endpoint {
-	return Get(func(c echo.Context) (service.TileStatus, error) { return h.Orch.TileStatus(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.TileStatus, error) { return h.Orch.TileStatus(rc(c), tileID(c)) })
 }
 
 // Logs is the tail of one replica; ?container= picks it ("" = the first),
 // ?run= reads a cron or function run's log instead, ?tail= the line count.
 func (h *H) Logs() Endpoint {
-	return Get(func(c echo.Context) (LogOut, error) {
+	return Get(func(c *echo.Context) (LogOut, error) {
 		tail := 200
 		if err := echo.QueryParamsBinder(c).Int("tail", &tail).BindError(); err != nil {
 			return LogOut{}, err
@@ -374,7 +391,7 @@ func (h *H) Logs() Endpoint {
 // ---- runs (cron and function tiles) ----
 
 func (h *H) RunTile() Endpoint {
-	return JSON(202, func(c echo.Context, _ None) (RunStarted, error) {
+	return JSON(202, func(c *echo.Context, _ None) (RunStarted, error) {
 		j, r, err := h.Orch.RunTile(rc(c), tileID(c))
 		if err == nil && j.ID == "" { // the tile's last run is still going: nothing was queued
 			return RunStarted{}, errs.Conflictf("the last run of this tile is still going")
@@ -384,14 +401,14 @@ func (h *H) RunTile() Endpoint {
 }
 
 func (h *H) PauseTile() Endpoint {
-	return JSON(200, func(c echo.Context, in PauseIn) (service.TileView, error) {
+	return JSON(200, func(c *echo.Context, in PauseIn) (service.TileView, error) {
 		return tileView(h.Orch.PauseTile(rc(c), tileID(c), in.Paused))
 	})
 }
 
 // Runs is the tile's kept runs, newest first; ?limit= caps them.
 func (h *H) Runs() Endpoint {
-	return Get(func(c echo.Context) ([]service.Run, error) {
+	return Get(func(c *echo.Context) ([]service.Run, error) {
 		limit := 20
 		if err := echo.QueryParamsBinder(c).Int("limit", &limit).BindError(); err != nil {
 			return nil, err
@@ -401,16 +418,16 @@ func (h *H) Runs() Endpoint {
 }
 
 func (h *H) Run() Endpoint {
-	return Get(func(c echo.Context) (service.Run, error) { return h.Orch.Run(rc(c), tileID(c), c.Param("run")) })
+	return Get(func(c *echo.Context) (service.Run, error) { return h.Orch.Run(rc(c), tileID(c), c.Param("run")) })
 }
 
 func (h *H) StopRun() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.StopRun(rc(c), tileID(c), c.Param("run")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.StopRun(rc(c), tileID(c), c.Param("run")) })
 }
 
 // TileJobs is the tile's newest jobs; ?limit= caps them.
 func (h *H) TileJobs() Endpoint {
-	return Get(func(c echo.Context) ([]service.Job, error) {
+	return Get(func(c *echo.Context) ([]service.Job, error) {
 		limit := 20
 		if err := echo.QueryParamsBinder(c).Int("limit", &limit).BindError(); err != nil {
 			return nil, err
@@ -422,40 +439,42 @@ func (h *H) TileJobs() Endpoint {
 // ---- domains ----
 
 func (h *H) Domains() Endpoint {
-	return Get(func(c echo.Context) ([]service.Domain, error) { return list(h.Orch.Domains(rc(c), tileID(c))) })
+	return Get(func(c *echo.Context) ([]service.Domain, error) { return list(h.Orch.Domains(rc(c), tileID(c))) })
 }
 
 // TileDNSDomains is the managed domains the tile's domains may sit in.
 func (h *H) TileDNSDomains() Endpoint {
-	return Get(func(c echo.Context) ([]string, error) { return list(h.Orch.TileDNSDomains(rc(c), tileID(c))) })
+	return Get(func(c *echo.Context) ([]string, error) { return list(h.Orch.TileDNSDomains(rc(c), tileID(c))) })
 }
 
 func (h *H) AttachDomain() Endpoint {
-	return JSON(201, func(c echo.Context, in DomainIn) (service.Domain, error) {
+	return JSON(201, func(c *echo.Context, in DomainIn) (service.Domain, error) {
 		return h.Orch.AttachDomainReplace(rc(c), tileID(c), in.spec(), in.Replace)
 	})
 }
 
 func (h *H) UpdateDomain() Endpoint {
-	return JSON(200, func(c echo.Context, in DomainIn) (service.Domain, error) {
-		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), in.spec(), in.Replace)
+	return JSON(200, func(c *echo.Context, in DomainIn) (service.Domain, error) {
+		spec := in.spec()
+		spec.KeepTileIngress = in.TileIngress == nil
+		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), spec, in.Replace)
 	})
 }
 
 func (h *H) SetRawCaddy() Endpoint {
-	return JSON(200, func(c echo.Context, in RawCaddyIn) (service.Domain, error) {
+	return JSON(200, func(c *echo.Context, in RawCaddyIn) (service.Domain, error) {
 		return h.Orch.SetRawCaddy(rc(c), c.Param("domain"), in.RawCaddy)
 	})
 }
 
 func (h *H) DetachDomain() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.DetachDomain(rc(c), c.Param("domain")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DetachDomain(rc(c), c.Param("domain")) })
 }
 
 // DomainRecords is the custom DNS records declared on a tile domain's
 // host, and where they are written.
 func (h *H) DomainRecords() Endpoint {
-	return Get(func(c echo.Context) (service.CustomRecords, error) {
+	return Get(func(c *echo.Context) (service.CustomRecords, error) {
 		return h.Orch.TileDomainRecords(rc(c), tileID(c), c.Param("domain"))
 	})
 }
@@ -464,13 +483,13 @@ func (h *H) DomainRecords() Endpoint {
 // answer's note says how it landed ("taken over", "added (1 other there
 // stays)").
 func (h *H) AddDomainRecord() Endpoint {
-	return JSON(201, func(c echo.Context, in service.CustomRecordIn) (service.CustomRecord, error) {
+	return JSON(201, func(c *echo.Context, in service.CustomRecordIn) (service.CustomRecord, error) {
 		return h.Orch.AddTileDomainRecord(rc(c), tileID(c), c.Param("domain"), in)
 	})
 }
 
 func (h *H) RemoveDomainRecord() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RemoveTileDomainRecord(rc(c), tileID(c), c.Param("domain"), c.Param("record"))
 	})
 }
@@ -478,7 +497,7 @@ func (h *H) RemoveDomainRecord() Endpoint {
 // ---- operated tiles and slices ----
 
 func (h *H) SetOperatedAllow() Endpoint {
-	return JSON(200, func(c echo.Context, in AllowIn) (service.OperatedInstance, error) {
+	return JSON(200, func(c *echo.Context, in AllowIn) (service.OperatedInstance, error) {
 		return h.Orch.SetOperatedAllow(rc(c), tileID(c), in.Allow)
 	})
 }
@@ -486,7 +505,7 @@ func (h *H) SetOperatedAllow() Endpoint {
 // SetPITR sets the instance's recovery window and queues the redeploy that
 // makes postgres archive (or stop).
 func (h *H) SetPITR() Endpoint {
-	return Job(func(c echo.Context, in PITRIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in PITRIn) (service.Job, error) {
 		_, j, err := h.Orch.SetPITR(rc(c), tileID(c), in.Days)
 		return j, err
 	})
@@ -506,7 +525,7 @@ type InstanceRestored struct {
 // RestoreInstance restores a postgres instance to a time into a new tile
 // next to it; the job (202) fills and starts it. The source is untouched.
 func (h *H) RestoreInstance() Endpoint {
-	return JSON(http.StatusAccepted, func(c echo.Context, in InstanceRestoreIn) (InstanceRestored, error) {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in InstanceRestoreIn) (InstanceRestored, error) {
 		t, j, err := h.Orch.RestoreInstance(rc(c), middleware.Principal(c), tileID(c), in.At)
 		return InstanceRestored{Tile: service.NewTileView(t), Job: j}, err
 	})
@@ -514,7 +533,7 @@ func (h *H) RestoreInstance() Endpoint {
 
 // PromoteRestore swaps a restored copy's data under its source instance.
 func (h *H) PromoteRestore() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.PromoteRestore(rc(c), middleware.Principal(c), tileID(c))
 	})
 }
@@ -522,13 +541,13 @@ func (h *H) PromoteRestore() Endpoint {
 // PGSettings lists a postgres instance's settings with where each value
 // comes from.
 func (h *H) PGSettings() Endpoint {
-	return Get(func(c echo.Context) (service.PGSettings, error) { return h.Orch.PGSettings(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.PGSettings, error) { return h.Orch.PGSettings(rc(c), tileID(c)) })
 }
 
 // SetPGSettings sets and unsets the instance's own settings and applies them:
 // a reload, or a restart (job) when a changed one needs it.
 func (h *H) SetPGSettings() Endpoint {
-	return JSON(200, func(c echo.Context, in PGSettingsIn) (PGSettingsOut, error) {
+	return JSON(200, func(c *echo.Context, in PGSettingsIn) (PGSettingsOut, error) {
 		v, j, err := h.Orch.SetPGSettings(rc(c), tileID(c), in.Set, in.Unset)
 		return PGSettingsOut{PGSettings: v, Job: j}, err
 	})
@@ -543,7 +562,7 @@ type PGHealth struct {
 
 // PGHealthOf reads the Database tab's model and the pooler.
 func (h *H) PGHealthOf() Endpoint {
-	return Get(func(c echo.Context) (PGHealth, error) {
+	return Get(func(c *echo.Context) (PGHealth, error) {
 		mon, err := h.Orch.PGMonitor(rc(c), tileID(c))
 		if err != nil {
 			return PGHealth{}, err
@@ -559,13 +578,13 @@ func (h *H) PGHealthOf() Endpoint {
 // PGVersion is the instance's postgres version, whether a newer minor of its
 // major is out and whether its major is past end of life.
 func (h *H) PGVersion() Endpoint {
-	return Get(func(c echo.Context) (service.PGVersion, error) { return h.Orch.PGVersion(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.PGVersion, error) { return h.Orch.PGVersion(rc(c), tileID(c)) })
 }
 
 // UpdatePGVersion moves the instance to the current minor of its own major
 // and restarts it there (job).
 func (h *H) UpdatePGVersion() Endpoint {
-	return JSON(200, func(c echo.Context, _ None) (TileUpdated, error) {
+	return JSON(200, func(c *echo.Context, _ None) (TileUpdated, error) {
 		t, j, err := h.Orch.UpdatePGVersion(rc(c), tileID(c))
 		return TileUpdated{service.NewTileView(t), j}, err
 	})
@@ -582,7 +601,7 @@ type PGMajorIn struct {
 // with check only asks whether it can (job). The data goes into a new volume
 // and the old one is kept for a week.
 func (h *H) ChangePGMajor() Endpoint {
-	return JSON(http.StatusAccepted, func(c echo.Context, in PGMajorIn) (service.Job, error) {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in PGMajorIn) (service.Job, error) {
 		if in.Check {
 			return h.Orch.CheckPGUpgrade(rc(c), middleware.Principal(c), tileID(c), in.To)
 		}
@@ -593,23 +612,23 @@ func (h *H) ChangePGMajor() Endpoint {
 // RollbackPGUpgrade returns an instance to its previous major and the data it
 // had then; what was written since is lost (job).
 func (h *H) RollbackPGUpgrade() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.RollbackPGUpgrade(rc(c), middleware.Principal(c), tileID(c))
 	})
 }
 
 func (h *H) PITRStatus() Endpoint {
-	return Get(func(c echo.Context) (service.PITRHealth, error) { return h.Orch.PITRStatus(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.PITRHealth, error) { return h.Orch.PITRStatus(rc(c), tileID(c)) })
 }
 
 func (h *H) SetOperatedEnvPairs() Endpoint {
-	return JSON(200, func(c echo.Context, in EnvPairsIn) (service.OperatedInstance, error) {
+	return JSON(200, func(c *echo.Context, in EnvPairsIn) (service.OperatedInstance, error) {
 		return h.Orch.SetOperatedEnvPairs(rc(c), tileID(c), in.EnvPairs)
 	})
 }
 
 func (h *H) CreateSliceTile() Endpoint {
-	return JSON(201, func(c echo.Context, in SliceTileIn) (service.TileView, error) {
+	return JSON(201, func(c *echo.Context, in SliceTileIn) (service.TileView, error) {
 		return tileView(h.Orch.CreateSliceTile(rc(c), envID(c), in.Name, in.ProvisionFrom, in.DefaultAccess, in.Extensions))
 	})
 }
@@ -623,7 +642,7 @@ type SliceBranched struct {
 // BranchSlice copies a postgres slice as of now into a new slice tile;
 // the job (202) provisions it and loads the data.
 func (h *H) BranchSlice() Endpoint {
-	return JSON(http.StatusAccepted, func(c echo.Context, in service.BranchIn) (SliceBranched, error) {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in service.BranchIn) (SliceBranched, error) {
 		t, j, err := h.Orch.BranchSlice(rc(c), middleware.Principal(c), tileID(c), in)
 		return SliceBranched{Tile: service.NewTileView(t), Job: j}, err
 	})
@@ -631,45 +650,45 @@ func (h *H) BranchSlice() Endpoint {
 
 // SliceCreds reveals the slice's own owner credentials (logged).
 func (h *H) SliceCreds() Endpoint {
-	return Get(func(c echo.Context) (service.SliceCreds, error) {
+	return Get(func(c *echo.Context) (service.SliceCreds, error) {
 		return h.Orch.SliceCreds(rc(c), middleware.Principal(c), tileID(c))
 	})
 }
 
 func (h *H) SetSliceAccess() Endpoint {
-	return JSON(200, func(c echo.Context, in SliceAccessIn) (service.TileView, error) {
+	return JSON(200, func(c *echo.Context, in SliceAccessIn) (service.TileView, error) {
 		return tileView(h.Orch.SetSliceAccess(rc(c), tileID(c), in.Slice, in.Access))
 	})
 }
 
 func (h *H) SetSliceOnRemove() Endpoint {
-	return JSON(200, func(c echo.Context, in OnRemoveIn) (service.TileView, error) {
+	return JSON(200, func(c *echo.Context, in OnRemoveIn) (service.TileView, error) {
 		return tileView(h.Orch.SetSliceOnRemove(rc(c), tileID(c), in.OnRemove))
 	})
 }
 
 func (h *H) SetSliceURL() Endpoint {
-	return JSON(200, func(c echo.Context, in SliceURLIn) (service.TileView, error) {
+	return JSON(200, func(c *echo.Context, in SliceURLIn) (service.TileView, error) {
 		return tileView(h.Orch.SetSliceURL(rc(c), tileID(c), in.URL))
 	})
 }
 
 // SetSliceBucket replaces a bucket slice's versioning, quota and CORS.
 func (h *H) SetSliceBucket() Endpoint {
-	return JSON(200, func(c echo.Context, in service.BucketSettings) (service.TileView, error) {
+	return JSON(200, func(c *echo.Context, in service.BucketSettings) (service.TileView, error) {
 		return tileView(h.Orch.SetSliceBucket(rc(c), tileID(c), in))
 	})
 }
 
 // SliceUsage is a bucket's current bytes and old-version bytes.
 func (h *H) SliceUsage() Endpoint {
-	return Get(func(c echo.Context) (service.BucketUsage, error) { return h.Orch.SliceUsage(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.BucketUsage, error) { return h.Orch.SliceUsage(rc(c), tileID(c)) })
 }
 
 // RestoreSlice queues a restore of a bucket to a past time: it copies the
 // version current then back on top and never deletes.
 func (h *H) RestoreSlice() Endpoint {
-	return Job(func(c echo.Context, in BucketRestoreIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in BucketRestoreIn) (service.Job, error) {
 		if in.Key != "" {
 			return h.Orch.RestoreSlice(rc(c), tileID(c), in.Key, true, in.At)
 		}
@@ -678,13 +697,13 @@ func (h *H) RestoreSlice() Endpoint {
 }
 
 func (h *H) Bindings() Endpoint {
-	return Get(func(c echo.Context) ([]service.SliceBinding, error) {
+	return Get(func(c *echo.Context) ([]service.SliceBinding, error) {
 		return list(h.Orch.Bindings(rc(c), tileID(c)))
 	})
 }
 
 func (h *H) SliceOf() Endpoint {
-	return Get(func(c echo.Context) (service.SliceView, error) { return h.Orch.SliceOf(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.SliceView, error) { return h.Orch.SliceOf(rc(c), tileID(c)) })
 }
 
 type (
@@ -719,7 +738,7 @@ func (SwitchoverIn) BodyOptional() {}
 // replayed the shutdown checkpoint, then promoted (job). What can be refused
 // is refused before the job is queued.
 func (h *H) Switchover() Endpoint {
-	return Job(func(c echo.Context, in SwitchoverIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in SwitchoverIn) (service.Job, error) {
 		return h.Orch.Switchover(rc(c), middleware.Principal(c), tileID(c), in.To)
 	})
 }
@@ -728,7 +747,7 @@ func (h *H) Switchover() Endpoint {
 // primary is unfenced and started again. Refused once the standby may be
 // promoted.
 func (h *H) AbortSwitchover() Endpoint {
-	return Done(func(c echo.Context, _ None) error { return h.Orch.AbortSwitchover(rc(c), tileID(c)) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.AbortSwitchover(rc(c), tileID(c)) })
 }
 
 // FenceStandbyIn fences (true) or unfences a standby.
@@ -739,7 +758,7 @@ type FenceStandbyIn struct {
 // FenceStandby fences or unfences a standby by hand: a fenced standby is
 // stopped, out of the read pool and not started until unfenced.
 func (h *H) FenceStandby() Endpoint {
-	return JSON(http.StatusOK, func(c echo.Context, in FenceStandbyIn) (service.StandbyView, error) {
+	return JSON(http.StatusOK, func(c *echo.Context, in FenceStandbyIn) (service.StandbyView, error) {
 		return h.Orch.FenceStandbyOf(rc(c), tileID(c), c.Param("standby"), in.Fenced)
 	})
 }
@@ -750,7 +769,7 @@ func (h *H) FenceStandby() Endpoint {
 // that the primary was under its worker's lease, or the caller types the
 // powered_off phrase (job).
 func (h *H) PromoteStandby() Endpoint {
-	return Job(func(c echo.Context, in PromoteStandbyIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in PromoteStandbyIn) (service.Job, error) {
 		return h.Orch.PromoteStandby(rc(c), middleware.Principal(c), tileID(c), in.To, in.NodeGone, in.PoweredOff, in.AllowAsyncTarget)
 	})
 }
@@ -758,47 +777,47 @@ func (h *H) PromoteStandby() Endpoint {
 // SyncOf is the instance's synchronous replication and whether its writes
 // are protected now.
 func (h *H) SyncOf() Endpoint {
-	return Get(func(c echo.Context) (service.SyncView, error) { return h.Orch.SyncOf(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) (service.SyncView, error) { return h.Orch.SyncOf(rc(c), tileID(c)) })
 }
 
 // SetSync changes whether the instance turns sync commits on, the
 // round trip limit and whether it is required.
 func (h *H) SetSync() Endpoint {
-	return JSON(http.StatusOK, func(c echo.Context, in service.SetSyncIn) (service.SyncView, error) {
+	return JSON(http.StatusOK, func(c *echo.Context, in service.SetSyncIn) (service.SyncView, error) {
 		return h.Orch.SetSync(rc(c), tileID(c), in)
 	})
 }
 
 // SetStandbySync sets how the primary treats one standby: auto, always or never.
 func (h *H) SetStandbySync() Endpoint {
-	return JSON(http.StatusOK, func(c echo.Context, in StandbySyncIn) (service.SyncView, error) {
+	return JSON(http.StatusOK, func(c *echo.Context, in StandbySyncIn) (service.SyncView, error) {
 		return h.Orch.SetStandbySync(rc(c), tileID(c), c.Param("standby"), in.Mode)
 	})
 }
 
 // Standbys lists an instance's members: the primary, then its standbys.
 func (h *H) Standbys() Endpoint {
-	return Get(func(c echo.Context) ([]service.StandbyView, error) { return h.Orch.Standbys(rc(c), tileID(c)) })
+	return Get(func(c *echo.Context) ([]service.StandbyView, error) { return h.Orch.Standbys(rc(c), tileID(c)) })
 }
 
 // AddStandby makes the instance a standby on a node; it is streaming once
 // the copy of the primary is done.
 func (h *H) AddStandby() Endpoint {
-	return JSON(http.StatusAccepted, func(c echo.Context, in StandbyIn) (service.StandbyView, error) {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in StandbyIn) (service.StandbyView, error) {
 		return h.Orch.AddStandbyView(rc(c), middleware.Principal(c), tileID(c), in.Node)
 	})
 }
 
 // RemoveStandby takes a standby away: its container, volume, slot and network.
 func (h *H) RemoveStandby() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RemoveStandbyOf(rc(c), tileID(c), c.Param("standby"))
 	})
 }
 
 // RebuildStandby makes a standby again on its node (one whose slot was lost).
 func (h *H) RebuildStandby() Endpoint {
-	return JSON(http.StatusAccepted, func(c echo.Context, _ None) (service.StandbyView, error) {
+	return JSON(http.StatusAccepted, func(c *echo.Context, _ None) (service.StandbyView, error) {
 		return h.Orch.RebuildStandbyOf(rc(c), tileID(c), c.Param("standby"))
 	})
 }
@@ -905,7 +924,7 @@ func sliceExtOut(v service.SliceExtView, j *service.Job) SliceExtOut {
 
 // PGExtensions reads an instance's image, startup modules and extensions.
 func (h *H) PGExtensions() Endpoint {
-	return Get(func(c echo.Context) (PGExtOut, error) {
+	return Get(func(c *echo.Context) (PGExtOut, error) {
 		v, err := h.Orch.PGExtensions(rc(c), tileID(c))
 		return pgExtOut(v, nil), err
 	})
@@ -914,7 +933,7 @@ func (h *H) PGExtensions() Endpoint {
 // SetPGExtensions changes an instance's image, startup modules or extensions;
 // a change that needs a restart queues a job.
 func (h *H) SetPGExtensions() Endpoint {
-	return JSON(200, func(c echo.Context, in PGExtIn) (PGExtOut, error) {
+	return JSON(200, func(c *echo.Context, in PGExtIn) (PGExtOut, error) {
 		v, j, err := h.Orch.SetPGExtensions(rc(c), middleware.Principal(c), tileID(c),
 			service.PGExtIn{Image: in.Image, Preload: in.Preload, Extensions: in.Extensions})
 		return pgExtOut(v, j), err
@@ -923,7 +942,7 @@ func (h *H) SetPGExtensions() Endpoint {
 
 // SliceExtensions reads a slice's extensions against what its instance allows.
 func (h *H) SliceExtensions() Endpoint {
-	return Get(func(c echo.Context) (SliceExtOut, error) {
+	return Get(func(c *echo.Context) (SliceExtOut, error) {
 		v, err := h.Orch.SliceExtensions(rc(c), tileID(c))
 		return sliceExtOut(v, nil), err
 	})
@@ -932,7 +951,7 @@ func (h *H) SliceExtensions() Endpoint {
 // SetSliceExtensions sets a slice's extensions; a provisioned slice queues
 // its own deploy.
 func (h *H) SetSliceExtensions() Endpoint {
-	return JSON(200, func(c echo.Context, in SliceExtIn) (SliceExtOut, error) {
+	return JSON(200, func(c *echo.Context, in SliceExtIn) (SliceExtOut, error) {
 		_, j, err := h.Orch.SetSliceExtensions(rc(c), tileID(c), in.Extensions)
 		if err != nil {
 			return SliceExtOut{}, err

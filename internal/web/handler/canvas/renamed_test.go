@@ -4,7 +4,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // A rename keeps the viewer where they were: on the card's own page, that
@@ -27,6 +27,14 @@ func TestRenamedStaysOnPage(t *testing.T) {
 		}
 		if rec.Header().Get("Set-Cookie") == "" {
 			t.Errorf("from %q: no flash", tc.current)
+		}
+	}
+}
+
+func TestStackOwns(t *testing.T) {
+	for id, want := range map[string]bool{"": false, "vars": true, "stack:1": true, "env:2": true, "connector:3": true, "tileid": false} {
+		if stackOwns(id) != want {
+			t.Errorf("stackOwns(%q) = %v", id, !want)
 		}
 	}
 }

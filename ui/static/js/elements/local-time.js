@@ -10,11 +10,12 @@ export function fmtTime(iso, layout, zone) {
     });
     for (const x of f.formatToParts(d))
         p[x.type] = x.value;
+    const mm = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, month: "2-digit" }).format(d);
     const tok = {
-        Jan: p.month, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
+        Jan: p.month, "01": mm, "2006": p.year, "02": p.day.padStart(2, "0"), "2": p.day,
         "15": p.hour, "04": p.minute, "05": p.second,
     };
-    return layout.replace(/Jan|2006|02|15|04|05|2/g, (t) => tok[t]);
+    return layout.replace(/Jan|2006|01|02|15|04|05|2/g, (t) => tok[t]);
 }
 export function zoneName(zone, at = new Date()) {
     const f = new Intl.DateTimeFormat("en-GB", { timeZone: zone || undefined, timeZoneName: "short" });

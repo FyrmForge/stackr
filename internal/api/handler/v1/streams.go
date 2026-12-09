@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -25,7 +25,7 @@ const eventStream = "text/event-stream"
 // "end" event with the finished job. Each carries a JobLogOut whose Log is
 // the new part only.
 func (h *H) JobEvents() Endpoint {
-	return Streamed(eventStream, func(c echo.Context) error {
+	return Streamed(eventStream, func(c *echo.Context) error {
 		id := c.Param("job")
 		return stream.Poll(c, func(ctx context.Context, offset int64) (any, int64, bool, error) {
 			j, l, err := h.Orch.PollJob(ctx, id, max(offset, 0))
@@ -37,7 +37,7 @@ func (h *H) JobEvents() Endpoint {
 // EnvEvents is the env canvas's live stream. Today one event: "traffic",
 // the env's lanes ([]Edge) after each 5 s sample.
 func (h *H) EnvEvents() Endpoint {
-	return Streamed(eventStream, func(c echo.Context) error {
+	return Streamed(eventStream, func(c *echo.Context) error {
 		env := envID(c)
 		last, edges := int64(-1), []service.Edge{}
 		return stream.PollAs(c, "traffic", func(ctx context.Context, _ int64) (any, int64, bool, error) {
@@ -58,7 +58,7 @@ func (h *H) EnvEvents() Endpoint {
 // ?run= a cron or function run's log until the run ends: a "line" event
 // per line.
 func (h *H) LogStream() Endpoint {
-	return Streamed(eventStream, func(c echo.Context) error {
+	return Streamed(eventStream, func(c *echo.Context) error {
 		tail := 100
 		if err := echo.QueryParamsBinder(c).Int("tail", &tail).BindError(); err != nil {
 			return err
@@ -90,7 +90,7 @@ const (
 // (?container=): the request body is its stdin, the response its output
 // (stdout and stderr interleaved) and the X-Exit-Code trailer its exit.
 func (h *H) Exec() Endpoint {
-	return Streamed("application/octet-stream", func(c echo.Context) error {
+	return Streamed("application/octet-stream", func(c *echo.Context) error {
 		limit := execLimit
 		if err := echo.QueryParamsBinder(c).Duration("timeout", &limit).BindError(); err != nil || limit <= 0 || limit > execMax {
 			return errs.Invalidf("timeout", "timeout must be a duration up to %s", execMax)
@@ -140,7 +140,7 @@ const ForwardPortHeader = "X-Stackr-Port"
 // per local connection, binary frames are the bytes. The dial comes first
 // so every failure is an HTTP status.
 func (h *H) Forward() Endpoint {
-	return h.forward(func(c echo.Context, port int) (net.Conn, int, error) {
+	return h.forward(func(c *echo.Context, port int) (net.Conn, int, error) {
 		return h.Orch.DialTile(rc(c), tileID(c), c.QueryParam("container"), port)
 	})
 }
@@ -148,13 +148,13 @@ func (h *H) Forward() Endpoint {
 // SliceForward is Forward to the postgres instance a slice tile lives on:
 // the slice has no container of its own. The port is the engine's.
 func (h *H) SliceForward() Endpoint {
-	return h.forward(func(c echo.Context, _ int) (net.Conn, int, error) {
+	return h.forward(func(c *echo.Context, _ int) (net.Conn, int, error) {
 		return h.Orch.DialSlice(rc(c), tileID(c))
 	})
 }
 
-func (h *H) forward(dial func(c echo.Context, port int) (net.Conn, int, error)) Endpoint {
-	return Streamed("websocket", func(c echo.Context) error {
+func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error)) Endpoint {
+	return Streamed("websocket", func(c *echo.Context) error {
 		if err := stream.Check(c); err != nil {
 			return err
 		}
@@ -229,7 +229,7 @@ func (h *H) forward(dial func(c echo.Context, port int) (net.Conn, int, error)) 
 // (no replica, a system container, exec create) answers an HTTP status
 // before the upgrade.
 func (h *H) Terminal() Endpoint {
-	return Streamed("websocket", func(c echo.Context) error {
+	return Streamed("websocket", func(c *echo.Context) error {
 		if err := stream.Check(c); err != nil {
 			return err
 		}

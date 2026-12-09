@@ -67,17 +67,21 @@ func TestAdminFind(t *testing.T) {
 		t.Error("a plain section marks a row")
 	}
 	hit := s.As(t, root, "GET", "/-/admin/update?find=update_check", nil).Body.String()
-	if !strings.Contains(hit, `class="is-found"`) || !strings.Contains(hit, `name="update_check"`) || strings.Count(hit, "autofocus") != 1 {
+	if !strings.Contains(hit, `class="is-found"`) || !strings.Contains(hit, `name="update_check"`) || strings.Count(hit, "autofocus") != 1 || strings.Contains(hit, `class="input" autofocus`) {
 		t.Errorf("hit row not marked in\n%s", hit)
+	}
+	// marked, not opened: the editor stays hidden and the at-rest "Check now" shows
+	if !strings.Contains(hit, `class="is-found" tabindex="-1" autofocus`) || !strings.Contains(hit, "data-editor hidden") || strings.Contains(hit, "<div data-editor>") || !strings.Contains(hit, "Check now") || strings.Contains(hit, "<div data-read hidden") {
+		t.Errorf("hit row opened in\n%s", hit)
 	}
 	for _, bogus := range []string{"nope", "workers"} { // unknown, and a key of another section
 		if b := s.As(t, root, "GET", "/-/admin/update?find="+bogus, nil).Body.String(); strings.Contains(b, "is-found") || strings.Contains(b, "autofocus") {
 			t.Errorf("find=%s marked a row", bogus)
 		}
 	}
-	// a secret's row is marked but never takes focus
-	if b := s.As(t, root, "GET", "/-/admin/org-defaults?find=protect_password", nil).Body.String(); !strings.Contains(b, `class="is-found"`) || strings.Contains(b, "autofocus") {
-		t.Errorf("secret row: marked and unfocused wanted in\n%s", b)
+	// a secret's row is marked and focused as a row, its input never autofocused
+	if b := s.As(t, root, "GET", "/-/admin/org-defaults?find=protect_password", nil).Body.String(); !strings.Contains(b, `class="is-found"`) || strings.Contains(b, `class="input font-mono" autofocus`) {
+		t.Errorf("secret row: marked wanted, input unfocused in\n%s", b)
 	}
 }
 

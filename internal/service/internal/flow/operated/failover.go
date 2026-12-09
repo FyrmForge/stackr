@@ -186,7 +186,7 @@ func (f *Flow) RewindSpec(ctx context.Context, it store.Tile, mem store.Operated
 			"STACKR_PRIMARY=" + i.Host, "STACKR_PORT=" + strconv.Itoa(i.Port), "STACKR_ADMIN=" + i.AdminUser,
 			"PGDATA=" + pgDataDir(i.Major),
 		},
-		Labels:     map[string]string{LabelMember: mem.ID},
+		Labels:     map[string]string{tile.LabelTile: it.ID, LabelMember: mem.ID},
 		Volumes:    []string{mem.Volume + ":" + pgMount(i.Major)},
 		Networks:   []docker.NetAttach{{Name: operated.Network(m.ID)}},
 		ExtraHosts: []string{hostLine},
@@ -222,6 +222,7 @@ func (f *Flow) ControlSpec(ctx context.Context, it store.Tile, name, volume stri
 		Name:    name,
 		Image:   img,
 		Cmd:     ControlDataArgv(i.Major),
+		Labels:  map[string]string{docker.LabelSystem: "pg-control"},
 		Volumes: []string{volume + ":" + pgMount(i.Major) + ":ro"},
 		Restart: "no",
 	}, nil

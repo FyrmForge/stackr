@@ -442,10 +442,12 @@ func (o *Orchestrator) raise(ctx context.Context, key string, on bool, a Alert) 
 // disk latches missing after diskMissingReads fresh reads in a row that show
 // it unmounted or stamped for another disk. A helper verify that says
 // disk_missing latches it at once (leaf/disk); this pass then only alerts.
+// polled is when the controller started the poll that brought the facts (zero
+// for the controller's own worker): reads a Check disk supersedes are ignored.
 // Stale, unknown or absent facts latch nothing and break the run. The disk
 // never goes ready here: only Check disk does that. A row lookup that fails
 // skips the whole pass.
-func (o *Orchestrator) diskWatch(ctx context.Context, n store.Node, f worker.Facts) {
+func (o *Orchestrator) diskWatch(ctx context.Context, n store.Node, f worker.Facts, polled time.Time) {
 	d, has, err := o.nodeDisk(ctx, n.ID)
 	if err != nil {
 		return
@@ -470,29 +472,95 @@ func (o *Orchestrator) diskWatch(ctx context.Context, n store.Node, f worker.Fac
 	}()
 	if has && d.State == disk.StateReady {
 		i := slices.IndexFunc(f.Disks, func(x hostdisk.Fact) bool { return x.Path == d.MountPath })
+		o.flushLatch(ctx, d) // a latch whose durable write failed is written again
 		if f.DisksRead && !f.DisksStale && i >= 0 {
 			x := f.Disks[i]
+			g := o.diskGuard(n.ID)
+			ioBad := (x.IOErr && !x.DeviceGone) || (x.Mounted && x.StampID == d.ID && x.ReadOnly)
+			gone := !x.Mounted || x.DeviceGone || x.StampID != d.ID
 			switch {
-			case !x.Mounted || x.StampID != d.ID:
-				freshBad = true // the same read seen twice neither counts nor breaks the run
-				if o.newRead(n.ID, x.ReadAt) && count(true) >= diskMissingReads {
-					if m, err := o.diskLeaf.MarkMissing(ctx, d); err == nil {
-						d, freshBad = m, false // latched: the run is over
+			case (ioBad || gone) && g.superseded(polled, x.ReadAt):
+				// read before the last Check disk finished: it says nothing about the disk now
+				o.ioRun(n.ID, false, x.ReadAt)
+			case x.IOErr && x.Network:
+				// an NFS/SMB error is a flaky link, not a failing disk: it latches nothing
+				o.ioRun(n.ID, false, x.ReadAt)
+			case ioBad:
+				// a read that failed on the device, or a mount gone read-only. ENOSPC
+				// and quota errors never get here: the worker leaves them stale.
+				if o.ioRun(n.ID, true, x.ReadAt) >= diskMissingReads {
+					g.mu.Lock() // not while a Check disk is verifying, and not on a read it superseded
+					if !g.superseded(polled, x.ReadAt) {
+						o.latchErroring(ctx, d) // held until Check disk, whatever the reads say after
+						o.resyncObserve(ctx, d.NodeID)
 					}
+					g.mu.Unlock()
 				}
-			case x.Total > 0:
-				o.raise(ctx, diskFullKey(n.ID), x.Free*100 <= x.Total*(100-diskFullPct), Alert{
-					Event: AlertDiskFull, Severity: SevWarning, Node: n.Name, Subject: n.Name,
-					Message: fmt.Sprintf("The disk on %s is %d%% full, %s free.", n.Name, 100-x.Free*100/x.Total, gb(x.Free))})
+			case gone:
+				freshBad = true // the same read seen twice neither counts nor breaks the run
+				o.ioRun(n.ID, false, x.ReadAt)
+				if o.newRead(n.ID, x.ReadAt) && count(true) >= diskMissingReads {
+					g.mu.Lock() // not while a Check disk is verifying, and not on a read it superseded
+					if !g.superseded(polled, x.ReadAt) {
+						if m, err := o.diskLeaf.MarkMissing(ctx, d); err == nil {
+							d, freshBad = m, false // latched: the run is over
+							o.resyncObserve(ctx, d.NodeID)
+						}
+					}
+					g.mu.Unlock()
+				}
+			default:
+				o.ioRun(n.ID, false, x.ReadAt)
+				if x.Total > 0 {
+					o.raise(ctx, diskFullKey(n.ID), x.Free*100 <= x.Total*(100-diskFullPct), Alert{
+						Event: AlertDiskFull, Severity: SevWarning, Node: n.Name, Subject: n.Name,
+						Message: fmt.Sprintf("The disk on %s is %d%% full, %s free.", n.Name, 100-x.Free*100/x.Total, gb(x.Free))})
+				}
 			}
+		} else {
+			o.ioRun(n.ID, false, time.Time{}) // a stale or unknown read ends the run
+		}
+		o.quarSettleQuiet(ctx, d) // a resumed quarantine ends once everything runs
+	}
+	erroring := false
+	if has && d.State == disk.StateReady {
+		var err error
+		if erroring, err = o.diskErroring(ctx, n.ID); err != nil {
+			return // not read: the alert stays as it is
 		}
 	}
 	if !has || d.State != disk.StateReady {
 		o.raise(ctx, diskFullKey(n.ID), false, Alert{})
 	}
-	o.raise(ctx, diskMissingKey(n.ID), has && d.State == disk.StateMissing, Alert{
-		Event: AlertDiskMissing, Severity: SevCritical, Node: n.Name, Subject: n.Name,
-		Message: "The disk on " + n.Name + " is missing. Tiles that use it do not start."})
+	missing := has && d.State == disk.StateMissing
+	msg := "The disk on " + n.Name + " is missing. Tiles that use it do not start."
+	if erroring {
+		msg = "The disk on " + n.Name + " is failing. Work that uses it is refused until it is checked."
+	}
+	o.raise(ctx, diskMissingKey(n.ID), missing || erroring, Alert{
+		Event: AlertDiskMissing, Severity: SevCritical, Node: n.Name, Subject: n.Name, Message: msg})
+	if missing && !diskAnswers(f, d) {
+		o.quarantineEnqueue(ctx, n, d)
+	}
+}
+
+// ioRun is the run of consecutive fresh erroring reads of a node's disk: a
+// bad read adds one (the same read seen twice does not), a good or a stale
+// one ends it. It returns the run.
+func (o *Orchestrator) ioRun(nodeID string, bad bool, at time.Time) int {
+	w := o.alertWatch()
+	w.diskMu.Lock()
+	defer w.diskMu.Unlock()
+	k := "io:" + nodeID
+	if !bad {
+		delete(w.diskBad, k)
+		return 0
+	}
+	if !w.freshRead(k, at) {
+		return w.diskBad[k]
+	}
+	w.diskBad[k]++
+	return w.diskBad[k]
 }
 
 // newRead is true when the read stamped at is newer than the last bad read
@@ -505,11 +573,38 @@ func (o *Orchestrator) newRead(nodeID string, at time.Time) bool {
 	w := o.alertWatch()
 	w.diskMu.Lock()
 	defer w.diskMu.Unlock()
-	if !at.After(w.diskAt[nodeID]) {
+	return w.freshRead(nodeID, at)
+}
+
+// freshRead (diskMu held) says whether a read stamped at counts, and moves the
+// watermark to it. It must differ from the watermark and be newer, or the
+// watermark must sit more than maxSkew ahead of the controller's clock (a
+// worker clock that ran ahead and was corrected would otherwise block every
+// real read behind one future stamp).
+func (w *alertState) freshRead(key string, at time.Time) bool {
+	if at.IsZero() || at.Equal(w.diskAt[key]) {
 		return false
 	}
-	w.diskAt[nodeID] = at
+	if !at.After(w.diskAt[key]) && time.Until(w.diskAt[key]) <= maxSkew {
+		return false
+	}
+	w.diskAt[key] = at
 	return true
+}
+
+// diskAnswers: a fresh read shows the disk mounted, stamped with its id and
+// without an I/O error or a pulled device. A latched missing row beside it is
+// old news (the release that latched it left apps alone): nothing is stopped.
+func diskAnswers(f worker.Facts, d store.NodeDisk) bool {
+	if !f.DisksRead || f.DisksStale {
+		return false
+	}
+	i := slices.IndexFunc(f.Disks, func(x hostdisk.Fact) bool { return x.Path == d.MountPath })
+	if i < 0 {
+		return false
+	}
+	x := f.Disks[i]
+	return x.Mounted && x.StampID == d.ID && !x.IOErr && !x.DeviceGone && !x.ReadOnly
 }
 
 // maxSkew is how far a worker's clock may be from the controller's before
@@ -570,12 +665,13 @@ func (o *Orchestrator) controllerDiskAlert(ctx context.Context) {
 	}
 	free, total := o.diskOf(ctx, n.ID)
 	o.diskAlert(ctx, n, free, total)
-	o.observeDiskAlert(ctx, n, free)
+	of, _ := o.observeDiskOf(ctx, n.ID)
+	o.observeDiskAlert(ctx, n, of)
 	if f := o.diskFacts(ctx, n); f != nil {
 		if err := o.reconcileDisks(ctx, n, *f); err != nil {
 			slog.Warn("disk: registry not pushed", "node", n.Name, "err", err)
 		}
-		o.diskWatch(ctx, n, *f)
+		o.diskWatch(ctx, n, *f, time.Time{})
 	}
 }
 
@@ -774,11 +870,13 @@ const (
 // live in settings rows; this is only the windows that have no row to be.
 type alertState struct {
 	lastBeat, lastPoll time.Time
+	restartMu          sync.Mutex
 	restarts           map[string][]restartSample // container id -> samples inside crashWindow
 	memLowSince        map[string]time.Time       // node id -> when MemAvailable first read low
 	diskMu             sync.Mutex
 	diskBad            map[string]int       // node id -> consecutive fresh reads of its ready disk as gone
 	diskAt             map[string]time.Time // node id -> ReadAt of the last bad read counted
+	diskGuards         sync.Map             // node id -> *diskGuard
 }
 
 type restartSample struct {
@@ -835,17 +933,91 @@ func memLow(free, total uint64) bool { return free > 0 && total > 0 && free*100 
 // memLowFor, and memory.ok when it recovers. Facts are the mesh's last
 // report; a node with none changes nothing.
 func (o *Orchestrator) memoryAlerts(ctx context.Context, now time.Time) {
-	if o.mesh == nil {
-		return
-	}
 	ns, err := o.nodeLeaf().List(ctx)
 	if err != nil {
 		return
 	}
 	for _, n := range ns {
-		if f, ok := o.mesh.factsOf(n.ID); ok {
-			o.memAlert(ctx, n, f.MemFree, f.MemBytes, now)
+		var f *worker.Facts
+		if n.Role == node.Controller { // a single node install has no mesh facts for it
+			f = o.controllerFacts(ctx, n)
+		} else if o.mesh != nil {
+			if mf, ok := o.mesh.factsOf(n.ID); ok {
+				f = &mf
+			}
 		}
+		if f == nil {
+			o.oomNodeAlert(ctx, n, nil, now) // still lets an old line expire
+			continue
+		}
+		o.memAlert(ctx, n, f.MemFree, f.MemBytes, now)
+		o.oomNodeAlert(ctx, n, f.OOMKills, now)
+	}
+}
+
+// oomLineFor is how long a kill's problem line stays after the last kill.
+const oomLineFor = 24 * time.Hour
+
+func killsText(n uint64, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.FormatUint(n, 10) + " " + many
+}
+
+// oomNodeAlert watches the node's kernel kill counter, which also counts kills
+// by a container's own limit and of containers that are not apps. The first
+// rise opens a critical problem and sends one alert; later rises only update
+// the line's count. The line clears oomLineFor after the last kill, even when
+// the count stops arriving (nil). The row alert.oomkill.<node id> is
+// "<count> <last kill unix> <kills while open>". A count under the stored one
+// means the counter restarted from zero, so all of it is new. The first sight
+// (or an unreadable row) stores the count: kills from before are not news.
+func (o *Orchestrator) oomNodeAlert(ctx context.Context, n store.Node, kills *uint64, now time.Time) {
+	key := "alert.oomkill." + n.ID
+	v, was, err := o.store.Settings.Get(ctx, key)
+	if err != nil {
+		return
+	}
+	var seen, open uint64
+	var last int64
+	if _, err := fmt.Sscan(v, &seen, &last, &open); err != nil {
+		was = false
+		o.clearProblem(ctx, key) // an unreadable row cannot say when the line ends
+	}
+	row := func(c uint64) string { return fmt.Sprintf("%d %d %d", c, last, open) }
+	expired := was && open > 0 && now.Sub(time.Unix(last, 0)) >= oomLineFor
+	if expired {
+		o.clearProblem(ctx, key)
+		open = 0
+	}
+	switch {
+	case kills == nil || (was && *kills == seen):
+		if expired {
+			_ = o.store.Settings.Set(ctx, key, row(seen))
+		}
+		return
+	case !was:
+		last, open = 0, 0
+		_ = o.store.Settings.Set(ctx, key, row(*kills))
+		return
+	case *kills == 0: // rebooted, nothing killed yet
+		_ = o.store.Settings.Set(ctx, key, row(0))
+		return
+	}
+	delta := *kills
+	if *kills > seen {
+		delta -= seen
+	}
+	open += delta
+	last = now.Unix()
+	if o.store.Settings.Set(ctx, key, row(*kills)) != nil {
+		return
+	}
+	o.openProblem(ctx, key, SevCritical, n.Name+": "+killsText(open, "process was", "processes were")+" killed for running out of memory.")
+	if open == delta { // the line just opened
+		o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: n.Name,
+			Message: n.Name + ": " + killsText(delta, "process", "processes") + " killed for running out of memory."})
 	}
 }
 
@@ -886,6 +1058,7 @@ func (o *Orchestrator) memAlert(ctx context.Context, n store.Node, free, total u
 // every node and hands them to crashAlert and oomAlert.
 // ponytail: one inspect per tile container a minute; a Docker events stream if that ever shows.
 func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
+	o.oomAppExpire(ctx, now)       // time based: needs no complete read
 	looping := map[string]string{} // tile id -> node name
 	seen := map[string]bool{}
 	partial := false // a node or a container that did not answer
@@ -905,7 +1078,7 @@ func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
 			if o.crashSample(c.ID, d.RestartCount, now) {
 				looping[tid] = n.Name
 			}
-			o.oomAlert(ctx, tid, n, d)
+			o.oomAlert(ctx, tid, n, d, now)
 		}
 		return err
 	})
@@ -917,12 +1090,15 @@ func (o *Orchestrator) containerAlerts(ctx context.Context, now time.Time) {
 	}
 	// a looping tile that was stopped or deleted is never seen again: clear it
 	o.sweep(ctx, "crash.", func(id string) bool { return seen[id] })
+	o.sweep(ctx, "oomapp.", func(id string) bool { return seen[id] })
 }
 
 // crashSample records a container's restart count and says whether it went
 // up by crashRestarts within crashWindow.
 func (o *Orchestrator) crashSample(id string, count int, now time.Time) bool {
 	w := o.alertWatch()
+	w.restartMu.Lock()
+	defer w.restartMu.Unlock()
 	ss := slices.Clone(w.restarts[id])
 	ss = append(ss, restartSample{now, count})
 	for len(ss) > 1 && now.Sub(ss[1].at) > crashWindow { // keep one sample at or before the window's start
@@ -970,7 +1146,10 @@ func (o *Orchestrator) crashAlert(ctx context.Context, tileID, node string) {
 
 // oomAlert fires memory.low once per OOM kill (the container's restart count
 // at the kill is the mark); a kill is an event, so it has no recovery.
-func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node, d docker.Detail) {
+// It also opens a problem line, kept in alert.oomapp.<tile id> (the last kill
+// unix) and cleared by oomAppExpire, not by the flag reading false: Docker may
+// reset it on a restart.
+func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node, d docker.Detail, now time.Time) {
 	key := "alert.oom." + d.ID
 	last, was, err := o.store.Settings.Get(ctx, key)
 	if err != nil {
@@ -989,6 +1168,24 @@ func (o *Orchestrator) oomAlert(ctx context.Context, tileID string, n store.Node
 	if t, err := o.store.Tiles.Get(ctx, tileID); err == nil {
 		app = t.Name
 	}
-	o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: app,
-		Message: app + " on " + n.Name + " was killed for running out of memory."})
+	msg := app + " on " + n.Name + " was killed for running out of memory."
+	if lk := "alert.oomapp." + tileID; o.store.Settings.Set(ctx, lk, strconv.FormatInt(now.Unix(), 10)) == nil {
+		o.openProblem(ctx, lk, SevCritical, msg)
+	}
+	o.alert(Alert{Event: AlertMemoryLow, Severity: SevCritical, Node: n.Name, Subject: app, Message: msg})
+}
+
+// oomAppExpire clears every tile's kill line oomLineFor after its last kill.
+func (o *Orchestrator) oomAppExpire(ctx context.Context, now time.Time) {
+	rows, err := o.store.Settings.ListPrefix(ctx, "alert.oomapp.")
+	if err != nil {
+		return
+	}
+	for key, v := range rows {
+		if at, err := strconv.ParseInt(v, 10, 64); err == nil && now.Sub(time.Unix(at, 0)) < oomLineFor {
+			continue
+		}
+		o.clearProblem(ctx, key)
+		_ = o.store.Settings.Delete(ctx, key)
+	}
 }

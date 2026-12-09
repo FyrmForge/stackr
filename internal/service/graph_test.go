@@ -130,7 +130,11 @@ func seedWorld(t *testing.T) world {
 		t.DependsOn = "worker"
 	})
 	worker := tileRow(w.shop, w.dev, "worker", "image", nil)
-	web := tileRow(w.shop, w.dev, "web", "image", func(t *store.Tile) { t.DependsOn = "api:healthy" })
+	web := tileRow(w.shop, w.dev, "web", "image", func(t *store.Tile) {
+		t.DependsOn = "api:healthy"
+		t.PublishedPorts = "8443:8080"
+		t.Volumes = "share:media/movies:/m"
+	})
 	pg := tileRow(w.shop, w.dev, "pg", "operated", nil)
 	for _, tl := range []store.Tile{api, worker, web, pg} {
 		must(e.Store.Tiles.Create(ctx, tl))
@@ -343,11 +347,12 @@ func TestCanvasEnv(t *testing.T) {
 		w.vols["uploads"], "uploads", w.vols["old"], "old")
 	named := strings.Fields(name.Replace(ids(v)))
 	sort.Strings(named)
-	if got, want := strings.Join(named, " "), "api main old pg proxy vars web worker"; got != want {
+	if got, want := strings.Join(named, " "), "api main old pg proxy server vars web worker"; got != want {
 		t.Fatalf("env cards = %s\nwant       %s (a slice tile is its own card)", got, want)
 	}
 	want := []string{
 		"ingress proxy api",
+		"port server web",
 		"ref api main",
 		"ref api worker",
 		"shared main pg",
@@ -390,6 +395,29 @@ func TestCanvasEnv(t *testing.T) {
 	old := ns[w.vols["old"]]
 	if wk.Y >= old.Y {
 		t.Errorf("worker (y %d) parked with the loners (old at y %d), though api uses it", wk.Y, old.Y)
+	}
+	// no schedule yet: the detached card and the mounted sub-tile both say so
+	if !old.NoBackup || old.Orphan {
+		t.Errorf("old: NoBackup %v Orphan %v, want a live volume with no backup", old.NoBackup, old.Orphan)
+	}
+	var rows []string // a share row names its folder
+	for _, sub := range ns[w.web].Subs {
+		rows = append(rows, sub.Kind+" "+sub.Name+" "+sub.Detail)
+	}
+	if got := strings.Join(rows, "|"); got != "share media/movies /m" {
+		t.Errorf("web sub rows = %q, want the share only: ports are text on the card", got)
+	}
+	// a published port is text on the tile and an edge from the server card
+	if p := ns[w.web].Ports; len(p) != 1 || p[0].Name != "8443/tcp" || p[0].To != 8080 {
+		t.Errorf("web ports = %+v", p)
+	}
+	if sv := ns["server"]; !sv.System || sv.Name == "" || sv.Detail == "" {
+		t.Errorf("server = %+v, want a system card named for the node", sv)
+	}
+	for _, sub := range ns[w.api].Subs {
+		if sub.Kind == "volume" && !sub.NoBackup {
+			t.Errorf("api's volume %s lacks NoBackup", sub.Name)
+		}
 	}
 
 	// The query params: no system column, no startup edges.

@@ -9,6 +9,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 )
 
@@ -77,7 +78,19 @@ func (o *Orchestrator) cancelWaitingTile(ctx context.Context, id string) {
 // surviving tile of the same slug still asks for (the row is per stack, and
 // PR envs never hold grants, so their tiles do not count).
 func (o *Orchestrator) dropTileGrant(ctx context.Context, t Tile) error {
+	return o.retainGrant(ctx, t, false)
+}
+
+// retainGrant cuts the grant lines of t's slug down to what the live tiles of
+// that slug still ask for, host access and the widened lines alike. self says
+// whether t itself still counts (a domain removed or renamed on a tile that
+// stays) or is gone (dropTileGrant).
+func (o *Orchestrator) retainGrant(ctx context.Context, t Tile, self bool) error {
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return err
+	}
+	st, err := o.stacks.Get(ctx, e.StackID)
 	if err != nil {
 		return err
 	}
@@ -85,7 +98,7 @@ func (o *Orchestrator) dropTileGrant(ctx context.Context, t Tile) error {
 	if err != nil {
 		return err
 	}
-	var left []Tile
+	keep := hostgrant.Set{}
 	for _, en := range envs {
 		if en.Type == environment.Ephemeral {
 			continue
@@ -95,19 +108,37 @@ func (o *Orchestrator) dropTileGrant(ctx context.Context, t Tile) error {
 			return err
 		}
 		for _, x := range ts {
-			if x.ID != t.ID && x.Slug == t.Slug {
-				left = append(left, x)
+			if x.Slug != t.Slug || (x.ID == t.ID && !self) {
+				continue
 			}
+			w, err := o.deploy.Widen(ctx, st, en, x)
+			if err != nil {
+				return err
+			}
+			keep.Lines = append(keep.Lines, slices.Concat(deploy.HostSet(x).Lines, w.Lines)...)
 		}
 	}
-	changed, err := o.hostgrant.Retain(ctx, e.StackID, t.Slug, deploy.HostSet(left...).Lines)
+	changed, err := o.hostgrant.Retain(ctx, e.StackID, t.Slug, keep.Lines)
 	if err != nil {
 		return err
 	}
 	if changed {
-		o.rerouteVIPsAsync(ctx) // cut LAN access now, not at the next deploy
+		return o.grantTook(ctx) // cut access now, not at the next deploy
 	}
 	return nil
+}
+
+// retainStayed cuts the grant of every tile a promote kept down to what it
+// still asks for: a domain the file removed or renamed takes its direct line
+// with it, in the same apply.
+func (o *Orchestrator) retainStayed(ctx context.Context, pre []Tile, removed []string) error {
+	var err error
+	for _, t := range pre {
+		if !slices.Contains(removed, t.ID) {
+			err = errors.Join(err, o.retainGrant(ctx, t, true))
+		}
+	}
+	return err
 }
 
 // dropRemoved runs the grant and waiting-job cleanup for the tiles a promote

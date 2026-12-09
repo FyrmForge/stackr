@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -135,7 +135,7 @@ func movePlanOut(p service.PlacementMovePlan) MovePlanOut {
 }
 
 // looked is the plans with their DNS lists looked up.
-func (h *H) looked(c echo.Context, ps ...service.PlacementMovePlan) []service.PlacementMovePlan {
+func (h *H) looked(c *echo.Context, ps ...service.PlacementMovePlan) []service.PlacementMovePlan {
 	for i := range ps {
 		ps[i].DNS = h.Orch.CheckDNS(rc(c), ps[i].DNS)
 	}
@@ -168,7 +168,7 @@ func moveStatusOut(s *service.PlacementMoveStatus) *MoveStatusOut {
 // OrgPlacements lists the placements open to the org: name, tags, public IP,
 // online, usable. No node is named.
 func (h *H) OrgPlacements() Endpoint {
-	return Get(func(c echo.Context) ([]OfferOut, error) {
+	return Get(func(c *echo.Context) ([]OfferOut, error) {
 		os, err := h.Orch.OrgPlacements(rc(c), scope(c).Org.ID)
 		out := make([]OfferOut, 0, len(os))
 		for _, o := range os {
@@ -180,7 +180,7 @@ func (h *H) OrgPlacements() Endpoint {
 
 // Placements (server admin) lists every placement with its node.
 func (h *H) Placements() Endpoint {
-	return Get(func(c echo.Context) ([]PlacementOut, error) {
+	return Get(func(c *echo.Context) ([]PlacementOut, error) {
 		ps, err := h.Orch.Placements(rc(c))
 		out := make([]PlacementOut, 0, len(ps))
 		for _, p := range ps {
@@ -201,7 +201,7 @@ type PlacementIn struct {
 
 // CreatePlacement (server admin) makes a placement.
 func (h *H) CreatePlacement() Endpoint {
-	return JSON(http.StatusCreated, func(c echo.Context, in PlacementIn) (PlacementOut, error) {
+	return JSON(http.StatusCreated, func(c *echo.Context, in PlacementIn) (PlacementOut, error) {
 		p, err := h.Orch.CreatePlacement(rc(c), middleware.Principal(c), service.PlacementSpec{
 			Name: in.Name, Node: in.Node, OpenToAll: len(in.Orgs) == 0 && !in.Closed, Orgs: in.Orgs,
 		})
@@ -219,14 +219,14 @@ type OpenIn struct {
 // SetPlacementOpen (server admin) opens a placement to all orgs or to a list;
 // envs already there stay.
 func (h *H) SetPlacementOpen() Endpoint {
-	return Done(func(c echo.Context, in OpenIn) error {
+	return Done(func(c *echo.Context, in OpenIn) error {
 		return h.Orch.SetPlacementOpen(rc(c), middleware.Principal(c), c.Param("placement"), in.All, in.Orgs)
 	})
 }
 
 // DeletePlacement (server admin) deletes a placement no pin or env uses.
 func (h *H) DeletePlacement() Endpoint {
-	return Done(func(c echo.Context, _ None) error {
+	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.DeletePlacement(rc(c), middleware.Principal(c), c.Param("placement"))
 	})
 }
@@ -234,7 +234,7 @@ func (h *H) DeletePlacement() Endpoint {
 // PlacementMovePlan (server admin) is the checks and the envs of repointing
 // the placement to ?to=<node>.
 func (h *H) PlacementMovePlan() Endpoint {
-	return Get(func(c echo.Context) (MovePlanOut, error) {
+	return Get(func(c *echo.Context) (MovePlanOut, error) {
 		p, err := h.Orch.PlanPlacementMove(rc(c), c.Param("placement"), c.QueryParam("to"))
 		return movePlanOut(p), err
 	}).Q("to")
@@ -251,21 +251,21 @@ type PlacementMoveIn struct {
 // MovePlacement (server admin) repoints the placement and starts the env
 // moves; the job is not awaited.
 func (h *H) MovePlacement() Endpoint {
-	return Job(func(c echo.Context, in PlacementMoveIn) (service.Job, error) {
+	return Job(func(c *echo.Context, in PlacementMoveIn) (service.Job, error) {
 		return h.Orch.MovePlacement(rc(c), middleware.Principal(c), c.Param("placement"), in.To, in.Confirm, in.StartEmpty)
 	})
 }
 
 // RetryPlacementMove (server admin) moves the envs a failed repoint left.
 func (h *H) RetryPlacementMove() Endpoint {
-	return Job(func(c echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.RetryPlacementMove(rc(c), middleware.Principal(c), c.Param("placement"))
 	})
 }
 
 // PlacementMove (server admin) is the placement's latest move; 404 = none.
 func (h *H) PlacementMove() Endpoint {
-	return Get(func(c echo.Context) (MoveStatusOut, error) {
+	return Get(func(c *echo.Context) (MoveStatusOut, error) {
 		s, err := h.Orch.PlacementMove(rc(c), c.Param("placement"))
 		if err != nil {
 			return MoveStatusOut{}, err
@@ -297,7 +297,7 @@ type EnvPinOut struct {
 // EnvPinPlan is the move that pinning the env to ?to=<placement> would cause:
 // the checks and the env's line. No envs in it means the pin moves nothing.
 func (h *H) EnvPinPlan() Endpoint {
-	return Get(func(c echo.Context) (MovePlanOut, error) {
+	return Get(func(c *echo.Context) (MovePlanOut, error) {
 		p, err := h.Orch.PlanEnvPin(rc(c), envID(c), c.QueryParam("to"))
 		return movePlanOut(h.looked(c, p)[0]), err
 	}).Q("to")
@@ -306,8 +306,8 @@ func (h *H) EnvPinPlan() Endpoint {
 // SetEnvPin pins an env. A pin that moves the env answers 409 with the move
 // plan, until the body's confirm is the env's slug; then the move starts.
 func (h *H) SetEnvPin() Endpoint {
-	e := JSON(http.StatusOK, func(echo.Context, EnvPinIn) (EnvPinOut, error) { return EnvPinOut{}, nil })
-	e.Handle = func(c echo.Context) error {
+	e := JSON(http.StatusOK, func(*echo.Context, EnvPinIn) (EnvPinOut, error) { return EnvPinOut{}, nil })
+	e.Handle = func(c *echo.Context) error {
 		var in EnvPinIn
 		if err := decode(c, &in); err != nil {
 			return err

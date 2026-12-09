@@ -22,6 +22,7 @@ import (
 
 	appdb "github.com/FyrmForge/stackr/internal/db"
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/paneldb"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/all"
@@ -48,6 +49,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -92,7 +94,7 @@ const ProxyContainer = "stackr-proxy"
 // Config is everything service.New needs to build the service tree.
 type Config struct {
 	DataDir    string // job logs, clones, backups and other state live under it
-	DBPath     string // "" = <DataDir>/stackr.db
+	DBPath     string // "" = <DataDir>/db/stackr.db
 	SecretsKey string // 64 hex chars; required, never generated here
 	// KeyFromEnv is true when SecretsKey came from STACKR_MASTER_KEY: the
 	// panel cannot rotate a key it does not own.
@@ -113,10 +115,14 @@ type Config struct {
 	TrustedProxies string // CIDRs Caddy trusts X-Forwarded-For from
 
 	// From <DataDir>/dev.env, all "" in production: a private ACME CA's
-	// directory URL, its root PEM as a path inside the proxy container, and
-	// a Namecheap API URL replacing the real one, and a fake GitHub's URL
-	// with the PEM file (a path in the panel container) that signs it.
-	ACMECA, ACMECARoot, NamecheapAPI, GitHubURL, GitHubCA string
+	// directory URL and its root PEM as a path inside the proxy container.
+	ACMECA, ACMECARoot string
+	// KindOptions are per connector kind dev endpoints, by kind name then
+	// option name.
+	KindOptions map[string]map[string]string
+	// DevConnector is developer mode, from dev.env only: a connector the
+	// developer runs by hand, registered as a server level kind.
+	DevConnector DevConnector
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
 
@@ -265,10 +271,9 @@ type Orchestrator struct {
 	pgFns *pgRecipeFns
 	// recMu guards the recovery key's public half and generation, which a
 	// rotation changes while backups read them (backup.go).
-	recMu      sync.Mutex
-	defSchedMu sync.Mutex // serialises default-schedule creation (see defaultSchedule)
-	recPub     string
-	recGen     int
+	recMu  sync.Mutex
+	recPub string
+	recGen int
 	// recoverSeen are the nonces of recent recovery calls (RecoverNode).
 	recoverSeen recoverNonces
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).
@@ -277,8 +282,9 @@ type Orchestrator struct {
 	store          *store.Store
 	sessions       *auth.SessionManager
 	docker         Docker
-	vip            tile.VIP  // the boot rebuild reads it (vipboot.go)
-	dnsKick        *coalesce // the records sync after a proxy push (dnssync.go)
+	vip            tile.VIP    // the boot rebuild reads it (vipboot.go)
+	dnsKick        *coalesce   // the records sync after a proxy push (dnssync.go)
+	dnsOptsDue     atomic.Bool // the next records sync also reads record options back (the daily chores set it)
 	dnsSync        dnsState
 
 	users       *user.Leaf
@@ -296,6 +302,8 @@ type Orchestrator struct {
 	dh          *diskHost     // the helper runner, the default disk.Host
 	diskSize    diskSizes     // the usage cache (diskfacts.go)
 	ctlFacts    ctlFactsCache // the controller's built facts (nodelive.go)
+	factsCache  sync.Map      // node id -> cachedFacts, a worker's last facts answer (cluster.go)
+	probeCache  sync.Map      // vantage+url -> cachedProbe, who answered a port-forward probe (cluster.go)
 	// diskNodeOf finds a node's worker for a registry push; tests swap it.
 	diskNodeOf func(store.Node) (MeshNode, bool)
 	domains    *domain.Leaf
@@ -306,18 +314,28 @@ type Orchestrator struct {
 	regs       *registry.Leaf
 	regCleaned lastRegistryClean
 	conns      *connector.Leaf
-	dns        *dnscap.Leaf
-	kinds      []connectors.Kind // registered connector kinds (connectors/all)
-	dnsOpen    func(kind string, c DNSCreds) (DNSProvider, error)
-	operated   *operated.Leaf
-	members    *opmember.Leaf
-	releases   *release.Leaf
-	jobRows    *job.Leaf
-	backups    *backup.Leaf
-	settings   *settings.Leaf
-	runs       *lrun.Leaf
-	traffic    *ltraffic.Leaf
-	canvas     *canvas.Leaf
+	extconn    *extconn.Leaf
+	extapi     *connAPI
+	extapiOnce sync.Once
+
+	// The state of running the installed connectors' containers, and the
+	// block allocator (one instance: it remembers what it handed out).
+	xconn    xconnRun
+	xinst    xinstall
+	nodePool *node.Leaf
+
+	dns      *dnscap.Leaf
+	kinds    *connectors.Registry // registered connector kinds (connectors/all)
+	dnsOpen  func(kind string, c DNSCreds) (DNSProvider, error)
+	operated *operated.Leaf
+	members  *opmember.Leaf
+	releases *release.Leaf
+	jobRows  *job.Leaf
+	backups  *backup.Leaf
+	settings *settings.Leaf
+	runs     *lrun.Leaf
+	traffic  *ltraffic.Leaf
+	canvas   *canvas.Leaf
 
 	deploy    *deploy.Flow
 	engines   *mflow.Flow
@@ -335,6 +353,10 @@ type Orchestrator struct {
 
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
 	gitEnv          []string              // WithGit: clone env that replaces the connector's
+	trustedSeen     atomic.Value          // the trusted list the proxy config was last built with
+	inUseErr        func() error          // tests only: makes ingressesInUse fail
+	vipBudget       time.Duration         // tests only: vipBase's budget, a minute when zero
+	buildErr        func() error          // tests only: makes proxyConfigs fail late
 	proxyStarted    atomic.Value          // the proxy container's last seen start time
 	upgradeChecking atomic.Bool           // an update check runs (autoUpgradeCheck)
 	upgradeCheckMu  sync.Mutex            // CheckUpgrade runs one at a time
@@ -345,7 +367,9 @@ type Orchestrator struct {
 	waitCounts      waitCountCache        // per user: the shell badge's count, a few seconds old
 	trustAsync      sync.WaitGroup        // detached rollover / controller cert steps (detach); Close waits
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
+	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
+	closedApplied   sync.Map              // node ID -> []netip.Prefix: the closed ranges its last applied rules drop
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
 	// downSince is when each instance's primary was first seen down (the
@@ -359,7 +383,7 @@ type Orchestrator struct {
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
 	panelRecheck   atomic.Bool  // a panel-name recheck runs
 	panelGen       atomic.Int64 // bumped when the panel record rows change; a check that saw it move judges nothing
-	panelMu        sync.Mutex   // a panel record write (reconcileDNS) and a check's verdict never overlap
+	panelMu        dnscap.Gate  // a panel record write (reconcileDNS) and a check's verdict never overlap
 	panelCheckMu   sync.Mutex   // panel checks run one at a time
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
@@ -372,6 +396,10 @@ type Orchestrator struct {
 	syncCtls       sync.Map      // instance id -> *syncCtl (pgsync.go)
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
 	probeRuns      sync.Map      // standby member id -> consecutive streaming (+) or not (-) probes
+	proof          proofSeams    // the check of a zone an org's connector serves (dnsproof.go)
+	proofFailed    sync.Map      // "<connection id> <zone>" and "<connection id>" -> when a proof last failed
+	managing       sync.Map      // "<connection id> <zone>" of a running manage; gone when it ends
+	proving        sync.Map      // "<connection id>" of a running proof; gone when it ends
 	repoLocks      sync.Map      // clone dir, "settings", "dns row <id>" (rowLock) -> *sync.Mutex; never freed
 	sharesWanted   atomic.Bool   // reconcileShares ran before the job runner existed (boot only)
 	alertMem       *alertState   // the alert tick's memory (alerts.go)
@@ -428,7 +456,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	// Before the data dir, the DB and any goroutine: a bad GitHub URL or CA
 	// then leaves nothing to close.
-	builtin, err := all.Kinds(cfg.NamecheapAPI, cfg.GitHubURL, cfg.GitHubCA)
+	builtin, err := all.Kinds(cfg.KindOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -448,8 +476,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, err
 	}
-	if cfg.DBPath == "" {
-		cfg.DBPath = filepath.Join(cfg.DataDir, "stackr.db")
+	cfg.DBPath = DBPathOr(cfg.DataDir, cfg.DBPath)
+	if err := paneldb.Check(cfg.DataDir, cfg.DBPath); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0o700); err != nil {
+		return nil, err
 	}
 	if cfg.PanelUpstream == "" {
 		// ponytail: the installer (step 5) gives the panel this network alias,
@@ -489,6 +521,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := paneldb.Seeded(cfg.DataDir); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	// Boot budget rule: a deadline is wall clock, so no fatal local step (the
 	// database ones) may share one with a remote or Docker call. Those get a
 	// bounded context of their own (bootRemote), and the boot context is made
@@ -505,7 +541,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.docker = c
 	}
 	if o.vip == nil {
-		o.vip = vip.New()
+		t := vip.New()
+		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
+		if cfg.HostRoot != "" { // a real host: the boot unit restores these before Docker
+			t.Save = func(full string) error { return worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full) }
+		}
+		o.vip = t
 	}
 	if o.push == nil {
 		admin := cfg.ProxyAdmin
@@ -607,6 +648,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			c.SetClusterSource(orch.clusterImage)
 		}
 		r.Gate = orch.gate
+		r.Closed = orch.tileClosed
+		r.Rules = orch.closedRulesReady
+		r.Used = func(ctx context.Context) (map[netip.Addr]bool, error) {
+			node, _ := docker.NodeFrom(ctx)
+			return orch.usedAddrs(ctx, node)
+		}
 		r.ToolReady = func(ctx context.Context, nodeID string) error {
 			if nodeID == ctl.ID {
 				return nil // the controller pulls ToolImage from its own registry
@@ -668,22 +715,32 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return domain.New(st.Domains, d, ProxyContainer).WithSubnets(nodes).WithController(orch.controllerID).
 			WithOrgNames(func(ctx context.Context, id string) ([]string, error) {
 				return orch.deploy.OrgReplicaNames(ctx, id), nil
+			}).
+			WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+				t, err := orch.tiles.Get(ctx, tileID)
+				if err != nil {
+					return "", err
+				}
+				return orch.tileOrg(ctx, t)
 			})
 	})
 	orch.domainres = build("leaf/domainres", func() *domainres.Leaf { return domainres.New(st.DomainResources) })
 	orch.routes = build("leaf/route", func() *route.Leaf { return route.New(st.Routes) })
 	orch.hostgrant = build("leaf/hostgrant", func() *hostgrant.Leaf { return hostgrant.New(st.HostGrants) })
 	orch.earlyIPs = map[string]earlyEnt{}
-	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) {
-		orch.earlyLan(ctx, t, id, on)
+	orch.tiles.Rules = orch.filterBuildNode
+	orch.tiles.Early = func(ctx context.Context, t store.Tile, id string, on bool) error {
+		err := orch.earlyLan(ctx, t, id, on)
 		if on {
 			orch.leaseOnPrimaryUp(ctx, t, id) // a replaced primary with standbys is leased before it is trusted
 		}
+		return err
 	}
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
 	orch.tiles.Ship = orch.shipRun
+	orch.tiles.Ledger = pauseLedger{st.Settings}
 	orch.creds = build("leaf/credential", func() *credential.Leaf { return credential.New(st.Credentials) })
 	orch.regs = build("leaf/registry", func() *registry.Leaf {
 		l := registry.New(st.RegistryImages, installspec.RegistrySocket(cfg.DataDir))
@@ -693,9 +750,17 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return l
 	})
 	builtin = append(builtin, o.kinds...)
-	orch.kinds, orch.dnsOpen = builtin, o.dnsOpen
+	orch.kinds, orch.dnsOpen = connectors.NewRegistry(builtin...), o.dnsOpen
+	if err := orch.registerDevConnector(cfg.DevConnector); err != nil {
+		return nil, err
+	}
 	orch.panelSeam = o.panelSeam
-	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.New(st.Connectors, orch.kinds) })
+	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
+	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
+		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
+	})
+	orch.registerInstalledKinds(context.Background())
+	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })
@@ -724,6 +789,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			},
 			PublicBase:      orch.publicBase,
 			NodeMemMB:       orch.nodeMemMB,
+			Stale:           orch.staleRange,
 			NodeDiskMB:      orch.nodeDiskMB,
 			NodeDiskTotalMB: orch.nodeDiskTotalMB,
 			Pull: func(ctx context.Context, ref string) error {
@@ -772,6 +838,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Settings:        orch.settings,
 			Jobs:            orch.jobRows,
 			HostGrants:      orch.hostgrant,
+			Closed:          func(ctx context.Context, t store.Tile) (bool, error) { return orch.tileClosed(ctx, t.ID) },
 			VIPLock:         orch.vipLock,
 			DataDir:         cfg.DataDir,
 			Sync:            orch.sync.Sync,
@@ -788,31 +855,39 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			b = o.build
 		}
 		return &promote.Flow{
-			D:              orch.deploy,
-			Tx:             orch.store.Tx,
-			Members:        orch.members,
-			Resources:      orch.domainres,
-			Config:         orch.stackFile,
-			RepoWarning:    orch.repoWarningFor,
-			FileID:         orch.fileID,
-			Build:          b,
-			DNS01:          orch.dns01,
-			RouteHeld:      orch.routes.Covers,
-			CheckDNS:       orch.CheckFileRecords,
-			WriteParams:    orch.writeParams,
-			Placements:     orch.stackPlacements,
-			NodeOf:         orch.nodeAndDisk,
-			Forget:         orch.forgetTileClone,
-			SetVolumeCap:   orch.SetVolumeCap,
-			DumpBeforeDrop: orch.dumpBeforeDrop,
-			PITRChanged:    orch.pitrApplied,
-			PGSettings:     orch.settingsFromFile,
-			PGExt:          orch.pgExtFromFile,
-			PGExtPlan:      orch.pgExtPlanFromFile,
-			PGExtApply:     orch.pgExtApplyFromFile,
-			StandbyPlan:    orch.standbyPlan,
-			SetStandbys:    orch.setStandbys,
-			StandbyNames:   orch.standbyExport,
+			D:               orch.deploy,
+			Tx:              orch.store.Tx,
+			Members:         orch.members,
+			Resources:       orch.domainres,
+			Config:          orch.stackFile,
+			RepoWarning:     orch.repoWarningFor,
+			FileID:          orch.fileID,
+			Build:           b,
+			DNS01:           orch.dns01,
+			RouteHeld:       orch.routes.Covers,
+			Reroute:         orch.rerouteVIPsAsync,
+			CheckDNS:        orch.CheckFileRecords,
+			WriteParams:     orch.writeParams,
+			Placements:      orch.stackPlacements,
+			NodeOf:          orch.nodeAndDisk,
+			Forget:          orch.forgetTileClone,
+			SetVolumeCap:    orch.SetVolumeCap,
+			VolumeBackup:    orch.volumeBackup,
+			SetVolumeBackup: orch.setVolumeBackup,
+			DumpBeforeDrop:  orch.dumpBeforeDrop,
+			PITRChanged:     orch.pitrApplied,
+			PGSettings:      orch.settingsFromFile,
+			PGExt:           orch.pgExtFromFile,
+			PGExtPlan:       orch.pgExtPlanFromFile,
+			PGExtApply:      orch.pgExtApplyFromFile,
+			StandbyPlan:     orch.standbyPlan,
+			SetStandbys:     orch.setStandbys,
+			StandbyNames:    orch.standbyExport,
+
+			CheckTileIngress:  orch.CheckTileIngress,
+			CheckIngressLock:  orch.CheckIngressLock,
+			EffectiveIngress:  orch.EffectiveIngress,
+			CheckOtherOrgHost: orch.checkOtherOrgHost,
 		}
 	})
 	orch.backup = build("flow/backup", func() *fbackup.Flow {
@@ -913,6 +988,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Releases:       orch.releases,
 			Jobs:           orch.jobRows,
 			Runs:           orch.runs,
+			NoBackup:       orch.noBackup,
+			LastBackup:     orch.lastBackup,
 			Canvas:         orch.canvas,
 			Images:         orch.images,
 			Target:         orch.deploy.Target,
@@ -920,11 +997,15 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			ExtUpdates:     orch.pgExtUpdateCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
+			PausedFor:      orch.PausedFor,
 			PushFail: func(ctx context.Context, stackID string) (string, string, bool) {
 				f, ok := orch.PushFailure(ctx, stackID)
 				return f.JobID, f.Error, ok
 			},
-			Stop: orch.RolloutStop,
+			Stop:     orch.RolloutStop,
+			Server:   orch.canvasServer,
+			Entries:  orch.canvasEntries,
+			Installs: orch.canvasInstalls,
 			Building: func(ctx context.Context, stackID string) (string, string, time.Time, bool, bool) {
 				b, ok := orch.Building(ctx, stackID)
 				return b.JobID, b.Sha, b.Started, b.Queued, ok
@@ -969,7 +1050,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Hold: orch.upgrading.Load,
 			// The upgrade that swapped this panel in: its row was still
 			// running when the helper stopped the old panel.
-			Survived: orch.upgradeLanded,
+			Survived: func(j store.Job) bool { return orch.upgradeLanded(j) || orch.movePanelLanded(j) },
 			Ended:    seedEnded,
 		})
 	})
@@ -1054,6 +1135,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	orch.detach(context.Background(), orch.startMembers) // after a panel or host restart
+	orch.unpauseLeftovers(ctx)                           // before the queue starts: no backup holds a pause yet
 	orch.settleRestored(ctx)
 	orch.sweepMoveTemps()
 	if err := orch.backups.Interrupted(ctx); err != nil {
@@ -1090,6 +1172,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.startSyncWatch()
 	orch.track(orch.pitrLoop)
 	orch.startDNSSocket()
+	orch.startConnectorAPI()
 	orch.detach(context.Background(), orch.dailyChores)
 	if err := orch.sched.Boot(ctx); err != nil {
 		// A bad schedule row is reported, never fatal: the rest still run.
@@ -1240,7 +1323,7 @@ var dataCaps = func() map[jobs.Kind]time.Duration {
 	m := map[jobs.Kind]time.Duration{}
 	for _, k := range []jobs.Kind{kindBackup, kindRestore, kindRestoreInstance, kindPromoteRestore,
 		kindPGUpgrade, kindPGRollback, kindPGExt, kindFailover, kindSeed, kindPanelBackup, kindNodeBackup, kindBucketSync, kindRemoveNode,
-		kindDiskAdopt, kindDiskForget, kindVolumeToDisk, kindDiskAddDevice, kindDiskGrow} {
+		kindDiskAdopt, kindDiskForget, kindVolumeToDisk, kindObserveMove, kindDiskAddDevice, kindDiskGrow} {
 		m[k] = 12 * time.Hour
 	}
 	return m
