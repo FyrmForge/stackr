@@ -36,6 +36,8 @@ type pgupRig struct {
 	rows  string            // what the instance's count query answers
 	steps func() []string   // the helper steps that ran, in order
 	mark  int               // the calls before this one are the rig's own
+	// a recipe rig's resolve: a test swaps it here, never on the Orchestrator
+	resolveFn *swapFn[func([]string, int, string, []store.PGRecipe) ([]mflow.Recipe, error)]
 }
 
 func newPGUpRig(t *testing.T, opts ...Option) *pgupRig {
@@ -883,16 +885,16 @@ const pgupRecipeOld = "registry.test/acme/shop/pg:17.5-ext-amd64-old"
 // recipePGUpRig is a postgres 17 instance built from the pgvector recipe, with
 // a recipe engine fake that builds for 17 and 18 and a recipe "gone" with no
 // build for 18.
-func recipePGUpRig(t *testing.T) *pgupRig {
+func recipePGUpRig(t *testing.T, opts ...Option) *pgupRig {
 	t.Helper()
-	r := newPGUpRig(t)
 	ctx := context.Background()
-	r.orch.cfg.FakeHost = t.TempDir()
+	resolveFn := &swapFn[func([]string, int, string, []store.PGRecipe) ([]mflow.Recipe, error)]{}
 	eb := mflow.ExtBuild{Base: "postgres:17.5", Recipes: []string{"pgvector"}, Packages: map[string]string{"postgresql-17-pgvector": "0.8.5-1"}, Arch: "amd64", Ref: pgupRecipeOld}
-	must(t, r.st.OperatedInstances.SetBuild(ctx, r.inst.ID, []string{"vectors"}, []string{"vector"}, eb.String()))
-	must(t, r.st.Tiles.SetImageRef(ctx, r.pg.ID, pgupRecipeOld))
 	fns := pgRecipeFns{
 		Resolve: func(names []string, major int, orgID string, rows []store.PGRecipe) ([]mflow.Recipe, error) {
+			if f := resolveFn.v.Load(); f != nil {
+				return (*f)(names, major, orgID, rows)
+			}
 			var out []mflow.Recipe
 			for _, n := range names {
 				if n == "gone" && major == 18 {
@@ -922,7 +924,14 @@ func recipePGUpRig(t *testing.T) *pgupRig {
 			return fmt.Sprintf("FROM helper\n# %v %v\n", from.Packages, to.Packages), nil
 		},
 	}
-	r.orch.pgFns = &fns
+	host := t.TempDir()
+	r := newPGUpRig(t, append([]Option{withSetup(func(o *Orchestrator) {
+		o.cfg.FakeHost = host
+		o.pgFns = &fns
+	})}, opts...)...)
+	r.resolveFn = resolveFn
+	must(t, r.st.OperatedInstances.SetBuild(ctx, r.inst.ID, []string{"vectors"}, []string{"vector"}, eb.String()))
+	must(t, r.st.Tiles.SetImageRef(ctx, r.pg.ID, pgupRecipeOld))
 	next := r.fake.Helper
 	r.fake.Helper = func(s docker.ContainerSpec) (string, int, bool) {
 		if len(s.Cmd) == 3 && s.Cmd[0] == "sh" {

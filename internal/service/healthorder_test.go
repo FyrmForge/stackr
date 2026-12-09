@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,18 +100,32 @@ func TestRunFirstResumeDoesNotRerun(t *testing.T) {
 // A run of the function already going is waited for, not a conflict.
 func TestRunFirstWaitsForAnActiveRun(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	var sleep atomic.Pointer[func(context.Context, time.Duration) error] // set once the run is going
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.deploy.DepSleep = func(ctx context.Context, d time.Duration) error {
+			if f := sleep.Load(); f != nil {
+				return (*f)(ctx, d)
+			}
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}))
 	ctx := withRanFirst(ctlCtx(t, w.orch), time.Time{})
 	fn := w.onDeployFn(t, "")
 	going, err := w.orch.runs.Start(ctx, fn.ID, nil, lrun.Manual)
 	must(t, err)
 	slept := 0
-	w.orch.deploy.DepSleep = func(context.Context, time.Duration) error {
+	f := func(context.Context, time.Duration) error {
 		slept++
 		code := 0
 		_, err := w.orch.runs.Finish(ctx, going.ID, &code, lrun.OK, "")
 		return err
 	}
+	sleep.Store(&f)
 	if err := w.orch.runFirst(ctx, fn.ID, io.Discard); err != nil {
 		t.Fatalf("err = %v, want it to wait and then run", err)
 	}

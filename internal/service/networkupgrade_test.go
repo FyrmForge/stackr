@@ -204,10 +204,11 @@ func TestFriendlyUpgradeError(t *testing.T) {
 // itself is not awaited.)
 func TestUpgradeEnvNetworksOperated(t *testing.T) {
 	t.Parallel()
-	r := newFHRig(t)
+	r := newFHRig(t, withSetup(func(o *Orchestrator) {
+		o.engines.ReadyWait, o.engines.ReadyPoll = 20*time.Millisecond, time.Millisecond // the fake host cannot answer readiness: the deploy ends
+	}))
 	pg, err := r.orch.CreateOperatedTile(r.ctx, Tile{EnvironmentID: r.env.ID, Name: "pg"}, "postgres", 0)
 	must(t, err)
-	r.orch.engines.ReadyWait, r.orch.engines.ReadyPoll = 20*time.Millisecond, time.Millisecond // the fake host cannot answer readiness: the deploy ends
 	j, err := r.orch.Deploy(r.ctx, pg.ID)
 	must(t, err)
 	ctx := WithNode(r.ctx, r.node)

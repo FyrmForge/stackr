@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,35 +24,36 @@ import (
 func TestObserveRouting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	o := newWorld(t).orch
+	var writes atomic.Int32
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		switch {
+		case fail.Load():
+			http.Error(w, "down", http.StatusServiceUnavailable)
+		case r.URL.Path == "/api/v1/import":
+			writes.Add(1)
+		default:
+			_, _ = io.WriteString(w, `{"data":{"result":[{"metric":{"__name__":"stackr_cpu_pct"},"values":[[1792579060,"7"]]}]}}`)
+		}
+	}))
+	defer srv.Close()
+	o := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.observe.vmOnce.Do(func() {})
+		o.observe.vm = &metrics.Victoria{URL: srv.URL}
+	})).orch
 	if err := o.SetSettings(ctx, map[string]string{"observe_enabled": "true", "observe_metrics_retention": "7", "observe_min_free": "5"}); err != nil {
 		t.Fatal(err)
 	}
 	if !o.ObserveOn() || o.metricsKeep(ctx) != 7*24*time.Hour {
 		t.Fatalf("on %v keep %v", o.ObserveOn(), o.metricsKeep(ctx))
 	}
-	writes, fail := 0, false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		switch {
-		case fail:
-			http.Error(w, "down", http.StatusServiceUnavailable)
-		case r.URL.Path == "/api/v1/import":
-			writes++
-		default:
-			_, _ = io.WriteString(w, `{"data":{"result":[{"metric":{"__name__":"stackr_cpu_pct"},"values":[[1792579060,"7"]]}]}}`)
-		}
-	}))
-	defer srv.Close()
-	o.observe.vmOnce.Do(func() {})
-	o.observe.vm = &metrics.Victoria{URL: srv.URL}
-
 	now := time.Now()
 	if err := o.metricsStore().Write(ctx, []metrics.Point{{Key: "node:n1", Name: "cpu_pct", T: now, V: 3}}); err != nil {
 		t.Fatal(err)
 	}
-	if writes != 1 {
-		t.Errorf("victoria writes %d", writes)
+	if writes.Load() != 1 {
+		t.Errorf("victoria writes %d", writes.Load())
 	}
 	read := func(r time.Duration) float64 {
 		s, err := o.metricsStore().Query(ctx, "node:n1", now.Add(-r), now.Add(time.Second), r)
@@ -68,7 +72,7 @@ func TestObserveRouting(t *testing.T) {
 	if v := read(7 * 24 * time.Hour); v != 7 {
 		t.Errorf("7d read from %v, want victoria", v)
 	}
-	fail = true
+	fail.Store(true)
 	if v := read(7 * 24 * time.Hour); v != 3 {
 		t.Errorf("7d read with victoria down from %v, want memory", v)
 	}
@@ -121,15 +125,22 @@ func TestObserveLogsSwitchSurvivesMetricsOff(t *testing.T) {
 func TestObserveDownProblem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	o := newWorld(t).orch
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.ReadAll(r.Body) }))
+	defer up.Close()
+	var down atomic.Bool // refused while set
+	down.Store(true)
+	o := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.observe.vmOnce.Do(func() {})
+		o.observe.vm = &metrics.Victoria{URL: up.URL, Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if down.Load() {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}}
+	})).orch
 	if err := o.SetSettings(ctx, map[string]string{"observe_enabled": "true"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.ReadAll(r.Body) }))
-	url := srv.URL
-	srv.Close() // refused from here on
-	o.observe.vmOnce.Do(func() {})
-	o.observe.vm = &metrics.Victoria{URL: url}
 	pts := []metrics.Point{{Key: "node:n1", Name: "cpu_pct", T: time.Now(), V: 1}}
 	write := func() {
 		reach, _ := o.metricsStore().(tieredStore).write(ctx, pts)
@@ -146,15 +157,13 @@ func TestObserveDownProblem(t *testing.T) {
 		t.Fatalf("down: %v %q", ok, raw)
 	}
 
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.ReadAll(r.Body) }))
-	defer up.Close()
-	o.observe.vm = &metrics.Victoria{URL: up.URL}
+	down.Store(false)
 	write()
 	if o.hasProblem(ctx, observeDownKey) {
 		t.Fatal("not cleared when writes succeed")
 	}
 
-	o.observe.vm = &metrics.Victoria{URL: url}
+	down.Store(true)
 	write()
 	write()
 	if !o.hasProblem(ctx, observeDownKey) {
@@ -168,3 +177,8 @@ func TestObserveDownProblem(t *testing.T) {
 		t.Fatal("kept after observe off")
 	}
 }
+
+// roundTripFunc is an http.RoundTripper made of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

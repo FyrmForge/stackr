@@ -232,8 +232,10 @@ func TestFailedDeployOfDownTileOpensProblem(t *testing.T) {
 
 // quietWorld is newWorld with the boot recovery key saved, so the problems
 // list holds only what a test makes.
-func quietWorld(t *testing.T) *world {
-	w := newWorld(t)
+func quietWorld(t *testing.T) *world { return newQuietWorld(t) }
+
+func newQuietWorld(t *testing.T, opts ...Option) *world {
+	w := newWorld(t, opts...)
 	must(t, w.orch.ConfirmRecoveryKey())
 	return w
 }

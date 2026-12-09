@@ -18,7 +18,7 @@ import (
 func TestRecoverAnswersWhilePeerSyncBlocks(t *testing.T) {
 	ctx := context.Background()
 	o := newClusterPanel(t)
-	o.recoverSyncFor = 50 * time.Millisecond
+	o.recoverSyncFor.Store(int64(50 * time.Millisecond))
 	must(t, o.store.Nodes.Create(ctx, store.Node{
 		ID: "w1", Name: "w1", Slug: "w1", Role: node.Worker, Tags: "[]", RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2",
 		WGPublicKey: pubKey(t), Status: node.StatusOnline, CreatedAt: time.Now(),

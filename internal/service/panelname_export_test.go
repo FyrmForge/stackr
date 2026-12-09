@@ -7,11 +7,11 @@ import (
 )
 
 // SetPanelSeams is WithPanelSeams after New, for a test that changes what
-// the outside answers between syncs (none running).
+// the outside answers between syncs; the swap is atomic.
 func (o *Orchestrator) SetPanelSeams(outside func(context.Context, string) (ipv4, vantage string), probe func(context.Context, string, string) (string, bool), resolve func(context.Context, string) ([]string, error)) {
 	var op options
 	WithPanelSeams(outside, probe, resolve)(&op)
-	o.panelSeam = op.panelSeam
+	o.panelSeam.Store(&op.panelSeam)
 }
 
 // RecheckPanelName is the tick's recheck, and WaitRecheck waits for it.

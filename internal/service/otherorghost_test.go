@@ -42,10 +42,10 @@ func (w *world) fileWith(t *testing.T, host string) string {
 	must(t, err)
 	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
 	must(t, w.st.Stacks.Update(ctx, st))
-	w.orch.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
+	w.setPromoteConfig(func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
 		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n" +
 			"      domains:\n        - host: " + sha + "\n          path: /api\n"), nil, nil
-	}
+	})
 	rel, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: host}})
 	must(t, err)
 	return rel.ID

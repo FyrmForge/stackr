@@ -123,6 +123,7 @@ type bootRig struct {
 	stack   string
 	env     string
 	tiles   map[string]store.Tile
+	hook    *inspectHook // wraps orch.docker from New on; a test sets its fn
 }
 
 func newBootRig(t *testing.T, opts ...Option) bootRig {
@@ -144,10 +145,11 @@ func newBootRig(t *testing.T, opts ...Option) bootRig {
 		}
 		return nil
 	}
+	hook := &inspectHook{Docker: fake}
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
 		append([]Option{
-			WithDocker(fake),
+			WithDocker(hook),
 			WithVIP(table),
 			WithProxy(func(context.Context, json.RawMessage) error { return nil }),
 		}, opts...)...,
@@ -164,7 +166,7 @@ func newBootRig(t *testing.T, opts ...Option) bootRig {
 		ID:     env, StackID: stack, Name: "dev", Slug: "dev", Type: "static", Settings: "{}",
 		Network: "n", FromKind: "branch", FromBranch: "main", CreatedAt: now,
 	}))
-	r := bootRig{orch: orch, fake: fake, table: table, scripts: scripts, st: st, stack: stack, env: env, tiles: map[string]store.Tile{}}
+	r := bootRig{orch: orch, fake: fake, table: table, scripts: scripts, st: st, stack: stack, env: env, tiles: map[string]store.Tile{}, hook: hook}
 	for i, slug := range []string{"a", "b"} {
 		r.addTile(t, slug, "10.0.0."+string(rune('2'+2*i)), "10.0.0."+string(rune('3'+2*i)))
 	}
@@ -543,8 +545,7 @@ func TestEarlyLanRules(t *testing.T) {
 // The panel lock uses the port the panel listens on.
 func TestVipBasePanelPort(t *testing.T) {
 	t.Parallel()
-	r := newBootRig(t)
-	r.orch.cfg.PanelPort = 9191
+	r := newBootRig(t, withSetup(func(o *Orchestrator) { o.cfg.PanelPort = 9191 }))
 	b, _ := r.orch.vipBase(context.Background(), ctlNode(t, r.orch), nil)
 	if got := b.PanelPort; got != 9191 {
 		t.Fatalf("panel port %d", got)
@@ -627,13 +628,23 @@ func TestWatchTickRejoinsIngressOnProxyRestart(t *testing.T) {
 // between a read and the Allow that follows it.
 type inspectHook struct {
 	Docker
+	mu sync.Mutex
 	fn func(id string)
 }
 
-func (h inspectHook) Inspect(ctx context.Context, id string) (docker.Detail, error) {
+func (h *inspectHook) set(fn func(id string)) {
+	h.mu.Lock()
+	h.fn = fn
+	h.mu.Unlock()
+}
+
+func (h *inspectHook) Inspect(ctx context.Context, id string) (docker.Detail, error) {
 	d, err := h.Docker.Inspect(ctx, id)
-	if h.fn != nil {
-		h.fn(id)
+	h.mu.Lock()
+	fn := h.fn
+	h.mu.Unlock()
+	if fn != nil {
+		fn(id)
 	}
 	return d, err
 }
@@ -656,14 +667,12 @@ func TestSweepEarlyOffPathInterleaved(t *testing.T) {
 	ctx := context.Background()
 	r := earlyRig(t)
 	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
-	h := inspectHook{Docker: r.orch.docker}
-	h.fn = func(id string) {
+	r.hook.set(func(id string) {
 		if id == "rnew" {
-			h.fn = nil
+			r.hook.set(nil)
 			_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", false)
 		}
-	}
-	r.orch.docker = &h
+	})
 	r.orch.sweepEarly(ctx, ctlNode(t, r.orch).ID)
 	if strings.Contains(lastScript(r), "10.0.0.20") {
 		t.Fatalf("sweep re-added a cleared early rule:\n%s", lastScript(r))
@@ -678,9 +687,7 @@ func TestEarlyLanOnPathRevokedMeanwhile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := earlyRig(t)
-	h := inspectHook{Docker: r.orch.docker}
-	h.fn = func(string) { must(t, r.orch.hostgrant.Revoke(ctx, r.stack, "a")) }
-	r.orch.docker = &h
+	r.hook.set(func(string) { must(t, r.orch.hostgrant.Revoke(ctx, r.stack, "a")) })
 	_ = r.orch.earlyLan(ctx, r.tiles["a"], "rnew", true)
 	if strings.Contains(lastScript(r), "10.0.0.20") || len(r.orch.earlyIPs) != 0 {
 		t.Fatalf("stale early rule added after revoke:\n%s", lastScript(r))
@@ -894,7 +901,9 @@ func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
 	run("runb", "10.0.0.11", b)
 	// the restart: new process, empty maps, a table that was never rebuilt
 	r.orch.earlyAdopted.Clear()
+	r.orch.earlyMu.Lock()
 	r.orch.earlyIPs = map[string]earlyEnt{}
+	r.orch.earlyMu.Unlock()
 	fresh := vip.New()
 	fresh.Restore = r.table.Restore
 	fresh.Exec = r.table.Exec
@@ -907,7 +916,9 @@ func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
 		t.Fatalf("adoption applied rules before the first rebuild: %v %+v", *r.scripts, r.orch.earlyIPs)
 	}
 	r.orch.earlyAdopted.Clear() // the rebuild below adopts for itself
+	r.orch.earlyMu.Lock()
 	r.orch.earlyIPs = map[string]earlyEnt{}
+	r.orch.earlyMu.Unlock()
 	must(t, r.orch.rebuildVIPs(ctx))
 	if len(*r.scripts) != 1 || !strings.Contains((*r.scripts)[0], "*filter\n:STACKR-FWD") {
 		t.Fatalf("first restore must carry the filter table: %v", *r.scripts)
@@ -929,7 +940,9 @@ func TestRebuildAdoptsRunningUnroutedContainers(t *testing.T) {
 		t.Fatalf("the reconcile dropped the entry:\n%s", lastScript(r))
 	}
 	// once per process: a lost entry is not adopted again
+	r.orch.earlyMu.Lock()
 	r.orch.earlyIPs = map[string]earlyEnt{}
+	r.orch.earlyMu.Unlock()
 	must(t, r.orch.rebuildVIPs(ctx))
 	if len(r.orch.earlyIPs) != 0 {
 		t.Fatalf("adopted twice: %+v", r.orch.earlyIPs)
@@ -996,7 +1009,9 @@ func TestFirstRebuildWithFailedTileAppliesNothing(t *testing.T) {
 		docker.Container{ID: "runa", State: "running", Labels: map[string]string{tile.LabelTile: a.ID, tile.LabelRole: "run"}})
 	r.fake.Details["runa"] = docker.Detail{Name: "runa", Running: true, Networks: map[string]string{"n": "10.0.0.9"}}
 	r.orch.earlyAdopted.Clear()
+	r.orch.earlyMu.Lock()
 	r.orch.earlyIPs = map[string]earlyEnt{}
+	r.orch.earlyMu.Unlock()
 	fresh := vip.New()
 	fresh.Restore = r.table.Restore
 	fresh.Exec = r.table.Exec
@@ -1218,8 +1233,9 @@ func TestRebuildNodeVIPsWithASpentBudgetKeepsTheLastTable(t *testing.T) {
 		t.Fatal("setup: the first rebuild applied nothing")
 	}
 	*r.scripts = nil
-	r.orch.vipBudget = 50 * time.Millisecond
-	r.orch.inUseErr = func() error { time.Sleep(150 * time.Millisecond); return nil } // the budget ends while the base is read
+	r.orch.vipBudget.Store(int64(50 * time.Millisecond))
+	slow := func() error { time.Sleep(150 * time.Millisecond); return nil } // the budget ends while the base is read
+	r.orch.inUseErr.Store(&slow)
 	if err := r.orch.rebuildNodeVIPs(ctlCtx(t, r.orch), ctlNode(t, r.orch)); err == nil {
 		t.Error("a rebuild with a spent budget answered nil")
 	}

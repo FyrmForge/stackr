@@ -49,15 +49,20 @@ func (n *pmFix) placement(t *testing.T, name, nodeID string) store.Placement {
 func newPMFix(t *testing.T) *pmFix {
 	t.Helper()
 	ctx := context.Background()
-	n := &pmFix{twoNodes: newTwoNodes(t), admin: pmAdmin()}
+	var m *meshSvc
+	n := &pmFix{twoNodes: newTwoNodes(t, withSetup(func(o *Orchestrator) {
+		m = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
+		ctlID, err := o.controllerID(context.Background())
+		must(t, err)
+		facts := worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}
+		m.facts[ctlID], m.facts["w1"] = facts, facts
+		o.mesh = m
+	})), admin: pmAdmin()}
+	n.m = m
 	w1, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)
 	w1.Tags, w1.WGAddress = `["storage"]`, mesh.ControllerTransit.Next().Next().String() // a live move reaches the node by its transit address
 	must(t, n.st.Nodes.Update(ctx, w1))
-	n.m = newMeshSvc(n.st, func(string) (MeshNode, bool) { return nil, false })
-	n.m.facts[n.ctl.ID] = worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}
-	n.m.facts["w1"] = worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}
-	n.orch.mesh = n.m
 	n.eu = n.placement(t, "eu", n.ctl.ID)
 	must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, n.eu.ID))
 	// what the target answers when dev lands on it

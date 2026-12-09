@@ -47,14 +47,14 @@ func (s *scopedLogs) Query(_ context.Context, f logs.Filter, from, to time.Time,
 func TestSearchLogs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w := newWorld(t)
+	st := &scopedLogs{}
+	w := newWorld(t, logStore(st))
 	o := w.orch
 	tl := w.tile(t, "api", false)
-	st := &scopedLogs{lines: []logs.Line{
+	st.lines = []logs.Line{
 		{OrgID: w.org, Msg: "mine"},
 		{OrgID: "org-b", Msg: "theirs"},
-	}}
-	o.logship.store = st
+	}
 	if _, err := o.SearchLogs(ctx, Scope{Org: &Org{ID: w.org}}, LogsIn{}); err == nil {
 		t.Fatal("a search with logs off was answered")
 	}
@@ -132,10 +132,9 @@ func (d *delLogs) Delete(_ context.Context, f logs.Filter) error {
 func TestPurgeLogs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w := newWorld(t)
-	o := w.orch
 	st := &delLogs{}
-	o.logship.store = st
+	w := newWorld(t, logStore(st))
+	o := w.orch
 	sc, err := o.Resolve(ctx, "acme", "shop", "dev", "")
 	if err != nil {
 		t.Fatal(err)
@@ -188,12 +187,16 @@ func (*downLogs) Query(context.Context, logs.Filter, time.Time, time.Time, int) 
 // bare dial error.
 func TestSearchLogsObserveDown(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, logStore(&downLogs{}))
 	o := w.orch
-	o.logship.store = &downLogs{}
 	o.logship.on.Store(true)
 	_, err := o.SearchLogs(context.Background(), Scope{Org: &Org{ID: w.org}}, LogsIn{})
 	if !errors.Is(err, ErrObserveDown) || !errors.Is(err, errs.ErrBusy) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// logStore installs st as the log store when the Orchestrator is built.
+func logStore(st logs.Store) Option {
+	return withSetup(func(o *Orchestrator) { o.logship.store = st })
 }

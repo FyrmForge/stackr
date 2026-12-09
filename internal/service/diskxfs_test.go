@@ -233,8 +233,9 @@ func newXFSTest(t *testing.T) *xfsTest {
 	fx.root, fx.mountinfo = d.env.Root, d.env.Mountinfo
 	must(t, os.MkdirAll(filepath.Join(d.env.Root, "etc/systemd/system"), 0o755))
 	fx.writeTable()
-	d.twoNodes = newTwoNodes(t, WithDiskHost(InProcessDisk(d.env)))
-	d.orch.diskNodeOf = func(store.Node) (MeshNode, bool) { return d.put, true }
+	d.twoNodes = newTwoNodes(t, WithDiskHost(InProcessDisk(d.env)), withSetup(func(o *Orchestrator) {
+		o.diskNodeOf = func(store.Node) (MeshNode, bool) { return d.put, true }
+	}))
 	d.facts(t, worker.Facts{DisksRead: true})
 	return &xfsTest{diskTest: d, fx: fx}
 }

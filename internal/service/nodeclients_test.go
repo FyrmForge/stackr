@@ -130,12 +130,11 @@ func workerNodeWrap(t *testing.T, o *Orchestrator, id, status string, cfg worker
 	return daemon, srv, iss
 }
 
-func newClusterPanel(t *testing.T) *Orchestrator {
+func newClusterPanel(t *testing.T, opts ...Option) *Orchestrator {
 	t.Helper()
 	dir := t.TempDir()
 	o, err := New(Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack", Version: "v2"},
-		WithDocker(dockerfake.New()), WithVIP(vipStub{}),
-		WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+		append([]Option{WithDocker(dockerfake.New()), WithVIP(vipStub{}), WithProxy(func(context.Context, json.RawMessage) error { return nil })}, opts...)...)
 	must(t, err)
 	t.Cleanup(func() { _ = o.Close() })
 	o.trustAsync.Wait() // the boot chores, before a test moves the CA under them

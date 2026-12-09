@@ -122,8 +122,8 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	for i, r := range routes {
 		ext[i] = domain.NodeRoute{Route: r}
 	}
-	if o.buildErr != nil {
-		if err := o.buildErr(); err != nil {
+	if f := o.buildErr.Load(); f != nil {
+		if err := (*f)(); err != nil {
 			return nil, err
 		}
 	}

@@ -31,9 +31,9 @@ func (s *specNode) ApplyMesh(ctx context.Context, sp worker.MeshSpec) error {
 // only the new root and the new controller serial.
 func TestBreakGlassPushesNewTrustToReachableWorkers(t *testing.T) {
 	ctx := context.Background()
-	o, _ := ctlRig(t)
-	sn := &specNode{o: o}
-	o.mesh.nodes = func(id string) (MeshNode, bool) { return sn, id == "w1" }
+	sn := &specNode{}
+	o, _ := ctlRigAs(t, sn)
+	sn.o = o
 	oldSerial := ctlSerial(t, o)
 	must(t, o.BreakGlass(ctx, adminP()))
 

@@ -71,14 +71,14 @@ func TestPGExtCheckStampsOnlyACleanRun(t *testing.T) {
 	r.markBuilt(t, r.pg.ID, "ref1", "0.8.6-1")
 	stamped := func() bool { _, ok, _ := r.orch.store.Settings.Get(r.ctx, pgextCheckedKey); return ok }
 	must(t, r.orch.store.Settings.Delete(r.ctx, pgextCheckedKey))
-	r.orch.pgFns.Parse = func(string) (mflow.Resolved, error) { return mflow.Resolved{}, errTest("apt is down") }
+	r.parse.set(func(string) (mflow.Resolved, error) { return mflow.Resolved{}, errTest("apt is down") })
 	r.orch.checkPGExtUpdates(r.ctx)
 	if stamped() {
 		t.Error("a run whose only check failed was stamped")
 	}
-	r.orch.pgFns.Parse = func(string) (mflow.Resolved, error) {
+	r.parse.set(func(string) (mflow.Resolved, error) {
 		return mflow.Resolved{Versions: map[string]string{}}, nil
-	}
+	})
 	r.orch.checkPGExtUpdates(r.ctx)
 	if !stamped() {
 		t.Error("a clean run was not stamped")

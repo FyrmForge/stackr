@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
-	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/logs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -42,11 +41,21 @@ func (m *memLogs) Query(context.Context, logs.Filter, time.Time, time.Time, int)
 // streamDocker follows like a real daemon: it sends its lines, then holds
 // the stream open until the follower is cancelled.
 type streamDocker struct {
-	*dockerfake.Fake
+	Docker
 	mu      sync.Mutex
 	started map[string]int
 	since   map[string]time.Time
 	ended   chan string
+}
+
+// streamLogs puts sd in front of the fake daemon and st behind the log
+// shipper when the Orchestrator is built.
+func streamLogs(sd *streamDocker, st logs.Store) Option {
+	return withSetup(func(o *Orchestrator) {
+		sd.Docker = o.docker
+		o.docker = sd
+		o.logship.store = st
+	})
 }
 
 func (d *streamDocker) StreamLogs(ctx context.Context, id string, _ int) (<-chan string, func(), error) {
@@ -98,12 +107,10 @@ func (o *Orchestrator) bufLen() int {
 func TestLogshipFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w := newWorld(t)
-	o := w.orch
 	mem := &memLogs{}
-	o.logship.store = mem
-	sd := &streamDocker{Fake: w.fake, started: map[string]int{}, since: map[string]time.Time{}, ended: make(chan string, 8)}
-	o.docker = sd
+	sd := &streamDocker{started: map[string]int{}, since: map[string]time.Time{}, ended: make(chan string, 8)}
+	w := newWorld(t, streamLogs(sd, mem))
+	o := w.orch
 	must(t, o.SetSettings(ctx, map[string]string{"observe_enabled": "true", "observe_logs_enabled": "true"}))
 
 	api := w.tile(t, "api", true)
@@ -233,7 +240,9 @@ func TestShipAccessAndRun(t *testing.T) {
 	w := newWorld(t)
 	o := w.orch
 	tl := w.tile(t, "api", false)
+	o.logship.mu.Lock()
 	o.logship.tileOf = tileOfHost([]store.Domain{{Host: "app.example.com", TileID: tl.ID}})
+	o.logship.mu.Unlock()
 	n := store.Node{Name: "edge"}
 	ts := time.Unix(1792576800, 0)
 	o.shipAccess(ctx, n, docker.Container{Name: "stackr-proxy"}, ts, caddyLine)
@@ -252,7 +261,9 @@ func TestShipAccessAndRun(t *testing.T) {
 		t.Error("a run line was taken with logs off")
 	}
 	o.logship.on.Store(true)
+	o.logship.mu.Lock()
 	o.logship.nodes = map[string]string{"n-2": "ct110"}
+	o.logship.mu.Unlock()
 	o.shipRun(docker.WithNode(ctx, "n-2"), store.Tile{ID: tl.ID}, "run-1", "stackr-api-run", "E 2026-10-21T10:00:00Z step 1")
 	r := o.logship.buf[1]
 	if r.Source != logs.SourceRun || r.RunID != "run-1" || r.Msg != "step 1" || r.Stream != "stderr" || r.TileID != tl.ID ||
@@ -270,7 +281,9 @@ func TestShipAccessNewDomain(t *testing.T) {
 	w := newWorld(t)
 	o := w.orch
 	tl := w.tile(t, "api", false)
+	o.logship.mu.Lock()
 	o.logship.tileOf = tileOfHost(nil)
+	o.logship.mu.Unlock()
 	// New detaches work that syncs the proxy when it ends, on its own clock:
 	// wait it out, or its sync lands after the reset below.
 	o.trustAsync.Wait()
@@ -303,11 +316,9 @@ func TestLogshipResume(t *testing.T) {
 		"unreachable": {err: errors.New("down")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			sd := &streamDocker{started: map[string]int{}, since: map[string]time.Time{}, ended: make(chan string, 8)}
+			w := newWorld(t, streamLogs(sd, &memLogs{newest: c.newest, newestErr: c.err}))
 			o := w.orch
-			o.logship.store = &memLogs{newest: c.newest, newestErr: c.err}
-			sd := &streamDocker{Fake: w.fake, started: map[string]int{}, since: map[string]time.Time{}, ended: make(chan string, 8)}
-			o.docker = sd
 			must(t, o.SetSettings(ctx, map[string]string{"observe_enabled": "true", "observe_logs_enabled": "true"}))
 			w.tile(t, "api", true)
 			w.fake.Containers[0].Labels[docker.LabelManaged] = "true"

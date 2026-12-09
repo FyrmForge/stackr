@@ -107,8 +107,7 @@ func TestCertNote(t *testing.T) {
 func TestNodeLiveVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "1.0.0"
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "1.0.0" }))
 	for _, c := range []struct {
 		v           string
 		behind, old bool

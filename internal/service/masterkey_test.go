@@ -138,22 +138,25 @@ func TestLoadMasterKeyFailedTransactionKeepsOldKey(t *testing.T) {
 // panel refuses to rotate it.
 func TestRotateMasterKeyRefusedOnEnvKey(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
 	ctx := context.Background()
-	admin, err := w.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, "correct horse battery"), "Adm")
+	const pw = "correct horse battery"
+	env := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.KeyFromEnv = true }))
+	admin, err := env.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, pw), "Adm")
+	must(t, err)
+	if err := env.orch.RotateMasterKey(ctx, admin.ID, pw); err == nil {
+		t.Fatal("rotated an environment key")
+	}
+	if _, err := os.Stat(filepath.Join(env.orch.cfg.DataDir, installspec.KeyNextFile)); err == nil {
+		t.Fatal("a next key was written")
+	}
+
+	w := newWorld(t)
+	admin, err = w.orch.users.CreateAdmin(ctx, "adm@x.test", pwHash(t, pw), "Adm")
 	must(t, err)
 	if err := w.orch.RotateMasterKey(ctx, admin.ID, "wrong"); err == nil {
 		t.Fatal("rotated behind a wrong password")
 	}
-	w.orch.cfg.KeyFromEnv = true
-	if err := w.orch.RotateMasterKey(ctx, admin.ID, "correct horse battery"); err == nil {
-		t.Fatal("rotated an environment key")
-	}
-	if _, err := os.Stat(filepath.Join(w.orch.cfg.DataDir, installspec.KeyNextFile)); err == nil {
-		t.Fatal("a next key was written")
-	}
-	w.orch.cfg.KeyFromEnv = false
-	must(t, w.orch.RotateMasterKey(ctx, admin.ID, "correct horse battery"))
+	must(t, w.orch.RotateMasterKey(ctx, admin.ID, pw))
 	if _, err := secrets.New(readFile(t, w.orch.cfg.DataDir, installspec.KeyNextFile)); err != nil {
 		t.Errorf("next key: %v", err)
 	}

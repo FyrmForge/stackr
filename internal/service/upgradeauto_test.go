@@ -13,7 +13,6 @@ import (
 // checkWorld is a release host that counts its hits.
 func checkWorld(t *testing.T, version string) (*world, *atomic.Int32) {
 	t.Helper()
-	w := newWorld(t)
 	var hits atomic.Int32
 	gh := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -24,7 +23,9 @@ func checkWorld(t *testing.T, version string) (*world, *atomic.Int32) {
 		_, _ = rw.Write([]byte("sha256:" + strings.Repeat("a", 64)))
 	}))
 	t.Cleanup(dg.Close)
-	w.orch.upgrade.URL, w.orch.upgrade.Version, w.orch.upgrade.DigestFmt = gh.URL, version, dg.URL+"/%s"
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.upgrade.URL, o.upgrade.Version, o.upgrade.DigestFmt = gh.URL, version, dg.URL+"/%s"
+	}))
 	return w, &hits
 }
 

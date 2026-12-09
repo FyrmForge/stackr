@@ -199,6 +199,10 @@ type options struct {
 	panelSeam    panelSeams
 	diskHost     disk.Host // nil = the helper runner (diskhost.go)
 	settingsWrap func(store.SettingStore) store.SettingStore
+	setup        func(*Orchestrator) // tests: runs once every field exists, before any loop or boot step
+	// tests: skip the real-host boot steps (registry, publish) although a
+	// local worker is set, and leave the stackr publish open.
+	noHostBoot, holdPublished bool
 }
 
 // DNSProvider is one DNS account (the DNS capability): what WithDNS fakes.
@@ -361,9 +365,7 @@ type Orchestrator struct {
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
 	gitEnv          []string              // WithGit: clone env that replaces the connector's
 	trustedSeen     atomic.Value          // the trusted list the proxy config was last built with
-	inUseErr        func() error          // tests only: makes ingressesInUse fail
-	vipBudget       time.Duration         // tests only: vipBase's budget, a minute when zero
-	buildErr        func() error          // tests only: makes proxyConfigs fail late
+	vipBudget       atomic.Int64          // time.Duration, tests only: vipBase's budget, a minute when zero
 	proxyStarted    atomic.Value          // the proxy container's last seen start time
 	upgradeChecking atomic.Bool           // an update check runs (autoUpgradeCheck)
 	upgradeCheckMu  sync.Mutex            // CheckUpgrade runs one at a time
@@ -379,12 +381,16 @@ type Orchestrator struct {
 	closedApplied   sync.Map              // node ID -> []netip.Prefix: the closed ranges its last applied rules drop
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
+
+	inUseErr  atomic.Pointer[func() error] // tests only: makes ingressesInUse fail
+	buildErr  atomic.Pointer[func() error] // tests only: makes proxyConfigs fail late
+	panelSeam atomic.Pointer[panelSeams]   // the outside world, for tests (panelname.go)
 	// downSince is when each instance's primary was first seen down (the
 	// primary-down problem waits for it to last); lease and leasePush: lease.go.
 	downSince sync.Map
 	// failCrashAfter makes a failover stop after that step, as a dying panel
 	// would (tests).
-	failCrashAfter string
+	failCrashAfter atomic.Value // string
 	certRecheck    atomic.Bool  // a failing-cert recheck runs
 	certBooted     atomic.Bool  // the boot-time cert probe was queued
 	certStates     sync.Map     // node id + "\x00" + host -> CertState; memory only, the next check refills it
@@ -394,11 +400,10 @@ type Orchestrator struct {
 	panelCheckMu   sync.Mutex   // panel checks run one at a time
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
-	panelSeam      panelSeams   // the outside world, for tests (panelname.go)
 	// tickAttemptFor overrides tickAttempt (tests).
-	tickAttemptFor time.Duration
+	tickAttemptFor atomic.Int64 // time.Duration
 	// recoverSyncFor overrides recoverSyncWait (tests).
-	recoverSyncFor time.Duration
+	recoverSyncFor atomic.Int64 // time.Duration
 	leasePush      func(ctx context.Context, nodeID string, l worker.Lease) error
 	syncCtls       sync.Map      // instance id -> *syncCtl (pgsync.go)
 	behindSince    sync.Map      // standby member id -> when its probes stopped streaming
@@ -691,7 +696,6 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	cancel()
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	orch.track(orch.watchNodeClients)
 	orch.sessions = build("sessions", func() *auth.SessionManager {
 		opts := []auth.SessionOption{auth.WithCookieSecure(cfg.CookieSecure), auth.WithCookieDomain(cfg.CookieDomain)}
 		if cfg.CookieSecure && cfg.CookieDomain == "" {
@@ -761,7 +765,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err := orch.registerDevConnector(cfg.DevConnector); err != nil {
 		return nil, err
 	}
-	orch.panelSeam = o.panelSeam
+	seams := o.panelSeam
+	orch.panelSeam.Store(&seams)
 	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
 	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
 		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
@@ -1097,6 +1102,11 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		})
 	})
 
+	if o.setup != nil {
+		o.setup(orch)
+	}
+	orch.track(orch.watchNodeClients)
+	orch.track(func() { orch.rotateSchedule(orch.meshCtx) })
 	if _, err := orch.localDest(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("local backup destination: %w", err)
@@ -1162,7 +1172,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err := orch.sweepRepos(ctx); err != nil {
 		slog.Warn("repos: boot sweep skipped", "err", err)
 	}
-	if orch.localWorker != nil { // only a real host runs the boot publish (below)
+	realHost := orch.localWorker != nil && !o.noHostBoot
+	if realHost { // only a real host runs the boot publish (below)
 		orch.systemPublished = make(chan struct{})
 	}
 	orch.pinConnectors(ctx) // before the queue starts, so no clone runs unpinned
@@ -1209,7 +1220,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	// A real host only (MeshWG set): a fake host or a test has no registry
 	// to fill, and in a test this ran beside the test's own setup.
-	if orch.localWorker != nil {
+	if realHost {
 		orch.detach(context.Background(), func(context.Context) {
 			// An upgrade ran the old panel's EnsureRegistry: bring the
 			// registry to this build's spec before anything uses it.
@@ -1234,7 +1245,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		orch.detach(context.Background(), orch.bootPGExtCheck)   // a restart never skips the daily extension check
 		orch.detach(context.Background(), orch.autoUpgradeCheck) // a new release is seen at boot when the last check is old
 	} else {
-		orch.markStackrPublished() // no registry to fill
+		if !o.holdPublished {
+			orch.markStackrPublished() // no registry to fill
+		}
 		if k, err := orch.observeKnobs(ctx); err == nil {
 			orch.observe.on.Store(k.on)
 		}

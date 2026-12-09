@@ -157,7 +157,7 @@ func TestPGExtUpdateCheckFailureKeeps(t *testing.T) {
 	r.countResolves("0.8.7-1")
 	m := r.markBuilt(t, r.pg.ID, "ref1", "0.8.6-1")
 	r.orch.checkPGExtUpdates(r.ctx)
-	r.orch.pgFns.Parse = func(string) (mflow.Resolved, error) { return mflow.Resolved{}, errors.New("apt is down") }
+	r.parse.set(func(string) (mflow.Resolved, error) { return mflow.Resolved{}, errors.New("apt is down") })
 	r.orch.checkPGExtUpdates(r.ctx)
 	if u := r.orch.PGExtUpdatesOf(r.ctx, m); u == nil || len(u.Changes) != 1 {
 		t.Errorf("after a failed resolve: %+v", u)

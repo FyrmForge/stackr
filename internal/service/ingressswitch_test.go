@@ -168,11 +168,12 @@ func TestIngressSwitchRefusals(t *testing.T) {
 func TestSetDefaultIngressNeedsTheNodesName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) {
+		o.stackrPublished = nil // the proxy sync after the switch must not wait for a registry
+	}))
 	adm := adminP()
 	ingressNode(t, n, "h4", "203.0.113.4")
 	nodeFake(t, n, "h4")
-	n.orch.stackrPublished = nil // the proxy sync after the switch must not wait for a registry
 	if _, err := n.orch.SetDefaultIngress(ctx, adm, "h4", "h3"); err == nil {
 		t.Fatal("a wrong confirm moved the default ingress")
 	}

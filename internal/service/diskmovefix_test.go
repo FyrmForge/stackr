@@ -18,9 +18,7 @@ import (
 // that as volumes moving to the disk.
 func TestPanelMovePlanForJobIgnoresItsOwnTodiskLock(t *testing.T) {
 	ctx := context.Background()
-	r := newObserveRig(t)
-	r.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	r.orch.cfg.Version = "v1"
+	r := newObserveRigWith(t, true)
 	r.row.Kind = disk.KindXFS
 	must(t, r.st.NodeDisks.Update(ctx, r.row))
 	if _, err := r.orch.enqueue(ctx, kindObserveMove, observeMoveJob{NodeID: r.ctl()}, todiskKey(r.ctl())); err != nil {

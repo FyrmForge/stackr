@@ -732,16 +732,20 @@ func (l *ladderNode) MeshInfo(context.Context) (worker.MeshInfo, error) { return
 // in-process node, as a worker's comes from its client.
 func TestExitGetDownOnController(t *testing.T) {
 	ctx := context.Background()
-	n := newTwoNodes(t)
+	ctl := &ladderNode{info: worker.MeshInfo{Ladders: []worker.LadderStatus{{Sources: []string{"10.208.5.0/24"},
+		State: exits.State{Active: -1, Down: true, Reason: "no exit answers (node-h4: timeout)", Since: time.Now()}}}}}
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) {
+		o.mesh = newMeshSvc(o.store, func(id string) (MeshNode, bool) {
+			c, err := o.controllerID(context.Background())
+			return ctl, err == nil && id == c
+		})
+	}))
 	must(t, n.st.Nodes.Create(ctx, store.Node{ID: "node-h4", Name: "h4", Slug: "h4", Role: "worker", Tags: `["egress"]`,
 		RangeCIDR: "10.210.0.0/16", WGAddress: "10.207.255.3", Status: "online", CreatedAt: time.Now()}))
 	edge := addPlacement(t, n, "edge", "node-h4", true)
 	_, err := n.st.DB().ExecContext(ctx, `UPDATE environments SET subnet = '10.208.5.0/24' WHERE id = ?`, n.dev.ID)
 	must(t, err)
 	must(t, n.st.ExitLadders.Set(ctx, "env", n.dev.ID, []string{edge.ID}))
-	ctl := &ladderNode{info: worker.MeshInfo{Ladders: []worker.LadderStatus{{Sources: []string{"10.208.5.0/24"},
-		State: exits.State{Active: -1, Down: true, Reason: "no exit answers (node-h4: timeout)", Since: time.Now()}}}}}
-	n.orch.mesh = newMeshSvc(n.st, func(id string) (MeshNode, bool) { return ctl, id == n.ctl.ID })
 
 	out, err := n.orch.ExitGet(ctx, ScopeEnv, n.dev.ID)
 	must(t, err)

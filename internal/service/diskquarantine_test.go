@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -671,25 +672,25 @@ func TestCheckDiskSupersedesOlderReads(t *testing.T) {
 // settings that fail on the erroring key.
 type flakySettings struct {
 	store.SettingStore
-	failGet, failSet, failDelete bool
+	failGet, failSet, failDelete atomic.Bool
 }
 
 func (f *flakySettings) Get(ctx context.Context, key string) (string, bool, error) {
-	if f.failGet && strings.HasPrefix(key, "diskerroring.") {
+	if f.failGet.Load() && strings.HasPrefix(key, "diskerroring.") {
 		return "", false, errors.New("settings are unreadable")
 	}
 	return f.SettingStore.Get(ctx, key)
 }
 
 func (f *flakySettings) Set(ctx context.Context, key, v string) error {
-	if f.failSet && strings.HasPrefix(key, "diskerroring.") {
+	if f.failSet.Load() && strings.HasPrefix(key, "diskerroring.") {
 		return errors.New("settings are read-only")
 	}
 	return f.SettingStore.Set(ctx, key, v)
 }
 
 func (f *flakySettings) Delete(ctx context.Context, key string) error {
-	if f.failDelete && strings.HasPrefix(key, "diskerroring.") {
+	if f.failDelete.Load() && strings.HasPrefix(key, "diskerroring.") {
 		return errors.New("settings are read-only")
 	}
 	return f.SettingStore.Delete(ctx, key)
@@ -699,13 +700,16 @@ func (f *flakySettings) Delete(ctx context.Context, key string) error {
 // later, a read that fails refuses, and a delete that fails keeps it.
 func TestErroringLatchFailsClosed(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	fl := &flakySettings{}
+	d := newDiskTest(t, withSetup(func(o *Orchestrator) {
+		fl.SettingStore = o.store.Settings
+		o.store.Settings = fl
+	}))
 	row := d.addDisk(t)
 	v := d.vol(t, "data")
 	d.ensure(t, v)
 	d.diskTile(t, "db", "data:/data")
-	fl := &flakySettings{SettingStore: d.orch.store.Settings, failSet: true}
-	d.orch.store.Settings = fl
+	fl.failSet.Store(true)
 	for range diskMissingReads {
 		d.watch(t, ioRead(row))
 	}
@@ -715,7 +719,7 @@ func TestErroringLatchFailsClosed(t *testing.T) {
 	if err := d.orch.gateEnv(ctx, d.edge.ID, true); !errors.Is(err, errs.ErrRefused) {
 		t.Errorf("gate = %v, want refused", err)
 	}
-	fl.failSet = false
+	fl.failSet.Store(false)
 	d.watch(t, readOf(row, 50*gig, 100*gig)) // the next read writes it down
 	if _, ok, _ := fl.SettingStore.Get(ctx, erroringKey(row.ID)); !ok {
 		t.Error("the latch was not written once the store came back")
@@ -725,16 +729,16 @@ func TestErroringLatchFailsClosed(t *testing.T) {
 	w.diskMu.Lock()
 	clear(w.diskBad)
 	w.diskMu.Unlock()
-	fl.failGet = true
+	fl.failGet.Store(true)
 	if err := d.orch.gateEnv(ctx, d.edge.ID, true); err == nil {
 		t.Error("an unreadable latch let a deploy through")
 	}
 	if _, err := d.orch.DiskErroring(ctx, "w1"); err == nil {
 		t.Error("DiskErroring hid the read error")
 	}
-	fl.failGet = false
+	fl.failGet.Store(false)
 	// a delete that fails keeps the latch, and Check disk fails with it
-	fl.failDelete = true
+	fl.failDelete.Store(true)
 	j, err := d.orch.CheckNodeDisk(ctx, adminP(), "w1")
 	must(t, err)
 	if j = d.wait(t, j); j.State != job.Failed {
@@ -743,7 +747,7 @@ func TestErroringLatchFailsClosed(t *testing.T) {
 	if !erroringNow(d) {
 		t.Error("the latch went although its delete failed")
 	}
-	fl.failDelete = false
+	fl.failDelete.Store(false)
 	d.check(t)
 	if erroringNow(d) {
 		t.Error("Check disk did not clear it")
@@ -969,21 +973,37 @@ func TestCheckDiskLeavesTheRecordWhileTheRedeployIsPending(t *testing.T) {
 
 // A lookup that fails is an error the gate returns; only a typed not-found
 // means there is nothing to gate.
-type failTiles struct{ store.TileStore }
-
-func (failTiles) Get(context.Context, string) (store.Tile, error) {
-	return store.Tile{}, errors.New("the database is down")
+type failTiles struct {
+	store.TileStore
+	on *atomic.Bool
 }
 
-type failEnvs struct{ store.EnvironmentStore }
+func (f failTiles) Get(ctx context.Context, id string) (store.Tile, error) {
+	if f.on.Load() {
+		return store.Tile{}, errors.New("the database is down")
+	}
+	return f.TileStore.Get(ctx, id)
+}
 
-func (failEnvs) Get(context.Context, string) (store.Environment, error) {
-	return store.Environment{}, errors.New("the database is down")
+type failEnvs struct {
+	store.EnvironmentStore
+	on *atomic.Bool
+}
+
+func (f failEnvs) Get(ctx context.Context, id string) (store.Environment, error) {
+	if f.on.Load() {
+		return store.Environment{}, errors.New("the database is down")
+	}
+	return f.EnvironmentStore.Get(ctx, id)
 }
 
 func TestRunGateReturnsLookupErrors(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	tilesDown, envsDown := &atomic.Bool{}, &atomic.Bool{}
+	d := newDiskTest(t, withSetup(func(o *Orchestrator) {
+		o.store.Tiles = failTiles{o.store.Tiles, tilesDown}
+		o.store.Environments = failEnvs{o.store.Environments, envsDown}
+	}))
 	d.addDisk(t)
 	if err := d.orch.runGateTile(ctx, "no-such-tile"); err != nil {
 		t.Errorf("a tile that is gone: %v", err)
@@ -991,18 +1011,16 @@ func TestRunGateReturnsLookupErrors(t *testing.T) {
 	if err := d.orch.runGateEnv(ctx, "no-such-env"); err != nil {
 		t.Errorf("an env that is gone: %v", err)
 	}
-	real := d.orch.store.Tiles
-	d.orch.store.Tiles = failTiles{real}
+	tilesDown.Store(true)
 	if err := d.orch.runGateTile(ctx, d.edgeT.ID); err == nil {
 		t.Error("a tile lookup that failed let the start through")
 	}
-	d.orch.store.Tiles = real
-	realEnvs := d.orch.store.Environments
-	d.orch.store.Environments = failEnvs{realEnvs}
+	tilesDown.Store(false)
+	envsDown.Store(true)
 	if err := d.orch.runGateEnv(ctx, d.edge.ID); err == nil {
 		t.Error("an env lookup that failed let the start through")
 	}
-	d.orch.store.Environments = realEnvs
+	envsDown.Store(false)
 }
 
 // A Docker list that fails is not "nothing runs": the job fails and keeps no

@@ -17,9 +17,8 @@ import (
 // The join script and its installer download answer a live token only, and
 // leave it unspent.
 func TestJoinScriptGate(t *testing.T) {
-	w, adm, ca := joinWorld(t)
+	w, adm, ca := joinWorld(t, withSetup(func(o *Orchestrator) { o.cfg.BaseURL, o.cfg.Version = "https://panel.test", "v0.7.0" }))
 	ctx := context.Background()
-	w.orch.cfg.BaseURL, w.orch.cfg.Version = "https://panel.test", "v0.7.0"
 	bin := filepath.Join(t.TempDir(), "stackr-install")
 	must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755))
 	old := installerPath
@@ -81,22 +80,22 @@ func TestJoinScriptGate(t *testing.T) {
 // value comes back unchanged.
 func TestJoinScriptQuoting(t *testing.T) {
 	t.Parallel()
-	w, adm, _ := joinWorld(t)
-	w.orch.cfg.BaseURL = "https://x'$(touch /tmp/pwned)`id`\"\n;"
+	const base = "https://x'$(touch /tmp/pwned)`id`\"\n;"
+	w, adm, _ := joinWorld(t, withSetup(func(o *Orchestrator) { o.cfg.BaseURL = base }))
 	out := mint(t, w, adm, "w1")
-	if !strings.Contains(out.Command, shQuote(w.orch.cfg.BaseURL)) || !strings.Contains(out.OneLine, shQuote(w.orch.cfg.BaseURL+"/join/"+out.Token)) {
+	if !strings.Contains(out.Command, shQuote(base)) || !strings.Contains(out.OneLine, shQuote(base+"/join/"+out.Token)) {
 		t.Errorf("printed commands do not quote the panel:\n%s\n%s", out.Command, out.OneLine)
 	}
 	s, err := w.orch.JoinScript(context.Background(), httpsMeta, out.Token)
 	must(t, err)
-	if !strings.Contains(s, shQuote(w.orch.cfg.BaseURL)) {
+	if !strings.Contains(s, shQuote(base)) {
 		t.Errorf("panel not quoted:\n%s", s)
 	}
 	if b, err := exec.Command("sh", "-n", "-c", s).CombinedOutput(); err != nil {
 		t.Fatalf("sh -n: %v %s", err, b)
 	}
-	got, err := exec.Command("sh", "-c", "printf %s "+shQuote(w.orch.cfg.BaseURL)).Output()
-	if err != nil || string(got) != w.orch.cfg.BaseURL {
+	got, err := exec.Command("sh", "-c", "printf %s "+shQuote(base)).Output()
+	if err != nil || string(got) != base {
 		t.Errorf("round trip = %q, %v", got, err)
 	}
 }
@@ -106,9 +105,8 @@ func TestJoinScriptQuoting(t *testing.T) {
 // does any panel serve it over plain http.
 func TestJoinTwoStep(t *testing.T) {
 	t.Parallel()
-	w, adm, _ := joinWorld(t)
+	w, adm, _ := joinWorld(t, withSetup(func(o *Orchestrator) { o.cfg.BaseURL = "https://panel.test" }))
 	ctx := context.Background()
-	w.orch.cfg.BaseURL = "https://panel.test"
 	tls := mint(t, w, adm, "w0")
 	if _, err := w.orch.JoinScript(ctx, JoinMeta{}, tls.Token); !errors.Is(err, errs.ErrRefused) {
 		t.Errorf("script over http = %v", err)
@@ -116,7 +114,7 @@ func TestJoinTwoStep(t *testing.T) {
 	if _, err := w.orch.JoinInstaller(ctx, JoinMeta{}, tls.Token); !errors.Is(err, errs.ErrRefused) {
 		t.Errorf("installer over http = %v", err)
 	}
-	w.orch.cfg.BaseURL, w.orch.cfg.TLSOff = "http://panel.test", true
+	w, adm, _ = joinWorld(t, withSetup(func(o *Orchestrator) { o.cfg.BaseURL, o.cfg.TLSOff = "http://panel.test", true }))
 	out := mint(t, w, adm, "w1")
 	if out.OneLine != "" || !strings.Contains(out.TwoStep, "releases/latest/download/stackr-install-linux-amd64") ||
 		!strings.HasSuffix(out.TwoStep, "\n./"+out.Command) {
@@ -125,7 +123,9 @@ func TestJoinTwoStep(t *testing.T) {
 	if _, err := w.orch.JoinScript(ctx, httpsMeta, out.Token); !errors.Is(err, errs.ErrRefused) {
 		t.Errorf("script without a trusted certificate = %v", err)
 	}
-	w.orch.cfg.Version = "v0.7.0"
+	w, adm, _ = joinWorld(t, withSetup(func(o *Orchestrator) {
+		o.cfg.BaseURL, o.cfg.TLSOff, o.cfg.Version = "http://panel.test", true, "v0.7.0"
+	}))
 	if out := mint(t, w, adm, "w2"); !strings.Contains(out.TwoStep, "releases/download/v0.7.0/") {
 		t.Errorf("two step = %q", out.TwoStep)
 	}

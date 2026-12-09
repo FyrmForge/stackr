@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,7 +134,20 @@ func (n orderNode) ApplyMesh(ctx context.Context, sp worker.MeshSpec) error {
 // farthest first, then switches itself.
 func TestRotateControllerOrder(t *testing.T) {
 	ctx := context.Background()
-	o := newClusterPanel(t)
+	rec := &wgapply.Recorder{}
+	lw := worker.New(worker.Config{StateDir: t.TempDir(), Mesh: worker.MeshConfig{WG: rec}})
+	t.Cleanup(lw.Stop)
+	var nodes atomic.Pointer[MeshNodes] // the test's node set, once the mesh loop is stopped
+	o := newClusterPanel(t, withoutHostBoot(), withSetup(func(o *Orchestrator) {
+		o.localWorker = lw
+		prev := o.mesh.nodes
+		o.mesh.nodes = func(id string) (MeshNode, bool) {
+			if f := nodes.Load(); f != nil {
+				return (*f)(id)
+			}
+			return prev(id)
+		}
+	}))
 	ctl, err := o.controllerID(ctx)
 	must(t, err)
 	c, err := o.store.Nodes.Get(ctx, ctl)
@@ -144,9 +158,6 @@ func TestRotateControllerOrder(t *testing.T) {
 		must(t, o.store.Nodes.Create(ctx, store.Node{ID: id, Name: id, Slug: id, Role: node.Worker, Tags: "[]",
 			RangeCIDR: []string{"10.209.0.0/16", "10.210.0.0/16"}[i], WGAddress: []string{"10.207.255.2", "10.207.255.3"}[i], WGPublicKey: pubKey(t), Status: node.StatusOnline, CreatedAt: time.Now()}))
 	}
-	rec := &wgapply.Recorder{}
-	o.localWorker = worker.New(worker.Config{StateDir: t.TempDir(), Mesh: worker.MeshConfig{WG: rec}})
-	t.Cleanup(o.localWorker.Stop)
 	info, err := o.localWorker.MeshInfo()
 	must(t, err)
 	// The panel's own mesh loop would re-plan over the state set below:
@@ -155,12 +166,13 @@ func TestRotateControllerOrder(t *testing.T) {
 	o.mesh.syncMu.Lock()
 	o.mesh.syncMu.Unlock() //nolint:staticcheck // a barrier, not a section
 	var log []string
-	o.mesh.nodes = func(id string) (MeshNode, bool) {
+	var set MeshNodes = func(id string) (MeshNode, bool) {
 		if id == ctl {
 			return localMesh{o.localWorker}, true
 		}
 		return orderNode{id: id, log: &log, ctlID: ctl, lost: true}, true
 	}
+	nodes.Store(&set)
 	// Every worker's reply is lost, as for a direct worker on the rig: the
 	// rotation must not wait the client's timeout for each.
 	defer func(w time.Duration) { rotatePushWait = w }(rotatePushWait)

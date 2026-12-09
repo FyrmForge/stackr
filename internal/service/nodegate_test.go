@@ -30,11 +30,10 @@ import (
 func gateWorld(t *testing.T) (*Orchestrator, store.Environment, Tile) {
 	t.Helper()
 	ctx := context.Background()
-	o := newClusterPanel(t)
+	// No mesh loop: the tests hand it the facts they want.
+	o := newClusterPanel(t, withNoMeshNodes())
 	workerNode(t, o, "w1")
 	must(t, o.refreshNodeClients(ctx))
-	// No mesh loop: the tests hand it the facts they want.
-	o.mesh = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
 
 	org, stack, now := uuid.NewString(), uuid.NewString(), time.Now()
 	must(t, o.store.Orgs.Create(ctx, store.Org{ID: org, Name: "acme", Slug: "acme", EnvColors: "{}", Settings: "{}", CreatedAt: now}))
@@ -184,8 +183,7 @@ func TestDiskCheck(t *testing.T) {
 func TestDiskCheckControllerFallsBackToTheDataDir(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	o := newClusterPanel(t)
-	o.mesh = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
+	o := newClusterPanel(t, withNoMeshNodes())
 	ctl, err := o.controllerID(ctx)
 	must(t, err)
 	free, total := o.diskOf(ctx, ctl)

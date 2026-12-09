@@ -684,7 +684,7 @@ func (o *Orchestrator) runFailover(ctx context.Context, t store.Tile, inst store
 			}
 			return err
 		}
-		if o.failCrashAfter == step { // tests: the panel dies here
+		if o.failCrashAfter.Load() == step { // tests: the panel dies here
 			return errors.New("crash")
 		}
 		if next := slices.Index(steps, step) + 1; next < len(steps) {

@@ -116,9 +116,8 @@ func TestEnvExits(t *testing.T) {
 // by its own uplink.
 func TestGatherEgressModel(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withNoMeshNodes())
 	ctx := context.Background()
-	n.orch.mesh = newMeshSvc(n.st, func(string) (MeshNode, bool) { return nil, false })
 	_, err := n.st.DB().ExecContext(ctx, `UPDATE environments SET subnet = '10.208.9.0/24' WHERE id = ?`, n.edge.ID)
 	must(t, err)
 	find := func(in meshIn, id string) meshNodeIn {

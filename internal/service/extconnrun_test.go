@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors/example"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
@@ -67,22 +71,41 @@ func (f *fakeConnNode) Connector(_ context.Context, id, method, path string, _ [
 // like a daemon's, and a call path that answers 200.
 type connWorld struct {
 	*twoNodes
+	x     *xfake      // the outside registry and connector, live once xsetup ran
+	xOn   atomic.Bool // calls to the controller's container go to the example connector
 	node  *fakeConnNode
 	dials []string
 	dial  func(ip string) int // status for a call to the controller's container
 }
 
-func newConnWorld(t *testing.T) *connWorld {
+func newConnWorld(t *testing.T, opts ...Option) *connWorld {
 	t.Helper()
-	w := &connWorld{twoNodes: newTwoNodes(t), node: &fakeConnNode{st: 200}, dial: func(string) int { return 200 }}
+	w := &connWorld{x: newXfake(), node: &fakeConnNode{st: 200}, dial: func(string) int { return 200 }}
+	h := adapter.Serve(example.New(nil))
+	w.twoNodes = newTwoNodes(t, append([]Option{withSetup(func(o *Orchestrator) {
+		o.xinst.wait, o.xinst.poll = 300*time.Millisecond, 5*time.Millisecond
+		o.xinst.resolve, o.xinst.read = w.x.resolve, w.x.read
+		o.xconn.node = func(string) (connectorNode, error) { return w.node, nil }
+		o.xconn.dial = func(_ context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error) {
+			if !w.xOn.Load() {
+				w.dials = append(w.dials, ip+" "+method+" "+path)
+				return w.dial(ip), "", nil, nil
+			}
+			w.x.mu.Lock()
+			specs := w.ctlFake.Specs
+			sick := w.x.sick
+			w.x.mu.Unlock()
+			if sick != nil && len(specs) > 0 && sick(specs[len(specs)-1].Image) {
+				return 503, "", nil, nil
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(method, path, bytes.NewReader(body)))
+			return rec.Code, "", rec.Body.Bytes(), nil
+		}
+	})}, opts...)...)
 	for _, f := range []*dockerfake.Fake{w.ctlFake, w.wFake} {
 		f.StrictNets, f.ListRuns = true, true
 		f.RunIDs = []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"}
-	}
-	w.orch.xconn.node = func(string) (connectorNode, error) { return w.node, nil }
-	w.orch.xconn.dial = func(_ context.Context, ip string, port int, method, path string, _ []byte) (int, string, []byte, error) {
-		w.dials = append(w.dials, ip+" "+method+" "+path)
-		return w.dial(ip), "", nil, nil
 	}
 	return w
 }
@@ -587,18 +610,30 @@ func TestConnectorStraysWithNoInstalls(t *testing.T) {
 
 // staleRows is an install store whose list was read before the install was
 // made: ListAll answers nothing, a read by id finds the row.
-type staleRows struct{ store.ConnectorInstallStore }
+type staleRows struct {
+	store.ConnectorInstallStore
+	on atomic.Bool // pass through until the test arms it
+}
 
-func (staleRows) ListAll(context.Context) ([]store.ConnectorInstall, error) { return nil, nil }
+func (s *staleRows) ListAll(ctx context.Context) ([]store.ConnectorInstall, error) {
+	if !s.on.Load() {
+		return s.ConnectorInstallStore.ListAll(ctx)
+	}
+	return nil, nil
+}
 
 // An install made after the sweep read its rows is not a stray: its container
 // and network, found by the lists that came later, stay.
 func TestConnectorSweepKeepsAnInstallMadeSinceTheRowsWereRead(t *testing.T) {
 	t.Parallel()
-	w := newConnWorld(t)
+	stale := &staleRows{}
+	w := newConnWorld(t, withSetup(func(o *Orchestrator) {
+		stale.ConnectorInstallStore = o.store.ConnectorInstalls
+		o.extconn = extconn.New(stale, o.store.ConnectorGrants, o.store.ConnectorKV)
+	}))
 	ctx := context.Background()
 	in := w.install(t, "dns-one", w.ctl.ID)
-	w.orch.extconn = extconn.New(staleRows{w.st.ConnectorInstalls}, w.st.ConnectorGrants, w.st.ConnectorKV)
+	stale.on.Store(true)
 	w.ctlFake.Containers = []docker.Container{{ID: "new", Name: connectorName(in.ID), State: "running",
 		Labels: map[string]string{installspec.LabelRole: "connector", worker.LabelConnector: in.ID}}}
 	w.ctlFake.Networks = []string{worker.ConnectorNetwork(in.ID)}
@@ -1075,21 +1110,23 @@ func TestConnectorListenBeforeStart(t *testing.T) {
 	ctx := context.Background()
 	t.Run("controller", func(t *testing.T) {
 		t.Parallel()
-		w := newConnWorld(t)
+		var specs, filters []int
+		var w *connWorld // set before the first Listen call: only ensure reaches it
+		w = newConnWorld(t, withSetup(func(o *Orchestrator) {
+			o.xconn.api = &worker.APISet{
+				Find: o.connectorNets, Handler: o.connectorLocal,
+				Listen: func(string) (net.Listener, error) {
+					specs, filters = append(specs, len(w.ctlFake.Specs)), append(filters, len(*w.ctlRS))
+					ln, err := net.Listen("tcp4", "127.0.0.1:0")
+					if err == nil {
+						t.Cleanup(func() { _ = ln.Close() })
+					}
+					return ln, err
+				},
+			}
+		}))
 		in := w.install(t, "dns-one", w.ctl.ID)
 		w.up(t, w.ctlFake, in)
-		var specs, filters []int
-		w.orch.xconn.api = &worker.APISet{
-			Find: w.orch.connectorNets, Handler: w.orch.connectorLocal,
-			Listen: func(string) (net.Listener, error) {
-				specs, filters = append(specs, len(w.ctlFake.Specs)), append(filters, len(*w.ctlRS))
-				ln, err := net.Listen("tcp4", "127.0.0.1:0")
-				if err == nil {
-					t.Cleanup(func() { _ = ln.Close() })
-				}
-				return ln, err
-			},
-		}
 		before := len(*w.ctlRS)
 		ensure(t, w, in.ID)
 		if len(specs) != 1 || specs[0] != 0 || filters[0] <= before || len(w.ctlFake.Specs) != 1 {
@@ -1226,25 +1263,35 @@ func TestConnectorRemoveWorksFromTheRowUnderTheLock(t *testing.T) {
 // and listener are ready, as a new one is, and a start that fails is an error.
 func TestConnectorStoppedContainerWaitsForListenerAndFilter(t *testing.T) {
 	t.Parallel()
-	w := newConnWorld(t)
+	var started []bool
+	var listening atomic.Bool // the first ensure runs with no listener to wait for
+	var w *connWorld          // set before the first Listen call: only ensure reaches it
+	w = newConnWorld(t, withSetup(func(o *Orchestrator) {
+		o.xconn.api = &worker.APISet{
+			Find: func(ctx context.Context) ([]worker.APINet, error) {
+				if !listening.Load() {
+					return nil, nil
+				}
+				return o.connectorNets(ctx)
+			},
+			Handler: o.connectorLocal,
+			Listen: func(string) (net.Listener, error) {
+				started = append(started, sawCall(w.ctlFake, "Start("))
+				ln, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err == nil {
+					t.Cleanup(func() { _ = ln.Close() })
+				}
+				return ln, err
+			},
+		}
+	}))
 	ctx := context.Background()
 	in := w.install(t, "dns-one", w.ctl.ID)
 	w.up(t, w.ctlFake, in)
 	ensure(t, w, in.ID)
 	w.ctlFake.Locked(func() { w.ctlFake.Containers[0].State = "exited" })
-	var started []bool
 	filters := len(*w.ctlRS)
-	w.orch.xconn.api = &worker.APISet{
-		Find: w.orch.connectorNets, Handler: w.orch.connectorLocal,
-		Listen: func(string) (net.Listener, error) {
-			started = append(started, sawCall(w.ctlFake, "Start("))
-			ln, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err == nil {
-				t.Cleanup(func() { _ = ln.Close() })
-			}
-			return ln, err
-		},
-	}
+	listening.Store(true)
 	ensure(t, w, in.ID)
 	if len(started) != 1 || started[0] || !sawCall(w.ctlFake, "Start(c1") || len(*w.ctlRS) <= filters {
 		t.Fatalf("started before the listener %v, calls %v", started, callNames(w.ctlFake))

@@ -30,20 +30,67 @@ type observeRig struct {
 	row   store.NodeDisk
 	steps []string
 	mu    sync.Mutex
-	check func(context.Context) error
+	check func(context.Context) error // under mu
+	step  func(string)                // under mu, after the step is recorded
+}
+
+func (r *observeRig) setCheck(f func(context.Context) error) {
+	r.mu.Lock()
+	r.check = f
+	r.mu.Unlock()
+}
+
+func (r *observeRig) setStep(f func(string)) {
+	r.mu.Lock()
+	r.step = f
+	r.mu.Unlock()
 }
 
 func (r *observeRig) ctl() string { return r.diskTest.ctl.ID }
 
-func newObserveRig(t *testing.T) *observeRig {
+func newObserveRig(t *testing.T) *observeRig { return newObserveRigWith(t, false) }
+
+// newObserveRigWith is the rig; installed makes the controller an installed
+// panel, which refuses a folder disk, so the disk is added by the job alone.
+func newObserveRigWith(t *testing.T, installed bool) *observeRig {
 	t.Helper()
 	ctx := context.Background()
-	d := newDiskTest(t)
-	r := &observeRig{diskTest: d}
+	r := &observeRig{}
+	opts := []Option{withSetup(func(o *Orchestrator) {
+		o.observe.moveStep = func(s string) {
+			r.mu.Lock()
+			r.steps = append(r.steps, s)
+			f := r.step
+			r.mu.Unlock()
+			if f != nil {
+				f(s)
+			}
+		}
+		o.observe.check = func(ctx context.Context) error {
+			r.mu.Lock()
+			f := r.check
+			r.mu.Unlock()
+			if f != nil {
+				return f(ctx)
+			}
+			return nil
+		}
+	})}
+	if installed {
+		opts = append(opts, diskInstalledPanel("v1"))
+	}
+	d := newDiskTest(t, opts...)
+	r.diskTest = d
 	r.facts(t, worker.Facts{})
 	r.ctlFacts(t, worker.Facts{DisksRead: true})
 	d.mount(t, "/disk")
-	j, err := d.orch.AddNodeFolder(ctx, adminP(), r.ctl(), "/disk")
+	var j Job
+	var err error
+	if installed {
+		j, err = d.orch.enqueue(ctx, kindDiskAdd, diskJob{NodeID: r.ctl(), Path: "/disk"})
+	} else {
+		j, err = d.orch.AddNodeFolder(ctx, adminP(), r.ctl(), "/disk")
+	}
 	if j = d.run(t, j, err); j.State != job.Done {
 		t.Fatalf("add disk: %s %s", j.State, j.Error)
 	}
@@ -55,17 +102,6 @@ func newObserveRig(t *testing.T) *observeRig {
 	d.ctlFake.Volumes = []docker.VolumeInfo{{Name: installspec.ObserveVolume, SizeBytes: 100}}
 	d.ctlFake.OnUntar = func(name string) {
 		_ = os.WriteFile(filepath.Join(d.folder(r.row, name), "file"), []byte("data"), 0o644)
-	}
-	d.orch.observe.moveStep = func(s string) {
-		r.mu.Lock()
-		r.steps = append(r.steps, s)
-		r.mu.Unlock()
-	}
-	d.orch.observe.check = func(ctx context.Context) error {
-		if r.check != nil {
-			return r.check(ctx)
-		}
-		return nil
 	}
 	must(t, d.orch.SetSettings(ctx, map[string]string{"observe_enabled": "true"}))
 	return r
@@ -186,7 +222,7 @@ func TestObserveMoveHoldsTheLockWithoutDeadlockOrBanner(t *testing.T) {
 	o := r.orch
 	unreachable := &net.OpError{Op: "dial", Err: errors.New("down")}
 	var held bool
-	o.observe.moveStep = func(step string) {
+	r.setStep(func(step string) {
 		if step != "copy" {
 			return
 		}
@@ -194,7 +230,7 @@ func TestObserveMoveHoldsTheLockWithoutDeadlockOrBanner(t *testing.T) {
 		for range 3 {
 			o.observeReach(ctx, unreachable)
 		}
-	}
+	})
 	if j := r.move(t, false); j.State != job.Done {
 		t.Fatalf("job: %s %s", j.State, j.Error)
 	}
@@ -226,7 +262,7 @@ func TestObserveMoveHoldsTheLockWithoutDeadlockOrBanner(t *testing.T) {
 func TestObserveMoveRetryWipesTheDestination(t *testing.T) {
 	ctx := context.Background()
 	r := newObserveRig(t)
-	r.check = func(context.Context) error { return errors.New("sockets do not answer") }
+	r.setCheck(func(context.Context) error { return errors.New("sockets do not answer") })
 	j := r.move(t, false)
 	if j.State != job.Failed || !strings.Contains(j.Error, "sockets do not answer") {
 		t.Fatalf("job = %s %q", j.State, j.Error)
@@ -243,7 +279,7 @@ func TestObserveMoveRetryWipesTheDestination(t *testing.T) {
 	}
 	stale := filepath.Join(r.folder(r.row, installspec.ObserveDiskVolume), "stale")
 
-	r.check = nil
+	r.setCheck(nil)
 	if j = r.move(t, false); j.State != job.Done {
 		t.Fatalf("retry: %s %s", j.State, j.Error)
 	}
@@ -310,7 +346,7 @@ func TestObserveMoveRefusals(t *testing.T) {
 	r.ctlFacts(t, ctlDiskFacts(10<<30))
 	// a move that holds the node's todisk key
 	hold := make(chan struct{})
-	r.orch.observe.moveStep = func(string) { <-hold }
+	r.setStep(func(string) { <-hold })
 	t.Cleanup(func() { close(hold) })
 	_, err := r.orch.MoveObserve(ctx, adminP(), r.ctl(), false)
 	must(t, err)
@@ -380,7 +416,7 @@ func TestObserveMoveSecondPressConflicts(t *testing.T) {
 	ctx := context.Background()
 	r := newObserveRig(t)
 	hold := make(chan struct{})
-	r.orch.observe.moveStep = func(string) { <-hold }
+	r.setStep(func(string) { <-hold })
 	t.Cleanup(func() { close(hold) })
 	_, err := r.orch.MoveObserve(ctx, adminP(), r.ctl(), false)
 	must(t, err)

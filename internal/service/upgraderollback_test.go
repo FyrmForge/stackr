@@ -25,9 +25,14 @@ type rollbackRig struct {
 	job store.Job
 }
 
-func newRollbackRig(t *testing.T, code int) *rollbackRig {
+func newRollbackRig(t *testing.T, code int, opts ...Option) *rollbackRig {
 	t.Helper()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, append([]Option{withSetup(func(o *Orchestrator) {
+		o.upgrade.Docker = o.docker
+		o.upgrade.ProxySpec = func(image string) docker.ContainerSpec {
+			return docker.ContainerSpec{Name: installspec.ProxyName, Image: image, Labels: map[string]string{installspec.LabelRole: "proxy", installspec.LabelSpec: image}}
+		}
+	})}, opts...)...)
 	ctx := context.Background()
 	oldImg, newImg := installspec.Image("v0.9.0"), installspec.Image("v0.9.1")
 	n.ctlFake.Containers = []docker.Container{
@@ -36,10 +41,6 @@ func newRollbackRig(t *testing.T, code int) *rollbackRig {
 		{ID: "px", Name: installspec.ProxyName, State: "running", Image: newImg, Labels: map[string]string{installspec.LabelRole: "proxy", installspec.LabelSpec: newImg}},
 	}
 	n.ctlFake.Details = map[string]docker.Detail{"up": {State: "exited", ExitCode: code, Image: newImg}}
-	n.orch.upgrade.Docker = n.orch.docker
-	n.orch.upgrade.ProxySpec = func(image string) docker.ContainerSpec {
-		return docker.ContainerSpec{Name: installspec.ProxyName, Image: image, Labels: map[string]string{installspec.LabelRole: "proxy", installspec.LabelSpec: image}}
-	}
 	reg := &fakeRegistry{tags: map[string]map[string]string{stackrRepo: {"0.9.0": "sha256:old", "0.9.1": "sha256:new"}}}
 	srv := httptest.NewServer(reg)
 	t.Cleanup(srv.Close)
@@ -91,9 +92,8 @@ func TestUndoFailedUpgrade(t *testing.T) {
 
 // A helper that passed changes nothing.
 func TestUndoFailedUpgradeLeavesASuccess(t *testing.T) {
-	r := newRollbackRig(t, 0)
+	r := newRollbackRig(t, 0, withCfgVersion("0.9.1")) // this panel is the target
 	ctx := context.Background()
-	r.n.orch.cfg.Version = "0.9.1" // this panel is the target
 	r.n.orch.undoFailedUpgrade(ctx)
 	if len(r.n.ctlFake.Specs) != 0 || !r.reg.has(stackrRepo, "0.9.1") {
 		t.Error("a passed upgrade was touched")
@@ -109,9 +109,8 @@ func TestUndoFailedUpgradeLeavesASuccess(t *testing.T) {
 // A helper that rolled back cleanly exits 0 (so Docker does not rerun it);
 // this panel is not the target, so the rollback still runs.
 func TestUndoFailedUpgradeAfterCleanExit(t *testing.T) {
-	r := newRollbackRig(t, 0)
+	r := newRollbackRig(t, 0, withCfgVersion("v0.9.0"))
 	ctx := context.Background()
-	r.n.orch.cfg.Version = "v0.9.0"
 	r.n.orch.undoFailedUpgrade(ctx)
 	if r.reg.has(stackrRepo, "0.9.1") {
 		t.Error("target tag kept")
@@ -128,9 +127,8 @@ func TestUndoFailedUpgradeAfterCleanExit(t *testing.T) {
 // helper's image tag: an older job for the running version is left alone and
 // the running version's image stays in the registry.
 func TestUndoFailedUpgradeKeepsRunningVersion(t *testing.T) {
-	r := newRollbackRig(t, 1)
+	r := newRollbackRig(t, 1, withCfgVersion("0.9.0"))
 	ctx := context.Background()
-	r.n.orch.cfg.Version = "0.9.0"
 	// a newer job naming the running version; the helper's target is 0.9.1
 	must(t, r.n.st.Jobs.Create(ctx, store.Job{ID: uuid.NewString(), Kind: string(kindUpgrade), State: "done", Payload: `{"tag":"v0.9.0"}`, LockSet: store.StringList{}, CreatedAt: time.Now().Add(time.Hour)}))
 	stackrDigests.Store("0.9.0", "sha256:old")
@@ -152,13 +150,12 @@ func TestUndoFailedUpgradeKeepsRunningVersion(t *testing.T) {
 // move job with the helper's log, is removed, and never touches the Update job.
 func TestUndoFailedUpgradeSettlesAMoveHelper(t *testing.T) {
 	ctx := context.Background()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withCfgVersion("v0.9.0"))
 	newImg := installspec.Image("v0.9.1")
 	n.ctlFake.Containers = []docker.Container{
 		{ID: "mv", Name: "stackr-upgrader", State: "exited", Labels: map[string]string{installspec.LabelRole: "upgrader", "stackr.move": "m1"}},
 	}
 	n.ctlFake.Details = map[string]docker.Detail{"mv": {State: "exited", ExitCode: 1, Image: newImg}}
-	n.orch.cfg.Version = "v0.9.0"
 	mk := func(kind, payload string) store.Job {
 		j := store.Job{ID: uuid.NewString(), Kind: kind, State: "done", Payload: payload, LockSet: store.StringList{}, CreatedAt: time.Now()}
 		must(t, n.st.Jobs.Create(ctx, j))

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,15 +73,63 @@ type diskTest struct {
 
 func newDiskTest(t *testing.T, opts ...Option) *diskTest {
 	t.Helper()
+	return newDiskTestWith(t, func(*diskTest) []Option { return opts })
+}
+
+// newDiskTestWith is newDiskTest for options that need the rig's own env.
+func newDiskTestWith(t *testing.T, opts func(*diskTest) []Option) *diskTest {
+	t.Helper()
 	d := &diskTest{
 		env: hostdisk.Env{Root: t.TempDir(), Mountinfo: filepath.Join(t.TempDir(), "mountinfo"), TempMounts: true},
 		put: &putMesh{},
 	}
 	d.table(t)
-	d.twoNodes = newTwoNodes(t, append([]Option{WithDiskHost(InProcessDisk(d.env))}, opts...)...)
-	d.orch.diskNodeOf = func(store.Node) (MeshNode, bool) { return d.put, true }
+	d.twoNodes = newTwoNodes(t, append([]Option{WithDiskHost(InProcessDisk(d.env)), withSetup(func(o *Orchestrator) {
+		o.diskNodeOf = func(store.Node) (MeshNode, bool) { return d.put, true }
+	})}, opts(d)...)...)
 	d.facts(t, worker.Facts{DisksRead: true})
 	return d
+}
+
+// newDiskTestLeaf is a rig whose disk leaf, from the first boot step on, runs
+// on host (nil keeps the in-process one) over the row store nodes wraps (nil
+// keeps the real one).
+func newDiskTestLeaf(t *testing.T, host func(*diskTest) disk.Host, nodes func(store.NodeDiskStore) store.NodeDiskStore) *diskTest {
+	t.Helper()
+	return newDiskTestWith(t, func(d *diskTest) []Option {
+		return []Option{withSetup(func(o *Orchestrator) {
+			var h disk.Host = InProcessDisk(d.env)
+			if host != nil {
+				h = host(d)
+			}
+			n := o.store.NodeDisks
+			if nodes != nil {
+				n = nodes(n)
+			}
+			o.diskLeaf = disk.New(n, o.store.DiskFolders, h)
+		})}
+	})
+}
+
+// switchHost runs on to once on is set, on host before.
+type switchHost struct {
+	host, to disk.Host
+	on       *atomic.Bool
+}
+
+func (h switchHost) Disk(ctx context.Context, node string, r hostdisk.Request) (hostdisk.Result, error) {
+	if h.on.Load() {
+		return h.to.Disk(ctx, node, r)
+	}
+	return h.host.Disk(ctx, node, r)
+}
+
+// diskInstalledPanel makes the panel an installed container (version v), not a source build.
+func diskInstalledPanel(v string) Option {
+	return withSetup(func(o *Orchestrator) {
+		o.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
+		o.cfg.Version = v
+	})
 }
 
 func (d *diskTest) table(t *testing.T) {
@@ -644,12 +693,13 @@ func TestInProcessHostOnlyForTheControllerNode(t *testing.T) {
 	if !h.inProcess(ctx, n.ctl.ID) || h.inProcess(ctx, "w1") {
 		t.Error("a source-build panel runs the controller in process and a worker never")
 	}
-	n.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	n.orch.cfg.Version = "v1.2.3"
+	n = newTwoNodes(t, diskInstalledPanel("v1.2.3"))
+	h = n.orch.dh
 	if h.inProcess(ctx, n.ctl.ID) || h.inProcess(ctx, "w1") {
 		t.Error("an installed panel uses the helper everywhere")
 	}
-	n.orch.cfg.FakeHost = "fake"
+	n = newTwoNodes(t, diskInstalledPanel("v1.2.3"), withSetup(func(o *Orchestrator) { o.cfg.FakeHost = "fake" }))
+	h = n.orch.dh
 	if !h.inProcess(ctx, n.ctl.ID) {
 		t.Error("a fake host runs the controller in process")
 	}
@@ -681,21 +731,29 @@ func TestNodeWithoutDiskUnchanged(t *testing.T) {
 	}
 }
 
-type failDisks struct{ store.NodeDiskStore }
+// failDisks fails the row lookup once on is set.
+type failDisks struct {
+	store.NodeDiskStore
+	on *atomic.Bool
+}
 
-func (failDisks) GetByNode(context.Context, string) (store.NodeDisk, error) {
-	return store.NodeDisk{}, errors.New("db gone")
+func (f failDisks) GetByNode(ctx context.Context, id string) (store.NodeDisk, error) {
+	if f.on.Load() {
+		return store.NodeDisk{}, errors.New("db gone")
+	}
+	return f.NodeDiskStore.GetByNode(ctx, id)
 }
 
 // DL: a failed lookup of the row is a failure, never "no disk": nothing falls
 // back to the Docker disk or to a plain volume.
 func TestStateLookupErrorFailsClosed(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	fail := &atomic.Bool{}
+	d := newDiskTestLeaf(t, nil, func(s store.NodeDiskStore) store.NodeDiskStore { return failDisks{s, fail} })
 	d.addDisk(t)
 	v := d.vol(t, "data")
 	tl := d.diskTile(t, "db", "data:/data")
-	d.orch.diskLeaf = disk.New(failDisks{d.st.NodeDisks}, d.st.DiskFolders, InProcessDisk(d.env))
+	fail.Store(true)
 	if _, _, err := d.orch.dataDiskOf(ctx, "w1"); err == nil || !strings.Contains(err.Error(), "db gone") {
 		t.Errorf("dataDiskOf err = %v", err)
 	}
@@ -807,12 +865,10 @@ func (c *countHost) count(op string) int {
 
 func TestCachedSizesStartOneBackgroundWalk(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
 	ch := &countHost{n: map[string]int{}}
+	d := newDiskTestLeaf(t, func(d *diskTest) disk.Host { ch.Host = InProcessDisk(d.env); return ch }, nil)
 	d.addDisk(t)
 	v := d.vol(t, "data")
-	ch.Host = InProcessDisk(d.env)
-	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, ch)
 	d.ensure(t, v)
 	row, _, _ := d.orch.nodeDisk(ctx, "w1")
 	must(t, os.WriteFile(filepath.Join(d.folder(row, v.Name), "x"), make([]byte, 100), 0o644))
@@ -858,10 +914,8 @@ func TestCheckDiskSkipsATileTheUserStopped(t *testing.T) {
 // V2: the controller of an installed panel cannot see the host's folders.
 func TestFolderDiskRefusedOnTheControllerOfAnInstalledPanel(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	d := newDiskTest(t, diskInstalledPanel("1.2.3"))
 	d.mount(t, "/disk")
-	d.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	d.orch.cfg.Version = "1.2.3"
 	_, err := d.orch.ProbeNodeFolder(ctx, adminP(), d.ctl.ID, "/disk")
 	if !errors.Is(err, errs.ErrRefused) || !strings.Contains(err.Error(), "Add the disk on a worker node") {
 		t.Fatalf("probe on the controller: %v", err)
@@ -872,7 +926,8 @@ func TestFolderDiskRefusedOnTheControllerOfAnInstalledPanel(t *testing.T) {
 	if p, err := d.orch.ProbeNodeFolder(ctx, adminP(), "w1", "/disk"); err != nil || p.Code != "" {
 		t.Fatalf("a worker stays allowed: %+v %v", p, err)
 	}
-	d.orch.cfg.Version = "" // a source build keeps working
+	d = newDiskTest(t) // a source build keeps working
+	d.mount(t, "/disk")
 	if _, err := d.orch.ProbeNodeFolder(ctx, adminP(), d.ctl.ID, "/disk"); errors.Is(err, errs.ErrRefused) {
 		t.Fatalf("a source build was refused: %v", err)
 	}
@@ -882,10 +937,9 @@ func TestFolderDiskRefusedOnTheControllerOfAnInstalledPanel(t *testing.T) {
 // facts poll does for a worker node.
 func TestControllerTickPushesTheLocalWorkersRegistry(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
 	w := worker.New(worker.Config{StateDir: t.TempDir(), HostRoot: t.TempDir(), DockerSock: "/nonexistent"})
 	t.Cleanup(w.Stop)
-	d.orch.localWorker = w
+	d := newDiskTest(t, withoutHostBoot(), withSetup(func(o *Orchestrator) { o.localWorker = w }))
 	must(t, d.st.NodeDisks.Create(ctx, store.NodeDisk{ID: "cd1", NodeID: d.ctl.ID, Kind: "path", MountPath: "/cdisk", State: disk.StateReady}))
 	before := d.put.pushes()
 	d.orch.controllerDiskAlert(ctx)
@@ -948,9 +1002,10 @@ func TestHelperImagePullIsOutsideTheDeadlineAndRetriedOnce(t *testing.T) {
 // V7: the deploy gate fails closed when the disk row cannot be read.
 func TestDiskCheckFailsClosedOnARowLookupError(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	fail := &atomic.Bool{}
+	d := newDiskTestLeaf(t, nil, func(s store.NodeDiskStore) store.NodeDiskStore { return failDisks{s, fail} })
 	d.addDisk(t)
-	d.orch.diskLeaf = disk.New(failDisks{d.st.NodeDisks}, d.st.DiskFolders, InProcessDisk(d.env))
+	fail.Store(true)
 	if _, err := d.orch.diskCheck(ctx, "w1"); err == nil || !strings.Contains(err.Error(), "db gone") {
 		t.Fatalf("diskCheck err = %v, want the lookup error", err)
 	}
@@ -1021,10 +1076,9 @@ func TestPlanSizesSkipOnlyTheForgottenNodeAndReturnLookupErrors(t *testing.T) {
 // the node, not one per volume per reader.
 func TestPlacementPlanMeasuresOncePerNode(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
-	ch := &countHost{n: map[string]int{}, Host: InProcessDisk(d.env)}
+	ch := &countHost{n: map[string]int{}}
+	d := newDiskTestLeaf(t, func(d *diskTest) disk.Host { ch.Host = InProcessDisk(d.env); return ch }, nil)
 	d.addDisk(t)
-	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, ch)
 	row, _, _ := d.orch.nodeDisk(ctx, "w1")
 	for _, slug := range []string{"data", "more"} {
 		v := d.vol(t, slug)
@@ -1051,13 +1105,12 @@ func TestPlacementPlanMeasuresOncePerNode(t *testing.T) {
 // would allow the bind is told to upgrade or rerun the installer instead.
 func TestDeviceDiskNeedsTheBindOnTheControllerOfAnInstalledPanel(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
-	d.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	d.orch.cfg.Version = "1.2.3"
 	mi := filepath.Join(t.TempDir(), "mountinfo")
-	d.orch.cfg.SelfMountinfo = mi
 	host := t.TempDir()
-	d.orch.cfg.HostRoot = host
+	d := newDiskTest(t, diskInstalledPanel("1.2.3"), withSetup(func(o *Orchestrator) {
+		o.cfg.SelfMountinfo = mi
+		o.cfg.HostRoot = host
+	}))
 	must(t, os.MkdirAll(filepath.Join(host, "proc/1"), 0o755))
 	hostTable := func(opt string) {
 		must(t, os.WriteFile(filepath.Join(host, "proc/1/mountinfo"), []byte("1 0 8:1 / / rw "+opt+" - ext4 /dev/sda1 rw\n"), 0o600))
@@ -1118,11 +1171,8 @@ func TestDeviceDiskRefusedOnAContainerNode(t *testing.T) {
 // panel lacks the bind; a fresh one is refused.
 func TestXFSAdoptResumeSkipsTheBindCheck(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
-	d.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	d.orch.cfg.Version = "1.2.3"
 	mi := filepath.Join(t.TempDir(), "mountinfo")
-	d.orch.cfg.SelfMountinfo = mi
+	d := newDiskTest(t, diskInstalledPanel("1.2.3"), withSetup(func(o *Orchestrator) { o.cfg.SelfMountinfo = mi }))
 	must(t, os.WriteFile(mi, []byte("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"), 0o600))
 	row := store.NodeDisk{ID: "xd1", NodeID: "old", Kind: disk.KindXFS, MountPath: hostdisk.MountPoint("xd1"), State: disk.StateReady}
 	must(t, d.st.NodeDisks.Create(ctx, row))
@@ -1147,9 +1197,10 @@ func (ioHost) Disk(context.Context, string, hostdisk.Request) (hostdisk.Result, 
 // the raw error goes to the job log.
 func TestDiskCheckIOErrorIsReadable(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	broken := &atomic.Bool{}
+	d := newDiskTestLeaf(t, func(d *diskTest) disk.Host { return switchHost{InProcessDisk(d.env), ioHost{}, broken} }, nil)
 	d.addDisk(t)
-	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, ioHost{})
+	broken.Store(true)
 	var log strings.Builder
 	err := d.orch.runDiskCheck(ctx, &jobs.Run{Log: &log}, diskJob{NodeID: "w1"})
 	if err == nil || err.Error() != "The disk still gives I/O errors. Fix it, then check again." {
@@ -1173,11 +1224,12 @@ func (mountRefuseHost) Disk(_ context.Context, _ string, r hostdisk.Request) (ho
 // refusal and the raw error goes to the job log.
 func TestDiskCheckMissingXFSMountsFirst(t *testing.T) {
 	ctx := context.Background()
-	d := newDiskTest(t)
+	refuse := &atomic.Bool{}
+	d := newDiskTestLeaf(t, func(d *diskTest) disk.Host { return switchHost{InProcessDisk(d.env), mountRefuseHost{}, refuse} }, nil)
 	row := d.addDisk(t)
 	row.Kind, row.FSUUID, row.State = disk.KindXFS, "uuid-1", disk.StateMissing
 	must(t, d.st.NodeDisks.Update(ctx, row))
-	d.orch.diskLeaf = disk.New(d.st.NodeDisks, d.st.DiskFolders, mountRefuseHost{})
+	refuse.Store(true)
 	var log strings.Builder
 	err := d.orch.runDiskCheck(ctx, &jobs.Run{Log: &log}, diskJob{NodeID: "w1"})
 	if err == nil || err.Error() != "The mount point or the disk is in use by something else." {

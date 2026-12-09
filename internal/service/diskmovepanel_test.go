@@ -192,9 +192,7 @@ func TestPanelMoveFitsNeedsArchiveAndCopyBothWays(t *testing.T) {
 // an xfs disk, so the panel database row applies.
 func installedRig(t *testing.T) *observeRig {
 	t.Helper()
-	r := newObserveRig(t)
-	r.orch.cfg.PanelSpec = func(string) ContainerSpec { return ContainerSpec{} }
-	r.orch.cfg.Version = "v1"
+	r := newObserveRigWith(t, true)
 	r.row.Kind = disk.KindXFS
 	must(t, r.st.NodeDisks.Update(context.Background(), r.row))
 	return r

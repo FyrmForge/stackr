@@ -248,11 +248,10 @@ func TestPGBuildImageUsesReviewedRecipes(t *testing.T) {
 	r := newRecipeRig(t)
 	ctx := context.Background()
 	var seen [][]string
-	orig := r.orch.pgFns.Dockerfile
-	r.orch.pgFns.Dockerfile = func(base string, major int, arch string, rs []mflow.Recipe, pins map[string]string) (string, error) {
+	r.dockerfile.set(func(base string, major int, arch string, rs []mflow.Recipe, pins map[string]string) (string, error) {
 		seen = append(seen, rs[0].Packages)
-		return orig(base, major, arch, rs, pins)
-	}
+		return recipeRigDockerfile(base, major, arch, rs, pins)
+	})
 	// an admin edited the recipe after the plan was reviewed
 	spec, _ := json.Marshal(mflow.Recipe{Packages: []string{"edited-pkg"}, Extensions: []string{"vector"}})
 	must(t, r.st.PGRecipes.Upsert(ctx, store.PGRecipe{ID: "pgvector", Spec: string(spec), Enabled: true, Share: store.NameList{"all"}}))
@@ -279,9 +278,9 @@ func TestPGUpgradeTargetImageWalksDown(t *testing.T) {
 	r := recipePGUpRig(t)
 	var first atomic.Value
 	var imgs sync.Map
-	r.orch.pgFns.Resolve = func(names []string, major int, _ string, _ []store.PGRecipe) ([]mflow.Recipe, error) {
+	r.resolveFn.set(func(names []string, major int, _ string, _ []store.PGRecipe) ([]mflow.Recipe, error) {
 		return []mflow.Recipe{{Name: names[0], Packages: []string{"postgresql-{major}-pgvector"}, Extensions: []string{"vector"}}}, nil
-	}
+	})
 	next := r.fake.Helper
 	r.fake.Helper = func(s docker.ContainerSpec) (string, int, bool) {
 		if len(s.Cmd) == 3 && s.Cmd[0] == "sh" {

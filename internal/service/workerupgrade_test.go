@@ -24,6 +24,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
+// withCfgVersion sets the running build before New boots.
+func withCfgVersion(v string) Option {
+	return withSetup(func(o *Orchestrator) { o.cfg.Version = v })
+}
+
 const testImage = "localhost:5000/stackr.system/stackr:9.9.9"
 
 // rolloutRig is a controller with three more workers, each its own fake
@@ -37,8 +42,12 @@ type rolloutRig struct {
 
 func newRolloutRig(t *testing.T, names ...string) *rolloutRig {
 	t.Helper()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	return newRolloutRigWith(t, nil, names...)
+}
+
+func newRolloutRigWith(t *testing.T, opts []Option, names ...string) *rolloutRig {
+	t.Helper()
+	n := newTwoNodes(t, append([]Option{withCfgVersion("v9.9.9")}, opts...)...)
 	ctx := context.Background()
 	r := &rolloutRig{n: n, fakes: map[string]*dockerfake.Fake{n.ctl.ID: n.ctlFake}, facts: map[string]func() *worker.Facts{}}
 	// twoNodes already made w1; the rig replaces its fake so all share one shape.
@@ -277,8 +286,7 @@ func TestRolloutPullFailure(t *testing.T) {
 // queues the rollout; one already queued refuses a second.
 func TestUpdateWorkers(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 	ctx := context.Background()
 	must(t, n.orch.store.Settings.Set(ctx, keyRolloutStopped, "w1 failed to update, rolled back"))
 	j, err := n.orch.UpdateWorkers(ctx, adminP())
@@ -300,8 +308,7 @@ func TestUpdateWorkers(t *testing.T) {
 // Only a server admin starts a rollout, whoever the HTTP layer let through.
 func TestUpdateWorkersNeedsAdmin(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 	for _, by := range []*Principal{nil, {}} {
 		if _, err := n.orch.UpdateWorkers(context.Background(), by); err == nil {
 			t.Fatalf("UpdateWorkers(%v) was allowed", by)
@@ -315,8 +322,7 @@ func TestUpdateWorkersNeedsAdmin(t *testing.T) {
 // M1: a double click and reconnecting workers racing enqueue one rollout.
 func TestRolloutEnqueueIsAtomic(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 	ctx := context.Background()
 	must(t, n.orch.setRolloutTarget(ctx, "v9.9.9"))
 	n.orch.upgrading.Store(true) // the runner holds: the job stays queued, not done before a slow goroutine checks
@@ -361,8 +367,7 @@ func TestRolloutAfterBoot(t *testing.T) {
 		{"no target", "", "", false},
 		{"stopped", "v9.9.9", "w1 failed to update, rolled back", false},
 	} {
-		n := newTwoNodes(t)
-		n.orch.cfg.Version = "v9.9.9"
+		n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 		ctx := context.Background()
 		if c.target != "" {
 			must(t, n.orch.store.Settings.Set(ctx, keyRolloutTarget, c.target))
@@ -381,8 +386,7 @@ func TestRolloutAfterBoot(t *testing.T) {
 // current is not.
 func TestWorkerBack(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 	ctx := context.Background()
 	must(t, n.orch.store.Settings.Set(ctx, keyRolloutTarget, "v9.9.9"))
 	w, err := n.st.Nodes.Get(ctx, "w1")
@@ -411,7 +415,9 @@ func TestRecordPanelVersion(t *testing.T) {
 	n := newTwoNodes(t)
 	ctx := context.Background()
 	get := func(k string) string { v, _, _ := n.orch.store.Settings.Get(ctx, k); return v }
-	boot := func(v string) { n.orch.cfg.Version = v; must(t, n.orch.recordPanelVersion(ctx)) }
+	boot := func(v string) { // recordPanelVersion reads only the build and the store: one throwaway per boot
+		must(t, (&Orchestrator{store: n.orch.store, cfg: Config{Version: v}}).recordPanelVersion(ctx))
+	}
 
 	boot("v0.5.0")
 	if get(keyPanelVersion) != "v0.5.0" || get(keyPanelPrevVersion) != "" {
@@ -434,8 +440,7 @@ func TestRecordPanelVersion(t *testing.T) {
 // With STACKR_FAKE_HOST the rollout does nothing and says so.
 func TestRolloutFakeHostIsANoOp(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.FakeHost = "/tmp/fake"
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.FakeHost = "/tmp/fake" }))
 	var log bytes.Buffer
 	if err := n.orch.runWorkerRollout(context.Background(), &jobs.Run{Log: &log}); err != nil {
 		t.Fatal(err)
@@ -526,10 +531,9 @@ func TestWorkerRolloutRunning(t *testing.T) {
 // boot rolls them all), and the publish or a stop ends the window.
 func TestWorkerRolloutPending(t *testing.T) {
 	t.Parallel()
-	r := newRolloutRig(t)
+	r := newRolloutRigWith(t, []Option{withUnpublished()}) // a boot mid-publish
 	ctx := context.Background()
 	o := r.n.orch
-	o.stackrPublished, o.stackrOnce = make(chan struct{}), sync.Once{} // a boot mid-publish
 	if v, _ := o.WorkerRollout(ctx); v.Pending {
 		t.Fatalf("no rollout target reads pending: %+v", v)
 	}
@@ -578,7 +582,7 @@ func released(t *testing.T, n *twoNodes) {
 // helper; a helper that exited is over. The helper is looked up once at
 // boot, then waited on: no Docker call per ask.
 func TestUpgradeUnderway(t *testing.T) {
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.upgrade.Version = "v1.0.0" }))
 	watchFast(t, n)
 	ctx := context.Background()
 	if n.orch.UpgradeUnderway(ctx) {
@@ -612,7 +616,6 @@ func TestUpgradeUnderway(t *testing.T) {
 		t.Fatal("not underway with an upgrade job running")
 	}
 	// A second upgrade is refused, not queued to supersede the first.
-	n.orch.upgrade.Version = "v1.0.0"
 	if _, err := n.orch.Upgrade(ctx, "v1.0.1"); !isConflictErr(err) {
 		t.Fatalf("second upgrade: %v, want a conflict", err)
 	}
@@ -622,8 +625,7 @@ func TestUpgradeUnderway(t *testing.T) {
 // tag is the running build; any other ends as a restart.
 func TestUpgradeLanded(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v1.2.0"
+	n := newTwoNodes(t, withCfgVersion("v1.2.0"))
 	for kind, payload := range map[jobs.Kind]string{kindUpgrade: `{"tag":"v1.1.0"}`, kindOrphans: `{"tag":"v1.2.0"}`} {
 		if n.orch.upgradeLanded(store.Job{Kind: string(kind), Payload: payload}) {
 			t.Errorf("%s %s landed", kind, payload)
@@ -722,9 +724,7 @@ func TestJobsWaitsAndLine(t *testing.T) {
 // rollout is queued, by the boot or by a worker reconnecting; after it, it is.
 func TestRolloutWaitsForTheBootPublish(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
-	n.orch.stackrPublished, n.orch.stackrOnce = make(chan struct{}), sync.Once{} // a boot mid-publish
+	n := newTwoNodes(t, withUnpublished(), withCfgVersion("v9.9.9")) // a boot mid-publish
 	ctx := context.Background()
 	must(t, n.orch.store.Settings.Set(ctx, keyRolloutTarget, "v9.9.9"))
 	w, err := n.st.Nodes.Get(ctx, "w1")
@@ -792,9 +792,10 @@ func TestRolloutCommitsALeftoverHelper(t *testing.T) {
 // The boot's Docker log cap waits for the upgrade helper, runs the host
 // helper from the panel's own image and waits for it, once per build.
 func TestControllerLogCap(t *testing.T) {
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
-	n.orch.cfg.PanelSpec = func(image string) ContainerSpec { return ContainerSpec{Image: image} }
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) {
+		o.cfg.Version = "v9.9.9"
+		o.cfg.PanelSpec = func(image string) ContainerSpec { return ContainerSpec{Image: image} }
+	}))
 	ctx := context.Background()
 	f := n.ctlFake
 	f.RunID = "cap"
@@ -867,8 +868,7 @@ func TestClearUpgrader(t *testing.T) {
 // with the reason, and leaves an unwanted or already stopped one alone.
 func TestRolloutBlockedByThePublish(t *testing.T) {
 	t.Parallel()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
 	ctx := context.Background()
 	stopped := func() string { v, _, _ := n.orch.store.Settings.Get(ctx, keyRolloutStopped); return v }
 

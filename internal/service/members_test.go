@@ -393,7 +393,7 @@ func TestFinishRemovalsGivesUpOnAHungNode(t *testing.T) {
 	if err := n.orch.RemoveStandby(ctx, r.ID); err == nil {
 		t.Fatal("remove succeeded with the network stuck")
 	}
-	n.orch.tickAttemptFor = 50 * time.Millisecond
+	n.orch.tickAttemptFor.Store(int64(50 * time.Millisecond))
 	n.wFake.Edit(func() { n.wFake.BlockList = true })
 	done := make(chan struct{})
 	go func() { n.orch.finishRemovals(ctx); close(done) }()
@@ -447,12 +447,11 @@ func TestRemoveStandbyKeepsRowUntilNetworkGone(t *testing.T) {
 func TestStandbySubnetIsMeshed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withNoMeshNodes())
 	pgOn(t, n)
 	must(t, n.st.Environments.SetSubnet(ctx, n.dev.ID, "10.208.0.0/24"))
 	r, err := n.orch.AddStandby(ctx, adminP(), n.devT.ID, "w1")
 	must(t, err)
-	n.orch.mesh = newMeshSvc(n.st, func(string) (MeshNode, bool) { return nil, false })
 	in, err := n.orch.mesh.gather(ctx)
 	must(t, err)
 	for _, x := range in.Nodes {

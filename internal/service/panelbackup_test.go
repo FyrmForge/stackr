@@ -225,9 +225,8 @@ func TestPanelBackupReadsProxyVolume(t *testing.T) {
 // never deletes the archive taken before an upgrade.
 func TestPanelBackupPrunesByTrigger(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.InstallID = "box1" }))
 	ctx := context.Background()
-	w.orch.cfg.InstallID = "box1"
 	must(t, w.orch.SetSetting(ctx, "panel_backup_keep", "1"))
 	local, err := w.orch.localDest(ctx)
 	must(t, err)

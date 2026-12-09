@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,10 +42,13 @@ type adoptWorld struct {
 	n0     int // len(wFake.Created) when the world was built
 }
 
-func newAdoptWorld(t *testing.T) *adoptWorld {
+func newAdoptWorld(t *testing.T) *adoptWorld { return newAdoptWorldWith(t, nil) }
+
+// newAdoptWorldWith is the world over a disk leaf that runs on host.
+func newAdoptWorldWith(t *testing.T, host func(*diskTest) disk.Host) *adoptWorld {
 	t.Helper()
 	ctx := context.Background()
-	d := newDiskTest(t)
+	d := newDiskTestLeaf(t, host, nil)
 	w := &adoptWorld{diskTest: d, row: d.addDisk(t)}
 	w.data = d.vol(t, "data")
 	d.ensure(t, w.data)
@@ -577,10 +581,11 @@ func TestAdoptSecondPressRefusedWhileAnAdoptJobIsLiveAndNeverCancelsIt(t *testin
 type cancelHost struct {
 	disk.Host
 	cancel context.CancelFunc
+	armed  *atomic.Bool
 }
 
 func (h cancelHost) Disk(ctx context.Context, nodeID string, r hostdisk.Request) (hostdisk.Result, error) {
-	if r.Op == "claim" {
+	if r.Op == "claim" && h.armed.Load() {
 		h.cancel()
 		return hostdisk.Result{Error: &hostdisk.Error{Code: hostdisk.CodeForeignStamp, Message: "the disk carries another stamp"}}, nil
 	}
@@ -590,10 +595,11 @@ func (h cancelHost) Disk(ctx context.Context, nodeID string, r hostdisk.Request)
 // A refused claim wrote nothing, so the row goes back, and that cleanup runs
 // although the job's context is cancelled.
 func TestAdoptFailureCleanupRunsOnAContextThatIsNotCancelled(t *testing.T) {
-	w := newAdoptWorld(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w.orch.diskLeaf = disk.New(w.st.NodeDisks, w.st.DiskFolders, cancelHost{InProcessDisk(w.env), cancel})
+	armed := &atomic.Bool{}
+	w := newAdoptWorldWith(t, func(d *diskTest) disk.Host { return cancelHost{InProcessDisk(d.env), cancel, armed} })
+	armed.Store(true)
 	err := w.orch.runDiskAdopt(ctx, &jobs.Run{Log: io.Discard}, diskAdoptJob{DiskID: w.row.ID, NodeID: "w1", Path: "/disk"})
 	var he *hostdisk.Error
 	if !errors.As(err, &he) || he.Code != hostdisk.CodeForeignStamp {

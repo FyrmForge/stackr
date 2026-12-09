@@ -28,5 +28,5 @@ func (w *world) fakeRegistry(t *testing.T, repos map[string][]string) {
 		http.NotFound(rw, r)
 	}))
 	t.Cleanup(srv.Close)
-	w.orch.regs = w.orch.regs.WithBase(srv.URL)
+	w.orch.regs.WithBase(srv.URL) // edits the leaf in place
 }

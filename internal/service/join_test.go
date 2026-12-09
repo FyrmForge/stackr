@@ -18,15 +18,19 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/jointoken"
 )
 
 var wgKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
 
 // joinWorld is a secWorld with a cluster CA on disk.
-func joinWorld(t *testing.T) (*world, *Principal, *clusterca.CA) {
+func joinWorld(t *testing.T, opts ...Option) (*world, *Principal, *clusterca.CA) {
 	t.Helper()
-	w, adm := secWorld(t)
+	w := newWorld(t, opts...) // secWorld, with options
+	u, err := w.orch.users.CreateAdmin(context.Background(), "adm@x.test", pwHash(t, adminPW), "Adm")
+	must(t, err)
+	adm := &Principal{User: u, KeyID: "k-1", Access: authz.User{ID: u.ID, Active: true, Admin: true}}
 	ca, err := clusterca.NewCA(time.Now())
 	must(t, err)
 	must(t, clusterca.SaveCA(w.orch.cfg.DataDir, ca))
@@ -348,7 +352,6 @@ func TestJoinNeedsCA(t *testing.T) {
 // status names the node for the installer to keep.
 func TestJoinCommandCarriesVersion(t *testing.T) {
 	t.Parallel()
-	w, adm, _ := joinWorld(t)
 	ctx := context.Background()
 	for i, c := range []struct{ version, want string }{
 		{"v0.6.0", " --version 0.6.0"},
@@ -356,14 +359,14 @@ func TestJoinCommandCarriesVersion(t *testing.T) {
 		{"dev", ""},
 		{"", ""},
 	} {
-		w.orch.cfg.Version = c.version
+		w, adm, _ := joinWorld(t, withCfgVersion(c.version))
 		out := mint(t, w, adm, "w"+string(rune('a'+i)))
 		if got := strings.SplitN(out.Command, "--ca-sha256 "+out.Fingerprint, 2)[1]; got != c.want {
 			t.Errorf("version %q: command tail %q, want %q", c.version, got, c.want)
 		}
 	}
 
-	w.orch.cfg.Version = "dev"
+	w, adm, _ := joinWorld(t, withCfgVersion("dev"))
 	out := mint(t, w, adm, "named")
 	st, err := w.orch.RequestJoin(ctx, httpsMeta, joinReq(t, out.Token))
 	must(t, err)
@@ -381,12 +384,15 @@ func TestJoinCommandCarriesVersion(t *testing.T) {
 // the panel serves cannot embed it; a panel with no digest of its own says
 // nothing, and a dev build names no release at all.
 func TestJoinCommandCarriesDigest(t *testing.T) {
-	w, adm, _ := joinWorld(t)
 	const dg = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const img = "ghcr.io/fyrmforge/stackr:0.6.0"
-	w.fake.Containers = append(w.fake.Containers, docker.Container{
-		ID: "p", Image: img, State: "running", Labels: map[string]string{installspec.LabelRole: "panel"}})
-	w.orch.cfg.Version = "v0.6.0"
+	panelUp := func(version string) (*world, *Principal) {
+		w, adm, _ := joinWorld(t, withCfgVersion(version))
+		w.fake.Containers = append(w.fake.Containers, docker.Container{
+			ID: "p", Image: img, State: "running", Labels: map[string]string{installspec.LabelRole: "panel"}})
+		return w, adm
+	}
+	w, adm := panelUp("v0.6.0")
 	if out := mint(t, w, adm, "nodig"); strings.Contains(out.Command, "--digest") {
 		t.Errorf("no digest known, command %q", out.Command)
 	}
@@ -394,7 +400,9 @@ func TestJoinCommandCarriesDigest(t *testing.T) {
 	if out := mint(t, w, adm, "dig"); !strings.HasSuffix(out.Command, " --version 0.6.0 --digest "+dg) {
 		t.Errorf("command %q", out.Command)
 	}
-	w.orch.cfg.Version = "dev"
+	w.fake.Digests = nil
+	w, adm = panelUp("dev")
+	w.fake.Digests = map[string]string{img: dg}
 	if out := mint(t, w, adm, "dev"); strings.Contains(out.Command, "--digest") {
 		t.Errorf("dev build, command %q", out.Command)
 	}

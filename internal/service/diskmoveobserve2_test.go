@@ -17,7 +17,7 @@ import (
 func TestObserveMoveTakesTheDiskLock(t *testing.T) {
 	r := newObserveRig(t)
 	release := make(chan struct{})
-	r.orch.observe.check = func(context.Context) error { <-release; return nil }
+	r.setCheck(func(context.Context) error { <-release; return nil })
 	j, err := r.orch.MoveObserve(context.Background(), adminP(), r.ctl(), false)
 	must(t, err)
 	defer close(release)

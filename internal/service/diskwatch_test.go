@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,17 +196,17 @@ func TestUnknownFactsNeverMarkMissing(t *testing.T) {
 // DL: a failed row lookup skips the pass: nothing latches, nothing fires, and
 // the reads before it do not count after it.
 func TestStateLookupErrorSkipsTheAlertTickAndLatchesNothing(t *testing.T) {
-	d := newDiskTest(t)
+	fail := &atomic.Bool{}
+	d := newDiskTestLeaf(t, nil, func(s store.NodeDiskStore) store.NodeDiskStore { return failDisks{s, fail} })
 	row := d.addDisk(t)
 	h := newHook(t)
 	alertsTo(t, d.orch, h, "")
-	good := d.orch.diskLeaf
 	d.watch(t, goneOf(row))
-	d.orch.diskLeaf = disk.New(failDisks{d.st.NodeDisks}, d.st.DiskFolders, InProcessDisk(d.env))
+	fail.Store(true)
 	for range 3 * diskMissingReads {
 		d.watch(t, goneOf(row))
 	}
-	d.orch.diskLeaf = good
+	fail.Store(false)
 	if st := d.stateOf(t, row); st != disk.StateReady {
 		t.Fatalf("state = %q, want ready", st)
 	}
@@ -285,10 +286,18 @@ func TestEnvBannerOnlyForEnvsWithDiskVolumes(t *testing.T) {
 
 func TestFactsPollReconcilesTheEchoedRegistryOnEverySuccessAndRepushesOnMismatch(t *testing.T) {
 	ctx := context.Background()
-	o := newClusterPanel(t)
-	workerNodeWith(t, o, "w1", node.StatusOnline, worker.Config{})
 	put := &putMesh{}
-	o.diskNodeOf = func(store.Node) (MeshNode, bool) { return put, true }
+	stub := &atomic.Bool{} // the stub finds the worker; off, the real lookup does
+	stub.Store(true)
+	o := newClusterPanel(t, withSetup(func(o *Orchestrator) {
+		o.diskNodeOf = func(n store.Node) (MeshNode, bool) {
+			if stub.Load() {
+				return put, true
+			}
+			return o.diskNode(n)
+		}
+	}))
+	workerNodeWith(t, o, "w1", node.StatusOnline, worker.Config{})
 
 	must(t, o.refreshNodeClients(ctx))
 	if put.pushes() != 0 {
@@ -302,7 +311,7 @@ func TestFactsPollReconcilesTheEchoedRegistryOnEverySuccessAndRepushesOnMismatch
 		t.Errorf("pushes = %d, last %+v; want 2 of d1", put.pushes(), put.last())
 	}
 	// a real worker takes the push, echoes it, and is left alone after
-	o.diskNodeOf = nil
+	stub.Store(false)
 	must(t, o.refreshNodeClients(ctx))
 	must(t, o.refreshNodeClients(ctx))
 	n, err := o.store.Nodes.Get(ctx, "w1")
@@ -310,7 +319,7 @@ func TestFactsPollReconcilesTheEchoedRegistryOnEverySuccessAndRepushesOnMismatch
 	if f := o.reportedFacts(ctx, n); f == nil || len(f.DiskRegs) != 1 || f.DiskRegs[0].ID != "d1" {
 		t.Fatalf("echoed registry = %+v", f)
 	}
-	o.diskNodeOf = func(store.Node) (MeshNode, bool) { return put, true }
+	stub.Store(true)
 	before := put.pushes()
 	must(t, o.refreshNodeClients(ctx))
 	if put.pushes() != before {

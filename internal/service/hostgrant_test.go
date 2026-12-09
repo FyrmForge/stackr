@@ -103,7 +103,12 @@ func TestHostAccessParksApprovesRevokes(t *testing.T) {
 // text, and runs on approval: the same release, no new push.
 func TestPromoteParksOnHostAccess(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.promote.Config = func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
+			return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n" +
+				"    mon:\n      image: nginx:1\n      port: 80\n      volumes: [\"host:/var/run/docker.sock:/s:ro\"]\n"), nil, nil
+		}
+	}))
 	ctx := context.Background()
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
@@ -114,10 +119,6 @@ func TestPromoteParksOnHostAccess(t *testing.T) {
 	must(t, err)
 	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
 	must(t, w.st.Stacks.Update(ctx, st))
-	w.orch.promote.Config = func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
-		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n" +
-			"    mon:\n      image: nginx:1\n      port: 80\n      volumes: [\"host:/var/run/docker.sock:/s:ro\"]\n"), nil, nil
-	}
 	rel, err := w.orch.releases.Create(ctx, w.stack, "test",
 		[]release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: "c1"}})
 	must(t, err)
@@ -377,7 +378,15 @@ func TestPREnvTileWithHostAccessNotDeployed(t *testing.T) {
 // A promote that removes a tile drops its grant lines.
 func TestPromoteRemovingTileDropsGrant(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
+			tiles := "    web:\n      image: nginx:1\n      port: 80\n"
+			if sha == "c1" {
+				tiles += "    mon:\n      image: nginx:1\n      port: 80\n      volumes: [\"host:/var/run/docker.sock:/s:ro\"]\n"
+			}
+			return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n" + tiles), nil, nil
+		}
+	}))
 	ctx := context.Background()
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
@@ -388,13 +397,6 @@ func TestPromoteRemovingTileDropsGrant(t *testing.T) {
 	must(t, err)
 	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
 	must(t, w.st.Stacks.Update(ctx, st))
-	w.orch.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
-		tiles := "    web:\n      image: nginx:1\n      port: 80\n"
-		if sha == "c1" {
-			tiles += "    mon:\n      image: nginx:1\n      port: 80\n      volumes: [\"host:/var/run/docker.sock:/s:ro\"]\n"
-		}
-		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n" + tiles), nil, nil
-	}
 	rel := func(sha string) string {
 		r, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: sha}})
 		must(t, err)
@@ -431,7 +433,12 @@ func (failRead) GetByStack(context.Context, string) (store.HostGrant, error) {
 // env, the grant holding the given lines.
 func dropRig(t *testing.T, devices string, lines ...string) (*world, Tile, store.HostGrant) {
 	t.Helper()
-	w := newWorld(t)
+	return dropRigWith(t, nil, devices, lines...)
+}
+
+func dropRigWith(t *testing.T, opts []Option, devices string, lines ...string) (*world, Tile, store.HostGrant) {
+	t.Helper()
+	w := newWorld(t, opts...)
 	ctx := context.Background()
 	must(t, w.st.Environments.Create(ctx, store.Environment{
 		NodeID: storetest.Controller(t, w.st).ID,
@@ -480,8 +487,9 @@ func TestDropTileGrantCutsOnlyExtraLines(t *testing.T) {
 
 func TestDropTileGrantReadErrorAborts(t *testing.T) {
 	t.Parallel()
-	w, dev, row := dropRig(t, "/dev/dri", "mon device:/dev/kvm")
-	w.orch.hostgrant = hostgrant.New(failRead{w.st.HostGrants})
+	w, dev, row := dropRigWith(t, []Option{withSetup(func(o *Orchestrator) {
+		o.hostgrant = hostgrant.New(failRead{o.store.HostGrants})
+	})}, "/dev/dri", "mon device:/dev/kvm")
 	if err := w.orch.dropTileGrant(context.Background(), dev); err == nil {
 		t.Fatal("read error swallowed")
 	}
@@ -761,7 +769,16 @@ func TestServerFileSitesThroughProxyGrantsDirectRows(t *testing.T) {
 // with it in the same apply.
 func TestPromoteDomainChangeTrimsDirectLine(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) {
+		o.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
+			dom := map[string]string{
+				"c1": "      domains:\n        - host: a.acme.dev\n          proxy:\n            through: direct\n",
+				"c2": "      domains:\n        - host: b.acme.dev\n          proxy:\n            through: direct\n",
+				"c3": "",
+			}[sha]
+			return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n" + dom), nil, nil
+		}
+	}))
 	ctx := context.Background()
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
@@ -774,14 +791,6 @@ func TestPromoteDomainChangeTrimsDirectLine(t *testing.T) {
 	must(t, err)
 	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
 	must(t, w.st.Stacks.Update(ctx, st))
-	w.orch.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
-		dom := map[string]string{
-			"c1": "      domains:\n        - host: a.acme.dev\n          proxy:\n            through: direct\n",
-			"c2": "      domains:\n        - host: b.acme.dev\n          proxy:\n            through: direct\n",
-			"c3": "",
-		}[sha]
-		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n" + dom), nil, nil
-	}
 	run := func(sha string) {
 		t.Helper()
 		r, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: sha}})

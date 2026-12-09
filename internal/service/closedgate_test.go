@@ -103,17 +103,21 @@ type fhRig struct {
 	node  string
 }
 
-func newFHRig(t *testing.T) *fhRig {
+func newFHRig(t *testing.T, opts ...Option) *fhRig {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, FakeHost: filepath.Join(dir, "fake")},
-		WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+		append([]Option{
+			WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+			withSetup(func(o *Orchestrator) {
+				o.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
+			}),
+		}, opts...)...,
 	)
 	must(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
-	orch.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
 	st := storetest.Open(t, dbAt(dir))
 	org, stack := uuid.NewString(), uuid.NewString()
 	now := time.Now()

@@ -74,13 +74,17 @@ func TestUpgradeProgress(t *testing.T) {
 	}
 	o.upgradeStep.Store(0)
 
-	o.upgrading.Store(true) // the helper runs, this panel is not the target
-	o.cfg.Version = "v0.9.0"
-	if p := o.UpgradeProgress(ctx); p.Step != UpgradeCheck {
-		t.Errorf("trial step = %d", p.Step)
-	}
-	o.cfg.Version = "v0.9.1" // the new panel
-	if p := o.UpgradeProgress(ctx); p.Step != UpgradeDone {
-		t.Errorf("landed step = %d", p.Step)
+	// the helper runs; one panel per build on the same kind of job
+	for _, c := range []struct {
+		build string
+		want  int
+		name  string
+	}{{"v0.9.0", UpgradeCheck, "trial"}, {"v0.9.1", UpgradeDone, "landed"}} { // trial: not the target; landed: the new panel
+		n := newTwoNodes(t, withCfgVersion(c.build))
+		must(t, n.st.Jobs.Create(ctx, j))
+		n.orch.upgrading.Store(true)
+		if p := n.orch.UpgradeProgress(ctx); p.Step != c.want {
+			t.Errorf("%s step = %d, want %d", c.name, p.Step, c.want)
+		}
 	}
 }

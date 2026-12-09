@@ -137,7 +137,9 @@ func TestControllerCertRenewsWhenDue(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(o.cfg.DataDir, controllerKeyFile), kb, 0o600))
 	pair, err := tls.LoadX509KeyPair(filepath.Join(o.cfg.DataDir, controllerCertFile), filepath.Join(o.cfg.DataDir, controllerKeyFile))
 	must(t, err)
+	o.cluster.mu.Lock()
 	o.cluster.own = pair
+	o.cluster.mu.Unlock()
 	must(t, o.announceControllerCert(context.Background()))
 	c, err := x509.ParseCertificate(o.cluster.cert().Certificate[0])
 	must(t, err)

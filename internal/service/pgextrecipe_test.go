@@ -41,14 +41,46 @@ type recipeRig struct {
 	checked sync.Map                 // the images the boot check ran in
 	// failImage: Create of this image fails (the server does not start)
 	failImage atomic.Value
+	// a test swaps the recipe engine's parse and Dockerfile here, never on
+	// the Orchestrator
+	parse      swapFn[func(string) (mflow.Resolved, error)]
+	dockerfile swapFn[func(string, int, string, []mflow.Recipe, map[string]string) (string, error)]
 }
 
-func newRecipeRig(t *testing.T) *recipeRig {
+// swapFn is a function a test may replace while the Orchestrator runs.
+type swapFn[F any] struct{ v atomic.Pointer[F] }
+
+func (h *swapFn[F]) set(f F) { h.v.Store(&f) }
+
+// or is the current function, def when none was set.
+func (h *swapFn[F]) or(def F) F {
+	if p := h.v.Load(); p != nil {
+		return *p
+	}
+	return def
+}
+
+func recipeRigParse(out string) (mflow.Resolved, error) {
+	f := strings.Fields(out)
+	if len(f) == 2 && f[0] == "NEED" {
+		return mflow.Resolved{NeedMinor: f[1]}, nil
+	}
+	res := mflow.Resolved{Versions: map[string]string{}}
+	for _, kv := range f[1:] {
+		k, v, _ := strings.Cut(kv, "=")
+		res.Versions[k] = v
+	}
+	return res, nil
+}
+
+func recipeRigDockerfile(base string, major int, arch string, rs []mflow.Recipe, pins map[string]string) (string, error) {
+	b, _ := json.Marshal(pins)
+	return fmt.Sprintf("FROM %s\n# %s %v\n", base, arch, string(b)), nil
+}
+
+func newRecipeRig(t *testing.T, opts ...Option) *recipeRig {
 	t.Helper()
-	r := &recipeRig{pgExtRig: newPGExtRig(t), by: nil}
-	r.by = roleP(r.org, "member")
-	r.orch.cfg.FakeHost = t.TempDir()
-	must(t, r.st.Tiles.SetImageRef(r.ctx, r.pg.ID, pgStock))
+	r := &recipeRig{}
 	r.resolve = func(string) string { return "OK postgresql-18-pgvector=0.8.6-1" }
 	r.check = func(string) (string, int) {
 		return "P\tpostgresql-18\t18.9-1\nP\tpostgresql-18-pgvector\t0.8.6-1\nS\tpostgres (PostgreSQL) 18.9 (Debian)\nX\tvector\t0.8.6\n", 0
@@ -82,27 +114,21 @@ func newRecipeRig(t *testing.T) *recipeRig {
 			return out
 		},
 		Script: func(major int, pkgs []string) string { return "RESOLVE " + strings.Join(pkgs, " ") },
-		Parse: func(out string) (mflow.Resolved, error) {
-			f := strings.Fields(out)
-			if len(f) == 2 && f[0] == "NEED" {
-				return mflow.Resolved{NeedMinor: f[1]}, nil
-			}
-			res := mflow.Resolved{Versions: map[string]string{}}
-			for _, kv := range f[1:] {
-				k, v, _ := strings.Cut(kv, "=")
-				res.Versions[k] = v
-			}
-			return res, nil
-		},
+		Parse:  func(out string) (mflow.Resolved, error) { return r.parse.or(recipeRigParse)(out) },
 		Dockerfile: func(base string, major int, arch string, rs []mflow.Recipe, pins map[string]string) (string, error) {
-			b, _ := json.Marshal(pins)
-			return fmt.Sprintf("FROM %s\n# %s %v\n", base, arch, string(b)), nil
+			return r.dockerfile.or(recipeRigDockerfile)(base, major, arch, rs, pins)
 		},
 		Tag: func(base string, _ int, arch, df string) string {
 			return fmt.Sprintf("%s-ext-%s-%x", imageTag(base), arch, sha256.Sum256([]byte(df)))[:30]
 		},
 	}
-	r.orch.pgFns = &fns
+	host := t.TempDir()
+	r.pgExtRig = newPGExtRig(t, append([]Option{withSetup(func(o *Orchestrator) {
+		o.cfg.FakeHost = host
+		o.pgFns = &fns
+	})}, opts...)...)
+	r.by = roleP(r.org, "member")
+	must(t, r.st.Tiles.SetImageRef(r.ctx, r.pg.ID, pgStock))
 	r.fake.Helper = func(s docker.ContainerSpec) (string, int, bool) {
 		if len(s.Cmd) == 3 && s.Cmd[0] == "sh" {
 			switch {

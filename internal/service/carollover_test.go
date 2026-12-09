@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/clusterca"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -18,12 +20,12 @@ import (
 
 // rolloverRig is a panel with workers w1 and w2, each holding a cert from the
 // original root.
-func rolloverRig(t *testing.T) *Orchestrator {
+func rolloverRig(t *testing.T, opts ...Option) *Orchestrator {
 	t.Helper()
 	old := rolloverSettle
 	rolloverSettle = 0
 	t.Cleanup(func() { rolloverSettle = old })
-	o := newClusterPanel(t)
+	o := newClusterPanel(t, opts...)
 	for i, id := range []string{"w1", "w2"} {
 		must(t, o.store.Nodes.Create(context.Background(), store.Node{
 			ID: id, Name: id, Slug: id, Role: node.Worker, Tags: "[]", RangeCIDR: fmt.Sprintf("10.%d.0.0/16", 209+i), WGAddress: fmt.Sprintf("10.207.255.%d", 2+i),
@@ -204,7 +206,7 @@ func TestRolloverTickStartsUnderAYear(t *testing.T) {
 }
 
 // A panel restart mid-rollover: the cluster rebuilt from disk boots with both
-// roots, and the tick finishes it.
+// roots, and the second boot's own tick finishes it.
 func TestRolloverResumesAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	o := rolloverRig(t)
@@ -214,11 +216,20 @@ func TestRolloverResumesAfterRestart(t *testing.T) {
 	workerAsks(t, o, "w2")
 	pki, err := bootCluster(ctx, o.store, o.cfg.DataDir)
 	must(t, err)
-	o.cluster = pki
-	if len(o.cluster.roots()) != 2 {
-		t.Fatalf("boot trust list = %d, want both roots", len(o.cluster.roots()))
+	if len(pki.roots()) != 2 {
+		t.Fatalf("boot trust list = %d, want both roots", len(pki.roots()))
 	}
-	must(t, o.rootRolloverTick(ctx))
+	for _, id := range []string{"w1", "w2"} { // unreachable: the second boot must not wait on dials
+		n, err := o.store.Nodes.Get(ctx, id)
+		must(t, err)
+		n.WGAddress = ""
+		must(t, o.store.Nodes.Update(ctx, n))
+	}
+	must(t, o.Close()) // the restart: a second boot on the same data dir
+	o, err = New(o.cfg, WithDocker(dockerfake.New()), WithVIP(vipStub{}), WithProxy(func(context.Context, json.RawMessage) error { return nil }))
+	must(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	o.trustAsync.Wait()
 	if len(o.cluster.roots()) != 1 {
 		t.Fatal("rollover not finished after the restart")
 	}
@@ -269,8 +280,7 @@ func TestRolloverReconcileSameRootIsNoRollover(t *testing.T) {
 
 func TestJoinCommandCarriesNewFingerprint(t *testing.T) {
 	ctx := context.Background()
-	o := rolloverRig(t)
-	o.cfg.BaseURL = "https://panel.test"
+	o := rolloverRig(t, withSetup(func(o *Orchestrator) { o.cfg.BaseURL = "https://panel.test" }))
 	must(t, o.RotateRoot(ctx, adminP()))
 	o.trustAsync.Wait()
 	out, err := o.CreateJoinToken(ctx, adminP(), JoinTokenSpec{NodeName: "w3"})

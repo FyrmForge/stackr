@@ -29,6 +29,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
 	"github.com/FyrmForge/stackr/internal/service/internal/vip"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // A Docker call with no node in its context fails loudly, and touches no
@@ -211,6 +212,20 @@ type twoNodes struct {
 	ctlRS, wRS  *[]string // the scripts each node's table applied
 	dir         string
 	pushes      *atomic.Int32 // proxy configs pushed to the controller
+
+	leasePush atomic.Pointer[leasePushFn] // setLeasePush: what a lease push answers, flipped mid-test
+}
+
+type leasePushFn = func(ctx context.Context, nodeID string, l worker.Lease) error
+
+// setLeasePush swaps the lease push; newTwoNodes wired a pass-through at setup.
+func (n *twoNodes) setLeasePush(f leasePushFn) { n.leasePush.Store(&f) }
+
+// withNoMeshNodes gives the panel a mesh that reaches no node: the test hands it the facts it wants.
+func withNoMeshNodes() Option {
+	return withSetup(func(o *Orchestrator) {
+		o.mesh = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
+	})
 }
 
 func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
@@ -235,14 +250,6 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 	n := &twoNodes{st: st, ctl: ctl, ctlFake: dockerfake.New(), wFake: dockerfake.New(), dir: dir, pushes: pushes}
 	n.ctlFake.Details = map[string]docker.Detail{installspec.ProxyName: {}} // the controller runs its proxy
 	router := NewRouter(map[string]Docker{ctl.ID: n.ctlFake, "w1": n.wFake})
-	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), proxy}, opts...)...)
-	must(t, err)
-	t.Cleanup(func() { _ = n.orch.Close() })
-	n.orch.envs.WithPlacement(n.orch.envPins)                       // service.New wires this; saying it twice is harmless
-	n.orch.helperReady = func(context.Context) error { return nil } // no cluster registry here
-	n.orch.markStackrPublished()                                    // nor a publish for an ingress worker's proxy to wait on
-	n.orch.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
-
 	table := func(rs *[]string) *vip.Table {
 		tb := vip.New()
 		tb.Restore = func(_ context.Context, s string) error { *rs = append(*rs, s); return nil }
@@ -255,11 +262,33 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 		tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
 		return tb
 	}
-	if nv, ok := n.orch.vip.(*nodeVIPs); ok { // the tile leaf still holds this one: a worker table for it too
-		nv.Attach("w1", vipStub{})
-	}
 	n.ctlRS, n.wRS = &[]string{}, &[]string{}
-	n.orch.vip = newNodeVIPs(map[string]tile.VIP{ctl.ID: table(n.ctlRS), "w1": table(n.wRS)})
+	rig := withSetup(func(o *Orchestrator) {
+		o.helperReady = func(context.Context) error { return nil } // no cluster registry here
+		o.leasePush = func(ctx context.Context, nodeID string, l worker.Lease) error {
+			if f := n.leasePush.Load(); f != nil {
+				return (*f)(ctx, nodeID, l)
+			}
+			c, err := o.nodeExtras(nodeID)
+			if err != nil {
+				return err
+			}
+			return c.PutLease(ctx, l)
+		}
+		o.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
+		if nv, ok := o.vip.(*nodeVIPs); ok { // the tile leaf still holds this one: a worker table for it too
+			nv.Attach("w1", vipStub{})
+		}
+		o.vip = newNodeVIPs(map[string]tile.VIP{ctl.ID: table(n.ctlRS), "w1": table(n.wRS)})
+	})
+	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), proxy, rig}, opts...)...)
+	must(t, err)
+	t.Cleanup(func() { _ = n.orch.Close() })
+	n.orch.envs.WithPlacement(n.orch.envPins) // service.New wires this; saying it twice is harmless
+	*n.ctlRS, *n.wRS = nil, nil // New's own boot rebuild already applied an empty table
+	if !optionsOf(opts).holdPublished {
+		n.orch.markStackrPublished() // nor a publish for an ingress worker's proxy to wait on
+	}
 
 	org, stack := uuid.NewString(), uuid.NewString()
 	now := time.Now()

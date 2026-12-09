@@ -113,7 +113,7 @@ func (o *Orchestrator) outsideOf(ctx context.Context, id string) outsideView {
 }
 
 func (o *Orchestrator) askOutside(ctx context.Context, id string) outsideView {
-	if f := o.panelSeam.outside; f != nil {
+	if f := o.panelSeam.Load().outside; f != nil {
 		return f(ctx, id)
 	}
 	if o.mesh == nil {
@@ -322,7 +322,7 @@ func (o *Orchestrator) PanelAddress(ctx context.Context) (PanelAddressInfo, erro
 
 // lookup is a public DNS lookup (a test's fake, or resolveHost).
 func (o *Orchestrator) lookup(ctx context.Context, host string) ([]string, error) {
-	if f := o.panelSeam.resolve; f != nil {
+	if f := o.panelSeam.Load().resolve; f != nil {
 		return f(ctx, host)
 	}
 	return resolveHost(ctx, host)
@@ -496,7 +496,7 @@ func (o *Orchestrator) checkPanelName(ctx context.Context) {
 		return
 	}
 	probe := o.probe
-	if f := o.panelSeam.probe; f != nil {
+	if f := o.panelSeam.Load().probe; f != nil {
 		probe = f
 	}
 	who, ok := probe(ctx, v.Vantage, "https://"+p+probePath(ctl))

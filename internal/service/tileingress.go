@@ -395,8 +395,8 @@ type ingressUse struct {
 // per connection and ingress, sorted by them; the connection's TileIngress
 // comes with each, for its Trusted ranges.
 func (o *Orchestrator) ingressesInUse(ctx context.Context) ([]ingressUse, error) {
-	if o.inUseErr != nil {
-		if err := o.inUseErr(); err != nil {
+	if f := o.inUseErr.Load(); f != nil {
+		if err := (*f)(); err != nil {
 			return nil, err
 		}
 	}

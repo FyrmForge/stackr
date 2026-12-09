@@ -70,7 +70,6 @@ func (o *Orchestrator) startMesh(ctlID string) {
 	o.mesh.wide = o.wideProblem
 	ctx, cancel := context.WithCancel(context.Background())
 	o.stopMesh, o.meshCtx, o.localWorker = cancel, ctx, local
-	o.track(func() { o.rotateSchedule(ctx) })
 	if local != nil {
 		o.mesh.ctlID, o.mesh.Panel = ctlID, o.panelURL()
 		if addr, ok := o.registryWGAddr(); ok {
@@ -79,7 +78,11 @@ func (o *Orchestrator) startMesh(ctlID string) {
 		o.mesh.Trust = o.meshTrust
 	}
 	// Not started here: its first sync reads leaves New builds after this.
-	o.runMesh = func() { o.track(func() { o.mesh.Run(ctx) }) }
+	o.runMesh = func() {
+		if o.mesh != nil { // a test may run without one
+			o.track(func() { o.mesh.Run(ctx) })
+		}
+	}
 	if local != nil {
 		o.track(func() { o.serveRegistryWG(ctx) })
 		o.track(func() {

@@ -494,10 +494,9 @@ func TestListNodesTunnelDown(t *testing.T) {
 	must(t, err)
 	w.Status = node.StatusOffline
 	must(t, n.st.Nodes.Update(ctx, w))
-	if n.orch.cluster == nil {
-		n.orch.cluster = &clusterPKI{}
-	}
-	n.orch.cluster.alive = map[string]bool{"w1": true}
+	n.orch.cluster.mu.Lock()
+	n.orch.cluster.alive["w1"] = true
+	n.orch.cluster.mu.Unlock()
 	ns, err := n.orch.ListNodes(ctx)
 	must(t, err)
 	if ns[1].State != NodeTunnelDown {
@@ -541,8 +540,7 @@ func TestListNodesControllerFacts(t *testing.T) {
 func TestListNodesShowsVersionAndBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
-	n.orch.cfg.Version = "v9.9.9"
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "v9.9.9" }))
 	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v9.8.0"})
 	ns, err := n.orch.ListNodes(ctx)
 	must(t, err)

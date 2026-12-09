@@ -349,9 +349,9 @@ func (r *failRig) members() (primary, replica InstanceMember) {
 
 // newFailRig is the instance of tile primary on its node, a standby on
 // standbyNode, both running and streaming.
-func newFailRig(t *testing.T, onWorker bool) *failRig {
+func newFailRig(t *testing.T, onWorker bool, opts ...Option) *failRig {
 	t.Helper()
-	return newFailRigOn(t, newTwoNodes(t), onWorker)
+	return newFailRigOn(t, newTwoNodes(t, opts...), onWorker)
 }
 
 func newFailRigOn(t *testing.T, n *twoNodes, onWorker bool) *failRig {
@@ -410,7 +410,7 @@ func newFailRigOn(t *testing.T, n *twoNodes, onWorker bool) *failRig {
 		must(t, n.st.TileVIPs.Set(ctx, pt.ID, "w1", "10.209.1.2"))
 	}
 	r.pushed = map[string]worker.Lease{}
-	n.orch.leasePush = func(_ context.Context, id string, l worker.Lease) error {
+	n.setLeasePush(func(_ context.Context, id string, l worker.Lease) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.leaseErr != nil {
@@ -418,7 +418,7 @@ func newFailRigOn(t *testing.T, n *twoNodes, onWorker bool) *failRig {
 		}
 		r.pushed[id] = l
 		return nil
-	}
+	})
 	rep, err := n.orch.AddStandby(ctx, adminP(), pt.ID, standbyOn)
 	must(t, err)
 	n.orch.vipAsync.Wait()
@@ -527,7 +527,7 @@ func TestFailoverResumesAfterCrashAtEveryStep(t *testing.T) {
 			ctx := context.Background()
 			r := newFailRig(t, false)
 			o := r.n.orch
-			o.failCrashAfter = step
+			o.failCrashAfter.Store(step)
 			if _, err := doSwitchover(o, ctx, adminP(), r.inst.TileID, "w1"); err == nil {
 				t.Fatal("the crash did not stop the run")
 			}
@@ -540,7 +540,7 @@ func TestFailoverResumesAfterCrashAtEveryStep(t *testing.T) {
 			if !o.failoverActive(ctx, r.inst.ID) {
 				t.Fatal("not active")
 			}
-			o.failCrashAfter = ""
+			o.failCrashAfter.Store("")
 			o.resumeFailovers(ctx)
 			if _, ok := o.failoverOf(ctx, r.inst.ID); ok {
 				f, _ := o.failoverOf(ctx, r.inst.ID)
@@ -849,7 +849,7 @@ func TestSwapHoldsTheArchiveUntilRouteArms(t *testing.T) {
 	o := r.n.orch
 	inst, err := o.operated.SetPITR(ctx, r.inst, 7)
 	must(t, err)
-	o.failCrashAfter = stepSwap
+	o.failCrashAfter.Store(stepSwap)
 	if _, err := doSwitchover(o, ctx, adminP(), r.inst.TileID, "w1"); err == nil {
 		t.Fatal("the crash did not stop the run")
 	}
@@ -865,7 +865,7 @@ func TestSwapHoldsTheArchiveUntilRouteArms(t *testing.T) {
 	if r.saw("w1 exec ls -1 " + mflow.PGArchiveDir) {
 		t.Error("the tick shipped while paused")
 	}
-	o.failCrashAfter = ""
+	o.failCrashAfter.Store("")
 	o.resumeFailovers(ctx)
 	if st, _ = o.pitrState(ctx, inst.ID); !st.Paused || st.PausedSeg == "" {
 		t.Errorf("state after route = %+v, want it armed", st)
@@ -1388,7 +1388,7 @@ func TestAbortRefusedAfterPromote(t *testing.T) {
 	if err := o.AbortSwitchover(ctx, r.inst.TileID); !conflict(err) {
 		t.Errorf("no failover: err = %v, want a conflict", err)
 	}
-	o.failCrashAfter = stepPromote
+	o.failCrashAfter.Store(stepPromote)
 	if _, err := doSwitchover(o, ctx, adminP(), r.inst.TileID, "w1"); err == nil {
 		t.Fatal("the crash did not stop the run")
 	}

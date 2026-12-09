@@ -1,16 +1,15 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,40 +73,51 @@ type xfake struct {
 	sick      func(image string) bool
 	copyAs    map[string]string // digest asked -> digest the copy reports
 	byArch    map[string][]byte // "arch|digest" -> the manifest text on that CPU type
+	// beforeRead runs as a manifest read starts, outside the lock; a test sets
+	// it before any install runs.
+	beforeRead func(ref string)
+}
+
+func newXfake() *xfake {
+	return &xfake{manifests: map[string][]byte{}, tags: map[string]string{}, copyAs: map[string]string{}}
+}
+
+func (x *xfake) resolve(_ context.Context, ref, user, pass string) (string, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.logins = append(x.logins, user+":"+pass)
+	d, ok := x.tags[ref]
+	if !ok {
+		return "", lregistry.ErrNotFound
+	}
+	return d, nil
+}
+
+func (x *xfake) read(_ context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+	if x.beforeRead != nil {
+		x.beforeRead(ref)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.logins = append(x.logins, user+":"+pass)
+	_, d, _ := strings.Cut(ref, "@")
+	b, ok := x.manifests[d]
+	if !ok {
+		return nil, lregistry.ErrNotFound
+	}
+	if o, ok := x.byArch[arch+"|"+d]; ok {
+		b = o
+	}
+	return extmanifest.Parse(b, builtin)
 }
 
 // xsetup points a connWorld at the fake registry, the fake daemon and the
-// example connector's own handler.
+// example connector's own handler. The seams are wired in newConnWorld (the
+// Orchestrator is not touched after New); this switches them on.
 func xsetup(t *testing.T, w *connWorld) *xfake {
 	t.Helper()
-	x := &xfake{manifests: map[string][]byte{}, tags: map[string]string{}, copyAs: map[string]string{}}
-	o := w.orch
-	o.xinst.wait, o.xinst.poll = 300*time.Millisecond, 5*time.Millisecond
-	o.xinst.resolve = func(_ context.Context, ref, user, pass string) (string, error) {
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		x.logins = append(x.logins, user+":"+pass)
-		d, ok := x.tags[ref]
-		if !ok {
-			return "", lregistry.ErrNotFound
-		}
-		return d, nil
-	}
-	o.xinst.read = func(_ context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		x.logins = append(x.logins, user+":"+pass)
-		_, d, _ := strings.Cut(ref, "@")
-		b, ok := x.manifests[d]
-		if !ok {
-			return nil, lregistry.ErrNotFound
-		}
-		if o, ok := x.byArch[arch+"|"+d]; ok {
-			b = o
-		}
-		return extmanifest.Parse(b, builtin)
-	}
-	o.regs.WithBase("http://127.0.0.1:1").WithCopier(func(cctx context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+	x := w.x
+	w.orch.regs.WithBase("http://127.0.0.1:1").WithCopier(func(cctx context.Context, src, dst string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
 		if x.onCopy != nil {
 			x.onCopy()
 		}
@@ -124,19 +134,7 @@ func xsetup(t *testing.T, w *connWorld) *xfake {
 	for _, f := range []*dockerfake.Fake{w.ctlFake, w.wFake} {
 		f.NetAddrs = true
 	}
-	h := adapter.Serve(example.New(nil))
-	o.xconn.dial = func(_ context.Context, _ string, _ int, method, path string, body []byte) (int, string, []byte, error) {
-		x.mu.Lock()
-		specs := w.ctlFake.Specs
-		sick := x.sick
-		x.mu.Unlock()
-		if sick != nil && len(specs) > 0 && sick(specs[len(specs)-1].Image) {
-			return 503, "", nil, nil
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, path, bytes.NewReader(body)))
-		return rec.Code, "", rec.Body.Bytes(), nil
-	}
+	w.xOn.Store(true)
 	return x
 }
 
@@ -796,13 +794,11 @@ func TestConnectorInstallLockIsPerLevel(t *testing.T) {
 	x.release("ghcr.io/acme/fast:1", dg("b"), xOrgManifest("1.0.0", allPerms...))
 	x.release("ghcr.io/acme/dns:1", dg("c"), xManifest("1.0.0", allPerms...))
 	inside, release := make(chan struct{}), make(chan struct{})
-	prev := w.orch.xinst.read
-	w.orch.xinst.read = func(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*extmanifest.Manifest, error) {
+	x.beforeRead = func(ref string) {
 		if strings.Contains(ref, "/slow") {
 			close(inside)
 			<-release
 		}
-		return prev(ctx, ref, user, pass, arch, builtin)
 	}
 	held := make(chan error, 1)
 	go func() {
@@ -1053,6 +1049,7 @@ func TestConnectorMoveNeedsACheckedPlatform(t *testing.T) {
 // records whether its context was alive and can fail.
 type delSpy struct {
 	store.ConnectorInstallStore
+	on        atomic.Bool // pass through until the test arms the spy
 	gets      int
 	onGet     func(n int)
 	delErr    error
@@ -1060,19 +1057,33 @@ type delSpy struct {
 }
 
 func (d *delSpy) Get(ctx context.Context, id string) (store.ConnectorInstall, error) {
-	d.gets++
-	if d.onGet != nil {
-		d.onGet(d.gets)
+	if d.on.Load() {
+		d.gets++
+		if d.onGet != nil {
+			d.onGet(d.gets)
+		}
 	}
 	return d.ConnectorInstallStore.Get(ctx, id)
 }
 
 func (d *delSpy) Delete(ctx context.Context, id string) error {
+	if !d.on.Load() {
+		return d.ConnectorInstallStore.Delete(ctx, id)
+	}
 	d.delCtxErr = ctx.Err()
 	if d.delErr != nil {
 		return d.delErr
 	}
 	return d.ConnectorInstallStore.Delete(ctx, id)
+}
+
+// spyInstalls puts spy in front of the install store when the Orchestrator is
+// built.
+func spyInstalls(spy *delSpy) Option {
+	return withSetup(func(o *Orchestrator) {
+		spy.ConnectorInstallStore = o.store.ConnectorInstalls
+		o.extconn = extconn.New(spy, o.store.ConnectorGrants, o.store.ConnectorKV)
+	})
 }
 
 func installOn(t *testing.T, w *connWorld, nodeID string) ConnectorInstallView {
@@ -1129,11 +1140,11 @@ func TestConnectorRemoveWithTheNodeGone(t *testing.T) {
 // A row that cannot be deleted leaves the install whole: its kind is back.
 func TestConnectorRemoveDeleteFailsKeepsTheKind(t *testing.T) {
 	t.Parallel()
-	w := newConnWorld(t)
+	spy := &delSpy{delErr: errors.New("disk full")}
+	w := newConnWorld(t, spyInstalls(spy))
 	ctx := context.Background()
 	v := installOn(t, w, "")
-	spy := &delSpy{ConnectorInstallStore: w.st.ConnectorInstalls, delErr: errors.New("disk full")}
-	w.orch.extconn = extconn.New(spy, w.st.ConnectorGrants, w.st.ConnectorKV)
+	spy.on.Store(true)
 	if err := w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID); err == nil {
 		t.Fatal("the delete failed and the remove did not")
 	}
@@ -1145,17 +1156,17 @@ func TestConnectorRemoveDeleteFailsKeepsTheKind(t *testing.T) {
 // A request that ends part way does not stop the remove before the row goes.
 func TestConnectorRemoveSurvivesACutRequest(t *testing.T) {
 	t.Parallel()
-	w := newConnWorld(t)
+	spy := &delSpy{}
+	w := newConnWorld(t, spyInstalls(spy))
 	v := installOn(t, w, "")
 	ctx, cut := context.WithCancel(context.Background())
 	defer cut()
-	spy := &delSpy{ConnectorInstallStore: w.st.ConnectorInstalls}
 	spy.onGet = func(n int) {
 		if n == 2 { // the read under the level lock, after the auth read
 			cut()
 		}
 	}
-	w.orch.extconn = extconn.New(spy, w.st.ConnectorGrants, w.st.ConnectorKV)
+	spy.on.Store(true)
 	must(t, w.orch.RemoveConnectorInstall(ctx, adminP(), nil, v.ID))
 	if spy.delCtxErr != nil {
 		t.Fatalf("the row was deleted on the request's context: %v", spy.delCtxErr)

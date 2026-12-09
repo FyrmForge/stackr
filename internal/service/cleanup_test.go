@@ -214,7 +214,7 @@ func (w *world) removedImages() []string {
 // does an old one a container was made from (by id) and any foreign image.
 func TestCleanupOldStackrImages(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "v0.8.2" }))
 	ctx := context.Background()
 	must(t, w.orch.SetSetting(ctx, "cleanup_enabled", "true"))
 	srv := httptest.NewServer(&fakeRegistry{tags: map[string]map[string]string{
@@ -222,7 +222,6 @@ func TestCleanupOldStackrImages(t *testing.T) {
 	}})
 	defer srv.Close()
 	w.orch.regs.WithBase(srv.URL)
-	w.orch.cfg.Version = "v0.8.2"
 	must(t, w.st.Settings.Set(ctx, keyPanelPrevVersion, "v0.8.1"))
 	w.fake.Details = map[string]docker.Detail{installspec.ProxyName: {Image: installspec.Repo + ":0.8.2"}}
 
@@ -252,8 +251,7 @@ func TestCleanupOldStackrImages(t *testing.T) {
 	}
 }
 
-// With the running build unknown, or a panel upgrade in flight, no stackr
-// image goes.
+// With the running build unknown, no stackr image goes.
 func TestCleanupStackrImagesFailClosed(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -265,8 +263,16 @@ func TestCleanupStackrImagesFailClosed(t *testing.T) {
 	if got := w.removedImages(); len(got) != 0 {
 		t.Errorf("unknown build: removed %v", got)
 	}
+}
 
-	w.orch.cfg.Version = "0.8.2"
+// With a panel upgrade in flight, no stackr image goes.
+func TestCleanupStackrImagesUpgradeRunning(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "0.8.2" }))
+	ctx := context.Background()
+	must(t, w.orch.SetSetting(ctx, "cleanup_enabled", "true"))
+	w.fake.Images = append(w.fake.Images, docker.Image{ID: "sha256:i0", Tags: []string{installspec.Repo + ":0.8.0"}})
+	w.fake.Details = map[string]docker.Detail{installspec.ProxyName: {Image: "caddy:2"}}
 	must(t, w.st.Jobs.Create(ctx, store.Job{
 		ID: uuid.NewString(), Kind: string(kindUpgrade), State: job.Running, Payload: "{}", CreatedAt: time.Now(),
 	}))
@@ -280,10 +286,9 @@ func TestCleanupStackrImagesFailClosed(t *testing.T) {
 // job still succeeds and no stackr release image goes.
 func TestCleanupStackrImagesNoProxyContainer(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
+	w := newWorld(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "0.8.2" }))
 	ctx := context.Background()
 	must(t, w.orch.SetSetting(ctx, "cleanup_enabled", "true"))
-	w.orch.cfg.Version = "0.8.2"
 	w.fake.Images = append(w.fake.Images, docker.Image{ID: "sha256:i0", Tags: []string{installspec.Repo + ":0.8.0"}})
 	w.fake.Details = map[string]docker.Detail{}
 	w.cleanup(t)

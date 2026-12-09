@@ -39,25 +39,38 @@ func (a *ackNode) ApplyMesh(_ context.Context, s worker.MeshSpec) error {
 }
 
 // ctlRig is a panel with one worker row and a mesh that pushes to ackNode.
-func ctlRig(t *testing.T) (*Orchestrator, *ackNode) {
+func ctlRig(t *testing.T, opts ...Option) (*Orchestrator, *ackNode) {
 	t.Helper()
-	o := newClusterPanel(t)
+	return ctlRigAs(t, nil, opts...)
+}
+
+// ctlRigAs is ctlRig with worker w1 answering as node instead of the ackNode.
+func ctlRigAs(t *testing.T, node MeshNode, opts ...Option) (*Orchestrator, *ackNode) {
+	t.Helper()
+	an := &ackNode{}
+	o := newClusterPanel(t, append([]Option{withSetup(func(o *Orchestrator) {
+		ctl, err := o.controllerID(context.Background())
+		must(t, err)
+		o.mesh = newMeshSvc(o.store, func(id string) (MeshNode, bool) {
+			if id == "w1" {
+				if node != nil {
+					return node, true
+				}
+				return an, true
+			}
+			return nil, false
+		})
+		o.mesh.ctlID, o.mesh.Trust = ctl, o.meshTrust
+		o.runMesh = func() {} // the test drives the pushes
+	})}, opts...)...)
+	an.o = o
 	ctx := context.Background()
 	ns, err := o.store.Nodes.List(ctx)
 	must(t, err)
-	ctl := ns[0]
-	wk := ctl
+	wk := ns[0]
 	wk.ID, wk.Name, wk.Slug, wk.Role = "w1", "w1", "w1", "worker"
 	wk.RangeCIDR, wk.WGAddress, wk.WGPublicKey = "10.214.0.0/16", "10.207.255.7", "wgkey-w1"
 	must(t, o.store.Nodes.Create(ctx, wk))
-	an := &ackNode{o: o}
-	o.mesh = newMeshSvc(o.store, func(id string) (MeshNode, bool) {
-		if id == "w1" {
-			return an, true
-		}
-		return nil, false
-	})
-	o.mesh.ctlID, o.mesh.Trust = ctl.ID, o.meshTrust
 	controllerAckEvery, controllerAckBound = 5*time.Millisecond, 50*time.Millisecond
 	return o, an
 }
@@ -101,7 +114,7 @@ func TestRenewAnnouncesBothSwitchesThenNext(t *testing.T) {
 	// Make the cert due: the CA no longer vouches for it.
 	other, err := clusterca.NewCA(time.Now())
 	must(t, err)
-	o.cluster.ca = other
+	o.cluster.swapCA(other, nil)
 	must(t, o.announceControllerCert(context.Background()))
 	next := ctlSerial(t, o)
 	if next == old {

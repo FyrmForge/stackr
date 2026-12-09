@@ -303,7 +303,7 @@ func (o *Orchestrator) removeStandby(ctx context.Context, memberID string) error
 // its connection would otherwise block the call (and every later tick, which
 // skips a locked instance) for the TCP retry time.
 func (o *Orchestrator) tickAttempt() time.Duration {
-	return or(o.tickAttemptFor, 3*time.Minute)
+	return or(time.Duration(o.tickAttemptFor.Load()), 3*time.Minute)
 }
 
 // or is d, or def when d is unset (the test overrides on Orchestrator).

@@ -27,6 +27,9 @@ func TestFakeHostDeploysOnReservedSubnets(t *testing.T) {
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, FakeHost: filepath.Join(dir, "fake")},
 		WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+		withSetup(func(o *Orchestrator) {
+			o.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
+		}),
 	)
 	must(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
@@ -34,7 +37,6 @@ func TestFakeHostDeploysOnReservedSubnets(t *testing.T) {
 	res := node.New(orch.store.Nodes)
 	orch.envs.WithSubnets(res).WithPlacement(orch.envPins)
 	orch.domains.WithSubnets(res).WithController(orch.controllerID)
-	orch.tiles.Gate = tile.Gate{Poll: 5 * time.Millisecond, Grace: 10 * time.Millisecond, Deadline: time.Second}
 
 	st := storetest.Open(t, dbAt(dir))
 	org, stack := uuid.NewString(), uuid.NewString()

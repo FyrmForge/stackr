@@ -708,8 +708,6 @@ func TestMemoryAlertsTickOpensNodeLine(t *testing.T) {
 func TestMemoryAlertsOneNodeInstall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w := newWorld(t)
-	o := w.orch
 	root := t.TempDir()
 	vm := filepath.Join(root, "proc", "vmstat")
 	must(t, os.MkdirAll(filepath.Dir(vm), 0o755))
@@ -717,8 +715,11 @@ func TestMemoryAlertsOneNodeInstall(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(root, "sys/fs/cgroup/cgroup.controllers"), []byte("memory\n"), 0o644))
 	lw := worker.New(worker.Config{StateDir: t.TempDir(), HostRoot: root, DockerSock: "/nonexistent"})
 	t.Cleanup(lw.Stop)
-	o.localWorker = lw
-	o.mesh = nil // no mesh at all
+	w := newWorld(t, withoutHostBoot(), withSetup(func(o *Orchestrator) {
+		o.localWorker = lw
+		o.mesh = nil // no mesh at all
+	}))
+	o := w.orch
 	ctl := storetest.Controller(t, w.st)
 	for _, k := range []string{"4", "6"} {
 		must(t, os.WriteFile(vm, []byte("oom_kill "+k+"\n"), 0o644))
@@ -845,8 +846,6 @@ func TestMemoryAlertsExpireLineOfNodeWithoutFacts(t *testing.T) {
 func TestMemoryAlertsIgnoreStaleMeshFactsOfController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w := quietWorld(t)
-	o := w.orch
 	root := t.TempDir()
 	vm := filepath.Join(root, "proc", "vmstat")
 	must(t, os.MkdirAll(filepath.Dir(vm), 0o755))
@@ -854,7 +853,8 @@ func TestMemoryAlertsIgnoreStaleMeshFactsOfController(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(root, "sys/fs/cgroup/cgroup.controllers"), []byte("memory\n"), 0o644))
 	lw := worker.New(worker.Config{StateDir: t.TempDir(), HostRoot: root, DockerSock: "/nonexistent"})
 	t.Cleanup(lw.Stop)
-	o.localWorker = lw
+	w := newQuietWorld(t, withoutHostBoot(), withSetup(func(o *Orchestrator) { o.localWorker = lw }))
+	o := w.orch
 	ctl := storetest.Controller(t, w.st)
 	o.mesh.mu.Lock()
 	o.mesh.facts[ctl.ID], o.mesh.at[ctl.ID] = worker.Facts{OOMKills: u64(4)}, time.Now().Add(-48*time.Hour)

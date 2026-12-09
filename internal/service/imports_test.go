@@ -142,8 +142,7 @@ func TestClusterPlatforms(t *testing.T) {
 func TestMovePullsImports(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
-	n.orch.cfg.RegistryImports = true
+	n := newTwoNodes(t, withRegistryImports)
 	var calls []copyCall
 	n.orch.regs.WithBase("http://127.0.0.1:1").WithCopier(fakeCopy(&calls))
 	n.ctlFake.Host.Arch, n.wFake.Host.Arch = "x86_64", "aarch64"
@@ -168,10 +167,12 @@ func TestMovePullsImports(t *testing.T) {
 	}
 }
 
-// Only outside refs go to the registry; a tag or digest ref runs as the org's
-// registry copy at its digest; an install without registry imports (a fake
-// host) pulls as before.
-func TestImportForDeploy(t *testing.T) {
+// withRegistryImports turns the registry imports on when the Orchestrator is
+// built.
+var withRegistryImports = withSetup(func(o *Orchestrator) { o.cfg.RegistryImports = true })
+
+// Imports are off by default.
+func TestImportForDeployOffByDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
@@ -182,7 +183,19 @@ func TestImportForDeploy(t *testing.T) {
 	if _, imported, _ := n.orch.importForDeploy(ctx, og.ID, "nginx:1", store.Credential{}, io.Discard); imported || len(calls) != 0 {
 		t.Fatal("imports are off by default")
 	}
-	n.orch.cfg.RegistryImports = true
+}
+
+// Only outside refs go to the registry; a tag or digest ref runs as the org's
+// registry copy at its digest; an install without registry imports (a fake
+// host) pulls as before.
+func TestImportForDeploy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t, withRegistryImports)
+	var calls []copyCall
+	n.orch.regs.WithBase("http://127.0.0.1:1").WithCopier(fakeCopy(&calls))
+	og, err := n.orch.store.Orgs.GetBySlug(ctx, "acme")
+	must(t, err)
 	for _, ref := range []string{"localhost:5000/acme/shop/web:abc", "localhost:5000/stackr.system/stackr:1", ""} {
 		if _, imported, err := n.orch.importForDeploy(ctx, og.ID, ref, store.Credential{}, io.Discard); imported || err != nil || len(calls) != 0 {
 			t.Fatalf("%q was imported: %v", ref, err)
@@ -211,8 +224,7 @@ func TestImportForDeploy(t *testing.T) {
 func TestImportsDoNotShareANameAcrossOrgs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
-	n.orch.cfg.RegistryImports = true
+	n := newTwoNodes(t, withRegistryImports)
 	n.orch.regs.WithBase("http://127.0.0.1:1").WithCopier(func(_ context.Context, _, dst string, _ authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
 		org := strings.Split(dst, "/")[1]
 		return imgcopy.Result{Digest: "sha256:" + org, Platforms: p}, nil

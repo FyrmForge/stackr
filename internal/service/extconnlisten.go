@@ -16,6 +16,9 @@ import (
 // the gateway address of each install's network, nothing else. The panel
 // runs with host networking, so it can bind there. Close stops it.
 func (o *Orchestrator) startConnectorAPI() {
+	if o.xconn.api != nil { // a test set its own in withSetup
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		<-o.stopNodes

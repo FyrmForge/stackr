@@ -18,8 +18,8 @@ func TestPushNewGitTileKeepsOtherCheckouts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root, gitOpt := testGit(t)
-	n := newTwoNodes(t, gitOpt)
-	n.orch.cfg.FakeHost = t.TempDir() // no cluster registry to push the image to
+	fake := t.TempDir() // no cluster registry to push the image to
+	n := newTwoNodes(t, gitOpt, withSetup(func(o *Orchestrator) { o.cfg.FakeHost = fake }))
 	sha := gitCommit(t, root, "acme/shop", map[string]string{
 		"Dockerfile": "FROM scratch\n",
 		"stackr-compose.yml": "version: 1\nstack: shop\nladder: [dev, edge]\nhead: main\nbase:\n  tiles:\n    api:\n" +

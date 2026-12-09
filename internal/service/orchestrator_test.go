@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,14 @@ type world struct {
 	org    string
 	stack  string
 	env    string
+
+	promoteCfg atomic.Pointer[promoteConfigFn] // setPromoteConfig: what the stack file read answers, flipped mid-test
 }
+
+type promoteConfigFn = func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error)
+
+// setPromoteConfig makes the stack file read answer f; New wired a pass-through at setup.
+func (w *world) setPromoteConfig(f promoteConfigFn) { w.promoteCfg.Store(&f) }
 
 func (w *world) lastPush() string {
 	w.mu.Lock()
@@ -65,6 +73,15 @@ func newWorld(t *testing.T, opts ...Option) *world {
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
 		append([]Option{
+			withSetup(func(o *Orchestrator) {
+				orig := o.promote.Config
+				o.promote.Config = func(ctx context.Context, st store.Stack, c string, log io.Writer) ([]byte, promote.Fetcher, error) {
+					if f := w.promoteCfg.Load(); f != nil {
+						return (*f)(ctx, st, c, log)
+					}
+					return orig(ctx, st, c, log)
+				}
+			}),
 			WithDocker(w.fake),
 			WithVIP(vipStub{}),
 			WithProxy(func(_ context.Context, cfg json.RawMessage) error {
@@ -377,9 +394,9 @@ func (w *world) promoteTile(t *testing.T, slug, tiles string) Tile {
 	must(t, err)
 	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
 	must(t, w.st.Stacks.Update(ctx, st))
-	w.orch.promote.Config = func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
+	w.setPromoteConfig(func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
 		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n" + tiles), nil, nil
-	}
+	})
 	rel, err := w.orch.releases.Create(ctx, w.stack, "test",
 		[]release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: "c1"}})
 	must(t, err)

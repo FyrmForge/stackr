@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,15 +29,32 @@ type pgExtRig struct {
 	ctx context.Context // on the instance's node, as a job's is
 }
 
-func newPGExtRig(t *testing.T) *pgExtRig {
+func newPGExtRig(t *testing.T, opts ...Option) *pgExtRig {
 	t.Helper()
-	r := &pgExtRig{branchRig: newBranchRig(t)}
+	r := &pgExtRig{branchRig: newBranchRig(t, opts...)}
 	r.fake.Details["c-pool"] = docker.Detail{Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.2"}}
 	ctx, err := r.orch.withTileNode(context.Background(), r.pg.ID)
 	must(t, err)
 	r.ctx = ctx
 	must(t, r.st.Tiles.SetImageRef(ctx, r.pg.ID, pgCustom))
 	return r
+}
+
+// pgExtDueFails makes the pooler step after a deploy fail while fail is set,
+// and leaves the real step alone otherwise.
+func pgExtDueFails(fail *atomic.Bool) Option {
+	return withSetup(func(o *Orchestrator) {
+		prev := o.deploy.PGExtDue
+		o.deploy.PGExtDue = func(ctx context.Context, tl store.Tile, w io.Writer) error {
+			if fail.Load() {
+				return errors.New("boom")
+			}
+			if prev == nil {
+				return nil
+			}
+			return prev(ctx, tl, w)
+		}
+	})
 }
 
 func (r *pgExtRig) rows(t *testing.T) pgExtVals {
@@ -731,11 +749,12 @@ func TestPGExtUpdateTileReadsUnderLock(t *testing.T) {
 // runs, so it is not reported down and the cursor goes.
 func TestPGExtPutBackPoolerFails(t *testing.T) {
 	t.Parallel()
-	r := newPGExtRig(t)
+	var due atomic.Bool
+	r := newPGExtRig(t, pgExtDueFails(&due))
 	old := r.rows(t)
 	want := pgExtVals{Image: pgStock, Extensions: []string{"vector"}}
 	// the old image starts, then the step after the start (phase reconcile) fails
-	r.orch.deploy.PGExtDue = func(context.Context, store.Tile, io.Writer) error { return errors.New("boom") }
+	due.Store(true)
 	r.fake.Helper = func(s docker.ContainerSpec) (string, int, bool) {
 		switch s.Image {
 		case pgStock:
@@ -779,7 +798,8 @@ func TestPGExtBusyPhase(t *testing.T) {
 // afterDeploy does.
 func TestPGExtDeployJobPoolerFails(t *testing.T) {
 	t.Parallel()
-	r := newPGExtRig(t)
+	var due atomic.Bool
+	r := newPGExtRig(t, pgExtDueFails(&due))
 	o := r.orch
 	ms, err := o.members.List(r.ctx, r.inst.ID)
 	must(t, err)
@@ -787,7 +807,7 @@ func TestPGExtDeployJobPoolerFails(t *testing.T) {
 		t.Fatal("the rig has no primary member row")
 	}
 	o.setPrimaryState(r.ctx, r.pg.ID, opmember.Stopped)
-	o.deploy.PGExtDue = func(context.Context, store.Tile, io.Writer) error { return errors.New("boom") }
+	due.Store(true)
 	j, err := o.Deploy(r.ctx, r.pg.ID)
 	must(t, err)
 	if got := r.wait(t, j.ID); got.State != "failed" {

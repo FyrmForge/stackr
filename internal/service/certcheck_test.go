@@ -111,10 +111,8 @@ func TestHostCertSweepsRemovedHosts(t *testing.T) {
 // A worker is dialled at its public address, not its mesh one; the controller
 // by loopback; a worker with no public address is skipped.
 func TestCertAddr(t *testing.T) {
-	// not parallel: swaps orch.cluster under the orchestrator's own background chores
 	ctx := context.Background()
 	n := newTwoNodes(t)
-	n.orch.cluster = &clusterPKI{}
 	w, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)
 	w.WGAddress = "10.209.0.1"
