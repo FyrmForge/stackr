@@ -190,6 +190,7 @@ table connectors
   index (auto) unique=1 origin=u partial=0 (org_id,host)
   index connectors_org_kind unique=1 origin=c partial=0 (org_id,kind)
   index connectors_server_name unique=1 origin=c partial=1 (name) where org_id IS NULL
+  index connectors_server_smtp unique=1 origin=c partial=1 (kind) where org_id IS NULL AND kind = 'smtp'
   sql CREATE TABLE "connectors" ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, kind TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, settings TEXT NOT NULL, -- encrypted: holds the App private key created_at DATETIME NOT NULL, share_all INTEGER NOT NULL DEFAULT 0, capabilities TEXT NOT NULL DEFAULT '["git"]', checked_at DATETIME, check_error TEXT NOT NULL DEFAULT '', -- server connector: every org may use it UNIQUE (org_id, host) )
 table credentials
   col id TEXT notnull=0 default=- pk=1
@@ -604,6 +605,17 @@ table params
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (scope_kind,scope_id,collection,name)
   sql CREATE TABLE "params" ( id TEXT PRIMARY KEY, scope_kind TEXT NOT NULL CHECK (scope_kind IN ('org', 'env', 'server', 'tier', 'stack_pr', 'org_pr')), scope_id TEXT NOT NULL, collection TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('param', 'secret')), value TEXT NOT NULL, -- encrypted created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE (scope_kind, scope_id, collection, name) )
+table password_resets
+  col id TEXT notnull=0 default=- pk=1
+  col user_id TEXT notnull=1 default=- pk=0
+  col hash TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  col expires_at DATETIME notnull=1 default=- pk=0
+  col used_at DATETIME notnull=0 default=- pk=0
+  fk user_id -> users(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index (auto) unique=1 origin=u partial=0 (hash)
+  sql CREATE TABLE password_resets ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE, hash TEXT NOT NULL UNIQUE, created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME )
 table pg_recipes
   col id TEXT notnull=0 default=- pk=1
   col spec TEXT notnull=1 default='{}' pk=0

@@ -103,16 +103,26 @@ func (l *Leaf) List(ctx context.Context) ([]store.User, error) { return l.users.
 
 // ChangePassword is the user's own change: it needs the current password.
 func (l *Leaf) ChangePassword(ctx context.Context, id, current, next string) error {
-	u, err := l.users.Get(ctx, id)
+	hash, err := l.HashChange(ctx, id, current, next)
 	if err != nil {
 		return err
 	}
-	if ok, err := auth.CheckPassword(current, u.PasswordHash); err != nil {
-		return fmt.Errorf("check password: %w", err)
-	} else if !ok {
-		return errs.Invalidf("current_password", "the current password is wrong")
+	return l.SetHash(ctx, id, hash)
+}
+
+// HashChange checks current is the user's password and answers next hashed,
+// for a caller that does both before its transaction.
+func (l *Leaf) HashChange(ctx context.Context, id, current, next string) (string, error) {
+	u, err := l.users.Get(ctx, id)
+	if err != nil {
+		return "", err
 	}
-	return l.SetPassword(ctx, id, next)
+	if ok, err := auth.CheckPassword(current, u.PasswordHash); err != nil {
+		return "", fmt.Errorf("check password: %w", err)
+	} else if !ok {
+		return "", errs.Invalidf("current_password", "the current password is wrong")
+	}
+	return HashPassword(next)
 }
 
 // VerifyPassword re-checks the signed-in user's password before a
@@ -130,17 +140,23 @@ func (l *Leaf) VerifyPassword(ctx context.Context, id, password string) error {
 	return nil
 }
 
-// SetPassword is the admin's reset (no reset flow in v1). Every session and
-// API key of the user ends with the old password, the caller's own included.
+// SetPassword is the admin's reset. Every session of the user ends with the
+// old password, the caller's own included. API keys survive.
 func (l *Leaf) SetPassword(ctx context.Context, id, next string) error {
 	hash, err := HashPassword(next)
 	if err != nil {
 		return err
 	}
+	return l.SetHash(ctx, id, hash)
+}
+
+// SetHash is SetPassword with the password already hashed (HashPassword),
+// for a caller that hashes before its transaction.
+func (l *Leaf) SetHash(ctx context.Context, id, hash string) error {
 	if err := l.update(ctx, id, func(u *store.User) { u.PasswordHash = hash }); err != nil {
 		return err
 	}
-	return l.CloseAccess(ctx, id, "")
+	return l.sessions.DeleteBySubjectID(ctx, id)
 }
 
 // Themes are the looks a user may pick: follow the OS, or pin one.

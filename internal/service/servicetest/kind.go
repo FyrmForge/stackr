@@ -96,18 +96,22 @@ func (TypedKind) Steps() []connectors.Step {
 
 // TypedConn is a TypedKind connection.
 type TypedConn struct {
-	Mode string `json:"mode"`
+	Mode  string `json:"mode"`
+	Debug string `json:"debug"`
 }
 
 func (t *TypedConn) Name() string { return "Typed" }
 
 func (t *TypedConn) Setup(v map[string]string) error {
-	t.Mode = v["mode"]
+	t.Mode, t.Debug = v["mode"], v["debug"]
 	return nil
 }
 
 func (t *TypedConn) Validate(context.Context) error {
 	if t.Mode == "revoked" {
+		if t.Debug == "true" {
+			return errs.Invalidf("mode", "The key was revoked (debug on)")
+		}
 		return errs.Invalidf("mode", "The key was revoked")
 	}
 	return nil

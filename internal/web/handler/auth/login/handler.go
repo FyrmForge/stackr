@@ -29,12 +29,16 @@ type LoginForm struct {
 	Email    string `form:"email"`
 	Password string `form:"password"`
 	Next     string `form:"next"`
+	// Forgot shows the Forgot password link: the panel can mail one.
+	Forgot bool `form:"-"`
 }
 
 // handler owns the login page plus its sibling logout action. Logout lives
 // here because it's the inverse of login, not a page of its own.
 type handler struct {
 	orch *service.Orchestrator
+	// resets counts forgot password asks, per address and per target email.
+	resets *tries
 
 	FormRules validate.Form
 }
@@ -42,7 +46,8 @@ type handler struct {
 // NewHandler creates a new login handler.
 func NewHandler(orch *service.Orchestrator) *handler {
 	return &handler{
-		orch: orch,
+		orch:   orch,
+		resets: &tries{m: map[string]window{}, win: resetWindow},
 		FormRules: validate.NewForm(
 			validate.WithOOBRenderer(components.OOBValidator),
 			validate.Field("email",
@@ -59,7 +64,7 @@ func (h *handler) Page(c *echo.Context) error {
 		c,
 		http.StatusOK,
 		"Log in",
-		loginPage(LoginForm{Next: middleware.SafeNext(c.QueryParam("next"))}, nil),
+		loginPage(LoginForm{Next: middleware.SafeNext(c.QueryParam("next")), Forgot: h.orch.MailOn(c.Request().Context())}, nil),
 	)
 }
 
@@ -75,6 +80,7 @@ func (h *handler) Submit(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
 	}
 	f.Next = middleware.SafeNext(f.Next)
+	f.Forgot = h.orch.MailOn(c.Request().Context())
 
 	if errs := h.FormRules.Validate(c); errs != nil {
 		return respond.HTML(c, http.StatusUnprocessableEntity, loginForm(f, errs))
@@ -149,13 +155,16 @@ const failedKey = "login.failed"
 // ponytail: in memory, one global lock; pruned only when full, and a full
 // map refuses new keys until windows end. A shared store if logins scale.
 type tries struct {
-	mu sync.Mutex
-	m  map[string]window
+	mu  sync.Mutex
+	m   map[string]window
+	win time.Duration // 0 is triesWindow
 }
 
 type window struct {
 	n     int
 	reset time.Time
+	// logged is set once the window's first refusal has been written down.
+	logged bool
 }
 
 const maxKeys = 20000
@@ -167,6 +176,7 @@ func (t *tries) take(key string, limit int) (bool, time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
+	win := cmp.Or(t.win, triesWindow)
 	w, ok := t.m[key]
 	if !ok && len(t.m) >= maxKeys {
 		for k, x := range t.m {
@@ -175,11 +185,11 @@ func (t *tries) take(key string, limit int) (bool, time.Time) {
 			}
 		}
 		if len(t.m) >= maxKeys {
-			return false, now.Add(triesWindow)
+			return false, now.Add(win)
 		}
 	}
 	if !now.Before(w.reset) {
-		w = window{reset: now.Add(triesWindow)}
+		w = window{reset: now.Add(win)}
 	}
 	if w.n >= limit {
 		return false, w.reset
@@ -187,6 +197,20 @@ func (t *tries) take(key string, limit int) (bool, time.Time) {
 	w.n++
 	t.m[key] = w
 	return true, w.reset
+}
+
+// first says whether this is the first refusal on key in its window, so a
+// limited key leaves one log row and not one per ask.
+func (t *tries) first(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w, ok := t.m[key]
+	if !ok || w.logged {
+		return false
+	}
+	w.logged = true
+	t.m[key] = w
+	return true
 }
 
 // give hands back a try taken on key; a key with none left goes.
@@ -246,7 +270,7 @@ func (h *handler) Limit() echo.MiddlewareFunc {
 			}
 			wait := max(1, int(time.Until(reset).Round(time.Minute).Minutes()))
 			c.Response().Header().Set("Retry-After", strconv.Itoa(int(time.Until(reset).Seconds())+1))
-			f := LoginForm{Email: c.FormValue("email"), Next: middleware.SafeNext(c.FormValue("next"))}
+			f := LoginForm{Email: c.FormValue("email"), Next: middleware.SafeNext(c.FormValue("next")), Forgot: h.orch.MailOn(c.Request().Context())}
 			return respond.HTML(c, http.StatusTooManyRequests, loginForm(f, map[string]string{
 				"general": fmt.Sprintf("Too many tries. Try again in %d minute%s.", wait, plural(wait)),
 			}))

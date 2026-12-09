@@ -15,6 +15,9 @@ templ loginForm(f LoginForm, errors map[string]string) {
 		<input type="hidden" name="next" value={ f.Next }/>
 		@c.Field(c.FieldView{Name: "email", Label: "Email", Type: "email", Value: f.Email, Autocomplete: "username", Required: true, Error: errors["email"], ValidateURL: "/login/validate/email"})
 		@c.Field(c.FieldView{Name: "password", Label: "Password", Type: "password", Autocomplete: "current-password", Required: true, Error: errors["password"], ValidateURL: "/login/validate/password"})
+		if f.Forgot {
+			<p class="text-sm text-center"><a class="link" href="/login/forgot">Forgot password?</a></p>
+		}
 		@c.Submit("Log in")
 	}
 }

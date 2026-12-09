@@ -3489,6 +3489,18 @@ stkr server export [flags]
   -o, --output string        write here instead of stdout
 ```
 
+### `stkr server mail`
+
+The server's mail connector and whether account mail is on (admin)
+
+#### `stkr server mail test`
+
+Send a test email now
+
+```
+stkr server mail test <to>
+```
+
 ### `stkr server pg-extensions`
 
 Postgres extension recipes the server offers (admin)

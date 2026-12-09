@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,8 @@ func (l *Leaf) Create(ctx context.Context, c store.Connector, label string) (sto
 				return store.Connector{}, errs.Conflictf("This org already has a %s connector", c.Host)
 			case c.OrgID != nil:
 				return store.Connector{}, errs.Conflictf("This organization already has a %s connector", label)
+			case c.Kind == "smtp" && strings.Contains(err.Error(), "UNIQUE constraint failed: connectors.kind"):
+				return store.Connector{}, errs.Conflictf("The server already has a mail connector.")
 			}
 			return store.Connector{}, errs.Conflictf("A server connector named %q exists", c.Name)
 		}

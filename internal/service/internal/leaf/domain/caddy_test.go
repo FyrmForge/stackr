@@ -370,7 +370,8 @@ func TestAccessLogFilters(t *testing.T) {
 		}
 	}
 	const (
-		query   = `"request>uri":{"filter":"regexp"`
+		query   = `{"regexp":"\\?.*$","value":""}`
+		token   = `"request>uri":{"filter":"multi_regexp"`
 		headers = `"request>headers":{"filter":"delete"}`
 		ip      = `"request>client_ip":{"filter":"delete"}`
 		ua      = `"key":"user_agent"`
@@ -378,20 +379,31 @@ func TestAccessLogFilters(t *testing.T) {
 	t.Run("off", func(t *testing.T) {
 		cfg, err := domain.Build(install, one(row("app.example.com", domain.Extras{})), nil, expand)
 		must(t, err)
-		has(t, string(cfg), `"logging"`, false)
-		has(t, string(cfg), `"logs"`, false)
+		has(t, string(cfg), `"logging"`, true)
+		has(t, string(cfg), `"default"`, true)
+		off := strings.ReplaceAll(string(cfg), `\u003e`, ">")
+		has(t, off, token, true)
+		has(t, off, `"access"`, false)
+		has(t, off, `"include":["http.log.access"]`, false)
 	})
 	t.Run("defaults", func(t *testing.T) {
 		cfg := build(func(*domain.Install) {})
 		has(t, cfg, `"include":["http.log.access"]`, true)
 		has(t, cfg, query, true)
+		has(t, cfg, token, true)
 		has(t, cfg, headers, true)
 		has(t, cfg, ua, true)
 		has(t, cfg, ip, false)
 		has(t, cfg, `"logs":{}`, true)
 	})
+	t.Run("token mask", func(t *testing.T) {
+		cfg := build(func(*domain.Install) {})
+		has(t, cfg, `invites?`, true)
+	})
 	t.Run("query", func(t *testing.T) {
-		has(t, build(func(in *domain.Install) { in.AccessQuery = true }), query, false)
+		cfg := build(func(in *domain.Install) { in.AccessQuery = true })
+		has(t, cfg, query, false)
+		has(t, cfg, token, true) // the token mask stays on
 	})
 	t.Run("headers", func(t *testing.T) {
 		cfg := build(func(in *domain.Install) { in.AccessHeaders = true })

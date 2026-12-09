@@ -326,5 +326,50 @@
         ]
       }
     }
+  },
+  "logging": {
+    "logs": {
+      "default": {
+        "encoder": {
+          "fields": {
+            "request\u003eclient_ip": {
+              "filter": "delete"
+            },
+            "request\u003eheaders": {
+              "filter": "delete"
+            },
+            "request\u003eremote_ip": {
+              "filter": "delete"
+            },
+            "request\u003eremote_port": {
+              "filter": "delete"
+            },
+            "request\u003euri": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                },
+                {
+                  "regexp": "\\?.*$",
+                  "value": ""
+                }
+              ]
+            },
+            "resp_headers": {
+              "filter": "delete"
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        },
+        "exclude": [
+          "http.log.access"
+        ]
+      }
+    }
   }
 }

@@ -431,6 +431,8 @@ func routes(h *v1.H) []Route {
 		{PATCH, "/admin/connectors/:connector", "admin.connector-update", "connector.admin", h.UpdateServerConnector()},
 		{PUT, "/admin/connectors/:connector/shares", "admin.connector-share", "connector.admin", h.ShareConnector()},
 		{DELETE, "/admin/connectors/:connector", "admin.connector-delete", "connector.admin", h.DeleteServerConnector()},
+		{GET, "/admin/mail", "admin.mail", "connector.admin", h.Mail()},
+		{POST, "/admin/mail/test", "admin.mail-test", "connector.admin", h.TestMail()},
 		// server DNS connectors: each managed domain says which orgs may use it;
 		// one is removed like any server connector (DELETE /admin/connectors/:connector)
 		{GET, "/admin/dns-connectors", "admin.dns-list", "connector.admin", h.DNSConnectors(v1.ServerLevel)},

@@ -264,8 +264,8 @@ func TestSetPasswordClosesAccess(t *testing.T) {
 	if err := l.SetPassword(ctx, u.ID, "a-new-password"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.ByKey(ctx, tok); !errors.Is(err, errs.ErrNotFound) {
-		t.Errorf("key survived a reset: %v", err)
+	if _, _, err := l.ByKey(ctx, tok); err != nil {
+		t.Errorf("key lost on a reset: %v", err)
 	}
 	if got, _ := st.Sessions.GetByToken(ctx, se.Token); got != nil {
 		t.Error("session survived a reset")

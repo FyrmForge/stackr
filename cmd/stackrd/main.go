@@ -290,6 +290,17 @@ func run(log *slog.Logger, generate bool) error {
 		TrustedProxies: config.GetEnvOrDefault("CADDY_TRUSTED_PROXIES", ""),
 	}
 	devSettings(log, envDataDir, &cfg)
+	// Email sender. In dev mode only (EMAIL_MOCK=true), ships messages to the hamr dev
+	// inbox at HAMR_DEV_URL/__hamr/mail. The panel's own mail goes through
+	// it instead of the SMTP connector's server.
+	var emailSender email.Sender
+	if envEmailMock && !envDevMode {
+		log.Warn("EMAIL_MOCK is ignored: it only works with DEV_MODE=true")
+	} else if envEmailMock {
+		emailSender = emailmock.New(envHamrDevURL)
+		cfg.MailTransport = emailSender
+		log.Info("email mock enabled", "inbox", envHamrDevURL+"/__hamr/mail")
+	}
 	orch, err := service.New(cfg)
 	if err != nil {
 		return fmt.Errorf("start service: %w", err)
@@ -302,15 +313,6 @@ func run(log *slog.Logger, generate bool) error {
 		if err := startFakeWorkers(fctx, orch, fake); err != nil {
 			return err
 		}
-	}
-
-	// Email sender. In dev (EMAIL_MOCK=true), ships messages to the hamr dev
-	// inbox at HAMR_DEV_URL/__hamr/mail. Swap for a real provider adapter in
-	// production.
-	var emailSender email.Sender
-	if envEmailMock {
-		emailSender = emailmock.New(envHamrDevURL)
-		log.Info("email mock enabled", "inbox", envHamrDevURL+"/__hamr/mail")
 	}
 
 	// One access middleware for both routers.

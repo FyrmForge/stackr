@@ -133,9 +133,17 @@
               "filter": "delete"
             },
             "request\u003euri": {
-              "filter": "regexp",
-              "regexp": "\\?.*$",
-              "value": ""
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                },
+                {
+                  "regexp": "\\?.*$",
+                  "value": ""
+                }
+              ]
             },
             "resp_headers": {
               "filter": "delete"
@@ -154,6 +162,33 @@
         }
       },
       "default": {
+        "encoder": {
+          "fields": {
+            "request\u003eheaders": {
+              "filter": "delete"
+            },
+            "request\u003euri": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                },
+                {
+                  "regexp": "\\?.*$",
+                  "value": ""
+                }
+              ]
+            },
+            "resp_headers": {
+              "filter": "delete"
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        },
         "exclude": [
           "http.log.access"
         ]

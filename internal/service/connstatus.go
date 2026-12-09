@@ -42,6 +42,10 @@ func (o *Orchestrator) ask(ctx context.Context, id string, k connectors.Kind, co
 		rs, err := g.Repos(ctx)
 		o.conns.NoteRepos(id, rs, err)
 		return err
+	case slices.Contains(caps, CapSendMail):
+		if v, ok := connectors.ValidatorOf(conn); ok {
+			return v.Validate(ctx)
+		}
 	}
 	return nil
 }
@@ -69,7 +73,7 @@ func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Conne
 	k, conn, err := o.open(c)
 	if err == nil {
 		err = o.ask(ctx, c.ID, k, conn)
-		if v, ok := connectors.ValidatorOf(conn); err == nil && ok {
+		if v, ok := connectors.ValidatorOf(conn); err == nil && ok && !slices.Contains(connectors.Caps(k), CapSendMail) {
 			err = v.Validate(ctx)
 		}
 	}

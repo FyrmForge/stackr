@@ -80,6 +80,7 @@ type Tables struct {
 	IdempotencyKeys   IdempotencyKeyStore
 	Moves             MoveStore
 	JoinTokens        JoinTokenStore
+	PasswordResets    PasswordResetStore
 	Placements        PlacementStore
 	PlacementOrgs     PlacementOrgStore
 	PlacementMoves    PlacementMoveStore
@@ -146,6 +147,7 @@ func bind(q querier, box *secrets.Box) Tables {
 		IdempotencyKeys:   idempotencyKeys{crud[IdempotencyKey]{q, box, idempotencyKeysT}},
 		Moves:             moves{crud[EnvMove]{q, box, movesT}},
 		JoinTokens:        joinTokens{crud[JoinToken]{q, box, joinTokensT}},
+		PasswordResets:    passwordResets{crud[PasswordReset]{q, box, passwordResetsT}},
 		Placements:        placements{crud[Placement]{q, box, placementsT}},
 		PlacementOrgs:     placementOrgs{q},
 		PlacementMoves:    placementMoves{crud[PlacementMove]{q, box, placementMovesT}},

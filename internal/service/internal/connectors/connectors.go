@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FyrmForge/hamr/pkg/email"
+
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/libdns/libdns"
 )
@@ -31,6 +33,8 @@ const (
 	// CapTileIngress: the connection offers ways for visitors to reach a
 	// tile other than straight to the node (a proxy in front).
 	CapTileIngress = "tile_ingress"
+	// CapSendMail: the connection sends email (an SMTP server).
+	CapSendMail = "send_mail"
 )
 
 // Capabilities a connection or kind may be asked about that are not stored
@@ -424,6 +428,7 @@ func SettledOf(v any) (Settled, bool)         { return capOf[Settled](v, CapSett
 func InstallerOf(v any) (Installer, bool)     { return capOf[Installer](v, CapInstall) }
 func AlterOf(v any) (Alter, bool)             { return capOf[Alter](v, CapAlt) }
 func ValidatorOf(v any) (Validator, bool)     { return capOf[Validator](v, CapValidate) }
+func MailerOf(v any) (email.Sender, bool)     { return capOf[email.Sender](v, CapSendMail) }
 
 // Validator is a connection that can say whether its saved credentials still
 // work, apart from the check its capabilities make. An errs.Invalid answer
@@ -448,6 +453,9 @@ func Caps(k Kind) []string {
 	}
 	if _, ok := TileIngressOf(c); ok {
 		out = append(out, CapTileIngress)
+	}
+	if _, ok := MailerOf(c); ok {
+		out = append(out, CapSendMail)
 	}
 	return out
 }

@@ -108,7 +108,17 @@
     "logs": {
       "access": {
         "encoder": {
-          "fields": {},
+          "fields": {
+            "request\u003euri": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            }
+          },
           "format": "filter",
           "wrap": {
             "format": "json"
@@ -122,6 +132,23 @@
         }
       },
       "default": {
+        "encoder": {
+          "fields": {
+            "request\u003euri": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            }
+          },
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          }
+        },
         "exclude": [
           "http.log.access"
         ]

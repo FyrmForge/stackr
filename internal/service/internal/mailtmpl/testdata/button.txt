@@ -1,0 +1,17 @@
+stackr
+============================================================
+
+Join Acme on stackr
+
+Sam Patel invited you to join Acme as a member.
+
+This invite expires on 16-12-2026.
+
+Accept invite:
+https://stackr.example.com/invite/9f3k2m7x
+
+If you do not know Sam, ignore this email.
+
+--
+Sent by stackr.example.com (https://stackr.example.com).
+You got this because Sam Patel invited this address to Acme.

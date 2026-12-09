@@ -142,6 +142,7 @@ type TeamView struct {
 	Next       string
 	Org        string
 	Roles      []string // what the org takes, the pickers' options
+	MailOn     bool     // account mail is on: the invite is emailed
 	People     []Person
 	Candidates []Candidate // server admins only
 }
@@ -722,7 +723,13 @@ templ peoplePanel(v TeamView) {
 			<label class="label" for="people-email">Email address</label>
 			<input type="email" id="people-email" name="email" required value={ val(ctx, "email", "") } placeholder="person@example.com" class="input" { invalid(ctx, "email")... }/>
 			@fieldError("email")
-			<p class="mt-1.5 text-xs text-rw-faint">They get an invitation to accept. This server sends no mail, so the link is yours to send.</p>
+			<p class="mt-1.5 text-xs text-rw-faint">
+				if v.MailOn {
+					We email the invite. The link is here too.
+				} else {
+					They get an invitation to accept. This server sends no mail, so the link is yours to send.
+				}
+			</p>
 		</div>
 		@roleButtons(v.Roles)
 		<div class="flex items-end gap-3">

@@ -22,8 +22,8 @@ const (
 	jobKeep            = 30 * 24 * time.Hour // job rows, their logs, dead join tokens
 	SecurityKeepDays   = 90                  // security_events, and what the security log says
 	securityKeep       = SecurityKeepDays * 24 * time.Hour
-	securityPruneBatch = 1000                // security_events rows per delete statement
-	jobPruneBatch      = 5000                // rows whose log files one pass removes by name
+	securityPruneBatch = 1000 // security_events rows per delete statement
+	jobPruneBatch      = 5000 // rows whose log files one pass removes by name
 )
 
 // pruneOld is the daily sweep of what only ever grows: finished jobs and
@@ -61,6 +61,9 @@ func (o *Orchestrator) pruneOld(ctx context.Context) {
 	o.pruneSecurityEvents(ctx, now.Add(-securityKeep))
 	if err := o.store.JoinTokens.DeleteDeadBefore(ctx, cut); err != nil {
 		slog.Warn("prune: join tokens not pruned", "err", err)
+	}
+	if err := o.store.PasswordResets.DeleteDeadBefore(ctx, now.Add(-24*time.Hour)); err != nil {
+		slog.Warn("prune: password resets not pruned", "err", err)
 	}
 }
 
