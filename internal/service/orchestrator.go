@@ -198,6 +198,7 @@ type options struct {
 	registryBase string
 	panelSeam    panelSeams
 	diskHost     disk.Host // nil = the helper runner (diskhost.go)
+	settingsWrap func(store.SettingStore) store.SettingStore
 }
 
 // DNSProvider is one DNS account (the DNS capability): what WithDNS fakes.
@@ -251,6 +252,12 @@ func WithRegistry(base string) Option {
 // WithDocker replaces the daemon client, with the fake in tests.
 func WithDocker(d Docker) Option {
 	return func(o *options) { o.docker = d }
+}
+
+// WithSettingsStore wraps the settings leaf's store, so a test can make a read
+// fail without swapping a field on a running Orchestrator.
+func WithSettingsStore(w func(store.SettingStore) store.SettingStore) Option {
+	return func(o *options) { o.settingsWrap = w }
 }
 
 // WithVIP replaces the iptables VIP table (it needs root and a netns).
@@ -770,7 +777,13 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.backups = build("leaf/backup",
 		func() *backup.Leaf { return backup.New(st.BackupDests, st.BackupSchedules, st.BackupRuns) })
 	orch.settings = build("leaf/settings",
-		func() *settings.Leaf { return settings.New(st.Settings, bootSettings(cfg)) })
+		func() *settings.Leaf {
+			ss := st.Settings
+			if o.settingsWrap != nil {
+				ss = o.settingsWrap(ss)
+			}
+			return settings.New(ss, bootSettings(cfg))
+		})
 	orch.runs = build("leaf/run", func() *lrun.Leaf { return lrun.New(st.Runs, filepath.Join(cfg.DataDir, "runs")) })
 	orch.traffic = build("leaf/traffic", ltraffic.New)
 	orch.canvas = build("leaf/canvas", func() *canvas.Leaf { return canvas.New(st.Positions, st.Annotations) })

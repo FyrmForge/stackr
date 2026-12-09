@@ -125,7 +125,7 @@ type bootRig struct {
 	tiles   map[string]store.Tile
 }
 
-func newBootRig(t *testing.T) bootRig {
+func newBootRig(t *testing.T, opts ...Option) bootRig {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -146,9 +146,11 @@ func newBootRig(t *testing.T) bootRig {
 	}
 	orch, err := New(
 		Config{DataDir: dir, SecretsKey: testKey, Conntrack: dir + "/nf_conntrack"},
-		WithDocker(fake),
-		WithVIP(table),
-		WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+		append([]Option{
+			WithDocker(fake),
+			WithVIP(table),
+			WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+		}, opts...)...,
 	)
 	must(t, err)
 	t.Cleanup(func() { _ = orch.Close() })
@@ -1048,8 +1050,9 @@ func (f failingSetting) Get(ctx context.Context, key string) (string, bool, erro
 func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newBootRig(t)
-	r.orch.settings = settings.New(failingSetting{r.st.Settings, "sites_through"}, nil)
+	r := newBootRig(t, WithSettingsStore(func(s store.SettingStore) store.SettingStore {
+		return failingSetting{s, "sites_through"}
+	}))
 	if _, err := r.orch.proxyConfigs(ctx); err == nil {
 		t.Error("proxyConfigs built a config without the proxy guards")
 	}
