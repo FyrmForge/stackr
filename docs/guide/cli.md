@@ -868,6 +868,20 @@ stkr env ls [flags]
       --stack string   the stack (default: the linked one)
 ```
 
+### `stkr env network-upgrade`
+
+One-time network upgrade so a tile can run without internet; restarts the env's tiles
+
+```
+stkr env network-upgrade [env] [flags]
+```
+
+```
+      --env string          the environment (default: the linked one)
+      --stack string        the stack (default: the linked one)
+      --wait[=true|false]   follow the redeploys to their end; exit 1 if one fails
+```
+
 ### `stkr env rename`
 
 Rename the environment
@@ -1831,6 +1845,7 @@ stkr operated create <name> [flags]
 ```
 
 ```
+      --build-internet string       internet during the image build: open or none (empty is open)
       --cpus float                  CPU limit
       --devices string              devices, one per line: host[:container[:perms]] (needs admin approval)
       --engine string               postgres or s3
@@ -1839,7 +1854,7 @@ stkr operated create <name> [flags]
       --from-dump string            load a pg_dump (custom or plain SQL) into a new slice tile; - reads stdin
       --host-network[=true|false]   use the server's network (needs admin approval)
       --image string                image ref (image tiles)
-      --internet string             internet access: open (none is not available yet; empty inherits the cascade)
+      --internet string             internet access: open or none (empty inherits the cascade)
       --lan string                  LAN access, one ip|cidr[:port] per line (needs admin approval)
       --major int                   postgres major, 14 to 18 (default: the newest still supported)
       --memory int                  memory limit, MB
@@ -4050,6 +4065,7 @@ stkr tile create <name> [flags]
 ```
       --branch string                  git branch
       --build-args string              build args, a JSON object of strings: '{"ARG":"value"}'
+      --build-internet string          internet during the image build: open or none (empty is open)
       --command string                 the command, split like a shell would (quotes work, nothing expands)
       --context string                 build context
       --cpus float                     CPU limit
@@ -4073,7 +4089,7 @@ stkr tile create <name> [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network[=true|false]      use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
-      --internet string                internet access: open (none is not available yet; empty inherits the cascade)
+      --internet string                internet access: open or none (empty inherits the cascade)
       --kind string                    image, service (built from git), cron or function (default "image")
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
@@ -4535,6 +4551,7 @@ stkr tile set [tile] [flags]
 ```
       --branch string                  git branch
       --build-args string              build args, a JSON object of strings: '{"ARG":"value"}'
+      --build-internet string          internet during the image build: open or none (empty is open)
       --command string                 the command, split like a shell would (quotes work, nothing expands)
       --context string                 build context
       --cpus float                     CPU limit
@@ -4558,7 +4575,7 @@ stkr tile set [tile] [flags]
       --health-http-timeout int        HTTP health check timeout, seconds
       --host-network[=true|false]      use the server's network (needs admin approval)
       --image string                   image ref (image tiles)
-      --internet string                internet access: open (none is not available yet; empty inherits the cascade)
+      --internet string                internet access: open or none (empty inherits the cascade)
       --lan string                     LAN access, one ip|cidr[:port] per line (needs admin approval)
       --memory int                     memory limit, MB
       --port int                       container port

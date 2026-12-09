@@ -43,6 +43,18 @@ func WithNoCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noCacheKey{}, true)
 }
 
+type noNetworkKey struct{}
+
+// WithNoNetwork makes a Build in ctx run with no network (build_internet: none).
+func WithNoNetwork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noNetworkKey{}, true)
+}
+
+func noNetwork(ctx context.Context) bool {
+	b, _ := ctx.Value(noNetworkKey{}).(bool)
+	return b
+}
+
 func noCache(ctx context.Context) bool {
 	b, _ := ctx.Value(noCacheKey{}).(bool)
 	return b

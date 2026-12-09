@@ -509,7 +509,7 @@ func (b BootCheck) Spec() docker.ContainerSpec {
 		Name: b.Name, Image: b.Image, User: "postgres", Restart: "no",
 		Cmd:    []string{"sh", "-c", pgBootScript},
 		Env:    []string{"HOME=/var/lib/postgresql", "FLAGS=" + strings.Join(flags, " "), "CONF=" + b.Conf},
-		Labels: map[string]string{LabelPGBootCheck: b.Name},
+		Labels: map[string]string{LabelPGBootCheck: b.Name, docker.LabelSystem: "pg-bootcheck"},
 	}
 }
 

@@ -212,11 +212,20 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 		return st, err
 	}
 	was := st.Settings
-	if st, err = o.stacks.SetSettings(ctx, st, blob); err != nil {
-		return st, err
-	}
 	ts, err := o.tiles.ListByStack(ctx, id)
 	if err != nil {
+		return st, err
+	}
+	if setsNone(was, blob) {
+		if err := o.checkClosable(ctx, ts); err != nil {
+			return st, err
+		}
+	}
+	before, err := o.closedMap(ctx, ts)
+	if err != nil {
+		return st, err
+	}
+	if st, err = o.stacks.SetSettings(ctx, st, blob); err != nil {
 		return st, err
 	}
 	if opensInternet(was, blob) {
@@ -224,7 +233,7 @@ func (o *Orchestrator) SetStackSettings(ctx context.Context, id, blob string) (S
 			return st, err
 		}
 	}
-	return st, o.afterRungSave(ctx, was, blob, func() error { return o.redeployRunning(ctx, ts) })
+	return st, o.afterRungSave(ctx, was, blob, ts, before, func() error { return o.redeployRunning(ctx, ts) })
 }
 
 // Webhook delivery errors, re-exported for handlers.

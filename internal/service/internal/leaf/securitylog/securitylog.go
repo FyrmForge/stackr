@@ -25,8 +25,9 @@ const (
 	OrgDelete            = "org.delete"
 	StackDelete          = "stack.delete"
 	EnvDelete            = "env.delete"
-	ParamSet             = "param.set"    // detail: scope and entry names, never values
-	ParamDelete          = "param.delete" // detail: scope and entry name
+	EnvNetworkUpgrade    = "env.network_upgrade" // an env's networks were rebuilt on the closed-range layout (detail: networks)
+	ParamSet             = "param.set"           // detail: scope and entry names, never values
+	ParamDelete          = "param.delete"        // detail: scope and entry name
 	DomainAttach         = "domain.attach"
 	DomainUpdate         = "domain.update"
 	DomainDetach         = "domain.detach"

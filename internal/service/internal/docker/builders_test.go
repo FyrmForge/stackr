@@ -75,3 +75,26 @@ func TestBuildIdleStopIsBounded(t *testing.T) {
 	}
 	buildsMu.Unlock()
 }
+
+func TestBuildNetworkNoneOnlyWhenSet(t *testing.T) {
+	for _, tc := range []struct {
+		none bool
+		want string
+	}{{false, "no"}, {true, "yes"}} {
+		out := filepath.Join(t.TempDir(), "args")
+		stubDocker(t, `echo "$@" >> `+out+`; exit 1`)
+		ctx := context.Background()
+		if tc.none {
+			ctx = WithNoNetwork(ctx)
+		}
+		_, _ = (&Client{}).Build(ctx, "b", t.TempDir(), "Dockerfile", "t", nil, nil, &strings.Builder{})
+		b, _ := os.ReadFile(out)
+		got := "no"
+		if strings.Contains(string(b), "--network none") {
+			got = "yes"
+		}
+		if got != tc.want {
+			t.Errorf("none=%v: --network none = %s, args %q", tc.none, got, b)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,7 +127,20 @@ func bootScript(ctx context.Context, state string, run runFn) (script string, wh
 			}
 		}
 	}
-	return worker.BootFallback(mesh.Supernet.String()), err
+	return fallbackScript(state, io.Discard), err
+}
+
+// fallbackScript is the fail-closed fallback, with the closed ranges the last
+// apply saved next to the state file.
+// A closed list that cannot be read drops forwarded traffic from the whole
+// supernet to non-own destinations until the first rebuild, and says so on out.
+func fallbackScript(state string, out io.Writer) string {
+	closed, err := worker.LoadClosed(filepath.Dir(state))
+	if err != nil {
+		_, _ = fmt.Fprintln(out, "closed ranges not usable, closing the whole pool's outbound traffic until stackr applies its own rules:", err)
+		closed = []netip.Prefix{mesh.Supernet}
+	}
+	return worker.BootFallback(mesh.Supernet.String(), closed...)
 }
 
 // The unit's TimeoutStartSec is 20. One boot was seen to burn all 20 s of CPU
@@ -189,7 +203,7 @@ func firewallBoot(ctx context.Context, state string, run runFn, out io.Writer) e
 	if script == "" && why == nil {
 		return nil
 	}
-	fallback := worker.BootFallback(mesh.Supernet.String())
+	fallback := fallbackScript(state, out)
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackDeadline)
 	defer fcancel()
 	if why == nil {

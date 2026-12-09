@@ -46,16 +46,16 @@ func TestRenderFilter(t *testing.T) {
 -A STACKR-FWD-OWN -j STACKR-XN
 -A STACKR-FWD-OWN -d 10.208.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 10.207.255.0/24 -j DROP
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
--A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
--A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
--A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.1.4/32 -d 192.168.1.10/32 -p udp --dport 8123 -j RETURN
 -A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 192.168.1.1/32 -p tcp --dport 53 -j RETURN
+-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
+-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN
+-A STACKR-FWD-OWN -d 173.245.48.0/20 -p tcp -m multiport --dports 80,443 -j RETURN
 -A STACKR-FWD-OWN -d 10.0.0.0/8 -j DROP
 -A STACKR-FWD-OWN -d 172.16.0.0/12 -j DROP
 -A STACKR-FWD-OWN -d 192.168.0.0/16 -j DROP
@@ -110,14 +110,14 @@ func TestFilterTable(t *testing.T) {
 	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{"lan:10.0.0.0/8"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{"lan:10.0.0.0/8"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(scripts[1], "-s 10.213.1.3/32 -d 10.0.0.0/8 -j RETURN") {
 		t.Fatalf("lan rule missing:\n%s", scripts[1])
 	}
 	// A replica change re-renders the lan rules.
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.5"}, []string{"lan:10.0.0.0/8"}, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.5"}, []string{"lan:10.0.0.0/8"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := scripts[2]; strings.Contains(s, "10.213.1.3") || !strings.Contains(s, "-s 10.213.1.5/32 -d 10.0.0.0/8 -j RETURN") {
@@ -173,7 +173,7 @@ func TestFilterRefusesBadAddress(t *testing.T) {
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	ctx := context.Background()
 	for _, lan := range []string{"192.168.1.1\n-F", "lan:300.1.1.1", "lan:10.0.0.1:99999", "lan:::1", "lan:10.0.0.0/33"} {
-		if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{lan}, nil); err == nil {
+		if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.3"}, []string{lan}); err == nil {
 			t.Errorf("lan %q accepted", lan)
 		}
 	}
@@ -257,23 +257,23 @@ func TestAllowEarlyLan(t *testing.T) {
 		t.Fatal(err)
 	}
 	const rule = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -d 192.168.1.10/32 -j RETURN"
-	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}, nil); err != nil {
+	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := scripts[len(scripts)-1]; !strings.Contains(s, rule) || strings.Contains(s, "DNAT") {
 		t.Fatalf("early rule:\n%s", s)
 	}
-	if err := tb.Allow(ctx, "10.213.1.9", nil, nil); err != nil {
+	if err := tb.Allow(ctx, "10.213.1.9", nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(scripts[len(scripts)-1], rule) {
 		t.Fatal("rule survived Allow with no lan")
 	}
-	must := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}, nil)
+	must := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"})
 	if must != nil {
 		t.Fatal(must)
 	}
-	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.9"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.213.1.2", []string{"10.213.1.9"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(scripts[len(scripts)-1], rule) {
@@ -377,134 +377,6 @@ func TestFilterPortRules(t *testing.T) {
 	}
 }
 
-// A tile with no internet: its lan lines, then a drop for every address it
-// has on any network, after the proxy hairpin and before the front proxy.
-// A tile that sets nothing renders nothing new.
-func TestRenderNoInternet(t *testing.T) {
-	got := Render(nil, map[string]Entry{
-		"10.213.1.2": {
-			Replicas: []string{"10.213.1.3"},
-			Lan:      []string{"lan:192.168.1.10:8123"},
-			Close:    []string{"10.213.1.3", "10.213.2.7"}, // env and second network
-		},
-		"10.213.2.2": {Replicas: []string{"10.213.2.3"}, Lan: []string{"lan:10.1.2.5/24"}},
-	}, testBase)
-	lines := strings.Split(got, "\n")
-	idx := func(s string) int { return slices.Index(lines, s) }
-	hairpin := idx("-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT")
-	lan := idx("-A STACKR-FWD-OWN -s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN")
-	drop1 := idx("-A STACKR-FWD-OWN -s 10.213.1.3/32 -j DROP")
-	drop2 := idx("-A STACKR-FWD-OWN -s 10.213.2.7/32 -j DROP")
-	front := idx("-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN")
-	other := idx("-A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN")
-	if hairpin < 0 || hairpin >= lan || lan >= drop1 || drop1 >= drop2 || drop2 >= front || front >= other {
-		t.Fatalf("order hairpin %d lan %d drops %d %d front %d other %d:\n%s", hairpin, lan, drop1, drop2, front, other, got)
-	}
-	if strings.Count(got, "-s 10.213.1.3/32 -d 192.168.1.10/32 -p tcp --dport 8123 -j RETURN") != 2 { // FWD-OWN and IN-OWN
-		t.Fatalf("the lan line is not rendered once per chain:\n%s", got)
-	}
-	if strings.Contains(got, "-s 10.213.2.3/32 -j DROP") {
-		t.Fatalf("an open tile got a drop:\n%s", got)
-	}
-}
-
-// A closed address no own jump covers is dropped in STACKR-FWD, ahead of the
-// own jumps: it fails closed.
-func TestRenderNoInternetOutsideOwn(t *testing.T) {
-	got := Render(nil, map[string]Entry{
-		"10.213.1.2": {Replicas: []string{"10.213.1.3"}, Close: []string{"10.213.1.3", "10.213.9.4"}},
-	}, testBase)
-	lines := strings.Split(got, "\n")
-	drop := slices.Index(lines, "-A STACKR-FWD -s 10.213.9.4/32 -j DROP")
-	jump := slices.Index(lines, "-A STACKR-FWD -s 10.213.1.0/24 -j STACKR-FWD-OWN")
-	if drop < 0 || jump < 0 || drop > jump {
-		t.Fatalf("drop %d, own jump %d:\n%s", drop, jump, got)
-	}
-	if strings.Contains(got, "STACKR-FWD-OWN -s 10.213.9.4/32") {
-		t.Fatal("an address outside every own network was put in the own chain")
-	}
-	if !strings.Contains(got, "-A STACKR-FWD-OWN -s 10.213.1.3/32 -j DROP") {
-		t.Fatal("the own address was not dropped in the own chain")
-	}
-}
-
-// Allow with closed addresses (a replica at its health gate) renders the drop
-// before any VIP lists it, and the VIP taking over ends it.
-func TestAllowEarlyNoInternet(t *testing.T) {
-	var scripts []string
-	tb := New()
-	tb.built = true // these tests drive Set directly
-	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
-	tb.Exec = func(_ context.Context, argv ...string) error {
-		if has(argv, "-D") {
-			return context.Canceled
-		}
-		return nil
-	}
-	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
-	ctx := context.Background()
-	if err := tb.Rebuild(ctx, nil, testBase); err != nil {
-		t.Fatal(err)
-	}
-	const drop = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -j DROP"
-	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9", "10.213.2.9"}); err != nil {
-		t.Fatal(err)
-	}
-	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) || !strings.Contains(s, "-s 10.213.2.9/32 -j DROP") {
-		t.Fatalf("early drops:\n%s", s)
-	}
-	if err := tb.Allow(ctx, "10.213.1.9", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(scripts[len(scripts)-1], drop) {
-		t.Fatal("drop survived Allow with nothing to close")
-	}
-	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9; -F"}); err == nil {
-		t.Fatal("a closed address that is not an IP reached the script")
-	}
-}
-
-// A stale VIP that lists an address without closing it does not swallow a new
-// container's early DROP, and the DROP stays after the VIP drops the address;
-// a VIP that routes and closes it takes the entry over.
-func TestEarlyDropSurvivesStaleVIP(t *testing.T) {
-	var scripts []string
-	tb := New()
-	tb.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
-	tb.Exec = func(_ context.Context, argv ...string) error {
-		if has(argv, "-D") {
-			return context.Canceled
-		}
-		return nil
-	}
-	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
-	ctx := context.Background()
-	const drop = "-A STACKR-FWD-OWN -s 10.213.1.9/32 -j DROP"
-	stale := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}}}
-	if err := tb.Rebuild(ctx, stale, testBase); err != nil {
-		t.Fatal(err)
-	}
-	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err != nil {
-		t.Fatal(err)
-	}
-	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
-		t.Fatalf("a stale VIP swallowed the early drop:\n%s", s)
-	}
-	if err := tb.Rebuild(ctx, map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.8"}}}, testBase); err != nil {
-		t.Fatal(err)
-	}
-	if s := scripts[len(scripts)-1]; !strings.Contains(s, drop) {
-		t.Fatalf("the drop is gone once the VIP drops the address:\n%s", s)
-	}
-	routed := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.9"}, Close: []string{"10.213.1.9"}}}
-	if err := tb.Rebuild(ctx, routed, testBase); err != nil {
-		t.Fatal(err)
-	}
-	if len(tb.EarlyKeys()) != 0 {
-		t.Fatalf("a VIP that routes and closes the address kept the early entry: %v", tb.EarlyKeys())
-	}
-}
-
 // A hook failure after Restore succeeded keeps the new early entry: memory
 // matches the rules in place, so the next Rebuild does not render the old one.
 // A failed Restore still rolls it back.
@@ -523,14 +395,14 @@ func TestAllowKeepsEntryWhenOnlyAHookFails(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if err := tb.Allow(ctx, "10.213.1.9", nil, []string{"10.213.1.9"}); err == nil {
+	if err := tb.Allow(ctx, "10.213.1.9", []string{"lan:192.168.1.10"}); err == nil {
 		t.Fatal("the hook failure was not reported")
 	}
 	if len(tb.EarlyKeys()) != 1 {
 		t.Fatalf("the entry was rolled back though the rules are in place: %v", tb.EarlyKeys())
 	}
 	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
-	if err := tb.Allow(ctx, "10.213.1.10", nil, []string{"10.213.1.10"}); err == nil || len(tb.EarlyKeys()) != 1 {
+	if err := tb.Allow(ctx, "10.213.1.10", []string{"lan:192.168.1.10"}); err == nil || len(tb.EarlyKeys()) != 1 {
 		t.Fatalf("a failed Restore kept its entry: %v %v", err, tb.EarlyKeys())
 	}
 }
@@ -591,5 +463,51 @@ func TestRenderConnectorAPI(t *testing.T) {
 	b.Connectors = []ConnNet{{Subnet: netip.MustParsePrefix("10.213.8.0/29"), Gateway: netip.MustParseAddr("10.213.9.1")}}
 	if err := b.check(); err == nil {
 		t.Fatal("a gateway outside the subnet passed the check")
+	}
+}
+
+func TestRenderClosedRules(t *testing.T) {
+	b := testBase
+	b.Closed = []netip.Prefix{netip.MustParsePrefix("10.213.2.192/26")}
+	b.Resolvers = []string{"192.168.1.1"}
+	got := Render(nil, map[string]Entry{
+		"10.213.2.2": {Replicas: []string{"10.213.2.3"}, Lan: []string{"lan:10.1.2.5/24"}},
+	}, b)
+	idx := func(rule string) int {
+		i := strings.Index(got, rule+"\n")
+		if i < 0 {
+			t.Fatalf("missing %q in:\n%s", rule, got)
+		}
+		return i
+	}
+	drop := idx("-A STACKR-FWD-OWN -s 10.213.2.192/26 -j DROP")
+	for _, before := range []string{
+		"-A STACKR-FWD-OWN -d 10.213.2.0/24 -j RETURN",
+		"-A STACKR-FWD-OWN -j STACKR-XN",
+		"-A STACKR-FWD-OWN -s 10.213.2.3/32 -d 10.1.2.0/24 -j RETURN",
+	} {
+		if idx(before) > drop {
+			t.Errorf("%q must come before the closed drop", before)
+		}
+	}
+	for _, after := range []string{
+		"-A STACKR-FWD-OWN -d 192.168.1.1/32 -p udp --dport 53 -j RETURN",
+		"-A STACKR-FWD-OWN -d 172.17.0.2/32 -p tcp -m multiport --dports 80,443 -j ACCEPT",
+		"-A STACKR-FWD-OWN -d 192.168.1.100/32 -p tcp -m multiport --dports 80,443 -j RETURN",
+	} {
+		if idx(after) < drop {
+			t.Errorf("%q must come after the closed drop", after)
+		}
+	}
+	for _, proto := range []string{"udp", "tcp"} {
+		d := idx("-A STACKR-IN-OWN -s 10.213.2.192/26 -d 192.168.1.1/32 -p " + proto + " --dport 53 -j DROP")
+		if r := idx("-A STACKR-IN-OWN -d 192.168.1.1/32 -p " + proto + " --dport 53 -j RETURN"); d > r {
+			t.Errorf("%s dns drop after its return", proto)
+		}
+	}
+	// a layout 1 network (no Closed) gets no closed rules
+	none := Render(nil, nil, testBase)
+	if strings.Contains(none, "/26") || strings.Contains(none, "--dport 53 -j DROP") {
+		t.Errorf("layout 1 base rendered closed rules:\n%s", none)
 	}
 }

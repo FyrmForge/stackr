@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -189,7 +190,7 @@ func (f *Flow) StandbyPooler(ctx context.Context, it store.Tile, mem store.Opera
 	spec = poolerSpec(i, ini, operated.Network(m.ID))
 	spec.Name = "stackr-" + ReadAlias(i.Host) + "-pooler"
 	spec.Networks[0].Aliases = []string{ReadPoolerAlias(i)}
-	spec.Labels = map[string]string{LabelMemberPooler: mem.ID}
+	spec.Labels = map[string]string{tile.LabelTile: it.ID, LabelMemberPooler: mem.ID}
 	return spec, ini, true, nil
 }
 
@@ -401,6 +402,13 @@ func (f *Flow) pooler(ctx context.Context, it store.Tile, create bool, log io.Wr
 		return f.startPooler(ctx, it, m, i, ini, log)
 	}
 	c := cs[0]
+	if f.Stale != nil && f.Stale(ctx, it, c) {
+		logf(log, "making the pooler for %s again: its tile changed internet state\n", it.Slug)
+		if err := f.Tiles.Remove(ctx, it.ID, c.ID); err != nil {
+			return err
+		}
+		return f.startPooler(ctx, it, m, i, ini, log)
+	}
 	if c.State != "running" {
 		if err := f.Tiles.StartContainer(ctx, it.ID, c.ID); err != nil {
 			return err

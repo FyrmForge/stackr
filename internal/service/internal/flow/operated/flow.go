@@ -58,6 +58,10 @@ type Flow struct {
 	// Pull makes an image available on the instance's node (anonymous): the
 	// pooler's. nil = no pooler can be made.
 	Pull func(ctx context.Context, ref string) error
+	// Stale says a container the flow would reuse of tile t has to be made
+	// again (its address range does not match t's internet state now);
+	// nil = never.
+	Stale func(ctx context.Context, t store.Tile, c docker.Container) bool
 	// poolerMu is one lock per instance, see poolerLock.
 	poolerMu sync.Map
 	// ReadyWait bounds the readiness poll; 0 = 60s. ReadyPoll is its tick; 0 = 2s.

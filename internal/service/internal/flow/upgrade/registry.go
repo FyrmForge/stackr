@@ -34,7 +34,7 @@ func (f *Flow) EnsureRegistry(ctx context.Context) error {
 		return err
 	}
 	_, err = f.Docker.Run(ctx, docker.ContainerSpec{
-		Name: want.Name, Image: want.Image, Cmd: want.Cmd, Env: want.Env, Labels: want.Labels,
+		Name: want.Name, Image: want.Image, Cmd: want.Cmd, Env: want.Env, Labels: docker.System(want.Labels, "registry"),
 		Volumes: want.Volumes, Networks: []docker.NetAttach{{Name: want.Network}}, Restart: want.Restart,
 	})
 	return err

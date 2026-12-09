@@ -581,6 +581,9 @@ func (d *Client) Build(
 	if noCache(ctx) {
 		args = append(args, "--no-cache", "--pull") // a rebuild picks up a moved base tag too
 	}
+	if noNetwork(ctx) {
+		args = append(args, "--network", "none")
+	}
 	for k, v := range buildArgs {
 		args = append(args, "--build-arg", k+"="+v)
 	}

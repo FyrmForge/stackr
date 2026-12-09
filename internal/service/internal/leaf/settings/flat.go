@@ -164,25 +164,6 @@ func (l *Leaf) Defaults(ctx context.Context) (Settings, error) {
 	return Parse(v)
 }
 
-// InternetNone is whether a tile with its own value tile ("" = inherit) has
-// no internet under the server rung and the org, stack and env blobs given
-// (in that order, the way the other cascade reads take them).
-func (l *Leaf) InternetNone(ctx context.Context, tile string, blobs ...string) (bool, error) {
-	d, err := l.Defaults(ctx)
-	if err != nil {
-		return false, err
-	}
-	levels := []Settings{d}
-	for _, b := range blobs {
-		s, err := Parse(b)
-		if err != nil {
-			return false, err
-		}
-		levels = append(levels, s)
-	}
-	return Resolve(levels...).InternetNone(tile), nil
-}
-
 // SetDefaults merges submitted values into the server rung.
 func (l *Leaf) SetDefaults(ctx context.Context, vals map[string]string) error {
 	cur, err := l.Defaults(ctx)

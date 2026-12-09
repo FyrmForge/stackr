@@ -840,17 +840,11 @@ func TestEnvRowsStaleDupAndDrop(t *testing.T) {
 	}
 }
 
-// With none off the tile drawer has no Internet access section; with it on
-// (this package's default) it does.
-func TestInternetAccessFollowsSwitch(t *testing.T) {
+// The tile drawer has an Internet access section.
+func TestInternetAccessSection(t *testing.T) {
 	s := webtest.New(t)
 	marker := "Inherit (Open)"
 	if b := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(b, marker) {
-		t.Fatalf("no internet section with none on\n%s", b)
-	}
-	service.SetInternetNoneForTests(false)
-	t.Cleanup(func() { service.SetInternetNoneForTests(true) })
-	if b := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); strings.Contains(b, marker) || strings.Contains(b, `data-find-key="internet"`) {
-		t.Fatalf("the internet section shows with none off\n%s", b)
+		t.Fatalf("no internet section\n%s", b)
 	}
 }

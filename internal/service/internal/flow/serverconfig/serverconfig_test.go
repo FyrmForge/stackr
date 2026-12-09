@@ -351,8 +351,8 @@ func TestDiffDefaults(t *testing.T) {
 			changes: []string{"defaults:cpu_limit"},
 		},
 		{
-			name: "internet alone rewrites the rules and redeploys nothing", file: "defaults:\n  cpu_limit: 1\n  internet: none\n",
-			changes: []string{"defaults:internet"}, impact: "rewrites the firewall rules, no redeploy",
+			name: "internet alone redeploys only the tiles it moves", file: "defaults:\n  cpu_limit: 1\n  internet: none\n",
+			changes: []string{"defaults:internet"}, impact: "redeploys the tiles whose internet access changes",
 		},
 		{
 			name: "internet beside a limit still redeploys", file: "defaults:\n  cpu_limit: 2\n  internet: none\n",

@@ -115,7 +115,7 @@ func cascadeRows(knobs []service.Knob, own string, above []rung) ([]comp.Setting
 	}
 	var rows []comp.SettingRowView
 	for _, k := range knobs {
-		if !cascadeKeys[k.Key] || (k.Key == "internet" && !service.InternetNoneEnabled()) { // open is all there is: no control
+		if !cascadeKeys[k.Key] {
 			continue
 		}
 		r := comp.SettingRowView{
@@ -308,7 +308,7 @@ func (h *handler) saveRung(kind string, own func(service.Scope) string, set func
 		v.Note = "Nothing changed."
 		switch {
 		case changed && service.InternetOnly(own(cd.s), stored):
-			v.Note = "Saved."
+			v.Note = "Saved. Tiles whose internet access changed redeploy."
 		case changed:
 			v.Note = "Saved. Running tiles below redeploy with it."
 		}

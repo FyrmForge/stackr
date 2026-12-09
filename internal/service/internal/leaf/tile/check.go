@@ -106,6 +106,7 @@ var fields = []field{
 	{"dockerfile", str(func(t *store.Tile) string { return t.DockerfilePath })},
 	{"build_context", str(func(t *store.Tile) string { return t.BuildContext })},
 	{"build_args", obj(func(t *store.Tile) string { return t.BuildArgs })},
+	{"build_internet", str(func(t *store.Tile) string { return t.BuildInternet })},
 	{"watch_paths", str(func(t *store.Tile) string { return t.WatchPaths })},
 	{"image", str(func(t *store.Tile) string { return t.ImageRef })},
 	{"update_policy", func(t *store.Tile) bool { return t.UpdatePolicy == "auto" }},
@@ -204,7 +205,7 @@ func keys(ks ...[]string) map[string]bool {
 }
 
 var (
-	buildKeys = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "watch_paths"}
+	buildKeys = []string{"git_url", "branch", "dockerfile", "build_context", "build_args", "build_internet", "watch_paths"}
 	watchKeys = []string{"image", "update_policy", "tag_policy"}
 	runKeys   = []string{
 		"entrypoint",
@@ -409,6 +410,9 @@ func Validate(t *store.Tile) error {
 		if t.Internet != "" {
 			add(errs.Invalidf("internet", "On the host network the firewall rules do not reach the tile: leave internet access empty."))
 		}
+	}
+	if t.BuildInternet != "" && t.BuildInternet != "open" && t.BuildInternet != "none" {
+		add(errs.Invalidf("build_internet", "Use open or none, or leave it empty."))
 	}
 	if t.Internet != "" && t.Internet != "open" && t.Internet != "none" {
 		add(errs.Invalidf("internet", "Use open or none, or leave it empty to inherit."))

@@ -53,12 +53,6 @@ func TestTighteningCutsFlows(t *testing.T) {
 	if len(*got) != 0 {
 		t.Fatalf("an unchanged rule flushed: %+v", *got)
 	}
-	// a tile turns none
-	must(tb.Rebuild(ctx, map[string]Entry{"10.208.1.9": {Replicas: []string{"10.208.1.10"}, Close: []string{"10.208.1.10"}}},
-		base(PortRule{Proto: "tcp", Port: 5432, Sources: []netip.Prefix{src}})))
-	if len(*got) != 1 || (*got)[0][0].Src != "10.208.1.10" || len((*got)[0][0].Own) != 1 {
-		t.Fatalf("none tile: %+v", *got)
-	}
 	// a failed flush leaves the cut pending for the next apply
 	n := 0
 	tb.Flush = func(_ context.Context, c []worker.Cut) error {

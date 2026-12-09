@@ -139,7 +139,7 @@ func (h *diskHost) pull(ctx context.Context, nodeID string) (string, error) {
 func diskHelperSpec(image, name, deadline, request string) docker.ContainerSpec {
 	s := hostHelperSpec(image, "host-run", "disk", request)
 	s.Name = name
-	s.Labels = map[string]string{installspec.LabelRole: diskHelperRole, labelDiskDeadline: deadline}
+	s.Labels = map[string]string{installspec.LabelRole: diskHelperRole, labelDiskDeadline: deadline, docker.LabelSystem: "host-helper"}
 	return s
 }
 

@@ -686,7 +686,7 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 		find = c.QueryParam("find")
 	}
 	for _, s := range ss {
-		if !slices.Contains(v.Keys, s.Key) || (s.Key == "internet" && !service.InternetNoneEnabled()) { // open is all there is: no control
+		if !slices.Contains(v.Keys, s.Key) {
 			continue
 		}
 		r := comp.SettingRowView{

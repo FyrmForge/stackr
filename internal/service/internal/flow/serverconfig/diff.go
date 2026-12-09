@@ -644,9 +644,9 @@ func (d *differ) defaults() {
 		}
 	}
 	var parts []string
-	// internet alone rewrites the firewall rules; the tiles keep running
+	// internet alone redeploys only the tiles whose effective value moves
 	if internetOnly := !slices.ContainsFunc(rows, func(c Change) bool { return c.Field != "internet" }); internetOnly {
-		parts = append(parts, "rewrites the firewall rules, no redeploy")
+		parts = append(parts, "redeploys the tiles whose internet access changes")
 	} else if d.live.Tiles > 0 {
 		parts = append(parts, "redeploys "+plural(d.live.Tiles, "tile"))
 	}

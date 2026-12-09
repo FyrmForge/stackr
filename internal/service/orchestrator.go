@@ -369,6 +369,7 @@ type Orchestrator struct {
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
 	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
+	closedApplied   sync.Map              // node ID -> []netip.Prefix: the closed ranges its last applied rules drop
 	earlyMu         sync.Mutex            // guards earlyIPs
 	earlyIPs        map[string]earlyEnt   // container id -> address holding early lan rules
 	// downSince is when each instance's primary was first seen down (the
@@ -647,6 +648,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			c.SetClusterSource(orch.clusterImage)
 		}
 		r.Gate = orch.gate
+		r.Closed = orch.tileClosed
+		r.Rules = orch.closedRulesReady
+		r.Used = func(ctx context.Context) (map[netip.Addr]bool, error) {
+			node, _ := docker.NodeFrom(ctx)
+			return orch.usedAddrs(ctx, node)
+		}
 		r.ToolReady = func(ctx context.Context, nodeID string) error {
 			if nodeID == ctl.ID {
 				return nil // the controller pulls ToolImage from its own registry
@@ -729,31 +736,6 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		return err
 	}
-	orch.domains.Hold = func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error) {
-		t, err := orch.store.Tiles.Get(ctx, tileID)
-		if err != nil {
-			return nil, err
-		}
-		return orch.holdIngress(ctx, t, name, nets)
-	}
-	orch.domains.Unhold = func(ctx context.Context, tileID, name, net string) {
-		if t, err := orch.store.Tiles.Get(ctx, tileID); err == nil {
-			orch.unhold(ctx, t, name, net)
-			// The tile's VIP still lists the address as closed until its
-			// next route: apply the node's rules now, not at the next tick.
-			// ponytail: a full node rebuild per released hold; a domain
-			// change is rare, a targeted VIP re-route if it ever shows.
-			if e, err := orch.store.Environments.Get(ctx, t.EnvironmentID); err == nil {
-				if nctx, err := orch.withEnvNode(context.WithoutCancel(ctx), e); err == nil {
-					if err := orch.filterBuildNode(nctx); err != nil {
-						slog.Warn("vip: rules after releasing a hold", "tile", t.Slug, "err", err)
-					}
-				}
-			}
-		}
-	}
-	orch.tiles.Hold = orch.holdNone
-	orch.tiles.Unhold = orch.unholdNone
 	orch.tiles.Node = orch.envNode
 	orch.tiles.Pin = orch.pinVIP
 	orch.tiles.Reroute = orch.primaryReroute
@@ -807,6 +789,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			},
 			PublicBase:      orch.publicBase,
 			NodeMemMB:       orch.nodeMemMB,
+			Stale:           orch.staleRange,
 			NodeDiskMB:      orch.nodeDiskMB,
 			NodeDiskTotalMB: orch.nodeDiskTotalMB,
 			Pull: func(ctx context.Context, ref string) error {
@@ -855,6 +838,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Settings:        orch.settings,
 			Jobs:            orch.jobRows,
 			HostGrants:      orch.hostgrant,
+			Closed:          func(ctx context.Context, t store.Tile) (bool, error) { return orch.tileClosed(ctx, t.ID) },
 			VIPLock:         orch.vipLock,
 			DataDir:         cfg.DataDir,
 			Sync:            orch.sync.Sync,

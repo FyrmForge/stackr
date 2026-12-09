@@ -127,6 +127,12 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 	if v.Lock, err = h.lockView(c, cd, f.Base); err != nil {
 		return nil, err
 	}
+	if nu, err := h.orch.EnvNetwork(ctx, e.ID); err == nil {
+		v.Net = envui.NetView{Show: true, Needed: nu.Needed}
+		if write && nu.Needed {
+			v.Net.Upgrade = dialog.UpgradeNetwork(e.Name, nu.Neighbours, f.Base+"/network-upgrade", "#"+comp.DrawerRoot)
+		}
+	}
 	v.Sums = envui.Sums{
 		General:          envui.GeneralSummary(e.Name, e.Color, v.Lock),
 		Deploys:          envui.DeploysSummary(e.FromKind, e.FromBranch, e.Auto, v.Below),
@@ -318,6 +324,10 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		_, err := h.orch.SetEnvLock(c.Request().Context(), cd.s.Env.ID, c.FormValue("locked") != "")
 		return h.after(c, cd, cmp.Or(c.FormValue("tab"), "settings"), "Saved.", err)
 	}, a.Require("env.lock"))
+	site.POST(e+"/network-upgrade", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
+		_, err := h.orch.UpgradeEnvNetworks(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID)
+		return "Upgrading. The tiles restart once.", err
+	}), a.Require("tile.write"))
 	site.POST(e+"/order", h.envAction("settings", func(c *echo.Context, cd card) (string, error) {
 		form, _ := c.FormValues()
 		return "Saved.", h.orch.ReorderEnvs(c.Request().Context(), cd.s.Stack.ID, form["ids"])

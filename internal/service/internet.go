@@ -13,17 +13,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-// InternetNoneEnabled is whether "internet: none" is on: the panel shows the
-// internet controls only then.
-func InternetNoneEnabled() bool { return settings.NoneOn() }
-
-// EnableInternetNoneForTests is for the TestMain of packages that test the
-// dormant none code; production never calls it.
-func EnableInternetNoneForTests() { settings.SetNoneOn(true) }
-
-// SetInternetNoneForTests flips the switch for one sequential test.
-func SetInternetNoneForTests(on bool) { settings.SetNoneOn(on) }
-
 // tileNoInternet is whether t's containers are cut off from the internet:
 // its own value over the env, stack, org and server rungs, and open over a
 // server or org none only once g (the stack's grant) holds internet:open. A
@@ -38,6 +27,27 @@ func (o *Orchestrator) tileNoInternet(ctx context.Context, t store.Tile, e store
 		g = hostgrant.Set{}
 	}
 	return deploy.NoInternet(t, g, lv...), nil
+}
+
+// tileClosed is tileNoInternet for the tile with this id, as the Docker
+// router's gate asks it. A tile that is gone has no rule to apply.
+func (o *Orchestrator) tileClosed(ctx context.Context, tileID string) (bool, error) {
+	t, err := o.tiles.Get(ctx, tileID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return false, err
+	}
+	g, err := o.hostgrant.Of(ctx, t.StackID)
+	if err != nil {
+		return false, err
+	}
+	return o.tileNoInternet(ctx, t, e, g)
 }
 
 // tileLevels are the server, org, stack and env rungs over t.
@@ -74,9 +84,6 @@ func (o *Orchestrator) checkInternetRung(ctx context.Context, above []settings.S
 // checkTileInternet is the same for a tile's own value on the panel or API
 // path: now is the value being saved, was the row's.
 func (o *Orchestrator) checkTileInternet(ctx context.Context, t store.Tile, now string) error {
-	if settings.NoneRefused(now) {
-		return errs.Invalidf("internet", "%s", settings.NoneOff)
-	}
 	if now != settings.InternetOpen || t.Internet == settings.InternetOpen {
 		return nil
 	}
@@ -132,15 +139,50 @@ func internetOnly(was, now string) bool {
 	return changed && reflect.DeepEqual(a, b)
 }
 
-// afterRungSave is the end of a rung's settings write: an internet-only change
-// rewrites the rules (the minute rebuild reads the new value) and restarts
-// nothing; any other change runs redeploy.
-func (o *Orchestrator) afterRungSave(ctx context.Context, was, now string, redeploy func() error) error {
-	if internetOnly(was, now) {
-		o.rerouteVIPsAsync(ctx)
-		return nil
+// closedMap is whether each of ts is cut off from the internet now, taken
+// before a rung's write so afterRungSave can see which tiles it moved.
+func (o *Orchestrator) closedMap(ctx context.Context, ts []store.Tile) (map[string]bool, error) {
+	m := make(map[string]bool, len(ts))
+	for _, t := range ts {
+		c, err := o.tileClosed(ctx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		m[t.ID] = c
 	}
-	return redeploy()
+	return m, nil
+}
+
+// afterRungSave is the end of a rung's settings write. A tile's address is
+// fixed when its container is created, so an internet-only change redeploys
+// exactly the tiles of ts whose effective value moved (before is closedMap
+// from before the write); any other change runs redeploy.
+func (o *Orchestrator) afterRungSave(ctx context.Context, was, now string, ts []store.Tile, before map[string]bool, redeploy func() error) error {
+	if !internetOnly(was, now) {
+		return redeploy()
+	}
+	var moved []store.Tile
+	for _, t := range ts {
+		c, err := o.tileClosed(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if c != before[t.ID] {
+			moved = append(moved, t)
+		}
+	}
+	o.rerouteVIPsAsync(ctx)
+	return o.redeployRunning(ctx, moved)
+}
+
+// setsNone is whether a rung save sets internet to none where it was not.
+func setsNone(was, now string) bool {
+	b, err := settings.Parse(now)
+	if err != nil || b.Internet == nil || *b.Internet != settings.InternetNone {
+		return false
+	}
+	a, err := settings.Parse(was)
+	return err != nil || a.Internet == nil || *a.Internet != settings.InternetNone
 }
 
 // opensInternet is whether a rung save sets internet to open where it was not:

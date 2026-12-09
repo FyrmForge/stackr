@@ -60,7 +60,8 @@ func tileFlags(c *cobra.Command) map[string]string {
 		{"user", "run as user"},
 		{"devices", "devices, one per line: host[:container[:perms]] (needs admin approval)"},
 		{"lan", "LAN access, one ip|cidr[:port] per line (needs admin approval)"},
-		{"internet", "internet access: open (none is not available yet; empty inherits the cascade)"},
+		{"internet", "internet access: open or none (empty inherits the cascade)"},
+		{"build-internet", "internet during the image build: open or none (empty is open)"},
 		{"restart", "restart policy"},
 		{"depends-on", "tiles to start first, one per line: tile[:started|healthy|completed]"},
 		{"files", "files from the repo to mount, one per line: repo/path:/container/path[:template]"},
@@ -113,6 +114,7 @@ func tileFlags(c *cobra.Command) map[string]string {
 		"devices":                  "devices",
 		"lan":                      "lan",
 		"internet":                 "internet",
+		"build-internet":           "build_internet",
 		"host-network":             "host_network",
 		"restart":                  "restart_policy",
 		"depends-on":               "depends_on",
@@ -537,6 +539,7 @@ func (a *app) envs() *cobra.Command {
 				_, err := a.call(PUT, p+"/envs-order", map[string]any{"slugs": slugs})
 				return err
 			})),
+		a.envNetworkUpgrade(),
 		leaf("rm [env]", "env.delete", "Delete the environment", upTo(1),
 			named("env", a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
 				if err := a.confirm("Remove environment " + last(p) + "? It must be empty of tiles first."); err != nil {
@@ -766,6 +769,34 @@ func (a *app) envSync() *cobra.Command {
 	c.Flags().StringSliceVar(&tiles, "tile", nil, "sync only these tiles (slugs, comma list)")
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
 	return c
+}
+
+// envNetworkUpgrade rebuilds the env's old networks; it asks first, naming
+// the other envs that restart with it.
+func (a *app) envNetworkUpgrade() *cobra.Command {
+	return waitFlag(leaf("network-upgrade [env]", "env.network,env.network-upgrade",
+		"One-time network upgrade so a tile can run without internet; restarts the env's tiles", upTo(1),
+		named("env", a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
+			v, err := a.call(GET, p+"/network", nil)
+			if err != nil {
+				return err
+			}
+			m, _ := v.(map[string]any)
+			if needed, _ := m["needed"].(bool); !needed {
+				if !a.json {
+					a.say("nothing to upgrade")
+				}
+				return nil
+			}
+			if err := a.confirm(cell(m["message"]) + " Continue?"); err != nil {
+				return err
+			}
+			v, err = a.call(POST, p+"/network-upgrade", nil)
+			if err != nil {
+				return err
+			}
+			return a.redeploying(c, v)
+		}))))
 }
 
 // syncTiles is the tagged tiles of a sync plan.

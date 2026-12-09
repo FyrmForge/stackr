@@ -2,16 +2,21 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
 // WithNode names the node a Docker call is for. The DockerRouter sends the
@@ -41,6 +46,15 @@ type DockerRouter struct {
 	// Gate is asked on every call with whether the node has a client; its
 	// error refuses the call (offline, too old). nil = no gate.
 	Gate func(ctx context.Context, nodeID string, connected bool) error
+	// Closed says whether a tile's containers run without internet (see
+	// closeSpec); nil = every tile is open.
+	Closed func(ctx context.Context, tileID string) (bool, error)
+	// Used lists the addresses taken on ctx's node, for picking closed ones.
+	Used func(ctx context.Context) (map[netip.Addr]bool, error)
+	// Rules makes sure the node's firewall drops these closed ranges, building
+	// it now when it does not yet; its error refuses the create. nil = nothing
+	// to do.
+	Rules func(ctx context.Context, closed []netip.Prefix) error
 }
 
 // NewRouter routes to the given clients, by node id.
@@ -111,12 +125,12 @@ func (r *DockerRouter) do(ctx context.Context, f func(Docker) error) error {
 
 func (r *DockerRouter) Run(ctx context.Context, spec docker.ContainerSpec) (string, error) {
 	spec.Image = r.pinnedLocal(ctx, spec.Image)
-	return via(r, ctx, func(c Docker) (string, error) { return c.Run(ctx, spec) })
+	return r.gated(ctx, spec, func(c Docker, s docker.ContainerSpec) (string, error) { return c.Run(ctx, s) })
 }
 
 func (r *DockerRouter) Create(ctx context.Context, spec docker.ContainerSpec) (string, error) {
 	spec.Image = r.pinnedLocal(ctx, spec.Image)
-	return via(r, ctx, func(c Docker) (string, error) { return c.Create(ctx, spec) })
+	return r.gated(ctx, spec, func(c Docker, s docker.ContainerSpec) (string, error) { return c.Create(ctx, s) })
 }
 
 func (r *DockerRouter) HostInfo(ctx context.Context) (docker.HostInfo, error) {
@@ -124,7 +138,65 @@ func (r *DockerRouter) HostInfo(ctx context.Context) (docker.HostInfo, error) {
 }
 
 func (r *DockerRouter) Start(ctx context.Context, id string) error {
-	return r.do(ctx, func(c Docker) error { return c.Start(ctx, id) })
+	return r.do(ctx, func(c Docker) error {
+		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+			return err
+		}
+		return c.Start(ctx, id)
+	})
+}
+
+// ErrStaleOpen is a start refused: the container of a tile with no internet
+// holds an open address, so it was removed. Its owner makes it again through
+// Create on its next pass.
+var ErrStaleOpen = errors.New("the container was made while its tile had internet; it was removed and is made again")
+
+// refuseOpenStart is the gate of a start of an existing container, which
+// Create does not see: a closed tile's container with an open address on a
+// layout 2 network is removed, never started. Unreadable = refused.
+func (r *DockerRouter) refuseOpenStart(ctx context.Context, c Docker, id string) error {
+	if r.Closed == nil {
+		return nil
+	}
+	tileID, role, err := r.ownerOf(ctx, c, id)
+	if err != nil {
+		return err
+	}
+	if tileID == "" || role == "pause" {
+		return nil
+	}
+	closed, err := r.Closed(ctx, tileID)
+	if err != nil || !closed {
+		return err
+	}
+	d, err := c.Inspect(ctx, id)
+	if err != nil {
+		return err
+	}
+	l2, err := c.ListNetworks(ctx, map[string]string{docker.LabelLayout: "2"})
+	if err != nil {
+		return err
+	}
+	// A stopped container lists no address, and an unpinned one gets an open
+	// address on start: on a layout 2 network only a closed pin or a closed
+	// current address is safe to start.
+	for n, ip := range d.Networks {
+		if !slices.Contains(l2, n) {
+			continue
+		}
+		if p := d.Pinned[n]; p != "" {
+			ip = p
+		}
+		if a, perr := netip.ParseAddr(ip); perr == nil && mesh.Supernet.Contains(a) &&
+			docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
+			continue
+		}
+		if err := c.StopRemove(ctx, id); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s on %s", ErrStaleOpen, id, n)
+	}
+	return nil
 }
 
 func (r *DockerRouter) Stop(ctx context.Context, id string) error {
@@ -132,7 +204,12 @@ func (r *DockerRouter) Stop(ctx context.Context, id string) error {
 }
 
 func (r *DockerRouter) Restart(ctx context.Context, id string) error {
-	return r.do(ctx, func(c Docker) error { return c.Restart(ctx, id) })
+	return r.do(ctx, func(c Docker) error {
+		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+			return err
+		}
+		return c.Restart(ctx, id)
+	})
 }
 
 func (r *DockerRouter) UpdateRestart(ctx context.Context, id, policy string) error {
@@ -192,7 +269,28 @@ func (r *DockerRouter) Gateways(ctx context.Context, labels map[string]string) (
 }
 
 func (r *DockerRouter) Connect(ctx context.Context, network, containerID string, aliases []string, ipv4 string) error {
-	return r.do(ctx, func(c Docker) error { return c.Connect(ctx, network, containerID, aliases, ipv4) })
+	return r.do(ctx, func(c Docker) error {
+		if r.Closed == nil {
+			return c.Connect(ctx, network, containerID, aliases, ipv4)
+		}
+		tileID, role, err := r.ownerOf(ctx, c, containerID)
+		if err != nil {
+			return err
+		}
+		if tileID == "" || role == "pause" {
+			return c.Connect(ctx, network, containerID, aliases, ipv4)
+		}
+		closed, err := r.Closed(ctx, tileID)
+		if err != nil || !closed {
+			if err != nil {
+				return err
+			}
+			return c.Connect(ctx, network, containerID, aliases, ipv4)
+		}
+		return r.withClosed(ctx, c, []docker.NetAttach{{Name: network, IPv4: ipv4}}, func(n []docker.NetAttach) error {
+			return c.Connect(ctx, network, containerID, aliases, n[0].IPv4)
+		})
+	})
 }
 
 func (r *DockerRouter) Disconnect(ctx context.Context, network, containerID string) error {
@@ -415,4 +513,147 @@ func (r *DockerRouter) ExecTTY(ctx context.Context, id string, cmd []string) (
 
 func (r *DockerRouter) Stats(ctx context.Context, id string) (docker.Usage, error) {
 	return via(r, ctx, func(c Docker) (docker.Usage, error) { return c.Stats(ctx, id) })
+}
+
+// ErrNetworkUpgrade is a closed tile asked to join a network made before the
+// address layout with a closed range (docker.Layout 1): the network has to be
+// rebuilt first. Nothing was created.
+var ErrNetworkUpgrade = errors.New("the network needs a one-time upgrade before a tile can run without internet")
+
+// gated is the one gate a container passes to be created or run: it needs an
+// owner (a tile or a system role), and a tile with no internet gets an
+// address from the closed range of every stackr network it joins, which one
+// firewall rule drops. Host network containers have no address to pick.
+func (r *DockerRouter) gated(ctx context.Context, spec docker.ContainerSpec, f func(Docker, docker.ContainerSpec) (string, error)) (string, error) {
+	tileID, sys := spec.Labels[tile.LabelTile], spec.Labels[docker.LabelSystem]
+	if tileID == "" && sys == "" {
+		return "", fmt.Errorf("container %q has no owner label (stackr.tile or stackr.system): refused", spec.Name)
+	}
+	c, err := r.pick(ctx)
+	if err != nil {
+		return "", err
+	}
+	if spec.HostNetwork || tileID == "" || r.Closed == nil || spec.Labels[tile.LabelRole] == "pause" {
+		return f(c, spec)
+	}
+	closed, err := r.Closed(ctx, tileID)
+	if err != nil || !closed {
+		if err != nil {
+			return "", err
+		}
+		return f(c, spec)
+	}
+	var id string
+	err = r.withClosed(ctx, c, spec.Networks, func(n []docker.NetAttach) error {
+		s := spec
+		s.Networks = n
+		s.DNS = []string{closedDNS} // closed wins over any DNS the spec set
+		var err error
+		id, err = f(c, s)
+		return err
+	})
+	return id, err
+}
+
+// closedDNS is the only upstream resolver a closed container is given: a
+// TEST-NET address that is never routed, so outside lookups go nowhere (the
+// embedded DNS still answers sibling names itself) and the closed-range drop
+// catches the attempt. A loopback host resolver would be forwarded to from the
+// host's namespace, which no source-address rule sees.
+const closedDNS = "192.0.2.53"
+
+// closeAttempts is how often a pick that raced another container is redone.
+const closeAttempts = 5
+
+// withClosed runs f with nets pinned into the closed range, and again with
+// fresh picks when Docker says an address is already in use (another create
+// took it since the list).
+func (r *DockerRouter) withClosed(ctx context.Context, c Docker, nets []docker.NetAttach, f func([]docker.NetAttach) error) error {
+	skip := map[netip.Addr]bool{}
+	for try := 0; ; try++ {
+		pinned, err := r.closeNets(ctx, c, nets, skip)
+		if err != nil {
+			return err
+		}
+		err = f(pinned)
+		if err == nil || try == closeAttempts || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+			return err
+		}
+		for _, n := range pinned {
+			if a, perr := netip.ParseAddr(n.IPv4); perr == nil {
+				skip[a] = true
+			}
+		}
+	}
+}
+
+// closeNets is nets with an address from the closed range pinned on every
+// network inside the cluster supernet. A network of the first layout has no
+// closed range: ErrNetworkUpgrade. skip holds addresses a try found taken.
+func (r *DockerRouter) closeNets(ctx context.Context, c Docker, nets []docker.NetAttach, skip map[netip.Addr]bool) ([]docker.NetAttach, error) {
+	out := slices.Clone(nets)
+	var used map[netip.Addr]bool
+	var ranges []netip.Prefix
+	for i, n := range out {
+		_, cidr, err := c.MemberAddr(ctx, n.Name, "-")
+		if err != nil {
+			return nil, err
+		}
+		sub, err := netip.ParsePrefix(cidr)
+		if err != nil || !mesh.Supernet.Contains(sub.Addr()) {
+			continue
+		}
+		layout2, err := c.ListNetworks(ctx, map[string]string{docker.LabelLayout: "2"})
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(layout2, n.Name) {
+			return nil, fmt.Errorf("%w: %s", ErrNetworkUpgrade, n.Name)
+		}
+		ranges = append(ranges, docker.ClosedRange(sub))
+		if used == nil {
+			if r.Used == nil {
+				return nil, errors.New("no address book to pick a closed address from")
+			}
+			if used, err = r.Used(ctx); err != nil {
+				return nil, err
+			}
+			maps.Copy(used, skip)
+		}
+		if n.IPv4 != "" {
+			a, perr := netip.ParseAddr(n.IPv4)
+			if perr != nil || !docker.ClosedRange(sub).Contains(a) {
+				return nil, fmt.Errorf("pinned address %s on %s is outside the closed range of a tile without internet", n.IPv4, n.Name)
+			}
+			continue
+		}
+		a, ok := pickAddr(sub, used)
+		if !ok {
+			return nil, fmt.Errorf("no free closed address on %s", n.Name)
+		}
+		used[a] = true
+		out[i].IPv4 = a.String()
+	}
+	if len(ranges) > 0 && r.Rules != nil {
+		if err := r.Rules(ctx, ranges); err != nil {
+			return nil, fmt.Errorf("the firewall does not drop the closed range yet: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// ownerOf is the tile label and role of container id, "" when it is not
+// listed (the daemon then answers the connect itself). A failed read is an
+// error: the container may be a closed tile's.
+func (r *DockerRouter) ownerOf(ctx context.Context, c Docker, id string) (tileID, role string, err error) {
+	cs, err := c.List(ctx, nil)
+	if err != nil {
+		return "", "", err
+	}
+	for _, x := range cs {
+		if x.ID == id || x.Name == id {
+			return x.Labels[tile.LabelTile], x.Labels[tile.LabelRole], nil
+		}
+	}
+	return "", "", nil
 }

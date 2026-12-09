@@ -5134,6 +5134,35 @@
         ],
         "type": "object"
       },
+      "NetworkUpgrade": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "needed": {
+            "type": "boolean"
+          },
+          "neighbours": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "needed",
+          "networks",
+          "neighbours",
+          "message"
+        ],
+        "type": "object"
+      },
       "NodeCertOut": {
         "properties": {
           "not_after": {
@@ -5796,6 +5825,16 @@
             ]
           },
           "build_context": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "build_internet": {
             "oneOf": [
               {
                 "type": "string"
@@ -10183,6 +10222,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -10742,6 +10791,16 @@
               }
             ]
           },
+          "build_internet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command": {
             "oneOf": [
               {
@@ -11204,6 +11263,9 @@
           "build_context": {
             "type": "string"
           },
+          "build_internet": {
+            "type": "string"
+          },
           "command": {
             "type": "string"
           },
@@ -11520,7 +11582,8 @@
           "created_at",
           "updated_at",
           "published_allow",
-          "internet"
+          "internet",
+          "build_internet"
         ],
         "type": "object"
       },
@@ -24231,6 +24294,119 @@
           }
         },
         "x-verb": "tile.read"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/network": {
+      "get": {
+        "description": "Says whether the env's networks need the one-time upgrade that lets a tile run without internet, and which other envs restart with it.",
+        "operationId": "env.network",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkUpgrade"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.read"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/network-upgrade": {
+      "post": {
+        "description": "Rebuilds the env's networks on the closed-range layout and redeploys the tiles that ran on them; answers the redeploys.",
+        "operationId": "env.network-upgrade",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Redeploy"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tile.write"
       }
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/operated": {

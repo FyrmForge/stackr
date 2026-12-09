@@ -44,7 +44,7 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 | Key | Holds |
 |---|---|
 | `settings` | Install knobs by key (below). A key left out is not touched; `null` or `""` resets it. |
-| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open`; `none` is not available yet). |
+| `defaults` | The server rung of the cascade: `cpu_limit`, `mem_limit_mb`, `protect`, `protect_user`, `protect_password`, `internet` (`open` or `none`, see Internet access). |
 | `params` | Server params: collection, then name, `{type: param|secret}`. A secret has no value here. |
 | `routes` | External routes: `host`, `mode` (passthrough, http, https), `target`, `insecure`. |
 | `backup_dests` | Global S3 destinations: `name`, `endpoint`, `region`, `bucket`, `access_key`, `secret_key`, `archive_key` (refs), `shared`. |
@@ -328,8 +328,27 @@ base:
 - `published_allow` lists who may reach the tile's published ports. One entry per line: an IPv4 address, an IPv4 range, `anyone`, or a `${{ }}` param ref. IPv6 is not accepted. An empty list is refused, so write `anyone` to open the ports. A change rewrites the firewall rules and does not redeploy the tile. A list that is not set keeps today's behaviour.
 - `proxy.through` on a domain is `server` (follow the server setting), `direct` or `proxy`. `proxy` serves the site only to requests that came through the trusted proxies. `proxy.allow` lists the visitors let in, in the same form as `published_allow`. Left out, anyone may visit.
 - `sites_through` in the server settings (`direct` or `proxy`) is the default for every domain set to `server`. `proxy` needs `trusted_proxies` to be set.
-- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open`. `none` is not available yet and is refused.
+- `internet` on a tile, or in `defaults` at the server, org, stack or env rung, is `open` or `none`. See Internet access below.
 - A ref that does not resolve closes the rule (fail closed) and the deploy reports it. A param change reaches the rules without restarting the tile.
+
+### Internet access
+
+```yaml
+tiles:
+  worker:
+    internet: none
+    build_internet: none
+```
+
+- `internet: none` blocks the internet, outside DNS lookups and public domains through the proxy.
+- It keeps siblings in the env and their names, linked envs (cross-node links too) and approved `lan` grants.
+- A closed tile gets an address from a closed range. A network holds about 60 closed containers, replicas count.
+- There is no allow list yet, so a closed tile cannot reach a chosen outside host.
+- The first use in an env made before this release needs `stkr env network-upgrade`. All its tiles restart once. It is refused while a Postgres standby sits on another node.
+- Changing the setting redeploys the tiles it moves.
+- Builds keep internet unless the tile sets `build_internet: none`.
+- `build_internet: none` stops downloads in `RUN` steps. `ADD <url>` is still fetched by the builder, and the buildx builder container is stackr's own and stays open.
+- A tile on `network: host` cannot use `none`.
 
 ### Approval
 

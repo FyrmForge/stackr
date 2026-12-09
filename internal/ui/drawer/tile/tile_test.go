@@ -268,6 +268,8 @@ func TestSummaries(t *testing.T) {
 		{"access none", accessSummary(repo), "none"},
 		{"host", hostSummary(img), "2 server ports"},
 		{"host none", hostSummary(repo), "none, needs an admin"},
+		{"host build only", hostSummary(SettingsView{Vals: map[string]string{"build_internet": ""}}), "none"},
+		{"host build none", hostSummary(SettingsView{Vals: map[string]string{"build_internet": "none"}}), "build: no internet"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)

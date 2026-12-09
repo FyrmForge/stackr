@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // The first deploy makes the pooler (its role and lookup function first,
@@ -316,4 +317,36 @@ func rawExecs(f *dockerfake.Fake, n int) string {
 		}
 	}
 	return b.String()
+}
+
+// A pooler made while the tile had internet is made again when the flow says
+// it is stale (the tile has none now): removed, then a new one through Run.
+func TestEnsurePoolerStaleIsMadeAgain(t *testing.T) {
+	w := setup(t, "postgres")
+	w.fake.RunID = "pool2"
+	w.fake.Details = map[string]docker.Detail{"pool2": {Running: true, State: "running"}}
+	w.f.Tiles.Gate = tile.Gate{Poll: time.Millisecond, Grace: time.Millisecond, Deadline: time.Second}
+	w.fake.ExecFn = func(cmd []string) string {
+		if c := strings.Join(cmd, " "); strings.Contains(c, "get_auth('$2')") || strings.Contains(c, "get_auth('stackr_pooler_probe')") {
+			return "1,0,0"
+		}
+		return "1"
+	}
+	w.f.Pull = func(context.Context, string) error { return nil }
+	w.fake.Containers = append(w.fake.Containers, docker.Container{
+		ID: "pool1", State: "running", Nets: map[string]string{"n": "10.208.4.130"},
+		Labels: map[string]string{tile.LabelTile: w.db.ID, tile.LabelRole: mflow.PoolerRole},
+	})
+	w.f.Stale = func(_ context.Context, _ store.Tile, c docker.Container) bool { return c.Nets["n"] == "10.208.4.130" }
+	must(t, w.f.EnsurePooler(ctx, w.db, io.Discard))
+	if len(w.fake.Specs) != 1 {
+		t.Fatalf("%d poolers made, want the stale one made again", len(w.fake.Specs))
+	}
+	gone := false
+	for _, c := range w.fake.Calls() {
+		gone = gone || (c.Method == "StopRemove" && len(c.Args) > 0 && c.Args[0] == "pool1")
+	}
+	if !gone {
+		t.Errorf("the stale pooler was not removed: %v", w.fake.Calls())
+	}
 }

@@ -50,23 +50,10 @@ const (
 
 // Entry is one VIP's state: the live replica IPs and the lan grants of its
 // tile (a grant line, "lan:192.168.1.0/24", "lan:192.168.1.10:8123"; the
-// "lan:" prefix is optional). Close, set only for a tile with no internet, is
-// every IPv4 address its containers hold on any network: each one is dropped
-// in FwdOwnChain after the lan grants, whatever network it sends from.
+// "lan:" prefix is optional).
 type Entry struct {
 	Replicas []string
 	Lan      []string
-	Close    []string
-}
-
-// checkClose refuses what is not an IPv4 address: it reaches the script as text.
-func checkClose(addrs []string) error {
-	for _, ip := range addrs {
-		if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
-			return fmt.Errorf("vip: %q is not an IPv4 address", ip)
-		}
-	}
-	return nil
 }
 
 // Base is what the filter rules need beyond the VIPs. The zero value (no
@@ -74,6 +61,7 @@ func checkClose(addrs []string) error {
 type Base struct {
 	Range     netip.Prefix   // the cluster pool every stackr network comes from (the supernet); zero = no filter table
 	Own       []netip.Prefix // this node's stackr networks (env, shared, ingress): the containers the filter is about
+	Closed    []netip.Prefix // the closed ranges (docker.ClosedRange) of this node's layout 2 networks: dropped from unless the destination is stackr's own
 	Cluster   netip.Prefix   // the cluster supernet; with the transit net it is kept out of every grant. Zero = no cluster drops
 	Resolvers []string       // DNS servers a container may reach on :53
 	ProxyIP   string         // Caddy on docker0; "" = unknown, the hairpin rule is left out
@@ -242,6 +230,11 @@ func (b Base) check() error {
 	if b.WGPanelPort < 0 || b.WGPanelPort > 65535 {
 		return fmt.Errorf("vip: panel port %d out of range", b.WGPanelPort)
 	}
+	for _, c := range b.Closed {
+		if !c.Addr().Is4() {
+			return fmt.Errorf("vip: closed range %s is not IPv4", c)
+		}
+	}
 	for _, a := range []string{b.ProxyIP, b.PanelBind} {
 		if a == "" {
 			continue
@@ -269,15 +262,12 @@ func (b Base) clusterNets() []string {
 // STACKR-FWD and STACKR-IN.
 // want picks the entries: a tile with no internet has its lines in the block
 // that precedes its drops, the rest after the front proxy.
-func lanRules(next, early map[string]Entry, want func(Entry) bool) []string {
+func lanRules(next, early map[string]Entry) []string {
 	var out []string
 	// A replica still at its health gate has no VIP entry yet.
 	next = merged(next, early)
 	for _, v := range slices.Sorted(maps.Keys(next)) {
 		e := next[v]
-		if !want(e) {
-			continue
-		}
 		for _, rep := range e.Replicas {
 			for _, line := range e.Lan {
 				l, _ := parseLan(line)
@@ -292,30 +282,6 @@ func lanRules(next, early map[string]Entry, want func(Entry) bool) []string {
 		}
 	}
 	return out
-}
-
-// noneDrops are the addresses of every tile with no internet, sorted: the
-// ones inside an own network (drops in FwdOwnChain) and the rest (STACKR-FWD,
-// before the own jumps, so an address no jump covers still fails closed).
-func noneDrops(next, early map[string]Entry, own []netip.Prefix) (inOwn, outside []string) {
-	seen := map[string]bool{}
-	for _, e := range merged(next, early) {
-		for _, a := range e.Close {
-			if seen[a] {
-				continue
-			}
-			seen[a] = true
-			ad, _ := netip.ParseAddr(a)
-			if slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Contains(ad) }) {
-				inOwn = append(inOwn, a)
-			} else {
-				outside = append(outside, a)
-			}
-		}
-	}
-	slices.Sort(inOwn)
-	slices.Sort(outside)
-	return inOwn, outside
 }
 
 // renderFilter is the *filter section: both chains are declared (so
@@ -354,11 +320,6 @@ func renderFilter(next map[string]Entry, b Base) string {
 		f("-i %s -j %s", b.WGIface, XNChain)
 		f("-i %s -j DROP", b.WGIface)
 	}
-	// A tile with no internet whose address no own jump covers: dropped here.
-	_, outside := noneDrops(next, b.early, b.Own)
-	for _, a := range outside {
-		f("-s %s/32 -j DROP", a)
-	}
 	// A source outside this node's networks is not a container of this node;
 	// what it may reach is the mesh's business (STACKR-XN, the mesh
 	// interface), not ours. Its own containers go on in FwdOwnChain.
@@ -380,6 +341,16 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range clusterDrops {
 		f("-d %s -j DROP", c)
 	}
+	// LAN grants still apply to closed tiles. Every rule from here to the
+	// closed drops is a RETURN, so their order among themselves is free; the
+	// cluster drops above stay in front of all of them.
+	lans := lanRules(next, b.early)
+	for _, r := range lans {
+		f("%s", r)
+	}
+	for _, c := range b.Closed {
+		f("-s %s -j DROP", c.Masked())
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		f("-d %s -p udp --dport 53 -j RETURN", d)
@@ -388,23 +359,9 @@ func renderFilter(next map[string]Entry, b Base) string {
 	if b.ProxyIP != "" {
 		f("-d %s -p tcp -m multiport --dports 80,443 -j ACCEPT", b.ProxyIP+"/32")
 	}
-	// A tile with no internet: its lan grants, then every address it has is
-	// dropped. Before the front proxy, whose ranges would let it out on 80/443.
-	noneLan := lanRules(next, b.early, func(e Entry) bool { return len(e.Close) > 0 })
-	for _, r := range noneLan {
-		f("%s", r)
-	}
-	inOwn, _ := noneDrops(next, b.early, b.Own)
-	for _, a := range inOwn {
-		f("-s %s/32 -j DROP", a)
-	}
 	for _, fr := range b.Front {
 		d, _ := target(fr)
 		f("-d %s -p tcp -m multiport --dports 80,443 -j RETURN", d)
-	}
-	lans := lanRules(next, b.early, func(e Entry) bool { return len(e.Close) == 0 })
-	for _, r := range lans {
-		f("%s", r)
 	}
 	for _, p := range private {
 		f("-d %s -j DROP", p)
@@ -450,6 +407,13 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range b.connNets() {
 		in("-i br-+ -s %s -d %s/32 -p tcp --dport %d -j ACCEPT", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
 	}
+	for _, c := range b.Closed {
+		for _, r := range b.Resolvers {
+			d, _ := target(r)
+			in("-s %s -d %s -p udp --dport 53 -j DROP", c.Masked(), d)
+			in("-s %s -d %s -p tcp --dport 53 -j DROP", c.Masked(), d)
+		}
+	}
 	for _, r := range b.Resolvers {
 		d, _ := target(r)
 		in("-d %s -p udp --dport 53 -j RETURN", d)
@@ -460,7 +424,7 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range clusterDrops {
 		in("-d %s -j DROP", c)
 	}
-	for _, r := range append(noneLan, lans...) { // a lan grant to the server's own address opens INPUT too
+	for _, r := range lans { // a lan grant to the server's own address opens INPUT too
 		in("%s", r)
 	}
 	// After the lan returns: an admin-approved range that covers the panel

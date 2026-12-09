@@ -74,6 +74,7 @@ type Tile struct {
 	BranchOf               *string         `db:"branch_of" json:"branch_of"`             // a branch slice: the slice tile id it was copied from
 	PublishedAllow         string          `db:"published_allow" json:"published_allow"` // who may reach the published ports, one entry per line; "" = anyone
 	Internet               string          `db:"internet" json:"internet"`               // "" inherit | open | none
+	BuildInternet          string          `db:"build_internet" json:"build_internet"`   // "" open | none: the image build has no network
 }
 
 // SliceAccess is one consumer's access to a slice tile of its env.

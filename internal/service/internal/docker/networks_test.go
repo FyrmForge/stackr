@@ -366,14 +366,14 @@ func TestEnsureNetworkGateway(t *testing.T) {
 	if err := cli.EnsureNetwork(context.Background(), "env-a", sub, nil); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/25"}]}`; body != want {
+	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/26"}]}`; body != want {
 		t.Errorf("plain create sent %s, want %s", body, want)
 	}
 	ctx := WithFirstGateway(context.Background())
 	if err := cli.EnsureNetwork(ctx, "env-b", sub, nil); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/25","Gateway":"10.208.3.1"}]}`; body != want {
+	if want := `{"Config":[{"Subnet":"10.208.3.0/24","IPRange":"10.208.3.128/26","Gateway":"10.208.3.1"}]}`; body != want {
 		t.Errorf("gateway create sent %s, want %s", body, want)
 	}
 }

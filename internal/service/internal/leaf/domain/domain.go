@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -49,18 +48,7 @@ type Leaf struct {
 	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
 	// host is shared between its rows only inside one org.
 	orgOf func(ctx context.Context, tileID string) (string, error)
-	// Hold and Unhold are tile.Leaf's Hold and Unhold by tile id: for a tile
-	// with no internet, Hold picks the address on each of nets that has none,
-	// puts its drop in place and returns nets with the address pinned; any
-	// other tile gets nets back unchanged. Unhold takes a hold away when the
-	// connect it was for failed. Set by the orchestrator; nil = no firewall.
-	Hold   func(ctx context.Context, tileID, name string, nets []docker.NetAttach) ([]docker.NetAttach, error)
-	Unhold func(ctx context.Context, tileID, name, net string)
 }
-
-// holdTries bounds the re-picks when Docker says the picked address is taken
-// (the same bound as tile.Leaf's held).
-const holdTries = 5
 
 // WithOrgNames sets who names the tiles of a tile's org. Without it a
 // forward-auth URL may only name public hosts.
@@ -290,45 +278,11 @@ func (l *Leaf) OpenIngress(ctx context.Context, tileID string, replicas []string
 		return err
 	}
 	for _, c := range replicas {
-		if err := l.connectReplica(ctx, tileID, net, c); err != nil {
+		if err := l.docker.Connect(ctx, net, c, nil, ""); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// connectReplica joins a running replica to the ingress network. A tile with
-// no internet gets the address it joins with chosen and dropped first (Hold),
-// then pinned on the connect: the container is running, so an address Docker
-// picked would be open until the firewall catches up.
-func (l *Leaf) connectReplica(ctx context.Context, tileID, net, c string) error {
-	if l.Hold == nil {
-		return l.docker.Connect(ctx, net, c, nil, "")
-	}
-	d, err := l.docker.Inspect(ctx, c)
-	if err != nil {
-		return err
-	}
-	if d.Networks[net] != "" {
-		return nil // joined already: no new address to close
-	}
-	for i := 1; ; i++ {
-		nets, err := l.Hold(ctx, tileID, d.Name, []docker.NetAttach{{Name: net}})
-		if err != nil {
-			return fmt.Errorf("the firewall rules for the tile's ingress address are not in place: %w", err)
-		}
-		ip := nets[0].IPv4
-		err = l.docker.Connect(ctx, net, c, nil, ip)
-		if err == nil || ip == "" {
-			return err
-		}
-		if l.Unhold != nil {
-			l.Unhold(context.WithoutCancel(ctx), tileID, d.Name, net)
-		}
-		if i >= holdTries || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
-			return err
-		}
-	}
 }
 
 // ReopenIngress puts the proxy back on every ingress network a domain row
@@ -418,19 +372,8 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 		return err
 	}
 	for _, c := range members {
-		// A replica's hold on its ingress address goes once it is off the
-		// network (never before: the address would be open while attached).
-		var name string
-		if l.Unhold != nil {
-			if d, err := l.docker.Inspect(ctx, c); err == nil && d.Name != l.proxy {
-				name = d.Name
-			}
-		}
 		if err := l.docker.Disconnect(ctx, net, c); err != nil {
 			return err
-		}
-		if name != "" {
-			l.Unhold(context.WithoutCancel(ctx), tileID, name, net)
 		}
 	}
 	return l.docker.RemoveNetwork(ctx, net)

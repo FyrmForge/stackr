@@ -240,6 +240,11 @@ func withManaged(labels map[string]string) map[string]string {
 	return all
 }
 
+func withLayout(l map[string]string) map[string]string {
+	l[docker.LabelLayout] = "2"
+	return l
+}
+
 // ---- Containers.
 
 func (d *Docker) Run(ctx context.Context, spec docker.ContainerSpec) (string, error) {
@@ -581,19 +586,23 @@ func (d *Docker) Wait(ctx context.Context, id string) (int, error) {
 
 // ---- Networks.
 
-// assign hands out the lowest free host address of n (.1 is the gateway).
-// The caller holds mu.
+// assign hands out the lowest free host address of n, inside its IPRange (the
+// third quarter on layout 2, else anywhere past the gateway). The caller holds mu.
 func (d *Docker) assign(n *network) (string, error) {
 	used := map[string]bool{}
 	for _, c := range d.st.Containers {
 		used[c.Nets[n.Name]] = true
 	}
-	a := netip.MustParsePrefix(n.Subnet).Addr().As4()
-	for h := 2; h < 255; h++ {
-		a[3] = byte(h)
-		if ip := netip.AddrFrom4(a).String(); !used[ip] {
-			return ip, nil
+	sub := netip.MustParsePrefix(n.Subnet)
+	rng := sub
+	if docker.Layout(n.Labels) == 2 {
+		rng = docker.OpenRange(sub)
+	}
+	for a := rng.Masked().Addr(); rng.Contains(a); a = a.Next() {
+		if a.As4()[3] < 2 || a.As4()[3] == 255 || used[a.String()] {
+			continue
 		}
+		return a.String(), nil
 	}
 	return "", fmt.Errorf("no available IPv4 addresses on network %s", n.Name)
 }
@@ -625,8 +634,17 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 			return fmt.Errorf("%w: Pool overlaps with other one on this address space", docker.ErrSubnetTaken)
 		}
 	}
-	d.st.Networks[name] = &network{Name: name, Subnet: s, Labels: withManaged(labels)}
+	d.st.Networks[name] = &network{Name: name, Subnet: s, Labels: withLayout(withManaged(labels))}
 	return d.save()
+}
+
+// DowngradeNetwork turns a network back into one made before layout 2 (tests).
+func (d *Docker) DowngradeNetwork(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if n, ok := d.st.Networks[name]; ok {
+		delete(n.Labels, docker.LabelLayout)
+	}
 }
 
 // UsedSubnets are the subnets of the fake's networks; it has no host
@@ -1364,8 +1382,8 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, _ []string) (
 // leaves out Rebuild, Allow and Legacy, so the boot rebuild skips it.
 type VIP struct{}
 
-func (VIP) Set(context.Context, string, []string, []string, []string) error { return nil }
-func (VIP) Remove(context.Context, string) error                            { return nil }
+func (VIP) Set(context.Context, string, []string, []string) error { return nil }
+func (VIP) Remove(context.Context, string) error                  { return nil }
 
 // Stats answers zero: the fake host has no resources to meter.
 func (d *Docker) Stats(ctx context.Context, id string) (docker.Usage, error) {

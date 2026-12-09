@@ -150,7 +150,7 @@ func (o *Orchestrator) TestShare(ctx context.Context, by *Principal, orgID, ref 
 		Entrypoint: []string{"ls"},
 		Cmd:        []string{"/data"},
 		Volumes:    []string{name + ":/data:ro,nocopy"},
-		Labels:     map[string]string{docker.LabelManaged: "true"},
+		Labels:     map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "share-test"},
 		Restart:    "no",
 	})
 	if id != "" {

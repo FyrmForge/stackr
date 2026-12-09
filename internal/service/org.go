@@ -141,19 +141,28 @@ func (o *Orchestrator) SetOrgSettings(ctx context.Context, orgID, blob string) (
 		return og, err
 	}
 	was := og.Settings
+	ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: orgID})
+	if err != nil {
+		return og, err
+	}
+	if setsNone(was, blob) {
+		if err := o.checkClosable(ctx, ts); err != nil {
+			return og, err
+		}
+	}
+	before, err := o.closedMap(ctx, ts)
+	if err != nil {
+		return og, err
+	}
 	if og, err = o.orgs.SetSettings(ctx, og, blob); err != nil {
 		return og, err
 	}
 	if opensInternet(was, blob) {
-		ts, err := o.scopeTiles(ctx, ParamScope{Kind: "org", ID: orgID})
-		if err == nil {
-			err = o.grantWidened(ctx, hostgrant.InternetOpen, ts...)
-		}
-		if err != nil {
+		if err := o.grantWidened(ctx, hostgrant.InternetOpen, ts...); err != nil {
 			return og, err
 		}
 	}
-	return og, o.afterRungSave(ctx, was, blob, func() error {
+	return og, o.afterRungSave(ctx, was, blob, ts, before, func() error {
 		return o.redeployScope(ctx, ParamScope{Kind: "org", ID: orgID})
 	})
 }

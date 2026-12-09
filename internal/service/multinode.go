@@ -321,13 +321,13 @@ func (w *workerVIP) save(ctx context.Context) error {
 	return w.ext.PutState(ctx, st)
 }
 
-func (w *workerVIP) Set(ctx context.Context, v string, replicas, lan, closed []string) error {
+func (w *workerVIP) Set(ctx context.Context, v string, replicas, lan []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
 	if !w.Built() { // declared only: nothing to push before the first Rebuild
-		return w.Table.Set(ctx, v, replicas, lan, closed)
+		return w.Table.Set(ctx, v, replicas, lan)
 	}
-	return w.finish(ctx, w.Table.Set(ctx, v, replicas, lan, closed))
+	return w.finish(ctx, w.Table.Set(ctx, v, replicas, lan))
 }
 
 func (w *workerVIP) Remove(ctx context.Context, v string) error {
@@ -339,13 +339,13 @@ func (w *workerVIP) Remove(ctx context.Context, v string) error {
 	return w.finish(ctx, w.Table.Remove(ctx, v))
 }
 
-func (w *workerVIP) Allow(ctx context.Context, ip string, lan, closed []string) error {
+func (w *workerVIP) Allow(ctx context.Context, ip string, lan []string) error {
 	w.op.Lock()
 	defer w.op.Unlock()
 	if !w.Built() { // declared only: nothing to push before the first Rebuild
-		return w.Table.Allow(ctx, ip, lan, closed)
+		return w.Table.Allow(ctx, ip, lan)
 	}
-	return w.finish(ctx, w.Table.Allow(ctx, ip, lan, closed))
+	return w.finish(ctx, w.Table.Allow(ctx, ip, lan))
 }
 
 func (w *workerVIP) Rebuild(ctx context.Context, all map[string]vip.Entry, b vip.Base) error {

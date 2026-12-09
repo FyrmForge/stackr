@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -237,7 +238,15 @@ func (o *Orchestrator) adminActor(ctx context.Context, userID, keyID string) boo
 // next deploy or promote that needs the access parks again. actorID is the
 // admin revoking, for the security log.
 func (o *Orchestrator) RevokeHostGrant(ctx context.Context, stackID, tileSlug, actorID string) error {
-	err := o.store.Tx(ctx, func(tx store.Tx) error {
+	ts, err := o.tiles.ListByStack(ctx, stackID)
+	if err != nil {
+		return err
+	}
+	before, err := o.closedMap(ctx, ts)
+	if err != nil {
+		return err
+	}
+	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := hostgrant.New(tx.HostGrants).Revoke(ctx, stackID, tileSlug); err != nil {
 			return err
 		}
@@ -248,7 +257,17 @@ func (o *Orchestrator) RevokeHostGrant(ctx context.Context, stackID, tileSlug, a
 	if err != nil {
 		return err
 	}
-	return o.grantTook(ctx) // cut access now, not at the next deploy
+	// A tile whose effective value is none now is replaced stop-first, so it
+	// does not keep its internet until the next deploy.
+	var moved []Tile
+	for _, t := range ts {
+		if c, cerr := o.tileClosed(ctx, t.ID); cerr != nil {
+			return errors.Join(cerr, o.grantTook(ctx))
+		} else if c && !before[t.ID] {
+			moved = append(moved, t)
+		}
+	}
+	return errors.Join(o.grantTook(ctx), o.redeployRunning(ctx, moved)) // cut access now, not at the next deploy
 }
 
 // ListHostGrants (server admin) is every stack's grant, with what its waiting

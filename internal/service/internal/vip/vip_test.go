@@ -58,10 +58,10 @@ func TestTable(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.0.0.9", []string{"10.0.0.10"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.9", []string{"10.0.0.10"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.Remove(ctx, "10.0.0.5"); err != nil {
@@ -83,7 +83,7 @@ func TestTable(t *testing.T) {
 	if strings.Join(argvs[:6], "\n") != strings.Join(wantArgv, "\n") {
 		t.Fatalf("argv:\n%s", strings.Join(argvs, "\n"))
 	}
-	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6\n-F"}, nil, nil); err == nil {
+	if err := tb.Set(ctx, "10.0.0.5", []string{"10.0.0.6\n-F"}, nil); err == nil {
 		t.Fatal("non-IP accepted")
 	}
 	if err := tb.Rebuild(ctx, map[string]Entry{}, Base{}); err != nil {
@@ -111,14 +111,14 @@ func TestSaveAfterApply(t *testing.T) {
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
 	tb.Save = func(s string) error { saved = append(saved, s); return nil }
-	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil, nil); err != nil {
+	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(saved) != 1 || !strings.Contains(saved[0], "10.208.0.3") {
 		t.Fatalf("saved = %q", saved)
 	}
 	tb.Restore = func(context.Context, string) error { return errors.New("restore failed") }
-	_ = tb.Set(context.Background(), "10.208.0.4", []string{"10.208.0.5"}, nil, nil)
+	_ = tb.Set(context.Background(), "10.208.0.4", []string{"10.208.0.5"}, nil)
 	if len(saved) != 1 {
 		t.Fatal("a failed apply was saved")
 	}
@@ -156,7 +156,7 @@ func TestNoRangeApplyClearsBootFallback(t *testing.T) {
 	tb.Exec = func(context.Context, ...string) error { return nil }
 	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
 	tb.Save = func(s string) error { saved = s; return nil }
-	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil, nil); err != nil {
+	if err := tb.Set(context.Background(), "10.208.0.2", []string{"10.208.0.3"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	const clear = "*filter\n:STACKR-FWD - [0:0]\nCOMMIT\n"
@@ -188,16 +188,16 @@ func TestNothingAppliedBeforeFirstRebuild(t *testing.T) {
 		}
 		return nil
 	}
-	if err := tb.Set(ctx, "10.0.0.2", []string{"10.0.0.3"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.2", []string{"10.0.0.3"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Set(ctx, "10.0.0.4", []string{"10.0.0.5"}, nil, nil); err != nil {
+	if err := tb.Set(ctx, "10.0.0.4", []string{"10.0.0.5"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tb.Remove(ctx, "10.0.0.4"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Allow(ctx, "10.0.0.9", nil, []string{"10.0.0.9"}); err != nil {
+	if err := tb.Allow(ctx, "10.0.0.9", []string{"lan:192.168.1.10"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(scripts) != 0 || tb.Built() || len(tb.EarlyKeys()) != 1 {
@@ -217,57 +217,19 @@ func TestNothingAppliedBeforeFirstRebuild(t *testing.T) {
 		t.Fatalf("first merge: built=%v %v", tb.Built(), scripts)
 	}
 	// built: Allow applies now
-	if err := tb.Allow(ctx, "10.0.0.8", nil, []string{"10.0.0.8"}); err != nil || len(scripts) != 2 {
+	if err := tb.Allow(ctx, "10.0.0.8", []string{"lan:192.168.1.10"}); err != nil || len(scripts) != 2 {
 		t.Fatalf("allow after build: %v %v", err, scripts)
 	}
-	// a Rebuild with a Range carries the declared early drop
+	// a Rebuild with a Range carries the declared early lan rule
 	tb2 := New()
 	tb2.Restore = func(_ context.Context, s string) error { scripts = append(scripts, s); return nil }
 	tb2.Exec = tb.Exec
-	_ = tb2.Allow(ctx, "10.0.0.9", nil, []string{"10.0.0.9"})
+	_ = tb2.Allow(ctx, "10.0.0.9", []string{"lan:192.168.1.10"})
 	n := len(scripts)
 	if err := tb2.Rebuild(ctx, nil, Base{Range: netip.MustParsePrefix("10.0.0.0/8")}); err != nil {
 		t.Fatal(err)
 	}
-	if len(scripts) != n+1 || !strings.Contains(scripts[n], "-s 10.0.0.9/32 -j DROP") {
-		t.Fatalf("rebuild lacks the declared drop: %v", scripts[n:])
-	}
-}
-
-// A node that ran with none drops live (a test cluster upgrading to a build
-// with none off) gets a rebuild with nothing closed: the own chain is
-// redeclared, which flushes the old drops, and the saved boot state has none.
-func TestRebuildWithoutNoneDropsFlushesOldOnes(t *testing.T) {
-	var sent, saved string
-	tb := New()
-	tb.built = true
-	tb.Restore = func(_ context.Context, s string) error { sent = s; return nil }
-	tb.Exec = func(_ context.Context, argv ...string) error {
-		if slices.Contains(argv, "-D") {
-			return context.Canceled // no stale jump to delete
-		}
-		return nil
-	}
-	tb.Read = func(context.Context, ...string) (string, error) { return "", nil }
-	tb.Save = func(s string) error { saved = s; return nil }
-	ctx := context.Background()
-	closed := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.3"}, Close: []string{"10.213.1.3", "10.213.9.4"}}}
-	if err := tb.Rebuild(ctx, closed, testBase); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(saved, "-s 10.213.1.3/32 -j DROP") {
-		t.Fatalf("setup: no drop saved:\n%s", saved)
-	}
-	open := map[string]Entry{"10.213.1.2": {Replicas: []string{"10.213.1.3"}}}
-	if err := tb.Rebuild(ctx, open, testBase); err != nil {
-		t.Fatal(err)
-	}
-	for name, s := range map[string]string{"apply": sent, "save": saved} {
-		if !strings.Contains(s, ":STACKR-FWD-OWN - [0:0]") || !strings.Contains(s, ":STACKR-FWD - [0:0]") {
-			t.Errorf("%s does not redeclare the chains:\n%s", name, s)
-		}
-		if strings.Contains(s, "-s 10.213.1.3/32 -j DROP") || strings.Contains(s, "-s 10.213.9.4/32 -j DROP") {
-			t.Errorf("%s still has a per-address drop:\n%s", name, s)
-		}
+	if len(scripts) != n+1 || !strings.Contains(scripts[n], "-s 10.0.0.9/32 -d 192.168.1.10/32 -j RETURN") {
+		t.Fatalf("rebuild lacks the declared rule: %v", scripts[n:])
 	}
 }

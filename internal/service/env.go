@@ -168,6 +168,14 @@ func (o *Orchestrator) SetEnvColor(ctx context.Context, id, color string) (Envir
 // tiles (B34).
 func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Environment, error) {
 	var was string
+	var before map[string]bool
+	ts, err := o.tiles.List(ctx, id)
+	if err != nil {
+		return Environment{}, err
+	}
+	if before, err = o.closedMap(ctx, ts); err != nil {
+		return Environment{}, err
+	}
 	e, err := o.onEnv(ctx, id, func(e Environment) (Environment, error) {
 		was = e.Settings
 		st, err := o.stacks.Get(ctx, e.StackID)
@@ -186,12 +194,13 @@ func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Env
 			o.checkInternetRung(ctx, above, e.Settings, blob)); err != nil {
 			return e, err
 		}
+		if setsNone(e.Settings, blob) {
+			if err := o.checkClosable(ctx, ts); err != nil {
+				return e, err
+			}
+		}
 		return o.envs.SetSettings(ctx, e, blob)
 	})
-	if err != nil {
-		return e, err
-	}
-	ts, err := o.tiles.List(ctx, id)
 	if err != nil {
 		return e, err
 	}
@@ -200,7 +209,7 @@ func (o *Orchestrator) SetEnvSettings(ctx context.Context, id, blob string) (Env
 			return e, err
 		}
 	}
-	return e, o.afterRungSave(ctx, was, blob, func() error { return o.redeployRunning(ctx, ts) })
+	return e, o.afterRungSave(ctx, was, blob, ts, before, func() error { return o.redeployRunning(ctx, ts) })
 }
 
 // CanBeBottom: e may be the ladder's bottom rung, which builds from a
