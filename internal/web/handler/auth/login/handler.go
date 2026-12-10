@@ -36,18 +36,16 @@ type LoginForm struct {
 // handler owns the login page plus its sibling logout action. Logout lives
 // here because it's the inverse of login, not a page of its own.
 type handler struct {
-	orch *service.Orchestrator
-	// resets counts forgot password asks, per address and per target email.
-	resets *tries
-
-	FormRules validate.Form
+	orch        *service.Orchestrator
+	FormRules   validate.Form
+	ForgotRules validate.Form
 }
 
 // NewHandler creates a new login handler.
 func NewHandler(orch *service.Orchestrator) *handler {
 	return &handler{
-		orch:   orch,
-		resets: &tries{m: map[string]window{}, win: resetWindow},
+		orch:        orch,
+		ForgotRules: newForgotRules(),
 		FormRules: validate.NewForm(
 			validate.WithOOBRenderer(components.OOBValidator),
 			validate.Field("email",

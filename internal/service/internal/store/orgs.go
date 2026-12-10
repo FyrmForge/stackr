@@ -89,6 +89,9 @@ type Invite struct {
 	CreatedAt time.Time  `db:"created_at" json:"created_at"`
 	ExpiresAt time.Time  `db:"expires_at" json:"expires_at"`
 	UsedAt    *time.Time `db:"used_at" json:"used_at"`
+	// Mailed is set by the service on the invite it returns: the link went
+	// out by email.
+	Mailed bool `db:"-" json:"mailed,omitempty"`
 }
 
 type InviteStore interface {

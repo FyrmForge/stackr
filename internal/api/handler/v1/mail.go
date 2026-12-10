@@ -4,7 +4,6 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
-	"github.com/FyrmForge/stackr/internal/service/errs"
 )
 
 // MailTestIn is where the test email goes.
@@ -21,13 +20,6 @@ func (h *H) Mail() Endpoint {
 // that says why.
 func (h *H) TestMail() Endpoint {
 	return Done(func(c *echo.Context, in MailTestIn) error {
-		st, err := h.Orch.MailState(rc(c))
-		if err != nil {
-			return err
-		}
-		if st.Connector == "" {
-			return errs.Refusedf("Add an SMTP connector first")
-		}
-		return h.Orch.SendTestMail(rc(c), nil, st.Connector, in.To)
+		return h.Orch.SendServerTestMail(rc(c), in.To)
 	})
 }

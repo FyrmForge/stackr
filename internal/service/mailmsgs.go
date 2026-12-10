@@ -28,6 +28,9 @@ func (o *Orchestrator) panelHost(ctx context.Context) string {
 // mailWhen is a time in UTC as the mail says it.
 func mailWhen(t time.Time) string { return t.UTC().Format("02-01-2006 at 15:04 UTC") }
 
+// mailDate is a date in UTC as the mail says it.
+func mailDate(t time.Time) string { return t.UTC().Format("02-01-2006") }
+
 // whoName is a user's name for copy, else their email.
 func whoName(u store.User) string { return cmp.Or(u.Name, u.Email) }
 
@@ -46,7 +49,7 @@ func (o *Orchestrator) inviteMail(ctx context.Context, inviter, orgName string, 
 		Heading:   "Join " + orgName + " on stackr",
 		Paras: []string{
 			fmt.Sprintf("%s invited you to join %s as a %s.", who, orgName, i.Role),
-			"This invite expires on " + i.ExpiresAt.UTC().Format("02-01-2006") + ".",
+			"This invite expires on " + mailDate(i.ExpiresAt) + ".",
 		},
 		Button: "Accept invite",
 		URL:    o.panelLink(ctx, "/invite/"+i.ID),
@@ -76,7 +79,7 @@ const passwordWhy = "You got this because the password for this account changed.
 func (o *Orchestrator) changedByYouMail(ctx context.Context, at time.Time) mailtmpl.Mail {
 	return mailtmpl.Mail{
 		Subject:   "Your stackr password was changed",
-		Preheader: "You changed your password on " + at.UTC().Format("02-01-2006") + ".",
+		Preheader: "You changed your password on " + mailDate(at) + ".",
 		Heading:   "Your password was changed",
 		Paras: []string{
 			"You changed your password on " + o.panelHost(ctx) + " on " + mailWhen(at) + ".",

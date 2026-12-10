@@ -25,10 +25,12 @@ func TestUpgradeHold(t *testing.T) {
 		{true, http.MethodPost, "/login/validate/email", false},
 		{true, http.MethodPost, "/api/v1/join/status", false},
 		{true, http.MethodPost, "/loginx", true},
+		{true, http.MethodPost, "/pay", false},
+		{true, http.MethodPost, "/pay/more", true},
 		{false, http.MethodPost, "/acme/-/positions", false},
 	} {
 		c := e.NewContext(httptest.NewRequest(tc.method, tc.path, nil), httptest.NewRecorder())
-		h := UpgradeHold(func() bool { return tc.held }, "/login", "/api/v1/join")(func(*echo.Context) error { return nil })
+		h := UpgradeHold(func() bool { return tc.held }, "/login", "/api/v1/join", "=/pay")(func(*echo.Context) error { return nil })
 		err := h(c)
 		var he *echo.HTTPError
 		refused := errors.As(err, &he) && he.Code == http.StatusServiceUnavailable && he.Message == UpgradeHeldMsg

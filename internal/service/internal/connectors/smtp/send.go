@@ -153,16 +153,14 @@ func (c *Conn) Send(ctx context.Context, msg email.Message) (*email.Result, erro
 	return &email.Result{ID: id}, nil
 }
 
-// hdr strips CR, LF and NUL from a header value.
-func hdr(s string) string { return clean(s) }
-
-// mailbox is a as a header value; the address must parse.
+// mailbox is address a as a header value, its name cleaned; the email must
+// parse.
 func mailbox(a email.Address) (*mail.Address, error) {
-	p, err := mail.ParseAddress(hdr(a.Email))
-	if err != nil || p.Address != hdr(a.Email) {
+	p, err := mail.ParseAddress(clean(a.Email))
+	if err != nil || p.Address != clean(a.Email) {
 		return nil, errs.Invalidf("to", "%q is not an email address", a.Email)
 	}
-	return &mail.Address{Name: hdr(a.Name), Address: p.Address}, nil
+	return &mail.Address{Name: clean(a.Name), Address: p.Address}, nil
 }
 
 func mailboxes(as []email.Address) (hdrs string, plain []string, err error) {
@@ -232,7 +230,7 @@ func build(msg email.Message, now time.Time) (raw []byte, rcpts []string, id str
 		}
 		put("Reply-To", r.String())
 	}
-	put("Subject", mime.QEncoding.Encode("utf-8", hdr(msg.Subject)))
+	put("Subject", mime.QEncoding.Encode("utf-8", clean(msg.Subject)))
 	put("MIME-Version", "1.0")
 	keys := make([]string, 0, len(msg.Headers))
 	for k := range msg.Headers {
@@ -243,7 +241,7 @@ func build(msg email.Message, now time.Time) (raw []byte, rcpts []string, id str
 		if reserved[strings.ToLower(k)] || k == "" || textproto.TrimString(k) != k || strings.ContainsAny(k, ":\r\n \t") {
 			continue
 		}
-		put(k, mime.QEncoding.Encode("utf-8", hdr(msg.Headers[k])))
+		put(k, mime.QEncoding.Encode("utf-8", clean(msg.Headers[k])))
 	}
 
 	var body bytes.Buffer

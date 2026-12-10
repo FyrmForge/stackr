@@ -162,7 +162,7 @@ func (f *fake) serve(c net.Conn) {
 func (f *fake) conn(t *testing.T, mode string) connectors.Conn {
 	t.Helper()
 	_, port, _ := net.SplitHostPort(f.ln.Addr().String())
-	c := smtp.Kind{TLSConfig: &tls.Config{RootCAs: f.pool, MinVersion: tls.VersionTLS12}}.New()
+	c := smtp.KindWith(&tls.Config{RootCAs: f.pool, MinVersion: tls.VersionTLS12}, 0).New()
 	vals := map[string]string{
 		"host": "127.0.0.1", "port": port, "tls": mode, "from_name": "stackr", "from_address": "panel@example.com",
 		"username": f.user, "password": f.pass, "account_mail": "true",
@@ -346,7 +346,7 @@ func TestSilentServerIsAGreetingError(t *testing.T) {
 			defer c.Close()
 		}
 	}()
-	c := smtp.Kind{Timeout: 200 * time.Millisecond}.New()
+	c := smtp.KindWith(nil, 200*time.Millisecond).New()
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	if err := c.Setup(map[string]string{"host": "127.0.0.1", "port": port, "tls": "starttls", "from_address": "a@example.com"}); err != nil {
 		t.Fatal(err)

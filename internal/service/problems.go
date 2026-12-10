@@ -247,7 +247,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}
 		return "/-/admin/connectors", "Open connectors", true
-	case "dns": // dns.records
+	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
 	case "panel": // panel.address, panel.resolve, panel.reach
 		return "/-/admin/domains", "Open domains", true

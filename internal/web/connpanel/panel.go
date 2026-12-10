@@ -100,10 +100,9 @@ func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 
 // KindsWith is the kinds with capability cp as the server level sees them:
 // the git screens and the setup wizards count on it. An org's screen asks
-// KindsFor, which holds that org's installed kinds too. Callers ask for git
-// or DNS, which never reads the database, so no request context is needed.
-func (p Panel) KindsWith(cp string) []service.ConnectorKind {
-	return p.kindsWith(p.Orch.ConnectorKindsFor(context.Background(), nil, cp), cp)
+// KindsFor, which holds that org's installed kinds too.
+func (p Panel) KindsWith(ctx context.Context, cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(ctx, nil, cp), cp)
 }
 
 // KindsFor is the kinds with capability cp that this request's level may

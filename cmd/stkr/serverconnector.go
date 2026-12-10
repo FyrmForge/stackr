@@ -82,10 +82,10 @@ func (a *app) serverConnectors() *cobra.Command {
 
 var serverConnectorCols = []string{"id", "name", "host", "share_all", "org_ids", "pending", "check_error"}
 
-// serverMail is `stkr server mail`: the mail connector's state, and
-// `mail test <to>` a test send.
+// serverMail is `stkr server mail`: `show` the mail connector's state,
+// `test <to>` a test send.
 func (a *app) serverMail() *cobra.Command {
-	c := leaf("mail", "admin.mail", "The server's mail connector and whether account mail is on (admin)", exact(0),
+	show := leaf("show", "admin.mail", "The server's mail connector and whether account mail is on", exact(0),
 		func(*cobra.Command, []string) error {
 			v, err := a.call(GET, "/admin/mail", nil)
 			if err != nil {
@@ -93,12 +93,12 @@ func (a *app) serverMail() *cobra.Command {
 			}
 			return a.show(v)
 		})
-	c.AddCommand(leaf("test <to>", "admin.mail-test", "Send a test email now", exact(1),
+	test := leaf("test <to>", "admin.mail-test", "Send a test email now", exact(1),
 		func(_ *cobra.Command, args []string) error {
 			if _, err := a.call(POST, "/admin/mail/test", map[string]string{"to": args[0]}); err != nil {
 				return err
 			}
 			return a.show("Test email sent.")
-		}))
-	return c
+		})
+	return noun("mail", "The server's mail connector and account mail (admin)", show, test)
 }

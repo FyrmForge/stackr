@@ -14,7 +14,8 @@ const UpgradeHeldMsg = "An upgrade is underway. Try again in a minute."
 // held says an upgrade helper runs: the new panel is on trial, and a
 // rollback brings back the database from before the swap, so a change made
 // now could be lost. Reads still work. A path in exempt, or under it, goes
-// through: logging in and out, and the nodes' own calls.
+// through: logging in and out, and the nodes' own calls. An entry that
+// starts with "=" is that exact path only.
 func UpgradeHold(held func() bool, exempt ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -27,7 +28,11 @@ func UpgradeHold(held func() bool, exempt ...string) echo.MiddlewareFunc {
 			}
 			p := c.Request().URL.Path
 			for _, e := range exempt {
-				if p == e || strings.HasPrefix(p, e+"/") {
+				if exact, ok := strings.CutPrefix(e, "="); ok {
+					if p == exact {
+						return next(c)
+					}
+				} else if p == e || strings.HasPrefix(p, e+"/") {
 					return next(c)
 				}
 			}

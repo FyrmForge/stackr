@@ -88,7 +88,7 @@ func (h *handler) orgGitPanel() connpanel.Panel {
 // kind when there is one, else on a picker of them.
 func (h *handler) newGitConnector(c *echo.Context) error {
 	p := h.orgGitPanel()
-	if ks := p.KindsWith(service.CapGit); len(ks) == 1 {
+	if ks := p.KindsWith(c.Request().Context(), service.CapGit); len(ks) == 1 {
 		return respond.HTML(c, http.StatusOK, p.Open(c, ks[0]))
 	}
 	return respond.HTML(c, http.StatusOK, connectors.Modal("Add a connector", "", connectors.Picker(p.Kinds(c, service.CapGit))))
@@ -799,7 +799,7 @@ func (h *handler) invite(c *echo.Context) error {
 		return refill(c, err, func() error { return h.showStep(c, "team") })
 	}
 	msg := "Invite created for " + i.Email + ". This server sends no mail, so use Copy invite on their row and send the link yourself."
-	if h.orch.MailOn(c.Request().Context()) {
+	if i.Mailed {
 		msg = "Invite email on its way to " + i.Email + ". Copy invite on their row gives the link too."
 	}
 	hamrmw.SetFlash(c, msg, hamrmw.FlashSuccess)

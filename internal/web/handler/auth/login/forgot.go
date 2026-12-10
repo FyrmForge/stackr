@@ -6,13 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FyrmForge/hamr/pkg/logging"
 	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
+	"github.com/FyrmForge/hamr/pkg/validate"
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/ui/components"
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
@@ -28,12 +29,20 @@ const (
 
 // ForgotForm is the forgot password form.
 type ForgotForm struct {
-	Email string
-	Sent  bool
+	Email string `form:"email"`
+	Sent  bool   `form:"-"`
 }
 
-// ResetForm is the new password form; Token is the link's.
-type ResetForm struct{ Token string }
+// newForgotRules is the forgot password form's shape check.
+func newForgotRules() validate.Form {
+	return validate.NewForm(
+		validate.WithOOBRenderer(components.OOBValidator),
+		validate.WithTrim(true),
+		validate.Field("email",
+			validate.WithMsg(validate.Required, "Enter your email."),
+			validate.WithMsg(validate.Email, "Enter an email like name@example.com.")),
+	)
+}
 
 // mailOff is the 404 of both pages while the panel cannot send mail.
 func (h *handler) mailOff(c *echo.Context) error {
@@ -43,12 +52,42 @@ func (h *handler) mailOff(c *echo.Context) error {
 	return echo.NewHTTPError(http.StatusNotFound, "not found")
 }
 
-// held refuses a reset while an upgrade is on trial: a rollback would undo it.
-func (h *handler) held() error {
-	if h.orch.UpgradeHeld() {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, middleware.UpgradeHeldMsg)
+// ForgotLimit guards POST /login/forgot: past a limit the neutral answer
+// comes back and nothing is sent, so the limit says nothing about which
+// emails have an account. A blank email is the form's to refuse, not the
+// limit's.
+func (h *handler) ForgotLimit() echo.MiddlewareFunc {
+	t := &tries{m: map[string]window{}, win: resetWindow}
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			if err := h.mailOff(c); err != nil {
+				return err
+			}
+			addr := strings.TrimSpace(c.FormValue("email"))
+			keys := []struct {
+				key   string
+				limit int
+			}{{"addr:" + bucket(c.RealIP()), resetsPerAddr}}
+			if addr != "" {
+				keys = append(keys, struct {
+					key   string
+					limit int
+				}{"email:" + strings.ToLower(addr), resetsPerEmail})
+			}
+			for _, k := range keys {
+				if ok, _ := t.take(k.key, k.limit); ok {
+					continue
+				}
+				if t.first(k.key) {
+					if err := h.orch.PasswordResetLimited(c.Request().Context(), addr, meta(c)); err != nil {
+						return middleware.HTTPError(err)
+					}
+				}
+				return respond.HTML(c, http.StatusOK, forgotForm(ForgotForm{Sent: true}, nil))
+			}
+			return next(c)
+		}
 	}
-	return nil
 }
 
 // GET /login/forgot
@@ -56,45 +95,24 @@ func (h *handler) ForgotPage(c *echo.Context) error {
 	if err := h.mailOff(c); err != nil {
 		return err
 	}
-	return render.Page(c, http.StatusOK, "Reset password", forgotPage(ForgotForm{}, ""))
+	return render.Page(c, http.StatusOK, "Reset password", forgotPage(ForgotForm{}, nil))
 }
 
 // POST /login/forgot
 func (h *handler) ForgotSubmit(c *echo.Context) error {
-	if err := h.held(); err != nil {
-		return err
+	var f ForgotForm
+	if err := c.Bind(&f); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid form data")
 	}
-	if err := h.mailOff(c); err != nil {
-		return err
+	if errs := h.ForgotRules.Validate(c); errs != nil {
+		return respond.HTML(c, http.StatusUnprocessableEntity, forgotForm(f, errs))
 	}
-	ctx := c.Request().Context()
-	f := ForgotForm{Email: strings.TrimSpace(c.FormValue("email"))}
-	if f.Email == "" || !strings.Contains(f.Email, "@") {
-		return respond.HTML(c, http.StatusUnprocessableEntity, forgotForm(f, "Enter an email like name@example.com."))
+	if err := h.orch.RequestPasswordReset(c.Request().Context(), f.Email, meta(c)); err != nil {
+		return middleware.HTTPError(err)
 	}
-	key := strings.ToLower(f.Email)
-	var err error
-	addrKey, emailKey := "addr:"+bucket(c.RealIP()), "email:"+key
-	if ok, _ := h.resets.take(addrKey, resetsPerAddr); !ok {
-		if h.resets.first(addrKey) {
-			err = h.orch.PasswordResetLimited(ctx, f.Email, meta(c))
-		}
-	} else if ok, _ := h.resets.take(emailKey, resetsPerEmail); !ok {
-		if h.resets.first(emailKey) {
-			err = h.orch.PasswordResetLimited(ctx, f.Email, meta(c))
-		}
-	} else {
-		err = h.orch.RequestPasswordReset(ctx, f.Email, meta(c))
-	}
-	if errors.Is(err, errs.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "not found")
-	}
-	if err != nil {
-		logging.FromContext(ctx).Error("password reset ask failed", "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "reset error")
-	}
+	// On purpose not a redirect: every outcome renders this same page in place.
 	f.Sent = true
-	return respond.HTML(c, http.StatusOK, forgotForm(f, ""))
+	return respond.HTML(c, http.StatusOK, forgotForm(f, nil))
 }
 
 // GET /login/reset/:token shows the form and spends nothing.
@@ -115,9 +133,6 @@ func (h *handler) ResetPage(c *echo.Context) error {
 
 // POST /login/reset/:token (password, confirm_password)
 func (h *handler) ResetSubmit(c *echo.Context) error {
-	if err := h.held(); err != nil {
-		return err
-	}
 	if err := h.mailOff(c); err != nil {
 		return err
 	}

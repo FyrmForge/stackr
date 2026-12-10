@@ -351,14 +351,12 @@ func (o *Orchestrator) Invite(ctx context.Context, orgID, email, role, by string
 	if err != nil {
 		return i, err
 	}
-	if o.MailOn(ctx) {
-		inviter := ""
-		if u, err := o.users.Get(ctx, by); err == nil {
-			inviter = whoName(u)
-		}
-		if og, err := o.orgs.Get(ctx, orgID); err == nil {
-			o.sendMail(ctx, mailAddr("", i.Email), o.inviteMail(ctx, inviter, og.Name, i))
-		}
+	inviter := ""
+	if u, err := o.users.Get(ctx, by); err == nil {
+		inviter = whoName(u)
+	}
+	if og, err := o.orgs.Get(ctx, orgID); err == nil {
+		i.Mailed = o.sendMail(ctx, mailAddr("", i.Email), "invite", o.inviteMail(ctx, inviter, og.Name, i))
 	}
 	return i, nil
 }

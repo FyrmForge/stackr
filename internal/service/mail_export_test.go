@@ -10,7 +10,7 @@ import (
 
 // SendMail is sendMail for the external tests, one paragraph of body.
 func (o *Orchestrator) SendMail(ctx context.Context, to, subject, para string) {
-	o.sendMail(ctx, email.Addr("", to), mailtmpl.Mail{Subject: subject, Heading: subject, Paras: []string{para}})
+	o.sendMail(ctx, email.Addr("", to), "test", mailtmpl.Mail{Subject: subject, Heading: subject, Paras: []string{para}})
 }
 
 // PanelLink is panelLink for the external tests.

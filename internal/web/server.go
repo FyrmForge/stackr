@@ -35,6 +35,11 @@ import (
 )
 
 // Deps holds the dependencies for route registration.
+// UpgradeHoldExempt are the paths a change may use during an upgrade's
+// trial: signing in (the form and its field checks) and out, and the CLI
+// login. Not /login/forgot or /login/reset, which change a password.
+var UpgradeHoldExempt = []string{"=/login", "/login/validate", "/logout", "/cli/authorize"}
+
 type Deps struct {
 	Orch          *service.Orchestrator
 	Access        *middleware.Access // shared with the API router
@@ -139,8 +144,9 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 
 	site.Use(deps.Access.LoadSession())
 	site.Use(render.Theme)
-	// Changes wait out an upgrade's trial; signing in and out go through.
-	site.Use(middleware.UpgradeHold(deps.Orch.UpgradeHeld, "/login", "/logout", "/cli/authorize"))
+	// Changes wait out an upgrade's trial; signing in and out go through,
+	// a password reset does not (a rollback would undo it).
+	site.Use(middleware.UpgradeHold(deps.Orch.UpgradeHeld, UpgradeHoldExempt...))
 	site.Use(render.Waiting(deps.Orch))
 	site.Use(render.NodeDown(deps.Orch))
 	site.Use(render.DrawerTab)
@@ -170,10 +176,11 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.GET("/login", loginHandler.Page, auth.RequireNotAuth())
 	site.POST("/login", loginHandler.Submit, loginHandler.Limit(), auth.RequireNotAuth())
 	site.POST("/login/validate/:field", loginHandler.FormRules.ValidationHandler("field"), auth.RequireNotAuth())
-	site.GET("/login/forgot", loginHandler.ForgotPage)
-	site.POST("/login/forgot", loginHandler.ForgotSubmit)
-	site.GET("/login/reset/:token", loginHandler.ResetPage, noReferrer)
-	site.POST("/login/reset/:token", loginHandler.ResetSubmit, noReferrer)
+	site.GET("/login/forgot", loginHandler.ForgotPage, auth.RequireNotAuth())
+	site.POST("/login/forgot", loginHandler.ForgotSubmit, loginHandler.ForgotLimit(), auth.RequireNotAuth())
+	site.POST("/login/forgot/validate/:field", loginHandler.ForgotRules.ValidationHandler("field"), auth.RequireNotAuth())
+	site.GET("/login/reset/:token", loginHandler.ResetPage, noReferrer, auth.RequireNotAuth())
+	site.POST("/login/reset/:token", loginHandler.ResetSubmit, noReferrer, auth.RequireNotAuth())
 	site.POST("/logout", loginHandler.Logout, auth.RequireAuth())
 
 	// No /register: the installer makes the admin, invites bring the rest.

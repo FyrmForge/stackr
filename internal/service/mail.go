@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/mail"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -92,12 +91,7 @@ func (o *Orchestrator) deliver(ctx context.Context, conn connectors.Conn, to ema
 	if o.cfg.MailTransport != nil {
 		s = o.cfg.MailTransport
 	}
-	base := o.appBase(ctx)
-	host := base
-	if u, err := url.Parse(base); err == nil && u.Host != "" {
-		host = u.Hostname()
-	}
-	html, text, err := mailtmpl.Render(m, base, host)
+	html, text, err := mailtmpl.Render(m, o.appBase(ctx), o.panelHost(ctx))
 	if err != nil {
 		return err
 	}
@@ -105,37 +99,61 @@ func (o *Orchestrator) deliver(ctx context.Context, conn connectors.Conn, to ema
 	if v, ok := connectors.ValuerOf(conn); ok {
 		msg.From = email.Addr(v.Values()["from_name"], v.Values()["from_address"])
 	}
-	_, err = s.Send(ctx, msg)
-	return err
-}
-
-// mailDetach runs f in the background on a context that outlives the request.
-func (o *Orchestrator) mailDetach(ctx context.Context, f func(context.Context)) {
-	bg := context.WithoutCancel(ctx)
-	go f(bg)
-}
-
-// deliverLogged is deliver for a send nobody waits on: a failure is logged.
-func (o *Orchestrator) deliverLogged(ctx context.Context, conn connectors.Conn, to email.Address, m mailtmpl.Mail) {
-	if o.cfg.MailDone != nil {
-		defer o.cfg.MailDone()
+	if _, err = s.Send(ctx, msg); err != nil {
+		return err
 	}
+	o.clearProblem(ctx, mailAlertKey)
+	return nil
+}
+
+const mailAlertKey = "alert.mail.failed"
+
+// mailFailed opens the banner for a background send that failed: the kind
+// of mail and the server's one-line error, never the address.
+func (o *Orchestrator) mailFailed(ctx context.Context, kind string, err error) {
+	slog.Warn("mail: not sent", "kind", kind, "err", err)
+	o.openProblem(ctx, mailAlertKey, SevWarning, "Could not send the "+kind+" email: "+oneLine(err.Error())+".")
+}
+
+// deliverLogged is deliver for a send nobody waits on: a failure is logged
+// and opens the mail problem. kind names the mail in its text.
+func (o *Orchestrator) deliverLogged(ctx context.Context, conn connectors.Conn, to email.Address, kind string, m mailtmpl.Mail) {
 	if err := o.deliver(ctx, conn, to, m); err != nil {
-		slog.Warn("mail: not sent", "err", err)
+		o.mailFailed(ctx, kind, err)
 	}
 }
 
-// sendMail sends m to one address in the background and logs a failure. It
-// does nothing while account mail is off.
-func (o *Orchestrator) sendMail(ctx context.Context, to email.Address, m mailtmpl.Mail) {
+// sendMail sends m (a kind mail, e.g. "invite") to one address in the
+// background and says whether it was queued; a failure is logged and opens
+// the mail problem. It does nothing, and says false, while account mail is
+// off.
+func (o *Orchestrator) sendMail(ctx context.Context, to email.Address, kind string, m mailtmpl.Mail) bool {
 	conn, ok := o.openMail(ctx)
 	if !ok {
 		if c, has := o.mailer(ctx); has && accountMail(c) && o.appBase(ctx) == "" {
 			slog.Warn("mail: not sent, the panel has no address (set BASE_URL or the panel domain)")
 		}
-		return
+		return false
 	}
-	o.mailDetach(ctx, func(bg context.Context) { o.deliverLogged(bg, conn, to, m) })
+	o.detach(ctx, func(bg context.Context) { o.deliverLogged(bg, conn, to, kind, m) })
+	return true
+}
+
+// WaitMail returns once no background mail is being sent: tests read the
+// outbox after it.
+func (o *Orchestrator) WaitMail() { o.trustAsync.Wait() }
+
+// SendServerTestMail sends a test message to one address now through the
+// server's mail connector. Refused while there is none.
+func (o *Orchestrator) SendServerTestMail(ctx context.Context, to string) error {
+	st, err := o.MailState(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Connector == "" {
+		return errs.Refusedf("Add an SMTP connector first")
+	}
+	return o.SendTestMail(ctx, nil, st.Connector, to)
 }
 
 // SendTestMail sends a test message to one address now through connection

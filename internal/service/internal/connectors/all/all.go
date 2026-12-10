@@ -10,10 +10,12 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/smtp"
 )
 
-// Kinds is every built-in kind, in the add dialog's order.
-// opts are dev.env's options by kind name, then option name: namecheap.api
-// and cloudflare.api replace those APIs' URLs, github.url and github.ca point GitHub at a
-// fake and its CA. smtp.offline stops the SMTP kind dialing (a mock transport sends). A missing option means production.
+// Kinds is every built-in kind, in the add dialog's order. opts are dev.env's
+// options by kind name, then option name: namecheap.api and cloudflare.api
+// replace those APIs' URLs, github.url and github.ca point GitHub at a fake
+// and its CA. smtp.offline stops the SMTP kind dialing; service.New sets it
+// when Config.MailTransport is set, not dev.env. A missing option means
+// production.
 func Kinds(opts map[string]map[string]string) ([]connectors.Kind, error) {
 	gh := github.Kind{}
 	if u := opts["github"]["url"]; u != "" {

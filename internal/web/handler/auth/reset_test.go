@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/FyrmForge/hamr/pkg/email"
 
@@ -19,7 +18,6 @@ import (
 type outbox struct {
 	mu   sync.Mutex
 	sent []email.Message
-	done chan struct{}
 }
 
 func (o *outbox) Send(_ context.Context, m email.Message) (*email.Result, error) {
@@ -29,24 +27,13 @@ func (o *outbox) Send(_ context.Context, m email.Message) (*email.Result, error)
 	return &email.Result{}, nil
 }
 
-// wait blocks until one async send ends, failing the test after 5s.
-func (o *outbox) wait(t *testing.T) {
-	t.Helper()
-	select {
-	case <-o.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no mail send ended in 5s")
-	}
-}
-
 // mailSite is a site whose mail goes to the returned outbox; the SMTP
 // connector is added when on.
 func mailSite(t *testing.T, on bool) (*webtest.Site, *outbox) {
 	t.Helper()
-	box := &outbox{done: make(chan struct{}, 16)}
+	box := &outbox{}
 	s := webtest.NewWith(t, nil, func(c *service.Config) {
 		c.MailTransport = box
-		c.MailDone = func() { box.done <- struct{}{} }
 		c.BaseURL = "https://panel.example.com"
 	})
 	if on {
@@ -104,8 +91,7 @@ func TestForgotPasswordFlow(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), neutral) {
 		t.Errorf("unknown answer = %q", rec.Body.String())
 	}
-	box.wait(t) // both detached lookups ended, with nothing to send
-	box.wait(t)
+	s.WaitMail(t) // both detached lookups ended, with nothing to send
 	box.mu.Lock()
 	n := len(box.sent)
 	box.mu.Unlock()
@@ -116,7 +102,7 @@ func TestForgotPasswordFlow(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), neutral) {
 		t.Errorf("known answer = %d %q", rec.Code, rec.Body.String())
 	}
-	box.wait(t)
+	s.WaitMail(t)
 	tok := link.FindStringSubmatch(box.sent[0].Text)
 	if tok == nil {
 		t.Fatalf("no link in %q", box.sent[0].Text)
@@ -137,7 +123,7 @@ func TestForgotPasswordFlow(t *testing.T) {
 	if code >= 400 || (h.Get("HX-Redirect") != "/login" && h.Get("Location") != "/login") {
 		t.Errorf("reset = %d %v", code, h)
 	}
-	box.wait(t)
+	s.WaitMail(t)
 	if code, b, _ := body(t, s, "", "GET", path, nil); code != 404 || !strings.Contains(b, "This link has expired. ") || !strings.Contains(b, "/login/forgot") {
 		t.Errorf("used link = %d %q", code, b)
 	}
@@ -160,7 +146,7 @@ func TestForgotPasswordLimitPerEmail(t *testing.T) {
 		}
 	}
 	for range 3 {
-		box.wait(t)
+		s.WaitMail(t)
 	}
 	box.mu.Lock()
 	n := len(box.sent)
@@ -190,28 +176,11 @@ func TestForgotPasswordLimitPerEmail(t *testing.T) {
 func TestInviteNoteSaysSent(t *testing.T) {
 	s, box := mailSite(t, true)
 	rec := s.Do(t, "POST", "/acme/-/drawer/invite", url.Values{"email": {"new@acme.test"}, "role": {"member"}})
-	box.wait(t)
+	s.WaitMail(t)
 	if b := rec.Body.String(); !strings.Contains(b, "Invite email on its way to new@acme.test.") || !strings.Contains(b, "/invite/") {
 		t.Errorf("note = %q", b)
 	}
 	if len(box.sent) != 1 || !strings.Contains(box.sent[0].Subject, "invited you to acme") {
 		t.Errorf("sent = %+v", box.sent)
-	}
-}
-
-// During an upgrade's trial a reset would be undone by a rollback, so both
-// POSTs wait, even though /login is exempt from the hold by prefix.
-func TestResetHeldDuringUpgrade(t *testing.T) {
-	s, box := mailSite(t, true)
-	s.Orch.SetUpgradeHeld(true)
-	for _, p := range []string{"/login/forgot", "/login/reset/abc"} {
-		if code, _, _ := body(t, s, "", "POST", p, url.Values{"email": {"owner@acme.test"}}); code != http.StatusServiceUnavailable {
-			t.Errorf("POST %s during an upgrade = %d, want 503", p, code)
-		}
-	}
-	box.mu.Lock()
-	defer box.mu.Unlock()
-	if len(box.sent) != 0 {
-		t.Error("mail sent during an upgrade")
 	}
 }

@@ -106,7 +106,7 @@ func (o *Orchestrator) ConnectorKinds() []ConnectorKind {
 
 // seen says an entry is offered at a level: a built in kind everywhere, an
 // org's installed kind to that org only, a server level one at the server
-// level only (org nil).
+// level only (org nil). A built in kind that sends mail is server only too.
 func seen(e connectors.Entry, org *string) bool {
 	switch e.Owner.Scope {
 	case connectors.OrgScope:

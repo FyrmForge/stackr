@@ -19,10 +19,10 @@ type Kind struct {
 	// Offline: the panel sends through a mock transport (EMAIL_MOCK), so a
 	// connection never dials the server to check it.
 	Offline bool
-	// TLSConfig replaces the default TLS settings; a test's trusted CA.
-	TLSConfig *tls.Config
-	// Timeout replaces opTimeout; a test's short one.
-	Timeout time.Duration
+	// tlsConfig replaces the default TLS settings, timeout opTimeout: a
+	// test's trusted CA and short wait (export_test.go).
+	tlsConfig *tls.Config
+	timeout   time.Duration
 }
 
 func (Kind) Name() string  { return "smtp" }
@@ -30,7 +30,7 @@ func (Kind) Label() string { return "SMTP" }
 func (Kind) Hint() string  { return "Send account mail through your mail server." }
 
 func (k Kind) New() connectors.Conn {
-	return &Conn{offline: k.Offline, tlsConf: k.TLSConfig, timeout: k.Timeout}
+	return &Conn{offline: k.Offline, tlsConf: k.tlsConfig, timeout: k.timeout}
 }
 
 const (
@@ -116,7 +116,8 @@ func (c *Conn) Setup(v map[string]string) error {
 	return errors.Join(bad...)
 }
 
-// clean drops CR and LF, which would end a header line.
+// clean drops CR, LF and NUL, which would end or corrupt a header line, and
+// trims the ends.
 func clean(s string) string {
 	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(s))
 }

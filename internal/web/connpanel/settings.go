@@ -150,13 +150,18 @@ func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]
 			v.TestTo, v.TestOpen = to, true
 		}
 	}
-	fs, cur, err := p.Orch.ConnectorCredentials(c.Request().Context(), p.Org(c), k.ID)
+	ctx := c.Request().Context()
+	fs, cur, err := p.Orch.ConnectorCredentials(ctx, p.Org(c), k.ID)
 	if err != nil {
 		return v, err
 	}
 	if v.TestMail != "" {
+		st, err := p.Orch.MailState(ctx)
+		if err != nil {
+			return v, err
+		}
 		v.AccountMail = "Off"
-		if cur["account_mail"] == "true" {
+		if st.On {
 			v.AccountMail = "On"
 		}
 	}

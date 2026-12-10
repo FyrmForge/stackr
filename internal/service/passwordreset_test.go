@@ -45,10 +45,10 @@ func userWithPassword(t *testing.T, env *servicetest.Env, addr, pw string) strin
 	return id
 }
 
-// next waits for one async send and returns it.
-func (o *outbox) next(t *testing.T) sentMail {
+// next waits for the async sends and returns the last one.
+func (o *outbox) next(t *testing.T, env *servicetest.Env) sentMail {
 	t.Helper()
-	o.wait(t)
+	env.WaitMail(t)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	m := o.sent[len(o.sent)-1]
@@ -78,7 +78,7 @@ func token(t *testing.T, env *servicetest.Env, box *outbox, addr string) string 
 	if err := env.Orch.RequestPasswordReset(context.Background(), addr, service.RequestMeta{IP: "203.0.113.9", UserAgent: "ua"}); err != nil {
 		t.Fatal(err)
 	}
-	m := box.next(t)
+	m := box.next(t, env)
 	if m.Subject != "Reset your stackr password" {
 		t.Fatalf("subject = %q", m.Subject)
 	}
@@ -102,7 +102,7 @@ func TestPasswordResetFlow(t *testing.T) {
 	if err := env.Orch.RequestPasswordReset(ctx, "nobody@example.com", service.RequestMeta{IP: "203.0.113.9", UserAgent: "ua"}); err != nil {
 		t.Fatalf("unknown email = %v", err)
 	}
-	box.wait(t) // the detached lookup ended, with nothing to send
+	env.WaitMail(t) // the detached lookup ended, with nothing to send
 	if box.count() != 0 {
 		t.Fatal("mail sent to an unknown address")
 	}
@@ -125,7 +125,7 @@ func TestPasswordResetFlow(t *testing.T) {
 	if err := env.Orch.ResetPassword(ctx, tok, "new password 2", service.RequestMeta{IP: "203.0.113.9"}); err != nil {
 		t.Fatal(err)
 	}
-	m := box.next(t)
+	m := box.next(t, env)
 	if m.Subject != "Your stackr password was reset" || !strings.Contains(m.Text, "You were signed out everywhere.") {
 		t.Fatalf("after mail = %+v", m)
 	}
@@ -164,7 +164,7 @@ func TestPasswordResetSpendsOtherTokens(t *testing.T) {
 	if err := env.Orch.ResetPassword(ctx, t1, "new password 2", service.RequestMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	box.next(t)
+	box.next(t, env)
 	if err := env.Orch.ResetPassword(ctx, t2, "other password 3", service.RequestMeta{}); !errors.Is(err, errs.ErrNotFound) {
 		t.Errorf("the second link = %v", err)
 	}
@@ -237,7 +237,7 @@ func TestPasswordChangedMails(t *testing.T) {
 	if err := env.Orch.ChangePassword(uctx, id, "old password 1", "new password 2"); err != nil {
 		t.Fatal(err)
 	}
-	m := box.next(t)
+	m := box.next(t, env)
 	if m.Subject != "Your stackr password was changed" || !strings.Contains(m.Text, "/login/forgot") || !strings.Contains(m.Text, "You were signed out everywhere.") || !strings.Contains(m.Text, "UTC") {
 		t.Errorf("byyou = %+v", m)
 	}
@@ -256,7 +256,7 @@ func TestPasswordChangedMails(t *testing.T) {
 	if err := env.Orch.SetPassword(actx, id, "admin chose 4"); err != nil {
 		t.Fatal(err)
 	}
-	m = box.next(t)
+	m = box.next(t, env)
 	if m.Subject != "An admin changed your stackr password" || !strings.Contains(m.Text, "sam@example.com, an admin on panel.example.com") ||
 		!strings.Contains(m.Text, "/login") || !strings.Contains(m.Text, "API keys still work.") {
 		t.Errorf("byadmin = %+v", m)
@@ -293,7 +293,7 @@ func TestInviteMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := box.next(t)
+	m := box.next(t, env)
 	want := i.ExpiresAt.UTC().Format("02-01-2006")
 	if m.Subject != "sam@example.com invited you to acme on stackr" ||
 		!strings.Contains(m.Text, "as a viewer") || !strings.Contains(m.Text, "expires on "+want) ||

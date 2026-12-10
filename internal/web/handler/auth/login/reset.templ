@@ -2,20 +2,20 @@ package login
 
 import c "github.com/FyrmForge/stackr/internal/ui/components"
 
-templ forgotPage(f ForgotForm, err string) {
+templ forgotPage(f ForgotForm, errors map[string]string) {
 	@c.AuthCard("Reset your password", nil) {
-		@forgotForm(f, err)
+		@forgotForm(f, errors)
 		<p class="text-sm text-rw-muted text-center"><a class="link" href="/login">Back to log in</a></p>
 	}
 }
 
-templ forgotForm(f ForgotForm, err string) {
+templ forgotForm(f ForgotForm, errors map[string]string) {
 	if f.Sent {
 		<p id="forgot-form" class="text-sm text-rw-muted text-center">{ resetNeutralMsg }</p>
 	} else {
 		@c.Form("forgot-form", "/login/forgot") {
 			<p class="text-sm text-rw-muted">Enter your email and we send you a link.</p>
-			@c.Field(c.FieldView{Name: "email", Label: "Email", Type: "email", Value: f.Email, Autocomplete: "username", Required: true, Error: err})
+			@c.Field(c.FieldView{Name: "email", Label: "Email", Type: "email", Value: f.Email, Autocomplete: "username", Required: true, Error: errors["email"], ValidateURL: "/login/forgot/validate/email"})
 			@c.Submit("Send link")
 		}
 	}

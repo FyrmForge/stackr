@@ -182,7 +182,7 @@ func (o *Orchestrator) Login(ctx context.Context, email, password string, meta R
 	u, err := o.users.Authenticate(ctx, email, password)
 	if err != nil {
 		if _, bad := errs.IsInvalid(err); bad {
-			if aerr := o.auditLogin(ctx, securitylog.LoginBad, email, meta); aerr != nil {
+			if aerr := o.auditLogin(ctx, securitylog.LoginBad, email, "", meta); aerr != nil {
 				return nil, aerr
 			}
 		}

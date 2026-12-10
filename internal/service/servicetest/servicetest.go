@@ -39,6 +39,19 @@ var _ service.Docker = (*dockerfake.Fake)(nil)
 // Key is the master key every harness uses.
 var Key = storetest.Key
 
+// WaitMail returns once the panel's background mail sends have ended, and
+// fails the test when they do not in 5s.
+func (e *Env) WaitMail(t testing.TB) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { e.Orch.WaitMail(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background mail did not end in 5s")
+	}
+}
+
 type Env struct {
 	Orch   *service.Orchestrator
 	Docker *dockerfake.Fake

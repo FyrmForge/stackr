@@ -3953,6 +3953,9 @@
           "id": {
             "type": "string"
           },
+          "mailed": {
+            "type": "boolean"
+          },
           "org_id": {
             "type": "string"
           },

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/FyrmForge/hamr/pkg/email"
 
@@ -16,37 +15,34 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 )
 
-// outbox is the mail transport of a test: it keeps what was sent and
-// signals each async send's end.
+// outbox is the mail transport of a test: it keeps what was sent.
 type outbox struct {
 	mu   sync.Mutex
 	sent []email.Message
-	done chan struct{}
+	fail error // when set, Send refuses with it
+}
+
+func (o *outbox) failWith(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.fail = err
 }
 
 func (o *outbox) Send(_ context.Context, m email.Message) (*email.Result, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.fail != nil {
+		return nil, o.fail
+	}
 	o.sent = append(o.sent, m)
 	return &email.Result{}, nil
 }
 
-// wait blocks until one async send ends, failing the test after 5s.
-func (o *outbox) wait(t *testing.T) {
-	t.Helper()
-	select {
-	case <-o.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no mail send ended in 5s")
-	}
-}
-
 func mailRig(t *testing.T) (*servicetest.Env, *outbox) {
 	t.Helper()
-	box := &outbox{done: make(chan struct{}, 8)}
+	box := &outbox{}
 	env := servicetest.New(t, func(c *service.Config) {
 		c.MailTransport = box
-		c.MailDone = func() { box.done <- struct{}{} }
 		c.BaseURL = "https://panel.example.com:8443"
 	})
 	return env, box
@@ -165,7 +161,7 @@ func TestSendMailAsyncAndGated(t *testing.T) {
 	cctx, cancel := context.WithCancel(ctx)
 	env.Orch.SendMail(cctx, "a@example.com", "Hello", "Body")
 	cancel() // the request ends; the send does not
-	box.wait(t)
+	env.WaitMail(t)
 	box.mu.Lock()
 	defer box.mu.Unlock()
 	if len(box.sent) != 1 || box.sent[0].Subject != "Hello" {
@@ -178,5 +174,110 @@ func TestPanelLinkKeepsPort(t *testing.T) {
 	env, _ := mailRig(t)
 	if got := env.Orch.PanelLink(context.Background(), "/login/reset/x"); got != "https://panel.example.com:8443/login/reset/x" {
 		t.Errorf("link = %s", got)
+	}
+}
+
+// mailProblem is the open mail.failed problem's text; "" when there is none.
+func mailProblem(t *testing.T, env *servicetest.Env) string {
+	t.Helper()
+	ps, err := env.Orch.Problems(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.Key == "mail.failed" {
+			if p.Severity != service.SevWarning {
+				t.Errorf("severity = %q", p.Severity)
+			}
+			return p.Message
+		}
+	}
+	return ""
+}
+
+func TestFailedBackgroundMailOpensProblem(t *testing.T) {
+	t.Parallel()
+	env, box := mailRig(t)
+	mailOn(t, env)
+	ctx := context.Background()
+	org := env.Org(t, "acme")
+	by := env.User(t, "sam@example.com", false)
+	env.Member(t, org, by, "owner")
+	box.failWith(errors.New("535 bad login\nfor smtp"))
+
+	if _, err := env.Orch.Invite(ctx, org, "b@example.com", "viewer", by); err != nil {
+		t.Fatal(err)
+	}
+	env.WaitMail(t)
+	want := "Could not send the invite email: 535 bad login for smtp."
+	if got := mailProblem(t, env); got != want {
+		t.Fatalf("problem = %q, want %q", got, want)
+	}
+
+	// a later good send clears it
+	box.failWith(nil)
+	if _, err := env.Orch.Invite(ctx, org, "c@example.com", "viewer", by); err != nil {
+		t.Fatal(err)
+	}
+	env.WaitMail(t)
+	if got := mailProblem(t, env); got != "" {
+		t.Fatalf("problem still open: %q", got)
+	}
+}
+
+func TestFailedResetMailOpensProblem(t *testing.T) {
+	t.Parallel()
+	env, box := mailRig(t)
+	mailOn(t, env)
+	userWithPassword(t, env, "jo@example.com", "old password 1")
+	box.failWith(errors.New("connection refused"))
+	if err := env.Orch.RequestPasswordReset(context.Background(), "jo@example.com", service.RequestMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	env.WaitMail(t)
+	got := mailProblem(t, env)
+	if got != "Could not send the password reset email: connection refused." || strings.Contains(got, "jo@example.com") {
+		t.Fatalf("problem = %q", got)
+	}
+}
+
+func TestTestMailAndTheMailProblem(t *testing.T) {
+	t.Parallel()
+	env, box := mailRig(t)
+	ctx := context.Background()
+	add, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: "smtp", Values: smtpValues(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := add.Connector.ID
+
+	box.failWith(errors.New("refused"))
+	if err := env.Orch.SendTestMail(ctx, nil, id, "jo@example.com"); err == nil {
+		t.Fatal("test mail did not fail")
+	}
+	if got := mailProblem(t, env); got != "" {
+		t.Fatalf("a failed test mail opened %q", got)
+	}
+
+	// a failed background send opens it, a good test mail clears it
+	if _, err := env.Orch.UpdateConnector(ctx, nil, id, smtpValues(true)); err != nil {
+		t.Fatal(err)
+	}
+	org := env.Org(t, "acme")
+	by := env.User(t, "sam@example.com", false)
+	env.Member(t, org, by, "owner")
+	if _, err := env.Orch.Invite(ctx, org, "b@example.com", "viewer", by); err != nil {
+		t.Fatal(err)
+	}
+	env.WaitMail(t)
+	if mailProblem(t, env) == "" {
+		t.Fatal("background failure left no problem")
+	}
+	box.failWith(nil)
+	if err := env.Orch.SendTestMail(ctx, nil, id, "jo@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mailProblem(t, env); got != "" {
+		t.Fatalf("problem still open: %q", got)
 	}
 }

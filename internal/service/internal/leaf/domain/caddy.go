@@ -381,8 +381,8 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 // accessLogging is the logging config: the default (error) log always runs
 // through a filter that masks tokens in the path and strips what the
 // Install does not keep, and the access log to stdout as JSON joins it when
-// asked for. Cookie,
-// Authorization and the like are headers, so they go with them.
+// asked for. Cookie, Authorization and the like are headers, so they go with
+// them.
 func accessLogging(in Install) route {
 	// The reset and invite tokens are the path's last segment, so they are
 	// always masked, whatever the query setting.

@@ -3491,7 +3491,15 @@ stkr server export [flags]
 
 ### `stkr server mail`
 
-The server's mail connector and whether account mail is on (admin)
+The server's mail connector and account mail (admin)
+
+#### `stkr server mail show`
+
+The server's mail connector and whether account mail is on
+
+```
+stkr server mail show
+```
 
 #### `stkr server mail test`
 

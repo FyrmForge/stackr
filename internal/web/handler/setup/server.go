@@ -160,9 +160,9 @@ var serverStepTitles = map[string][2]string{
 }
 
 // stepTitle is step's title and subtitle; the git step's names the git kind.
-func (h *handler) stepTitle(step string) [2]string {
+func (h *handler) stepTitle(ctx context.Context, step string) [2]string {
 	if step == service.ServerSetupGit {
-		return [2]string{gitLabel(h.gitPanel()), "One connector for the whole server, so organizations need none of their own."}
+		return [2]string{gitLabel(ctx, h.gitPanel()), "One connector for the whole server, so organizations need none of their own."}
 	}
 	return serverStepTitles[step]
 }
@@ -178,9 +178,9 @@ func (h *handler) showServerStep(c *echo.Context, step string) error {
 	if i < 0 {
 		return echo.ErrNotFound
 	}
-	t := h.stepTitle(step)
+	t := h.stepTitle(ctx, step)
 	s := pages.ServerStep{
-		Frame: pages.Frame{Title: t[0], Subtitle: t[1], Step: i + 1, Steps: h.serverSteps()},
+		Frame: pages.Frame{Title: t[0], Subtitle: t[1], Step: i + 1, Steps: h.serverSteps(ctx)},
 		Base:  ServerBase,
 	}
 	if i+1 < len(steps) {
@@ -207,7 +207,7 @@ func (h *handler) showServerStep(c *echo.Context, step string) error {
 			Bare:     true,
 			Add:      connBase + "/new",
 			Live:     stepURL(step),
-			AddLabel: addLabel(h.dnsPanel()),
+			AddLabel: addLabel(ctx, h.dnsPanel()),
 		}
 		var root string
 		if err = h.settings(ctx, map[string]*string{"panel_domain": &v.Host, "root_domain": &root}); err == nil {
@@ -269,7 +269,7 @@ func (h *handler) showServerStep(c *echo.Context, step string) error {
 			if st.Done {
 				href = adminURL(summaryTab[l.Step])
 			}
-			v.Rows = append(v.Rows, pages.SummaryRow{Label: h.stepTitle(l.Step)[0], State: l.State, Detail: l.Detail, Href: href})
+			v.Rows = append(v.Rows, pages.SummaryRow{Label: h.stepTitle(ctx, l.Step)[0], State: l.State, Detail: l.Detail, Href: href})
 		}
 		body = pages.ServerSummary(v)
 	}
@@ -280,10 +280,10 @@ func (h *handler) showServerStep(c *echo.Context, step string) error {
 }
 
 // serverSteps is the by-hand branch's stepper; any done step reopens.
-func (h *handler) serverSteps() []pages.StepLink {
+func (h *handler) serverSteps(ctx context.Context) []pages.StepLink {
 	var out []pages.StepLink
 	for _, s := range service.ServerSetupSteps {
-		out = append(out, pages.StepLink{Name: h.stepTitle(s)[0], Href: stepURL(s)})
+		out = append(out, pages.StepLink{Name: h.stepTitle(ctx, s)[0], Href: stepURL(s)})
 	}
 	return out
 }
@@ -314,14 +314,15 @@ func (h *handler) settings(ctx context.Context, keys map[string]*string) error {
 // delivers events and its install page, and the add dialog; Done once one
 // is connected (one its provider never confirmed is no connector).
 func (h *handler) gitStep(c *echo.Context, s pages.ServerStep) (pages.ServerGitView, error) {
+	ctx := c.Request().Context()
 	p := h.gitPanel()
-	v := pages.ServerGitView{ServerStep: s, Label: gitLabel(p)}
+	v := pages.ServerGitView{ServerStep: s, Label: gitLabel(ctx, p)}
 	v.List = connectors.ListView{
 		Help:     "Shared with every organization. Pick who may use one in its settings.",
 		Bare:     true,
 		Add:      gitBase + "/new",
 		Live:     stepURL(service.ServerSetupGit),
-		AddLabel: addLabel(p),
+		AddLabel: addLabel(ctx, p),
 	}
 	var err error
 	if v.List.Rows, err = p.Rows(c); err != nil {
@@ -551,7 +552,7 @@ func (h *handler) stepPanel(cp, base, step string) connpanel.Panel {
 		Refresh: func(*echo.Context) string { return stepURL(step) },
 		Only:    cp,
 	}
-	if len(p.KindsWith(cp)) > 1 {
+	if len(p.KindsWith(context.Background(), cp)) > 1 { // at route setup, no request yet
 		p.Back = func(*echo.Context) string { return base + "/new?pick=1" }
 	}
 	return p
@@ -570,7 +571,7 @@ func (h *handler) gitPanel() connpanel.Panel {
 // (?pick=1: the picker alone, into the open dialog).
 func newConnector(p connpanel.Panel, title string) echo.HandlerFunc {
 	return func(c *echo.Context) error {
-		ks := p.KindsWith(p.Only)
+		ks := p.KindsWith(c.Request().Context(), p.Only)
 		switch {
 		case len(ks) == 1:
 			return respond.HTML(c, http.StatusOK, p.Open(c, ks[0]))
@@ -582,8 +583,8 @@ func newConnector(p connpanel.Panel, title string) echo.HandlerFunc {
 }
 
 // addLabel is a screen's add button for p's capability.
-func addLabel(p connpanel.Panel) string {
-	if ks := p.KindsWith(p.Only); len(ks) == 1 {
+func addLabel(ctx context.Context, p connpanel.Panel) string {
+	if ks := p.KindsWith(ctx, p.Only); len(ks) == 1 {
 		return "+ Add " + ks[0].Label
 	}
 	return "+ Add connector"
@@ -591,8 +592,8 @@ func addLabel(p connpanel.Panel) string {
 
 // gitLabel is how the screens name the git kinds: the one there is, else
 // "Git".
-func gitLabel(p connpanel.Panel) string {
-	if ks := p.KindsWith(service.CapGit); len(ks) == 1 {
+func gitLabel(ctx context.Context, p connpanel.Panel) string {
+	if ks := p.KindsWith(ctx, service.CapGit); len(ks) == 1 {
 		return ks[0].Label
 	}
 	return "Git"

@@ -130,9 +130,6 @@ type Config struct {
 	// MailTransport, when set (EMAIL_MOCK), sends the panel's mail instead of
 	// the SMTP connector's server; the connector still gates it.
 	MailTransport email.Sender
-	// MailDone, when set, is called after each async mail send ends: a
-	// test waits on it.
-	MailDone func()
 
 	CookieSecure bool
 	CookieDomain string

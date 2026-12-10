@@ -18,9 +18,7 @@ type PasswordReset struct {
 
 type PasswordResetStore interface {
 	Create(ctx context.Context, r PasswordReset) error
-	// GetByHash reads a token that is unspent and unexpired at now; any
-	// other is ErrNotFound.
-	GetByHash(ctx context.Context, hash string, now time.Time) (PasswordReset, error)
+	GetByHash(ctx context.Context, hash string) (PasswordReset, error)
 	// Spend stamps used_at on an unused, unexpired token and reports
 	// ErrNotFound when there is none, so a token works exactly once.
 	Spend(ctx context.Context, hash string, now time.Time) error
@@ -34,8 +32,8 @@ var passwordResetsT = newTable[PasswordReset]("password_resets", nil)
 
 type passwordResets struct{ crud[PasswordReset] }
 
-func (s passwordResets) GetByHash(ctx context.Context, hash string, now time.Time) (PasswordReset, error) {
-	return s.one(ctx, "hash = ? AND used_at IS NULL AND expires_at > ?", hash, now)
+func (s passwordResets) GetByHash(ctx context.Context, hash string) (PasswordReset, error) {
+	return s.one(ctx, "hash = ?", hash)
 }
 
 func (s passwordResets) Spend(ctx context.Context, hash string, now time.Time) error {

@@ -450,7 +450,7 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		ctx := c.Request().Context()
 		i, err := h.orch.Invite(ctx, og.ID, c.FormValue("email"), c.FormValue("role"), middleware.Principal(c).User.ID)
 		note := "Invite link: " + h.panelURL(ctx, "/invite/"+i.ID)
-		if err == nil && h.orch.MailOn(ctx) {
+		if err == nil && i.Mailed {
 			note = "Invite email on its way to " + i.Email + ". " + note
 		}
 		return note, err
