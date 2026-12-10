@@ -438,8 +438,17 @@ func (h *H) TileJobs() Endpoint {
 
 // ---- domains ----
 
+// waited is ctx asking for ?wait=true: the call returns after the proxy push,
+// with its error.
+func waited(c *echo.Context) context.Context {
+	if c.QueryParam("wait") == "true" {
+		return service.WithDomainWait(rc(c))
+	}
+	return rc(c)
+}
+
 func (h *H) Domains() Endpoint {
-	return Get(func(c *echo.Context) ([]service.Domain, error) { return list(h.Orch.Domains(rc(c), tileID(c))) })
+	return Get(func(c *echo.Context) ([]service.DomainView, error) { return list(h.Orch.DomainViews(rc(c), tileID(c))) })
 }
 
 // TileDNSDomains is the managed domains the tile's domains may sit in.
@@ -448,9 +457,9 @@ func (h *H) TileDNSDomains() Endpoint {
 }
 
 func (h *H) AttachDomain() Endpoint {
-	return JSON(201, func(c *echo.Context, in DomainIn) (service.Domain, error) {
-		return h.Orch.AttachDomainReplace(rc(c), tileID(c), in.spec(), in.Replace)
-	})
+	return JSON(201, func(c *echo.Context, in DomainIn) (service.DomainView, error) {
+		return h.Orch.AttachDomainView(waited(c), tileID(c), in.spec(), in.Replace)
+	}).Q("wait")
 }
 
 func (h *H) UpdateDomain() Endpoint {
@@ -468,7 +477,7 @@ func (h *H) SetRawCaddy() Endpoint {
 }
 
 func (h *H) DetachDomain() Endpoint {
-	return Done(func(c *echo.Context, _ None) error { return h.Orch.DetachDomain(rc(c), c.Param("domain")) })
+	return Done(func(c *echo.Context, _ None) error { return h.Orch.DetachDomain(waited(c), c.Param("domain")) }).Q("wait")
 }
 
 // DomainRecords is the custom DNS records declared on a tile domain's

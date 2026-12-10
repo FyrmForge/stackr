@@ -1205,31 +1205,7 @@ templ portAccess(v View, a DomainAccessView) {
 					</div>
 					<span class="settings-help">For all server ports of this tile.</span>
 				</div>
-				<div data-field class="group-has-[.acc-anyone:checked]/vis:hidden">
-					<span class="settings-label">Addresses</span>
-					<span class="settings-help">An address, a range or a param ref.</span>
-					if len(a.Addresses) > 0 {
-						<ul class="divide-y divide-rw-border mt-2">
-							for i, ad := range a.Addresses {
-								<li class="flex items-center gap-2 py-2 text-sm">
-									<input type="hidden" name="address" value={ ad }/>
-									<span class="min-w-0 font-mono text-xs text-rw-text [overflow-wrap:anywhere]">{ ad }</span>
-									<span class="ml-auto"><button type="button" class="btn btn-sm btn-danger" hx-post={ a.Edit } hx-vals={ `{"op":"remove","at":"` + strconv.Itoa(i) + `"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Remove</button></span>
-								</li>
-							}
-						</ul>
-					}
-					if len(a.Addresses) == 0 {
-						@addressRow(a)
-					} else {
-						<details class="mt-2">
-							<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
-								<span class="text-rw-accentHi">+</span> Add address
-							</summary>
-							@addressRow(a)
-						</details>
-					}
-				</div>
+				@addressList(a)
 				@c.FieldError("published_allow", a.Error)
 				<div class="flex items-center gap-2">
 					<button type="submit" class="btn btn-primary btn-sm">Save</button>
@@ -1512,6 +1488,15 @@ templ domainRowsList(v View, d DomainsView) {
 						}
 					</div>
 					<p class="mt-0.5 text-xs text-rw-faint">{ domainSource(r) }</p>
+					if r.Applying {
+						<p class="mt-1">@c.Chip("applying", "warn")</p>
+					}
+					if r.ApplyErr != "" {
+						<p class="mt-1 text-xs text-rw-danger">
+							@c.Chip("failed", "danger")
+							<span>{ r.ApplyErr }</span>
+						</p>
+					}
 					if r.Locked != "" {
 						<p class="mt-1 text-xs text-rw-danger">Locked for everyone: { r.Locked }.</p>
 					}
@@ -1580,31 +1565,7 @@ templ domainAccess(v View, id string, a DomainAccessView) {
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="visitors_mode" value="only" checked?={ a.Mode == "only" } class="accent-rw-accent"/> Only these</label>
 					</div>
 				</div>
-				<div data-field class="group-has-[.acc-anyone:checked]/vis:hidden">
-					<span class="settings-label">Addresses</span>
-					<span class="settings-help">An address, a range or a param ref.</span>
-					if len(a.Addresses) > 0 {
-						<ul class="divide-y divide-rw-border mt-2">
-							for i, ad := range a.Addresses {
-								<li class="flex items-center gap-2 py-2 text-sm">
-									<input type="hidden" name="address" value={ ad }/>
-									<span class="min-w-0 font-mono text-xs text-rw-text [overflow-wrap:anywhere]">{ ad }</span>
-									<span class="ml-auto"><button type="button" class="btn btn-sm btn-danger" hx-post={ a.Edit } hx-vals={ `{"op":"remove","at":"` + strconv.Itoa(i) + `"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Remove</button></span>
-								</li>
-							}
-						</ul>
-					}
-					if len(a.Addresses) == 0 {
-						@addressRow(a)
-					} else {
-						<details class="mt-2">
-							<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
-								<span class="text-rw-accentHi">+</span> Add address
-							</summary>
-							@addressRow(a)
-						</details>
-					}
-				</div>
+				@addressList(a)
 				@c.FieldError("access", a.Error)
 				<div class="flex items-center gap-2">
 					<button type="submit" class="btn btn-primary btn-sm">Save</button>
@@ -1613,6 +1574,34 @@ templ domainAccess(v View, id string, a DomainAccessView) {
 			</form>
 		</details>
 	}
+}
+
+templ addressList(a DomainAccessView) {
+	<div data-field class="group-has-[.acc-anyone:checked]/vis:hidden">
+		<span class="settings-label">Addresses</span>
+		<span class="settings-help">An address, a range or a param ref.</span>
+		if len(a.Addresses) > 0 {
+			<ul class="divide-y divide-rw-border mt-2">
+				for i, ad := range a.Addresses {
+					<li class="flex items-center gap-2 py-2 text-sm">
+						<input type="hidden" name="address" value={ ad }/>
+						<span class="min-w-0 font-mono text-xs text-rw-text [overflow-wrap:anywhere]">{ ad }</span>
+						<span class="ml-auto"><button type="button" class="btn btn-sm btn-danger" hx-post={ a.Edit } hx-vals={ `{"op":"remove","at":"` + strconv.Itoa(i) + `"}` } hx-target={ "#" + Root } hx-swap="outerHTML">Remove</button></span>
+					</li>
+				}
+			</ul>
+		}
+		if len(a.Addresses) == 0 {
+			@addressRow(a)
+		} else {
+			<details class="mt-2">
+				<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
+					<span class="text-rw-accentHi">+</span> Add address
+				</summary>
+				@addressRow(a)
+			</details>
+		}
+	</div>
 }
 
 templ addressRow(a DomainAccessView) {

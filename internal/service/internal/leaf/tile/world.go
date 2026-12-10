@@ -919,13 +919,14 @@ func (l *Leaf) AnyRunning(ctx context.Context, ts []store.Tile) (bool, error) {
 // another tile's. Who owns a pause is not kept here: only the Ledger says.
 type hold struct {
 	sync.Mutex
-	n int
+	n    int
+	refs int // holders and waiters; guarded by frozen, not by the hold
 }
 
 // frozen holds one hold per container id. Package level because tile.New runs
 // at several sites: two volumes of one tile back up concurrently and must
 // share it.
-// ponytail: entries are never deleted (a few bytes per container id ever frozen).
+// An entry goes when nobody holds it and its count is zero (see putHold).
 var frozen = struct {
 	sync.Mutex
 	m map[string]*hold
@@ -939,7 +940,18 @@ func holdOf(id string) *hold {
 		h = &hold{}
 		frozen.m[id] = h
 	}
+	h.refs++
 	return h
+}
+
+// putHold ends a holdOf; h must still be locked by the caller. The entry is
+// deleted once no one else holds it and no Freeze counts on it.
+func putHold(id string, h *hold) {
+	frozen.Lock()
+	defer frozen.Unlock()
+	if h.refs--; h.refs == 0 && h.n == 0 {
+		delete(frozen.m, id)
+	}
 }
 
 // Ledger is the one truth of who paused a container: a record exists exactly
@@ -1089,6 +1101,7 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 					cancel()
 				}
 			}
+			putHold(id, h)
 			h.Unlock()
 		}
 		done = nil
@@ -1107,11 +1120,13 @@ func (l *Leaf) Freeze(ctx context.Context, ts []store.Tile) (thaw func() error, 
 		h.Lock()
 		if h.n == 0 {
 			if err := l.pause(ctx, c.ID, bound); err != nil {
+				putHold(c.ID, h)
 				h.Unlock()
 				return nil, errors.Join(err, thaw())
 			}
 		}
 		h.n++
+		putHold(c.ID, h)
 		h.Unlock()
 		done = append(done, c.ID)
 	}
@@ -1127,7 +1142,7 @@ func (l *Leaf) pause(ctx context.Context, id string, bound func() (context.Conte
 	pctx, cancel := bound()
 	err = l.docker.Pause(pctx, id)
 	cancel()
-	already := err != nil && strings.Contains(err.Error(), "already paused")
+	already := docker.IsAlreadyPaused(err)
 	switch {
 	case err == nil, already && existed:
 		return nil // ours; the record stays until thaw releases it
@@ -1180,6 +1195,7 @@ func (l *Leaf) recover(ctx context.Context, id string, paused bool) error {
 	h := holdOf(id)
 	h.Lock()
 	defer h.Unlock()
+	defer putHold(id, h)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

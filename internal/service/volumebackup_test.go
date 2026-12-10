@@ -41,9 +41,6 @@ func TestSetVolumeBackup(t *testing.T) {
 	if o.noBackup(ctx, []store.Volume{v})[v.ID] {
 		t.Error("noBackup true with a schedule")
 	}
-	if ok, err := o.VolumeHasBackup(ctx, v.ID); err != nil || !ok {
-		t.Errorf("VolumeHasBackup = %v, %v", ok, err)
-	}
 
 	// change in place, keep the id
 	id := ss[0].ID

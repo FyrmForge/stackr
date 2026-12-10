@@ -57,6 +57,7 @@ func newPMFix(t *testing.T) *pmFix {
 		facts := worker.Facts{Arch: "amd64", DiskFree: 500 << 30, DiskTotal: 1000 << 30, MemFree: 8 << 30}
 		m.facts[ctlID], m.facts["w1"] = facts, facts
 		o.mesh = m
+		o.runMesh = func() {} // a background sync would overwrite the seeded links
 	})), admin: pmAdmin()}
 	n.m = m
 	w1, err := n.st.Nodes.Get(ctx, "w1")

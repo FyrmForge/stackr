@@ -2845,6 +2845,99 @@
         },
         "type": "object"
       },
+      "DomainView": {
+        "properties": {
+          "auto": {
+            "type": "boolean"
+          },
+          "container_port": {
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "force_https": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "https": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "proxy_json": {
+            "type": "string"
+          },
+          "raw_caddy": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/StoreCustomRecord"
+            },
+            "type": "array"
+          },
+          "redirect_to": {
+            "type": "string"
+          },
+          "resource_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "applying",
+              "ok",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "tile_id": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "id",
+          "tile_id",
+          "host",
+          "path",
+          "container_port",
+          "https",
+          "force_https",
+          "redirect_to",
+          "auto",
+          "position",
+          "proxy_json",
+          "raw_caddy",
+          "created_at",
+          "records",
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "Edge": {
         "properties": {
           "bps": {
@@ -26575,7 +26668,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/StoreDomain"
+                    "$ref": "#/components/schemas/DomainView"
                   },
                   "type": "array"
                 }
@@ -26630,6 +26723,13 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -26647,7 +26747,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StoreDomain"
+                  "$ref": "#/components/schemas/DomainView"
                 }
               }
             },
@@ -26708,6 +26808,13 @@
             "in": "path",
             "name": "domain",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
             "schema": {
               "type": "string"
             }

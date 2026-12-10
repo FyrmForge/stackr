@@ -16,18 +16,12 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-// shareBind is a "share:slug/sub:/abs[:ro]" line: a Docker volume on the
-// org's network share, as a Docker bind (":nocopy" or ":ro,nocopy"). The share is the tile's own org's;
+// shareBindOf is a "share:slug/sub:/abs[:ro]" line: a Docker volume on the
+// org's network share, as a Docker bind (":nocopy" or ":ro,nocopy"), and the
+// share, for the deploy to name it when the daemon refuses the mount. The share is the tile's own org's;
 // its user and password are ${{ org.params }} refs only (a share is an org
 // object), read as the tile's env reads them (its tier's block, or an unlocked [x] one), expanded here, so a
 // secret reaches Docker's volume opts and nothing else.
-func (f *Flow) shareBind(ctx context.Context, o store.Org, e store.Environment, st store.Stack, t store.Tile, m tile.Mount) (string, error) {
-	src, _, err := f.shareBindOf(ctx, o, e, st, t, m)
-	return src, err
-}
-
-// shareBindOf is shareBind that also returns the share, for the deploy to
-// name it when the daemon refuses the mount.
 func (f *Flow) shareBindOf(ctx context.Context, o store.Org, e store.Environment, st store.Stack, t store.Tile, m tile.Mount) (string, store.Share, error) {
 	if t.Kind == tile.Operated {
 		return "", store.Share{}, errs.Conflictf("%s: a database on a share corrupts; give it a volume", t.Slug)

@@ -112,10 +112,3 @@ func (o *Orchestrator) lastBackup(ctx context.Context, volumeID string) (time.Ti
 	}
 	return time.Time{}, false
 }
-
-// VolumeHasBackup says whether the volume has any schedule (the drawer shows
-// "No backup" when not).
-func (o *Orchestrator) VolumeHasBackup(ctx context.Context, volumeID string) (bool, error) {
-	ss, err := o.backups.Schedules(ctx, volumeID)
-	return len(ss) > 0, err
-}

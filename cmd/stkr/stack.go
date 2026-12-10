@@ -1233,8 +1233,9 @@ func (a *app) domains() *cobra.Command {
 	add := leaf("add [host]", "domain.attach", "Route a host to the tile; --auto names one under the nearest domain resource, --domain one in a managed domain", upTo(1), nil)
 	addKeys := domainFlags(add)
 	addKeys["replace"] = "replace"
-	var auto bool
+	var auto, noWait bool
 	var managed, sub string
+	add.Flags().BoolVar(&noWait, "no-wait", false, "return once the domain is saved, not after the proxy update")
 	add.Flags().BoolVar(&auto, "auto", false, "take the generated name under the nearest domain resource, like the panel's Add auto domain")
 	add.Flags().StringVar(&managed, "domain", "", "a managed domain (stkr tile domain managed lists them); stackr sets its DNS")
 	add.Flags().StringVar(&sub, "sub", "", "the subdomain in --domain (none: the domain itself)")
@@ -1265,7 +1266,7 @@ func (a *app) domains() *cobra.Command {
 			body["host"] = args[0]
 		}
 		guardFlags(c, body)
-		v, err := a.call(POST, p+"/domains", body)
+		v, err := a.call(POST, p+"/domains"+waitQuery(noWait), body)
 		if err != nil {
 			return err
 		}
@@ -1346,6 +1347,23 @@ func (a *app) domains() *cobra.Command {
 		}),
 	)
 	caddy.Flags().StringVarP(&file, "file", "f", "", "the Caddy JSON (\"-\" for stdin; empty clears)")
+	var rmNoWait bool
+	rm := leaf("rm <host>", "domain.list,domain.detach", "Stop routing a host to the tile", exact(1),
+		a.at(atTile, func(_ *cobra.Command, p string, args []string) error {
+			cur, err := a.find(p+"/domains", "domain", args[0], "host", "id")
+			if err != nil {
+				return err
+			}
+			if err := a.confirm("Remove domain " + args[0] + "? It stops routing at once."); err != nil {
+				return err
+			}
+			if _, err = a.call(DELETE, p+"/domains/"+cell(cur["id"])+waitQuery(rmNoWait), nil); err != nil {
+				return err
+			}
+			a.say("%s: removed", args[0])
+			return nil
+		}))
+	rm.Flags().BoolVar(&rmNoWait, "no-wait", false, "return once the domain is removed, not after the proxy update")
 	return noun("domain", "The tile's domains",
 		a.get("ls [tile]", "domain.list", "List the tile's domains", atTile, "/domains", domainCols...),
 		a.get("managed [tile]", "domain.managed", "List the managed domains the tile's domains may sit in", atTile, "/managed-domains"),
@@ -1353,21 +1371,7 @@ func (a *app) domains() *cobra.Command {
 		set,
 		caddy,
 		a.tileRecords(),
-		leaf("rm <host>", "domain.list,domain.detach", "Stop routing a host to the tile", exact(1),
-			a.at(atTile, func(_ *cobra.Command, p string, args []string) error {
-				cur, err := a.find(p+"/domains", "domain", args[0], "host", "id")
-				if err != nil {
-					return err
-				}
-				if err := a.confirm("Remove domain " + args[0] + "? It stops routing at once."); err != nil {
-					return err
-				}
-				if _, err = a.call(DELETE, p+"/domains/"+cell(cur["id"]), nil); err != nil {
-					return err
-				}
-				a.say("%s: removed", args[0])
-				return nil
-			})),
+		rm,
 	)
 }
 
@@ -2677,4 +2681,13 @@ func (a *app) releaseLs() *cobra.Command {
 			}
 			return a.show(v, releaseCols...)
 		}))
+}
+
+// waitQuery is the domain add and remove default: the call returns after the
+// proxy update, with its error.
+func waitQuery(noWait bool) string {
+	if noWait {
+		return ""
+	}
+	return "?wait=true"
 }

@@ -377,3 +377,13 @@ func TestEnsureNetworkGateway(t *testing.T) {
 		t.Errorf("gateway create sent %s, want %s", body, want)
 	}
 }
+
+func TestDaemonTextHelpers(t *testing.T) {
+	t.Parallel()
+	if !IsAlreadyPaused(errors.New("container cf is already paused")) || IsAlreadyPaused(errors.New("container is not running")) || IsAlreadyPaused(nil) {
+		t.Error("IsAlreadyPaused")
+	}
+	if !IsAddrInUse(errors.New("failed to allocate gateway: Address already in use")) || IsAddrInUse(errors.New("no such network")) || IsAddrInUse(nil) {
+		t.Error("IsAddrInUse")
+	}
+}

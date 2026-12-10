@@ -83,6 +83,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 				}
 			}),
 			WithDocker(w.fake),
+			WithInlineDomainApply(true),
 			WithVIP(vipStub{}),
 			WithProxy(func(_ context.Context, cfg json.RawMessage) error {
 				w.mu.Lock()

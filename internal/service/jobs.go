@@ -711,7 +711,7 @@ func (o *Orchestrator) runPR(ctx context.Context, r *jobs.Run, p prJob) error {
 		if err != nil {
 			return err
 		}
-		if _, err := o.promote.Remove(ctx, e, ts, r.Log); err != nil {
+		if err := o.removeTiles(ctx, e, ts, r.Log); err != nil {
 			return err
 		}
 		if err := o.dropRuns(ids(ts)); err != nil {
@@ -815,6 +815,32 @@ func shortSHA(s string) string {
 	return s
 }
 
+// removeTiles is promote.Remove plus what a failed-over instance left on the
+// node its primary moved to (its pooler, member container, networks), which
+// the flow, working from the instance's own node, never sees. The nodes are
+// read before the instance rows go.
+func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts []store.Tile, log io.Writer) error {
+	type away struct {
+		t store.Tile
+		m InstanceMember
+	}
+	var aw []away
+	for _, t := range ts {
+		if m, ok := o.relocated(ctx, t.ID); ok {
+			aw = append(aw, away{t, m})
+		}
+	}
+	if _, err := o.promote.Remove(ctx, e, ts, log); err != nil {
+		return err
+	}
+	for _, a := range aw {
+		if err := o.dropRelocated(ctx, a.t, a.m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) error {
 	t, err := o.tiles.Get(ctx, p.TileID)
 	if err != nil {
@@ -827,14 +853,8 @@ func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) er
 	if ctx, err = o.withEnvNode(tearingDown(ctx), e); err != nil {
 		return err
 	}
-	rel, away := o.relocated(ctx, t.ID) // read before the instance row goes
-	if _, err := o.promote.Remove(ctx, e, []store.Tile{t}, r.Log); err != nil {
+	if err := o.removeTiles(ctx, e, []store.Tile{t}, r.Log); err != nil {
 		return err
-	}
-	if away {
-		if err := o.dropRelocated(ctx, t, rel); err != nil {
-			return err
-		}
 	}
 	if err := o.dropTileGrant(ctx, t); err != nil {
 		return err

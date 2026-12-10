@@ -17,8 +17,8 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/address"
-	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/registry"
 	"github.com/FyrmForge/stackr/internal/service/internal/slug"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -393,6 +393,9 @@ func Validate(t *store.Tile) error {
 	}
 	if t.Replicas > 1 && strings.TrimSpace(t.Volumes) != "" {
 		add(errs.Invalidf("replicas", "A tile with a volume runs one replica: two writers on one volume corrupt it."))
+	}
+	if t.Replicas > 1 && !t.HostNetwork && len(Lines(t.PublishedPorts)) > 0 {
+		add(errs.Invalidf("replicas", "A tile with a server port runs one replica: two replicas cannot bind the same port."))
 	}
 	if t.HostNetwork {
 		if t.Replicas > 1 {

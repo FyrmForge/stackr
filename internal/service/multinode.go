@@ -181,7 +181,7 @@ func newWorkerVIP(ctx context.Context, ext *workerclient.Client) *workerVIP {
 	w.Flush = func(ctx context.Context, cuts []worker.Cut) error {
 		// A worker older than this endpoint answers 404: its rules still apply.
 		err := ext.CutConntrack(ctx, cuts)
-		if err != nil && strings.Contains(err.Error(), "404") {
+		if workerclient.IsNotFound(err) {
 			node, _ := docker.NodeFrom(ctx)
 			slog.Warn("mesh: worker has no conntrack-cut endpoint: established connections are not cut until it is upgraded", "node", node)
 			return nil
@@ -317,7 +317,7 @@ func (w *workerVIP) finish(ctx context.Context, err error) error {
 // the other parts (wg, routes) alone.
 func (w *workerVIP) save(ctx context.Context) error {
 	st, err := w.ext.GetState(ctx)
-	if err != nil && !strings.Contains(err.Error(), "404") {
+	if err != nil && !workerclient.IsNotFound(err) {
 		return err
 	}
 	st.Chains, st.Jumps = w.Full(), w.jumps()

@@ -703,3 +703,17 @@ func TestClosedToClosedStillRolls(t *testing.T) {
 		t.Fatalf("want the old replica untouched: %v", c)
 	}
 }
+
+func TestStopThenStartWithAPublishedPort(t *testing.T) {
+	w := setup(t)
+	w.tile.PublishedPorts = "8080:80"
+	must(t, w.st.Tiles.Update(ctx, w.tile))
+	w.fake.Containers[0].State = "running"
+	if _, err := w.f.Run(ctx, w.tile, "nginx:1", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := w.fake.Calls()
+	if stop, start := at(c, "Stop", "old"), at(c, "Start", "new"); stop < 0 || start < stop {
+		t.Errorf("want the old replica stopped before the new one starts: %v", c)
+	}
+}

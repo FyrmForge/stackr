@@ -140,3 +140,25 @@ func TestPortRowsOneSourceRow(t *testing.T) {
 		t.Fatalf("rest = %+v", rest)
 	}
 }
+
+// A domain row says "applying" until its push lands and shows why a push
+// failed; a settled row says neither.
+func TestDomainRowApplyState(t *testing.T) {
+	render := func(r DomainRow) string {
+		var b strings.Builder
+		v := View{Base: "/o/s/e/-/tiles/api", Kind: "service", Live: "/live"}
+		if err := domainRowsList(v, DomainsView{Rows: []DomainRow{r}}).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if h := render(DomainRow{ID: "d1", Host: "a.io", Port: "80", Applying: true}); !strings.Contains(h, "applying") || strings.Contains(h, "failed") {
+		t.Errorf("applying row:\n%s", h)
+	}
+	if h := render(DomainRow{ID: "d1", Host: "a.io", Port: "80", ApplyErr: "Proxy update failed on edge-1."}); !strings.Contains(h, "failed") || !strings.Contains(h, "Proxy update failed on edge-1.") || strings.Contains(h, "applying") {
+		t.Errorf("failed row:\n%s", h)
+	}
+	if h := render(DomainRow{ID: "d1", Host: "a.io", Port: "80"}); strings.Contains(h, "applying") || strings.Contains(h, "failed") {
+		t.Errorf("settled row:\n%s", h)
+	}
+}

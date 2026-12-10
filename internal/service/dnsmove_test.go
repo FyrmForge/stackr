@@ -94,6 +94,7 @@ func TestRecordFollowsIngressMove(t *testing.T) {
 	must(t, err)
 	_, err = n.orch.AttachDomain(ctx, n.edgeT.ID, DomainSpec{Host: "shop.acme.dev"})
 	must(t, err)
+	n.orch.WaitDomainApply() // the records follow the add off the request
 	if got := f.shop(); !slices.Equal(got, []string{"A 198.51.100.1"}) {
 		t.Fatalf("served by the default ingress: %v", got)
 	}

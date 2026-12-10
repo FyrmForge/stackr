@@ -375,9 +375,13 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 	sv.PlacementSet = sv.OwnExits || pv.Ingress != ""
 	if !runKind(t.Kind) {
 		sv.Ingress = ingressWord(pv.IngressName, pv.Ingress, pv.IngressFrom)
-		ds, err := h.orch.Domains(ctx, t.ID)
+		views, err := h.orch.DomainViews(ctx, t.ID)
 		if err != nil {
 			return sv, err
+		}
+		ds := make([]service.Domain, len(views))
+		for i, v := range views {
+			ds[i] = v.Domain
 		}
 		managed, err := h.orch.TileDNSDomains(ctx, t.ID)
 		if err != nil {
@@ -419,6 +423,7 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 				rc = base(c) + "/domains/" + rows[i].ID + "/recheck?open=network"
 			}
 			rows[i].Cert = render.Cert(cs, ok, rc)
+			rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
 			rs, err := h.orch.TileDomainRecords(ctx, t.ID, rows[i].ID)
 			if err != nil {
 				return sv, err

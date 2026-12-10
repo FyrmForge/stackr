@@ -455,3 +455,20 @@ func TestPruneKeepsNewestGood(t *testing.T) {
 		t.Errorf("pruned the last good archive: gone %v", gone)
 	}
 }
+
+func TestNormCron(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{
+		"99 99 * * *", "61 * * * *", "0 0 * * 8", "*/0 * * * *", "5-1 * * * *", "0 3 * * foo",
+		"0 3 * * 7", "@every 1h", "CRON_TZ=UTC 0 3 * * *", "TZ=UTC 0 3 * * *", "0 3 31 2 *", "",
+	} {
+		if _, err := backup.NormCron(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, good := range []string{"0 3 * * *", "0 3 * jan *", "0 3 * * mon-fri", "*/15 * * * *", "@daily", "0 3 1,15 * *"} {
+		if _, err := backup.NormCron(good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}

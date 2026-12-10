@@ -4174,6 +4174,7 @@ stkr tile domain add [host] [flags]
       --env string                 the environment (default: the linked one)
       --force-https[=true|false]   redirect HTTP to HTTPS (default true)
       --https[=true|false]         serve HTTPS (default true)
+      --no-wait[=true|false]       return once the domain is saved, not after the proxy update
       --path string                a path prefix
       --port int                   the container port (0: the tile's)
       --redirect-to string         redirect every request here
@@ -4284,9 +4285,10 @@ stkr tile domain rm <host> [flags]
 ```
 
 ```
-      --env string     the environment (default: the linked one)
-      --stack string   the stack (default: the linked one)
-      --tile string    the tile (default: the linked one)
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   return once the domain is removed, not after the proxy update
+      --stack string           the stack (default: the linked one)
+      --tile string            the tile (default: the linked one)
 ```
 
 #### `stkr tile domain set`

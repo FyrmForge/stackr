@@ -91,10 +91,11 @@ func shareWorld(t *testing.T) (*Flow, *dockerfake.Fake, store.Org, store.Org) {
 	return f, fake, acme, globex
 }
 
-// bindIn is shareBind for a tile in a "dev" env of a stack of org o.
+// bindIn is shareBindOf for a tile in a "dev" env of a stack of org o.
 func bindIn(f *Flow, ctx context.Context, o store.Org, t store.Tile, m tile.Mount) (string, error) {
-	return f.shareBind(ctx, o, store.Environment{ID: "e-" + o.ID, StackID: "s-" + o.ID, Slug: "dev", Type: "static"},
+	src, _, err := f.shareBindOf(ctx, o, store.Environment{ID: "e-" + o.ID, StackID: "s-" + o.ID, Slug: "dev", Type: "static"},
 		store.Stack{ID: "s-" + o.ID, OrgID: o.ID}, t, m)
+	return src, err
 }
 
 func mount(t *testing.T, line string) tile.Mount {

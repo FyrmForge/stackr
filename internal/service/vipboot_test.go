@@ -1207,9 +1207,8 @@ func TestParkedPortChangeKeepsOldPortOpen(t *testing.T) {
 	}
 }
 
-// A stopped container still binding a port of a row that lists others keeps
-// the row's policy; with the row emptied, a stopped one is not read (the node
-// list shows no binding for it) and its rule is gone.
+// A stopped container (exited, or restarting under backoff) still binding a
+// port of a row that lists others keeps the row's policy.
 func TestStoppedStrayPortFollowsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1220,6 +1219,35 @@ func TestStoppedStrayPortFollowsRow(t *testing.T) {
 	must(t, r.orch.rebuildVIPs(ctx))
 	if !strings.Contains(lastScript(r), "--ctorigdstport 6432 -s 203.0.113.0/24 -j RETURN") {
 		t.Fatalf("stray stopped port lost the row's list:\n%s", lastScript(r))
+	}
+}
+
+// Every port removed while the container is not running (exited, or in restart
+// backoff with no public port in the list): Docker restarts it on its old
+// binding, so the port is closed.
+func TestRemovedPortClosedWhileContainerIsStopped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, state := range []string{"exited", "restarting"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			r := portRig(t, "")
+			a := r.tiles["a"]
+			a.PublishedPorts, a.PublishedAllow = "", ""
+			must(t, r.st.Tiles.Update(ctx, a))
+			for i := range r.fake.Containers {
+				if r.fake.Containers[i].ID == "ra" {
+					r.fake.Containers[i].State = state
+				}
+			}
+			d := r.fake.Details["ra"]
+			d.Running, d.Ports, d.Bound = false, nil, []string{"0.0.0.0:6432 -> 6432/tcp"}
+			r.fake.Details["ra"] = d
+			must(t, r.orch.rebuildVIPs(ctx))
+			if s := lastScript(r); !strings.Contains(s, "--ctorigdstport 6432 -j DROP") {
+				t.Fatalf("6432 not closed:\n%s", s)
+			}
+		})
 	}
 }
 

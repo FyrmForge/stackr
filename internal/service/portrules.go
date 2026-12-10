@@ -29,7 +29,9 @@ func allowProblemKey(tileID string) string { return "alert.allow." + tileID }
 // (a change parked for approval still runs the old one) follows the row's
 // policy like a listed port; when the row lists no port at all (all removed,
 // the list cleared with them) it is closed until the container is gone. A tile
-// with no listed port is only read when the node list shows it publishing. Any read that fails is an error: a partial
+// with no listed port is only read when the node list shows it publishing or
+// holding a container that is not running (restart backoff, exited: Docker
+// brings it back on its old binding). Any read that fails is an error: a partial
 // set would drop restrictions, so the caller keeps the rules in place.
 func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docker.Container) ([]vip.PortRule, error) {
 	ctx = docker.WithNode(ctx, n.ID)
@@ -40,9 +42,13 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docke
 		}
 	}
 	published := map[string]bool{} // tiles with a running container publishing a host port
+	stopped := map[string]bool{}   // tiles with a container that is not running (restart backoff keeps its old binding)
 	for _, c := range rows {
 		if c.Published {
 			published[c.Labels[tile.LabelTile]] = true
+		}
+		if c.State != "running" {
+			stopped[c.Labels[tile.LabelTile]] = true
 		}
 	}
 	envs, err := o.store.Environments.ListByNode(ctx, n.ID)
@@ -57,8 +63,8 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docke
 		}
 		var snap *params.Snapshot // read once per env, when a list needs it
 		for _, t := range ts {
-			if len(tile.Lines(t.PublishedPorts)) == 0 && !published[t.ID] {
-				continue // nothing listed, nothing published: no Inspect
+			if len(tile.Lines(t.PublishedPorts)) == 0 && !published[t.ID] && !stopped[t.ID] {
+				continue // nothing listed, nothing published or stopped: no Inspect
 			}
 			listed, stray, err := o.boundPorts(ctx, t)
 			if err != nil {

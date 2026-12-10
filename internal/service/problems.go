@@ -327,3 +327,17 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 	}
 	o.openProblem(ctx, downAlertKey(tileID), SevCritical, t.Name+env+" is down: its deploy failed.")
 }
+
+const bootRulesAlertKey = "alert.bootrules"
+
+// saveBootRules raises a problem when the boot rules could not be kept, and
+// clears it on the next good save. It hands err back to the caller unchanged.
+func (o *Orchestrator) saveBootRules(err error) error {
+	ctx := context.Background()
+	if err != nil {
+		o.openProblem(ctx, bootRulesAlertKey, SevWarning, "The firewall rules for boot could not be saved. They are active now but will not survive a reboot.")
+		return err
+	}
+	o.clearProblem(ctx, bootRulesAlertKey)
+	return nil
+}

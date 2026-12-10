@@ -30,14 +30,21 @@ type Syncer struct {
 	// out of the build does not stop it): the DNS records follow what was
 	// just pushed. It must not block; the run's lock is still held.
 	After func()
+	// Done runs at the end of every run with the run's number (Runs counts
+	// them) and whether it was clean: built and pushed to every node, a Soft
+	// node's failed push included. The run's lock is still held, so it must
+	// not block.
+	Done func(run uint64, clean bool)
 
-	run  sync.Mutex      // held for a whole run
-	mu   sync.Mutex      // guards the counters
-	want uint64          // requests so far
-	done uint64          // requests covered by a finished run
-	err  error           // that run's error
-	soft map[string]bool // Soft nodes whose last push failed
-	hard bool            // the last run's push failed hard (the controller's own Caddy)
+	run   sync.Mutex      // held for a whole run
+	mu    sync.Mutex      // guards the counters
+	want  uint64          // requests so far
+	done  uint64          // requests covered by a finished run
+	err   error           // that run's error
+	soft  map[string]bool // Soft nodes whose last push failed
+	hard  bool            // the last run's push failed hard (the controller's own Caddy)
+	runs  uint64          // runs started
+	dirty bool            // this run's build or a push failed, a Soft node's too
 }
 
 // Timeout caps one run; the run never uses the caller's context, so a
@@ -59,6 +66,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		return err
 	}
 	covers := s.want
+	s.runs++
+	run := s.runs
+	s.dirty = false
 	s.mu.Unlock()
 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), Timeout)
@@ -69,7 +79,11 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.done, s.err, s.hard = covers, err, !pushed
+	clean := err == nil && !s.dirty
 	s.mu.Unlock()
+	if s.Done != nil {
+		s.Done(run, clean)
+	}
 	return err
 }
 
@@ -97,6 +111,7 @@ func (s *Syncer) once(ctx context.Context) (pushed bool, err error) {
 			s.soft = map[string]bool{}
 		}
 		s.soft[node] = perr != nil && soft
+		s.dirty = s.dirty || perr != nil
 		s.mu.Unlock()
 		pushed = pushed && (perr == nil || soft)
 		switch {
@@ -105,10 +120,26 @@ func (s *Syncer) once(ctx context.Context) (pushed bool, err error) {
 			// repairs it within a tick. Per-tile strictness if that matters.
 			slog.Warn("proxy: push failed, will retry", "node", node, "err", perr)
 		case perr != nil:
-			errs = append(errs, fmt.Errorf("push to node %q: %w", node, perr))
+			errs = append(errs, &NodePushError{Node: node, Err: perr})
 		}
 	}
 	return pushed, errors.Join(errs...)
+}
+
+// NodePushError is a hard push failure to one node.
+type NodePushError struct {
+	Node string
+	Err  error
+}
+
+func (e *NodePushError) Error() string { return fmt.Sprintf("push to node %q: %v", e.Node, e.Err) }
+func (e *NodePushError) Unwrap() error { return e.Err }
+
+// Runs is how many runs have started; a run numbered above it began later.
+func (s *Syncer) Runs() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runs
 }
 
 // Retry runs a sync when a Soft node's last push failed, or the last run's

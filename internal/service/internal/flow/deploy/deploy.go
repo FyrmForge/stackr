@@ -1,8 +1,9 @@
 // Package deploy puts a tile's image into containers: resolve the tile's
 // facts (params, volumes, networks, limits), build the spec, pull, then roll
-// out. A tile without a mount rolls with overlap (new replicas start and
-// pass the gate before the old ones go); a tile with a mount, and every
-// operated tile, stops then starts, one replica. A gate failure in the
+// out. A tile without a mount or published port rolls with overlap (new
+// replicas start and pass the gate before the old ones go); a tile with a
+// mount or a published port, and every operated tile, stops then starts, one
+// replica. A gate failure in the
 // overlap keeps the old replicas serving.
 //
 // It runs inside a job: the orchestrator wraps Redeploy and Run into
@@ -574,7 +575,7 @@ func (f *Flow) rollout(
 		}
 		old = nil
 	}
-	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && !r.hostNet
+	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && len(r.ports) == 0 && !r.hostNet
 	if !overlap {
 		return f.stopFirst(ctx, t, e, r, old, log, swap)
 	}
@@ -669,7 +670,7 @@ func (f *Flow) stopFirst(
 	if err != nil {
 		return err
 	}
-	logf(log, "stopping %d replica(s): this tile holds data, so it stops before it starts\n", len(old))
+	logf(log, "stopping %d replica(s): this tile holds data or a host port, so it stops before it starts\n", len(old))
 	var stopped []docker.Container
 	for _, c := range old {
 		if c.State != "running" {
