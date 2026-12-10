@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/mesh"
@@ -522,5 +523,76 @@ func TestStandbyRefusesOtherCPUForRecipeBuild(t *testing.T) {
 	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64"})
 	if _, err := n.orch.AddStandby(ctx, adminP(), n.devT.ID, "w1"); !conflict(err) || !strings.Contains(err.Error(), "was built for amd64") {
 		t.Fatalf("standby on an arm64 node: %v, want message 32", err)
+	}
+}
+
+func busyReplica(t *testing.T, n *twoNodes) (InstanceMember, string) {
+	t.Helper()
+	ctx := context.Background()
+	pgOn(t, n)
+	must(t, n.st.Environments.SetSubnet(ctx, n.dev.ID, "10.208.0.0/24"))
+	r, err := n.orch.AddStandby(ctx, adminP(), n.devT.ID, "w1")
+	must(t, err)
+	n.orch.vipAsync.Wait()
+	net := operated.Network(r.InstanceID)
+	n.wFake.Edit(func() { n.wFake.Members = map[string][]string{net: {"consumer"}} })
+	must(t, n.orch.RemoveStandby(ctx, r.ID))
+	return r, net
+}
+
+func networkDrops(n *twoNodes, net string) int {
+	c := 0
+	for _, call := range n.wFake.Calls() {
+		if call.Method == "RemoveNetwork" && slices.Contains(call.Args, net) {
+			c++
+		}
+	}
+	return c
+}
+
+// The last consumers leaving finishes the removal without waiting for the tick.
+func TestRemoveStandbyFinishesWhenConsumersLeave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		n := newTwoNodes(t)
+		r, net := busyReplica(t, n)
+		if got, err := n.orch.members.Get(ctx, r.ID); err != nil || got.State != opmember.Removing {
+			t.Fatalf("row while the network is busy: %+v %v", got, err)
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if _, err := n.orch.members.Get(ctx, r.ID); err != nil {
+			t.Fatal("row gone while the network is busy")
+		}
+		n.wFake.Edit(func() { n.wFake.Members = nil })
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if _, err := n.orch.members.Get(ctx, r.ID); err == nil {
+			t.Error("row kept after the network emptied")
+		}
+		if networkDrops(n, net) == 0 {
+			t.Error("network not dropped")
+		}
+	})
+}
+
+// Past the bound the poll gives up and the tick still finishes the removal.
+// Real timers: the orchestrator's own loops make real DNS lookups, which crash
+// inside a synctest bubble once its minute tick fires.
+func TestRemoveStandbyWatchGivesUpThenTickFinishes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t)
+	n.orch.netPollEvery.Store(int64(5 * time.Millisecond))
+	n.orch.netPollFor.Store(int64(50 * time.Millisecond))
+	r, _ := busyReplica(t, n)
+	n.orch.netWatching.Wait()
+	if _, err := n.orch.members.Get(ctx, r.ID); err != nil {
+		t.Fatalf("row gone after the watch gave up: %v", err)
+	}
+	n.wFake.Edit(func() { n.wFake.Members = nil })
+	n.orch.finishRemovals(ctx)
+	if _, err := n.orch.members.Get(ctx, r.ID); err == nil {
+		t.Error("tick left the row after the network emptied")
 	}
 }

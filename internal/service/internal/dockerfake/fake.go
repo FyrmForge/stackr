@@ -622,7 +622,10 @@ func (f *Fake) Disconnect(_ context.Context, network, id string) error {
 }
 
 func (f *Fake) NetworkMembers(_ context.Context, network string) ([]string, error) {
-	return f.Members[network], f.rec("NetworkMembers", network)
+	f.mu.Lock()
+	ids := f.Members[network]
+	f.mu.Unlock()
+	return ids, f.rec("NetworkMembers", network)
 }
 
 func (f *Fake) MemberAddr(_ context.Context, network, id string) (string, string, error) {

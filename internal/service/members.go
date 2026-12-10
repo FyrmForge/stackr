@@ -325,25 +325,60 @@ func (o *Orchestrator) finishRemovals(ctx context.Context) {
 		if m.State != opmember.Removing || o.nodeUp(ctx, m.NodeID) != nil {
 			continue
 		}
-		mu := o.topoLock(m.InstanceID)
-		if !mu.TryLock() {
-			continue // an add, remove or rebuild of this instance is in flight
-		}
-		if cur, err := o.members.Get(ctx, m.ID); err == nil {
-			actx, cancel := context.WithTimeout(ctx, o.tickAttempt())
-			if err := o.dropMember(actx, cur); err != nil {
-				slog.Warn("members: removal", "member", m.ID, "timedOut", actx.Err() != nil, "err", err)
-			}
-			cancel()
-		}
-		mu.Unlock()
+		o.retryDrop(ctx, m.ID, m.InstanceID)
 	}
+}
+
+// retryDrop re-reads the member and drops it under its instance's topology
+// lock, or skips it when an add, remove or rebuild of the instance is in flight.
+func (o *Orchestrator) retryDrop(ctx context.Context, id, instanceID string) {
+	mu := o.topoLock(instanceID)
+	if !mu.TryLock() {
+		return
+	}
+	defer mu.Unlock()
+	cur, err := o.members.Get(ctx, id)
+	if err != nil {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, o.tickAttempt())
+	defer cancel()
+	if err := o.dropMember(actx, cur); err != nil {
+		slog.Warn("members: removal", "member", id, "timedOut", actx.Err() != nil, "err", err)
+	}
+}
+
+// watchNetwork finishes a removal held back by consumers still on the
+// network: it polls until the network is empty (the consumers' redeploys are
+// queued jobs), then drops the member. After the bound the tick takes over.
+func (o *Orchestrator) watchNetwork(ctx context.Context, m InstanceMember) {
+	if _, running := o.netWatch.LoadOrStore(m.ID, true); running {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	o.netWatching.Add(1)
+	go func() {
+		defer o.netWatching.Done()
+		defer o.netWatch.Delete(m.ID)
+		nctx := docker.WithNode(ctx, m.NodeID)
+		every := 3 * time.Second
+		deadline := time.Now().Add(or(time.Duration(o.netPollFor.Load()), time.Minute))
+		for time.Now().Before(deadline) {
+			time.Sleep(every)
+			if on, err := o.docker.NetworkMembers(nctx, operated.Network(m.InstanceID)); err == nil && len(on) == 0 {
+				o.netWatch.Delete(m.ID) // the drop may park a new watch if it is busy again
+				o.retryDrop(ctx, m.ID, m.InstanceID)
+				return
+			}
+		}
+	}()
 }
 
 // dropMember removes a replica's world objects then its row; the row (and its
 // subnet reservation) stays while the network does. A network with containers
-// of others still on it keeps the row as 'removing' until it is empty. The last replica's going
-// gives the primary back its tile's restart policy first.
+// of others still on it keeps the row as 'removing' until watchNetwork or the
+// tick sees it empty. The last replica's going gives the primary back its
+// tile's restart policy first.
 func (o *Orchestrator) dropMember(ctx context.Context, m InstanceMember) error {
 	nctx := docker.WithNode(ctx, m.NodeID)
 	cs, err := o.docker.List(nctx, map[string]string{LabelMember: m.ID})
@@ -377,14 +412,14 @@ func (o *Orchestrator) dropMember(ctx context.Context, m InstanceMember) error {
 	if err := o.removeMemberArchive(ctx, m); err != nil {
 		return err
 	}
-	// Consumers of the read alias are on the network until they are
-	// redeployed (below); the row stays 'removing' and the tick drops the
-	// network once they have left, so it is never left behind empty.
+	// Consumers of the read alias are on the network until their redeploys
+	// (queued below) run; the row stays 'removing' and watchNetwork (or the
+	// tick) drops the network once they have left.
 	net := operated.Network(m.InstanceID)
 	busy := false
 	if on, err := o.docker.NetworkMembers(nctx, net); err == nil && len(on) > 0 {
 		busy = true
-		slog.Warn("member: network busy, the tick retries", "member", m.ID)
+		slog.Warn("member: network busy, waiting for the consumers to leave", "member", m.ID)
 	} else if err := o.envs.DropShared(nctx, net); err != nil {
 		return err
 	}
@@ -411,6 +446,7 @@ func (o *Orchestrator) dropMember(ctx context.Context, m InstanceMember) error {
 		return err
 	}
 	if busy {
+		o.watchNetwork(ctx, m)
 		return nil
 	}
 	if err := o.members.Delete(ctx, m); err != nil {
