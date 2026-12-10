@@ -85,7 +85,7 @@ func newFake(t *testing.T, implicit bool) *fake {
 }
 
 func (f *fake) serve(c net.Conn) {
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	conf := &tls.Config{Certificates: []tls.Certificate{f.cert}}
 	secure := false
@@ -343,7 +343,7 @@ func TestSilentServerIsAGreetingError(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 		}
 	}()
 	c := smtp.KindWith(nil, 200*time.Millisecond).New()

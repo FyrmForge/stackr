@@ -98,7 +98,7 @@ func newDiskTestLeaf(t *testing.T, host func(*diskTest) disk.Host, nodes func(st
 	t.Helper()
 	return newDiskTestWith(t, func(d *diskTest) []Option {
 		return []Option{withSetup(func(o *Orchestrator) {
-			var h disk.Host = InProcessDisk(d.env)
+			h := InProcessDisk(d.env)
 			if host != nil {
 				h = host(d)
 			}
