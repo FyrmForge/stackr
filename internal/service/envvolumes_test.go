@@ -159,6 +159,9 @@ func TestCreateAndMountVolume(t *testing.T) {
 	if _, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "bad", Cron: "nope"}); !invalidOn(err, "schedule", "not a cron") {
 		t.Fatalf("bad cron = %v", err)
 	}
+	if _, _, err := w.orch.CreateEnvVolume(ctx, w.env, EnvVolumeSpec{Name: "bad", Cron: "99 99 * * *"}); !invalidOn(err, "schedule", "not a cron line: ") {
+		t.Fatalf("out of range cron = %v", err)
+	}
 	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 0 {
 		t.Fatalf("a refusal left %d volumes", len(vs.Volumes))
 	}
@@ -204,5 +207,19 @@ func TestUpdateTileNewVolumesRefusedRetries(t *testing.T) {
 	}
 	if vs, _ := w.orch.ListEnvVolumes(ctx, w.env); len(vs.Volumes) != 1 {
 		t.Fatalf("volumes = %d", len(vs.Volumes))
+	}
+}
+
+func TestAddBackupScheduleRefusesBadCron(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	v, _, err := w.orch.DeclareEnvVolume(ctx, w.env, "data")
+	must(t, err)
+	if _, err := w.orch.AddBackupSchedule(ctx, v.ID, ScheduleSpec{Cron: "99 99 * * *", Keep: 3}); !invalidOn(err, "schedule", "not a cron line: ") {
+		t.Fatalf("bad cron = %v", err)
+	}
+	if _, _, n, _ := w.orch.volumeBackup(ctx, v.ID); n != 0 {
+		t.Fatalf("a refusal left %d schedules", n)
 	}
 }

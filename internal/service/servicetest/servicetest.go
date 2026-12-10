@@ -146,6 +146,7 @@ func NewWith(t *testing.T, opts []service.Option, edit ...func(*service.Config))
 		service.WithRegistry(emptyRegistry(t)),
 		service.WithHostInterfaces(func() []worker.Iface { return nil }),
 		service.WithProxy(func(context.Context, json.RawMessage) error { return nil }),
+		service.WithInlineDomainApply(true),
 	}, opts...)...)
 	if err != nil {
 		t.Fatal(err)

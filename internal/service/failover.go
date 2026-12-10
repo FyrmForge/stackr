@@ -376,7 +376,13 @@ func (o *Orchestrator) runFailoverJob(ctx context.Context, r *jobs.Run, p failov
 		if err != nil {
 			return err
 		}
-		if err := o.saveFailover(ctx, inst.ID, f); err != nil {
+		// Under the shipper's lock: its tick checks for a cursor and queues a
+		// base backup in one hold, so it never queues one just after this save.
+		mu := o.pitrLock(inst.ID)
+		mu.Lock()
+		err = o.saveFailover(ctx, inst.ID, f)
+		mu.Unlock()
+		if err != nil {
 			return err
 		}
 	}

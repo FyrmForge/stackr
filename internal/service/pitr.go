@@ -507,8 +507,10 @@ func (o *Orchestrator) pitrShip(ctx context.Context, m OperatedInstance) {
 			}
 		}
 		// Only a container that archives gets the first base: one taken on
-		// the old, non-archiving container has WAL nobody keeps.
-		if err == nil && m.PITRDays > 0 {
+		// the old, non-archiving container has WAL nobody keeps. Never during
+		// a failover: the base holds the volume lock the swap waits on; the
+		// resume after the swap queues it.
+		if err == nil && m.PITRDays > 0 && !o.failoverActive(ctx, m.ID) {
 			_ = o.pitrFirstBase(ctx, v, dest, &st, now)
 		}
 	} else {

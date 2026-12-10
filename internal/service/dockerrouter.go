@@ -576,7 +576,7 @@ func (r *DockerRouter) withClosed(ctx context.Context, c Docker, nets []docker.N
 			return err
 		}
 		err = f(pinned)
-		if err == nil || try == closeAttempts || !strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+		if err == nil || try == closeAttempts || !docker.IsAddrInUse(err) {
 			return err
 		}
 		for _, n := range pinned {

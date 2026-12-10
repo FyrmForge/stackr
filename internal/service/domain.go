@@ -128,19 +128,26 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err != nil {
 		return d, err
 	}
-	if len(ids) > 0 {
-		// The replicas joined the ingress network after they started: a tile
-		// with no internet has that address dropped now, not at the minute tick.
-		o.rerouteVIPs(ctx)
-	}
 	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
-	err = o.syncWithDNS(ctx, zone, d.Host, replace)
-	if err == nil && d.HTTPS {
-		// probe now, so the row is not "not checked yet" until the next daily pass
-		o.detach(ctx, func(ctx context.Context) { _, _ = o.RecheckCert(ctx, tileID, d.Host) })
-	}
+	// The row is saved: the records and the proxy push follow off the request,
+	// the row reads "applying" until a push that carries it lands.
+	reroute := len(ids) > 0
+	err = o.applyAsync(ctx, d.ID, func(ctx context.Context) error {
+		if reroute {
+			// The replicas joined the ingress network after they started: a tile
+			// with no internet has that address dropped before the proxy can
+			// route to it, not at the minute tick.
+			o.rerouteVIPs(ctx)
+		}
+		err := o.syncWithDNS(ctx, zone, d.Host, replace)
+		if err == nil && d.HTTPS {
+			// probe now, so the row is not "not checked yet" until the next daily pass
+			o.detach(ctx, func(ctx context.Context) { _, _ = o.RecheckCert(ctx, tileID, d.Host) })
+		}
+		return err
+	})
 	return redact(d), o.noted(ctx, err, securitylog.DomainAttach, "domain", d.ID, "host="+d.Host)
 }
 
@@ -509,7 +516,9 @@ func (o *Orchestrator) DetachDomain(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	return o.noted(ctx, o.sync.Sync(ctx), securitylog.DomainDetach, "domain", id, "host="+d.Host)
+	o.domApply.clear(id)
+	err = o.applyAsync(ctx, "", func(ctx context.Context) error { return o.sync.Sync(ctx) })
+	return o.noted(ctx, err, securitylog.DomainDetach, "domain", id, "host="+d.Host)
 }
 
 // SyncProxy rebuilds and pushes the whole proxy config now.

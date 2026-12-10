@@ -703,3 +703,33 @@ func TestClosedToClosedStillRolls(t *testing.T) {
 		t.Fatalf("want the old replica untouched: %v", c)
 	}
 }
+
+func TestStopThenStartWithAPublishedPort(t *testing.T) {
+	w := setup(t)
+	w.tile.PublishedPorts = "8080:80"
+	must(t, w.st.Tiles.Update(ctx, w.tile))
+	w.fake.Containers[0].State = "running"
+	if _, err := w.f.Run(ctx, w.tile, "nginx:1", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := w.fake.Calls()
+	if stop, start := at(c, "Stop", "old"), at(c, "Start", "new"); stop < 0 || start < stop {
+		t.Errorf("want the old replica stopped before the new one starts: %v", c)
+	}
+}
+
+// A paused or restarting old replica can still hold the port or data, so a
+// stop-first rollout stops it too.
+func TestStopFirstStopsPausedAndRestarting(t *testing.T) {
+	for _, state := range []string{"paused", "restarting"} {
+		w := mountWorld(t)
+		w.fake.Containers[0].State = state
+		if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+			t.Fatal(err)
+		}
+		c := w.fake.Calls()
+		if at(c, "Stop", "old") < 0 {
+			t.Errorf("%s replica was not stopped before the new one started: %v", state, c)
+		}
+	}
+}

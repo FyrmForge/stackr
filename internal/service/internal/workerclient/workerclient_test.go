@@ -2,6 +2,8 @@ package workerclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -141,5 +143,15 @@ func TestClientConnectorNoDetour(t *testing.T) {
 	st, _, err := c.Connector(context.Background(), id, "POST", "/ok", []byte("{}"))
 	if err != nil || st != http.StatusTemporaryRedirect || len(hits) != 1 {
 		t.Fatalf("redirect: %d %v, hits %v", st, err, hits)
+	}
+}
+
+func TestIsNotFoundReadsTheStatusNotTheText(t *testing.T) {
+	t.Parallel()
+	if !IsNotFound(fmt.Errorf("wrapped: %w", &StatusError{Code: http.StatusNotFound})) {
+		t.Error("a wrapped 404 is not found")
+	}
+	if IsNotFound(&StatusError{Code: 500, msg: "worker 404 /x: 500"}) || IsNotFound(errors.New("404")) || IsNotFound(nil) {
+		t.Error("only a 404 status counts")
 	}
 }

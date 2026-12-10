@@ -55,9 +55,15 @@ func TestSyncSoftNodeRetries(t *testing.T) {
 	if err := s.Sync(ctx); err != nil {
 		t.Fatalf("soft failure failed the sync: %v", err)
 	}
+	if s.Clean() {
+		t.Fatal("a run with a soft node unpushed reads clean")
+	}
 	down = false
 	if err := s.Retry(ctx); err != nil || pushes != 2 {
 		t.Fatalf("retry: err %v pushes %d", err, pushes)
+	}
+	if !s.Clean() {
+		t.Fatal("the clean retry reads unclean")
 	}
 	if err := s.Retry(ctx); err != nil || pushes != 2 {
 		t.Fatalf("retry after recovery pushed again: %d", pushes)

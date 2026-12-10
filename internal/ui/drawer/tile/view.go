@@ -150,7 +150,7 @@ type TerminalView struct {
 }
 
 type DomainsView struct {
-	Refs    string            // where the ${{ popup loads from, for a domain
+	Refs    string // where the ${{ popup loads from, for a domain
 	Rows    []DomainRow
 	Admin   bool              // raw Caddy snippets are an admin's
 	Managed []string          // the managed domains the tile may use: the add form's list
@@ -211,6 +211,10 @@ type DomainRow struct {
 	// by hand. A generated name says so on its own.
 	Source string
 	Cert   c.CertView // an HTTPS host's certificate state
+	// Applying: the proxy push that carries the row has not landed;
+	// ApplyErr is why the last one failed ("" = none).
+	Applying bool
+	ApplyErr string
 	// Records is the host's custom DNS records; nil = no managed domain
 	// covers it.
 	Records *dnsui.RecordsView
@@ -422,7 +426,7 @@ type SettingsView struct {
 	// Internet is the "Internet access" row; nil = the tile has none (host
 	// network, or a kind that runs nothing long).
 	Internet *InternetView
-	Exposed string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
+	Exposed  string // the image's EXPOSE port when the tile sets none ("9200"); "" = none known
 	Ingress  string // where traffic comes in, "h4 (from env)"; "" = not known
 	OwnExits bool   // the tile lists its own exits
 	// PlacementSet: the tile picks its own ingress or exits
@@ -840,21 +844,6 @@ type MountRow struct {
 	Kind, Src, Sub, Path string
 	RO                   bool
 	Line                 int
-}
-
-// Pick is the source select's value for the row.
-func (r MountRow) Pick() string {
-	switch r.Kind {
-	case "vol":
-		return "v:" + r.Src
-	case "share":
-		return "s:" + r.Src
-	case "host":
-		return "h"
-	case "new":
-		return "+"
-	}
-	return ""
 }
 
 // Volumes are the volumes the row's picker offers: the declared ones, and

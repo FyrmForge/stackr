@@ -182,6 +182,7 @@ func TestKindWhitelist(t *testing.T) {
 		{"host network ok", func(t *store.Tile) { t.HostNetwork = true }, ""},
 		{"host network with replicas", func(t *store.Tile) { t.HostNetwork, t.Replicas = true, 2 }, "replicas"},
 		{"host network with ports", func(t *store.Tile) { t.HostNetwork, t.PublishedPorts = true, "80:80" }, "published_ports"},
+		{"replicas with a server port", func(t *store.Tile) { t.Replicas, t.PublishedPorts = 2, "8080:80" }, "replicas"},
 		{"allow ok", func(t *store.Tile) {
 			t.PublishedPorts, t.PublishedAllow = "5432:5432", "203.0.113.0/24\n198.51.100.7\n${{ params.net.office }}"
 		}, ""},
@@ -1101,6 +1102,9 @@ func TestFreezeOverlap(t *testing.T) {
 	// (the failed Pause is followed by a best-effort Unpause: one extra)
 	if count("Pause") != 3 || count("Unpause") != 3 {
 		t.Fatalf("after failure: pause %d unpause %d", count("Pause"), count("Unpause"))
+	}
+	if tile.FrozenHas("c1") {
+		t.Fatal("hold entry left after every thaw")
 	}
 }
 

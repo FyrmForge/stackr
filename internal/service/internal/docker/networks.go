@@ -285,7 +285,13 @@ func FirstFree(rng netip.Prefix, used []netip.Prefix) (netip.Prefix, bool) {
 // in use".
 func isOverlap(err error) bool {
 	m := strings.ToLower(err.Error())
-	return strings.Contains(m, "overlap") || strings.Contains(m, "address already in use")
+	return strings.Contains(m, "overlap") || IsAddrInUse(err)
+}
+
+// IsAddrInUse matches a gateway or pinned address another container holds.
+// Docker sends it as a plain 400, so only the text tells it apart.
+func IsAddrInUse(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "address already in use")
 }
 
 // RemoveNetwork removes a network; a missing one is fine. Docker refuses while
@@ -351,7 +357,7 @@ func (d *Client) Connect(ctx context.Context, netName, containerID string, alias
 // Disconnect forces a running container off a network; not being on it is fine.
 func (d *Client) Disconnect(ctx context.Context, netName, containerID string) error {
 	err := d.cli.NetworkDisconnect(ctx, netName, containerID, true)
-	if err != nil && strings.Contains(err.Error(), "is not connected") {
+	if err != nil && (cerrdefs.IsNotFound(err) || strings.Contains(err.Error(), "is not connected")) {
 		return nil
 	}
 	return wrap(err)

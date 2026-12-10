@@ -60,7 +60,15 @@ func TestCaddy(t *testing.T) {
 	if err := c.Push(ctx, json.RawMessage(`{"admin":{"listen":"0.0.0.0:2019"},"apps":{"http":{"servers":{"s":{"listen":"not-a-list"}}}}}`)); err == nil {
 		t.Fatal("invalid config accepted")
 	}
-	if got2, _ := c.Get(ctx); string(got2) != string(got) {
-		t.Fatalf("rejected push changed the live config:\n%s\n%s", got, got2)
+	// Only a failed read is retried; the first answer must equal the original.
+	var got2 json.RawMessage
+	for i := 0; i < 5; i++ {
+		if got2, err = c.Get(ctx); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil || string(got2) != string(got) {
+		t.Fatalf("rejected push changed the live config:\n%s\n%s\nerr: %v", got, got2, err)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/robfig/cron/v3"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/address"
@@ -1154,11 +1153,8 @@ func checkVolume(name string, v VolumeConf) error {
 		return fmt.Errorf("volume %s: keep the name to %d characters or fewer", name, volume.MaxName)
 	}
 	if b := v.Backup; b != nil && !b.None {
-		if _, ok := backup.NormCron(b.Schedule); !ok {
-			return fmt.Errorf("volume %s: backup schedule %q is not a cron line", name, b.Schedule)
-		}
-		if _, err := cron.ParseStandard(b.Schedule); err != nil {
-			return fmt.Errorf("volume %s: backup schedule %q is not a cron expression: %w", name, b.Schedule, err)
+		if _, err := backup.NormCron(b.Schedule); err != nil {
+			return fmt.Errorf("volume %s: backup schedule %q is not a cron line: %w", name, b.Schedule, err)
 		}
 		if b.Keep < 0 {
 			return fmt.Errorf("volume %s: backup keep is 0 (everything) or more", name)

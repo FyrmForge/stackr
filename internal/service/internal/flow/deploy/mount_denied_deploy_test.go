@@ -85,7 +85,7 @@ func TestDeployShareMountDenied(t *testing.T) {
 	fake.Details = map[string]docker.Detail{"new": {Running: true, Health: "healthy"}}
 
 	// The share volume's name is the one the bind carries.
-	bind, err := f.shareBind(ctx, o, e, s, web, mount(t, "share:media:/data"))
+	bind, _, err := f.shareBindOf(ctx, o, e, s, web, mount(t, "share:media:/data"))
 	if err != nil {
 		t.Fatal(err)
 	}

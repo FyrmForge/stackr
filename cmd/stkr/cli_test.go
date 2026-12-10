@@ -57,7 +57,7 @@ func (r *recorder) serve(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		b, _ := io.ReadAll(req.Body)
 		r.mu.Lock()
-		r.reqs = append(r.reqs, req.Method+" "+req.URL.Path+" "+string(b))
+		r.reqs = append(r.reqs, req.Method+" "+req.URL.RequestURI()+" "+string(b))
 		r.mu.Unlock()
 		_, _ = io.WriteString(w, `{"tile":{}}`)
 	}))
@@ -201,8 +201,9 @@ func TestDomainAutoAndBranch(t *testing.T) {
 	r.serve(t)
 	tile := "/api/v1/orgs/acme/stacks/shop/envs/dev/tiles/api"
 	for _, c := range []struct{ args, want string }{
-		{"tile domain add --auto --stack shop --env dev --tile api", "POST " + tile + `/domains {"auto":true}`},
-		{"tile domain add a.io --stack shop --env dev --tile api", "POST " + tile + `/domains {"host":"a.io"}`},
+		{"tile domain add --auto --stack shop --env dev --tile api", "POST " + tile + `/domains?wait=true {"auto":true}`},
+		{"tile domain add a.io --no-wait --stack shop --env dev --tile api", "POST " + tile + `/domains {"host":"a.io"}`},
+		{"tile domain add a.io --stack shop --env dev --tile api", "POST " + tile + `/domains?wait=true {"host":"a.io"}`},
 		{"env create qa --stack shop --branch main", `POST /api/v1/orgs/acme/stacks/shop/envs {"auto":false,"color":"","from_branch":"main","from_kind":"","name":"qa","type":"static"}`},
 	} {
 		r.reqs = nil
@@ -354,7 +355,7 @@ func TestTileArgOnlyWhereUseNamesIt(t *testing.T) {
 	at := []string{"--stack", "shop", "--env", "dev", "--tile", "api", "-y"}
 	const p = "/api/v1/orgs/acme/stacks/shop/envs/dev/tiles/"
 	for args, want := range map[string]string{
-		"domain add a.example.com":           "POST " + p + "api/domains ",
+		"domain add a.example.com":           "POST " + p + "api/domains?wait=true ",
 		"domain caddy a.example.com":         "GET " + p + "api/domains ",
 		"domain rm a.example.com":            "GET " + p + "api/domains ",
 		"get web":                            "GET " + p + "web ",

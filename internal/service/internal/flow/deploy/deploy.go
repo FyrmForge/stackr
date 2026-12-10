@@ -1,8 +1,9 @@
 // Package deploy puts a tile's image into containers: resolve the tile's
 // facts (params, volumes, networks, limits), build the spec, pull, then roll
-// out. A tile without a mount rolls with overlap (new replicas start and
-// pass the gate before the old ones go); a tile with a mount, and every
-// operated tile, stops then starts, one replica. A gate failure in the
+// out. A tile without a mount or published port rolls with overlap (new
+// replicas start and pass the gate before the old ones go); a tile with a
+// mount or a published port, and every operated tile, stops then starts, one
+// replica. A gate failure in the
 // overlap keeps the old replicas serving.
 //
 // It runs inside a job: the orchestrator wraps Redeploy and Run into
@@ -574,7 +575,7 @@ func (f *Flow) rollout(
 		}
 		old = nil
 	}
-	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && !r.hostNet
+	overlap := t.Kind != tile.Operated && len(r.binds) == 0 && len(r.ports) == 0 && !r.hostNet
 	if !overlap {
 		return f.stopFirst(ctx, t, e, r, old, log, swap)
 	}
@@ -620,7 +621,7 @@ func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Conta
 	}
 	open := false
 	for _, c := range old {
-		if c.State != "running" {
+		if !holdsPort(c) {
 			continue
 		}
 		for _, ip := range c.Nets {
@@ -633,6 +634,12 @@ func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Conta
 		return false, nil
 	}
 	return f.Closed(ctx, t)
+}
+
+// holdsPort is whether c can still hold its port or data: running, paused,
+// or between restarts.
+func holdsPort(c docker.Container) bool {
+	return c.State == "running" || c.State == "paused" || c.State == "restarting"
 }
 
 func (f *Flow) remove(ctx context.Context, t store.Tile, cs []docker.Container) error {
@@ -669,10 +676,10 @@ func (f *Flow) stopFirst(
 	if err != nil {
 		return err
 	}
-	logf(log, "stopping %d replica(s): this tile holds data, so it stops before it starts\n", len(old))
+	logf(log, "stopping %d replica(s): this tile holds data or a host port, so it stops before it starts\n", len(old))
 	var stopped []docker.Container
 	for _, c := range old {
-		if c.State != "running" {
+		if !holdsPort(c) {
 			continue
 		}
 		if err := f.Tiles.Stop(ctx, t.ID, c.ID); err != nil && !errors.Is(err, errs.ErrNotFound) {

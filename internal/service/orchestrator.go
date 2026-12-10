@@ -208,6 +208,7 @@ type options struct {
 	// tests: skip the real-host boot steps (registry, publish) although a
 	// local worker is set, and leave the stackr publish open.
 	noHostBoot, holdPublished bool
+	domainInline              bool
 }
 
 // DNSProvider is one DNS account (the DNS capability): what WithDNS fakes.
@@ -272,6 +273,12 @@ func WithSettingsStore(w func(store.SettingStore) store.SettingStore) Option {
 // WithVIP replaces the iptables VIP table (it needs root and a netns).
 func WithVIP(v tile.VIP) Option {
 	return func(o *options) { o.vip = v }
+}
+
+// WithInlineDomainApply makes a domain add or remove wait for its proxy push
+// (tests that read the result right after the call); off, the push is detached.
+func WithInlineDomainApply(on bool) Option {
+	return func(o *options) { o.domainInline = on }
 }
 
 // WithProxy replaces the push to Caddy's admin API.
@@ -371,6 +378,7 @@ type Orchestrator struct {
 	sync      *domain.Syncer
 
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
+	domApply        domainApply           // which domains wait on a proxy push (domainapply.go)
 	gitEnv          []string              // WithGit: clone env that replaces the connector's
 	trustedSeen     atomic.Value          // the trusted list the proxy config was last built with
 	vipBudget       atomic.Int64          // time.Duration, tests only: vipBase's budget, a minute when zero
@@ -568,11 +576,18 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 		o.docker = c
 	}
+	var orch *Orchestrator // set below; the boot-rules hook runs after it
 	if o.vip == nil {
 		t := vip.New()
 		t.Flush = func(_ context.Context, cuts []worker.Cut) error { return worker.CutConntrack(cuts) }
 		if cfg.HostRoot != "" { // a real host: the boot unit restores these before Docker
-			t.Save = func(full string) error { return worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full) }
+			t.Save = func(full string) error {
+				err := worker.SaveChains(filepath.Join(cfg.DataDir, "keys"), full)
+				if orch != nil {
+					return orch.saveBootRules(err)
+				}
+				return err
+			}
 		}
 		o.vip = t
 	}
@@ -636,10 +651,11 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if o.ifaces == nil {
 		o.ifaces = worker.Interfaces
 	}
-	orch := &Orchestrator{
+	orch = &Orchestrator{
 		recPub:     recPub,
 		recGen:     recGen,
 		hostIfaces: o.ifaces,
+		domApply:   domainApply{inline: o.domainInline},
 		dnsKick:    &coalesce{},
 		alertMem:   &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
 		cfg:        cfg,
@@ -838,7 +854,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 	})
 	orch.sync = build("leaf/domain.Syncer", func() *domain.Syncer {
-		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: orch.dnsKick.Kick}
+		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: orch.dnsKick.Kick, Done: orch.domApply.settled}
 	})
 	orch.deploy = build("flow/deploy", func() *deploy.Flow {
 		return &deploy.Flow{

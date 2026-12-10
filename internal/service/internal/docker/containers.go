@@ -277,6 +277,13 @@ func (d *Client) Rename(ctx context.Context, id, name string) error {
 	return wrap(d.cli.ContainerRename(ctx, id, name))
 }
 
+// IsAlreadyPaused matches the daemon's refusal to pause a paused container.
+// Docker sends it as a 409 with the stopped-container refusal, so only the
+// text tells them apart.
+func IsAlreadyPaused(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "already paused")
+}
+
 // Pause is SIGSTOP via the cgroup: files stop changing, which makes a tar of
 // the volume a point-in-time copy.
 func (d *Client) Pause(ctx context.Context, id string) error {

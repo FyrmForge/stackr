@@ -108,8 +108,8 @@ func (o *Orchestrator) CreateEnvVolume(ctx context.Context, envID string, sp Env
 	if err := CheckVolumeCap(sp.CapMB); err != nil {
 		return v, false, err
 	}
-	if _, ok := backup.NormCron(sp.Cron); sp.Cron != "" && !ok {
-		return v, false, errs.Invalidf("schedule", "%q is not a cron line", sp.Cron)
+	if _, err := backup.NormCron(sp.Cron); sp.Cron != "" && err != nil {
+		return v, false, errs.Invalidf("schedule", "%q is not a cron line: %v", sp.Cron, err)
 	}
 	if sp.Keep < 0 {
 		return v, false, errs.Invalidf("keep", "Keep must not be negative.")

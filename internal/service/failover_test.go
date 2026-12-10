@@ -937,7 +937,6 @@ func TestSwitchoverBackHomeMovesBackupsBack(t *testing.T) {
 	ctx := context.Background()
 	r := newFailRig(t, false)
 	o := r.n.orch
-	o.upgrading.Store(true) // holds the runner; the switchover runs inline here
 	inst, err := o.operated.SetPITR(ctx, r.inst, 7)
 	must(t, err)
 	dv, err := o.dataVolume(ctx, r.tile())
@@ -966,6 +965,29 @@ func TestSwitchoverBackHomeMovesBackupsBack(t *testing.T) {
 	}
 	if st, _ := o.pitrState(ctx, inst.ID); !st.Paused {
 		t.Errorf("state = %+v, want paused again after the second failover", st)
+	}
+}
+
+// A switchover with PITR on drains the archive; the shipper must not queue a
+// base backup meanwhile (it takes the volume lock the swap waits on).
+func TestSwitchoverQueuesNoBaseBackup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newFailRig(t, false)
+	o := r.n.orch
+	_, err := o.operated.SetPITR(ctx, r.inst, 7)
+	must(t, err)
+	_, err = doSwitchover(o, ctx, adminP(), r.inst.TileID, "w1")
+	must(t, err)
+	if p, _ := r.members(); p.NodeID != "w1" {
+		t.Fatalf("primary row = %+v, want the swap", p)
+	}
+	js, err := o.jobRows.Recent(ctx, 0)
+	must(t, err)
+	for _, j := range js {
+		if j.Kind == string(kindBackup) {
+			t.Errorf("a backup job was queued during the switchover: %+v", j)
+		}
 	}
 }
 

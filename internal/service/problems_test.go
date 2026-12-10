@@ -280,3 +280,21 @@ func TestDiskProblemsOpenTheNode(t *testing.T) {
 		t.Errorf("disk problems = %d, want 2: %+v", n, ps)
 	}
 }
+
+func TestBootRulesSaveFailureIsAProblem(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	must(t, w.orch.ConfirmRecoveryKey())
+	boom := errors.New("disk full")
+	if err := w.orch.saveBootRules(boom); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if ps, _ := w.orch.Problems(ctx); len(ps) != 1 || ps[0].Severity != SevWarning {
+		t.Fatalf("problems = %+v", ps)
+	}
+	must(t, w.orch.saveBootRules(nil))
+	if ps, _ := w.orch.Problems(ctx); len(ps) != 0 {
+		t.Errorf("problems after good save = %+v", ps)
+	}
+}

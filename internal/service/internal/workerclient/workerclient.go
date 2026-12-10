@@ -69,6 +69,20 @@ func (c *Client) do(ctx context.Context, method, path, ctype string, body []byte
 	return c.hc.Do(req)
 }
 
+// StatusError is a worker's non-2xx answer.
+type StatusError struct {
+	Code int
+	msg  string
+}
+
+func (e *StatusError) Error() string { return e.msg }
+
+// IsNotFound reports a 404 from the worker: an endpoint it is too old to have.
+func IsNotFound(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == http.StatusNotFound
+}
+
 // call runs a request and decodes a JSON reply into out (nil = ignore body).
 func (c *Client) call(ctx context.Context, method, path, ctype string, body []byte, out any) error {
 	resp, err := c.do(ctx, method, path, ctype, body)
@@ -81,7 +95,7 @@ func (c *Client) call(ctx context.Context, method, path, ctype string, body []by
 	}
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("worker %s %s: %s: %s", method, path, resp.Status, bytes.TrimSpace(b))
+		return &StatusError{Code: resp.StatusCode, msg: fmt.Sprintf("worker %s %s: %s: %s", method, path, resp.Status, bytes.TrimSpace(b))}
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)

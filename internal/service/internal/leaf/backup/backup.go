@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/robfig/cron/v3"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -402,16 +403,22 @@ type Schedule struct {
 	Mode     string // "" = pause; ignored when the method dumps
 }
 
-// cronRe checks the shape of a five-field cron line or an @ macro.
-// ponytail: shape only; the scheduler's parser is the real check.
-var cronRe = regexp.MustCompile(`^(@(yearly|annually|monthly|weekly|daily|midnight|hourly)|([0-9*/,-]+\s+){4}[0-9A-Za-z*/,-]+)$`)
-
-// NormCron is a cron line with its whitespace collapsed, and whether it has
-// the shape AddSchedule accepts. The stack file checks with it too, so plan
-// and apply agree.
-func NormCron(s string) (string, bool) {
+// NormCron is a cron line with its whitespace collapsed, or why the scheduler
+// would not run it. The stack file checks with it too, so plan and apply
+// agree. The timezone is its own field, so CRON_TZ= and @every are refused.
+func NormCron(s string) (string, error) {
 	c := strings.Join(strings.Fields(s), " ")
-	return c, cronRe.MatchString(c)
+	if strings.HasPrefix(c, "@every") || strings.HasPrefix(c, "CRON_TZ=") || strings.HasPrefix(c, "TZ=") {
+		return c, errors.New("use a five-field line or an @ macro, the timezone is its own field")
+	}
+	sc, err := cron.ParseStandard(c)
+	if err != nil {
+		return c, err
+	}
+	if sc.Next(time.Now()).IsZero() {
+		return c, errors.New("it never runs")
+	}
+	return c, nil
 }
 
 // AddSchedule hangs a schedule off a volume. methods is what the volume's
@@ -484,9 +491,9 @@ func (l *Leaf) fillSchedule(
 	if mode != Pause && mode != Stop && mode != Live {
 		return errs.Invalidf("mode", "mode is pause, stop or live")
 	}
-	cron, ok := NormCron(s.Cron)
-	if !ok {
-		return errs.Invalidf("schedule", "%q is not a cron line", s.Cron)
+	line, err := NormCron(s.Cron)
+	if err != nil {
+		return errs.Invalidf("schedule", "%q is not a cron line: %v", s.Cron, err)
 	}
 	tz := strings.TrimSpace(s.Timezone)
 	if tz == "" {
@@ -505,7 +512,7 @@ func (l *Leaf) fillSchedule(
 	}
 	b.Method = method
 	b.DestID = s.DestID
-	b.Cron = cron
+	b.Cron = line
 	b.Timezone = tz
 	b.Keep = s.Keep
 	b.Mode = mode
