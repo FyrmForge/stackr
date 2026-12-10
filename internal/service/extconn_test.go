@@ -221,11 +221,11 @@ func TestConnectorInstallLife(t *testing.T) {
 	if row.OrgID != nil || !strings.HasPrefix(row.Image, "localhost:5000/stackr.connectors/ghcr.io/acme/dns:") || row.Digest != dg("a") || row.Token == "" || row.Manifest == "" {
 		t.Fatalf("row = %+v", row)
 	}
-	if got := kindNames(w.orch.ConnectorKindsFor(nil)); !slices.Contains(got, v.Kind) {
+	if got := kindNames(w.orch.ConnectorKindsFor(t.Context(), nil, "")); !slices.Contains(got, v.Kind) {
 		t.Fatalf("server picker lacks the kind: %v", got)
 	}
 	oa := acmeID(t, w.twoNodes)
-	if got := kindNames(w.orch.ConnectorKindsFor(&oa)); slices.Contains(got, v.Kind) {
+	if got := kindNames(w.orch.ConnectorKindsFor(t.Context(), &oa, "")); slices.Contains(got, v.Kind) {
 		t.Fatalf("an org is offered a server level kind: %v", got)
 	}
 	if w.orch.hasProblem(ctx, connectorWarnKey(v.ID)) {
@@ -349,7 +349,7 @@ func TestConnectorInstallRollback(t *testing.T) {
 	if rows, _ := w.orch.extconn.ListAll(ctx); len(rows) != 0 {
 		t.Fatalf("rows left: %d", len(rows))
 	}
-	if got := kindNames(w.orch.ConnectorKindsFor(nil)); slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "x-") }) {
+	if got := kindNames(w.orch.ConnectorKindsFor(t.Context(), nil, "")); slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "x-") }) {
 		t.Fatalf("kind left: %v", got)
 	}
 	if !sawCall(w.ctlFake, "StopRemove(") || !sawCall(w.ctlFake, "RemoveNetwork(") {
@@ -466,11 +466,11 @@ func TestConnectorKindScoping(t *testing.T) {
 	if row, _ := w.orch.extconn.Get(ctx, v.ID); !strings.HasPrefix(row.Image, "localhost:5000/acme/ghcr.io/acme/dns:") {
 		t.Fatalf("org import ref = %s", row.Image)
 	}
-	if !slices.Contains(kindNames(w.orch.ConnectorKindsFor(&oa)), v.Kind) {
+	if !slices.Contains(kindNames(w.orch.ConnectorKindsFor(t.Context(), &oa, "")), v.Kind) {
 		t.Fatal("the owning org is not offered its kind")
 	}
 	for _, other := range []*string{&ob, nil} {
-		if slices.Contains(kindNames(w.orch.ConnectorKindsFor(other)), v.Kind) {
+		if slices.Contains(kindNames(w.orch.ConnectorKindsFor(t.Context(), other, "")), v.Kind) {
 			t.Fatalf("level %v is offered it", other)
 		}
 		if _, err := w.orch.ConnectorKindFor(other, v.Kind); !errors.Is(err, errs.ErrNotFound) {
@@ -551,7 +551,7 @@ func TestConnectorKindsAtStart(t *testing.T) {
 	must(t, err)
 
 	w.orch.registerInstalledKinds(ctx)
-	names := kindNames(w.orch.ConnectorKindsFor(nil))
+	names := kindNames(w.orch.ConnectorKindsFor(t.Context(), nil, ""))
 	if !slices.Contains(names, "x-"+good.ID) || slices.Contains(names, "x-"+bad.ID) {
 		t.Fatalf("kinds = %v", names)
 	}

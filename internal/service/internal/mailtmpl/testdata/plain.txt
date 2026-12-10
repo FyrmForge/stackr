@@ -1,0 +1,8 @@
+stackr
+============================================================
+
+This is a test email.
+
+--
+Sent by stackr.example.com (https://stackr.example.com).
+You got this because someone sent a test email.

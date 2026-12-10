@@ -347,7 +347,41 @@ func (o *Orchestrator) Invite(ctx context.Context, orgID, email, role, by string
 			member = true
 		}
 	}
-	return o.orgs.Invite(ctx, orgID, email, role, by, member, time.Now())
+	i, err := o.orgs.Invite(ctx, orgID, email, role, by, member, time.Now())
+	if err != nil {
+		return i, err
+	}
+	inviter := ""
+	if u, err := o.users.Get(ctx, by); err == nil {
+		inviter = whoName(u)
+	}
+	if og, err := o.orgs.Get(ctx, orgID); err == nil && o.inviteMailOK(orgID, time.Now()) {
+		i.Mailed = o.sendMail(ctx, mailAddr("", i.Email), "invite", o.inviteMail(ctx, inviter, og.Name, i))
+	}
+	return i, nil
+}
+
+const (
+	inviteMailsPerOrg = 20
+	inviteMailWindow  = time.Hour
+)
+
+// inviteMailOK counts one invite mail against orgID's allowance and says
+// whether it may go. Past it the invite is still made and its link shown;
+// only the email is skipped. Counted in memory, per process.
+func (o *Orchestrator) inviteMailOK(orgID string, now time.Time) bool {
+	o.inviteMu.Lock()
+	defer o.inviteMu.Unlock()
+	if o.inviteMails == nil {
+		o.inviteMails = map[string][]time.Time{}
+	}
+	recent := slices.DeleteFunc(o.inviteMails[orgID], func(t time.Time) bool { return now.Sub(t) >= inviteMailWindow })
+	if len(recent) >= inviteMailsPerOrg {
+		o.inviteMails[orgID] = recent
+		return false
+	}
+	o.inviteMails[orgID] = append(recent, now)
+	return true
 }
 
 // RevokeInvite kills an invite link before it is used; the caller holds

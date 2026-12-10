@@ -42,6 +42,10 @@ func (o *Orchestrator) ask(ctx context.Context, id string, k connectors.Kind, co
 		rs, err := g.Repos(ctx)
 		o.conns.NoteRepos(id, rs, err)
 		return err
+	case slices.Contains(caps, CapSendMail):
+		if v, ok := connectors.ValidatorOf(conn); ok {
+			return v.Validate(ctx)
+		}
 	}
 	return nil
 }
@@ -69,7 +73,7 @@ func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Conne
 	k, conn, err := o.open(c)
 	if err == nil {
 		err = o.ask(ctx, c.ID, k, conn)
-		if v, ok := connectors.ValidatorOf(conn); err == nil && ok {
+		if v, ok := connectors.ValidatorOf(conn); err == nil && ok && !slices.Contains(connectors.Caps(k), CapSendMail) {
 			err = v.Validate(ctx)
 		}
 	}
@@ -325,8 +329,10 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if err := next.Setup(vals); err != nil {
 		return Connector{}, err
 	}
-	if err := o.ask(ctx, id, k, next); err != nil {
-		return Connector{}, err
+	if !switchedOff(fs, cur, vals) {
+		if err := o.ask(ctx, id, k, next); err != nil {
+			return Connector{}, err
+		}
 	}
 	b, err := json.Marshal(next)
 	if err != nil {
@@ -346,6 +352,21 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	o.noteCheck(ctx, &c, nil)
 	c.Settings = ""
 	return c, nil
+}
+
+// switchedOff is an edit that turns account mail off and changes nothing
+// else: it needs no live check, so mail can be stopped while the provider
+// is down.
+func switchedOff(fs []connectors.Field, cur, vals map[string]string) bool {
+	if cur["account_mail"] != "true" || vals["account_mail"] == "true" {
+		return false
+	}
+	for _, f := range fs {
+		if f.Name != "account_mail" && vals[f.Name] != cur[f.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // RenameConnectorAt renames connection id of orgID (nil = a server one).

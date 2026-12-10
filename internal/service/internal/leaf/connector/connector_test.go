@@ -590,3 +590,17 @@ func TestLists(t *testing.T) {
 		t.Error("known after a failed list")
 	}
 }
+
+// The store's unique index allows one server smtp row, and the leaf says it
+// as a conflict about the mail connector.
+func TestSecondServerSMTPIsAConflict(t *testing.T) {
+	st := servicetest.Store(t)
+	l := connector.New(st.Connectors, nil)
+	if _, err := l.Add(ctx, nil, "smtp", "SMTP", "Mail", "", []string{"send_mail"}, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := l.Add(ctx, nil, "smtp", "SMTP", "Mail 2", "", []string{"send_mail"}, "{}")
+	if _, ok := errs.IsConflict(err); !ok || err.Error() != "The server already has a mail connector." {
+		t.Fatalf("second server smtp = %v", err)
+	}
+}

@@ -1,0 +1,45 @@
+package login
+
+import c "github.com/FyrmForge/stackr/internal/ui/components"
+
+templ forgotPage(f ForgotForm, errors map[string]string) {
+	@c.AuthCard("Reset your password", nil) {
+		@forgotForm(f, errors)
+		<p class="text-sm text-rw-muted text-center"><a class="link" href="/login">Back to log in</a></p>
+	}
+}
+
+templ forgotForm(f ForgotForm, errors map[string]string) {
+	if f.Sent {
+		<p id="forgot-form" class="text-sm text-rw-muted text-center">{ resetNeutralMsg }</p>
+	} else {
+		@c.Form("forgot-form", "/login/forgot") {
+			<p class="text-sm text-rw-muted">Enter your email and we send you a link.</p>
+			@c.Field(c.FieldView{Name: "email", Label: "Email", Type: "email", Value: f.Email, Autocomplete: "username", Required: true, Error: errors["email"], ValidateURL: "/login/forgot/validate/email"})
+			@c.Submit("Send link")
+		}
+	}
+}
+
+templ resetPage(token string, gone bool, errors map[string]string) {
+	@c.AuthCard("Reset your password", nil) {
+		if gone {
+			@resetGone()
+		} else {
+			@resetForm(token, errors)
+		}
+	}
+}
+
+templ resetGone() {
+	<p id="reset-form" class="text-sm text-rw-muted text-center">This link has expired. <a class="link" href="/login/forgot">Ask for a new one.</a></p>
+}
+
+templ resetForm(token string, errors map[string]string) {
+	@c.Form("reset-form", "/login/reset/"+token) {
+		@c.FormError(errors["general"])
+		@c.Field(c.FieldView{Name: "password", Label: "New password", Type: "password", Autocomplete: "new-password", Required: true, Error: errors["password"], Help: "At least 8 characters."})
+		@c.Field(c.FieldView{Name: "confirm_password", Label: "Confirm password", Type: "password", Autocomplete: "new-password", Required: true, Error: errors["confirm_password"]})
+		@c.Submit("Set password")
+	}
+}

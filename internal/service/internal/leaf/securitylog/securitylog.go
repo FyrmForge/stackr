@@ -20,8 +20,12 @@ const (
 	LoginLimited         = "login.limited" // refused by the rate limit
 	KeyMint              = "key.mint"
 	KeyRevoke            = "key.revoke"
-	KeyRotate            = "key.rotate" // a key got a new secret
-	JobQueue             = "job.queue"  // a deploy, promote, rollback, restart, delete ... was queued (detail: kind)
+	KeyRotate            = "key.rotate"         // a key got a new secret
+	PasswordChange       = "password.change"    // a user changed their own password
+	PasswordSet          = "password.set"       // an admin set a user's password (target: the user)
+	PasswordResetAsk     = "password.reset_ask" // a reset link was asked for (target: email; detail "limited" when the limit held it back)
+	PasswordReset        = "password.reset"     // a user set a new password through a reset link
+	JobQueue             = "job.queue"          // a deploy, promote, rollback, restart, delete ... was queued (detail: kind)
 	OrgDelete            = "org.delete"
 	StackDelete          = "stack.delete"
 	EnvDelete            = "env.delete"

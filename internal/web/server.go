@@ -34,6 +34,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
+// UpgradeHoldExempt are the paths a change may use during an upgrade's
+// trial: signing in (the form and its field checks) and out, and the CLI
+// login. Not /login/forgot or /login/reset, which change a password.
+var UpgradeHoldExempt = []string{"=/login", "/login/validate", "/logout", "/cli/authorize"}
+
 // Deps holds the dependencies for route registration.
 type Deps struct {
 	Orch          *service.Orchestrator
@@ -67,6 +72,15 @@ func CSRFCookie(baseURL string) string {
 		return "__Host-csrf"
 	}
 	return "csrf"
+}
+
+// noReferrer keeps a page whose address holds a token from leaking it in the
+// Referer of whatever the page links to.
+func noReferrer(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Referrer-Policy", "no-referrer")
+		return next(c)
+	}
 }
 
 // RegisterRoutes registers all web route handlers on the server.
@@ -130,8 +144,9 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 
 	site.Use(deps.Access.LoadSession())
 	site.Use(render.Theme)
-	// Changes wait out an upgrade's trial; signing in and out go through.
-	site.Use(middleware.UpgradeHold(deps.Orch.UpgradeHeld, "/login", "/logout", "/cli/authorize"))
+	// Changes wait out an upgrade's trial; signing in and out go through,
+	// a password reset does not (a rollback would undo it).
+	site.Use(middleware.UpgradeHold(deps.Orch.UpgradeHeld, UpgradeHoldExempt...))
 	site.Use(render.Waiting(deps.Orch))
 	site.Use(render.NodeDown(deps.Orch))
 	site.Use(render.DrawerTab)
@@ -161,6 +176,11 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	site.GET("/login", loginHandler.Page, auth.RequireNotAuth())
 	site.POST("/login", loginHandler.Submit, loginHandler.Limit(), auth.RequireNotAuth())
 	site.POST("/login/validate/:field", loginHandler.FormRules.ValidationHandler("field"), auth.RequireNotAuth())
+	site.GET("/login/forgot", loginHandler.ForgotPage, auth.RequireNotAuth())
+	site.POST("/login/forgot", loginHandler.ForgotSubmit, loginHandler.ForgotLimit(), auth.RequireNotAuth())
+	site.POST("/login/forgot/validate/:field", loginHandler.ForgotRules.ValidationHandler("field"), auth.RequireNotAuth())
+	site.GET("/login/reset/:token", loginHandler.ResetPage, noReferrer, auth.RequireNotAuth())
+	site.POST("/login/reset/:token", loginHandler.ResetSubmit, noReferrer, auth.RequireNotAuth())
 	site.POST("/logout", loginHandler.Logout, auth.RequireAuth())
 
 	// No /register: the installer makes the admin, invites bring the rest.
@@ -172,9 +192,9 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	setup.NewHandler(deps.Orch).MountServer(site, deps.Access)
 
 	inv := invite.NewHandler(deps.Orch)
-	site.GET("/invite/:token", inv.Page)
-	site.POST("/invite/:token", inv.Accept, authed)
-	site.POST("/invite/:token/register", inv.Register, auth.RequireNotAuth())
+	site.GET("/invite/:token", inv.Page, noReferrer)
+	site.POST("/invite/:token", inv.Accept, noReferrer, authed)
+	site.POST("/invite/:token/register", inv.Register, noReferrer, auth.RequireNotAuth())
 
 	cli := cliauth.NewHandler(deps.Orch)
 	site.GET("/cli/authorize", cli.Page, page, authed)

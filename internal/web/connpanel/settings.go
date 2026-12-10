@@ -144,9 +144,26 @@ func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]
 	default:
 		v.Status, v.Tone = "Working, checked "+ago(*k.CheckedAt), "success"
 	}
-	fs, cur, err := p.Orch.ConnectorCredentials(c.Request().Context(), p.Org(c), k.ID)
+	if slices.Contains(k.Capabilities, service.CapSendMail) {
+		v.TestMail, v.TestTo = base+"/test-mail", middleware.Principal(c).User.Email
+		if to := c.FormValue("to"); to != "" {
+			v.TestTo, v.TestOpen = to, true
+		}
+	}
+	ctx := c.Request().Context()
+	fs, cur, err := p.Orch.ConnectorCredentials(ctx, p.Org(c), k.ID)
 	if err != nil {
 		return v, err
+	}
+	if v.TestMail != "" {
+		st, err := p.Orch.MailState(ctx)
+		if err != nil {
+			return v, err
+		}
+		v.AccountMail = "Off"
+		if st.On {
+			v.AccountMail = "On"
+		}
 	}
 	if len(fs) > 0 {
 		if vals == nil {
@@ -218,6 +235,17 @@ func (p Panel) check(c *echo.Context) error {
 	return p.answerConn(c, k, "", nil, nil)
 }
 
+// POST <base>/:connector/test-mail (to): a test email through the mail
+// connector, answered on the Connection tab.
+func (p Panel) testMail(c *echo.Context) error {
+	ctx := c.Request().Context()
+	err := p.Orch.SendTestMail(ctx, p.Org(c), c.Param("connector"), c.FormValue("to"))
+	if errors.Is(err, errs.ErrNotFound) {
+		return middleware.HTTPError(err)
+	}
+	return p.answerConn(c, service.Connector{}, "Test email sent.", err, nil)
+}
+
 // POST <base>/:connector/rename (name).
 func (p Panel) rename(c *echo.Context) error {
 	_, err := p.Orch.RenameConnectorAt(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("name"))
@@ -232,9 +260,13 @@ func (p Panel) update(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	form, err := c.FormValues()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
 	vals := map[string]string{}
 	for _, f := range fs {
-		vals[f.Name] = c.FormValue(f.Name)
+		vals[f.Name] = formValue(form, f)
 	}
 	k, err := p.Orch.UpdateConnector(ctx, org, id, vals)
 	if err != nil {

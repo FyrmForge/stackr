@@ -263,9 +263,7 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		servers["http"].(route)["automatic_https"] = route{"disable": true}
 	}
 	cfg := route{"admin": route{"listen": in.AdminListen}, "apps": apps}
-	if in.AccessLog {
-		cfg["logging"] = accessLogging(in)
-	}
+	cfg["logging"] = accessLogging(in)
 	out, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -380,15 +378,26 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 	return s
 }
 
-// accessLogging is the logging config: the access log to stdout as JSON,
-// through a filter that strips what the Install does not keep. Cookie,
-// Authorization and the like are headers, so they go with them.
+// accessLogging is the logging config: the default (error) log always runs
+// through a filter that masks tokens in the path and strips what the
+// Install does not keep, and the access log to stdout as JSON joins it when
+// asked for. Cookie, Authorization and the like are headers, so they go with
+// them.
 func accessLogging(in Install) route {
-	fields := route{}
+	// The reset and invite tokens are the path's last segment, so they are
+	// always masked, whatever the query setting.
+	ops := []route{{"regexp": `(/(?:login/reset|invites?)/)[^/?#&]+`, "value": "${1}REDACTED"}}
 	if !in.AccessQuery {
-		fields["request>uri"] = route{"filter": "regexp", "regexp": `\?.*$`, "value": ""}
+		ops = append(ops, route{"regexp": `\?.*$`, "value": ""})
 	}
-	if !in.AccessHeaders {
+	fields := route{"request>uri": route{"filter": "multi_regexp", "operations": ops}}
+	if in.AccessHeaders {
+		// htmx sends the page it was on, and Referer the page before; on the
+		// reset and invite pages that is the token.
+		for _, h := range []string{"Hx-Current-Url", "Referer"} {
+			fields["request>headers>"+h] = route{"filter": "multi_regexp", "operations": ops}
+		}
+	} else {
 		fields["request>headers"] = route{"filter": "delete"}
 		fields["resp_headers"] = route{"filter": "delete"}
 	}
@@ -397,11 +406,17 @@ func accessLogging(in Install) route {
 			fields["request>"+k] = route{"filter": "delete"}
 		}
 	}
-	return route{"logs": route{"default": route{"exclude": []string{"http.log.access"}}, "access": route{
-		"writer":  route{"output": "stdout"},
-		"encoder": route{"format": "filter", "wrap": route{"format": "json"}, "fields": fields},
-		"include": []string{"http.log.access"},
-	}}}
+	// The error log carries the same request, so it gets the same filter.
+	enc := route{"format": "filter", "wrap": route{"format": "json"}, "fields": fields}
+	logs := route{"default": route{"exclude": []string{"http.log.access"}, "encoder": enc}}
+	if in.AccessLog {
+		logs["access"] = route{
+			"writer":  route{"output": "stdout"},
+			"encoder": enc,
+			"include": []string{"http.log.access"},
+		}
+	}
+	return route{"logs": logs}
 }
 
 // customRoutes is proxy_custom as routes. "" is none; anything but a JSON

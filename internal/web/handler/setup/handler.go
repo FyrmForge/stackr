@@ -88,7 +88,7 @@ func (h *handler) orgGitPanel() connpanel.Panel {
 // kind when there is one, else on a picker of them.
 func (h *handler) newGitConnector(c *echo.Context) error {
 	p := h.orgGitPanel()
-	if ks := p.KindsWith(service.CapGit); len(ks) == 1 {
+	if ks := p.KindsWith(c.Request().Context(), service.CapGit); len(ks) == 1 {
 		return respond.HTML(c, http.StatusOK, p.Open(c, ks[0]))
 	}
 	return respond.HTML(c, http.StatusOK, connectors.Modal("Add a connector", "", connectors.Picker(p.Kinds(c, service.CapGit))))
@@ -305,11 +305,12 @@ func (h *handler) panelURL(ctx context.Context, path string) string {
 func (h *handler) team(c *echo.Context, og *service.Org) (pages.Frame, templ.Component, error) {
 	ctx := c.Request().Context()
 	v := pages.TeamView{
-		Frame: frame(og, "team", "Add people", "Everyone gets an invitation to accept, whether or not they already have an account."),
-		Base:  base(og),
-		Next:  next(og, "team"),
-		Org:   og.Name,
-		Roles: h.orch.Roles(),
+		Frame:  frame(og, "team", "Add people", "Everyone gets an invitation to accept, whether or not they already have an account."),
+		Base:   base(og),
+		Next:   next(og, "team"),
+		Org:    og.Name,
+		Roles:  h.orch.Roles(),
+		MailOn: h.orch.MailOn(ctx),
 	}
 	ms, err := h.orch.Members(ctx, og.ID)
 	if err != nil {
@@ -797,7 +798,11 @@ func (h *handler) invite(c *echo.Context) error {
 	if err != nil {
 		return refill(c, err, func() error { return h.showStep(c, "team") })
 	}
-	hamrmw.SetFlash(c, "Invite created for "+i.Email+". This server sends no mail, so use Copy invite on their row and send the link yourself.", hamrmw.FlashSuccess)
+	msg := "Invite created for " + i.Email + ". This server sends no mail, so use Copy invite on their row and send the link yourself."
+	if i.Mailed {
+		msg = "Invite email on its way to " + i.Email + ". Copy invite on their row gives the link too."
+	}
+	hamrmw.SetFlash(c, msg, hamrmw.FlashSuccess)
 	return respond.Redirect(c, base(og)+"/team")
 }
 

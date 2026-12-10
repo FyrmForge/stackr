@@ -56,6 +56,7 @@ type MembersView struct {
 	Manage  bool     // member.manage: change roles, remove, invite
 	Self    string   // the viewer's user id: no role change or remove on their own row
 	Roles   []string // what the org takes, the pickers' options
+	MailOn  bool     // account mail is on: the invite is emailed
 	Members []MemberRow
 	Invites []InviteRow
 }
@@ -373,7 +374,13 @@ templ Members(v MembersView) {
 					<div>
 						<label for="people-email" class="label">Email address</label>
 						<input id="people-email" name="email" type="email" required placeholder="person@example.com" class="input"/>
-						<p class="mt-1.5 text-xs text-rw-faint" data-hint>They get an invitation to accept. This server sends no mail, so the link is yours to send.</p>
+						<p class="mt-1.5 text-xs text-rw-faint" data-hint>
+							if v.MailOn {
+								We email the invite. The link is here too.
+							} else {
+								They get an invitation to accept. This server sends no mail, so the link is yours to send.
+							}
+						</p>
 					</div>
 					<div>
 						<span class="label">Role</span>

@@ -1,12 +1,14 @@
 package web_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/FyrmForge/hamr/pkg/server"
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
@@ -174,5 +176,26 @@ func TestAvatarOriginValidated(t *testing.T) {
 	}
 	if got := web.AvatarOrigin("http://a.test:9", true); got != "http://a.test:9" {
 		t.Errorf("dev http = %q", got)
+	}
+}
+
+// During an upgrade's trial a password reset would be undone by a rollback,
+// so the hold covers the reset routes while sign in stays open.
+func TestUpgradeHoldCoversReset(t *testing.T) {
+	e := echo.New()
+	hold := middleware.UpgradeHold(func() bool { return true }, web.UpgradeHoldExempt...)(func(*echo.Context) error { return nil })
+	for path, refused := range map[string]bool{
+		"/login":                   false,
+		"/login/validate/email":    false,
+		"/logout":                  false,
+		"/login/forgot":            true,
+		"/login/forgot/validate/x": true,
+		"/login/reset/abc":         true,
+	} {
+		c := e.NewContext(httptest.NewRequest(http.MethodPost, path, nil), httptest.NewRecorder())
+		var he *echo.HTTPError
+		if got := errors.As(hold(c), &he) && he.Code == http.StatusServiceUnavailable; got != refused {
+			t.Errorf("POST %s held = %v, want %v", path, got, refused)
+		}
 	}
 }

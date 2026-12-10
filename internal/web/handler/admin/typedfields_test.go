@@ -39,7 +39,7 @@ func TestTypedSetupFields(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "Must be at most 10.") || !strings.Contains(got, "Pick one of the choices.") {
 		t.Fatalf("bad values = %d\n%s", rec.Code, got)
 	}
-	rec = s.As(t, root, "POST", base, url.Values{"name": {"a"}, "count": {"3"}, "debug": {"true"}, "mode": {"revoked"}})
+	rec = s.As(t, root, "POST", base, url.Values{"name": {"a"}, "count": {"3"}, "debug": {"false", "true"}, "mode": {"revoked"}})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("good values = %d\n%s", rec.Code, rec.Body)
 	}
@@ -48,7 +48,7 @@ func TestTypedSetupFields(t *testing.T) {
 		t.Fatalf("connectors = %v", cs)
 	}
 	c, err := s.Orch.CheckConnector(t.Context(), nil, cs[0].ID)
-	if err != nil || !strings.Contains(c.CheckError, "The key was revoked") {
+	if err != nil || !strings.Contains(c.CheckError, "The key was revoked (debug on)") {
 		t.Fatalf("check = %q, %v", c.CheckError, err)
 	}
 }

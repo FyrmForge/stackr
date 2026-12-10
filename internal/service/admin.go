@@ -17,6 +17,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/upgrade"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 
+	"github.com/FyrmForge/hamr/pkg/email"
+
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -42,7 +44,23 @@ type (
 func (o *Orchestrator) Users(ctx context.Context) ([]User, error) { return o.users.List(ctx) }
 
 func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string) error {
-	return o.users.ChangePassword(ctx, userID, current, next)
+	old, hash, err := o.users.HashChange(ctx, userID, current, next)
+	if err != nil {
+		return err
+	}
+	err = o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).ReplaceHash(ctx, userID, old, hash); err != nil {
+			return err
+		}
+		return o.resets(tx).EndAllFor(ctx, userID)
+	})
+	if err != nil {
+		return err
+	}
+	if u, uerr := o.users.Get(ctx, userID); uerr == nil {
+		o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByYouMail(ctx, time.Now()))
+	}
+	return o.noted(ctx, nil, securitylog.PasswordChange, "user", userID, "")
 }
 
 // VerifyPassword re-checks a user's password before a sensitive act and
@@ -61,9 +79,33 @@ func (o *Orchestrator) SetTimeZone(ctx context.Context, userID, zone string) err
 	return o.users.SetTimeZone(ctx, userID, zone)
 }
 
-// SetPassword is the admin reset.
+// SetPassword is the admin reset. The user is told by mail which admin did
+// it; with no actor in ctx (an internal caller; the API and CLI carry one)
+// nothing is mailed or logged.
 func (o *Orchestrator) SetPassword(ctx context.Context, userID, next string) error {
-	return o.users.SetPassword(ctx, userID, next)
+	hash, err := user.HashPassword(next)
+	if err != nil {
+		return err
+	}
+	err = o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, userID, hash); err != nil {
+			return err
+		}
+		return o.resets(tx).EndAllFor(ctx, userID)
+	})
+	if err != nil {
+		return err
+	}
+	by, _ := store.ActorFrom(ctx)
+	if by == "" {
+		return nil
+	}
+	if u, err := o.users.Get(ctx, userID); err == nil {
+		if admin, err := o.users.Get(ctx, by); err == nil {
+			o.sendMail(ctx, email.Addr(u.Name, u.Email), "password changed", o.changedByAdminMail(ctx, whoName(admin), time.Now()))
+		}
+	}
+	return o.noted(ctx, nil, securitylog.PasswordSet, "user", userID, "")
 }
 
 // MintKey makes an API key bound to orgID with the minter's live role

@@ -55,14 +55,15 @@ func (o *Orchestrator) SecurityLog(ctx context.Context, f SecurityFilter) ([]Sec
 // LoginRefused records a login the rate limit turned away; it counts as a
 // failed login. The caller has not checked the password.
 func (o *Orchestrator) LoginRefused(ctx context.Context, email string, meta RequestMeta) error {
-	return o.auditLogin(ctx, securitylog.LoginLimited, email, meta)
+	return o.auditLogin(ctx, securitylog.LoginLimited, email, "", meta)
 }
 
-func (o *Orchestrator) auditLogin(ctx context.Context, action, email string, meta RequestMeta) error {
+// auditLogin appends an event on an email, which is cleaned and clipped.
+func (o *Orchestrator) auditLogin(ctx context.Context, action, email, detail string, meta RequestMeta) error {
 	email = strings.ToValidUTF8(clipBytes(strings.ToLower(strings.TrimSpace(email)), 254), "")
 	return o.store.Tx(ctx, func(tx store.Tx) error {
 		return audit(tx).Append(ctx, securitylog.Event{
-			Action: action, TargetKind: "email", TargetID: email,
+			Action: action, TargetKind: "email", TargetID: email, Detail: detail,
 			IP: meta.IP, UserAgent: meta.agent(),
 		})
 	})

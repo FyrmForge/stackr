@@ -352,6 +352,7 @@ func (h *handler) membersView(c *echo.Context, cd card, base string) (orgui.Memb
 		Manage: can(c, cd.s, "member.manage"),
 		Self:   middleware.Principal(c).User.ID,
 		Roles:  h.orch.Roles(),
+		MailOn: h.orch.MailOn(ctx),
 	}
 	ms, err := h.orch.Members(ctx, id)
 	if err != nil {
@@ -446,14 +447,13 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		return redirect(c, "/")
 	}), owner)
 	site.POST(o+"/invite", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
-		i, err := h.orch.Invite(
-			c.Request().Context(),
-			og.ID,
-			c.FormValue("email"),
-			c.FormValue("role"),
-			middleware.Principal(c).User.ID,
-		)
-		return "Invite link: " + h.panelURL(c.Request().Context(), "/invite/"+i.ID), err
+		ctx := c.Request().Context()
+		i, err := h.orch.Invite(ctx, og.ID, c.FormValue("email"), c.FormValue("role"), middleware.Principal(c).User.ID)
+		note := "Invite link: " + h.panelURL(ctx, "/invite/"+i.ID)
+		if err == nil && i.Mailed {
+			note = "Invite email on its way to " + i.Email + ". " + note
+		}
+		return note, err
 	}), manage)
 	site.POST(o+"/invites/:invite/revoke", h.orgAction("people", func(c *echo.Context, og *service.Org) (string, error) {
 		return "Invite revoked.", h.orch.RevokeInvite(c.Request().Context(), og.ID, c.Param("invite"))

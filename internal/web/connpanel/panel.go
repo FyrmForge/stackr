@@ -8,6 +8,7 @@
 package connpanel
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -79,6 +80,7 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 	g.POST(prefix+"/:connector/cancel", p.cancel, gate)
 	g.GET(prefix+"/:connector/settings", p.Settings, gate)
 	g.POST(prefix+"/:connector/check", p.check, gate)
+	g.POST(prefix+"/:connector/test-mail", p.testMail, gate)
 	g.POST(prefix+"/:connector/rename", p.rename, gate)
 	g.POST(prefix+"/:connector/credentials", p.update, gate)
 	p.mountGit(g, prefix, gate, repos)
@@ -88,7 +90,7 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 // with capability cp ("" = every kind).
 func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 	var out []connectors.Kind
-	for _, k := range p.Orch.ConnectorKindsFor(p.Org(c)) {
+	for _, k := range p.Orch.ConnectorKindsFor(c.Request().Context(), p.Org(c), cp) {
 		if cp == "" || slices.Contains(k.Caps, cp) {
 			out = append(out, connectors.Kind{Name: k.Label, Hint: k.Hint, Installed: k.Installed(), URL: p.Base(c) + "/new/" + k.Name})
 		}
@@ -99,14 +101,14 @@ func (p Panel) Kinds(c *echo.Context, cp string) []connectors.Kind {
 // KindsWith is the kinds with capability cp as the server level sees them:
 // the git screens and the setup wizards count on it. An org's screen asks
 // KindsFor, which holds that org's installed kinds too.
-func (p Panel) KindsWith(cp string) []service.ConnectorKind {
-	return p.kindsWith(p.Orch.ConnectorKindsFor(nil), cp)
+func (p Panel) KindsWith(ctx context.Context, cp string) []service.ConnectorKind {
+	return p.kindsWith(p.Orch.ConnectorKindsFor(ctx, nil, cp), cp)
 }
 
 // KindsFor is the kinds with capability cp that this request's level may
 // add.
 func (p Panel) KindsFor(c *echo.Context, cp string) []service.ConnectorKind {
-	return p.kindsWith(p.Orch.ConnectorKindsFor(p.Org(c)), cp)
+	return p.kindsWith(p.Orch.ConnectorKindsFor(c.Request().Context(), p.Org(c), cp), cp)
 }
 
 func (p Panel) kindsWith(ks []service.ConnectorKind, cp string) []service.ConnectorKind {
@@ -161,6 +163,19 @@ func (p Panel) ret(c *echo.Context) string {
 		return p.Return(c)
 	}
 	return p.Refresh(c)
+}
+
+// formValue is a field's posted value. A switch posts a hidden "false" and
+// then its checkbox's "true", so the last one wins; the rest take the first.
+func formValue(form url.Values, f service.ConnectorField) string {
+	v := form[f.Name]
+	switch {
+	case len(v) == 0:
+		return ""
+	case f.Type == service.FieldSwitch:
+		return v[len(v)-1]
+	}
+	return v[0]
 }
 
 // fieldsOf is a step's fields as inputs, vals in them (nil = each one's
@@ -310,7 +325,7 @@ func (p Panel) add(c *echo.Context) error {
 	vals := map[string]string{}
 	for _, s := range formSteps(k, alt) {
 		for _, f := range s.Fields {
-			vals[f.Name] = form.Get(f.Name)
+			vals[f.Name] = formValue(form, f)
 		}
 	}
 	ctx := c.Request().Context()

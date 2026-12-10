@@ -42,8 +42,9 @@ type (
 
 // Capabilities, as a connection lists them.
 const (
-	CapDNS = connectors.CapDNS
-	CapGit = connectors.CapGit
+	CapDNS      = connectors.CapDNS
+	CapGit      = connectors.CapGit
+	CapSendMail = connectors.CapSendMail
 )
 
 // Field types of a typed setup field.
@@ -105,7 +106,7 @@ func (o *Orchestrator) ConnectorKinds() []ConnectorKind {
 
 // seen says an entry is offered at a level: a built in kind everywhere, an
 // org's installed kind to that org only, a server level one at the server
-// level only (org nil).
+// level only (org nil). A built in kind that sends mail is server only too.
 func seen(e connectors.Entry, org *string) bool {
 	switch e.Owner.Scope {
 	case connectors.OrgScope:
@@ -113,14 +114,28 @@ func seen(e connectors.Entry, org *string) bool {
 	case connectors.ServerScope:
 		return org == nil
 	}
+	// a mail server is the panel's, never an org's
+	if slices.Contains(connectors.Caps(e.Kind), CapSendMail) {
+		return org == nil
+	}
 	return true
 }
 
 // ConnectorKindsFor is the kinds the add dialog offers at a level: org is
-// the org's id, nil for the server level.
-func (o *Orchestrator) ConnectorKindsFor(org *string) []ConnectorKind {
+// the org's id, nil for the server level. A mail kind is not offered once
+// the server has its one. cp is the capability the caller wants ("" = all);
+// the lookup of the existing mail server runs only when mail kinds count.
+func (o *Orchestrator) ConnectorKindsFor(ctx context.Context, org *string, cp string) []ConnectorKind {
 	var out []ConnectorKind
+	mailHas := false
+	if org == nil && (cp == "" || cp == CapSendMail) {
+		cs, err := o.conns.ListOf(ctx, nil, CapSendMail, true)
+		mailHas = err == nil && len(cs) > 0
+	}
 	for _, e := range o.kinds.Entries() {
+		if mailHas && slices.Contains(connectors.Caps(e.Kind), CapSendMail) {
+			continue
+		}
 		if seen(e, org) {
 			out = append(out, kindOf(e.Kind))
 		}
@@ -245,6 +260,11 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	conn := k.New()
 	if err := conn.Setup(vals); err != nil {
 		return ConnectorAdded{}, err
+	}
+	if _, ok := connectors.MailerOf(conn); ok {
+		if err := o.checkMailer(ctx, in.OrgID, conn); err != nil {
+			return ConnectorAdded{}, err
+		}
 	}
 	if s, ok := connectors.SettledOf(conn); connectors.Redirects(k) && (!ok || !s.Settled()) {
 		c, out, err := o.beginSetup(ctx, in, k, conn)

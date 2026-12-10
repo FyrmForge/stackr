@@ -198,7 +198,7 @@ func (h *handler) newConnector(c *echo.Context) error {
 	p := h.panel()
 	p.Back = nil
 	p.Return = orgSlug
-	ks := p.KindsWith(service.CapGit)
+	ks := p.KindsWith(c.Request().Context(), service.CapGit)
 	if len(ks) == 1 {
 		return respond.HTML(c, http.StatusOK, p.Open(c, ks[0]))
 	}

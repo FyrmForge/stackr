@@ -99,6 +99,10 @@ type ConnectionView struct {
 	Pending         string // "" = connected; else what it waits for
 	Check, Rename   string // POST URLs; "" = none
 	Update          string
+	TestMail        string // POST URL of Send test email; "" = none
+	TestTo          string // the address it starts with
+	TestOpen        bool   // the test form starts open (a refused send)
+	AccountMail     string // "On" or "Off" for a mail connection; "" = not one
 	Fields          []Field
 	Error, Note     string
 }
@@ -127,6 +131,20 @@ templ Connection(v ConnectionView) {
 				</p>
 			}
 		</div>
+		if v.AccountMail != "" {
+			<p class="text-sm text-rw-muted">Account mail: { v.AccountMail }</p>
+		}
+		if v.TestMail != "" {
+			<details open?={ v.TestOpen } class="border-t border-rw-border pt-3">
+				<summary class="cursor-pointer text-xs text-rw-muted">Send test email</summary>
+				<form hx-post={ v.TestMail } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML" class="mt-3 flex items-end gap-2" novalidate>
+					<div class="flex-1">
+						@c.Field(c.FieldView{Name: "to", Label: "Send to", Value: v.TestTo, Required: true})
+					</div>
+					<button type="submit" class="btn btn-ghost btn-sm mb-0.5">Send</button>
+				</form>
+			</details>
+		}
 		if v.Rename != "" {
 			<form hx-post={ v.Rename } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML" class="flex items-end gap-2" novalidate>
 				<div class="flex-1">

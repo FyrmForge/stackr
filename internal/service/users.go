@@ -182,7 +182,7 @@ func (o *Orchestrator) Login(ctx context.Context, email, password string, meta R
 	u, err := o.users.Authenticate(ctx, email, password)
 	if err != nil {
 		if _, bad := errs.IsInvalid(err); bad {
-			if aerr := o.auditLogin(ctx, securitylog.LoginBad, email, meta); aerr != nil {
+			if aerr := o.auditLogin(ctx, securitylog.LoginBad, email, "", meta); aerr != nil {
 				return nil, aerr
 			}
 		}
@@ -190,6 +190,9 @@ func (o *Orchestrator) Login(ctx context.Context, email, password string, meta R
 	}
 	var s *auth.Session
 	err = o.store.Tx(ctx, func(tx store.Tx) (err error) {
+		if err = user.New(tx.Users, tx.Sessions, tx.APIKeys).StillCurrent(ctx, u); err != nil {
+			return err
+		}
 		if s, err = o.openSession(ctx, tx, u.ID); err != nil {
 			return err
 		}

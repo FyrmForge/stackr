@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/FyrmForge/hamr/pkg/auth"
 	"github.com/FyrmForge/hamr/pkg/db/sqlite"
+	"github.com/FyrmForge/hamr/pkg/email"
 	"github.com/jmoiron/sqlx"
 
 	appdb "github.com/FyrmForge/stackr/internal/db"
@@ -125,6 +127,9 @@ type Config struct {
 	DevConnector DevConnector
 	// GitHubAvatars is the fake GitHub's avatar host (img-src).
 	GitHubAvatars string
+	// MailTransport, when set (EMAIL_MOCK), sends the panel's mail instead of
+	// the SMTP connector's server; the connector still gates it.
+	MailTransport email.Sender
 
 	CookieSecure bool
 	CookieDomain string
@@ -285,6 +290,9 @@ type Orchestrator struct {
 	recMu  sync.Mutex
 	recPub string
 	recGen int
+	// inviteMails are the times of each org's recent invite mails (inviteMailOK).
+	inviteMu    sync.Mutex
+	inviteMails map[string][]time.Time
 	// recoverSeen are the nonces of recent recovery calls (RecoverNode).
 	recoverSeen recoverNonces
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).
@@ -468,7 +476,15 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	// Before the data dir, the DB and any goroutine: a bad GitHub URL or CA
 	// then leaves nothing to close.
-	builtin, err := all.Kinds(cfg.KindOptions)
+	kopts := cfg.KindOptions
+	if cfg.MailTransport != nil {
+		kopts = maps.Clone(kopts)
+		if kopts == nil {
+			kopts = map[string]map[string]string{}
+		}
+		kopts["smtp"] = map[string]string{"offline": "true"}
+	}
+	builtin, err := all.Kinds(kopts)
 	if err != nil {
 		return nil, err
 	}
