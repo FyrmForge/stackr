@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -112,8 +113,12 @@ const mailAlertKey = "alert.mail.failed"
 // of mail and the server's one-line error, never the address.
 func (o *Orchestrator) mailFailed(ctx context.Context, kind string, err error) {
 	slog.Warn("mail: not sent", "kind", kind, "err", err)
-	o.openProblem(ctx, mailAlertKey, SevWarning, "Could not send the "+kind+" email: "+oneLine(err.Error())+".")
+	msg := addrLike.ReplaceAllString(oneLine(err.Error()), "the recipient")
+	o.openProblem(ctx, mailAlertKey, SevWarning, "Could not send the "+kind+" email: "+msg+".")
 }
+
+// addrLike matches an address a server reply may echo back.
+var addrLike = regexp.MustCompile(`<?[^\s<>@]+@[^\s<>@]+>?`)
 
 // deliverLogged is deliver for a send nobody waits on: a failure is logged
 // and opens the mail problem. kind names the mail in its text.

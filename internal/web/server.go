@@ -34,12 +34,12 @@ import (
 	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
-// Deps holds the dependencies for route registration.
 // UpgradeHoldExempt are the paths a change may use during an upgrade's
 // trial: signing in (the form and its field checks) and out, and the CLI
 // login. Not /login/forgot or /login/reset, which change a password.
 var UpgradeHoldExempt = []string{"=/login", "/login/validate", "/logout", "/cli/authorize"}
 
+// Deps holds the dependencies for route registration.
 type Deps struct {
 	Orch          *service.Orchestrator
 	Access        *middleware.Access // shared with the API router

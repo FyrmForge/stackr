@@ -329,8 +329,10 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if err := next.Setup(vals); err != nil {
 		return Connector{}, err
 	}
-	if err := o.ask(ctx, id, k, next); err != nil {
-		return Connector{}, err
+	if !switchedOff(fs, cur, vals) {
+		if err := o.ask(ctx, id, k, next); err != nil {
+			return Connector{}, err
+		}
 	}
 	b, err := json.Marshal(next)
 	if err != nil {
@@ -350,6 +352,21 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	o.noteCheck(ctx, &c, nil)
 	c.Settings = ""
 	return c, nil
+}
+
+// switchedOff is an edit that turns account mail off and changes nothing
+// else: it needs no live check, so mail can be stopped while the provider
+// is down.
+func switchedOff(fs []connectors.Field, cur, vals map[string]string) bool {
+	if cur["account_mail"] != "true" || vals["account_mail"] == "true" {
+		return false
+	}
+	for _, f := range fs {
+		if f.Name != "account_mail" && vals[f.Name] != cur[f.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // RenameConnectorAt renames connection id of orgID (nil = a server one).

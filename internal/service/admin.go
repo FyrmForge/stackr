@@ -44,12 +44,12 @@ type (
 func (o *Orchestrator) Users(ctx context.Context) ([]User, error) { return o.users.List(ctx) }
 
 func (o *Orchestrator) ChangePassword(ctx context.Context, userID, current, next string) error {
-	hash, err := o.users.HashChange(ctx, userID, current, next)
+	old, hash, err := o.users.HashChange(ctx, userID, current, next)
 	if err != nil {
 		return err
 	}
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
-		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, userID, hash); err != nil {
+		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).ReplaceHash(ctx, userID, old, hash); err != nil {
 			return err
 		}
 		return o.resets(tx).EndAllFor(ctx, userID)

@@ -151,7 +151,7 @@ const failedKey = "login.failed"
 // front, so a burst of parallel guesses cannot all pass the check, and a
 // right password gives its slot back.
 // ponytail: in memory, one global lock; pruned only when full, and a full
-// map refuses new keys until windows end. A shared store if logins scale.
+// map evicts by a linear scan. A shared store if logins scale.
 type tries struct {
 	mu  sync.Mutex
 	m   map[string]window
@@ -168,8 +168,8 @@ type window struct {
 const maxKeys = 20000
 
 // take counts a try on key unless it has reached limit; it says whether
-// the try may go on and when the window ends. A full map past pruning
-// refuses new keys, so a flood cannot grow it; keys it holds still count.
+// the try may go on and when the window ends. A full map drops ended windows,
+// then the one ending soonest, so a flood cannot grow it or lock others out.
 func (t *tries) take(key string, limit int) (bool, time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -183,7 +183,14 @@ func (t *tries) take(key string, limit int) (bool, time.Time) {
 			}
 		}
 		if len(t.m) >= maxKeys {
-			return false, now.Add(win)
+			var oldest string
+			var at time.Time
+			for k, x := range t.m {
+				if oldest == "" || x.reset.Before(at) {
+					oldest, at = k, x.reset
+				}
+			}
+			delete(t.m, oldest)
 		}
 	}
 	if !now.Before(w.reset) {

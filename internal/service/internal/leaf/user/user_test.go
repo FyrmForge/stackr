@@ -272,6 +272,31 @@ func TestSetPasswordClosesAccess(t *testing.T) {
 	}
 }
 
+// A change or login checked against the old password loses to a reset that
+// landed in between.
+func TestStaleHashRefused(t *testing.T) {
+	st := servicetest.Store(t)
+	l := user.New(st.Users, st.Sessions, st.APIKeys)
+	u := seed(t, st, "a@x.io", false)
+	if err := l.SetPassword(ctx, u.ID, "password123"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = l.Get(ctx, u.ID)
+	old, hash, err := l.HashChange(ctx, u.ID, "password123", "another-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPassword(ctx, u.ID, "reset-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReplaceHash(ctx, u.ID, old, hash); err == nil {
+		t.Error("a change overwrote a reset")
+	}
+	if err := l.StillCurrent(ctx, u); !errors.Is(err, user.ErrBadLogin) {
+		t.Errorf("StillCurrent after a reset = %v, want ErrBadLogin", err)
+	}
+}
+
 // An unknown email gets the same refusal as a wrong password.
 func TestAuthenticateUnknownEmail(t *testing.T) {
 	st := servicetest.Store(t)

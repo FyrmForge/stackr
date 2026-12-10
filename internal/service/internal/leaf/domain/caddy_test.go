@@ -409,6 +409,8 @@ func TestAccessLogFilters(t *testing.T) {
 		cfg := build(func(in *domain.Install) { in.AccessHeaders = true })
 		has(t, cfg, headers, false)
 		has(t, cfg, ua, false)
+		has(t, cfg, `"request>headers>Hx-Current-Url":{"filter":"multi_regexp"`, true)
+		has(t, build(func(*domain.Install) {}), `Hx-Current-Url`, false)
 	})
 	t.Run("no ip", func(t *testing.T) {
 		has(t, build(func(in *domain.Install) { in.AccessIP = false }), ip, true)

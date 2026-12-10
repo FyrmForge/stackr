@@ -109,6 +109,24 @@
       "access": {
         "encoder": {
           "fields": {
+            "request\u003eheaders\u003eHx-Current-Url": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            },
+            "request\u003eheaders\u003eReferer": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            },
             "request\u003euri": {
               "filter": "multi_regexp",
               "operations": [
@@ -134,6 +152,24 @@
       "default": {
         "encoder": {
           "fields": {
+            "request\u003eheaders\u003eHx-Current-Url": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            },
+            "request\u003eheaders\u003eReferer": {
+              "filter": "multi_regexp",
+              "operations": [
+                {
+                  "regexp": "(/(?:login/reset|invites?)/)[^/?#\u0026]+",
+                  "value": "${1}REDACTED"
+                }
+              ]
+            },
             "request\u003euri": {
               "filter": "multi_regexp",
               "operations": [

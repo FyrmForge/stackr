@@ -136,7 +136,7 @@ func (c *Conn) Send(ctx context.Context, msg email.Message) (*email.Result, erro
 	}
 	for _, r := range rcpts {
 		if err := cl.Rcpt(r); err != nil {
-			return nil, errs.Refusedf("The server refused %s: %v", r, err)
+			return nil, errs.Refusedf("The server refused a recipient: %v", err)
 		}
 	}
 	w, err := cl.Data()

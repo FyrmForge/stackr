@@ -267,7 +267,7 @@ func run(log *slog.Logger, generate bool) error {
 		// is never sent to the tiles under the panel's domain.
 		CookieDomain:    "",
 		Version:         version,
-		BaseURL:         envBaseURL,
+		BaseURL:         baseOrigin,
 		InstallID:       config.GetEnvOrDefault("STACKR_INSTALL_ID", "default"),
 		TLSOff:          tlsOff,
 		ProxyAdmin:      config.GetEnvOrDefault("STACKR_PROXY_ADMIN", ""),

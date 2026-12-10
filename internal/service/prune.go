@@ -13,6 +13,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/passwordreset"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -62,7 +63,7 @@ func (o *Orchestrator) pruneOld(ctx context.Context) {
 	if err := o.store.JoinTokens.DeleteDeadBefore(ctx, cut); err != nil {
 		slog.Warn("prune: join tokens not pruned", "err", err)
 	}
-	if err := o.store.PasswordResets.DeleteDeadBefore(ctx, now.Add(-24*time.Hour)); err != nil {
+	if err := passwordreset.New(o.store.PasswordResets).PruneBefore(ctx, now.Add(-24*time.Hour)); err != nil {
 		slog.Warn("prune: password resets not pruned", "err", err)
 	}
 }

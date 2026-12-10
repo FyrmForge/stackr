@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/email"
@@ -49,8 +48,8 @@ func (o *Orchestrator) RequestPasswordReset(ctx context.Context, addr string, me
 }
 
 func (o *Orchestrator) mintAndMailReset(ctx context.Context, addr string) error {
-	u, err := o.store.Users.GetByEmail(ctx, strings.ToLower(strings.TrimSpace(addr)))
-	if err != nil || !u.Active {
+	u, err := o.users.ActiveByEmail(ctx, addr)
+	if err != nil {
 		return nil
 	}
 	token, err := passwordreset.New(o.store.PasswordResets).Mint(ctx, u.ID, resetTTL)
@@ -91,7 +90,7 @@ func (o *Orchestrator) ResetPassword(ctx context.Context, token, next string, me
 	if err != nil {
 		return err
 	}
-	if cu, err := o.store.Users.Get(ctx, r.UserID); err != nil || !cu.Active {
+	if _, err := o.users.Active(ctx, r.UserID); err != nil {
 		return errs.ErrNotFound
 	}
 	hash, err := user.HashPassword(next)
@@ -107,7 +106,8 @@ func (o *Orchestrator) ResetPassword(ctx context.Context, token, next string, me
 		if err != nil {
 			return err
 		}
-		if cu, err := tx.Users.Get(ctx, r.UserID); err != nil || !cu.Active {
+		users := user.New(tx.Users, tx.Sessions, tx.APIKeys)
+		if _, err := users.Active(ctx, r.UserID); err != nil {
 			return errs.ErrNotFound
 		}
 		if err := resets.Spend(ctx, token); err != nil {
@@ -116,10 +116,10 @@ func (o *Orchestrator) ResetPassword(ctx context.Context, token, next string, me
 		if err := resets.EndAllFor(ctx, r.UserID); err != nil {
 			return err
 		}
-		if err := user.New(tx.Users, tx.Sessions, tx.APIKeys).SetHash(ctx, r.UserID, hash); err != nil {
+		if err := users.SetHash(ctx, r.UserID, hash); err != nil {
 			return err
 		}
-		if u, err = tx.Users.Get(ctx, r.UserID); err != nil {
+		if u, err = users.Get(ctx, r.UserID); err != nil {
 			return err
 		}
 		return audit(tx).Append(ctx, securitylog.Event{

@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -315,5 +316,29 @@ func TestTestMailNamesAdmin(t *testing.T) {
 	m := box.sent[0]
 	if m.Subject != "Test email from panel.example.com" || !strings.Contains(m.Text, "sam@example.com sent it from the connector settings.") {
 		t.Errorf("test mail = %q %q", m.Subject, m.Text)
+	}
+}
+
+func TestInviteMailCapPerOrg(t *testing.T) {
+	t.Parallel()
+	env, box := mailRig(t)
+	ctx := context.Background()
+	mailOn(t, env)
+	org := env.Org(t, "acme")
+	by := env.User(t, "sam@example.com", false)
+	env.Member(t, org, by, "owner")
+	mailed := 0
+	for i := 0; i < 25; i++ {
+		inv, err := env.Orch.Invite(ctx, org, fmt.Sprintf("u%d@example.com", i), "viewer", by)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inv.Mailed {
+			mailed++
+		}
+	}
+	env.Orch.WaitMail()
+	if mailed != 20 || box.count() != 20 {
+		t.Errorf("mailed %d, sent %d, want 20", mailed, box.count())
 	}
 }

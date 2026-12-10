@@ -391,7 +391,13 @@ func accessLogging(in Install) route {
 		ops = append(ops, route{"regexp": `\?.*$`, "value": ""})
 	}
 	fields := route{"request>uri": route{"filter": "multi_regexp", "operations": ops}}
-	if !in.AccessHeaders {
+	if in.AccessHeaders {
+		// htmx sends the page it was on, and Referer the page before; on the
+		// reset and invite pages that is the token.
+		for _, h := range []string{"Hx-Current-Url", "Referer"} {
+			fields["request>headers>"+h] = route{"filter": "multi_regexp", "operations": ops}
+		}
+	} else {
 		fields["request>headers"] = route{"filter": "delete"}
 		fields["resp_headers"] = route{"filter": "delete"}
 	}

@@ -44,7 +44,7 @@ func newForgotRules() validate.Form {
 	)
 }
 
-// mailOff is the 404 of both pages while the panel cannot send mail.
+// mailOff is the 404 of the forgot page while the panel cannot send mail.
 func (h *handler) mailOff(c *echo.Context) error {
 	if h.orch.MailOn(c.Request().Context()) {
 		return nil
@@ -54,14 +54,17 @@ func (h *handler) mailOff(c *echo.Context) error {
 
 // ForgotLimit guards POST /login/forgot: past a limit the neutral answer
 // comes back and nothing is sent, so the limit says nothing about which
-// emails have an account. A blank email is the form's to refuse, not the
-// limit's.
+// emails have an account. A form that fails its shape check is the form's
+// to refuse and is not counted.
 func (h *handler) ForgotLimit() echo.MiddlewareFunc {
 	t := &tries{m: map[string]window{}, win: resetWindow}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			if err := h.mailOff(c); err != nil {
 				return err
+			}
+			if h.ForgotRules.Validate(c) != nil {
+				return next(c)
 			}
 			addr := strings.TrimSpace(c.FormValue("email"))
 			keys := []struct {
@@ -117,9 +120,6 @@ func (h *handler) ForgotSubmit(c *echo.Context) error {
 
 // GET /login/reset/:token shows the form and spends nothing.
 func (h *handler) ResetPage(c *echo.Context) error {
-	if err := h.mailOff(c); err != nil {
-		return err
-	}
 	token := c.Param("token")
 	err := h.orch.CheckPasswordReset(c.Request().Context(), token)
 	if errors.Is(err, errs.ErrNotFound) {
@@ -133,9 +133,6 @@ func (h *handler) ResetPage(c *echo.Context) error {
 
 // POST /login/reset/:token (password, confirm_password)
 func (h *handler) ResetSubmit(c *echo.Context) error {
-	if err := h.mailOff(c); err != nil {
-		return err
-	}
 	token := c.Param("token")
 	if c.FormValue("confirm_password") != c.FormValue("password") {
 		return respond.HTML(c, http.StatusUnprocessableEntity, resetForm(token, map[string]string{"confirm_password": "The two passwords do not match."}))

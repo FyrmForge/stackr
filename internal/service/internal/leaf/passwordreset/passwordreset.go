@@ -60,6 +60,11 @@ func (l *Leaf) Spend(ctx context.Context, token string) error {
 	return l.rows.Spend(ctx, Hash(token), time.Now().UTC())
 }
 
+// PruneBefore drops tokens that expired or were spent before t.
+func (l *Leaf) PruneBefore(ctx context.Context, t time.Time) error {
+	return l.rows.DeleteDeadBefore(ctx, t)
+}
+
 // EndAllFor ends every open token of a user.
 func (l *Leaf) EndAllFor(ctx context.Context, userID string) error {
 	return l.rows.SpendAllFor(ctx, userID, time.Now().UTC())

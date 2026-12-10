@@ -290,6 +290,9 @@ type Orchestrator struct {
 	recMu  sync.Mutex
 	recPub string
 	recGen int
+	// inviteMails are the times of each org's recent invite mails (inviteMailOK).
+	inviteMu    sync.Mutex
+	inviteMails map[string][]time.Time
 	// recoverSeen are the nonces of recent recovery calls (RecoverNode).
 	recoverSeen recoverNonces
 	// restartPending are the tiles a redeploy-later param save reaches (paramview.go).

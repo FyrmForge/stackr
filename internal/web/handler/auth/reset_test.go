@@ -64,10 +64,13 @@ func body(t *testing.T, s *webtest.Site, session, method, path string, form url.
 
 func TestForgotPasswordNeedsMail(t *testing.T) {
 	s, _ := mailSite(t, false)
-	for _, r := range [][2]string{{"GET", "/login/forgot"}, {"POST", "/login/forgot"}, {"GET", "/login/reset/abc"}, {"POST", "/login/reset/abc"}} {
+	for _, r := range [][2]string{{"GET", "/login/forgot"}, {"POST", "/login/forgot"}, {"GET", "/login/reset/abc"}} {
 		if code, _, _ := body(t, s, "", r[0], r[1], url.Values{"email": {"a@b.c"}}); code != http.StatusNotFound {
 			t.Errorf("%s %s with mail off = %d, want 404", r[0], r[1], code)
 		}
+	}
+	if code, _, _ := body(t, s, "", "POST", "/login/reset/abc", url.Values{"password": {"long-enough-pw"}, "confirm_password": {"long-enough-pw"}}); code != http.StatusUnprocessableEntity {
+		t.Errorf("POST /login/reset/abc with mail off = %d, want the dead link answer 422", code)
 	}
 	if _, b, _ := body(t, s, "", "GET", "/login", nil); strings.Contains(b, "Forgot password?") {
 		t.Error("login shows Forgot password? with mail off")

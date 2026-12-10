@@ -103,26 +103,28 @@ func (l *Leaf) List(ctx context.Context) ([]store.User, error) { return l.users.
 
 // ChangePassword is the user's own change: it needs the current password.
 func (l *Leaf) ChangePassword(ctx context.Context, id, current, next string) error {
-	hash, err := l.HashChange(ctx, id, current, next)
+	old, hash, err := l.HashChange(ctx, id, current, next)
 	if err != nil {
 		return err
 	}
-	return l.SetHash(ctx, id, hash)
+	return l.ReplaceHash(ctx, id, old, hash)
 }
 
-// HashChange checks current is the user's password and answers next hashed,
-// for a caller that does both before its transaction.
-func (l *Leaf) HashChange(ctx context.Context, id, current, next string) (string, error) {
+// HashChange checks current is the user's password and answers the stored
+// hash it matched and next hashed, for a caller that does both before its
+// transaction and then writes with ReplaceHash.
+func (l *Leaf) HashChange(ctx context.Context, id, current, next string) (old, hash string, err error) {
 	u, err := l.users.Get(ctx, id)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if ok, err := auth.CheckPassword(current, u.PasswordHash); err != nil {
-		return "", fmt.Errorf("check password: %w", err)
+		return "", "", fmt.Errorf("check password: %w", err)
 	} else if !ok {
-		return "", errs.Invalidf("current_password", "the current password is wrong")
+		return "", "", errs.Invalidf("current_password", "the current password is wrong")
 	}
-	return HashPassword(next)
+	hash, err = HashPassword(next)
+	return u.PasswordHash, hash, err
 }
 
 // VerifyPassword re-checks the signed-in user's password before a
@@ -157,6 +159,55 @@ func (l *Leaf) SetHash(ctx context.Context, id, hash string) error {
 		return err
 	}
 	return l.sessions.DeleteBySubjectID(ctx, id)
+}
+
+// ReplaceHash is SetHash only while old is still the stored hash, so a
+// change checked against the old password cannot overwrite a reset that
+// landed since. Call it inside the transaction.
+func (l *Leaf) ReplaceHash(ctx context.Context, id, old, hash string) error {
+	u, err := l.users.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if u.PasswordHash != old {
+		return errs.Invalidf("current_password", "the current password is wrong")
+	}
+	return l.SetHash(ctx, id, hash)
+}
+
+// StillCurrent says u, as read at Authenticate, still has the password and
+// the active flag it was checked with; a reset or a disable in between is
+// a bad login. Call it inside the transaction that opens the session.
+func (l *Leaf) StillCurrent(ctx context.Context, u store.User) error {
+	cur, err := l.users.Get(ctx, u.ID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return ErrBadLogin
+	}
+	if err != nil {
+		return err
+	}
+	if cur.PasswordHash != u.PasswordHash || !cur.Active {
+		return ErrBadLogin
+	}
+	return nil
+}
+
+// ActiveByEmail is the active account behind an address, else ErrNotFound.
+func (l *Leaf) ActiveByEmail(ctx context.Context, addr string) (store.User, error) {
+	u, err := l.users.GetByEmail(ctx, strings.ToLower(strings.TrimSpace(addr)))
+	if err == nil && !u.Active {
+		return store.User{}, errs.ErrNotFound
+	}
+	return u, err
+}
+
+// Active is the user with this id when the account is active, else ErrNotFound.
+func (l *Leaf) Active(ctx context.Context, id string) (store.User, error) {
+	u, err := l.users.Get(ctx, id)
+	if err == nil && !u.Active {
+		return store.User{}, errs.ErrNotFound
+	}
+	return u, err
 }
 
 // Themes are the looks a user may pick: follow the OS, or pin one.
