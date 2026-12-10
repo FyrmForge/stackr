@@ -307,6 +307,10 @@ type caddyNode interface {
 	Caddy(ctx context.Context, method, path string, body []byte) (*http.Response, error)
 }
 
+// workerLoadTimeout caps one POST /load to a worker's Caddy, so a stuck
+// worker frees its lane for the retry.
+const workerLoadTimeout = 20 * time.Second
+
 // proxyPush is the Syncer's PushNode. The controller's config goes to the
 // local admin socket (push); a worker's goes through worker(id), which
 // returns nil for a node with no connection.
@@ -323,7 +327,9 @@ func proxyPush(controller func(context.Context) (string, error), push func(conte
 		if w == nil {
 			return down(ctx, node)
 		}
-		resp, err := w.Caddy(ctx, http.MethodPost, "/load", cfg)
+		lctx, cancel := context.WithTimeout(ctx, workerLoadTimeout)
+		defer cancel()
+		resp, err := w.Caddy(lctx, http.MethodPost, "/load", cfg)
 		if err != nil {
 			return err
 		}

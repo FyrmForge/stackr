@@ -56,14 +56,14 @@ func TestAttachDomainDoesNotWaitOnPush(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the push never started")
 	}
-	if applying, failed := env.Orch.DomainApply(d.ID); !applying || failed != "" {
+	if applying, failed := env.Orch.DomainApply(ctx, d.ID); !applying || failed != "" {
 		t.Fatalf("while pushing: applying=%v failed=%q", applying, failed)
 	}
 	held.Store(false)
 	fail.Store(true)
 	release()
 	env.Orch.WaitDomainApply()
-	if applying, failed := env.Orch.DomainApply(d.ID); applying || !strings.HasPrefix(failed, "Proxy update failed on ") || strings.Contains(failed, "caddy") {
+	if applying, failed := env.Orch.DomainApply(ctx, d.ID); applying || !strings.HasPrefix(failed, "Proxy update failed on ") || strings.Contains(failed, "caddy") {
 		t.Fatalf("after a failed push: applying=%v failed=%q", applying, failed)
 	}
 
@@ -71,7 +71,7 @@ func TestAttachDomainDoesNotWaitOnPush(t *testing.T) {
 	if err := env.Orch.SyncProxy(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if applying, failed := env.Orch.DomainApply(d.ID); applying || failed != "" {
+	if applying, failed := env.Orch.DomainApply(ctx, d.ID); applying || failed != "" {
 		t.Fatalf("after a good push: applying=%v failed=%q", applying, failed)
 	}
 
@@ -81,7 +81,7 @@ func TestAttachDomainDoesNotWaitOnPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Orch.WaitDomainApply()
-	if applying, failed := env.Orch.DomainApply(d2.ID); applying || failed != "" {
+	if applying, failed := env.Orch.DomainApply(ctx, d2.ID); applying || failed != "" {
 		t.Fatalf("after a good add: applying=%v failed=%q", applying, failed)
 	}
 }

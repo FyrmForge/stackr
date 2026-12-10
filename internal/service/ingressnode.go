@@ -70,7 +70,10 @@ func (o *Orchestrator) ensureNodeProxy(ctx context.Context, nodeID string) error
 		}
 		spec = installspec.NodeProxy(ref)
 		// Pull before the old proxy goes: a failed pull keeps ingress up.
-		if _, err := o.docker.LocalDigest(nctx, spec.Image); err != nil {
+		dctx, cancel := context.WithTimeout(nctx, 10*time.Second)
+		_, err = o.docker.LocalDigest(dctx, spec.Image)
+		cancel()
+		if err != nil {
 			if err := o.docker.Pull(nctx, spec.Image, "", io.Discard); err != nil {
 				return fmt.Errorf("proxy image on %s: %w", n.Name, err)
 			}

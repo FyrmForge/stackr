@@ -337,6 +337,9 @@ func mapMap(cm service.ClusterMap) cluster.Map {
 		for _, w := range n.Warnings {
 			u.Warnings = append(u.Warnings, cluster.Warning{Kind: w.Kind, Label: w.Label, Detail: w.Detail, Critical: w.Severity == service.SevCritical})
 		}
+		if label, ok := render.ProxyNote(n.Proxy); ok {
+			u.Warnings = append(u.Warnings, cluster.Warning{Kind: "proxy", Label: label, Detail: n.Proxy.Reason})
+		}
 		for _, e := range n.Envs {
 			u.Envs = append(u.Envs, cluster.Env{Name: e.Path, Href: e.Href, Health: e.Health})
 		}

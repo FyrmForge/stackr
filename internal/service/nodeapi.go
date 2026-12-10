@@ -65,6 +65,9 @@ type NodeOut struct {
 	// DefaultExit is the exit node names of the node's own ladder; empty
 	// for an egress node.
 	DefaultExit []string `json:"default_exit"`
+	// Proxy is where the node's proxy config stands; absent when the node
+	// serves no ingress.
+	Proxy *NodeProxy `json:"proxy,omitempty"`
 }
 
 // NodeVolume is a volume of an env on a node and when it was last backed up.
@@ -299,6 +302,7 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 			}
 		}
 	}
+	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
 	out.Warnings = o.nodeWarnings(ctx, n, f)
 	if f != nil {

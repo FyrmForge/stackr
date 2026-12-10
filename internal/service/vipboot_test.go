@@ -1297,3 +1297,32 @@ func TestRebuildNodeVIPsWithASpentBudgetKeepsTheLastTable(t *testing.T) {
 		t.Errorf("a spent budget still applied a table:\n%v", *r.scripts)
 	}
 }
+
+// A domain add on a controller tile reroutes the controller only: a worker
+// whose Docker hangs must not hold it up (rerouteVIPs waits for every node).
+func TestRerouteControllerVIPsIgnoresAHungWorker(t *testing.T) {
+	t.Parallel()
+	n := newTwoNodes(t)
+	ctlDone := make(chan struct{}, 8)
+	n.orch.vip.(*nodeVIPs).tables[n.ctl.ID].(*vip.Table).Restore = func(context.Context, string) error {
+		ctlDone <- struct{}{}
+		return nil
+	}
+	_, release := holdW1(t, n)
+	done := make(chan struct{})
+	go func() {
+		n.orch.rerouteControllerVIPs(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the controller reroute waited for a worker")
+	}
+	select {
+	case <-ctlDone:
+	default:
+		t.Fatal("the controller was not rebuilt")
+	}
+	release()
+}

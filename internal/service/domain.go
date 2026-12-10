@@ -139,7 +139,7 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 			// The replicas joined the ingress network after they started: a tile
 			// with no internet has that address dropped before the proxy can
 			// route to it, not at the minute tick.
-			o.rerouteVIPs(ctx)
+			o.rerouteControllerVIPs(ctx) // reroute is set only for a controller tile
 		}
 		err := o.syncWithDNS(ctx, zone, d.Host, replace)
 		if err == nil && d.HTTPS {

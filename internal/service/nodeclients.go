@@ -588,6 +588,9 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 			}
 			if status == node.StatusOnline {
 				o.workerBack(ctx, n, &cd.f)
+				if o.sync != nil {
+					o.sync.Wake(n.ID)
+				}
 				o.reconcileShares(ctx) // volumes a delete left while it was away
 			}
 			changed = true
@@ -713,6 +716,8 @@ func (o *Orchestrator) watchNodeClients() {
 			o.dockerAlert(ctx)
 			o.retryDNS()
 			o.recheckPanelName(ctx)
+			o.proxyWatch(ctx, time.Now())
+			o.domApply.pruneDone(ctx, o)
 			o.detach(ctx, o.autoUpgradeCheck)
 			o.detach(ctx, o.reconcileConnectors)
 			// Off this goroutine: a push can run for minutes (domain.Timeout)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
@@ -453,6 +454,9 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	if err := o.sync.Sync(ctx); err != nil {
 		return fmt.Errorf("proxy sync: %w", err)
 	}
+	// The old copy is removed next: an ingress worker must route to the new
+	// one first.
+	o.waitProxyLanded(ctx, 15*time.Second)
 	return o.rebuildVIPs(ctx)
 }
 

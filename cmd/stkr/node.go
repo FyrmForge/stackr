@@ -245,6 +245,20 @@ func warnings(n map[string]any, field string) []string {
 	return out
 }
 
+// proxyLine is a node's proxy state with its time, "" when current or when
+// the node has no proxy.
+func proxyLine(n map[string]any) string {
+	p := asMap(n["proxy"])
+	st := cell(p["state"])
+	if p == nil || st == "ok" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, cell(p["since"])); err == nil && st == "behind" {
+		return st + " since " + t.Format("15:04")
+	}
+	return st
+}
+
 func (a *app) nodeLs() *cobra.Command {
 	var state string
 	var pend bool
@@ -277,7 +291,11 @@ func (a *app) nodeLs() *cobra.Command {
 				m["docker"] = "-"
 			}
 			m["warn"] = "-"
-			if ws := warnings(m, "label"); len(ws) > 0 {
+			ws := warnings(m, "label")
+			if p := proxyLine(m); p != "" {
+				ws = append(ws, "proxy "+p)
+			}
+			if len(ws) > 0 {
 				m["warn"] = strings.Join(ws, ", ")
 			}
 		}
@@ -377,6 +395,15 @@ func (a *app) nodeShow() *cobra.Command {
 			}
 			if ig := strs(n["ingress_for"]); len(ig) > 0 {
 				rows = append(rows, []string{"ingress for", strings.Join(ig, ", ")})
+			}
+			if p := asMap(n["proxy"]); p != nil {
+				line := proxyLine(n)
+				if line == "" {
+					line = "ok"
+				} else if r := cell(p["reason"]); r != "(none)" {
+					line += ": " + r
+				}
+				rows = append(rows, []string{"proxy", line})
 			}
 			if cert := asMap(n["certificate"]); cert != nil {
 				rows = append(rows, []string{"certificate", fmt.Sprintf("valid until %s, renews on %s",

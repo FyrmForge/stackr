@@ -1025,6 +1025,16 @@
             },
             "type": "array"
           },
+          "proxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeProxy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "public": {
             "items": {
               "type": "string"
@@ -5525,6 +5535,16 @@
             },
             "type": "array"
           },
+          "proxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeProxy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "public_ip": {
             "type": "string"
           },
@@ -5631,6 +5651,16 @@
             },
             "type": "array"
           },
+          "proxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeProxy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "public_ip": {
             "type": "string"
           },
@@ -5687,6 +5717,29 @@
           "too_old",
           "warnings",
           "default_exit"
+        ],
+        "type": "object"
+      },
+      "NodeProxy": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "ok",
+              "applying",
+              "behind"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
         ],
         "type": "object"
       },
