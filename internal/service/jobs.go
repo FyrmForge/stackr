@@ -830,15 +830,16 @@ func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts 
 			aw = append(aw, away{t, m})
 		}
 	}
-	if _, err := o.promote.Remove(ctx, e, ts, log); err != nil {
-		return err
-	}
+	removed, err := o.promote.Remove(ctx, e, ts, log)
 	for _, a := range aw {
-		if err := o.dropRelocated(ctx, a.t, a.m); err != nil {
-			return err
+		if !slices.Contains(removed, a.t.ID) {
+			continue
+		}
+		if derr := o.dropRelocated(ctx, a.t, a.m); derr != nil && err == nil {
+			err = derr
 		}
 	}
-	return nil
+	return err
 }
 
 func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) error {

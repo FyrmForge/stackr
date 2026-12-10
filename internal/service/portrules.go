@@ -56,6 +56,12 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docke
 		return nil, fmt.Errorf("port rules: list envs: %w", err)
 	}
 	var out []vip.PortRule
+	type strayRule struct {
+		i    int
+		tile string
+	} // out[i] is a stray port of tile
+	var strays []strayRule
+	owner := map[boundPort]string{} // listed host port -> the tile that lists it
 	for _, e := range envs {
 		ts, err := o.store.Tiles.ListByEnv(ctx, e.ID)
 		if err != nil {
@@ -70,14 +76,19 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docke
 			if err != nil {
 				return nil, fmt.Errorf("port rules: %s: %w", t.Slug, err)
 			}
+			for _, k := range listed {
+				owner[k] = t.ID
+			}
 			if len(listed) == 0 {
 				// every port was removed (and the list with it): what a
 				// container still binds is closed until it is gone
 				for _, k := range stray {
+					strays = append(strays, strayRule{len(out), t.ID})
 					out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Closed: true})
 				}
 				continue
 			}
+			nl := len(listed)
 			listed = append(listed, stray...) // a parked port change still runs the old port: same policy
 			lines := tile.Lines(t.PublishedAllow)
 			if len(lines) == 0 {
@@ -95,10 +106,31 @@ func (o *Orchestrator) portRules(ctx context.Context, n store.Node, rows []docke
 			if err == nil && !closed && sources == nil {
 				continue // anyone
 			}
-			for _, k := range listed {
+			for j, k := range listed {
+				if j >= nl {
+					strays = append(strays, strayRule{len(out), t.ID})
+				}
 				out = append(out, vip.PortRule{Proto: k.proto, Port: k.port, Sources: sources, Closed: closed})
 			}
 		}
+	}
+	// A stopped container's old port may now belong to another tile: that
+	// tile's policy owns it, the stale rule must not drop its traffic.
+	drop := map[int]bool{}
+	for _, sr := range strays {
+		r := out[sr.i]
+		if o, ok := owner[boundPort{r.Proto, r.Port}]; ok && o != sr.tile {
+			drop[sr.i] = true
+		}
+	}
+	if len(drop) > 0 {
+		kept := out[:0:0]
+		for i, r := range out {
+			if !drop[i] {
+				kept = append(kept, r)
+			}
+		}
+		out = kept
 	}
 	return out, nil
 }

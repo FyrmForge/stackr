@@ -1251,6 +1251,32 @@ func TestRemovedPortClosedWhileContainerIsStopped(t *testing.T) {
 	}
 }
 
+// A stopped container's removed port that another tile now lists is not
+// dropped: the new owner's policy is the only one.
+func TestStaleStoppedPortDoesNotBlockNewOwner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := portRig(t, "")
+	a := r.tiles["a"]
+	a.PublishedPorts = ""
+	must(t, r.st.Tiles.Update(ctx, a))
+	b := r.tiles["b"]
+	b.PublishedPorts = "6432:6432"
+	must(t, r.st.Tiles.Update(ctx, b))
+	for i := range r.fake.Containers {
+		if r.fake.Containers[i].ID == "ra" {
+			r.fake.Containers[i].State = "exited"
+		}
+	}
+	d := r.fake.Details["ra"]
+	d.Running, d.Ports, d.Bound = false, nil, []string{"0.0.0.0:6432 -> 6432/tcp"}
+	r.fake.Details["ra"] = d
+	must(t, r.orch.rebuildVIPs(ctx))
+	if s := lastScript(r); strings.Contains(s, "--ctorigdstport 6432 -j DROP") {
+		t.Fatalf("stale rule blocks the new owner:\n%s", s)
+	}
+}
+
 // A budget that ran out while the flows were read leaves the last table in
 // place: the node's Rebuild is not called.
 func TestRebuildNodeVIPsWithASpentBudgetKeepsTheLastTable(t *testing.T) {

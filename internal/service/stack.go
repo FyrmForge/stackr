@@ -165,13 +165,35 @@ func (o *Orchestrator) runStackTeardown(ctx context.Context, r *jobs.Run, p stac
 }
 
 // removeStandbysOf removes every standby of the operated tiles in ts, as a
-// cascade must: a plain delete refuses while one exists.
+// cascade must: a plain delete refuses while one exists. Every instance is
+// checked first, so a database still serving a slice outside ts refuses with
+// its standbys intact.
 func (o *Orchestrator) removeStandbysOf(ctx context.Context, ts []store.Tile) error {
+	inTs := make(map[string]bool, len(ts))
+	for _, t := range ts {
+		inTs[t.ID] = true
+	}
+	var insts []store.OperatedInstance
 	for _, t := range ts {
 		m, err := o.operated.GetByTile(ctx, t.ID)
-		if err != nil {
-			continue // not an operated tile
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
 		}
+		if err != nil {
+			return err
+		}
+		ps, err := o.operated.ByInstance(ctx, m.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range ps {
+			if !inTs[p.TileID] {
+				return errs.Conflictf("A slice still lives on %s. Delete its slice tile first.", t.Slug)
+			}
+		}
+		insts = append(insts, m)
+	}
+	for _, m := range insts {
 		ms, err := o.members.List(ctx, m.ID)
 		if err != nil {
 			return err

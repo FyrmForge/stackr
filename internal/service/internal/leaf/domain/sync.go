@@ -45,6 +45,7 @@ type Syncer struct {
 	hard  bool            // the last run's push failed hard (the controller's own Caddy)
 	runs  uint64          // runs started
 	dirty bool            // this run's build or a push failed, a Soft node's too
+	last  bool            // the last finished run was not clean
 }
 
 // Timeout caps one run; the run never uses the caller's context, so a
@@ -80,6 +81,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	s.mu.Lock()
 	s.done, s.err, s.hard = covers, err, !pushed
 	clean := err == nil && !s.dirty
+	s.last = !clean
 	s.mu.Unlock()
 	if s.Done != nil {
 		s.Done(run, clean)
@@ -140,6 +142,14 @@ func (s *Syncer) Runs() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.runs
+}
+
+// Clean is whether the last finished run built and pushed to every node: a
+// nil error from Sync does not say so when a Soft node's push failed.
+func (s *Syncer) Clean() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.last
 }
 
 // Retry runs a sync when a Soft node's last push failed, or the last run's

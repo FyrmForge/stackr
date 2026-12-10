@@ -39,20 +39,23 @@ type domainApply struct {
 	wg     sync.WaitGroup
 }
 
-// applyState is one domain's: applying while why is "", else the failure and
-// the number of runs started when it was recorded.
+// applyState is one domain's: applying while why is "", else the failure.
+// gen is the number of runs started before its update began. push marks a
+// state a clean run ends: a failed push, or an update whose push left a Soft
+// node unpushed (still applying). A DNS failure is not push.
 type applyState struct {
-	why string
-	gen uint64
+	why  string
+	gen  uint64
+	push bool
 }
 
-func (a *domainApply) set(id, why string, gen uint64) {
+func (a *domainApply) set(id, why string, gen uint64, push bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.state == nil {
 		a.state = map[string]applyState{}
 	}
-	a.state[id] = applyState{why, gen}
+	a.state[id] = applyState{why, gen, push}
 }
 
 func (a *domainApply) clear(id string) {
@@ -61,16 +64,17 @@ func (a *domainApply) clear(id string) {
 	a.mu.Unlock()
 }
 
-// settled is the Syncer's Done: a clean run that started after a failure
-// was recorded carries the row, so it ends the failure. A run already going
-// when the failure was recorded, or one that left a node unpushed, does not.
+// settled is the Syncer's Done: a clean run that started after the update
+// began carries the row, so it ends a push failure or a retry wait. A run
+// already going then, or one that left a node unpushed, does not; a DNS
+// failure only ends with the next add.
 func (a *domainApply) settled(run uint64, clean bool) {
 	if !clean {
 		return
 	}
 	a.mu.Lock()
 	for id, st := range a.state {
-		if st.why != "" && run > st.gen {
+		if st.push && run > st.gen {
 			delete(a.state, id)
 		}
 	}
@@ -148,8 +152,9 @@ func (o *Orchestrator) WaitDomainApply() { o.domApply.wg.Wait() }
 // back). A domain id marks that row applying until f ends; "" is a removal,
 // which has no row to mark.
 func (o *Orchestrator) applyAsync(ctx context.Context, id string, f func(context.Context) error) error {
+	gen := o.sync.Runs() // before the push: a clean run started after this carries the row
 	if id != "" {
-		o.domApply.set(id, "", 0)
+		o.domApply.set(id, "", gen, false)
 	}
 	done, res := make(chan struct{}), error(nil)
 	o.domApply.wg.Add(1)
@@ -161,10 +166,14 @@ func (o *Orchestrator) applyAsync(ctx context.Context, id string, f func(context
 		if err != nil {
 			slog.Warn("domain: update failed", "domain", id, "err", err)
 		}
-		if id != "" && err == nil {
+		switch {
+		case id == "":
+		case err == nil && o.sync.Clean():
 			o.domApply.clear(id)
-		} else if id != "" {
-			o.domApply.set(id, o.shortWhy(ctx, err), o.sync.Runs())
+		case err == nil: // a Soft node's push failed: applying until a clean run
+			o.domApply.set(id, "", gen, true)
+		default:
+			o.domApply.set(id, o.shortWhy(ctx, err), gen, !isDNSErr(err))
 		}
 		o.domApply.prune(func() (map[string]bool, bool) {
 			ds, err := o.domains.List(ctx)
@@ -185,11 +194,15 @@ func (o *Orchestrator) applyAsync(ctx context.Context, id string, f func(context
 	return nil
 }
 
+func isDNSErr(err error) bool {
+	return errors.As(err, new(*RecordTaken)) || errors.As(err, new(*NoPublicIP)) || errors.As(err, new(*dnscap.ZoneError))
+}
+
 // waitErr is what a waiting caller hears: a typed DNS error as it is, any
 // other failure as a conflict carrying the row's short line (the log has the
 // raw error).
 func (o *Orchestrator) waitErr(ctx context.Context, err error) error {
-	if errors.As(err, new(*RecordTaken)) || errors.As(err, new(*NoPublicIP)) || errors.As(err, new(*dnscap.ZoneError)) {
+	if isDNSErr(err) {
 		return err
 	}
 	return errs.Conflictf("%s", o.shortWhy(ctx, err))

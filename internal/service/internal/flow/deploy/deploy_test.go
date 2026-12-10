@@ -717,3 +717,19 @@ func TestStopThenStartWithAPublishedPort(t *testing.T) {
 		t.Errorf("want the old replica stopped before the new one starts: %v", c)
 	}
 }
+
+// A paused or restarting old replica can still hold the port or data, so a
+// stop-first rollout stops it too.
+func TestStopFirstStopsPausedAndRestarting(t *testing.T) {
+	for _, state := range []string{"paused", "restarting"} {
+		w := mountWorld(t)
+		w.fake.Containers[0].State = state
+		if _, err := w.f.Run(ctx, w.tile, "nginx@sha256:aa", io.Discard, nil); err != nil {
+			t.Fatal(err)
+		}
+		c := w.fake.Calls()
+		if at(c, "Stop", "old") < 0 {
+			t.Errorf("%s replica was not stopped before the new one started: %v", state, c)
+		}
+	}
+}

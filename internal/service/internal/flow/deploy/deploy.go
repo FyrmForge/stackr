@@ -621,7 +621,7 @@ func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Conta
 	}
 	open := false
 	for _, c := range old {
-		if c.State != "running" {
+		if !holdsPort(c) {
 			continue
 		}
 		for _, ip := range c.Nets {
@@ -634,6 +634,12 @@ func (f *Flow) opensToNone(ctx context.Context, t store.Tile, old []docker.Conta
 		return false, nil
 	}
 	return f.Closed(ctx, t)
+}
+
+// holdsPort is whether c can still hold its port or data: running, paused,
+// or between restarts.
+func holdsPort(c docker.Container) bool {
+	return c.State == "running" || c.State == "paused" || c.State == "restarting"
 }
 
 func (f *Flow) remove(ctx context.Context, t store.Tile, cs []docker.Container) error {
@@ -673,7 +679,7 @@ func (f *Flow) stopFirst(
 	logf(log, "stopping %d replica(s): this tile holds data or a host port, so it stops before it starts\n", len(old))
 	var stopped []docker.Container
 	for _, c := range old {
-		if c.State != "running" {
+		if !holdsPort(c) {
 			continue
 		}
 		if err := f.Tiles.Stop(ctx, t.ID, c.ID); err != nil && !errors.Is(err, errs.ErrNotFound) {

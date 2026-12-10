@@ -144,7 +144,7 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 		err := o.syncWithDNS(ctx, zone, d.Host, replace)
 		if err == nil && d.HTTPS {
 			// probe now, so the row is not "not checked yet" until the next daily pass
-			_, _ = o.RecheckCert(ctx, tileID, d.Host)
+			o.detach(ctx, func(ctx context.Context) { _, _ = o.RecheckCert(ctx, tileID, d.Host) })
 		}
 		return err
 	})

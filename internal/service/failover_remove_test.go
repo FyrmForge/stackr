@@ -5,11 +5,14 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/google/uuid"
 )
 
 // switchedRig is a rig after a switchover to w1, with a primary pooler running there.
@@ -85,5 +88,24 @@ func TestStackTeardownRemovesStandbys(t *testing.T) {
 		if len(s.cs) != 0 {
 			t.Errorf("containers left on %s: %v", node, s.cs)
 		}
+	}
+}
+
+// A database serving a slice outside the cascade refuses before its
+// standbys are touched.
+func TestCascadeChecksSlicesBeforeRemovingStandbys(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newFailRig(t, false)
+	o := r.n.orch
+	from := "shop:dev:" + r.tile().Slug
+	sl, err := o.tiles.Create(ctx, store.Tile{StackID: r.n.stack, EnvironmentID: r.n.dev.ID, Name: "db", Kind: tile.Slice, ProvisionFrom: &from})
+	must(t, err)
+	must(t, r.n.st.Provisions.Create(ctx, store.Provision{ID: uuid.NewString(), TileID: sl.ID, InstanceID: r.inst.ID, DBName: "a", DBUser: "a", DBPassword: "x", CreatedAt: time.Now()}))
+	if err := o.removeStandbysOf(ctx, []store.Tile{r.tile()}); err == nil {
+		t.Fatal("want the slice refusal")
+	}
+	if _, rep := r.members(); rep.ID == "" {
+		t.Error("the standby was removed before the refusal")
 	}
 }

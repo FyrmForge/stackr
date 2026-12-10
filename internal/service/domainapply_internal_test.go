@@ -13,8 +13,10 @@ import (
 // not one already going, not one that left a node unpushed.
 func TestDomainApplySettled(t *testing.T) {
 	var a domainApply
-	a.set("d", "Proxy update failed on edge.", 5)
-	a.set("p", "", 0) // applying: never ended by a run
+	a.set("d", "Proxy update failed on edge.", 5, true)
+	a.set("p", "", 0, false) // applying: never ended by a run
+	a.set("s", "", 5, true)  // applying, a soft node unpushed: a clean later run ends it
+	a.set("n", "Records are taken.", 0, false)
 	a.settled(5, true)
 	a.settled(6, false)
 	if st := a.state["d"]; st.why == "" {
@@ -24,8 +26,14 @@ func TestDomainApplySettled(t *testing.T) {
 	if _, ok := a.state["d"]; ok {
 		t.Error("a clean later run left the failure")
 	}
+	if _, ok := a.state["s"]; ok {
+		t.Error("a clean later run left the soft retry wait")
+	}
 	if _, ok := a.state["p"]; !ok {
 		t.Error("a run ended an applying row")
+	}
+	if _, ok := a.state["n"]; !ok {
+		t.Error("a clean push ended a DNS failure")
 	}
 	a.prune(func() (map[string]bool, bool) { return map[string]bool{}, true })
 	if len(a.state) != 0 {

@@ -357,7 +357,7 @@ func (d *Client) Connect(ctx context.Context, netName, containerID string, alias
 // Disconnect forces a running container off a network; not being on it is fine.
 func (d *Client) Disconnect(ctx context.Context, netName, containerID string) error {
 	err := d.cli.NetworkDisconnect(ctx, netName, containerID, true)
-	if err != nil && strings.Contains(err.Error(), "is not connected") {
+	if err != nil && (cerrdefs.IsNotFound(err) || strings.Contains(err.Error(), "is not connected")) {
 		return nil
 	}
 	return wrap(err)

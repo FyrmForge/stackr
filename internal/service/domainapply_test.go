@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
@@ -18,14 +20,21 @@ import (
 func TestAttachDomainDoesNotWaitOnPush(t *testing.T) {
 	t.Parallel()
 	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
 	var held, fail atomic.Bool
 	entered := make(chan struct{}, 8)
 	env := servicetest.NewWith(t, []service.Option{
 		service.WithInlineDomainApply(false),
-		service.WithProxy(func(context.Context, json.RawMessage) error {
+		service.WithProxy(func(ctx context.Context, _ json.RawMessage) error {
 			if held.Load() {
 				entered <- struct{}{}
-				<-gate
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 			if fail.Load() {
 				return errors.New("caddy unreachable")
@@ -42,13 +51,17 @@ func TestAttachDomainDoesNotWaitOnPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-entered // the push is in flight and blocked; the add has already returned
+	select { // the push is in flight and blocked; the add has already returned
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the push never started")
+	}
 	if applying, failed := env.Orch.DomainApply(d.ID); !applying || failed != "" {
 		t.Fatalf("while pushing: applying=%v failed=%q", applying, failed)
 	}
 	held.Store(false)
 	fail.Store(true)
-	close(gate)
+	release()
 	env.Orch.WaitDomainApply()
 	if applying, failed := env.Orch.DomainApply(d.ID); applying || !strings.HasPrefix(failed, "Proxy update failed on ") || strings.Contains(failed, "caddy") {
 		t.Fatalf("after a failed push: applying=%v failed=%q", applying, failed)
