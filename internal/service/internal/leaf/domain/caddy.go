@@ -229,7 +229,9 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 	servers := route{"http": server(bind+":80", plain, in.TrustedProxies, httpTail, in)}
 	// per_host: requests, status codes and latency per host on the admin
 	// API's /metrics, which the panel's sampler turns into tile traffic.
-	apps := route{"http": route{"servers": servers, "metrics": route{"per_host": true}}}
+	// grace_period: without it a reload waits forever for open SSE/websocket
+	// connections, stalling every config push.
+	apps := route{"http": route{"servers": servers, "metrics": route{"per_host": true}, "grace_period": "5s"}}
 	if tlsOn {
 		servers["https"] = server(bind+":443", secure, in.TrustedProxies, custom, in)
 		servers["https"].(route)["automatic_https"] = route{"disable_redirects": true}

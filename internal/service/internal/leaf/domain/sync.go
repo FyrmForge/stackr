@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 )
@@ -14,6 +15,10 @@ import (
 // is in flight collapse into exactly one follow-up run, which rebuilds from
 // the database, so a save made mid-run always reaches the proxy. Every caller
 // gets the error of the run that covered it: boot reports it, a handler logs.
+//
+// Soft nodes (ingress workers) are not pushed inside the run: each has a lane
+// that holds the newest config and pushes it on its own, so a slow worker
+// never delays the controller or another worker.
 type Syncer struct {
 	Build func(context.Context) (json.RawMessage, error) // the flow: rows + facts -> Build
 	Push  func(context.Context, json.RawMessage) error   // proxy.Client.Push
@@ -21,32 +26,59 @@ type Syncer struct {
 	// BuildAll and PushNode, when both are set, replace Build and Push: one
 	// config per ingress node, each pushed to that node's Caddy.
 	BuildAll func(context.Context) (map[string]json.RawMessage, error)
+	// PushNode caps its own /load; the Syncer adds no per-push timeout.
 	PushNode func(ctx context.Context, node string, cfg json.RawMessage) error
-	// Soft names nodes whose failed push is logged and retried (Retry)
-	// instead of failing the run: one ingress worker down must not fail a
-	// deploy or rollback it does not serve.
+	// Soft names nodes that get a lane instead of an inline push: one
+	// ingress worker down must not fail or delay a deploy it does not serve.
 	Soft func(node string) bool
-	// After runs at the end of a run whose pushes all landed (a tile left
-	// out of the build does not stop it): the DNS records follow what was
-	// just pushed. It must not block; the run's lock is still held.
+	// After runs when pushes landed (the run's inline ones, or a lane's):
+	// the DNS records follow what was just pushed. It must not block.
 	After func()
-	// Done runs at the end of every run with the run's number (Runs counts
-	// them) and whether it was clean: built and pushed to every node, a Soft
-	// node's failed push included. The run's lock is still held, so it must
-	// not block.
-	Done func(run uint64, clean bool)
+	// Landed: a node applied the config built by run gen. Inline pushes call
+	// it inside the run, lanes when they land. It must not block.
+	Landed func(node string, gen uint64)
+	// Changed: some NodeState changed (offered, landed, failed). It must not
+	// block.
+	Changed func()
 
-	run   sync.Mutex      // held for a whole run
-	mu    sync.Mutex      // guards the counters
-	want  uint64          // requests so far
-	done  uint64          // requests covered by a finished run
-	err   error           // that run's error
-	soft  map[string]bool // Soft nodes whose last push failed
-	hard  bool            // the last run's push failed hard (the controller's own Caddy)
-	runs  uint64          // runs started
-	dirty bool            // this run's build or a push failed, a Soft node's too
-	last  bool            // the last finished run was not clean
+	run  sync.Mutex // held for a whole run
+	mu   sync.Mutex // guards everything below
+	want uint64     // requests so far
+	done uint64     // requests covered by a finished run
+	err  error      // that run's error
+	hard bool       // the last run's inline push failed (the controller's own Caddy)
+	runs uint64     // runs started
+
+	nodes  map[string]*lane // every node of the last run
+	ctx    context.Context  // owns lane pushes; created lazily
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // lane goroutines
 }
+
+// NodeState is what the Syncer knows about one node's config.
+type NodeState struct {
+	Node    string
+	Wanted  uint64    // newest gen handed to the node
+	Applied uint64    // newest gen it applied
+	Since   time.Time // when it fell behind (Wanted > Applied), zero when caught up
+	Err     error     // last push error, nil after a clean push
+}
+
+type lane struct {
+	NodeState
+	cfg     json.RawMessage // pending config, valid when has
+	gen     uint64
+	has     bool
+	running bool // a goroutine owns the lane
+	dropped bool
+	backoff time.Duration
+	wake    chan struct{}
+}
+
+const (
+	backoffMin = 2 * time.Second
+	backoffMax = 60 * time.Second
+)
 
 // Timeout caps one run; the run never uses the caller's context, so a
 // client hanging up cannot cancel a reconfigure half way.
@@ -69,31 +101,25 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	covers := s.want
 	s.runs++
 	run := s.runs
-	s.dirty = false
 	s.mu.Unlock()
 
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), Timeout)
 	defer cancel()
-	pushed, err := s.once(rctx)
+	pushed, err := s.once(rctx, run)
 	if s.After != nil && pushed {
 		s.After()
 	}
 	s.mu.Lock()
 	s.done, s.err, s.hard = covers, err, !pushed
-	clean := err == nil && !s.dirty
-	s.last = !clean
 	s.mu.Unlock()
-	if s.Done != nil {
-		s.Done(run, clean)
-	}
 	return err
 }
 
 // once is one build and push. A partial build (a tile left out, a node
 // whose config failed) still pushes what built; its error still returns.
-// pushed is false when a push failed hard (a Soft node's retried failure
-// does not count: one worker down must not hold every other record).
-func (s *Syncer) once(ctx context.Context) (pushed bool, err error) {
+// pushed is false when an inline push failed (lanes retry themselves and do
+// not count: one worker down must not hold every other record).
+func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) {
 	if s.BuildAll == nil || s.PushNode == nil {
 		cfg, err := s.Build(ctx)
 		if cfg != nil {
@@ -104,28 +130,237 @@ func (s *Syncer) once(ctx context.Context) (pushed bool, err error) {
 		return true, err
 	}
 	cfgs, err := s.BuildAll(ctx)
+	s.keep(cfgs)
 	errs, pushed := []error{err}, true
-	for node, cfg := range cfgs { // one node down must not hold back the others
-		perr := s.PushNode(ctx, node, cfg)
-		soft := s.Soft != nil && s.Soft(node)
-		s.mu.Lock()
-		if s.soft == nil {
-			s.soft = map[string]bool{}
+	for node, cfg := range cfgs {
+		if s.Soft != nil && s.Soft(node) {
+			s.offer(node, run, cfg)
+			continue
 		}
-		s.soft[node] = perr != nil && soft
-		s.dirty = s.dirty || perr != nil
-		s.mu.Unlock()
-		pushed = pushed && (perr == nil || soft)
-		switch {
-		case perr != nil && soft:
-			// ponytail: a deploy served by this node still succeeds; Retry
-			// repairs it within a tick. Per-tile strictness if that matters.
-			slog.Warn("proxy: push failed, will retry", "node", node, "err", perr)
-		case perr != nil:
+		s.offerInline(node, run)
+		perr := s.PushNode(ctx, node, cfg) // one node down must not hold back the others
+		s.settle(node, run, perr)
+		if perr != nil {
+			pushed = false
 			errs = append(errs, &NodePushError{Node: node, Err: perr})
 		}
 	}
 	return pushed, errors.Join(errs...)
+}
+
+// keep drops the lanes of nodes the build no longer returns.
+func (s *Syncer) keep(cfgs map[string]json.RawMessage) {
+	s.mu.Lock()
+	changed := false
+	for n, l := range s.nodes {
+		if _, ok := cfgs[n]; !ok {
+			l.dropped, l.has = true, false
+			l.signal()
+			delete(s.nodes, n)
+			changed = true
+		}
+	}
+	s.mu.Unlock()
+	if changed {
+		s.changed()
+	}
+}
+
+// laneFor returns the node's state, adding it. Caller holds mu.
+func (s *Syncer) laneFor(node string) *lane {
+	if s.nodes == nil {
+		s.nodes = map[string]*lane{}
+	}
+	l := s.nodes[node]
+	if l == nil {
+		l = &lane{wake: make(chan struct{}, 1)}
+		l.Node = node
+		s.nodes[node] = l
+	}
+	return l
+}
+
+// want marks gen as wanted by the node. Caller holds mu.
+func (l *lane) want(gen uint64) {
+	if l.Applied < gen && l.Since.IsZero() {
+		l.Since = time.Now()
+	}
+	l.Wanted = gen
+}
+
+func (l *lane) signal() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Syncer) changed() {
+	if s.Changed != nil {
+		s.Changed()
+	}
+}
+
+func (s *Syncer) offerInline(node string, gen uint64) {
+	s.mu.Lock()
+	s.laneFor(node).want(gen)
+	s.mu.Unlock()
+	s.changed()
+}
+
+// settle records an inline push's result.
+func (s *Syncer) settle(node string, gen uint64, err error) {
+	s.mu.Lock()
+	l := s.laneFor(node)
+	l.Err = err
+	if err == nil {
+		l.Applied = gen
+		if l.Applied >= l.Wanted {
+			l.Since = time.Time{}
+		}
+	}
+	s.mu.Unlock()
+	if err == nil && s.Landed != nil {
+		s.Landed(node, gen)
+	}
+	s.changed()
+}
+
+// offer hands a lane its newest config; a pending older one is replaced.
+func (s *Syncer) offer(node string, gen uint64, cfg json.RawMessage) {
+	s.mu.Lock()
+	l := s.laneFor(node)
+	l.cfg, l.gen, l.has = cfg, gen, true
+	l.want(gen)
+	l.backoff = 0
+	l.signal()
+	if !l.running {
+		// ponytail: a node dropped and re-added while its old push is in
+		// flight can briefly push twice at once; a per-node mutex if it matters.
+		l.running = true
+		if s.ctx == nil {
+			s.ctx, s.cancel = context.WithCancel(context.Background())
+		}
+		s.wg.Add(1)
+		go s.runLane(s.ctx, l)
+	}
+	s.mu.Unlock()
+	s.changed()
+}
+
+// Wake resets a node's backoff and has its lane push now, for a node that
+// just came back. No lane, no effect.
+func (s *Syncer) Wake(node string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.nodes[node]; l != nil && l.running {
+		l.backoff = 0
+		l.signal()
+	}
+}
+
+func (s *Syncer) runLane(ctx context.Context, l *lane) {
+	defer s.wg.Done()
+	var (
+		cfg   json.RawMessage
+		gen   uint64
+		retry bool // the last push failed and nothing newer arrived
+	)
+	for {
+		s.mu.Lock()
+		switch {
+		case l.dropped:
+			l.running = false
+			s.mu.Unlock()
+			return
+		case l.has:
+			cfg, gen, l.has = l.cfg, l.gen, false
+		case !retry:
+			l.running = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+
+		err := s.PushNode(ctx, l.Node, cfg)
+
+		s.mu.Lock()
+		if l.dropped || ctx.Err() != nil {
+			l.running = false
+			s.mu.Unlock()
+			return
+		}
+		l.Err = err
+		if err == nil {
+			if gen > l.Applied {
+				l.Applied = gen
+			}
+			if l.Applied >= l.Wanted {
+				l.Since = time.Time{}
+			}
+			l.backoff, retry = 0, false
+			s.mu.Unlock()
+			if s.Landed != nil {
+				s.Landed(l.Node, gen)
+			}
+			if s.After != nil {
+				s.After()
+			}
+			s.changed()
+			continue
+		}
+		retry = true
+		if l.has { // newer config arrived mid-push: no wait
+			s.mu.Unlock()
+			s.changed()
+			continue
+		}
+		l.backoff = min(max(l.backoff*2, backoffMin), backoffMax)
+		wait := l.backoff
+		select { // a stale wake would cut the backoff short
+		case <-l.wake:
+		default:
+		}
+		s.mu.Unlock()
+		s.changed()
+		slog.Warn("proxy: push failed, will retry", "node", l.Node, "err", err, "in", wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-l.wake:
+			t.Stop()
+		case <-ctx.Done():
+			t.Stop()
+			s.mu.Lock()
+			l.running = false
+			s.mu.Unlock()
+			return
+		}
+	}
+}
+
+// Nodes is every node of the last run, inline ones too, sorted by name.
+func (s *Syncer) Nodes() []NodeState {
+	s.mu.Lock()
+	out := make([]NodeState, 0, len(s.nodes))
+	for _, l := range s.nodes {
+		out = append(out, l.NodeState)
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Node < out[j].Node })
+	return out
+}
+
+// Close stops the lanes and waits for their goroutines.
+func (s *Syncer) Close() {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.ctx, s.cancel = nil, nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.wg.Wait()
 }
 
 // NodePushError is a hard push failure to one node.
@@ -144,22 +379,11 @@ func (s *Syncer) Runs() uint64 {
 	return s.runs
 }
 
-// Clean is whether the last finished run built and pushed to every node: a
-// nil error from Sync does not say so when a Soft node's push failed.
-func (s *Syncer) Clean() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.last
-}
-
-// Retry runs a sync when a Soft node's last push failed, or the last run's
-// push failed hard (a boot push to a Caddy not up yet, a deploy's lost push).
+// Retry runs a sync when the last run's inline push failed (a boot push to a
+// Caddy not up yet, a deploy's lost push). Lanes retry themselves.
 func (s *Syncer) Retry(ctx context.Context) error {
 	s.mu.Lock()
 	failed := s.hard
-	for _, f := range s.soft {
-		failed = failed || f
-	}
 	s.mu.Unlock()
 	if !failed {
 		return nil

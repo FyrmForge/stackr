@@ -172,6 +172,25 @@ func TestNodeWarnings(t *testing.T) {
 	}
 }
 
+func TestNodeProxy(t *testing.T) {
+	behind := strings.Replace(nodeJSON, `"behind":true,`, `"behind":true,"proxy":{"state":"behind","since":"2026-12-10T14:05:00Z","reason":"The node has not taken the new proxy config yet."},`, 1)
+	ok := strings.Replace(nodeJSON, `"behind":true,`, `"behind":true,"proxy":{"state":"ok"},`, 1)
+	fake(t, map[string]string{"/nodes": `[` + behind + `]`, "/nodes/vps-fsn1": behind})
+	if _, out, _ := cli(t, "node", "ls"); !strings.Contains(out, "proxy behind since ") {
+		t.Errorf("behind ls = %q", out)
+	}
+	if _, out, _ := cli(t, "node", "show", "vps-fsn1"); !strings.Contains(out, "proxy\tbehind since ") || !strings.Contains(out, ": The node has not taken") {
+		t.Errorf("behind show = %q", out)
+	}
+	fake(t, map[string]string{"/nodes": `[` + ok + `]`, "/nodes/vps-fsn1": ok})
+	if _, out, _ := cli(t, "node", "ls"); strings.Contains(out, "proxy") {
+		t.Errorf("ok ls = %q", out)
+	}
+	if _, out, _ := cli(t, "node", "show", "vps-fsn1"); !strings.Contains(out, "proxy\tok") {
+		t.Errorf("ok show = %q", out)
+	}
+}
+
 // tag sends the adds; untag of an exit asks first, naming what loses it.
 func TestNodeTagUntag(t *testing.T) {
 	r := fake(t, map[string]string{"/tags": `{"tags":["ingress","egress","builder"]}`, "/nodes/vps-fsn1": nodeJSON})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 
@@ -27,10 +28,13 @@ type DomainView struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// domainApply is which domains still wait on a proxy push: a domain is
-// applying from its save until a push that started after it succeeds, and
-// failed (with a short reason) if that push did not. A failure ends with the
-// next run that starts after it and pushes every node cleanly. Kept in
+// domainApply is which domains still wait on a proxy push. A domain is
+// applying from its save until every node serving it has applied a config
+// built by a run that started after the save, and failed (with a short
+// reason) if its update did not go through; a failure ends once every serving
+// node applied a run newer than the failure. Whether that has happened is
+// worked out when the row is read, from the Syncer's node states, so a
+// changed ingress pick or a removed node never leaves a row stuck. Kept in
 // memory: a panel restart pushes at boot.
 type domainApply struct {
 	inline bool // tests: the add waits for its push (WithInlineDomainApply)
@@ -39,23 +43,24 @@ type domainApply struct {
 	wg     sync.WaitGroup
 }
 
-// applyState is one domain's: applying while why is "", else the failure.
-// gen is the number of runs started before its update began. push marks a
-// state a clean run ends: a failed push, or an update whose push left a Soft
-// node unpushed (still applying). A DNS failure is not push.
+// applyState is one domain's: why is the failure ("" = none), gen the number
+// of runs started when the save (or the failure) was recorded, fin that the
+// update ended.
 type applyState struct {
 	why  string
 	gen  uint64
-	push bool
+	tile string
+	fin  bool
+	dns  bool // the failure is a DNS one: only a later apply of the domain ends it
 }
 
-func (a *domainApply) set(id, why string, gen uint64, push bool) {
+func (a *domainApply) set(id string, st applyState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.state == nil {
 		a.state = map[string]applyState{}
 	}
-	a.state[id] = applyState{why, gen, push}
+	a.state[id] = st
 }
 
 func (a *domainApply) clear(id string) {
@@ -64,21 +69,72 @@ func (a *domainApply) clear(id string) {
 	a.mu.Unlock()
 }
 
-// settled is the Syncer's Done: a clean run that started after the update
-// began carries the row, so it ends a push failure or a retry wait. A run
-// already going then, or one that left a node unpushed, does not; a DNS
-// failure only ends with the next add.
-func (a *domainApply) settled(run uint64, clean bool) {
-	if !clean {
-		return
+// servingNodes are the nodes whose proxy config carries the tile's hosts:
+// the tile's ingress pick, else the default ingress node (domain.BuildNode
+// keeps a tile only on its ingress node; only the panel's own host rides the
+// default ingress besides). ok is false when that cannot be read.
+func (o *Orchestrator) servingNodes(ctx context.Context, tileID string) (nodes []string, ok bool) {
+	if tileID == "" {
+		return nil, true
 	}
-	a.mu.Lock()
-	for id, st := range a.state {
-		if st.push && run > st.gen {
-			delete(a.state, id)
+	ing, err := o.IngressFor(ctx, tileID)
+	if err != nil {
+		return nil, false
+	}
+	if ing == "" {
+		if ing, err = o.DefaultIngress(ctx); err != nil {
+			return nil, false
 		}
 	}
+	return []string{ing}, true
+}
+
+// applyDone says whether the proxy has taken the row: every serving node the
+// Syncer knows applied a run newer than gen. A serving node it does not know
+// (lost ingress, deleted) does not block.
+func (o *Orchestrator) applyDone(ctx context.Context, st applyState) bool {
+	if !st.fin || st.dns {
+		return false
+	}
+	serving, ok := o.servingNodes(ctx, st.tile)
+	if !ok {
+		return false
+	}
+	known := map[string]domain.NodeState{}
+	for _, n := range o.sync.Nodes() {
+		known[n.Node] = n
+	}
+	present := false
+	for _, n := range serving {
+		s, in := known[n]
+		if !in {
+			continue
+		}
+		present = true
+		if s.Applied <= st.gen {
+			return false
+		}
+	}
+	// ponytail: with no serving node known (legacy single push, a lost
+	// ingress) a failure ends when any later run started, clean or not.
+	return present || st.why == "" || o.sync.Runs() > st.gen
+}
+
+// pruneDone forgets rows the proxy has taken (keeps the map small).
+func (a *domainApply) pruneDone(ctx context.Context, o *Orchestrator) {
+	a.mu.Lock()
+	snap := maps.Clone(a.state)
 	a.mu.Unlock()
+	for id, st := range snap {
+		if !o.applyDone(ctx, st) {
+			continue
+		}
+		a.mu.Lock()
+		if a.state[id] == st {
+			delete(a.state, id)
+		}
+		a.mu.Unlock()
+	}
 }
 
 // prune forgets domains that no longer exist (a tile or env went with them).
@@ -109,16 +165,19 @@ func domainWaited(ctx context.Context) bool { b, _ := ctx.Value(waitKey{}).(bool
 
 // DomainApply says whether the domain's route still waits on a proxy push
 // and, when the last push that covered it failed, why.
-func (o *Orchestrator) DomainApply(id string) (applying bool, failed string) {
+func (o *Orchestrator) DomainApply(ctx context.Context, id string) (applying bool, failed string) {
 	o.domApply.mu.Lock()
-	defer o.domApply.mu.Unlock()
 	st, ok := o.domApply.state[id]
-	return ok && st.why == "", st.why
+	o.domApply.mu.Unlock()
+	if !ok || o.applyDone(ctx, st) {
+		return false, ""
+	}
+	return st.why == "", st.why
 }
 
-func (o *Orchestrator) viewDomain(d Domain) DomainView {
+func (o *Orchestrator) viewDomain(ctx context.Context, d Domain) DomainView {
 	v := DomainView{Domain: d, Status: DomainOK}
-	switch applying, failed := o.DomainApply(d.ID); {
+	switch applying, failed := o.DomainApply(ctx, d.ID); {
 	case failed != "":
 		v.Status, v.Reason = DomainFailed, failed
 	case applying:
@@ -132,7 +191,7 @@ func (o *Orchestrator) DomainViews(ctx context.Context, tileID string) ([]Domain
 	ds, err := o.Domains(ctx, tileID)
 	out := make([]DomainView, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, o.viewDomain(d))
+		out = append(out, o.viewDomain(ctx, d))
 	}
 	return out, err
 }
@@ -140,7 +199,7 @@ func (o *Orchestrator) DomainViews(ctx context.Context, tileID string) ([]Domain
 // AttachDomainView is AttachDomainReplace answering with the domain's state.
 func (o *Orchestrator) AttachDomainView(ctx context.Context, tileID string, s DomainSpec, replace bool) (DomainView, error) {
 	d, err := o.AttachDomainReplace(ctx, tileID, s, replace)
-	return o.viewDomain(d), err
+	return o.viewDomain(ctx, d), err
 }
 
 // WaitDomainApply returns once no domain push started by an add or remove
@@ -152,9 +211,13 @@ func (o *Orchestrator) WaitDomainApply() { o.domApply.wg.Wait() }
 // back). A domain id marks that row applying until f ends; "" is a removal,
 // which has no row to mark.
 func (o *Orchestrator) applyAsync(ctx context.Context, id string, f func(context.Context) error) error {
-	gen := o.sync.Runs() // before the push: a clean run started after this carries the row
+	var st applyState
 	if id != "" {
-		o.domApply.set(id, "", gen, false)
+		st = applyState{gen: o.sync.Runs()}
+		if d, err := o.domains.Get(ctx, id); err == nil {
+			st.tile = d.TileID
+		}
+		o.domApply.set(id, st)
 	}
 	done, res := make(chan struct{}), error(nil)
 	o.domApply.wg.Add(1)
@@ -166,14 +229,12 @@ func (o *Orchestrator) applyAsync(ctx context.Context, id string, f func(context
 		if err != nil {
 			slog.Warn("domain: update failed", "domain", id, "err", err)
 		}
-		switch {
-		case id == "":
-		case err == nil && o.sync.Clean():
-			o.domApply.clear(id)
-		case err == nil: // a Soft node's push failed: applying until a clean run
-			o.domApply.set(id, "", gen, true)
-		default:
-			o.domApply.set(id, o.shortWhy(ctx, err), gen, !isDNSErr(err))
+		if id != "" {
+			st.fin = true
+			if err != nil {
+				st.why, st.gen, st.dns = o.shortWhy(ctx, err), o.sync.Runs(), isDNSErr(err)
+			}
+			o.domApply.set(id, st)
 		}
 		o.domApply.prune(func() (map[string]bool, bool) {
 			ds, err := o.domains.List(ctx)

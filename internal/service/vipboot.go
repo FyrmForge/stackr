@@ -347,6 +347,20 @@ func (o *Orchestrator) rerouteVIPs(ctx context.Context) {
 	}
 }
 
+// rerouteControllerVIPs is rerouteVIPs for the controller alone: a domain add
+// on a controller tile must not wait on a worker's Docker.
+func (o *Orchestrator) rerouteControllerVIPs(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	n, err := o.nodeLeaf().Controller(ctx)
+	if err == nil {
+		err = o.rebuildNodeVIPs(docker.WithNode(ctx, n.ID), n)
+	}
+	if err != nil {
+		slog.Warn("vip: rebuild failed", "err", err)
+	}
+}
+
 // rerouteVIPsAsync is rerouteVIPs off the request: a slow Docker must not hold
 // the admin's approve or revoke. rebuildVIPs logs its own failures.
 func (o *Orchestrator) rerouteVIPsAsync(ctx context.Context) {

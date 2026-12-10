@@ -131,17 +131,18 @@ func TestCardNotes(t *testing.T) {
 	m.Nodes[2].Warnings = []cluster.Warning{{Kind: "cert", Label: "Cert expired, rejoin needed", Critical: true}}
 	m.Nodes[3].Warnings = []cluster.Warning{{Kind: "version", Label: "too old", Critical: true}, {Kind: "cert", Label: "Cert expires in 9 days"},
 		{Kind: "clock", Label: "Clock 2m ahead", Detail: "Its clock is 2m ahead of the panel."}}
+	m.Nodes[0].Warnings = []cluster.Warning{{Kind: "proxy", Label: "Proxy behind since 14:05", Detail: "The node has not taken the new proxy config yet."}}
 	var sb strings.Builder
 	if err := cluster.Page(cluster.Build(m, cluster.Base, nil, nil), m).Render(context.Background(), &sb); err != nil {
 		t.Fatal(err)
 	}
 	body := sb.String()
-	for _, want := range []string{">behind<", ">too old<", "Cert expired, rejoin needed", "Cert expires in 9 days", ">Clock 2m ahead<", `title="Its clock is 2m ahead of the panel."`} {
+	for _, want := range []string{">behind<", ">too old<", "Cert expired, rejoin needed", "Cert expires in 9 days", ">Clock 2m ahead<", ">Proxy behind since 14:05<", `title="Its clock is 2m ahead of the panel."`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	if strings.Contains(render(t), "behind<") || strings.Contains(render(t), "Cert ") {
+	if strings.Contains(render(t), "behind<") || strings.Contains(render(t), "Cert ") || strings.Contains(render(t), "Proxy") {
 		t.Error("a healthy map shows a note")
 	}
 }

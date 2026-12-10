@@ -4,6 +4,7 @@
   },
   "apps": {
     "http": {
+      "grace_period": "5s",
       "metrics": {
         "per_host": true
       },

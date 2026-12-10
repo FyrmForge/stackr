@@ -89,6 +89,8 @@ type ClusterNode struct {
 	ViaDown []string
 	// Warnings are the badges on its card (nodeWarnings).
 	Warnings []NodeWarning
+	// Proxy is its proxy lane state; nil when it serves no ingress.
+	Proxy *NodeProxy
 }
 
 type ClusterEnv struct {
@@ -149,6 +151,7 @@ type clusterNodeIn struct {
 	Alive       bool          // not Up, but its public liveness port answered
 	Expired     bool          // a worker whose newest cert ran out
 	Warnings    []NodeWarning
+	Proxy       *NodeProxy
 	NotRejoined bool // break glass revoked it and its rejoin is not used yet
 	Envs        []ClusterEnv
 	Domains     []string
@@ -199,7 +202,7 @@ func buildClusterMap(in []clusterNodeIn) ClusterMap {
 		cn := ClusterNode{
 			ID: n.Node.ID, Name: n.Node.Name, Role: n.Node.Role, Tags: node.Tags(n.Node),
 			Envs: n.Envs, Domains: n.Domains, DomainEnvs: n.DomainEnvs, ExitOwn: n.ExitOwn, ExitOthers: n.ExitOthers, Status: n.Node.Status,
-			Warnings: n.Warnings,
+			Warnings: n.Warnings, Proxy: n.Proxy,
 		}
 		switch {
 		case n.NotRejoined:
@@ -343,6 +346,7 @@ func (o *Orchestrator) ClusterMap(ctx context.Context) (ClusterMap, error) {
 			in[i].Mem = o.loadMemory(ctx, n.ID)
 			in[i].Alive = !in[i].Up && o.HostAlive(n.ID)
 			in[i].NotRejoined = o.notRejoined(n)
+			in[i].Proxy = o.nodeProxy(n.ID)
 			in[i].Warnings = o.nodeWarnings(ctx, n, in[i].Facts)
 			in[i].Expired = slices.ContainsFunc(in[i].Warnings, func(w NodeWarning) bool { return w.Kind == WarnCert && w.Severity == SevCritical })
 		}()
