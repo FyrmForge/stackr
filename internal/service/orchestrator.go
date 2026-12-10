@@ -417,7 +417,11 @@ type Orchestrator struct {
 	panelDueAt     atomic.Int64 // unix nanos: a sync wrote the panel record, the tick rechecks once from then on (0 none)
 	wildcard       sync.Map     // panel host -> wildHit (panelname.go)
 	// tickAttemptFor overrides tickAttempt (tests).
-	tickAttemptFor atomic.Int64 // time.Duration
+	tickAttemptFor atomic.Int64   // time.Duration
+	netWatch       sync.Map       // member id -> true: a watchNetwork poll runs
+	netPollEvery   atomic.Int64   // time.Duration, tests only: watchNetwork's interval
+	netPollFor     atomic.Int64   // time.Duration, tests only: watchNetwork's bound
+	netWatching    sync.WaitGroup // watchNetwork polls in flight; tests wait on it
 	// recoverSyncFor overrides recoverSyncWait (tests).
 	recoverSyncFor atomic.Int64 // time.Duration
 	leasePush      func(ctx context.Context, nodeID string, l worker.Lease) error
