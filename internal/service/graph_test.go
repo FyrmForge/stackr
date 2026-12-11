@@ -300,6 +300,65 @@ func TestCanvasOrg(t *testing.T) {
 	}
 }
 
+func TestCanvasVarCards(t *testing.T) {
+	t.Parallel()
+	w := seedWorld(t)
+	ctx := context.Background()
+	set := func(s service.ParamScope, coll, name, kind string) {
+		t.Helper()
+		if _, err := w.e.Orch.SetParams(ctx, s, []service.ParamEntry{{Collection: coll, Name: name, Kind: kind, Value: "v"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	org := service.ParamScope{Kind: "org", ID: w.acme}
+	set(org, "beta", "k", "param")
+	set(org, "beta", "pw", "secret")
+	set(org, "alpha", "k", "param")
+	set(service.ParamScope{Kind: "env", ID: w.dev}, "zeta", "x", "param")
+	set(service.ParamScope{Kind: "env", ID: w.dev}, "worker", "n", "param")
+	rd := tileRow(w.shop, w.dev, "reader", "image", func(t *store.Tile) {
+		t.EnvJSON = `{"K":"${{ org.params.beta.k }}"}`
+	})
+	if err := w.e.Store.Tiles.Create(ctx, rd); err != nil {
+		t.Fatal(err)
+	}
+	check := func(s service.CanvasScope, cards []string, shared string, from ...string) {
+		t.Helper()
+		v, err := w.e.Orch.Canvas(ctx, s, service.ShowAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, n := range v.Nodes {
+			if n.Kind == "vars" {
+				got = append(got, n.ID+"|"+n.Name+"|"+n.Detail)
+			}
+		}
+		if g, want := strings.Join(got, ";"), strings.Join(cards, ";"); g != want {
+			t.Errorf("%v var cards = %s, want %s", s.Kind, g, want)
+		}
+		var sh []string
+		for _, e := range edges(v) {
+			if strings.HasPrefix(e, "shared vars:") {
+				sh = append(sh, e)
+			}
+		}
+		if g, want := strings.Join(sh, ";"), shared; g != want {
+			t.Errorf("%v shared edges = %s, want %s", s.Kind, g, want)
+		}
+	}
+	check(
+		service.CanvasScope{Kind: service.CanvasOrg, ID: w.acme},
+		[]string{"vars:alpha|alpha|1 variable", "vars:beta|beta|2 variables · 1 secret"},
+		"shared vars:beta stack:"+w.shop,
+	)
+	check(
+		service.CanvasScope{Kind: service.CanvasEnv, ID: w.dev},
+		[]string{"vars:app|app|2 variables · 1 secret", "vars:worker|worker|1 variable", "vars:zeta|zeta|1 variable"},
+		"shared vars:app "+w.api+";shared vars:worker "+w.worker,
+	)
+}
+
 func TestCanvasStack(t *testing.T) {
 	t.Parallel()
 	w := seedWorld(t)
@@ -347,7 +406,7 @@ func TestCanvasEnv(t *testing.T) {
 		w.vols["uploads"], "uploads", w.vols["old"], "old")
 	named := strings.Fields(name.Replace(ids(v)))
 	sort.Strings(named)
-	if got, want := strings.Join(named, " "), "api main old pg proxy server vars web worker"; got != want {
+	if got, want := strings.Join(named, " "), "api main old pg proxy server vars:app web worker"; got != want {
 		t.Fatalf("env cards = %s\nwant       %s (a slice tile is its own card)", got, want)
 	}
 	want := []string{
@@ -356,7 +415,7 @@ func TestCanvasEnv(t *testing.T) {
 		"ref api main",
 		"ref api worker",
 		"shared main pg",
-		"shared vars api",
+		"shared vars:app api",
 		"startup web api",
 	}
 	got := edges(v)
@@ -507,8 +566,8 @@ func TestCanvasPositions(t *testing.T) {
 		t.Errorf("nope: %v, want not found", err)
 	}
 	// the Variables card moves like a tile card
-	if err := orch.SetPosition(ctx, s, "vars", service.Point{X: 1, Y: 1}); err != nil {
-		t.Errorf("vars: %v", err)
+	if err := orch.SetPosition(ctx, s, "vars:app", service.Point{X: 1, Y: 1}); err != nil {
+		t.Errorf("vars:app: %v", err)
 	}
 	// Another canvas keeps its own rows; reset forgets only this one.
 	if err := orch.SetPosition(

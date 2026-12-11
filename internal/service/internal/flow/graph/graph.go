@@ -503,9 +503,7 @@ func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
 	if err != nil {
 		return err
 	}
-	if vars.shown() {
-		v.Nodes = append(v.Nodes, vars)
-	}
+	v.Nodes = append(v.Nodes, vars...)
 	proxied := false
 	inOrg := map[string]bool{}
 	for _, st := range sts {
@@ -569,8 +567,10 @@ func (f *Flow) org(ctx context.Context, v *View, orgID string, in In) error {
 				v.Edges = append(v.Edges, Edge{EdgeSource, "connector:" + c.ID, n.ID})
 			}
 		}
-		if vars.shown() && reads(ts, params.KindOrgParam) {
-			v.Edges = append(v.Edges, Edge{EdgeShared, vars.ID, n.ID})
+		for _, c := range vars {
+			if reads(ts, params.KindOrgParam, c.Name) {
+				v.Edges = append(v.Edges, Edge{EdgeShared, c.ID, n.ID})
+			}
 		}
 	}
 	if proxied {
@@ -702,34 +702,38 @@ func rest(all, ladder []store.Environment) []store.Environment {
 	return out
 }
 
-// shown: v0 drew no vars card for a scope with nothing in it; the drawer's
-// params tab is where the first one gets added.
-func (n Node) shown() bool {
-	return n.Params+n.Secrets > 0
-}
-
-// vars is the Variables card: the distinct names across the scopes the
-// level edits (the params grid's rows).
-func (f *Flow) vars(ctx context.Context, ss ...params.Scope) (Node, error) {
-	n := card(KindVars, KindVars, "Variables")
-	names := map[string]bool{} // "coll.name" -> secret
+// vars is one card per collection: the distinct names across the scopes the
+// level edits (the params grid's rows), sorted by collection.
+func (f *Flow) vars(ctx context.Context, ss ...params.Scope) ([]Node, error) {
+	names := map[string]map[string]bool{} // collection -> name -> secret
 	var err error
 	for _, s := range ss {
 		ps, e := f.Params.List(ctx, s, true)
 		err = errors.Join(err, e)
 		for _, p := range ps {
-			names[p.Collection+"."+p.Name] = names[p.Collection+"."+p.Name] || p.Kind == params.Secret
+			if names[p.Collection] == nil {
+				names[p.Collection] = map[string]bool{}
+			}
+			names[p.Collection][p.Name] = names[p.Collection][p.Name] || p.Kind == params.Secret
 		}
 	}
-	for _, secret := range names {
-		if secret {
-			n.Secrets++
-		} else {
-			n.Params++
+	var out []Node
+	for _, coll := range slices.Sorted(maps.Keys(names)) {
+		n := card(KindVars+":"+coll, KindVars, coll)
+		for _, secret := range names[coll] {
+			if secret {
+				n.Secrets++
+			} else {
+				n.Params++
+			}
 		}
+		n.Detail = plural(n.Params+n.Secrets, "variable")
+		if n.Secrets > 0 {
+			n.Detail += " · " + plural(n.Secrets, "secret")
+		}
+		out = append(out, n)
 	}
-	n.Detail = plural(n.Params+n.Secrets, "variable") + " · " + plural(n.Secrets, "secret")
-	return n, err
+	return out, err
 }
 
 // orgScopes are the scopes the org's grid edits: its pr block and its tiers,
@@ -769,11 +773,11 @@ func buildsVia(ts []store.Tile, live []store.Connector, og store.Org, st store.S
 	})
 }
 
-// reads: any tile of ts uses a ref of kind k.
-func reads(ts []store.Tile, k params.Kind) bool {
+// reads: any tile of ts uses a ref of kind k into collection coll.
+func reads(ts []store.Tile, k params.Kind, coll string) bool {
 	for _, t := range ts {
 		for _, r := range refs(t) {
-			if r.Kind == k {
+			if r.Kind == k && r.Slug == coll {
 				return true
 			}
 		}
@@ -1129,9 +1133,7 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	if err != nil {
 		return err
 	}
-	if vars.shown() {
-		v.Nodes = append(v.Nodes, vars)
-	}
+	v.Nodes = append(v.Nodes, vars...)
 	vs, err := f.Volumes.List(ctx, volume.Scope{Kind: "env", ID: envID})
 	if err != nil {
 		return err
@@ -1192,15 +1194,12 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	}
 	for _, t := range ts {
 		id := t.ID
-		readsVars := false
 		for _, r := range refs(t) {
 			switch r.Kind {
 			case params.KindTile:
 				if to, ok := bySlug[r.Slug]; ok {
 					ref(id, to.ID)
 				}
-			case params.KindParam:
-				readsVars = true
 			}
 		}
 		for _, a := range t.SliceAccess {
@@ -1217,8 +1216,10 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 				ref(id, sliceID)
 			}
 		}
-		if readsVars && vars.shown() {
-			v.Edges = append(v.Edges, Edge{EdgeShared, vars.ID, id})
+		for _, c := range vars {
+			if c.Name == t.Slug || reads([]store.Tile{t}, params.KindParam, c.Name) {
+				v.Edges = append(v.Edges, Edge{EdgeShared, c.ID, id})
+			}
 		}
 	}
 	for i := range v.Nodes {

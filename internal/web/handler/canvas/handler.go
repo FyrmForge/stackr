@@ -586,5 +586,5 @@ func Sig(v ui.View) string {
 
 // stackOwns is true for a drawer id the stack canvas draws itself.
 func stackOwns(id string) bool {
-	return id == "vars" || strings.HasPrefix(id, "stack:") || strings.HasPrefix(id, "env:") || strings.HasPrefix(id, "connector:")
+	return id == "vars" || strings.HasPrefix(id, "vars:") || strings.HasPrefix(id, "stack:") || strings.HasPrefix(id, "env:") || strings.HasPrefix(id, "connector:")
 }
