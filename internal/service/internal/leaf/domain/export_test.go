@@ -16,3 +16,11 @@ func SetPublicAddr(f func(string) (netip.Addr, bool)) func() {
 	publicAddr = f
 	return func() { publicAddr = old }
 }
+
+// SetLookupAddrs swaps the forward-auth resolver of private hosts; the
+// returned func puts the old one back.
+func SetLookupAddrs(f func(string) []netip.Addr) func() {
+	old := lookupAddrs
+	lookupAddrs = f
+	return func() { lookupAddrs = old }
+}

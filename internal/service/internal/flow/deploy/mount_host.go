@@ -69,15 +69,19 @@ func HostSet(ts ...store.Tile) hostgrant.Set {
 
 // DomainWant is a domain as WidenSet reads it: where it answers and how it
 // says it is reached (the stored through: "", direct or proxy).
-type DomainWant struct{ Host, Path, Through string }
+type DomainWant struct{ Host, Path, Through, FwdURL string }
 
-// DomainWants reads the rows' hosts, paths and through; a row whose extras
+// DomainWants reads the rows' hosts, paths, through and forward auth URL; a row whose extras
 // do not parse is left out.
 func DomainWants(ds []store.Domain) []DomainWant {
 	var out []DomainWant
 	for _, d := range ds {
 		if x, err := domain.ExtrasOf(d); err == nil {
-			out = append(out, DomainWant{Host: d.Host, Path: d.Path, Through: x.Through})
+			w := DomainWant{Host: d.Host, Path: d.Path, Through: x.Through}
+			if x.ForwardAuth != nil {
+				w.FwdURL = x.ForwardAuth.URL
+			}
+			out = append(out, w)
 		}
 	}
 	return out
@@ -184,7 +188,28 @@ func (f *Flow) Widen(ctx context.Context, st store.Stack, e store.Environment, t
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
-	return WidenSet(t, DomainWants(ds), through, lv...), nil
+	dw := DomainWants(ds)
+	return WidenSet(t, dw, through, lv...).Union(f.FwdAuthSet(ctx, t, dw)), nil
+}
+
+// FwdAuthSet is the lines t asks for when a domain's forward auth URL names a
+// private host: "<slug> fwdauth:<host>@<ip>:<port>", pinned to the address the
+// host resolves to now. Public hosts and tiles of t's org ask for nothing.
+func (f *Flow) FwdAuthSet(ctx context.Context, t store.Tile, ds []DomainWant) hostgrant.Set {
+	var s hostgrant.Set
+	var names []string
+	for _, d := range ds {
+		if d.FwdURL == "" {
+			continue
+		}
+		if names == nil {
+			names = f.OrgReplicaNames(ctx, t.ID)
+		}
+		if pin := domain.FwdPin(d.FwdURL, names); pin != "" {
+			s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.FwdAuth+pin))
+		}
+	}
+	return s.Norm()
 }
 
 // tileSource fingerprints what the tile runs: its image (or git URL for

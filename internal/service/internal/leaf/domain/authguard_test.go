@@ -48,11 +48,12 @@ func TestForwardAuthTargets(t *testing.T) {
 		{"loopback v6", "http://[::1]:2019/", false},
 		{"v4-mapped loopback", "http://[::ffff:127.0.0.1]/", false},
 		{"metadata", "http://169.254.169.254/latest/meta-data/", false},
-		{"metadata v6", "http://[fd00:ec2::254]/", false},
-		{"private LAN", "http://192.168.1.1/", false},
-		{"docker bridge", "http://172.17.0.1:8080/", false},
-		{"mesh", "http://10.208.0.1:8080/", false},
-		{"shared space", "http://100.64.0.1/", false},
+		{"metadata v6", "http://[fd00:ec2::254]/", true},
+		// private hosts are allowed to be written: the build asks a server admin
+		{"private LAN", "http://192.168.1.1/", true},
+		{"docker bridge", "http://172.17.0.1:8080/", true},
+		{"mesh", "http://10.208.0.1:8080/", true},
+		{"shared space", "http://100.64.0.1/", true},
 		{"unresolvable name", "http://nonexistent.invalid/", false},
 	} {
 		fa := &domain.ForwardAuth{URL: c.url}

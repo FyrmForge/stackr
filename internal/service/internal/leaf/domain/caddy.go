@@ -62,6 +62,10 @@ type Install struct {
 	// for the tile-serving servers. By default the line carries no query
 	// string, no headers but User-Agent, and the client address; the three
 	// flags below put those parts back or take the address away.
+	// LeftOut, when set, is told of each tile left out of a config and why;
+	// the tile is then no error of the build (one tile's bad route must not
+	// fail the push of the others). Nil: Build returns the errors.
+	LeftOut                              func(tileID string, err error)
 	AccessLog                            bool
 	AccessQuery, AccessIP, AccessHeaders bool
 }
@@ -94,6 +98,10 @@ type TileRoute struct {
 	// OrgNames are the replica names of the tile's org, filled only when a
 	// domain carries forward auth (the private hosts its URL may name).
 	OrgNames []string
+	// FwdApproved are the forward auth pins ("<host>@<ip>:<port>") a server
+	// admin approved for this tile; a private forward auth host not in it
+	// leaves the tile's route out.
+	FwdApproved []string
 }
 
 // NodeRoute is an external route with the ingress node that serves it ("" =
@@ -164,9 +172,11 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 			var serve any
 			var guards []route
 			if serve, err = domainRoute(d, t, expand, tlsOn); err != nil {
+				err = fmt.Errorf("domain %s%s is left out: %w", d.Host, d.Path, err)
 				break
 			}
 			if guards, err = guardRoutes(d, t, in, expand); err != nil {
+				err = fmt.Errorf("domain %s%s is left out: %w", d.Host, d.Path, err)
 				break
 			}
 			// Each guard sits directly before its row's route with the same
@@ -190,7 +200,11 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 			}
 		}
 		if err != nil {
-			bad = append(bad, fmt.Errorf("tile %s: %w", t.TileID, err))
+			if in.LeftOut != nil {
+				in.LeftOut(t.TileID, err)
+			} else {
+				bad = append(bad, fmt.Errorf("tile %s: %w", t.TileID, err))
+			}
 			continue
 		}
 		plain, secure = append(plain, p...), append(secure, s...)
@@ -531,7 +545,11 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 		return nil, err
 	}
 	var hs []route
-	hs = append(hs, authHandlers(e, t, expand)...)
+	auth, err := authHandlers(e, t, expand)
+	if err != nil {
+		return nil, err
+	}
+	hs = append(hs, auth...)
 	if e.MaxBodyMB > 0 {
 		hs = append(hs, route{"handler": "request_body", "max_size": e.MaxBodyMB << 20})
 	}

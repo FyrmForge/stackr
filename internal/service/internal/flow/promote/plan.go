@@ -926,7 +926,11 @@ func (f *Flow) planDomains(
 		if w.wants == nil {
 			w.wants = map[string][]deploy.DomainWant{}
 		}
-		w.wants[name] = append(w.wants[name], deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through})
+		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through}
+		if sp.Extras.ForwardAuth != nil {
+			dwant.FwdURL = sp.Extras.ForwardAuth.URL
+		}
+		w.wants[name] = append(w.wants[name], dwant)
 		key := strings.ToLower(host) + normPath(dc.Path)
 		want[key] = true
 		for _, o := range all {

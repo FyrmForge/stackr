@@ -50,7 +50,8 @@ func (f *Flow) checkHostAccess(ctx context.Context, p *Plan, w *work) error {
 			return err
 		}
 		for _, r := range rows {
-			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...))
+			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...)).
+				Union(f.D.FwdAuthSet(ctx, r, w.wants[r.Slug]))
 		}
 	}
 	if m := want.Missing(have); len(m) > 0 {

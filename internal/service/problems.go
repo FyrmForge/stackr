@@ -262,7 +262,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/" + o.scopePath(ctx, ScopeOrg, id) + "?drawer=org:" + id + "&tab=config", "Open config", true
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
-	case "crash", "down", "allow", "oomapp": // allow.<tile id>: port sources that do not resolve
+	case "crash", "down", "allow", "oomapp", "route": // allow.<tile id>: port sources that do not resolve
 		t, err := o.store.Tiles.Get(ctx, rest)
 		if errors.Is(err, errs.ErrNotFound) {
 			return "", "", false
@@ -326,6 +326,21 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 		env = " in " + e.Name
 	}
 	o.openProblem(ctx, downAlertKey(tileID), SevCritical, t.Name+env+" is down: its deploy failed.")
+}
+
+// routeAlertKey is the problem of a tile whose domain is left out of the
+// proxy config.
+func routeAlertKey(tileID string) string { return "alert.route." + tileID }
+
+// routeProblems opens a problem on each tile the proxy build left out and
+// clears the ones that build again. leftOut is only complete after a build
+// that finished, so the caller runs it then.
+func (o *Orchestrator) routeProblems(ctx context.Context, leftOut map[string]error) {
+	for id, err := range leftOut {
+		msg := err.Error()
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, strings.ToUpper(msg[:1])+msg[1:]+".")
+	}
+	o.sweep(ctx, "route.", func(rest string) bool { _, bad := leftOut[rest]; return bad })
 }
 
 const bootRulesAlertKey = "alert.bootrules"

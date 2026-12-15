@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -541,10 +542,8 @@ func checkProxyStrings(e Extras, orgNames []string) error {
 		if err := CheckBraces("proxy.forward_auth.url", fa.URL); err != nil {
 			return err
 		}
-		// forwardAuth pins the address checked here into the dial, so a name
-		// that flips to a private one afterwards (DNS rebinding) is not followed.
-		if _, pub := publicAddr(fa.URL); !slices.Contains(orgNames, strings.ToLower(u.Hostname())) && !pub {
-			return errs.Invalidf("proxy.forward_auth.url", "must name a public host or a tile of the same org")
+		if _, _, err := fwdTarget(fa.URL, orgNames); err != nil {
+			return err
 		}
 		for _, n := range fa.CopyHeaders {
 			if !headerTokenRe.MatchString(n) {
@@ -562,3 +561,47 @@ func checkProxyStrings(e Extras, orgNames []string) error {
 
 // publicAddr is the public-address check, a var so tests need no DNS.
 var publicAddr = s3.PublicAddr
+
+// lookupAddrs is every address a URL's host resolves to, a var like publicAddr.
+var lookupAddrs = s3.Addrs
+
+// fwdTarget is where a forward auth URL is dialled. A same-org tile (orgNames)
+// is dialled by name: no ip, no pin. A public host is dialled at the address
+// checked here, so a rebound name is not followed. A host that resolves to a
+// private address is dialled at the address it resolved to and also returns
+// pin, "<host>@<ip>:<port>", what a server admin approves: a later change of
+// resolution is another pin. Loopback, link-local and unspecified addresses
+// are never allowed, and a name that does not resolve is refused.
+func fwdTarget(rawURL string, orgNames []string) (ip netip.Addr, pin string, err error) {
+	bad := errs.Invalidf("proxy.forward_auth.url", "must name a public host, a tile of the same org or a private host")
+	u, perr := url.Parse(rawURL)
+	if perr != nil || u.Hostname() == "" {
+		return ip, "", bad
+	}
+	host := strings.ToLower(u.Hostname())
+	if slices.Contains(orgNames, host) {
+		return ip, "", nil
+	}
+	if ip, ok := publicAddr(rawURL); ok {
+		return ip, "", nil
+	}
+	as := lookupAddrs(rawURL)
+	if len(as) == 0 || slices.ContainsFunc(as, func(a netip.Addr) bool {
+		return a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast()
+	}) {
+		return ip, "", bad
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return as[0], host + "@" + net.JoinHostPort(as[0].String(), port), nil
+}
+
+// FwdPin is the approval pin of a forward auth URL that names a private host
+// ("<host>@<ip>:<port>"), "" when it asks for none: a public host, a tile of
+// the same org (orgNames), or a name that cannot be used at all.
+func FwdPin(rawURL string, orgNames []string) string {
+	_, pin, _ := fwdTarget(rawURL, orgNames)
+	return pin
+}

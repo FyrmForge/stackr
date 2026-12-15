@@ -21,6 +21,7 @@ const (
 	KindLAN        = "lan"
 	KindInternet   = "internet"
 	KindDirect     = "direct"
+	KindFwdAuth    = "fwdauth"
 	KindPort       = "port"
 	KindFolder     = "folder"
 	KindShare      = "share"
@@ -28,7 +29,7 @@ const (
 	KindOther      = "other"
 )
 
-var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindInternet, KindDirect, KindPort, KindFolder, KindShare, KindSource, KindOther}
+var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindInternet, KindDirect, KindFwdAuth, KindPort, KindFolder, KindShare, KindSource, KindOther}
 
 // Labels of the two firewall kinds. Placeholders, not agreed copy: change
 // them here.
@@ -70,6 +71,10 @@ func Parse(line string) Perm {
 		p.Kind, p.Label, p.Chip, p.Detail = KindLAN, "LAN access", "lan", perm[len("lan:"):]
 	case strings.HasPrefix(perm, "direct:"):
 		p.Kind, p.Label, p.Chip, p.Detail = KindDirect, LabelDirect, "direct", perm[len("direct:"):]
+	case strings.HasPrefix(perm, "fwdauth:"):
+		// "fwdauth:auth.vulpe.dev@192.168.1.103:443" reads "forward auth to 192.168.1.103:443 (auth.vulpe.dev)"
+		host, addr, _ := strings.Cut(perm[len("fwdauth:"):], "@")
+		p.Kind, p.Label, p.Chip, p.Detail = KindFwdAuth, "Forward auth", "fwd auth", "to "+addr+" ("+host+")"
 	case perm == "internet:open":
 		p.Kind, p.Label, p.Chip = KindInternet, LabelInternet, "internet"
 	case strings.HasPrefix(perm, "port:"):

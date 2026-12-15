@@ -37,6 +37,11 @@ const (
 	// or deleting the share drops every pinned line of the slug (DropPerm),
 	// so an approval never outlives its source.
 	Share = "share:"
+	// FwdAuth marks a domain whose forward auth URL names a private host.
+	// What is approved is "fwdauth:<host>@<ip>:<port>", the address the host
+	// resolved to, so DNS repointed later asks again. Public hosts and tiles
+	// of the same org ask for nothing.
+	FwdAuth = "fwdauth:"
 	// NetworkHost is the perm of the host network flag.
 	NetworkHost = "network:host"
 	// Direct marks a domain the server sends through the proxy that a tile

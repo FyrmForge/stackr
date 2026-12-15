@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -95,6 +96,17 @@ func PublicAddr(rawURL string) (netip.Addr, bool) {
 		}
 	}
 	return first, true
+}
+
+// Addrs is every address a URL's host resolves to, sorted (IPv4 first); empty
+// when it does not resolve.
+func Addrs(rawURL string) []netip.Addr {
+	var out []netip.Addr
+	for _, ap := range resolve(Addr(rawURL)) {
+		out = append(out, ap.Addr().Unmap())
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return slices.Compact(out)
 }
 
 var (

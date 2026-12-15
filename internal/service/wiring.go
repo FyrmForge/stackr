@@ -127,8 +127,13 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 			return nil, err
 		}
 	}
+	// A tile whose route will not build is left out with a problem on it; it
+	// never fails the push or a promote of the others.
+	leftOut := map[string]error{}
+	in.LeftOut = func(tileID string, err error) { leftOut[tileID] = err }
 	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
 	if err == nil {
+		o.routeProblems(ctx, leftOut)
 		// Only a finished build counts as seen: the daily watch pushes again
 		// when a failed one left the proxy on the old list (the Syncer does
 		// not retry a failed build, only a failed push).

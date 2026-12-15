@@ -88,6 +88,7 @@ var permFilters = []ui.AccessOption{
 	{Value: access.KindLAN, Label: "LAN access"},
 	{Value: access.KindInternet, Label: access.LabelInternet},
 	{Value: access.KindDirect, Label: access.LabelDirect},
+	{Value: access.KindFwdAuth, Label: "Forward auth"},
 	{Value: access.KindPort, Label: "Server port"},
 	{Value: access.KindFolder, Label: "Host folder"},
 }

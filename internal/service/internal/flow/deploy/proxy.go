@@ -87,6 +87,9 @@ func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.Ti
 				// tile then fails closed in the build.
 				if _, pub := s3.PublicAddr(x.ForwardAuth.URL); !pub {
 					r.OrgNames = f.OrgReplicaNames(ctx, id)
+					if r.FwdApproved, err = f.fwdApproved(ctx, id); err != nil {
+						return nil, err
+					}
 					break
 				}
 			}
@@ -94,6 +97,34 @@ func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.Ti
 		routes = append(routes, r)
 	}
 	return routes, nil
+}
+
+// fwdApproved are the forward auth pins a server admin approved for tile id
+// ("<host>@<ip>:<port>"); a PR env holds no grants.
+func (f *Flow) fwdApproved(ctx context.Context, id string) ([]string, error) {
+	t, err := f.Tiles.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	e, err := f.Envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	if f.HostGrants == nil || e.Type == environment.Ephemeral {
+		return nil, nil
+	}
+	g, err := f.HostGrants.Of(ctx, t.StackID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, l := range g.ForTile(t.Slug).Lines {
+		_, p := hostgrant.Split(l)
+		if pin, ok := strings.CutPrefix(p, hostgrant.FwdAuth); ok {
+			out = append(out, pin)
+		}
+	}
+	return out, nil
 }
 
 // heldProxy is the rows of tile id that say direct while the server sends
