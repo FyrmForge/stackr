@@ -68,6 +68,7 @@ type dnsState struct {
 	mu  sync.Mutex
 	err error
 	at  time.Time // when it failed
+	end time.Time // when the last one ended; zero until one has run since boot
 }
 
 const dnsAlertKey = "alert.dns.records"
@@ -87,13 +88,17 @@ func (o *Orchestrator) syncDNS() {
 	if o.dnsOptsDue.Swap(false) {
 		ctx = dnscap.WithOptionsCheck(ctx)
 	}
+	ctx, moveFails := o.withAddressMoves(ctx) // pending address moves ride this sync
 	err := o.reconcileDNS(ctx, nil)
 	if dnscap.OptionsAtRisk(err) {
 		o.dnsOptsDue.Store(true) // a write may have half landed: the retry reads the records back
 	}
 	o.checkPanelName(ctx) // the panel's name, after every sync and the daily one
+	o.addressProblems(context.Background(), err, true, moveFails)
+	o.detach(context.Background(), o.addressNotices) // it may send mail: never hold the sync
 	o.dnsSync.mu.Lock()
 	defer o.dnsSync.mu.Unlock()
+	o.dnsSync.end = time.Now()
 	if err != nil {
 		slog.Warn("dns: records", "err", err)
 		o.dnsSync.err, o.dnsSync.at = err, time.Now()
@@ -105,11 +110,18 @@ func (o *Orchestrator) syncDNS() {
 }
 
 // retryDNS runs the records sync again once a failed one is dnsRetryEvery
-// old; the 30s tick calls it, so an outage heals without a deploy.
+// old; the 30s tick calls it, so an outage heals without a deploy. A
+// runnable address change also runs one when no sync has ended for that
+// long, which is also the first tick after a restart: a move that a failed
+// zone or a restart left is never forgotten.
 func (o *Orchestrator) retryDNS() {
 	o.dnsSync.mu.Lock()
 	due := o.dnsSync.err != nil && time.Since(o.dnsSync.at) >= dnsRetryEvery
+	idle := time.Since(o.dnsSync.end) >= dnsRetryEvery
 	o.dnsSync.mu.Unlock()
+	if o.retryAddress(idle) {
+		due = true
+	}
 	if due {
 		o.dnsKick.Kick()
 	}
@@ -123,7 +135,7 @@ func (o *Orchestrator) DNSSyncError() string {
 	if o.dnsSync.err == nil {
 		return ""
 	}
-	return o.dnsSync.err.Error()
+	return named(o.dnsSync.err)
 }
 
 // DNSSyncErrorFor is DNSSyncError as orgID's connectors list shows it

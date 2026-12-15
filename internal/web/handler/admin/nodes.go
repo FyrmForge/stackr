@@ -73,10 +73,8 @@ func (h *handler) mountNodes(g *echo.Group, a *middleware.Access) {
 		}
 		return h.orch.SaveNodeTags(c.Request().Context(), middleware.Principal(c), c.Param("node"), f["tag"], exits)
 	}), m)
-	g.POST(nodesBase+"/:node/public-ip", h.nodeAct("network", "Saved.", func(c *echo.Context) error {
-		_, err := h.orch.SetNodePublicIP(c.Request().Context(), middleware.Principal(c), c.Param("node"), c.FormValue("public_ip"))
-		return err
-	}), m)
+	g.POST(nodesBase+"/:node/public-ip", h.nodePublicIP, m)
+	h.mountAddress(g, m)
 	g.POST(nodesBase+"/default-ingress/preview", h.previewIngress, m)
 	g.POST(nodesBase+"/default-ingress", h.act("traffic", func(c *echo.Context) (string, *service.Job, error) {
 		_, err := h.orch.SetDefaultIngress(c.Request().Context(), middleware.Principal(c), c.FormValue("node"), c.FormValue("confirm"))
@@ -579,6 +577,9 @@ func (h *handler) nodeAnswer(c *echo.Context, tab, note string, actErr error) er
 		f.Error, status = msg, http.StatusUnprocessableEntity
 		c.Set(refusedKey, true)
 	}
+	if _, ok := c.Get(addrErrKey).(string); ok {
+		status = http.StatusUnprocessableEntity
+	}
 	v, err := h.nodeView(c, d, base, tab)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -590,11 +591,8 @@ func (h *handler) nodeView(c *echo.Context, d service.NodeDetail, base, tab stri
 	v := ui.NodeView{
 		ID: d.ID, Name: d.Name, Role: d.Role, Status: d.Status, Hint: ui.NodeHint(d.Status, d.Stalled), Controller: d.Controller, Tags: d.Tags,
 		Range: d.Range, WGAddress: d.WGAddress, AllTags: service.NodeTags, TagsAction: base + "/tags",
-		PublicIP: d.PublicIP, PublicIPAction: base + "/public-ip",
 	}
-	if f := refill(c, v.PublicIPAction); f != nil {
-		v.PublicIP = f.Get("public_ip")
-	}
+	v.Address = h.nodeAddressView(c, d, base)
 	ctx := c.Request().Context()
 	down, err := h.orch.DownIngressDomains(ctx, d.ID)
 	if err != nil {

@@ -5,7 +5,10 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
@@ -36,6 +39,10 @@ func (Kind) Steps() []connectors.Step {
 		LinkLabel: "Open Cloudflare API tokens", LinkURL: "https://dash.cloudflare.com/profile/api-tokens",
 		Fields: []connectors.Field{
 			{Name: "token", Label: "API token", Secret: true, Help: "Reaches the zones you picked."},
+			{
+				Name: "through_node", Label: "Send calls through", Optional: true, Options: connectors.FixedNodes,
+				Help: "Only if your token has an IP filter.",
+			},
 		},
 	}}
 }
@@ -45,8 +52,40 @@ func (Kind) Steps() []connectors.Step {
 type Account struct {
 	Token string `json:"token"`
 	Acct  string `json:"account,omitempty"` // the account name read at setup
+	// Node is the node calls leave through ("" = this server).
+	Node string `json:"through_node,omitempty"`
 
-	endpoint string // "" = production; a test's server
+	endpoint string       // "" = production; a test's server
+	httpc    *http.Client // nil = the shared client
+}
+
+var _ connectors.Outbound = (*Account)(nil)
+
+func (a *Account) Through() string { return a.Node }
+
+// CanChange is false: a token's IP filter is the user's, not stackr's address.
+func (a *Account) CanChange() bool  { return false }
+func (a *Account) UseSource(string) {}
+
+// UseDial makes calls dial with dial (nil = direct). It comes before Setup,
+// which calls the API. TLS to the API host stays with this process, so the
+// token never reaches the node in the clear.
+func (a *Account) UseDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	if dial == nil {
+		a.httpc = nil
+		return
+	}
+	a.httpc = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+		DialContext:     dial,
+		IdleConnTimeout: 20 * time.Second,
+	}}
+}
+
+func (a *Account) hc() *http.Client {
+	if a.httpc != nil {
+		return a.httpc
+	}
+	return client
 }
 
 var (
@@ -65,12 +104,14 @@ func (a *Account) Name() string {
 }
 
 // Values are the setup fields, for an update in place.
-func (a *Account) Values() map[string]string { return map[string]string{"token": a.Token} }
+func (a *Account) Values() map[string]string {
+	return map[string]string{"token": a.Token, "through_node": a.Node}
+}
 
 // Setup takes the token, checks it with Cloudflare and reads the account
 // name off the zone list.
 func (a *Account) Setup(v map[string]string) error {
-	a.Token = strings.TrimSpace(v["token"])
+	a.Token, a.Node = strings.TrimSpace(v["token"]), strings.TrimSpace(v["through_node"])
 	if a.Token == "" {
 		return errs.Invalidf("token", "Enter the API token")
 	}
@@ -94,6 +135,9 @@ func (a *Account) explain(err error) error {
 	var ae *APIError
 	if _, typed := errs.IsInvalid(err); err == nil || typed {
 		return err
+	}
+	if inner, ok := connectors.DialRefusal(err); ok {
+		return inner
 	}
 	if !errors.As(err, &ae) {
 		return errs.Refusedf("Cloudflare did not answer. Try again in a minute.\n%v", err)

@@ -216,6 +216,11 @@ func (f *File) exportConnectors(live Live) {
 		}
 		f.Connectors = append(f.Connectors, fc)
 	}
+	for _, c := range live.DNSConnectors {
+		if c.CanThrough && c.Through != "" {
+			f.Connectors = append(f.Connectors, Connector{Name: c.Connector.Name, ThroughNode: &c.Through})
+		}
+	}
 }
 
 // exportPGExtensions writes the admin recipes whole and a built-in only when
@@ -285,7 +290,11 @@ func (f *File) exportPlacements(live Live) {
 		if f.Nodes == nil {
 			f.Nodes = map[string]Node{}
 		}
-		f.Nodes[n.Name] = Node{Tags: slices.Sorted(slices.Values(n.Tags))}
+		fn := Node{Tags: slices.Sorted(slices.Values(n.Tags))}
+		if n.PublicIP != "" { // Automatic is the default: only a typed address is written
+			fn.PublicIP = &n.PublicIP
+		}
+		f.Nodes[n.Name] = fn
 	}
 	for _, p := range live.Placements {
 		if f.Placements == nil {

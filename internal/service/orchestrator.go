@@ -184,6 +184,12 @@ type Config struct {
 	SelfMountinfo string
 	// Metrics is the metrics store; nil = in memory.
 	Metrics metrics.Store
+	// AddressEvery is how often the address watch runs; 0 = 5 minutes. A
+	// non zero value also starts it on a fake host (the dev playground).
+	AddressEvery time.Duration
+	// AddressLookup replaces the two outside lookup URLs of the controller's
+	// lookup (the dev playground); "" = the real endpoint.
+	AddressLookup [2]string
 }
 
 // Option changes how New builds the tree; tests use it.
@@ -202,6 +208,7 @@ type options struct {
 	ifaces       func() []worker.Iface
 	registryBase string
 	panelSeam    panelSeams
+	addrSeam     addressSeams
 	diskHost     disk.Host // nil = the helper runner (diskhost.go)
 	settingsWrap func(store.SettingStore) store.SettingStore
 	setup        func(*Orchestrator) // tests: runs once every field exists, before any loop or boot step
@@ -401,6 +408,7 @@ type Orchestrator struct {
 	inUseErr  atomic.Pointer[func() error] // tests only: makes ingressesInUse fail
 	buildErr  atomic.Pointer[func() error] // tests only: makes proxyConfigs fail late
 	panelSeam atomic.Pointer[panelSeams]   // the outside world, for tests (panelname.go)
+	addr      addrState                    // the address watch (address.go)
 	// downSince is when each instance's primary was first seen down (the
 	// primary-down problem waits for it to last); lease and leasePush: lease.go.
 	downSince sync.Map
@@ -661,6 +669,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		hostIfaces: o.ifaces,
 		domApply:   domainApply{inline: o.domainInline},
 		dnsKick:    &coalesce{},
+		addr:       addrState{seam: o.addrSeam, pend: map[string]addrPend{}, src: map[string]string{}, silent: map[string]time.Time{}},
 		alertMem:   &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
 		cfg:        cfg,
 		db:         db,
@@ -1142,6 +1151,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.setup(orch)
 	}
 	orch.track(orch.watchNodeClients)
+	if cfg.AddressEvery > 0 || (orch.localWorker != nil && !o.noHostBoot) {
+		orch.detach(context.Background(), orch.runAddressCheck) // a moved address is seen at boot
+	}
 	orch.track(func() { orch.rotateSchedule(orch.meshCtx) })
 	if _, err := orch.localDest(ctx); err != nil {
 		_ = db.Close()
@@ -1367,7 +1379,8 @@ func (o *Orchestrator) Close() error {
 	o.alertsDone.Wait()
 	o.sched.Stop()
 	o.jobs.Close()
-	o.dnsKick.Close() // a records sync in flight must not outlive the database, and none starts after
+	o.dnsKick.Close()   // a records sync in flight must not outlive the database, and none starts after
+	o.trustAsync.Wait() // the address notices that sync detached
 	return o.db.Close()
 }
 

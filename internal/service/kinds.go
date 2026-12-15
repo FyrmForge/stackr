@@ -38,6 +38,7 @@ type (
 	ConnectorField = connectors.Field
 	ConnectorOut   = connectors.Out
 	ConnectorAlt   = connectors.Alt
+	ConnectorWhen  = connectors.When
 )
 
 // Capabilities, as a connection lists them.
@@ -242,22 +243,33 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 		}
 		steps = a.Alt().Steps
 	}
-	vals := map[string]string{}
+	var raw []connectors.Field
 	for _, s := range steps {
-		for _, f := range s.Fields {
-			if vals[f.Name] = in.Values[f.Name]; vals[f.Name] == "" {
-				vals[f.Name] = o.ConnectorPrefill(ctx, f)
-			}
+		raw = append(raw, s.Fields...)
+	}
+	fs := o.formFields(ctx, in.OrgID, raw, nil)
+	vals := map[string]string{}
+	for _, f := range raw {
+		vals[f.Name] = in.Values[f.Name]
+	}
+	// hidden fields go before anything reads them: no prefill, no check
+	defaultControls(fs, vals)
+	shown := connectors.Prune(fs, vals)
+	for _, f := range shown {
+		if vals[f.Name] == "" {
+			vals[f.Name] = o.ConnectorPrefill(ctx, f)
 		}
 	}
-	var fs []connectors.Field
-	for _, s := range steps {
-		fs = append(fs, s.Fields...)
+	if err := settleNodes(raw, fs, vals); err != nil {
+		return ConnectorAdded{}, err
 	}
-	if err := connectors.CheckFields(fs, vals); err != nil {
+	if err := connectors.CheckFields(shown, vals); err != nil {
 		return ConnectorAdded{}, err
 	}
 	conn := k.New()
+	if err := o.prepareFor(ctx, k, conn, vals); err != nil {
+		return ConnectorAdded{}, err
+	}
 	if err := conn.Setup(vals); err != nil {
 		return ConnectorAdded{}, err
 	}
@@ -562,6 +574,7 @@ func (o *Orchestrator) open(c store.Connector) (connectors.Kind, connectors.Conn
 	if err := json.Unmarshal([]byte(c.Settings), conn); err != nil {
 		return nil, nil, err
 	}
+	o.prepare(context.Background(), conn)
 	return k, conn, nil
 }
 

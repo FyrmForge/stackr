@@ -376,6 +376,7 @@ func (a *app) nodeShow() *cobra.Command {
 			if r := cell(n["range"]); r != "(none)" {
 				rows = append(rows, []string{"range", r})
 			}
+			rows = append(rows, []string{"public address", publicAddressRow(n)})
 			if ps := strs(n["placements"]); len(ps) > 0 {
 				rows = append(rows, []string{"placements", strings.Join(ps, ", ")})
 			}
@@ -488,10 +489,15 @@ func (a *app) nodeExit() *cobra.Command {
 // of the managed domains it serves point at.
 func (a *app) nodeSet() *cobra.Command {
 	var ip string
-	c := leaf("set <name>", "admin.node-public-ip", "Set a node's public IP (server admin)", exact(1),
+	c := leaf("set <name>", "admin.node-public-ip,admin.node-address-plan", "Set a node's public IP (server admin)", exact(1),
 		func(c *cobra.Command, args []string) error {
 			if !c.Flags().Changed("public-ip") {
 				return usage("nothing to set; pass --public-ip")
+			}
+			if ip == "" {
+				if err := a.confirmAutomatic(args[0]); err != nil {
+					return err
+				}
 			}
 			v, err := a.call(PUT, "/admin/nodes/"+url.PathEscape(args[0])+"/public-ip", map[string]string{"public_ip": ip})
 			if err != nil {
@@ -501,13 +507,13 @@ func (a *app) nodeSet() *cobra.Command {
 				return a.show(v)
 			}
 			if ip == "" {
-				a.say("%s: DNS records point at its detected address", args[0])
+				a.say("%s: Automatic, DNS records follow the address stackr finds", args[0])
 			} else {
 				a.say("%s: DNS records point at %s", args[0], ip)
 			}
 			return nil
 		})
-	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address; empty goes back to the detected one")
+	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address; empty switches the node to Automatic (asks first, shows the records that move)")
 	c.Example = "  stkr node set vps-fsn1 --public-ip 203.0.113.10"
 	return c
 }
@@ -923,4 +929,28 @@ func globMatch(pat, s string) bool {
 		s = s[i+len(p):]
 	}
 	return strings.HasSuffix(s, parts[len(parts)-1])
+}
+
+// publicAddressRow is the node's public address as `node show` says it:
+// Fixed with the typed value, or Automatic with what the watch found.
+func publicAddressRow(n map[string]any) string {
+	if n["address_mode"] == "fixed" {
+		s := "fixed, " + cell(n["public_ip"])
+		if f := cell(n["found_ip"]); f != "(none)" && f != cell(n["public_ip"]) {
+			s += " (the internet sees " + f + ")"
+		}
+		return s
+	}
+	s := "automatic"
+	if e := cell(n["effective_ip"]); e != "(none)" {
+		s += ", " + e
+	}
+	if f := cell(n["found_ip"]); f != "(none)" {
+		s += " (found " + f
+		if at := cell(n["found_at"]); at != "(none)" && len(at) >= 10 {
+			s += " on " + at[8:10] + "-" + at[5:7]
+		}
+		s += ")"
+	}
+	return s
 }

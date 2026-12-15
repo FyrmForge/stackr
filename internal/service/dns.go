@@ -39,28 +39,26 @@ type DNSDomain = dnscap.Domain
 type DNSRef = dnscap.Ref
 
 // serverIPv4 is the controller's public IPv4, the address a DNS provider
-// sees the API calls come from: its node's own, else behind NAT the
-// router's as an outside worker sees it (the cluster map's Public). ""
-// when neither is known (a single box behind NAT: the admin types the
+// sees the API calls come from: nodeAddress's (its own, else the one the
+// address watch found behind NAT), else what an outside worker sees (the
+// cluster map's Public). "" when none is known (a single box behind NAT: the admin types the
 // router's address).
 func (o *Orchestrator) serverIPv4(ctx context.Context) string {
-	if o.mesh == nil {
-		return ""
-	}
 	id, err := o.controllerID(ctx)
 	if err != nil {
 		return ""
 	}
-	for _, a := range o.mesh.publicOf(id) {
-		if a.Is4() {
-			return a.String()
-		}
+	if v4, _, _, err := o.nodeAddrs(ctx, id); err == nil && v4.IsValid() {
+		return v4.String()
+	}
+	if o.mesh == nil {
+		return ""
 	}
 	m, err := o.ClusterMap(ctx)
 	if err != nil {
 		return ""
 	}
-	return natIPv4(m, id)
+	return natIPv4(m, id) // until the address watch has found one
 }
 
 // natIPv4 is the public IPv4 nodes outside see node id's network's packets

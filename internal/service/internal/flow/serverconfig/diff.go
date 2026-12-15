@@ -42,8 +42,11 @@ type Live struct {
 	Taken       []string               // every host the tile domains and domain resources hold
 
 	Connectors []ConnectorLive // server connectors (org_id NULL)
-	Orgs       []store.Org     // every org
-	Claims     []org.Claim     // every domain on the server and its org: the new-org slug check
+	// DNSConnectors are the server's DNS connectors: the file names them
+	// only for through_node.
+	DNSConnectors []ConnectorLive
+	Orgs          []store.Org // every org
+	Claims        []org.Claim // every domain on the server and its org: the new-org slug check
 
 	TLSOff bool // STACKR_TLS=off: pass-through routes need TLS
 
@@ -87,6 +90,7 @@ type RecipeLive struct {
 type NodeLive struct {
 	ID, Name  string
 	Tags      []string
+	PublicIP  string // the typed public address, "" = Automatic
 	Pending   bool
 	Online    bool
 	Forgotten bool
@@ -106,8 +110,15 @@ type PlacementLive struct {
 // ConnectorLive is a server connector with the orgs it is shared with.
 type ConnectorLive struct {
 	Connector store.Connector
-	OrgIDs    []string // shared with these orgs (ShareAll aside)
-	Bound     []string // orgs with a binding (org or stack) that names it: its share to them cannot be revoked
+	// CanThrough: the kind has the through_node setting. Through is the
+	// node it names, by node name, "" = this server.
+	CanThrough bool
+	// ThroughOff: the kind has the setting but hides it now (Namecheap
+	// until its address is set to Can change).
+	ThroughOff bool
+	Through    string
+	OrgIDs     []string // shared with these orgs (ShareAll aside)
+	Bound      []string // orgs with a binding (org or stack) that names it: its share to them cannot be revoked
 }
 
 // Diff is the plan for f against live, in the order apply walks it: params,
@@ -381,6 +392,35 @@ func shareText(c ConnectorLive, orgs []store.Org) string {
 	return strings.Join(s, ", ")
 }
 
+// connectorThrough compares a declared through_node with the connector's.
+func (d *differ) connectorThrough(fc Connector, lc ConnectorLive) {
+	if fc.ThroughNode == nil {
+		return
+	}
+	want := *fc.ThroughNode
+	switch _, joined := d.nodeLive(want); {
+	case lc.ThroughOff && want == "":
+	case lc.ThroughOff:
+		d.block("connectors.%s: through_node: set the connector's address to Can change in the panel first", fc.Name)
+	case !lc.CanThrough:
+		d.block("connectors.%s: through_node: this kind of connector does not send its calls through a node", fc.Name)
+	case want != "" && !joined:
+		d.block("connectors.%s: through_node: no node named %q", fc.Name, want)
+	case want != lc.Through:
+		d.add(Change{Kind: "connector-through", Tile: fc.Name, Field: "through_node", Old: throughText(lc.Through), New: throughText(want)})
+	}
+}
+
+// ThisServer is how a plan row spells the empty through_node.
+const ThisServer = "this server"
+
+func throughText(node string) string {
+	if node == "" {
+		return ThisServer
+	}
+	return node
+}
+
 // connectors shares the server connectors the file names. It never creates
 // one: a connector is made in the panel. Turning "all orgs" on carries an
 // impact line; a share that is gone from a present list is a removal row,
@@ -389,9 +429,18 @@ func (d *differ) connectors() {
 	for _, fc := range d.f.Connectors {
 		lc, ok := d.connectorLive(fc.Name)
 		if !ok {
-			d.block("connectors.%s: no server connector has that name; make it in the panel first", fc.Name)
+			i := slices.IndexFunc(d.live.DNSConnectors, func(c ConnectorLive) bool { return c.Connector.Name == fc.Name })
+			switch {
+			case i < 0:
+				d.block("connectors.%s: no server connector has that name; make it in the panel first", fc.Name)
+			case fc.Share != nil:
+				d.block("connectors.%s: share is for git connectors; a DNS connector takes through_node only", fc.Name)
+			default:
+				d.connectorThrough(fc, d.live.DNSConnectors[i])
+			}
 			continue
 		}
+		d.connectorThrough(fc, lc)
 		want := fc.Share
 		if want == nil {
 			continue

@@ -3,6 +3,7 @@ package serverconfig
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +18,9 @@ import (
 // a gap ("Add this node"), a joined node the file leaves out is unmanaged.
 type Node struct {
 	Tags []string `yaml:"tags,omitempty"`
+	// PublicIP is the typed public address; "" = Automatic (stackr follows
+	// the address it finds). Absent = the file does not manage it.
+	PublicIP *string `yaml:"public_ip,omitempty"`
 }
 
 // Placement is a named place envs belong to. Node is the node's name, absent
@@ -44,7 +48,16 @@ func (f *File) checkNodes() error {
 				return fmt.Errorf("nodes.%s: %q is not a tag; use %s", name, t, strings.Join(knownTags, ", "))
 			}
 		}
-		f.Nodes[name] = Node{Tags: slices.Compact(slices.Sorted(slices.Values(n.Tags)))}
+		if n.PublicIP != nil && *n.PublicIP != "" {
+			a, err := netip.ParseAddr(strings.TrimSpace(*n.PublicIP))
+			if err != nil || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() {
+				return fmt.Errorf("nodes.%s: public_ip %q is not a public IPv4 or IPv6 address; use \"\" for Automatic", name, *n.PublicIP)
+			}
+			ip := a.Unmap().String()
+			n.PublicIP = &ip
+		}
+		n.Tags = slices.Compact(slices.Sorted(slices.Values(n.Tags)))
+		f.Nodes[name] = n
 	}
 	return nil
 }
@@ -155,6 +168,7 @@ func (d *differ) nodes() {
 			}
 			continue
 		}
+		d.nodeAddress(name, fn, n)
 		if tagText(n.Tags) == tagText(fn.Tags) {
 			continue
 		}
@@ -172,6 +186,27 @@ func (d *differ) nodes() {
 			d.note("%s is not in the file (unmanaged)", n.Name)
 		}
 	}
+}
+
+// nodeAddress compares a declared public address with the node's. Going
+// from a typed address to Automatic moves the records that point at it, so
+// that row carries an impact line.
+func (d *differ) nodeAddress(name string, fn Node, n NodeLive) {
+	if fn.PublicIP == nil || *fn.PublicIP == n.PublicIP {
+		return
+	}
+	c := Change{Kind: "node-address", Tile: name, Field: "public_ip", Old: addressText(n.PublicIP), New: addressText(*fn.PublicIP)}
+	if *fn.PublicIP == "" {
+		c.Impact = fmt.Sprintf("the records that point at %s move to the address stackr finds for %s", n.PublicIP, name)
+	}
+	d.add(c)
+}
+
+func addressText(ip string) string {
+	if ip == "" {
+		return "automatic"
+	}
+	return ip
 }
 
 // placements compares the declared placements with the live ones: new ones,

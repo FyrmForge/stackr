@@ -52,6 +52,9 @@ func (o *Orchestrator) ask(ctx context.Context, id string, k connectors.Kind, co
 
 // refusalOf is err as the status line says it: the kind's explanation.
 func refusalOf(err error) string {
+	if te := new(ThroughError); errors.As(err, &te) {
+		return te.Msg
+	}
 	if all := errs.Invalids(err); len(all) > 1 {
 		var out []string
 		for _, inv := range all {
@@ -199,6 +202,9 @@ func (o *Orchestrator) noteCheck(ctx context.Context, c *store.Connector, err er
 	now, msg := time.Now().UTC(), ""
 	if err != nil {
 		msg = oneLine(refusalOf(err))
+		if cr := (connectors.CallerRefused{}); errors.As(err, &cr) {
+			msg = oneLine(o.refusedText(ctx, c.OrgID, cr))
+		}
 	}
 	if o.store.Connectors.SetCheck(ctx, c.ID, now, msg) == nil {
 		c.CheckedAt, c.CheckError = &now, msg
@@ -212,6 +218,11 @@ func (o *Orchestrator) failed(ctx context.Context, id string, err error) {
 		return
 	}
 	c := store.Connector{ID: id}
+	if cr := (connectors.CallerRefused{}); errors.As(err, &cr) { // who it is decides what the text offers
+		if row, rerr := o.store.Connectors.Get(ctx, id); rerr == nil {
+			c.OrgID = row.OrgID
+		}
+	}
 	o.noteCheck(ctx, &c, err)
 }
 
@@ -275,7 +286,8 @@ func (o *Orchestrator) ConnectorCredentials(ctx context.Context, orgID *string, 
 	if !ok {
 		return nil, nil, nil
 	}
-	fs, cur := credFields(k), v.Values()
+	cur := v.Values()
+	fs := o.formFields(ctx, orgID, credFields(k), cur)
 	vals := map[string]string{}
 	for _, f := range fs {
 		if !f.Secret {
@@ -302,10 +314,12 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 		return Connector{}, err
 	}
 	v, ok := connectors.ValuerOf(conn)
-	fs := credFields(k)
-	if !ok || len(fs) == 0 {
+	raw := credFields(k)
+	if !ok || len(raw) == 0 {
 		return Connector{}, errs.Refusedf("%s credentials are not updated here", k.Label())
 	}
+	cur := v.Values()
+	fs := o.formFields(ctx, orgID, raw, cur)
 	next := k.New()
 	// a connection that sends its stored settings with the update keeps a
 	// secret that is blank in both: the kind's own setup says if it is needed
@@ -313,23 +327,33 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if keeps {
 		kp.Keep(conn)
 	}
-	cur, vals := v.Values(), map[string]string{}
-	var check []connectors.Field
-	for _, f := range fs {
+	vals := map[string]string{}
+	for _, f := range raw {
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
+	}
+	// hidden fields are dropped before they are checked; a missing mode is the first
+	defaultControls(fs, vals)
+	var check []connectors.Field
+	for _, f := range connectors.Prune(fs, vals) {
 		if !keeps || !f.Secret || vals[f.Name] != "" {
 			check = append(check, f)
 		}
 	}
+	if err := settleNodes(raw, fs, vals); err != nil {
+		return Connector{}, err
+	}
 	if err := connectors.CheckFields(check, vals); err != nil {
+		return Connector{}, err
+	}
+	if err := o.prepareFor(ctx, k, next, vals); err != nil {
 		return Connector{}, err
 	}
 	if err := next.Setup(vals); err != nil {
 		return Connector{}, err
 	}
-	if !switchedOff(fs, cur, vals) {
+	if !switchedOff(raw, cur, vals) {
 		if err := o.ask(ctx, id, k, next); err != nil {
 			return Connector{}, err
 		}
@@ -398,8 +422,10 @@ func (o *Orchestrator) syncBanner(ctx context.Context, err error) string {
 			}
 			return
 		}
+		var org *string
 		if ze := (*dnscap.ZoneError)(nil); errors.As(e, &ze) {
 			if i := slices.IndexFunc(zones, func(z store.DNSDomain) bool { return z.Name == ze.Zone && z.OrgID != nil }); i >= 0 {
+				org = zones[i].OrgID
 				name := zones[i].ConnectorID
 				if c, cerr := o.conns.Of(ctx, zones[i].OrgID, name); cerr == nil {
 					name = c.Name
@@ -407,7 +433,11 @@ func (o *Orchestrator) syncBanner(ctx context.Context, err error) string {
 				e = fmt.Errorf("%s: %w", o.connWho(ctx, zones[i].OrgID, name), e)
 			}
 		}
-		parts = append(parts, e.Error())
+		msg := named(e) // the admin's banner names the node
+		if cr := (connectors.CallerRefused{}); errors.As(e, &cr) {
+			msg = strings.ReplaceAll(msg, cr.Error(), o.refusedText(ctx, org, cr))
+		}
+		parts = append(parts, msg)
 	}
 	walk(err)
 	return strings.Join(parts, "\n")

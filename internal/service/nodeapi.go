@@ -47,14 +47,21 @@ type NodeOut struct {
 	Placements []string `json:"placements"`
 	Range      string   `json:"range"`
 	WGAddress  string   `json:"wg_address"`
-	// PublicIP is the address DNS records point at, "" = the detected one.
-	PublicIP  string `json:"public_ip"`
-	CPU       int    `json:"cpu"`
-	MemTotal  uint64 `json:"mem_total"`
-	DiskFree  uint64 `json:"disk_free"`
-	DiskTotal uint64 `json:"disk_total"`
-	Docker    string `json:"docker"`
-	Arch      string `json:"arch"`
+	// PublicIP is the typed address DNS records point at, "" = Automatic.
+	PublicIP string `json:"public_ip"`
+	// AddressMode is "fixed" (PublicIP is typed) or "automatic". FoundIP
+	// and FoundAt are what the address watch found for a node behind a
+	// router; EffectiveIP is the one the records point at now.
+	AddressMode string     `json:"address_mode"`
+	FoundIP     string     `json:"found_ip"`
+	FoundAt     *time.Time `json:"found_at"`
+	EffectiveIP string     `json:"effective_ip"`
+	CPU         int        `json:"cpu"`
+	MemTotal    uint64     `json:"mem_total"`
+	DiskFree    uint64     `json:"disk_free"`
+	DiskTotal   uint64     `json:"disk_total"`
+	Docker      string     `json:"docker"`
+	Arch        string     `json:"arch"`
 	// Version is the stackr build the node reported; Behind is a worker
 	// whose build is not the panel's, TooOld one the panel refuses to drive.
 	Version string `json:"version"`
@@ -302,6 +309,7 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 			}
 		}
 	}
+	out.AddressMode, out.FoundIP, out.FoundAt, out.EffectiveIP = o.addressFields(ctx, n)
 	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
 	out.Warnings = o.nodeWarnings(ctx, n, f)

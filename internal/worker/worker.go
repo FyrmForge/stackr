@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,6 +76,10 @@ type Config struct {
 	// connector API forward.
 	MeshClient *http.Client
 	MeshURL    string
+	// PublicIP is the outside lookup of /v1/public-ip; nil = pubip.Lookup.
+	PublicIP func(context.Context) (netip.Addr, error)
+	// Tunnel is the CONNECT route's test seam; zero = the real route.
+	Tunnel TunnelConfig
 }
 
 type Server struct {
@@ -168,6 +173,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/probe", s.probe)
 	mux.HandleFunc("GET /v1/traffic", s.traffic)
 	mux.HandleFunc("GET /v1/metrics", s.metrics)
+	mux.HandleFunc("POST "+PublicIPRoute, s.publicIP)
 	if s.cfg.CaddySock != "" {
 		mux.Handle("/v1/caddy/", http.StripPrefix("/v1/caddy", unixProxy(s.cfg.CaddySock)))
 	}
@@ -178,6 +184,12 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(VersionHeader, APIVersion)
 		s.heardController()
+		// ServeMux does not route an authority form CONNECT to its own
+		// pattern (it answers 405 or hands it to "/"), so it is taken here.
+		if r.Method == http.MethodConnect {
+			s.tunnel(w, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

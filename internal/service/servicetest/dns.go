@@ -32,6 +32,7 @@ type DNS struct {
 	Deleted   []string
 	Overlap   bool
 	inZone    map[string]int
+	failZone  map[string]error             // set by FailZone
 	fail      error                        // set by Fail: what every record write returns
 	failIn    int                          // set by FailAfter: writes left before every one fails
 	failWith  error                        // what FailAfter then returns
@@ -321,6 +322,16 @@ func (d *DNS) FailAfter(n int, err error) {
 	d.fail, d.failIn, d.failWith = nil, n, err
 }
 
+// FailZone makes every record write in zone answer err (nil: answer again).
+func (d *DNS) FailZone(zone string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.failZone == nil {
+		d.failZone = map[string]error{}
+	}
+	d.failZone[zone] = err
+}
+
 // NoReplace makes the accounts opened from now on a provider without the
 // one-write Replace: changes are Appends and Deletes.
 func (d *DNS) NoReplace() {
@@ -329,9 +340,12 @@ func (d *DNS) NoReplace() {
 	d.noRepl = true
 }
 
-func (d *DNS) failing() error {
+func (d *DNS) failing(zone string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := d.failZone[zone]; err != nil {
+		return err
+	}
 	if d.fail == nil && d.failWith != nil {
 		if d.failIn == 0 {
 			d.fail = d.failWith
@@ -343,7 +357,7 @@ func (d *DNS) failing() error {
 }
 
 func (a fakeAccount) Append(_ context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	if err := a.d.failing(); err != nil {
+	if err := a.d.failing(zone); err != nil {
 		return nil, err
 	}
 	a.d.record(zone, rs, &a.d.Appended)
@@ -367,7 +381,7 @@ func (a fakeAccount) Append(_ context.Context, zone string, rs []libdns.Record) 
 }
 
 func (a fakeAccount) Set(_ context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	if err := a.d.failing(); err != nil {
+	if err := a.d.failing(zone); err != nil {
 		return nil, err
 	}
 	a.d.record(zone, rs, &a.d.Appended)
@@ -397,7 +411,7 @@ func (a fakeAccount) Set(_ context.Context, zone string, rs []libdns.Record) ([]
 // Replace is one write: the del records (name, type, value) go, the put
 // ones are added, other records of the names stay.
 func (a fakeAccount) Replace(_ context.Context, zone string, del, put []libdns.Record) error {
-	if err := a.d.failing(); err != nil {
+	if err := a.d.failing(zone); err != nil {
 		return err
 	}
 	a.d.record(zone, put, &a.d.Appended)
@@ -433,7 +447,7 @@ func (a fakeAccount) Replace(_ context.Context, zone string, del, put []libdns.R
 
 // Delete removes records by name, type and value.
 func (a fakeAccount) Delete(_ context.Context, zone string, rs []libdns.Record) ([]libdns.Record, error) {
-	if err := a.d.failing(); err != nil {
+	if err := a.d.failing(zone); err != nil {
 		return nil, err
 	}
 	a.d.record(zone, rs, &a.d.Deleted)

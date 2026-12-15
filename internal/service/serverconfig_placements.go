@@ -28,7 +28,7 @@ func (o *Orchestrator) placementsLive(ctx context.Context, f *serverconfig.File,
 	for _, n := range ns {
 		names[n.ID] = n.Name
 		nl := serverconfig.NodeLive{
-			ID: n.ID, Name: n.Name, Tags: node.Tags(n),
+			ID: n.ID, Name: n.Name, Tags: node.Tags(n), PublicIP: n.PublicIP,
 			Pending: n.Status == node.StatusPending,
 			Online:  n.Role == node.Controller || n.Status == node.StatusOnline,
 			Locked:  map[string]string{},
@@ -185,7 +185,7 @@ func (w *serverWalk) joined(name string) bool {
 // not wait: the job is kept out of the redeploys this apply awaits, so the
 // apply ends while the envs move (the placement's move status tells).
 func (w *serverWalk) placements() error {
-	rows := w.pick("node-tags", "placement", "placement-open", "placement-node", "placement-move")
+	rows := w.pick("node-tags", "node-address", "placement", "placement-open", "placement-node", "placement-move")
 	if len(rows) == 0 {
 		return nil
 	}
@@ -193,7 +193,7 @@ func (w *serverWalk) placements() error {
 	if err != nil {
 		return err
 	}
-	for _, kind := range []string{"node-tags", "placement", "placement-open", "placement-node", "placement-move"} {
+	for _, kind := range []string{"node-tags", "node-address", "placement", "placement-open", "placement-node", "placement-move"} {
 		for _, c := range rows {
 			if c.Kind != kind {
 				continue
@@ -215,6 +215,13 @@ func (w *serverWalk) placementRow(by *Principal, c serverconfig.Change) error {
 			return err
 		}
 		return w.o.SetNodeTags(w.ctx, by, id, w.f.Nodes[c.Tile].Tags)
+	case "node-address":
+		id, err := w.nodeID(c.Tile)
+		if err != nil {
+			return err
+		}
+		_, err = w.o.SetNodePublicIP(w.ctx, by, id, *w.f.Nodes[c.Tile].PublicIP)
+		return err
 	case "placement":
 		fp := w.f.Placements[c.Tile]
 		all, orgs := fp.Access()

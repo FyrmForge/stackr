@@ -124,6 +124,7 @@ func (h *handler) connectorsTab(c *echo.Context, og *service.Org) (templ.Compone
 		Help:   "Git hosts and DNS accounts this organization uses.",
 		Live:   orgRefresh(c),
 		Synced: h.panel().Synced(c),
+		Moved:  h.panel().Moved(c),
 	}
 	if len(h.kinds(c)) > 0 {
 		v.Add = connBase(c) + "/new"

@@ -174,17 +174,72 @@ For a managed domain stackr gets wildcard certificates through DNS. A wildcard c
 
 The domain itself and anything else gets its own certificate. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
 
-## Node public IP
+## Node public address
 
-Records point at the ingress node's detected public IP. To point them somewhere else, such as a floating IP or a load balancer, set the node's public IP: Admin, Nodes, the node, Network, Public IP. Empty goes back to the detected address.
+A node's public address is Automatic or Fixed. It is what the node's records point at.
+
+- **Automatic** is the default. A node with a public address of its own uses it. A node behind a router has none, so stackr finds it (see below) and follows it when it changes.
+- **Fixed** is an address you type: a floating IP, a load balancer, or a home address that never changes. stackr uses it as typed.
+
+Set it in Admin, Nodes, the node, Network. Empty means Automatic.
 
 ```bash
 stkr node set vps-fsn1 --public-ip 203.0.113.10
+stkr node set vps-home --public-ip ''
 ```
 
-A node behind NAT has no public address of its own, and stackr holds its records until it has one. Set its public IP to the router's address, with ports 80 and 443 forwarded to the node.
+Switching from Fixed to Automatic lists the records that will move and asks first. `stkr node set` shows the same list and asks too; `--yes` skips the question. `stkr node show vps-home` prints the mode, the address stackr found and when.
+
+How stackr finds the address of a node behind a router:
+
+1. The address other nodes see on its tunnel. Only a tunnel that is up counts.
+2. The address two outside services give, asked over HTTPS from the node itself. Both must agree. The server setting `address_lookup` turns this off (`stkr admin setting address_lookup false`).
+
+stackr looks every 5 minutes. A new address counts after two looks in a row agree. If the two sources disagree, nothing moves and a problem says so.
+
+Behind a router, ports 80 and 443 must be forwarded to the node. If stackr finds an address but nothing answers on it from outside, it raises a warning on the node: the router may forward nowhere, or your provider shares one address between customers (CGNAT).
+
+A node with a typed address behind a router gets a quiet notice: "Switch to Automatic so stackr follows changes." Keep the typed address if it is meant (a static IP is fine) with `stkr server address keep-typed <node>`: the notice stays away for that value. If the internet sees another address than the typed one, the problem turns red and admins get an email. That can be right (a load balancer or a relay in front of the node): press keep, `stkr server address keep-typed <node>`, while they differ and the red problem stays away for that value. A typed address kept while it matched still turns red when it stops matching.
 
 On Hetzner, a floating IP must also be configured on the box's network interface, or traffic to it never reaches the node. Assigning it in the Hetzner console is not enough.
+
+## When your address changes
+
+Home internet providers change your address now and then. When a node's Automatic address changes from X to Y, stackr moves every A record that pointed at X.
+
+What moves, in the zones stackr manages:
+
+- Records stackr made, and your custom records.
+- Records made outside stackr, if they are inside the scope of the connector (IPv4 A records only).
+- The panel address when it is set to an IP.
+
+What does not move:
+
+- MX, TXT, CAA, CNAME and AAAA records of yours.
+- Records outside the scope of a connector. The notice lists them as "not moved".
+- Records declared in a stack file. The notice names them: edit the file.
+- Zones stackr does not manage. Move those by hand.
+- Anything while another node still uses X, or Y already belongs to a node outside the move. stackr waits and says so.
+
+Records stackr made follow at once. Records made outside stackr move on their own when the new address is confirmed: two other nodes see it, or one node and the outside lookup, or the lookup ran on the controller itself. With less than that, the change waits for you: press Move now in Admin, Domains, or run `stkr server address move-now <id>`. Dismiss a change to leave its records where they are.
+
+Allow for the delay. stackr notices a change 5 to 10 minutes after it happens. Visitors then keep reaching the old address until their DNS cache runs out, which takes the record's TTL: 300 seconds for records stackr made, and the records' own TTL for the rest.
+
+When it is done:
+
+- Admin shows a quiet notice, "Address changed from X to Y. 21 records moved." It goes by itself after 24 hours, or when you dismiss it.
+- A change that left records alone says "N not moved".
+- Server admins get one email if mail is set up, and one more if a change waits for Move now.
+- The security log has an entry.
+- A zone that fails keeps the change open and raises a problem. The next sync tries again.
+
+```bash
+stkr server address
+stkr server address move-now 7c1e0c1a
+stkr server address dismiss 7c1e0c1a
+```
+
+Namecheap only accepts calls from addresses on its allow list. When your address can change, set the connector's address to Can change, then either send its calls through a node with a fixed address or switch on "Allow API access from any IP" at Namecheap.
 
 ## The panel's own name
 

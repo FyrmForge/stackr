@@ -492,13 +492,15 @@ table nodes
   col created_at DATETIME notnull=1 default=- pk=0
   col public_ip TEXT notnull=1 default='' pk=0
   col address TEXT notnull=1 default='' pk=0
+  col found_ip TEXT notnull=1 default='' pk=0
+  col found_at DATETIME notnull=0 default=- pk=0
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (name)
   index (auto) unique=1 origin=u partial=0 (range_cidr)
   index (auto) unique=1 origin=u partial=0 (slug)
   index nodes_one_controller unique=1 origin=c partial=1 (role) where role = 'controller'
   index nodes_wg_public_key unique=1 origin=c partial=1 (wg_public_key) where wg_public_key != ''
-  sql CREATE TABLE nodes ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('controller', 'worker')), tags TEXT NOT NULL, range_cidr TEXT NOT NULL UNIQUE, wg_public_key TEXT NOT NULL, wg_address TEXT NOT NULL, status TEXT NOT NULL, created_at DATETIME NOT NULL , public_ip TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '')
+  sql CREATE TABLE nodes ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('controller', 'worker')), tags TEXT NOT NULL, range_cidr TEXT NOT NULL UNIQUE, wg_public_key TEXT NOT NULL, wg_address TEXT NOT NULL, status TEXT NOT NULL, created_at DATETIME NOT NULL , public_ip TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', found_ip TEXT NOT NULL DEFAULT '', found_at DATETIME)
 table operated_instances
   col id TEXT notnull=0 default=- pk=1
   col tile_id TEXT notnull=1 default=- pk=0

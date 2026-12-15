@@ -12,6 +12,7 @@ import "fmt"
 // orgs the caller may not be in.
 func (n NodeOut) Redacted() NodeOut {
 	n.Range, n.WGAddress = "", ""
+	n.PublicIP, n.FoundIP, n.FoundAt, n.EffectiveIP = "", "", nil, ""
 	n.Placements, n.DefaultExit = []string{}, []string{}
 	n.Version, n.Arch, n.Docker = "", "", ""
 	n.Behind, n.TooOld, n.Warnings = false, false, []NodeWarning{}

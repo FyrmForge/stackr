@@ -12,6 +12,7 @@ import (
 // OverviewView is what needs the admin and how the server is set up.
 type OverviewView struct {
 	Problems []ProblemRow
+	Notices  []ProblemRow // info: nothing is wrong, no count anywhere
 	Version  string
 	Update   string // "up to date", "v0.9.0 available", "" = never checked
 	Panel    string // the panel domain; "" = not set
@@ -25,6 +26,8 @@ type ProblemRow struct {
 	Message, Area, Href, LinkText string
 	Critical                      bool
 	Since                         time.Time // zero = unknown
+	// Action is a POST that answers the notice (Dismiss, Keep); "" = none
+	Action, ActionLabel string
 }
 
 func problemTone(critical bool) string {
@@ -56,7 +59,7 @@ templ Overview(v OverviewView) {
 					for _, p := range v.Problems {
 						<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
 							<span class={ "mt-0.5 shrink-0 font-semibold", problemTone(p.Critical) } aria-hidden="true">!</span>
-							<span class="flex-1 min-w-0 text-rw-text">
+							<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
 								{ p.Message }
 								if !p.Since.IsZero() {
 									<span class="text-rw-muted">
@@ -65,12 +68,42 @@ templ Overview(v OverviewView) {
 									</span>
 								}
 							</span>
-							if p.Area != "" {
-								<span class="text-xs text-rw-faint shrink-0">{ p.Area }</span>
-							}
-							if p.Href != "" {
-								@problemLink(p)
-							}
+							<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
+								if p.Area != "" {
+									<span class="text-xs text-rw-faint shrink-0">{ p.Area }</span>
+								}
+								if p.Href != "" {
+									@problemLink(p)
+								}
+							</div>
+						</li>
+					}
+				</ul>
+			}
+		}
+		if len(v.Notices) > 0 {
+			@c.Section("Notices", "instance", "For your information. Nothing is wrong.") {
+				<ul class="divide-y divide-rw-border">
+					for _, p := range v.Notices {
+						<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
+							<span class="mt-0.5 shrink-0 font-semibold text-rw-muted" aria-hidden="true">i</span>
+							<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
+								{ p.Message }
+								if !p.Since.IsZero() {
+									<span class="text-rw-muted">
+										{ " Since " }
+										@c.When(p.Since)
+									</span>
+								}
+							</span>
+							<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
+								if p.Href != "" {
+									@problemLink(p)
+								}
+								if p.Action != "" {
+									<button type="button" class="btn btn-sm btn-ghost shrink-0" hx-post={ p.Action } hx-target={ target() } hx-swap="outerHTML" aria-label={ p.ActionLabel + ": " + p.Message }>{ p.ActionLabel }</button>
+								}
+							</div>
 						</li>
 					}
 				</ul>
@@ -115,12 +148,14 @@ templ Overview(v OverviewView) {
 // DomainsView is Domains and proxy: the panel's and the proxy's knobs, then
 // the custom Caddy config, which is a textarea only.
 type DomainsView struct {
+	Address  AddressChangesView
 	Settings c.SettingsFormView
 	Caddy    CaddyView
 }
 
 templ Domains(v DomainsView) {
 	<div id="tab-domains">
+		@AddressChanges(v.Address)
 		@c.Section("Panel and proxy", "instance", "") {
 			{{ v.Settings.Flush = true }}
 			@c.SettingsForm(v.Settings)

@@ -61,6 +61,11 @@ type server struct {
 	originPort string // the node's HTTPS port, 443 outside tests
 	fallback   string // origin host for a name with no A or AAAA record
 	roots      func() (*x509.CertPool, error)
+
+	// The address the two lookup endpoints answer with (GET /cdn-cgi/trace,
+	// GET /ip), in memory only. Both are ordinary public addresses because
+	// stackr refuses documentation ranges; nothing ever connects to them.
+	ipFirst, ipSecond string // "" = answer 503
 }
 
 func main() {
@@ -98,7 +103,8 @@ func main() {
 }
 
 func newServer(dir, reload string, names []string) (*server, error) {
-	s := &server{dir: dir, reloadCmd: reload, originPort: "443", st: state{Zones: map[string]*zone{}}}
+	s := &server{dir: dir, reloadCmd: reload, originPort: "443", st: state{Zones: map[string]*zone{}},
+		ipFirst: defaultIP, ipSecond: defaultIP}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -128,6 +134,9 @@ func (s *server) handler() http.Handler {
 	m.HandleFunc("/client/v4/", s.api)
 	m.HandleFunc("/test/ssl", s.setSSL)
 	m.HandleFunc("/test/proxied", s.setProxied)
+	m.HandleFunc("/test/address", s.setAddress)
+	m.HandleFunc("/cdn-cgi/trace", s.trace)
+	m.HandleFunc("/ip", s.ip)
 	return m
 }
 
@@ -289,6 +298,50 @@ func (s *server) setProxied(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reply(w)
+}
+
+// defaultIP is what the lookup endpoints answer until /test/address changes it.
+const defaultIP = "185.88.10.1"
+
+// setAddress is a test switch: POST /test/address?ip=A[&second=B]. The trace
+// answers A and /ip answers B (A when second is empty). An empty ip makes both
+// answer 503.
+func (s *server) setAddress(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ip, second := r.FormValue("ip"), r.FormValue("second")
+	if second == "" {
+		second = ip
+	}
+	for _, a := range []string{ip, second} {
+		if a != "" && net.ParseIP(a) == nil {
+			http.Error(w, "not an address: "+a, http.StatusBadRequest)
+			return
+		}
+	}
+	s.ipFirst, s.ipSecond = ip, second
+	_, _ = io.WriteString(w, "ok\n")
+}
+
+func (s *server) answerIP(w http.ResponseWriter, pick func() string, format string) {
+	s.mu.Lock()
+	ip := pick()
+	s.mu.Unlock()
+	if ip == "" {
+		http.Error(w, "no address", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = fmt.Fprintf(w, format, ip)
+}
+
+// trace is Cloudflare's /cdn-cgi/trace: key=value lines with ip= among them.
+func (s *server) trace(w http.ResponseWriter, _ *http.Request) {
+	s.answerIP(w, func() string { return s.ipFirst }, "fl=0f0\nip=%s\nloc=XX\n")
+}
+
+func (s *server) ip(w http.ResponseWriter, _ *http.Request) {
+	s.answerIP(w, func() string { return s.ipSecond }, "%s\n")
 }
 
 func (s *server) reply(w http.ResponseWriter) {

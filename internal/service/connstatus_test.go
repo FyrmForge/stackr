@@ -26,7 +26,8 @@ func TestUpdateConnectorCredentials(t *testing.T) {
 	}
 	id := a.Connector.ID
 	fs, vals, err := env.Orch.ConnectorCredentials(ctx, &acme, id)
-	if err != nil || len(fs) != 3 || vals["user"] != "jo" || vals["key"] != "" {
+	// user, key, address mode and the allowed IP; the node pick is the server's, not an org's
+	if err != nil || len(fs) != 4 || vals["user"] != "jo" || vals["key"] != "" {
 		t.Fatalf("form = %v, user %q, key shown %v, %v", len(fs), vals["user"], vals["key"] != "", err)
 	}
 	c, err := env.Orch.UpdateConnector(ctx, &acme, id, map[string]string{"user": "ann", "key": "", "client_ip": "203.0.113.8"})
@@ -194,5 +195,37 @@ func TestDomainFactsWarnings(t *testing.T) {
 	}
 	if ps := warn(); len(ps) != 1 || ps[0].Key != ranges {
 		t.Fatalf("after unmanaging: %+v", ps)
+	}
+}
+
+// Namecheap in change mode keeps no IP (a posted one is hidden, so dropped)
+// and an old caller posting user, key and IP still gets a fixed connection;
+// an org cannot name a node.
+func TestNamecheapAddressModes(t *testing.T) {
+	t.Parallel()
+	env, acme, _ := dnsRig(t)
+	ctx := context.Background()
+	a, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: "namecheap", Values: map[string]string{
+		"user": "jo", "key": sentinelKey, "address_mode": "change", "client_ip": "203.0.113.9",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, _ := env.Store.Connectors.Get(ctx, a.Connector.ID)
+	if !strings.Contains(row.Settings, `"address_mode":"change"`) || !strings.Contains(row.Settings, `"client_ip":""`) {
+		t.Errorf("change mode blob = %s", strings.ReplaceAll(row.Settings, sentinelKey, "KEY"))
+	}
+	old, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: "namecheap", Values: map[string]string{"user": "bo", "key": sentinelKey, "client_ip": "203.0.113.9"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, _ = env.Store.Connectors.Get(ctx, old.Connector.ID); !strings.Contains(row.Settings, `"client_ip":"203.0.113.9"`) {
+		t.Errorf("old caller blob = %s", strings.ReplaceAll(row.Settings, sentinelKey, "KEY"))
+	}
+	_, err = env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "namecheap", Values: map[string]string{
+		"user": "al", "key": sentinelKey, "address_mode": "change", "through_node": "ext",
+	}})
+	if inv, ok := errs.IsInvalid(err); !ok || inv.Field != "through_node" {
+		t.Errorf("an org naming a node = %v", err)
 	}
 }

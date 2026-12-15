@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service"
@@ -28,7 +29,7 @@ var kindOptionKeys = map[string]struct{ kind, option string }{
 // comments and blank lines ignored. A missing file changes nothing. It is
 // the playground's way to point stackrd at a private ACME CA, a fake
 // Namecheap and a fake GitHub; production has no such file. Keys: ACME_CA,
-// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
+// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, ADDRESS_LOOKUP, ADDRESS_EVERY, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
 func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 	f, err := os.Open(filepath.Join(dataDir, "dev.env"))
 	if err != nil {
@@ -66,6 +67,20 @@ func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 			cfg.DevConnector.Manifest = v
 		case "DEV_CONNECTOR_URL": // where the developer's own connector listens
 			cfg.DevConnector.URL = v
+		case "ADDRESS_LOOKUP": // two URLs separated by a space
+			u := strings.Fields(v)
+			if len(u) != 2 {
+				log.Warn("dev.env: ADDRESS_LOOKUP needs two URLs, ignored")
+				continue
+			}
+			cfg.AddressLookup = [2]string{u[0], u[1]}
+		case "ADDRESS_EVERY": // a Go duration
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				log.Warn("dev.env: ADDRESS_EVERY is not a positive duration, ignored", "value", v)
+				continue
+			}
+			cfg.AddressEvery = d
 		case "ACME_CA":
 			cfg.ACMECA = v
 		case "ACME_CA_ROOT": // a file name in the proxy admin dir, same on every node

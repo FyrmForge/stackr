@@ -1,0 +1,134 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// addrServer answers the address routes and records each request.
+type addrServer struct {
+	mu   sync.Mutex
+	reqs []string
+	plan string
+}
+
+func (s *addrServer) serve(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.reqs = append(s.reqs, r.Method+" "+r.URL.Path+" "+string(b))
+		s.mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/v1/admin/address-changes":
+			_, _ = io.WriteString(w, `[{"id":"c1","old":"203.0.113.10","new":"203.0.113.20","hold":"","moved":21,"not_moved":0,"done_at":null}]`)
+		case strings.HasSuffix(r.URL.Path, "/address-plan"):
+			_, _ = io.WriteString(w, s.plan)
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv.URL)
+}
+
+func (s *addrServer) saw(prefix string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.reqs {
+		if strings.HasPrefix(r, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+const planWithRecords = `{"node":"home","typed":"203.0.113.10","found":"203.0.113.20",
+ "zones":[{"zone":"acme.dev","records":[{"host":"shop.acme.dev","type":"A","foreign":true},{"host":"blog.acme.dev","type":"A","foreign":false}]}],
+ "left":[{"host":"mx.acme.dev","type":"A","foreign":true}],"files":["app.acme.dev A (stackr.yml)"],"unread":[]}`
+
+func TestServerAddressVerbs(t *testing.T) {
+	s := &addrServer{}
+	s.serve(t)
+	code, out, errw := cli(t, "server", "address")
+	if code != 0 || !strings.Contains(out, "c1") || !strings.Contains(out, "203.0.113.20") {
+		t.Fatalf("list = %d %s %s", code, out, errw)
+	}
+	if code, _, errw = cli(t, "server", "address", "move-now", "c1"); code != 0 || !s.saw("POST /api/v1/admin/address-changes/c1/move-now") {
+		t.Fatalf("move-now = %d %s %v", code, errw, s.reqs)
+	}
+	if code, _, errw = cli(t, "server", "address", "dismiss", "c1"); code != 0 || !s.saw("POST /api/v1/admin/address-changes/c1/dismiss") {
+		t.Fatalf("dismiss = %d %s %v", code, errw, s.reqs)
+	}
+	if code, _, errw = cli(t, "server", "address", "keep-typed", "home"); code != 0 || !s.saw("POST /api/v1/admin/nodes/home/keep-address") {
+		t.Fatalf("keep-typed = %d %s %v", code, errw, s.reqs)
+	}
+}
+
+func TestNodeSetAutomaticShowsThePlanAndAsks(t *testing.T) {
+	s := &addrServer{plan: planWithRecords}
+	s.serve(t)
+	code, _, errw := cli(t, "node", "set", "home", "--public-ip", "")
+	if code != 3 || !strings.Contains(errw, "Switch home to Automatic? 2 records pointing at 203.0.113.10 move to 203.0.113.20.") {
+		t.Fatalf("without -y = %d %s", code, errw)
+	}
+	if s.saw("PUT") {
+		t.Fatal("the node was switched without a yes")
+	}
+	code, out, errw := cli(t, "-y", "node", "set", "home", "--public-ip", "")
+	if code != 0 || !s.saw("PUT /api/v1/admin/nodes/home/public-ip") {
+		t.Fatalf("with -y = %d %s %v", code, errw, s.reqs)
+	}
+	for _, want := range []string{"moves  A shop.acme.dev (not made by stackr)  (acme.dev)", "moves  A blog.acme.dev  (acme.dev)", "stays  A mx.acme.dev", "stays  app.acme.dev A (stackr.yml)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("plan lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestNodeSetAutomaticWithNothingToMoveAsksNothing(t *testing.T) {
+	s := &addrServer{plan: `{"node":"home","typed":"203.0.113.10","found":"203.0.113.20","zones":[],"left":[],"files":[],"unread":[]}`}
+	s.serve(t)
+	if code, _, errw := cli(t, "node", "set", "home", "--public-ip", ""); code != 0 || !s.saw("PUT") {
+		t.Fatalf("= %d %s", code, errw)
+	}
+	// nothing typed: the node is Automatic already
+	s2 := &addrServer{plan: `{"node":"home","typed":"","found":"","zones":[],"left":[],"files":[],"unread":[]}`}
+	s2.serve(t)
+	if code, _, errw := cli(t, "node", "set", "home", "--public-ip", ""); code != 0 || !s2.saw("PUT") {
+		t.Fatalf("automatic = %d %s", code, errw)
+	}
+}
+
+func TestNodeSetTypedAskForNoPlan(t *testing.T) {
+	s := &addrServer{}
+	s.serve(t)
+	if code, _, errw := cli(t, "node", "set", "home", "--public-ip", "203.0.113.10"); code != 0 || s.saw("GET") {
+		t.Fatalf("= %d %s %v", code, errw, s.reqs)
+	}
+}
+
+func TestNodeShowPublicAddressRow(t *testing.T) {
+	for in, want := range map[string]string{
+		"automatic":       "automatic, 203.0.113.20 (found 203.0.113.20 on 15-12)",
+		"fixed":           "fixed, 203.0.113.10 (the internet sees 203.0.113.20)",
+		"automatic-plain": "automatic",
+	} {
+		n := map[string]any{"address_mode": "automatic", "public_ip": "", "found_ip": "203.0.113.20", "found_at": "2026-12-15T10:00:00Z", "effective_ip": "203.0.113.20"}
+		switch in {
+		case "fixed":
+			n["address_mode"], n["public_ip"], n["effective_ip"] = "fixed", "203.0.113.10", "203.0.113.10"
+		case "automatic-plain":
+			n["found_ip"], n["found_at"], n["effective_ip"] = "", nil, ""
+		}
+		if got := publicAddressRow(n); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}

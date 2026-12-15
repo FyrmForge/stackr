@@ -184,17 +184,27 @@ func (o *Orchestrator) panelTarget(ctx context.Context, def string) (panelTarget
 		}
 		return t, nil
 	}
-	var err error
-	if t.V4, t.V6, _, err = o.nodeAddrs(ctx, def); err != nil {
+	n, err := o.store.Nodes.Get(ctx, def)
+	if err != nil {
 		return t, err
 	}
-	if t.V4.IsValid() {
-		return t, nil
+	na := o.nodeAddress(ctx, n)
+	t.V4, t.V6 = na.V4, na.V6
+	if !o.ipv6On(ctx) {
+		t.V6 = netip.Addr{}
 	}
-	a, err := netip.ParseAddr(o.outsideOf(ctx, def).IPv4)
-	if err != nil || !a.Is4() || !publicUnicast(a) {
-		return t, nil
+	// an address the watch found is a seen one too: the name may already
+	// point elsewhere, and then it is held
+	a := t.V4
+	if na.From != addrFound {
+		if t.V4.IsValid() {
+			return t, nil
+		}
+		if a, err = netip.ParseAddr(o.outsideOf(ctx, def).IPv4); err != nil || !a.Is4() || !publicUnicast(a) {
+			return t, nil
+		}
 	}
+	t.V4 = netip.Addr{}
 	ips, ok := o.panelIPs(ctx)
 	// a private or loopback answer (hosts file, split horizon) says nothing
 	// of what the world sees
@@ -309,10 +319,14 @@ func (o *Orchestrator) PanelAddress(ctx context.Context) (PanelAddressInfo, erro
 	if p == "" || err != nil || def == "" {
 		return out, nil
 	}
-	if v4, _, _, err := o.nodeAddrs(ctx, def); err == nil && !v4.IsValid() {
-		out.Behind = true
-		if a, err := netip.ParseAddr(o.outsideOf(ctx, def).IPv4); err == nil && publicUnicast(a) {
-			out.Seen = a.String()
+	if n, err := o.store.Nodes.Get(ctx, def); err == nil {
+		if na := o.nodeAddress(ctx, n); na.From == addrFound {
+			out.Behind, out.Seen = true, na.V4.String()
+		} else if !na.V4.IsValid() {
+			out.Behind = true
+			if a, err := netip.ParseAddr(o.outsideOf(ctx, def).IPv4); err == nil && publicUnicast(a) {
+				out.Seen = a.String()
+			}
 		}
 	}
 	// once stackr has a record for the name, a wildcard no longer hides it

@@ -81,34 +81,18 @@ func (o *Orchestrator) ipv6On(ctx context.Context) bool {
 	return b
 }
 
-// nodeAddrs is where a node's records point: its public IP override, else
-// the public IPv4 and IPv6 it reports. Invalid ones stay unset, and v6 stays
-// unset while the IPv6 setting is off.
+// nodeAddrs is where a node's records point (nodeAddress in address.go). v6
+// stays unset while the IPv6 setting is off.
 func (o *Orchestrator) nodeAddrs(ctx context.Context, id string) (v4, v6 netip.Addr, name string, err error) {
 	n, err := o.store.Nodes.Get(ctx, id)
 	if err != nil {
 		return v4, v6, "", err
 	}
-	var as []netip.Addr
-	if a, err := netip.ParseAddr(n.PublicIP); err == nil {
-		as = []netip.Addr{a}
-	} else if n.Role == node.Controller {
-		if f := o.controllerFacts(ctx, n); f != nil {
-			as = publicAddrs(*f)
-		}
-	} else if o.mesh != nil {
-		as = o.mesh.publicOf(n.ID)
+	a := o.nodeAddress(ctx, n)
+	if o.ipv6On(ctx) {
+		v6 = a.V6
 	}
-	v6ok := o.ipv6On(ctx)
-	for _, a := range as {
-		switch {
-		case a.Is4() && !v4.IsValid():
-			v4 = a
-		case v6ok && a.Is6() && !a.Is4In6() && !v6.IsValid():
-			v6 = a
-		}
-	}
-	return v4, v6, n.Name, nil
+	return a.V4, v6, n.Name, nil
 }
 
 // tileOrg is the org a tile belongs to.
@@ -456,10 +440,11 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 	if ip != "" {
 		a, err := netip.ParseAddr(ip)
 		if err != nil || !publicUnicast(a) {
-			return NodeOut{}, errs.Invalidf("public_ip", "give a public IPv4 or IPv6 address")
+			return NodeOut{}, errs.Invalidf("public_ip", "Enter a public IPv4 or IPv6 address.")
 		}
 		ip = a.Unmap().String()
 	}
+	prev := n.PublicIP
 	n.PublicIP = ip
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := tx.Nodes.Update(ctx, n); err != nil {
@@ -473,12 +458,18 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 	if err != nil {
 		return NodeOut{}, err
 	}
+	o.addressTypedChanged(ctx, n, prev)
+	o.detach(ctx, o.addressNotices)
 	out, err := o.nodeOut(ctx, n)
 	if err != nil {
 		return out, err
 	}
-	return out, o.reconcileDNS(ctx, nil) // saved either way; a provider error is the caller's to see
-
+	// The change recorded above rides this sync, so stackr's own records
+	// that follow the new address are counted as moved.
+	mctx, fails := o.withAddressMoves(ctx)
+	err = o.reconcileDNS(mctx, nil)
+	o.addressProblems(context.WithoutCancel(ctx), err, true, fails)
+	return out, err // saved either way; a provider error is the caller's to see
 }
 
 // IngressDomain is a tile domain an ingress node serves: Org, Stack and

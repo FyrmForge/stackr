@@ -139,7 +139,7 @@ Edit `playground/playground.nix` (mocks, ext latency), then:
     playground/vm.sh sync
 
 `dev.env` (`/var/lib/stackr/dev.env` on ctrl; keys `ACME_CA`, `ACME_CA_ROOT`,
-`NAMECHEAP_API`, `CLOUDFLARE_API`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub, Namecheap and Cloudflare at the mocks, so a mock that is
+`NAMECHEAP_API`, `CLOUDFLARE_API`, `ADDRESS_LOOKUP`, `ADDRESS_EVERY`, `GITHUB_URL`, `GITHUB_CA`, `EXTRA_CA_DIR`) always points GitHub, Namecheap and Cloudflare at the mocks, so a mock that is
 off makes its connector unavailable (it does not fall back to the real service).
 
 ## Laptop access
@@ -238,6 +238,42 @@ Two switches, plain HTTP on the API address, outside the Cloudflare paths:
 
     curl -X POST 'http://203.0.113.1:8081/test/ssl?zone=cf.test&mode=flexible'      # off, flexible, full, strict
     curl -X POST 'http://203.0.113.1:8081/test/proxied?name=app.cf.test&proxied=false'
+
+## Address changes
+
+Tests "follow the public address" for ctrl. `dev.env` sends the controller's
+lookup to the Cloudflare mock (`/cdn-cgi/trace` and `/ip`) and runs the watch
+every 20s. The mock answers ordinary public addresses (stackr refuses
+documentation ranges): `185.88.10.1` until changed. Nothing connects to them.
+Only ctrl's lookup is redirected; w1 and ext still ask the real services, so
+test with ctrl.
+
+ctrl sits on lan0 (`10.77.0.10`), a private address, so once its public IP is
+cleared it reads as behind a router and stackr uses the lookup. `up` sets a
+fixed public IP (`203.0.113.1`); clear it to switch to Automatic. Needs the
+Cloudflare mock on and a Cloudflare connector with a zone (see Cloudflare),
+plus a tile on a `cf.test` name.
+
+ext sees ctrl's tunnel come from `203.0.113.1`, which is not what the mock
+answers: with ext up the tunnel and the lookup disagree, nothing moves and the
+amber "depending on who is asked" problem shows (a test of its own). Stop it
+first with `incus stop ext` on the VM.
+
+    playground/vm.sh nodes stk node set ctrl --public-ip '' --yes                 # Automatic
+    curl -X POST 'http://203.0.113.1:8081/test/address?ip=185.88.10.1'            # address A
+    sleep 40                                                                      # ctrl finds A
+    dig +short @203.0.113.1 app.cf.test                                           # A
+    curl -X POST 'http://203.0.113.1:8081/test/address?ip=185.88.10.2'            # address B
+    sleep 60                                                                      # two passes
+    dig +short @203.0.113.1 app.cf.test                                           # B
+    curl -X POST 'http://203.0.113.1:8081/test/address?ip=185.88.10.2&second=185.88.10.9'   # the two lookup services disagree: no answer, nothing moves
+    curl -X POST 'http://203.0.113.1:8081/test/address?ip='                       # both answer 503: no answer
+
+When the lookup gives no answer (the two services disagree, or both fail) nothing
+moves, and the amber "Cannot check the public address." only shows after an hour.
+
+Run the `curl` and `dig` lines on the VM (`vm.sh ssh`). The panel shows the change under the node and under the
+Cloudflare connector. Back to Fixed: `vm.sh nodes stk node set ctrl --public-ip 203.0.113.1`.
 
 ## Example connector
 

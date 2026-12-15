@@ -115,6 +115,9 @@ func Shell(c *echo.Context, title string) components.Shell {
 		}
 		if ps, ok := c.Get(problemsKey).(func() []service.Problem); ok && s.Admin {
 			for _, p := range ps() {
+				if p.Info() {
+					continue // a notice never reddens the banner
+				}
 				s.Problems = append(s.Problems, components.Problem{Critical: p.Severity == service.SevCritical,
 					Message: p.Message, Since: p.Since, Href: p.Link, LinkText: p.LinkText})
 			}

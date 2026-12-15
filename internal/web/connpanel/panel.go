@@ -9,6 +9,7 @@ package connpanel
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -184,6 +185,7 @@ func formValue(form url.Values, f service.ConnectorField) string {
 // fact to prefill and a value is read-only until the admin asks to type it.
 func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
 	var out []connectors.Field
+	eff := choiceDefaults(fs, vals)
 	for _, f := range fs {
 		fv := comp.FieldView{
 			Name: f.Name, Label: f.Label, Help: f.Help, Required: !f.Optional,
@@ -197,7 +199,8 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 		case service.FieldSwitch:
 			cf.Switch = true
 		case service.FieldChoice:
-			cf.Choices = f.Choices
+			cf.Choices, cf.Labels = f.Choices, f.ChoiceLabels
+			cf.Radio = len(f.Choices) <= maxRadios
 		}
 		switch {
 		case f.Secret && !f.Multiline:
@@ -208,14 +211,46 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 		default:
 			fv.Value = vals[f.Name]
 		}
+		if f.Type == service.FieldChoice {
+			fv.Value = eff[f.Name]
+		}
 		if f.Secret && vals != nil && errs == nil {
 			cf.Stored, fv.Required = true, false
 		}
 		cf.Fixed = f.Prefill != "" && fv.Value != "" && fv.Error == ""
+		if f.When != nil {
+			cf.Control, cf.Equals, cf.Hidden = f.When.Field, f.When.Equals, !f.When.On(eff)
+		}
 		cf.FieldView = fv
 		out = append(out, cf)
 	}
 	return out
+}
+
+// maxRadios is the most choices a choice field shows as radios; more are a select.
+const maxRadios = 3
+
+// choiceDefaults is vals with each choice field that holds nothing set to
+// its first choice, which its radios and select show picked: a required one,
+// or one another field's When depends on (an optional mode still has a
+// default). Never nil.
+func choiceDefaults(fs []service.ConnectorField, vals map[string]string) map[string]string {
+	eff := maps.Clone(vals)
+	if eff == nil {
+		eff = map[string]string{}
+	}
+	controls := map[string]bool{}
+	for _, f := range fs {
+		if f.When != nil {
+			controls[f.When.Field] = true
+		}
+	}
+	for _, f := range fs {
+		if f.Type == service.FieldChoice && (!f.Optional || controls[f.Name]) && eff[f.Name] == "" && len(f.Choices) > 0 {
+			eff[f.Name] = f.Choices[0]
+		}
+	}
+	return eff
 }
 
 // bound is a number field's limit as an input attribute, "" for none.
@@ -291,13 +326,16 @@ func (p Panel) cancel(c *echo.Context) error {
 
 // Open is the add dialog opened straight on kind (a wizard's, the canvas's).
 func (p Panel) Open(c *echo.Context, k service.ConnectorKind) templ.Component {
+	if d, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), k.Name); err == nil {
+		k = d // with the node pick filled in
+	}
 	return connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), connectors.Setup(p.view(c, k, false, nil, nil)))
 }
 
 // GET <base>/new/<kind> (?alt=1 its second way, ?modal=1 a whole dialog,
 // ?return= where a redirect setup comes back to): the kind's screens.
 func (p Panel) form(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	k, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -313,7 +351,7 @@ func (p Panel) form(c *echo.Context) error {
 // that sends the browser to the provider. A refusal shows the screens
 // again on the step with the first error, every value kept but a secret's.
 func (p Panel) add(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	k, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}

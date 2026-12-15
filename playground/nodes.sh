@@ -244,6 +244,8 @@ ACME_CA=https://acme.$DOMAIN:14000/dir
 ACME_CA_ROOT=pebble-api-root.pem
 NAMECHEAP_API=http://203.0.113.1:8080/xml.response
 CLOUDFLARE_API=http://203.0.113.1:8081/client/v4
+ADDRESS_LOOKUP=http://203.0.113.1:8081/cdn-cgi/trace http://203.0.113.1:8081/ip
+ADDRESS_EVERY=20s
 GITHUB_URL=https://github.$DOMAIN:8443
 GITHUB_CA=/var/lib/stackr/proxy/pebble-api-root.pem
 EXTRA_CA_DIR=$CADIR
@@ -477,7 +479,7 @@ status() {
 	check "nodes" stk node ls
 	keys=$(x ctrl sh -c 'grep -v "^#" /var/lib/stackr/dev.env | cut -d= -f1' 2>/dev/null | tr '\n' ' ') || keys=""
 	v=""
-	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API CLOUDFLARE_API GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
+	for k in ACME_CA ACME_CA_ROOT NAMECHEAP_API CLOUDFLARE_API ADDRESS_LOOKUP ADDRESS_EVERY GITHUB_URL GITHUB_CA EXTRA_CA_DIR; do [[ " $keys" == *" $k "* ]] || v+="$k "; done
 	if [[ -z $v ]]; then ok "dev.env" "$keys"; else fail "dev.env" "missing: $v"; fi
 	if [[ -n ${sha:-} ]]; then check "panel ca" x ctrl bash -c 'test -f "$0/pebble-root-$1.crt" && echo "$1"' "$CADIR" "$sha"; fi
 	for img in "$DISKS"/*.img; do

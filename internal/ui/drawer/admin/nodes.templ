@@ -10,14 +10,14 @@ import (
 
 // NodesView is the Nodes section. Add "" = may not add a node.
 type NodesView struct {
-	Add   string // GET: opens the add-node steps
+	Add string // GET: opens the add-node steps
 	// Placements is the Placements section, for the lost envs' hint.
 	Placements string
 	Lost       []LostEnvRow
 	// Pending are the machines that called in and wait for a confirm.
 	Pending []PendingRow
-	Rows  []NodeRow
-	Adder *AddNodeView // the open add-node steps, nil = closed
+	Rows    []NodeRow
+	Adder   *AddNodeView // the open add-node steps, nil = closed
 }
 
 // TrafficView is the Traffic section: the cluster-wide default ingress and
@@ -31,24 +31,24 @@ type TrafficView struct {
 // rotate, break glass and revoke buttons, and the nodes break glass left
 // unjoined. A ConfirmView with no Action is not offered.
 type TrustView struct {
-	Fingerprint                   string
-	Expires                       time.Time // years out: its date with the year
-	Created                       time.Time
-	RollingOver                   bool
-	Since                         time.Time // when the rollover started
-	OnOldRoot                     []string // node names still on the old root
-	BreakGlassAt                  time.Time // zero = never
-	Rotate, Finish                c.ConfirmView
-	BreakGlass, RevokeController  c.ConfirmView
-	NotRejoined                   []NotRejoinedRow
+	Fingerprint                  string
+	Expires                      time.Time // years out: its date with the year
+	Created                      time.Time
+	RollingOver                  bool
+	Since                        time.Time // when the rollover started
+	OnOldRoot                    []string  // node names still on the old root
+	BreakGlassAt                 time.Time // zero = never
+	Rotate, Finish               c.ConfirmView
+	BreakGlass, RevokeController c.ConfirmView
+	NotRejoined                  []NotRejoinedRow
 }
 
 // NotRejoinedRow is a node waiting for its rejoin command. Command is set on
 // the row whose command was just made.
 type NotRejoinedRow struct {
-	Name, Rejoin       string // Rejoin is a POST
-	Command, Expires   string
-	TwoStep            string // the command without the panel's script; "" = not needed
+	Name, Rejoin     string // Rejoin is a POST
+	Command, Expires string
+	TwoStep          string // the command without the panel's script; "" = not needed
 }
 
 // DefaultsView is the "Default ingress / exit" control. Each form POSTs node=.
@@ -140,11 +140,11 @@ type AddNodeView struct {
 	Step  int
 	Error string
 	// Step 1
-	Name       string
-	Tags       []string // the choices
-	Picked     []string
-	Create     string // POST name, tag
-	Cancel     string // GET: closes the steps
+	Name   string
+	Tags   []string // the choices
+	Picked []string
+	Create string // POST name, tag
+	Cancel string // GET: closes the steps
 	// Step 2
 	Command string
 	TwoStep string // "" = not needed
@@ -181,14 +181,14 @@ type NodeView struct {
 	Controller             bool
 	Tags                   []string
 	// Overview
-	Range, WGAddress               string
-	Docker, Kernel, Disk, Uptime   string
-	Version, LastSeen, CertExpiry  string // Version "" = not reported
-	Arch, Mem                      string
-	Cores                          int
-	HasFacts                       bool
-	Behind, TooOld, CertExpired    bool // the build is not the panel's; not one it allows; no live certificate
-	Warnings                       []WarningRow // what is off on the node, said in full
+	Range, WGAddress              string
+	Docker, Kernel, Disk, Uptime  string
+	Version, LastSeen, CertExpiry string // Version "" = not reported
+	Arch, Mem                     string
+	Cores                         int
+	HasFacts                      bool
+	Behind, TooOld, CertExpired   bool         // the build is not the panel's; not one it allows; no live certificate
+	Warnings                      []WarningRow // what is off on the node, said in full
 	// Backup is the Back up node POST; Backups its groups, newest first; Job
 	// the job an action just queued.
 	Backup  string
@@ -197,8 +197,8 @@ type NodeView struct {
 	// Disk is the Node disk section; Live the GET the overview's poller
 	// refetches.
 	NodeDisk NodeDisk
-	Live string
-	Tunnels                        []TunnelRow
+	Live     string
+	Tunnels  []TunnelRow
 	// Metrics: the node's live graphs; MemTotal and DiskTotal the newest
 	// sizes, for the chart titles ("" when unknown)
 	Metrics             c.MetricsView
@@ -208,25 +208,25 @@ type NodeView struct {
 	// Network
 	Ifaces []IfaceRow
 	// Tags
-	TagsAction  string // POST tag=, exit=
-	// PublicIP is the DNS records' address override ("" = detected);
-	// DownDomains the domains it serves while it is down.
-	PublicIP, PublicIPAction string
-	DownDomains              []DownDomainRow
+	TagsAction string // POST tag=, exit=
+	// Address is the Public address block; DownDomains the domains the
+	// node serves while it is down.
+	Address     NodeAddress
+	DownDomains []DownDomainRow
 	Exits       [3]string // default exit picks by node name, "" = none
 	ExitNodes   []Option  // nodes tagged egress, Value = name
 	AllTags     []string
 	RoutesNote  string
 	// Security
-	Certs  []CertRow
+	Certs       []CertRow
 	Rotate      string // POST: replace the node's mesh keys
 	Rejoin      string // POST: a new join command; "" = the controller
 	JoinCommand string // the answer, shown once
 	JoinTwoStep string
 	JoinExpires string
-	Remove c.ConfirmView
-	Forget c.ConfirmView
-	Back   string
+	Remove      c.ConfirmView
+	Forget      c.ConfirmView
+	Back        string
 }
 
 // BackupGroupRow is one node backup: its volumes sit in a details element.
@@ -263,11 +263,11 @@ type NodeDisk struct {
 	// into ("" = none; Grow is the POST, Growing a grow is running), a device
 	// that changed (Damaged is the strip's first line, "" = fine) and the
 	// Try again of an add that stopped.
-	Whole, Formatted        bool
+	Whole, Formatted              bool
 	Device, DeviceSize, DeviceWas string
-	NewSpace, Grow, Damaged string
-	Growing                 bool
-	Retry                   string
+	NewSpace, Grow, Damaged       string
+	Growing                       bool
+	Retry                         string
 
 	// Forget, adopt, move: the actions of nodedisk_*.templ. Each is nil when
 	// the disk's state does not offer it.
@@ -303,11 +303,11 @@ type DiskDialog struct {
 	How, Node          string
 	Open               bool
 	Picker             *DiskPicker
-	Path, Checked     string
-	Msg, Tone         string
-	Network, NetOK    bool
-	Invalid           bool
-	Input             bool // an answer carries the path input too (aria-invalid)
+	Path, Checked      string
+	Msg, Tone          string
+	Network, NetOK     bool
+	Invalid            bool
+	Input              bool // an answer carries the path input too (aria-invalid)
 }
 
 // deviceLine is the size under the device: "500 GB", or "300 GB, was 500 GB".
@@ -335,7 +335,6 @@ type NodeEnvRow struct {
 	Tiles     int
 }
 
-
 // DownDomainRow is a domain a down ingress node serves; Move opens its
 // env's Placement tab, where the ingress moves.
 type DownDomainRow struct{ Host, Env, Move string }
@@ -348,7 +347,7 @@ type TunnelRow struct{ Name, Dials, Ping, Open string }
 
 type CertRow struct {
 	Serial, Expires, RenewFrom, State string
-	Issued                           time.Time
+	Issued                            time.Time
 }
 
 // WarningRow is one of the node's warnings, said in full.
@@ -479,43 +478,43 @@ func picked(v *AddNodeView, t string) bool {
 // NodeItem is one node's row: the Nodes list and the setup wizard's, so both
 // show the same chips. Open "" = the name is plain text (no drawer there).
 templ NodeItem(r NodeRow) {
-<li class="panel px-4 py-3 text-sm">
-	<div class="flex items-start gap-2">
-		<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-		if r.Open != "" {
-	<button type="button" hx-get={ r.Open } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push) } class="text-rw-text font-medium hover:underline">{ r.Name }</button>
-} else {
-	<span class="text-rw-text font-medium">{ r.Name }</span>
-}
-		@c.Chip(r.Role, "")
-		for _, t := range r.Tags {
-			@c.Chip(t, "accent")
-		}
-		if len(r.Tags) == 0 {
-			<span class="text-xs text-rw-faint">no tags</span>
-		}
-		switch r.DiskState {
-			case "failed":
-				@c.Chip("Disk failed", "danger")
-			case "adding":
-				@c.Chip("Adding disk", "warn")
-		}
+	<li class="panel px-4 py-3 text-sm">
+		<div class="flex items-start gap-2">
+			<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+				if r.Open != "" {
+					<button type="button" hx-get={ r.Open } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push) } class="text-rw-text font-medium hover:underline">{ r.Name }</button>
+				} else {
+					<span class="text-rw-text font-medium">{ r.Name }</span>
+				}
+				@c.Chip(r.Role, "")
+				for _, t := range r.Tags {
+					@c.Chip(t, "accent")
+				}
+				if len(r.Tags) == 0 {
+					<span class="text-xs text-rw-faint">no tags</span>
+				}
+				switch r.DiskState {
+					case "failed":
+						@c.Chip("Disk failed", "danger")
+					case "adding":
+						@c.Chip("Adding disk", "warn")
+				}
+			</div>
+			<span class="shrink-0 whitespace-nowrap">@c.Chip(StatusWord(r.Status), statusTone(r.Status))</span>
 		</div>
-		<span class="shrink-0 whitespace-nowrap">@c.Chip(StatusWord(r.Status), statusTone(r.Status))</span>
-	</div>
-	if r.Hint != "" {
-		<p class="mt-2 text-xs text-rw-warn">{ r.Hint }</p>
-	}
-	<p class="mt-2 text-xs text-rw-muted">
-		{ plural(r.Envs, "env") }
-		if r.Cores != "" {
-			· { r.Cores } · { r.Mem }
+		if r.Hint != "" {
+			<p class="mt-2 text-xs text-rw-warn">{ r.Hint }</p>
 		}
-		if r.Disk != "" {
-			· { r.Disk }
-		}
-	</p>
-</li>
+		<p class="mt-2 text-xs text-rw-muted">
+			{ plural(r.Envs, "env") }
+			if r.Cores != "" {
+				· { r.Cores } · { r.Mem }
+			}
+			if r.Disk != "" {
+				· { r.Disk }
+			}
+		</p>
+	</li>
 }
 
 templ Nodes(v NodesView) {
@@ -693,7 +692,16 @@ templ AddNodeModal(v AddNodeView) {
 
 // AddNode is the add-node dialog's body: the three steps on the join API.
 templ AddNode(v AddNodeView) {
-	<div id="add-node" class="space-y-4" if v.Step == 2 && !v.Expired { hx-get={ v.Poll } hx-trigger="every 3s" hx-target="#add-node" hx-swap="outerHTML" }>
+	<div
+		id="add-node"
+		class="space-y-4"
+		if v.Step == 2 && !v.Expired {
+			hx-get={ v.Poll }
+			hx-trigger="every 3s"
+			hx-target="#add-node"
+			hx-swap="outerHTML"
+		}
+	>
 		@addSteps(v.Step)
 		if v.Error != "" {
 			<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
@@ -719,10 +727,10 @@ templ AddNode(v AddNodeView) {
 					<p class="text-sm text-rw-muted" role="alert">The join command for { v.Name } expired. Start again for a new one.</p>
 					<button type="button" hx-get={ v.Cancel } hx-target={ v.target() } hx-swap="outerHTML" class="btn btn-ghost btn-sm">Close</button>
 				} else {
-				<p class="text-sm text-rw-muted">Run this on the new machine as root. It works once and expires { v.Expires }.</p>
-				@joinCommand(v.Command, v.TwoStep)
-				<p class="text-sm text-rw-muted" aria-live="polite">Waiting for { v.Name } to call in…</p>
-				<button type="button" hx-get={ v.Cancel } hx-target={ v.target() } hx-swap="outerHTML" class="btn btn-ghost btn-sm">Cancel</button>
+					<p class="text-sm text-rw-muted">Run this on the new machine as root. It works once and expires { v.Expires }.</p>
+					@joinCommand(v.Command, v.TwoStep)
+					<p class="text-sm text-rw-muted" aria-live="polite">Waiting for { v.Name } to call in…</p>
+					<button type="button" hx-get={ v.Cancel } hx-target={ v.target() } hx-swap="outerHTML" class="btn btn-ghost btn-sm">Cancel</button>
 				}
 			case 3:
 				if v.Pending != nil {
@@ -749,7 +757,6 @@ templ AddNode(v AddNodeView) {
 		}
 	</div>
 }
-
 
 templ ForgetWarning(b ForgetBody) {
 	if len(b.Lost) > 0 {
@@ -816,12 +823,7 @@ templ NodeBody(tab string, v NodeView) {
 					}
 				}
 			case "network":
-				@c.Section("Public IP", "", "DNS records of managed domains point here. Empty uses the detected address.") {
-					<form hx-post={ v.PublicIPAction } hx-target={ drawerTarget() } hx-swap="outerHTML" class="flex flex-wrap gap-2 items-center">
-						<input type="text" name="public_ip" value={ v.PublicIP } aria-label="Public IP" placeholder="detected" class="input !w-48 font-mono"/>
-						<button type="submit" class="btn btn-primary">Save</button>
-					</form>
-				}
+				@nodeAddress(v.Address)
 				if len(v.Ifaces) == 0 {
 					@c.Section("Interfaces", "", "Reported by the node.") {
 						<p class="text-sm text-rw-faint">Nothing reported yet.</p>
@@ -911,173 +913,173 @@ templ NodeBody(tab string, v NodeView) {
 				}
 			default:
 				<div id="node-live">
-				// No "dirty" guard: the Add disk path is the only field here, an open dialog
-				// already pauses the poll, and a path left typed after Cancel must not stall it.
-				<span hidden data-live-tab data-poll-guard="region rows fields" hx-get={ v.Live } hx-trigger="every 3s" hx-select="#node-live" hx-target="#node-live" hx-swap="outerHTML"></span>
-				if v.CertExpired || len(v.Warnings) > 0 {
-					<div class="node-warnings panel px-4 py-3 mb-4 text-sm flex flex-wrap items-center gap-3" role="alert">
-						<ul class="space-y-1">
-							for _, w := range v.Warnings {
-								<li class={ templ.KV("text-rw-danger", w.Critical), templ.KV("text-rw-warn", !w.Critical) }>{ w.Detail }</li>
+					// No "dirty" guard: the Add disk path is the only field here, an open dialog
+					// already pauses the poll, and a path left typed after Cancel must not stall it.
+					<span hidden data-live-tab data-poll-guard="region rows fields" hx-get={ v.Live } hx-trigger="every 3s" hx-select="#node-live" hx-target="#node-live" hx-swap="outerHTML"></span>
+					if v.CertExpired || len(v.Warnings) > 0 {
+						<div class="node-warnings panel px-4 py-3 mb-4 text-sm flex flex-wrap items-center gap-3" role="alert">
+							<ul class="space-y-1">
+								for _, w := range v.Warnings {
+									<li class={ templ.KV("text-rw-danger", w.Critical), templ.KV("text-rw-warn", !w.Critical) }>{ w.Detail }</li>
+								}
+							</ul>
+							if v.CertExpired && v.Rejoin != "" {
+								<form hx-post={ v.Rejoin } hx-target={ drawerTarget() } hx-swap="outerHTML" class="ml-auto">
+									<button type="submit" class="btn btn-primary btn-sm">Rejoin</button>
+								</form>
 							}
-						</ul>
-						if v.CertExpired && v.Rejoin != "" {
-							<form hx-post={ v.Rejoin } hx-target={ drawerTarget() } hx-swap="outerHTML" class="ml-auto">
-								<button type="submit" class="btn btn-primary btn-sm">Rejoin</button>
-							</form>
-						}
-					</div>
-				}
-				@moveJobs(v.NodeDisk)
-				@diskStrip(v.NodeDisk)
-				@c.Section("Node", "", "") {
-					<dl class="grid grid-cols-[8rem_minmax(0,1fr)] max-[480px]:grid-cols-1 gap-x-4 gap-y-3 max-[480px]:gap-y-0 text-sm [&>dd]:[overflow-wrap:anywhere] max-[480px]:[&>dt]:mt-3 max-[480px]:[&>dt:first-child]:mt-0 max-[480px]:[&>dd]:mt-0.5">
-						<dt class="text-rw-muted">Status</dt>
-						<dd class="text-rw-text flex items-center gap-2">
-							<span class={ "inline-block size-2 rounded-full", statusDot(v.Status) } aria-hidden="true"></span>
-							<span class={ statusText(v.Status) }>{ StatusWord(v.Status) }</span>
-						</dd>
-						if v.Hint != "" {
-							<dt class="sr-only">What to do</dt>
-							<dd class="col-start-2 text-xs text-rw-warn">{ v.Hint }</dd>
-						}
-						<dt class="text-rw-muted">Role</dt>
-						<dd class="text-rw-text">{ v.Role }</dd>
-						<dt class="text-rw-muted">Tags</dt>
-						<dd class="flex flex-wrap gap-1">
-							for _, t := range v.Tags {
-								@c.Chip(t, "accent")
-							}
-							if len(v.Tags) == 0 {
-								<span class="text-rw-faint">no tags</span>
-							}
-						</dd>
-						<dt class="text-rw-muted">Stackr</dt>
-						<dd class={ "font-mono text-xs", templ.KV("text-rw-text", !v.Behind && !v.TooOld), templ.KV("text-rw-warn", v.Behind || v.TooOld) }>{ versionNote(v) }</dd>
-						<dt class="text-rw-muted">Last seen</dt>
-						<dd class="text-rw-text">{ v.LastSeen }</dd>
-						if v.CertExpiry != "" {
-							<dt class="text-rw-muted">Certificate</dt>
-							<dd class="text-rw-text">
-								expires { v.CertExpiry }
-							</dd>
-						}
-					</dl>
-				}
-				@diskSection(v.NodeDisk)
-				@c.Section("Addresses", "", "") {
-					<dl class="grid grid-cols-[8rem_minmax(0,1fr)] max-[480px]:grid-cols-1 gap-x-4 gap-y-3 max-[480px]:gap-y-0 text-sm [&>dd]:[overflow-wrap:anywhere] max-[480px]:[&>dt]:mt-3 max-[480px]:[&>dt:first-child]:mt-0 max-[480px]:[&>dd]:mt-0.5">
-						@addrRow("Public", ifaces(v.Ifaces, "public"))
-						@addrRow("LAN", ifaces(v.Ifaces, "lan"))
-						if v.WGAddress != "" {
-							<dt class="text-rw-muted">Tunnel</dt>
-							<dd class="font-mono text-xs text-rw-text">{ v.WGAddress }</dd>
-						}
-						if v.Range != "" {
-							<dt class="text-rw-muted">Env range</dt>
-							<dd class="font-mono text-xs text-rw-text">{ v.Range }</dd>
-						}
-					</dl>
-				}
-				@c.Section("Machine", "", "") {
-					if v.HasFacts {
+						</div>
+					}
+					@moveJobs(v.NodeDisk)
+					@diskStrip(v.NodeDisk)
+					@c.Section("Node", "", "") {
 						<dl class="grid grid-cols-[8rem_minmax(0,1fr)] max-[480px]:grid-cols-1 gap-x-4 gap-y-3 max-[480px]:gap-y-0 text-sm [&>dd]:[overflow-wrap:anywhere] max-[480px]:[&>dt]:mt-3 max-[480px]:[&>dt:first-child]:mt-0 max-[480px]:[&>dd]:mt-0.5">
-							<dt class="text-rw-muted">Arch</dt>
-							<dd>
-								if v.Arch != "" {
-									@c.Chip(v.Arch, "")
-								} else {
-									<span class="text-rw-faint">not reported</span>
+							<dt class="text-rw-muted">Status</dt>
+							<dd class="text-rw-text flex items-center gap-2">
+								<span class={ "inline-block size-2 rounded-full", statusDot(v.Status) } aria-hidden="true"></span>
+								<span class={ statusText(v.Status) }>{ StatusWord(v.Status) }</span>
+							</dd>
+							if v.Hint != "" {
+								<dt class="sr-only">What to do</dt>
+								<dd class="col-start-2 text-xs text-rw-warn">{ v.Hint }</dd>
+							}
+							<dt class="text-rw-muted">Role</dt>
+							<dd class="text-rw-text">{ v.Role }</dd>
+							<dt class="text-rw-muted">Tags</dt>
+							<dd class="flex flex-wrap gap-1">
+								for _, t := range v.Tags {
+									@c.Chip(t, "accent")
+								}
+								if len(v.Tags) == 0 {
+									<span class="text-rw-faint">no tags</span>
 								}
 							</dd>
-							<dt class="text-rw-muted">Cores</dt>
-							<dd class="text-rw-text">{ plural(v.Cores, "core") }</dd>
-							<dt class="text-rw-muted">Memory</dt>
-							<dd class="text-rw-text">{ v.Mem }</dd>
-							<dt class="text-rw-muted">System disk</dt>
-							<dd class="text-rw-text">{ v.Disk }</dd>
-							<dt class="text-rw-muted">Kernel</dt>
-							<dd class="font-mono text-xs text-rw-text">{ v.Kernel }</dd>
-							<dt class="text-rw-muted">Docker</dt>
-							<dd class="font-mono text-xs text-rw-text">{ v.Docker }</dd>
-							<dt class="text-rw-muted">Up</dt>
-							<dd class="text-rw-text">{ v.Uptime }</dd>
+							<dt class="text-rw-muted">Stackr</dt>
+							<dd class={ "font-mono text-xs", templ.KV("text-rw-text", !v.Behind && !v.TooOld), templ.KV("text-rw-warn", v.Behind || v.TooOld) }>{ versionNote(v) }</dd>
+							<dt class="text-rw-muted">Last seen</dt>
+							<dd class="text-rw-text">{ v.LastSeen }</dd>
+							if v.CertExpiry != "" {
+								<dt class="text-rw-muted">Certificate</dt>
+								<dd class="text-rw-text">
+									expires { v.CertExpiry }
+								</dd>
+							}
 						</dl>
-					} else {
-						<p class="text-sm text-rw-faint">Not reported yet.</p>
 					}
-				}
-				@c.Section("Tunnels", "", "Click one for its detail.") {
-					if len(v.Tunnels) == 0 {
-						<p class="text-sm text-rw-faint">No tunnels.</p>
-					} else {
-						<ul class="divide-y divide-rw-border">
-							for _, t := range v.Tunnels {
-								<li>
-									<button type="button" hx-get={ t.Open } hx-target="#drawer-body" hx-push-url="false" class="w-full py-2 text-sm flex flex-wrap items-center gap-3 text-left hover:bg-rw-raised">
-										<span class="text-rw-text font-medium">{ t.Name }</span>
-										if t.Ping != "" {
-											<span class="font-mono text-xs text-rw-muted">{ t.Ping }</span>
-										}
-										if t.Dials != "" {
-											<span class="ml-auto text-xs text-rw-muted">{ t.Dials }</span>
-										}
-									</button>
-								</li>
+					@diskSection(v.NodeDisk)
+					@c.Section("Addresses", "", "") {
+						<dl class="grid grid-cols-[8rem_minmax(0,1fr)] max-[480px]:grid-cols-1 gap-x-4 gap-y-3 max-[480px]:gap-y-0 text-sm [&>dd]:[overflow-wrap:anywhere] max-[480px]:[&>dt]:mt-3 max-[480px]:[&>dt:first-child]:mt-0 max-[480px]:[&>dd]:mt-0.5">
+							@addrRow("Public", ifaces(v.Ifaces, "public"))
+							@addrRow("LAN", ifaces(v.Ifaces, "lan"))
+							if v.WGAddress != "" {
+								<dt class="text-rw-muted">Tunnel</dt>
+								<dd class="font-mono text-xs text-rw-text">{ v.WGAddress }</dd>
 							}
-						</ul>
+							if v.Range != "" {
+								<dt class="text-rw-muted">Env range</dt>
+								<dd class="font-mono text-xs text-rw-text">{ v.Range }</dd>
+							}
+						</dl>
 					}
-				}
-				if v.Backup != "" {
-					@c.Section("Backups", "", "Every volume on this node, into one group.") {
-						<div class="mb-3">@c.PostButton("Back up node", v.Backup)</div>
-						if len(v.Backups) == 0 {
-							<p class="text-sm text-rw-faint">No node backups yet.</p>
+					@c.Section("Machine", "", "") {
+						if v.HasFacts {
+							<dl class="grid grid-cols-[8rem_minmax(0,1fr)] max-[480px]:grid-cols-1 gap-x-4 gap-y-3 max-[480px]:gap-y-0 text-sm [&>dd]:[overflow-wrap:anywhere] max-[480px]:[&>dt]:mt-3 max-[480px]:[&>dt:first-child]:mt-0 max-[480px]:[&>dd]:mt-0.5">
+								<dt class="text-rw-muted">Arch</dt>
+								<dd>
+									if v.Arch != "" {
+										@c.Chip(v.Arch, "")
+									} else {
+										<span class="text-rw-faint">not reported</span>
+									}
+								</dd>
+								<dt class="text-rw-muted">Cores</dt>
+								<dd class="text-rw-text">{ plural(v.Cores, "core") }</dd>
+								<dt class="text-rw-muted">Memory</dt>
+								<dd class="text-rw-text">{ v.Mem }</dd>
+								<dt class="text-rw-muted">System disk</dt>
+								<dd class="text-rw-text">{ v.Disk }</dd>
+								<dt class="text-rw-muted">Kernel</dt>
+								<dd class="font-mono text-xs text-rw-text">{ v.Kernel }</dd>
+								<dt class="text-rw-muted">Docker</dt>
+								<dd class="font-mono text-xs text-rw-text">{ v.Docker }</dd>
+								<dt class="text-rw-muted">Up</dt>
+								<dd class="text-rw-text">{ v.Uptime }</dd>
+							</dl>
+						} else {
+							<p class="text-sm text-rw-faint">Not reported yet.</p>
 						}
-						<ul class="divide-y divide-rw-border">
-							for _, g := range v.Backups {
-								<li class="py-3 text-sm space-y-1">
-									<div class="flex flex-wrap items-center gap-2">
-										<span class="text-rw-text">{ g.Label }</span>
-										@c.Chip(g.Status, backupTone(g.Status))
-										if g.Dest != "" {
-											<span class="ml-auto text-xs text-rw-muted">{ g.Dest }</span>
-										}
-									</div>
-									if g.Warning != "" {
-										<p class="text-xs text-rw-warn">{ g.Warning }</p>
-									}
-									if g.Error != "" {
-										<p class="text-xs text-rw-danger">{ g.Error }</p>
-									}
-									if len(g.Volumes) > 0 {
-										<details>
-											<summary class="cursor-pointer text-xs text-rw-muted hover:text-rw-text">{ plural(len(g.Volumes), "volume") }</summary>
-											<ul class="mt-2 space-y-1">
-												for _, vr := range g.Volumes {
-													<li class="flex flex-wrap items-center gap-2 text-xs">
-														<span class="font-mono text-rw-text">{ vr.Volume }</span>
-														if vr.Where != "" {
-															<span class="text-rw-muted">{ vr.Where }</span>
-														}
-														<span class="text-rw-faint">{ vr.Method }</span>
-														if vr.Size != "" {
-															<span class="text-rw-faint">{ vr.Size }</span>
-														}
-														@c.Chip(vr.Status, backupTone(vr.Status))
-														if vr.Error != "" {
-															<span class="basis-full text-rw-danger">{ vr.Error }</span>
-														}
-													</li>
-												}
-											</ul>
-										</details>
-									}
-								</li>
-							}
-						</ul>
 					}
-				}
+					@c.Section("Tunnels", "", "Click one for its detail.") {
+						if len(v.Tunnels) == 0 {
+							<p class="text-sm text-rw-faint">No tunnels.</p>
+						} else {
+							<ul class="divide-y divide-rw-border">
+								for _, t := range v.Tunnels {
+									<li>
+										<button type="button" hx-get={ t.Open } hx-target="#drawer-body" hx-push-url="false" class="w-full py-2 text-sm flex flex-wrap items-center gap-3 text-left hover:bg-rw-raised">
+											<span class="text-rw-text font-medium">{ t.Name }</span>
+											if t.Ping != "" {
+												<span class="font-mono text-xs text-rw-muted">{ t.Ping }</span>
+											}
+											if t.Dials != "" {
+												<span class="ml-auto text-xs text-rw-muted">{ t.Dials }</span>
+											}
+										</button>
+									</li>
+								}
+							</ul>
+						}
+					}
+					if v.Backup != "" {
+						@c.Section("Backups", "", "Every volume on this node, into one group.") {
+							<div class="mb-3">@c.PostButton("Back up node", v.Backup)</div>
+							if len(v.Backups) == 0 {
+								<p class="text-sm text-rw-faint">No node backups yet.</p>
+							}
+							<ul class="divide-y divide-rw-border">
+								for _, g := range v.Backups {
+									<li class="py-3 text-sm space-y-1">
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="text-rw-text">{ g.Label }</span>
+											@c.Chip(g.Status, backupTone(g.Status))
+											if g.Dest != "" {
+												<span class="ml-auto text-xs text-rw-muted">{ g.Dest }</span>
+											}
+										</div>
+										if g.Warning != "" {
+											<p class="text-xs text-rw-warn">{ g.Warning }</p>
+										}
+										if g.Error != "" {
+											<p class="text-xs text-rw-danger">{ g.Error }</p>
+										}
+										if len(g.Volumes) > 0 {
+											<details>
+												<summary class="cursor-pointer text-xs text-rw-muted hover:text-rw-text">{ plural(len(g.Volumes), "volume") }</summary>
+												<ul class="mt-2 space-y-1">
+													for _, vr := range g.Volumes {
+														<li class="flex flex-wrap items-center gap-2 text-xs">
+															<span class="font-mono text-rw-text">{ vr.Volume }</span>
+															if vr.Where != "" {
+																<span class="text-rw-muted">{ vr.Where }</span>
+															}
+															<span class="text-rw-faint">{ vr.Method }</span>
+															if vr.Size != "" {
+																<span class="text-rw-faint">{ vr.Size }</span>
+															}
+															@c.Chip(vr.Status, backupTone(vr.Status))
+															if vr.Error != "" {
+																<span class="basis-full text-rw-danger">{ vr.Error }</span>
+															}
+														</li>
+													}
+												</ul>
+											</details>
+										}
+									</li>
+								}
+							</ul>
+						}
+					}
 				</div>
 		}
 	</div>
@@ -1405,7 +1407,13 @@ templ diskResult(d DiskDialog) {
 
 // diskNet is the network disk warning and its box. oob: it is an answer.
 templ diskNet(d DiskDialog, oob bool) {
-	<div id="disk-net" class="empty:hidden" if oob { hx-swap-oob="true" }>
+	<div
+		id="disk-net"
+		class="empty:hidden"
+		if oob {
+			hx-swap-oob="true"
+		}
+	>
 		if d.Network && d.Tone == "ok" {
 			<div class="rounded-lg bg-rw-warn/10 px-3 py-2.5 text-sm text-rw-warn">
 				<p class="flex items-start gap-2">
@@ -1524,7 +1532,6 @@ templ ifaceList(rows []IfaceRow) {
 		}
 	</ul>
 }
-
 
 // joinCommand is the one line to run on a joining machine, or the two-step
 // version when the panel's certificate is not one a fresh box trusts.

@@ -31,6 +31,16 @@ const api = "https://api.namecheap.com/xml.response"
 
 var client = &http.Client{Timeout: 30 * time.Second}
 
+// hc is this connection's client: the shared one, or with a dial func its
+// own that dials through it. TLS to the API host stays with the caller, so
+// the key never reaches the node in the clear.
+func (n *Account) hc() *http.Client {
+	if n.httpc != nil {
+		return n.httpc
+	}
+	return client
+}
+
 func (n *Account) url() string {
 	if n.endpoint != "" {
 		return n.endpoint
@@ -64,7 +74,7 @@ func (n *Account) call(ctx context.Context, command string, extra url.Values) (n
 		"ApiUser":  {n.User},
 		"ApiKey":   {n.Key},
 		"UserName": {n.User},
-		"ClientIp": {n.ClientIP},
+		"ClientIp": {n.clientIP()},
 		"Command":  {command},
 	}
 	for k, v := range extra {
@@ -75,7 +85,7 @@ func (n *Account) call(ctx context.Context, command string, extra url.Values) (n
 		return out, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
+	resp, err := n.hc().Do(req)
 	if err != nil {
 		return out, fmt.Errorf("namecheap: %w", err)
 	}

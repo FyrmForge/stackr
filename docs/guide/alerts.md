@@ -26,6 +26,23 @@ Each event fires once per crossing. It fires again only after the condition clea
 
 A message is at most 300 characters. A longer one loses its middle, so the end of an error stays.
 
+## Address problems
+
+These sit in the panel's problem list, with no webhook event of their own.
+
+| Problem | Meaning |
+|---|---|
+| Address changed from X to Y | Info. A node's public address changed and the records moved. It goes after 24 hours or when you dismiss it. |
+| The address changed and its records did not all move | Critical. A zone failed. The next sync tries again. |
+| The address changed and waits for you | A single source found the new address, so records made outside stackr wait for Move now. |
+| Cannot check the public address | The outside lookup has said nothing for an hour and it is the only source. |
+| The public address is X and Y depending on who is asked | The tunnel and the outside lookup disagree. Nothing moves until they agree. |
+| A node's typed address is X, but the internet sees Y | Critical. Admins get an email. Keep the typed address if it is a load balancer or a relay. |
+| A node's address is typed in | Info. Switch it to Automatic, or keep the typed address. |
+| A node was found at X, but nothing answers there | Warning. The router forwards nowhere, or your provider shares the address (CGNAT). |
+
+See [Domains and DNS](domains.md).
+
 ## Heartbeat
 
 The webhook only speaks when something is wrong, so a dead panel is silent. A heartbeat is the other half: the panel sends a GET to a URL once a minute, and a dead-man's-switch service (Healthchecks, Uptime Kuma push monitors and similar) alerts you from its side when the pings stop.

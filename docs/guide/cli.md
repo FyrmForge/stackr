@@ -1757,7 +1757,7 @@ stkr node set <name> [flags]
 ```
 
 ```
-      --public-ip string   a floating IP or load balancer address; empty goes back to the detected one
+      --public-ip string   a floating IP or load balancer address; empty switches the node to Automatic (asks first, shows the records that move)
 ```
 
 Example:
@@ -3197,6 +3197,48 @@ stkr rollback [flags]
 ## `stkr server`
 
 The server's config file, stackr-server.yml (admin)
+
+### `stkr server address`
+
+List the server's public address changes (admin)
+
+```
+stkr server address
+```
+
+When a node's public address changes, stackr moves the DNS records that pointed at the old one.
+A change waits for you (hold one_source) when one source alone found the new address.
+
+Example:
+
+```
+  stkr server address
+  stkr server address move-now 7c1e0c1a
+```
+
+#### `stkr server address dismiss`
+
+Drop a change; its records stay where they are
+
+```
+stkr server address dismiss <id>
+```
+
+#### `stkr server address keep-typed`
+
+Say a node's typed address is meant (also when the internet sees another, e.g. a load balancer)
+
+```
+stkr server address keep-typed <node>
+```
+
+#### `stkr server address move-now`
+
+Let a change that waits for you go
+
+```
+stkr server address move-now <id>
+```
 
 ### `stkr server apply`
 

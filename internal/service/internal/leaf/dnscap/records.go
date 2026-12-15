@@ -273,6 +273,9 @@ func (l *Leaf) Reconcile(ctx context.Context, wantsFn func(context.Context) ([]W
 		return err
 	}
 	defer l.recMu.Unlock()
+	if ms := movesOf(ctx); ms != nil {
+		ctx = ms.fresh(ctx) // what the held pass reports, the second does not
+	}
 	wants, werr := wantsFn(ctx)
 	if wants == nil && werr != nil {
 		return werr // the list itself failed: nothing to go on
@@ -298,6 +301,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		drop        []store.DNSRecord
 		custom      []Want // every custom want: checked against the zone each time
 		fix         []Want // wants whose row has the right value: their options are checked against the zone
+		moves       []Move // address moves for this zone
 	}
 	zones := map[string]*plan{}
 	at := func(zone, id string) *plan {
@@ -404,6 +408,34 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 			at(zone, f.id).fix = f.ws
 		}
 	}
+	wantedKeys := map[string]bool{}
+	if ms := movesOf(ctx); ms != nil {
+		ds, err := l.rows.List(ctx)
+		if err != nil {
+			return held, err
+		}
+		maps.Copy(wantedKeys, custom)
+		for k := range want {
+			wantedKeys[k] = true
+		}
+		seen := map[string]bool{}
+		for _, m := range ms.moves {
+			for _, z := range m.Zones {
+				z = Normal(z)
+				if ms.sent[ms.key(z, m)] || seen[ms.key(z, m)] {
+					continue
+				}
+				seen[ms.key(z, m)] = true
+				i := slices.IndexFunc(ds, func(d store.DNSDomain) bool { return Normal(d.Name) == z })
+				if i < 0 { // no longer managed: nothing to move
+					ms.report(ZoneMoved{Zone: z, Old: m.Old, New: m.New})
+					continue
+				}
+				p := at(ds[i].Name, ds[i].ID)
+				p.moves = append(p.moves, m)
+			}
+		}
+	}
 	var taken []string
 	var errsOut []error
 	names := slices.Sorted(maps.Keys(zones))
@@ -415,7 +447,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		if dl, ok := ctx.Deadline(); ok {
 			slot = time.Until(dl) / time.Duration(len(names)-i)
 		}
-		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix}, rows, replace, acct)
+		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix, p.moves, wantedKeys}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
 			we := writeError{}
@@ -435,6 +467,8 @@ type zoneWork struct {
 	move, drop []store.DNSRecord
 	custom     []Want
 	fix        []Want
+	moves      []Move
+	wanted     map[string]bool // keys of the wants (rowKey, custom rowCKey)
 }
 
 // apply is one zone's changes under its lock, then the table. slot (0 = no
@@ -450,6 +484,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				return nil, err
 			}
 		}
+		moveDone(ctx, moveWork{out: zeroMoves(zone, zw.moves)})
 		return nil, nil
 	}
 	if err != nil {
@@ -462,6 +497,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	var taken []string
 	var made []Want
 	var cw customWork
+	var mw moveWork
 	// the names whose delete or put did not land (a provider without
 	// connectors.ReplaceDNS fails step by step); ran: the writes began
 	delPending, putPending, ran := map[string]bool{}, map[string]bool{}, false
@@ -583,14 +619,16 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		}
 		cw = customs(zone, live, del, zw.custom, rows, noMX)
 		del, put = append(del, cw.del...), append(put, cw.put...)
+		mw = planMoves(d, zw, live, del, put, rows)
+		del, put = append(del, mw.del...), append(put, mw.put...)
 		mine := func(x libdns.RR) bool {
-			return ours(x, rows, zone) || replace[fqdn(zone, x.Name)] || slices.ContainsFunc(cw.del, func(r libdns.Record) bool {
+			return ours(x, rows, zone) || x.Type == "A" && hasA(mw.del, x.Name, x.Data) || replace[fqdn(zone, x.Name)] || slices.ContainsFunc(cw.del, func(r libdns.Record) bool {
 				y := r.RR()
 				return strings.EqualFold(y.Name, x.Name) && y.Type == x.Type && y.Data == x.Data
 			})
 		}
 		if err := checkWrite(d, live, del, put, mine); err != nil {
-			made, taken, cw = nil, nil, customWork{}
+			made, taken, cw, mw = nil, nil, customWork{}, moveWork{}
 			return err
 		}
 		// One provider step when it can (a fresh read, the exact deletes and
@@ -681,6 +719,9 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			return taken, errors.Join(werr, err)
 		}
 	}
+	if err := l.moveRows(ctx, mw, delPending, putPending); err != nil {
+		return taken, errors.Join(werr, err)
+	}
 	// a set again whose delete landed and whose put did not: the row goes, so
 	// the next sync adds the record like a new one, with its clash checks
 	for _, w := range again {
@@ -746,6 +787,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			}
 		}
 	}
+	moveDone(ctx, mw)
 	return taken, errors.Join(cw.clash...)
 }
 

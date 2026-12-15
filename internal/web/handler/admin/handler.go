@@ -328,6 +328,9 @@ func badges(ps []service.Problem) map[string]ui.Badge {
 		out[key] = b
 	}
 	for _, p := range ps {
+		if p.Info() {
+			continue // a notice is not something wrong
+		}
 		crit := p.Severity == service.SevCritical
 		add("overview", crit)
 		if s := problemSection(p); s != "" && s != "overview" {
@@ -386,7 +389,11 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if f := refill(c, ui.Base+"/caddy"); f != nil {
 			val = f.Get("proxy_custom")
 		}
-		return ui.Domains(ui.DomainsView{Settings: s, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		ac, aerr := h.addressChanges(c)
+		if err == nil {
+			err = aerr
+		}
+		return ui.Domains(ui.DomainsView{Address: ac, Settings: s, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -434,6 +441,11 @@ func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Compone
 		r := ui.ProblemRow{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Critical: p.Severity == service.SevCritical, Since: p.Since}
 		if it, ok := ui.Find(problemSection(p)); ok {
 			r.Area = it.Label
+		}
+		if p.Info() {
+			r.Action, r.ActionLabel = noticeAction(p)
+			v.Notices = append(v.Notices, r)
+			continue
 		}
 		v.Problems = append(v.Problems, r)
 	}
@@ -637,7 +649,7 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "address_lookup"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},

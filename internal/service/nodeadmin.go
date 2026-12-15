@@ -89,10 +89,16 @@ type NodeCertInfo struct {
 type NodeDetail struct {
 	NodeCard
 	WGAddress string
-	PublicIP  string        // the DNS records' address override, "" = detected
-	Facts     *worker.Facts // nil until the node has answered
-	EnvList   []NodeEnv
-	Certs     []NodeCertInfo
+	PublicIP  string // the DNS records' address override, "" = Automatic
+	// AddressMode is automatic or fixed; FoundIP and FoundAt are what the
+	// address watch found; EffectiveIP is where the records point now.
+	AddressMode string
+	FoundIP     string
+	FoundAt     *time.Time
+	EffectiveIP string
+	Facts       *worker.Facts // nil until the node has answered
+	EnvList     []NodeEnv
+	Certs       []NodeCertInfo
 	// RoutesServed is what the controller refuses to stop serving (the
 	// panel route and every external route); 0 for a worker.
 	RoutesServed int
@@ -201,6 +207,7 @@ func (o *Orchestrator) NodeDetail(ctx context.Context, id string) (NodeDetail, e
 		return NodeDetail{}, err
 	}
 	d := NodeDetail{NodeCard: c, WGAddress: n.WGAddress, PublicIP: n.PublicIP}
+	d.AddressMode, d.FoundIP, d.FoundAt, d.EffectiveIP = o.addressFields(ctx, n)
 	if m := o.meshSvc(); m != nil {
 		if f, ok := m.factsOf(id); ok {
 			d.Facts = &f

@@ -25,6 +25,7 @@ var elements = map[string]int{
 	"settings-read":   200, // read mode: rows are facts behind a pencil, edits held (against the stored value) until Apply
 	"ref-hint":        150, // the popup over a field and the unknown-reference check
 	"save-bar":        225, // the posts in turn, redirecting renames last: each answer redraws the drawer, so the next form is found and refilled
+	"show-when":       150, // a field shown while another field holds a value; hidden controls are disabled
 	"side-drawer":     245, // dirty state: edited forms, filters and auto-saves skipped, recomputed on a child swap, a refused save keeps its form edited, a discard resets
 	"tab-strip":       150,
 	"term-pane":       150,

@@ -63,6 +63,8 @@ type Facts struct {
 	Handshake map[string]int64 `json:"handshake,omitempty"`
 	// Ping is the ICMP round trip to each mesh peer, by transit address.
 	Ping map[string]PeerPing `json:"ping,omitempty"`
+	// Tunnel: this agent has the CONNECT route (TunnelHeader).
+	Tunnel bool `json:"tunnel,omitempty"`
 	// Resolvers are the host's IPv4 DNS servers.
 	Resolvers []string `json:"resolvers,omitempty"`
 	// WGPort is the UDP port the node's mesh listens on (0 from an older
@@ -284,7 +286,7 @@ func HostFacts() Facts {
 // of a recovery call.
 func (s *Server) Facts(ctx context.Context) Facts {
 	f := HostFacts()
-	f.Version, f.Interfaces = s.cfg.Version, Interfaces()
+	f.Version, f.Interfaces, f.Tunnel = s.cfg.Version, Interfaces(), true
 	f.MemBytes, f.MemFree = hostMem(s.cfg.HostRoot)
 	f.OOMKills = oomKills(s.cfg.HostRoot)
 	if f2 := strings.Fields(readFile("/proc/uptime")); len(f2) > 0 {
