@@ -1195,11 +1195,11 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	for _, t := range ts {
 		id := t.ID
 		for _, r := range refs(t) {
-			switch r.Kind {
-			case params.KindTile:
-				if to, ok := bySlug[r.Slug]; ok {
-					ref(id, to.ID)
-				}
+			if r.Kind != params.KindTile {
+				continue
+			}
+			if to, ok := bySlug[r.Slug]; ok {
+				ref(id, to.ID)
 			}
 		}
 		for _, a := range t.SliceAccess {
