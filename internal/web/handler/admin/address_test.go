@@ -107,7 +107,7 @@ func TestAdminNodeAddressRow(t *testing.T) {
 }
 
 // Fixed to Automatic asks first: the loading state names the plan's URL,
-// the plan lists what stays and says what happens with nothing found, and
+// the plan says what points at the typed address, and
 // only Switch to Automatic saves.
 func TestAdminNodeSwitchToAutomatic(t *testing.T) {
 	s := webtest.New(t)
@@ -121,7 +121,7 @@ func TestAdminNodeSwitchToAutomatic(t *testing.T) {
 		t.Fatal("switched without asking")
 	}
 	rec = s.As(t, root, "GET", base+"/address-plan", nil)
-	addrHas(t, "plan", rec.Body.String(), "Nothing is found yet. Records stay at 198.51.100.7 until an address is found.",
+	addrHas(t, "plan", rec.Body.String(), "No records point at 198.51.100.7.",
 		`name="confirm" value="1"`, "Switch to Automatic", ">Cancel<")
 	rec = s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"automatic"}, "confirm": {"1"}})
 	if rec.Code != http.StatusOK {
@@ -367,4 +367,70 @@ func TestAdminNodeAndRowsSayWhatIsTrue(t *testing.T) {
 	body = s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()
 	addrHas(t, "partly", body, "Partly moved", "Could not update broken.test. stackr tries again every 5 minutes.", "broken.test: no key", `id="change-c3"`)
 	addrLacks(t, "partly", body, ">Failed<")
+}
+
+// A node from before the upgrade is Off (or Fixed and not watched) and the
+// screen says so with one button; the form has the three radios with the
+// stored one checked.
+func TestAdminNodeAddressOffAndOldTyped(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	id := s.Worker(t, "h4", "fp")
+	base := "/-/admin/nodes/" + id
+	tab := func() string {
+		rec := s.As(t, root, "GET", base+"?tab=network", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("network tab = %d", rec.Code)
+		}
+		return rec.Body.String()
+	}
+	automatic := tab()
+	addrHas(t, "automatic", automatic, `name="address_mode" value="automatic" checked`, `name="address_mode" value="fixed"`, `name="address_mode" value="off"`)
+	addrLacks(t, "automatic", automatic, "does not follow", "does not watch", `value="off" checked`)
+
+	if err := s.Store.Nodes.SetAddressOff(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	off := tab()
+	addrHas(t, "off", off, "Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic", `name="address_mode" value="off" checked`, "Records use the node's own address.")
+	addrLacks(t, "off", off, `value="automatic" checked`, "Automatic, ")
+	// the same facts in the block's stream
+	if rec := s.As(t, root, "GET", base+"/address-plan", nil); !strings.Contains(rec.Body.String(), "No record moves.") || strings.Contains(rec.Body.String(), "on Automatic already") {
+		t.Errorf("off plan = %s", rec.Body.String())
+	}
+
+	setIP(t, s, id, "198.51.100.7")
+	old := tab()
+	addrHas(t, "old typed", old, "Fixed, 198.51.100.7", "stackr does not watch this address.", "Switch to Automatic", `name="address_mode" value="fixed" checked`)
+	addrLacks(t, "old typed", old, "does not follow", "Off, ")
+	// the button opens the plan, nothing is saved
+	rec := s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"automatic"}})
+	addrHas(t, "plan first", rec.Body.String(), `hx-get="`+base+`/address-plan"`)
+	if n, _ := s.Store.Nodes.Get(t.Context(), id); n.PublicIP == "" || !n.AddressOff {
+		t.Fatalf("saved before the plan: %q off=%v", n.PublicIP, n.AddressOff)
+	}
+	// Fixed (watched): no line, no button
+	if err := s.Store.Nodes.SetAddressOff(t.Context(), id, false); err != nil {
+		t.Fatal(err)
+	}
+	addrLacks(t, "fixed watched", tab(), "does not watch", "does not follow")
+
+	// Off with nothing typed switches at once
+	setIP(t, s, id, "")
+	if err := s.Store.Nodes.SetAddressOff(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	rec = s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"automatic"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch = %d", rec.Code)
+	}
+	if n, _ := s.Store.Nodes.Get(t.Context(), id); n.AddressOff {
+		t.Error("still off")
+	}
+	addrHas(t, "after the switch", tab(), "Automatic, not found yet")
+	// and Off from the form
+	rec = s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"off"}})
+	if n, _ := s.Store.Nodes.Get(t.Context(), id); !n.AddressOff || rec.Code != http.StatusOK {
+		t.Errorf("off from the form = %d, off=%v", rec.Code, n.AddressOff)
+	}
 }

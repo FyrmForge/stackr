@@ -250,6 +250,9 @@
           "node": {
             "type": "string"
           },
+          "off": {
+            "type": "boolean"
+          },
           "typed": {
             "type": "string"
           },
@@ -258,6 +261,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "watched": {
+            "type": "boolean"
           },
           "zones": {
             "items": {
@@ -270,6 +276,8 @@
           "node",
           "typed",
           "found",
+          "off",
+          "watched",
           "zones",
           "left",
           "files",
@@ -1209,8 +1217,14 @@
           "address_mode": {
             "type": "string"
           },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
           "address_records": {
             "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
           },
           "arch": {
             "type": "string"
@@ -1334,6 +1348,8 @@
           "wg_address",
           "public_ip",
           "address_mode",
+          "address_watched",
+          "address_no_ipv4",
           "found_ip",
           "effective_ip",
           "address_records",
@@ -5717,8 +5733,14 @@
           "address_mode": {
             "type": "string"
           },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
           "address_records": {
             "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
           },
           "arch": {
             "type": "string"
@@ -5876,6 +5898,8 @@
           "wg_address",
           "public_ip",
           "address_mode",
+          "address_watched",
+          "address_no_ipv4",
           "found_ip",
           "effective_ip",
           "address_records",
@@ -5901,8 +5925,14 @@
           "address_mode": {
             "type": "string"
           },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
           "address_records": {
             "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
           },
           "arch": {
             "type": "string"
@@ -6019,6 +6049,8 @@
           "wg_address",
           "public_ip",
           "address_mode",
+          "address_watched",
+          "address_no_ipv4",
           "found_ip",
           "effective_ip",
           "address_records",
@@ -6061,6 +6093,9 @@
       },
       "NodePublicIPIn": {
         "properties": {
+          "address_mode": {
+            "type": "string"
+          },
           "public_ip": {
             "type": "string"
           }

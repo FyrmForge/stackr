@@ -1757,13 +1757,15 @@ stkr node set <name> [flags]
 ```
 
 ```
-      --public-ip string   a floating IP or load balancer address; empty switches the node to Automatic (asks first, shows the records that move)
+      --public-ip string   a floating IP or load balancer address, automatic (stackr follows the address; asks first when one is typed) or off (stackr does not follow it); empty clears the typed address
 ```
 
 Example:
 
 ```
   stkr node set vps-fsn1 --public-ip 203.0.113.10
+  stkr node set vps-fsn1 --public-ip automatic
+  stkr node set vps-fsn1 --public-ip off
 ```
 
 ### `stkr node show`

@@ -34,9 +34,23 @@ type RecordTaken = dnscap.RecordTaken
 type NoPublicIP struct {
 	NodeID, Node string
 	Hosts        []string
+	// Automatic: the node follows its address, so the fix is to wait.
+	Automatic bool
+}
+
+// noPublicIP is the refusal for node id, told whether the node is Automatic.
+func (o *Orchestrator) noPublicIP(ctx context.Context, id, name string, hosts ...string) *NoPublicIP {
+	e := &NoPublicIP{NodeID: id, Node: name, Hosts: hosts}
+	if n, err := o.store.Nodes.Get(ctx, id); err == nil {
+		e.Automatic = n.PublicIP == "" && !n.AddressOff
+	}
+	return e
 }
 
 func (e *NoPublicIP) Error() string {
+	if e.Automatic {
+		return "Node " + e.Node + " has no public IP address for DNS records yet. stackr is looking for it."
+	}
 	return "Node " + e.Node + " has no public IP address for DNS records; set one on the node"
 }
 
@@ -169,7 +183,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		}
 		if !v4.IsValid() && !v6.IsValid() {
 			if noIP[f.node] == nil {
-				noIP[f.node] = &NoPublicIP{NodeID: f.node, Node: name}
+				noIP[f.node] = o.noPublicIP(ctx, f.node, name)
 				bad = append(bad, noIP[f.node])
 			}
 			noIP[f.node].Hosts = append(noIP[f.node].Hosts, d.Host)
@@ -422,11 +436,19 @@ func (o *Orchestrator) checkNotManaged(ctx context.Context, r DomainResource) er
 	return nil
 }
 
-// SetNodePublicIP (server admin) sets the address a node's DNS records
-// point at instead of the detected one (a floating IP, a load balancer);
-// "" goes back to detected. It saves and kicks the records sync and returns:
-// addressSync tells whether the records are still being updated.
+// SetNodePublicIP is SetNodeAddress for a caller that only knows the typed
+// address: an address is Fixed, "" clears it and leaves the node's mode as
+// it is (an old node goes back to Off).
 func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, ip string) (NodeOut, error) {
+	return o.SetNodeAddress(ctx, by, ref, "", ip)
+}
+
+// SetNodeAddress (server admin) sets how a node's address is known: mode is
+// automatic (stackr follows it), fixed (ip is typed; the watch setting is
+// kept), off (stackr does not follow it; records use the node's own public
+// address) or "" (see SetNodePublicIP). It saves and kicks the records sync
+// and returns: addressSync tells whether the records are still being updated.
+func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, mode, ip string) (NodeOut, error) {
 	if err := nodeAdmin(by); err != nil {
 		return NodeOut{}, err
 	}
@@ -438,6 +460,17 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 		return NodeOut{}, errs.ErrNotFound
 	}
 	ip = strings.TrimSpace(ip)
+	switch {
+	case mode == "" || mode == AddressFixed:
+	case (mode == AddressAutomatic || mode == AddressOff) && ip == "":
+	case mode == AddressAutomatic || mode == AddressOff:
+		return NodeOut{}, errs.Invalidf("address_mode", "An address goes with Fixed only.")
+	default:
+		return NodeOut{}, errs.Invalidf("address_mode", "address_mode is automatic, fixed or off.")
+	}
+	if mode == AddressFixed && ip == "" {
+		return NodeOut{}, errs.Invalidf("public_ip", "Enter a public IPv4 or IPv6 address.")
+	}
 	if ip != "" {
 		a, err := netip.ParseAddr(ip)
 		if err != nil || !publicUnicast(a) {
@@ -445,28 +478,61 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 		}
 		ip = a.Unmap().String()
 	}
-	prev := n.PublicIP
+	prev, wasOff := n.PublicIP, n.AddressOff
+	if wasOff && prev == "" && mode == AddressAutomatic {
+		// read before the transaction; the memo carries it to the first find
+		if prev, err = o.leavingAddress(ctx, n); err != nil {
+			return NodeOut{}, err
+		}
+	}
 	n.PublicIP = ip
+	off := wasOff
+	switch mode {
+	case AddressAutomatic:
+		off = false
+	case AddressOff:
+		off = true
+	}
+	n.AddressOff = off
 	now := o.addrNow().UTC()
+	detail := ip
+	switch {
+	case ip != "":
+	case off:
+		detail = AddressOff
+	default:
+		detail = AddressAutomatic
+	}
 	// the node row, its audit entry and the change are one write: a failure
 	// leaves the node as it was, never a typed address left with no change
 	err = o.editAddressRowTx(ctx, func(tx store.Tx, r *addressRow) error {
 		if err := tx.Nodes.Update(ctx, n); err != nil {
 			return err
 		}
+		if off != wasOff || mode == AddressOff {
+			if err := tx.Nodes.SetAddressOff(ctx, n.ID, off); err != nil {
+				return err
+			}
+		}
 		typedChangeRow(r, n, prev, now)
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: auditNodeIP, ActorID: by.User.ID, KeyID: by.KeyID,
-			TargetKind: "node", TargetID: n.ID, Detail: cmp.Or(ip, "detected"),
+			TargetKind: "node", TargetID: n.ID, Detail: detail,
 		})
 	})
 	if err != nil {
 		return NodeOut{}, err
 	}
+	if mode == AddressOff { // what was found is gone with the row's write
+		n.FoundIP, n.FoundAt = "", nil
+	}
 	o.judgeAddressChanges(ctx)
 	o.detach(ctx, o.addressNotices)
 	o.addressSaved(n.ID)
 	o.dnsKick.Kick() // the records follow in the background: addressSync says when
+	if !off && ip == "" && (wasOff || prev != "") {
+		o.detach(ctx, o.runAddressCheck) // the admin does not wait for the next tick
+	}
 	return o.nodeOut(ctx, n)
 }
 

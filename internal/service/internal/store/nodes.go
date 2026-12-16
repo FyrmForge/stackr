@@ -22,9 +22,13 @@ type Node struct {
 	// FoundIP is the public IPv4 the address watch found for a node behind a
 	// router; read only while PublicIP is empty. Update never writes the
 	// two: a row read earlier would undo what the watch saved since.
-	FoundIP   string     `db:"found_ip" upd:"no" json:"found_ip"`
-	FoundAt   *time.Time `db:"found_at" upd:"no" json:"found_at"`
-	CreatedAt time.Time  `db:"created_at" json:"created_at"`
+	FoundIP string     `db:"found_ip" upd:"no" json:"found_ip"`
+	FoundAt *time.Time `db:"found_at" upd:"no" json:"found_at"`
+	// AddressOff: stackr does not follow this node's address (nodes that
+	// existed at the upgrade, until an admin picks Automatic). Only
+	// SetAddressOff writes it after the row is made.
+	AddressOff bool      `db:"address_off" upd:"no" json:"address_off"`
+	CreatedAt  time.Time `db:"created_at" json:"created_at"`
 }
 
 type NodeStore interface {
@@ -39,6 +43,9 @@ type NodeStore interface {
 	Delete(ctx context.Context, id string) error
 	// SetFound writes only the found address, so a stale row never undoes it.
 	SetFound(ctx context.Context, id, ip string, at time.Time) error
+	// SetAddressOff sets the flag; switching it on also forgets the found
+	// address, in the same statement.
+	SetAddressOff(ctx context.Context, id string, off bool) error
 }
 
 var nodesT = newTable[Node]("nodes", nil)
@@ -57,5 +64,14 @@ func (s nodes) List(ctx context.Context) ([]Node, error) { return s.many(ctx, "1
 
 func (s nodes) SetFound(ctx context.Context, id, ip string, at time.Time) error {
 	res, err := s.q.ExecContext(ctx, "UPDATE nodes SET found_ip = ?, found_at = ? WHERE id = ?", ip, at, id)
+	return affected(res, err)
+}
+
+func (s nodes) SetAddressOff(ctx context.Context, id string, off bool) error {
+	q := "UPDATE nodes SET address_off = ? WHERE id = ?"
+	if off {
+		q = "UPDATE nodes SET address_off = ?, found_ip = '', found_at = NULL WHERE id = ?"
+	}
+	res, err := s.q.ExecContext(ctx, q, off, id)
 	return affected(res, err)
 }

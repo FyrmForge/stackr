@@ -10,9 +10,12 @@ import (
 )
 
 func TestParseNodeAddress(t *testing.T) {
-	f := parse(t, "nodes:\n  a: {public_ip: ''}\n  b: {public_ip: 203.0.113.9, tags: [storage]}\n  c: {public_ip: '::ffff:203.0.113.10'}\n  d: {tags: [egress]}\n")
-	if p := f.Nodes["a"].PublicIP; p == nil || *p != "" {
-		t.Errorf("a = %v, want Automatic (empty, not absent)", p)
+	f := parse(t, "nodes:\n  a: {public_ip: automatic}\n  e: {public_ip: Off}\n  b: {public_ip: 203.0.113.9, tags: [storage]}\n  c: {public_ip: '::ffff:203.0.113.10'}\n  d: {tags: [egress]}\n")
+	if p := f.Nodes["a"].PublicIP; p == nil || *p != "automatic" {
+		t.Errorf("a = %v, want automatic", p)
+	}
+	if p := f.Nodes["e"].PublicIP; p == nil || *p != "off" {
+		t.Errorf("e = %v, want off", p)
 	}
 	if p := f.Nodes["b"].PublicIP; p == nil || *p != "203.0.113.9" || !slices.Equal(f.Nodes["b"].Tags, []string{"storage"}) {
 		t.Errorf("b = %+v, want the address and its tags", f.Nodes["b"])
@@ -27,10 +30,14 @@ func TestParseNodeAddress(t *testing.T) {
 		"private":  "nodes:\n  a: {public_ip: 10.0.0.1}\n",
 		"loopback": "nodes:\n  a: {public_ip: 127.0.0.1}\n",
 		"word":     "nodes:\n  a: {public_ip: home}\n",
+		"empty":    "nodes:\n  a: {public_ip: ''}\n",
 	} {
 		if _, err := serverconfig.Parse([]byte(v1 + file)); err == nil || !strings.Contains(err.Error(), "nodes.a: public_ip") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+	if _, err := serverconfig.Parse([]byte(v1 + "nodes:\n  a: {public_ip: ''}\n")); err == nil || !strings.Contains(err.Error(), "automatic") || !strings.Contains(err.Error(), "off") {
+		t.Errorf("empty must name the two words: %v", err)
 	}
 }
 
@@ -39,20 +46,34 @@ func TestDiffNodeAddress(t *testing.T) {
 		withNodes(l)
 		l.Nodes[1].PublicIP = "203.0.113.5" // h3 is Fixed, the others Automatic
 	}
+	offH4 := func(l *serverconfig.Live) {
+		typed(l)
+		l.Nodes[2].PublicIP = "off" // h4 is Off
+	}
 	for _, c := range []struct {
 		name    string
 		file    string
+		mut     func(*serverconfig.Live)
 		changes []string
 		impact  string
 	}{
 		{name: "absent is not managed", file: sameNodes},
-		{name: "same typed address", file: "nodes:\n  h3: {public_ip: 203.0.113.5}\n  h4: {public_ip: ''}\n"},
-		{name: "fixed to automatic moves records", file: "nodes:\n  h3: {public_ip: ''}\n", changes: []string{"node-address:public_ip"}, impact: "records that point at 203.0.113.5"},
+		{name: "same typed address", file: "nodes:\n  h3: {public_ip: 203.0.113.5}\n  h4: {public_ip: automatic}\n"},
+		{name: "fixed to automatic moves records", file: "nodes:\n  h3: {public_ip: automatic}\n", changes: []string{"node-address:public_ip"}, impact: "records that point at 203.0.113.5"},
 		{name: "automatic to fixed", file: "nodes:\n  h4: {public_ip: 198.51.100.7}\n", changes: []string{"node-address:public_ip"}},
+		{name: "fixed to off", file: "nodes:\n  h3: {public_ip: off}\n", changes: []string{"node-address:public_ip"}},
 		{name: "fixed to another fixed", file: "nodes:\n  h3: {public_ip: 203.0.113.6}\n", changes: []string{"node-address:public_ip"}},
+		{name: "off stays off", file: "nodes:\n  h4: {public_ip: off}\n", mut: offH4},
+		{name: "off to automatic", file: "nodes:\n  h4: {public_ip: automatic}\n", mut: offH4, changes: []string{"node-address:public_ip"}},
+		{name: "off to a typed address", file: "nodes:\n  h4: {public_ip: 198.51.100.7}\n", mut: offH4, changes: []string{"node-address:public_ip"}},
+		{name: "automatic to off", file: "nodes:\n  h4: {public_ip: off}\n", changes: []string{"node-address:public_ip"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := diff(t, c.file, typed)
+			mut := typed
+			if c.mut != nil {
+				mut = c.mut
+			}
+			p := diff(t, c.file, mut)
 			var got []string
 			for _, k := range kinds(p) {
 				if strings.HasPrefix(k, "node-address") {
@@ -129,6 +150,7 @@ func TestExportNodeAddressAndThroughRoundTrip(t *testing.T) {
 	l := full()
 	withNodes(&l)
 	l.Nodes[1].PublicIP = "203.0.113.5"
+	l.Nodes[2].PublicIP = "off"
 	l.DNSConnectors = []serverconfig.ConnectorLive{{Connector: store.Connector{ID: "d1", Name: "ns-main"}, CanThrough: true, Through: "h4"}}
 	out, err := serverconfig.Export(l)
 	if err != nil {
@@ -141,12 +163,12 @@ func TestExportNodeAddressAndThroughRoundTrip(t *testing.T) {
 	if p := serverconfig.Diff(f, l); len(p.Changes) != 0 || p.Blocked() {
 		t.Errorf("export diffs against itself: %+v\n%s", p, out)
 	}
-	for _, want := range []string{"public_ip: 203.0.113.5", "through_node: h4"} {
+	for _, want := range []string{"public_ip: 203.0.113.5", `public_ip: "off"`, "public_ip: automatic", "through_node: h4"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("export lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Count(string(out), "public_ip") != 1 {
-		t.Errorf("only the typed node is written:\n%s", out)
+	if strings.Count(string(out), "public_ip:") != 3 {
+		t.Errorf("every node writes its address:\n%s", out)
 	}
 }

@@ -27,7 +27,7 @@ func TestAdminSectionsAreFlat(t *testing.T) {
 		render(t, Extensions(ExtensionsView{Builtins: []RecipeRow{{Name: "pg"}}, Own: []RecipeRow{{Name: "mine"}}})),
 		render(t, Overview(OverviewView{Problems: []ProblemRow{{Message: "m"}}, Notices: []ProblemRow{{Message: "n", Action: "/x", ActionLabel: "Dismiss"}}})),
 		render(t, AddressChanges(AddressChangesView{Rows: []AddressChangeRow{{Summary: "s", State: "Done", Zones: []AddressZone{{Zone: "z", Records: []AddressRecord{{Host: "h"}}}}, Dismiss: "/d"}}})),
-		render(t, nodeAddress(NodeAddress{Value: "Fixed, 1.2.3.4", Fixed: true, Action: "/a", Notes: []AddressNote{{Message: "m", Switch: true, Keep: true}}})),
+		render(t, nodeAddress(NodeAddress{Value: "Fixed, 1.2.3.4", Mode: "fixed", Action: "/a", Notes: []AddressNote{{Message: "m", Switch: true, Keep: true}}})),
 		renderUpdate(t, UpdateView{Version: "1.0", Workers: &WorkersView{Rows: []WorkerRow{{Name: "h4"}}}}),
 	}
 	for _, p := range pages {

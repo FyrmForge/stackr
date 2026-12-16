@@ -54,15 +54,16 @@ func (a *app) serverAddress() *cobra.Command {
 
 // confirmAutomatic shows what switching a node from its typed address to
 // Automatic moves and asks first. Nothing typed, or nothing to show, asks
-// nothing.
-func (a *app) confirmAutomatic(node string) error {
+// nothing. Without force, a node that is not watched asks nothing either:
+// clearing its typed address leaves it Off.
+func (a *app) confirmAutomatic(node string, force bool) error {
 	v, err := a.call(GET, "/admin/nodes/"+url.PathEscape(node)+"/address-plan", nil)
 	if err != nil {
 		return err
 	}
 	p := asMap(v)
 	typed, found := cell(p["typed"]), p["found"]
-	if typed == "(none)" {
+	if typed == "(none)" || (!force && p["watched"] == false) {
 		return nil
 	}
 	moved := 0

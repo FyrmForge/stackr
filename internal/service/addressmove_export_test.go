@@ -71,5 +71,5 @@ func (o *Orchestrator) HoldDNSKicks() (release func()) {
 // a save started (notices, mails), so a look after it cannot race them.
 func (o *Orchestrator) SettleForTest() {
 	o.dnsKick.Wait()
-	o.waitAsync()
+	o.trustAsync.Wait()
 }

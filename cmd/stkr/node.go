@@ -488,8 +488,8 @@ func (a *app) nodeExit() *cobra.Command {
 	return c
 }
 
-// nodeSet sets a node's public IP override: the address the DNS records
-// of the managed domains it serves point at.
+// nodeSet sets how a node's public address is known: an address the DNS
+// records of the managed domains it serves point at, automatic or off.
 func (a *app) nodeSet() *cobra.Command {
 	var ip string
 	c := leaf("set <name>", "admin.node-public-ip,admin.node-address-plan", "Set a node's public IP (server admin)", exact(1),
@@ -497,12 +497,16 @@ func (a *app) nodeSet() *cobra.Command {
 			if !c.Flags().Changed("public-ip") {
 				return usage("nothing to set; pass --public-ip")
 			}
-			if ip == "" {
-				if err := a.confirmAutomatic(args[0]); err != nil {
+			body := map[string]string{"public_ip": ip}
+			if ip == "automatic" || ip == "off" {
+				body = map[string]string{"public_ip": "", "address_mode": ip}
+			}
+			if body["public_ip"] == "" && ip != "off" { // clearing or Automatic: the plan is asked when the node ends on Automatic
+				if err := a.confirmAutomatic(args[0], ip == "automatic"); err != nil {
 					return err
 				}
 			}
-			v, err := a.call(PUT, "/admin/nodes/"+url.PathEscape(args[0])+"/public-ip", map[string]string{"public_ip": ip})
+			v, err := a.call(PUT, "/admin/nodes/"+url.PathEscape(args[0])+"/public-ip", body)
 			if err != nil {
 				return err
 			}
@@ -512,8 +516,8 @@ func (a *app) nodeSet() *cobra.Command {
 			a.say("%s", savedLine(args[0], ip, asMap(v)))
 			return nil
 		})
-	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address; empty switches the node to Automatic (asks first, shows the records that move)")
-	c.Example = "  stkr node set vps-fsn1 --public-ip 203.0.113.10"
+	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address, automatic (stackr follows the address; asks first when one is typed) or off (stackr does not follow it); empty clears the typed address")
+	c.Example = "  stkr node set vps-fsn1 --public-ip 203.0.113.10\n  stkr node set vps-fsn1 --public-ip automatic\n  stkr node set vps-fsn1 --public-ip off"
 	return c
 }
 
@@ -934,15 +938,21 @@ func globMatch(pat, s string) bool {
 // once, the records follow, and where to watch them.
 func savedLine(node, ip string, out map[string]any) string {
 	watch := " see: stkr node show " + node
+	if out["address_mode"] == "off" && out["address_records"] != "failed" { // busy or not, nothing is followed
+		return node + ": Saved. Off, stackr does not follow this node's address, DNS records use its own public address"
+	}
 	switch recordsRow(out) {
 	case "":
-		if ip == "" {
+		if out["address_mode"] == "automatic" {
 			return node + ": Saved. Automatic, DNS records follow the address stackr finds"
 		}
 		return node + ": Saved. DNS records point at " + ip
 	default:
 		if out["address_records"] == "failed" {
 			return node + ": Saved. The DNS records could not be updated, stackr tries again every 5 minutes," + watch
+		}
+		if out["address_mode"] == "automatic" { // nothing moves until an address is found and proven
+			return node + ": Saved. Automatic, stackr is looking for the address," + watch
 		}
 		return node + ": Saved. DNS records are being updated," + watch
 	}
@@ -961,10 +971,21 @@ func recordsRow(n map[string]any) string {
 }
 
 // publicAddressRow is the node's public address as `node show` says it:
-// Fixed with the typed value, or Automatic with what the watch found.
+// Fixed with the typed value (not watched for a node from before the
+// upgrade), Off with the address its records use, or Automatic with what the
+// watch found.
 func publicAddressRow(n map[string]any) string {
+	if n["address_mode"] == "off" {
+		if e := cell(n["effective_ip"]); e != "(none)" {
+			return "off, " + e
+		}
+		return "off, no public address"
+	}
 	if n["address_mode"] == "fixed" {
 		s := "fixed, " + cell(n["public_ip"])
+		if n["address_watched"] == false {
+			return s + ", not watched"
+		}
 		if f := cell(n["found_ip"]); f != "(none)" && f != cell(n["public_ip"]) {
 			s += " (the internet sees " + f + ")"
 		}
@@ -973,6 +994,9 @@ func publicAddressRow(n map[string]any) string {
 	s := "automatic"
 	if e := cell(n["effective_ip"]); e != "(none)" {
 		s += ", " + e
+		if n["address_no_ipv4"] == true {
+			s += " (no IPv4 address found yet)"
+		}
 	}
 	if f := cell(n["found_ip"]); f != "(none)" {
 		s += " (found " + f

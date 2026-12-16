@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,7 +99,6 @@ func (o *Orchestrator) RotateRoot(ctx context.Context, by *Principal) error {
 func (o *Orchestrator) detach(ctx context.Context, f func(context.Context)) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	o.trustAsync.Add(1)
-	o.asyncLive.Add(1)
 	go func() {
 		select {
 		case <-o.stopNodes:
@@ -110,17 +108,42 @@ func (o *Orchestrator) detach(ctx context.Context, f func(context.Context)) {
 	}()
 	go func() {
 		defer o.trustAsync.Done()
-		defer o.asyncLive.Add(-1)
 		defer cancel()
 		f(ctx)
 	}()
 }
 
-// waitAsync returns once no detached job runs. Tests use it where a job may
-// start meanwhile: WaitGroup.Wait must not race an Add from zero.
-func (o *Orchestrator) waitAsync() {
-	for o.asyncLive.Load() > 0 {
-		runtime.Gosched()
+// asyncGroup counts detached jobs. A sync.WaitGroup panics when a job starts
+// from zero while Close is in Wait, and the loops Close has yet to stop do
+// start some. Wait returns once none runs.
+type asyncGroup struct {
+	mu   sync.Mutex
+	n    int
+	idle chan struct{} // closed when n is back at zero
+}
+
+func (g *asyncGroup) Add(d int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.n == 0 {
+		g.idle = make(chan struct{})
+	}
+	switch g.n += d; {
+	case g.n < 0:
+		panic("asyncGroup: Done without Add")
+	case g.n == 0:
+		close(g.idle)
+	}
+}
+
+func (g *asyncGroup) Done() { g.Add(-1) }
+
+func (g *asyncGroup) Wait() {
+	g.mu.Lock()
+	n, idle := g.n, g.idle
+	g.mu.Unlock()
+	if n > 0 {
+		<-idle
 	}
 }
 

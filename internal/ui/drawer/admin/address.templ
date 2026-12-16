@@ -54,7 +54,9 @@ type AddressNote struct {
 // NodeAddress is the Network tab's "Public address" block.
 type NodeAddress struct {
 	Value, Note string // "Automatic, 1.2.3.4" and "found, since 12-12"
-	Fixed       bool
+	Mode        string // "automatic" (or ""), "fixed" or "off": the stored one, for the form
+	Line        string // one short line under the value ("" = none)
+	Switch      bool   // Switch to Automatic is offered under the line
 	Typed       string // the typed address, for the form
 	Action      string // POST: the change
 	Keep        string // POST: keep the typed address
@@ -157,15 +159,19 @@ templ AddressPlan(p AddressPlanView) {
 		} else {
 			<p class="text-rw-text">
 				switch  {
-					case p.Found == "":
-						{ "Nothing is found yet. Records stay at " + p.Typed + " until an address is found." }
+					case p.Moves() == 0 && len(p.Unread) > 0:
+						{ "Records at " + p.Typed + " are not all known." }
+					case p.Typed == "" || p.Moves() == 0 && len(p.Left)+len(p.Files) > 0:
+						{ "No record moves." }
 					case p.Moves() == 0:
 						{ "No records point at " + p.Typed + "." }
+					case p.Found == "":
+						{ fmt.Sprintf("Nothing is found yet. %s %s at %s until an address is found, then %s.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed, moveWord(p.Moves())) }
 					default:
 						{ fmt.Sprintf("%s %s to %s.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Found) }
 				}
 			</p>
-			if p.Found != "" && p.Moves() > 0 {
+			if p.Moves() > 0 {
 				<details class="text-sm">
 					<summary class="cursor-pointer text-rw-muted hover:text-rw-text">Show the records</summary>
 					@recordList(p.Zones, "")
@@ -192,6 +198,13 @@ templ AddressPlan(p AddressPlanView) {
 			<button type="button" class="btn btn-ghost btn-sm" hx-get={ p.Cancel } hx-target={ drawerTarget() } hx-swap="outerHTML">Cancel</button>
 		</div>
 	</div>
+}
+
+// switchAuto is the Switch to Automatic button. It is not a form: a note must
+// land by the Change form, the first form posting here. The service decides
+// whether a plan comes first.
+templ switchAuto(a NodeAddress) {
+	<button type="button" class="btn btn-primary btn-sm disabled:opacity-50 disabled:cursor-not-allowed" hx-post={ a.Action } hx-vals='{"address_mode":"automatic"}' hx-target={ drawerTarget() } hx-swap="outerHTML" hx-disabled-elt="this" disabled?={ a.Busy }>Switch to Automatic</button>
 }
 
 func noteTone(t string) string {
@@ -240,6 +253,14 @@ templ NodeAddressInner(a NodeAddress) {
 						<span class="text-xs text-rw-faint">{ a.Note }</span>
 					}
 				</div>
+				if a.Line != "" {
+					<p class="text-sm text-rw-muted">{ a.Line }</p>
+					if a.Switch {
+						<div>
+							@switchAuto(a)
+						</div>
+					}
+				}
 				if a.Busy {
 					<p class="flex items-center gap-2 text-sm text-rw-muted" role="status">
 						@addrSpinner()
@@ -263,8 +284,7 @@ templ NodeAddressInner(a NodeAddress) {
 						if n.Switch || n.Keep {
 							<div class="mt-2 flex flex-wrap gap-2">
 								if n.Switch {
-									// not a form: a note must land by the Change form, the first form posting here
-									<button type="button" class="btn btn-primary btn-sm disabled:opacity-50 disabled:cursor-not-allowed" hx-post={ a.Action } hx-vals='{"address_mode":"automatic"}' hx-target={ drawerTarget() } hx-swap="outerHTML" hx-disabled-elt="this" disabled?={ a.Busy }>Switch to Automatic</button>
+									@switchAuto(a)
 								}
 								if n.Keep {
 									@actBtn("Keep typed address", "Keeping", "btn btn-ghost btn-sm", templ.Attributes{"hx-post": a.Keep, "hx-target": drawerTarget(), "hx-swap": "outerHTML", "disabled": a.Busy})
@@ -282,11 +302,15 @@ templ NodeAddressInner(a NodeAddress) {
 							<fieldset>
 								<legend class="sr-only">Public address</legend>
 								<div class="flex flex-wrap gap-x-5 gap-y-1">
-									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="automatic" checked?={ !a.Fixed } class="accent-rw-accent"/> <span>Automatic</span></label>
-									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="fixed" checked?={ a.Fixed } class="accent-rw-accent"/> <span>Fixed</span></label>
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="automatic" checked?={ a.Mode != "fixed" && a.Mode != "off" } class="accent-rw-accent"/> <span>Automatic</span></label>
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="fixed" checked?={ a.Mode == "fixed" } class="accent-rw-accent"/> <span>Fixed</span></label>
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="off" checked?={ a.Mode == "off" } class="accent-rw-accent"/> <span>Off</span></label>
 								</div>
 							</fieldset>
-							<show-when field="address_mode" equals="fixed" hidden?={ !a.Fixed } class="space-y-1 [&:not([hidden])]:block">
+							<show-when field="address_mode" equals="off" hidden?={ a.Mode != "off" } class="[&:not([hidden])]:block">
+								<p class="text-xs text-rw-muted">Records use the node's own address.</p>
+							</show-when>
+							<show-when field="address_mode" equals="fixed" hidden?={ a.Mode != "fixed" } class="space-y-1 [&:not([hidden])]:block">
 								<label for="public_ip" class="label">Address</label>
 								<input type="text" id="public_ip" name="public_ip" value={ a.Typed } autocomplete="off" inputmode="decimal" class="input !w-48 max-w-full font-mono" { c.Invalid("public_ip", a.Err)... }/>
 								@c.FieldError("public_ip", a.Err)

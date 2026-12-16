@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -102,9 +101,10 @@ type AddressSave struct {
 }
 
 // SaveNodeAddress (server admin) saves a node's address from the form: mode
-// is "automatic" or "fixed" ("" = fixed when an address is given). Going from
-// Fixed to Automatic is only saved once confirmed; before that the answer
-// says a plan must be shown first.
+// is automatic, fixed or off ("" = fixed when an address is given, else the
+// typed address is cleared and the node's watch setting stays). A typed
+// address that ends up on Automatic is only saved once confirmed; before that
+// the answer says a plan must be shown first.
 func (o *Orchestrator) SaveNodeAddress(ctx context.Context, by *Principal, ref, mode, address string, confirmed bool) (AddressSave, error) {
 	if err := nodeAdmin(by); err != nil {
 		return AddressSave{}, err
@@ -114,18 +114,16 @@ func (o *Orchestrator) SaveNodeAddress(ctx context.Context, by *Principal, ref, 
 		return AddressSave{}, err
 	}
 	address = strings.TrimSpace(address)
-	switch mode {
-	case "fixed":
-		if address == "" {
-			return AddressSave{}, errs.Invalidf("public_ip", "Enter a public IPv4 or IPv6 address.")
-		}
-	case "automatic":
+	if mode == AddressAutomatic || mode == AddressOff {
 		address = ""
 	}
-	if address == "" && n.PublicIP != "" && !confirmed {
-		return AddressSave{NeedsPlan: true}, nil
+	toAutomatic := mode == AddressAutomatic || (mode == "" && !n.AddressOff)
+	if address == "" && toAutomatic && !confirmed {
+		if from, err := o.leavingAddress(ctx, n); err != nil || from != "" {
+			return AddressSave{NeedsPlan: err == nil}, err
+		}
 	}
-	out, err := o.SetNodePublicIP(ctx, by, ref, address)
+	out, err := o.SetNodeAddress(ctx, by, ref, mode, address)
 	return AddressSave{Records: out.AddressRecords}, err
 }
 

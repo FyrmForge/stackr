@@ -40,6 +40,7 @@ const (
 	// Address modes as the node outputs say them.
 	AddressAutomatic = "automatic"
 	AddressFixed     = "fixed"
+	AddressOff       = "off" // stackr does not follow the node's address
 )
 
 func addrChangedAlert(id string) string { return "alert.address.changed." + id }
@@ -238,7 +239,7 @@ func (o *Orchestrator) typedNotices(ctx context.Context, ns []store.Node, notes 
 	for _, n := range ns {
 		key := addrTypedAlert(n.ID)
 		t, err := netip.ParseAddr(n.PublicIP)
-		if n.Status == node.StatusPending || err != nil || !t.Is4() {
+		if n.Status == node.StatusPending || n.AddressOff || err != nil || !t.Is4() {
 			o.clearProblem(ctx, key)
 			continue
 		}
@@ -276,6 +277,9 @@ func (o *Orchestrator) KeepTypedAddress(ctx context.Context, by *Principal, ref 
 	if err != nil {
 		return err
 	}
+	if n.AddressOff {
+		return errs.Conflictf("%s is not watched: there is nothing to keep", n.Name)
+	}
 	if n.PublicIP == "" {
 		return errs.Conflictf("%s is on Automatic: there is no typed address to keep", n.Name)
 	}
@@ -312,7 +316,7 @@ func (o *Orchestrator) KeepTypedAddress(ctx context.Context, by *Principal, ref 
 func (o *Orchestrator) closedNotices(ctx context.Context, ns []store.Node, now time.Time) {
 	cand := map[string]string{} // node id to the found address
 	for _, n := range ns {
-		if n.Status == node.StatusPending || n.PublicIP != "" || n.FoundIP == "" {
+		if n.Status == node.StatusPending || n.AddressOff || n.PublicIP != "" || n.FoundIP == "" {
 			continue
 		}
 		if a := o.nodeAddress(ctx, n); a.From == addrFound {
@@ -438,9 +442,17 @@ func (o *Orchestrator) AddressChangesFor(ctx context.Context, orgID *string) ([]
 // AddressPlan is what switching a node from Fixed to Automatic does to the
 // records, read only: they follow from the typed address to the found one.
 type AddressPlan struct {
-	Node  string `json:"node"`
-	Typed string `json:"typed"` // "" = the node is Automatic already
+	Node string `json:"node"`
+	// Typed is the address the records point at now: the typed one, or for an
+	// Off node the one its held records still have. "" = none: no A record follows.
+	Typed string `json:"typed"`
 	Found string `json:"found"` // "" = nothing found yet: the records move once something is
+	// Off: the node is not watched and has nothing typed; switching it moves
+	// no record. With Typed "" and Off false it is Automatic already.
+	// Watched is false for a node stackr does not follow (Off, or Fixed from
+	// before the upgrade): clearing its typed address leaves it Off.
+	Off     bool `json:"off"`
+	Watched bool `json:"watched"`
 	// Zones are the records that would move, by zone; Foreign marks the
 	// ones stackr did not make.
 	Zones []AddressPlanZone `json:"zones"`
@@ -465,6 +477,69 @@ type AddressPlanRecord struct {
 	Foreign bool   `json:"foreign"`
 }
 
+// leavingAddress is the IPv4 a node's records point at now, for a node that
+// is Fixed or Off ("" = none, or the node is Automatic already): the typed
+// IPv4; else, only when the node has no IPv4 of its own, the A value of
+// stackr's own records for the hosts it serves (the most common one, ties
+// sorted). Records held while the node had no address live on at that value.
+// An error is never read as none: the first find would move them untested.
+func (o *Orchestrator) leavingAddress(ctx context.Context, n store.Node) (string, error) {
+	if t, err := netip.ParseAddr(n.PublicIP); err == nil {
+		if t.Is4() {
+			return t.String(), nil
+		}
+		return "", nil
+	}
+	if !n.AddressOff || o.nodeAddress(ctx, n).V4.IsValid() {
+		return "", nil
+	}
+	zones, err := o.dns.All(ctx)
+	if err != nil || len(zones) == 0 {
+		return "", err
+	}
+	rows, err := o.dns.Records(ctx)
+	if err != nil {
+		return "", err
+	}
+	served, _, err := o.servedBy(ctx, n.ID, "")
+	if err != nil {
+		return "", err
+	}
+	var hosts []string
+	for _, d := range served {
+		hosts = append(hosts, d.Host)
+	}
+	def, err := o.DefaultIngress(ctx)
+	if err != nil {
+		return "", err
+	}
+	if def == n.ID {
+		if p := o.panelDomain(ctx); p != "" {
+			hosts = append(hosts, p)
+		}
+	}
+	count := map[string]int{}
+	for _, h := range hosts {
+		z, ok := dnscap.ZoneOf(h, zones)
+		if !ok {
+			continue
+		}
+		name := dnscap.Name(h, z.Name)
+		for _, r := range rows {
+			if r.Type == "A" && r.Zone == z.Name && strings.EqualFold(r.Name, name) {
+				count[r.Value]++
+			}
+		}
+	}
+	best := ""
+	for v, c := range count {
+		if best == "" || c > count[best] || (c == count[best] && v < best) {
+			best = v
+		}
+	}
+	return best, nil
+}
+
 // PlanAutomaticAddress (server admin) lists what moves when node ref goes
 // from its typed address to Automatic. Nothing is written.
 func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, ref string) (AddressPlan, error) {
@@ -476,12 +551,20 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 		return AddressPlan{}, err
 	}
 	p := AddressPlan{Node: n.Name, Zones: []AddressPlanZone{}, Left: []AddressPlanRecord{}, Files: []string{}, Unread: []string{}}
-	t, err := netip.ParseAddr(n.PublicIP)
-	if err != nil || !t.Is4() {
-		return p, nil // nothing typed, or an IPv6 one: no A record follows it
+	p.Off, p.Watched = n.AddressOff && n.PublicIP == "", !n.AddressOff
+	from, err := o.leavingAddress(ctx, n)
+	if err != nil {
+		return p, err
 	}
-	p.Typed = t.String()
-	p.Found = publicV4(n.FoundIP)
+	if from == "" {
+		return p, nil // nothing typed (or an IPv6 one), no records held: no A record follows
+	}
+	p.Typed = from
+	after := n // as it is once switched: an IPv4 of its own comes before a found one
+	after.PublicIP, after.AddressOff = "", false
+	if a := o.nodeAddress(ctx, after); a.V4.IsValid() {
+		p.Found = a.V4.String()
+	}
 	zones, err := o.dns.All(ctx)
 	if err != nil {
 		return p, err
@@ -591,12 +674,18 @@ func (o *Orchestrator) addressLink(ctx context.Context, rest string, nodes map[s
 	return "/-/admin/domains", "Open domains", true // lookup
 }
 
-// addressFields are a node's address as the outputs show it: Automatic or
-// Fixed, what the watch found and when, and the address records point at.
+// addressFields are a node's address as the outputs show it: Automatic,
+// Fixed or Off (nothing typed and not watched), what the watch found and
+// when, and the address records point at. Fixed on a node that is not
+// watched is told apart by NodeOut.AddressWatched.
 func (o *Orchestrator) addressFields(ctx context.Context, n store.Node) (mode, found string, at *time.Time, effective string) {
-	mode = AddressAutomatic
-	if n.PublicIP != "" {
+	switch {
+	case n.PublicIP != "":
 		mode = AddressFixed
+	case n.AddressOff:
+		mode = AddressOff
+	default:
+		mode = AddressAutomatic
 	}
 	a := o.nodeAddress(ctx, n)
 	switch {
@@ -606,6 +695,25 @@ func (o *Orchestrator) addressFields(ctx context.Context, n store.Node) (mode, f
 		effective = a.V6.String()
 	}
 	return mode, n.FoundIP, n.FoundAt, effective
+}
+
+// nodeAddressWord is the node's address as the server file says it: the typed
+// address, else automatic or off.
+func nodeAddressWord(n store.Node) string {
+	switch {
+	case n.PublicIP != "":
+		return n.PublicIP
+	case n.AddressOff:
+		return AddressOff
+	}
+	return AddressAutomatic
+}
+
+// noIPv4Yet: an Automatic node whose records point at an IPv6 address only,
+// so no IPv4 was found yet (a found address is always IPv4).
+func noIPv4Yet(mode, effective string) bool {
+	a, err := netip.ParseAddr(effective)
+	return mode == AddressAutomatic && err == nil && a.Is6() && !a.Is4In6()
 }
 
 // AddressChangeOut is a change as the API and the CLI show it: node names

@@ -36,6 +36,7 @@ type addrRig struct {
 	by      map[string][]string // node id to who sees it
 	look    map[string]string   // node id to the lookup's answer; "" = silent
 	lookups int
+	asked   map[string]int // node id to the questions the watch asked about it (view and lookup)
 	now     time.Time
 	admin   *Principal
 
@@ -78,12 +79,14 @@ func (r *addrRig) viewSeams() Option {
 		func(_ context.Context, id string) (string, []string) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
+			r.asked[id]++
 			return r.view[id], r.by[id]
 		},
 		func(_ context.Context, id string) (string, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.lookups++
+			r.asked[id]++
 			if r.look[id] == "" {
 				return "", errors.New("silent")
 			}
@@ -103,13 +106,13 @@ func (r *addrRig) boot(t *testing.T, ifaces ...worker.Iface) {
 		WithHostInterfaces(func() []worker.Iface { return ifaces }), r.seams())
 	must(t, err)
 	t.Cleanup(func() { _ = o.Close() })
-	o.waitAsync()
+	o.trustAsync.Wait()
 	r.o = o
 }
 
 func newAddrRig(t *testing.T, ifaces ...worker.Iface) *addrRig {
 	t.Helper()
-	r := &addrRig{dir: t.TempDir(), view: map[string]string{}, by: map[string][]string{}, look: map[string]string{},
+	r := &addrRig{dir: t.TempDir(), view: map[string]string{}, by: map[string][]string{}, look: map[string]string{}, asked: map[string]int{},
 		now:        time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
 		probeAsked: true, hostName: "home.test",
 		admin: &Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}}
@@ -137,6 +140,7 @@ func (r *addrRig) ask(id, ip string) {
 }
 
 func (r *addrRig) passes(n int) {
+	r.o.trustAsync.Wait() // a pass a switch to Automatic started in the background
 	for range n {
 		r.o.CheckAddresses(context.Background())
 	}

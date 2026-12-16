@@ -28,7 +28,7 @@ func (o *Orchestrator) placementsLive(ctx context.Context, f *serverconfig.File,
 	for _, n := range ns {
 		names[n.ID] = n.Name
 		nl := serverconfig.NodeLive{
-			ID: n.ID, Name: n.Name, Tags: node.Tags(n), PublicIP: n.PublicIP,
+			ID: n.ID, Name: n.Name, Tags: node.Tags(n), PublicIP: nodeAddressWord(n),
 			Pending: n.Status == node.StatusPending,
 			Online:  n.Role == node.Controller || n.Status == node.StatusOnline,
 			Locked:  map[string]string{},
@@ -220,7 +220,14 @@ func (w *serverWalk) placementRow(by *Principal, c serverconfig.Change) error {
 		if err != nil {
 			return err
 		}
-		_, err = w.o.SetNodePublicIP(w.ctx, by, id, *w.f.Nodes[c.Tile].PublicIP)
+		v := *w.f.Nodes[c.Tile].PublicIP
+		mode := v
+		if mode != AddressAutomatic && mode != AddressOff {
+			mode = AddressFixed
+		} else {
+			v = ""
+		}
+		_, err = w.o.SetNodeAddress(w.ctx, by, id, mode, v)
 		return err
 	case "placement":
 		fp := w.f.Placements[c.Tile]

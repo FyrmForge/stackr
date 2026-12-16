@@ -142,6 +142,12 @@ func TestSavedLineSaysWhereToWatch(t *testing.T) {
 		{"203.0.113.10", map[string]any{"address_records": "updating"}, "h4: Saved. DNS records are being updated, see: stkr node show h4"},
 		{"", map[string]any{"address_records": "failed", "address_failed": "no key"}, "h4: Saved. The DNS records could not be updated, stackr tries again every 5 minutes, see: stkr node show h4"},
 		{"203.0.113.10", map[string]any{}, "h4: Saved. DNS records point at 203.0.113.10"},
+		// the typed word is no address, and nothing moves before one is found
+		{"automatic", map[string]any{"address_mode": "automatic", "address_records": "updating"}, "h4: Saved. Automatic, stackr is looking for the address, see: stkr node show h4"},
+		{"automatic", map[string]any{"address_mode": "automatic"}, "h4: Saved. Automatic, DNS records follow the address stackr finds"},
+		{"", map[string]any{"address_mode": "automatic"}, "h4: Saved. Automatic, DNS records follow the address stackr finds"},
+		{"off", map[string]any{"address_mode": "off"}, "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address"},
+		{"off", map[string]any{"address_mode": "off", "address_records": "updating"}, "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address"},
 	} {
 		if got := savedLine("h4", c.ip, c.out); got != c.want {
 			t.Errorf("savedLine = %q, want %q", got, c.want)
@@ -149,5 +155,70 @@ func TestSavedLineSaysWhereToWatch(t *testing.T) {
 	}
 	if got := recordsRow(map[string]any{"address_records": "failed", "address_failed": "no key"}); got != "update failed: no key (stackr tries again every 5 minutes)" {
 		t.Errorf("recordsRow = %q", got)
+	}
+}
+
+func (s *addrServer) body(method string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.reqs {
+		if strings.HasPrefix(r, method+" ") && strings.Contains(r, "public-ip") {
+			return r
+		}
+	}
+	return ""
+}
+
+func TestNodeSetWords(t *testing.T) {
+	// off: no plan, the mode goes in the body
+	s := &addrServer{}
+	s.serve(t)
+	if code, _, errw := cli(t, "node", "set", "home", "--public-ip", "off"); code != 0 || s.saw("GET") || !strings.Contains(s.body("PUT"), `"address_mode":"off"`) {
+		t.Fatalf("off = %d %s %v", code, errw, s.reqs)
+	}
+	// automatic on a typed node that is not watched still shows the plan and asks
+	notWatched := `{"node":"home","typed":"203.0.113.10","found":"","watched":false,"zones":[],"left":[{"host":"mx.acme.dev","type":"A","foreign":true}],"files":[],"unread":[]}`
+	s = &addrServer{plan: notWatched}
+	s.serve(t)
+	code, _, errw := cli(t, "node", "set", "home", "--public-ip", "automatic")
+	if code != 3 || !strings.Contains(errw, "Switch home to Automatic?") || s.saw("PUT") {
+		t.Fatalf("automatic = %d %s %v", code, errw, s.reqs)
+	}
+	if code, _, errw = cli(t, "-y", "node", "set", "home", "--public-ip", "automatic"); code != 0 || !strings.Contains(s.body("PUT"), `"address_mode":"automatic"`) {
+		t.Fatalf("automatic -y = %d %s %v", code, errw, s.reqs)
+	}
+	// "" on a node that is not watched leaves it Off: nothing to ask
+	s = &addrServer{plan: notWatched}
+	s.serve(t)
+	if code, _, errw := cli(t, "node", "set", "home", "--public-ip", ""); code != 0 || !strings.Contains(s.body("PUT"), `"public_ip":""`) || strings.Contains(s.body("PUT"), "address_mode") {
+		t.Fatalf("empty = %d %s %v", code, errw, s.reqs)
+	}
+}
+
+func TestNodeShowAndSavedLineForOff(t *testing.T) {
+	for want, n := range map[string]map[string]any{
+		"off, 203.0.113.9":                 {"address_mode": "off", "effective_ip": "203.0.113.9", "address_watched": false},
+		"off, no public address":           {"address_mode": "off", "effective_ip": "", "address_watched": false},
+		"fixed, 203.0.113.10, not watched": {"address_mode": "fixed", "public_ip": "203.0.113.10", "address_watched": false},
+		"fixed, 203.0.113.10":              {"address_mode": "fixed", "public_ip": "203.0.113.10", "address_watched": true},
+	} {
+		if got := publicAddressRow(n); got != want {
+			t.Errorf("publicAddressRow = %q, want %q", got, want)
+		}
+	}
+	want := "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address"
+	if got := savedLine("h4", "", map[string]any{"address_mode": "off"}); got != want {
+		t.Errorf("savedLine = %q", got)
+	}
+}
+
+func TestNodeShowNoIPv4Yet(t *testing.T) {
+	n := map[string]any{"address_mode": "automatic", "effective_ip": "2001:db8::1", "address_no_ipv4": true}
+	if got, want := publicAddressRow(n), "automatic, 2001:db8::1 (no IPv4 address found yet)"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	n["address_no_ipv4"] = false
+	if got := publicAddressRow(n); strings.Contains(got, "no IPv4") {
+		t.Errorf("%q", got)
 	}
 }

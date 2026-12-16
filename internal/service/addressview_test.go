@@ -306,11 +306,11 @@ func TestAddressStatePartlyAndOffline(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
+	r.o.dnsKick.Close() // the boot's own sync would finish the changes scripted here
 	now := time.Now().UTC()
 	r.hold(t, AddressChange{ID: "p", Old: ipX, New: ipY, At: now, Nodes: []string{"w1"}, Zones: []string{"broken.test"},
 		Done: []dnscap.ZoneMoved{{Zone: "home.dev", Old: ipX, New: ipY, Moved: []dnscap.MovedRecord{{Name: "app", Type: "A"}}}}})
 	r.hold(t, AddressChange{ID: "s", Old: ipX, New: ipY, At: now, Nodes: []string{"w1"}, Hold: HoldShared, HoldNode: "w2"})
-	r.o.WaitDNS()
 	r.o.openProblem(ctx, addrMoveAlert+"p", SevCritical, "broken.test: no key")
 	w2 := rigNode(t, r, "w2")
 	w2.Status = node.StatusOffline
@@ -337,6 +337,7 @@ func TestNodeFactsCarryItsChanges(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
+	r.o.dnsKick.Close() // the boot's own sync would finish the changes scripted here
 	r.hold(t, AddressChange{ID: "h", Old: ipX, New: ipY, At: time.Now().UTC(), Nodes: []string{"w1"}, Hold: HoldOneSource})
 	d, err := r.o.NodeDetail(ctx, "w1")
 	must(t, err)
@@ -344,7 +345,6 @@ func TestNodeFactsCarryItsChanges(t *testing.T) {
 		t.Fatalf("waiting = %+v", d.AddressNotes)
 	}
 	r.hold(t, AddressChange{ID: "m", Old: ipX, New: ipY, At: time.Now().UTC(), Nodes: []string{"w2"}, Zones: []string{"home.dev"}})
-	r.o.WaitDNS()
 	r.o.openProblem(ctx, addrMoveAlert+"m", SevCritical, "home.dev: no key")
 	if d, _ = r.o.NodeDetail(ctx, "w2"); d.AddressFailed != "home.dev: no key" {
 		t.Errorf("failed = %q", d.AddressFailed)

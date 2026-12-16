@@ -176,19 +176,24 @@ The domain itself and anything else gets its own certificate. The panel's domain
 
 ## Node public address
 
-A node's public address is Automatic or Fixed. It is what the node's records point at.
+A node's public address is Automatic, Fixed or Off. It is what the node's records point at.
 
 - **Automatic** is the default. A node with a public address of its own uses it. A node behind a router has none, so stackr finds it (see below) and follows it when it changes.
 - **Fixed** is an address you type: a floating IP, a load balancer, or a home address that never changes. stackr uses it as typed.
+- **Off** means stackr does not follow the node's address: no lookups, no found address, no notices, no mail and no moves. Records use the node's own public address, or are held when it has none.
 
-Set it in Admin, Nodes, the node, Network. Empty means Automatic.
+Nodes added after the upgrade start on Automatic. Nodes that existed at the upgrade start on Off, or on Fixed and not watched when an address was typed. Nothing about them changes until you pick Automatic on the node ("Switch to Automatic" on its Network tab).
+
+Set it in Admin, Nodes, the node, Network.
 
 ```bash
 stkr node set vps-fsn1 --public-ip 203.0.113.10
+stkr node set vps-home --public-ip automatic
+stkr node set vps-home --public-ip off
 stkr node set vps-home --public-ip ''
 ```
 
-Switching from Fixed to Automatic lists the records that will move and asks first. `stkr node set` shows the same list and asks too; `--yes` skips the question. `stkr node show vps-home` prints the mode, the address stackr found and when. A saved address is kept at once; the records follow in the background. `stkr node set` says "Saved. DNS records are being updated" and `stkr node show` shows "dns records: being updated", or why the update failed. The panel shows the same on the node's Network tab.
+`''` clears the typed address: a node that is watched ends on Automatic, one that is not stays Off. Switching a typed node to Automatic lists the records that will move and asks first. `stkr node set` shows the same list and asks too; `--yes` skips the question. `stkr node show vps-home` prints the mode, the address stackr found and when. A saved address is kept at once; the records follow in the background. `stkr node set` says "Saved. DNS records are being updated" (on Automatic: "stackr is looking for the address") and `stkr node show` shows "dns records: being updated", or why the update failed. The panel shows the same on the node's Network tab.
 
 How stackr finds the address of a node behind a router:
 
@@ -199,7 +204,7 @@ stackr looks every 5 minutes. A new address counts after two looks in a row agre
 
 Behind a router, ports 80 and 443 must be forwarded to the node. If stackr finds an address but nothing answers on it from outside, it raises a warning on the node: the router may forward nowhere, or your provider shares one address between customers (CGNAT).
 
-A node with a typed address behind a router gets a quiet notice: "Switch to Automatic so stackr follows changes." Keep the typed address if it is meant (a static IP is fine) with `stkr server address keep-typed <node>`: the notice stays away for that value. If the internet sees another address than the typed one, the problem turns red and admins get an email. That can be right (a load balancer or a relay in front of the node): press keep, `stkr server address keep-typed <node>`, while they differ and the red problem stays away for that value. A typed address kept while it matched still turns red when it stops matching.
+A watched node with a typed address behind a router gets a quiet notice (never a node that is Off or not watched): "Switch to Automatic so stackr follows changes." Keep the typed address if it is meant (a static IP is fine) with `stkr server address keep-typed <node>`: the notice stays away for that value. If the internet sees another address than the typed one, the problem turns red and admins get an email. That can be right (a load balancer or a relay in front of the node): press keep, `stkr server address keep-typed <node>`, while they differ and the red problem stays away for that value. A typed address kept while it matched still turns red when it stops matching.
 
 On Hetzner, a floating IP must also be configured on the box's network interface, or traffic to it never reaches the node. Assigning it in the Hetzner console is not enough.
 

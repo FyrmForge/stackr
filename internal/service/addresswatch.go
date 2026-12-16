@@ -221,7 +221,7 @@ func (o *Orchestrator) forgetAddress(id string) {
 	o.addr.mu.Unlock()
 }
 
-// CheckAddresses is one pass of the address watch: every automatic node
+// CheckAddresses is one pass of the address watch: every node that is not Off
 // gets its address read, the ones that moved are saved and recorded as
 // changes together (several nodes behind one router are one change), and
 // the held changes are judged again.
@@ -239,7 +239,7 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 	var moved []addrNode
 	cands := map[string]string{} // node id to the address it gave this pass
 	for _, n := range ns {
-		if n.Status == node.StatusPending {
+		if n.Status == node.StatusPending || n.AddressOff { // not asked: no source, no lookup
 			o.forgetAddress(n.ID)
 			o.clearProblem(ctx, addrDisagreeAlert(n.ID))
 			continue
@@ -278,14 +278,14 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 	// only a node that is still there and Automatic can miss the lookup
 	o.addr.mu.Lock()
 	maps.DeleteFunc(o.addr.silent, func(id string, _ time.Time) bool {
-		return !slices.ContainsFunc(ns, func(n store.Node) bool { return n.ID == id && n.PublicIP == "" })
+		return !slices.ContainsFunc(ns, func(n store.Node) bool { return n.ID == id && n.PublicIP == "" && !n.AddressOff })
 	})
 	o.addr.mu.Unlock()
 	o.addrLookupProblem(ctx, now)
 	o.applyAddresses(ctx, moved, now)
 	back := map[string]bool{} // automatic nodes whose address is the saved one again
 	for _, n := range ns {
-		back[n.ID] = n.PublicIP == "" && cands[n.ID] == n.FoundIP && n.FoundIP != ""
+		back[n.ID] = !n.AddressOff && n.PublicIP == "" && cands[n.ID] == n.FoundIP && n.FoundIP != ""
 	}
 	if err := o.editAddressRow(ctx, func(r *addressRow) error {
 		for id, ok := range back {
@@ -392,7 +392,7 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 		// for the next pass, and so is one whose unsaved address was dismissed.
 		live := func(m addrNode) bool {
 			cur, err := tx.Nodes.Get(ctx, m.n.ID)
-			return err == nil && (cur.PublicIP == "") == (m.n.PublicIP == "") && cur.FoundIP == m.n.FoundIP
+			return err == nil && !cur.AddressOff && (cur.PublicIP == "") == (m.n.PublicIP == "") && cur.FoundIP == m.n.FoundIP
 		}
 		save := func(m addrNode) error {
 			if err := tx.Nodes.SetFound(ctx, m.n.ID, m.cand, now); err != nil {

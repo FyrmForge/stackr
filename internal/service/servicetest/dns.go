@@ -241,6 +241,10 @@ func (d *DNS) open(_ string, c service.DNSCreds) (service.DNSProvider, error) {
 	return fakeAccount{d, c}, nil
 }
 
+// Option hands these accounts to another orchestrator (NewWith): a restart
+// in a test boots with the records already there.
+func (d *DNS) Option() service.Option { return service.WithDNS(d.open) }
+
 type fakeAccount struct {
 	d *DNS
 	c service.DNSCreds

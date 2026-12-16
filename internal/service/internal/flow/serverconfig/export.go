@@ -2,6 +2,7 @@ package serverconfig
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -291,9 +292,8 @@ func (f *File) exportPlacements(live Live) {
 			f.Nodes = map[string]Node{}
 		}
 		fn := Node{Tags: slices.Sorted(slices.Values(n.Tags))}
-		if n.PublicIP != "" { // Automatic is the default: only a typed address is written
-			fn.PublicIP = &n.PublicIP
-		}
+		addr := cmp.Or(n.PublicIP, AddressAutomatic)
+		fn.PublicIP = &addr // an address, automatic or off: always written
 		f.Nodes[n.Name] = fn
 	}
 	for _, p := range live.Placements {

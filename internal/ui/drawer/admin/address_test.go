@@ -21,10 +21,15 @@ func TestAddressPlanStates(t *testing.T) {
 			"stays: edit the stack file.", "Could not read a.dev, b.dev.", "Switch to Automatic", ">Cancel<"}},
 		"one move": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x",
 			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}}, []string{"1 record moves to 203.0.113.9."}},
-		"nothing found": {AddressPlanView{Typed: "198.51.100.7", Confirm: "/c", Cancel: "/x"},
-			[]string{"Nothing is found yet. Records stay at 198.51.100.7 until an address is found.", "Switch to Automatic"}},
+		"nothing found": {AddressPlanView{Typed: "198.51.100.7", Confirm: "/c", Cancel: "/x",
+			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}},
+			[]string{"Nothing is found yet. 1 record stays at 198.51.100.7 until an address is found, then moves.", "Show the records", "shop.acme.dev", "Switch to Automatic"}},
 		"no records": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x"},
 			[]string{"No records point at 198.51.100.7."}},
+		"only left": {AddressPlanView{Typed: "198.51.100.7", Left: []AddressRecord{{Host: "old.other.dev"}}, Confirm: "/c", Cancel: "/x"},
+			[]string{"No record moves.", "1 record stays at 198.51.100.7, outside"}},
+		"unread": {AddressPlanView{Typed: "198.51.100.7", Unread: []string{"a.dev"}, Confirm: "/c", Cancel: "/x"},
+			[]string{"Records at 198.51.100.7 are not all known.", "Could not read a.dev."}},
 		"refused": {AddressPlanView{Refused: "Not allowed.", Cancel: "/x"}, []string{"Not allowed.", ">Cancel<"}},
 	} {
 		body := render(t, AddressPlan(c.v))
@@ -80,5 +85,25 @@ func TestAddressChangeWithoutDismiss(t *testing.T) {
 		if got := strings.Contains(b.String(), "Dismiss"); got != (dismiss != "") {
 			t.Errorf("dismiss %q: button shown = %v", dismiss, got)
 		}
+	}
+}
+
+func TestNodeAddressOffAndOldTypedStates(t *testing.T) {
+	off := render(t, nodeAddress(NodeAddress{Value: "Off, no public address", Mode: "off", Line: "stackr does not follow this node's address.", Switch: true, Action: "/a"}))
+	for _, w := range []string{"Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic",
+		`value="off" checked`, `value="automatic" class`, "Records use the node's own address."} {
+		if !strings.Contains(off, w) {
+			t.Errorf("off lacks %q", w)
+		}
+	}
+	old := render(t, nodeAddress(NodeAddress{Value: "Fixed, 1.2.3.4", Mode: "fixed", Typed: "1.2.3.4", Line: "stackr does not watch this address.", Switch: true, Action: "/a"}))
+	for _, w := range []string{"stackr does not watch this address.", "Switch to Automatic", `value="fixed" checked`} {
+		if !strings.Contains(old, w) {
+			t.Errorf("old typed lacks %q", w)
+		}
+	}
+	plain := render(t, nodeAddress(NodeAddress{Value: "Fixed, 1.2.3.4", Mode: "fixed", Action: "/a"}))
+	if strings.Contains(plain, "Switch to Automatic") || strings.Contains(plain, "does not") {
+		t.Error("a watched fixed node offers a switch or a line")
 	}
 }

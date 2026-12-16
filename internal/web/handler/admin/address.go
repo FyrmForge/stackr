@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"hash/fnv"
@@ -129,7 +130,7 @@ func (h *handler) addressPlan(c *echo.Context) error {
 		v.Refused = msg
 		return respond.HTML(c, http.StatusOK, ui.AddressPlan(v)) // 200: htmx does not swap a 422 into the loading state
 	}
-	if p.Typed == "" {
+	if p.Typed == "" && p.Watched && !p.Off {
 		v.Refused = "This node is on Automatic already."
 		return respond.HTML(c, http.StatusOK, ui.AddressPlan(v))
 	}
@@ -153,16 +154,25 @@ func records(rs []service.AddressPlanRecord) []ui.AddressRecord {
 // say it: the words, never a decision.
 func addressView(d service.NodeDetail, base string) ui.NodeAddress {
 	a := ui.NodeAddress{
-		Fixed: d.PublicIP != "", Typed: d.PublicIP, Busy: d.AddressBusy, Failed: d.AddressFailed,
+		Mode: d.AddressMode, Typed: d.PublicIP, Busy: d.AddressBusy, Failed: d.AddressFailed,
 		Action: base + "/public-ip", Keep: base + "/keep-address",
 	}
 	switch {
+	case d.AddressMode == service.AddressOff:
+		a.Value = "Off, " + cmp.Or(d.EffectiveIP, "no public address")
+		a.Line, a.Switch = "stackr does not follow this node's address.", true
 	case d.PublicIP != "":
 		a.Value = "Fixed, " + d.PublicIP
+		if !d.AddressWatched {
+			a.Line, a.Switch = "stackr does not watch this address.", true
+		}
 	case d.EffectiveIP == "":
 		a.Value = "Automatic, not found yet"
 	default:
 		a.Value = "Automatic, " + d.EffectiveIP
+		if d.AddressNoIPv4 {
+			a.Line = "No IPv4 address found yet."
+		}
 	}
 	if d.AddressSince != nil {
 		a.Note = "since " + d.AddressSince.Format("02-01")
@@ -193,7 +203,7 @@ func (h *handler) nodeAddressView(c *echo.Context, d service.NodeDetail, base st
 		a.Refetch = base + "?tab=network"
 	}
 	if f := refill(c, a.Action); f != nil {
-		a.Open, a.Fixed, a.Typed = true, f.Get("address_mode") == "fixed", f.Get("public_ip")
+		a.Open, a.Mode, a.Typed = true, f.Get("address_mode"), f.Get("public_ip")
 	}
 	a.Err, _ = c.Get(addrErrKey).(string)
 	if ok, _ := c.Get(planKey).(bool); ok {

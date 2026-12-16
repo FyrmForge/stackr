@@ -90,7 +90,7 @@ type RecipeLive struct {
 type NodeLive struct {
 	ID, Name  string
 	Tags      []string
-	PublicIP  string // the typed public address, "" = Automatic
+	PublicIP  string // the typed public address, or automatic, or off
 	Pending   bool
 	Online    bool
 	Forgotten bool

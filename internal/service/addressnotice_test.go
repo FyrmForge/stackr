@@ -50,7 +50,7 @@ func (r *addrRig) rebootWith(t *testing.T, box email.Sender, opts ...Option) {
 	o, err := New(Config{DataDir: r.dir, SecretsKey: testKey, Conntrack: r.dir + "/nf_conntrack", MailTransport: box, BaseURL: "https://panel.example.com"}, opts...)
 	must(t, err)
 	t.Cleanup(func() { _ = o.Close() })
-	o.waitAsync()
+	o.trustAsync.Wait()
 	r.o = o
 }
 
@@ -554,7 +554,7 @@ func TestPlanAutomaticAddress(t *testing.T) {
 		WithDNS(func(string, DNSCreds) (DNSProvider, error) { return f, nil }))
 	must(t, err)
 	t.Cleanup(func() { _ = o.Close() })
-	o.waitAsync()
+	o.trustAsync.Wait()
 	r.o = o
 	c, err := o.AddConnector(ctx, ConnectorAdd{Kind: "namecheap", Values: map[string]string{"user": "u", "key": "k", "client_ip": "203.0.113.7"}})
 	must(t, err)

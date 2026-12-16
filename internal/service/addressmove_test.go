@@ -390,15 +390,12 @@ func TestAddressMoveChainFailRestart(t *testing.T) {
 	nowhere(t, r.env, mvY, "acme.dev")
 
 	// restart: a new orchestrator on the same store, the provider's zones kept
-	zones := map[string][]libdns.RR{"acme.dev": r.env.DNS.Zone("acme.dev"), "shop.io": r.env.DNS.Zone("shop.io")}
 	if err := r.env.Orch.Close(); err != nil {
 		t.Fatal(err)
 	}
-	env2 := servicetest.New(t, func(c *service.Config) { *c = r.env.Config })
-	env2.DNS.Zones = r.env.DNS.Zones
-	for z, rs := range zones {
-		env2.DNS.Put(z, rs...)
-	}
+	r.env.DNS.FailZone("shop.io", nil)
+	env2 := servicetest.NewWith(t, []service.Option{r.env.DNS.Option()}, func(c *service.Config) { *c = r.env.Config })
+	env2.DNS = r.env.DNS
 	env2.Orch.RetryDNSForTest(false) // the first tick after boot: no sync yet, a change is runnable
 	env2.Orch.WaitDNS()
 

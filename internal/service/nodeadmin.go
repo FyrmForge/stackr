@@ -90,12 +90,15 @@ type NodeDetail struct {
 	NodeCard
 	WGAddress string
 	PublicIP  string // the DNS records' address override, "" = Automatic
-	// AddressMode is automatic or fixed; FoundIP and FoundAt are what the
-	// address watch found; EffectiveIP is where the records point now.
-	AddressMode string
-	FoundIP     string
-	FoundAt     *time.Time
-	EffectiveIP string
+	// AddressMode is automatic, fixed or off; AddressWatched is false for Off
+	// and for a Fixed node from before the upgrade. FoundIP and FoundAt are
+	// what the address watch found; EffectiveIP is where the records point now.
+	AddressMode    string
+	AddressWatched bool
+	AddressNoIPv4  bool // Automatic, and only an IPv6 address is known so far
+	FoundIP        string
+	FoundAt        *time.Time
+	EffectiveIP    string
 	// AddressSince is when the found address came to be the one in use
 	// (nil = unknown, or a typed one). AddressBusy: its records are being
 	// updated; AddressFailed is why the last update failed.
@@ -215,7 +218,13 @@ func (o *Orchestrator) NodeDetail(ctx context.Context, id string) (NodeDetail, e
 	}
 	d := NodeDetail{NodeCard: c, WGAddress: n.WGAddress, PublicIP: n.PublicIP}
 	d.AddressMode, d.FoundIP, d.FoundAt, d.EffectiveIP = o.addressFields(ctx, n)
+	d.AddressWatched = !n.AddressOff
 	d.AddressSince, d.AddressBusy, d.AddressFailed, d.AddressNotes = o.addressFacts(ctx, n, d.FoundIP, d.FoundAt, d.EffectiveIP)
+	if d.AddressMode == AddressAutomatic && o.dnsSync.onlyLooking(d.AddressFailed) {
+		d.AddressFailed = "" // the block says it is looking, or that a found address waits
+	}
+	// one that waits for the admin is found: its note says it
+	d.AddressNoIPv4 = noIPv4Yet(d.AddressMode, d.EffectiveIP) && !slices.ContainsFunc(d.AddressNotes, func(a AddressNote) bool { return a.Link != "" })
 	if m := o.meshSvc(); m != nil {
 		if f, ok := m.factsOf(id); ok {
 			d.Facts = &f

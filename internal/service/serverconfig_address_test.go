@@ -90,7 +90,7 @@ func TestServerFileNodeAddressAndThrough(t *testing.T) {
 	must(t, err)
 
 	// typed addresses and a connector through w1
-	r.applyFile(t, "version: 1\nnodes:\n  w1: {public_ip: "+ipX+"}\n  w2: {public_ip: ''}\nconnectors:\n  - {name: "+name+", through_node: w2}\n")
+	r.applyFile(t, "version: 1\nnodes:\n  w1: {public_ip: "+ipX+"}\n  w2: {public_ip: automatic}\nconnectors:\n  - {name: "+name+", through_node: w2}\n")
 	n1, _ := r.o.store.Nodes.Get(ctx, "w1")
 	n2, _ := r.o.store.Nodes.Get(ctx, "w2")
 	if n1.PublicIP != ipX || n2.PublicIP != "" {
@@ -112,12 +112,22 @@ func TestServerFileNodeAddressAndThrough(t *testing.T) {
 		t.Fatalf("export:\n%s", out)
 	}
 
-	// back to Automatic and to this server
-	r.applyFile(t, "version: 1\nnodes:\n  w1: {public_ip: ''}\nconnectors:\n  - {name: "+name+", through_node: ''}\n")
+	// back to Automatic and to this server; w2 goes Off
+	r.applyFile(t, "version: 1\nnodes:\n  w1: {public_ip: automatic}\n  w2: {public_ip: off}\nconnectors:\n  - {name: "+name+", through_node: ''}\n")
 	n1, _ = r.o.store.Nodes.Get(ctx, "w1")
 	c, _ = r.o.store.Connectors.Get(ctx, added.Connector.ID)
-	if n1.PublicIP != "" || strings.Contains(c.Settings, `"through_node":"w2"`) || !strings.Contains(c.Settings, "s3cret") {
-		t.Fatalf("after: node %q, connector %s", n1.PublicIP, c.Settings)
+	n2, _ = r.o.store.Nodes.Get(ctx, "w2")
+	if n1.PublicIP != "" || n1.AddressOff || !n2.AddressOff || strings.Contains(c.Settings, `"through_node":"w2"`) || !strings.Contains(c.Settings, "s3cret") {
+		t.Fatalf("after: node %q off=%v, w2 off=%v, connector %s", n1.PublicIP, n1.AddressOff, n2.AddressOff, c.Settings)
+	}
+	if _, err := r.o.PlanServerFile(ctx, []byte("version: 1\nnodes:\n  w1: {public_ip: ''}\n")); err == nil || !strings.Contains(err.Error(), "automatic") {
+		t.Fatalf("an empty public_ip must name the words: %v", err)
+	}
+	// the export, applied again, changes nothing in any state
+	out, err = r.o.ExportServerConfig(ctx)
+	must(t, err)
+	if p, err := r.o.PlanServerFile(ctx, out); err != nil || p.Status != "clean" {
+		t.Fatalf("export then apply = %+v, %v\n%s", p, err, out)
 	}
 
 	// a connector whose address is Fixed hides the setting: a blocker, not a value silently dropped

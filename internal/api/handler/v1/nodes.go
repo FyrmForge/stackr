@@ -44,16 +44,19 @@ func (h *H) SetNodeExit() Endpoint {
 	})
 }
 
-// NodePublicIPIn is the address a node's DNS records point at, "" = the
-// detected one.
+// NodePublicIPIn is the address a node's DNS records point at. AddressMode
+// is optional: automatic, fixed or off. Without it an address is Fixed and ""
+// clears the typed address (a node from before the upgrade goes back to
+// off, any other to automatic).
 type NodePublicIPIn struct {
-	PublicIP string `json:"public_ip"`
+	PublicIP    string `json:"public_ip"`
+	AddressMode string `json:"address_mode,omitempty"`
 }
 
-// SetNodePublicIP (server admin) sets a node's public IP override.
+// SetNodePublicIP (server admin) sets how a node's address is known.
 func (h *H) SetNodePublicIP() Endpoint {
 	return JSON(200, func(c *echo.Context, in NodePublicIPIn) (service.NodeOut, error) {
-		return h.Orch.SetNodePublicIP(rc(c), middleware.Principal(c), c.Param("node"), in.PublicIP)
+		return h.Orch.SetNodeAddress(rc(c), middleware.Principal(c), c.Param("node"), in.AddressMode, in.PublicIP)
 	})
 }
 

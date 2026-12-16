@@ -93,7 +93,7 @@ func (o *Orchestrator) nodeAddress(ctx context.Context, n store.Node) nodeAddres
 			out.V6 = a
 		}
 	}
-	if out.From == addrOwn && !out.V4.IsValid() {
+	if out.From == addrOwn && !n.AddressOff && !out.V4.IsValid() {
 		if a, err := netip.ParseAddr(n.FoundIP); err == nil && a.Is4() && publicUnicast(a) {
 			out.V4, out.From = a, addrFound
 		}
@@ -535,7 +535,7 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 // it.
 func typedChangeRow(r *addressRow, n store.Node, prev string, now time.Time) {
 	delete(r.Typed, n.ID)
-	if n.PublicIP != "" { // Fixed: its unsaved address change is moot
+	if n.PublicIP != "" || n.AddressOff { // Fixed or Off: its unsaved address change is moot
 		dropUnsaved(r, n.ID)
 		delete(r.Refused, n.ID)
 		return
@@ -577,7 +577,7 @@ func (o *Orchestrator) MoveAddressNow(ctx context.Context, by *Principal, id str
 		}
 		if c.Unsaved {
 			for _, nid := range c.Nodes {
-				if n, err := tx.Nodes.Get(ctx, nid); err == nil && n.PublicIP == "" {
+				if n, err := tx.Nodes.Get(ctx, nid); err == nil && n.PublicIP == "" && !n.AddressOff {
 					if err := tx.Nodes.SetFound(ctx, nid, c.New, now); err != nil {
 						return err
 					}

@@ -288,15 +288,16 @@ Change tags with `stkr node tag` and `stkr node untag`. The default ingress and 
 
 ## Public address
 
-A node's public address is Automatic (default) or Fixed. Automatic follows the address stackr finds for a node behind a router; Fixed is one you type. The node's Network tab shows the mode, the address and when stackr found it.
+A node's public address is Automatic, Fixed or Off. Automatic follows the address stackr finds for a node behind a router; Fixed is one you type; Off means stackr does not follow the node's address and its records use the node's own public address. New nodes start on Automatic. Nodes that existed when you upgraded start on Off (or Fixed and not watched, if an address was typed) and change nothing until you switch them. The node's Network tab shows the mode, the address and when stackr found it.
 
 ```bash
 stkr node show vps-home
-stkr node set vps-home --public-ip ''
+stkr node set vps-home --public-ip automatic
 stkr node set vps-home --public-ip 203.0.113.10
+stkr node set vps-home --public-ip off
 ```
 
-`stkr node set --public-ip ''` switches to Automatic. It lists the DNS records that would move and asks first. See [Domains and DNS](domains.md) for how the address is found and what moves when it changes.
+Switching a typed node to Automatic lists the DNS records that would move and asks first. `--public-ip ''` clears the typed address: the node ends on Automatic, or stays Off if it was. See [Domains and DNS](domains.md) for how the address is found and what moves when it changes.
 
 ## Rejoin a broken worker
 

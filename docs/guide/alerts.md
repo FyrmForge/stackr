@@ -38,7 +38,7 @@ These sit in the panel's problem list, with no webhook event of their own.
 | Cannot check the public address | The outside lookup has said nothing for an hour and it is the only source. |
 | The public address is X and Y depending on who is asked | The tunnel and the outside lookup disagree. Nothing moves until they agree. |
 | A node's typed address is X, but the internet sees Y | Critical. Admins get an email. Keep the typed address if it is a load balancer or a relay. |
-| A node's address is typed in | Info. Switch it to Automatic, or keep the typed address. |
+| A node's address is typed in | Info. Switch it to Automatic, or keep the typed address. Never raised for a node that is Off or not watched. |
 | A node was found at X, but nothing answers there | Warning. The router forwards nowhere, or your provider shares the address (CGNAT). |
 
 See [Domains and DNS](domains.md).

@@ -49,13 +49,18 @@ type NodeOut struct {
 	WGAddress  string   `json:"wg_address"`
 	// PublicIP is the typed address DNS records point at, "" = Automatic.
 	PublicIP string `json:"public_ip"`
-	// AddressMode is "fixed" (PublicIP is typed) or "automatic". FoundIP
-	// and FoundAt are what the address watch found for a node behind a
-	// router; EffectiveIP is the one the records point at now.
-	AddressMode string     `json:"address_mode"`
-	FoundIP     string     `json:"found_ip"`
-	FoundAt     *time.Time `json:"found_at"`
-	EffectiveIP string     `json:"effective_ip"`
+	// AddressMode is "fixed" (PublicIP is typed), "automatic" or "off"
+	// (nothing typed, stackr does not follow the address). AddressWatched is
+	// false for a node that is Off, and for a Fixed one from before the
+	// upgrade. FoundIP and FoundAt are what the address watch found for a
+	// node behind a router; EffectiveIP is the one the records point at now.
+	AddressMode    string `json:"address_mode"`
+	AddressWatched bool   `json:"address_watched"`
+	// AddressNoIPv4: Automatic, and only an IPv6 address is known so far.
+	AddressNoIPv4 bool       `json:"address_no_ipv4"`
+	FoundIP       string     `json:"found_ip"`
+	FoundAt       *time.Time `json:"found_at"`
+	EffectiveIP   string     `json:"effective_ip"`
 	// AddressRecords is what the DNS records are doing after a saved
 	// address: "updating", "failed" (AddressFailed says why) or "" (up to
 	// date). Watch it with GET /admin/nodes/<name>.
@@ -315,6 +320,8 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 		}
 	}
 	out.AddressMode, out.FoundIP, out.FoundAt, out.EffectiveIP = o.addressFields(ctx, n)
+	out.AddressWatched = !n.AddressOff
+	out.AddressNoIPv4 = noIPv4Yet(out.AddressMode, out.EffectiveIP)
 	_, busy, failed, _ := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
 	out.AddressRecords, out.AddressFailed = addressRecordsState(busy, failed), failed
 	out.Proxy = o.nodeProxy(n.ID)
