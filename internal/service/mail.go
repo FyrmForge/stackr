@@ -146,7 +146,7 @@ func (o *Orchestrator) sendMail(ctx context.Context, to email.Address, kind stri
 
 // WaitMail returns once no background mail is being sent: tests read the
 // outbox after it.
-func (o *Orchestrator) WaitMail() { o.trustAsync.Wait() }
+func (o *Orchestrator) WaitMail() { o.waitAsync() }
 
 // SendServerTestMail sends a test message to one address now through the
 // server's mail connector. Refused while there is none.

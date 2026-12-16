@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -33,8 +34,17 @@ const (
 
 // Why a change waits.
 const (
-	HoldShared    = "shared"
-	HoldOneSource = "one_source"
+	HoldShared     = "shared"
+	HoldOneSource  = "one_source"
+	HoldUnverified = "unverified" // the new address did not pass the outside test
+)
+
+// Why the outside test of a new address did not pass (AddressChange.Reason).
+const (
+	ReasonNoAnswer     = "no_answer"
+	ReasonOtherAnswer  = "other_answer"
+	ReasonCannotTest   = "cannot_test"
+	offlineSharedAfter = 24 * time.Hour // a node offline longer than this no longer holds a shared address
 )
 
 const (
@@ -95,7 +105,8 @@ func (o *Orchestrator) nodeAddress(ctx context.Context, n store.Node) nodeAddres
 type AddressTrust struct {
 	Observers []string `json:"observers,omitempty"` // other nodes whose tunnel saw it
 	Lookup    bool     `json:"lookup,omitempty"`    // the outside lookup gave it
-	Local     bool     `json:"local,omitempty"`     // a source ran on the controller itself
+	Own       bool     `json:"own,omitempty"`       // the controller's own interface has it
+	Probed    bool     `json:"probed,omitempty"`    // the new address answered from outside
 }
 
 func (t *AddressTrust) merge(u AddressTrust) {
@@ -105,15 +116,22 @@ func (t *AddressTrust) merge(u AddressTrust) {
 		}
 	}
 	t.Lookup = t.Lookup || u.Lookup
-	t.Local = t.Local || u.Local
+	t.Own = t.Own || u.Own
+	t.Probed = t.Probed || u.Probed
 }
 
+// lookupOnly: the evidence is the node's own outside lookup and nothing else.
+// A server behind a VPN exit would see the exit's address there, so such a
+// change moves nothing until the new address answers from outside.
+func lookupOnly(t AddressTrust) bool { return t.Lookup && len(t.Observers) == 0 && !t.Own }
+
 // trustedChange: foreign records may move on this evidence alone. Two other
-// nodes saw the address, or one saw it and the outside lookup agrees, or the
-// lookup ran on the controller itself (both providers agreed there). A
-// worker's agent alone, or one tunnel alone, is held for "Move now".
+// nodes saw the address, or one saw it and the outside lookup agrees, or it
+// is the controller's own interface, or the new address answered from
+// outside (the way out for a lookup that stands alone). One tunnel alone is
+// held for "Move now".
 func trustedChange(t AddressTrust) bool {
-	return len(t.Observers) >= 2 || (len(t.Observers) >= 1 && t.Lookup) || t.Local
+	return len(t.Observers) >= 2 || (len(t.Observers) >= 1 && t.Lookup) || t.Own || t.Probed
 }
 
 // AddressChange is one "address Old is gone, New is the new one".
@@ -132,6 +150,37 @@ type AddressChange struct {
 	// typed address switched to Automatic).
 	Trust    AddressTrust
 	Approved bool
+	// Forced is Move now on a shared hold: the admin's word over the node
+	// that still uses the address. A typed switch's approval never is.
+	Forced bool
+	// Unsaved: the new address is not saved as the node's found address, so
+	// stackr's own records still point at the old one. Reason says why the
+	// outside test did not pass (HoldUnverified); Inside: it could only be
+	// run from inside the node's own network.
+	Unsaved bool
+	Reason  string
+	Inside  bool
+}
+
+// probeWhy is why the outside test of an unverified change did not pass.
+func (c AddressChange) probeWhy() string {
+	switch {
+	case c.Reason == ReasonNoAnswer:
+		return "The new address " + c.New + " did not answer."
+	case c.Reason == ReasonOtherAnswer:
+		return "Another server answers at " + c.New + "."
+	case c.Inside:
+		return "Could not test " + c.New + " from here. Your router may not allow it."
+	}
+	return "Could not test " + c.New + " from here."
+}
+
+// ProbeText is what an unverified change tells the admin.
+func (c AddressChange) ProbeText() string {
+	if c.Reason == ReasonNoAnswer {
+		return c.probeWhy() + " Nothing moves until it answers or you press Move now."
+	}
+	return c.probeWhy() + " Nothing moves until you press Move now."
 }
 
 func (c AddressChange) open() bool { return c.DoneAt == nil && !c.Dismissed }
@@ -144,6 +193,9 @@ func (c AddressChange) Runnable() bool { return c.open() && c.Hold == "" && len(
 type addressRow struct {
 	Changes []AddressChange   `json:"changes"`
 	Typed   map[string]string `json:"typed,omitempty"`
+	// Refused is, per node, the unsaved address an admin dismissed: it is
+	// not raised again while the lookup keeps giving that one.
+	Refused map[string]string `json:"refused,omitempty"`
 }
 
 // addrState is the watch's memory (in memory only) and its locks.
@@ -156,6 +208,8 @@ type addrState struct {
 	pend   map[string]addrPend // per node: a candidate seen, and how often in a row
 	src    map[string]string   // per node: the source of the current found address
 	silent map[string]time.Time
+	seen   map[string]time.Time // per node: the last judge that found it online
+	boot   time.Time            // the first judge since the panel started
 }
 
 type addrPend struct {
@@ -163,17 +217,22 @@ type addrPend struct {
 	n  int
 }
 
-func (o *Orchestrator) loadAddressRow(ctx context.Context) (addressRow, error) {
+func loadAddressRowFrom(ctx context.Context, ss store.SettingStore) (addressRow, error) {
 	var r addressRow
-	v, ok, err := o.store.Settings.Get(ctx, addressMovesKey)
+	v, ok, err := ss.Get(ctx, addressMovesKey)
 	if err != nil || !ok || v == "" {
 		return r, err
 	}
 	return r, json.Unmarshal([]byte(v), &r)
 }
 
+func (o *Orchestrator) loadAddressRow(ctx context.Context) (addressRow, error) {
+	return loadAddressRowFrom(ctx, o.store.Settings)
+}
+
 // editAddressRow is the only way to change the row: one lock around read,
-// change and write. fn's error leaves the row as it was.
+// change and write. fn's error leaves the row as it was. fn may read through
+// o.store: it is not in a transaction.
 func (o *Orchestrator) editAddressRow(ctx context.Context, fn func(*addressRow) error) error {
 	o.addr.rowMu.Lock()
 	defer o.addr.rowMu.Unlock()
@@ -191,6 +250,37 @@ func (o *Orchestrator) editAddressRow(ctx context.Context, fn func(*addressRow) 
 	return o.store.Settings.Set(ctx, addressMovesKey, string(b))
 }
 
+// editAddressRowTx is editAddressRow with fn's other writes (the found
+// address, the node row) in the same transaction: all or nothing. fn must
+// read only through tx (the store has one connection) and must not probe or
+// judge.
+func (o *Orchestrator) editAddressRowTx(ctx context.Context, fn func(tx store.Tx, r *addressRow) error) error {
+	o.addr.rowMu.Lock()
+	defer o.addr.rowMu.Unlock()
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		r, err := loadAddressRowFrom(ctx, tx.Settings)
+		if err != nil {
+			return err
+		}
+		if err := fn(tx, &r); err != nil {
+			return err
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		return tx.Settings.Set(ctx, addressMovesKey, string(b))
+	})
+}
+
+// judgeAddressChanges re-decides the holds (and kicks the sync for what
+// is released).
+func (o *Orchestrator) judgeAddressChanges(ctx context.Context) {
+	if err := o.editAddressRow(ctx, func(r *addressRow) error { o.judgeAddressRow(ctx, r, o.addrNow().UTC()); return nil }); err != nil {
+		slog.Warn("address: judging changes", "err", err)
+	}
+}
+
 // updateAddressChanges is editAddressRow for the zone sync: it hands over
 // the changes, and what fn returns is saved.
 func (o *Orchestrator) updateAddressChanges(ctx context.Context, fn func([]AddressChange) ([]AddressChange, error)) error {
@@ -204,6 +294,12 @@ func (o *Orchestrator) updateAddressChanges(ctx context.Context, fn func([]Addre
 	})
 }
 
+func (o *Orchestrator) loadAddressRowLocked(ctx context.Context) (addressRow, error) {
+	o.addr.rowMu.Lock()
+	defer o.addr.rowMu.Unlock()
+	return o.loadAddressRow(ctx)
+}
+
 // AddressChanges are the changes the watch recorded, newest last.
 func (o *Orchestrator) AddressChanges(ctx context.Context) ([]AddressChange, error) {
 	o.addr.rowMu.Lock()
@@ -212,64 +308,155 @@ func (o *Orchestrator) AddressChanges(ctx context.Context) ([]AddressChange, err
 	return r.Changes, err
 }
 
-// addChange puts "old is gone, new is the new one" in the row. A change
-// with the same old and new that is still open takes the nodes in (one
-// router, several nodes). A new change Y to Z retargets every open X to Y
-// to X to Z, and drops it when X is Z.
-func addChange(r *addressRow, old, new string, nodes []string, t AddressTrust, approved bool, now time.Time) {
-	for i, c := range r.Changes {
-		if c.open() && c.Old == old && c.New == new {
-			for _, id := range nodes {
+// addChange puts "old is gone, new is the new one" in the row and returns
+// its index (-1: it undid a change that never ran, so there is nothing to
+// do). See placeChange.
+func addChange(r *addressRow, old, new string, nodes []string, t AddressTrust, approved, unsaved bool, now time.Time) int {
+	return placeChange(r, AddressChange{Old: old, New: new, Nodes: nodes, Trust: t, Approved: approved, Unsaved: unsaved, At: now})
+}
+
+// placeChange puts change c in the row (its ID is kept; none gets a new one).
+//
+// An unsaved change (its address is not saved yet) leaves every saved change
+// alone: it only replaces an open unsaved one of the same nodes that waits
+// for another address, and joins one that waits for the same.
+//
+// A saved change takes the open unsaved ones of its nodes in (it is their
+// release, so it keeps the ID of the one with its own old and new), then
+// joins an open one with the same old and new (one router, several nodes),
+// drops the exact reverse of an open one that never ran, and retargets every
+// open X to Y to X to Z with the new evidence.
+func placeChange(r *addressRow, c AddressChange) int {
+	overlap := func(x AddressChange) bool {
+		return slices.ContainsFunc(x.Nodes, func(id string) bool { return slices.Contains(c.Nodes, id) })
+	}
+	if c.Unsaved {
+		r.Changes = slices.DeleteFunc(r.Changes, func(x AddressChange) bool {
+			return x.open() && x.Unsaved && x.New != c.New && overlap(x)
+		})
+		for i, x := range r.Changes {
+			if x.open() && x.Unsaved && x.Old == c.Old && x.New == c.New {
+				for _, id := range c.Nodes {
+					if !slices.Contains(x.Nodes, id) {
+						x.Nodes = append(x.Nodes, id)
+					}
+				}
+				x.Trust.merge(c.Trust)
+				r.Changes[i] = x
+				return i
+			}
+		}
+		c.ID = cmp.Or(c.ID, uuid.NewString())
+		r.Changes = append(r.Changes, c)
+		return len(r.Changes) - 1
+	}
+	// its release: the unsaved ones of these nodes are this change now
+	r.Changes = slices.DeleteFunc(r.Changes, func(x AddressChange) bool {
+		if !x.open() || !x.Unsaved || !overlap(x) {
+			return false
+		}
+		if x.Old == c.Old && x.New == c.New {
+			c.ID, c.Forced, c.At = cmp.Or(c.ID, x.ID), c.Forced || x.Forced, x.At
+			c.Approved = c.Approved || x.Approved
+			c.Trust.merge(x.Trust)
+			for _, id := range x.Nodes {
 				if !slices.Contains(c.Nodes, id) {
 					c.Nodes = append(c.Nodes, id)
 				}
 			}
-			c.Trust.merge(t)
-			c.Approved = c.Approved || approved
-			r.Changes[i] = c
-			return
+		}
+		return true
+	})
+	for i, x := range r.Changes {
+		if x.open() && !x.Unsaved && x.Old == c.Old && x.New == c.New {
+			for _, id := range c.Nodes {
+				if !slices.Contains(x.Nodes, id) {
+					x.Nodes = append(x.Nodes, id)
+				}
+			}
+			x.Trust.merge(c.Trust)
+			x.Approved = x.Approved || c.Approved
+			x.Forced = x.Forced || c.Forced
+			r.Changes[i] = x
+			return i
 		}
 	}
 	// The exact reverse of a change that was never released: nothing moved,
 	// so nothing moves back. A released one may have rewritten typed values or
 	// landed a zone write, so Y to X is kept.
 	undone := false
-	r.Changes = slices.DeleteFunc(r.Changes, func(c AddressChange) bool {
-		if c.open() && c.New == old && c.Old == new {
-			undone = undone || (len(c.Zones) == 0 && len(c.Done) == 0)
+	r.Changes = slices.DeleteFunc(r.Changes, func(x AddressChange) bool {
+		if x.open() && !x.Unsaved && x.New == c.Old && x.Old == c.New {
+			undone = undone || (len(x.Zones) == 0 && len(x.Done) == 0)
 			return true
 		}
 		return false
 	})
 	// X to Y becomes X to Z. What backed Y says nothing of Z: the evidence
 	// and the admin's say are the new change's.
-	for i, c := range r.Changes {
-		if c.open() && c.New == old {
-			c.New, c.Trust, c.Approved = new, AddressTrust{}, approved
-			c.Trust.merge(t)
-			for _, id := range nodes {
-				if !slices.Contains(c.Nodes, id) {
-					c.Nodes = append(c.Nodes, id)
+	for i, x := range r.Changes {
+		if x.open() && !x.Unsaved && x.New == c.Old {
+			x.New, x.Trust, x.Approved = c.New, AddressTrust{}, c.Approved
+			x.Trust.merge(c.Trust)
+			for _, id := range c.Nodes {
+				if !slices.Contains(x.Nodes, id) {
+					x.Nodes = append(x.Nodes, id)
 				}
 			}
-			r.Changes[i] = c
+			r.Changes[i] = x
 		}
 	}
 	if undone {
-		return
+		return -1
 	}
-	r.Changes = append(r.Changes, AddressChange{ID: uuid.NewString(), Old: old, New: new, At: now, Nodes: slices.Clone(nodes), Trust: t, Approved: approved})
+	c.ID = cmp.Or(c.ID, uuid.NewString())
+	c.Nodes = slices.Clone(c.Nodes)
+	r.Changes = append(r.Changes, c)
+	return len(r.Changes) - 1
 }
 
-// addressOwners is every node's effective IPv4, to the node ids.
-func (o *Orchestrator) addressOwners(ctx context.Context) map[string][]string {
+// dropUnsaved takes node id out of the open unsaved changes: its address is
+// back to the saved one, so there is nothing to wait for.
+func dropUnsaved(r *addressRow, id string) {
+	for i, c := range r.Changes {
+		if c.open() && c.Unsaved && slices.Contains(c.Nodes, id) {
+			c.Nodes = slices.DeleteFunc(slices.Clone(c.Nodes), func(x string) bool { return x == id })
+			r.Changes[i] = c
+		}
+	}
+	r.Changes = slices.DeleteFunc(r.Changes, func(c AddressChange) bool { return c.open() && c.Unsaved && len(c.Nodes) == 0 })
+}
+
+// addressOwners is the effective IPv4 of every node that still counts, to
+// the node ids. A node that has been offline for more than 24 hours does
+// not: its address may be gone for good. The last time a node was seen online
+// is kept in memory; after a restart it counts from the first judge, so the
+// hold lasts longer rather than shorter.
+func (o *Orchestrator) addressOwners(ctx context.Context, now time.Time) map[string][]string {
 	out := map[string][]string{}
 	ns, err := o.store.Nodes.List(ctx)
 	if err != nil {
 		return out
 	}
+	o.addr.mu.Lock()
+	if o.addr.boot.IsZero() {
+		o.addr.boot = now
+	}
+	o.addr.mu.Unlock()
 	for _, n := range ns {
 		if n.Status == node.StatusPending {
+			continue
+		}
+		o.addr.mu.Lock()
+		if n.Status == node.StatusOnline || n.Role == node.Controller {
+			o.addr.seen[n.ID] = now
+		}
+		last, ok := o.addr.seen[n.ID]
+		if !ok {
+			last = o.addr.boot
+		}
+		o.addr.mu.Unlock()
+		if now.Sub(last) > offlineSharedAfter {
 			continue
 		}
 		if a := o.nodeAddress(ctx, n); a.V4.IsValid() {
@@ -284,7 +471,7 @@ func (o *Orchestrator) addressOwners(ctx context.Context) map[string][]string {
 // set, else "one_source" when the evidence is thin, else none. A released
 // change gets every managed zone to do. Old finished ones are dropped.
 func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now time.Time) {
-	owners := o.addressOwners(ctx)
+	owners := o.addressOwners(ctx, now)
 	var zones []string
 	haveZones := false
 	var released bool
@@ -297,7 +484,7 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 		c.Hold, c.HoldNode = "", ""
 		for _, ip := range []string{c.Old, c.New} {
 			for _, id := range owners[ip] {
-				if !slices.Contains(c.Nodes, id) {
+				if !c.Forced && !slices.Contains(c.Nodes, id) {
 					c.Hold, c.HoldNode = HoldShared, id
 					break
 				}
@@ -306,8 +493,14 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 				break
 			}
 		}
+		if c.Hold == "" && c.Unsaved && !c.Approved {
+			c.Hold = HoldUnverified
+		}
 		if c.Hold == "" && !c.Approved && !trustedChange(c.Trust) {
 			c.Hold = HoldOneSource
+		}
+		if !c.Unsaved {
+			c.Reason, c.Inside = "", false
 		}
 		if c.Hold == "" && len(c.Zones) == 0 && len(c.Done) == 0 {
 			if !haveZones {
@@ -335,71 +528,109 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 	}
 }
 
-// addressTypedChanged is SetNodePublicIP's part: a node switched from a
+// typedChangeRow is SetNodePublicIP's part of the row: a node switched from a
 // typed address to Automatic moves what pointed at the typed one to what
-// was found, already trusted. Nothing found yet: the typed one is kept in
-// the row and the first found address raises it.
-func (o *Orchestrator) addressTypedChanged(ctx context.Context, n store.Node, prev string) {
-	err := o.editAddressRow(ctx, func(r *addressRow) error {
-		delete(r.Typed, n.ID)
-		if n.PublicIP != "" || prev == "" {
-			return nil
+// was found, already approved (the admin saw it in the plan). Nothing found
+// yet: the typed one is kept in the row and the first found address raises
+// it.
+func typedChangeRow(r *addressRow, n store.Node, prev string, now time.Time) {
+	delete(r.Typed, n.ID)
+	if n.PublicIP != "" { // Fixed: its unsaved address change is moot
+		dropUnsaved(r, n.ID)
+		delete(r.Refused, n.ID)
+		return
+	}
+	if prev == "" {
+		return
+	}
+	if a, err := netip.ParseAddr(prev); err != nil || !a.Is4() {
+		return
+	}
+	switch f, err := netip.ParseAddr(n.FoundIP); {
+	case err != nil:
+		if r.Typed == nil {
+			r.Typed = map[string]string{}
 		}
-		if a, err := netip.ParseAddr(prev); err != nil || !a.Is4() {
-			return nil
-		}
-		switch f, err := netip.ParseAddr(n.FoundIP); {
-		case err != nil:
-			if r.Typed == nil {
-				r.Typed = map[string]string{}
-			}
-			r.Typed[n.ID] = prev
-		case f.String() != prev:
-			addChange(r, prev, f.String(), []string{n.ID}, AddressTrust{}, true, time.Now().UTC())
-			o.judgeAddressRow(ctx, r, time.Now().UTC())
-		}
-		return nil
-	})
-	if err != nil {
-		slog.Warn("address: typed address left", "node", n.ID, "err", err)
+		r.Typed[n.ID] = prev
+	case f.String() != prev:
+		addChange(r, prev, f.String(), []string{n.ID}, AddressTrust{}, true, false, now)
 	}
 }
 
-// MoveAddressNow (server admin) lets a change held for one source go.
+// MoveAddressNow (server admin) lets a held change go: the admin's word
+// over a single source, over a new address that did not pass the outside
+// test (it is saved as the node's address now, in the same write), and over
+// a node that still uses the address (Forced).
 func (o *Orchestrator) MoveAddressNow(ctx context.Context, by *Principal, id string) error {
 	if err := nodeAdmin(by); err != nil {
 		return err
 	}
-	err := o.editAddressRow(ctx, func(r *addressRow) error {
+	now := o.addrNow().UTC()
+	err := o.editAddressRowTx(ctx, func(tx store.Tx, r *addressRow) error {
 		i := slices.IndexFunc(r.Changes, func(c AddressChange) bool { return c.ID == id })
 		if i < 0 {
 			return errs.ErrNotFound
 		}
-		if c := r.Changes[i]; !c.open() || c.Hold != HoldOneSource {
-			return errs.Conflictf("this change is not waiting for you")
+		c := r.Changes[i]
+		if !c.open() || c.Hold == "" {
+			return errs.Conflictf("This change is no longer waiting.")
 		}
-		r.Changes[i].Approved = true
-		o.judgeAddressRow(ctx, r, time.Now().UTC())
+		if c.Unsaved {
+			for _, nid := range c.Nodes {
+				if n, err := tx.Nodes.Get(ctx, nid); err == nil && n.PublicIP == "" {
+					if err := tx.Nodes.SetFound(ctx, nid, c.New, now); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		c.Forced = c.Forced || c.Hold == HoldShared
+		c.Approved = true
+		if c.Unsaved { // its release: as a saved change, it retargets and merges
+			c.Unsaved = false
+			r.Changes = slices.Delete(r.Changes, i, i+1)
+			placeChange(r, c)
+			return nil
+		}
+		r.Changes[i] = c
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	o.judgeAddressChanges(ctx)
 	o.auditAddress(ctx, by, auditAddrMove, id)
 	o.dnsKick.Kick()
 	return nil
 }
 
 // DismissAddressChange (server admin) drops a change: its records stay where
-// they are.
+// they are. An unsaved change is not raised again for the same address.
 func (o *Orchestrator) DismissAddressChange(ctx context.Context, by *Principal, id string) error {
 	if err := nodeAdmin(by); err != nil {
 		return err
+	}
+	if cs, err := o.AddressChanges(ctx); err == nil {
+		if i := slices.IndexFunc(cs, func(c AddressChange) bool { return c.ID == id }); i >= 0 {
+			// records are being updated: dismissing would hide a sync that goes on writing
+			if st, _, _, _, _ := o.addressState(ctx, cs[i], "", false); st == "moving" {
+				return errs.Conflictf("This change is being moved.")
+			}
+		}
 	}
 	err := o.editAddressRow(ctx, func(r *addressRow) error {
 		i := slices.IndexFunc(r.Changes, func(c AddressChange) bool { return c.ID == id })
 		if i < 0 {
 			return errs.ErrNotFound
+		}
+		c := r.Changes[i]
+		if c.open() && c.Unsaved {
+			if r.Refused == nil {
+				r.Refused = map[string]string{}
+			}
+			for _, nid := range c.Nodes {
+				r.Refused[nid] = c.New
+			}
 		}
 		r.Changes[i].Dismissed = true
 		return nil
@@ -542,4 +773,32 @@ func (o *Orchestrator) typedDiffers(ctx context.Context, n store.Node) (found st
 	t, err := netip.ParseAddr(n.PublicIP)
 	differs = behind && err == nil && t.Is4() && n.FoundIP != "" && n.FoundIP != t.String()
 	return n.FoundIP, differs, behind
+}
+
+// addressSync is a node's records sync after a saved address: busy from the
+// save until the sync that carries it has ended; failed is why that sync
+// failed ("" = it worked), for the admin. The save is remembered in memory;
+// after a restart an open runnable change for the node counts as busy until
+// the first sync has ended, so a restart mid-move still shows work going on.
+func (o *Orchestrator) addressSync(ctx context.Context, n store.Node) (busy bool, failed string) {
+	if o.dnsKick.isClosed() {
+		return false, ""
+	}
+	o.dnsSync.mu.Lock()
+	_, ticket := o.dnsSync.tickets[n.ID]
+	failed = o.dnsSync.failed[n.ID]
+	fresh := o.dnsSync.end.IsZero()
+	o.dnsSync.mu.Unlock()
+	if ticket {
+		return true, failed
+	}
+	if failed != "" || !fresh {
+		return false, failed
+	}
+	for _, c := range o.runnableChanges(ctx) {
+		if slices.Contains(c.Nodes, n.ID) {
+			return true, ""
+		}
+	}
+	return false, ""
 }

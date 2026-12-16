@@ -37,6 +37,10 @@ type Problem struct {
 	Since    time.Time
 	Link     string
 	LinkText string
+	// Do is what the admin can do about it in place: "dismiss" (a change's
+	// notice, On is the change id) or "keep" (a typed address, On is the
+	// node id); "" = nothing.
+	Do, On string
 }
 
 // problemRow is a problem.<key> row's value. The link is built on read
@@ -146,6 +150,7 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 			continue
 		}
 		p := Problem{Key: strings.TrimPrefix(k, problemPrefix), Severity: r.Severity, Message: r.Message, Since: r.Since}
+		p.Do, p.On = addressDo(p.Key)
 		var ok bool
 		if p.Link, p.LinkText, ok = o.problemLink(ctx, p.Key, nodes); ok {
 			out = append(out, p)

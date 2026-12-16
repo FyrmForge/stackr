@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var addressCols = []string{"id", "old", "new", "hold", "moved", "not_moved", "done_at"}
+var addressCols = []string{"id", "old", "new", "state", "why", "moved", "not_moved", "done_at"}
 
 // serverAddress is `stkr server address`: the public address changes the
 // server saw, and the two verbs that act on one.
@@ -20,14 +20,15 @@ func (a *app) serverAddress() *cobra.Command {
 			return a.show(v, addressCols...)
 		})
 	c.Long = "When a node's public address changes, stackr moves the DNS records that pointed at the old one.\n" +
-		"A change waits for you (hold one_source) when one source alone found the new address."
+		"A change waits for you when only one source found the new address or the new address does not answer; the why column says which.\n" +
+		"The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node or done. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving."
 	c.AddCommand(
 		leaf("move-now <id>", "admin.address-move-now", "Let a change that waits for you go", exact(1),
 			func(_ *cobra.Command, args []string) error {
 				if _, err := a.call(POST, "/admin/address-changes/"+url.PathEscape(args[0])+"/move-now", nil); err != nil {
 					return err
 				}
-				a.say("%s: records move on the next sync", args[0])
+				a.say("%s: records are being updated, see: stkr server address", args[0])
 				return nil
 			}),
 		leaf("dismiss <id>", "admin.address-dismiss", "Drop a change; its records stay where they are", exact(1),

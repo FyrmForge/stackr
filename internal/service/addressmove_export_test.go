@@ -10,7 +10,7 @@ import (
 func (o *Orchestrator) AddChangeForTest(ctx context.Context, old, new string, nodes []string, trusted bool) error {
 	return o.editAddressRow(ctx, func(r *addressRow) error {
 		now := time.Now().UTC()
-		addChange(r, old, new, nodes, AddressTrust{Local: trusted}, false, now)
+		addChange(r, old, new, nodes, AddressTrust{Own: trusted}, false, false, now)
 		o.judgeAddressRow(ctx, r, now)
 		return nil
 	})
@@ -49,6 +49,7 @@ func (o *Orchestrator) RewriteTileRowForTest(ctx context.Context, id, old, new, 
 // The returned release runs one sync if a kick came in meanwhile.
 func (o *Orchestrator) HoldDNSKicks() (release func()) {
 	k := o.dnsKick
+	k.Wait() // a loop already running would take the next kick as its own
 	k.mu.Lock()
 	k.busy = true
 	k.mu.Unlock()
@@ -64,4 +65,11 @@ func (o *Orchestrator) HoldDNSKicks() (release func()) {
 		k.busy = false
 		k.mu.Unlock()
 	}
+}
+
+// SettleForTest waits for the records sync and for every detached job it or
+// a save started (notices, mails), so a look after it cannot race them.
+func (o *Orchestrator) SettleForTest() {
+	o.dnsKick.Wait()
+	o.waitAsync()
 }

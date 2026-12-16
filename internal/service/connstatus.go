@@ -341,13 +341,16 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 			check = append(check, f)
 		}
 	}
+	if err := o.whyNotOffered(ctx, orgID, raw, fs, vals); err != nil {
+		return Connector{}, err
+	}
 	if err := settleNodes(raw, fs, vals); err != nil {
 		return Connector{}, err
 	}
 	if err := connectors.CheckFields(check, vals); err != nil {
 		return Connector{}, err
 	}
-	if err := o.prepareFor(ctx, k, next, vals); err != nil {
+	if err := o.prepareFor(ctx, k, next, vals, orgID == nil); err != nil {
 		return Connector{}, err
 	}
 	if err := next.Setup(vals); err != nil {

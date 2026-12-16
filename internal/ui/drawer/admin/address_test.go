@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,8 @@ func TestAddressPlanStates(t *testing.T) {
 	}{
 		"moves": {plan, []string{"2 records move to 203.0.113.9.", "Show the records", "made outside stackr", "1 record stays at 198.51.100.7, outside what stackr manages.",
 			"stays: edit the stack file.", "Could not read a.dev, b.dev.", "Switch to Automatic", ">Cancel<"}},
+		"one move": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x",
+			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}}, []string{"1 record moves to 203.0.113.9."}},
 		"nothing found": {AddressPlanView{Typed: "198.51.100.7", Confirm: "/c", Cancel: "/x"},
 			[]string{"Nothing is found yet. Records stay at 198.51.100.7 until an address is found.", "Switch to Automatic"}},
 		"no records": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x"},
@@ -43,11 +46,8 @@ func TestNodeAddressStates(t *testing.T) {
 			t.Errorf("loading lacks %q", w)
 		}
 	}
-	if strings.Contains(loading, "data-live-tab") {
-		t.Error("the poll runs over the loading state")
-	}
-	rest := render(t, nodeAddress(NodeAddress{Value: "Automatic, not found yet", Refresh: "/r", Action: "/a"}))
-	for _, w := range []string{"Automatic, not found yet", `data-live-tab`, ">Change</span>", `<label for="public_ip"`} {
+	rest := render(t, nodeAddress(NodeAddress{Value: "Automatic, not found yet", Events: "/e", Refetch: "/r", Action: "/a"}))
+	for _, w := range []string{"Automatic, not found yet", `sse-connect="/e"`, `data-sse-guard`, ">Change</span>", `<label for="public_ip"`} {
 		if !strings.Contains(rest, w) {
 			t.Errorf("rest lacks %q", w)
 		}
@@ -64,5 +64,21 @@ func TestNodeAddressNoteAndLabels(t *testing.T) {
 	}
 	if strings.Contains(body, `text-rw-muted">Public address</span>`) {
 		t.Error("row label is back")
+	}
+}
+
+// A change the service says cannot be dismissed (it is being moved) has no
+// Dismiss button, whatever else the row says.
+func TestAddressChangeWithoutDismiss(t *testing.T) {
+	row := AddressChangeRow{ID: "a", Summary: "Address changing from 1.1.1.1 to 2.2.2.2.", State: "Moving", Busy: true, Open: true}
+	for _, dismiss := range []string{"", "/x/dismiss"} {
+		row.Dismiss = dismiss
+		var b strings.Builder
+		if err := AddressChangesInner(AddressChangesView{Rows: []AddressChangeRow{row}}).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(b.String(), "Dismiss"); got != (dismiss != "") {
+			t.Errorf("dismiss %q: button shown = %v", dismiss, got)
+		}
 	}
 }

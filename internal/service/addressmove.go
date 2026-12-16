@@ -585,6 +585,9 @@ func (o *Orchestrator) addressProblems(ctx context.Context, err error, synced bo
 
 // holdText is what a held change tells the admin.
 func (o *Orchestrator) holdText(ctx context.Context, c AddressChange) string {
+	if c.Hold == HoldUnverified {
+		return fmt.Sprintf("The address changed from %s to %s. %s", c.Old, c.New, c.ProbeText())
+	}
 	if c.Hold != HoldShared {
 		return fmt.Sprintf("The address changed from %s to %s. Records made outside stackr wait for you.", c.Old, c.New)
 	}

@@ -121,9 +121,18 @@
       },
       "AddressChangeOut": {
         "properties": {
+          "abandons": {
+            "type": "boolean"
+          },
           "at": {
             "format": "date-time",
             "type": "string"
+          },
+          "can_dismiss": {
+            "type": "boolean"
+          },
+          "can_move": {
+            "type": "boolean"
           },
           "dismissed": {
             "type": "boolean"
@@ -145,6 +154,9 @@
               }
             ]
           },
+          "error": {
+            "type": "string"
+          },
           "files": {
             "items": {
               "type": "string"
@@ -158,6 +170,9 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "move_warn": {
             "type": "string"
           },
           "moved": {
@@ -178,7 +193,13 @@
           "old": {
             "type": "string"
           },
+          "state": {
+            "type": "string"
+          },
           "summary": {
+            "type": "string"
+          },
+          "why": {
             "type": "string"
           },
           "zones": {
@@ -201,7 +222,11 @@
           "done",
           "files",
           "dismissed",
-          "summary"
+          "summary",
+          "state",
+          "can_move",
+          "can_dismiss",
+          "abandons"
         ],
         "type": "object"
       },
@@ -1178,7 +1203,13 @@
       },
       "ClusterStatusNode": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
           "address_mode": {
+            "type": "string"
+          },
+          "address_records": {
             "type": "string"
           },
           "arch": {
@@ -1305,6 +1336,7 @@
           "address_mode",
           "found_ip",
           "effective_ip",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",
@@ -3673,6 +3705,9 @@
             },
             "type": "object"
           },
+          "probe_at": {
+            "type": "boolean"
+          },
           "resolvers": {
             "items": {
               "type": "string"
@@ -5676,7 +5711,13 @@
       },
       "NodeInfo": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
           "address_mode": {
+            "type": "string"
+          },
+          "address_records": {
             "type": "string"
           },
           "arch": {
@@ -5837,6 +5878,7 @@
           "address_mode",
           "found_ip",
           "effective_ip",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",
@@ -5853,7 +5895,13 @@
       },
       "NodeOut": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
           "address_mode": {
+            "type": "string"
+          },
+          "address_records": {
             "type": "string"
           },
           "arch": {
@@ -5973,6 +6021,7 @@
           "address_mode",
           "found_ip",
           "effective_ip",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",

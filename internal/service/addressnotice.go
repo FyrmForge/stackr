@@ -110,7 +110,7 @@ func (o *Orchestrator) addressNotices(ctx context.Context) {
 	o.changeNotices(ctx, cs, now)
 	o.typedNotices(ctx, ns, notes)
 	o.closedNotices(ctx, ns, now)
-	o.pruneNotes(ctx, cs, ns)
+	o.pruneNotes(ctx)
 }
 
 // moveCounts is what a change moved and what it left alone.
@@ -146,20 +146,38 @@ func (o *Orchestrator) changeNotices(ctx context.Context, cs []AddressChange, no
 		default:
 			o.clearProblem(ctx, key)
 		}
-		if finished && moved+left > 0 {
+		if finished && moved+left > 0 { // nothing moved and nothing left behind: no mail; its row stays
 			o.mailAdmins(ctx, "changed:"+c.ID,
 				o.addressMail(ctx, "/-/admin/domains", "Open domains", "Your server's address changed",
 					changedText(c),
 					"Some visitors may reach the old address for a few more minutes, until their DNS cache runs out.",
 					o.leftText(c)))
 		}
-		if c.open() && c.Hold == HoldOneSource {
+		if c.open() && c.Hold != "" && now.Sub(c.At) >= heldMailAfter { // short holds are normal: a node found a pass later, a router starting
 			o.mailAdmins(ctx, "held:"+c.ID,
-				o.addressMail(ctx, "/-/admin/domains", "Open domains", "Your server's address changed and waits for you",
-					fmt.Sprintf("stackr found the new address %s in place of %s, but only one source says so.", c.New, c.Old),
-					"Records made outside stackr wait until you press Move now on the domains page."))
+				o.addressMail(ctx, "/-/admin/domains?change="+c.ID, "Move now", "Your server's address changed and waits for you",
+					o.heldMailText(ctx, c),
+					"The button opens the domains page at this change, where Move now asks first."))
 		}
 	}
+}
+
+// heldMailAfter is how long a change waits before its mail goes.
+const heldMailAfter = 15 * time.Minute
+
+// heldMailText is the mail's first paragraph for a held change: why it waits.
+func (o *Orchestrator) heldMailText(ctx context.Context, c AddressChange) string {
+	switch c.Hold {
+	case HoldUnverified:
+		return fmt.Sprintf("The address changed from %s to %s. %s", c.Old, c.New, c.ProbeText())
+	case HoldShared:
+		who := "another node"
+		if n, err := o.store.Nodes.Get(ctx, c.HoldNode); err == nil {
+			who = "node " + n.Name
+		}
+		return fmt.Sprintf("stackr found the new address %s in place of %s, but %s still uses one of them. Records made outside stackr wait until you press Move now.", c.New, c.Old, who)
+	}
+	return fmt.Sprintf("stackr found the new address %s in place of %s, but only one source says so. Records made outside stackr wait until you press Move now.", c.New, c.Old)
 }
 
 // leftText is the paragraph about what a finished change did not move.
@@ -339,15 +357,25 @@ func (o *Orchestrator) applyClosed(ctx context.Context, m ClusterMap, cand map[s
 
 // pruneNotes forgets mail flags and kept addresses of changes and nodes that
 // are gone.
-func (o *Orchestrator) pruneNotes(ctx context.Context, cs []AddressChange, ns []store.Node) {
-	live := map[string]bool{}
-	for _, c := range cs {
-		live[c.ID] = true
-	}
-	for _, n := range ns {
-		live[n.ID] = true
-	}
+func (o *Orchestrator) pruneNotes(ctx context.Context) {
 	err := o.editNotes(ctx, func(a *addressNotes) bool {
+		// read under the notes lock: a pass that started earlier must not
+		// prune the flag of a change another pass mailed meanwhile
+		cs, err := o.AddressChanges(ctx)
+		if err != nil {
+			return false
+		}
+		ns, err := o.store.Nodes.List(ctx)
+		if err != nil {
+			return false
+		}
+		live := map[string]bool{}
+		for _, c := range cs {
+			live[c.ID] = true
+		}
+		for _, n := range ns {
+			live[n.ID] = true
+		}
 		before := len(a.Mailed) + len(a.Kept) + len(a.KeptWrong)
 		a.Mailed = slices.DeleteFunc(a.Mailed, func(f string) bool {
 			parts := strings.SplitN(f, ":", 3)
@@ -598,6 +626,19 @@ type AddressChangeOut struct {
 	DoneAt    *time.Time       `json:"done_at"`
 	Dismissed bool             `json:"dismissed"`
 	Summary   string           `json:"summary"`
+	// State is "moving", "partly" (some zones moved, one could not be updated), "failed" (nothing could be done), "waits_you", "waits_node" or "done"; Why
+	// says it in a sentence (empty while moving or done); Error is why the
+	// records could not be updated when failed.
+	State string `json:"state"`
+	Why   string `json:"why,omitempty"`
+	Error string `json:"error,omitempty"`
+	// CanMove: Move now is offered, MoveWarn says what it also does.
+	// CanDismiss: Dismiss is offered; Abandons: it leaves records that have
+	// not moved at the old address.
+	CanMove    bool   `json:"can_move"`
+	MoveWarn   string `json:"move_warn,omitempty"`
+	CanDismiss bool   `json:"can_dismiss"`
+	Abandons   bool   `json:"abandons"`
 }
 
 // AddressZoneOut is one zone's finished move.
@@ -617,10 +658,11 @@ func (o *Orchestrator) ListAddressChanges(ctx context.Context, by *Principal) ([
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]string{}
+	names, offline := map[string]string{}, map[string]bool{}
 	if ns, err := o.store.Nodes.List(ctx); err == nil {
 		for _, n := range ns {
 			names[n.ID] = n.Name
+			offline[n.ID] = n.Status == node.StatusOffline
 		}
 	}
 	name := func(id string) string {
@@ -653,6 +695,8 @@ func (o *Orchestrator) ListAddressChanges(ctx context.Context, by *Principal) ([
 		for _, z := range v.Done {
 			v.Moved += len(z.Moved)
 		}
+		v.State, v.Why, v.Error, v.CanMove, v.MoveWarn = o.addressState(ctx, c, v.HoldNode, offline[c.HoldNode])
+		v.CanDismiss, v.Abandons = !c.Dismissed && v.State != "moving", c.open()
 		if c.DoneAt != nil {
 			v.Summary = changedText(c)
 		} else {

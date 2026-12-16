@@ -5,14 +5,18 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/pubip"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/service/internal/workerclient"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 // addresswatch.go finds the public IPv4 of a node behind a router and turns
@@ -38,6 +42,17 @@ type addressSeams struct {
 	view   func(ctx context.Context, nodeID string) (ip string, observers []string)
 	lookup func(ctx context.Context, nodeID string) (ip string, err error)
 	now    func() time.Time
+	// probe fetches url from vantage ("" = the controller), connecting to
+	// addr; asked is false when the vantage could not be asked. A test that
+	// sets view or lookup and no probe never reaches the network.
+	probe func(ctx context.Context, vantage, url, addr string) (who string, asked bool)
+	host  func(ctx context.Context, ids []string) string // tests: the name to ask for
+}
+
+// WithAddressProbe replaces the outside test of a new address in tests: the
+// probe itself, and the name it asks for (nil keeps the real one).
+func WithAddressProbe(f func(ctx context.Context, vantage, url, addr string) (who string, asked bool), host func(ctx context.Context, ids []string) string) Option {
+	return func(o *options) { o.addrSeam.probe, o.addrSeam.host = f, host }
 }
 
 // WithAddressSeams replaces the watch's mesh view (the address other nodes
@@ -45,7 +60,10 @@ type addressSeams struct {
 // and its clock in tests. nil keeps the real one. The other source is asked
 // through the same two seams when a candidate differs from the saved address.
 func WithAddressSeams(view func(ctx context.Context, nodeID string) (ip string, observers []string), lookup func(ctx context.Context, nodeID string) (ip string, err error), now func() time.Time) Option {
-	return func(o *options) { o.addrSeam = addressSeams{view: view, lookup: lookup, now: now} }
+	return func(o *options) {
+		p, h := o.addrSeam.probe, o.addrSeam.host
+		o.addrSeam = addressSeams{view: view, lookup: lookup, now: now, probe: p, host: h}
+	}
 }
 
 func (o *Orchestrator) addressLookupOn(ctx context.Context) bool {
@@ -120,7 +138,7 @@ func (o *Orchestrator) evalAddress(ctx context.Context, n store.Node, lookupOn b
 		}
 	}
 	if r.cand != "" {
-		r.trust.Local = local
+		r.trust.Own = local
 		if viewIP == r.cand {
 			r.trust.Observers = by
 		}
@@ -190,7 +208,7 @@ func (o *Orchestrator) evalAddress(ctx context.Context, n store.Node, lookupOn b
 		r.trust.Observers = by
 	}
 	if ans["lookup"] == r.cand {
-		r.trust.Lookup, r.trust.Local = true, local
+		r.trust.Lookup = true
 	}
 	return r
 }
@@ -219,6 +237,7 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 	now := o.addrNow().UTC()
 	lookupOn := o.addressLookupOn(ctx)
 	var moved []addrNode
+	cands := map[string]string{} // node id to the address it gave this pass
 	for _, n := range ns {
 		if n.Status == node.StatusPending {
 			o.forgetAddress(n.ID)
@@ -232,6 +251,9 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 			o.openProblem(ctx, addrDisagreeAlert(n.ID), SevWarning, n.Name+": the public address is "+r.disagree+" depending on who is asked. Nothing moves until they agree.")
 		} else {
 			o.clearProblem(ctx, addrDisagreeAlert(n.ID))
+		}
+		if r.cand != "" {
+			cands[n.ID] = r.cand
 		}
 		o.addr.mu.Lock()
 		switch {
@@ -261,7 +283,29 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 	o.addr.mu.Unlock()
 	o.addrLookupProblem(ctx, now)
 	o.applyAddresses(ctx, moved, now)
-	if err := o.editAddressRow(ctx, func(r *addressRow) error { o.judgeAddressRow(ctx, r, now); return nil }); err != nil {
+	back := map[string]bool{} // automatic nodes whose address is the saved one again
+	for _, n := range ns {
+		back[n.ID] = n.PublicIP == "" && cands[n.ID] == n.FoundIP && n.FoundIP != ""
+	}
+	if err := o.editAddressRow(ctx, func(r *addressRow) error {
+		for id, ok := range back {
+			if ok {
+				dropUnsaved(r, id)
+			}
+		}
+		for id, ip := range r.Refused { // dismissed for that address only
+			if c, ok := cands[id]; ok && c != ip {
+				delete(r.Refused, id)
+			}
+		}
+		for _, memo := range []map[string]string{r.Refused, r.Typed} { // nothing stays for a node that is gone
+			maps.DeleteFunc(memo, func(id, _ string) bool {
+				return !slices.ContainsFunc(ns, func(n store.Node) bool { return n.ID == id })
+			})
+		}
+		o.judgeAddressRow(ctx, r, now)
+		return nil
+	}); err != nil {
 		slog.Warn("address: judging changes", "err", err)
 	}
 	o.addressNotices(ctx)
@@ -283,64 +327,153 @@ func (o *Orchestrator) addrLookupProblem(ctx context.Context, now time.Time) {
 	}
 }
 
-// applyAddresses saves every found address, then records the moves: one
-// change per (old, new), with all its nodes.
+// applyAddresses records the moves of one pass: one change per (old, new),
+// with all its nodes. A change backed only by the nodes' own lookup moves
+// nothing until its new address answers from outside: the probe runs here,
+// before any lock or transaction, and a change that did not pass is kept
+// with the found address NOT saved (stackr's own records follow the saved
+// one). Everything that is saved goes in one transaction with the row; if
+// it fails nothing is saved, the pending counts stay, and the next pass
+// tries again.
 func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now time.Time) {
-	type key struct{ old, new string }
-	type group struct {
-		nodes []string
-		trust AddressTrust
-	}
-	groups := map[key]*group{}
-	var order []key
-	first := map[string]string{} // node id to its first found address
-	for _, m := range moved {
-		if err := o.store.Nodes.SetFound(ctx, m.n.ID, m.cand, now); err != nil {
-			slog.Warn("address: not saved", "node", m.n.ID, "err", err)
-			continue
-		}
-		o.addr.mu.Lock()
-		delete(o.addr.pend, m.n.ID)
-		o.addr.src[m.n.ID] = m.src
-		o.addr.mu.Unlock()
-		if m.n.PublicIP != "" {
-			continue
-		}
-		if m.n.FoundIP == "" {
-			first[m.n.ID] = m.cand
-			continue
-		}
-		k := key{m.n.FoundIP, m.cand}
-		if groups[k] == nil {
-			groups[k] = &group{}
-			order = append(order, k)
-		}
-		g := groups[k]
-		g.nodes = append(g.nodes, m.n.ID)
-		g.trust.merge(m.trust)
-	}
 	if len(moved) == 0 {
 		return
 	}
-	err := o.editAddressRow(ctx, func(r *addressRow) error {
+	type key struct{ old, new string }
+	type group struct {
+		nodes []addrNode
+		trust AddressTrust
+		old   string
+		prev  bool // old is a typed address the node left
+		ids   []string
+		why   probeVerdict
+	}
+	typed, refused := o.addressMemo(ctx)
+	groups := map[key]*group{}
+	var order []key
+	var typedOnly []addrNode // typed nodes: the found address is kept, never a change
+	for _, m := range moved {
+		if m.n.PublicIP != "" {
+			typedOnly = append(typedOnly, m)
+			continue
+		}
+		if refused[m.n.ID] == m.cand {
+			continue
+		}
+		old, prev := m.n.FoundIP, false
+		if t, ok := typed[m.n.ID]; ok && old == "" {
+			old, prev = t, true
+		}
+		k := key{old, m.cand}
+		if groups[k] == nil {
+			groups[k] = &group{old: old, prev: prev}
+			order = append(order, k)
+		}
+		g := groups[k]
+		g.nodes = append(g.nodes, m)
+		g.ids = append(g.ids, m.n.ID)
+		g.trust.merge(m.trust)
+	}
+	for _, k := range order {
+		g := groups[k]
+		first := g.old == "" || g.old == k.new // nothing found before (no record points anywhere), or the typed address itself
+		if !first && lookupOnly(g.trust) {
+			g.why = o.probeNewAddress(ctx, g.ids, g.old, k.new)
+			g.trust.Probed = g.why.ok
+		} else {
+			g.why = probeVerdict{ok: true}
+		}
+	}
+	saved := map[string]addrNode{}
+	err := o.editAddressRowTx(ctx, func(tx store.Tx, r *addressRow) error {
+		clear(saved) // a retried transaction starts again
+		// The probes took seconds: read every node again. One that is gone,
+		// changed mode or has another found address than the pass saw is left
+		// for the next pass, and so is one whose unsaved address was dismissed.
+		live := func(m addrNode) bool {
+			cur, err := tx.Nodes.Get(ctx, m.n.ID)
+			return err == nil && (cur.PublicIP == "") == (m.n.PublicIP == "") && cur.FoundIP == m.n.FoundIP
+		}
+		save := func(m addrNode) error {
+			if err := tx.Nodes.SetFound(ctx, m.n.ID, m.cand, now); err != nil {
+				return err
+			}
+			saved[m.n.ID] = m
+			return nil
+		}
+		for _, m := range typedOnly {
+			if live(m) {
+				if err := save(m); err != nil {
+					return err
+				}
+			}
+		}
 		for _, k := range order {
 			g := groups[k]
-			addChange(r, k.old, k.new, g.nodes, g.trust, false, now)
-		}
-		for id, ip := range first { // a typed address left before anything was found
-			if prev, ok := r.Typed[id]; ok {
-				delete(r.Typed, id)
-				if prev != ip {
-					addChange(r, prev, ip, []string{id}, AddressTrust{}, true, now)
+			var nodes []addrNode
+			var ids []string
+			for _, m := range g.nodes {
+				if !live(m) || r.Refused[m.n.ID] == m.cand || (g.prev && r.Typed[m.n.ID] != g.old) {
+					continue
+				}
+				nodes, ids = append(nodes, m), append(ids, m.n.ID)
+			}
+			if len(nodes) == 0 {
+				continue
+			}
+			if g.old == "" || (g.prev && g.old == k.new) { // the first find, or the typed address itself: nothing moved
+				for _, m := range nodes {
+					if err := save(m); err != nil {
+						return err
+					}
+					delete(r.Typed, m.n.ID)
+				}
+				continue
+			}
+			if !g.why.ok {
+				i := addChange(r, g.old, k.new, ids, g.trust, false, true, now)
+				if i >= 0 {
+					r.Changes[i].Reason, r.Changes[i].Inside = g.why.reason, g.why.inside
+				}
+				continue
+			}
+			for _, m := range nodes {
+				if err := save(m); err != nil {
+					return err
+				}
+			}
+			addChange(r, g.old, k.new, ids, g.trust, false, false, now)
+			if g.prev {
+				for _, id := range ids {
+					delete(r.Typed, id)
 				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		slog.Warn("address: changes not kept", "err", err)
+		slog.Warn("address: changes not kept, trying again next pass", "err", err)
+		return
 	}
-	o.dnsKick.Kick() // stackr's own records follow the saved address
+	o.addr.mu.Lock()
+	for id, m := range saved {
+		delete(o.addr.pend, id)
+		o.addr.src[id] = m.src
+	}
+	o.addr.mu.Unlock()
+	if len(saved) > 0 {
+		o.dnsKick.Kick() // stackr's own records follow the saved address
+	}
+}
+
+// addressMemo is what the row remembers per node: the typed address a node
+// left, and the unsaved address an admin dismissed.
+func (o *Orchestrator) addressMemo(ctx context.Context) (typed, refused map[string]string) {
+	r, err := o.loadAddressRowLocked(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	return r.Typed, r.Refused
 }
 
 // runAddressCheck is the loop's pass: under the panel's lifetime.
@@ -356,4 +489,130 @@ func (o *Orchestrator) addressTick() time.Duration {
 		return d
 	}
 	return addressEvery
+}
+
+// probeVerdict is the outside test of a new address.
+type probeVerdict struct {
+	ok     bool
+	reason string // ReasonNoAnswer, ReasonOtherAnswer, ReasonCannotTest
+	inside bool   // only a test from inside the node's own network was possible
+}
+
+// probeNewAddress asks, from outside, whether the nodes ids answer at ip:
+// https://<one of their hosts> with the connection going to ip, so the name,
+// the certificate and the answering Caddy are the real ones. It passes only
+// when the body is the id of one of the nodes, not merely a 200. A host
+// to ask for is needed; without one nothing can be tested. The vantage is a
+// public worker whose agent can connect to a given address, else the
+// controller when it sits in another network than the nodes, else the
+// controller itself, which is a test from the inside.
+func (o *Orchestrator) probeNewAddress(ctx context.Context, ids []string, oldIP, ip string) probeVerdict {
+	host := o.probeHost(ctx, ids)
+	ctl, cerr := o.controllerID(ctx)
+	if host == "" || cerr != nil {
+		return probeVerdict{reason: ReasonCannotTest}
+	}
+	vantage, inside := o.probeVantage(ctx, ids, ctl, oldIP, ip)
+	who, asked := o.probeAt(ctx, vantage, "https://"+host+probePath(ctl), ip)
+	switch {
+	case !asked:
+		return probeVerdict{reason: ReasonCannotTest}
+	case who != "" && slices.Contains(ids, who):
+		return probeVerdict{ok: true}
+	case who != "":
+		return probeVerdict{reason: ReasonOtherAnswer}
+	case inside:
+		return probeVerdict{reason: ReasonCannotTest, inside: true}
+	}
+	return probeVerdict{reason: ReasonNoAnswer}
+}
+
+// probeHost is a name one of the nodes serves: the panel's when one of them
+// is the default ingress, else a plain (not wildcard) domain of its tiles.
+func (o *Orchestrator) probeHost(ctx context.Context, ids []string) string {
+	if f := o.addr.seam.host; f != nil {
+		return f(ctx, ids)
+	}
+	def, _ := o.DefaultIngress(ctx)
+	if p, _ := o.settings.Get(ctx, "panel_domain"); p != "" && slices.Contains(ids, def) {
+		return p
+	}
+	for _, id := range ids {
+		ds, _, err := o.servedBy(ctx, id, "")
+		if err != nil {
+			continue
+		}
+		for _, d := range ds {
+			if !strings.HasPrefix(d.Host, "*.") {
+				return d.Host
+			}
+		}
+	}
+	return ""
+}
+
+// probeVantage picks who asks. inside: the vantage shares the nodes' network
+// as far as stackr can tell.
+func (o *Orchestrator) probeVantage(ctx context.Context, ids []string, ctl, oldIP, newIP string) (vantage string, inside bool) {
+	if o.mesh != nil {
+		ns, _ := o.store.Nodes.List(ctx)
+		slices.SortFunc(ns, func(a, b store.Node) int { return strings.Compare(a.ID, b.ID) })
+		for _, n := range ns {
+			if n.Role != node.Worker || n.Status != node.StatusOnline || slices.Contains(ids, n.ID) {
+				continue
+			}
+			// a node with a public address on its own interface is in no
+			// router's network; its agent must know to connect to a given one
+			if f, ok := o.mesh.factsOf(n.ID); ok && f.ProbeAt && len(publicAddrs(f)) > 0 {
+				return n.ID, false
+			}
+		}
+	}
+	if slices.Contains(ids, ctl) {
+		return "", true
+	}
+	c, err := o.store.Nodes.Get(ctx, ctl)
+	if err != nil {
+		return "", true
+	}
+	a := o.nodeAddress(ctx, c)
+	// the controller shares the network when it is on the old address, or
+	// already on the new one (both behind the router that moved)
+	return "", !(a.V4.IsValid() && a.V4.String() != oldIP && a.V4.String() != newIP)
+}
+
+// probeAt fetches url from the vantage, connecting to addr. Answers are
+// cached for a minute per vantage, url and address.
+func (o *Orchestrator) probeAt(ctx context.Context, vantage, url, addr string) (string, bool) {
+	if f := o.addr.seam.probe; f != nil {
+		return f(ctx, vantage, url, addr)
+	}
+	if o.addr.seam.view != nil || o.addr.seam.lookup != nil {
+		return "", false
+	}
+	key := vantage + " " + url + " " + addr
+	if v, ok := o.probeCache.Load(key); ok && time.Since(v.(cachedProbe).at) < probeTTL {
+		return v.(cachedProbe).who, true
+	}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var r worker.ProbeResult
+	var err error
+	if vantage == "" {
+		r, err = worker.ProbeAt(cctx, url, addr)
+	} else {
+		var cl *workerclient.Client
+		if cl, err = o.nodeExtras(vantage); err == nil {
+			r, err = cl.ProbeAt(cctx, url, addr)
+		}
+	}
+	if err != nil {
+		return "", false
+	}
+	who := ""
+	if r.Status == http.StatusOK {
+		who = r.Body
+	}
+	o.probeCache.Store(key, cachedProbe{who, time.Now()})
+	return who, true
 }

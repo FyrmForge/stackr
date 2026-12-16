@@ -1,13 +1,17 @@
 package admin
 
 import (
+	"context"
+	"errors"
+	"hash/fnv"
 	"net/http"
 	"slices"
-	"strings"
+	"strconv"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -22,12 +26,15 @@ import (
 const (
 	planKey    = "admin_address_plan"
 	addrErrKey = "admin_address_err"
+	goneKey    = "admin_address_gone"
 )
 
 // mountAddress adds the address actions; m is node.manage, which the
 // service checks again.
 func (h *handler) mountAddress(g *echo.Group, m echo.MiddlewareFunc) {
 	g.GET(nodesBase+"/:node/address-plan", h.addressPlan, m)
+	g.GET(nodesBase+"/:node/address/events", h.addressEvents, m)
+	g.GET(ui.Base+"/address/events", h.addressRegionEvents, m)
 	g.POST(nodesBase+"/:node/keep-address", h.nodeAct("network", "Kept.", func(c *echo.Context) error {
 		return h.orch.KeepTypedAddress(c.Request().Context(), middleware.Principal(c), c.Param("node"))
 	}), m)
@@ -35,8 +42,19 @@ func (h *handler) mountAddress(g *echo.Group, m echo.MiddlewareFunc) {
 		return func(c *echo.Context) error {
 			n := note
 			err := do(c)
-			if err != nil {
-				n = ""
+			cf, conflict := errs.IsConflict(err)
+			if conflict || errors.Is(err, errs.ErrNotFound) {
+				// replaced or finished under the open question, or pressed in two tabs: the service says which
+				n, err = "This change is no longer waiting.", nil
+				if conflict {
+					n = cf.Msg
+				}
+				if noticeSection(c) == "domains" { // said at the top of the list, where the press was
+					c.Set(goneKey, n)
+					n = ""
+				}
+			} else if err != nil || noticeSection(c) == "domains" {
+				n = "" // the row says it; a note at the page's end would scroll away from it
 			}
 			return h.answer(c, noticeSection(c), n, extra{}, err)
 		}
@@ -61,32 +79,29 @@ func noticeSection(c *echo.Context) string {
 	return "domains"
 }
 
+// sigOf names what a region draws: the page tells its stream what it drew
+// (n), so the stream only says what moved.
+func sigOf(body string) string {
+	f := fnv.New64a()
+	_, _ = f.Write([]byte(body))
+	return strconv.FormatUint(f.Sum64(), 36)
+}
+
 // POST <nodes>/:node/public-ip is Save on the form and "Switch to
-// Automatic" on the plan. Leaving a typed address asks first: the plan is
-// loaded by the drawer on its own, so a slow provider never holds it.
+// Automatic" on the plan. The service says when the plan must come first:
+// the drawer loads it on its own, so a slow provider never holds it.
 func (h *handler) nodePublicIP(c *echo.Context) error {
-	ctx := c.Request().Context()
-	ip := strings.TrimSpace(c.FormValue("public_ip"))
-	switch c.FormValue("address_mode") {
-	case "automatic":
-		ip = ""
-	case "fixed":
-		if ip == "" {
-			return h.addressRefused(c, errs.Invalidf("public_ip", "Enter a public IPv4 or IPv6 address."))
-		}
-	}
-	if ip == "" && c.FormValue("confirm") == "" {
-		if d, err := h.orch.NodeDetail(ctx, c.Param("node")); err == nil && d.PublicIP != "" {
-			c.Set(planKey, true)
-			return h.nodeAnswer(c, "network", "", nil)
-		}
-	}
-	_, err := h.orch.SetNodePublicIP(ctx, middleware.Principal(c), c.Param("node"), ip)
+	save, err := h.orch.SaveNodeAddress(c.Request().Context(), middleware.Principal(c), c.Param("node"),
+		c.FormValue("address_mode"), c.FormValue("public_ip"), c.FormValue("confirm") != "")
 	if bad, ok := errs.IsInvalid(err); ok && bad.Field == "public_ip" {
 		return h.addressRefused(c, err)
 	}
+	if err == nil && save.NeedsPlan {
+		c.Set(planKey, true)
+		return h.nodeAnswer(c, "network", "", nil)
+	}
 	note := "Saved."
-	if err != nil {
+	if err != nil || save.Records != "" { // the block says what happens to the records
 		note = ""
 	}
 	return h.nodeAnswer(c, "network", note, err)
@@ -134,12 +149,12 @@ func records(rs []service.AddressPlanRecord) []ui.AddressRecord {
 	return out
 }
 
-// nodeAddressView is the Public address block: what the node uses, what
-// was found, and the problems open about it.
-func (h *handler) nodeAddressView(c *echo.Context, d service.NodeDetail, base string) ui.NodeAddress {
+// addressView is the Public address block at rest, as the service's facts
+// say it: the words, never a decision.
+func addressView(d service.NodeDetail, base string) ui.NodeAddress {
 	a := ui.NodeAddress{
-		Fixed: d.PublicIP != "", Typed: d.PublicIP,
-		Action: base + "/public-ip", Keep: base + "/keep-address", Refresh: base + "?tab=network",
+		Fixed: d.PublicIP != "", Typed: d.PublicIP, Busy: d.AddressBusy, Failed: d.AddressFailed,
+		Action: base + "/public-ip", Keep: base + "/keep-address",
 	}
 	switch {
 	case d.PublicIP != "":
@@ -148,9 +163,34 @@ func (h *handler) nodeAddressView(c *echo.Context, d service.NodeDetail, base st
 		a.Value = "Automatic, not found yet"
 	default:
 		a.Value = "Automatic, " + d.EffectiveIP
-		if d.FoundIP == d.EffectiveIP && d.FoundAt != nil {
-			a.Note = "since " + d.FoundAt.Format("02-01")
-		}
+	}
+	if d.AddressSince != nil {
+		a.Note = "since " + d.AddressSince.Format("02-01")
+	}
+	for _, n := range d.AddressNotes {
+		a.Notes = append(a.Notes, ui.AddressNote{Message: n.Message, Tone: tone(n.Severity), Switch: n.CanSwitch, Keep: n.CanKeep, Link: n.Link, LinkText: n.LinkText})
+	}
+	return a
+}
+
+// tone is a severity's colour; info is the quiet one.
+func tone(sev string) string {
+	switch sev {
+	case service.SevCritical:
+		return "danger"
+	case service.SevWarning:
+		return "warn"
+	}
+	return "info"
+}
+
+// nodeAddressView is the block on the drawer: addressView plus what a
+// refused save or a plan under way adds, and its stream.
+func (h *handler) nodeAddressView(c *echo.Context, d service.NodeDetail, base string) ui.NodeAddress {
+	a := addressView(d, base)
+	if body, err := render.Event(c.Request().Context(), ui.NodeAddressInner(a)); err == nil {
+		a.Events = base + "/address/events?n=" + sigOf(string(body))
+		a.Refetch = base + "?tab=network"
 	}
 	if f := refill(c, a.Action); f != nil {
 		a.Open, a.Fixed, a.Typed = true, f.Get("address_mode") == "fixed", f.Get("public_ip")
@@ -159,30 +199,99 @@ func (h *handler) nodeAddressView(c *echo.Context, d service.NodeDetail, base st
 	if ok, _ := c.Get(planKey).(bool); ok {
 		a.PlanLoad = base + "/address-plan"
 	}
-	ps, err := h.orch.Problems(c.Request().Context())
-	if err != nil {
-		return a
-	}
-	for _, p := range ps {
-		switch p.Key {
-		case "address.typed." + d.ID:
-			n := ui.AddressNote{Message: p.Message, Switch: true, Tone: "info"}
-			n.Keep = true
-			if p.Severity == service.SevCritical {
-				n.Tone = "danger"
-			}
-			a.Notes = append(a.Notes, n)
-		case "address.closed." + d.ID:
-			a.Notes = append(a.Notes, ui.AddressNote{Message: p.Message, Tone: "warn"})
-		}
-	}
 	return a
 }
 
-// addressChanges is the domains page's Address changes, newest first.
+// GET <nodes>/:node/address/events?n=<sig>: the block's stream, "address"
+// whenever what it draws moves away from what the page drew.
+func (h *handler) addressEvents(c *echo.Context) error {
+	id, drawn := c.Param("node"), c.QueryParam("n")
+	base := nodesBase + "/" + id
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		d, err := h.orch.NodeDetail(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		a := addressView(d, base)
+		a.Events, a.Refetch = "x", "x"
+		body, err := render.Event(ctx, ui.NodeAddressInner(a))
+		if err != nil {
+			return nil, err
+		}
+		if sig := sigOf(string(body)); sig != drawn {
+			drawn = sig
+			return []stream.Msg{{Name: "address", Body: body}}, nil
+		}
+		return nil, nil
+	})
+}
+
+// GET /-/admin/address/events?view=changes|notices&n=<sig>: the domains
+// page's Address changes, or the Overview's Notices, as they move.
+func (h *handler) addressRegionEvents(c *echo.Context) error {
+	by, view, drawn := middleware.Principal(c), c.QueryParam("view"), c.QueryParam("n")
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		body, err := h.regionBody(ctx, by, view)
+		if err != nil {
+			return nil, err
+		}
+		if sig := sigOf(string(body)); sig != drawn {
+			drawn = sig
+			return []stream.Msg{{Name: view, Body: body}}, nil
+		}
+		return nil, nil
+	})
+}
+
+// regionBody is a region's inner markup; view is "changes" or "notices".
+func (h *handler) regionBody(ctx context.Context, by *service.Principal, view string) (stream.HTML, error) {
+	if view == "notices" {
+		ps, err := h.orch.Problems(ctx)
+		if err != nil {
+			return "", err
+		}
+		_, notices := problemRows(ps)
+		return render.Event(ctx, ui.OverviewNoticesInner(ui.OverviewView{Notices: notices}))
+	}
+	v, err := h.changesView(ctx, by, "")
+	if err != nil {
+		return "", err
+	}
+	return render.Event(ctx, ui.AddressChangesInner(v))
+}
+
+// addressChanges is the domains page's Address changes with its stream.
 func (h *handler) addressChanges(c *echo.Context) (ui.AddressChangesView, error) {
-	v := ui.AddressChangesView{Live: ui.Href("domains")}
-	cs, err := h.orch.ListAddressChanges(c.Request().Context(), middleware.Principal(c))
+	ctx, by := c.Request().Context(), middleware.Principal(c)
+	v, err := h.changesView(ctx, by, c.QueryParam("change"))
+	if err != nil {
+		return v, err
+	}
+	v.Gone, _ = c.Get(goneKey).(string)
+	if body, err := h.regionBody(ctx, by, "changes"); err == nil {
+		v.Events = ui.Base + "/address/events?view=changes&n=" + sigOf(string(body))
+		v.Refetch = ui.Href("domains")
+	}
+	return v, nil
+}
+
+// noticesLive gives the Overview its notices' stream.
+func (h *handler) noticesLive(ctx context.Context, v *ui.OverviewView) {
+	body, err := render.Event(ctx, ui.OverviewNoticesInner(*v))
+	if err != nil {
+		return
+	}
+	v.NoticesEvents = ui.Base + "/address/events?view=notices&n=" + sigOf(string(body))
+	v.NoticesRefetch = ui.Href("overview")
+}
+
+var stateLabel = map[string]string{"moving": "Moving", "partly": "Partly moved", "failed": "Failed", "waits_you": "Waits for you", "done": "Done"}
+
+// changesView is the changes newest first, as the service says them; ask is
+// the change whose Move now opens its question on arrival (the mail's link).
+func (h *handler) changesView(ctx context.Context, by *service.Principal, ask string) (ui.AddressChangesView, error) {
+	var v ui.AddressChangesView
+	cs, err := h.orch.ListAddressChanges(ctx, by)
 	if err != nil {
 		return v, err
 	}
@@ -192,21 +301,26 @@ func (h *handler) addressChanges(c *echo.Context) (ui.AddressChangesView, error)
 			continue
 		}
 		r := ui.AddressChangeRow{
-			ID: ch.ID, Summary: ch.Summary, At: ch.At, New: ch.New, Pending: ch.Zones, Files: ch.Files,
-			Dismiss: ui.Base + "/address/" + ch.ID + "/dismiss", Old: ch.Old,
+			ID: ch.ID, Summary: ch.Summary, At: ch.At, Pending: ch.Zones, Files: ch.Files, Old: ch.Old,
+			State: stateLabel[ch.State], Why: ch.Why, Error: ch.Error, MoveWarn: ch.MoveWarn,
+			Busy: ch.State == "moving", Open: ch.Abandons,
 		}
-		switch {
-		case ch.Hold == service.HoldOneSource:
-			r.State, r.Held = "Waits for you", true
-			r.Hint = "Only one source says the address changed."
-			r.Move, r.Open = ui.Base+"/address/"+ch.ID+"/move", true
-		case ch.Hold == service.HoldShared:
-			r.State, r.Held, r.Open = "Waits for "+ch.HoldNode, true, true
-			r.Hint = ch.HoldNode + " still uses the old address or already uses the new one."
-		case ch.DoneAt != nil:
-			r.State = "Done"
-		default:
-			r.State, r.Open = "Moving", true
+		if ch.State == "waits_node" {
+			r.State = "Waits for " + ch.HoldNode
+		}
+		switch ch.State {
+		case "waits_you", "waits_node":
+			r.Tone = "warn"
+		case "failed":
+			r.Tone = "danger"
+		case "partly":
+			r.Tone = "warn"
+		}
+		if ch.CanMove {
+			r.Move, r.MoveOpen = ui.Base+"/address/"+ch.ID+"/move", ch.ID == ask
+		}
+		if ch.CanDismiss {
+			r.Dismiss = ui.Base + "/address/" + ch.ID + "/dismiss"
 		}
 		for _, z := range ch.Done {
 			if len(z.Moved) > 0 {
@@ -221,14 +335,25 @@ func (h *handler) addressChanges(c *echo.Context) (ui.AddressChangesView, error)
 	return v, nil
 }
 
-// noticeAction is the button an info notice carries: Dismiss for a finished
-// change, Keep for the typed address hint.
-func noticeAction(p service.Problem) (action, label string) {
-	if id, ok := strings.CutPrefix(p.Key, "address.changed."); ok {
-		return ui.Base + "/address/" + id + "/dismiss?from=overview", "Dismiss"
+// problemRows splits the open problems into the red and amber ones and the
+// notices; a notice carries what the service says can be done about it.
+func problemRows(ps []service.Problem) (problems, notices []ui.ProblemRow) {
+	for _, p := range ps {
+		r := ui.ProblemRow{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Critical: p.Severity == service.SevCritical, Since: p.Since}
+		if it, ok := ui.Find(problemSection(p)); ok {
+			r.Area = it.Label
+		}
+		if !p.Info() {
+			problems = append(problems, r)
+			continue
+		}
+		switch p.Do {
+		case "dismiss":
+			r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/"+p.On+"/dismiss?from=overview", "Dismiss", "Dismissing"
+		case "keep":
+			r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/keep/"+p.On+"?from=overview", "Keep", "Keeping"
+		}
+		notices = append(notices, r)
 	}
-	if id, ok := strings.CutPrefix(p.Key, "address.typed."); ok {
-		return ui.Base + "/address/keep/" + id + "?from=overview", "Keep"
-	}
-	return "", ""
+	return problems, notices
 }

@@ -20,9 +20,10 @@ type Node struct {
 	PublicIP    string `db:"public_ip" json:"public_ip"` // records point here; "" = the detected address
 	Address     string `db:"address" json:"-"`           // unused: the column stays
 	// FoundIP is the public IPv4 the address watch found for a node behind a
-	// router; read only while PublicIP is empty.
-	FoundIP   string     `db:"found_ip" json:"found_ip"`
-	FoundAt   *time.Time `db:"found_at" json:"found_at"`
+	// router; read only while PublicIP is empty. Update never writes the
+	// two: a row read earlier would undo what the watch saved since.
+	FoundIP   string     `db:"found_ip" upd:"no" json:"found_ip"`
+	FoundAt   *time.Time `db:"found_at" upd:"no" json:"found_at"`
 	CreatedAt time.Time  `db:"created_at" json:"created_at"`
 }
 

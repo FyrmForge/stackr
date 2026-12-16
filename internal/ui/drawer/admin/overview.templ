@@ -13,12 +13,15 @@ import (
 type OverviewView struct {
 	Problems []ProblemRow
 	Notices  []ProblemRow // info: nothing is wrong, no count anywhere
-	Version  string
-	Update   string // "up to date", "v0.9.0 available", "" = never checked
-	Panel    string // the panel domain; "" = not set
-	Nodes    int
-	Webhook  bool   // an alert webhook is set
-	Guide    string // the setup guide's first step
+	// NoticesEvents is the notices' stream, NoticesRefetch the page fetched
+	// once a held update may land.
+	NoticesEvents, NoticesRefetch string
+	Version                       string
+	Update                        string // "up to date", "v0.9.0 available", "" = never checked
+	Panel                         string // the panel domain; "" = not set
+	Nodes                         int
+	Webhook                       bool   // an alert webhook is set
+	Guide                         string // the setup guide's first step
 }
 
 // ProblemRow is one open problem; Area is the section it belongs to.
@@ -27,7 +30,7 @@ type ProblemRow struct {
 	Critical                      bool
 	Since                         time.Time // zero = unknown
 	// Action is a POST that answers the notice (Dismiss, Keep); "" = none
-	Action, ActionLabel string
+	Action, ActionLabel, ActionBusy string
 }
 
 func problemTone(critical bool) string {
@@ -81,34 +84,7 @@ templ Overview(v OverviewView) {
 				</ul>
 			}
 		}
-		if len(v.Notices) > 0 {
-			@c.Section("Notices", "instance", "For your information. Nothing is wrong.") {
-				<ul class="divide-y divide-rw-border">
-					for _, p := range v.Notices {
-						<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
-							<span class="mt-0.5 shrink-0 font-semibold text-rw-muted" aria-hidden="true">i</span>
-							<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
-								{ p.Message }
-								if !p.Since.IsZero() {
-									<span class="text-rw-muted">
-										{ " Since " }
-										@c.When(p.Since)
-									</span>
-								}
-							</span>
-							<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
-								if p.Href != "" {
-									@problemLink(p)
-								}
-								if p.Action != "" {
-									<button type="button" class="btn btn-sm btn-ghost shrink-0" hx-post={ p.Action } hx-target={ target() } hx-swap="outerHTML" aria-label={ p.ActionLabel + ": " + p.Message }>{ p.ActionLabel }</button>
-								}
-							</div>
-						</li>
-					}
-				</ul>
-			}
-		}
+		@OverviewNotices(v)
 		@c.Section("This server", "instance", "") {
 			<dl class="grid grid-cols-[9rem_minmax(0,1fr)] [&>dd]:[overflow-wrap:anywhere] gap-x-3 gap-y-1.5 text-sm">
 				<dt class="text-rw-faint">Version</dt>
@@ -143,6 +119,56 @@ templ Overview(v OverviewView) {
 			<a href={ templ.SafeURL(v.Guide) } class="btn btn-primary btn-sm">Open the setup guide</a>
 		}
 	</div>
+}
+
+// OverviewNotices is the notices region: always there, so its stream can
+// bring the first one in.
+templ OverviewNotices(v OverviewView) {
+	<div
+		id="overview-notices"
+		if v.NoticesEvents != "" {
+			hx-ext="sse"
+			sse-connect={ v.NoticesEvents }
+			sse-swap="notices"
+			hx-swap="morph:innerHTML"
+			data-sse-guard
+			data-sse-refetch={ v.NoticesRefetch }
+		}
+	>
+		@OverviewNoticesInner(v)
+	</div>
+}
+
+// OverviewNoticesInner is what the stream swaps in.
+templ OverviewNoticesInner(v OverviewView) {
+	if len(v.Notices) > 0 {
+		@c.Section("Notices", "instance", "For your information. Nothing is wrong.") {
+			<ul class="divide-y divide-rw-border">
+				for _, p := range v.Notices {
+					<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
+						<span class="mt-0.5 shrink-0 font-semibold text-rw-muted" aria-hidden="true">i</span>
+						<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
+							{ p.Message }
+							if !p.Since.IsZero() {
+								<span class="text-rw-muted">
+									{ " Since " }
+									@c.When(p.Since)
+								</span>
+							}
+						</span>
+						<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
+							if p.Href != "" {
+								@problemLink(p)
+							}
+							if p.Action != "" {
+								@actBtn(p.ActionLabel, p.ActionBusy, "btn btn-sm btn-ghost shrink-0", templ.Attributes{"hx-post": p.Action, "hx-target": target(), "hx-swap": "outerHTML", "aria-label": p.ActionLabel + ": " + p.Message})
+							}
+						</div>
+					</li>
+				}
+			</ul>
+		}
+	}
 }
 
 // DomainsView is Domains and proxy: the panel's and the proxy's knobs, then

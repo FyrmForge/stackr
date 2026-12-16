@@ -100,6 +100,12 @@ func (o *Orchestrator) DNSManaged(ctx context.Context, orgID *string) (map[strin
 // dnsAccount is DNS connector id of orgID, settings stripped, and its
 // provider.
 func (o *Orchestrator) dnsAccount(ctx context.Context, orgID *string, id string) (Connector, dnscap.Provider, error) {
+	return o.dnsAccountAs(ctx, orgID, id, orgID == nil) // a server admin's verb: errors name the node
+}
+
+// dnsAccountAs is dnsAccount; named: a failed call through the connection's
+// node names it. The shared paths (the sync, an org's tile) never do.
+func (o *Orchestrator) dnsAccountAs(ctx context.Context, orgID *string, id string, named bool) (Connector, dnscap.Provider, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
 	if err != nil {
 		return c, nil, err
@@ -107,7 +113,7 @@ func (o *Orchestrator) dnsAccount(ctx context.Context, orgID *string, id string)
 	if !connector.Has(c, CapDNS) {
 		return c, nil, errs.ErrNotFound
 	}
-	p, err := o.dnsOf(c)
+	p, err := o.dnsOfAs(c, named)
 	c.Settings = ""
 	return c, p, err
 }

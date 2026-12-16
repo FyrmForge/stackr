@@ -188,7 +188,7 @@ stkr node set vps-fsn1 --public-ip 203.0.113.10
 stkr node set vps-home --public-ip ''
 ```
 
-Switching from Fixed to Automatic lists the records that will move and asks first. `stkr node set` shows the same list and asks too; `--yes` skips the question. `stkr node show vps-home` prints the mode, the address stackr found and when.
+Switching from Fixed to Automatic lists the records that will move and asks first. `stkr node set` shows the same list and asks too; `--yes` skips the question. `stkr node show vps-home` prints the mode, the address stackr found and when. A saved address is kept at once; the records follow in the background. `stkr node set` says "Saved. DNS records are being updated" and `stkr node show` shows "dns records: being updated", or why the update failed. The panel shows the same on the node's Network tab.
 
 How stackr finds the address of a node behind a router:
 
@@ -221,7 +221,9 @@ What does not move:
 - Zones stackr does not manage. Move those by hand.
 - Anything while another node still uses X, or Y already belongs to a node outside the move. stackr waits and says so.
 
-Records stackr made follow at once. Records made outside stackr move on their own when the new address is confirmed: two other nodes see it, or one node and the outside lookup, or the lookup ran on the controller itself. With less than that, the change waits for you: press Move now in Admin, Domains, or run `stkr server address move-now <id>`. Dismiss a change to leave its records where they are.
+Records stackr made follow at once, and so do the others, when the new address is confirmed: two other nodes see it, or one node and the outside lookup. A change backed only by a node's own lookup moves nothing by itself, not even stackr's own records. stackr first tests the new address from outside, asking for the node's own host name and checking that the answer comes from one of the change's nodes. If it answers, the change goes. If not, the row says why: the new address did not answer, another server answers there, or stackr could not test it from here.
+
+With one server, stackr tests the new address through its own router. If your router does not allow that, each change waits for Move now. Press it in Admin, Domains, or run `stkr server address move-now <id>`; it also works when another node still uses one of the addresses. The email for a waiting change has a Move now button that opens the same page. Dismiss a change to leave its records where they are.
 
 Allow for the delay. stackr notices a change 5 to 10 minutes after it happens. Visitors then keep reaching the old address until their DNS cache runs out, which takes the record's TTL: 300 seconds for records stackr made, and the records' own TTL for the rest.
 
@@ -231,7 +233,8 @@ When it is done:
 - A change that left records alone says "N not moved".
 - Server admins get one email if mail is set up, and one more if a change waits for Move now.
 - The security log has an entry.
-- A zone that fails keeps the change open and raises a problem. The next sync tries again.
+- A zone that fails keeps the change open and raises a problem. stackr tries again every 5 minutes. A change that failed on some domains is "Partly moved": the others are done, the rest stay to do.
+- While a change is moving there is no Dismiss; wait for it to finish or fail.
 
 ```bash
 stkr server address

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,6 +100,7 @@ func (o *Orchestrator) RotateRoot(ctx context.Context, by *Principal) error {
 func (o *Orchestrator) detach(ctx context.Context, f func(context.Context)) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	o.trustAsync.Add(1)
+	o.asyncLive.Add(1)
 	go func() {
 		select {
 		case <-o.stopNodes:
@@ -108,9 +110,18 @@ func (o *Orchestrator) detach(ctx context.Context, f func(context.Context)) {
 	}()
 	go func() {
 		defer o.trustAsync.Done()
+		defer o.asyncLive.Add(-1)
 		defer cancel()
 		f(ctx)
 	}()
+}
+
+// waitAsync returns once no detached job runs. Tests use it where a job may
+// start meanwhile: WaitGroup.Wait must not race an Add from zero.
+func (o *Orchestrator) waitAsync() {
+	for o.asyncLive.Load() > 0 {
+		runtime.Gosched()
+	}
 }
 
 // track runs a loop on a goroutine Close waits for (loops, apart from

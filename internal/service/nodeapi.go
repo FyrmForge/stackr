@@ -56,12 +56,17 @@ type NodeOut struct {
 	FoundIP     string     `json:"found_ip"`
 	FoundAt     *time.Time `json:"found_at"`
 	EffectiveIP string     `json:"effective_ip"`
-	CPU         int        `json:"cpu"`
-	MemTotal    uint64     `json:"mem_total"`
-	DiskFree    uint64     `json:"disk_free"`
-	DiskTotal   uint64     `json:"disk_total"`
-	Docker      string     `json:"docker"`
-	Arch        string     `json:"arch"`
+	// AddressRecords is what the DNS records are doing after a saved
+	// address: "updating", "failed" (AddressFailed says why) or "" (up to
+	// date). Watch it with GET /admin/nodes/<name>.
+	AddressRecords string `json:"address_records"`
+	AddressFailed  string `json:"address_failed,omitempty"`
+	CPU            int    `json:"cpu"`
+	MemTotal       uint64 `json:"mem_total"`
+	DiskFree       uint64 `json:"disk_free"`
+	DiskTotal      uint64 `json:"disk_total"`
+	Docker         string `json:"docker"`
+	Arch           string `json:"arch"`
 	// Version is the stackr build the node reported; Behind is a worker
 	// whose build is not the panel's, TooOld one the panel refuses to drive.
 	Version string `json:"version"`
@@ -310,6 +315,8 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 		}
 	}
 	out.AddressMode, out.FoundIP, out.FoundAt, out.EffectiveIP = o.addressFields(ctx, n)
+	_, busy, failed, _ := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
+	out.AddressRecords, out.AddressFailed = addressRecordsState(busy, failed), failed
 	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
 	out.Warnings = o.nodeWarnings(ctx, n, f)

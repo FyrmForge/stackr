@@ -33,7 +33,13 @@ func (c *Client) MeshInfo(ctx context.Context) (worker.MeshInfo, error) {
 
 // Probe has the node fetch a port-forward probe URL (POST /v1/probe).
 func (c *Client) Probe(ctx context.Context, url string) (worker.ProbeResult, error) {
-	b, err := json.Marshal(worker.Probe{URL: url})
+	return c.ProbeAt(ctx, url, "")
+}
+
+// ProbeAt is Probe connecting to addr (443) while url's host stays the name
+// asked for. Only an agent whose facts say ProbeAt honours addr.
+func (c *Client) ProbeAt(ctx context.Context, url, addr string) (worker.ProbeResult, error) {
+	b, err := json.Marshal(worker.Probe{URL: url, Addr: addr})
 	if err != nil {
 		return worker.ProbeResult{}, err
 	}

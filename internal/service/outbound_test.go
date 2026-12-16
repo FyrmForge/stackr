@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libdns/libdns"
+
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
@@ -637,15 +639,52 @@ func TestOutboundSyncProblemSaysTheNodeIsOffline(t *testing.T) {
 	}
 }
 
-// An update through a node that refuses the call answers with that.
-func TestOutboundUpdateThroughRefusingNode(t *testing.T) {
+// An update or an add through a node that refuses the call answers with
+// that, in the error the web form and the API both show (Error, not a
+// helper of the status line): the admin learns which node and why.
+func TestOutboundAdminAnswersNameTheNode(t *testing.T) {
 	t.Parallel()
 	r := newOutRig(t)
+	ctx := context.Background()
 	c := r.cfRow(t, nil)
 	r.refuse.Store(true)
-	_, err := r.o.UpdateConnector(context.Background(), nil, c.ID, map[string]string{"token": "tok2", "through_node": "w1"})
-	if err == nil || refusalOf(err) != "node-w1 refused the call." {
+	_, err := r.o.UpdateConnector(ctx, nil, c.ID, map[string]string{"token": "tok2", "through_node": "w1"})
+	if err == nil || err.Error() != "node-w1 refused the call." || !errors.Is(err, errs.ErrRefused) {
 		t.Fatalf("update = %v", err)
+	}
+	_, err = r.o.AddConnector(ctx, ConnectorAdd{Kind: "cloudflare", Values: map[string]string{"token": "tok", "through_node": "node-w1"}})
+	if err == nil || err.Error() != "node-w1 refused the call." {
+		t.Fatalf("add = %v", err)
+	}
+	// a zone list is a server admin's verb too
+	r.refuse.Store(false)
+	r.nodeStatus(t, "w1", node.StatusOffline)
+	if _, err = r.o.DNSDomains(ctx, nil, c.ID); err == nil || err.Error() != "Calls go through node-w1, which is offline." {
+		t.Fatalf("zone list = %v", err)
+	}
+}
+
+// A node named in a config file or sent by the API that cannot take calls
+// is told why, never "Not available here".
+func TestOutboundNodeRefusalsSayWhy(t *testing.T) {
+	t.Parallel()
+	r := newOutRig(t)
+	for name, want := range map[string]string{
+		"node-w2": "no public address of its own",
+		"node-w4": "node-w4 is offline.",
+		"node-w3": "w3", // fine: an old agent is not offered, and says so
+		"nope":    "No node is called nope.",
+	} {
+		_, err := r.add(t, nil, map[string]string{"user": "jo", "address_mode": "change", "through_node": name})
+		inv, ok := errs.IsInvalid(err)
+		if !ok || inv.Field != "through_node" || strings.Contains(inv.Msg, "Not available here") || (name != "node-w3" && !strings.Contains(inv.Msg, want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// an org is told only that it is not available
+	_, err := r.add(t, &r.org, map[string]string{"user": "jo", "address_mode": "change", "through_node": "node-w4"})
+	if inv, ok := errs.IsInvalid(err); !ok || inv.Msg != "Not available here." {
+		t.Errorf("org: %v", err)
 	}
 }
 
@@ -672,5 +711,10 @@ func TestOutboundOrgNeverGetsTheNodeName(t *testing.T) {
 	err = dnsErrFor(errors.Join(&dnscap.ZoneError{Zone: "acme.dev", Err: err}), "acme.dev", "shop.acme.dev")
 	if err == nil || strings.Contains(err.Error(), "node-w1") || strings.Contains(err.Error(), "http") {
 		t.Fatalf("org action error = %v", err)
+	}
+	// a certificate's challenge runs on the server's row, but an org reads its error
+	_, err = r.o.ACMEChallenge(ctx, false, "acme.dev", []libdns.RR{{Name: "_acme-challenge.shop", Type: "TXT", Data: "x"}})
+	if err == nil || !strings.Contains(err.Error(), "cannot reach its provider") || strings.Contains(err.Error(), "node-w1") {
+		t.Fatalf("certificate error = %v", err)
 	}
 }

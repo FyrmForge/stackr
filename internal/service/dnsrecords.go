@@ -70,7 +70,7 @@ func DNSScope(domain, under string) string {
 
 // dnsAccounts opens a managed domain's connector account.
 func (o *Orchestrator) dnsAccounts(ctx context.Context, connectorID string, orgID *string) (dnscap.Provider, error) {
-	_, p, err := o.dnsAccount(ctx, orgID, connectorID)
+	_, p, err := o.dnsAccountAs(ctx, orgID, connectorID, false) // shared: never names a node
 	return p, err
 }
 
@@ -424,7 +424,8 @@ func (o *Orchestrator) checkNotManaged(ctx context.Context, r DomainResource) er
 
 // SetNodePublicIP (server admin) sets the address a node's DNS records
 // point at instead of the detected one (a floating IP, a load balancer);
-// "" goes back to detected. The records follow at once.
+// "" goes back to detected. It saves and kicks the records sync and returns:
+// addressSync tells whether the records are still being updated.
 func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, ip string) (NodeOut, error) {
 	if err := nodeAdmin(by); err != nil {
 		return NodeOut{}, err
@@ -446,10 +447,14 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 	}
 	prev := n.PublicIP
 	n.PublicIP = ip
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
+	now := o.addrNow().UTC()
+	// the node row, its audit entry and the change are one write: a failure
+	// leaves the node as it was, never a typed address left with no change
+	err = o.editAddressRowTx(ctx, func(tx store.Tx, r *addressRow) error {
 		if err := tx.Nodes.Update(ctx, n); err != nil {
 			return err
 		}
+		typedChangeRow(r, n, prev, now)
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: auditNodeIP, ActorID: by.User.ID, KeyID: by.KeyID,
 			TargetKind: "node", TargetID: n.ID, Detail: cmp.Or(ip, "detected"),
@@ -458,18 +463,11 @@ func (o *Orchestrator) SetNodePublicIP(ctx context.Context, by *Principal, ref, 
 	if err != nil {
 		return NodeOut{}, err
 	}
-	o.addressTypedChanged(ctx, n, prev)
+	o.judgeAddressChanges(ctx)
 	o.detach(ctx, o.addressNotices)
-	out, err := o.nodeOut(ctx, n)
-	if err != nil {
-		return out, err
-	}
-	// The change recorded above rides this sync, so stackr's own records
-	// that follow the new address are counted as moved.
-	mctx, fails := o.withAddressMoves(ctx)
-	err = o.reconcileDNS(mctx, nil)
-	o.addressProblems(context.WithoutCancel(ctx), err, true, fails)
-	return out, err // saved either way; a provider error is the caller's to see
+	o.addressSaved(n.ID)
+	o.dnsKick.Kick() // the records follow in the background: addressSync says when
+	return o.nodeOut(ctx, n)
 }
 
 // IngressDomain is a tile domain an ingress node serves: Org, Stack and

@@ -118,6 +118,57 @@ document.addEventListener('htmx:beforeSwap', function (evt) {
     pollRetry(el);
 });
 
+// A live region that can hold an open form (data-sse-guard, on the element
+// with sse-swap) drops a stream update while the viewer is busy there: a
+// dialog is open, a form or plan is held open (details[data-form][open],
+// [data-hold]), a field has focus or differs from what arrived. A plain
+// details never holds: the morph swap keeps it open. The region fetches
+// itself (data-sse-refetch, a page holding it) as soon as the viewer is free.
+// Closing a form (Cancel) resets it, so what was typed no longer counts and a
+// re-opened form shows what is stored.
+document.addEventListener('toggle', function (evt) {
+    var d = evt.target;
+    if (!d || !d.matches || !d.matches('details[data-form]') || d.open) return;
+    Array.prototype.forEach.call(d.querySelectorAll('form'), function (f) {
+        f.reset();
+        // reset fires no change: let fields that follow another (show-when) catch up
+        Array.prototype.forEach.call(f.querySelectorAll('input,select,textarea'), function (i) {
+            i.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    });
+}, true);
+function sseBusy(el) {
+    return document.querySelector('dialog[open]') ||
+        el.querySelector('details[data-form][open],[data-hold],input:focus,select:focus,textarea:focus') ||
+        pollDirty(el);
+}
+document.addEventListener('htmx:sseBeforeMessage', function (evt) {
+    var el = evt.target;
+    if (!el || !el.hasAttribute || !el.hasAttribute('data-sse-guard') || !sseBusy(el)) return;
+    evt.preventDefault();
+    sseRefetch(el);
+});
+function sseRefetch(el) {
+    if (el._sseWait) return;
+    function go() {
+        if (el.isConnected && sseBusy(el)) return;
+        clearInterval(el._sseWait);
+        el._sseWait = null;
+        if (el.isConnected) htmx.ajax('GET', el.getAttribute('data-sse-refetch'), { target: el, select: '#' + el.id + ' > *', swap: 'morph:innerHTML' });
+    }
+    el._sseWait = setInterval(go, 1000);
+    go();
+}
+// A stream that opens again (a blip, a panel restart) asks with what the page
+// first drew, so the server cannot tell that a later update is now stale: the
+// region fetches itself.
+document.addEventListener('htmx:sseOpen', function (evt) {
+    var el = evt.target;
+    if (!el || !el.hasAttribute || !el.hasAttribute('data-sse-guard')) return;
+    if (el._sseOpened) sseRefetch(el);
+    el._sseOpened = true;
+});
+
 // A change-triggered request (a field's blur) that would swap away the button
 // being pressed is dropped when the target says data-press-wins: the redraw
 // lands between mousedown and mouseup and the click is lost. The button's own
@@ -524,7 +575,13 @@ function remount(root) {
     });
 }
 function morph(target, fragment, style) {
-    var nodes = Idiomorph.morph(target, fragment.children, { morphStyle: style });
+    // only a live region (data-sse-guard) keeps what the viewer opened; any other swap is the server's answer
+    var guarded = !!(target.closest && target.closest('[data-sse-guard]'));
+    var nodes = Idiomorph.morph(target, fragment.children, {
+        morphStyle: style,
+        // a details the viewer opened stays open in a live region
+        callbacks: { beforeAttributeUpdated: function (a, n, mode) { return !(guarded && a === 'open' && mode === 'remove' && n.tagName === 'DETAILS' && !n.hasAttribute('data-form')); } }
+    });
     Array.prototype.forEach.call(style === 'innerHTML' ? [target] : nodes, function (n) { if (n.querySelectorAll) remount(n); });
     return nodes;
 }

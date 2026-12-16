@@ -377,6 +377,9 @@ func (a *app) nodeShow() *cobra.Command {
 				rows = append(rows, []string{"range", r})
 			}
 			rows = append(rows, []string{"public address", publicAddressRow(n)})
+			if r := recordsRow(n); r != "" {
+				rows = append(rows, []string{"dns records", r})
+			}
 			if ps := strs(n["placements"]); len(ps) > 0 {
 				rows = append(rows, []string{"placements", strings.Join(ps, ", ")})
 			}
@@ -506,11 +509,7 @@ func (a *app) nodeSet() *cobra.Command {
 			if a.json {
 				return a.show(v)
 			}
-			if ip == "" {
-				a.say("%s: Automatic, DNS records follow the address stackr finds", args[0])
-			} else {
-				a.say("%s: DNS records point at %s", args[0], ip)
-			}
+			a.say("%s", savedLine(args[0], ip, asMap(v)))
 			return nil
 		})
 	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address; empty switches the node to Automatic (asks first, shows the records that move)")
@@ -929,6 +928,36 @@ func globMatch(pat, s string) bool {
 		s = s[i+len(p):]
 	}
 	return strings.HasSuffix(s, parts[len(parts)-1])
+}
+
+// savedLine is the one line after a saved address: the address is saved at
+// once, the records follow, and where to watch them.
+func savedLine(node, ip string, out map[string]any) string {
+	watch := " see: stkr node show " + node
+	switch recordsRow(out) {
+	case "":
+		if ip == "" {
+			return node + ": Saved. Automatic, DNS records follow the address stackr finds"
+		}
+		return node + ": Saved. DNS records point at " + ip
+	default:
+		if out["address_records"] == "failed" {
+			return node + ": Saved. The DNS records could not be updated, stackr tries again every 5 minutes," + watch
+		}
+		return node + ": Saved. DNS records are being updated," + watch
+	}
+}
+
+// recordsRow is what the DNS records are doing after a saved address, as
+// `node show` says it; "" = up to date.
+func recordsRow(n map[string]any) string {
+	switch n["address_records"] {
+	case "updating":
+		return "being updated"
+	case "failed":
+		return "update failed: " + cell(n["address_failed"]) + " (stackr tries again every 5 minutes)"
+	}
+	return ""
 }
 
 // publicAddressRow is the node's public address as `node show` says it:

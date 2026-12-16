@@ -2,10 +2,14 @@ package admin_test
 
 import (
 	"encoding/json"
+	"github.com/FyrmForge/stackr/internal/api/stream"
+	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -77,8 +81,7 @@ func TestAdminNodeAddressRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	n.FoundIP, n.FoundAt = "109.158.123.183", &at
-	if err := s.Store.Nodes.Update(t.Context(), n); err != nil {
+	if err := s.Store.Nodes.SetFound(t.Context(), id, "109.158.123.183", at); err != nil {
 		t.Fatal(err)
 	}
 	body := tab()
@@ -184,7 +187,7 @@ func TestAdminDomainsAddressChanges(t *testing.T) {
 	body = s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()
 	addrHas(t, "changes", body, "Address changes", "Waits for you", "Done", "Move now", "also repoints records made outside stackr to 203.0.113.9",
 		"Show records", "blog.acme.dev", "made outside stackr", "Not moved, outside what stackr manages", "app.acme.dev A is in a stack file: edit the stack file.",
-		"Still to do: acme.dev", `/-/admin/address/c1/dismiss`, `/-/admin/address/c1/move`, `/-/admin/address/c2/dismiss`)
+		"Domains still to do: acme.dev", `/-/admin/address/c1/dismiss`, `/-/admin/address/c1/move`, `/-/admin/address/c2/dismiss`)
 	addrLacks(t, "changes", body, `/-/admin/address/c2/move`)
 	// an open change asks before it is abandoned; a finished one does not
 	addrHas(t, "dismiss", body, "Records that have not moved stay at 198.51.100.7.")
@@ -199,8 +202,16 @@ func TestAdminDomainsAddressChanges(t *testing.T) {
 	if rec := s.As(t, user, "POST", "/-/admin/address/c1/move", url.Values{}); rec.Code != http.StatusForbidden {
 		t.Errorf("non-admin move = %d", rec.Code)
 	}
-	if rec := s.As(t, root, "POST", "/-/admin/address/c2/move", url.Values{}); rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("move on a done change = %d, want 422", rec.Code)
+	// a change finished, replaced or gone under the open question: the current list and a plain line, no error
+	for _, c := range [][2]string{{"c2", "move"}, {"nope", "move"}, {"nope", "dismiss"}} {
+		rec := s.As(t, root, "POST", "/-/admin/address/"+c[0]+"/"+c[1], url.Values{})
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s on %s = %d, want 200", c[1], c[0], rec.Code)
+		}
+		addrHas(t, c[1]+" on "+c[0], rec.Body.String(), "This change is no longer waiting.", `id="address-changes"`, "/-/admin/address/c1/move")
+		if b := rec.Body.String(); strings.Index(b, "no longer waiting") > strings.Index(b, "/-/admin/address/c1/move") {
+			t.Errorf("%s on %s: the line is not above the list", c[1], c[0])
+		}
 	}
 	rec := s.As(t, root, "POST", "/-/admin/address/c2/dismiss", url.Values{})
 	if rec.Code != http.StatusOK {
@@ -227,7 +238,7 @@ func TestAdminOverviewNotices(t *testing.T) {
 	seedProblem(t, s, "address.typed."+id, service.SevInfo, "h4's address is typed in. Switch to Automatic so stackr follows changes.")
 	body := s.As(t, root, "GET", "/-/admin/overview", nil).Body.String()
 	addrHas(t, "overview", body, "Notices", "Address changed from 192.0.2.1", "is typed in",
-		`/-/admin/address/c2/dismiss?from=overview`, `/-/admin/address/keep/`+id+`?from=overview`, ">Keep</button>")
+		`/-/admin/address/c2/dismiss?from=overview`, `/-/admin/address/keep/`+id+`?from=overview`, `aria-label="Keep: `, "Keeping")
 	addrLacks(t, "overview", body, `id="problems"`)
 	rec := s.As(t, root, "POST", "/-/admin/address/c2/dismiss?from=overview", url.Values{})
 	addrHas(t, "dismissed", rec.Body.String(), `id="tab-overview"`)
@@ -269,9 +280,91 @@ func TestAdminNodeAddressRefusalAndNote(t *testing.T) {
 	}
 	rec = s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"fixed"}, "public_ip": {"198.51.100.8"}})
 	body = rec.Body.String()
-	at, sw := strings.Index(body, "Saved."), strings.Index(body, "Keep typed address")
-	if at < 0 || sw < 0 || at < sw {
-		t.Errorf("Saved. at %d, hint buttons at %d: the note is not by the Change form", at, sw)
+	// the save starts a records sync: the block says so and its buttons are off
+	addrHas(t, "busy", body, "Updating the DNS records.", `role="status"`, `disabled>Switch to Automatic`, `>Change</button>`)
+	addrLacks(t, "busy", body, "<details")
+	addrLacks(t, "busy", body, "Saved.") // the block already says what happens
+	// once the sync has ended the form is back, with Cancel on its opener
+	s.Orch.WaitDNS()
+	body = s.As(t, root, "GET", base+"?tab=network", nil).Body.String()
+	addrHas(t, "idle", body, `<span class="hidden group-open:inline">Cancel</span>`, `hx-disabled-elt="find button[type=submit]"`)
+	addrLacks(t, "idle", body, "Updating the DNS records.")
+}
+
+var evURL = regexp.MustCompile(`sse-connect="([^"]+)"`)
+
+func evOf(t *testing.T, body string) string {
+	t.Helper()
+	m := evURL.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no sse-connect in the page")
 	}
-	addrHas(t, "cancel", body, `<span class="hidden group-open:inline">Cancel</span>`)
+	return html.UnescapeString(m[1])
+}
+
+// The three regions follow the server over their own streams: nothing is
+// sent while what they draw is what the page drew, and a moved fact
+// arrives as one event; a visitor who may not read the page gets no stream.
+func TestAdminAddressRegionsStream(t *testing.T) {
+	stream.PollEvery = 10 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		root := s.Session(t, s.User(t, "root@x.test", true))
+		id := s.Worker(t, "h4", "fp")
+		seedChanges(t, s, twoChanges(id)...)
+		seedProblem(t, s, "address.changed.c2", "info", "Address changed.")
+		drawn := map[string]string{
+			"node":    evOf(t, s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=network", nil).Body.String()),
+			"changes": evOf(t, s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()),
+			"notices": evOf(t, s.As(t, root, "GET", "/-/admin/overview", nil).Body.String()),
+		}
+		user := s.Session(t, s.User(t, "u@x.test", false))
+		for k, u := range drawn {
+			if rec := s.As(t, user, "GET", u, nil); rec.Code != http.StatusForbidden {
+				t.Errorf("%s stream for a non-admin = %d", k, rec.Code)
+			}
+		}
+		for k, u := range drawn {
+			if body := s.StreamAs(t, root, u, nil); strings.Contains(body, "event:") {
+				t.Errorf("%s stream sent while nothing moved:\n%s", k, body)
+			}
+		}
+		moves := map[string]struct {
+			act  func()
+			want []string
+		}{
+			"node":    {func() { setIP(t, s, id, "198.51.100.8") }, []string{"event: address", "Fixed, 198.51.100.8"}},
+			"changes": {func() { s.As(t, root, "POST", "/-/admin/address/c1/dismiss", url.Values{}) }, []string{"event: changes"}},
+			"notices": {func() { s.As(t, root, "POST", "/-/admin/address/c2/dismiss", url.Values{}) }, []string{"event: notices"}},
+		}
+		for k, m := range moves {
+			body := s.StreamAs(t, root, drawn[k], m.act)
+			for _, w := range m.want {
+				if !strings.Contains(body, w) {
+					t.Errorf("%s stream lacks %q:\n%s", k, w, body)
+				}
+			}
+		}
+	})
+}
+
+// The node block says a new address waits (with a link to the change) and
+// that a change of this node failed; the regions keep a plain details open.
+func TestAdminNodeAndRowsSayWhatIsTrue(t *testing.T) {
+	s := webtest.New(t)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	id := s.Worker(t, "h4", "fp")
+	seedChanges(t, s, twoChanges(id)[0])
+	body := s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=network", nil).Body.String()
+	addrHas(t, "waiting", body, "New address 203.0.113.9 is waiting for you.", `href="/-/admin/domains?change=c1"`, "data-form", `hx-swap="morph:innerHTML"`)
+
+	now := time.Now().UTC()
+	seedChanges(t, s, map[string]any{"ID": "c3", "Old": "192.0.2.1", "New": "198.51.100.7", "At": now, "Nodes": []string{id}, "Zones": []string{"broken.test"},
+		"Done": []map[string]any{{"Zone": "acme.dev", "Old": "192.0.2.1", "New": "198.51.100.7", "Moved": []map[string]any{{"Name": "shop", "Type": "A"}}}}})
+	seedProblem(t, s, "address.move.c3", "critical", "broken.test: no key")
+	body = s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=network", nil).Body.String()
+	addrHas(t, "failed", body, "Could not update the DNS records.", "broken.test: no key")
+	body = s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()
+	addrHas(t, "partly", body, "Partly moved", "Could not update broken.test. stackr tries again every 5 minutes.", "broken.test: no key", `id="change-c3"`)
+	addrLacks(t, "partly", body, ">Failed<")
 }

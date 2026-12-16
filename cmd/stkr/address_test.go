@@ -132,3 +132,22 @@ func TestNodeShowPublicAddressRow(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedLineSaysWhereToWatch(t *testing.T) {
+	for _, c := range []struct {
+		ip   string
+		out  map[string]any
+		want string
+	}{
+		{"203.0.113.10", map[string]any{"address_records": "updating"}, "h4: Saved. DNS records are being updated, see: stkr node show h4"},
+		{"", map[string]any{"address_records": "failed", "address_failed": "no key"}, "h4: Saved. The DNS records could not be updated, stackr tries again every 5 minutes, see: stkr node show h4"},
+		{"203.0.113.10", map[string]any{}, "h4: Saved. DNS records point at 203.0.113.10"},
+	} {
+		if got := savedLine("h4", c.ip, c.out); got != c.want {
+			t.Errorf("savedLine = %q, want %q", got, c.want)
+		}
+	}
+	if got := recordsRow(map[string]any{"address_records": "failed", "address_failed": "no key"}); got != "update failed: no key (stackr tries again every 5 minutes)" {
+		t.Errorf("recordsRow = %q", got)
+	}
+}

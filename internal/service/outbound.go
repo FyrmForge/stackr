@@ -11,6 +11,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/workerclient"
 )
 
@@ -23,13 +24,28 @@ import (
 const throughField = "through_node"
 
 // ThroughError says why calls through a node cannot go. It is an
-// errs.ErrRefused. Msg names the node and is for admins (the check line, the
-// sync banner, the form); Error is neutral, since an org reaches a shared
-// server connector and must not learn the node's name.
-type ThroughError struct{ Msg string }
+// errs.ErrRefused. Msg names the node. Named: Error says it; else Error is
+// neutral, since an org reaches a shared server connector and must not learn
+// the node's name. A connection is opened Named only for a server admin's
+// own verb on a server connector (see openAs).
+type ThroughError struct {
+	Msg   string
+	Named bool
+}
 
 func (e *ThroughError) Error() string {
+	if e.Named {
+		return e.Msg
+	}
 	return "This connector cannot reach its provider right now."
+}
+
+// asThrough is err with a ThroughError in it set Named or not.
+func asThrough(err error, named bool) error {
+	if te := new(ThroughError); errors.As(err, &te) {
+		return &ThroughError{Msg: te.Msg, Named: named}
+	}
+	return err
 }
 func (e *ThroughError) Is(target error) bool { return target == errs.ErrRefused }
 
@@ -83,7 +99,7 @@ func (o *Orchestrator) throughPicks(ctx context.Context, saved string) []nodePic
 func (o *Orchestrator) tunnelClient(ctx context.Context, id string) (*workerclient.Client, error) {
 	n, err := o.store.Nodes.Get(ctx, id)
 	if errors.Is(err, errs.ErrNotFound) {
-		return nil, &ThroughError{"Calls go through " + o.nodeDown(ctx, id).Name + ", which was removed."}
+		return nil, &ThroughError{Msg: "Calls go through " + o.nodeDown(ctx, id).Name + ", which was removed."}
 	}
 	if err != nil {
 		return nil, err
@@ -93,16 +109,16 @@ func (o *Orchestrator) tunnelClient(ctx context.Context, id string) (*workerclie
 			return cl, nil
 		}
 	}
-	return nil, &ThroughError{"Calls go through " + n.Name + ", which is offline."}
+	return nil, &ThroughError{Msg: "Calls go through " + n.Name + ", which is offline."}
 }
 
 // dialVia is a dial that leaves through node id. The node is looked up on
 // every dial, so a node that went away is an error at use, never a direct call.
-func (o *Orchestrator) dialVia(id string) func(context.Context, string, string) (net.Conn, error) {
+func (o *Orchestrator) dialVia(id string, named bool) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		cl, err := o.tunnelClient(ctx, id)
 		if err != nil {
-			return nil, err
+			return nil, asThrough(err, named)
 		}
 		c, err := cl.DialThrough(ctx, network, addr)
 		if err == nil {
@@ -111,11 +127,11 @@ func (o *Orchestrator) dialVia(id string) func(context.Context, string, string) 
 		name := o.nodeDown(ctx, id).Name
 		switch {
 		case errors.Is(err, workerclient.ErrAgentTooOld):
-			return nil, &ThroughError{"Calls go through " + name + ", whose agent is too old."}
+			return nil, &ThroughError{Msg: "Calls go through " + name + ", whose agent is too old.", Named: named}
 		case errors.Is(err, workerclient.ErrTunnelRefused):
-			return nil, &ThroughError{name + " refused the call."}
+			return nil, &ThroughError{Msg: name + " refused the call.", Named: named}
 		case errors.Is(err, workerclient.ErrNodeUnreachable):
-			return nil, &ThroughError{"Calls go through " + name + ", which cannot be reached."}
+			return nil, &ThroughError{Msg: "Calls go through " + name + ", which cannot be reached.", Named: named}
 		}
 		return nil, err
 	}
@@ -124,9 +140,9 @@ func (o *Orchestrator) dialVia(id string) func(context.Context, string, string) 
 // route sets how ob's calls leave: through a node (its dial, its own
 // address), else direct, with the controller's address when the server's can
 // change. The cluster map behind serverIPv4 is built only then.
-func (o *Orchestrator) route(ctx context.Context, ob connectors.Outbound, through string, change bool) {
+func (o *Orchestrator) route(ctx context.Context, ob connectors.Outbound, through string, change, named bool) {
 	if through != "" {
-		ob.UseDial(o.dialVia(through))
+		ob.UseDial(o.dialVia(through, named))
 		ob.UseSource(o.ownV4(through))
 		return
 	}
@@ -138,17 +154,18 @@ func (o *Orchestrator) route(ctx context.Context, ob connectors.Outbound, throug
 	ob.UseSource(src)
 }
 
-// prepare routes a saved connection by its own settings.
-func (o *Orchestrator) prepare(ctx context.Context, conn connectors.Conn) {
+// prepare routes a saved connection by its own settings; named: its errors
+// name the node (an admin's verb).
+func (o *Orchestrator) prepare(ctx context.Context, conn connectors.Conn, named bool) {
 	if ob, ok := connectors.OutboundOf(conn); ok {
-		o.route(ctx, ob, ob.Through(), ob.CanChange())
+		o.route(ctx, ob, ob.Through(), ob.CanChange(), named)
 	}
 }
 
 // prepareFor routes conn before its Setup, from the values about to be set
 // up (conn knows nothing yet). A node that cannot take calls is refused on
 // the field.
-func (o *Orchestrator) prepareFor(ctx context.Context, k connectors.Kind, conn connectors.Conn, vals map[string]string) error {
+func (o *Orchestrator) prepareFor(ctx context.Context, k connectors.Kind, conn connectors.Conn, vals map[string]string, named bool) error {
 	ob, ok := connectors.OutboundOf(conn)
 	if !ok {
 		return nil
@@ -169,7 +186,7 @@ func (o *Orchestrator) prepareFor(ctx context.Context, k connectors.Kind, conn c
 			return err
 		}
 	}
-	o.route(ctx, ob, so.Through(), so.CanChange())
+	o.route(ctx, ob, so.Through(), so.CanChange(), named)
 	return nil
 }
 
@@ -335,4 +352,48 @@ func named(err error) string {
 		msg = strings.ReplaceAll(msg, te.Error(), te.Msg)
 	}
 	return msg
+}
+
+// whyNotOffered is the reason a node the form does not offer cannot take
+// calls, for a server admin who named it (the config file and the API send
+// names): not "Not available here". nil: the node is offered.
+func (o *Orchestrator) whyNotOffered(ctx context.Context, org *string, raw, offered []connectors.Field, vals map[string]string) error {
+	if org != nil {
+		return nil // an org is told only that it is not available
+	}
+	for _, r := range raw {
+		v := strings.TrimSpace(vals[r.Name])
+		if r.Options == "" || v == "" {
+			continue
+		}
+		var f connectors.Field
+		if i := slices.IndexFunc(offered, func(f connectors.Field) bool { return f.Name == r.Name }); i >= 0 {
+			f = offered[i]
+		}
+		if slices.Contains(f.Choices, v) {
+			continue
+		}
+		ns, err := o.store.Nodes.List(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(ns, func(n store.Node) bool { return n.ID == v || n.Name == v })
+		if i < 0 {
+			return errs.Invalidf(r.Name, "No node is called %s.", v)
+		}
+		n := ns[i]
+		if slices.Contains(f.Choices, n.ID) {
+			continue // offered by its name: settleNodes takes it
+		}
+		switch {
+		case n.Role != node.Worker:
+			return errs.Invalidf(r.Name, "%s is this server: leave the node empty.", n.Name)
+		case n.Status != node.StatusOnline:
+			return errs.Invalidf(r.Name, "%s is offline.", n.Name)
+		case o.ownV4(n.ID) == "":
+			return errs.Invalidf(r.Name, "%s has no public address of its own (a typed address does not count).", n.Name)
+		}
+		return errs.Invalidf(r.Name, "%s cannot carry calls: its agent is too old.", n.Name)
+	}
+	return nil
 }

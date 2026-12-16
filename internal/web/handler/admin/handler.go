@@ -437,18 +437,8 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Component, error) {
 	ctx := c.Request().Context()
 	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains"}
-	for _, p := range ps {
-		r := ui.ProblemRow{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Critical: p.Severity == service.SevCritical, Since: p.Since}
-		if it, ok := ui.Find(problemSection(p)); ok {
-			r.Area = it.Label
-		}
-		if p.Info() {
-			r.Action, r.ActionLabel = noticeAction(p)
-			v.Notices = append(v.Notices, r)
-			continue
-		}
-		v.Problems = append(v.Problems, r)
-	}
+	v.Problems, v.Notices = problemRows(ps)
+	h.noticesLive(ctx, &v)
 	switch latest, newer, checked := h.orch.LastUpgradeCheck(ctx); {
 	case checked && newer:
 		v.Update = latest + " available"

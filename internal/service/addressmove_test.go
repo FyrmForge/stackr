@@ -787,8 +787,6 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := &service.Principal{User: service.User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
-	// The user's own sync goes first: background syncs wait until it is done.
-	release := r.env.Orch.HoldDNSKicks()
 	if _, err := r.env.Orch.SetNodePublicIP(ctx, admin, r.node, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -801,11 +799,10 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 		}
 		return n
 	}
+	r.env.Orch.WaitDNS() // the save kicks the sync; it carries the change
 	if cs := r.changes(t); len(cs) != 1 || cs[0].DoneAt == nil || count() != 4 {
-		t.Fatalf("before the background sync: %+v", cs)
+		t.Fatalf("after the sync: %+v", cs)
 	}
-	release()
-	r.env.Orch.WaitDNS()
 	// shop (ours), www (adopted), blog in acme.dev and blog in shop.io (foreign)
 	nowhere(t, r.env, mvX, "acme.dev", "shop.io")
 	cs := r.changes(t)

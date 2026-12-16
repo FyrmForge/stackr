@@ -260,6 +260,9 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 			vals[f.Name] = o.ConnectorPrefill(ctx, f)
 		}
 	}
+	if err := o.whyNotOffered(ctx, in.OrgID, raw, fs, vals); err != nil {
+		return ConnectorAdded{}, err
+	}
 	if err := settleNodes(raw, fs, vals); err != nil {
 		return ConnectorAdded{}, err
 	}
@@ -267,7 +270,7 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 		return ConnectorAdded{}, err
 	}
 	conn := k.New()
-	if err := o.prepareFor(ctx, k, conn, vals); err != nil {
+	if err := o.prepareFor(ctx, k, conn, vals, in.OrgID == nil); err != nil {
 		return ConnectorAdded{}, err
 	}
 	if err := conn.Setup(vals); err != nil {
@@ -564,8 +567,14 @@ func (o *Orchestrator) RemoveConnector(ctx context.Context, orgID *string, id st
 	return o.conns.Remove(ctx, orgID, id)
 }
 
-// open is connection c's kind and its settings decoded.
+// open is connection c's kind and its settings decoded. A failed call
+// through its node says nothing of the node (an org may be the caller);
+// openAs named is for a server admin's own verb.
 func (o *Orchestrator) open(c store.Connector) (connectors.Kind, connectors.Conn, error) {
+	return o.openAs(c, false)
+}
+
+func (o *Orchestrator) openAs(c store.Connector, named bool) (connectors.Kind, connectors.Conn, error) {
 	k, err := o.kind(c.Kind)
 	if err != nil {
 		return nil, nil, err
@@ -574,13 +583,18 @@ func (o *Orchestrator) open(c store.Connector) (connectors.Kind, connectors.Conn
 	if err := json.Unmarshal([]byte(c.Settings), conn); err != nil {
 		return nil, nil, err
 	}
-	o.prepare(context.Background(), conn)
+	o.prepare(context.Background(), conn, named)
 	return k, conn, nil
 }
 
 // dnsOf is connection c's DNS capability.
 func (o *Orchestrator) dnsOf(c store.Connector) (dnscap.Provider, error) {
-	k, conn, err := o.open(c)
+	return o.dnsOfAs(c, false)
+}
+
+// dnsOfAs is dnsOf; named as openAs.
+func (o *Orchestrator) dnsOfAs(c store.Connector, named bool) (dnscap.Provider, error) {
+	k, conn, err := o.openAs(c, named)
 	if err != nil {
 		return nil, err
 	}

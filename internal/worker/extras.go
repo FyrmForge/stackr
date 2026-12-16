@@ -23,6 +23,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/hostdisk"
 	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/pubip"
 )
 
 const maxBody = 4 << 20
@@ -65,6 +66,9 @@ type Facts struct {
 	Ping map[string]PeerPing `json:"ping,omitempty"`
 	// Tunnel: this agent has the CONNECT route (TunnelHeader).
 	Tunnel bool `json:"tunnel,omitempty"`
+	// ProbeAt: this agent connects a probe to Probe.Addr (an older agent
+	// ignores the field and would ask the host's old address).
+	ProbeAt bool `json:"probe_at,omitempty"`
 	// Resolvers are the host's IPv4 DNS servers.
 	Resolvers []string `json:"resolvers,omitempty"`
 	// WGPort is the UDP port the node's mesh listens on (0 from an older
@@ -201,6 +205,11 @@ const ProbePrefix = "/.well-known/stackr-probe/"
 // network being probed, and say who answered.
 type Probe struct {
 	URL string `json:"url"`
+	// Addr, when set, is the public IPv4 to connect to (port 443) while the
+	// URL's host stays the name asked for: SNI, Host and the certificate
+	// check are the host's. It is how a new address is tried before its
+	// name points there.
+	Addr string `json:"addr,omitempty"`
 }
 
 // ProbeResult is the answer's status and body ("" when nothing answered).
@@ -209,9 +218,55 @@ type ProbeResult struct {
 	Body   string `json:"body"`
 }
 
+// probePublic says an address may be connected to (tests allow loopback).
+var probePublic = pubip.Public
+
 var probeClient = &http.Client{
 	Timeout:       5 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// ProbeAt fetches rawURL, connecting to addr:443 when addr is set (public
+// unicast IPv4 only). A fetch that fails is an empty result, not an error.
+// The controller uses it from its own host, the agent for POST /v1/probe.
+func ProbeAt(ctx context.Context, rawURL, addr string) (ProbeResult, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.HasPrefix(u.Path, ProbePrefix) {
+		return ProbeResult{}, fmt.Errorf("%q is not a probe URL", rawURL)
+	}
+	hc := probeClient
+	if addr != "" {
+		a, err := netip.ParseAddr(addr)
+		if err != nil || !a.Is4() || !probePublic(a) {
+			return ProbeResult{}, fmt.Errorf("%q is not a public IPv4 address", addr)
+		}
+		hc = &http.Client{
+			Timeout:       probeClient.Timeout,
+			CheckRedirect: probeClient.CheckRedirect,
+			Transport: &http.Transport{
+				Proxy: nil,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					port := u.Port()
+					if port == "" {
+						port = "443"
+					}
+					return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(a.String(), port))
+				},
+			},
+		}
+		defer hc.CloseIdleConnections()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	var out ProbeResult
+	if resp, err := hc.Do(req); err == nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+		_ = resp.Body.Close()
+		out = ProbeResult{Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+	}
+	return out, nil
 }
 
 func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
@@ -224,21 +279,10 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	u, err := url.Parse(p.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.HasPrefix(u.Path, ProbePrefix) {
-		fail(w, 400, fmt.Errorf("%q is not a probe URL", p.URL))
-		return
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	out, err := ProbeAt(r.Context(), p.URL, p.Addr)
 	if err != nil {
 		fail(w, 400, err)
 		return
-	}
-	var out ProbeResult
-	if resp, err := probeClient.Do(req); err == nil {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
-		_ = resp.Body.Close()
-		out = ProbeResult{Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
@@ -286,7 +330,7 @@ func HostFacts() Facts {
 // of a recovery call.
 func (s *Server) Facts(ctx context.Context) Facts {
 	f := HostFacts()
-	f.Version, f.Interfaces, f.Tunnel = s.cfg.Version, Interfaces(), true
+	f.Version, f.Interfaces, f.Tunnel, f.ProbeAt = s.cfg.Version, Interfaces(), true, true
 	f.MemBytes, f.MemFree = hostMem(s.cfg.HostRoot)
 	f.OOMKills = oomKills(s.cfg.HostRoot)
 	if f2 := strings.Fields(readFile("/proc/uptime")); len(f2) > 0 {

@@ -38,9 +38,42 @@ type addrRig struct {
 	lookups int
 	now     time.Time
 	admin   *Principal
+
+	probeWho   string // what the probe's answering Caddy says; "" = nobody
+	probeAsked bool   // the vantage could be asked
+	probes     []string
+	hostName   string // the name to ask for; "" = none
+	probeHook  func() // runs inside a probe, before it answers
+	holdDNS    bool   // the next boot starts with records syncs held
 }
 
+func (r *addrRig) probeFn(_ context.Context, vantage, url, addr string) (string, bool) {
+	if h := r.probeHook; h != nil {
+		h()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.probes = append(r.probes, vantage+" "+url+" "+addr)
+	return r.probeWho, r.probeAsked
+}
+
+func (r *addrRig) hostFn(context.Context, []string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hostName
+}
+
+// seams are the scripted world: the mesh view, the lookup, the clock and the
+// outside test of a new address.
 func (r *addrRig) seams() Option {
+	return func(o *options) {
+		r.viewSeams()(o)
+		o.dnsHold = r.holdDNS
+		WithAddressProbe(r.probeFn, r.hostFn)(o)
+	}
+}
+
+func (r *addrRig) viewSeams() Option {
 	return WithAddressSeams(
 		func(_ context.Context, id string) (string, []string) {
 			r.mu.Lock()
@@ -70,14 +103,15 @@ func (r *addrRig) boot(t *testing.T, ifaces ...worker.Iface) {
 		WithHostInterfaces(func() []worker.Iface { return ifaces }), r.seams())
 	must(t, err)
 	t.Cleanup(func() { _ = o.Close() })
-	o.trustAsync.Wait()
+	o.waitAsync()
 	r.o = o
 }
 
 func newAddrRig(t *testing.T, ifaces ...worker.Iface) *addrRig {
 	t.Helper()
 	r := &addrRig{dir: t.TempDir(), view: map[string]string{}, by: map[string][]string{}, look: map[string]string{},
-		now:   time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
+		now:        time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
+		probeAsked: true, hostName: "home.test",
 		admin: &Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}}
 	r.boot(t, ifaces...)
 	for i, id := range []string{"w1", "w2", "w3"} {
@@ -217,38 +251,6 @@ func TestAddressSingleSourceHoldsUntilMoveNow(t *testing.T) {
 	}
 	if err := r.o.MoveAddressNow(ctx, r.admin, cs[0].ID); !errors.As(err, new(errs.Conflict)) {
 		t.Fatalf("second Move now: %v", err)
-	}
-}
-
-func TestAddressControllerLookupAloneIsTrusted(t *testing.T) {
-	t.Parallel()
-	r := newAddrRig(t)
-	r.zone(t)
-	ctl, err := r.o.controllerID(context.Background())
-	must(t, err)
-	r.seed(t, ctl, ipX)
-	r.ask(ctl, ipY) // a single home server: no outside node, the lookup is all there is
-	r.passes(2)
-	cs := r.changes(t)
-	if len(cs) != 1 || cs[0].Hold != "" || r.found(t, ctl) != ipY {
-		t.Fatalf("changes = %+v found %q", cs, r.found(t, ctl))
-	}
-}
-
-func TestAddressWorkerLookupAloneIsHeld(t *testing.T) {
-	t.Parallel()
-	r := newAddrRig(t)
-	r.zone(t)
-	r.seed(t, "w1", ipX)
-	r.ask("w1", ipY)
-	r.passes(2)
-	cs := r.changes(t)
-	if len(cs) != 1 || cs[0].Hold != HoldOneSource {
-		t.Fatalf("changes = %+v", cs)
-	}
-	must(t, r.o.MoveAddressNow(context.Background(), r.admin, cs[0].ID))
-	if cs = r.changes(t); cs[0].Hold != "" {
-		t.Fatalf("still held: %+v", cs[0])
 	}
 }
 
@@ -525,11 +527,14 @@ func TestAddressTypedToAutomaticMovesWhatPointedAtIt(t *testing.T) {
 	r.seed(t, "w1", ipY)
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
-	// the zone's connector kind is not loaded: its move fails and says so,
-	// the save stands and the change stays to do
+	// the zone's connector kind is not loaded: its move fails and says so
+	// through addressSync, the save stands and the change stays to do
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", "")
-	if err == nil {
-		t.Fatal("the move into an unloaded connector's zone said nothing")
+	must(t, err)
+	r.o.WaitDNS()
+	n, _ := r.o.store.Nodes.Get(ctx, "w1")
+	if busy, failed := r.o.addressSync(ctx, n); busy || failed == "" {
+		t.Fatalf("addressSync = %v %q, want not busy and the failure", busy, failed)
 	}
 	cs := r.changes(t)
 	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != "" || !cs[0].Approved || !cs[0].Runnable() {
@@ -549,10 +554,10 @@ func TestAddressTypedToAutomaticWaitsForTheFirstFind(t *testing.T) {
 	if len(r.changes(t)) != 0 {
 		t.Fatal("a change with nothing found")
 	}
-	r.see("w1", ipY, "w2") // one observer: only the admin's say makes it trusted
+	r.see("w1", ipY, "w2") // one observer: the typed leftover is not an approval, it waits
 	r.passes(2)
 	cs := r.changes(t)
-	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != "" {
+	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != HoldOneSource || cs[0].Approved {
 		t.Fatalf("changes = %+v", cs)
 	}
 }
