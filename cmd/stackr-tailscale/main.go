@@ -59,7 +59,7 @@ func main() {
 	}()
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Error("stopped", "err", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:gocritic // the defer only frees the signal handler
 	}
 }
 

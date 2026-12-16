@@ -64,7 +64,7 @@ func Clean(s string, secrets ...string) string {
 func (c *Client) call(ctx context.Context, method, path, tok, ct string, body []byte, out any, secrets ...string) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("Tailscale could not be reached")
+		return errors.New("Tailscale could not be reached") //nolint:staticcheck // shown as is
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -78,7 +78,7 @@ func (c *Client) call(ctx context.Context, method, path, tok, ct string, body []
 	}
 	res, err := hc.Do(req)
 	if err != nil { // a URL error would carry the address, not worth showing
-		return errors.New("Tailscale could not be reached")
+		return errors.New("Tailscale could not be reached") //nolint:staticcheck // shown as is
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
@@ -103,7 +103,7 @@ func (c *Client) call(ctx context.Context, method, path, tok, ct string, body []
 	}
 	if out != nil {
 		if err := json.Unmarshal(b, out); err != nil {
-			return errors.New("Tailscale answered with something that is not JSON")
+			return errors.New("Tailscale answered with something that is not JSON") //nolint:staticcheck // shown as is
 		}
 	}
 	return nil
@@ -119,7 +119,7 @@ func (c *Client) Token(ctx context.Context, id, secret string) (string, error) {
 		return "", err
 	}
 	if out.Token == "" {
-		return "", errors.New("Tailscale gave no token")
+		return "", errors.New("Tailscale gave no token") //nolint:staticcheck // shown as is
 	}
 	return out.Token, nil
 }

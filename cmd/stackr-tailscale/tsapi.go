@@ -64,7 +64,7 @@ func (a *TSAPI) call(ctx context.Context, method, path string, tok string, ct st
 	}
 	res, err := a.HC.Do(req)
 	if err != nil {
-		return errors.New("Tailscale could not be reached")
+		return errors.New("Tailscale could not be reached") //nolint:staticcheck // shown as is
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
@@ -81,7 +81,7 @@ func (a *TSAPI) call(ctx context.Context, method, path string, tok string, ct st
 	}
 	if out != nil {
 		if err := json.Unmarshal(b, out); err != nil {
-			return errors.New("Tailscale answered with something that is not JSON")
+			return errors.New("Tailscale answered with something that is not JSON") //nolint:staticcheck // shown as is
 		}
 	}
 	return nil
@@ -135,7 +135,7 @@ func (a *TSAPI) TokenScope(ctx context.Context, id, secret string) (string, stri
 		return "", "", err
 	}
 	if out.Token == "" {
-		return "", "", errors.New("Tailscale gave no token")
+		return "", "", errors.New("Tailscale gave no token") //nolint:staticcheck // shown as is
 	}
 	exp := time.Duration(out.Expires) * time.Second
 	if exp <= time.Minute {
@@ -164,7 +164,7 @@ func (a *TSAPI) MintKey(ctx context.Context, tok, tag string) (string, error) {
 		return "", err
 	}
 	if out.Key == "" {
-		return "", errors.New("Tailscale gave no key")
+		return "", errors.New("Tailscale gave no key") //nolint:staticcheck // shown as is
 	}
 	return out.Key, nil
 }

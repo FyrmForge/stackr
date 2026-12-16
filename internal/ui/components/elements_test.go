@@ -178,13 +178,15 @@ func TestElementWhitelist(t *testing.T) {
 func TestEveryElementIsLoaded(t *testing.T) {
 	files, _ := filepath.Glob("../../../ui/ts/*.ts")
 	var templs []string
-	filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+	if err := filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(p, ".templ") {
 			b, _ := os.ReadFile(p)
 			templs = append(templs, string(b))
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	all := strings.Join(templs, "\n")
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".ts")

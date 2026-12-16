@@ -189,7 +189,7 @@ func TestSecretsMaskedEverywhere(t *testing.T) {
 		err := errors.New(raw)
 		warn := map[string]string{}
 		(&Runtime{}).joinWarn(warn, err, "")
-		var we error = joinErr(Settings{Mode: modeHeadscale, Tag: "tag:stackr"}, errors.New("x "+raw))
+		we := joinErr(Settings{Mode: modeHeadscale, Tag: "tag:stackr"}, errors.New("x "+raw))
 		for _, got := range []string{errText(err), warn[wJoin], we.Error()} {
 			if strings.Contains(got, hex48) || strings.Contains(got, "SECRET1") || !strings.Contains(got, "[redacted]") {
 				t.Fatalf("leak: %q", got)

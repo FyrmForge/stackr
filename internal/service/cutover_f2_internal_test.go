@@ -98,7 +98,7 @@ func TestCutoverPushNotRepeatedWithinPause(t *testing.T) {
 		t.Fatalf("%d pushes to the offline node in one pause, want 1", got)
 	}
 	o.CutoverPauseOverForTest()
-	o.cutoverPushAcked(ctx, "shop/x", []string{n.ctl.ID})
+	_, _, _ = o.cutoverPushAcked(ctx, "shop/x", []string{n.ctl.ID})
 	if got := pushes.Load(); got != 2 {
 		t.Fatalf("%d pushes after the pause, want 2", got)
 	}

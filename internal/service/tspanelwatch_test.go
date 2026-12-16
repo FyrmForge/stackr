@@ -365,7 +365,9 @@ func TestPanelPauseResumesOnlyAfterAFreshProbe(t *testing.T) {
 	// a probe posted after the pause resumes it, the marker goes, the problem too
 	probeAt := pauseAt.Add(5 * time.Minute)
 	p.orch.ts.set(p.in.ID, tsRun{Phase: "joined", ListenerOK: true, At: probeAt, Probed: map[string]bool{pwHost: true}, ProbedAt: probeAt})
-	p.orch.store.Settings.Set(ctx, tsPauseKey, mustJSON(tsPause{InstallID: p.in.ID, ConnectionID: p.cn, Host: pwHost, At: pauseAt, Done: true}))
+	if err := p.orch.store.Settings.Set(ctx, tsPauseKey, mustJSON(tsPause{InstallID: p.in.ID, ConnectionID: p.cn, Host: pwHost, At: pauseAt, Done: true})); err != nil {
+		t.Fatal(err)
+	}
 	if !p.orch.tsProbed(ctx, pwHost) {
 		t.Fatal("a verified probe after the pause did not resume")
 	}

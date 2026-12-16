@@ -242,7 +242,7 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 	w, ok := o.tsWatchOf(ctx)
 	if !ok || (hasM && !m.of(w)) {
 		if hasM {
-			o.store.Settings.Delete(ctx, tsPauseKey)
+			o.dropTSPause(ctx)
 			o.clearProblem(ctx, warnKey(m.InstallID, "panel_paused"))
 		}
 		if b, bound, _ := o.tsBindingOf(ctx); bound {
@@ -259,7 +259,7 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 	switch {
 	case hasM && m.verifiedSince(s, haveS, now):
 		// the connector is back and reached the panel: it writes its entry through its normal sync
-		o.store.Settings.Delete(ctx, tsPauseKey)
+		o.dropTSPause(ctx)
 		o.clearProblem(ctx, key)
 	case hasM:
 		if silent && !m.Done && now.Sub(m.Tried) >= tsPauseRetry {
@@ -277,7 +277,7 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 		o.saveTSPause(ctx, m)
 		o.keepPanelSplitOff(ctx, w)
 		if o.tsRemoveEntry(ctx, w, &m, now) {
-			o.store.Settings.Delete(ctx, tsPauseKey) // the connector answered while we looked: no pause
+			o.dropTSPause(ctx) // the connector answered while we looked: no pause
 			return
 		}
 		o.tsPauseProblem(ctx, m, true, key)
@@ -530,4 +530,11 @@ func tsForceText(mode, name string, left []string, unknown bool) string {
 		return "Removed without cleanup. Delete the device " + name + " in Tailscale by hand."
 	}
 	return "Removed without cleanup. Delete the split DNS entries " + strings.Join(left, ", ") + ", and the device " + name + " in Tailscale, by hand."
+}
+
+// dropTSPause removes the pause marker. A failed delete leaves it, and the next beat tries again.
+func (o *Orchestrator) dropTSPause(ctx context.Context) {
+	if err := o.store.Settings.Delete(ctx, tsPauseKey); err != nil {
+		slog.Warn("tailscale: pause marker not removed, retried next beat", "err", err)
+	}
 }

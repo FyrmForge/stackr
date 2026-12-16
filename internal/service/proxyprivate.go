@@ -236,7 +236,7 @@ func (o *Orchestrator) privateConfigGone(ctx context.Context, withDefault bool) 
 	if serr != nil {
 		return serr
 	}
-	return fmt.Errorf("The proxy on %s has not applied the change yet.", w)
+	return fmt.Errorf("The proxy on %s has not applied the change yet.", w) //nolint:staticcheck // shown as is
 }
 
 // closedHosts are the hosts the public listeners answer 403 for: every host

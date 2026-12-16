@@ -35,7 +35,7 @@ func TestSetupRadiosGuidesAndBusy(t *testing.T) {
 		t.Errorf("labels or select wrong:\n%s", out)
 	}
 	g, mode, tag := strings.Index(out, "Make the key"), strings.Index(out, "Control server"), strings.Index(out, "Device tag")
-	if !(mode < g && g < tag) {
+	if mode >= g || g >= tag {
 		t.Errorf("guide is not right after the control server: mode %d guide %d tag %d", mode, g, tag)
 	}
 	gd := out[strings.Index(out, "<details"):strings.Index(out, "</details>")]

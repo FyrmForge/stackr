@@ -158,7 +158,7 @@ func TestCheckFieldsReportsAllShapeErrors(t *testing.T) {
 // The tag pattern is the connector's own, on a trimmed lower cased value.
 func TestFieldCheckLowerAndNotPattern(t *testing.T) {
 	tag := Field{Label: "Device tag", Type: FieldText, Optional: true, Lower: true, Pattern: `^tag:[a-z][a-z0-9-]{0,62}$`, Message: "Enter a tag that starts with tag:, like tag:stackr."}
-	for v, ok := range map[string]bool{"tag:stackr": true, " TAG:Web ": true, "tag:1a": false, "stackr": false, "tag:": false} {
+	for v, ok := range map[string]bool{"tag:stackr": true, " TAG:Web ": true, "tag:1a": false, "stackr": false, "tag:": false} { //nolint:gocritic // the space is the case under test
 		if got := tag.Check(v) == ""; got != ok {
 			t.Errorf("tag %q ok = %v, want %v", v, got, ok)
 		}

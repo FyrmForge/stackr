@@ -801,7 +801,7 @@ func (o *Orchestrator) tsWaitCleanup(ctx context.Context, installID string) erro
 			if last != "" {
 				return errors.New(strings.TrimRight(last, ".") + ".")
 			}
-			return errors.New("The connector did not confirm the cleanup in time.")
+			return errors.New("The connector did not confirm the cleanup in time.") //nolint:staticcheck // shown as is
 		case <-tick.C:
 		}
 	}

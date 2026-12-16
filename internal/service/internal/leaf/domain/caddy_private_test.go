@@ -260,7 +260,7 @@ func TestPrivateServerLoadsInRealCaddy(t *testing.T) {
 	handshake := func(prefix string) error {
 		conn, err := net.Dial("tcp", addr.String())
 		must(t, err)
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		must(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 		_, err = conn.Write([]byte(prefix))
 		must(t, err)

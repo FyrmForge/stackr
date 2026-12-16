@@ -120,11 +120,12 @@ func (h *handler) connectorRows(c *echo.Context) ([]connectors.Row, error) {
 		rows = append(rows, connectors.Row{ID: "tailscale", Kind: "Tailscale", Idle: "Installing", Busy: "Installing. This can take a minute."})
 	} else if t, ok, terr := h.orch.TailscaleSetupRow(c.Request().Context(), middleware.Principal(c)); terr == nil && ok {
 		r := connectors.Row{ID: "tailscale", Kind: "Tailscale", Idle: "Setup not finished", UpdateErr: t.Error}
-		if t.Removing {
+		switch {
+		case t.Removing:
 			r.Idle, r.UpdateErr, r.Busy = "Removing", "", "Removing. This can take a minute."
-		} else if t.Joining {
+		case t.Joining:
 			r.Idle, r.UpdateErr, r.Busy = "Joining", "", "Joining your tailnet. This can take a minute."
-		} else {
+		default:
 			r.Actions = []connectors.Action{{Label: "Finish setup", URL: connBase + "/new/" + service.ConnectorKindName(t.InstallID) + "?modal=1"}}
 			r.Remove = comp.ConfirmView{
 				Button: "Remove", Title: "Remove Tailscale?", Warning: "stackr stops the connector and drops its stored data.",
