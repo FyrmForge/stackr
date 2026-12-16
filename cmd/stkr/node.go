@@ -965,6 +965,12 @@ func recordsRow(n map[string]any) string {
 	case "updating":
 		return "being updated"
 	case "waiting":
+		switch {
+		case cell(n["address_waiting"]) != "(none)":
+			return "left as they are until you confirm the new address, see: stkr server address"
+		case n["address_mode"] == "off":
+			return "left as they are, this node has no public address to write"
+		}
 		return "waiting for an address"
 	case "failed":
 		return "update failed: " + cell(n["address_failed"]) + " (stackr tries again every 5 minutes)"

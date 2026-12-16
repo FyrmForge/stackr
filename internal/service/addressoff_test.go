@@ -564,13 +564,13 @@ func TestAddressBlockLeavesTheMissingAddressToTheBanner(t *testing.T) {
 	own := r.o.noPublicIP(ctx, ctl, "controller")
 	provider := errors.New("Namecheap said no")
 	for name, c := range map[string]struct {
-		err         error
-		screen, api string
+		err              error
+		screen, api, rec string
 	}{
-		"own address missing":       {errors.Join(own), "", own.Error()},
-		"provider failed":           {errors.Join(provider), provider.Error(), provider.Error()},
-		"both":                      {errors.Join(own, provider), errors.Join(own, provider).Error(), errors.Join(own, provider).Error()},
-		"another node's is missing": {errors.Join(r.o.noPublicIP(ctx, "w1", "w1")), "", ""},
+		"own address missing":       {errors.Join(own), "", "", RecordsWaiting}, // nothing failed: the records stay
+		"provider failed":           {errors.Join(provider), provider.Error(), provider.Error(), RecordsFailed},
+		"both":                      {errors.Join(own, provider), errors.Join(own, provider).Error(), errors.Join(own, provider).Error(), RecordsFailed},
+		"another node's is missing": {errors.Join(r.o.noPublicIP(ctx, "w1", "w1")), "", "", ""},
 	} {
 		r.o.dnsSync.mu.Lock()
 		r.o.dnsSync.failed, r.o.dnsSync.err = map[string]string{ctl: c.err.Error()}, c.err
@@ -579,8 +579,8 @@ func TestAddressBlockLeavesTheMissingAddressToTheBanner(t *testing.T) {
 		must(t, err)
 		out, err := r.o.GetNode(ctx, ctl)
 		must(t, err)
-		if d.AddressFailed != c.screen || out.AddressFailed != c.api {
-			t.Errorf("%s: screen %q, api %q", name, d.AddressFailed, out.AddressFailed)
+		if d.AddressFailed != c.screen || out.AddressFailed != c.api || out.AddressRecords != c.rec {
+			t.Errorf("%s: screen %q, api %q, records %q", name, d.AddressFailed, out.AddressFailed, out.AddressRecords)
 		}
 	}
 }

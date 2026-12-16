@@ -68,8 +68,8 @@ type NodeOut struct {
 	// (see `stkr server address`), "" = none.
 	AddressWaiting string `json:"address_waiting"`
 	// AddressRecords is what the DNS records are doing after a saved
-	// address: "updating", "failed" (AddressFailed says why), "waiting" (not
-	// written, no address to write yet) or "" (up to
+	// address: "updating", "failed" (AddressFailed says why), "waiting" (left
+	// as they are: no address to write yet, or AddressWaiting needs the admin) or "" (up to
 	// date). Watch it with GET /admin/nodes/<name>.
 	AddressRecords string `json:"address_records"`
 	AddressFailed  string `json:"address_failed,omitempty"`
@@ -341,7 +341,10 @@ func (o *Orchestrator) nodeOutWith(ctx context.Context, n store.Node, rf recordF
 	out.RecordsAt = rf.recordsAt(n.ID)
 	af := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
 	out.AddressNoIPv4, out.AddressWaiting = af.NoIPv4, af.Waiting
-	out.AddressRecords, out.AddressFailed = addressRecordsState(af), af.Failed
+	out.AddressRecords = addressRecordsState(af)
+	if !af.NoAddress { // no address to write is no failure
+		out.AddressFailed = af.Failed
+	}
 	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
 	out.Warnings = o.nodeWarnings(ctx, n, f)

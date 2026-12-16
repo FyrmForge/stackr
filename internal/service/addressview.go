@@ -39,6 +39,8 @@ func addressRecordsState(f addressFactsOut) string {
 	switch {
 	case f.Busy:
 		return RecordsUpdating
+	case f.NoAddress: // an Off node with no address: nothing failed, the records stay
+		return RecordsWaiting
 	case f.Failed != "":
 		return RecordsFailed
 	case f.Looking:

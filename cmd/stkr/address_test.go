@@ -259,6 +259,12 @@ func TestRecordsRowWaiting(t *testing.T) {
 	if got := recordsRow(map[string]any{"address_records": "waiting"}); got != "waiting for an address" {
 		t.Errorf("recordsRow = %q", got)
 	}
+	if got := recordsRow(map[string]any{"address_records": "waiting", "address_mode": "automatic", "address_waiting": "203.0.113.20"}); !strings.Contains(got, "until you confirm the new address") {
+		t.Errorf("a waiting change: %q", got)
+	}
+	if got := recordsRow(map[string]any{"address_records": "waiting", "address_mode": "off", "address_waiting": ""}); !strings.Contains(got, "no public address to write") {
+		t.Errorf("an Off node: %q", got)
+	}
 	want := "h4: Saved. Automatic, stackr is looking for the address, see: stkr node show h4"
 	if got := savedLine("h4", "automatic", map[string]any{"address_mode": "automatic", "address_records": "waiting"}); got != want {
 		t.Errorf("savedLine = %q", got)
