@@ -3210,7 +3210,7 @@ stkr server address
 
 When a node's public address changes, stackr moves the DNS records that pointed at the old one.
 A change waits for you when only one source found the new address or the new address does not answer; the why column says which.
-The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node or done. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving.
+The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node, done or dismissed. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving.
 
 Example:
 

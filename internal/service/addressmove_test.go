@@ -781,8 +781,17 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 	if err := r.env.Store.Nodes.SetFound(ctx, r.node, mvY, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	r.env.Orch.WaitDNS()
 	admin := &service.Principal{User: service.User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
 	if _, err := r.env.Orch.SetNodePublicIP(ctx, admin, r.node, ""); err != nil {
+		t.Fatal(err)
+	}
+	// the switch moves nothing: the first find waits for its outside test; it
+	// passed, so the address is found and the change is the watch's
+	if err := r.env.Store.Nodes.SetFound(ctx, r.node, mvY, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env.Orch.AddChangeForTest(ctx, mvX, mvY, []string{r.node}, true); err != nil {
 		t.Fatal(err)
 	}
 	count := func() int {

@@ -523,25 +523,27 @@ func TestAddressTypedNodeIsIgnored(t *testing.T) {
 	}
 }
 
-func TestAddressTypedToAutomaticMovesWhatPointedAtIt(t *testing.T) {
+func TestAddressTypedToAutomaticWaitsForTheOutsideTest(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
 	r.zone(t)
-	r.seed(t, "w1", ipY)
+	r.seed(t, "w1", ipY) // a typed node stores what the watch found
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
-	// the zone's connector kind is not loaded: its move fails and says so
-	// through addressSync, the save stands and the change stays to do
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", "")
 	must(t, err)
-	r.o.WaitDNS()
-	n, _ := r.o.store.Nodes.Get(ctx, "w1")
-	if busy, failed := r.o.addressSync(ctx, n); busy || failed == "" {
-		t.Fatalf("addressSync = %v %q, want not busy and the failure", busy, failed)
+	// nothing moves at the switch: the found address is forgotten and found
+	// again, tested; the typed one stays in the row
+	if got := r.found(t, "w1"); got != "" || len(r.changes(t)) != 0 || r.row(t).Typed["w1"] != ipX {
+		t.Fatalf("found %q changes %+v typed %v", got, r.changes(t), r.row(t).Typed)
 	}
+	r.probeWho = "w1"
+	r.see("w1", ipY, "w2", "w3")
+	r.passes(2)
+	r.o.WaitDNS() // the zone's connector kind is not loaded: its move fails, the change stays to do
 	cs := r.changes(t)
-	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != "" || !cs[0].Approved || !cs[0].Runnable() {
+	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != "" || !cs[0].First || !cs[0].Trust.Probed || !cs[0].Runnable() {
 		t.Fatalf("changes = %+v", cs)
 	}
 }
@@ -558,10 +560,10 @@ func TestAddressTypedToAutomaticWaitsForTheFirstFind(t *testing.T) {
 	if len(r.changes(t)) != 0 {
 		t.Fatal("a change with nothing found")
 	}
-	r.see("w1", ipY, "w2") // one observer: the typed leftover is not an approval, it waits
+	r.see("w1", ipY, "w2") // the new address does not answer: it waits
 	r.passes(2)
 	cs := r.changes(t)
-	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != HoldOneSource || cs[0].Approved {
+	if len(cs) != 1 || cs[0].Old != ipX || cs[0].New != ipY || cs[0].Hold != HoldUnverified || !cs[0].Unsaved || !cs[0].First || cs[0].Approved || r.found(t, "w1") != "" {
 		t.Fatalf("changes = %+v", cs)
 	}
 }

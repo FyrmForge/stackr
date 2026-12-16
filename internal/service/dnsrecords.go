@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -98,15 +99,53 @@ func (o *Orchestrator) ipv6On(ctx context.Context) bool {
 // nodeAddrs is where a node's records point (nodeAddress in address.go). v6
 // stays unset while the IPv6 setting is off.
 func (o *Orchestrator) nodeAddrs(ctx context.Context, id string) (v4, v6 netip.Addr, name string, err error) {
+	t, err := o.nodeTarget(ctx, id)
+	return t.V4, t.V6, t.Name, err
+}
+
+// recTarget is what stackr writes for a node's hosts: the addresses, and
+// HoldA, which keeps the A records it has as they are (no A is written or
+// deleted for the node).
+type recTarget struct {
+	V4, V6 netip.Addr
+	Name   string
+	HoldA  bool
+}
+
+// nodeTarget is nodeAddrs plus the one place an A record is held:
+//   - a node with no IPv4 but an IPv6 (and nothing typed) keeps its A records,
+//     which stay live until an IPv4 is found;
+//   - a node that is pending (see pendingAddress) keeps them while its address
+//     would be one that is not the saved one: its own interface's new IPv4
+//     before the outside test. Hosts with no row yet get none.
+//
+// The node is read before the address row, so a switch to Automatic that
+// lands between the two reads is seen whole or not at all.
+func (o *Orchestrator) nodeTarget(ctx context.Context, id string) (recTarget, error) {
 	n, err := o.store.Nodes.Get(ctx, id)
 	if err != nil {
-		return v4, v6, "", err
+		return recTarget{}, err
 	}
 	a := o.nodeAddress(ctx, n)
+	t := recTarget{V4: a.V4, Name: n.Name}
 	if o.ipv6On(ctx) {
-		v6 = a.V6
+		t.V6 = a.V6
 	}
-	return a.V4, v6, n.Name, nil
+	if n.PublicIP != "" {
+		return t, nil
+	}
+	if !a.V4.IsValid() {
+		t.HoldA = t.V6.IsValid()
+		return t, nil
+	}
+	if a.V4.String() != n.FoundIP {
+		pend, err := o.pendingAddress(ctx)
+		if err != nil {
+			return recTarget{}, err
+		}
+		t.HoldA = pend[id]
+	}
+	return t, nil
 }
 
 // tileOrg is the org a tile belongs to.
@@ -177,13 +216,13 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		if !dnscap.MayUse(z, f.org) {
 			continue // an auto name under a domain its org may not use: the admin's own DNS
 		}
-		v4, v6, name, err := o.nodeAddrs(ctx, f.node)
+		tg, err := o.nodeTarget(ctx, f.node)
 		if err != nil {
 			return nil, err
 		}
-		if !v4.IsValid() && !v6.IsValid() {
+		if !tg.V4.IsValid() && !tg.V6.IsValid() {
 			if noIP[f.node] == nil {
-				noIP[f.node] = o.noPublicIP(ctx, f.node, name)
+				noIP[f.node] = o.noPublicIP(ctx, f.node, tg.Name)
 				bad = append(bad, noIP[f.node])
 			}
 			noIP[f.node].Hosts = append(noIP[f.node].Hosts, d.Host)
@@ -207,7 +246,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			continue
 		}
 		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID, Options: pk.options()}
-		out = append(out, addrWants(w, v4, v6)...)
+		out = append(out, addrWants(w, tg.V4, tg.V6, tg.HoldA)...)
 	}
 	names, err := o.nameWants(ctx, zones)
 	if err != nil {
@@ -221,15 +260,20 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 
 }
 
-// addrWants is w as an A to v4 and an AAAA to v6, each when set.
-func addrWants(w dnscap.Want, v4, v6 netip.Addr) []dnscap.Want {
+// addrWants is w as an A to v4 and an AAAA to v6, each when set. holdA keeps
+// the A records stackr has at the name as they are instead of writing one.
+func addrWants(w dnscap.Want, v4, v6 netip.Addr, holdA bool) []dnscap.Want {
 	var out []dnscap.Want
-	if v4.IsValid() {
+	if v4.IsValid() && !holdA {
 		w.Type, w.Value = "A", v4.String()
 		out = append(out, w)
 	}
 	if v6.IsValid() {
 		w.Type, w.Value = "AAAA", v6.String()
+		out = append(out, w)
+	}
+	if holdA {
+		w.Type, w.Value, w.Hold = "", "", true
 		out = append(out, w)
 	}
 	return out
@@ -263,15 +307,25 @@ func (o *Orchestrator) nameWants(ctx context.Context, zones []store.DNSDomain) (
 		w.Hold = true
 		return []dnscap.Want{w}, nil
 	}
-	out := addrWants(w, t.V4, t.V6)
-	if t.Mode == settings.PanelAuto && !t.V4.IsValid() {
-		// auto cannot say the IPv4 (lookup failed, held, nothing seen): an
-		// A row stackr has stays as it is next to the AAAA
-		h := w
-		h.Hold = true
-		out = append(out, h)
+	holdA := false
+	if t.Mode == settings.PanelAuto {
+		n, err := o.store.Nodes.Get(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+		// auto cannot say the IPv4 (lookup failed, held, nothing seen), or the
+		// default ingress node waits for its first move and it is not the saved
+		// one: an A row stackr has stays as it is next to the AAAA
+		holdA = !t.V4.IsValid()
+		if t.V4.IsValid() && n.PublicIP == "" && t.V4.String() != n.FoundIP {
+			pend, err := o.pendingAddress(ctx)
+			if err != nil {
+				return nil, err
+			}
+			holdA = pend[def]
+		}
 	}
-	return out, nil
+	return addrWants(w, t.V4, t.V6, holdA), nil
 }
 
 // reconcileDNS brings the managed domains' records to the tile domains.
@@ -485,7 +539,6 @@ func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, m
 			return NodeOut{}, err
 		}
 	}
-	n.PublicIP = ip
 	off := wasOff
 	switch mode {
 	case AddressAutomatic:
@@ -493,8 +546,6 @@ func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, m
 	case AddressOff:
 		off = true
 	}
-	n.AddressOff = off
-	now := o.addrNow().UTC()
 	detail := ip
 	switch {
 	case ip != "":
@@ -504,8 +555,20 @@ func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, m
 		detail = AddressAutomatic
 	}
 	// the node row, its audit entry and the change are one write: a failure
-	// leaves the node as it was, never a typed address left with no change
+	// leaves the node as it was, never a typed address left with no change.
+	// The node is read again inside: the write is built on that row, and a
+	// change of the address meanwhile is refused, not overwritten.
+	was := n
 	err = o.editAddressRowTx(ctx, func(tx store.Tx, r *addressRow) error {
+		cur, err := tx.Nodes.Get(ctx, n.ID)
+		if err != nil {
+			return err
+		}
+		if cur.PublicIP != was.PublicIP || cur.AddressOff != was.AddressOff {
+			return errs.Conflictf("The node's address was changed meanwhile. Try again.")
+		}
+		cur.PublicIP, cur.AddressOff = ip, off
+		n = cur
 		if err := tx.Nodes.Update(ctx, n); err != nil {
 			return err
 		}
@@ -514,7 +577,12 @@ func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, m
 				return err
 			}
 		}
-		typedChangeRow(r, n, prev, now)
+		if typedChangeRow(r, n, prev) {
+			if err := tx.Nodes.ClearFound(ctx, n.ID); err != nil {
+				return err
+			}
+			n.FoundIP, n.FoundAt = "", nil
+		}
 		return audit(tx).Append(ctx, securitylog.Event{
 			Action: auditNodeIP, ActorID: by.User.ID, KeyID: by.KeyID,
 			TargetKind: "node", TargetID: n.ID, Detail: detail,
@@ -533,7 +601,13 @@ func (o *Orchestrator) SetNodeAddress(ctx context.Context, by *Principal, ref, m
 	if !off && ip == "" && (wasOff || prev != "") {
 		o.detach(ctx, o.runAddressCheck) // the admin does not wait for the next tick
 	}
-	return o.nodeOut(ctx, n)
+	// The save is done: facts that cannot be read are no reason to say it failed.
+	rf, err := o.recordFacts(ctx)
+	if err != nil {
+		slog.Warn("address: records not read after a save", "node", n.ID, "err", err)
+		rf = recordFacts{}
+	}
+	return o.nodeOutWith(ctx, n, rf)
 }
 
 // IngressDomain is a tile domain an ingress node serves: Org, Stack and
@@ -695,12 +769,16 @@ func (o *Orchestrator) zoneWants(ctx context.Context, z store.DNSDomain) (hosts 
 		if err != nil {
 			return nil, nil, err
 		}
-		v4, v6, _, err := o.nodeAddrs(ctx, cmp.Or(in, def))
+		tg, err := o.nodeTarget(ctx, cmp.Or(in, def))
 		if err != nil {
 			return nil, nil, err
 		}
 		hosts[strings.ToLower(name)] = true
-		wants = append(wants, addrWants(dnscap.Want{Name: name}, v4, v6)...)
+		for _, w := range addrWants(dnscap.Want{Name: name}, tg.V4, tg.V6, tg.HoldA) {
+			if !w.Hold {
+				wants = append(wants, w)
+			}
+		}
 	}
 	names, err := o.nameWants(ctx, []store.DNSDomain{z})
 	if err != nil {

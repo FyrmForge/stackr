@@ -43,6 +43,8 @@ type NodeStore interface {
 	Delete(ctx context.Context, id string) error
 	// SetFound writes only the found address, so a stale row never undoes it.
 	SetFound(ctx context.Context, id, ip string, at time.Time) error
+	// ClearFound forgets the found address.
+	ClearFound(ctx context.Context, id string) error
 	// SetAddressOff sets the flag; switching it on also forgets the found
 	// address, in the same statement.
 	SetAddressOff(ctx context.Context, id string, off bool) error
@@ -64,6 +66,11 @@ func (s nodes) List(ctx context.Context) ([]Node, error) { return s.many(ctx, "1
 
 func (s nodes) SetFound(ctx context.Context, id, ip string, at time.Time) error {
 	res, err := s.q.ExecContext(ctx, "UPDATE nodes SET found_ip = ?, found_at = ? WHERE id = ?", ip, at, id)
+	return affected(res, err)
+}
+
+func (s nodes) ClearFound(ctx context.Context, id string) error {
+	res, err := s.q.ExecContext(ctx, "UPDATE nodes SET found_ip = '', found_at = NULL WHERE id = ?", id)
 	return affected(res, err)
 }
 

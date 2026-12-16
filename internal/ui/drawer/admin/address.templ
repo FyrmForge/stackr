@@ -175,9 +175,9 @@ templ AddressPlan(p AddressPlanView) {
 					case p.Moves() == 0:
 						{ "No records point at " + p.Typed + "." }
 					case p.Found == "":
-						{ fmt.Sprintf("Nothing is found yet. %s %s at %s until an address is found, then %s.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed, moveWord(p.Moves())) }
+						{ fmt.Sprintf("Nothing is found yet. %s %s at %s until a new address is found and answers, or you confirm it.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed) }
 					default:
-						{ fmt.Sprintf("%s %s to %s.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Found) }
+						{ fmt.Sprintf("%s %s from %s to %s once %s answers, or when you press Move now.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Typed, p.Found, p.Found) }
 				}
 			</p>
 			if p.Moves() > 0 {

@@ -449,19 +449,21 @@ func TestAddressMoveNowOnASharedHold(t *testing.T) {
 	}
 }
 
-// A typed switch's approval is not the admin's word over another node.
-func TestAddressTypedApprovalDoesNotOverrideASharedHold(t *testing.T) {
+// A passed first move is not the admin's word over another node.
+func TestAddressTypedFirstMoveDoesNotOverrideASharedHold(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
 	r.zone(t)
-	r.seed(t, "w1", ipY)
 	r.seed(t, "w2", ipX) // w2 still uses X
 	_, err := r.o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", "")
 	must(t, err)
-	if c := r.only(t); c.Hold != HoldShared || c.HoldNode != "w2" || !c.Approved || c.Forced {
+	r.probeWho = "w1"
+	r.see("w1", ipY, "w3")
+	r.passes(2)
+	if c := r.only(t); c.Hold != HoldShared || c.HoldNode != "w2" || c.Approved || c.Forced {
 		t.Fatalf("change = %+v", c)
 	}
 }
@@ -522,8 +524,8 @@ func TestAddressTypedSwitchWritesNodeAndChangeTogether(t *testing.T) {
 	heal()
 	_, err = r.o.SetNodePublicIP(ctx, r.admin, "w1", "")
 	must(t, err)
-	if c := r.only(t); c.Old != ipX || c.New != ipY {
-		t.Fatalf("after healing: %+v", c)
+	if row := r.row(t); row.Typed["w1"] != ipX || r.found(t, "w1") != "" || len(row.Changes) != 0 {
+		t.Fatalf("after healing: %+v found %q", row, r.found(t, "w1"))
 	}
 }
 
@@ -545,7 +547,7 @@ func TestNodeUpdateKeepsTheFoundAddress(t *testing.T) {
 	var _ store.Node
 }
 
-func TestAddressFirstFoundByAWorkerLookupWithTypedLeftoverIsHeldOneSource(t *testing.T) {
+func TestAddressFirstFoundWithTypedLeftoverIsHeldUnverified(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
@@ -556,7 +558,7 @@ func TestAddressFirstFoundByAWorkerLookupWithTypedLeftoverIsHeldOneSource(t *tes
 	must(t, err)
 	r.see("w1", ipY, "w2") // one tunnel, no lookup: not an approval either
 	r.passes(2)
-	if c := r.only(t); c.Hold != HoldOneSource || c.Approved || r.found(t, "w1") != ipY {
+	if c := r.only(t); c.Hold != HoldUnverified || c.Approved || r.found(t, "w1") != "" {
 		t.Fatalf("change = %+v", c)
 	}
 }

@@ -451,9 +451,9 @@ func AddressPlan(p AddressPlanView) templ.Component {
 				}
 			case p.Found == "":
 				var templ_7745c5c3_Var18 string
-				templ_7745c5c3_Var18, templ_7745c5c3_Err = templ.JoinStringErrs(fmt.Sprintf("Nothing is found yet. %s %s at %s until an address is found, then %s.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed, moveWord(p.Moves())))
+				templ_7745c5c3_Var18, templ_7745c5c3_Err = templ.JoinStringErrs(fmt.Sprintf("Nothing is found yet. %s %s at %s until a new address is found and answers, or you confirm it.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed))
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/admin/address.templ`, Line: 178, Col: 172}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/admin/address.templ`, Line: 178, Col: 176}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var18))
 				if templ_7745c5c3_Err != nil {
@@ -461,9 +461,9 @@ func AddressPlan(p AddressPlanView) templ.Component {
 				}
 			default:
 				var templ_7745c5c3_Var19 string
-				templ_7745c5c3_Var19, templ_7745c5c3_Err = templ.JoinStringErrs(fmt.Sprintf("%s %s to %s.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Found))
+				templ_7745c5c3_Var19, templ_7745c5c3_Err = templ.JoinStringErrs(fmt.Sprintf("%s %s from %s to %s once %s answers, or when you press Move now.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Typed, p.Found, p.Found))
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/admin/address.templ`, Line: 180, Col: 94}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/admin/address.templ`, Line: 180, Col: 164}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var19))
 				if templ_7745c5c3_Err != nil {

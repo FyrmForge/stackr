@@ -60,11 +60,15 @@ func TestDiffNodeAddress(t *testing.T) {
 		{name: "absent is not managed", file: sameNodes},
 		{name: "same typed address", file: "nodes:\n  h3: {public_ip: 203.0.113.5}\n  h4: {public_ip: automatic}\n"},
 		{name: "fixed to automatic moves records", file: "nodes:\n  h3: {public_ip: automatic}\n", changes: []string{"node-address:public_ip"}, impact: "records that point at 203.0.113.5"},
+		{name: "a typed IPv6 to automatic names no test", file: "nodes:\n  h3: {public_ip: automatic}\n", mut: func(l *serverconfig.Live) {
+			typed(l)
+			l.Nodes[1].PublicIP = "2001:db8::5"
+		}, changes: []string{"node-address:public_ip"}, impact: "records that point at 2001:db8::5 follow the address stackr finds for h3"},
 		{name: "automatic to fixed", file: "nodes:\n  h4: {public_ip: 198.51.100.7}\n", changes: []string{"node-address:public_ip"}},
 		{name: "fixed to off", file: "nodes:\n  h3: {public_ip: off}\n", changes: []string{"node-address:public_ip"}},
 		{name: "fixed to another fixed", file: "nodes:\n  h3: {public_ip: 203.0.113.6}\n", changes: []string{"node-address:public_ip"}},
 		{name: "off stays off", file: "nodes:\n  h4: {public_ip: off}\n", mut: offH4},
-		{name: "off to automatic", file: "nodes:\n  h4: {public_ip: automatic}\n", mut: offH4, changes: []string{"node-address:public_ip"}},
+		{name: "off to automatic", file: "nodes:\n  h4: {public_ip: automatic}\n", mut: offH4, changes: []string{"node-address:public_ip"}, impact: "records h4 holds stay"},
 		{name: "off to a typed address", file: "nodes:\n  h4: {public_ip: 198.51.100.7}\n", mut: offH4, changes: []string{"node-address:public_ip"}},
 		{name: "automatic to off", file: "nodes:\n  h4: {public_ip: off}\n", changes: []string{"node-address:public_ip"}},
 	} {

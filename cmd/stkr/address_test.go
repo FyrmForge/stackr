@@ -25,7 +25,7 @@ func (s *addrServer) serve(t *testing.T) {
 		s.mu.Unlock()
 		switch {
 		case r.URL.Path == "/api/v1/admin/address-changes":
-			_, _ = io.WriteString(w, `[{"id":"c1","old":"203.0.113.10","new":"203.0.113.20","hold":"","moved":21,"not_moved":0,"done_at":null}]`)
+			_, _ = io.WriteString(w, `[{"id":"c1","old":"203.0.113.10","new":"203.0.113.20","hold":"","moved":21,"not_moved":0,"done_at":null},{"id":"c2","old":"203.0.113.10","new":"203.0.113.30","state":"done","dismissed":true,"moved":0,"not_moved":0,"done_at":null}]`)
 		case strings.HasSuffix(r.URL.Path, "/address-plan"):
 			_, _ = io.WriteString(w, s.plan)
 		case r.Method == http.MethodPost:
@@ -60,6 +60,9 @@ func TestServerAddressVerbs(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "c1") || !strings.Contains(out, "203.0.113.20") {
 		t.Fatalf("list = %d %s %s", code, out, errw)
 	}
+	if !strings.Contains(out, "dismissed") { // not "done": nothing moved
+		t.Fatalf("a dismissed change reads as done: %s", out)
+	}
 	if code, _, errw = cli(t, "server", "address", "move-now", "c1"); code != 0 || !s.saw("POST /api/v1/admin/address-changes/c1/move-now") {
 		t.Fatalf("move-now = %d %s %v", code, errw, s.reqs)
 	}
@@ -75,7 +78,7 @@ func TestNodeSetAutomaticShowsThePlanAndAsks(t *testing.T) {
 	s := &addrServer{plan: planWithRecords}
 	s.serve(t)
 	code, _, errw := cli(t, "node", "set", "home", "--public-ip", "")
-	if code != 3 || !strings.Contains(errw, "Switch home to Automatic? 2 records pointing at 203.0.113.10 move to 203.0.113.20.") {
+	if code != 3 || !strings.Contains(errw, "Switch home to Automatic? 2 records pointing at 203.0.113.10 move to 203.0.113.20 once it answers from outside, or when you confirm it.") {
 		t.Fatalf("without -y = %d %s", code, errw)
 	}
 	if s.saw("PUT") {

@@ -17,13 +17,13 @@ func TestAddressPlanStates(t *testing.T) {
 		v    AddressPlanView
 		want []string
 	}{
-		"moves": {plan, []string{"2 records move to 203.0.113.9.", "Show the records", "made outside stackr", "1 record stays at 198.51.100.7, outside what stackr manages.",
+		"moves": {plan, []string{"2 records move from 198.51.100.7 to 203.0.113.9 once 203.0.113.9 answers, or when you press Move now.", "Show the records", "made outside stackr", "1 record stays at 198.51.100.7, outside what stackr manages.",
 			"stays: edit the stack file.", "Could not read a.dev, b.dev.", "Switch to Automatic", ">Cancel<"}},
 		"one move": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x",
-			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}}, []string{"1 record moves to 203.0.113.9."}},
+			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}}, []string{"1 record moves from 198.51.100.7 to 203.0.113.9 once 203.0.113.9 answers, or when you press Move now."}},
 		"nothing found": {AddressPlanView{Typed: "198.51.100.7", Confirm: "/c", Cancel: "/x",
 			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}},
-			[]string{"Nothing is found yet. 1 record stays at 198.51.100.7 until an address is found, then moves.", "Show the records", "shop.acme.dev", "Switch to Automatic"}},
+			[]string{"Nothing is found yet. 1 record stays at 198.51.100.7 until a new address is found and answers, or you confirm it.", "Show the records", "shop.acme.dev", "Switch to Automatic"}},
 		"no records": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Confirm: "/c", Cancel: "/x"},
 			[]string{"No records point at 198.51.100.7."}},
 		"only left": {AddressPlanView{Typed: "198.51.100.7", Left: []AddressRecord{{Host: "old.other.dev"}}, Confirm: "/c", Cancel: "/x"},
@@ -32,7 +32,7 @@ func TestAddressPlanStates(t *testing.T) {
 			[]string{"Records at 198.51.100.7 are not all known.", "Could not read a.dev."}},
 		"others": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Others: []string{"198.51.100.30", "198.51.100.31"}, Confirm: "/c", Cancel: "/x",
 			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}},
-			[]string{"1 record moves to 203.0.113.9.", "Records at 198.51.100.30 and 198.51.100.31 move too."}},
+			[]string{"1 record moves from 198.51.100.7 to 203.0.113.9 once 203.0.113.9 answers, or when you press Move now.", "Records at 198.51.100.30 and 198.51.100.31 move too."}},
 		"refused": {AddressPlanView{Refused: "Not allowed.", Cancel: "/x"}, []string{"Not allowed.", ">Cancel<"}},
 	} {
 		body := render(t, AddressPlan(c.v))

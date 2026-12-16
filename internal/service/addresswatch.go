@@ -339,12 +339,16 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 	if len(moved) == 0 {
 		return
 	}
-	type key struct{ old, new string }
+	type key struct {
+		old, new string
+		memo     bool
+	}
 	type group struct {
 		nodes []addrNode
 		trust AddressTrust
 		old   string
-		prev  bool // old is a typed address the node left
+		prev  bool // old is an address stackr did not find: a typed one the node left, or what its rows hold
+		memo  bool // ... and the row remembers it
 		ids   []string
 		why   probeVerdict
 	}
@@ -352,6 +356,8 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 	groups := map[key]*group{}
 	var order []key
 	var typedOnly []addrNode // typed nodes: the found address is kept, never a change
+	var rf *recordFacts
+	var all []store.Node
 	for _, m := range moved {
 		if m.n.PublicIP != "" {
 			typedOnly = append(typedOnly, m)
@@ -360,13 +366,30 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 		if refused[m.n.ID] == m.cand {
 			continue
 		}
-		old, prev := m.n.FoundIP, false
-		if t, ok := typed[m.n.ID]; ok && old == "" {
-			old, prev = t, true
+		old, prev, memo := m.n.FoundIP, false, false
+		if old == "" {
+			if t, ok := typed[m.n.ID]; ok {
+				old, prev, memo = t, true, true
+			} else if m.src != "own" { // an address on the node's own interface is followed at once
+				// no memo: the node's rows may still hold an address (an ingress
+				// moved here, a memo lost): the first find is a change from it
+				if rf == nil {
+					f, err := o.recordFacts(ctx)
+					ns, err2 := o.store.Nodes.List(ctx)
+					if err != nil || err2 != nil {
+						slog.Warn("address: records not read, the find waits", "err", errors.Join(err, err2))
+						continue
+					}
+					rf, all = &f, ns
+				}
+				if h := o.heldElsewhere(ctx, *rf, all, m.n.ID, m.cand); h != "" {
+					old, prev = h, true
+				}
+			}
 		}
-		k := key{old, m.cand}
+		k := key{old, m.cand, memo}
 		if groups[k] == nil {
-			groups[k] = &group{old: old, prev: prev}
+			groups[k] = &group{old: old, prev: prev, memo: memo}
 			order = append(order, k)
 		}
 		g := groups[k]
@@ -377,7 +400,10 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 	for _, k := range order {
 		g := groups[k]
 		first := g.old == "" || g.old == k.new // nothing found before (no record points anywhere), or the typed address itself
-		if !first && lookupOnly(g.trust) {
+		// A first move (from an address stackr did not find) is tested whoever
+		// saw the new address; a later one only when nothing but the node's own
+		// lookup backs it.
+		if !first && (g.prev || lookupOnly(g.trust)) {
 			g.why = o.probeNewAddress(ctx, g.ids, g.old, k.new)
 			g.trust.Probed = g.why.ok
 		} else {
@@ -413,7 +439,8 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 			var nodes []addrNode
 			var ids []string
 			for _, m := range g.nodes {
-				if !live(m) || r.Refused[m.n.ID] == m.cand || (g.prev && r.Typed[m.n.ID] != g.old) {
+				memoNow := r.Typed[m.n.ID]
+				if !live(m) || r.Refused[m.n.ID] == m.cand || (g.memo && memoNow != g.old) || (!g.memo && m.n.FoundIP == "" && memoNow != "") {
 					continue
 				}
 				nodes, ids = append(nodes, m), append(ids, m.n.ID)
@@ -421,7 +448,7 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 			if len(nodes) == 0 {
 				continue
 			}
-			if g.old == "" || (g.prev && g.old == k.new) { // the first find, or the typed address itself: nothing moved
+			if g.old == "" || g.old == k.new { // the first find, or the typed address itself: nothing moved
 				for _, m := range nodes {
 					if err := save(m); err != nil {
 						return err
@@ -434,6 +461,7 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 				i := addChange(r, g.old, k.new, ids, g.trust, false, true, now)
 				if i >= 0 {
 					r.Changes[i].Reason, r.Changes[i].Inside = g.why.reason, g.why.inside
+					r.Changes[i].First = r.Changes[i].First || g.prev
 				}
 				continue
 			}
@@ -442,11 +470,11 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 					return err
 				}
 			}
-			addChange(r, g.old, k.new, ids, g.trust, false, false, now)
-			if g.prev {
-				for _, id := range ids {
-					delete(r.Typed, id)
-				}
+			if i := addChange(r, g.old, k.new, ids, g.trust, false, false, now); i >= 0 {
+				r.Changes[i].First = r.Changes[i].First || g.prev
+			}
+			for _, id := range ids { // saved: the node is a normal one again
+				delete(r.Typed, id)
 			}
 		}
 		return nil
@@ -464,6 +492,33 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 	if len(saved) > 0 {
 		o.dnsKick.Kick() // stackr's own records follow the saved address
 	}
+}
+
+// heldElsewhere is the A value the stored rows of node id hold that is neither
+// the candidate nor another node's address (an ingress just moved here): the
+// address its records leave. "" = none.
+func (o *Orchestrator) heldElsewhere(ctx context.Context, f recordFacts, ns []store.Node, id, cand string) string {
+	skip := map[string]bool{cand: true}
+	for _, n := range ns {
+		if a := o.nodeAddress(ctx, n); n.ID != id && a.V4.IsValid() {
+			skip[a.V4.String()] = true
+		}
+	}
+	return topValue(f.values(id, "A"), skip)
+}
+
+// topValue is the most common value, ties sorted, leaving out skip.
+func topValue(count map[string]int, skip map[string]bool) string {
+	best := ""
+	for v, c := range count {
+		if skip[v] {
+			continue
+		}
+		if best == "" || c > count[best] || (c == count[best] && v < best) {
+			best = v
+		}
+	}
+	return best
 }
 
 // addressMemo is what the row remembers per node: the typed address a node

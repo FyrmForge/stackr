@@ -502,14 +502,7 @@ func (o *Orchestrator) leavingAddress(ctx context.Context, n store.Node) (string
 	if err != nil {
 		return "", err
 	}
-	count := f.values(n.ID, "A")
-	best := ""
-	for v, c := range count {
-		if best == "" || c > count[best] || (c == count[best] && v < best) {
-			best = v
-		}
-	}
-	return best, nil
+	return topValue(f.values(n.ID, "A"), nil), nil
 }
 
 // recordFacts is stackr's stored records and the hosts each node serves (the

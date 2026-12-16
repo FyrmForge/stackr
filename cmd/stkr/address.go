@@ -18,11 +18,18 @@ func (a *app) serverAddress() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !a.json {
+				for _, r := range asList(v) { // done, but by the admin's no: nothing moved
+					if m := asMap(r); m["dismissed"] == true {
+						m["state"] = "dismissed"
+					}
+				}
+			}
 			return a.show(v, addressCols...)
 		})
 	c.Long = "When a node's public address changes, stackr moves the DNS records that pointed at the old one.\n" +
 		"A change waits for you when only one source found the new address or the new address does not answer; the why column says which.\n" +
-		"The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node or done. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving."
+		"The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node, done or dismissed. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving."
 	c.AddCommand(
 		leaf("move-now <id>", "admin.address-move-now", "Let a change that waits for you go", exact(1),
 			func(_ *cobra.Command, args []string) error {
@@ -97,9 +104,9 @@ func (a *app) confirmAutomatic(node string, force bool) error {
 	}
 	q := "Switch " + cell(p["node"]) + " to Automatic? "
 	if found == nil || found == "" {
-		q += "No address has been found yet, so " + plural(moved, "record", "records") + " pointing at " + typed + " " + stay + " there until one is found, then " + move + "."
+		q += "No address has been found yet, so " + plural(moved, "record", "records") + " pointing at " + typed + " " + stay + " there until a new address is found and answers, or you confirm it."
 	} else {
-		q += plural(moved, "record", "records") + " pointing at " + typed + " " + move + " to " + cell(found) + "."
+		q += plural(moved, "record", "records") + " pointing at " + typed + " " + move + " to " + cell(found) + " once it answers from outside, or when you confirm it."
 	}
 	return a.confirm(q)
 }

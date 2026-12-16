@@ -184,6 +184,8 @@ A node's public address is Automatic, Fixed or Off. It is the address stackr wri
 
 Nodes added after the upgrade start on Automatic. Nodes that existed at the upgrade start on Off, or on Fixed and not watched when an address was typed. Nothing about them changes until you pick Automatic on the node ("Switch to Automatic" on its Network tab).
 
+Switching a node to Automatic from a typed address, or from Off with records it holds, is a first move away from an address stackr did not find itself. Its records stay where they are, whatever other nodes see. They move only once the new address answers from outside (stackr tests it), or when you press Move now. This applies to stackr's own records too. Where the test cannot pass, for example a router that does not let the server reach its own address (hairpin), the first move waits for Move now. Nothing else changes for that node meanwhile: its existing A records stay as they are and new hosts get no A record until the first move is settled. Once the records sit on an address stackr found, later changes follow the rules below.
+
 Set it in Admin, Nodes, the node, Network.
 
 ```bash
@@ -226,9 +228,9 @@ What does not move:
 - Zones stackr does not manage. Move those by hand.
 - Anything while another node still uses X, or Y already belongs to a node outside the move. stackr waits and says so.
 
-Records stackr made follow at once, and so do the others, when the new address is confirmed: two other nodes see it, or one node and the outside lookup. A change backed only by a node's own lookup moves nothing by itself, not even stackr's own records. stackr first tests the new address from outside, asking for the node's own host name and checking that the answer comes from one of the change's nodes. If it answers, the change goes. If not, the row says why: the new address did not answer, another server answers there, or stackr could not test it from here.
+Records stackr made follow at once, and so do the others, when the new address is confirmed: two other nodes see it, or one node and the outside lookup. A change backed only by a node's own lookup moves nothing by itself, not even stackr's own records. That is for a later change. When a home line changes address the old one is dead and the sites are already down, so a wait for a click would fail exactly when the feature is needed. The first move away from a typed address, or from records held before Automatic, always needs the test or Move now, however many nodes see the new address (see Node public address above). stackr first tests the new address from outside, asking for the node's own host name and checking that the answer comes from one of the change's nodes. If it answers, the change goes. If not, the row says why: the new address did not answer, another server answers there, or stackr could not test it from here.
 
-With one server, stackr tests the new address through its own router. If your router does not allow that, each change waits for Move now. Press it in Admin, Domains, or run `stkr server address move-now <id>`; it also works when another node still uses one of the addresses. The email for a waiting change has a Move now button that opens the same page. Dismiss a change to leave its records where they are.
+With one server, stackr tests the new address through its own router. If your router does not allow that, a change that needs the test waits for Move now. Press it in Admin, Domains, or run `stkr server address move-now <id>`; it also works when another node still uses one of the addresses. The email for a waiting change has a Move now button that opens the same page. Dismiss a change to leave its records where they are.
 
 Allow for the delay. stackr notices a change 5 to 10 minutes after it happens. Visitors then keep reaching the old address until their DNS cache runs out, which takes the record's TTL: 300 seconds for records stackr made, and the records' own TTL for the rest.
 

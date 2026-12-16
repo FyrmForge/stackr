@@ -297,7 +297,7 @@ stkr node set vps-home --public-ip 203.0.113.10
 stkr node set vps-home --public-ip off
 ```
 
-Switching a typed node to Automatic lists the DNS records that would move and asks first. `--public-ip ''` clears the typed address: the node ends on Automatic, or stays Off if it was. See [Domains and DNS](domains.md) for how the address is found and what moves when it changes.
+Switching a typed node to Automatic lists the DNS records that would move and asks first. They move once the new address answers from outside or you press Move now (`stkr server address move-now`); until then they stay at the typed address. The same goes for an Off node whose records are held. `--public-ip ''` clears the typed address: the node ends on Automatic, or stays Off if it was. See [Domains and DNS](domains.md) for how the address is found and what moves when it changes.
 
 ## Rejoin a broken worker
 

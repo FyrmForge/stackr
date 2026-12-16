@@ -160,6 +160,14 @@ type AddressChange struct {
 	Unsaved bool
 	Reason  string
 	Inside  bool
+	// First: the first move away from an address stackr did not find itself
+	// (a typed one, or one the records held before Automatic). It waits for
+	// the outside test or Move now, whoever saw the new address: the old one
+	// may have been right all along. Later changes go by the evidence rules:
+	// when a home line changes address the old one is dead and the sites are
+	// already down, so a wait for a click would fail when it matters most.
+	// Kept with the change so it survives a restart.
+	First bool
 }
 
 // probeWhy is why the outside test of an unverified change did not pass.
@@ -342,6 +350,7 @@ func placeChange(r *addressRow, c AddressChange) int {
 					}
 				}
 				x.Trust.merge(c.Trust)
+				x.First = x.First || c.First
 				r.Changes[i] = x
 				return i
 			}
@@ -358,6 +367,7 @@ func placeChange(r *addressRow, c AddressChange) int {
 		if x.Old == c.Old && x.New == c.New {
 			c.ID, c.Forced, c.At = cmp.Or(c.ID, x.ID), c.Forced || x.Forced, x.At
 			c.Approved = c.Approved || x.Approved
+			c.First = c.First || x.First
 			c.Trust.merge(x.Trust)
 			for _, id := range x.Nodes {
 				if !slices.Contains(c.Nodes, id) {
@@ -377,6 +387,7 @@ func placeChange(r *addressRow, c AddressChange) int {
 			x.Trust.merge(c.Trust)
 			x.Approved = x.Approved || c.Approved
 			x.Forced = x.Forced || c.Forced
+			x.First = x.First || c.First
 			r.Changes[i] = x
 			return i
 		}
@@ -393,10 +404,12 @@ func placeChange(r *addressRow, c AddressChange) int {
 		return false
 	})
 	// X to Y becomes X to Z. What backed Y says nothing of Z: the evidence
-	// and the admin's say are the new change's.
+	// and the admin's say are the new change's. A first move that got this far
+	// was let go already (tested, or Move now) and only a zone is behind, so
+	// what follows it is a later change.
 	for i, x := range r.Changes {
 		if x.open() && !x.Unsaved && x.New == c.Old {
-			x.New, x.Trust, x.Approved = c.New, AddressTrust{}, c.Approved
+			x.New, x.Trust, x.Approved, x.First = c.New, AddressTrust{}, c.Approved, c.First
 			x.Trust.merge(c.Trust)
 			for _, id := range c.Nodes {
 				if !slices.Contains(x.Nodes, id) {
@@ -431,18 +444,23 @@ func dropUnsaved(r *addressRow, id string) {
 // the node ids. A node that has been offline for more than 24 hours does
 // not: its address may be gone for good. The last time a node was seen online
 // is kept in memory; after a restart it counts from the first judge, so the
-// hold lasts longer rather than shorter.
-func (o *Orchestrator) addressOwners(ctx context.Context, now time.Time) map[string][]string {
+// hold lasts longer rather than shorter. A node with no IPv4 to write (Off, or
+// nothing found yet) and one that waits for its first move (typed) own the A
+// values their records hold, however long they are offline: those records are
+// not for another node's move to rewrite. An error means unknown: the caller
+// holds.
+func (o *Orchestrator) addressOwners(ctx context.Context, typed map[string]string, now time.Time) (map[string][]string, error) {
 	out := map[string][]string{}
 	ns, err := o.store.Nodes.List(ctx)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	o.addr.mu.Lock()
 	if o.addr.boot.IsZero() {
 		o.addr.boot = now
 	}
 	o.addr.mu.Unlock()
+	var rf *recordFacts
 	for _, n := range ns {
 		if n.Status == node.StatusPending {
 			continue
@@ -456,14 +474,27 @@ func (o *Orchestrator) addressOwners(ctx context.Context, now time.Time) map[str
 			last = o.addr.boot
 		}
 		o.addr.mu.Unlock()
+		a := o.nodeAddress(ctx, n)
+		if _, waits := typed[n.ID]; n.PublicIP == "" && (!a.V4.IsValid() || waits && n.FoundIP == "") {
+			if rf == nil {
+				f, err := o.recordFacts(ctx)
+				if err != nil {
+					return nil, err
+				}
+				rf = &f
+			}
+			for v := range rf.values(n.ID, "A") {
+				out[v] = append(out[v], n.ID)
+			}
+		}
 		if now.Sub(last) > offlineSharedAfter {
 			continue
 		}
-		if a := o.nodeAddress(ctx, n); a.V4.IsValid() {
+		if a.V4.IsValid() {
 			out[a.V4.String()] = append(out[a.V4.String()], n.ID)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // judgeAddressRow re-decides every open change's hold: "shared" while Old is
@@ -471,7 +502,11 @@ func (o *Orchestrator) addressOwners(ctx context.Context, now time.Time) map[str
 // set, else "one_source" when the evidence is thin, else none. A released
 // change gets every managed zone to do. Old finished ones are dropped.
 func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now time.Time) {
-	owners := o.addressOwners(ctx, now)
+	owners, err := o.addressOwners(ctx, r.Typed, now)
+	if err != nil { // who owns what is unknown: nothing is held or released this time
+		slog.Warn("address: owners not read", "err", err)
+		return
+	}
 	var zones []string
 	haveZones := false
 	var released bool
@@ -493,7 +528,9 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 				break
 			}
 		}
-		if c.Hold == "" && c.Unsaved && !c.Approved {
+		// A first move is never trusted on observers: it waits for the outside
+		// test (Probed) or Move now, also when evidence arrives later.
+		if c.Hold == "" && !c.Approved && (c.Unsaved || c.First && !c.Trust.Probed) {
 			c.Hold = HoldUnverified
 		}
 		if c.Hold == "" && !c.Approved && !trustedChange(c.Trust) {
@@ -528,33 +565,66 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 	}
 }
 
-// typedChangeRow is SetNodePublicIP's part of the row: a node switched from a
-// typed address to Automatic moves what pointed at the typed one to what
-// was found, already approved (the admin saw it in the plan). Nothing found
-// yet: the typed one is kept in the row and the first found address raises
-// it.
-func typedChangeRow(r *addressRow, n store.Node, prev string, now time.Time) {
-	delete(r.Typed, n.ID)
+// typedChangeRow is SetNodeAddress's part of the row. A node that ends Fixed
+// or Off forgets its memo and unsaved change. A node switched to Automatic
+// from an address its records point at (a typed one, or the one an Off node's
+// rows hold: prev) keeps that address in the row, whatever was found before:
+// the first find is a change from prev, tested from outside or confirmed
+// with Move now before anything moves. The memo is replaced by a new prev,
+// never dropped by saving Automatic again. clearFound: the found address
+// the watch stored for a typed node is not what the records hold, so it is
+// forgotten in the same transaction and found again, tested.
+func typedChangeRow(r *addressRow, n store.Node, prev string) (clearFound bool) {
 	if n.PublicIP != "" || n.AddressOff { // Fixed or Off: its unsaved address change is moot
+		delete(r.Typed, n.ID)
 		dropUnsaved(r, n.ID)
 		delete(r.Refused, n.ID)
-		return
-	}
-	if prev == "" {
-		return
+		return false
 	}
 	if a, err := netip.ParseAddr(prev); err != nil || !a.Is4() {
-		return
+		return false
 	}
-	switch f, err := netip.ParseAddr(n.FoundIP); {
-	case err != nil:
-		if r.Typed == nil {
-			r.Typed = map[string]string{}
+	delete(r.Typed, n.ID)
+	if n.FoundIP == prev { // what the watch found is what the records hold
+		return false
+	}
+	if r.Typed == nil {
+		r.Typed = map[string]string{}
+	}
+	r.Typed[n.ID] = prev
+	return n.FoundIP != ""
+}
+
+// pendingAddress is the nodes whose records point at an address stackr did
+// not find: a memo with nothing found since, or an open unsaved change. Their
+// existing A records stay as they are while the node's address would be
+// another one that has not passed the outside test.
+func (o *Orchestrator) pendingAddress(ctx context.Context) (map[string]bool, error) {
+	r, err := o.loadAddressRowLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, c := range r.Changes {
+		if c.open() && c.Unsaved {
+			for _, id := range c.Nodes {
+				out[id] = true
+			}
 		}
-		r.Typed[n.ID] = prev
-	case f.String() != prev:
-		addChange(r, prev, f.String(), []string{n.ID}, AddressTrust{}, true, false, now)
 	}
+	if len(r.Typed) == 0 {
+		return out, nil
+	}
+	ns, err := o.store.Nodes.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range ns { // a memo only counts while nothing is found
+		if _, ok := r.Typed[n.ID]; ok && n.FoundIP == "" {
+			out[n.ID] = true
+		}
+	}
+	return out, nil
 }
 
 // MoveAddressNow (server admin) lets a held change go: the admin's word
@@ -581,6 +651,9 @@ func (o *Orchestrator) MoveAddressNow(ctx context.Context, by *Principal, id str
 					if err := tx.Nodes.SetFound(ctx, nid, c.New, now); err != nil {
 						return err
 					}
+					// the address is found now: the node is a normal one again
+					delete(r.Typed, nid)
+					delete(r.Refused, nid)
 				}
 			}
 		}

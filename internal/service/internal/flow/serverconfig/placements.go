@@ -203,16 +203,24 @@ func (d *differ) nodes() {
 }
 
 // nodeAddress compares a declared public address (an address, automatic or
-// off) with the node's. Going from a typed address to Automatic moves the
-// records that point at it, so that row carries an impact line.
+// off) with the node's. Going from a typed address, or from Off, to Automatic
+// moves the records that point there once the new address answers from
+// outside or an admin presses Move now, so that row carries an impact line.
 func (d *differ) nodeAddress(name string, fn Node, n NodeLive) {
 	cur := cmp.Or(n.PublicIP, AddressAutomatic)
 	if fn.PublicIP == nil || *fn.PublicIP == cur {
 		return
 	}
 	c := Change{Kind: "node-address", Tile: name, Field: "public_ip", Old: cur, New: *fn.PublicIP}
-	if *fn.PublicIP == AddressAutomatic && cur != AddressOff {
-		c.Impact = fmt.Sprintf("the records that point at %s move to the address stackr finds for %s", n.PublicIP, name)
+	if *fn.PublicIP == AddressAutomatic {
+		switch a, _ := netip.ParseAddr(n.PublicIP); {
+		case cur == AddressOff:
+			c.Impact = fmt.Sprintf("any records %s holds stay where they are until the address stackr finds for it answers from outside, or an admin presses Move now", name)
+		case a.Is6(): // only IPv4 records wait for the test
+			c.Impact = fmt.Sprintf("the records that point at %s follow the address stackr finds for %s", n.PublicIP, name)
+		default:
+			c.Impact = fmt.Sprintf("the records that point at %s move to the address stackr finds for %s once it answers from outside, or when an admin presses Move now", n.PublicIP, name)
+		}
 	}
 	d.add(c)
 }

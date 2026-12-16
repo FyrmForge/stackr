@@ -34,7 +34,7 @@ These sit in the panel's problem list, with no webhook event of their own.
 |---|---|
 | Address changed from X to Y | Info. A node's public address changed and the records moved. It goes after 24 hours or when you dismiss it. |
 | The address changed and its records did not all move | Critical. A zone failed. The next sync tries again. |
-| The address changed and waits for you | A single source found the new address, so records made outside stackr wait for Move now. |
+| The address changed and waits for you | A single source found the new address, or it did not answer from outside, or it is the first move away from a typed address. Records wait for Move now. |
 | Cannot check the public address | The outside lookup has said nothing for an hour and it is the only source. |
 | The public address is X and Y depending on who is asked | The tunnel and the outside lookup disagree. Nothing moves until they agree. |
 | A node's typed address is X, but the internet sees Y | Critical. Admins get an email. Keep the typed address if it is a load balancer or a relay. |
