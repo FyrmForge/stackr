@@ -95,7 +95,23 @@ func (o *Orchestrator) certHostsOf(ctx context.Context, wild bool) (out map[stri
 	}
 	ds, err := o.store.Domains.List(ctx)
 	complete = complete && err == nil
+	// A host without a public route is served by the default node's private
+	// listener and answered 403 on every node's public one: the proxy asks
+	// for its certificate on all of them, so they are all its nodes.
+	closed, _, cerr := o.closedAndPrivate(ctx)
+	complete = complete && cerr == nil
+	closedSet := map[string]bool{}
+	for _, h := range closed {
+		closedSet[h] = true
+	}
+	nodes := slices.Compact(slices.Sorted(slices.Values(append([]string{def}, ing...))))
 	for _, d := range ds {
+		if closedSet[canonHost(d.Host)] {
+			for _, n := range nodes {
+				add(n, d.Host, d.CreatedAt)
+			}
+			continue
+		}
 		if !d.HTTPS {
 			continue
 		}

@@ -678,3 +678,71 @@ func TestConnectorAPIAddressesSkipAnotherOrgsTileWithTwoDomains(t *testing.T) {
 		t.Errorf("an ingress lookup failed for another org's tile:\n%s", buf.String())
 	}
 }
+
+// The inventory carries a generation, says whether it is complete, and leaves
+// out a host it could not resolve instead of calling it direct.
+func TestConnectorAPIAddressesInventory(t *testing.T) {
+	t.Parallel()
+	pr := newPlanRig(t)
+	ctx := context.Background()
+	pr.env.Domain(t, pr.dev.ID, "shop.acme.dev")
+	pr.env.Domain(t, pr.dev.ID, "away.example.org")
+	leaf := extconn.New(pr.env.Store.ConnectorInstalls, pr.env.Store.ConnectorGrants, pr.env.Store.ConnectorKV)
+	in, err := leaf.Create(ctx, store.ConnectorInstall{ID: "srvx", Name: "srvx", Label: "Demo", Image: "reg/x", Digest: "sha256:aa",
+		Manifest: "{}", NodeID: "n1", Port: 8080, MemoryMB: 64, CPULimit: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.SetGrants(ctx, in.ID, []store.ConnectorGrant{{Permission: "addresses.read", Reason: "test"}}); err != nil {
+		t.Fatal(err)
+	}
+	type inv struct {
+		Generation string
+		Complete   bool
+		Addresses  []map[string]any
+		Panel      *struct{ Host string }
+	}
+	get := func() inv {
+		req := httptest.NewRequest("GET", "/v1/addresses", nil)
+		req.RemoteAddr = "172.20.0.5:4000"
+		req.Header.Set("Authorization", "Bearer "+in.Token)
+		req = req.WithContext(service.WithConnectorNetwork(service.WithConnectorNode(req.Context(), "n1"), in.ID))
+		w := httptest.NewRecorder()
+		pr.env.Orch.ConnectorAPI().ServeHTTP(w, req)
+		var i inv
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &i) != nil {
+			t.Fatalf("addresses: %d %s", w.Code, w.Body)
+		}
+		return i
+	}
+	i := get()
+	if i.Generation == "" || !i.Complete || i.Panel != nil || len(i.Addresses) != 2 ||
+		i.Addresses[0]["private"] != false || i.Addresses[0]["private_dns"] != false || i.Addresses[0]["tile_ingress"] != "direct" {
+		t.Fatalf("inventory = %+v", i)
+	}
+	// a host whose connection cannot be opened is absent and the snapshot is incomplete
+	c, err := pr.env.Store.Connectors.Get(ctx, pr.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Kind = "gone"
+	if err := pr.env.Store.Connectors.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	j := get()
+	if j.Complete || len(j.Addresses) != 1 || j.Addresses[0]["host"] != "away.example.org" {
+		t.Fatalf("incomplete inventory = %+v", j)
+	}
+	// the panel host shows once panel over Tailscale is on
+	if err := pr.env.Store.Settings.Set(ctx, "tailscale.binding", `{"install_id":"i1","connector_id":"c1","state":"active"}`); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{"panel_domain": "stkr.acme.dev", "panel_tailscale": "true"} {
+		if err := pr.env.Orch.SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p := get(); p.Panel == nil || p.Panel.Host != "stkr.acme.dev" || p.Generation == j.Generation {
+		t.Fatalf("panel inventory = %+v", p)
+	}
+}

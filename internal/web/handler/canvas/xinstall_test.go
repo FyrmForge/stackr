@@ -190,7 +190,7 @@ func TestXInstallSettingsTab(t *testing.T) {
 
 	// at server level the Update link points at the admin panel
 	body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
-	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">3</span><wbr>")
+	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0", `data-copy="ghcr.io/`)
 	lacks(t, body, "localhost:5000")
 
 	// an open editor shows its label once: the row's own is hidden while it is open
@@ -518,5 +518,56 @@ func TestXInstallStreamsEndWhenTheSessionEnds(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("the %s stream stayed open after the logout", name)
 		}
+	}
+}
+
+func (r xrig) bind(t *testing.T, id, extra string) {
+	t.Helper()
+	b := `{"install_id":"` + id + `","connector_id":"","state":"active"` + extra + `}`
+	if err := r.env.Store.Settings.Set(context.Background(), "tailscale.binding", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the bound install shows the Tailscale panel and the uninstall note;
+// force appears only after a failed cleanup.
+func TestXInstallTailscale(t *testing.T) {
+	r := newXRig(t)
+	status := func() string { return r.admin.do(t, "GET", r.srvPath("?tab=status"), nil, true).Body.String() }
+	settings := func() string { return r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String() }
+	lacks(t, status(), "Access rules", "Key expiry")
+	lacks(t, settings(), "Uninstall Tailscale")
+
+	r.bind(t, r.srvInst, "")
+	has(t, status(), "Waiting for the connector", "Key expiry is off by default for tagged devices.", "DNS write covers the whole tailnet.")
+	lacks(t, status(), "Records file")
+	body := settings()
+	has(t, body, "Uninstall Tailscale", "logs the device out of your tailnet")
+	lacks(t, body, "Force uninstall")
+
+	r.bind(t, r.srvInst, `,"cleanup_error":"the API said no"`)
+	has(t, settings(), "Force uninstall", "the API said no", "force")
+
+	// the ack of a list the connector has no address for is refused in words
+	rec := r.admin.do(t, "POST", r.srvPath("/headscale-applied"), url.Values{"hash": {"x"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("applied without a connection = %d\n%s", rec.Code, rec.Body)
+	}
+	// an install that is not the bound one has no such route; neither has an org's
+	if rec := r.owner.do(t, "POST", r.orgPath("/headscale-applied"), url.Values{"hash": {"x"}}, true); rec.Code != http.StatusNotFound {
+		t.Errorf("org install applied = %d", rec.Code)
+	}
+	other := r.env.Install(t, servicetest.InstallSpec{Label: "Another"})
+	if rec := r.admin.do(t, "POST", "/-/xconnectors/"+other+"/headscale-applied", url.Values{"hash": {"x"}}, true); rec.Code != http.StatusNotFound {
+		t.Errorf("unbound install applied = %d", rec.Code)
+	}
+
+	// uninstall goes through the Tailscale path and leaves a note
+	rec = r.admin.do(t, "POST", r.srvPath("/remove"), url.Values{"force": {"1"}}, true)
+	if rec.Code != http.StatusOK || rec.Header().Get("HX-Redirect") != "/" {
+		t.Fatalf("force uninstall = %d %q\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	if _, err := r.env.Store.ConnectorInstalls.Get(context.Background(), r.srvInst); err == nil {
+		t.Error("the install is still there")
 	}
 }

@@ -7,6 +7,8 @@ func TestSummaries(t *testing.T) {
 		{TiersSummary(TiersView{}), "No tiers"},
 		{TiersSummary(TiersView{Rows: []TierRow{{Slug: "dev"}, {Slug: "staging"}, {Slug: "prod", Locked: true}}}), "dev, staging, prod · 1 locked"},
 		{TiersSummary(TiersView{Rows: []TierRow{{Slug: "dev"}}}), "dev"},
+		{TiersSummary(TiersView{PR: PRRow{Set: "tailscale", Ingress: "Tailscale"}}), "No tiers · PR envs Tailscale"},
+		{TiersSummary(TiersView{Rows: []TierRow{{Slug: "dev", Set: "direct"}, {Slug: "prod", Pin: "eu", Locked: true}, {Slug: "qa"}}}), "dev, prod, qa · 1 locked · 2 with defaults"},
 		{Count(0, "share", "shares"), "No shares"},
 		{Count(1, "share", "shares"), "1 share"},
 		{Count(3, "share", "shares"), "3 shares"},

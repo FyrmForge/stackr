@@ -46,6 +46,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/canvas"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/cutover"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -140,6 +141,15 @@ type Config struct {
 	TLSOff        bool   // STACKR_TLS=off: plain HTTP only
 	PanelUpstream string // the panel's dial address for its own route; "" = stackr:8080
 	ProxyAdmin    string // Caddy's admin API as the panel reaches it; "" = http://stackr-proxy:2019
+
+	// TailscaleImage is the digest-pinned connector ref "install Tailscale"
+	// uses; "" hides the install.
+	TailscaleImage string
+
+	// TailscaleAPI is the Tailscale API the panel's own calls go to (the
+	// panel pause); "" is Tailscale's. Set from dev.env only, never from the UI.
+	TailscaleAPI string
+
 	// PanelSpec is the panel's container spec for an image, the installer's
 	// one spec; nil refuses self-upgrade.
 	PanelSpec func(image string) ContainerSpec
@@ -320,6 +330,7 @@ type Orchestrator struct {
 	stacks      *stack.Leaf
 	envs        *environment.Leaf
 	tiers       *tier.Leaf
+	cutovers    *cutover.Leaf
 	tiles       *tile.Leaf
 	images      *image.Leaf
 	params      *params.Leaf
@@ -348,6 +359,7 @@ type Orchestrator struct {
 	// block allocator (one instance: it remembers what it handed out).
 	xconn    xconnRun
 	xinst    xinstall
+	ts       tsRuntime // the Tailscale connector's reported status and its disconnect
 	nodePool *node.Leaf
 
 	dns      *dnscap.Leaf
@@ -671,6 +683,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		dnsKick:    &coalesce{},
 		alertMem:   &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
 		cfg:        cfg,
+		ts:         tsRuntime{born: time.Now()},
 		db:         db,
 		store:      st,
 		docker:     d,
@@ -758,6 +771,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return environment.New(st.Environments, d).WithSubnets(nodes).WithPlacement(orch.envPins).WithController(orch.controllerID)
 	})
 	orch.tiers = build("leaf/tier", func() *tier.Leaf { return tier.New(st.Tiers) })
+	orch.cutovers = build("leaf/cutover", func() *cutover.Leaf { return cutover.New(st.IngressCutovers) })
 	orch.tiles = build("leaf/tile", func() *tile.Leaf { return tile.New(st.Tiles, d, o.vip) })
 	orch.images = build("leaf/image", func() *image.Leaf { return image.New(st.Images, d).WithSubnets(nodes).WithFilter(orch.filterBuildNode) })
 	orch.params = build("leaf/params", func() *params.Leaf { return params.New(st.Params) })
@@ -782,6 +796,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 				return orch.tileOrg(ctx, t)
 			})
 	})
+	// An edit that clears a host's pick is judged by what is left of it.
+	orch.domains.SetPostClear(orch.checkClearedHost)
 	orch.domainres = build("leaf/domainres", func() *domainres.Leaf { return domainres.New(st.DomainResources) })
 	orch.routes = build("leaf/route", func() *route.Leaf { return route.New(st.Routes) })
 	orch.hostgrant = build("leaf/hostgrant", func() *hostgrant.Leaf { return hostgrant.New(st.HostGrants) })
@@ -950,6 +966,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			StandbyNames:    orch.standbyExport,
 
 			CheckTileIngress:  orch.CheckTileIngress,
+			CheckHostRow:      orch.CheckHostRow,
 			CheckIngressLock:  orch.CheckIngressLock,
 			EffectiveIngress:  orch.EffectiveIngress,
 			CheckOtherOrgHost: orch.checkOtherOrgHost,
@@ -1200,6 +1217,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.vipLegacy(rctx) // runs up to a minute whatever rctx says
 	rcancel()
 	rctx, rcancel = bootRemote() // its own: vipLegacy may have spent the first
+	orch.bootDirectRetired(rctx) // one-off, before the queue starts
 	orch.bootUpgradeHold(rctx)   // before the queue starts (jobs.Start below): it holds while a helper runs
 	rcancel()
 	// The wait and those steps may have spent the budget; the local steps get a

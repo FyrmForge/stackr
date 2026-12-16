@@ -5,6 +5,7 @@
 package org
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"time"
@@ -39,6 +40,37 @@ type TiersView struct {
 	Base    string
 	Managed bool // an org file is bound: edits here show as drift on its next plan
 	Rows    []TierRow
+	PR      PRRow
+	// PRPublic: PR envs stay public while every tier is private.
+	PRPublic bool
+	CanPin   bool       // the placement select is shown (an owner)
+	Places   []PlaceOpt // the pin's options, after "No pin"
+}
+
+// Opt is one option of a select.
+type Opt struct{ Value, Label string }
+
+// PlaceOpt is a placement a tier may be pinned to.
+type PlaceOpt = Opt
+
+// PRRow is the PR envs' ingress default; Plan is set while a save waits for
+// its confirm.
+type PRRow struct {
+	Ingress string // label shown at rest
+	Set     string // the stored name
+	Choices []Opt
+	Plan    *TierPlan
+}
+
+// TierPlan is what a save would do, shown before it is confirmed. Action
+// takes the same fields again with confirm set to Word.
+type TierPlan struct {
+	Action string
+	Word   string
+	Vals   []Opt // the form's fields, posted again
+	Moves  []string
+	Flips  []string
+	Failed []string // checks that fail: nothing to confirm
 }
 
 // TierRow: Up and Down are the whole order after moving this tier, nil =
@@ -49,6 +81,11 @@ type TierRow struct {
 	Locked   bool
 	Up, Down []string
 	Delete   c.ConfirmView
+	Ingress  string // label shown at rest
+	Set      string // the stored ingress name, "" = none
+	Pin      string // placement name, "" = none
+	Choices  []Opt
+	Plan     *TierPlan
 }
 
 type MembersView struct {
@@ -207,24 +244,37 @@ func generalRows(v SettingsView) []c.AccRow {
 	return rows
 }
 
-// TiersSummary is the Tiers row closed: the ladder bottom first, and how
-// many are locked.
+// TiersSummary is the Tiers row closed: the ladder bottom first, how many
+// are locked, how many carry defaults, and the PR envs' ingress when set.
 func TiersSummary(v TiersView) string {
 	if len(v.Rows) == 0 {
-		return "No tiers"
+		parts := []string{"No tiers"}
+		if v.PR.Set != "" {
+			parts = append(parts, "PR envs "+v.PR.Ingress)
+		}
+		return strings.Join(parts, " · ")
 	}
-	names, locked := make([]string, len(v.Rows)), 0
+	names, locked, defaults := make([]string, len(v.Rows)), 0, 0
 	for i, t := range v.Rows {
 		names[i] = t.Slug
 		if t.Locked {
 			locked++
 		}
+		if t.Set != "" || t.Pin != "" {
+			defaults++
+		}
 	}
-	s := strings.Join(names, ", ")
+	parts := []string{strings.Join(names, ", ")}
 	if locked > 0 {
-		s += " · " + strconv.Itoa(locked) + " locked"
+		parts = append(parts, strconv.Itoa(locked)+" locked")
 	}
-	return s
+	if defaults > 0 {
+		parts = append(parts, strconv.Itoa(defaults)+" with defaults")
+	}
+	if v.PR.Set != "" {
+		parts = append(parts, "PR envs "+v.PR.Ingress)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // Count is a closed row's "2 destinations", "No shares".
@@ -275,52 +325,147 @@ templ Tiers(v TiersView) {
 		} else if v.Managed {
 			<p class="banner mb-4" role="status">Set in the org file. Edits here show as drift on the next plan.</p>
 		}
-		<ul class="space-y-2">
+		<ul class="divide-y divide-rw-border">
 			for i, t := range v.Rows {
-				<li class="panel px-3 py-2.5 flex flex-wrap items-center gap-2">
+				<li class="py-3 flex flex-wrap items-center gap-2 [&>[data-acted]]:basis-full">
 					<span class="w-5 text-xs text-rw-faint font-mono shrink-0">{ strconv.Itoa(i + 1) }</span>
 					<span class="min-w-[8rem] flex-1">
 						<span class="font-mono text-sm text-rw-text">{ t.Slug }</span>
 						<span class="block text-xs text-rw-faint">{ "in " + stacks(t.Stacks) }</span>
+						<span class="block text-xs text-rw-muted">{ tierValues(t, v.CanPin) }</span>
 					</span>
-					if v.Base == "" {
-						if t.Locked {
-							@c.Chip("locked", "accent")
-						} else {
-							@c.Chip("open", "")
-						}
+					if t.Locked {
+						@c.Chip("locked", "accent")
 					} else {
-						<span class="ml-auto flex flex-wrap items-center gap-2">
-							if len(v.Rows) > 1 {
-								<span class="flex items-center gap-1">
-									@tierMove(v.Base, "Move "+t.Slug+" up", "↑", t.Up)
-									@tierMove(v.Base, "Move "+t.Slug+" down", "↓", t.Down)
-								</span>
-							}
-							<form novalidate hx-post={ v.Base + "/" + t.Slug + "/lock" } hx-target={ target() } hx-swap="outerHTML" class="flex items-center gap-2">
-								<label class="text-sm flex items-center gap-2 text-rw-text"><input type="checkbox" name="locked" value="1" checked?={ t.Locked } aria-label={ "Lock " + t.Slug } class="accent-rw-accent"/> <span>Locked</span></label>
-								<button type="submit" class="btn btn-ghost btn-sm" aria-label={ "Save the lock on " + t.Slug }>Save</button>
+						@c.Chip("open", "")
+					}
+					if v.Base != "" {
+						if len(v.Rows) > 1 {
+							<span class="flex items-center gap-1">
+								@tierMove(v.Base, "Move "+t.Slug+" up", "↑", t.Up)
+								@tierMove(v.Base, "Move "+t.Slug+" down", "↓", t.Down)
+							</span>
+						}
+						<details class="contents">
+							<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Rename</summary>
+							<form id={ "bar-tier-" + t.Slug } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+								<input name="name" value={ t.Slug } required class="input font-mono flex-1 min-w-32" aria-label={ "New name for " + t.Slug }/>
+								<p class="basis-full text-xs text-rw-faint" data-hint>Envs keep the old name until renamed to match.</p>
 							</form>
-							<details class="contents">
-								<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Rename</summary>
-								<form id={ "bar-tier-" + t.Slug } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1 border-t border-rw-border">
-									<input name="name" value={ t.Slug } required class="input font-mono flex-1 min-w-32" aria-label={ "New name for " + t.Slug }/>
-									<p class="basis-full text-xs text-rw-faint" data-hint>Envs keep the old name until renamed to match.</p>
-								</form>
-							</details>
-							@c.Confirm(t.Delete)
-						</span>
+						</details>
+						<details class="contents">
+							<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Defaults</summary>
+							<form id={ "bar-tier-" + t.Slug + "-defaults" } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/defaults" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+								<label class="basis-full text-sm flex items-center gap-2 text-rw-text"><input type="checkbox" name="locked" value="1" checked?={ t.Locked } class="accent-rw-accent"/> <span>Locked</span></label>
+								<label class="text-sm text-rw-text" for={ "ingress-" + t.Slug }>Tile ingress</label>
+								@optSelect("ingress-"+t.Slug, "ingress", "Tile ingress of "+t.Slug, "Not set", t.Choices, t.Set)
+								if v.CanPin {
+									<label class="text-sm text-rw-text" for={ "pin-" + t.Slug }>Placement</label>
+									@optSelect("pin-"+t.Slug, "pin", "Placement of "+t.Slug, "No pin", v.Places, t.Pin)
+								}
+								<p class="basis-full text-xs text-rw-faint" data-hint>Addresses that name their own tile ingress keep it.</p>
+							</form>
+						</details>
+						@c.Confirm(t.Delete)
+						if t.Plan != nil {
+							@tierPlan(*t.Plan)
+						}
 					}
 				</li>
 			}
+			<li class="py-3 flex flex-wrap items-center gap-2 [&>[data-acted]]:basis-full">
+				<span class="w-5 shrink-0"></span>
+				<span class="min-w-[8rem] flex-1">
+					<span class="font-mono text-sm text-rw-text">PR envs</span>
+					<span class="block text-xs text-rw-muted">{ "Tile ingress " + v.PR.Ingress }</span>
+				</span>
+				if v.Base != "" {
+					<details class="contents">
+						<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Defaults</summary>
+						<form id="bar-tier-pr-defaults" data-bar novalidate hx-post={ v.Base + "/pr/ingress" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+							<label class="text-sm text-rw-text" for="ingress-pr">Tile ingress</label>
+							@optSelect("ingress-pr", "ingress", "Tile ingress of PR envs", "Not set", v.PR.Choices, v.PR.Set)
+						</form>
+					</details>
+					if v.PR.Plan != nil {
+						@tierPlan(*v.PR.Plan)
+					}
+				}
+			</li>
 		</ul>
+		if v.PRPublic {
+			<p class="banner mt-3" role="status">PR envs stay public while every tier is private.</p>
+		}
 		<p class="mt-3 text-xs text-rw-faint" data-hint>A locked tier is read from inside it only.</p>
 		if v.Base != "" {
 			<form novalidate hx-post={ v.Base } hx-target={ target() } hx-swap="outerHTML" class="flex gap-2 mt-4">
 				<input type="text" name="slug" required class="input font-mono" placeholder="tier name" aria-label="New tier name"/>
 				<button type="submit" class="btn btn-ghost btn-sm shrink-0">Add tier</button>
 			</form>
-			<p class="mt-1.5 text-xs text-rw-faint" data-hint>A new tier starts locked.</p>
+			<p class="mt-1.5 text-xs text-rw-faint" data-hint>A new tier starts locked. Envs named like it join it.</p>
+		}
+	</div>
+}
+
+// tierValues is a tier's defaults as text.
+func tierValues(t TierRow, pin bool) string {
+	var parts []string
+	if t.Set != "" {
+		parts = append(parts, "Tile ingress "+t.Ingress)
+	}
+	if pin {
+		parts = append(parts, "Placement: "+cmp.Or(t.Pin, "default"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// optSelect is a select with a leading "none" option.
+templ optSelect(id, name, label, none string, opts []Opt, picked string) {
+	<select id={ id } name={ name } class="input !w-auto" aria-label={ label }>
+		<option value="" selected?={ picked == "" }>{ none }</option>
+		for _, o := range opts {
+			<option value={ o.Value } selected?={ o.Value == picked }>{ o.Label }</option>
+		}
+	</select>
+}
+
+// tierPlan is a save that waits for its confirm: what moves, what flips, and
+// the slug to type. Flat, one row of its own inside the tier's card.
+templ tierPlan(p TierPlan) {
+	<div class="basis-full pt-2 mt-1 border-t border-rw-border text-sm" role="status">
+		<p class="font-medium text-rw-text">Review the change</p>
+		if len(p.Moves) > 0 {
+			<p class="text-rw-text">These envs move:</p>
+			<ul class="text-xs text-rw-muted font-mono">
+				for _, m := range p.Moves {
+					<li>{ m }</li>
+				}
+			</ul>
+		}
+		if len(p.Flips) > 0 {
+			<p class="text-rw-text mt-2">These addresses change between public and private:</p>
+			<ul class="text-xs text-rw-muted font-mono">
+				for _, f := range p.Flips {
+					<li>{ f }</li>
+				}
+			</ul>
+		}
+		if len(p.Failed) > 0 {
+			<p class="text-rw-text mt-2">It cannot go ahead yet:</p>
+			<ul class="text-xs text-rw-muted">
+				for _, f := range p.Failed {
+					<li>{ f }</li>
+				}
+			</ul>
+		} else {
+			<form novalidate hx-post={ p.Action } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-center gap-2 mt-2">
+				for _, o := range p.Vals {
+					<input type="hidden" name={ o.Value } value={ o.Label }/>
+				}
+				<input name="confirm" required autocomplete="off" class="input font-mono flex-1 min-w-32" placeholder={ p.Word } aria-label={ "Type " + p.Word + " to confirm" }/>
+				<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
+				<p class="basis-full text-xs text-rw-faint" data-hint>{ "Type " + p.Word + " to go ahead." }</p>
+			</form>
 		}
 	</div>
 }

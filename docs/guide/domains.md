@@ -165,6 +165,10 @@ stkr org domains example.com
 
 Without a domain it lists the domains; with one it prints the domain and its records.
 
+## Private sites
+
+An address can skip public DNS and answer only over your tailnet. See [Tailscale](tailscale.md). Such a host gets no A or AAAA record from stackr.
+
 ## Certificates
 
 For a managed domain stackr gets wildcard certificates through DNS. A wildcard covers one level only, so stackr gets one per level in use:

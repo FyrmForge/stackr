@@ -1,12 +1,13 @@
 FROM golang:1.27.5-alpine AS builder
 
 ARG VERSION=dev
+ARG TAILSCALE_DIGEST=
 
 WORKDIR /app
 COPY go.mod go.sum* ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -tags release -ldflags "-X main.version=${VERSION}" -o /stackrd ./cmd/stackrd
+RUN CGO_ENABLED=0 go build -tags release -ldflags "-X main.version=${VERSION} -X github.com/FyrmForge/stackr/internal/installspec.TailscaleDigest=${TAILSCALE_DIGEST}" -o /stackrd ./cmd/stackrd
 RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /stackr ./cmd/stkr
 RUN CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /stackr-install ./cmd/stackr-install
 

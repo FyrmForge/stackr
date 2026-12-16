@@ -3420,6 +3420,22 @@ stkr server connectors share <id> [flags]
       --org stringArray    share with this organization id (repeatable)
 ```
 
+#### `stkr server connectors tailscale`
+
+Show the Tailscale connector: status, access rules and the Headscale records file
+
+```
+stkr server connectors tailscale
+```
+
+#### `stkr server connectors tailscale-applied`
+
+Say the Headscale records file with this hash is in place
+
+```
+stkr server connectors tailscale-applied <hash>
+```
+
 #### `stkr server connectors takeover`
 
 Switch a domain to its provider's DNS; records at its current DNS host stop applying
@@ -3445,7 +3461,11 @@ stkr server connectors tile-ingress <connector> <domain> <name>
 Remove an installed connector (its connections must be removed first)
 
 ```
-stkr server connectors uninstall <install>
+stkr server connectors uninstall <install> [flags]
+```
+
+```
+      --force[=true|false]   the Tailscale connector only: finish after a failed cleanup, then remove its entries by hand
 ```
 
 #### `stkr server connectors unmanage`
@@ -4043,6 +4063,26 @@ Delete a tier no stack env is in
 
 ```
 stkr tier rm <slug>
+```
+
+### `stkr tier set`
+
+Set a tier's tile ingress default and pin
+
+```
+stkr tier set <slug|pr> [flags]
+```
+
+```
+      --pin string            the placement the tier's envs run on (empty clears it)
+      --tile-ingress string   the ingress the tier's addresses use unless they name their own (direct, a connector's name; empty clears it)
+```
+
+Example:
+
+```
+  stkr tier set prod --tile-ingress proxy --pin eu-prod --yes
+  stkr tier set pr --tile-ingress direct
 ```
 
 ### `stkr tier unlock`

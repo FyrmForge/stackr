@@ -36,7 +36,7 @@ type Job struct {
 // Jobs is every job this stackr knows, in screen order.
 var Jobs = []Job{
 	{Name: "dns", Words: "Manages DNS records"},
-	{Name: "tile_ingress", Words: "Offers ways to put a tile on the internet"},
+	{Name: "tile_ingress", Words: "Offers ways to put a site on the internet"},
 	{Name: "panel_ui", Words: "Draws its own setup steps in the panel"},
 }
 

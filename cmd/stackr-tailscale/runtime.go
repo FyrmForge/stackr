@@ -1,0 +1,656 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Runtime follows stackr's handoff and keeps the node, listeners, DNS and warnings in line.
+// listenerGrace is how long after start a failed listener probe stays quiet.
+var listenerGrace = time.Minute
+
+type Runtime struct {
+	started time.Time
+	St      Stackr
+	API     *TSAPI
+	Log     *slog.Logger
+	Warn    *warner
+
+	// Joiner is swapped in tests; it joins with authKey and returns the node, up or waiting for approval.
+	Joiner func(ctx context.Context, s Settings, authKey string) (*Node, error)
+	// NewNode builds a node over a state store; swapped in tests.
+	NewNode func(s Settings, st *SealedStore) *Node
+
+	mu        sync.Mutex
+	pending   *Node
+	pendAt    time.Time
+	node      *Node
+	loggedOut bool
+	// the device's identity, read before logout (the node forgets it after) and kept for the retries
+	devID, devName string
+	devDeleted     bool
+	lastPost       Status
+	lastAt         time.Time
+	// a node replaced by a new join waits here, off the air, until the new one is confirmed joined
+	retiring *Node
+	// the handoff failed since the last good answer: the next report goes out at once
+	gap bool
+	// cleanup already tried to bring the saved node up
+	cleanTried bool
+	// the last panel host seen in the inventory, kept in memory so a leftover split entry still gets the public answer
+	panelHost string
+	// the replaced device, reported until a status post lands
+	retired retiredDevice
+	// when the control server was first seen unreachable; zero while it answers
+	ctrlDown time.Time
+	// the warning text while it has been unreachable for over controlGrace, "" otherwise
+	ctrlMu  sync.Mutex
+	ctrlMsg string
+}
+
+// retiredDevice is what retire did to a replaced device, for the status.
+type retiredDevice struct {
+	name, mode         string
+	loggedOut, deleted bool
+}
+
+// controlGrace is how long the control server may be unreachable before it is a warning.
+var controlGrace = time.Minute
+
+// ControlLost is the warning text while the control server has been
+// unreachable for over controlGrace, "" otherwise.
+func (r *Runtime) ControlLost() string {
+	if r == nil {
+		return ""
+	}
+	r.ctrlMu.Lock()
+	defer r.ctrlMu.Unlock()
+	return r.ctrlMsg
+}
+
+// dropControl forgets an outage: no clock, no warning text.
+func (r *Runtime) dropControl() {
+	r.ctrlDown = time.Time{}
+	r.ctrlMu.Lock()
+	r.ctrlMsg = ""
+	r.ctrlMu.Unlock()
+}
+
+// watchControl keeps the control server's reachability: the returned text
+// is the warning once it has been unreachable for over controlGrace.
+func (r *Runtime) watchControl(ctx context.Context, nd *Node, s Settings) string {
+	msg := ""
+	if online, known := nd.ControlOnline(ctx); !known || online {
+		r.ctrlDown = time.Time{}
+	} else {
+		if r.ctrlDown.IsZero() {
+			r.ctrlDown = time.Now()
+		}
+		if time.Since(r.ctrlDown) > controlGrace {
+			msg = "Can't reach " + displayName(s) + ". Private sites keep working for devices already connected; changes wait."
+		}
+	}
+	r.ctrlMu.Lock()
+	r.ctrlMsg = msg
+	r.ctrlMu.Unlock()
+	return msg
+}
+
+func NewRuntime(st Stackr, api *TSAPI, log *slog.Logger) *Runtime {
+	r := &Runtime{St: st, API: api, Log: log, Warn: newWarner(st), started: time.Now()}
+	r.Joiner = r.join
+	r.NewNode = func(s Settings, store *SealedStore) *Node { return newNode(s, store, "", nodeDir(), log) }
+	return r
+}
+
+const joinWait = 25 * time.Second
+
+// join is the real Joiner: a memory-only store, so nothing is kept until stackr binds us.
+func (r *Runtime) join(ctx context.Context, s Settings, authKey string) (*Node, error) {
+	n := newNode(s, NewSealedStore(r.St, time.Second), authKey, nodeDir(), r.Log)
+	ctx, cancel := context.WithTimeout(ctx, joinWait)
+	defer cancel()
+	if err := n.Up(ctx); err != nil {
+		bs := n.Backend(context.Background())
+		if bs == "NeedsMachineAuth" {
+			return n, nil
+		}
+		n.Close()
+		r.Log.Warn("join failed", "mode", s.Mode, "err", errText(err))
+		return nil, err
+	}
+	return n, nil
+}
+
+// Enrol joins with a fresh key and holds the node until the first handoff adopts it.
+func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
+	n, err := r.Joiner(ctx, s, authKey)
+	if err != nil {
+		return err
+	}
+	// A node waiting for approval stays pending (closing it would burn the one-use key).
+	if s.Mode == modeHeadscale && n != nil && n.Backend(ctx) != "NeedsMachineAuth" && !n.hasTag(ctx, s.Tag) {
+		n.Close()
+		return errNoTag
+	}
+	r.mu.Lock()
+	old := r.pending
+	r.pending, r.pendAt = n, time.Now()
+	r.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	return nil
+}
+
+func noTagMsg(tag string) string {
+	return "Delete the stackr node in Headscale, make a new key with --tags " + tag + ", then Connect."
+}
+
+var errNoTag = errors.New("the node did not get the requested tag")
+
+// Run polls the handoff until ctx ends.
+func (r *Runtime) Run(ctx context.Context) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		r.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			r.shutdown()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (r *Runtime) shutdown() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.node != nil {
+		r.node.Close()
+		r.node = nil
+	}
+	if r.pending != nil {
+		r.pending.Close()
+		r.pending = nil
+	}
+	if r.retiring != nil {
+		r.retiring.Close()
+		r.retiring = nil
+	}
+}
+
+// Tick is one handoff poll.
+func (r *Runtime) Tick(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pending != nil && time.Since(r.pendAt) > 15*time.Minute {
+		r.pending.Close()
+		r.pending = nil
+	}
+	h, err := r.St.Handoff(ctx)
+	if err != nil {
+		r.Log.Warn("handoff failed", "err", errText(err))
+		r.gap = true
+		if r.node != nil && r.node.DNS != nil {
+			r.node.DNS.PanelNotReady()
+		}
+		return
+	}
+	if r.gap {
+		// the panel was out of reach: it may have restarted, so report again at once
+		r.gap, r.lastAt = false, time.Time{}
+	}
+	if h == nil {
+		r.stopNode()
+		return
+	}
+	switch h.State {
+	case "cleanup":
+		r.cleanup(ctx, h)
+	case "run":
+		r.run(ctx, h)
+	}
+}
+
+func (r *Runtime) stopNode() {
+	if r.node != nil {
+		r.node.Close()
+		r.node = nil
+	}
+	r.forgetDevice()
+}
+
+// forgetDevice drops what was learned about the replaced node, so the next one is removed on its own facts.
+func (r *Runtime) forgetDevice() {
+	r.loggedOut, r.devDeleted, r.devID, r.devName, r.cleanTried = false, false, "", "", false
+}
+
+func (r *Runtime) post(ctx context.Context, st Status) {
+	if d := r.retired; d.name != "" {
+		st.RetiredName, st.RetiredMode, st.RetiredLoggedOut, st.RetiredDeleted = d.name, d.mode, d.loggedOut, d.deleted
+	}
+	if reflect.DeepEqual(st, r.lastPost) && time.Since(r.lastAt) < 60*time.Second {
+		return
+	}
+	if err := r.St.PostStatus(ctx, st); err != nil {
+		r.Log.Warn("status failed", "err", errText(err))
+		return
+	}
+	r.lastPost, r.lastAt = st, time.Now()
+	if st.RetiredName != "" && st.RetiredName == r.retired.name {
+		r.retired = retiredDevice{}
+	}
+}
+
+func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
+	st := Status{Phase: "joined", Cleanup: "done"}
+	s, ok := parseSettings(h.Settings)
+	if r.node != nil {
+		r.node.StopServing()
+	}
+	if ok && s.Mode == modeTailscale {
+		err := r.cleanupSplit(ctx, s)
+		if err != nil {
+			st.Cleanup, st.Error = "failed", errText(err)
+		}
+	} else if !ok && r.node != nil && r.node.S.Mode == modeTailscale {
+		st.Cleanup, st.Error = "failed", "no credentials to remove the split DNS entries"
+	}
+	if st.Cleanup == "done" {
+		if r.node == nil && ok && !r.cleanTried {
+			r.cleanTried = true
+			r.node = r.loadForCleanup(ctx, h, s)
+		}
+		if r.node != nil && r.devID == "" {
+			r.devID, r.devName = r.node.Self(ctx)
+		}
+		st.LoggedOut, st.Error = r.logout(ctx)
+		if ok {
+			st.DeviceDeleted = r.deleteDevice(ctx, s)
+		}
+		if st.DeviceDeleted {
+			st.Error = ""
+		}
+		st.DeviceName = r.devName
+	}
+	r.post(ctx, st)
+}
+
+// loadForCleanup brings the saved node up for a moment (after a connector
+// restart there is none), so it can be logged out and deleted. nil on any failure.
+func (r *Runtime) loadForCleanup(ctx context.Context, h *Handoff, s Settings) *Node {
+	key, err := base64.StdEncoding.DecodeString(h.StateKey)
+	if err != nil || len(key) != 32 {
+		return nil
+	}
+	store := NewSealedStore(r.St, time.Second)
+	if n, err := store.Load(ctx, key, aadFor(s)); err != nil || n == 0 {
+		return nil
+	}
+	nd := r.NewNode(s, store)
+	upCtx, cancel := context.WithTimeout(ctx, joinWait)
+	defer cancel()
+	if err := nd.Up(upCtx); err != nil {
+		r.Log.Warn("cleanup could not bring the device up", "err", errText(err))
+		nd.Close()
+		return nil
+	}
+	return nd
+}
+
+// deleteDevice removes the machine through the API, best effort: logout only
+// expires the node key. Without the devices:core scope, or in Headscale mode,
+// or on any failure it is false and the owner deletes the machine by hand.
+func (r *Runtime) deleteDevice(ctx context.Context, s Settings) bool {
+	if r.devDeleted {
+		return true
+	}
+	r.devDeleted = r.apiDelete(ctx, s, r.devID)
+	return r.devDeleted
+}
+
+func (r *Runtime) apiDelete(ctx context.Context, s Settings, id string) bool {
+	if s.Mode != modeTailscale || id == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	return err == nil && r.API.DeleteDevice(ctx, tok, id) == nil
+}
+
+// retire takes a replaced node off the tailnet (logout, and delete in Tailscale
+// mode, with its own credentials), then closes it. Best effort: the owner can
+// still delete a leftover device by hand.
+func (r *Runtime) retire(ctx context.Context) {
+	old := r.retiring
+	if old == nil {
+		return
+	}
+	r.retiring = nil
+	id, name := old.Self(ctx)
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err := old.Logout(lctx)
+	if err != nil {
+		r.Log.Warn("the replaced device could not be logged out", "err", errText(err))
+	}
+	cancel()
+	deleted := r.apiDelete(ctx, old.S, id)
+	if !deleted && old.S.Mode == modeTailscale {
+		r.Log.Warn("the replaced device was not deleted", "id", id)
+	}
+	old.Close()
+	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted}
+}
+
+// replace parks the running node after the new one's state is saved. It stops
+// serving and its store goes quiet (the old generation is gone), but it is not
+// logged out until the new node is confirmed joined.
+func (r *Runtime) replace() {
+	old := r.node
+	r.node = nil
+	if old == nil {
+		return
+	}
+	old.StopServing()
+	old.Store.Discard()
+	if r.retiring != nil {
+		r.retiring.Close()
+	}
+	r.retiring = old
+}
+
+// logout takes the device off the tailnet, best effort: a failure is the
+// returned text and the removal goes on. Once done it is not asked again.
+func (r *Runtime) logout(ctx context.Context) (bool, string) {
+	if r.node == nil || r.loggedOut {
+		return r.loggedOut, ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := r.node.Logout(ctx); err != nil {
+		return false, "The device could not be logged out: " + errText(err)
+	}
+	r.loggedOut = true
+	return true, ""
+}
+
+func (r *Runtime) cleanupSplit(ctx context.Context, s Settings) error {
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	if err != nil {
+		return err
+	}
+	return CleanupSplit(ctx, r.API, tok, r.St)
+}
+
+// errText is an error as shown or logged: secrets masked, at most 400 bytes.
+func errText(err error) string {
+	m := maskSecrets(err.Error())
+	if len(m) > 400 {
+		m = m[:400]
+	}
+	return m
+}
+
+// RecordsHash names the exact record list of Headscale's extra records file.
+func RecordsHash(hosts []string, ip netip.Addr) string {
+	h := append([]string(nil), hosts...)
+	sort.Strings(h)
+	var b strings.Builder
+	for _, x := range h {
+		fmt.Fprintf(&b, "%s A %s\n", x, ip)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// adopt swaps the pending enrolment in. The old node stops first, so its last
+// flush lands before the new state is switched live and nothing of it can follow.
+func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
+	if r.node != nil {
+		_ = r.node.Store.Flush(ctx)
+	}
+	if err := r.pending.Store.Adopt(ctx, key, aadFor(s)); err != nil {
+		return err
+	}
+	r.replace()
+	r.node, r.pending = r.pending, nil
+	r.forgetDevice()
+	return nil
+}
+
+func (r *Runtime) run(ctx context.Context, h *Handoff) {
+	warn := map[string]string{}
+	defer func() { r.Warn.apply(ctx, warn) }()
+	// a pass that ends before it looks at the control server has no verdict on it: the warning
+	// is cleared above, so the stale text must not keep refusing checks, nor the old outage's clock run on
+	watched := false
+	defer func() {
+		if !watched {
+			r.dropControl()
+		}
+	}()
+	s, ok := parseSettings(h.Settings)
+	if !ok {
+		return
+	}
+	key, kerr := base64.StdEncoding.DecodeString(h.StateKey)
+	if kerr != nil || len(key) != 32 {
+		warn[wState] = "stackr gave no usable state key"
+		return
+	}
+	st := Status{Phase: "joining", Cleanup: "none", Probed: []string{}}
+	if r.lastAt.IsZero() {
+		// the first report of this process goes out now, not after a slow rejoin
+		r.post(ctx, st)
+	}
+	defer func() { r.post(ctx, st) }()
+
+	// adopt a pending enrolment, else load the sealed state
+	if r.pending != nil && r.pending.S.identity() == s.identity() {
+		if s.Mode == modeHeadscale && r.pending.Backend(ctx) == "Running" && !r.pending.hasTag(ctx, s.Tag) {
+			warn[wJoin] = noTagMsg(s.Tag)
+			st.Phase, st.Error = "failed", "no tag"
+			return
+		}
+		if err := r.adopt(ctx, key, s); err != nil {
+			warn[wState] = "The device state could not be saved: " + errText(err)
+			st.Phase, st.Error = "failed", "state not saved"
+			return
+		}
+		r.node.Fwd.SetTarget(h.Listener)
+	}
+	if r.node == nil || r.node.S.identity() != s.identity() {
+		// not retired: this state may well be the same device
+		if r.node != nil {
+			r.node.Close()
+			r.node = nil
+		}
+		r.forgetDevice()
+		store := NewSealedStore(r.St, time.Second)
+		n, err := store.Load(ctx, key, aadFor(s))
+		switch {
+		case err != nil:
+			warn[wState] = "The saved device state cannot be used: " + errText(err) + " Set Tailscale up again with re-enrol on."
+			st.Phase, st.Error = "failed", "state unreadable"
+			return
+		case n == 0:
+			warn[wState] = "There is no saved device state. Set Tailscale up again."
+			st.Phase, st.Error = "failed", "no device state"
+			return
+		}
+		nd := r.NewNode(s, store)
+		upCtx, cancel := context.WithTimeout(ctx, joinWait)
+		err = nd.Up(upCtx)
+		cancel()
+		if err != nil {
+			bs := nd.Backend(ctx)
+			nd.Close()
+			r.Log.Warn("rejoin failed", "mode", s.Mode, "err", errText(err))
+			r.joinWarn(warn, err, bs)
+			st.Phase, st.Error = "failed", errText(err)
+			return
+		}
+		r.node = nd
+	}
+	nd := r.node
+	nd.Fwd.SetTarget(h.Listener)
+	bs := nd.Settle(ctx)
+	if id, name := nd.Self(ctx); name != "" {
+		st.DeviceName, st.DeviceID = name, id
+	}
+	if nd.IP4.IsValid() {
+		st.TailnetIP = nd.IP4.String()
+	}
+	if s.Mode == modeHeadscale && bs == "Running" && !nd.hasTag(ctx, s.Tag) {
+		nd.StopServing()
+		warn[wJoin] = noTagMsg(s.Tag)
+		st.Phase, st.Error = "failed", "no tag"
+		return
+	}
+	watched = true
+	if msg := r.watchControl(ctx, nd, s); msg != "" {
+		warn[wControl] = msg
+	}
+	if nd.Store.Err() != nil {
+		warn[wState] = "The device state could not be written to stackr: " + errText(nd.Store.Err())
+	}
+	if bs == "NeedsMachineAuth" {
+		warn[wApproval] = "The device waits for approval (device approval or Tailnet Lock). Approve it in Tailscale."
+		return
+	}
+	if bs == "" && r.lastPost.Phase == "failed" {
+		// status unreadable: no verdict, so a failed node stays failed and a serving one is left alone
+		st.Phase, st.Error = "failed", r.lastPost.Error
+		return
+	}
+	if bs != "" && bs != "Running" {
+		nd.StopServing()
+		warn[wJoin] = notRunningMsg(s, bs)
+		st.Phase, st.Error = "failed", "not running"
+		return
+	}
+	if err := nd.Serve(); err != nil {
+		warn[wListener] = "The tailnet listeners could not open: " + errText(err)
+		st.Phase, st.Error = "failed", "listeners"
+		return
+	}
+	st.Phase = "joined"
+	nd.DNS.SeedPanel(r.panelHost)
+	r.retire(ctx)
+	if ok, known := nd.Traffic(ctx); known && !ok {
+		warn[wTraffic] = "Your access rules let nobody reach this device on port 443. Allow ports 80, 443 and 53 to " + s.Tag + "."
+	}
+
+	inv, err := r.St.Addresses(ctx)
+	hosts := []string(nil)
+	if err == nil {
+		// before the split DNS sync: names are only published for hosts that answer
+		st.Probed, st.ProbedGeneration = nd.ProbeAll(ctx, inv.ProbeHosts()), inv.Generation
+		r.setPanel(nd, inv, st.Probed)
+	}
+	if err == nil && inv.Complete {
+		hosts = inv.Hosts()
+		nd.DNS.SetHosts(hosts)
+		want := map[string][]string{}
+		for _, x := range hosts {
+			want[x] = []string{nd.IP4.String()}
+		}
+		switch s.Mode {
+		case modeTailscale:
+			r.syncSplit(ctx, s, nd, want, inv, warn, &st)
+		case modeHeadscale:
+			if h.HeadscaleApplied != "" && (h.HeadscaleApplied == RecordsHash(hosts, nd.IP4) || h.HeadscaleApplied == inv.Generation) {
+				st.DNSGeneration = inv.Generation
+			}
+		}
+	}
+	if len(hosts) == 0 && err == nil {
+		hosts = nil
+	}
+	sni := ""
+	if len(hosts) > 0 {
+		sni = hosts[0]
+	}
+	if perr := nd.Probe(ctx, sni); perr != nil {
+		// a fresh container may dial before its firewall allow rule is in
+		if time.Since(r.started) < listenerGrace {
+			return
+		}
+		warn[wListener] = "stackr's private listener did not answer: " + errText(perr)
+	} else {
+		st.ListenerOK = true
+	}
+}
+
+// setPanel tells the node's DNS whether the panel's private path is ready: the
+// panel asks for private DNS and this pass probed its host. A panel that left
+// the inventory stays known as not ready, so a leftover split entry still resolves.
+func (r *Runtime) setPanel(nd *Node, inv Inventory, probed []string) {
+	ready := false
+	if inv.Panel != nil {
+		r.panelHost = normHost(inv.Panel.Host)
+		ready = inv.Panel.PrivateDNS && slices.Contains(probed, r.panelHost)
+	}
+	nd.DNS.SetPanel(r.panelHost, ready)
+}
+
+func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[string][]string, inv Inventory, warn map[string]string, st *Status) {
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	if err != nil {
+		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
+		return
+	}
+	res, err := SyncSplit(ctx, r.API, tok, r.St, want, inv.Complete)
+	var ae *APIError
+	if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
+		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
+		return
+	}
+	if err != nil {
+		warn[wSplitDNS] = "Split DNS could not be written: " + errText(err)
+		return
+	}
+	if len(res.Foreign) > 0 {
+		warn[wForeign] = "These names already have split DNS that stackr did not write, so they are left alone: " + strings.Join(res.Foreign, ", ")
+		return
+	}
+	st.DNSGeneration = inv.Generation
+}
+
+func notRunningMsg(s Settings, bs string) string {
+	if bs == "NeedsLogin" {
+		return "The device was logged out or deleted in " + displayName(s) + ". Join again with new credentials."
+	}
+	if bs == "" {
+		bs = "unknown"
+	}
+	return "The device is not connected to " + displayName(s) + " (state: " + bs + ")."
+}
+
+func (r *Runtime) joinWarn(warn map[string]string, err error, backend string) {
+	m := strings.ToLower(err.Error())
+	switch {
+	case backend == "NeedsMachineAuth":
+		warn[wApproval] = "The device waits for approval (device approval or Tailnet Lock). Approve it in Tailscale."
+	case strings.Contains(m, "client version") || strings.Contains(m, "too old") || strings.Contains(m, "unsupported"):
+		warn[wClientTooOld] = "The control server refused this Tailscale client as too old. Update stackr to get a newer connector."
+	default:
+		warn[wJoin] = "The device could not join: " + errText(err)
+	}
+}

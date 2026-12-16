@@ -278,6 +278,7 @@ func TestDiffSettings(t *testing.T) {
 		{name: "emptying the proxies while proxy is set", file: "settings:\n  trusted_proxies:\n", mut: func(l *serverconfig.Live) {
 			l.Settings["sites_through"], l.Settings["trusted_proxies"] = "proxy", "10.0.0.0/8"
 		}, changes: []string{"settings:trusted_proxies"}, impact: "spoof", blocker: "needs trusted_proxies"},
+		{name: "panel tailscale on", file: "settings:\n  panel_tailscale: true\n", changes: []string{"settings:panel_tailscale"}, impact: "answers on the tailnet"},
 		{
 			name: "acme email", file: "settings:\n  acme_email: new@example.com\n",
 			changes: []string{"settings:acme_email"}, impact: "contact address",

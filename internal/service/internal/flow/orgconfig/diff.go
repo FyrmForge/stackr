@@ -22,7 +22,7 @@ import (
 // Change is one line of a plan, planfile's shape. Kind is org, param,
 // param-update, defaults, colors, create, rebind, rename, domain,
 // domain-update, share, share-update, share-delete, tier, tier-rename,
-// tier-lock, tier-order, tier-delete or param-remove; create, domain, param, share and tier
+// tier-lock, tier-ingress, tier-pin, tier-order, tier-delete or param-remove; create, domain, param, share and tier
 // add, the rest change. Tile names the stack, host or tier the line is about;
 // a param row names its env key there: a tier, pr, or all without tiers.
 type Change = planfile.Change
@@ -63,7 +63,14 @@ type Live struct {
 	TierParams map[string]map[string]params.Value // tier slug -> its params
 	PRParams   map[string]params.Value            // the org's pr block
 	TierUsers  map[string][]string                // tier slug -> "stack/env" of the stack envs in it
-	Domains    []store.DomainResource             // every domain resource on the server
+	TierPins   map[string]string                  // tier slug -> the placement it is pinned to, by name
+	// IngressFlips is, per tier slug or pr, the hosts whose address would move
+	// between public and private under the file's tile_ingress; PinMoves the
+	// envs a tier's pin in the file would move to another node. The
+	// orchestrator fills both once the file is parsed.
+	IngressFlips map[string][]string
+	PinMoves     map[string]int
+	Domains      []store.DomainResource // every domain resource on the server
 	// Ingress is the managed DNS domain tied to each domain resource, by
 	// resource host. A resource with no entry is not managed.
 	Ingress    map[string]IngressLive
@@ -127,6 +134,7 @@ func Diff(f *File, live Live) Plan {
 		}
 		scopes[All] = live.Params
 	}
+	p.prIngress(f.PRTileIngress, live)
 	p.tierParams(f.Blocks(), scopes)
 	if f.Defaults != nil {
 		have, _ := settings.Parse(live.Org.Settings)
@@ -288,6 +296,14 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 			}
 			p.add(c)
 		}
+		if w.TileIngress != t.TileIngress {
+			c := Change{Kind: "tier-ingress", Tile: w.Slug, Old: orNone(t.TileIngress), New: orNone(w.TileIngress)}
+			c.Impact = flipImpact(live.IngressFlips[w.Slug])
+			p.add(c)
+		}
+		if have := live.TierPins[w.Slug]; w.Pin != have {
+			p.tierPin(w, have, live)
+		}
 	}
 	for _, t := range have {
 		if slices.ContainsFunc(want, func(w Tier) bool { return w.Slug == t.Slug }) {
@@ -307,6 +323,49 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 	if !slices.Equal(order, want.Slugs()) {
 		p.add(Change{Kind: "tier-order", Old: strings.Join(order, ", "), New: strings.Join(want.Slugs(), ", ")})
 	}
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+// flipImpact is the impact line of hosts that would move between public and
+// private ("" when none would).
+func flipImpact(hosts []string) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d address(es) move between public and private: %s", len(hosts), strings.Join(hosts, ", "))
+}
+
+// tierPin is the row of a tier's pin: a pin that moves envs is an impact
+// line; a placement the org cannot use blocks the plan.
+func (p *Plan) tierPin(w Tier, have string, live Live) {
+	if w.Pin != "" {
+		b, warn := planfile.PlacementRef(w.Pin, planfile.Needs{}, live.Placements)
+		if b != "" {
+			p.block("tiers.%s.pin: %s", w.Slug, b)
+		}
+		if warn != "" {
+			p.Notes = append(p.Notes, "tiers."+w.Slug+".pin: "+warn)
+		}
+	}
+	c := Change{Kind: "tier-pin", Tile: w.Slug, Old: orNone(have), New: orNone(w.Pin)}
+	if n := live.PinMoves[w.Slug]; n > 0 {
+		c.Impact = fmt.Sprintf("%d env(s) of %s move to another node", n, w.Slug)
+	}
+	p.add(c)
+}
+
+// prIngress is the row of the PR envs' ingress default (tiers.pr).
+func (p *Plan) prIngress(want string, live Live) {
+	if want == live.Org.PRTileIngress {
+		return
+	}
+	p.add(Change{Kind: "tier-ingress", Tile: planfile.PR, Old: orNone(live.Org.PRTileIngress), New: orNone(want), Impact: flipImpact(live.IngressFlips[planfile.PR])})
 }
 
 func lockWord(locked bool) string {

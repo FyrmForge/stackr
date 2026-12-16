@@ -125,36 +125,27 @@ func rungs(server, org, stack, env string) []settings.Settings {
 	return []settings.Settings{one(server), one(org), one(stack), one(env)}
 }
 
-// WidenSet asks for a direct domain only under the proxy setting, and for
-// internet:open only when the tile's effective value is open over a server or
+// WidenSet asks for internet:open only when the tile's effective value is open over a server or
 // org none: the stack and env rungs are the developer's own file.
 func TestWidenSet(t *testing.T) {
 	web := store.Tile{Slug: "web"}
 	open := store.Tile{Slug: "web", Internet: "open"}
-	doms := []deploy.DomainWant{
-		{Host: "Ops.acme.dev", Path: "/hooks", Through: "direct"},
-		{Host: "a.acme.dev", Through: "proxy"},
-		{Host: "b.acme.dev"},
-	}
 	for _, c := range []struct {
-		name    string
-		t       store.Tile
-		through string
-		lv      []settings.Settings
-		want    []string
+		name string
+		t    store.Tile
+		lv   []settings.Settings
+		want []string
 	}{
-		{"direct under proxy", web, "proxy", rungs("", "", "", ""), []string{"web direct:ops.acme.dev/hooks"}},
-		{"direct under direct", web, "direct", rungs("", "", "", ""), nil},
-		{"open over server none", open, "", rungs("none", "", "", ""), []string{"web internet:open"}},
-		{"open over org none", open, "", rungs("", "none", "", ""), []string{"web internet:open"}},
-		{"open over nothing", open, "", rungs("", "", "", ""), nil},
-		{"none asks nothing", store.Tile{Slug: "web", Internet: "none"}, "", rungs("none", "", "", ""), nil},
-		{"stack rung open over server none, tile silent", web, "", rungs("none", "", "open", ""), []string{"web internet:open"}},
-		{"stack rung none over open server", web, "", rungs("", "", "none", ""), nil},
-		{"env rung none beats the tile's silence", web, "", rungs("none", "", "", "none"), nil},
-		{"host network never asks", store.Tile{Slug: "web", Internet: "open", HostNetwork: true}, "", rungs("none", "", "", ""), nil},
+		{"open over server none", open, rungs("none", "", "", ""), []string{"web internet:open"}},
+		{"open over org none", open, rungs("", "none", "", ""), []string{"web internet:open"}},
+		{"open over nothing", open, rungs("", "", "", ""), nil},
+		{"none asks nothing", store.Tile{Slug: "web", Internet: "none"}, rungs("none", "", "", ""), nil},
+		{"stack rung open over server none, tile silent", web, rungs("none", "", "open", ""), []string{"web internet:open"}},
+		{"stack rung none over open server", web, rungs("", "", "none", ""), nil},
+		{"env rung none beats the tile's silence", web, rungs("none", "", "", "none"), nil},
+		{"host network never asks", store.Tile{Slug: "web", Internet: "open", HostNetwork: true}, rungs("none", "", "", ""), nil},
 	} {
-		got := deploy.WidenSet(c.t, doms, c.through, c.lv...).Lines
+		got := deploy.WidenSet(c.t, c.lv...).Lines
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}

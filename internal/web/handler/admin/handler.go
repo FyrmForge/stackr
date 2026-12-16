@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
@@ -51,6 +52,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET("/-/jobs/:job", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
+	g.GET(b+"/domains/live", h.domainsLive, a.Require("admin.read"))
+	g.GET(b+"/connectors/live", h.connectorsLive, a.Require("admin.read"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
 	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
@@ -364,6 +367,7 @@ func problemSection(p service.Problem) string {
 		return "nodes"
 	}
 	if s, ok := strings.CutPrefix(p.Link, ui.Base+"/"); ok {
+		s, _, _ = strings.Cut(s, "?") // a link may open a dialog: ?settings=<connection>
 		return s
 	}
 	return ""
@@ -438,7 +442,13 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if f := refill(c, ui.Base+"/caddy"); f != nil {
 			val = f.Get("proxy_custom")
 		}
-		return ui.Domains(ui.DomainsView{Settings: s, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		held := ""
+		for _, r := range s.Rows {
+			if r.Key == "panel_tailscale" && r.Sub != nil {
+				held = r.Sub.Text
+			}
+		}
+		return ui.Domains(ui.DomainsView{Settings: s, Held: held, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -745,7 +755,7 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "panel_tailscale"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
@@ -793,8 +803,15 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 	if c.Request().Method == http.MethodGet {
 		find = c.QueryParam("find")
 	}
+	tsBound := true
+	if form == "domains" {
+		var berr error
+		if tsBound, berr = h.orch.TailscaleBound(c.Request().Context()); berr != nil && err == nil {
+			err = berr
+		}
+	}
 	for _, s := range ss {
-		if !slices.Contains(v.Keys, s.Key) {
+		if !slices.Contains(v.Keys, s.Key) || s.Key == "panel_tailscale" && !tsBound {
 			continue
 		}
 		r := comp.SettingRowView{
@@ -827,6 +844,12 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 			r.Sub = &comp.RowSub{Text: h.orch.UpgradeCheckedText(c.Request().Context()), Label: "Check now", Action: ui.Base + "/update/check", Target: ui.Target}
 			if s.Effective == "off" && r.Sub.Text == "Never checked" {
 				r.Sub.Text = "Never checked by itself."
+			}
+		}
+		if s.Key == "panel_tailscale" {
+			// a failed plan read only hides the note, the settings still render
+			if line, _ := h.orch.TailscalePanelLine(c.Request().Context()); line != "" {
+				r.Sub = &comp.RowSub{Text: line}
 			}
 		}
 		if vs, ok := posted[s.Key]; ok && !s.Secret && !s.ReadOnly {
@@ -925,4 +948,41 @@ func (h *handler) workersView(c *echo.Context) (*ui.WorkersView, error) {
 		}
 	}
 	return w, nil
+}
+
+// domainsEvery is how often the Domains tab's stream re-reads the plan.
+var domainsEvery = 2 * time.Second
+
+// GET <base>/domains/live: sends "tsheld" when the panel's tailnet DNS
+// hold flips (the connector's probe landed or went stale, the setting or the
+// binding changed), so the open Domains tab draws again. Not sent at connect.
+func (h *handler) domainsLive(c *echo.Context) error {
+	return stream.Watch(c, heldFlips(h.orch.TailscalePanelLine, c.QueryParam("was"), c.Request().URL.Query().Has("was")))
+}
+
+// heldFlips sends when the line differs from the last one read. With drawn, the first
+// read is compared with what the page drew (was), so a flip between draw and connect is not lost.
+func heldFlips(read func(context.Context) (string, error), was string, drawn bool) func(context.Context) ([]stream.Msg, error) {
+	var last time.Time
+	var held string
+	var seen bool
+	if drawn {
+		held, seen = was, true
+	}
+	return func(ctx context.Context) ([]stream.Msg, error) {
+		if time.Since(last) < domainsEvery {
+			return nil, nil
+		}
+		last = time.Now()
+		now, err := read(ctx)
+		if err != nil { // a failed read keeps the last state; the next poll tries again
+			return nil, nil
+		}
+		flipped := seen && now != held
+		held, seen = now, true
+		if !flipped {
+			return nil, nil
+		}
+		return []stream.Msg{{Name: "tsheld", Body: stream.HTML(now)}}, nil
+	}
 }

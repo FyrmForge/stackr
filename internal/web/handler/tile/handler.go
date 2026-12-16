@@ -457,6 +457,7 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 		rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
 		if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
 			rows[i].Access = accessView(a)
+			rows[i].Access.TailnetOnly = rows[i].Ingress != nil && rows[i].Ingress.Picked == "tailscale"
 			if can(c, "domain.write") && can(c, "tile.write") {
 				rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
 			}

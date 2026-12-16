@@ -26,9 +26,11 @@ func TestLiveTabPollsAndGuards(t *testing.T) {
 	}
 }
 
+// An open dialog elsewhere on the page (a connection's settings) does not hold the banners:
+// an action in it that clears a problem shows at once.
 func TestBannersPoll(t *testing.T) {
 	got := renderLive(t, Banners(Shell{BannersURL: "/-/banners", Upgrading: true}))
-	for _, want := range []string{`id="banners"`, `hx-get="/-/banners"`, `id="upgrading"`} {
+	for _, want := range []string{`id="banners"`, `hx-get="/-/banners"`, `id="upgrading"`, `dirty outside"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
 		}

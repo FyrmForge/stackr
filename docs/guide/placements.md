@@ -20,6 +20,33 @@ stkr pin eu-db --stack shop
 stkr pin --clear --stack shop
 ```
 
+### Which pin wins
+
+An env's placement comes from the most specific pin, in this order:
+
+1. The env's own pin.
+2. The stack's pin.
+3. The pin of the env's tier (see below).
+4. The org's pin.
+5. `default`.
+
+An env pin is stored even when it equals what the env would inherit anyway, so it stays put when a higher pin changes. Naming a placement when you create an env counts as that env's pin. `stkr pin --clear --stack shop --env prod` makes it inherit again.
+
+A PR env has no pin of its own. It runs wherever its base env runs, even if its slug matches a pinned tier.
+
+### Tier pins
+
+A tier can pin its envs to a placement. Only an org owner sets it:
+
+```bash
+stkr tier set prod --pin eu-prod
+stkr tier set prod --pin ""
+```
+
+The same key goes in the org file: `tiers: prod: {pin: eu-prod}`. Setting or clearing a tier pin moves every env whose placement now changes, with the usual plan. Envs that end up on the same node only get the new placement name, with no job. A new env in a pinned tier starts on the tier's placement.
+
+Renaming a tier onto a slug that envs use, or renaming an env into a pinned tier, shows the same plan or is refused. A placement that only a tier or env pin uses cannot be deleted or unshared.
+
 A pin that puts existing envs on another node moves them, one job per env. The command prints each env's plan and needs `--yes`, which types the org, stack or env slug:
 
 ```bash

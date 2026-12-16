@@ -69,6 +69,74 @@ type Install struct {
 	OnTile                               func(tileID string, err error)
 	AccessLog                            bool
 	AccessQuery, AccessIP, AccessHeaders bool
+
+	// Private is the private listener, rendered only by BuildNode on the
+	// default ingress node (nil = none: the address is not attached yet, or
+	// nothing is private). PrivateHosts are the hosts it serves, exact names
+	// only. ClosedHosts are every host whose public listeners answer a 403
+	// (the private ones, and the ones that are blocked): on every node, first,
+	// before any other route.
+	Private *PrivateServer
+	// PanelPrivate also serves the panel host (the exact name, no registry.
+	// host) on the private listener; its certificate is the public one.
+	PanelPrivate bool
+	PrivateHosts []string
+	ClosedHosts  []string
+	// RowSeals, when non-nil, are the stored ingress picks of every host's
+	// rows as the plan that made ClosedHosts and PrivateHosts read them
+	// (HostSeals). CloseUnsealed closes a host whose rows at build time are
+	// not those, or that the plan did not know: the plan was resolved
+	// before the rows were read, and a row saved between must never render
+	// public.
+	RowSeals map[string]string
+	// ConnectorNets are the blocks of the connector networks whose members
+	// have no business on the public listeners: every public server aborts a
+	// request from them first, whatever the host firewall does with traffic
+	// inside one bridge.
+	ConnectorNets []netip.Prefix
+}
+
+// HostSeals fingerprints each host's rows by the ingress they name.
+func HostSeals(ds []store.Domain) map[string]string {
+	by := map[string][]string{}
+	for _, d := range ds {
+		k := hostKey(d.Host)
+		by[k] = append(by[k], d.ID+"="+d.TileIngress)
+	}
+	out := make(map[string]string, len(by))
+	for k, v := range by {
+		slices.Sort(v)
+		out[k] = strings.Join(v, ",")
+	}
+	return out
+}
+
+// CloseUnsealed adds to in.ClosedHosts every host of tiles whose rows are not
+// the ones in.RowSeals were taken from. No seals, no change.
+func CloseUnsealed(in Install, tiles []TileRoute) Install {
+	if in.RowSeals == nil {
+		return in
+	}
+	var ds []store.Domain
+	for _, t := range tiles {
+		ds = append(ds, t.Domains...)
+	}
+	now := HostSeals(ds)
+	closed := slices.Clone(in.ClosedHosts)
+	for h, seal := range now {
+		if want, ok := in.RowSeals[h]; (!ok || want != seal) && !strings.Contains(h, "*") {
+			closed = append(closed, h)
+		}
+	}
+	in.ClosedHosts = closed
+	return in
+}
+
+// PrivateServer is where the private listener binds and the one network a
+// PROXY header is believed from (the connector's).
+type PrivateServer struct {
+	Listen netip.AddrPort
+	Allow  netip.Prefix
 }
 
 // Account is a domain resource that names its own ACME email. A host
@@ -84,10 +152,7 @@ type TileRoute struct {
 	HealthStatus, HealthIntervalS, HealthTimeoutS, HealthRetries int
 	Protect                                                      *BasicAuth // the settings cascade's answer, when a domain carries none
 	Domains                                                      []store.Domain
-	// HeldProxy holds the ids of rows that say direct under a proxy setting
-	// without a grant: they are built as proxy until the line is approved.
-	HeldProxy map[string]bool
-	Expand    Expand // this tile's refs; nil = Build's
+	Expand                                                       Expand // this tile's refs; nil = Build's
 	// ExpandList resolves the refs of an allow list (params only, no secrets);
 	// nil = Build's.
 	ExpandList Expand
@@ -100,6 +165,10 @@ type TileRoute struct {
 	// resolved by the caller (the build makes no lookup). A URL missing from
 	// it leaves the route out.
 	Fwd map[string]FwdTarget
+	// PrivateVIP is VIP as the default ingress node dials it, for the rows
+	// on the private listener (the pick of the tile's own ingress node may
+	// differ from the default one).
+	PrivateVIP string
 }
 
 // NodeRoute is an external route with the ingress node that serves it ("" =
@@ -124,6 +193,13 @@ type placed struct {
 // beats a wrong one) and named in the error; the config is still good to
 // push.
 func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.RawMessage, error) {
+	return build(in, tiles, tiles, routes, expand)
+}
+
+// build is Build with the tiles the private listener serves apart from the
+// ones the public listeners do (BuildNode passes the private rows of tiles
+// on every node, whatever ingress node serves their public rows).
+func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand) (json.RawMessage, error) {
 	if in.AdminListen == "" {
 		return nil, errors.New("domain: the Caddy config needs the admin listen address")
 	}
@@ -131,18 +207,10 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 	var plain, secure []placed
 	var bad []error
 	httpsHosts := map[string]bool{}
+	closed := hostSet(in.ClosedHosts)
 
 	if h := in.PanelHost; h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
-		serve := route{
-			// registry.<panel host> is the registry front, served by the panel.
-			"match":    []route{{"host": []string{h, "registry." + h}}},
-			"terminal": true,
-			// X-Forwarded-For is set to the client Caddy resolved (its trusted
-			// proxies applied), not appended: the panel trusts only Caddy, so a
-			// front proxy's address would otherwise stand in for every user.
-			"handle": []route{{"handler": "reverse_proxy", "upstreams": []route{{"dial": in.PanelUpstream}},
-				"headers": route{"request": route{"set": route{"X-Forwarded-For": []string{"{http.vars.client_ip}"}}}}}},
-		}
+		serve := panelRoute(in, []string{h, "registry." + h})
 		var gate []placed
 		if foreign := foreignRanges(in, h); len(foreign) > 0 {
 			// The panel's login throttle reads the forwarded address.
@@ -169,11 +237,14 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		for _, d := range t.Domains {
 			var serve any
 			var guards []route
+			if closed[hostKey(d.Host)] {
+				continue // answered by the 403 route, on the private listener or not at all
+			}
 			if serve, err = domainRoute(d, t, expand, tlsOn); err != nil {
 				err = &leftOut{d.Host + d.Path, err}
 				break
 			}
-			if guards, err = guardRoutes(d, t, in, expand); err != nil {
+			if guards, err = guardRoutes(d, t, in, expand, false); err != nil {
 				err = &leftOut{d.Host + d.Path, err}
 				break
 			}
@@ -210,6 +281,10 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 
 	// Routes to other machines (admin-made) sit after the tiles; the sort in
 	// server orders them with the rest.
+	routes, err := dropClosedPassthrough(routes, closed)
+	if err != nil {
+		bad = append(bad, err)
+	}
 	rp, rs, wrapper := externalRoutes(routes, tlsOn, in)
 	plain, secure = append(plain, rp...), append(secure, rs...)
 	for _, p := range rs {
@@ -218,6 +293,16 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		}
 	}
 
+	if tlsOn {
+		// The 403 of a closed host and the private listener need a
+		// certificate whatever the host's rows say: certificates are a
+		// per-node policy here, the routes are not.
+		for _, h := range slices.Concat(in.ClosedHosts, in.PrivateHosts) {
+			if k := hostKey(h); k != "" && !strings.Contains(k, "*") {
+				httpsHosts[k] = true
+			}
+		}
+	}
 	custom, err := customRoutes(in.Custom)
 	if err != nil {
 		bad = append(bad, err) // left out like a broken tile; the rest still pushes
@@ -247,6 +332,11 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 	if tlsOn {
 		servers["https"] = server(bind+":443", secure, in.TrustedProxies, custom, in)
 		servers["https"].(route)["automatic_https"] = route{"disable_redirects": true}
+		if in.Private != nil {
+			srv, errs := privateServer(in, private, expand)
+			servers["private"] = srv
+			bad = append(bad, errs...)
+		}
 		if wrapper != nil {
 			// The layer4 wrapper reads the SNI before TLS terminates; the
 			// tls wrapper must be listed explicitly once there is a list.
@@ -291,6 +381,7 @@ func BuildNode(node string, in Install, tiles []TileRoute, routes []NodeRoute, e
 	at := func(n string) bool { return n == node || n == "" && in.DefaultIngress == node }
 	if in.DefaultIngress != node {
 		in.PanelHost = ""
+		in.Private = nil
 	}
 	in.ProbeID = node
 	var ts []TileRoute
@@ -308,7 +399,35 @@ func BuildNode(node string, in Install, tiles []TileRoute, routes []NodeRoute, e
 			rs = append(rs, r.Route)
 		}
 	}
-	return Build(in, ts, rs, expand)
+	// The private listener serves the private rows of every tile, wherever
+	// its public rows are served; the other rows of such a tile stay where
+	// they were.
+	var priv []TileRoute
+	if in.Private != nil {
+		priv = privateTiles(in, tiles)
+	}
+	return build(in, ts, priv, rs, expand)
+}
+
+// privateTiles are the tiles with a row on a private host, cut down to those
+// rows and dialing the private VIP.
+func privateTiles(in Install, tiles []TileRoute) []TileRoute {
+	private := hostSet(in.PrivateHosts)
+	var out []TileRoute
+	for _, t := range tiles {
+		var ds []store.Domain
+		for _, d := range t.Domains {
+			if private[hostKey(d.Host)] {
+				ds = append(ds, d)
+			}
+		}
+		if len(ds) == 0 {
+			continue
+		}
+		t.Domains, t.VIP = ds, t.PrivateVIP
+		out = append(out, t)
+	}
+	return out
 }
 
 // BuildAll is one config per ingress node: every node a tile or route names,
@@ -346,28 +465,26 @@ func BuildAll(in Install, tiles []TileRoute, routes []NodeRoute, expand Expand) 
 // server orders routes the way Caddy needs them (it takes the first match):
 // the panel first, exact hosts before wildcards, longer paths first.
 func server(listen string, rs []placed, trusted []string, tail []json.RawMessage, in Install) route {
-	sort.SliceStable(rs, func(i, j int) bool {
-		a, b := rs[i], rs[j]
-		if (a.host == "") != (b.host == "") {
-			return a.host == ""
+	sortPlaced(rs)
+	routes := serverHead(in)
+	if len(in.ConnectorNets) > 0 {
+		nets := make([]string, len(in.ConnectorNets))
+		for i, p := range in.ConnectorNets {
+			nets[i] = p.Masked().String()
 		}
-		if wa, wb := strings.HasPrefix(a.host, "*."), strings.HasPrefix(b.host, "*."); wa != wb {
-			return wb
+		routes = append(routes, route{"match": []route{{"remote_ip": route{"ranges": nets}}}, "terminal": true,
+			"handle": []route{{"handler": "static_response", "abort": true}}})
+	}
+	if hs := hostList(in.ClosedHosts); len(hs) > 0 {
+		// First of all, so no wildcard row, custom route or probe answers for
+		// a closed host; a loaded wildcard certificate would otherwise give
+		// Caddy's empty 200. Caddy compares the Host header as sent, so the
+		// absolute form (a trailing dot) is listed too.
+		for _, h := range slices.Clone(hs) {
+			hs = append(hs, h+".")
 		}
-		if len(a.path) != len(b.path) {
-			return len(a.path) > len(b.path)
-		}
-		if a.host != b.host {
-			return a.host < b.host
-		}
-		return a.path < b.path
-	})
-	var routes []any
-	if in.AccessLog && !in.AccessHeaders {
-		// The filter below drops every request header; User-Agent comes back
-		// as its own field.
-		routes = append(routes, route{"handle": []route{{"handler": "log_append", "key": "user_agent",
-			"value": "{http.request.header.User-Agent}", "early": true}}})
+		routes = append(routes, route{"match": []route{{"host": hs}}, "terminal": true,
+			"handle": []route{{"handler": "static_response", "status_code": 403}}})
 	}
 	for _, r := range rs {
 		routes = append(routes, r.r)
@@ -390,6 +507,213 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 		s["trusted_proxies_strict"] = 1
 	}
 	return s
+}
+
+// sortPlaced orders routes the way Caddy needs them (it takes the first
+// match): the panel first, exact hosts before wildcards, longer paths first.
+func sortPlaced(rs []placed) {
+	sort.SliceStable(rs, func(i, j int) bool {
+		a, b := rs[i], rs[j]
+		if (a.host == "") != (b.host == "") {
+			return a.host == ""
+		}
+		if wa, wb := strings.HasPrefix(a.host, "*."), strings.HasPrefix(b.host, "*."); wa != wb {
+			return wb
+		}
+		if len(a.path) != len(b.path) {
+			return len(a.path) > len(b.path)
+		}
+		if a.host != b.host {
+			return a.host < b.host
+		}
+		return a.path < b.path
+	})
+}
+
+// panelRoute reverse proxies the given hosts to the panel.
+func panelRoute(in Install, hosts []string) route {
+	return route{
+		// registry.<panel host> is the registry front, served by the panel.
+		"match":    []route{{"host": hosts}},
+		"terminal": true,
+		// X-Forwarded-For is set to the client Caddy resolved (its trusted
+		// proxies applied), not appended: the panel trusts only Caddy, so a
+		// front proxy's address would otherwise stand in for every user.
+		"handle": []route{{"handler": "reverse_proxy", "upstreams": []route{{"dial": in.PanelUpstream}},
+			"headers": route{"request": route{"set": route{"X-Forwarded-For": []string{"{http.vars.client_ip}"}}}}}},
+	}
+}
+
+// serverHead is what leads every server's routes.
+func serverHead(in Install) []any {
+	if in.AccessLog && !in.AccessHeaders {
+		// The filter below drops every request header; User-Agent comes back
+		// as its own field.
+		return []any{route{"handle": []route{{"handler": "log_append", "key": "user_agent",
+			"value": "{http.request.header.User-Agent}", "early": true}}}}
+	}
+	return nil
+}
+
+// hostKey is a host as the closed and private lists compare it.
+func hostKey(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+func hostSet(hs []string) map[string]bool {
+	out := make(map[string]bool, len(hs))
+	for _, h := range hs {
+		if k := hostKey(h); k != "" {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// hostList is hs sorted, without doubles and without wildcards: a closed
+// host is an exact name, so a stray glob never closes a zone.
+func hostList(hs []string) []string {
+	var out []string
+	for k := range hostSet(hs) {
+		if !strings.Contains(k, "*") {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// dropClosedPassthrough leaves out the pass-through routes whose SNI covers a
+// closed host: layer4 answers before HTTP, so the 403 would never be seen.
+func dropClosedPassthrough(rs []Route, closed map[string]bool) ([]Route, error) {
+	var bad []error
+	out := rs[:0:0]
+	for _, r := range rs {
+		if r.Mode == "passthrough" {
+			base, wild := strings.CutPrefix(hostKey(r.Host), "*.")
+			var hit string
+			for _, h := range slices.Sorted(maps.Keys(closed)) {
+				if h == base && !wild || wild && strings.HasSuffix(h, "."+base) && !strings.Contains(strings.TrimSuffix(h, "."+base), ".") {
+					hit = h
+					break
+				}
+			}
+			if hit != "" {
+				bad = append(bad, fmt.Errorf("pass-through route %s covers %s, which is private or blocked: route left out", r.Host, hit))
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out, errors.Join(bad...)
+}
+
+// privateServer is the private listener. The connector's PROXY header is the
+// only one believed (allow); a connection from anywhere else is refused
+// before TLS, and the SNI has to match the Host. Exact hosts only, a final
+// route that cuts the connection, and no trusted proxies: the visitor is the
+// address in the PROXY header. Rows with raw Caddy config are left out and
+// named in the error.
+func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error) {
+	var rs []placed
+	var bad []error
+	private := hostSet(in.PrivateHosts)
+	served := map[string]bool{} // private hosts with at least one rendered route
+	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
+		rs = append(rs, placed{"", "", panelRoute(in, []string{h})})
+	}
+	for _, t := range tiles {
+		var p []placed
+		var err error
+		var hs []string
+		for _, d := range t.Domains {
+			h := hostKey(d.Host)
+			if !private[h] {
+				continue
+			}
+			if strings.Contains(h, "*") {
+				err = fmt.Errorf("private host %s is a wildcard", d.Host)
+				break
+			}
+			if d.RawCaddy != "" {
+				bad = append(bad, fmt.Errorf("private host %s: raw Caddy config cannot be served on the private listener", d.Host))
+				continue
+			}
+			var serve any
+			var guards []route
+			if serve, err = domainRoute(d, t, expand, true); err != nil {
+				err = &leftOut{d.Host + d.Path, err}
+				break
+			}
+			if guards, err = guardRoutes(d, t, in, expand, true); err != nil {
+				err = &leftOut{d.Host + d.Path, err}
+				break
+			}
+			for _, g := range guards {
+				p = append(p, placed{d.Host, d.Path, g})
+			}
+			p = append(p, placed{d.Host, d.Path, serve})
+			hs = append(hs, h)
+		}
+		if in.OnTile != nil {
+			if err != nil {
+				in.OnTile(t.TileID, err) // judged like a public row: left out with a problem, never open
+			}
+		} else if err != nil {
+			bad = append(bad, fmt.Errorf("tile %s: private rows: %w", t.TileID, err))
+		}
+		if err != nil {
+			continue
+		}
+		rs = append(rs, p...)
+		for _, h := range hs {
+			served[h] = true
+		}
+	}
+	sortPlaced(rs)
+	routes := serverHead(in)
+	// The visitor (the PROXY address) has to be a tailnet address. ponytail:
+	// the connector writes that header, so a forged one carrying a tailnet IP
+	// passes; the listener source rules are what keep others off the socket.
+	routes = append(routes, route{"match": []route{{"not": []route{{"remote_ip": route{"ranges": []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}}}}}},
+		"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}})
+	for _, r := range rs {
+		routes = append(routes, r.r)
+	}
+	// A host this listener serves answers 404 when no route of it matched (a
+	// path-only host has none at /, which the probe asks); only a name it does
+	// not serve is cut.
+	names := hostList(slices.Collect(maps.Keys(served)))
+	if len(names) > 0 {
+		routes = append(routes, route{"match": []route{{"host": names}}, "terminal": true,
+			"handle": []route{{"handler": "static_response", "status_code": 404}}})
+	}
+	routes = append(routes, route{"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}})
+	// Only the names this listener serves get a handshake: a certificate for
+	// any other name the proxy holds is never offered here.
+	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
+		names = append(names, hostKey(h))
+	}
+	if len(names) == 0 {
+		names = []string{"none.invalid"}
+	}
+	s := route{
+		"listen":                  []string{"tcp/" + in.Private.Listen.String()},
+		"tls_connection_policies": []route{{"match": route{"sni": names}}},
+		"listener_wrappers": []route{
+			// a PROXY header is required on every connection (an allow list would only make it optional); sources are limited by the firewall and the bind
+			{"wrapper": "proxy_protocol", "fallback_policy": "require"},
+			{"wrapper": "tls"},
+		},
+		"strict_sni_host": true,
+		"protocols":       []string{"h1", "h2"},
+		"automatic_https": route{"disable_redirects": true},
+		"routes":          routes,
+	}
+	if in.AccessLog {
+		s["logs"] = route{}
+	}
+	return s, bad
 }
 
 // accessLogging is the logging config: the default (error) log always runs
@@ -856,7 +1180,11 @@ func ExpandProxies(in []string, v4Only bool) []string {
 // through to the row. The guards match host and path only, never the row's
 // methods, so another method cannot slip past. A list that cannot be resolved,
 // or a proxy requirement with no ranges, answers 403 to everyone.
-func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]route, error) {
+//
+// private is a row on the private listener: only the visitors list guards it.
+// Nothing there is trusted but the PROXY header, so there is no front proxy
+// to guard against and no foreign range to strip.
+func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand, private bool) ([]route, error) {
 	e, err := ExtrasOf(d)
 	if err != nil {
 		return nil, err
@@ -875,13 +1203,10 @@ func guardRoutes(d store.Domain, t TileRoute, in Install, expand Expand) ([]rout
 		visitors, open = allowRanges(e.Allow, t, expand, d)
 		listed = !open
 	}
-	if foreign := foreignRanges(in, d.Host); len(foreign) > 0 {
+	if foreign := foreignRanges(in, d.Host); len(foreign) > 0 && !private {
 		gs = append(gs, ingressGuard(in, []string{d.Host}, d.Path, foreign))
 	}
-	if t.HeldProxy[d.ID] {
-		e.Through = ThroughProxy
-	}
-	if e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy) {
+	if !private && (e.Through == ThroughProxy || (e.Through != ThroughDirect && in.SitesThrough == ThroughProxy)) {
 		front := in.TrustedProxies
 		if in.HostRanges != nil {
 			front = slices.Clone(in.AdminProxies)

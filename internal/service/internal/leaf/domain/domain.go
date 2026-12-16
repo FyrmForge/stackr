@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +50,17 @@ type Leaf struct {
 	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
 	// host is shared between its rows only inside one org.
 	orgOf func(ctx context.Context, tileID string) (string, error)
+	// postClear judges the rows of a host after an edit cleared its explicit
+	// ingress (that value is written to every row of the host, so every row
+	// then falls back to its own tier's default); see SetPostClear.
+	postClear atomic.Pointer[func(ctx context.Context, rows []store.Domain) error]
+}
+
+// SetPostClear sets the check an edit that clears a host's explicit ingress
+// has to pass: it sees every row of the host as they will be saved and may
+// refuse the edit. Safe to call while edits run.
+func (l *Leaf) SetPostClear(f func(ctx context.Context, rows []store.Domain) error) {
+	l.postClear.Store(&f)
 }
 
 // WithOrgNames sets who names the tiles of a tile's org. Without it a
@@ -246,6 +258,20 @@ func (l *Leaf) Update(ctx context.Context, d store.Domain, s Spec, dns01 bool) (
 	moved := d.Host != was.Host
 	if moved {
 		if err := l.joinHost(ctx, &d); err != nil {
+			return d, err
+		}
+	}
+	if f := l.postClear.Load(); f != nil && !moved && was.TileIngress != "" && d.TileIngress == "" {
+		sibs, err := l.siblings(ctx, d)
+		if err != nil {
+			return d, err
+		}
+		rows := []store.Domain{d}
+		for _, o := range sibs {
+			o.TileIngress = ""
+			rows = append(rows, o)
+		}
+		if err := (*f)(ctx, rows); err != nil {
 			return d, err
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -95,7 +96,7 @@ func (o *Orchestrator) PreviewOrgConfig(ctx context.Context, orgID string, file 
 	if err != nil {
 		return OrgConfigPlan{}, err
 	}
-	if err := o.orgMoves(ctx, &live, f); err != nil {
+	if err := o.orgMovesAll(ctx, &live, f); err != nil {
 		return OrgConfigPlan{}, err
 	}
 	return o.orgLimitBlock(ctx, f, orgconfig.Diff(f, live)), nil
@@ -202,7 +203,7 @@ func (o *Orchestrator) planOrg(ctx context.Context, orgID string, log io.Writer)
 	}
 	live, err := o.orgLive(ctx, og)
 	if err == nil {
-		err = o.orgMoves(ctx, &live, f)
+		err = o.orgMovesAll(ctx, &live, f)
 	}
 	if err != nil {
 		return OrgPlan{}, err
@@ -340,7 +341,15 @@ func (o *Orchestrator) tierLive(ctx context.Context, live *orgconfig.Live) error
 	}
 	live.TierParams = map[string]map[string]params.Value{}
 	live.TierUsers = map[string][]string{}
+	names, err := o.placementNames(ctx)
+	if err != nil {
+		return err
+	}
+	live.TierPins = map[string]string{}
 	for _, t := range live.Tiers {
+		if t.PlacementID != nil {
+			live.TierPins[t.Slug] = names[*t.PlacementID]
+		}
 		if live.TierParams[t.Slug], err = o.params.Values(ctx, params.Scope{Kind: "tier", ID: t.ID}, true); err != nil {
 			return err
 		}
@@ -404,7 +413,7 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 	}
 	live, err := o.orgLive(ctx, og)
 	if err == nil {
-		err = o.orgMoves(ctx, &live, f)
+		err = o.orgMovesAll(ctx, &live, f)
 	}
 	if err != nil {
 		return err
@@ -510,6 +519,14 @@ func (o *Orchestrator) walkOrgPlan(
 			_, err = o.RenameTier(ctx, og.ID, c.Old, c.New)
 		case "tier-lock":
 			_, err = o.SetTierLock(ctx, og.ID, c.Tile, c.New == "locked")
+		case "tier-ingress":
+			if c.Tile == tier.PR {
+				err = o.SetPRIngress(ctx, og.ID, f.PRTileIngress, tier.PR)
+			} else {
+				_, err = o.SetTierIngress(ctx, og.ID, c.Tile, fileTier(f, c.Tile).TileIngress, c.Tile)
+			}
+		case "tier-pin":
+			err = o.setTierPinFile(ctx, og.ID, c.Tile, fileTier(f, c.Tile).Pin)
 		case "tier-delete":
 			err = o.DeleteTier(ctx, og.ID, c.Tile)
 		case "tier-order":
@@ -736,4 +753,83 @@ func (o *Orchestrator) putOrgShare(
 	}
 	_, err := o.UpdateShare(ctx, orgID, slug, want.Spec(slug))
 	return err
+}
+
+// fileTier is the file's entry of tier slug.
+func fileTier(f *orgconfig.File, slug string) orgconfig.Tier {
+	for _, t := range f.Tiers {
+		if t.Slug == slug {
+			return t
+		}
+	}
+	return orgconfig.Tier{}
+}
+
+// orgMovesAll is orgMoves plus what the file's tier defaults ask: the hosts
+// a tile_ingress would move between public and private (IngressFlips), the
+// envs a tier pin would move (PinMoves), and a refusal as a FileErrors line.
+func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f *orgconfig.File) error {
+	if err := o.orgMoves(ctx, live, f); err != nil {
+		return err
+	}
+	live.IngressFlips, live.PinMoves = map[string][]string{}, map[string]int{}
+	fail := func(key, field string, err error) error {
+		_, conflict := errs.IsConflict(err)
+		_, invalid := errs.IsInvalid(err)
+		if conflict || invalid || errors.Is(err, errs.ErrRefused) {
+			live.FileErrors = append(live.FileErrors, fmt.Sprintf("tiers.%s.%s: %v", key, field, err))
+			return nil
+		}
+		return err
+	}
+	ingress := func(key, have, want string, c hostChange, covers func(rowFacts) bool) error {
+		if want == have {
+			return nil
+		}
+		if err := o.checkIngressDefault(ctx, live.Org.ID, want, covers); err != nil {
+			return fail(key, "tile_ingress", err)
+		}
+		if err := o.checkHostConflicts(ctx, c); err != nil {
+			return fail(key, "tile_ingress", err)
+		}
+		flips, err := o.planFlips(ctx, c)
+		if err != nil {
+			return fail(key, "tile_ingress", err)
+		}
+		for _, fl := range flips {
+			live.IngressFlips[key] = append(live.IngressFlips[key], fl.Host)
+		}
+		return nil
+	}
+	have := map[string]store.Tier{}
+	for _, t := range live.Tiers {
+		have[t.Slug] = t
+	}
+	for _, w := range f.Tiers {
+		w := w
+		ti := w.TileIngress
+		c := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{w.Slug: &ti}}
+		covers := func(r rowFacts) bool { return !r.pr && r.slug == w.Slug }
+		if err := ingress(w.Slug, have[w.Slug].TileIngress, ti, c, covers); err != nil {
+			return err
+		}
+		if w.Pin != live.TierPins[w.Slug] {
+			plan := o.PlanTierPin
+			if _, ok := have[w.Slug]; !ok {
+				plan = func(ctx context.Context, by *Principal, orgID, slug, name string) ([]PlacementMovePlan, error) {
+					return o.planNewTierPin(ctx, orgID, slug, name)
+				}
+			}
+			plans, err := plan(ctx, nil, live.Org.ID, w.Slug, w.Pin)
+			if err != nil {
+				if err := fail(w.Slug, "pin", err); err != nil {
+					return err
+				}
+				continue
+			}
+			live.PinMoves[w.Slug] = len(plans)
+		}
+	}
+	pr := f.PRTileIngress
+	return ingress(tier.PR, live.Org.PRTileIngress, pr, hostChange{OrgID: live.Org.ID, PR: &pr}, func(r rowFacts) bool { return r.pr })
 }

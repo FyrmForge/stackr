@@ -51,7 +51,7 @@ func TestMovePlanListsHandManagedHostsAndRecords(t *testing.T) {
 		t.Errorf("records = %v", got)
 	}
 	// the pin move of the whole stack lists the same host
-	_, plans, err := n.orch.pinPlans(ctx, ScopeStack, n.stack, mustPlacement(t, n, "w1"), nil)
+	plans, err := n.orch.PlanPin(ctx, adm, ScopeStack, n.stack, "w1")
 	must(t, err)
 	var hosts []string
 	for _, p := range plans {

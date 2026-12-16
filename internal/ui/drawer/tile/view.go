@@ -230,6 +230,8 @@ type TileIngressView struct {
 	Picked  string // the name that applies
 	Label   string // Picked as text
 	Why     string // where the value comes from; "" = none to say
+	Private bool   // Picked has no public address record
+	Blocked string // Private but not servable: the reason; "" = it can be
 	Choices []IngressChoice
 	Edit    string // where the editor posts; "" = no pencil
 	Open    bool   // the editor is open after a refusal
@@ -237,7 +239,10 @@ type TileIngressView struct {
 }
 
 // IngressChoice is one radio of the editor.
-type IngressChoice struct{ Name, Label, Hint string }
+type IngressChoice struct {
+	Name, Label, Hint string
+	Disabled          bool // cannot be picked now: Tailscale with no connector
+}
 
 // DomainAccessView is a domain's "Who can reach it": its stored values and, while
 // the editor is open, what is staged in it.
@@ -246,11 +251,13 @@ type DomainAccessView struct {
 	Mode      string   // anyone or only
 	Addresses []string // as written; refs stay refs
 	Default   string   // what the server default resolves to: direct or proxy
-	NoDirect  bool     // the viewer may not pick Direct
 	Problem   string   // why the allow list cannot be resolved; "" = it can
 	Edit      string   // where the editor posts; "" = read only
 	Open      bool     // the editor is open (a staged add or remove, a refusal)
 	Error     string   // a refused save's reason
+	// TailnetOnly: the address's Tile ingress is Tailscale, so only the
+	// tailnet reaches it whatever the server default says.
+	TailnetOnly bool
 }
 
 // InternetView is a tile's "Internet access": its own value and, left empty,
@@ -308,6 +315,12 @@ func (a DomainAccessView) Read() string {
 	default:
 		who = strconv.Itoa(n) + " addresses"
 	}
+	if a.TailnetOnly {
+		if a.Mode != "only" {
+			return "Tailnet only"
+		}
+		return "Tailnet only, " + who
+	}
 	return throughWord(a.Through) + ", " + who
 }
 
@@ -324,7 +337,7 @@ func (a DomainAccessView) PortsRead() string {
 }
 
 // Quiet says the row holds nothing of its own: the server default, anyone.
-func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" }
+func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" && !a.TailnetOnly }
 
 // DefaultWord is what the server default resolves to, for its radio.
 func (a DomainAccessView) DefaultWord() string {

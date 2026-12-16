@@ -1562,12 +1562,9 @@ templ domainAccess(v View, id string, a DomainAccessView) {
 					<span id={ "lbl-through-" + id } class="settings-label">Reached through</span>
 					<div role="radiogroup" aria-labelledby={ "lbl-through-" + id } class="space-y-2 mt-2">
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="" checked?={ a.Through == "" } class="accent-rw-accent"/> { a.DefaultWord() }</label>
-						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="direct" checked?={ a.Through == "direct" } disabled?={ a.NoDirect } class="accent-rw-accent"/> Direct</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="direct" checked?={ a.Through == "direct" } class="accent-rw-accent"/> Direct</label>
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="proxy" checked?={ a.Through == "proxy" } class="accent-rw-accent"/> Trusted proxies</label>
 					</div>
-					if a.NoDirect {
-						<span class="settings-help">A server admin sets Direct.</span>
-					}
 				</div>
 				<div data-field>
 					<span id={ "lbl-mode-" + id } class="settings-label">Visitors allowed</span>
@@ -1658,8 +1655,10 @@ templ tileIngress(v View, id string, t TileIngressView) {
 						<legend class="settings-label p-0">Tile ingress <span class="hidden group-data-[edited]/f:inline" data-find-skip><span class="changed-dot" title="Changed"></span></span></legend>
 						<div class="space-y-2 mt-2">
 							for _, ch := range t.Choices {
-								<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } class="accent-rw-accent"/> { ch.Label }</label>
-								if ch.Hint != "" {
+								<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } disabled?={ ch.Disabled } class="accent-rw-accent"/> { ch.Label }</label>
+								if ch.Disabled {
+									<p class="settings-help pl-6"><a href="/-/admin/connectors" class="link">Connect Tailscale first.</a></p>
+								} else if ch.Hint != "" {
 									<p class="settings-help pl-6">{ ch.Hint }</p>
 								}
 							}
@@ -1678,6 +1677,12 @@ templ ingressRead(t TileIngressView, pen bool) {
 		<span class="col-span-2 settings-label sm:col-span-1">Tile ingress</span>
 		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
 			<span>{ t.Label }</span>
+			if t.Private {
+				<span class="text-rw-faint"> · Private</span>
+			}
+			if t.Blocked != "" {
+				<p class="mt-0.5 text-xs text-rw-warn">{ t.Blocked }</p>
+			}
 			if t.Why != "" {
 				<p class="mt-0.5 text-xs text-rw-faint">{ t.Why }</p>
 			}

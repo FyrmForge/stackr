@@ -46,9 +46,8 @@ const (
 	FwdAuth = "fwdauth:"
 	// NetworkHost is the perm of the host network flag.
 	NetworkHost = "network:host"
-	// Direct marks a domain the server sends through the proxy that a tile
-	// serves direct anyway: "direct:<host><path>", host and path both so two
-	// rows of one host never share an approval.
+	// Direct is the retired "direct:<host><path>" perm. Old rows may still
+	// hold such lines; reads skip them and nothing asks for one any more.
 	Direct = "direct:"
 	// InternetOpen is the perm of a tile that is open to the internet over a
 	// server or org rule that cuts tiles off.
@@ -385,6 +384,9 @@ func lines(s string) []string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
+			if _, p := Split(l); strings.HasPrefix(p, Direct) {
+				continue
+			}
 			out = append(out, l)
 		}
 	}

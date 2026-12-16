@@ -391,7 +391,7 @@ func TestServerWizardGitHub(t *testing.T) {
 	form := url.Values{"alt": {"1"}, "app_id": {"42"}, "slug": {"my-app"}, "webhook_secret": {"whsec"}, "private_key": {"not a key"}}
 	rec := s.do(adm, "POST", add, form, true)
 	if b := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(b, `value="my-app"`) ||
-		!strings.Contains(b, `id="error-private_key"`) || strings.Contains(b, "whsec") || strings.Contains(b, "not a key") {
+		!strings.Contains(b, `id="error-private_key"`) || strings.Contains(b, "not a key") || !strings.Contains(b, "Type it again.") || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("refused save = %d\n%s", rec.Code, b)
 	}
 	if cs, _ := s.env.Orch.ServerConnectors(ctx); len(cs) != 0 {
@@ -542,8 +542,8 @@ func TestServerWizardCertificates(t *testing.T) {
 		!strings.Contains(b, `value="jo"`) || !strings.Contains(b, `value="203.0.113.7"`) || !strings.Contains(b, "refused the API key") {
 		t.Errorf("refused add = %d\n%s", rec.Code, b)
 	}
-	if strings.Contains(rec.Body.String(), servicetest.BadKey) {
-		t.Error("the refused key came back")
+	if strings.Contains(rec.Body.String(), servicetest.BadKey) || !strings.Contains(rec.Body.String(), "Type it again.") || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Error("the typed key came back, or there is no hint, or it can be cached")
 	}
 	rec = s.do(adm, "POST", setup.ServerBase+"/connectors/new/namecheap", url.Values{"user": {"jo"}, "key": {"good-key"}, "client_ip": {"203.0.113.7"}}, true)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Step 5 of 5: Domains") {

@@ -1020,6 +1020,13 @@ func (o *Orchestrator) rejoinProxy(ctx context.Context) error {
 	if err := o.domains.ReopenIngress(ctx); err != nil {
 		slog.Warn("proxy: ingress rejoin failed", "err", err)
 	}
+	// A recreated proxy is on no connector network: the private address is
+	// back before the first push, or the push would carry no listener.
+	if t, active, ok, err := o.privateTargetOf(ctx); err == nil && ok && active && !t.HostNet {
+		if err := o.confirmPrivateAddr(ctx, t); err != nil {
+			slog.Warn("proxy: private address not rejoined", "err", err)
+		}
+	}
 	return o.sync.Sync(ctx)
 }
 

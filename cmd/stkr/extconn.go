@@ -23,6 +23,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 		return "xconn." + name
 	}
 	var user, upUser, node string
+	var force bool
 	var memory int
 	var cpu float64
 	login := func(user string) (string, string, error) {
@@ -219,10 +220,56 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			if err := a.confirm("Uninstall connector " + args[0] + "? It stops and its stored data is deleted."); err != nil {
 				return err
 			}
+			// the Tailscale install goes through its own call, which says what is left to do by hand
+			ts := false
+			if server {
+				if v, err := a.call(GET, "/admin/tailscale", nil); err == nil {
+					ts = cell(asMap(v)["install_id"]) == args[0]
+				}
+			}
+			if ts {
+				v, err := a.call(POST, "/admin/tailscale/uninstall", map[string]any{"install_id": args[0], "force": force})
+				if err == nil {
+					a.say("%s", cell(asMap(v)["note"]))
+				}
+				return err
+			}
 			_, err = a.call(DELETE, b+"/"+url.PathEscape(args[0]), nil)
 			return err
 		})
-	return []*cobra.Command{install, ls, inspect, update, move, limits, uninstall}
+	cmds := []*cobra.Command{install, ls, inspect, update, move, limits, uninstall}
+	if !server {
+		return cmds
+	}
+	uninstall.Annotations["op"] += ",admin.tailscale-uninstall"
+	uninstall.Flags().BoolVar(&force, "force", false, "the Tailscale connector only: finish after a failed cleanup, then remove its entries by hand")
+	ts := leaf("tailscale", "admin.tailscale", "Show the Tailscale connector: status, access rules and the Headscale records file", exact(0),
+		func(c *cobra.Command, args []string) error {
+			v, err := a.call(GET, "/admin/tailscale", nil)
+			if err != nil {
+				return err
+			}
+			if err := a.show(v, "installable", "installed", "connected", "mode", "phase", "tailnet_ip", "listener", "listener_ok", "dns_in_sync"); err != nil || a.json {
+				return err
+			}
+			m := asMap(v)
+			if s := cell(m["snippet"]); s != "" && s != "n/a" {
+				a.say("\nAccess rules:\n%s", s)
+			}
+			if h := asMap(m["headscale"]); len(h) > 0 {
+				a.say("\nHeadscale records (dns.extra_records_path), hash %s, applied: %s:\n%s", cell(h["hash"]), cell(h["applied"]), cell(h["file"]))
+				if ch := cell(h["check"]); ch != "" && ch != "n/a" {
+					a.say("Check from a client: %s", ch)
+				}
+			}
+			return nil
+		})
+	applied := leaf("tailscale-applied <hash>", "admin.tailscale-applied", "Say the Headscale records file with this hash is in place", exact(1),
+		func(c *cobra.Command, args []string) error {
+			_, err := a.call(POST, "/admin/tailscale/headscale-applied", map[string]any{"hash": args[0]})
+			return err
+		})
+	return append(cmds, ts, applied)
 }
 
 // installNode is the id of the node a person named by name or id, from the
@@ -269,6 +316,9 @@ func (a *app) sayReview(p map[string]any) {
 	for _, x := range asList(p["hosts"]) {
 		h := asMap(x)
 		a.say("  wants to reach %s: %s", cell(h["host"]), cell(h["reason"]))
+	}
+	if p["stackr_proxy"] == true {
+		a.say("  wants to reach stackr's private listener, which serves the private sites of every org")
 	}
 	if len(asList(p["hosts"])) > 0 {
 		a.say("  stackr does not hold it to those hosts yet")

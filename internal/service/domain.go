@@ -12,7 +12,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -71,9 +70,6 @@ func (o *Orchestrator) AttachDomain(ctx context.Context, tileID string, s Domain
 func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s DomainSpec, replace bool) (Domain, error) {
 	s.RawCaddy = ""
 	s.ResourceID = nil
-	if err := o.checkLoosen(ctx, s.Extras, DomainExtras{}); err != nil {
-		return Domain{}, err
-	}
 	t, err := o.tiles.Get(ctx, tileID)
 	if err != nil {
 		return Domain{}, err
@@ -111,6 +107,9 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 		return Domain{}, err
 	}
+	if err := o.checkTileHostRow(ctx, t, s.Host, s.TileIngress); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -126,9 +125,6 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	}
 	d, err := o.domains.Attach(ctx, tileID, s, o.dns01(ctx, s.Host), ids)
 	if err != nil {
-		return d, err
-	}
-	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
 	// The row is saved: the records and the proxy push follow off the request,
@@ -251,27 +247,6 @@ func dnsErrFor(err error, zone, host string) error {
 	return errors.Join(out...)
 }
 
-// checkLoosen refuses "direct" on a site to anyone but a server admin while
-// the server sends sites through the proxy: it opens the site to visitors the
-// server rule keeps out. A row already direct may be saved again. The stack
-// file is the way to ask.
-func (o *Orchestrator) checkLoosen(ctx context.Context, now, was DomainExtras) error {
-	if now.Through != domain.ThroughDirect || was.Through == domain.ThroughDirect {
-		return nil
-	}
-	v, err := o.settings.Get(ctx, "sites_through")
-	if err != nil {
-		return err // an unreadable policy is not "direct"
-	}
-	if v != domain.ThroughProxy {
-		return nil
-	}
-	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {
-		return nil
-	}
-	return errs.Refusedf("The server sends sites through the proxy. Only a server admin can set a site to direct; ask in the stack file.")
-}
-
 // UpdateDomain replaces the domain's spec; the stored raw Caddy route stays
 // (only SetRawCaddy, an admin verb, writes it), and so do the resource that
 // named the host and its auto mark while the host stays. Only a new host
@@ -289,10 +264,6 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	}
 	t, err := o.tiles.Get(ctx, d.TileID)
 	if err != nil {
-		return d, err
-	}
-	was, _ := domain.ExtrasOf(d)
-	if err := o.checkLoosen(ctx, s.Extras, was); err != nil {
 		return d, err
 	}
 	sameHost := strings.EqualFold(strings.TrimSpace(s.Host), d.Host)
@@ -325,6 +296,8 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			_, invalid := errs.IsInvalid(err)
 			_, conflict := errs.IsConflict(err)
 			switch {
+			case (invalid || conflict) && s.TileIngress == tailscaleIngress:
+				return d, err // a private way in is never dropped to public
 			case invalid || conflict:
 				s.TileIngress = ""
 			case err != nil:
@@ -337,6 +310,9 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			return d, err
 		}
 		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if err := o.checkTileHostRow(ctx, t, s.Host, s.TileIngress); err != nil {
 			return d, err
 		}
 		if sameHost && zone == "" { // the same name, another ingress: its records change
@@ -366,8 +342,7 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
 		return d, err
 	}
-	if err := errors.Join(o.retainGrant(ctx, t, true), // a moved host loses its line: the new one asks
-		o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
+	if err := o.retainGrant(ctx, t, true); err != nil { // a changed forward auth host loses its line: the new one asks
 		return d, err
 	}
 	return redact(d), o.noted(ctx, o.syncWithDNS(ctx, zone, d.Host, replace), securitylog.DomainUpdate, "domain", d.ID, "host="+d.Host)
@@ -457,14 +432,6 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			s.ResourceID = &res.ID
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
 			if err != nil {
-				return err
-			}
-			// The admin chose this rename, not the user: the direct approval
-			// follows the host (same tile, same path; a user's edit asks again).
-			if _, err := o.hostgrant.Move(ctx, t.StackID, deploy.DirectLine(t.Slug, d.Host, d.Path), deploy.DirectLine(t.Slug, host, d.Path)); err != nil {
-				return err
-			}
-			if err := o.retainGrant(ctx, t, true); err != nil {
 				return err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {

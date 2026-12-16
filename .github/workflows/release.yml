@@ -89,16 +89,30 @@ jobs:
         if: steps.next.outputs.version != ''
         run: make install
 
-      - name: Build the images
-        if: steps.next.outputs.version != ''
-        run: make release-images RELEASE=v${{ steps.next.outputs.version }}
-
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: steps.next.outputs.version != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The connector goes first: stackrd embeds its pushed digest. Pushed by
+      # version tag only, like observe.
+      - name: Build and push the Tailscale connector image
+        id: tailscale
+        if: steps.next.outputs.version != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          make release-tailscale RELEASE=v${VERSION}
+          docker push ghcr.io/fyrmforge/stackr-tailscale:${VERSION}
+          DIGEST=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' ghcr.io/fyrmforge/stackr-tailscale:${VERSION} | sed -n 's|^ghcr.io/fyrmforge/stackr-tailscale@||p' | head -n1)
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for ghcr.io/fyrmforge/stackr-tailscale:${VERSION} after the push"; exit 1; }
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the images
+        if: steps.next.outputs.version != ''
+        run: make release-images RELEASE=v${{ steps.next.outputs.version }} TAILSCALE_DIGEST=${{ steps.tailscale.outputs.digest }}
 
       - name: Push version images
         if: steps.next.outputs.version != ''

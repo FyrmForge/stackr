@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var tierCols = []string{"slug", "position", "locked", "id"}
+var tierCols = []string{"slug", "position", "locked", "tile_ingress", "pin", "id"}
 
 // tiers is the org's env ladder: a stack env whose slug is a tier's takes
 // its lock and its org param block.
@@ -30,6 +30,43 @@ func (a *app) tiers() *cobra.Command {
 			return a.show(v, tierCols...)
 		}))
 	}
+	set := leaf("set <slug|pr>", "tier.update,tier.pr", "Set a tier's tile ingress default and pin", exact(1), func(c *cobra.Command, args []string) error {
+		return org(func(p string, args []string) error {
+			slug := args[0]
+			fl := c.Flags()
+			body := map[string]any{}
+			if a.yes {
+				body["confirm"] = slug
+			}
+			if fl.Changed("tile-ingress") {
+				body["tile_ingress"], _ = fl.GetString("tile-ingress")
+			}
+			if fl.Changed("pin") {
+				body["pin"], _ = fl.GetString("pin")
+			}
+			if _, ok := body["tile_ingress"]; !ok && body["pin"] == nil {
+				return usage("give --tile-ingress, --pin or both")
+			}
+			if slug == "pr" {
+				if body["pin"] != nil {
+					return usage("pr has no pin: PR envs follow their base env")
+				}
+				v, err := a.call(PUT, p+"/pr", body)
+				if err != nil {
+					return err
+				}
+				return a.show(v, "tile_ingress")
+			}
+			v, err := a.call(PATCH, p+"/"+url.PathEscape(slug), body)
+			if err != nil {
+				return err
+			}
+			return a.show(v, tierCols...)
+		})(c, args)
+	})
+	set.Flags().String("tile-ingress", "", "the ingress the tier's addresses use unless they name their own (direct, a connector's name; empty clears it)")
+	set.Flags().String("pin", "", "the placement the tier's envs run on (empty clears it)")
+	set.Example = "  stkr tier set prod --tile-ingress proxy --pin eu-prod --yes\n  stkr tier set pr --tile-ingress direct"
 	return noun("tier", "The org's env tiers, bottom first",
 		leaf("ls", "tier.list", "List tiers", exact(0), org(func(p string, _ []string) error {
 			v, err := a.call(GET, p, nil)
@@ -65,5 +102,6 @@ func (a *app) tiers() *cobra.Command {
 		})),
 		lock("lock", "Lock a tier: other envs cannot read its org params", true),
 		lock("unlock", "Unlock a tier", false),
+		set,
 	)
 }

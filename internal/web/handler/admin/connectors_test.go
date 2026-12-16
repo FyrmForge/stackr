@@ -105,6 +105,10 @@ func TestAdminConnectors(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Renamed.") || !strings.Contains(rec.Body.String(), "primary") {
 		t.Errorf("rename = %d\n%s", rec.Code, rec.Body)
 	}
+	// the open dialog's title follows the new name, out of band
+	if !strings.Contains(rec.Body.String(), `id="connector-dialog-title" class="modal-title" hx-swap-oob="true">primary</h2>`) {
+		t.Errorf("rename does not retitle the dialog:\n%s", rec.Body)
+	}
 	if rec := s.As(t, root, "POST", base+srv+"/rename", url.Values{"name": {" "}}); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("blank rename = %d, want 422", rec.Code)
 	}

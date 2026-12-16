@@ -1061,7 +1061,7 @@ func (f failingSetting) Get(ctx context.Context, key string) (string, bool, erro
 }
 
 // An unreadable sites_through must not read as "direct": no proxy config is
-// built, a loosening save is refused.
+// built.
 func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1070,10 +1070,6 @@ func TestUnreadableSitesThroughFailsClosed(t *testing.T) {
 	}))
 	if _, err := r.orch.proxyConfigs(ctx); err == nil {
 		t.Error("proxyConfigs built a config without the proxy guards")
-	}
-	loose := DomainExtras{Through: domain.ThroughDirect}
-	if err := r.orch.checkLoosen(ctx, loose, DomainExtras{}); err == nil {
-		t.Error("checkLoosen let a site go direct on an unreadable policy")
 	}
 }
 

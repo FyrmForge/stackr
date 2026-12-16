@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -58,11 +59,39 @@ func goesPublic(before, after string) bool {
 	return before != "" && before != "direct" && (after == "" || after == "direct")
 }
 
+// IngressEnv is the env an address sits in, for the tier default of its
+// ingress.
+type IngressEnv struct {
+	Slug string
+	PR   bool
+}
+
+type ingressEnvKey struct{}
+
+// WithIngressEnv is ctx carrying the env an EffectiveIngress question is
+// about, so a host new in that env gets that env's tier default, not that of
+// whichever env holds the host's first row.
+func WithIngressEnv(ctx context.Context, e IngressEnv) context.Context {
+	return context.WithValue(ctx, ingressEnvKey{}, e)
+}
+
+// IngressEnvFrom is the env WithIngressEnv put in ctx.
+func IngressEnvFrom(ctx context.Context) (IngressEnv, bool) {
+	e, ok := ctx.Value(ingressEnvKey{}).(IngressEnv)
+	return e, ok
+}
+
 // isPublic is goesPublic for a row and its new spec, the managed domain's
-// default counted when a side names none.
+// default counted when a side names none, and the default of the row's own
+// env's tier.
 func (f *Flow) isPublic(ctx context.Context, orgID, host string, row store.Domain, sp domain.Spec) (bool, error) {
 	before, after := row.TileIngress, sp.TileIngress
 	if f.EffectiveIngress != nil {
+		if t, err := f.D.Tiles.Get(ctx, row.TileID); err == nil {
+			if e, err := f.D.Envs.Get(ctx, t.EnvironmentID); err == nil {
+				ctx = WithIngressEnv(ctx, IngressEnv{Slug: e.Slug, PR: e.Type == environment.Ephemeral})
+			}
+		}
 		var err error
 		if before, err = f.EffectiveIngress(ctx, orgID, host, before); err != nil {
 			return false, err

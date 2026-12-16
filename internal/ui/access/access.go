@@ -20,7 +20,6 @@ const (
 	KindDevice     = "device"
 	KindLAN        = "lan"
 	KindInternet   = "internet"
-	KindDirect     = "direct"
 	KindFwdAuth    = "fwdauth"
 	KindPort       = "port"
 	KindFolder     = "folder"
@@ -29,12 +28,11 @@ const (
 	KindOther      = "other"
 )
 
-var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindInternet, KindDirect, KindFwdAuth, KindPort, KindFolder, KindShare, KindSource, KindOther}
+var rank = []string{KindNet, KindDocker, KindPrivileged, KindDevice, KindLAN, KindInternet, KindFwdAuth, KindPort, KindFolder, KindShare, KindSource, KindOther}
 
-// Labels of the two firewall kinds. Placeholders, not agreed copy: change
-// them here.
+// Label of the firewall kind. Placeholder, not agreed copy: change
+// it here.
 const (
-	LabelDirect   = "Reached directly"
 	LabelInternet = "Internet access open"
 )
 
@@ -69,8 +67,6 @@ func Parse(line string) Perm {
 		p.Kind, p.Label, p.Chip, p.Detail = KindDevice, "Device", "device", perm[len("device:"):]
 	case strings.HasPrefix(perm, "lan:"):
 		p.Kind, p.Label, p.Chip, p.Detail = KindLAN, "LAN access", "lan", perm[len("lan:"):]
-	case strings.HasPrefix(perm, "direct:"):
-		p.Kind, p.Label, p.Chip, p.Detail = KindDirect, LabelDirect, "direct", perm[len("direct:"):]
 	case strings.HasPrefix(perm, "fwdauth:"):
 		// "fwdauth:auth.vulpe.dev@192.168.1.103:443" reads "Forward auth: any path on 192.168.1.103:443 (auth.vulpe.dev)"
 		host, addr, _ := strings.Cut(perm[len("fwdauth:"):], "@")

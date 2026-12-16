@@ -15,9 +15,9 @@ import (
 
 const sentinelKey = "k3y-never-shown-0451"
 
-func dnsRig(t *testing.T) (*servicetest.Env, string, string) {
+func dnsRig(t *testing.T, opts ...service.Option) (*servicetest.Env, string, string) {
 	t.Helper()
-	env := servicetest.New(t)
+	env := servicetest.NewWith(t, opts)
 	env.DNS.Zones = []service.DNSZone{{Name: "acme.dev", OurDNS: true}, {Name: "shop.io", OurDNS: true}, {Name: "away.com"}}
 	return env, env.Org(t, "acme"), env.Org(t, "other")
 }

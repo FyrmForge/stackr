@@ -18,3 +18,17 @@ func TestBadgesCountGroupMembers(t *testing.T) {
 		t.Errorf("badges %+v", bs)
 	}
 }
+
+// A problem whose link opens a connection's dialog (?settings=) still counts
+// on the section the dialog sits in, and a Tailscale one on Domains.
+func TestBadgesCountTailscaleLinks(t *testing.T) {
+	t.Parallel()
+	warn := service.SevWarning
+	bs := badges([]service.Problem{
+		{Severity: warn, Link: ui.Base + "/connectors?settings=c1"},
+		{Severity: warn, Link: ui.Base + "/domains"},
+	})
+	if bs["connectors"].N != 1 || bs["domains"].N != 1 || bs["overview"].N != 2 {
+		t.Errorf("badges %+v", bs)
+	}
+}

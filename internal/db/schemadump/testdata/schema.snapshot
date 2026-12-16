@@ -329,12 +329,14 @@ table environments
   col node_id TEXT notnull=1 default='' pk=0
   col subnet TEXT notnull=1 default='' pk=0
   col placement_id TEXT notnull=1 default='' pk=0
+  col pin_placement_id TEXT notnull=0 default=- pk=0
   fk base_env_id -> environments(id) on_update=NO ACTION on_delete=SET NULL
+  fk pin_placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   fk release_id -> releases(id) on_update=NO ACTION on_delete=SET NULL
   fk stack_id -> stacks(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (stack_id,slug)
-  sql CREATE TABLE environments ( id TEXT PRIMARY KEY, stack_id TEXT NOT NULL REFERENCES stacks (id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('static', 'ephemeral')), base_env_id TEXT REFERENCES environments (id) ON DELETE SET NULL, settings TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL, network TEXT NOT NULL, release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, from_kind TEXT NOT NULL CHECK (from_kind IN ('branch', 'promote')), from_branch TEXT NOT NULL, auto INTEGER NOT NULL, created_at DATETIME NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, node_id TEXT NOT NULL DEFAULT '', subnet TEXT NOT NULL DEFAULT '', placement_id TEXT NOT NULL DEFAULT '', UNIQUE (stack_id, slug) )
+  sql CREATE TABLE environments ( id TEXT PRIMARY KEY, stack_id TEXT NOT NULL REFERENCES stacks (id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('static', 'ephemeral')), base_env_id TEXT REFERENCES environments (id) ON DELETE SET NULL, settings TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL, network TEXT NOT NULL, release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, from_kind TEXT NOT NULL CHECK (from_kind IN ('branch', 'promote')), from_branch TEXT NOT NULL, auto INTEGER NOT NULL, created_at DATETIME NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, node_id TEXT NOT NULL DEFAULT '', subnet TEXT NOT NULL DEFAULT '', placement_id TEXT NOT NULL DEFAULT '', pin_placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, UNIQUE (stack_id, slug) )
 table exit_ladders
   col scope_kind TEXT notnull=1 default=- pk=1
   col scope_id TEXT notnull=1 default=- pk=2
@@ -385,6 +387,18 @@ table images
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (ref)
   sql CREATE TABLE images ( id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, digest TEXT NOT NULL, built_at DATETIME, last_digest TEXT NOT NULL, last_tag TEXT NOT NULL, last_error TEXT NOT NULL, checked_at DATETIME, created_at DATETIME NOT NULL , last_version TEXT NOT NULL DEFAULT '', version_err TEXT NOT NULL DEFAULT '')
+table ingress_cutovers
+  col host TEXT notnull=0 default=- pk=1
+  col direction TEXT notnull=1 default=- pk=0
+  col step TEXT notnull=1 default=- pk=0
+  col generation TEXT notnull=1 default='' pk=0
+  col acks TEXT notnull=1 default='[]' pk=0
+  col report TEXT notnull=1 default='' pk=0
+  col error TEXT notnull=1 default='' pk=0
+  col started_at DATETIME notnull=1 default=- pk=0
+  col updated_at DATETIME notnull=1 default=- pk=0
+  index (auto) unique=1 origin=pk partial=0 (host)
+  sql CREATE TABLE ingress_cutovers ( host TEXT PRIMARY KEY, direction TEXT NOT NULL CHECK (direction IN ('to_private', 'to_public')), step TEXT NOT NULL CHECK (step IN ('routes', 'records', 'split', 'retire', 'done')), generation TEXT NOT NULL DEFAULT '', acks TEXT NOT NULL DEFAULT '[]', report TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', started_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )
 table ingress_picks
   col scope_kind TEXT notnull=1 default=- pk=1
   col scope_id TEXT notnull=1 default=- pk=2
@@ -588,10 +602,11 @@ table orgs
   col config_path TEXT notnull=1 default=- pk=0
   col config_auto INTEGER notnull=1 default=0 pk=0
   col placement_id TEXT notnull=0 default=- pk=0
+  col pr_tile_ingress TEXT notnull=1 default='' pk=0
   fk placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (slug)
-  sql CREATE TABLE orgs ( id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, avatar_path TEXT NOT NULL, env_colors TEXT NOT NULL, settings TEXT NOT NULL, setup_done_at DATETIME, -- the setup wizard's branch: 'config' (the file names it) or 'ui' setup_mode TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, -- the org config file's binding, the same four stacks has; '' = unbound config_connector_id TEXT NOT NULL, config_repo TEXT NOT NULL, config_branch TEXT NOT NULL, config_path TEXT NOT NULL, config_auto INTEGER NOT NULL DEFAULT 0 , placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT)
+  sql CREATE TABLE orgs ( id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, avatar_path TEXT NOT NULL, env_colors TEXT NOT NULL, settings TEXT NOT NULL, setup_done_at DATETIME, -- the setup wizard's branch: 'config' (the file names it) or 'ui' setup_mode TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, -- the org config file's binding, the same four stacks has; '' = unbound config_connector_id TEXT NOT NULL, config_repo TEXT NOT NULL, config_branch TEXT NOT NULL, config_path TEXT NOT NULL, config_auto INTEGER NOT NULL DEFAULT 0 , placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, pr_tile_ingress TEXT NOT NULL DEFAULT '')
 table params
   col id TEXT notnull=0 default=- pk=1
   col scope_kind TEXT notnull=1 default=- pk=0
@@ -859,10 +874,13 @@ table tiers
   col position INTEGER notnull=1 default=- pk=0
   col locked BOOLEAN notnull=1 default=1 pk=0
   col created_at DATETIME notnull=1 default=- pk=0
+  col tile_ingress TEXT notnull=1 default='' pk=0
+  col placement_id TEXT notnull=0 default=- pk=0
   fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
+  fk placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (org_id,slug)
-  sql CREATE TABLE tiers ( id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, slug TEXT NOT NULL, position INTEGER NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME NOT NULL, UNIQUE (org_id, slug) )
+  sql CREATE TABLE tiers ( id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, slug TEXT NOT NULL, position INTEGER NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME NOT NULL, tile_ingress TEXT NOT NULL DEFAULT '', placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, UNIQUE (org_id, slug) )
 table tile_outbound
   col tile_id TEXT notnull=0 default=- pk=1
   col last_seen DATETIME notnull=1 default=- pk=0

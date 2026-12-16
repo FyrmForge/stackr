@@ -660,22 +660,17 @@ func TestDomainAccess(t *testing.T) {
 	if x := stored(); x.Through != "" || x.Allow != nil {
 		t.Fatalf("stored = %+v", x)
 	}
-	// the owner is no server admin: Direct is out under a proxy default
+	// the owner is no server admin: Direct is still theirs to pick under a proxy default
 	if err := s.Orch.SetSettings(ctx, map[string]string{"sites_through": "proxy", "trusted_proxies": "10.0.0.0/8"}); err != nil {
 		t.Fatal(err)
 	}
 	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
-	if !strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
-		t.Errorf("no direct hint\n%s", body)
+	if strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
+		t.Errorf("direct hint\n%s", body)
 	}
 	rec = s.Do(t, "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}})
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Only a server admin can set a site to direct") || stored().Through != "" {
+	if rec.Code != 200 || stored().Through != "direct" {
 		t.Fatalf("direct by a non-admin = %d\n%s", rec.Code, rec.Body)
-	}
-	// a server admin may
-	adm := s.User(t, "root@acme.test", true)
-	if rec = s.As(t, s.Session(t, adm), "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}}); rec.Code != 200 || stored().Through != "direct" {
-		t.Fatalf("direct by an admin = %d\n%s", rec.Code, rec.Body)
 	}
 }
 

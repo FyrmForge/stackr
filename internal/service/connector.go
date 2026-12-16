@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"time"
@@ -129,6 +130,17 @@ func (o *Orchestrator) DeleteServerConnector(ctx context.Context, id string) err
 	if err != nil {
 		return err
 	}
+	// the Tailscale connection goes with its install: no half state is left
+	if b, bound, err := o.tsBindingOf(ctx); err != nil {
+		return err
+	} else if bound && b.ConnectorID == id {
+		if !o.ts.startRemoval(b.InstallID) {
+			return errs.Conflictf("Tailscale is already being removed.")
+		}
+		_, err := o.removeConnectorInstall(ctx, nil, nil, b.InstallID, false, true)
+		o.ts.endRemoval(b.InstallID, tsWhy(err, "The removal failed. Check the server log."))
+		return err
+	}
 	if !connector.IsGit(c) {
 		return o.RemoveConnector(ctx, nil, id)
 	}
@@ -136,6 +148,32 @@ func (o *Orchestrator) DeleteServerConnector(ctx context.Context, id string) err
 		return err
 	}
 	return o.conns.DeleteServer(ctx, id)
+}
+
+// StartDeleteServerConnector is DeleteServerConnector for a screen: the
+// Tailscale connection's removal waits on the connector's cleanup (up to a
+// minute), so it is marked as running here and goes on in the background, whatever
+// the client does; started says so. Any other connector is deleted before it returns.
+func (o *Orchestrator) StartDeleteServerConnector(ctx context.Context, id string) (started bool, err error) {
+	b, bound, err := o.tsBindingOf(ctx)
+	if err != nil || !bound || b.ConnectorID != id {
+		return false, o.DeleteServerConnector(ctx, id)
+	}
+	if _, err := o.conns.Server(ctx, id); err != nil {
+		return false, err
+	}
+	if !o.ts.startRemoval(b.InstallID) {
+		return false, errs.Conflictf("Tailscale is already being removed.")
+	}
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		_, err := o.removeConnectorInstall(ctx, nil, nil, b.InstallID, false, true)
+		o.ts.endRemoval(b.InstallID, tsWhy(err, "The removal failed. Check the server log."))
+		if err != nil {
+			slog.Warn("tailscale: removal", "err", err)
+		}
+	}()
+	return true, nil
 }
 
 // unbound refuses while a binding names connector id.

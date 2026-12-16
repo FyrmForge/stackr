@@ -402,7 +402,7 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 	}
 	b := vip.Base{Range: rng, Own: own, Closed: closed, Connectors: conns, ConnectorPort: extconn.APIPort, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
 		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
-		Ports: ports}
+		Ports: ports, Private: o.privateListeners(ctx, n)}
 	id, err := o.controllerID(ctx)
 	if err == nil && n.ID != id {
 		// A worker: its own resolvers; the controller's Caddy, front proxy
@@ -535,6 +535,17 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 	if err != nil {
 		return nil
 	}
+	// A tile with a private row is also dialed by the default ingress node,
+	// whatever ingress its public rows pick.
+	_, privateHosts, perr := o.closedAndPrivate(ctx)
+	if perr != nil {
+		slog.Warn("vip: private hosts not read", "err", perr)
+	}
+	private := map[string]bool{}
+	for _, h := range privateHosts {
+		private[h] = true
+	}
+	def, _ := o.DefaultIngress(ctx)
 	var out []vip.Flow
 	for _, e := range envs {
 		ts, err := o.store.Tiles.ListByEnv(ctx, e.ID)
@@ -550,30 +561,50 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 			if err == nil && ing == "" {
 				ing, err = o.DefaultIngress(ctx)
 			}
-			if err != nil || ing == "" || ing == n.ID {
-				continue
-			}
-			in, err := o.store.Nodes.Get(ctx, ing)
 			if err != nil {
-				continue
-			}
-			src := transitOf(in)
-			if !src.IsValid() {
 				continue
 			}
 			v, ok := o.tileVIP(ctx, n.ID, t.ID)
 			if !ok {
 				continue
 			}
-			ports := map[int]bool{}
+			// accept: the nodes whose Caddy dials this tile, with the rows
+			// they serve (nil = every row).
+			accept := map[string][]store.Domain{ing: nil}
+			var priv []store.Domain
 			for _, d := range ds {
-				p := d.ContainerPort
-				if p == 0 {
-					p = t.ContainerPort
+				if private[canonHost(d.Host)] {
+					priv = append(priv, d)
 				}
-				if p > 0 && !ports[p] {
-					ports[p] = true
-					out = append(out, vip.Flow{Src: netip.PrefixFrom(src, 32), VIP: v, Port: p})
+			}
+			if _, has := accept[def]; len(priv) > 0 && def != "" && !has {
+				accept[def] = priv
+			}
+			for at, rows := range accept {
+				if at == "" || at == n.ID {
+					continue
+				}
+				in, err := o.store.Nodes.Get(ctx, at)
+				if err != nil {
+					continue
+				}
+				src := transitOf(in)
+				if !src.IsValid() {
+					continue
+				}
+				if rows == nil {
+					rows = ds
+				}
+				ports := map[int]bool{}
+				for _, d := range rows {
+					p := d.ContainerPort
+					if p == 0 {
+						p = t.ContainerPort
+					}
+					if p > 0 && !ports[p] {
+						ports[p] = true
+						out = append(out, vip.Flow{Src: netip.PrefixFrom(src, 32), VIP: v, Port: p})
+					}
 				}
 			}
 		}

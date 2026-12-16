@@ -511,3 +511,92 @@ func TestRenderClosedRules(t *testing.T) {
 		t.Errorf("layout 1 base rendered closed rules:\n%s", none)
 	}
 }
+
+// The private listener on a bridged proxy (the controller): the connector's
+// bridge reaches the one port, nothing else reaches the address, both above
+// every own-network rule. On a host networked proxy (a worker) the gateway
+// takes the same one port from the bridge, and 80 and 443 are dropped from
+// it before the host proxy's own return.
+func TestRenderPrivateListener(t *testing.T) {
+	sub := netip.MustParsePrefix("10.213.8.0/29")
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.1.0/24"), sub}
+	b.Private = []PrivateListener{{Subnet: sub, Addr: netip.MustParseAddr("10.213.8.6"), Source: netip.MustParseAddr("10.213.8.2"), Port: 8443}}
+	got := Render(nil, nil, b)
+	want := `-A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN
+-A STACKR-FWD -i br-+ -s 10.213.8.2/32 -d 10.213.8.6/32 -p tcp --dport 8443 -j ACCEPT
+-A STACKR-FWD -d 10.213.8.6/32 -j DROP
+`
+	if !strings.Contains(got, want) {
+		t.Fatalf("bridged rules not as wanted:\n%s", got)
+	}
+	if lines := strings.Split(got, "\n"); slices.Index(lines, "-A STACKR-FWD -d 10.213.8.6/32 -j DROP") > slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "-A STACKR-FWD -s 10.213.1.0/24 -j") }) {
+		t.Fatalf("the drop is not above the own-network rules:\n%s", got)
+	}
+	if strings.Contains(got, "STACKR-IN -d 10.213.8.6") {
+		t.Fatalf("a bridged proxy got host rules:\n%s", got)
+	}
+
+	b.Private = []PrivateListener{{Subnet: sub, Addr: netip.MustParseAddr("10.213.8.1"), Source: netip.MustParseAddr("10.213.8.2"), Port: 8443, HostNet: true}}
+	b.HostProxy = true
+	got = Render(nil, nil, b)
+	want = `-A STACKR-IN -i lo -j RETURN
+-A STACKR-IN -d 10.213.8.1/32 -p tcp --dport 8443 ! -s 10.213.8.2/32 -j DROP
+-A STACKR-IN -i br-+ -s 10.213.8.2/32 -d 10.213.8.1/32 -p tcp --dport 8443 -j ACCEPT
+-A STACKR-IN -s 10.213.8.0/29 -p tcp -m multiport --dports 80,443 -j DROP
+-A STACKR-IN -s 10.213.1.0/24 -j STACKR-IN-OWN
+`
+	if !strings.Contains(got, want) {
+		t.Fatalf("host rules not as wanted:\n%s", got)
+	}
+	if strings.Contains(got, "-d 10.213.8.1/32 -j DROP") {
+		t.Fatalf("a host networked proxy got the bridged drop:\n%s", got)
+	}
+	if lines := strings.Split(got, "\n"); slices.Index(lines, "-A STACKR-IN -s 10.213.8.0/29 -p tcp -m multiport --dports 80,443 -j DROP") > slices.Index(lines, "-A STACKR-IN-OWN -p tcp -m multiport --dports 80,443 -j RETURN") {
+		t.Fatalf("the 80/443 drop is not before the host proxy return:\n%s", got)
+	}
+	// An address outside its network is refused.
+	b.Private = []PrivateListener{{Subnet: sub, Addr: netip.MustParseAddr("10.213.9.1"), Port: 8443}}
+	if err := b.check(); err == nil {
+		t.Fatal("an address outside the subnet passed the check")
+	}
+	// None: nothing changes.
+	b.Private = nil
+	if strings.Contains(Render(nil, nil, b), "8443") {
+		t.Fatal("rules rendered with no listener")
+	}
+}
+
+// Only the connector's own address reaches the private listener, not the
+// rest of its block; with no known address nothing does.
+func TestPrivateListenerMatchesTheConnectorAddress(t *testing.T) {
+	sub := netip.MustParsePrefix("10.213.8.0/29")
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.1.0/24"), sub}
+	for _, host := range []bool{false, true} {
+		addr := "10.213.8.6"
+		if host {
+			addr = "10.213.8.1"
+		}
+		b.Private = []PrivateListener{{Subnet: sub, Addr: netip.MustParseAddr(addr), Source: netip.MustParseAddr("10.213.8.3"), Port: 8443, HostNet: host}}
+		got := Render(nil, nil, b)
+		if strings.Contains(got, "-s 10.213.8.0/29 -d "+addr) || strings.Contains(got, "! -s 10.213.8.0/29") {
+			t.Errorf("host=%t: a subnet wide match is left:\n%s", host, got)
+		}
+		if !strings.Contains(got, "-s 10.213.8.3/32") {
+			t.Errorf("host=%t: no match on the connector address:\n%s", host, got)
+		}
+		b.Private[0].Source = netip.Addr{}
+		got = Render(nil, nil, b)
+		if strings.Contains(got, "ACCEPT") && strings.Contains(got, "--dport 8443 -j ACCEPT") {
+			t.Errorf("host=%t: an accept without a known source:\n%s", host, got)
+		}
+		if !strings.Contains(got, "-d "+addr+"/32") {
+			t.Errorf("host=%t: no drop without a source:\n%s", host, got)
+		}
+	}
+	b.Private = []PrivateListener{{Subnet: sub, Addr: netip.MustParseAddr("10.213.8.6"), Source: netip.MustParseAddr("10.213.9.3"), Port: 8443}}
+	if err := b.check(); err == nil {
+		t.Fatal("a source outside the block passed the check")
+	}
+}

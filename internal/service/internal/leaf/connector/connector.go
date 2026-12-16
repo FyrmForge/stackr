@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
@@ -338,9 +339,15 @@ func (l *Leaf) RenameAny(ctx context.Context, id, name string) (store.Connector,
 	return l.rename(ctx, mark(c), name)
 }
 
+// MaxName is the longest connector name.
+const MaxName = 64
+
 func (l *Leaf) rename(ctx context.Context, c store.Connector, name string) (store.Connector, error) {
 	if c.Name = strings.TrimSpace(name); c.Name == "" {
-		return c, errs.Invalidf("name", "A connector needs a name")
+		return c, errs.Invalidf("name", "A connector needs a name.")
+	}
+	if utf8.RuneCountInString(c.Name) > MaxName {
+		return c, errs.Invalidf("name", "A connector name is at most %d characters.", MaxName)
 	}
 	if err := l.conns.SetName(ctx, c.ID, c.Name); err != nil {
 		return c, err

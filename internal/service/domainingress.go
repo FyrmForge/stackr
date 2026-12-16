@@ -57,11 +57,15 @@ func (o *Orchestrator) resourceIngress(ctx context.Context, res []store.DomainRe
 			out[r.Host] = resIngress{
 				Have: foldDirect(z.TileIngress),
 				Check: func(name string) error {
+					if err := refuseManagedPrivate(name); err != nil {
+						return err
+					}
 					v, err := o.zoneIngress(ctx, z, ingressMemo{})
 					if err != nil {
 						return err
 					}
-					return tileingress.Check(name, z.Name, tileingress.Zone{Name: z.Name}, v.offered())
+					offers, _ := o.serverOffers(ctx, ingressMemo{})
+					return tileingress.Check(name, z.Name, tileingress.Zone{Name: z.Name}, withOffers(v.offered(), offers))
 				},
 			}
 		}

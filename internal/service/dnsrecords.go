@@ -145,12 +145,25 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 	goneZone := map[string]bool{}
 	noIP := map[string]*NoPublicIP{}
 	held := o.DNSHeld(ctx)
+	plan, err := o.ingressPlan(ctx) // public records follow the plan as the cutover steps leave it
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range ds {
 		if strings.HasPrefix(d.Host, "*.") {
 			continue
 		}
 		z, ok := dnscap.ZoneOf(d.Host, zones)
 		if !ok {
+			continue
+		}
+		pol, known := plan.Hosts[canonHost(d.Host)]
+		switch {
+		case !known: // its ingress could not be resolved: judged below, and never written
+		case !pol.PublicRecords: // private or closed: stackr writes none, and the ones it made are removed (adopted and foreign ones stay)
+			continue
+		case pol.Private: // a move to private, 403 not acknowledged yet: what stackr has stays, nothing new is made
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
 		if slices.Contains(held, d.Host) { // unticked in a move: the record stays as it is
@@ -205,6 +218,10 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 					bad = append(bad, errs.Conflictf("The connector of %s is not loaded, so its records were left as they are.", z.Name))
 				}
 			}
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
+			continue
+		}
+		if !known { // the plan could not resolve it: its records stay as they are
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
@@ -279,6 +296,14 @@ func (o *Orchestrator) nameWants(ctx context.Context, zones []store.DNSDomain) (
 // reconcileDNS brings the managed domains' records to the tile domains.
 // replace names the hosts whose foreign records may be taken over.
 func (o *Orchestrator) reconcileDNS(ctx context.Context, replace map[string]bool) error {
+	err := o.reconcileDNSOnce(ctx, replace)
+	if !inCutoverPass(ctx) { // a records sync is also a look at the hosts in a move
+		o.cutoverKick(ctx)
+	}
+	return err
+}
+
+func (o *Orchestrator) reconcileDNSOnce(ctx context.Context, replace map[string]bool) error {
 	ctx = o.withPanelFacts(ctx, false)             // asked here, not inside the records lock
 	if err := o.panelMu.LockCtx(ctx); err != nil { // a panel check never sees a write half done
 		return err
@@ -607,11 +632,18 @@ func (o *Orchestrator) zoneWants(ctx context.Context, z store.DNSDomain) (hosts 
 	if err != nil {
 		return nil, nil, err
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	hosts = map[string]bool{}
 	for _, d := range ds {
 		name := dnscap.Name(d.Host, z.Name)
 		if name == "" || !dnscap.InScope(z, name) || strings.HasPrefix(d.Host, "*.") {
 			continue
+		}
+		if pol, known := plan.Hosts[canonHost(d.Host)]; known && pol.Private {
+			continue // private or closed: no record to adopt or write
 		}
 		t, err := o.tiles.Get(ctx, d.TileID)
 		if err != nil {

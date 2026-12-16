@@ -397,11 +397,6 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) 
 		}
 		o.startSyncObserve() // a first pull takes a while; the tab shows how it went
 	}
-	if vals["sites_through"] == domain.ThroughProxy {
-		if err := o.grantDomainsDirect(ctx); err != nil { // rows set direct by hand keep working
-			return err
-		}
-	}
 	err := o.sync.Sync(ctx)
 	if a, ok := vals["panel_address"]; ok && a != addrWas {
 		o.dnsKick.Kick() // the panel's record follows at once
@@ -460,6 +455,12 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 	if key == "trusted_proxies" || key == "sites_through" {
 		if err := o.checkThrough(ctx, vals, key); err != nil {
 			return err
+		}
+	}
+	if key == "panel_tailscale" && raw == "true" && !o.TailscaleConnected(ctx) {
+		// only turning it on is refused: one already on stays saveable with the connector gone
+		if was, _ := o.settings.Get(ctx, key); was != "true" {
+			return errs.Invalidf(key, "Connect Tailscale first.")
 		}
 	}
 	if key == "panel_domain" {
@@ -888,4 +889,24 @@ func (o *Orchestrator) UpgradeWaits(ctx context.Context) (string, error) {
 // splitList reads a comma, space or newline separated setting.
 func splitList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })
+}
+
+// TailscaleBound is whether a Tailscale install is bound; the panel_tailscale
+// setting is only offered then (or while it is on, so it can be turned off).
+func (o *Orchestrator) TailscaleBound(ctx context.Context) (bool, error) {
+	if _, bound, err := o.tsBindingOf(ctx); err != nil || bound {
+		return bound, err
+	}
+	on, err := o.settings.Get(ctx, "panel_tailscale")
+	return on == "true", err
+}
+
+// panelPrivate is whether the proxy config serves the panel on the private
+// listener: the setting is on and the plan has a private route for it.
+func (o *Orchestrator) panelPrivate(ctx context.Context) (bool, error) {
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return false, err
+	}
+	return plan.Panel != nil && plan.Panel.PrivateRoute, nil
 }

@@ -29,6 +29,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+// ClearsPick is the explicit value CheckHostRow gets for a row whose file
+// names no tile_ingress while a stored row of the host has one: applying it
+// clears the pick on every row of the host.
+const ClearsPick = "\x00clears-pick"
+
 // Flow holds no Docker handle: containers change through D, which runs
 // inside the caller's job.
 type Flow struct {
@@ -80,6 +85,9 @@ type Flow struct {
 	// does not offer (the error lists the ones it does), or one too deep for
 	// it. Nil takes the file's name unchecked.
 	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// CheckHostRow (explicit ClearsPick: the file clears the host's stored pick) refuses a host row whose tiers' ingress defaults disagree
+	// when it names no tile_ingress. Nil takes the row unchecked.
+	CheckHostRow func(ctx context.Context, orgID, host, explicit, envSlug string, pr bool) error
 	// EffectiveIngress is the ingress an address uses given the name it
 	// sets ("" = its managed domain's default): "direct" or the name. Nil
 	// judges by the names alone.

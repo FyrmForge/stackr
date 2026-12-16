@@ -1505,6 +1505,9 @@
           "source": {
             "type": "string"
           },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -1530,6 +1533,7 @@
           "jobs",
           "permissions",
           "hosts",
+          "stackr_proxy",
           "running",
           "status",
           "restarts",
@@ -1730,6 +1734,9 @@
           "sees_provider_logins": {
             "type": "boolean"
           },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "version": {
             "type": "string"
           }
@@ -1750,7 +1757,8 @@
           "cpu",
           "port",
           "nodes",
-          "sees_provider_logins"
+          "sees_provider_logins",
+          "stackr_proxy"
         ],
         "type": "object"
       },
@@ -3063,6 +3071,16 @@
           "node_id": {
             "type": "string"
           },
+          "pin_placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "placement": {
             "type": "string"
           },
@@ -3724,6 +3742,47 @@
         "required": [
           "kind",
           "key"
+        ],
+        "type": "object"
+      },
+      "HeadscaleAppliedIn": {
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash"
+        ],
+        "type": "object"
+      },
+      "HeadscaleRecords": {
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "check": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "file",
+          "hash",
+          "hosts",
+          "applied",
+          "check"
         ],
         "type": "object"
       },
@@ -6597,6 +6656,9 @@
               }
             ]
           },
+          "pr_tile_ingress": {
+            "type": "string"
+          },
           "settings": {
             "type": "string"
           },
@@ -6631,7 +6693,8 @@
           "config_repo",
           "config_branch",
           "config_path",
-          "config_auto"
+          "config_auto",
+          "pr_tile_ingress"
         ],
         "type": "object"
       },
@@ -7644,6 +7707,20 @@
         "required": [
           "from",
           "to"
+        ],
+        "type": "object"
+      },
+      "PRIngressIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_ingress"
         ],
         "type": "object"
       },
@@ -10298,6 +10375,104 @@
         ],
         "type": "object"
       },
+      "TailscaleRemoveIn": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "install_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "install_id",
+          "force"
+        ],
+        "type": "object"
+      },
+      "TailscaleRemoveOut": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "TailscaleView": {
+        "properties": {
+          "cleanup_error": {
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "dns_in_sync": {
+            "type": "boolean"
+          },
+          "headscale": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeadscaleRecords"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "installable": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "last_report": {
+            "type": "string"
+          },
+          "listener": {
+            "type": "string"
+          },
+          "listener_ok": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "removing": {
+            "type": "boolean"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tailnet_ip": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "installable",
+          "installed",
+          "connected",
+          "joined",
+          "listener_ok",
+          "dns_in_sync",
+          "removing"
+        ],
+        "type": "object"
+      },
       "TakeOverIn": {
         "properties": {
           "confirm": {
@@ -10320,7 +10495,7 @@
         ],
         "type": "object"
       },
-      "Tier": {
+      "TierOut": {
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -10329,35 +10504,72 @@
           "id": {
             "type": "string"
           },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            },
+            "type": "array"
+          },
           "locked": {
             "type": "boolean"
           },
           "org_id": {
             "type": "string"
           },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "position": {
             "type": "integer"
           },
           "slug": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
+          "pin",
           "id",
           "org_id",
           "slug",
           "position",
           "locked",
+          "tile_ingress",
           "created_at"
         ],
         "type": "object"
       },
       "TierPatch": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "locked": {
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pin": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10373,8 +10585,68 @@
                 "type": "null"
               }
             ]
+          },
+          "tile_ingress": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
+        "type": "object"
+      },
+      "TierView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "id",
+          "org_id",
+          "slug",
+          "position",
+          "locked",
+          "tile_ingress",
+          "created_at"
+        ],
         "type": "object"
       },
       "TileIn": {
@@ -13019,7 +13291,7 @@
     },
     "/api/v1/admin/connector-installs/plan": {
       "post": {
-        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "description": "Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.",
         "operationId": "admin.xconn-plan",
         "parameters": [],
         "requestBody": {
@@ -17833,6 +18105,108 @@
           }
         },
         "x-verb": "serverdefaults.set"
+      }
+    },
+    "/api/v1/admin/tailscale": {
+      "get": {
+        "operationId": "admin.tailscale",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/headscale-applied": {
+      "post": {
+        "description": "Send the hash shown with the records file. It is kept only while it is the current file's: a changed list answers 409.",
+        "operationId": "admin.tailscale-applied",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeadscaleAppliedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/uninstall": {
+      "post": {
+        "description": "Removes the connection, then the install. Send the install id: any other install is refused. Force only after a failed cleanup: its split DNS entries and the device must then be removed by hand.",
+        "operationId": "admin.tailscale-uninstall",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TailscaleRemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleRemoveOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
       }
     },
     "/api/v1/admin/upgrade": {
@@ -32812,7 +33186,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Tier"
+                    "$ref": "#/components/schemas/TierView"
                   },
                   "type": "array"
                 }
@@ -32860,7 +33234,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierView"
                 }
               }
             },
@@ -32906,6 +33280,54 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tier.write"
+      }
+    },
+    "/api/v1/orgs/{org}/tiers/pr": {
+      "put": {
+        "operationId": "tier.pr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PRIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRIngressIn"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -32995,7 +33417,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierOut"
                 }
               }
             },

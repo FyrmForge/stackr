@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
@@ -80,10 +81,16 @@ templ OverviewBody(v OverviewView) {
 type DomainsView struct {
 	Settings c.SettingsFormView
 	Caddy    CaddyView
+	// Held is the panel switch's line as drawn, so the stream starts from what the page shows
+	// and a change between the draw and the connect still sends.
+	Held string
 }
+
+func domainsLiveURL(held string) string { return Href("domains/live") + "?was=" + url.QueryEscape(held) }
 
 templ Domains(v DomainsView) {
 	<div id="tab-domains">
+		<span hidden hx-ext="sse" sse-connect={ domainsLiveURL(v.Held) } data-poll-guard="rows fields dirty" data-poll-retry="sse:tsheld" hx-get={ Href("domains") } hx-trigger="sse:tsheld" hx-select="#tab-domains" hx-target="#tab-domains" hx-swap="morph"></span>
 		@c.Section("Panel and proxy", "instance", "") {
 			{{ v.Settings.Flush = true }}
 			@c.SettingsForm(v.Settings)

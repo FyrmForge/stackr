@@ -90,11 +90,31 @@ type Base struct {
 	Connectors    []ConnNet
 	ConnectorPort int
 
+	// Private are the private listeners on this node: the one address and
+	// port the connector's network may reach on the proxy, and nothing else
+	// of the proxy there.
+	Private []PrivateListener
+
 	// Ports limit who may reach a published port of this node: one rule per
 	// (protocol, host port). A port with no rule is open to anyone.
 	Ports []PortRule
 
 	early map[string]Entry // set by Table: replica IP -> its lan lines and addresses to close, before it is routed
+}
+
+// PrivateListener is the proxy's private listener. Addr:Port is where it
+// binds and Subnet the connector network it is on. Source is the one address
+// that may reach it: the connector's container on that network (zero = not
+// known yet, so nothing is let in). HostNet is a
+// proxy on the host network (an ingress worker, Addr is the bridge's
+// gateway); otherwise it is a container on the bridge (the controller, Addr
+// is its address on it).
+type PrivateListener struct {
+	Subnet  netip.Prefix
+	Addr    netip.Addr
+	Source  netip.Addr
+	Port    int
+	HostNet bool
 }
 
 // ConnNet is one connector network: its subnet and the gateway address the
@@ -193,6 +213,12 @@ func (b Base) check() error {
 	if b.ConnectorPort < 0 || b.ConnectorPort > 65535 {
 		return fmt.Errorf("vip: connector port %d out of range", b.ConnectorPort)
 	}
+	for _, p := range b.Private {
+		if !p.Subnet.Addr().Is4() || !p.Addr.Is4() || !p.Subnet.Contains(p.Addr) || p.Port < 1 || p.Port > 65535 ||
+			(p.Source.IsValid() && (!p.Source.Is4() || !p.Subnet.Contains(p.Source) || p.Source == p.Addr)) {
+			return fmt.Errorf("vip: private listener %s:%d on %s is not usable", p.Addr, p.Port, p.Subnet)
+		}
+	}
 	for _, c := range b.Connectors {
 		if !c.Subnet.Addr().Is4() || !c.Gateway.Is4() || !c.Subnet.Contains(c.Gateway) {
 			return fmt.Errorf("vip: connector network %s with gateway %s is not usable", c.Subnet, c.Gateway)
@@ -247,6 +273,22 @@ func (b Base) check() error {
 		return fmt.Errorf("vip: panel port %d out of range", b.PanelPort)
 	}
 	return nil
+}
+
+// privateBridged and privateHost are the private listeners by variant,
+// sorted by subnet.
+func (b Base) privateBridged() []PrivateListener { return b.privateOf(false) }
+func (b Base) privateHost() []PrivateListener    { return b.privateOf(true) }
+
+func (b Base) privateOf(host bool) []PrivateListener {
+	var out []PrivateListener
+	for _, p := range b.Private {
+		if p.HostNet == host {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(x, y PrivateListener) int { return x.Subnet.Addr().Compare(y.Subnet.Addr()) })
+	return out
 }
 
 // clusterNets are the prefixes kept out of every grant: the supernet and the
@@ -307,6 +349,18 @@ func renderFilter(next map[string]Entry, b Base) string {
 		}
 	}
 	f("-m conntrack ! --ctstate NEW -j RETURN")
+	// The proxy's address on a connector bridge: its listener port from the
+	// connector's own address, nothing else, from nobody else. Above every
+	// own-network rule, so a connection never reaches Docker's accept, and
+	// the proxy's own 80 and 443 stay closed on that address. Traffic inside
+	// one bridge only passes here when br_netfilter is on; the proxy's public
+	// listeners abort the connector's block themselves for the case it is not.
+	for _, p := range b.privateBridged() {
+		if p.Source.IsValid() {
+			f("-i br-+ -s %s/32 -d %s/32 -p tcp --dport %d -j ACCEPT", p.Source, p.Addr, p.Port)
+		}
+		f("-d %s/32 -j DROP", p.Addr)
+	}
 	if len(b.Ports) > 0 {
 		// A published port: a connection DNAT'd from outside the pool. A
 		// tile's own internal traffic (its VIP, the proxy) was addressed in
@@ -392,6 +446,18 @@ func renderFilter(next map[string]Entry, b Base) string {
 	for _, c := range b.connNets() {
 		in("-d %s/32 -p tcp --dport %d ! -s %s -j DROP", c.Gateway, b.ConnectorPort, c.Subnet.Masked())
 		in("-d %s/32 -p tcp --dport %d ! -i br-+ -j DROP", c.Gateway, b.ConnectorPort)
+	}
+	// A host networked proxy's private listener sits on the bridge's gateway:
+	// only that bridge's own sources reach the one port. Its 80 and 443 are
+	// not for the connector either, whatever address it asks for.
+	for _, p := range b.privateHost() {
+		if p.Source.IsValid() {
+			in("-d %s/32 -p tcp --dport %d ! -s %s/32 -j DROP", p.Addr, p.Port, p.Source)
+			in("-i br-+ -s %s/32 -d %s/32 -p tcp --dport %d -j ACCEPT", p.Source, p.Addr, p.Port)
+		} else {
+			in("-d %s/32 -p tcp --dport %d -j DROP", p.Addr, p.Port)
+		}
+		in("-s %s -p tcp -m multiport --dports 80,443 -j DROP", p.Subnet.Masked())
 	}
 	// From the node's own networks: the rules below, in InOwnChain.
 	for _, o := range own {

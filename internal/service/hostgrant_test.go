@@ -626,96 +626,6 @@ func TestAdminOpenIsGrantedOnTheSpot(t *testing.T) {
 	}
 }
 
-// A domain set to direct under the proxy setting parks the deploy on its host
-// and path. Until it is approved the proxy builds it as proxy; approved, as
-// direct; revoked, as proxy at once. The line follows a rename and goes with a
-// removal.
-func TestDirectDomainParksApprovesRevokes(t *testing.T) {
-	t.Parallel()
-	w, tl := widenRig(t)
-	ctx := context.Background()
-	d, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Path: "/hooks", Extras: DomainExtras{Through: "direct"}})
-	must(t, err) // the server still sends sites direct: no ask
-	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
-	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
-	guarded := func() bool {
-		t.Helper()
-		must(t, w.orch.SyncProxy(ctx))
-		return strings.Contains(w.lastPush(), "remote_ip")
-	}
-	if !guarded() {
-		t.Fatal("an unapproved direct domain is served direct")
-	}
-
-	j, err := w.orch.Deploy(ctx, tl.ID)
-	must(t, err)
-	if j = w.waiting(t, j.ID); j.State != job.Waiting || j.WaitingParam == nil || *j.WaitingParam != "elevated access: mon direct:ops.acme.dev/hooks" {
-		t.Fatalf("deploy = %s %v %q", j.State, j.WaitingParam, j.Error)
-	}
-	g, err := w.orch.HostGrant(ctx, w.stack)
-	must(t, err)
-	if _, err = w.orch.ApproveHostGrant(ctx, w.stack, "adm", g.Pending, nil); err != nil {
-		t.Fatal(err)
-	}
-	if j = w.wait(t, j.ID); j.State != job.Done {
-		t.Fatalf("approved deploy = %s %q", j.State, j.Error)
-	}
-	if strings.Contains(w.lastPush(), "remote_ip") {
-		t.Fatal("approving did not push the proxy")
-	}
-	if guarded() {
-		t.Fatal("an approved direct domain is still guarded")
-	}
-
-	// a non-admin's path change drops the line: the new path asks again
-	s, err := specOf(d)
-	must(t, err)
-	s.Path = "/hooks2"
-	d, err = w.orch.UpdateDomain(ctx, d.ID, s)
-	must(t, err)
-	g, _ = w.orch.HostGrant(ctx, w.stack)
-	if len(g.Lines) != 0 {
-		t.Fatalf("lines after the path change = %v, want the old line dropped", g.Lines)
-	}
-	if !guarded() {
-		t.Fatal("a moved path is served direct without approval")
-	}
-	j, err = w.orch.Deploy(ctx, tl.ID)
-	must(t, err)
-	if j = w.waiting(t, j.ID); j.WaitingParam == nil || *j.WaitingParam != "elevated access: mon direct:ops.acme.dev/hooks2" {
-		t.Fatalf("the new path does not ask: %s %v", j.State, j.WaitingParam)
-	}
-	// granted again by a server admin's own save; removing the row drops it
-	adm := WithActor(ctx, "adm", "")
-	s.Path = "/hooks3"
-	d, err = w.orch.UpdateDomain(adm, d.ID, s)
-	must(t, err)
-	if g, _ = w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/hooks3"}) || g.ApprovedBy != "adm" {
-		t.Fatalf("an admin's save did not grant: %+v", g)
-	}
-	must(t, w.orch.DetachDomain(ctx, d.ID))
-	if g, _ = w.orch.HostGrant(ctx, w.stack); g.Granted {
-		t.Fatalf("a removed domain kept its line: %v", g.Lines)
-	}
-}
-
-// Flipping sites_through to proxy as an admin grants the rows already set to
-// direct, in the admin's name.
-func TestSitesThroughProxyGrantsDirectRows(t *testing.T) {
-	t.Parallel()
-	w, tl := widenRig(t)
-	ctx := WithActor(context.Background(), "adm", "")
-	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Extras: DomainExtras{Through: "direct"}})
-	must(t, err)
-	must(t, w.orch.SetSettings(ctx, map[string]string{"trusted_proxies": "10.0.0.0/8", "sites_through": "proxy"}))
-	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev"}) || g.ApprovedBy != "adm" {
-		t.Fatalf("grant = %+v", g)
-	}
-	if strings.Contains(w.lastPush(), "remote_ip") {
-		t.Fatal("the granted row is guarded after the flip")
-	}
-}
-
 // A PR env asks for nothing and runs with the tighter value: a tile open over
 // the server's none stays cut off even when the stack's grant holds the line.
 func TestPREnvInternetStaysTight(t *testing.T) {
@@ -745,89 +655,8 @@ func TestPREnvInternetStaysTight(t *testing.T) {
 	}
 }
 
-// A server file that sets sites_through=proxy, applied on an admin's approval,
-// grants the rows already set to direct, as the panel save does.
-func TestServerFileSitesThroughProxyGrantsDirectRows(t *testing.T) {
-	t.Parallel()
-	w, tl := widenRig(t)
-	ctx := WithActor(context.Background(), "adm", "")
-	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Extras: DomainExtras{Through: "direct"}})
-	must(t, err)
-	pl, err := w.orch.PlanServerFile(ctx, []byte("version: 1\nsettings:\n  trusted_proxies: 10.0.0.0/8\n  sites_through: proxy\n"))
-	must(t, err)
-	j, err := w.orch.ApproveServerPlan(ctx, pl.ID, ApproveOpts{ApproverID: "adm", Confirm: true})
-	must(t, err)
-	if j = w.wait(t, j.ID); j.State != job.Done {
-		t.Fatalf("apply = %s %q", j.State, j.Error)
-	}
-	if g, _ := w.orch.HostGrant(ctx, w.stack); !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev"}) || g.ApprovedBy != "adm" {
-		t.Fatalf("grant = %+v", g)
-	}
-}
-
-// A stack-file apply that renames or removes a domain takes its direct line
-// with it in the same apply.
-func TestPromoteDomainChangeTrimsDirectLine(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, withSetup(func(o *Orchestrator) {
-		o.promote.Config = func(_ context.Context, _ store.Stack, sha string, _ io.Writer) ([]byte, promote.Fetcher, error) {
-			dom := map[string]string{
-				"c1": "      domains:\n        - host: a.acme.dev\n          proxy:\n            through: direct\n",
-				"c2": "      domains:\n        - host: b.acme.dev\n          proxy:\n            through: direct\n",
-				"c3": "",
-			}[sha]
-			return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n" + dom), nil, nil
-		}
-	}))
-	ctx := context.Background()
-	now := time.Now()
-	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
-	w.fake.RunID = "c1"
-	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.5"}}}
-	w.fake.Digests = map[string]string{"nginx:1": "sha256:n1"}
-	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
-	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
-	st, err := w.st.Stacks.Get(ctx, w.stack)
-	must(t, err)
-	st.ConfigRepo, st.ConfigBranch = "https://github.com/acme/shop", "main"
-	must(t, w.st.Stacks.Update(ctx, st))
-	run := func(sha string) {
-		t.Helper()
-		r, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: sha}})
-		must(t, err)
-		j, err := w.orch.Promote(ctx, nil, w.env, r.ID)
-		must(t, err)
-		if j = w.waiting(t, j.ID); j.State == job.Waiting {
-			pg, err := w.orch.HostGrant(ctx, w.stack)
-			must(t, err)
-			_, err = w.orch.ApproveHostGrant(ctx, w.stack, "adm", pg.Pending, nil)
-			must(t, err)
-		}
-		if j = w.wait(t, j.ID); j.State != job.Done {
-			t.Fatalf("promote %s = %s %q", sha, j.State, j.Error)
-		}
-	}
-	lines := func() []string {
-		g, err := w.orch.HostGrant(ctx, w.stack)
-		must(t, err)
-		return g.Lines
-	}
-	run("c1")
-	if l := lines(); !slices.Equal(l, []string{"mon direct:a.acme.dev"}) {
-		t.Fatalf("after c1 = %v", l)
-	}
-	run("c2")
-	if l := lines(); !slices.Equal(l, []string{"mon direct:b.acme.dev"}) {
-		t.Fatalf("after the rename = %v", l)
-	}
-	run("c3")
-	if l := lines(); len(l) != 0 {
-		t.Fatalf("after the removal = %v", l)
-	}
-}
-
 // A revoke whose proxy push fails says so: the grant is gone, but the proxy
-// may still serve the old direct rule until the next sync repairs it.
+// may still serve the old rule until the next sync repairs it.
 func TestRevokeReportsProxySyncFailure(t *testing.T) {
 	t.Parallel()
 	var fail atomic.Bool
@@ -841,9 +670,9 @@ func TestRevokeReportsProxySyncFailure(t *testing.T) {
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
 	tl := w.tile(t, "mon", false)
-	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Path: "/hooks", Extras: DomainExtras{Through: "direct"}})
+	_, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Host: "ops.acme.dev", Path: "/hooks"})
 	must(t, err)
-	must(t, w.orch.grantLines(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon direct:ops.acme.dev/hooks"}}))
+	must(t, w.orch.grantLines(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon internet:open"}}))
 	fail.Store(true)
 	err = w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm")
 	if err == nil || !strings.Contains(err.Error(), "proxy down") {
@@ -851,32 +680,5 @@ func TestRevokeReportsProxySyncFailure(t *testing.T) {
 	}
 	if g, _ := w.orch.HostGrant(ctx, w.stack); len(g.Lines) != 0 {
 		t.Errorf("the grant stayed: %v", g.Lines)
-	}
-}
-
-// An admin's rename of an auto host carries the direct approval to the new
-// host: nothing is left pending.
-func TestAutoHostRenameKeepsDirectGrant(t *testing.T) {
-	t.Parallel()
-	w, tl := widenRig(t)
-	ctx := context.Background()
-	must(t, w.orch.domainres.SeedInstance(ctx, "example.com"))
-	d, err := w.orch.AttachDomain(ctx, tl.ID, DomainSpec{Auto: true, Extras: DomainExtras{Through: "direct"}})
-	must(t, err)
-	must(t, w.orch.settings.Set(ctx, "trusted_proxies", "10.0.0.0/8"))
-	must(t, w.orch.settings.Set(ctx, "sites_through", "proxy"))
-	_, err = w.orch.hostgrant.Approve(ctx, w.stack, "adm", hostgrant.Set{Lines: []string{"mon direct:" + d.Host}})
-	must(t, err)
-	_, _, err = w.orch.RenameStack(ctx, w.stack, "store")
-	must(t, err)
-	nd, err := w.orch.domains.Get(ctx, d.ID)
-	must(t, err)
-	if nd.Host == d.Host {
-		t.Fatalf("host did not move: %s", nd.Host)
-	}
-	g, err := w.orch.HostGrant(ctx, w.stack)
-	must(t, err)
-	if !slices.Equal(g.Lines, []string{"mon direct:" + nd.Host}) || len(g.Pending) != 0 {
-		t.Fatalf("grant = %v pending %v, want the line on %s", g.Lines, g.Pending, nd.Host)
 	}
 }

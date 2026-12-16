@@ -229,6 +229,14 @@ func (o *Orchestrator) ConnectorStatus(ctx context.Context, orgID *string, id st
 	return c, nil
 }
 
+// ConnectorKnown is connection id as stored, with no check made: errs.ErrNotFound
+// when it is gone.
+func (o *Orchestrator) ConnectorKnown(ctx context.Context, orgID *string, id string) (Connector, error) {
+	c, err := o.conns.Of(ctx, orgID, id)
+	c.Settings = ""
+	return c, err
+}
+
 // CheckConnector asks connection id's provider now (Check now).
 func (o *Orchestrator) CheckConnector(ctx context.Context, orgID *string, id string) (Connector, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
@@ -290,6 +298,26 @@ func (o *Orchestrator) ConnectorCredentials(ctx context.Context, orgID *string, 
 // then against the provider: a refusal keeps the old ones. A name that was
 // the connection's own follows the new account.
 func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id string, values map[string]string) (Connector, error) {
+	// a Tailscale connection told to join again is held as joining from here, until the new device reports
+	if installID, was, ok := o.tsRejoinWanted(ctx, orgID, id, values); ok {
+		if !o.ts.startRejoin(installID, was) {
+			if o.ts.updating(installID) {
+				return Connector{}, errs.Conflictf("Tailscale is updating. Join again after that.")
+			}
+			return Connector{}, errs.Conflictf("Tailscale is already joining.")
+		}
+		// the join finishes whatever the client does: a reload must not orphan the new device
+		ctx = context.WithoutCancel(ctx)
+		c, err := o.updateConnector(ctx, orgID, id, values)
+		if err != nil {
+			o.ts.dropRejoin(installID)
+		}
+		return c, err
+	}
+	return o.updateConnector(ctx, orgID, id, values)
+}
+
+func (o *Orchestrator) updateConnector(ctx context.Context, orgID *string, id string, values map[string]string) (Connector, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
 	if err != nil {
 		return c, err
@@ -314,11 +342,15 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 		kp.Keep(conn)
 	}
 	cur, vals := v.Values(), map[string]string{}
-	var check []connectors.Field
 	for _, f := range fs {
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
+	}
+	var check []connectors.Field
+	shown := connectors.Prune(fs, vals)
+	connectors.Normalize(shown, vals)
+	for _, f := range shown {
 		if !keeps || !f.Secret || vals[f.Name] != "" {
 			check = append(check, f)
 		}

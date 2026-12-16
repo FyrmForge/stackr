@@ -1,0 +1,161 @@
+package main
+
+import (
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+// dnsState is one snapshot of what the handler serves: the held hosts, and the
+// panel host with whether its private path works right now.
+type dnsState struct {
+	hosts map[string]bool
+	panel string
+	ready bool
+}
+
+// panelTTL caps every TTL of a public answer for the panel host, so it flips back quickly.
+const panelTTL = 30
+
+// DNSHandler answers for the held hosts with our tailnet address, forwards
+// names below a held host to public DNS, and refuses the rest. The panel host
+// is answered with our address only while its private path is ready, else from
+// public DNS, so the panel name never strands.
+type DNSHandler struct {
+	mu      sync.Mutex
+	state   atomic.Pointer[dnsState]
+	ip4     netip.Addr
+	ip6     netip.Addr
+	Upstrm  []string // host:port, tried in order
+	timeout time.Duration
+}
+
+func NewDNSHandler(ip4, ip6 netip.Addr) *DNSHandler {
+	h := &DNSHandler{ip4: ip4, ip6: ip6, Upstrm: []string{"1.1.1.1:53", "8.8.8.8:53"}, timeout: 3 * time.Second}
+	h.SetHosts(nil)
+	return h
+}
+
+func normHost(x string) string { return strings.ToLower(strings.TrimSuffix(x, ".")) }
+
+// update swaps in a changed copy of the state.
+func (h *DNSHandler) update(f func(s *dnsState)) {
+	if h == nil { // a node that does not serve has no handler
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := dnsState{}
+	if old := h.state.Load(); old != nil {
+		s = *old
+	}
+	f(&s)
+	h.state.Store(&s)
+}
+
+func (h *DNSHandler) SetHosts(hosts []string) {
+	m := map[string]bool{}
+	for _, x := range hosts {
+		m[normHost(x)] = true
+	}
+	h.update(func(s *dnsState) { s.hosts = m })
+}
+
+// SetPanel sets the panel host and whether its private path is ready.
+func (h *DNSHandler) SetPanel(host string, ready bool) {
+	host = normHost(host)
+	h.update(func(s *dnsState) { s.panel, s.ready = host, ready && host != "" })
+}
+
+// SeedPanel gives a fresh handler the panel host, not ready, unless it already has one.
+func (h *DNSHandler) SeedPanel(host string) {
+	host = normHost(host)
+	h.update(func(s *dnsState) {
+		if s.panel == "" {
+			s.panel, s.ready = host, false
+		}
+	})
+}
+
+// PanelNotReady marks the panel's private path as not ready.
+func (h *DNSHandler) PanelNotReady() {
+	h.update(func(s *dnsState) { s.ready = false })
+}
+
+func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	m := new(dns.Msg)
+	m.SetReply(r)
+	if len(r.Question) != 1 || r.Opcode != dns.OpcodeQuery {
+		m.Rcode = dns.RcodeRefused
+		_ = w.WriteMsg(m)
+		return
+	}
+	q := r.Question[0]
+	name := normHost(q.Name)
+	st := *h.state.Load()
+	hosts := st.hosts
+	switch {
+	case st.panel != "" && name == st.panel && !st.ready:
+		// the private path is broken: the public answer, short lived, never a refusal
+		if resp := h.forward(r); resp != nil {
+			resp.Id = r.Id
+			for _, sec := range [][]dns.RR{resp.Answer, resp.Ns, resp.Extra} {
+				for _, rr := range sec {
+					if hd := rr.Header(); hd.Rrtype != dns.TypeOPT && hd.Ttl > panelTTL {
+						hd.Ttl = panelTTL
+					}
+				}
+			}
+			_ = w.WriteMsg(resp)
+			return
+		}
+		m.Rcode = dns.RcodeServerFailure
+	case hosts[name] || (st.panel != "" && name == st.panel):
+		m.Authoritative = true
+		hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 30}
+		switch q.Qtype {
+		case dns.TypeA:
+			if h.ip4.IsValid() {
+				m.Answer = append(m.Answer, &dns.A{Hdr: hdr, A: net.IP(h.ip4.AsSlice())})
+			}
+		case dns.TypeAAAA:
+			if h.ip6.IsValid() {
+				m.Answer = append(m.Answer, &dns.AAAA{Hdr: hdr, AAAA: net.IP(h.ip6.AsSlice())})
+			}
+		}
+	case h.below(hosts, name) || (st.panel != "" && strings.HasSuffix(name, "."+st.panel)):
+		if resp := h.forward(r); resp != nil {
+			resp.Id = r.Id
+			_ = w.WriteMsg(resp)
+			return
+		}
+		m.Rcode = dns.RcodeServerFailure
+	default:
+		m.Rcode = dns.RcodeRefused
+	}
+	_ = w.WriteMsg(m)
+}
+
+func (*DNSHandler) below(hosts map[string]bool, name string) bool {
+	for h := range hosts {
+		if strings.HasSuffix(name, "."+h) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *DNSHandler) forward(r *dns.Msg) *dns.Msg {
+	c := &dns.Client{Timeout: h.timeout}
+	for _, up := range h.Upstrm {
+		if resp, _, err := c.Exchange(r, up); err == nil {
+			return resp
+		}
+	}
+	return nil
+}

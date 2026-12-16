@@ -195,6 +195,9 @@ type ConnectorPlan struct {
 	// SeesProviderLogins is true for a server level install: it will see
 	// the provider logins of every org its connections are shared with.
 	SeesProviderLogins bool `json:"sees_provider_logins"`
+	// StackrProxy: it asks to reach stackr's private listener, which serves
+	// every org's private sites. Server level installs only; shown flagged.
+	StackrProxy bool `json:"stackr_proxy"`
 	// Change is set on an update plan.
 	Change *ConnectorChange `json:"change,omitempty"`
 }
@@ -231,12 +234,14 @@ type ConnectorInstallView struct {
 	Jobs        []ConnectorJob        `json:"jobs"`
 	Permissions []ConnectorPermission `json:"permissions"`
 	Hosts       []ConnectorHost       `json:"hosts"`
-	Running     bool                  `json:"running"`
-	Status      string                `json:"status"`
-	Since       *time.Time            `json:"since,omitempty"`
-	Restarts    int                   `json:"restarts"` // the container's restart count, from the same inspect
-	Problems    []ConnectorProblem    `json:"problems"`
-	Connections int                   `json:"connections"`
+	// StackrProxy: it may reach stackr's private listener (see ConnectorPlan).
+	StackrProxy bool               `json:"stackr_proxy"`
+	Running     bool               `json:"running"`
+	Status      string             `json:"status"`
+	Since       *time.Time         `json:"since,omitempty"`
+	Restarts    int                `json:"restarts"` // the container's restart count, from the same inspect
+	Problems    []ConnectorProblem `json:"problems"`
+	Connections int                `json:"connections"`
 	// ManifestOK is false when the stored manifest no longer parses: the
 	// kind is not offered until it is updated.
 	ManifestOK bool      `json:"manifest_ok"`
@@ -438,22 +443,34 @@ func permissionsOf(m *extmanifest.Manifest) []ConnectorPermission {
 	return out
 }
 
+// jobsOf is the jobs a manifest declares in words. A connector whose ingresses
+// are all private puts sites on a private network, not on the internet.
 func jobsOf(m *extmanifest.Manifest) []ConnectorJob {
 	out := []ConnectorJob{}
 	for _, name := range m.Jobs {
 		for _, j := range extmanifest.Jobs {
-			if j.Name == name {
-				out = append(out, ConnectorJob{Name: j.Name, Words: j.Words})
+			if j.Name != name {
+				continue
 			}
+			words := j.Words
+			if name == "tile_ingress" && len(m.TileIngress) > 0 && !slices.ContainsFunc(m.TileIngress, func(t extmanifest.TileIngress) bool { return !t.Private() }) {
+				words = "Puts your sites on your tailnet"
+			}
+			out = append(out, ConnectorJob{Name: j.Name, Words: words})
 		}
 	}
 	return out
 }
 
+// ConnectorKindName is the kind name of install id's connections.
+func ConnectorKindName(id string) string { return connectorKindPrefix + id }
+
 func hostsOf(m *extmanifest.Manifest) []ConnectorHost {
 	out := []ConnectorHost{}
 	for _, n := range m.Network {
-		out = append(out, ConnectorHost{Host: n.Out, Reason: n.Reason})
+		if n.Out != "" { // stackr_proxy is no host: the plan flags it
+			out = append(out, ConnectorHost{Host: n.Out, Reason: n.Reason})
+		}
 	}
 	return out
 }
@@ -550,6 +567,16 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, self, image, rev
 			}
 		}
 	}
+	if err := o.checkTailscaleInstall(ctx, org, self, m); err != nil {
+		return ConnectorPlan{}, nil, err
+	}
+	// an org's ways of reaching a tile are its DNS connection's
+	if org != nil && slices.Contains(m.Jobs, "tile_ingress") && !slices.Contains(m.Jobs, "dns") {
+		return ConnectorPlan{}, nil, errs.Refusedf("%s offers ingresses without managing DNS, which only a server level install may do.", m.Label)
+	}
+	if err := o.checkIngressNames(org, self, m); err != nil {
+		return ConnectorPlan{}, nil, err
+	}
 	// one install of a connector per level: two could not be told apart
 	var have []store.ConnectorInstall
 	if org != nil {
@@ -569,7 +596,48 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, self, image, rev
 		Image: pinned, Digest: digest,
 		MemoryMB: m.Run.MemoryMB, CPU: m.Run.CPU, Port: m.Run.Port, LimitsNote: m.Run.LimitsNote,
 		SeesProviderLogins: org == nil,
+		StackrProxy:        hasStackrProxy(m),
 	}, m, nil
+}
+
+func hasStackrProxy(m *extmanifest.Manifest) bool { _, ok := m.StackrProxy(); return ok }
+
+// ingressOnlyServer says install kind entry e is a server level install with
+// the tile_ingress job and no dns job: the kind whose ingresses join every
+// zone's list.
+func ingressOnlyServer(e connectors.Entry) bool {
+	caps := connectors.Caps(e.Kind)
+	return e.Owner.Scope == connectors.ServerScope && slices.Contains(caps, connectors.CapTileIngress) && !slices.Contains(caps, connectors.CapDNS)
+}
+
+// checkIngressNames refuses a manifest whose ingress name another connector
+// offers where the two would share a list: ingress names are unique across
+// connectors, and a server level ingress only install joins every zone's
+// list, so it must not repeat any name (nor may another connector repeat
+// its). self is the install updated, "" for a new one.
+func (o *Orchestrator) checkIngressNames(org *string, self string, m *extmanifest.Manifest) error {
+	if len(m.TileIngress) == 0 {
+		return nil
+	}
+	newOnly := org == nil && !slices.Contains(m.Jobs, "dns")
+	for _, e := range o.kinds.Entries() {
+		if e.Kind.Name() == connectorKindPrefix+self {
+			continue
+		}
+		if !newOnly && !ingressOnlyServer(e) {
+			continue
+		}
+		ti, ok := connectors.TileIngressOf(e.Kind.New())
+		if !ok {
+			continue
+		}
+		for _, have := range ti.Ingresses() {
+			if slices.ContainsFunc(m.TileIngress, func(t extmanifest.TileIngress) bool { return t.Name == have.Name }) {
+				return errs.Conflictf("%s offers an ingress called %q, which %s already offers. Ingress names are unique.", m.Label, have.Name, e.Kind.Label())
+			}
+		}
+	}
+	return nil
 }
 
 // PlanConnectorInstall reads the image and answers with everything the
@@ -843,6 +911,16 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	if err := checkInstallLimits(mem, cpu); err != nil {
 		return ConnectorInstallView{}, err
 	}
+	if declaresTailscale(m) {
+		def, err := o.DefaultIngress(ctx)
+		if err != nil {
+			return ConnectorInstallView{}, err
+		}
+		if in.NodeID != "" && in.NodeID != def {
+			return ConnectorInstallView{}, errs.Refusedf("The Tailscale connector runs on the default ingress server, where the proxy is. Pick that server, or leave the server out.")
+		}
+		in.NodeID = def
+	}
 	n, err := o.nodeFor(ctx, in.OrgID, in.NodeID, cpu, mem)
 	if err != nil {
 		return ConnectorInstallView{}, err
@@ -879,6 +957,9 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	}
 	undo := func() {
 		uctx := context.WithoutCancel(ctx)
+		if b, ok, _ := o.tsBindingOf(uctx); ok && b.InstallID == row.ID {
+			_ = o.dropTSBinding(uctx)
+		}
 		o.RemoveConnectorKind(connectorKindPrefix + row.ID)
 		_ = o.RemoveConnectorRuntime(uctx, row.ID, n.ID)
 		_ = o.extconn.Delete(uctx, row.ID)
@@ -887,6 +968,9 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	fail := func(step string, err error) (ConnectorInstallView, error) {
 		undo()
 		return ConnectorInstallView{}, stepFail(m.Label, step, err)
+	}
+	if err := o.bindTailscale(ctx, row.ID, m); err != nil {
+		return fail("binding it", err)
 	}
 	if err := o.EnsureConnector(ctx, row.ID); err != nil {
 		return fail("starting it", err)
@@ -1141,26 +1225,68 @@ func (o *Orchestrator) waitFor() time.Duration {
 // RemoveConnectorInstall stops and deletes an install. It is refused while any
 // connection of its kind exists, at any level.
 func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal, org *string, id string) error {
-	in, err := o.installAuth(ctx, by, org, id)
-	if err != nil {
-		return err
+	_, err := o.removeConnectorInstall(ctx, by, org, id, false, false)
+	return err
+}
+
+// RemoveConnectorInstallForce is RemoveConnectorInstall for an admin who
+// finishes without the Tailscale cleanup: its entries must be removed by hand.
+func (o *Orchestrator) RemoveConnectorInstallForce(ctx context.Context, by *Principal, org *string, id string) error {
+	_, err := o.removeConnectorInstall(ctx, by, org, id, true, false)
+	return err
+}
+
+// removeConnectorInstall returns the note for what is left to do by hand.
+// trusted skips the caller check: only for a caller that has passed its own
+// (the server connector delete, whose route is connector.admin).
+func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal, org *string, id string, force, trusted bool) (string, error) {
+	var in store.ConnectorInstall
+	var err error
+	if trusted {
+		in, err = o.extconn.Get(ctx, id)
+	} else {
+		in, err = o.installAuth(ctx, by, org, id)
 	}
+	if err != nil {
+		return "", err
+	}
+	note := ""
 	defer o.xinst.lock(org)()
 	// a request cut half way would leave the kind gone and the install there
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
-		return err
+		return "", err
+	}
+	// The bound install's connection is disconnected first (its cleanup runs
+	// while the credentials still exist); a plain install has none to wait for.
+	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
+		return "", err
+	} else if cerr := o.tsConnectionErr(ctx, b); bound && b.ConnectorID != "" && cerr == nil {
+		n, err := o.tsDisconnect(ctx, nil, b, force)
+		if err != nil {
+			return "", err
+		}
+		note = n
+	} else if bound && cerr != nil && !errors.Is(cerr, errs.ErrNotFound) {
+		return "", cerr // only a connection that is gone may drop the binding
+	} else if bound { // no connection to clean up: the binding goes, then the proxy leaves the network
+		if err := o.dropTSBinding(ctx); err != nil {
+			return "", err
+		}
+		if err := o.detachProxyPrivate(ctx, id); err != nil {
+			return "", stepFail(in.Label, "closing private serving", err)
+		}
 	}
 	// The connections are counted under the level lock, then the kind goes and
 	// they are counted again: a connection saved in between finds its kind gone
 	// (AddConnector) and undoes itself, or shows in the second count.
 	n, err := o.connectionsOf(ctx, connectorKindPrefix+id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if n > 0 {
-		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
+		return "", errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
 	entry, hadKind := o.kinds.Entry(connectorKindPrefix + id)
 	o.RemoveConnectorKind(connectorKindPrefix + id)
@@ -1171,11 +1297,11 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 	}
 	if n, err = o.connectionsOf(ctx, connectorKindPrefix+id); err != nil {
 		putBack()
-		return err
+		return "", err
 	}
 	if n > 0 {
 		putBack()
-		return errs.Conflictf("Remove its %s first.", plural(n, "connection"))
+		return "", errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
 	// a node that is offline or forgotten cannot be asked: the row goes, and
 	// the stray sweep removes the container and network if the node returns
@@ -1185,15 +1311,29 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 	}
 	if err != nil {
 		putBack()
-		return stepFail(in.Label, "stopping it", err)
+		return "", stepFail(in.Label, "stopping it", err)
 	}
 	if err := o.extconn.Delete(ctx, id); err != nil {
 		putBack()
-		return err
+		return "", err
+	}
+	if b, ok, _ := o.tsBindingOf(ctx); ok && b.InstallID == id { // no connection was left to clean up
+		_ = o.dropTSBinding(ctx)
 	}
 	o.clearInstallProblems(ctx, id)
+	o.refreshBlocked(ctx) // the "cannot be served" texts say why now, not "being removed"
 	o.auditInstall(ctx, by, securitylog.ConnectorRemove, in, fmt.Sprintf("image=%s digest=%s", in.Image, in.Digest))
-	return nil
+	return note, nil
+}
+
+// tsConnectionErr is nil when binding b's connection exists, errs.ErrNotFound
+// when it is gone or there was none, any other error when it cannot be read.
+func (o *Orchestrator) tsConnectionErr(ctx context.Context, b tsBinding) error {
+	if b.ConnectorID == "" {
+		return errs.ErrNotFound
+	}
+	_, err := o.conns.Of(ctx, nil, b.ConnectorID)
+	return err
 }
 
 // nodeAskable is false for a node that is forgotten or an offline worker.
@@ -1211,17 +1351,22 @@ func (o *Orchestrator) nodeAskable(ctx context.Context, nodeID string) (bool, er
 // SetConnectorLimits sets an install's memory (MB) and CPU (cores), checked
 // against its node. The container is recreated with them.
 func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, org *string, id string, memMB int, cpu float64) (ConnectorInstallView, error) {
-	in, err := o.installAuth(ctx, by, org, id)
-	if err != nil {
+	if _, err := o.installAuth(ctx, by, org, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
+	return o.setConnectorLimits(ctx, by, org, id, memMB, cpu)
+}
+
+// setConnectorLimits is SetConnectorLimits once the caller is authorized.
+func (o *Orchestrator) setConnectorLimits(ctx context.Context, by *Principal, org *string, id string, memMB int, cpu float64) (ConnectorInstallView, error) {
 	if err := checkInstallLimits(memMB, cpu); err != nil {
 		return ConnectorInstallView{}, err
 	}
 	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
-	if in, err = o.extconn.Get(ctx, id); err != nil {
+	in, err := o.extconn.Get(ctx, id)
+	if err != nil {
 		return ConnectorInstallView{}, err
 	}
 	n, err := o.store.Nodes.Get(ctx, in.NodeID)
@@ -1251,14 +1396,19 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 // here. Its storage box is in the database, so nothing is lost. If it does not
 // get healthy on the new node it goes back.
 func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *string, id, nodeID string) (ConnectorInstallView, error) {
-	in, err := o.installAuth(ctx, by, org, id)
-	if err != nil {
+	if _, err := o.installAuth(ctx, by, org, id); err != nil {
 		return ConnectorInstallView{}, err
 	}
+	return o.moveConnector(ctx, by, org, id, nodeID)
+}
+
+// moveConnector is MoveConnector once the caller is authorized.
+func (o *Orchestrator) moveConnector(ctx context.Context, by *Principal, org *string, id, nodeID string) (ConnectorInstallView, error) {
 	defer o.xinst.lock(org)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
-	if in, err = o.extconn.Get(ctx, id); err != nil {
+	in, err := o.extconn.Get(ctx, id)
+	if err != nil {
 		return ConnectorInstallView{}, err
 	}
 	if nodeID == "" || nodeID == in.NodeID {
@@ -1274,22 +1424,88 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	if arch := o.nodeArch(ctx, n.ID); arch != "" && arch != runtime.GOARCH && arch != o.nodeArch(ctx, in.NodeID) {
 		return ConnectorInstallView{}, errs.Conflictf("%s was checked for another CPU type than that server's. Install it again there.", in.Label)
 	}
+	if _, bound, err := o.tsBoundTo(ctx, id); err != nil {
+		return ConnectorInstallView{}, err
+	} else if bound {
+		if def, err := o.DefaultIngress(ctx); err != nil {
+			return ConnectorInstallView{}, err
+		} else if n.ID != def {
+			return ConnectorInstallView{}, errs.Conflictf("The Tailscale connector runs on the default ingress server, where the proxy is. It cannot move elsewhere; change the default ingress and it follows.")
+		}
+	}
+	if _, bound, err := o.tsBoundTo(ctx, id); err == nil && bound && o.ts.start(&o.ts.mv, id) { // a move is a job: the panel pause waits for it
+		defer o.ts.end(&o.ts.mv, id, "")
+	}
 	oldNode := in.NodeID
 	row := in
 	row.NodeID = n.ID
-	if row, err = o.extconn.Update(ctx, row); err != nil {
+	// The Tailscale connector is one device identity: its old container is
+	// stopped and confirmed gone, under the install's lock so the run loop
+	// cannot start it again, before the row names the new node.
+	unfence := func() {}
+	if _, bound, err := o.tsBoundTo(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
+	} else if bound {
+		if unfence, err = o.xconn.lockInstall(ctx, id); err != nil {
+			return ConnectorInstallView{}, err
+		}
+		if err := o.fenceConnector(ctx, id, oldNode); err != nil {
+			unfence()
+			return ConnectorInstallView{}, err
+		}
+		o.ts.forget(id)
+	}
+	row, err = o.extconn.Update(ctx, row)
+	unfence()
+	if err != nil {
+		return ConnectorInstallView{}, err
+	}
+	// the row now names the new node, so the proxy renders without the old
+	// listener; the proxy then leaves the old network. A failure heals on the
+	// next proxy push and never fails the move.
+	tsBound := false
+	if _, tsBound, err = o.tsBoundTo(ctx, id); err != nil {
+		return ConnectorInstallView{}, err
+	}
+	if tsBound {
+		if err := o.detachProxy(ctx, id, false); err != nil {
+			slog.Warn("tailscale: proxy detach on move", "install", id, "err", err)
+		}
+	}
+	attach := func() {
+		if !tsBound {
+			return
+		}
+		if err := o.attachProxyPrivate(ctx); err != nil {
+			slog.Warn("tailscale: proxy attach on move", "install", id, "err", err)
+		}
 	}
 	back := func(step string, cause error) (ConnectorInstallView, error) {
 		uctx := context.WithoutCancel(ctx)
 		row.NodeID = oldNode
-		_, gerr := o.extconn.Update(uctx, row)
+		var gerr error
+		if tsBound {
+			// the node being left is fenced too: one identity never runs on both
+			var unlock func()
+			if unlock, gerr = o.xconn.lockInstall(uctx, id); gerr == nil {
+				if gerr = o.fenceConnector(uctx, id, n.ID); gerr == nil {
+					o.ts.forget(id)
+					_, gerr = o.extconn.Update(uctx, row)
+				}
+				unlock()
+			}
+		} else {
+			_, gerr = o.extconn.Update(uctx, row)
+		}
 		if gerr == nil {
 			gerr = o.EnsureConnector(uctx, id)
 		}
 		msg := "It is back on its old server."
 		if gerr != nil {
 			msg = "It could not be put back on its old server: " + oneLine(gerr.Error()) + "."
+		}
+		if gerr == nil {
+			attach()
 		}
 		return ConnectorInstallView{}, errs.Conflictf("The move of %s stopped while %s: %s. %s", in.Label, step, oneLine(cause.Error()), msg)
 	}
@@ -1299,6 +1515,7 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 	if err := o.waitHealthy(ctx, id); err != nil {
 		return back("waiting for it to answer on "+n.Name, err)
 	}
+	attach()
 	o.auditInstall(ctx, by, securitylog.ConnectorMove, row, fmt.Sprintf("image=%s digest=%s from=%s to=%s", row.Image, row.Digest, oldNode, n.ID))
 	cur, err := o.extconn.Get(ctx, id)
 	if err != nil {
@@ -1350,7 +1567,13 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 	}
 	if m, err := o.parseStored(in); err == nil {
 		v.ManifestOK, v.Hint, v.Version, v.LimitsNote = true, m.Hint, m.Version, m.Run.LimitsNote
-		v.Jobs, v.Hosts = jobsOf(m), hostsOf(m)
+		v.Jobs, v.Hosts, v.StackrProxy = jobsOf(m), hostsOf(m), hasStackrProxy(m)
+		// in Headscale mode the connector reaches the person's Headscale
+		if b, bound, _ := o.tsBoundTo(ctx, in.ID); bound {
+			if h := o.tsControlHost(ctx, b); h != "" {
+				v.Hosts = append(v.Hosts, ConnectorHost{Host: h, Reason: "To join and talk to your Headscale."})
+			}
+		}
 	}
 	if gs, err := o.extconn.Grants(ctx, in.ID); err == nil {
 		for _, g := range gs {

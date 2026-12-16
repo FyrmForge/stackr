@@ -89,6 +89,9 @@ jobs:
           # streams a GiB through the form parser: too slow under -race
           go test -timeout 5m -run TestCreateOperatedDumpOverLimit ./internal/web/handler/env/
 
+      - name: Tailscale connector module
+        run: cd cmd/stackr-tailscale && go vet ./... && go test -race ./...
+
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:

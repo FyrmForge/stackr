@@ -1,0 +1,163 @@
+contract: 1
+name: tailscale
+label: Tailscale
+hint: Serves private sites over your tailnet or Headscale.
+version: 1.0.0
+setup:
+  - title: Connect
+    hint: Join your tailnet or your Headscale.
+    busy: Joining…
+    busy_note: Joining your tailnet. This can take a minute.
+    guides:
+      - title: Add the tag
+        when:
+          field: mode
+          equals: tailscale
+        steps:
+          - In Access controls, add the tag line below to tagOwners and save. Tailscale only offers the tag in the next steps once it exists here.
+        code:
+          - '"{tag|tag:stackr}": ["autogroup:admin"]'
+      - title: Make the OAuth client
+        when:
+          field: mode
+          equals: tailscale
+        steps:
+          - '**Settings > Trust credentials > + Credential > OAuth**'
+          - '**General > DNS**: tick Write. It covers your whole tailnet.'
+          - '**Keys** (click to open) **> Auth Keys**: tick Write, then add {tag|tag:stackr} in Tags. Tags are required, or Write does not stick.'
+          - '**Devices > Core**: tick Write (optional). Lets stackr delete its machine when you remove the connector.'
+          - '**Generate**. The list must show the scopes dns and auth_keys. Copy the client ID and secret here.'
+          - After it joins, open Machines and turn off key expiry for this device (the name you set below). When the key expires, the device drops off your tailnet.
+      - title: Locked-down tailnet? Add this rule
+        closed: true
+        when:
+          field: mode
+          equals: tailscale
+        steps:
+          - Lets your devices reach stackr sites (ports 80, 443, 53). Skip it if your policy allows all.
+        code:
+          - '{"src": ["autogroup:member"], "dst": ["{tag|tag:stackr}"], "ip": ["tcp:80", "tcp:443", "udp:53", "tcp:53"]}'
+      - title: Make the pre-auth key
+        when:
+          field: mode
+          equals: headscale
+        steps:
+          - Headscale must be reachable from the internet. A private address will not work.
+          - 'On the Headscale server, run the command below.'
+          - Paste the key here.
+        code:
+          - 'headscale preauthkeys create --tags {tag|tag:stackr}'
+      - title: Add the tag
+        when:
+          field: mode
+          equals: headscale
+        steps:
+          - 'In the Headscale policy, add the tag line below to tagOwners. Its group must exist: Headscale has no autogroup:admin, so define group:admin yourself.'
+        code:
+          - '"{tag|tag:stackr}": ["group:admin"]'
+      - title: Turn on DNS
+        when:
+          field: mode
+          equals: headscale
+        steps:
+          - In the Headscale config, turn on MagicDNS.
+          - In the Headscale config, set dns.extra_records_path to a file, then restart Headscale once.
+          - After it joins, stackr shows a DNS block on the connector. Paste it into that file.
+    fields:
+      - name: mode
+        label: Control server
+        type: choice
+        required: true
+        choices:
+          - tailscale
+          - headscale
+        choice_labels:
+          tailscale: Tailscale
+          headscale: Headscale
+      - name: oauth_client_id
+        label: OAuth client ID
+        type: text
+        required: true
+        not_pattern: '(?i)^tskey-'
+        not_message: This is the secret. Paste the client ID.
+        when:
+          field: mode
+          equals: tailscale
+      - name: oauth_secret
+        label: OAuth client secret
+        type: secret
+        required: true
+        when:
+          field: mode
+          equals: tailscale
+      - name: control_url
+        label: Headscale address
+        hint: Starts with https://
+        type: text
+        required: true
+        pattern: '^https://[^/?#@]+/?$'
+        message: Enter an address that starts with https://, no path.
+        when:
+          field: mode
+          equals: headscale
+      - name: preauth_key
+        label: Pre-auth key
+        type: secret
+        required: true
+        when:
+          field: mode
+          equals: headscale
+      - name: tag
+        label: Device tag
+        hint: Leave empty for tag:stackr.
+        type: text
+        lowercase: true
+        pattern: '^tag:[a-z][a-z0-9-]{0,62}$'
+        message: Enter a tag that starts with tag:, like tag:stackr.
+      - name: device_name
+        label: Device name
+        hint: Leave empty for stackr.
+        type: text
+        pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+        message: Use lowercase letters, digits and hyphens.
+      - name: reenrol
+        label: Join again with new credentials
+        hint: Replaces the saved device identity.
+        type: switch
+        edit_only: true
+jobs:
+  - tile_ingress
+tile_ingress:
+  - name: tailscale
+    label: Tailscale
+    hint: Visitors reach the site over your tailnet only.
+    public_records: false
+    max_depth: 0
+    hops:
+      - label: Your tailnet
+        where: outside
+permissions:
+  - name: addresses.read
+    reason: To know which private addresses to answer for.
+  - name: warnings.write
+    reason: To warn when the tailnet join or the DNS sync fails.
+network:
+  - stackr_proxy: true
+    reason: To hand tailnet visitors to stackr's private listener.
+  - out: login.tailscale.com
+    reason: To join your tailnet.
+  - out: api.tailscale.com
+    reason: To make a join key and write split DNS.
+  - out: controlplane.tailscale.com
+    reason: To talk to the Tailscale control plane.
+  - out: tailscale.com
+    reason: To reach DERP relays and STUN, and other Tailscale hosts. Also your Headscale address and tailnet peers.
+  - out: one.one.one.one
+    reason: To answer DNS names stackr does not own (1.1.1.1).
+  - out: dns.google
+    reason: The same, as a fallback (8.8.8.8).
+run:
+  port: 8080
+  memory_mb: 256
+  cpu: 0.25
+  limits_note: Raise memory for a tailnet with thousands of devices.

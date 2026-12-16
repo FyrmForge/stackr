@@ -62,10 +62,25 @@ func (o *Orchestrator) CreateEnv(ctx context.Context, stackID, name string, s En
 	if s.DefaultBranch, err = o.EnvDefaultBranch(ctx, stackID); err != nil {
 		return Environment{}, err
 	}
-	e, err := o.envs.Create(ctx, stackID, name, s)
-	if err == nil {
-		o.kickMesh()
+	// the placement the ladder gives (tier pins included); one named by the
+	// caller is the env's own pin
+	pin := s.PlacementID != "" && s.Type == environment.Static
+	if s.PlacementID == "" && s.NodeID == "" && s.Type == environment.Static {
+		p, err := o.resolvePlacement(ctx, envLike{StackID: stackID, Slug: slug.Make(strings.TrimSpace(name)), Type: s.Type})
+		if err != nil {
+			return Environment{}, err
+		}
+		s.PlacementID = p.ID
 	}
+	e, err := o.envs.Create(ctx, stackID, name, s)
+	if err != nil {
+		return e, err
+	}
+	if pin {
+		err = o.store.Tx(ctx, func(tx store.Tx) error { return o.setEnvPin(ctx, tx, e.ID, &s.PlacementID) })
+		e.PinPlacementID = &s.PlacementID
+	}
+	o.kickMesh()
 	return e, err
 }
 
@@ -79,7 +94,36 @@ func (o *Orchestrator) EnvDefaultBranch(ctx context.Context, stackID string) (st
 // RenameEnv moves name and slug, the auto domains under the env, and every
 // slice target, allow entry and env pair that names it (carrySlug). warn
 // names the references a stack file holds, which only the file can change.
+// A rename that moves the env to another placement (it joins or leaves a
+// pinned tier) is refused with *MoveNeeded; RenameEnvMove confirms it.
 func (o *Orchestrator) RenameEnv(ctx context.Context, id, name string) (e Environment, warn []string, err error) {
+	e, warn, _, err = o.RenameEnvMove(ctx, nil, id, name, "")
+	return e, warn, err
+}
+
+// RenameEnvMove is RenameEnv that, when confirm is the env's current slug,
+// moves the env to the placement its new slug resolves to instead of refusing.
+func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, name, confirm string) (e Environment, warn []string, jobs []Job, err error) {
+	var pp pinChange
+	var flips []IngressFlip
+	if cur, err := o.envs.Get(ctx, id); err != nil {
+		return cur, nil, nil, err
+	} else if sl := slug.Make(strings.TrimSpace(name)); cur.Type == environment.Static && sl != "" && sl != cur.Slug {
+		_, og, err := o.chain(ctx, ScopeEnv, id)
+		if err != nil {
+			return cur, nil, nil, err
+		}
+		if pp, err = o.planChange(ctx, og, scopeChange{Kind: ScopeEnv, ID: id, Rename: sl}, nil, confirm == cur.Slug); err != nil {
+			return cur, nil, nil, err
+		}
+		if by == nil && len(pp.moving) > 0 {
+			return cur, nil, nil, &MoveNeeded{Plans: pp.plans}
+		}
+		// the env takes the ingress default of its new slug's tier
+		if flips, err = o.checkDefaultsChange(ctx, hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}, confirm == cur.Slug); err != nil {
+			return cur, nil, nil, err
+		}
+	}
 	// [old] and [new] refs from other envs, and its own view if it joins or
 	// leaves a tier
 	sc := ParamScope{Kind: "env", ID: id}
@@ -105,31 +149,40 @@ func (o *Orchestrator) RenameEnv(ctx context.Context, id, name string) (e Enviro
 		warn, err = o.renameCarrying(ctx, og.ID, 2, []string{og.Slug, st.Slug}, e.Slug, func(tx store.Tx) (string, error) {
 			var err error
 			out, err = environment.New(tx.Environments, nil).Rename(ctx, e, name)
-			return out.Slug, err
+			if err != nil {
+				return out.Slug, err
+			}
+			return out.Slug, enqueueFlips(ctx, tx, flips)
 		})
 		return out, err
 	})
 	if err != nil {
-		return e, nil, err
+		return e, nil, nil, err
+	}
+	if jobs, err = o.runMoves(ctx, by, pp); err == nil {
+		err = o.followPin(ctx, pp)
+	}
+	if err != nil {
+		return e, warn, jobs, err
 	}
 	ts, err := o.tiles.List(ctx, id)
 	if err != nil {
-		return e, warn, err
+		return e, warn, jobs, err
 	}
 	if err := o.refreshAutoHosts(ctx, ts); err != nil {
-		return e, warn, err
+		return e, warn, jobs, err
 	}
 	now, err := o.readersOf(ctx, sc, true)
 	if err != nil {
-		return e, warn, err
+		return e, warn, jobs, err
 	}
 	if t, _, err := o.envTier(ctx, e); err != nil {
-		return e, warn, err
+		return e, warn, jobs, err
 	} else if t.ID != was.ID { // joined, left or moved between tiers
 		now = append(now, ts...)
 	}
 	o.resyncAllows(ctx, sc)
-	return e, warn, o.redeployUnion(ctx, old, now)
+	return e, warn, jobs, o.redeployUnion(ctx, old, now)
 }
 
 // SetEnvFrom sets where the env's releases come from: a branch (auto or

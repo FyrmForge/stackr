@@ -31,8 +31,9 @@ Tile ingress is how a visitor reaches the node that serves an address. There are
 stackr picks the value in this order:
 
 1. The address's own value.
-2. The managed domain's default.
-3. `direct`.
+2. Its tier's default, or the org's PR default for a PR env. See [Config files](config-files.md#tier-defaults).
+3. The managed domain's default.
+4. `direct`.
 
 Two cases stay `direct`:
 

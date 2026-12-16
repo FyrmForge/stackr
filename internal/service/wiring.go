@@ -127,6 +127,14 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 			return nil, err
 		}
 	}
+	if err := o.applyPrivate(ctx, &in); err != nil {
+		return nil, fmt.Errorf("proxy config: private hosts: %w", err)
+	}
+	if in.Private != nil {
+		if in.PanelPrivate, err = o.panelPrivate(ctx); err != nil {
+			return nil, fmt.Errorf("proxy config: panel on the private listener: %w", err)
+		}
+	}
 	// A tile whose route will not build is left out with a problem on it; it
 	// never fails the push or a promote of the others. The problems follow
 	// what the build judged even when it also returned another error (a bad
@@ -185,6 +193,9 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 			// from what is kept: a context that is already over
 			cctx := ctx
 			for i := range group {
+				if group[i].Private { // a private way in has no proxy ranges to ask for
+					continue
+				}
 				ps, err := group[i].ti.Trusted(cctx, group[i].Ingress)
 				if err != nil {
 					mu.Lock()
@@ -217,6 +228,9 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 func hostRanges(uses []ingressUse) map[string][]string {
 	out := map[string][]string{}
 	for _, u := range uses {
+		if u.Private { // served on the private listener only: no through guard
+			continue
+		}
 		for _, h := range u.Hosts {
 			out[h] = trustedList(out[h], u.ranges)
 		}
@@ -282,23 +296,39 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 // address on the env network) so another node's Caddy can reach it. A tile
 // whose VIP cannot be read keeps "" and is served by container name, as before.
 func (o *Orchestrator) placement(ctx context.Context, defIngress string) deploy.Placement {
-	return func(tileID string) (ingress, node, vip string) {
+	return func(tileID string) (ingress, node, vip, privateVIP string) {
 		t, err := o.store.Tiles.Get(ctx, tileID)
 		if err != nil {
-			return "", "", ""
+			return "", "", "", ""
 		}
 		node, err = o.envNode(ctx, t.EnvironmentID)
 		if err != nil {
-			return "", "", ""
+			return "", "", "", ""
 		}
 		ingress, _ = o.IngressFor(ctx, tileID)
-		if ctl, err := o.controllerID(ctx); err != nil || !needsVIP(node, ctl, cmp.Or(ingress, defIngress)) {
-			return ingress, node, ""
+		ctl, err := o.controllerID(ctx)
+		if err != nil {
+			return ingress, node, "", ""
 		}
-		if v, ok := o.tileVIP(ctx, node, t.ID); ok {
-			vip = v.String()
+		lookup := func() string {
+			if v, ok := o.tileVIP(ctx, node, t.ID); ok {
+				return v.String()
+			}
+			return ""
 		}
-		return ingress, node, vip
+		if needsVIP(node, ctl, cmp.Or(ingress, defIngress)) {
+			vip = lookup()
+		}
+		// The private rows are served by the default ingress node, which may
+		// not be the one the tile's public rows pick.
+		switch {
+		case !needsVIP(node, ctl, defIngress):
+		case vip != "" && cmp.Or(ingress, defIngress) == defIngress:
+			privateVIP = vip
+		default:
+			privateVIP = lookup()
+		}
+		return ingress, node, vip, privateVIP
 	}
 }
 

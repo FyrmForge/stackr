@@ -42,6 +42,7 @@ type domainApply struct {
 	state  map[string]applyState
 	left   map[string]leftOut // tile id -> why the proxy left it out (leftOutBuilt)
 	wg     sync.WaitGroup
+	cut    cutoverState // the ingress cutover driver (cutover.go)
 }
 
 // leftOut is a tile the last proxy build left out: why is the sentence its

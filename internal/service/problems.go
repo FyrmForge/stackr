@@ -268,7 +268,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID + "&tab=database", "Open database", true
 	case "node", "disk", "diskmissing", "diskfull", "clock", "mem", "oomkill", "proxy":
-		return onNode(rest)
+		return onNode(strings.TrimPrefix(rest, "private.")) // proxy.private.<node>: its Tailscale listener
 	case "certfail": // certfail.<node>.<host>
 		id, _, _ := strings.Cut(rest, ".")
 		return onNode(id)
@@ -288,7 +288,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
-		id, _, _ := strings.Cut(rest, ".")
+		id, name, _ := strings.Cut(rest, ".")
 		in, err := o.extconn.Get(ctx, id)
 		if err != nil {
 			return "", "", false
@@ -296,10 +296,31 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		if in.OrgID != nil {
 			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}
+		if name == "headscale_dns" { // the records file and its Applied button are in the connection's dialog
+			if href := o.TailscaleDialogHref(ctx); href != "" {
+				return href, "Open Tailscale", true
+			}
+		}
+		if name == "panel_paused" { // what to do is the note at the panel switch
+			return "/-/admin/domains", "Open domains", true
+		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
-	case "panel": // panel.address, panel.resolve, panel.reach
+	case "ingress": // ingress.blocked.<host>
+		// a host closed because Tailscale has no connection: connecting it fixes that
+		if b, bound, err := o.tsBindingOf(ctx); err == nil && (!bound || b.State == tsActive && b.ConnectorID == "") {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
+		return "/-/admin/domains", "Open domains", true
+	case "cutover": // cutover.<host>: public answers that survive a move to private
+		return "/-/admin/domains", "Open domains", true
+	case "upgrade": // upgrade.direct_open: one-off, dismissed by hand
+		return "/-/admin/domains", "Open domains", true
+	case "panel": // panel.address, panel.resolve, panel.reach, panel.tailscale
+		if rest == "tailscale" {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
 		return "/-/admin/domains", "Open domains", true
 	case "config": // config.invalid.server, config.drift.server, ....<org id>
 		if strings.HasSuffix(rest, ".server") {

@@ -584,6 +584,11 @@ func (d *differ) settingImpact(key, have, want string) string {
 			return "sites answer 403 to direct visits, except those set to direct"
 		}
 		return "sites answer direct visits again, except those set to proxy"
+	case "panel_tailscale":
+		if want == "true" {
+			return "the panel also answers on the tailnet at its own host; the public panel stays"
+		}
+		return "the panel stops answering on the tailnet; the public panel stays"
 	case "trusted_proxies":
 		return "X-Forwarded-For is trusted from these addresses; a wrong list lets clients spoof their IP"
 	case "acme_email":

@@ -219,7 +219,7 @@ type work struct {
 	updates     [][2]store.Tile // old, new
 	deletes     []store.Tile
 	domains     map[string]domainWork          // by tile slug
-	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the forward auth ask
 	hostIngress map[string]string              // the tile_ingress the file names per host, as planned so far
 	fileIngress map[string]string              // the same over the whole file, read before any tile is planned
 	hosts       []string                       // the file's literal hostnames, for the records checks
@@ -926,7 +926,7 @@ func (f *Flow) planDomains(
 		if w.wants == nil {
 			w.wants = map[string][]deploy.DomainWant{}
 		}
-		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through}
+		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path)}
 		if sp.Extras.ForwardAuth != nil {
 			dwant.FwdURL = sp.Extras.ForwardAuth.URL
 			if _, _, err := domain.FwdHost(dwant.FwdURL); err != nil {
@@ -966,6 +966,20 @@ func (f *Flow) planDomains(
 			_, conflict := errs.IsConflict(err)
 			switch {
 			case invalid || conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
+		if f.CheckHostRow != nil {
+			explicit := sp.TileIngress
+			if explicit == "" && ok && row.TileIngress != "" {
+				explicit = ClearsPick
+			}
+			err := f.CheckHostRow(ctx, w.st.OrgID, host, explicit, w.e.Slug, w.e.Type == environment.Ephemeral)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case conflict:
 				p.block("tile %s: domain %s: %v", name, host, err)
 			case err != nil:
 				return err

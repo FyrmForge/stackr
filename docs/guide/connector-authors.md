@@ -11,7 +11,7 @@ A worked example is in the repo at `internal/service/internal/connectors/example
 A connector does one or more jobs:
 
 - `dns`: list zones, read and change records, take a zone over.
-- `tile_ingress`: offer a way to put a tile on the internet besides direct, such as a provider's proxy. It needs the `dns` job too.
+- `tile_ingress`: offer a way to put a tile on the internet besides direct, such as a provider's proxy. It does not need the `dns` job. A server level install that offers only `tile_ingress` is offered for every zone.
 - Facts and warnings on a managed domain. A DNS connector can report a fact about each zone, and mark one as a warning.
 - `panel_ui`: stackr draws your setup steps in the panel.
 
@@ -20,7 +20,7 @@ Not offered yet:
 - Tunnel.
 - Git sources.
 - Mail records.
-- Network permissions other than "out to a named host".
+- Network permissions other than "out to a named host" and `stackr_proxy`.
 
 ## How it runs
 
@@ -125,6 +125,8 @@ Key by key:
 | `network` | Hosts you reach, each with a `reason`. |
 | `run` | `port` (default 8080), `memory_mb` (16 to 4096), `cpu` (0.05 to 8), and an optional `limits_note` that says when to raise them. |
 
+A tile ingress entry can also say `public_records: false`. stackr then writes no public address record for a host on that ingress, never falls back to direct if the connector is missing (the host answers 403 on public listeners and raises a problem), and skips the trusted ranges call. A private entry must leave `max_depth` at 0 and needs a `stackr_proxy` network entry. Only the Tailscale connector that ships with stackr may offer a private ingress, and its name is `tailscale`. Ingress names are unique across connectors.
+
 A tile ingress entry has a `name` (a lower case letter, then up to 31 lower case letters, digits and dashes), a `label`, a `hint`, `needs_public_ip` (set it when the ingress needs the node to have a public IP address), `max_depth` (how many labels below the zone your certificate covers, 0 for any, at most 20), `record_options` (what a record of this ingress carries, up to 10) and up to 6 `hops` for the picture. A hop's `where` is `outside` or `node`.
 
 Memory and CPU in `run` are the starting limits. The person can change them.
@@ -140,7 +142,17 @@ Memory and CPU in `run` are the starting limits. The person can change them.
 | `switch` | `"true"` or `"false"`. |
 | `choice` | One of the strings in `choices` (1 to 50). |
 
-Every value is a string on the wire. A field marked `required` is checked by stackr first. A `field` has a `name` (a lower case letter, then up to 31 lower case letters, digits and underscores), a `label` (up to 60 characters), an optional `hint` and the `type`. `lowest` and `highest` are for number fields only, and `choices` for choice fields only.
+Every value is a string on the wire. A field marked `required` is checked by stackr first, and a value of only spaces counts as empty. The refusal for an empty one is "Enter the" and the label as you wrote it, so write labels the way they read mid-sentence ("Headscale address"). A `field` has a `name` (a lower case letter, then up to 31 lower case letters, digits and underscores), a `label` (up to 60 characters), an optional `hint` and the `type`. `lowest` and `highest` are for number fields only, and `choices` for choice fields only. A field may carry `when` with a `field` and an `equals`: it shows only while that earlier choice field of the same step holds that value, and stackr drops its value and its `required` check otherwise.
+
+A choice field with up to 3 choices is drawn as radios, with the first one picked when nothing is saved; more are a select. `choice_labels` maps a choice value to the words shown for it, so the value can stay `headscale` while the screen says Headscale.
+
+A text or multiline field may carry `pattern` (a regular expression, checked when the manifest loads, and anchor it yourself) with `message` (the one sentence shown when a value does not match). Give both or neither. `not_pattern` with `not_message` is the reverse: a value that matches it is refused (a secret pasted into an ID box). `lowercase: true` trims and lower cases the value before it is checked and before it is sent to you. stackr checks the pattern on blur and on submit, with every other field, before it asks you anything, so you get only values of the right shape. An optional field left empty is not checked, and its label says (optional). Check the same shape again on your side: the pattern is a first line, not a security boundary.
+
+A field with `edit_only: true` is on the form of a saved connection and not on the add form (a "join again" switch, say). It cannot be `required`, and a value sent for it on add is dropped.
+
+A step may carry `busy`, the submit button's words while the form is sent (up to 40 characters).
+
+A step may list up to 4 `guides`: short numbered how-tos with a `title`, 1 to 10 `steps`, up to 4 `code` blocks and an optional `when` on any choice field of the step. A guide with `when` is drawn right after that field, as a plain open section. Each `code` entry is drawn in a box with a Copy button. A step or code line may hold `{field|fallback}`: the current value of that field of the step (never a secret), or the fallback while it is empty. The value shown follows what is typed, while it passes the field's pattern.
 
 ### Permissions
 
@@ -154,7 +166,13 @@ None is marked dangerous or server level only in this version. The storage box a
 
 ### Network
 
-Only `out: <host name>` is accepted: a lower case host name with no scheme, port or path. stackr shows it at install. It does not hold you to it yet, so do not rely on it as a limit. `private_out`, `web_in` and `port_in` are refused as not supported yet.
+Two asks are accepted.
+
+`out: <host name>`: a lower case host name with no scheme, port or path. stackr shows it at install. It does not hold you to it yet, so do not rely on it as a limit.
+
+`stackr_proxy: true`, with a `reason`: the connector may reach stackr's private listener, and nothing else. It is marked dangerous, because the listener serves every org's private sites. Only a server level install may hold it, and an org level install that asks is refused. An entry is either `stackr_proxy` or `out`, and `stackr_proxy` may be asked once.
+
+`private_out`, `web_in` and `port_in` are refused as not supported yet.
 
 ### Refusals you may meet
 
@@ -163,10 +181,10 @@ stackr names the first wrong key and says what to do. Each line starts with the 
 - `this key is not known to this version of stackr, remove it or use a newer stackr`: a typo, or a key from a newer contract.
 - `this stackr serves contract 1 only`: set `contract: 1`.
 - `<name> is the name of a kind built into stackr, pick another`.
-- `<job> is not a job this stackr knows`, `tile_ingress needs the dns job too`, `the tile_ingress job needs at least one entry`, `entries need the tile_ingress job in jobs`.
+- `<job> is not a job this stackr knows`, `the tile_ingress job needs at least one entry`, `entries need the tile_ingress job in jobs`.
 - `<permission> is not a permission this stackr knows`, `this permission is listed twice`, `say in one sentence why the connector needs it`.
 - `this is not supported yet, only out to a host is`: a network ask other than `out`.
-- `use one of text, secret, multiline, number, switch, choice`, `lowest and highest are for number fields only`, `choices are for choice fields only`.
+- `use one of text, secret, multiline, number, switch, choice`, `lowest and highest are for number fields only`, `choices and choice_labels are for choice fields only`, `give pattern and message together`, `a pattern is for text fields only`, `a field that is not on the add form cannot be required`.
 - `list at least one setup step`.
 - `set the starting memory from 16 to 4096 MB`, `set the starting CPU from 0.05 to 8 cores`, `use a port from 1 to 65535`.
 - `the manifest is larger than 64 KB`, `the YAML is wrong or a value has the wrong type near line N`.
@@ -245,7 +263,7 @@ The DNS job adds:
 
 When an org installs you, stackr checks that you really serve a zone before it manages the zone through you. It calls `append` for a TXT record named `_stackr-check-<8 hex>` in the zone, with TTL 60 and a random code as the text, waits, and looks the name up in public DNS itself. A new name and a new record are tried a few times. Then it calls `delete` for every record it wrote. So you must really publish the record, and the delete must work. stackr then looks up a second name it never wrote. A wildcard record that answers every name does not pass. A connector that only says it holds the zone does not pass. Server level installs are not checked.
 
-The tile ingress job needs the dns job too. The tile ingress job adds:
+The tile ingress job adds:
 
 `POST /v1/tile-ingress/trusted` gets `settings` and `ingress` (the entry's name). Answer the address ranges the provider's requests come from, so stackr can trust the visitor address they forward:
 
@@ -306,7 +324,7 @@ Call `$STACKR_URL` with the header `Authorization: Bearer $STACKR_TOKEN`. Errors
 | `PUT /v1/storage?key=K` | nothing | The body is the raw value. `{"ok":true}`. |
 | `DELETE /v1/storage?key=K` | nothing | `{"ok":true}`. |
 | `GET /v1/storage/keys?prefix=P` | nothing | `{"keys":["a","b"]}`. Keys only, sorted. |
-| `GET /v1/addresses` | `addresses.read` | `{"addresses":[{"host","org","stack","environment","tile","node","node_address","tile_ingress"}]}` |
+| `GET /v1/addresses` | `addresses.read` | `{"generation","complete","addresses":[{"host","org","stack","environment","tile","node","node_address","tile_ingress","private","private_dns"}],"panel":{"host","private_dns"}}` |
 | `GET /v1/nodes` | `nodes.read` | `{"nodes":[{"id","name","role","state","tags":[...]}]}` |
 | `POST /v1/warnings/set` | `warnings.write` | Body `{"name":"quota","message":"..."}`. `{"ok":true}`. |
 | `POST /v1/warnings/clear` | `warnings.write` | Body `{"name":"quota"}`. `{"ok":true}`. |
@@ -316,7 +334,11 @@ Notes:
 
 - The storage box is yours alone. A key is 1 to 256 characters, and there are at most 5000 keys. A value is at most 1 MB, and the whole box at most 10 MB, counting the keys too (413 when over). Writes are limited to 20 MB a minute (429 "Too much written. Try again shortly."). Use it for what you must remember without a database, such as a cursor. It is stored with the install, so a move to another node loses nothing.
 - A warning name is 1 to 64 of `a-z 0-9 - _`, and not `run` or `manifest`. At most 20 warnings are open at once (409 beyond that; changing the message of an open one is always fine). A refresh asked while one runs, or within 30 seconds of the last, does nothing. A warning shows in the panel's problem banner under your connector until you clear it. Calling `set` again with the same name replaces the message.
-- `GET /v1/addresses` gives `tile_ingress` as the ingress in effect, `direct` when none. `node_address` is the node's public address, empty when it has none.
+- `GET /v1/addresses` gives one entry per host, not per row. `tile_ingress` is the ingress in effect, `direct` when none. `node_address` is the node's public address, empty when it has none.
+  - `generation` is a hash of the whole snapshot. It changes when any host or flag changes.
+  - `complete` is false when a host could not be resolved. That host is left out, never reported as `direct`. Do not delete anything because a host is missing from an incomplete snapshot.
+  - `private` is true when the host's ingress says `public_records: false`. `private_dns` is true when the connector should hold a split DNS entry for it now. It follows the switch order, so it can lag `private`.
+  - `panel` is set only for a server level install, when "Panel over Tailscale" is on, and `private_dns` says the same for the panel host. It is null otherwise. It needs no extra permission.
 - `GET /v1/nodes` as a server level install lists every node with its `id`, `role` and `state`. As an org level install it lists only the nodes open to that org, with `name` and `tags`.
 - An org level install sees only its own org's addresses. A server level install sees all of them. Neither ever sees a secret, a user or an API key.
 
@@ -329,6 +351,13 @@ Status codes:
 | 404 | No such call. |
 | 413 | The body is over 1 MB, or the storage box is full. |
 | 429 | More than 10 calls a second (the answer has `Retry-After: 1`), more than 20 MB written to the storage box in a minute, or 10 bad tokens a minute from one source on one node. |
+
+Two more calls exist, for the bound Tailscale install only. Any other install gets 404.
+
+| Call | Answer |
+| --- | --- |
+| `GET /v1/handoff` | `{"state":"run"\|"cleanup","connection_id","settings","listener","state_key","headscale_applied"}`. The connector polls it on start and every 15 seconds. It is how the connector gets its settings and the private listener address without `refresh`, and how it learns it must clean up. |
+| `POST /v1/status` | Body `{"phase":"joining"\|"joined"\|"failed","tailnet_ip","listener_ok","dns_generation","cleanup":"none"\|"done"\|"failed","error"}`. `{"ok":true}`. stackr uses it to know the connector is ready, and to advance a host's switch between public and private. |
 
 Refused calls go in the security log.
 

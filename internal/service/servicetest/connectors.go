@@ -28,6 +28,7 @@ type Connectors struct {
 	private   map[string]bool // image name with tag -> the login is refused
 	sick      func(image string) bool
 	onDial    func()
+	onCopy    func()
 }
 
 // Connectors makes the fake outside world and wires the orchestrator to it.
@@ -66,6 +67,12 @@ func (e *Env) Connectors(t *testing.T) *Connectors {
 			return extmanifest.Parse(b, builtin)
 		},
 		Copy: func(_ context.Context, src, _ string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
+			x.mu.Lock()
+			on := x.onCopy
+			x.mu.Unlock()
+			if on != nil {
+				on()
+			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
 			x.copies++
@@ -161,4 +168,12 @@ func (x *Connectors) OnDial(f func()) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.onDial = f
+}
+
+// OnCopy runs f at every image copy into the cluster registry: a test holds
+// an install or update there.
+func (x *Connectors) OnCopy(f func()) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.onCopy = f
 }

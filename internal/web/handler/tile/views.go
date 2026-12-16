@@ -141,7 +141,7 @@ func domainRows(ds []service.Domain) []ui.DomainRow {
 // accessView is a domain's stored access as the drawer reads it; the caller
 // adds the editor's URL.
 func accessView(a service.DomainAccess) *ui.DomainAccessView {
-	v := &ui.DomainAccessView{Through: a.Through, Mode: "anyone", Addresses: a.Allow, Default: a.Default, NoDirect: a.NoDirect, Problem: a.Problem}
+	v := &ui.DomainAccessView{Through: a.Through, Mode: "anyone", Addresses: a.Allow, Default: a.Default, Problem: a.Problem}
 	if a.Allow != nil {
 		v.Mode = "only"
 	}
@@ -187,9 +187,9 @@ func (st *accessStage) draw(rows []ui.DomainRow) {
 }
 
 func ingressView(t service.TileIngressView) *ui.TileIngressView {
-	v := &ui.TileIngressView{Picked: t.Picked, Label: t.Label, Why: t.Why}
+	v := &ui.TileIngressView{Picked: t.Picked, Label: t.Label, Why: t.Why, Private: t.Private, Blocked: t.Blocked}
 	for _, ch := range t.Choices {
-		v.Choices = append(v.Choices, ui.IngressChoice{Name: ch.Name, Label: ch.Label, Hint: ch.Hint})
+		v.Choices = append(v.Choices, ui.IngressChoice{Name: ch.Name, Label: ch.Label, Hint: ch.Hint, Disabled: ch.Disabled})
 	}
 	return v
 }
