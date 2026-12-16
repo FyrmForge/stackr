@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -56,7 +57,7 @@ func (p Panel) tsView(ctx context.Context, c *echo.Context, id, msg string) (con
 		ID: id, Name: m.Name, Device: m.Device, Update: m.Update.Available && !m.Update.Updating && !m.Update.Blocked, Updating: m.Update.Updating, PanelOn: m.PanelOn, Held: m.PanelOn && (m.Held || m.PausedNote != ""), Switch: m.Connected,
 		Joining: m.Joining, Saved: m.Saved,
 		HeldNote: cmp.Or(m.PausedNote, service.PanelHeldNote), Hint: service.PanelTailscaleHint, Error: cmp.Or(msg, m.JoinError, m.Update.Err),
-		Section: base, Live: base + "/live", UpdateURL: base + "/update", PanelURL: base + "/panel",
+		Section: base, Live: base + "/live?was=" + stream.Mark(fmt.Sprintf("%+v", m)), UpdateURL: base + "/update", PanelURL: base + "/panel",
 		Headscale: m.Headscale, Records: m.Records, Hash: m.Hash, Check: m.Check, Applied: m.Applied, NoRecords: m.NoRecords, AppliedURL: base + "/applied",
 	}, nil
 }
@@ -168,39 +169,18 @@ func (p Panel) tsApplied(c *echo.Context) error {
 // tsEvery is how often the stream re-reads the lines.
 var tsEvery = 2 * time.Second
 
-// GET <base>/:connector/tailscale/live: sends "tsmodal" when the lines change
-// (an update lands, the device joins or its address moves, the setting or the
-// hold flips). Not sent at connect.
+// GET <base>/:connector/tailscale/live?was=<mark>: sends "tsmodal" when the
+// lines change from the page's mark (an update lands, the device joins or its
+// address moves, the setting or the hold flips).
 func (p Panel) tsLive(c *echo.Context) error {
 	if p.Org(c) != nil {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
 	id := c.Param("connector")
-	return stream.Watch(c, modalFlips(func(ctx context.Context) (service.TailscaleModalView, error) {
-		return p.Orch.TailscaleModal(ctx, id)
+	return stream.Watch(c, stream.Flips("tsmodal", tsEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
+		m, err := p.Orch.TailscaleModal(ctx, id)
+		return fmt.Sprintf("%+v", m), err
 	}))
-}
-
-func modalFlips(read func(context.Context) (service.TailscaleModalView, error)) func(context.Context) ([]stream.Msg, error) {
-	var last time.Time
-	var was service.TailscaleModalView
-	var seen bool
-	return func(ctx context.Context) ([]stream.Msg, error) {
-		if time.Since(last) < tsEvery {
-			return nil, nil
-		}
-		last = time.Now()
-		now, err := read(ctx)
-		if err != nil { // a failed read keeps the last state; the next poll tries again
-			return nil, nil
-		}
-		flipped := seen && now != was
-		was, seen = now, true
-		if !flipped {
-			return nil, nil
-		}
-		return []stream.Msg{{Name: "tsmodal", Body: stream.HTML("changed")}}, nil
-	}
 }
 
 // Alive answers a request for a connection that is gone (removed in another

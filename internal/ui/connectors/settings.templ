@@ -142,7 +142,7 @@ func chipID(id string) string { return "connector-chip-" + id }
 func tsID(id string) string { return "connector-ts-" + id }
 
 templ tsLive(v TailscaleView) {
-	<span hidden hx-ext="sse" sse-connect={ v.Live } hx-get={ v.Section } hx-trigger="sse:tsmodal" hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML"></span>
+	<span hidden hx-ext="sse" sse-connect={ v.Live } data-poll-retry="sse:tsmodal" hx-get={ v.Section } hx-trigger="sse:tsmodal" hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML"></span>
 }
 
 // TailscaleAnswer is the lines and, out of band, the dialog's title: a rename

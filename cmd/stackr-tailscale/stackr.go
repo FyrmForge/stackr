@@ -134,6 +134,9 @@ type Status struct {
 	RetiredMode      string `json:"retired_mode,omitempty"`
 	RetiredLoggedOut bool   `json:"retired_logged_out,omitempty"`
 	RetiredDeleted   bool   `json:"retired_deleted,omitempty"`
+	// RetiredNote is what a replaced connection left that stackr cannot remove (split DNS entries,
+	// Headscale record lines), in words for the owner.
+	RetiredNote string `json:"retired_note,omitempty"`
 }
 
 // Stackr is what the connector asks of stackr.

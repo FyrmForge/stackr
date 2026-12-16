@@ -220,3 +220,37 @@ func TestHeadscaleNoRecordsNoWarning(t *testing.T) {
 		t.Fatalf("modal = %+v", m)
 	}
 }
+
+// A failed check of the Tailscale connection is asked again when its connector
+// posts a good status, not sooner than a minute after the last ask.
+func TestTailscaleGoodStatusRechecksFailedConnection(t *testing.T) {
+	t.Parallel()
+	const stale = "Tailscale could not be reached. Try again in a minute."
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		asked bool
+	}{{"a minute old", 2 * time.Minute, true}, {"just asked", 10 * time.Second, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newTSWorld(t)
+			ctx := context.Background()
+			w.connect(t)
+			must(t, w.orch.store.Connectors.SetCheck(ctx, w.cn, time.Now().Add(-tc.age).UTC(), stale))
+			c, err := w.orch.store.Connectors.Get(ctx, w.cn)
+			must(t, err)
+			w.orch.connProblem(ctx, c)
+			w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":true}`)
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if c, err = w.orch.store.Connectors.Get(ctx, w.cn); err == nil && c.CheckError != stale {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if asked := c.CheckError != stale; asked != tc.asked {
+				t.Fatalf("asked again = %v, want %v (check %q)", asked, tc.asked, c.CheckError)
+			}
+		})
+	}
+}

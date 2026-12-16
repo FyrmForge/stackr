@@ -248,6 +248,24 @@ func (o *Orchestrator) CheckConnector(ctx context.Context, orgID *string, id str
 	return c, nil
 }
 
+// tsRecheck asks again the bound connection's failed check once its connector
+// reports good, off the request path. A check stamps CheckedAt, so a provider
+// that still refuses is asked at most once a minute.
+func (o *Orchestrator) tsRecheck(ctx context.Context, b tsBinding) {
+	if b.ConnectorID == "" || b.State != tsActive {
+		return
+	}
+	c, err := o.store.Connectors.Get(ctx, b.ConnectorID)
+	if err != nil || c.CheckError == "" || c.CheckedAt != nil && time.Since(*c.CheckedAt) < time.Minute {
+		return
+	}
+	o.detach(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, connAPIRefresh)
+		defer cancel()
+		o.recheckFailing(ctx, b.InstallID)
+	})
+}
+
 // credFields is k's fields an update asks for: its setup's, or for a kind
 // whose setup leaves for the provider, its Alt form's; none for a kind
 // that offers neither.

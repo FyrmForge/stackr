@@ -54,6 +54,12 @@ type Runtime struct {
 	panelHost string
 	// the replaced device, reported until a status post lands
 	retired retiredDevice
+	// the Headscale hosts last published (records file), for the note when the connection moves to Tailscale
+	hsHosts []string
+	// failed private listener probes in a row
+	probeFails int
+	// the leftover split DNS list was looked at once in this process (Headscale mode)
+	orphanDone bool
 	// when the control server was first seen unreachable; zero while it answers
 	ctrlDown time.Time
 	// the warning text while it has been unreachable for over controlGrace, "" otherwise
@@ -65,6 +71,8 @@ type Runtime struct {
 type retiredDevice struct {
 	name, mode         string
 	loggedOut, deleted bool
+	note               string // what is left besides the device (see cleanOldSplit)
+	dropKeys           bool   // the note names our split DNS entries: forget the written list once it landed
 }
 
 // controlGrace is how long the control server may be unreachable before it is a warning.
@@ -241,8 +249,8 @@ func (r *Runtime) forgetDevice() {
 }
 
 func (r *Runtime) post(ctx context.Context, st Status) {
-	if d := r.retired; d.name != "" {
-		st.RetiredName, st.RetiredMode, st.RetiredLoggedOut, st.RetiredDeleted = d.name, d.mode, d.loggedOut, d.deleted
+	if d := r.retired; d.name != "" || d.note != "" {
+		st.RetiredName, st.RetiredMode, st.RetiredLoggedOut, st.RetiredDeleted, st.RetiredNote = d.name, d.mode, d.loggedOut, d.deleted, d.note
 	}
 	if reflect.DeepEqual(st, r.lastPost) && time.Since(r.lastAt) < 60*time.Second {
 		return
@@ -252,7 +260,11 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 		return
 	}
 	r.lastPost, r.lastAt = st, time.Now()
-	if st.RetiredName != "" && st.RetiredName == r.retired.name {
+	if (st.RetiredName != "" || st.RetiredNote != "") && st.RetiredName == r.retired.name && st.RetiredNote == r.retired.note {
+		if r.retired.dropKeys && r.node != nil && r.node.S.Mode == modeHeadscale { // in Tailscale mode the sync replaces the list itself
+			_ = r.St.Delete(ctx, keyWritten)
+			_ = r.St.Delete(ctx, keyPending)
+		}
 		r.retired = retiredDevice{}
 	}
 }
@@ -354,8 +366,115 @@ func (r *Runtime) retire(ctx context.Context) {
 	if !deleted && old.S.Mode == modeTailscale {
 		r.Log.Warn("the replaced device was not deleted", "id", id)
 	}
+	note, drop := r.cleanOldSplit(ctx, old.S, r.node)
 	old.Close()
-	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted}
+	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted, note: note, dropKeys: drop}
+}
+
+// cleanOldSplit takes our split DNS entries out of the tailnet a replaced
+// Tailscale node was in, with its own credentials, when the new node is on
+// Headscale or in another tailnet (CleanupSplit: only entries that still hold
+// our value). In the same tailnet the sync moves them, with no gap. Two clients
+// are the same tailnet when the new one's live list holds one of our values
+// exactly; when that cannot be read nothing is deleted and the note says what
+// may be left. A replaced Headscale node leaves its records file lines. The
+// note is "" when nothing is left; drop says the written list can go once the
+// note landed.
+func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (note string, drop bool) {
+	if cur == nil {
+		return "", false
+	}
+	if old.Mode == modeHeadscale {
+		hosts := r.hsHosts
+		r.hsHosts = nil
+		if cur.S.Mode == modeTailscale && len(hosts) > 0 {
+			return "The lines for " + nameList(hosts) + " in Headscale's records file are left. Remove them there.", false
+		}
+		return "", false
+	}
+	if old.Mode != modeTailscale || (cur.S.Mode == modeTailscale && cur.S.OAuthClientID == old.OAuthClientID) {
+		return "", false
+	}
+	written, _, err := loadJSON[map[string][]string](ctx, r.St, keyWritten)
+	pend, _, err2 := loadJSON[Pending](ctx, r.St, keyPending)
+	if err != nil || err2 != nil {
+		return splitMaybe(nil), false
+	}
+	names := ownedNames(written, pend)
+	if len(names) == 0 {
+		return "", false
+	}
+	if cur.S.Mode == modeTailscale {
+		tok, err := r.API.Token(ctx, cur.S.OAuthClientID, cur.S.OAuthSecret)
+		var live map[string][]string
+		if err == nil {
+			live, err = r.API.GetSplit(ctx, tok)
+		}
+		if err != nil {
+			r.Log.Warn("the new tailnet's split DNS could not be read, the old entries are left alone", "err", errText(err))
+			return splitMaybe(names), false
+		}
+		for _, m := range []map[string][]string{written, pend.Set} {
+			for n, w := range m {
+				if c, ok := live[n]; ok && eqSet(c, w) {
+					return "", false // the same tailnet
+				}
+			}
+		}
+	}
+	if err := r.cleanupSplit(ctx, old); err != nil {
+		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
+		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", cur.S.Mode == modeHeadscale
+	}
+	return "", false
+}
+
+// orphanSplit, once per process in Headscale mode, tells of split DNS entries
+// still in the written list: a Tailscale connection was replaced and the
+// connector restarted before it could clean them (its credentials are gone).
+func (r *Runtime) orphanSplit(ctx context.Context) {
+	if r.orphanDone || r.retired.note != "" {
+		return
+	}
+	written, _, err := loadJSON[map[string][]string](ctx, r.St, keyWritten)
+	pend, _, err2 := loadJSON[Pending](ctx, r.St, keyPending)
+	if err != nil || err2 != nil {
+		return
+	}
+	r.orphanDone = true
+	if names := ownedNames(written, pend); len(names) > 0 {
+		r.retired.note, r.retired.dropKeys = splitMaybe(names), true
+	}
+}
+
+func ownedNames(written map[string][]string, pend Pending) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range []map[string][]string{written, pend.Set} {
+		for n := range m {
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func splitMaybe(names []string) string {
+	if len(names) == 0 {
+		return "Split DNS entries of the old connection may be left. Check the Tailscale admin console, under DNS."
+	}
+	return "Split DNS entries " + nameList(names) + " may be left in the old tailnet. Check them in the Tailscale admin console, under DNS."
+}
+
+// nameList is names for a note: the first few, then how many more.
+func nameList(names []string) string {
+	if len(names) > 8 {
+		return strings.Join(names[:8], ", ") + " and " + fmt.Sprint(len(names)-8) + " more"
+	}
+	return strings.Join(names, ", ")
 }
 
 // replace parks the running node after the new one's state is saved. It stops
@@ -405,6 +524,17 @@ func errText(err error) string {
 		m = m[:400]
 	}
 	return m
+}
+
+// plainErr is errText for the screen: a network error says only that the network did not answer.
+func plainErr(err error) string {
+	m := strings.ToLower(err.Error())
+	for _, x := range []string{"dial tcp", "i/o timeout", "connection refused", "connection reset", "no such host", "network is unreachable"} {
+		if strings.Contains(m, x) {
+			return "the network did not answer."
+		}
+	}
+	return errText(err)
 }
 
 // RecordsHash names the exact record list of Headscale's extra records file.
@@ -546,13 +676,17 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		return
 	}
 	if err := nd.Serve(); err != nil {
-		warn[wListener] = "The tailnet listeners could not open: " + errText(err)
+		r.Log.Warn("the tailnet listeners could not open", "err", errText(err))
+		warn[wListener] = "The tailnet listeners could not open."
 		st.Phase, st.Error = "failed", "listeners"
 		return
 	}
 	st.Phase = "joined"
 	nd.DNS.SeedPanel(r.panelHost)
 	r.retire(ctx)
+	if s.Mode == modeHeadscale {
+		r.orphanSplit(ctx)
+	}
 	if ok, known := nd.Traffic(ctx); known && !ok {
 		warn[wTraffic] = "Your access rules let nobody reach this device on port 443. Allow ports 80, 443 and 53 to " + s.Tag + "."
 	}
@@ -575,6 +709,7 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		case modeTailscale:
 			r.syncSplit(ctx, s, nd, want, inv, warn, &st)
 		case modeHeadscale:
+			r.hsHosts = hosts
 			if h.HeadscaleApplied != "" && (h.HeadscaleApplied == RecordsHash(hosts, nd.IP4) || h.HeadscaleApplied == inv.Generation) {
 				st.DNSGeneration = inv.Generation
 			}
@@ -592,8 +727,14 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		if time.Since(r.started) < listenerGrace {
 			return
 		}
-		warn[wListener] = "stackr's private listener did not answer: " + errText(perr)
+		r.Log.Warn("stackr's private listener did not answer", "err", errText(perr))
+		if r.probeFails++; r.probeFails < 2 {
+			st.ListenerOK = r.lastPost.ListenerOK // one failed pass is no verdict (a blip after an update or a recovery)
+			return
+		}
+		warn[wListener] = "the private listener is not answering." // the words stackr's own check uses: one problem
 	} else {
+		r.probeFails = 0
 		st.ListenerOK = true
 	}
 }
@@ -651,6 +792,6 @@ func (r *Runtime) joinWarn(warn map[string]string, err error, backend string) {
 	case strings.Contains(m, "client version") || strings.Contains(m, "too old") || strings.Contains(m, "unsupported"):
 		warn[wClientTooOld] = "The control server refused this Tailscale client as too old. Update stackr to get a newer connector."
 	default:
-		warn[wJoin] = "The device could not join: " + errText(err)
+		warn[wJoin] = "The device could not join: " + plainErr(err)
 	}
 }

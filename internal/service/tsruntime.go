@@ -83,13 +83,14 @@ func (s tsRun) ProbedOK(host string, now time.Time) bool {
 type tsRuntime struct {
 	mu         sync.Mutex
 	by         map[string]tsRun
-	upd        map[string]tsUpd // the update of an install: running now, or why the last one failed
-	join       map[string]tsUpd // its connection's join
-	rm         map[string]tsUpd // its removal's retry or force
-	inst       map[string]tsUpd // the pick's install, under the one key ""
-	addMu      sync.Mutex       // one connection is added at a time (guard, save, bind)
-	remMu      sync.Mutex       // one disconnect at a time
-	keyMu      sync.Mutex       // one state key is made at a time
+	contact    map[string]time.Time // install: its last authenticated connector API call
+	upd        map[string]tsUpd     // the update of an install: running now, or why the last one failed
+	join       map[string]tsUpd     // its connection's join
+	rm         map[string]tsUpd     // its removal's retry or force
+	inst       map[string]tsUpd     // the pick's install, under the one key ""
+	addMu      sync.Mutex           // one connection is added at a time (guard, save, bind)
+	remMu      sync.Mutex           // one disconnect at a time
+	keyMu      sync.Mutex           // one state key is made at a time
 	wait, poll time.Duration
 	hosts      func(context.Context) ([]string, bool, error) // a test's fixed host list
 
@@ -101,7 +102,7 @@ type tsRuntime struct {
 	trackID     string
 	busySince   time.Time            // a job has blocked without a break since
 	lastBusy    time.Time            // the last beat a job blocked
-	probeOK     map[string]time.Time // install|host: when it last passed a probe
+	missSince   map[string]time.Time // install|host: the first status without it after a good probe
 	beforePatch func()               // a test's hook just before the pause's PATCH
 }
 
@@ -112,6 +113,16 @@ func (r *tsRuntime) set(id string, s tsRun) {
 		r.by = map[string]tsRun{}
 	}
 	r.by[id] = s
+}
+
+// touch notes an authenticated call of install id at at.
+func (r *tsRuntime) touch(id string, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.contact == nil {
+		r.contact = map[string]time.Time{}
+	}
+	r.contact[id] = at
 }
 
 func (r *tsRuntime) get(id string) (tsRun, bool) {
@@ -470,6 +481,7 @@ type tsStatusBody struct {
 	RetiredMode      string `json:"retired_mode"`
 	RetiredLoggedOut bool   `json:"retired_logged_out"`
 	RetiredDeleted   bool   `json:"retired_deleted"`
+	RetiredNote      string `json:"retired_note"` // what the replaced connection left beyond the device
 	Phase            string `json:"phase"`
 	TailnetIP        string `json:"tailnet_ip"`
 	ListenerOK       bool   `json:"listener_ok"`
@@ -529,7 +541,10 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) {
 		o.cutoverKick(ctx) // a waiting cutover need not sit out its timer
 	}
-	o.tsListenerProblem(ctx, in, s)
+	o.tsListenerProblem(ctx, in, s, prev)
+	if s.Phase == "joined" {
+		o.tsRecheck(ctx, b)
+	}
 	if _, paused := o.tsPauseOf(ctx); paused || o.hasProblem(ctx, warnKey(in.ID, "panel_paused")) {
 		// a report while the panel's pause is open: look now, not at the next beat (the watch takes its own lock)
 		o.detach(ctx, o.tsPanelWatch)
@@ -588,6 +603,11 @@ func (o *Orchestrator) tsStatusEffects(ctx context.Context, b tsBinding, s tsRun
 			o.ts.endRejoin(b.InstallID, "The new device did not join. Check the connector's warnings.")
 		}
 	}
+	if body.RetiredNote != "" {
+		if err := o.addTSLeftover(ctx, connectors.PlainText(connectorsTrunc(body.RetiredNote))); err != nil {
+			return err
+		}
+	}
 	if body.RetiredName != "" && !body.RetiredDeleted {
 		name := connectors.PlainText(connectorsTrunc(body.RetiredName))
 		return o.addTSLeftover(ctx, tsLeftoverText(body.RetiredMode, name, body.RetiredLoggedOut))
@@ -597,13 +617,15 @@ func (o *Orchestrator) tsStatusEffects(ctx context.Context, b tsBinding, s tsRun
 
 // tsListenerProblem raises xconn.<id>.listener while the connector is joined
 // and its private listener is not answering, and clears it when it is. A
-// message the connector set itself (it says why) is not overwritten.
-func (o *Orchestrator) tsListenerProblem(ctx context.Context, in store.ConnectorInstall, s tsRun) {
+// message the connector set itself (it says why) is not overwritten. One
+// failed report is no verdict (a blip after an update or a recovery): the
+// report before must have failed too.
+func (o *Orchestrator) tsListenerProblem(ctx context.Context, in store.ConnectorInstall, s, prev tsRun) {
 	key := warnKey(in.ID, "listener")
 	switch {
 	case s.Ready():
 		o.clearProblem(ctx, key)
-	case s.Phase == "joined" && !o.hasProblem(ctx, key):
+	case s.Phase == "joined" && prev.Phase == "joined" && !prev.ListenerOK && !o.hasProblem(ctx, key):
 		o.openProblem(ctx, key, SevWarning, cmpLabel(in)+": the private listener is not answering.")
 	}
 }

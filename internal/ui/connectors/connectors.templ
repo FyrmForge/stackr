@@ -340,6 +340,7 @@ type Kind struct {
 	Installed       bool // a connector someone installed, not one built into stackr
 	Disabled        bool // shown muted and not clickable
 	Post            bool // picking does something (installs): POST, not GET
+	Stream, Again   string // with Disabled: waits on a stream that sends "connectors", then GETs Again to draw the picker anew
 }
 
 // pickAttrs is the request a pick sends: a GET, or a POST for a kind whose
@@ -381,6 +382,11 @@ templ Picker(kinds []Kind) {
 					</li>
 				}
 			</ul>
+			for _, k := range kinds {
+				if k.Stream != "" {
+					<span hidden hx-ext="sse" sse-connect={ k.Stream } data-poll-retry="sse:connectors" hx-get={ k.Again } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
+				}
+			}
 		</div>
 		<div class="modal-foot">
 			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>

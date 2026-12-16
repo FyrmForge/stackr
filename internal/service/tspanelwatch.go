@@ -23,11 +23,11 @@ import (
 
 const (
 	tsPauseKey    = "tailscale.panel_pause"
-	tsSilence     = 3 * time.Minute  // no status from the bound install for this long
-	tsJobCap      = 15 * time.Minute // one continuous job blocks the pause for at most this
-	tsPauseRetry  = 2 * time.Minute  // between tries of a failed removal
-	tsPauseBudget = 20 * time.Second // one removal attempt
-	tsForceBudget = 10 * time.Second // the force uninstall's cleanup
+	tsSilence     = 3*time.Minute + 20*time.Second // no contact from the bound install for this long: 3 min, plus the gap between its polls
+	tsJobCap      = 15 * time.Minute               // one continuous job blocks the pause for at most this
+	tsPauseRetry  = 2 * time.Minute                // between tries of a failed removal
+	tsPauseBudget = 20 * time.Second               // one removal attempt
+	tsForceBudget = 10 * time.Second               // the force uninstall's cleanup
 	tsPausedWord  = "Panel over Tailscale is paused, the connector is not answering."
 )
 
@@ -151,50 +151,60 @@ func (o *Orchestrator) tsBusyLocked(id string) bool {
 	return u.Running || (u.Again && time.Since(u.Ended) < tsRejoinMax) || t.join[id].Running || t.rm[id].Running || t.mv[id].Running || t.joinHeldLocked(id)
 }
 
-// noteProbeOK keeps when host last passed a probe; a status without a probe drops tsRun.Probed.
-func (r *tsRuntime) noteProbeOK(id, host string, now time.Time) {
+// noteProbeOK ends the count of a loss: host passed a probe.
+func (r *tsRuntime) noteProbeOK(id, host string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.probeOK == nil {
-		r.probeOK = map[string]time.Time{}
-	}
-	r.probeOK[id+"|"+canonHost(host)] = now
+	delete(r.missSince, id+"|"+canonHost(host))
 }
 
-// tsHoldProbe says the stored "probed" answer for host still stands: a job runs, or
-// less than tsSilence passed since the latest of the last good probe, this
-// process's start and the end of the last job.
-func (o *Orchestrator) tsHoldProbe(id, host string, now time.Time) bool {
+// tsHoldProbe says the stored "probed" answer for host still stands: a job runs,
+// or less than tsSilence passed since the first status that came without host
+// after a good probe (or since the end of the last job). A status that is only
+// old is no miss: a dead connector is the pause's job, and a pause of the
+// connector must not eat the time. s is the install's latest status.
+func (o *Orchestrator) tsHoldProbe(id, host string, s tsRun, now time.Time) bool {
 	t := &o.ts
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if o.tsBusyLocked(id) && (t.busySince.IsZero() || now.Sub(t.busySince) <= tsJobCap) {
 		return true
 	}
-	since := t.probeOK[id+"|"+canonHost(host)]
-	for _, x := range []time.Time{t.born, t.lastBusy} {
-		if x.After(since) {
-			since = x
+	if s.Probed[canonHost(host)] {
+		return true // a good status that went stale
+	}
+	k := id + "|" + canonHost(host)
+	since, ok := t.missSince[k]
+	if !ok {
+		if t.missSince == nil {
+			t.missSince = map[string]time.Time{}
 		}
+		since = s.At
+		t.missSince[k] = since
+	}
+	if t.lastBusy.After(since) {
+		since = t.lastBusy
 	}
 	return now.Sub(since) < tsSilence
 }
 
-// tsSilent says the bound install posted nothing for tsSilence, counted from
-// the latest of its last status, this process's start and the end of the last
-// job, and that no job blocks now.
+// tsSilent says the bound install was not heard for tsSilence, counted from
+// the latest of its last status, its last call on the connector API (it polls
+// every 15 s though a status comes every 60 s), this process's start and the
+// end of the last job, and that no job blocks now. A connector that polls but
+// posts no status is alive, so it is not silent.
 func (o *Orchestrator) tsSilent(id string, now time.Time) bool {
 	t := &o.ts
 	t.mu.Lock()
 	since, capped := t.lastBusy, !t.busySince.IsZero() && now.Sub(t.busySince) > tsJobCap
 	born := t.born
-	s := t.by[id]
+	s, heard := t.by[id], t.contact[id]
 	busy := o.tsBusyLocked(id) && !capped
 	t.mu.Unlock()
 	if busy {
 		return false
 	}
-	for _, x := range []time.Time{s.At, born} {
+	for _, x := range []time.Time{s.At, heard, born} {
 		if x.After(since) {
 			since = x
 		}

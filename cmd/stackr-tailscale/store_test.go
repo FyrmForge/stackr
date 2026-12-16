@@ -283,6 +283,8 @@ type recWarn struct {
 	set map[string]string
 }
 
+func (*recWarn) Get(context.Context, string) ([]byte, error) { return nil, nil }
+
 func (w *recWarn) SetWarning(_ context.Context, n, m string) error {
 	if w.set == nil {
 		w.set = map[string]string{}

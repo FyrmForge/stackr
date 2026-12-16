@@ -36,6 +36,8 @@ A connector whose setup is not finished stays in the Connectors list as "Setup n
 
 The add form shows the fields and the how-to of the control server you pick: Tailscale or Headscale. The how-to has the blocks to copy, with your device tag in them. Device tag and device name are optional, and the blocks in the how-to follow the tag as you type it. Every field is checked as you leave it and again on Connect, all at once. While it joins, the Connect button reads Joining… and a line says it can take a minute. A single mistake shows under its field. Two or more also show a line at the top that links to each one. Join again with new credentials is on a saved connector only. When it joins again, the old device is logged out, and deleted too with Tailscale and the Devices > Core scope.
 
+Moving from Tailscale to Headscale, or to another tailnet, also removes the split DNS entries stackr wrote in the old tailnet. It uses the old credentials and only removes entries that still hold stackr's value. Moving to another client of the same tailnet keeps them: the new connection moves them to its own address with no gap. If an entry cannot be removed, or stackr cannot tell which tailnet it is in, a note names the entries and says to check them in the Tailscale admin console, under DNS. Moving from Headscale to Tailscale leaves the lines in Headscale's records file, and a note names them. Notes stay until you dismiss them.
+
 CLI: `stkr server connectors install tailscale`, then `stkr server connectors tailscale` shows the same status and the access rules.
 
 Setup makes a single use, tagged key and joins with it. The access rules look like this (the screen fills in your tag). The grant sits in its own folded guide in the form, "Locked-down tailnet? Add this rule". It is only needed if your policy does not already allow all traffic (the default policy has `{"src": ["*"], "dst": ["*"], "ip": ["*"]}`):
@@ -139,7 +141,7 @@ Pick the first that fits:
 What differs:
 
 - Connector running, private path to the panel broken: Tailscale devices get the public address by themselves, because the connector answers the panel's name with it for a short time. Headscale devices never do.
-- Connector down with Tailscale: after about 3 minutes without a report, stackr removes the panel's split DNS entry itself. The public address opens once the device's DNS cache expires. The panel shows "Panel over Tailscale is paused" until the connector is back and has reached the panel again, then the entry returns. Only that one entry is touched, and only when it still holds the value the connector wrote.
+- Connector down with Tailscale: after about 3 minutes without hearing from the connector (it calls stackr every 15 seconds), stackr removes the panel's split DNS entry itself. The public address opens once the device's DNS cache expires. The panel shows "Panel over Tailscale is paused" until the connector is back and has reached the panel again, then the entry returns. Only that one entry is touched, and only when it still holds the value the connector wrote.
 - Connector down with Headscale: nothing changes by itself, because the names are static lines in the records file. Devices never get the public address, so use 1 or 3. The panel shows what to remove.
 - stackr cannot remove the entry when the OAuth client is deleted or lacks the DNS scope, or when stackr has no internet. The panel then names the entry to delete and says to turn Tailscale off on the device.
 
@@ -162,18 +164,19 @@ The connector runs on the default ingress node. When you move the default ingres
 
 | What | What you see |
 | --- | --- |
-| Connector down | Private sites stay closed to the public. With "Panel over Tailscale" on, tailnet devices still ask the connector for the panel's name, so it stops opening for them. With Tailscale, stackr removes the panel's split DNS entry after about 3 minutes and the public address opens once DNS caches expire. With Headscale, remove the panel's line from the records file by hand. See "If the panel name stops opening". A warning shows. |
+| Connector down | Private sites stay closed to the public. With "Panel over Tailscale" on, tailnet devices still ask the connector for the panel's name, so it stops opening for them. With Tailscale, stackr removes the panel's split DNS entry after about 3 minutes without hearing from the connector, and the public address opens once DNS caches expire. With Headscale, remove the panel's line from the records file by hand. See "If the panel name stops opening". A warning shows. |
 | OAuth client deleted | The device keeps working. Split DNS changes fail with a warning. Delete the device in Tailscale to cut it off. |
 | OAuth secret stolen | It can add tagged devices and rewrite DNS in your tailnet. Delete the OAuth client, then the device. |
 | Access rule missing | The join fails and the screen shows the rule again. |
 | Device waits for approval | A warning. Approve it in Tailscale (device approval or Tailnet Lock). |
 | Nobody may reach the tag on 443 | A traffic warning names the destination to add. |
 | Name not eligible (apex, wildcard, unmanaged domain) | Tailscale is refused with the reason. |
-| Private listener not answering | A warning on the connector. The private hosts stay closed. |
+| Private listener not answering | A warning on the connector after two failed checks in a row. The private hosts stay closed. |
+| Connector not answering | The connector row shows "Not answering" after 3 minutes without hearing from it. A connector that calls stackr but sends no status counts as alive. |
 | Device logged out or deleted in Tailscale or Headscale | The connector shows Failed and a join warning. Join again with new credentials. |
 | Saved device state unreadable | A warning. Set it up again with "Join again with new credentials". It never joins silently as a new device. |
 
-The connector's own warnings are named: OAuth refused, join failed, approval, traffic, split DNS, foreign entry, listener, client too old and state.
+The warnings give plain words, not raw network errors. The connector's own warnings are named: OAuth refused, join failed, approval, traffic, split DNS, foreign entry, listener, client too old and state.
 
 ## Uninstall
 
@@ -187,4 +190,4 @@ stackr closes the private listener first. The connector then removes its own spl
 
 Removing it logs the device out. With Tailscale, an OAuth client that has the optional Devices > Core Write scope also deletes the device. Without it the panel shows a note to delete the device in Tailscale by hand. Headscale has no such API: the panel always shows the note, and you delete the node in Headscale and remove the records file entries by hand.
 
-If cleanup fails, the removing row in the Connectors list shows the error with Retry and Force uninstall. If cleanup keeps failing, `stkr server connectors uninstall <install> --force` finishes without it. With Tailscale, stackr first tries for about 10 seconds to remove the split DNS entries the connector wrote that still hold its value, and the note lists only those it could not remove. Then delete those entries and the device by hand. With Headscale, stackr removes nothing: delete the node and the records file lines by hand, and until the panel's line is gone, tailnet devices cannot open the panel by name (turn Tailscale off on the device).
+If cleanup fails, the removing row in the Connectors list reads "Not removed" and shows the error with Retry and Force uninstall. If cleanup keeps failing, `stkr server connectors uninstall <install> --force` finishes without it. With Tailscale, stackr first tries for about 10 seconds to remove the split DNS entries the connector wrote that still hold its value, and the note lists only those it could not remove. Then delete those entries and the device by hand. With Headscale, stackr removes nothing: delete the node and the records file lines by hand, and until the panel's line is gone, tailnet devices cannot open the panel by name (turn Tailscale off on the device).

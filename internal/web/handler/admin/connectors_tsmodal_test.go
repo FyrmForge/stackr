@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
@@ -83,7 +84,7 @@ func tsModalX(t *testing.T) (s *webtest.Site, do func(method, path string, form 
 func TestAdminTailscaleModalUpdate(t *testing.T) {
 	_, do, base := tsModal(t)
 	_, dlg := do("GET", base+"/settings", nil)
-	tsHas(t, dlg, "Update available", ">Update</button>", `hx-post="`+base+`/tailscale/update"`, `name="panel_tailscale"`, "Panel over Tailscale", `sse-connect="`+base+`/tailscale/live"`)
+	tsHas(t, dlg, "Update available", ">Update</button>", `hx-post="`+base+`/tailscale/update"`, `name="panel_tailscale"`, "Panel over Tailscale", `sse-connect="`+base+`/tailscale/live?was=`)
 	tsLacks(t, dlg, "Tailscale <span", "Tailscale Tailscale")
 
 	code, body := do("POST", base+"/tailscale/update", url.Values{})
@@ -221,4 +222,17 @@ func TestAdminConnectorRenameErrorsShowByTheField(t *testing.T) {
 		}
 		tsHas(t, body, want)
 	}
+}
+
+// The answer to a Domains save starts the tab's stream again from the line it drew: a line that
+// came and went before the stream's first read would otherwise stay on that tab until a reload.
+func TestAdminDomainsSaveRestartsItsStream(t *testing.T) {
+	_, do, _ := tsModal(t)
+	code, body := do("POST", "/-/admin/settings/domains", url.Values{"panel_domain": {"panel.example.org"}, "panel_tailscale": {"true"}})
+	if code != http.StatusOK {
+		t.Fatalf("save: %d", code)
+	}
+	tsHas(t, body, `id="domains-live"`, `hx-swap-oob="true"`, `sse-connect="/-/admin/domains/live?was=`+stream.Mark(service.PanelHeldNote)+`"`)
+	_, other := do("POST", "/-/admin/settings/cleanup", url.Values{})
+	tsLacks(t, other, "domains-live")
 }

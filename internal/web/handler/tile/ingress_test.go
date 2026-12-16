@@ -64,3 +64,25 @@ func TestDomainTileIngress(t *testing.T) {
 		t.Errorf("viewer save = %d, want 403", rec.Code)
 	}
 }
+
+// An address whose tile ingress is Tailscale reads "Tailnet only" on the tile's page.
+func TestDomainAccessSaysTailnetOnly(t *testing.T) {
+	s := webtest.New(t)
+	setPort(t, s, 80)
+	ctx := context.Background()
+	d, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "app.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.Store.Domains.Get(ctx, d.ID) // no tailnet is connected here, the check is the service's
+	if err == nil {
+		row.TileIngress = "tailscale"
+		err = s.Store.Domains.Update(ctx, row)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(body, "Tailnet only") {
+		t.Fatalf("no tailnet line\n%s", body)
+	}
+}

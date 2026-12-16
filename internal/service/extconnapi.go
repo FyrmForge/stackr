@@ -193,6 +193,7 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// token clears what the old token's failures put there
 		a.unlock(lock)
 	}
+	a.o.ts.touch(in.ID, time.Now()) // the connector is alive: the panel's silence counts from here
 	if !a.allow(in.ID) {
 		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
 		w.Header().Set("Retry-After", "1")

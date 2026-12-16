@@ -442,13 +442,7 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if f := refill(c, ui.Base+"/caddy"); f != nil {
 			val = f.Get("proxy_custom")
 		}
-		held := ""
-		for _, r := range s.Rows {
-			if r.Key == "panel_tailscale" && r.Sub != nil {
-				held = r.Sub.Text
-			}
-		}
-		return ui.Domains(ui.DomainsView{Settings: s, Held: held, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		return ui.Domains(ui.DomainsView{Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -892,7 +886,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 				return middleware.HTTPError(err)
 			}
 			v.Confirm = q
-			return respond.HTML(c, http.StatusOK, comp.SettingsForm(v))
+			return formAnswer(c, http.StatusOK, form, v)
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
@@ -925,7 +919,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			c.Response().Header().Set("HX-Replace-Url", ui.Base+"/"+form)
 		}
 	}
-	return respond.HTML(c, status, comp.SettingsForm(v))
+	return formAnswer(c, status, form, v)
 }
 
 // workersView is the Update section's worker rows, with Update workers while any
@@ -950,39 +944,30 @@ func (h *handler) workersView(c *echo.Context) (*ui.WorkersView, error) {
 	return w, nil
 }
 
+// heldOf is the panel switch's line as the form draws it.
+func heldOf(v comp.SettingsFormView) string {
+	for _, r := range v.Rows {
+		if r.Key == "panel_tailscale" && r.Sub != nil {
+			return r.Sub.Text
+		}
+	}
+	return ""
+}
+
+// formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
+func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+	if form != "domains" {
+		return respond.HTML(c, status, comp.SettingsForm(v))
+	}
+	return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.DomainsLive(stream.Mark(heldOf(v)), true)))
+}
+
 // domainsEvery is how often the Domains tab's stream re-reads the plan.
 var domainsEvery = 2 * time.Second
 
-// GET <base>/domains/live: sends "tsheld" when the panel's tailnet DNS
-// hold flips (the connector's probe landed or went stale, the setting or the
-// binding changed), so the open Domains tab draws again. Not sent at connect.
+// GET <base>/domains/live?was=<mark>: sends "tsheld" when the panel's tailnet
+// DNS line (the connector's probe landed or went stale, the setting or the
+// binding changed) moves from the page's mark, so the open Domains tab draws again.
 func (h *handler) domainsLive(c *echo.Context) error {
-	return stream.Watch(c, heldFlips(h.orch.TailscalePanelLine, c.QueryParam("was"), c.Request().URL.Query().Has("was")))
-}
-
-// heldFlips sends when the line differs from the last one read. With drawn, the first
-// read is compared with what the page drew (was), so a flip between draw and connect is not lost.
-func heldFlips(read func(context.Context) (string, error), was string, drawn bool) func(context.Context) ([]stream.Msg, error) {
-	var last time.Time
-	var held string
-	var seen bool
-	if drawn {
-		held, seen = was, true
-	}
-	return func(ctx context.Context) ([]stream.Msg, error) {
-		if time.Since(last) < domainsEvery {
-			return nil, nil
-		}
-		last = time.Now()
-		now, err := read(ctx)
-		if err != nil { // a failed read keeps the last state; the next poll tries again
-			return nil, nil
-		}
-		flipped := seen && now != held
-		held, seen = now, true
-		if !flipped {
-			return nil, nil
-		}
-		return []stream.Msg{{Name: "tsheld", Body: stream.HTML(now)}}, nil
-	}
+	return stream.Watch(c, stream.Flips("tsheld", domainsEvery, c.QueryParam("was"), h.orch.TailscalePanelLine))
 }

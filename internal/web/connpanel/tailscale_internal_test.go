@@ -2,14 +2,24 @@ package connpanel
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
+// modalFlips is the dialog's stream as tsLive builds it, with no mark: the first read is the base.
+func modalFlips(read func(context.Context) (service.TailscaleModalView, error)) func(context.Context) ([]stream.Msg, error) {
+	return stream.Flips("tsmodal", tsEvery, "", func(ctx context.Context) (string, error) {
+		m, err := read(ctx)
+		return fmt.Sprintf("%+v", m), err
+	})
+}
+
 // The Tailscale dialog's stream sends "tsmodal" only when its lines change,
-// never at connect.
+// never at connect when the page gave no mark.
 func TestTailscaleLiveSendsOnChange(t *testing.T) {
 	old := tsEvery
 	tsEvery = 0

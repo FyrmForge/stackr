@@ -89,9 +89,13 @@ func (h *handler) panel() connpanel.Panel {
 // GET /-/admin/connectors/new: the add dialog on its kind picker. Its Back
 // (?pick=1) answers only the picker, into the open dialog.
 func (h *handler) newConnector(c *echo.Context) error {
+	live := h.connectorsStream(c) // before the reads below: what changes after it draws the picker anew
 	kinds := h.panel().Kinds(c, "")
 	if t, err := h.orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c)); err == nil && t.Installable {
 		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Serves private sites over your tailnet or Headscale.", URL: connBase + "/tailscale", Post: true})
+	} else if err == nil && t.Installed && (t.Removing || t.Working) {
+		// the old one is still going: the dialog says so and draws again when the list changes
+		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Being removed. You can add it when that is done.", Disabled: true, Stream: live, Again: connBase + "/new?pick=1"})
 	} else if err == nil && !t.Installed {
 		// not bound and not installable means no image in this build
 		kinds = append(kinds, connectors.Kind{Name: "Tailscale", Hint: "Not available in this build.", Disabled: true})
@@ -135,38 +139,32 @@ func (h *handler) connectorRows(c *echo.Context) ([]connectors.Row, error) {
 // connectorsEvery is how often the Connectors tab's stream re-reads the list.
 var connectorsEvery = 2 * time.Second
 
-// GET <base>/connectors/live: sends "connectors" when the list's rows or its
-// DNS sync failure change, so the open tab draws again. Not sent at connect.
-func (h *handler) connectorsLive(c *echo.Context) error {
-	return stream.Watch(c, connectorFlips(func(*echo.Context) (string, error) {
-		rows, err := h.connectorRows(c)
-		// what the list shows: every row field, plus the sync failure and the removal note
-		// the side menu's badges ride along: a problem that clears flips the stream too
-		ps, _ := h.orch.Problems(c.Request().Context())
-		return fmt.Sprintf("%+v|%s|%s|%v", rows, h.panel().Synced(c), strings.Join(h.orch.TailscaleLeftovers(c.Request().Context()), "\n"), badges(ps)), err
-	}, c))
+// connectorState is what the list shows, as text: every row field, the
+// sync failure and the removal note, and the side menu's badges (a problem
+// that clears flips the stream too). The page takes its mark of it before it
+// reads its rows, so a change after that is never lost.
+func (h *handler) connectorState(c *echo.Context) (string, error) {
+	rows, err := h.connectorRows(c)
+	ps, _ := h.orch.Problems(c.Request().Context())
+	return fmt.Sprintf("%+v|%s|%s|%v", rows, h.panel().Synced(c), strings.Join(h.orch.TailscaleLeftovers(c.Request().Context()), "\n"), badges(ps)), err
 }
 
-func connectorFlips(read func(*echo.Context) (string, error), c *echo.Context) func(context.Context) ([]stream.Msg, error) {
-	var last time.Time
-	var was string
-	var seen bool
-	return func(context.Context) ([]stream.Msg, error) {
-		if time.Since(last) < connectorsEvery {
-			return nil, nil
-		}
-		last = time.Now()
-		now, err := read(c)
-		if err != nil { // a failed read keeps the last state; the next poll tries again
-			return nil, nil
-		}
-		flipped := seen && now != was
-		was, seen = now, true
-		if !flipped {
-			return nil, nil
-		}
-		return []stream.Msg{{Name: "connectors", Body: stream.HTML("changed")}}, nil
+// connectorsStream is the stream's URL with the mark of the state the page is about to draw.
+func (h *handler) connectorsStream(c *echo.Context) string {
+	u := ui.Href("connectors/live")
+	if s, err := h.connectorState(c); err == nil {
+		u += "?was=" + stream.Mark(s)
 	}
+	return u
+}
+
+// GET <base>/connectors/live?was=<mark>: sends "connectors" when the list's
+// state moves from the page's mark (or from the first read when the URL has
+// none), so the open tab draws again.
+func (h *handler) connectorsLive(c *echo.Context) error {
+	return stream.Watch(c, stream.Flips("connectors", connectorsEvery, c.QueryParam("was"), func(context.Context) (string, error) {
+		return h.connectorState(c)
+	}))
 }
 
 // connectorsTab is the list.
@@ -175,7 +173,7 @@ func (h *handler) connectorsTab(c *echo.Context) (templ.Component, error) {
 	v := connectors.ListView{
 		Add:        connBase + "/new",
 		Live:       ui.Href("connectors"),
-		Stream:     ui.Href("connectors/live"),
+		Stream:     h.connectorsStream(c),
 		Synced:     h.panel().Synced(c),
 		Leftovers:  h.orch.TailscaleLeftovers(c.Request().Context()),
 		DismissURL: connBase + "/tailscale/leftover/dismiss",

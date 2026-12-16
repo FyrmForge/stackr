@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/connectors"
 	ui "github.com/FyrmForge/stackr/internal/ui/drawer/admin"
-	"github.com/labstack/echo/v5"
 )
 
 // The Domains tab draws again when the panel's tailnet hold flips, over the
@@ -19,7 +19,7 @@ func TestDomainsLiveSendsOnFlip(t *testing.T) {
 	domainsEvery = 0
 	t.Cleanup(func() { domainsEvery = old })
 	held := service.PanelHeldNote
-	poll := heldFlips(func(context.Context) (string, error) { return held, nil }, "", false)
+	poll := stream.Flips("tsheld", domainsEvery, "", func(context.Context) (string, error) { return held, nil })
 	ctx := context.Background()
 	step := func(want int) {
 		t.Helper()
@@ -37,18 +37,11 @@ func TestDomainsLiveSendsOnFlip(t *testing.T) {
 	step(1) // the probe landed
 	step(0)
 
-	// the page drew the held note, the probe landed before the stream connected: the first read sends
-	held = ""
-	late := heldFlips(func(context.Context) (string, error) { return held, nil }, service.PanelHeldNote, true)
-	if m, _ := late(ctx); len(m) != 1 {
-		t.Fatalf("a flip between draw and connect sent %d events", len(m))
-	}
-
 	var b strings.Builder
-	if err := ui.Domains(ui.DomainsView{Held: service.PanelHeldNote}).Render(ctx, &b); err != nil {
+	if err := ui.Domains(ui.DomainsView{Was: stream.Mark(service.PanelHeldNote)}).Render(ctx, &b); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`sse-connect="/-/admin/domains/live?was=Tailnet+DNS+waits`, `hx-trigger="sse:tsheld"`} {
+	for _, want := range []string{`sse-connect="/-/admin/domains/live?was=` + stream.Mark(service.PanelHeldNote) + `"`, `hx-trigger="sse:tsheld"`} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("Domains tab lacks %s", want)
 		}
@@ -69,7 +62,7 @@ func TestConnectorsLiveSendsOnChange(t *testing.T) {
 	connectorsEvery = 0
 	t.Cleanup(func() { connectorsEvery = old })
 	state := "a"
-	poll := connectorFlips(func(*echo.Context) (string, error) { return state, nil }, nil)
+	poll := stream.Flips("connectors", connectorsEvery, "", func(context.Context) (string, error) { return state, nil })
 	ctx := context.Background()
 	step := func(want int) {
 		t.Helper()

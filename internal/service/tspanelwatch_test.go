@@ -105,7 +105,16 @@ func (r *tsRuntime) ageHold(id string, by time.Duration) {
 
 func (r *tsRuntime) forgetProbes() {
 	r.mu.Lock()
-	r.probeOK = nil
+	r.missSince = nil
+	r.mu.Unlock()
+}
+
+func (r *tsRuntime) missFrom(id, host string, at time.Time) {
+	r.mu.Lock()
+	if r.missSince == nil {
+		r.missSince = map[string]time.Time{}
+	}
+	r.missSince[id+"|"+canonHost(host)] = at
 	r.mu.Unlock()
 }
 
@@ -252,9 +261,9 @@ func TestPanelPauseEachJobBlocks(t *testing.T) {
 			if _, ok := p.paused(); ok {
 				t.Fatal("silence did not count from the job's end")
 			}
-			p.beat(p.t0.Add(13 * time.Minute))
+			p.beat(p.t0.Add(10*time.Minute + tsSilence))
 			if _, ok := p.paused(); !ok {
-				t.Fatal("no pause 3 minutes after the job ended")
+				t.Fatal("no pause tsSilence after the job ended")
 			}
 		})
 	}
@@ -764,7 +773,7 @@ func TestProbedHeldThroughStatusWithoutProbe(t *testing.T) {
 func TestProbedHeldWhileAJobRuns(t *testing.T) {
 	t.Parallel()
 	p, ctx := tsHoldWorld(t)
-	p.orch.ts.noteProbeOK(p.in.ID, pwHost, time.Now().Add(-time.Hour))
+	p.orch.ts.missFrom(p.in.ID, pwHost, time.Now().Add(-time.Hour))
 	p.orch.ts.set(p.in.ID, tsRun{Phase: "joining", At: time.Now()})
 	p.orch.ts.startUpdate(p.in.ID)
 	if !p.orch.tsProbed(ctx, pwHost) {
@@ -776,13 +785,13 @@ func TestProbedHeldWhileAJobRuns(t *testing.T) {
 func TestProbedHoldEnds(t *testing.T) {
 	t.Parallel()
 	p, ctx := tsHoldWorld(t)
-	p.orch.ts.noteProbeOK(p.in.ID, pwHost, time.Now().Add(-tsSilence-time.Second))
+	p.orch.ts.missFrom(p.in.ID, pwHost, time.Now().Add(-tsSilence-time.Second))
 	p.orch.ts.set(p.in.ID, tsRun{Phase: "joined", ListenerOK: true, At: time.Now()})
 	if p.orch.tsProbed(ctx, pwHost) {
 		t.Fatal("held past tsSilence")
 	}
 	// the answer is now stored false: a later status without a probe stays false
-	p.orch.ts.noteProbeOK(p.in.ID, pwHost, time.Now())
+	p.orch.ts.noteProbeOK(p.in.ID, pwHost)
 	if p.orch.tsProbed(ctx, pwHost) {
 		t.Fatal("a first entry was held without a verified probe")
 	}
@@ -914,5 +923,157 @@ func TestBlockedTextRefreshedAfterRemoval(t *testing.T) {
 	raw, _, _ := p.orch.store.Settings.Get(ctx, problemKey(panelTSAlert))
 	if strings.Contains(raw, "being removed") {
 		t.Fatalf("stale text: %s", raw)
+	}
+}
+
+// probedAt is tsProbedAt with the answer's time given, for replaying a timeline.
+func (p *pauseWorld) probedAt(at time.Time) bool {
+	return p.orch.tsProbedAt(context.Background(), pwHost, at)
+}
+
+func (p *pauseWorld) good(at time.Time)    { p.status(at, []string{pwHost}, at) }
+func (p *pauseWorld) noProbe(at time.Time) { p.status(at, nil, time.Time{}) }
+
+// The connector is paused about two minutes and comes back: the pause itself
+// must not eat the three minutes, they count from the first status without the host.
+func TestProbedHeldThroughAShortPause(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	t0 := p.t0
+	p.good(t0)
+	if !p.probedAt(t0) || !p.probedAt(t0.Add(60*time.Second)) {
+		t.Fatal("a good probe was not taken")
+	}
+	// paused: no status for 122 s after a probe that was already a minute old
+	if !p.probedAt(t0.Add(182 * time.Second)) {
+		t.Fatal("the pause alone dropped the entry")
+	}
+	// the connector is back, its first status has no probe yet
+	back := t0.Add(183 * time.Second)
+	p.noProbe(back)
+	if !p.probedAt(back.Add(time.Second)) || !p.probedAt(back.Add(tsSilence-time.Second)) {
+		t.Fatal("the entry went before three minutes without the host")
+	}
+	if p.probedAt(back.Add(tsSilence + time.Second)) {
+		t.Fatal("a real loss with the connector alive was held past three minutes")
+	}
+}
+
+// No new status is no miss, however long: a dead connector is the pause's job.
+func TestProbedStaleStatusIsNoMiss(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	p.good(p.t0)
+	if !p.probedAt(p.t0) || !p.probedAt(p.t0.Add(10*tsSilence)) {
+		t.Fatal("an old good status counted as a miss")
+	}
+}
+
+// A good probe resets the count; pauses of 122 s with 16 s between never drop the entry.
+func TestProbedRepeatedPausesAndRecovery(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	at := p.t0
+	p.good(at)
+	if !p.probedAt(at) {
+		t.Fatal("a good probe was not taken")
+	}
+	for i := range 3 {
+		at = at.Add(122 * time.Second) // paused
+		if !p.probedAt(at) {
+			t.Fatalf("pause %d dropped the entry", i)
+		}
+		p.noProbe(at) // back, no probe yet
+		if !p.probedAt(at.Add(time.Second)) {
+			t.Fatalf("return %d dropped the entry", i)
+		}
+		at = at.Add(8 * time.Second)
+		p.good(at)
+		if !p.probedAt(at) {
+			t.Fatalf("probe %d was not taken", i)
+		}
+		at = at.Add(8 * time.Second)
+	}
+	// the good probe reset the count: a new loss counts from its own first status
+	p.noProbe(at)
+	if !p.probedAt(at.Add(tsSilence - time.Second)) {
+		t.Fatal("the count ran on from before the good probe")
+	}
+	if p.probedAt(at.Add(tsSilence + time.Second)) {
+		t.Fatal("a loss was held past three minutes")
+	}
+}
+
+// What a replaced connection left (split DNS entries, record lines) becomes one leftover note, with or without a device note.
+func TestTailscaleRetiredNoteFromStatus(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	body := `{"phase":"joined","tailnet_ip":"100.64.0.8","listener_ok":true,"retired_note":"Split DNS entries a.example.com may be left in the old tailnet. Check them in the Tailscale admin console, under DNS."}`
+	w.status(t, body)
+	w.status(t, body)
+	n := w.orch.TailscaleLeftovers(ctx)
+	if len(n) != 1 || !strings.Contains(n[0], "a.example.com") || !strings.Contains(n[0], "Tailscale admin console") {
+		t.Fatalf("notes = %q", n)
+	}
+}
+
+// One failed listener report is a blip (an update, a recovery): no problem until the next one fails too.
+func TestListenerProblemWaitsForASecondFailedReport(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	key := warnKey(w.in.ID, "listener")
+	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":true}`)
+	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":false}`)
+	if w.orch.hasProblem(ctx, key) {
+		t.Fatal("one failed report flashed the problem")
+	}
+	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":false}`)
+	if !w.orch.hasProblem(ctx, key) {
+		t.Fatal("two failed reports raised nothing")
+	}
+}
+
+// The connector polls every 15 s, a status comes every 60 s: silence counts from the last call, so a pause under 3 minutes never removes the entry.
+func TestPanelPauseCountsFromTheLastContact(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	last := p.t0.Add(time.Minute) // the last status is a minute old when the pause starts
+	p.orch.ts.touch(p.in.ID, last)
+	p.beat(last.Add(175 * time.Second))
+	if _, ok := p.paused(); ok || len(p.patches()) != 0 {
+		t.Fatal("a pause under 3 minutes removed the entry")
+	}
+	if n := p.orch.TailscalePanelNote(context.Background()); n != "" {
+		t.Fatalf("note %q", n)
+	}
+	p.beat(last.Add(tsSilence))
+	if m, ok := p.paused(); !ok || !m.Done || len(p.patches()) != 1 {
+		t.Fatalf("not removed 3 minutes after the last contact: %+v %v", m, ok)
+	}
+}
+
+// A call right before the PATCH stops the removal; a call of another install does not count.
+func TestPanelPauseContactBeforeThePatchAndOtherInstall(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	at := p.t0.Add(tsSilence)
+	p.orch.ts.touch("another-install", at)
+	p.orch.ts.setHook(func() { p.orch.ts.touch(p.in.ID, at) })
+	p.beat(at)
+	if len(p.patches()) != 0 {
+		t.Fatal("raced a connector that polled again")
+	}
+	if _, ok := p.paused(); ok {
+		t.Fatal("paused although the connector polled")
+	}
+	q := newPauseWorld(t, "tailscale")
+	q.orch.ts.touch("another-install", at)
+	q.beat(at)
+	if _, ok := q.paused(); !ok {
+		t.Fatal("a call of another install held the pause back")
 	}
 }

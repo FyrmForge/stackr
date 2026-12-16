@@ -145,6 +145,10 @@ func (o *Orchestrator) PanelSplitHeldBack(ctx context.Context) (bool, error) {
 // through the private listener. With no status since boot the last stored
 // answer stands, only when it was made for this install, connection and host.
 func (o *Orchestrator) tsProbed(ctx context.Context, host string) bool {
+	return o.tsProbedAt(ctx, host, time.Now())
+}
+
+func (o *Orchestrator) tsProbedAt(ctx context.Context, host string, now time.Time) bool {
 	b, bound, err := o.tsBindingOf(ctx)
 	if err != nil || !bound || b.State != tsActive {
 		return false
@@ -158,20 +162,19 @@ func (o *Orchestrator) tsProbed(ctx context.Context, host string) bool {
 	if m, paused := o.tsPauseOf(ctx); paused && m.InstallID == me.InstallID && m.ConnectionID == me.ConnectionID && m.Host == host {
 		// paused (tspanelwatch.go): only a probe posted after the pause brings the entry back,
 		// not the stored answer and not a probe that came before
-		return m.verifiedSince(s, ok, time.Now())
+		return m.verifiedSince(s, ok, now)
 	}
 	if !ok {
 		last.Value = last.Value && last.InstallID == me.InstallID && last.ConnectionID == me.ConnectionID && last.Host == me.Host
 		return last.Value
 	}
-	now := time.Now()
 	me.Value = s.ProbedOK(host, now)
 	if me.Value {
-		o.ts.noteProbeOK(me.InstallID, host, s.ProbedAt)
+		o.ts.noteProbeOK(me.InstallID, host)
 	} else if last.Value && last.InstallID == me.InstallID && last.ConnectionID == me.ConnectionID && last.Host == me.Host {
 		// a restart or an update gives a status without a probe, or a failed first probe: keep the
 		// entry until no good probe was seen for tsSilence (the connector answers the host itself meanwhile)
-		me.Value = o.tsHoldProbe(me.InstallID, host, now)
+		me.Value = o.tsHoldProbe(me.InstallID, host, s, now)
 	}
 	if me != last {
 		if raw, err := json.Marshal(me); err == nil {

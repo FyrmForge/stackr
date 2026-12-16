@@ -39,6 +39,7 @@ type Node struct {
 
 	poll     func(ctx context.Context) (backend string, ips []netip.Addr) // swapped in tests
 	tagsFn   func(ctx context.Context) []string                           // swapped in tests
+	probeFn  func(ctx context.Context, sni string) error                  // swapped in tests
 	logoutFn func(ctx context.Context) error                              // swapped in tests
 	selfFn   func(ctx context.Context) (id, name string)                  // swapped in tests
 	upFn     func(ctx context.Context) error                              // swapped in tests
@@ -216,6 +217,9 @@ func (n *Node) Serve() error {
 
 // Probe checks the private listener the way a visitor reaches it.
 func (n *Node) Probe(ctx context.Context, sni string) error {
+	if n.probeFn != nil {
+		return n.probeFn(ctx, sni)
+	}
 	src := &net.TCPAddr{IP: n.IP4.AsSlice(), Port: 40000}
 	dst := &net.TCPAddr{IP: n.IP4.AsSlice(), Port: 443}
 	return n.Fwd.Probe(ctx, src, dst, sni)

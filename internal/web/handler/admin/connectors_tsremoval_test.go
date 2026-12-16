@@ -77,3 +77,31 @@ func TestAdminTailscaleRetryNotRemoving(t *testing.T) {
 	}
 	tsHas(t, body, "Tailscale is not being removed.")
 }
+
+// While the old Tailscale is still being removed the add dialog says why it cannot be picked and
+// draws itself again when the list changes; once the removal is over it can be picked.
+func TestAdminTailscalePickWaitsForRemoval(t *testing.T) {
+	s, do, base := tsModal(t)
+	ctx := context.Background()
+	raw, _, err := s.Store.Settings.Get(ctx, "tailscale.binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b map[string]any
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatal(err)
+	}
+	b["state"], b["cleanup_error"], b["detached"] = "removing", "boom.", true
+	patched, _ := json.Marshal(b)
+	if err := s.Store.Settings.Set(ctx, "tailscale.binding", string(patched)); err != nil {
+		t.Fatal(err)
+	}
+	_, picker := do("GET", "/-/admin/connectors/new", nil)
+	tsHas(t, picker, "Being removed. You can add it when that is done.", "disabled",
+		`sse-connect="/-/admin/connectors/live?was=`, `hx-get="/-/admin/connectors/new?pick=1"`, `hx-trigger="sse:connectors"`)
+	tsLacks(t, picker, `hx-post="/-/admin/connectors/tailscale"`)
+	do("POST", base+"/tailscale/force", url.Values{"row": {"1"}})
+	_, picker = do("GET", "/-/admin/connectors/new?pick=1", nil)
+	tsHas(t, picker, `hx-post="/-/admin/connectors/tailscale"`)
+	tsLacks(t, picker, "Being removed", "sse-connect")
+}
