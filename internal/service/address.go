@@ -715,6 +715,7 @@ func (o *Orchestrator) DismissAddressChange(ctx context.Context, by *Principal, 
 	for _, key := range []string{addrChangedAlert(id), addrMoveAlert + id, addrHoldAlert + id} {
 		o.clearProblem(ctx, key) // gone with the press, not at the next pass
 	}
+	o.refreshDNSProblem(ctx)
 	return nil
 }
 

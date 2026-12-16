@@ -180,7 +180,7 @@ A node's public address is Automatic, Fixed or Off. It is the address stackr wri
 
 - **Automatic** is the default. A node with a public address of its own uses it. A node behind a router has none, so stackr finds it (see below) and follows it when it changes.
 - **Fixed** is an address you type: a floating IP, a load balancer, or a home address that never changes. stackr uses it as typed.
-- **Off** means stackr does not follow the node's address: no lookups, no found address, no notices, no mail and no moves. Records use the node's own public address; with none they stay as they are.
+- **Off** means stackr does not follow the node's address: no lookups, no found address, no notices, no mail and no moves. Records for your sites use the node's own public address; with none they stay as they are. The panel's own name still follows its address.
 
 Nodes added after the upgrade start on Automatic. Nodes that existed at the upgrade start on Off, or on Fixed and not watched when an address was typed. Nothing about them changes until you pick Automatic on the node ("Switch to Automatic" on its Network tab).
 

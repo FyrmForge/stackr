@@ -173,11 +173,11 @@ func addressView(d service.NodeDetail, base string) ui.NodeAddress {
 		waiting := slices.ContainsFunc(d.AddressNotes, func(n service.AddressNote) bool { return n.Link != "" })
 		switch {
 		case d.AddressNoIPv4 && held:
-			a.Line = "No new IPv4 address found yet."
+			a.Line = "No new IPv4 address in use."
 		case d.AddressNoIPv4:
 			a.Line = "No IPv4 address found yet."
 		case held && d.EffectiveIP == "" && !waiting:
-			a.Line = "No new IPv4 address found yet."
+			a.Line = "No new IPv4 address in use."
 		}
 		if len(d.RecordsAt) == 1 && d.AddressSince != nil && d.RecordsAt[0] == d.FoundIP {
 			a.Note = "since " + d.AddressSince.Format("02-01")

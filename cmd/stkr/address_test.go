@@ -149,8 +149,8 @@ func TestSavedLineSaysWhereToWatch(t *testing.T) {
 		{"automatic", map[string]any{"address_mode": "automatic", "address_records": "updating"}, "h4: Saved. Automatic, stackr is looking for the address, see: stkr node show h4"},
 		{"automatic", map[string]any{"address_mode": "automatic"}, "h4: Saved. Automatic, DNS records follow the address stackr finds"},
 		{"", map[string]any{"address_mode": "automatic"}, "h4: Saved. Automatic, DNS records follow the address stackr finds"},
-		{"off", map[string]any{"address_mode": "off"}, "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address if it has one"},
-		{"off", map[string]any{"address_mode": "off", "address_records": "updating"}, "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address if it has one"},
+		{"off", map[string]any{"address_mode": "off"}, "h4: Saved. Off, stackr does not follow this node's address, site records use its own public address if it has one"},
+		{"off", map[string]any{"address_mode": "off", "address_records": "updating"}, "h4: Saved. Off, stackr does not follow this node's address, site records use its own public address if it has one"},
 	} {
 		if got := savedLine("h4", c.ip, c.out); got != c.want {
 			t.Errorf("savedLine = %q, want %q", got, c.want)
@@ -209,7 +209,7 @@ func TestNodeShowAndSavedLineForOff(t *testing.T) {
 			t.Errorf("publicAddressRow = %q, want %q", got, want)
 		}
 	}
-	want := "h4: Saved. Off, stackr does not follow this node's address, DNS records use its own public address if it has one"
+	want := "h4: Saved. Off, stackr does not follow this node's address, site records use its own public address if it has one"
 	if got := savedLine("h4", "", map[string]any{"address_mode": "off"}); got != want {
 		t.Errorf("savedLine = %q", got)
 	}
@@ -242,7 +242,7 @@ func TestNodeShowRowsFromRecordsAt(t *testing.T) {
 		{"automatic differ", map[string]any{"address_mode": "automatic", "records_at": []any{"a", "b"}}, "automatic, records differ: a, b"},
 		{"automatic none yet", map[string]any{"address_mode": "automatic", "records_at": []any{}, "effective_ip": "203.0.113.7"}, "automatic, no records yet (new ones get 203.0.113.7)"},
 		{"automatic none yet v6", map[string]any{"address_mode": "automatic", "records_at": []any{}, "effective_ip": "2001:db8::1", "address_no_ipv4": true}, "automatic, no records yet (new ones get 2001:db8::1) (no IPv4 address found yet)"},
-		{"automatic held v6 only", map[string]any{"address_mode": "automatic", "records_at": []any{"203.0.113.7"}, "effective_ip": "2001:db8::1", "address_no_ipv4": true}, "automatic, 203.0.113.7 (no new IPv4 address found yet)"},
+		{"automatic held v6 only", map[string]any{"address_mode": "automatic", "records_at": []any{"203.0.113.7"}, "effective_ip": "2001:db8::1", "address_no_ipv4": true}, "automatic, 203.0.113.7 (no new IPv4 address in use)"},
 		{"automatic nothing", map[string]any{"address_mode": "automatic", "records_at": []any{}}, "automatic"},
 		{"automatic waiting", map[string]any{"address_mode": "automatic", "records_at": []any{"185.88.50.10"}, "effective_ip": "185.88.50.10", "address_waiting": "185.88.60.90", "found_ip": "185.88.50.10", "found_at": "2026-12-15T10:00:00Z"},
 			"automatic, 185.88.50.10 (new address 185.88.60.90 is waiting, see: stkr server address) (found 185.88.50.10 on 15-12)"},
@@ -258,6 +258,9 @@ func TestNodeShowRowsFromRecordsAt(t *testing.T) {
 func TestRecordsRowWaiting(t *testing.T) {
 	if got := recordsRow(map[string]any{"address_records": "waiting"}); got != "waiting for an address" {
 		t.Errorf("recordsRow = %q", got)
+	}
+	if got := recordsRow(map[string]any{"address_records": "waiting", "address_mode": "automatic", "records_at": []any{"203.0.113.7"}}); got != "left as they are, no new address in use" {
+		t.Errorf("records held, no new address: %q", got)
 	}
 	if got := recordsRow(map[string]any{"address_records": "waiting", "address_mode": "automatic", "address_waiting": "203.0.113.20"}); !strings.Contains(got, "until you confirm the new address") {
 		t.Errorf("a waiting change: %q", got)

@@ -1183,7 +1183,7 @@ func NodeAddressInner(a NodeAddress) templ.Component {
 							return templ_7745c5c3_Err
 						}
 					}
-					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 96, " class=\"[&:not([hidden])]:block\"><p class=\"text-xs text-rw-muted\">Records use the node's own public address. If it has none, they stay as they are.</p></show-when> <show-when field=\"address_mode\" equals=\"fixed\"")
+					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 96, " class=\"[&:not([hidden])]:block\"><p class=\"text-xs text-rw-muted\">Records for your sites use the node's own public address. If it has none, they stay as they are. The panel's own name still follows its address.</p></show-when> <show-when field=\"address_mode\" equals=\"fixed\"")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}

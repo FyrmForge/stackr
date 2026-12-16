@@ -939,7 +939,7 @@ func globMatch(pat, s string) bool {
 func savedLine(node, ip string, out map[string]any) string {
 	watch := " see: stkr node show " + node
 	if out["address_mode"] == "off" && out["address_records"] != "failed" { // busy or not, nothing is followed
-		return node + ": Saved. Off, stackr does not follow this node's address, DNS records use its own public address if it has one"
+		return node + ": Saved. Off, stackr does not follow this node's address, site records use its own public address if it has one"
 	}
 	switch recordsRow(out) {
 	case "":
@@ -970,6 +970,9 @@ func recordsRow(n map[string]any) string {
 			return "left as they are until you confirm the new address, see: stkr server address"
 		case n["address_mode"] == "off":
 			return "left as they are, this node has no public address to write"
+		}
+		if at, _ := n["records_at"].([]any); len(at) > 0 {
+			return "left as they are, no new address in use"
 		}
 		return "waiting for an address"
 	case "failed":
@@ -1031,7 +1034,7 @@ func publicAddressRow(n map[string]any) string {
 	}
 	if n["address_no_ipv4"] == true {
 		if at, _ := n["records_at"].([]any); len(at) > 0 {
-			s += " (no new IPv4 address found yet)"
+			s += " (no new IPv4 address in use)"
 		} else {
 			s += " (no IPv4 address found yet)"
 		}

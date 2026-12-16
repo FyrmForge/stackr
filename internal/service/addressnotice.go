@@ -113,6 +113,7 @@ func (o *Orchestrator) addressNotices(ctx context.Context) {
 	o.typedNotices(ctx, ns, notes)
 	o.closedNotices(ctx, ns, now)
 	o.pruneNotes(ctx)
+	o.refreshDNSProblem(ctx) // a change that waits, or stopped waiting, shows in the banner
 }
 
 // moveCounts is what a change moved and what it left alone.

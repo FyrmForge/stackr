@@ -392,7 +392,7 @@ func TestAdminNodeAddressOffAndOldTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := tab()
-	addrHas(t, "off", off, "Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic", `name="address_mode" value="off" checked`, "Records use the node's own public address. If it has none, they stay as they are.")
+	addrHas(t, "off", off, "Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic", `name="address_mode" value="off" checked`, "Records for your sites use the node's own public address. If it has none, they stay as they are. The panel's own name still follows its address.")
 	addrLacks(t, "off", off, `value="automatic" checked`, "Automatic, ")
 	// the same facts in the block's stream
 	if rec := s.As(t, root, "GET", base+"/address-plan", nil); !strings.Contains(rec.Body.String(), "No record moves.") || strings.Contains(rec.Body.String(), "on Automatic already") {

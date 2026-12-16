@@ -320,6 +320,7 @@ type Orchestrator struct {
 	dnsKick        *coalesce   // the records sync after a proxy push (dnssync.go)
 	dnsOptsDue     atomic.Bool // the next records sync also reads record options back (the daily chores set it)
 	dnsSync        dnsState
+	dnsBanner      sync.Mutex // one refreshDNSProblem at a time
 
 	users       *user.Leaf
 	orgs        *org.Leaf

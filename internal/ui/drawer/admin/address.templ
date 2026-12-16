@@ -323,7 +323,7 @@ templ NodeAddressInner(a NodeAddress) {
 								</div>
 							</fieldset>
 							<show-when field="address_mode" equals="off" hidden?={ a.Mode != "off" } class="[&:not([hidden])]:block">
-								<p class="text-xs text-rw-muted">Records use the node's own public address. If it has none, they stay as they are.</p>
+								<p class="text-xs text-rw-muted">Records for your sites use the node's own public address. If it has none, they stay as they are. The panel's own name still follows its address.</p>
 							</show-when>
 							<show-when field="address_mode" equals="fixed" hidden?={ a.Mode != "fixed" } class="space-y-1 [&:not([hidden])]:block">
 								<label for="public_ip" class="label">Address</label>

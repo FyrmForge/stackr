@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // coalesce runs fn off the caller, one run at a time: kicks that land
@@ -195,18 +198,89 @@ func (o *Orchestrator) syncDNS() {
 	o.addressProblems(context.Background(), err, true, moveFails)
 	o.detach(context.Background(), o.addressNotices) // it may send mail: never hold the sync
 	o.dnsSync.mu.Lock()
-	defer o.dnsSync.mu.Unlock()
 	o.dnsSync.end = time.Now()
 	o.dnsSync.finish(seq, err)
 	finished = true
 	if err != nil {
 		slog.Warn("dns: records", "err", err)
 		o.dnsSync.err, o.dnsSync.at = err, time.Now()
-		o.openProblem(context.Background(), dnsAlertKey, SevWarning, "DNS records are not in sync: "+o.syncBanner(context.Background(), err))
+	} else {
+		o.dnsSync.err = nil
+	}
+	o.dnsSync.mu.Unlock()
+	o.refreshDNSProblem(context.Background())
+}
+
+// refreshDNSProblem opens or closes the banner from the last sync's error
+// as DNSSyncError shows it. The sync, the watch's notices and a dismissed
+// change call it, so the banner follows a change that starts or stops
+// waiting. dnsSync.mu is never held over its store reads.
+func (o *Orchestrator) refreshDNSProblem(ctx context.Context) {
+	o.dnsBanner.Lock()
+	defer o.dnsBanner.Unlock()
+	o.dnsSync.mu.Lock()
+	err, ran := o.dnsSync.err, !o.dnsSync.end.IsZero()
+	o.dnsSync.mu.Unlock()
+	if !ran {
+		return // no sync since boot: a banner from before stays
+	}
+	if err = o.shownSyncErr(ctx, err); err != nil {
+		o.openProblem(ctx, dnsAlertKey, SevWarning, "DNS records are not in sync: "+o.syncBanner(ctx, err))
 		return
 	}
-	o.dnsSync.err = nil
-	o.clearProblem(context.Background(), dnsAlertKey)
+	o.clearProblem(ctx, dnsAlertKey)
+}
+
+// shownSyncErr is err as the screens show it: a node's "no public address
+// yet" is left out while its new address waits for the admin (an open held
+// change names it) and its records hold every host, since nothing is wrong
+// with them. Any other part stays; an unreadable store hides nothing. nil
+// when nothing is left.
+func (o *Orchestrator) shownSyncErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var parts []error
+	var walk func(error)
+	walk = func(e error) {
+		if j, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, x := range j.Unwrap() {
+				walk(x)
+			}
+			return
+		}
+		parts = append(parts, e)
+	}
+	walk(err)
+	if !slices.ContainsFunc(parts, func(e error) bool { _, ok := e.(*NoPublicIP); return ok }) {
+		return err
+	}
+	cs, cerr := o.AddressChanges(ctx)
+	zones, zerr := o.dns.All(ctx)
+	rows, rerr := o.dns.Records(ctx)
+	if cerr != nil || zerr != nil || rerr != nil {
+		return err
+	}
+	hasA := func(host string) bool {
+		z, ok := dnscap.ZoneOf(host, zones)
+		return ok && slices.ContainsFunc(rows, func(r store.DNSRecord) bool {
+			return r.Type == "A" && r.Zone == z.Name && strings.EqualFold(r.Name, dnscap.Name(host, z.Name))
+		})
+	}
+	var kept []error
+	for _, e := range parts {
+		np, ok := e.(*NoPublicIP)
+		waits := ok && len(np.Hosts) > 0 && slices.ContainsFunc(cs, func(c AddressChange) bool {
+			return c.open() && c.Hold != "" && slices.Contains(c.Nodes, np.NodeID)
+		})
+		if !waits || slices.ContainsFunc(np.Hosts, func(h string) bool { return !hasA(h) }) {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == len(parts) {
+		return err
+	}
+	return errors.Join(kept...)
 }
 
 // retryDNS runs the records sync again once a failed one is dnsRetryEvery
@@ -231,11 +305,12 @@ func (o *Orchestrator) retryDNS() {
 // the last one worked.
 func (o *Orchestrator) DNSSyncError() string {
 	o.dnsSync.mu.Lock()
-	defer o.dnsSync.mu.Unlock()
-	if o.dnsSync.err == nil {
+	err := o.dnsSync.err
+	o.dnsSync.mu.Unlock()
+	if err = o.shownSyncErr(context.Background(), err); err == nil {
 		return ""
 	}
-	return named(o.dnsSync.err)
+	return named(err)
 }
 
 // DNSSyncErrorFor is DNSSyncError as orgID's connectors list shows it
@@ -249,7 +324,7 @@ func (o *Orchestrator) DNSSyncErrorFor(ctx context.Context, orgID *string) strin
 	o.dnsSync.mu.Lock()
 	err := o.dnsSync.err
 	o.dnsSync.mu.Unlock()
-	if err == nil {
+	if err = o.shownSyncErr(ctx, err); err == nil {
 		return ""
 	}
 	zones, zerr := o.dns.All(ctx)

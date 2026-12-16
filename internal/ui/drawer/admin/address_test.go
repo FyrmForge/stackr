@@ -94,7 +94,7 @@ func TestAddressChangeWithoutDismiss(t *testing.T) {
 func TestNodeAddressOffAndOldTypedStates(t *testing.T) {
 	off := render(t, nodeAddress(NodeAddress{Value: "Off, no public address", Mode: "off", Line: "stackr does not follow this node's address.", Switch: true, Action: "/a"}))
 	for _, w := range []string{"Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic",
-		`value="off" checked`, `value="automatic" class`, "Records use the node's own public address. If it has none, they stay as they are."} {
+		`value="off" checked`, `value="automatic" class`, "Records for your sites use the node's own public address. If it has none, they stay as they are. The panel's own name still follows its address."} {
 		if !strings.Contains(off, w) {
 			t.Errorf("off lacks %q", w)
 		}

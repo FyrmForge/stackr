@@ -582,6 +582,28 @@ func TestFirstPendingNodeKeepsItsRowsUntilTested(t *testing.T) {
 	}
 }
 
+// Off covers the sites' records only: the panel's own name still follows the
+// address the mesh sees, with no hold, and the node's hosts stay held.
+func TestOffNodePanelNameStillFollowsTheMeshView(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	ctl := r.holdOff(t) // Off, the panel name's A row at X
+	r.o.SetPanelSeams(func(context.Context, string) (string, string) { return ipY, "" }, nil, func(context.Context, string) ([]string, error) { return nil, nil })
+	zs, err := r.o.dns.All(ctx)
+	must(t, err)
+	ws, err := r.o.nameWants(ctx, zs)
+	must(t, err)
+	if len(ws) != 1 || ws[0].Hold || ws[0].Type != "A" || ws[0].Value != ipY || ws[0].Name != "panel" {
+		t.Fatalf("panel wants = %+v", ws)
+	}
+	tg, err := r.o.nodeTarget(ctx, ctl)
+	must(t, err)
+	if tg.V4.IsValid() {
+		t.Fatalf("the node's hosts moved to %s", tg.V4)
+	}
+}
+
 func newAddrAdmin() *Principal {
 	return &Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
 }
