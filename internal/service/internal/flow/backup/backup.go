@@ -42,6 +42,8 @@ type Flow struct {
 	Volumes *volume.Leaf
 	Tiles   *tile.Leaf
 	Scratch string // spool dir, e.g. <data>/backups/scratch
+	// ProbeLimit bounds a destination check; zero is a minute.
+	ProbeLimit time.Duration
 	// PruneHold is when the panel was last restored from an archive (zero =
 	// never). Until a prefix has had one good backup after it, the first
 	// backup under that prefix prunes nothing: the restored schedules may be
@@ -131,6 +133,14 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	if err != nil {
 		return r, err
 	}
+	// A remote destination that is down (or accepts and never answers) is
+	// known now, with its cause, before the WAL position is read, an image is
+	// copied or anything is paused or dumped. The run is recorded failed.
+	if err := f.ProbeDest(ctx, sp.Dest); err != nil {
+		err = fmt.Errorf("destination check: %w", err)
+		r, _ = f.Backups.Finish(ctx, r, "", 0, err)
+		return r, err
+	}
 	walStart := ""
 	if s.Base && len(s.WalStart) > 0 {
 		var err error
@@ -210,8 +220,25 @@ func (f *Flow) stuckResult(ctx context.Context, runID string, s Subject, stuck e
 	if err != nil {
 		return r, errors.Join(err, pausedErr(s, "", stuck))
 	}
-	return r, pausedErr(s, "the backup is saved, but ", stuck)
+	if stuck == nil {
+		return r, nil
+	}
+	e := &SavedPausedError{error: pausedErr(s, "the backup is saved, but ", stuck)}
+	for _, t := range s.Holders {
+		e.Names = append(e.Names, t.Slug)
+	}
+	return r, e
 }
+
+// SavedPausedError is a good archive whose app could not be unpaused: the run
+// is done and restorable, only the pause is left to look at. A failed run's
+// advisory is never this type.
+type SavedPausedError struct {
+	error
+	Names []string // the holders that may still be paused
+}
+
+func (e *SavedPausedError) Unwrap() error { return e.error }
 
 // pausedErr is the advisory that stuck left a holder paused; nil for no stuck.
 func pausedErr(s Subject, prefix string, stuck error) error {
@@ -284,7 +311,7 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 	}
 	if stream {
 		logf(log, "uploading %s while it is read\n", key)
-		size, err := f.stream(ctx, open(sp.Dest), key, produce)
+		size, err := f.stream(ctx, classed{open(sp.Dest), sp.Dest}, key, produce)
 		return key, size, err
 	}
 	spool, err := f.spool(cmp.Or(s.Volume.ID, "group"))
@@ -303,7 +330,7 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 		return "", 0, err
 	}
 	logf(log, "uploading %s (%d bytes)\n", key, size)
-	if err := open(sp.Dest).Put(ctx, key, spool); err != nil {
+	if err := (classed{open(sp.Dest), sp.Dest}).Put(ctx, key, spool); err != nil {
 		return "", 0, fmt.Errorf("upload: %w", err)
 	}
 	return key, size, nil
@@ -311,27 +338,44 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 
 // stream runs produce into a pipe the destination reads, counting the bytes.
 // Either side failing stops the other, and the destination discards a partial
-// object.
+// object. The side that failed first is at fault: a producer that failed
+// before Put returned owns the error (unless it only met the pipe the
+// transport closed), else the destination does, whatever the producer says
+// after Put's failure cancelled it. A producer error is never reported as a
+// destination error, even when Put wraps it.
 func (f *Flow) stream(ctx context.Context, d s3.Destination, key string, produce func(context.Context, io.Writer) error) (int64, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pr, pw := io.Pipe()
 	cw := &countWriter{w: pw}
+	failed := make(chan struct{}) // closed when the producer fails
 	done := make(chan error, 1)
 	go func() {
 		err := produce(ctx, cw)
+		if err != nil {
+			close(failed) // before the pipe closes, so Put's failure on it sees this
+		}
 		_ = pw.CloseWithError(err) // nil = EOF
 		done <- err
 	}()
 	putErr := d.Put(ctx, key, pr)
+	producerFirst := false
+	select {
+	case <-failed:
+		producerFirst = true
+	default:
+	}
 	_ = pr.CloseWithError(putErr) // a Put that stopped early must not strand produce
 	if putErr != nil {
 		cancel()
 	}
-	if perr := <-done; perr != nil {
+	perr := <-done
+	switch {
+	case perr != nil && putErr == nil:
 		return 0, perr
-	}
-	if putErr != nil {
+	case perr != nil && producerFirst && !errors.Is(perr, io.ErrClosedPipe):
+		return 0, perr
+	case putErr != nil:
 		return 0, fmt.Errorf("upload: %w", putErr)
 	}
 	return cw.n, nil
@@ -887,6 +931,10 @@ func (f *Flow) PanelBackup(
 }
 
 func (f *Flow) writePanel(ctx context.Context, p Panel, dest store.BackupDest, log io.Writer) (string, int64, error) {
+	// Before the database is copied or p.Lock is taken.
+	if err := f.ProbeDest(ctx, dest); err != nil {
+		return "", 0, fmt.Errorf("destination check: %w", err)
+	}
 	if p.MasterKey == "" {
 		// A backup that cannot be restored must not report success.
 		return "", 0, errors.New("the master key is not loaded; refusing a panel backup that cannot be restored")
@@ -917,7 +965,7 @@ func (f *Flow) writePanel(ctx context.Context, p Panel, dest store.BackupDest, l
 	// one the archive needs without opening it.
 	name := fmt.Sprintf("panel-g%d.tar.gz.age", p.RecoveryGen)
 	key := bk.ObjectKey(bk.PanelPrefix(p.InstallID, p.trigger()), name, time.Now())
-	return key, size, open(dest).Put(ctx, key, spool)
+	return key, size, classed{open(dest), dest}.Put(ctx, key, spool)
 }
 
 // panelArchive writes the encrypted archive to w under p.Lock: the database
@@ -1072,6 +1120,71 @@ func (f *Flow) Probe(ctx context.Context, d store.BackupDest) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	return s3.Probe(ctx, open(d))
+}
+
+// DestError is a failed Put to a remote destination, with the cause read off
+// the error's types (s3.Classify). Its text is the wrapped error's, unchanged.
+// It is made only where the destination itself failed, never for a dump,
+// Docker or worker error.
+type DestError struct {
+	DestID string
+	Class  string // s3.Class*, or "code:<api code>"
+	Text   string // "cannot reach s3.example.com"
+	Err    error
+}
+
+func (e *DestError) Error() string { return e.Err.Error() }
+func (e *DestError) Unwrap() error { return e.Err }
+
+// classed is a destination whose failed Put says why, when it can be told.
+type classed struct {
+	s3.Destination
+	dest store.BackupDest
+}
+
+func (c classed) Put(ctx context.Context, key string, body io.Reader) error {
+	return destErr(ctx, c.dest, c.Destination.Put(ctx, key, body))
+}
+
+// destErr types a failed Put to d. ctx is the caller's: once it is done (a
+// cancel, a deadline of the job) the failure says nothing about the
+// destination and the error stays as it is.
+func destErr(ctx context.Context, d store.BackupDest, err error) error {
+	if err == nil || d.Kind == bk.Local || ctx.Err() != nil {
+		return err
+	}
+	if class, text := s3.Classify(err, d.Endpoint, d.Bucket); class != "" {
+		return &DestError{DestID: d.ID, Class: class, Text: text, Err: err}
+	}
+	return err
+}
+
+// probeLimit is how long a destination check may take, unless the Flow
+// says otherwise (tests).
+// A NAS may have to wake up, and nothing is paused meanwhile.
+const probeLimit = time.Minute
+
+// ProbeDest writes and removes a small object on a remote destination, so a
+// destination that is down fails here, before anything of the volume is
+// paused or dumped. Only a failed write counts: the error is typed like a
+// real upload's (auth and bucket keep their class), and the probe running out
+// of time is "cannot reach". ctx is the job's; a cancel of it is no verdict.
+func (f *Flow) ProbeDest(ctx context.Context, d store.BackupDest) error {
+	if d.Kind == bk.Local {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, cmp.Or(f.ProbeLimit, probeLimit))
+	defer cancel()
+	o := open(d)
+	err := o.Put(pctx, s3.ProbeKey, strings.NewReader("ok"))
+	if err == nil {
+		_ = o.Delete(pctx, s3.ProbeKey)
+		return nil
+	}
+	if ctx.Err() == nil && pctx.Err() != nil { // the probe's own limit ran out
+		return &DestError{DestID: d.ID, Class: s3.ClassUnreachable, Text: "cannot reach " + s3.Host(d.Endpoint), Err: err}
+	}
+	return destErr(ctx, d, err)
 }
 
 // open is the destination's object store; local and S3 share every path.

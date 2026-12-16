@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -18,26 +20,83 @@ import (
 // of its intervals.
 const AlertBackupStale = "backup.stale"
 
-// scheduleInterval is the gap between two firings of s, read from its cron
-// line the way the scheduler reads it. ok is false for a line that will not
-// parse.
-// ponytail: the gap after the next firing, so an uneven line (0 3 * * 1,3)
-// reads as one of its gaps; good enough for "is it overdue".
+// nextAfter is the scheduler's next firing after t. A line with no CRON_TZ
+// runs in the process's local time, which cron reads from t's location.
+func nextAfter(sc cron.Schedule, t time.Time) time.Time { return sc.Next(t.In(time.Local)) }
+
+// scheduleInterval is the longest gap between firings of s over the last two
+// and the next few, read from its cron line the way the scheduler reads it, so
+// an uneven line (0 3 * * 1,3) or a clock change never reads short. ok is
+// false for a line that will not parse.
 func scheduleInterval(s store.BackupSchedule, now time.Time) (time.Duration, bool) {
+	sc, err := parseSchedule(s)
+	if err != nil {
+		return 0, false
+	}
+	n1 := nextAfter(sc, now)
+	n2 := nextAfter(sc, n1)
+	if n1.IsZero() || n2.IsZero() {
+		return 0, false
+	}
+	longest := n2.Sub(n1)
+	for t, i := now.Add(-2*longest), 0; i < 8; i++ {
+		n := nextAfter(sc, t)
+		m := nextAfter(sc, n)
+		if n.IsZero() || m.IsZero() {
+			break
+		}
+		longest, t = max(longest, m.Sub(n)), n
+	}
+	return longest, true
+}
+
+// parseSchedule reads s's cron line the way the scheduler does.
+func parseSchedule(s store.BackupSchedule) (cron.Schedule, error) {
 	spec := s.Cron
 	if s.Timezone != "" {
 		spec = "CRON_TZ=" + s.Timezone + " " + s.Cron
 	}
-	sc, err := cron.ParseStandard(spec)
+	return cron.ParseStandard(spec)
+}
+
+// firingMissed is true when s should have fired since its last run.
+func firingMissed(s store.BackupSchedule, last, now time.Time) bool {
+	sc, err := parseSchedule(s)
 	if err != nil {
-		return 0, false
+		return false
 	}
-	n1 := sc.Next(now)
-	n2 := sc.Next(n1)
-	if n1.IsZero() || n2.IsZero() {
-		return 0, false
+	next := nextAfter(sc, last)
+	return !next.IsZero() && now.After(next)
+}
+
+// supersededRuns are the windows (a job's start to its finish) of the backup
+// jobs a newer job replaced, per schedule: a run row made inside one is not a
+// run (see backupWatch).
+type supersededRuns map[string][][2]time.Time
+
+func (m supersededRuns) has(scheduleID string, at time.Time) bool {
+	for _, w := range m[scheduleID] {
+		if !at.Before(w[0]) && !at.After(w[1]) {
+			return true
+		}
 	}
-	return n2.Sub(n1), true
+	return false
+}
+
+func (o *Orchestrator) supersededRuns(ctx context.Context) supersededRuns {
+	out := supersededRuns{}
+	js, err := o.jobRows.List(ctx, job.Superseded)
+	if err != nil {
+		return out
+	}
+	for _, j := range js {
+		var p backupJob
+		if j.Kind != string(kindBackup) || j.StartedAt == nil || j.FinishedAt == nil || json.Unmarshal([]byte(j.Payload), &p) != nil || p.ScheduleID == "" {
+			continue // one that never started made no run row
+		}
+		out[p.ScheduleID] = append(out[p.ScheduleID], [2]time.Time{*j.StartedAt, *j.FinishedAt})
+	}
+	return out
 }
 
 type vol struct {
@@ -45,11 +104,14 @@ type vol struct {
 	since    time.Time // the oldest schedule's creation
 }
 
-// backupWatch runs at boot and daily (dailyChores). A schedule whose newest
-// run, of any outcome, is older than its interval missed a firing (the panel
-// was down): it runs once now. A volume whose newest good run is older than
-// two intervals raises the backup.stale alert; a good run clears it. A
-// failing run is not retried here: backupResult already alerts on it.
+// backupWatch runs at boot and daily (dailyChores). A schedule that should
+// have fired since its newest run missed a firing (the panel was down): it runs
+// once now, unless a job of that schedule is queued, waiting or running. Every
+// run that ended counts as a run, whatever its outcome: a failed or cut one has
+// an open problem whose retries own the next try, and a user's cancel is a
+// decision. Only a superseded one does not count, its replacement is the run.
+// A volume whose newest good run is older than two intervals raises the
+// backup.stale alert; a good run clears it.
 func (o *Orchestrator) backupWatch(ctx context.Context) {
 	ss, err := o.backups.AllSchedules(ctx)
 	if err != nil {
@@ -58,6 +120,8 @@ func (o *Orchestrator) backupWatch(ctx context.Context) {
 	}
 	now := time.Now().UTC()
 	vols := map[string]*vol{}
+	replaced := o.supersededRuns(ctx)
+	live := o.liveBackupJobs(ctx)
 	for _, s := range ss {
 		iv, ok := scheduleInterval(s, now)
 		if !ok {
@@ -69,15 +133,18 @@ func (o *Orchestrator) backupWatch(ctx context.Context) {
 		}
 		last := s.CreatedAt
 		for _, r := range runs {
-			if r.ScheduleID != nil && *r.ScheduleID == s.ID && r.CreatedAt.After(last) {
+			if r.ScheduleID != nil && *r.ScheduleID == s.ID && r.CreatedAt.After(last) && !replaced.has(s.ID, r.CreatedAt) {
 				last = r.CreatedAt
 			}
 		}
-		if now.Sub(last) > iv {
+		if firingMissed(s, last, now) && !live.scheds[s.ID] {
 			slog.Info("backup: catching up a missed schedule", "schedule", s.ID, "volume", s.VolumeID)
-			if err := o.scheduleBackup(ctx, s); err != nil {
+			if err := o.queueScheduled(ctx, s, true); err != nil {
 				slog.Warn("backup: catch-up not queued", "schedule", s.ID, "err", err)
 			}
+		}
+		if o.volumeOrphaned(ctx, s.VolumeID) {
+			continue // a removed volume is not watched for a stale backup
 		}
 		v := vols[s.VolumeID]
 		if v == nil {

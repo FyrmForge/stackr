@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
@@ -75,6 +76,8 @@ type runJob struct {
 type panelBackupJob struct {
 	Scheduled bool   `json:"scheduled"`
 	DestID    string `json:"dest_id,omitempty"`
+	Retry     int    `json:"retry,omitempty"` // the attempt: 0 for the cron firing
+	Auto      bool   `json:"auto,omitempty"`  // queued by the retry pass, not by the cron
 }
 
 type tileJob struct {
@@ -139,6 +142,8 @@ type backupJob struct {
 	DestID     string `json:"dest_id,omitempty"`     // manual only; "" = local
 	Method     string `json:"method,omitempty"`
 	Mode       string `json:"mode,omitempty"`
+	Retry      int    `json:"retry,omitempty"` // the attempt: 0 for the cron firing
+	Auto       bool   `json:"auto,omitempty"`  // queued by the retry pass, not by the cron
 }
 
 type restoreJob struct {
@@ -458,16 +463,23 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			})
 		}),
 		kindBackup: payload(func(ctx context.Context, r *jobs.Run, p backupJob) error {
-			err := o.runBackup(ctx, r, p)
+			dest, err := o.backupTo(ctx, r, p)
+			var saved *fbackup.SavedPausedError
+			if err == nil || errors.As(err, &saved) { // the archive is good either way
+				o.backupGood(ctx, p, dest)
+			}
 			if p.ScheduleID != "" {
 				subject, nodeID := "", ""
 				if err != nil { // a success only resets: no lookups
-					subject, nodeID = "volume "+p.VolumeID, o.volumeNode(ctx, p.VolumeID)
-					if v, verr := o.store.Volumes.Get(ctx, p.VolumeID); verr == nil {
+					// a run cut off by the cap or a restart reports on a live context
+					lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					defer lcancel()
+					subject, nodeID = "volume "+p.VolumeID, o.volumeNode(lctx, p.VolumeID)
+					if v, verr := o.store.Volumes.Get(lctx, p.VolumeID); verr == nil {
 						subject = "volume " + v.Slug
 					}
 				}
-				o.backupResult(ctx, "schedule."+p.ScheduleID, nodeID, subject, err)
+				o.backupResult(ctx, "schedule."+p.ScheduleID, nodeID, subject, err, attempt{Retry: p.Retry, Auto: p.Auto})
 			}
 			return err
 		}),
@@ -508,9 +520,11 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if p.Scheduled {
 				trigger = "schedule"
 			}
-			_, err = o.panelBackup(ctx, r.Log, trigger, p.DestID)
-			// either kind opens the problem on a failure and clears it on a success
-			o.backupResult(ctx, "panel", "", "the panel database", err)
+			run, err := o.panelBackup(ctx, r.Log, trigger, p.DestID)
+			// either kind opens the problem on a failure and clears it on a success;
+			// a manual one speaks for the problem only when it went to its destination
+			o.backupResult(ctx, "panel", "", "the panel database", err, attempt{Retry: p.Retry, Auto: p.Auto, Manual: !p.Scheduled,
+				Dest: o.destRef(context.WithoutCancel(ctx), run.DestID), HasDest: true})
 			return err
 		}),
 		kindUpgrade: payload(func(ctx context.Context, r *jobs.Run, p upgradeJob) error {

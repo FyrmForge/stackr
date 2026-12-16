@@ -1,0 +1,300 @@
+package components
+
+import (
+	"encoding/json"
+	"strconv"
+	"unicode/utf8"
+)
+
+// Where the Retry and Dismiss buttons post: one problem's or one group's key
+// as a form value (keys hold | and dots, so never a path part).
+const (
+	ProblemRetryURL   = "/-/admin/problems/retry"
+	ProblemDismissURL = "/-/admin/problems/dismiss"
+	ProblemEventsURL  = "/-/admin/problems/events"
+)
+
+// ProblemsView draws a list of problems. Banner is the header's variant
+// (answers go to the flash and the banner refreshes itself); otherwise the
+// answer is the page's own section, swapped into Target.
+type ProblemsView struct {
+	Banner bool
+	Target string
+}
+
+// problemID is a row's DOM id. The banner and Overview can both be on the page
+// and draw the same problem, so the banner's ids differ.
+// problemLong is a message that is a raw error rather than a sentence.
+func problemLong(p Problem) bool { return utf8.RuneCountInString(p.Message) > 110 }
+
+func problemWord(n int) string {
+	if n == 1 {
+		return "problem"
+	}
+	return "problems"
+}
+
+func problemID(v ProblemsView, prefix, key string) string {
+	if v.Banner {
+		return "banner-" + prefix + key
+	}
+	return prefix + key
+}
+
+func problemVals(key string, banner bool) string {
+	m := map[string]string{"key": key}
+	if banner {
+		m["banner"] = "1"
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// problemName is what a button names: the member's label, else the message.
+func problemName(p Problem) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return p.Message
+}
+
+// problemAct is one Retry or Dismiss button. The service flags decide whether
+// it exists and whether it is busy; the label says which problem it acts on.
+// A busy button stays focusable (aria-disabled, and main.js sends nothing for
+// it), and hx-sync drops a second press while one is in flight, so neither
+// takes the keyboard focus away nor sends twice.
+templ problemAct(v ProblemsView, p Problem, label, kind, url string, off bool) {
+	<button
+		type="button"
+		class={ "btn btn-ghost btn-sm shrink-0 aria-disabled:opacity-50 aria-disabled:cursor-wait [&.htmx-request]:animate-pulse", templ.KV("text-[rgb(var(--rw-ink))] border-[rgb(var(--rw-edge))]", v.Banner) }
+		hx-post={ url }
+		hx-vals={ problemVals(p.Key, v.Banner) }
+		hx-sync="this:drop"
+		data-act={ kind }
+		aria-label={ label + ": " + problemName(p) }
+		if off {
+			aria-disabled="true"
+		}
+		if v.Banner {
+			hx-target="#problem-region"
+			hx-swap="morph:innerHTML"
+		} else {
+			hx-target={ v.Target }
+			hx-swap="morph:outerHTML"
+		}
+	>{ label }</button>
+}
+
+// problemBusy is whether a run is queued or going for this problem, from
+// the service: its Retry stays in place, disabled.
+func problemBusy(p Problem) bool { return p.Trying || p.Waiting }
+
+// problemRetry is whether the problem has a Retry at all: the service says it
+// can be retried now, or is already running or waiting.
+func problemRetry(p Problem) bool { return p.CanRetry || problemBusy(p) }
+
+templ problemButtons(v ProblemsView, p Problem, retry string) {
+	if problemRetry(p) {
+		@problemAct(v, p, retry, "retry", ProblemRetryURL, problemBusy(p))
+	}
+	if p.CanDismiss {
+		@problemAct(v, p, "Dismiss", "dismiss", ProblemDismissURL, false)
+	}
+}
+
+// problemTry is what a problem is doing, from the service's flags: "Trying
+// now", "Waiting to run", else its next try.
+templ problemTry(p Problem) {
+	if p.Trying {
+		<span class="text-rw-muted">{ " Trying now." }</span>
+	} else if p.Waiting {
+		<span class="text-rw-muted">{ " Waiting to run." }</span>
+	} else if !p.NextTry.IsZero() {
+		<span class="text-rw-muted">
+			{ " Next try " }
+			@When(p.NextTry) {
+				.
+			}
+		</span>
+	}
+}
+
+// groupTry is what a group's members are doing: "Trying now." when all are,
+// "3 of 34 trying now." when some are, the same for waiting.
+templ groupTry(p Problem) {
+	@groupCount(len(p.Members), countOf(p.Members, func(m Problem) bool { return m.Trying }), "Trying now.", "trying now.")
+	@groupCount(len(p.Members), countOf(p.Members, func(m Problem) bool { return m.Waiting }), "Waiting to run.", "waiting to run.")
+	if countOf(p.Members, func(m Problem) bool { return m.Trying || m.Waiting }) == 0 && !p.NextTry.IsZero() {
+		@problemTry(p)
+	}
+}
+
+templ groupCount(total, n int, all, some string) {
+	if n > 0 && n == total {
+		<span class="text-rw-muted">{ " " + all }</span>
+	} else if n > 0 {
+		<span class="text-rw-muted">{ " " + strconv.Itoa(n) + " of " + strconv.Itoa(total) + " " + some }</span>
+	}
+}
+
+func countOf(ms []Problem, f func(Problem) bool) int {
+	n := 0
+	for _, m := range ms {
+		if f(m) {
+			n++
+		}
+	}
+	return n
+}
+
+templ problemSince(p Problem) {
+	if !p.Since.IsZero() {
+		<span class="text-rw-muted">
+			{ " Since " }
+			@When(p.Since) {
+				.
+			}
+		</span>
+	}
+}
+
+templ problemLinkTo(v ProblemsView, p Problem) {
+	if p.Href != "" {
+		if p.Swap {
+			<a href={ templ.SafeURL(p.Href) } hx-get={ p.Href } hx-target="#main" hx-push-url="true" class={ problemLinkClass(v, p) }>{ p.LinkText }</a>
+		} else {
+			<a href={ templ.SafeURL(p.Href) } class={ problemLinkClass(v, p) }>{ p.LinkText }</a>
+		}
+	}
+}
+
+func problemLinkClass(v ProblemsView, p Problem) string {
+	if v.Banner {
+		return "shrink-0 underline hover:text-rw-text " + problemTone(p)
+	}
+	return "btn btn-sm btn-ghost shrink-0"
+}
+
+templ problemIcon(p Problem) {
+	<span class={ "mt-0.5 shrink-0", problemTone(p) }>
+		<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
+			<path d="M12 9v4"></path>
+			<path d="M12 17h.01"></path>
+		</svg>
+	</span>
+}
+
+// ProblemRow is one problem: a line, or a group that opens to its members.
+// Rows are flat: the list around them is the only box. A group's buttons sit
+// at the right edge of the row (on a phone, under it), in line with its
+// members' buttons.
+templ ProblemRow(v ProblemsView, p Problem) {
+	if len(p.Members) > 0 {
+		<li class="py-1 sm:relative" data-row id={ problemID(v, "problem-", p.Key) }>
+			<details data-keep-open id={ problemID(v, "problem-open-", p.Key) }>
+				<summary class="flex items-start gap-2 cursor-pointer list-none select-none sm:min-h-8 sm:pt-1 sm:pr-40">
+					@problemIcon(p)
+					<span class="flex-1 min-w-0 break-words text-rw-text">
+						{ p.Message }
+						@problemSince(p)
+						@groupTry(p)
+						@logChevron()
+					</span>
+				</summary>
+				<ul class={ "mt-1 ml-6 divide-y divide-rw-border/40", templ.KV("max-h-60 overflow-y-auto", v.Banner) }>
+					for _, m := range p.Members {
+						<li class="flex flex-wrap items-center gap-2 py-1" data-row id={ problemID(v, "problem-", m.Key) }>
+							<span class="flex-1 min-w-[10rem] break-words text-rw-text">
+								{ m.Name }
+								@problemTry(m)
+							</span>
+							<span class="ml-auto flex items-center gap-2">
+								@problemLinkTo(v, m)
+								@problemButtons(v, m, "Retry")
+							</span>
+						</li>
+					}
+				</ul>
+			</details>
+			<div class="mt-1 flex gap-2 sm:absolute sm:right-0 sm:top-1 sm:mt-0">
+				@problemButtons(v, p, "Retry all")
+			</div>
+		</li>
+	} else {
+		<li class="py-1" data-row id={ problemID(v, "problem-", p.Key) }>
+			<div class="flex flex-wrap items-start sm:items-center gap-2">
+				@problemIcon(p)
+				if v.Banner {
+					<span class="flex-1 basis-[calc(100%-2rem)] sm:basis-0 sm:min-w-[10rem] min-w-0 break-words text-rw-text sm:truncate" title={ p.Message }>{ p.Message }</span>
+					<span class="shrink-0">
+						@problemSince(p)
+						@problemTry(p)
+					</span>
+				} else if problemLong(p) {
+					// a raw error: two lines, the whole text in the title, Since and Next try under it
+					<span class="flex-1 basis-[calc(100%-2rem)] sm:basis-0 sm:min-w-[10rem] min-w-0">
+						<span class="line-clamp-2 break-words text-rw-text" title={ p.Message }>{ p.Message }</span>
+						<span class="block">
+							@problemSince(p)
+							@problemTry(p)
+						</span>
+					</span>
+				} else {
+					<span class="flex-1 basis-[calc(100%-2rem)] sm:basis-0 sm:min-w-[10rem] min-w-0 break-words text-rw-text">
+						{ p.Message }
+						@problemSince(p)
+						@problemTry(p)
+					</span>
+				}
+				if p.Area != "" {
+					<span class="text-xs text-rw-faint shrink-0">{ p.Area }</span>
+				}
+				@problemLinkTo(v, p)
+				@problemButtons(v, p, "Retry")
+			</div>
+		</li>
+	}
+}
+
+// ProblemsInner is the banner's content: the worst problems, one line each
+// with where to fix it (a group opens to its members, with Retry and
+// Dismiss), then "and N more"; nothing when none is open.
+templ ProblemsInner(ps []Problem, more string) {
+	if len(ps) > 0 {
+		<div id="problems" role="alert" class={ "border-b px-4 sm:px-6 py-2 text-sm max-h-[50vh] overflow-y-auto", problemsTone(ps) }>
+			<ul>
+				for _, p := range shownProblems(ps) {
+					@ProblemRow(ProblemsView{Banner: true}, p)
+				}
+				if n := moreProblems(ps); n > 0 {
+					<li class="py-1">
+						<a href={ templ.SafeURL(more) } class="text-rw-muted underline hover:text-rw-text">{ "and " + strconv.Itoa(n) + " more " + problemWord(n) }</a>
+					</li>
+				}
+			</ul>
+		</div>
+	}
+}
+
+// ProblemRegion is the banner's place in the header, for an admin even with
+// nothing open: a stream fills it, so a problem that opens later appears by
+// itself. It is kept across page changes, and holds no poll. Its stream is
+// opened by main.js (data-stream) only while the tab is visible.
+templ ProblemRegion(s Shell) {
+	<div id="problem-region" tabindex="-1" class="focus:outline-none" hx-preserve hx-ext="sse" data-stream={ ProblemEventsURL } sse-swap="problems" hx-swap="morph:innerHTML">
+		@ProblemsInner(s.Problems, s.ProblemsMore)
+	</div>
+}
+
+// FlashOOB is a toast sent out of band along with an answer.
+templ FlashOOB(f Flash) {
+	@flash(f, true)
+}
+
+// ProblemAnswer is the answer to a banner button: the region as it is now,
+// and the toast out of band.
+templ ProblemAnswer(ps []Problem, more string, f Flash) {
+	@ProblemsInner(ps, more)
+	@flash(f, true)
+}

@@ -131,6 +131,10 @@ type Options struct {
 	Uncapped map[Kind]bool
 	// Unpooled kinds never take a worker slot; lock sets still order them.
 	Unpooled map[Kind]bool
+	// Exact kinds are never cancelled by a newer job once running, and a
+	// waiting one is replaced only by a job with the very same lock set; any
+	// other newer job queues behind it.
+	Exact map[Kind]bool
 	// Caps overrides Cap for a kind (data-moving jobs run for hours).
 	Caps map[Kind]time.Duration
 	// Workers is re-read every pass, so a settings change applies within
@@ -631,6 +635,9 @@ func (r *Runner) EnqueueExclusive(
 	}
 	for _, o := range older {
 		if !job.Overlaps(j.LockSet, o.LockSet) || !job.Supersedes(j, o) {
+			continue
+		}
+		if r.opt.Exact[kind] && (o.State == job.Running || !slices.Equal(j.LockSet, o.LockSet)) {
 			continue
 		}
 		if a, ok := r.running[o.ID]; ok {

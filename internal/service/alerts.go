@@ -23,6 +23,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/hostdisk"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	fbackup "github.com/FyrmForge/stackr/internal/service/internal/flow/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
@@ -809,13 +810,35 @@ func (o *Orchestrator) certAlerts(ctx context.Context) {
 const backupRemind = 24 * time.Hour
 
 // backupResult takes a scheduled backup's outcome, or any panel backup's; key
-// names the schedule, or panel.
+// names the schedule, or panel. at says which run it was; the zero one is a
+// cron firing.
 // The first failure alerts, then a reminder each backupRemind it keeps
-// failing; a success resets. A skip (node offline) or a cancel is neither.
+// failing; a success resets. A skip (node offline), a user's cancel and a
+// run a newer job replaced are none of these, and leave the pending retry as
+// it is. A run cut off by the 12 hour cap or by a panel restart failed: it is
+// reported through a context that is no longer cancelled.
 // The row alert.backup.<key> holds when the last alert went.
-func (o *Orchestrator) backupResult(ctx context.Context, key, nodeID, subject string, err error) {
-	if errors.Is(err, context.Canceled) || ctx.Err() != nil || errors.Is(err, jobs.ErrSkipped) {
+func (o *Orchestrator) backupResult(ctx context.Context, key, nodeID, subject string, err error, at ...attempt) {
+	if errors.Is(err, jobs.ErrSkipped) {
 		return
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		if errors.Is(cause, jobs.ErrCancelled) || errors.Is(cause, jobs.ErrSuperseded) {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err != nil {
+			err = cutOff(cause, err)
+		}
+	}
+	var a attempt
+	if len(at) > 0 {
+		a = at[0]
+	}
+	if key == "panel" && a.Manual && a.HasDest && !o.manualPanelAbout(ctx, a.Dest) {
+		return // a manual copy elsewhere says nothing about the scheduled one
 	}
 	key = "alert.backup." + key
 	last, was, gerr := o.store.Settings.Get(ctx, key)
@@ -829,11 +852,23 @@ func (o *Orchestrator) backupResult(ctx context.Context, key, nodeID, subject st
 		o.clearProblem(ctx, key)
 		return
 	}
+	if id, ok := strings.CutPrefix(key, "alert.backup.schedule."); ok && o.scheduleOrphaned(ctx, id) {
+		return // a removed volume opens no problem, webhook or retry
+	}
 	what := "Backup of " + subject
 	if key == "alert.backup.panel" {
 		what = "Panel backup"
 	}
-	o.openProblem(ctx, key, SevCritical, what+" failing: "+err.Error())
+	msg := what + " failing: " + err.Error()
+	var de *fbackup.DestError
+	var sp *fbackup.SavedPausedError
+	switch {
+	case errors.As(err, &sp):
+		msg = what + " saved, but " + strings.Join(sp.Names, ", ") + " may still be paused."
+	case errors.As(err, &de) && de.DestID == "" && de.Text != "":
+		msg = what + " failing: " + de.Text // a cut-off: no destination to name
+	}
+	o.failBackupProblem(ctx, key, msg, err, a)
 	verb := "failed"
 	if was {
 		t, perr := time.Parse(time.RFC3339, last)

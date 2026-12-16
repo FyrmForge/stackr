@@ -730,6 +730,10 @@ func TestBackupFailedUnpauseKeepsArchive(t *testing.T) {
 	if r.Status != bk.Done || r.ObjectKey == "" {
 		t.Fatalf("run = %+v, want done with its key", r)
 	}
+	var saved *SavedPausedError
+	if !errors.As(err, &saved) || !slices.Equal(saved.Names, []string{"api"}) {
+		t.Errorf("the error is not the typed saved-but-paused one: %v", err)
+	}
 	if _, err := w.f.Backups.Restorable(ctx, r.ID, w.vol.ID); err != nil {
 		t.Fatalf("run not restorable: %v", err)
 	}
@@ -749,6 +753,10 @@ func TestBackupTarAndUnpauseBothFail(t *testing.T) {
 	}
 	if r.Status != bk.Failed {
 		t.Fatalf("run = %+v", r)
+	}
+	var saved *SavedPausedError
+	if errors.As(err, &saved) {
+		t.Error("a failed run reads as saved")
 	}
 }
 

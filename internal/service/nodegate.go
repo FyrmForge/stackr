@@ -391,12 +391,32 @@ func (o *Orchestrator) skipIfDown(ctx context.Context, err error, kind jobs.Kind
 // scheduleBackup is the schedule driver for a volume backup: queued, or
 // skipped when the volume's node is offline.
 func (o *Orchestrator) scheduleBackup(ctx context.Context, s store.BackupSchedule) error {
-	p, lock := backupJob{ScheduleID: s.ID, VolumeID: s.VolumeID}, "volume:"+s.VolumeID
+	return o.queueScheduled(ctx, s, false)
+}
+
+// errScheduleLive is a catch-up that finds its schedule's job already live.
+var errScheduleLive = errs.Conflictf("a backup of this schedule is already queued")
+
+// queueScheduled is scheduleBackup. A catch-up is exclusive on the schedule's
+// own key, in the same step as the enqueue, so it never queues a second run
+// (nor replaces the first) while one waits or runs.
+func (o *Orchestrator) queueScheduled(ctx context.Context, s store.BackupSchedule, catchUp bool) error {
+	if o.volumeOrphaned(ctx, s.VolumeID) {
+		return nil // a removed volume is not backed up; taken back, its schedule fires again
+	}
+	p, lock := backupJob{ScheduleID: s.ID, VolumeID: s.VolumeID}, backupLock(s.VolumeID, "schedule:"+s.ID)
 	err := o.volumeNodeUp(ctx, s.VolumeID)
-	if skipped, err := o.skipIfDown(ctx, err, kindBackup, p, lock); skipped || err != nil {
+	if skipped, err := o.skipIfDown(ctx, err, kindBackup, p, lock...); skipped || err != nil {
 		return err
 	}
-	_, err = o.enqueue(ctx, kindBackup, p, lock)
+	if !catchUp {
+		_, err = o.enqueue(ctx, kindBackup, p, lock...)
+		return err
+	}
+	_, err = o.enqueueExclusive(ctx, kindBackup, p, []string{lock[1]}, errScheduleLive, lock...)
+	if errors.Is(err, errScheduleLive) {
+		return nil
+	}
 	return err
 }
 

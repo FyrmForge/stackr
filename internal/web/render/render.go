@@ -73,9 +73,30 @@ func page(c *echo.Context, status int, s components.Shell, body, actions, drawer
 // Banners answers a page's header-banner poll: just #banners, read from the
 // same Shell the page was drawn with (the route sits under the page's scope).
 func Banners(c *echo.Context) error {
+	c.Set(problemsKey, nil) // the banners no longer draw problems: do not read them
 	s := Shell(c, "")
 	s.PollBanners = true
 	return respond.HTML(c, http.StatusOK, components.Banners(s))
+}
+
+// Problems is the banner's lines for service problems.
+func Problems(ps []service.Problem) []components.Problem {
+	var out []components.Problem
+	for _, p := range ps {
+		out = append(out, Problem(p))
+	}
+	return out
+}
+
+// Problem is the banner's line for a service problem, members included.
+func Problem(p service.Problem) components.Problem {
+	out := components.Problem{Critical: p.Severity == service.SevCritical, Message: p.Message, Since: p.Since,
+		Href: p.Link, LinkText: p.LinkText, Key: p.Key, Name: p.Name, NextTry: p.NextTry, Trying: p.Trying,
+		Waiting: p.Waiting, CanRetry: p.CanRetry, CanDismiss: p.CanDismiss}
+	for _, m := range p.Members {
+		out.Members = append(out.Members, Problem(m))
+	}
+	return out
 }
 
 // Bare is a page with no rail and no top bar, the setup wizard's (v0's
@@ -114,10 +135,7 @@ func Shell(c *echo.Context, title string) components.Shell {
 			s.Upgrading = up()
 		}
 		if ps, ok := c.Get(problemsKey).(func() []service.Problem); ok && s.Admin {
-			for _, p := range ps() {
-				s.Problems = append(s.Problems, components.Problem{Critical: p.Severity == service.SevCritical,
-					Message: p.Message, Since: p.Since, Href: p.Link, LinkText: p.LinkText})
-			}
+			s.Problems = Problems(ps())
 			s.ProblemsMore = service.ProblemsHref
 		}
 	}
@@ -341,7 +359,7 @@ func Waiting(orch *service.Orchestrator) echo.MiddlewareFunc {
 					return n
 				})
 				c.Set(problemsKey, func() []service.Problem {
-					ps, _ := orch.Problems(c.Request().Context())
+					ps, _ := orch.ProblemsSnapshot(c.Request().Context())
 					return ps
 				})
 			}

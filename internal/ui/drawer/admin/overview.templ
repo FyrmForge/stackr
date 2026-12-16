@@ -3,75 +3,39 @@ package admin
 import (
 	"fmt"
 	"strconv"
-	"strings"
-	"time"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
 
 // OverviewView is what needs the admin and how the server is set up.
 type OverviewView struct {
-	Problems []ProblemRow
+	Problems []c.Problem
 	Version  string
 	Update   string // "up to date", "v0.9.0 available", "" = never checked
 	Panel    string // the panel domain; "" = not set
 	Nodes    int
 	Webhook  bool   // an alert webhook is set
 	Guide    string // the setup guide's first step
+	Events   string // the stream that keeps it current
 }
 
-// ProblemRow is one open problem; Area is the section it belongs to.
-type ProblemRow struct {
-	Message, Area, Href, LinkText string
-	Critical                      bool
-	Since                         time.Time // zero = unknown
-}
-
-func problemTone(critical bool) string {
-	if critical {
-		return "text-rw-danger"
-	}
-	return "text-rw-warn"
-}
-
-// problemLink is a section on this page (swaps the section in) or a link
-// anywhere else, a ?drawer= over this page or an app's drawer over its
-// canvas, which only a full load opens.
-templ problemLink(r ProblemRow) {
-	if !strings.HasPrefix(r.Href, Base+"/") {
-		<a href={ templ.SafeURL(r.Href) } class="btn btn-sm btn-ghost shrink-0">{ r.LinkText }</a>
-	} else {
-		<a href={ templ.SafeURL(r.Href) } hx-get={ r.Href } hx-target="#main" hx-push-url="true" class="btn btn-sm btn-ghost shrink-0">{ r.LinkText }</a>
-	}
-}
-
+// Overview is kept current by its stream (no poll): the tab is the stream's
+// element and each event morphs its inside, so nothing reconnects or doubles.
 templ Overview(v OverviewView) {
-	<div id="tab-overview">
-		@c.LiveTab(Href("overview"), "tab-overview")
-		@c.Section("Open problems", "instance", "Each one clears by itself once it is fixed.") {
+	<div id="tab-overview" tabindex="-1" class="focus:outline-none" hx-ext="sse" data-stream={ v.Events } sse-swap="overview" hx-swap="morph:innerHTML">
+		@OverviewBody(v)
+	</div>
+}
+
+// OverviewBody is the tab's sections, what each stream event sends.
+templ OverviewBody(v OverviewView) {
+		@c.Section("Open problems", "instance", "Fix the cause, or retry or dismiss it here.") {
 			if len(v.Problems) == 0 {
 				<p class="text-sm text-rw-muted">Nothing needs you.</p>
 			} else {
 				<ul class="divide-y divide-rw-border">
 					for _, p := range v.Problems {
-						<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
-							<span class={ "mt-0.5 shrink-0 font-semibold", problemTone(p.Critical) } aria-hidden="true">!</span>
-							<span class="flex-1 min-w-0 text-rw-text">
-								{ p.Message }
-								if !p.Since.IsZero() {
-									<span class="text-rw-muted">
-										{ " Since " }
-										@c.When(p.Since)
-									</span>
-								}
-							</span>
-							if p.Area != "" {
-								<span class="text-xs text-rw-faint shrink-0">{ p.Area }</span>
-							}
-							if p.Href != "" {
-								@problemLink(p)
-							}
-						</li>
+						@c.ProblemRow(c.ProblemsView{Target: target()}, p)
 					}
 				</ul>
 			}
@@ -109,7 +73,6 @@ templ Overview(v OverviewView) {
 		@c.Section("Setup guide", "instance", "Walks through domains, git, observability, backups and nodes again.") {
 			<a href={ templ.SafeURL(v.Guide) } class="btn btn-primary btn-sm">Open the setup guide</a>
 		}
-	</div>
 }
 
 // DomainsView is Domains and proxy: the panel's and the proxy's knobs, then

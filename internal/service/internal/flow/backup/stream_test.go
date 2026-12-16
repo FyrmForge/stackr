@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	bk "github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
+	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -37,6 +39,10 @@ func fakeBucket(t *testing.T, w *world, fail bool) (store.BackupDest, func() []s
 		defer mu.Unlock()
 		if fail {
 			http.Error(rw, `<Error><Code>AccessDenied</Code><Message>no</Message></Error>`, http.StatusForbidden)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/.stackr-probe") { // the destination check
+			rw.Header().Set("ETag", `"x"`)
 			return
 		}
 		seen = append(seen, s3Seen{r.URL.Path, body, len(files), order(w.fake)})
@@ -113,5 +119,35 @@ func TestLiveBackupUploadErrorLeavesNothing(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(w.f.Scratch); len(files) != 0 {
 		t.Errorf("scratch left: %d files", len(files))
+	}
+}
+
+// The destination check writes one object, outside every run's own prefix, so
+// no listing of a run's archives (the prune among them) can count a leftover.
+func TestProbeKeyIsOutsideRunPrefixes(t *testing.T) {
+	w := setup(t)
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		rw.Header().Set("ETag", `"x"`)
+		if r.Method == http.MethodDelete {
+			rw.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	d := w.dest
+	d.Kind, d.Endpoint, d.Bucket, d.AccessKey, d.SecretKey = bk.S3, srv.URL, "b", "a", "s"
+	must(t, w.f.ProbeDest(ctx, d))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) == 0 || !strings.HasSuffix(paths[0], "/"+s3.ProbeKey) {
+		t.Fatalf("probe wrote %v, want %s", paths, s3.ProbeKey)
+	}
+	archives := bk.Prefix("o1", w.vol.ID, "") + "/"
+	if probe := s3.ProbeKey; probe != "stackr/.stackr-probe" || strings.HasPrefix(probe, archives) {
+		t.Errorf("probe key %q", s3.ProbeKey)
 	}
 }

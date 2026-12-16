@@ -75,7 +75,7 @@ func backupSchedule(t *testing.T, w *world, id string) {
 	ctx := context.Background()
 	vol := store.Volume{ID: "v-" + id, ScopeKind: "env", ScopeID: w.env, Slug: "data-" + id, Name: "data", CreatedAt: time.Now()}
 	must(t, w.st.Volumes.Create(ctx, vol))
-	must(t, w.st.BackupSchedules.Create(ctx, store.BackupSchedule{ID: id, VolumeID: vol.ID, Method: "tar",
+	must(t, w.st.BackupSchedules.Create(ctx, store.BackupSchedule{ID: id, VolumeID: vol.ID, Method: "volume",
 		Cron: "0 3 * * *", Timezone: "UTC", Keep: 3, Mode: "live", CreatedAt: time.Now()}))
 }
 

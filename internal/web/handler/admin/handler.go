@@ -6,8 +6,10 @@ package admin
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -59,6 +62,12 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(b+"/users/:user/enable", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "User enabled.", nil, h.orch.EnableUser(c.Request().Context(), c.Param("user"))
 	}), a.Require("user.admin"))
+	g.GET(b+"/problems/events", h.ProblemEvents, a.Require("admin.read"))
+	g.GET(b+"/overview/events", h.OverviewEvents, a.Require("admin.read"))
+	g.POST(b+"/problems/retry", h.problem(h.orch.RetryProblem), a.Require("container.admin"))
+	g.POST(b+"/problems/dismiss", h.problem(func(ctx context.Context, key string) (string, error) {
+		return "Dismissed.", h.orch.DismissProblem(ctx, key)
+	}), a.Require("serverdefaults.set"))
 	g.POST(b+"/update/check", h.Check, a.Require("admin.read"))
 	g.POST(b+"/update/run", h.Upgrade, a.Require("container.admin"))
 	g.POST(b+"/update/workers", h.act("update", func(c *echo.Context) (string, *service.Job, error) {
@@ -221,6 +230,42 @@ func (h *handler) act(section string, do func(*echo.Context) (string, *service.J
 	}
 }
 
+// problem is Retry or Dismiss on the problem whose key came as a form value;
+// do returns the note to show, and a refusal (a gone key included) comes from
+// the service. From Overview the answer is its section (no note of its own)
+// and a toast out of band, for success and refusal alike. From the header
+// banner (banner=1), which sits on pages with no section, it is the banner's
+// content as it is now plus a toast out of band. The answer reads Problems
+// fresh, never the streams' snapshot.
+func (h *handler) problem(do func(context.Context, string) (string, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		ctx := c.Request().Context()
+		note, err := do(ctx, c.FormValue("key"))
+		f, status := comp.Flash{Message: note, Kind: "success"}, http.StatusOK
+		if err != nil {
+			msg, ok := render.Refused(err)
+			if !ok {
+				return middleware.HTTPError(err)
+			}
+			f, status = comp.Flash{Message: msg, Kind: "error"}, http.StatusUnprocessableEntity
+		}
+		if c.FormValue("banner") == "" {
+			// The section's own note sits at the end of a long list and the next
+			// stream event morphs it away: the toast says it instead.
+			frame, body, verr := h.view(c, "overview", extra{})
+			if verr != nil {
+				return middleware.HTTPError(verr)
+			}
+			return respond.HTML(c, status, templ.Join(ui.View(frame, body), comp.FlashOOB(f)))
+		}
+		ps, perr := h.orch.Problems(ctx)
+		if perr != nil {
+			return middleware.HTTPError(perr)
+		}
+		return respond.HTML(c, status, templ.Join(comp.ProblemAnswer(render.Problems(ps), service.ProblemsHref, f), ui.NavBadges(h.badgesOf(ctx, ps))))
+	}
+}
+
 // POST /-/admin/update/check reaches the release host; a failure is the section's text,
 // not an error page (a panel may have no way out).
 func (h *handler) Check(c *echo.Context) error {
@@ -297,13 +342,19 @@ func (h *handler) view(c *echo.Context, section string, x extra) (ui.ViewFrame, 
 	if err != nil {
 		return ui.ViewFrame{}, nil, err
 	}
-	f := ui.ViewFrame{Section: section, Badges: badges(ps)}
-	// the rail's waiting badge, on the section that answers it
-	if n, err := h.orch.HostGrantsWaiting(c.Request().Context()); err == nil && n > 0 {
-		f.Badges["host-access"] = ui.Badge{N: n}
-	}
+	f := ui.ViewFrame{Section: section, Badges: h.badgesOf(c.Request().Context(), ps)}
 	body, err := h.section(c, section, x, ps)
 	return f, body, err
+}
+
+// badgesOf is the side menu's counts: open problems per section, and the host
+// access requests waiting on their own section.
+func (h *handler) badgesOf(ctx context.Context, ps []service.Problem) map[string]ui.Badge {
+	bs := badges(ps)
+	if n, err := h.orch.HostGrantsWaiting(ctx); err == nil && n > 0 {
+		bs["host-access"] = ui.Badge{N: n}
+	}
+	return bs
 }
 
 // problemSection is the section a problem is fixed in: its link's, or Nodes
@@ -328,10 +379,11 @@ func badges(ps []service.Problem) map[string]ui.Badge {
 		out[key] = b
 	}
 	for _, p := range ps {
-		crit := p.Severity == service.SevCritical
-		add("overview", crit)
-		if s := problemSection(p); s != "" && s != "overview" {
-			add(s, crit)
+		add("overview", p.Severity == service.SevCritical)
+		for _, m := range append([]service.Problem{p}, p.Members...) { // a group counts where its members are fixed
+			if s := problemSection(m); s != "" && s != "overview" {
+				add(s, m.Severity == service.SevCritical)
+			}
 		}
 	}
 	return out
@@ -428,10 +480,16 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 // overview is the open problems, the version and update state, the nodes,
 // whether alerts go anywhere, and the setup guide.
 func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Component, error) {
+	v, err := h.overviewView(c, ps)
+	return ui.Overview(v), err
+}
+
+func (h *handler) overviewView(c *echo.Context, ps []service.Problem) (ui.OverviewView, error) {
 	ctx := c.Request().Context()
-	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains"}
+	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains", Events: ui.Base + "/overview/events"}
 	for _, p := range ps {
-		r := ui.ProblemRow{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Critical: p.Severity == service.SevCritical, Since: p.Since}
+		r := render.Problem(p)
+		r.Swap = strings.HasPrefix(r.Href, ui.Base+"/")
 		if it, ok := ui.Find(problemSection(p)); ok {
 			r.Area = it.Label
 		}
@@ -445,16 +503,66 @@ func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Compone
 	}
 	var err error
 	if v.Panel, err = h.orch.Setting(ctx, "panel_domain"); err != nil {
-		return nil, err
+		return v, err
 	}
 	ns, err := h.orch.Nodes(ctx)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	v.Nodes = len(ns) // an offline one is an open problem above
 	a, err := h.orch.AlertSettings(ctx)
 	v.Webhook = a.URL != ""
-	return ui.Overview(v), err
+	return v, err
+}
+
+// ProblemEvents (GET /-/admin/problems/events) keeps the header's problem
+// banner current: its content at connect, then whenever it changes.
+func (h *handler) ProblemEvents(c *echo.Context) error {
+	var seen []service.Problem
+	seenGrants, first := 0, true
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		ps, err := h.orch.ProblemsSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		grants, _ := h.orch.HostGrantsWaiting(ctx)
+		if !first && grants == seenGrants && reflect.DeepEqual(ps, seen) { // the snapshot is shared: unchanged is the same slice
+			return nil, nil
+		}
+		// the banner, and the side menu's badges out of band (a page without
+		// them ignores the swap), so both follow one event
+		body, err := render.Event(ctx, templ.Join(
+			comp.ProblemsInner(render.Problems(ps), service.ProblemsHref),
+			ui.NavBadges(h.badgesOf(ctx, ps)),
+		))
+		if err != nil {
+			return nil, err
+		}
+		seen, seenGrants, first = ps, grants, false
+		return []stream.Msg{{Name: "problems", Body: body}}, nil
+	})
+}
+
+// OverviewEvents (GET /-/admin/overview/events) keeps Overview's tab current
+// the same way: version, nodes, update and problems, no poll.
+func (h *handler) OverviewEvents(c *echo.Context) error {
+	last := stream.HTML("\x00")
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		ps, err := h.orch.ProblemsSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		v, err := h.overviewView(c, ps)
+		if err != nil {
+			return nil, err
+		}
+		body, err := render.Event(ctx, ui.OverviewBody(v))
+		if err != nil || body == last {
+			return nil, err
+		}
+		last = body
+		return []stream.Msg{{Name: "overview", Body: body}}, nil
+	})
 }
 
 // updateTab is the running version, the upgrade and the worker rollout.

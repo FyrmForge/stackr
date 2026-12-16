@@ -165,6 +165,26 @@ func badgeTitle(key string, n int) string {
 	return plural(n, "open problem")
 }
 
+// NavBadge is one side menu item's count, always on the page (empty when
+// there is none) so the problem stream can swap it out of band.
+templ NavBadge(key string, b Badge, oob bool) {
+	if b.N > 0 {
+		<span id={ "badge-" + key } class={ badgeClass(b) } title={ badgeTitle(key, b.N) } if oob { hx-swap-oob="true" }>{ strconv.Itoa(b.N) }</span>
+	} else {
+		<span id={ "badge-" + key } hidden if oob { hx-swap-oob="true" }></span>
+	}
+}
+
+// NavBadges is every item's badge, out of band: sent with the problem
+// banner's stream so the side menu follows the same event as the list.
+templ NavBadges(bs map[string]Badge) {
+	for _, g := range Groups {
+		for _, it := range g.Items {
+			@NavBadge(it.Key, bs[it.Key], true)
+		}
+	}
+}
+
 func badgeClass(b Badge) string {
 	if b.Critical {
 		return "ml-auto rounded-full bg-rw-danger/15 px-1.5 text-[10px] font-semibold text-rw-danger"
@@ -216,9 +236,7 @@ templ View(f ViewFrame, body templ.Component) {
 						}
 					>
 						<span>{ it.Label }</span>
-						if b := f.Badges[it.Key]; b.N > 0 {
-							<span class={ badgeClass(b) } title={ badgeTitle(it.Key, b.N) }>{ strconv.Itoa(b.N) }</span>
-						}
+						@NavBadge(it.Key, f.Badges[it.Key], false)
 					</a>
 				}
 			}

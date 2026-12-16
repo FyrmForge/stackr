@@ -40,6 +40,14 @@ type Problem struct {
 	Since    time.Time
 	Link     string
 	LinkText string
+
+	Name       string    // member label inside a group; "" for a plain problem
+	Members    []Problem // a group's problems, sorted by Name
+	NextTry    time.Time // next automatic retry; zero when none is armed
+	Trying     bool      // a backup job of this problem is queued or running (from the jobs table)
+	Waiting    bool      // a retry is due now but not started: another job holds the volume, or the pass has not reached it
+	CanRetry   bool      // Retry does something for this problem
+	CanDismiss bool      // false for computed problems
 }
 
 // problemRow is a problem.<key> row's value. The link is built on read
@@ -48,28 +56,54 @@ type problemRow struct {
 	Severity string    `json:"severity"`
 	Message  string    `json:"message"`
 	Since    time.Time `json:"since"` // RFC3339
+
+	// Cause groups rows that fail for one reason ("backup|<dest id>|unreachable");
+	// "" is never grouped. CauseText is its words ("cannot reach s3.example.com").
+	Cause     string `json:"cause,omitempty"`
+	CauseText string `json:"cause_text,omitempty"`
+	// NextAt is the next automatic try (Due) or, when not Due, only the
+	// schedule's own next firing, for display. Tries counts attempts made.
+	NextAt    time.Time `json:"next_at,omitzero"`
+	Due       bool      `json:"due,omitempty"`
+	Tries     int       `json:"tries,omitempty"`
+	Dismissed bool      `json:"dismissed,omitempty"`
+	// DismissedAt is when it was dismissed; a stale row is hidden for one
+	// schedule interval from then.
+	DismissedAt time.Time `json:"dismissed_at,omitzero"`
 }
 
 func problemKey(alertKey string) string {
 	return problemPrefix + strings.TrimPrefix(alertKey, "alert.")
 }
 
-// problemSince is when the problem behind alertKey opened; now if it is not open.
-func (o *Orchestrator) problemSince(ctx context.Context, alertKey string) time.Time {
-	if v, ok, err := o.store.Settings.Get(ctx, problemKey(alertKey)); err == nil && ok {
-		var r problemRow
-		if json.Unmarshal([]byte(v), &r) == nil && !r.Since.IsZero() {
-			return r.Since
-		}
-	}
-	return time.Now().UTC()
+// openProblem opens (or rewords) the problem behind alertKey. An open one
+// keeps its since and every field it does not set (cause, next try,
+// dismissal); an unchanged one is not written again.
+func (o *Orchestrator) openProblem(ctx context.Context, alertKey, sev, msg string) {
+	o.updateProblem(ctx, alertKey, sev, msg, nil)
 }
 
-// openProblem opens (or rewords) the problem behind alertKey. An open one
-// keeps its since; an unchanged one is not written again.
-func (o *Orchestrator) openProblem(ctx context.Context, alertKey, sev, msg string) {
-	old, _, _ := o.store.Settings.Get(ctx, problemKey(alertKey))
-	b, _ := json.Marshal(problemRow{Severity: sev, Message: oneLine(msg), Since: o.problemSince(ctx, alertKey)})
+// updateProblem is openProblem that lets set edit the carried row first. A
+// dismissed problem stays dismissed unless its severity rises.
+func (o *Orchestrator) updateProblem(ctx context.Context, alertKey, sev, msg string, set func(*problemRow)) {
+	o.problemMu.Lock()
+	defer o.problemMu.Unlock()
+	old, had, _ := o.store.Settings.Get(ctx, problemKey(alertKey))
+	var r problemRow
+	if had {
+		_ = json.Unmarshal([]byte(old), &r)
+	}
+	if r.Since.IsZero() {
+		r.Since = time.Now().UTC()
+	}
+	if sevRank(sev) > sevRank(r.Severity) {
+		r.Dismissed, r.DismissedAt = false, time.Time{}
+	}
+	r.Severity, r.Message = sev, oneLine(msg)
+	if set != nil {
+		set(&r)
+	}
+	b, _ := json.Marshal(r)
 	if string(b) == old {
 		return
 	}
@@ -86,6 +120,8 @@ func (o *Orchestrator) hasProblem(ctx context.Context, alertKey string) bool {
 // clearProblem deletes the problem behind alertKey; a healthy check runs
 // it every time, so it only writes when there is one.
 func (o *Orchestrator) clearProblem(ctx context.Context, alertKey string) {
+	o.problemMu.Lock()
+	defer o.problemMu.Unlock()
 	if o.hasProblem(ctx, alertKey) {
 		_ = o.store.Settings.Delete(ctx, problemKey(alertKey))
 	}
@@ -143,6 +179,7 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 	if err != nil {
 		return nil, err
 	}
+	var stored []storedProblem
 	for k, v := range rows {
 		var r problemRow
 		if json.Unmarshal([]byte(v), &r) != nil {
@@ -151,11 +188,18 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 		p := Problem{Key: strings.TrimPrefix(k, problemPrefix), Severity: r.Severity, Message: r.Message, Since: r.Since}
 		var ok bool
 		if p.Link, p.LinkText, ok = o.problemLink(ctx, p.Key, nodes); ok {
-			out = append(out, p)
+			stored = append(stored, storedProblem{Problem: p, row: r})
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // a lookup that failed on a dead context is no proof the subject is gone
 		}
 		_ = o.store.Settings.Delete(ctx, k)
 		_ = o.store.Settings.Delete(ctx, "alert."+p.Key)
+	}
+	out = append(out, o.groupProblems(ctx, stored)...)
+	if err := ctx.Err(); err != nil {
+		return nil, err // reads that failed on it were swallowed above
 	}
 	slices.SortFunc(out, func(a, b Problem) int {
 		if c := cmp.Compare(sevRank(b.Severity), sevRank(a.Severity)); c != 0 {
@@ -187,6 +231,9 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			v, err := o.volumes.Get(ctx, vid)
 			if errors.Is(err, errs.ErrNotFound) || (err == nil && v.OrphanedAt != nil) {
 				return "", "", false
+			}
+			if ss, err := o.backups.Schedules(ctx, vid); err == nil && len(ss) == 0 {
+				return "", "", false // the last schedule went: nothing is overdue
 			}
 			return o.volumeLink(ctx, v)
 		}
@@ -285,8 +332,8 @@ func (o *Orchestrator) scheduleLink(ctx context.Context, id string) (href, text 
 		return "", "", false
 	}
 	v, err := o.volumes.Get(ctx, s.VolumeID)
-	if errors.Is(err, errs.ErrNotFound) {
-		return "", "", false
+	if errors.Is(err, errs.ErrNotFound) || (err == nil && v.OrphanedAt != nil) {
+		return "", "", false // a volume dropped from its stack file has no problem
 	}
 	return o.volumeLink(ctx, v)
 }

@@ -612,11 +612,14 @@ func (l *Leaf) SettleRestored(ctx context.Context, note, key string, size int64)
 
 // Interrupted fails every run left running: its job died with the process
 // that ran it, so nothing else closes it. Boot calls it after SettleRestored.
-func (l *Leaf) Interrupted(ctx context.Context) error {
+// It returns the runs it closed, so the caller can report each; a run the
+// shutdown already recorded is not among them.
+func (l *Leaf) Interrupted(ctx context.Context) ([]store.BackupRun, error) {
+	var closed []store.BackupRun
 	for _, kind := range []string{KindVolume, KindPanel} {
 		rs, err := l.runs.ListByKind(ctx, kind)
 		if err != nil {
-			return err
+			return closed, err
 		}
 		for _, r := range rs {
 			if r.Status != Running {
@@ -625,11 +628,12 @@ func (l *Leaf) Interrupted(ctx context.Context) error {
 			now := time.Now().UTC()
 			r.Status, r.Error, r.FinishedAt = Failed, "stackrd restarted while this backup ran", &now
 			if err := l.runs.Update(ctx, r); err != nil {
-				return err
+				return closed, err
 			}
+			closed = append(closed, r)
 		}
 	}
-	return nil
+	return closed, nil
 }
 
 func (l *Leaf) GetRun(ctx context.Context, id string) (store.BackupRun, error) {

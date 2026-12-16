@@ -363,6 +363,13 @@ type Orchestrator struct {
 	traffic  *ltraffic.Leaf
 	canvas   *canvas.Leaf
 
+	problemMu sync.Mutex // every read-modify-write of a problem.<key> row
+	retryMu   sync.Mutex // one backup retry pass at a time
+
+	snapMu sync.Mutex // ProblemsSnapshot: held while it computes
+	snapAt time.Time
+	snap   []Problem
+
 	deploy    *deploy.Flow
 	engines   *mflow.Flow
 	promote   *promote.Flow
@@ -1103,6 +1110,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			// Rollouts of different stacks run in parallel; lock sets order the rest.
 			// ponytail: no ceiling, a burst across many envs starts every rollout at once; cap at ~32 if pulls or health checks time out under load.
 			Unpooled: map[jobs.Kind]bool{kindPromote: true, kindDeploy: true},
+			// A backup that runs is never cancelled by the next firing, and
+			// backups of different origins queue instead of replacing each other.
+			Exact: map[jobs.Kind]bool{kindBackup: true, kindPanelBackup: true},
 			// Kinds that copy a volume or database outrun the 30 minute default.
 			Caps: dataCaps,
 			Hold: orch.upgrading.Load,
@@ -1201,10 +1211,12 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.unpauseLeftovers(ctx)                           // before the queue starts: no backup holds a pause yet
 	orch.settleRestored(ctx)
 	orch.sweepMoveTemps()
-	if err := orch.backups.Interrupted(ctx); err != nil {
+	cut, err := orch.backups.Interrupted(ctx)
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("close interrupted backups: %w", err)
 	}
+	orch.reportInterrupted(ctx, cut)
 	// Before the workers start, so no job holds a dump or a clone yet.
 	if err := orch.sweepSeeds(ctx); err != nil {
 		slog.Warn("seeds: boot sweep skipped", "err", err)

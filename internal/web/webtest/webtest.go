@@ -85,13 +85,19 @@ const streamWindow = 50 * time.Millisecond
 // before it is cancelled; it is an error if it ended sooner. Call it inside a synctest bubble.
 func (s *Site) Stream(t *testing.T, path string, act func()) string {
 	t.Helper()
+	return s.StreamAs(t, s.session, path, act)
+}
+
+// StreamAs is Stream under another session ("" = a visitor).
+func (s *Site) StreamAs(t *testing.T, session, path string, act func()) string {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var rec *httptest.ResponseRecorder
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rec = s.DoCtx(ctx, t, "GET", path, nil)
+		rec = s.send(ctx, session, "GET", path, nil)
 	}()
 	synctest.Wait()
 	if act != nil {
