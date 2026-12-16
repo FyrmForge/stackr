@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -124,20 +123,30 @@ func (s *dnsState) finish(seq uint64, err error) {
 	}
 }
 
-// onlyLooking: failed is the last sync's, and all that kept it from working
-// is Automatic nodes with no address found yet.
-func (s *dnsState) onlyLooking(failed string) bool {
+// missingAddress: failed is the last sync's, and all that kept it from
+// working is nodes with no address to write (only). own: node id is one.
+func (s *dnsState) missingAddress(failed, id string) (only, own bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.err != nil && failed == named(s.err) && lookingOnly(s.err)
+	if s.err == nil || failed != named(s.err) {
+		return false, false
+	}
+	return missingOnly(s.err, id)
 }
 
-func lookingOnly(err error) bool {
+func missingOnly(err error, id string) (only, own bool) {
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
-		return !slices.ContainsFunc(j.Unwrap(), func(e error) bool { return !lookingOnly(e) })
+		for _, e := range j.Unwrap() {
+			o, mine := missingOnly(e, id)
+			if !o {
+				return false, false
+			}
+			own = own || mine
+		}
+		return true, own
 	}
 	np, ok := err.(*NoPublicIP)
-	return ok && np.Automatic
+	return ok, ok && np.NodeID == id
 }
 
 // addressSaved notes that node id's address was saved, before the kick: the

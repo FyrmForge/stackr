@@ -551,3 +551,36 @@ func TestAddressPlanNamesTheNodesOwnIPv4(t *testing.T) {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
 }
+
+// The address block of an Off node leaves the missing address to the DNS
+// banner; a provider that fails keeps its red line. The API has no banner.
+func TestAddressBlockLeavesTheMissingAddressToTheBanner(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	ctx := context.Background()
+	ctl := r.holdOff(t)
+	r.o.trustAsync.Wait()
+	defer pauseDNS(r.o)()
+	own := r.o.noPublicIP(ctx, ctl, "controller")
+	provider := errors.New("Namecheap said no")
+	for name, c := range map[string]struct {
+		err         error
+		screen, api string
+	}{
+		"own address missing":       {errors.Join(own), "", own.Error()},
+		"provider failed":           {errors.Join(provider), provider.Error(), provider.Error()},
+		"both":                      {errors.Join(own, provider), errors.Join(own, provider).Error(), errors.Join(own, provider).Error()},
+		"another node's is missing": {errors.Join(r.o.noPublicIP(ctx, "w1", "w1")), "", ""},
+	} {
+		r.o.dnsSync.mu.Lock()
+		r.o.dnsSync.failed, r.o.dnsSync.err = map[string]string{ctl: c.err.Error()}, c.err
+		r.o.dnsSync.mu.Unlock()
+		d, err := r.o.NodeDetail(ctx, ctl)
+		must(t, err)
+		out, err := r.o.GetNode(ctx, ctl)
+		must(t, err)
+		if d.AddressFailed != c.screen || out.AddressFailed != c.api {
+			t.Errorf("%s: screen %q, api %q", name, d.AddressFailed, out.AddressFailed)
+		}
+	}
+}

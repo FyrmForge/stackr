@@ -228,6 +228,9 @@ func (o *Orchestrator) NodeDetail(ctx context.Context, id string) (NodeDetail, e
 	d.RecordsAt = rf.recordsAt(id)
 	af := o.addressFacts(ctx, n, d.FoundIP, d.FoundAt, d.EffectiveIP)
 	d.AddressSince, d.AddressBusy, d.AddressFailed, d.AddressNotes, d.AddressNoIPv4 = af.Since, af.Busy, af.Failed, af.Notes, af.NoIPv4
+	if af.NoAddress {
+		d.AddressFailed = "" // the DNS banner on the same screen names it
+	}
 	if m := o.meshSvc(); m != nil {
 		if f, ok := m.factsOf(id); ok {
 			d.Facts = &f

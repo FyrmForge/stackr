@@ -56,9 +56,12 @@ type addressFactsOut struct {
 	Busy    bool
 	Failed  string
 	Looking bool
-	Waiting string
-	NoIPv4  bool
-	Notes   []AddressNote
+	// NoAddress: all that failed is the missing address of this node, which
+	// stackr does not look for. Failed says so; the banner names it too.
+	NoAddress bool
+	Waiting   string
+	NoIPv4    bool
+	Notes     []AddressNote
 }
 
 // addressFacts is a node's address as its drawer shows it beyond the mode:
@@ -70,7 +73,11 @@ func (o *Orchestrator) addressFacts(ctx context.Context, n store.Node, found str
 	}
 	auto := n.PublicIP == "" && !n.AddressOff
 	busy, failed := o.addressSync(ctx, n)
-	out.Looking = auto && o.dnsSync.onlyLooking(failed)
+	missing, own := o.dnsSync.missingAddress(failed, n.ID)
+	out.Looking, out.NoAddress = auto && own, !auto && own
+	if missing && !own {
+		failed = "" // another node's records wait for an address, not these
+	}
 	var notes []AddressNote
 	for _, key := range []string{addrTypedAlert(n.ID), addrClosedAlert(n.ID)} {
 		v, ok, err := o.store.Settings.Get(ctx, problemKey(key))
