@@ -2,12 +2,10 @@ package domain
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 )
 
 // defaultCopyHeaders are what an auth provider hands back when the domain
@@ -34,42 +32,39 @@ func authHandlers(e Extras, t TileRoute, expand Expand) ([]route, error) {
 			}},
 		})
 	}
-	fa, err := forwardAuth(e.ForwardAuth, t.OrgNames, t.FwdApproved)
+	fa, err := forwardAuth(e.ForwardAuth, t.Fwd)
 	return append(hs, fa...), err
 }
 
 // forwardAuth is what the Caddyfile forward_auth directive expands to: a GET
 // with no body to the provider, then on 2xx the CopyHeaders ride on the
 // request and it continues; anything else is the provider's own answer. The
-// URL and names were checked by checkProxyStrings, which domainRoute runs
-// first so a bad one leaves the route out; a bad one here yields nothing
-// (open), so that check must stay.
+// URL is checked by FwdHost here too, and a failure leaves the route out
+// (never open).
 //
-// A public host is dialled at the address checked here, not by name, so Caddy's
-// own lookup cannot see a rebound one; the Host header and the TLS server name
-// stay the URL's. A private host is dialled the same way, at the address it
-// resolved to, and only when that pin is in approved (what a server admin
-// granted the tile); else the route is left out. A same-org tile (orgNames)
-// is dialled by its Docker name.
-func forwardAuth(fa *ForwardAuth, orgNames, approved []string) ([]route, error) {
+// The target of each URL comes from the caller (fwd), already judged: a
+// public or approved private host is dialled at its address, not by name, so
+// Caddy's own lookup cannot see a rebound one; the Host header and the TLS
+// server name stay the URL's. A zero target is a same-org tile, dialled by its
+// Docker name. A URL with an error or no entry fails closed.
+func forwardAuth(fa *ForwardAuth, fwd map[string]FwdTarget) ([]route, error) {
 	if fa == nil {
 		return nil, nil
 	}
-	u, err := url.Parse(fa.URL)
-	if err != nil || u.Host == "" {
-		return nil, errors.New("forward auth: the URL has no host")
-	}
-	ip, pin, err := fwdTarget(fa.URL, orgNames)
+	hostname, port, err := FwdHost(fa.URL)
 	if err != nil {
 		return nil, err
 	}
-	if pin != "" && !slices.Contains(approved, pin) {
-		_, at, _ := strings.Cut(pin, "@")
-		return nil, fmt.Errorf("forward auth to %s (%s) needs a server admin's approval", at, strings.ToLower(u.Hostname()))
+	target, ok := fwd[fa.URL]
+	if !ok {
+		return nil, errors.New("forward auth: the host was not resolved")
 	}
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	if target.Err != nil {
+		return nil, target.Err
+	}
+	u, err := url.Parse(fa.URL)
+	if err != nil {
+		return nil, err
 	}
 	names := fa.CopyHeaders
 	if len(names) == 0 {
@@ -102,10 +97,10 @@ func forwardAuth(fa *ForwardAuth, orgNames, approved []string) ([]route, error) 
 	if path == "" {
 		path = "/"
 	}
-	dial, host := net.JoinHostPort(u.Hostname(), port), "{http.reverse_proxy.upstream.hostport}"
-	pinned := ip.IsValid()
+	dial, host := net.JoinHostPort(hostname, port), "{http.reverse_proxy.upstream.hostport}"
+	pinned := target.IP.IsValid()
 	if pinned {
-		dial, host = net.JoinHostPort(ip.String(), port), u.Host
+		dial, host = net.JoinHostPort(target.IP.String(), port), u.Host
 	}
 	rp := route{
 		"handler":   "reverse_proxy",

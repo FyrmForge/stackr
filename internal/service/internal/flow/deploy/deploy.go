@@ -51,6 +51,13 @@ import (
 
 // Flow holds the leaves it sequences; it has no Docker handle of its own.
 type Flow struct {
+	// dialled is the approved address the last proxy build dialled for a tile
+	// name's forward auth host and port that holds two or more usable
+	// approvals (fwdDialKey), so a build while DNS is dead or names neither
+	// keeps the address in use and the watch names the same one. In memory: after
+	// a panel restart it is empty and the first address in order is dialled.
+	dialMu  sync.Mutex
+	dialled map[string]netip.Addr
 	// Deployed is told when a deploy of a tile (any job's) has recreated it
 	// successfully. nil means nobody listens.
 	Deployed func(tileID string)
@@ -95,6 +102,10 @@ type Flow struct {
 	// Closed says whether t runs without internet now (its effective value);
 	// nil = every tile is open.
 	Closed func(ctx context.Context, t store.Tile) (bool, error)
+	// FwdLookup resolves a forward auth host; nil = the system resolver. A test
+	// hands its own, so parallel ones need no shared global.
+	FwdLookup func(ctx context.Context, host string) []netip.Addr
+
 	// LookupHost resolves a share's server name; nil = the system resolver.
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 
@@ -821,7 +832,7 @@ func (f *Flow) resolve(
 		return resolved{}, err
 	}
 	rr := params.NewResolver(snap)
-	r := resolved{name: "stackr-" + t.Slug + "-" + short(t.ID) + "-" + rnd()}
+	r := resolved{name: replicaPrefix(t) + rnd()}
 
 	// PR envs never hold grants (a fork PR runs unreviewed code): a tile
 	// asking for host access is not deployed there, and does not park.
@@ -1012,6 +1023,11 @@ func (f *Flow) depParked(ctx context.Context, t store.Tile, refDeps []string) er
 	}
 	return nil
 }
+
+// replicaPrefix starts every replica container name of t; the rest is 6 hex.
+// Forward auth reads it (domain.OrgHas) for a tile whose containers cannot be
+// listed, so change both together.
+func replicaPrefix(t store.Tile) string { return "stackr-" + t.Slug + "-" + short(t.ID) + "-" }
 
 func short(id string) string { return id[:min(8, len(id))] }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 type vipStub struct{}
@@ -83,6 +84,8 @@ func newWorld(t *testing.T, opts ...Option) *world {
 				}
 			}),
 			WithDocker(w.fake),
+			// Never this machine's: a public address turns DNS checks on.
+			WithHostInterfaces(func() []worker.Iface { return nil }),
 			WithInlineDomainApply(true),
 			WithVIP(vipStub{}),
 			WithProxy(func(_ context.Context, cfg json.RawMessage) error {

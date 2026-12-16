@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/web/handler/tile"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
@@ -44,6 +45,37 @@ func TestTileLiveStream(t *testing.T) {
 			if strings.Contains(body, "event: word") {
 				t.Errorf("%s: the status word did not change, yet word was sent", tab)
 			}
+		}
+	})
+}
+
+// The Settings tab's domain list does not poll: the stream sends "domains" at
+// connect and again whenever the rendered rows change (here a domain is added
+// while it is open), and the list reads itself on that event.
+func TestTileLiveStreamDomains(t *testing.T) {
+	stream.PollEvery, tile.LiveEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		page := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
+		if !strings.Contains(page, `hx-trigger="sse:domains"`) || !strings.Contains(page, `data-poll-retry="sse:domains"`) {
+			t.Error("the domain list does not read itself on the domains event")
+		}
+		if i := strings.Index(page, `id="live-domains"`); i < 0 || strings.Contains(page[i:min(len(page), i+600)], "every 4s") {
+			t.Error("the domain list still polls")
+		}
+		body := s.Stream(t, drawer+"/live?tab=settings", func() {
+			if _, err := s.Orch.AttachDomain(t.Context(), s.Tile.ID, service.DomainSpec{Host: "app.acme.dev"}); err != nil {
+				t.Error(err)
+			}
+		})
+		if n := strings.Count(body, "event: domains\n"); n != 2 {
+			t.Errorf("domains sent %d times, want 2 (connect, then the added row):\n%s", n, body)
+		}
+		if body := s.Stream(t, drawer+"/live?tab=settings", nil); strings.Count(body, "event: domains\n") != 1 {
+			t.Errorf("an unchanged list sent domains again:\n%s", body)
+		}
+		if body := s.Stream(t, drawer+"/live?tab=status", nil); strings.Contains(body, "event: domains") {
+			t.Error("the Status tab got domains")
 		}
 	})
 }

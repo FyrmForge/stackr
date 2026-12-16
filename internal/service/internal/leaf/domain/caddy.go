@@ -62,10 +62,11 @@ type Install struct {
 	// for the tile-serving servers. By default the line carries no query
 	// string, no headers but User-Agent, and the client address; the three
 	// flags below put those parts back or take the address away.
-	// LeftOut, when set, is told of each tile left out of a config and why;
-	// the tile is then no error of the build (one tile's bad route must not
-	// fail the push of the others). Nil: Build returns the errors.
-	LeftOut                              func(tileID string, err error)
+	// OnTile, when set, is told of every tile judged: nil error = built, else
+	// why it is left out. The tile is then no error of the build (one tile's
+	// bad route must not fail the push of the others). Nil: Build returns the
+	// errors.
+	OnTile                               func(tileID string, err error)
 	AccessLog                            bool
 	AccessQuery, AccessIP, AccessHeaders bool
 }
@@ -95,13 +96,10 @@ type TileRoute struct {
 	// env network; when the two nodes differ the upstream is VIP:port, not
 	// the replica names.
 	IngressNode, Node, VIP string
-	// OrgNames are the replica names of the tile's org, filled only when a
-	// domain carries forward auth (the private hosts its URL may name).
-	OrgNames []string
-	// FwdApproved are the forward auth pins ("<host>@<ip>:<port>") a server
-	// admin approved for this tile; a private forward auth host not in it
-	// leaves the tile's route out.
-	FwdApproved []string
+	// Fwd is where each forward auth URL of the tile's domains is dialled,
+	// resolved by the caller (the build makes no lookup). A URL missing from
+	// it leaves the route out.
+	Fwd map[string]FwdTarget
 }
 
 // NodeRoute is an external route with the ingress node that serves it ("" =
@@ -172,11 +170,11 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 			var serve any
 			var guards []route
 			if serve, err = domainRoute(d, t, expand, tlsOn); err != nil {
-				err = fmt.Errorf("domain %s%s is left out: %w", d.Host, d.Path, err)
+				err = &leftOut{d.Host + d.Path, err}
 				break
 			}
 			if guards, err = guardRoutes(d, t, in, expand); err != nil {
-				err = fmt.Errorf("domain %s%s is left out: %w", d.Host, d.Path, err)
+				err = &leftOut{d.Host + d.Path, err}
 				break
 			}
 			// Each guard sits directly before its row's route with the same
@@ -199,12 +197,12 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 				p = put(p, serve)
 			}
 		}
+		if in.OnTile != nil {
+			in.OnTile(t.TileID, err)
+		} else if err != nil {
+			bad = append(bad, fmt.Errorf("tile %s: %w", t.TileID, err))
+		}
 		if err != nil {
-			if in.LeftOut != nil {
-				in.LeftOut(t.TileID, err)
-			} else {
-				bad = append(bad, fmt.Errorf("tile %s: %w", t.TileID, err))
-			}
 			continue
 		}
 		plain, secure = append(plain, p...), append(secure, s...)
@@ -512,6 +510,9 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 		expand = t.Expand
 	}
 	if d.RawCaddy != "" {
+		if !json.Valid([]byte(d.RawCaddy)) {
+			return nil, errBadProxy // one bad row must not break the marshal of every site
+		}
 		return json.RawMessage(d.RawCaddy), nil
 	}
 	if d.RedirectTo != "" {
@@ -539,9 +540,9 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 	}
 	e, err := ExtrasOf(d)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errBadProxy, err)
 	}
-	if err := checkProxyStrings(e, t.OrgNames); err != nil {
+	if err := checkProxyStrings(e); err != nil {
 		return nil, err
 	}
 	var hs []route

@@ -265,7 +265,7 @@ func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile
 		return ui.StatusView{}, err
 	}
 	sv := statusView(env, t, st, ds)
-	g, err := h.orch.HostGrant(ctx, t.StackID)
+	g, err := h.orch.HostGrantOf(ctx, t)
 	if err != nil {
 		return sv, err
 	}
@@ -295,6 +295,10 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 	sv := settingsView(t)
 	sv.Open = c.FormValue("open")
 	sv.ConfigRepo = s.Stack.ConfigRepo != ""
+	var err error
+	if sv.RenameCuts, err = h.orch.RenameCutsSite(ctx, t); err != nil {
+		return sv, err
+	}
 	sv.Env = envView(t.EnvJSON)
 	sv.Env.Raw = c.FormValue("raw") == "1"
 	sv.Env.Refs = base(c) + "/refs"
@@ -375,77 +379,8 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 	sv.PlacementSet = sv.OwnExits || pv.Ingress != ""
 	if !runKind(t.Kind) {
 		sv.Ingress = ingressWord(pv.IngressName, pv.Ingress, pv.IngressFrom)
-		views, err := h.orch.DomainViews(ctx, t.ID)
-		if err != nil {
+		if sv.Domains, err = h.domainsView(c, t); err != nil {
 			return sv, err
-		}
-		ds := make([]service.Domain, len(views))
-		for i, v := range views {
-			ds[i] = v.Domain
-		}
-		managed, err := h.orch.TileDNSDomains(ctx, t.ID)
-		if err != nil {
-			return sv, err
-		}
-		auto, err := h.orch.TileAutoHost(ctx, t.ID)
-		if err != nil {
-			return sv, err
-		}
-		p := middleware.Principal(c)
-		rows := domainRows(ds)
-		ids := make([]string, len(rows))
-		for i := range rows {
-			ids[i] = rows[i].ID
-		}
-		gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
-		access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
-		ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
-		if err != nil {
-			return sv, err
-		}
-		for i := range rows {
-			if ti, ok := ingress[rows[i].ID]; ok && rows[i].Raw == "" {
-				rows[i].Ingress = ingressView(ti)
-				if len(ti.Choices) > 0 && can(c, "domain.write") && can(c, "tile.write") {
-					rows[i].Ingress.Edit = base(c) + "/domains/" + rows[i].ID + "/tile-ingress?open=network"
-				}
-			}
-			rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
-			if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
-				rows[i].Access = accessView(a)
-				if can(c, "domain.write") && can(c, "tile.write") {
-					rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
-				}
-			}
-			cs, ok := h.orch.CertState(rows[i].Host)
-			rc := ""
-			if can(c, "domain.write") {
-				rc = base(c) + "/domains/" + rows[i].ID + "/recheck?open=network"
-			}
-			rows[i].Cert = render.Cert(cs, ok, rc)
-			rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
-			rs, err := h.orch.TileDomainRecords(ctx, t.ID, rows[i].ID)
-			if err != nil {
-				return sv, err
-			}
-			if rs.Source == "" {
-				continue // no managed domain covers the host: no records
-			}
-			rows[i].Source = rs.Source
-			at := base(c) + "/domains/" + rows[i].ID + "/records"
-			v := connpanel.Records(rs, rows[i].ID, at+"?open=network", at+"/remove?open=network", "#"+ui.Root)
-			if !can(c, "domain.write") {
-				v.Add, v.Remove = "", ""
-			}
-			rows[i].Records = &v
-		}
-		refs, err := h.gateRefs(c, t.EnvironmentID)
-		if err != nil {
-			return sv, err
-		}
-		sv.Domains = &ui.DomainsView{Refs: base(c) + "/refs?for=domain", GateRefs: refs, Rows: rows, Admin: p != nil && p.Access.Admin, Managed: managed, AutoHost: auto}
-		if t.ContainerPort != 0 {
-			sv.Domains.Port = strconv.Itoa(t.ContainerPort)
 		}
 	}
 	if pulls(t) {
@@ -453,6 +388,105 @@ func (h *handler) settings(c *echo.Context, t service.Tile, hd head) (ui.Setting
 		sv.Image = &iv
 	}
 	return sv, nil
+}
+
+// domainsView is the Settings tab's domain list and the add form's lists.
+func (h *handler) domainsView(c *echo.Context, t service.Tile) (*ui.DomainsView, error) {
+	ctx := c.Request().Context()
+	managed, err := h.orch.TileDNSDomains(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	auto, err := h.orch.TileAutoHost(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.domainRowsOf(c, t)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := h.gateRefs(c, t.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	dv := &ui.DomainsView{Refs: base(c) + "/refs?for=domain", GateRefs: refs, Rows: rows, Admin: isAdmin(c), Managed: managed, AutoHost: auto}
+	if t.ContainerPort != 0 {
+		dv.Port = strconv.Itoa(t.ContainerPort)
+	}
+	return dv, nil
+}
+
+func isAdmin(c *echo.Context) bool {
+	p := middleware.Principal(c)
+	return p != nil && p.Access.Admin
+}
+
+// domainRowsOf is the domain rows as the list draws them: what the Settings
+// tab and the drawer's stream (the "domains" event, read every LiveEvery per
+// open Settings tab) both read. All local reads (the rows, their gates,
+// access, ingress picks, proxy state, cert state and records), no Docker or
+// DNS call: a few indexed queries per row.
+func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow, error) {
+	ctx := c.Request().Context()
+	views, err := h.orch.DomainViews(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	ds := make([]service.Domain, len(views))
+	for i, v := range views {
+		ds[i] = v.Domain
+	}
+	rows := domainRows(ds)
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
+	access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
+	ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if ti, ok := ingress[rows[i].ID]; ok && rows[i].Raw == "" {
+			rows[i].Ingress = ingressView(ti)
+			if len(ti.Choices) > 0 && can(c, "domain.write") && can(c, "tile.write") {
+				rows[i].Ingress.Edit = base(c) + "/domains/" + rows[i].ID + "/tile-ingress?open=network"
+			}
+		}
+		rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
+		if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
+			rows[i].Access = accessView(a)
+			if can(c, "domain.write") && can(c, "tile.write") {
+				rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
+			}
+		}
+		cs, ok := h.orch.CertState(rows[i].Host)
+		rc := ""
+		if can(c, "domain.write") {
+			rc = base(c) + "/domains/" + rows[i].ID + "/recheck?open=network"
+		}
+		rows[i].Cert = render.Cert(cs, ok, rc)
+		rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
+		if rows[i].ApplyErr != "" && rows[i].Locked == service.GateUnreadable {
+			rows[i].Locked = "" // the failed line already says it
+		}
+		rs, err := h.orch.TileDomainRecords(ctx, t.ID, rows[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		if rs.Source == "" {
+			continue // no managed domain covers the host: no records
+		}
+		rows[i].Source = rs.Source
+		at := base(c) + "/domains/" + rows[i].ID + "/records"
+		v := connpanel.Records(rs, rows[i].ID, at+"?open=network", at+"/remove?open=network", "#"+ui.Root)
+		if !can(c, "domain.write") {
+			v.Add, v.Remove = "", ""
+		}
+		rows[i].Records = &v
+	}
+	return rows, nil
 }
 
 // access is the Database access row: the tile's slice_access entries, the creds

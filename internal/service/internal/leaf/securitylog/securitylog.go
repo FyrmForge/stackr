@@ -46,6 +46,7 @@ const (
 	ConnectorRemove      = "connector.remove"  // an installed connector was removed (detail: image, digest)
 	ConnectorLimits      = "connector.limits"  // an installed connector's limits changed (detail: memory, cpu)
 	GrantRevoke          = "grant.revoke"
+	GrantFwdCut          = "grant.fwd_cut" // the watch cut extra forward auth approvals of one host and port (system; detail: kept, cut)
 	SecretReveal         = "secrets.reveal"
 	SliceBranch          = "slice.branch"     // a slice was copied as of now (detail: source, target, instance)
 	InstanceRestore      = "instance.restore" // an instance was restored to a time into a new tile (detail: source, target, at)

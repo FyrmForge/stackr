@@ -72,9 +72,9 @@ func Parse(line string) Perm {
 	case strings.HasPrefix(perm, "direct:"):
 		p.Kind, p.Label, p.Chip, p.Detail = KindDirect, LabelDirect, "direct", perm[len("direct:"):]
 	case strings.HasPrefix(perm, "fwdauth:"):
-		// "fwdauth:auth.vulpe.dev@192.168.1.103:443" reads "forward auth to 192.168.1.103:443 (auth.vulpe.dev)"
+		// "fwdauth:auth.vulpe.dev@192.168.1.103:443" reads "Forward auth: any path on 192.168.1.103:443 (auth.vulpe.dev)"
 		host, addr, _ := strings.Cut(perm[len("fwdauth:"):], "@")
-		p.Kind, p.Label, p.Chip, p.Detail = KindFwdAuth, "Forward auth", "fwd auth", "to "+addr+" ("+host+")"
+		p.Kind, p.Label, p.Chip, p.Detail = KindFwdAuth, "Forward auth", "fwd auth", "any path on "+addr+" ("+host+")"
 	case perm == "internet:open":
 		p.Kind, p.Label, p.Chip = KindInternet, LabelInternet, "internet"
 	case strings.HasPrefix(perm, "port:"):
@@ -95,6 +95,9 @@ func Parse(line string) Perm {
 func (p Perm) Hint() string {
 	if p.Kind == KindSource {
 		return "Approved to run this image and command. A change asks again."
+	}
+	if p.Kind == KindFwdAuth {
+		return p.Tile + ": forward auth, " + p.Detail
 	}
 	return p.Label
 }

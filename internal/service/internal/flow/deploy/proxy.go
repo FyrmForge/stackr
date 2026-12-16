@@ -3,10 +3,14 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -14,7 +18,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
-	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -68,7 +71,21 @@ func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.Ti
 	if err != nil {
 		return nil, err
 	}
+	ctx = f.FwdCtx(ctx) // one lookup per forward auth host for the whole build
+	orgNames := f.orgNamesOnce()
+	plans := map[string]fwdPlan{}
+	var hosts []string
+	for _, id := range order {
+		p, err := f.fwdPlan(ctx, id, byTile[id], orgNames)
+		if err != nil {
+			return nil, err
+		}
+		plans[id] = p
+		hosts = append(hosts, p.lookups()...)
+	}
+	f.FwdPrefetch(ctx, hosts) // the lookups below then come from the memo
 	var routes []domain.TileRoute
+	live := map[string]bool{}
 	for _, id := range order {
 		r, err := f.tileRoute(ctx, id, server)
 		if err != nil {
@@ -81,50 +98,182 @@ func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.Ti
 				return nil, err
 			}
 		}
-		for _, d := range r.Domains {
-			if x, err := domain.ExtrasOf(d); err == nil && x.ForwardAuth != nil {
-				// A public host needs no names; a private one that is not an org
-				// tile then fails closed in the build.
-				if _, pub := s3.PublicAddr(x.ForwardAuth.URL); !pub {
-					r.OrgNames = f.OrgReplicaNames(ctx, id)
-					if r.FwdApproved, err = f.fwdApproved(ctx, id); err != nil {
-						return nil, err
-					}
-					break
-				}
-			}
-		}
+		r.Fwd = f.fwdResolve(ctx, plans[id], live)
 		routes = append(routes, r)
 	}
+	f.fwdForget(live)
 	return routes, nil
 }
 
-// fwdApproved are the forward auth pins a server admin approved for tile id
-// ("<host>@<ip>:<port>"); a PR env holds no grants.
-func (f *Flow) fwdApproved(ctx context.Context, id string) ([]string, error) {
-	t, err := f.Tiles.Get(ctx, id)
-	if err != nil {
-		return nil, err
+// fwdGrants is tile id with the grants its stack holds; a PR env holds none
+// (pr), whatever the grant row says.
+func (f *Flow) fwdGrants(ctx context.Context, id string) (t store.Tile, have hostgrant.Set, pr bool, err error) {
+	if t, err = f.Tiles.Get(ctx, id); err != nil {
+		return t, have, false, err
 	}
 	e, err := f.Envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
-		return nil, err
+		return t, have, false, err
 	}
-	if f.HostGrants == nil || e.Type == environment.Ephemeral {
-		return nil, nil
+	if pr = e.Type == environment.Ephemeral; !pr && f.HostGrants != nil {
+		have, err = f.HostGrants.Of(ctx, t.StackID)
 	}
-	g, err := f.HostGrants.Of(ctx, t.StackID)
+	return t, have, pr, err
+}
+
+// FwdApprovedFor are the IPs approved for tile id's forward auth to
+// host:port: none in a PR env. The grants are read, never looked up.
+func (f *Flow) FwdApprovedFor(ctx context.Context, id, host, port string) ([]netip.Addr, error) {
+	t, have, _, err := f.fwdGrants(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	return FwdApproved(have, t.Slug, host, port), nil
+}
+
+// fwdWant is one forward auth URL of a tile, read before any lookup.
+type fwdWant struct {
+	url, host, port string
+	approved        []netip.Addr
+	org             bool // the host is a container of the tile's org: dialled by name
+}
+
+// fwdPlan is what a tile's forward auth URLs need, so a build can look all of
+// them up together (FwdPrefetch) before it resolves any.
+type fwdPlan struct {
+	pr          bool
+	stack, slug string // whose approvals the wants are read under
+	wants       []fwdWant
+}
+
+// orgNamesOnce is stackOrgNames kept for one build: a stack's names are
+// listed once, and only when a forward auth URL names a host.
+func (f *Flow) orgNamesOnce() func(ctx context.Context, stackID string) ([]string, error) {
+	got := map[string][]string{}
+	return func(ctx context.Context, stackID string) ([]string, error) {
+		if ns, ok := got[stackID]; ok {
+			return ns, nil
+		}
+		ns, err := f.stackOrgNames(ctx, stackID)
+		if err == nil {
+			got[stackID] = ns
+		}
+		return ns, err
+	}
+}
+
+// fwdPlan reads tile id's forward auth URLs: the grants, which hosts are
+// same-org names. A database or Docker error fails the whole build, so the
+// proxy keeps its last config.
+func (f *Flow) fwdPlan(ctx context.Context, id string, ds []store.Domain, orgNames func(context.Context, string) ([]string, error)) (fwdPlan, error) {
+	var p fwdPlan
+	var t store.Tile
+	var have hostgrant.Set
+	seen := map[string]bool{}
+	for _, d := range ds {
+		x, err := domain.ExtrasOf(d)
+		if err != nil || x.ForwardAuth == nil || seen[x.ForwardAuth.URL] {
+			continue
+		}
+		w := fwdWant{url: x.ForwardAuth.URL}
+		seen[w.url] = true
+		if len(p.wants) == 0 {
+			if t, have, p.pr, err = f.fwdGrants(ctx, id); err != nil {
+				return p, err
+			}
+			p.stack, p.slug = t.StackID, t.Slug
+		}
+		host, port, herr := domain.FwdHost(w.url)
+		if herr == nil {
+			w.host, w.port, w.approved = host, port, FwdApproved(have, t.Slug, host, port)
+			// A same-org tile goes by name even over an approval: its
+			// container's address changes with every deploy.
+			if _, ipErr := netip.ParseAddr(host); ipErr != nil {
+				ns, err := orgNames(ctx, t.StackID)
+				if err != nil {
+					return p, err
+				}
+				w.org = domain.OrgHas(ns, host)
+			}
+		}
+		p.wants = append(p.wants, w)
+	}
+	return p, nil
+}
+
+// lookups are the hosts the plan will look up: not a same-org name, not an
+// IP literal, not settled by a single approved address.
+func (p fwdPlan) lookups() []string {
 	var out []string
-	for _, l := range g.ForTile(t.Slug).Lines {
-		_, p := hostgrant.Split(l)
-		if pin, ok := strings.CutPrefix(p, hostgrant.FwdAuth); ok {
-			out = append(out, pin)
+	for _, w := range p.wants {
+		if _, ipErr := netip.ParseAddr(w.host); w.host != "" && !w.org && ipErr != nil && len(domain.FwdUsable(w.approved)) != 1 {
+			out = append(out, w.host)
 		}
 	}
-	return out, nil
+	return out
+}
+
+// fwdDialKey names the approvals one tile name holds for a host and port (the
+// grant is per stack, so two envs with the same slug share it).
+func fwdDialKey(stack, slug, host, port string) string {
+	return strings.Join([]string{stack, slug, host, port}, "\x00")
+}
+
+// FwdLast is the approved address the last proxy build dialled for these
+// approvals, invalid when there is none (or only one approval).
+func (f *Flow) FwdLast(stack, slug, host, port string) netip.Addr {
+	f.dialMu.Lock()
+	defer f.dialMu.Unlock()
+	return f.dialled[fwdDialKey(stack, slug, host, port)]
+}
+
+// fwdForget drops the remembered addresses a build did not just record: the
+// approvals went down to one, or the tile went, so the map never grows.
+func (f *Flow) fwdForget(live map[string]bool) {
+	f.dialMu.Lock()
+	defer f.dialMu.Unlock()
+	for k := range f.dialled {
+		if !live[k] {
+			delete(f.dialled, k)
+		}
+	}
+}
+
+// fwdResolve is where the tile dials each forward auth URL: the Caddy build
+// itself does no lookup. A same-org name is dialled by name, an approved
+// address as approved (never a newer answer), else what the host resolves to
+// now; a private answer nobody approved leaves the route out, and in a PR env
+// (no grants, no LAN access) says so. With two or more approved addresses the
+// one dialled is remembered (live collects the keys), so a build while DNS is
+// dead keeps it. Only the proxy build comes here: a plan or a preview env
+// (no approvals) never records.
+func (f *Flow) fwdResolve(ctx context.Context, p fwdPlan, live map[string]bool) map[string]domain.FwdTarget {
+	if len(p.wants) == 0 {
+		return nil
+	}
+	out := make(map[string]domain.FwdTarget, len(p.wants))
+	for _, w := range p.wants {
+		var tg domain.FwdTarget
+		if !w.org {
+			key, many := fwdDialKey(p.stack, p.slug, w.host, w.port), len(domain.FwdUsable(w.approved)) > 1
+			tg = domain.ResolveFwdLast(ctx, w.url, nil, w.approved, f.FwdLast(p.stack, p.slug, w.host, w.port))
+			if many && tg.Err == nil && tg.IP.IsValid() {
+				f.dialMu.Lock()
+				if f.dialled == nil {
+					f.dialled = map[string]netip.Addr{}
+				}
+				f.dialled[key] = tg.IP
+				f.dialMu.Unlock()
+				live[key] = true
+			}
+			var ap *domain.FwdApprovalError
+			if p.pr && errors.As(tg.Err, &ap) {
+				tg.Err = &domain.FwdPRError{Host: w.host}
+			}
+		}
+		out[w.url] = tg
+	}
+	return out
 }
 
 // heldProxy is the rows of tile id that say direct while the server sends
@@ -224,9 +373,12 @@ func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Setting
 // locked ("" when it is not). Never the password.
 type GateInfo struct{ User, Locked string }
 
+// GateUnreadable is the lock of a row whose proxy settings cannot be parsed.
+const GateUnreadable = "its proxy settings cannot be read"
+
 // Gates reports every domain's gate with one fingerprint and at most one
-// secret snapshot per env. A domain that cannot be read is locked with the
-// error as its reason; it never fails the others. Domains with no gate are
+// secret snapshot per env. A domain that cannot be read is locked with
+// GateUnreadable as its reason; it never fails the others. Domains with no gate are
 // absent. tiles is the loaded tiles the domains sit on. The panel polls this
 // every few seconds, so a verdict is kept until the env's params, tiers, envs
 // or the domain's own gate change (gateFingerprint): no secret is decrypted
@@ -246,7 +398,7 @@ func (f *Flow) Gates(ctx context.Context, ds []store.Domain, tiles map[string]st
 			continue
 		}
 		if err != nil {
-			out[d.ID] = GateInfo{Locked: err.Error()}
+			out[d.ID] = GateInfo{Locked: GateUnreadable} // never the parser's own text
 			continue
 		}
 		t, found := tiles[d.TileID]
@@ -468,31 +620,47 @@ func (f *Flow) GateRefs(ctx context.Context, envID string) ([]string, error) {
 
 // OrgReplicaNames are the container names (lower case, any state) of every
 // tile in the org of tileID: the private hosts a forward-auth URL may name.
-// Best effort: a tile whose replicas cannot be listed is skipped, which only
-// makes a forward-auth URL naming it refuse (fail closed), never open.
-func (f *Flow) OrgReplicaNames(ctx context.Context, tileID string) []string {
+// A tile whose replicas cannot be listed (its node is offline) counts by the
+// prefix of its replica names instead; see stackOrgNames.
+func (f *Flow) OrgReplicaNames(ctx context.Context, tileID string) ([]string, error) {
 	t, err := f.Tiles.Get(ctx, tileID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	st, err := f.Stacks.Get(ctx, t.StackID)
+	return f.stackOrgNames(ctx, t.StackID)
+}
+
+// stackOrgNames is OrgReplicaNames for the org of a stack: a plan row has a
+// stack but no tile id. A store error is returned (the build fails and keeps
+// the old config). A tile whose replicas cannot be listed (an offline node)
+// must not freeze every proxy build: its replica names are
+// "stackr-<slug>-<8 of the tile id>-<6 hex>" (replicaPrefix), fixed by the
+// tile's own id, so its entry is that prefix (domain.OrgHas) and a host naming
+// one of its containers is still accepted. No other org's tile can match it:
+// the id part is that tile's own, and the rest must be exactly 6 hex.
+func (f *Flow) stackOrgNames(ctx context.Context, stackID string) ([]string, error) {
+	st, err := f.Stacks.Get(ctx, stackID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	stacks, err := f.Stacks.List(ctx, st.OrgID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, s := range stacks {
 		tiles, err := f.Tiles.ListByStack(ctx, s.ID)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		for _, x := range tiles {
 			cs, err := f.Tiles.Replicas(ctx, x)
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				slog.Warn("forward auth: list replicas", "tile", x.ID, "err", err)
+				out = append(out, strings.ToLower(replicaPrefix(x)))
 				continue
 			}
 			for _, c := range cs {
@@ -500,5 +668,90 @@ func (f *Flow) OrgReplicaNames(ctx context.Context, tileID string) []string {
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// fwdMemo is one build's (or watch pass's) lookups: a host is looked up once
+// however many URLs, domains or tiles name it.
+type fwdMemo struct {
+	base func(context.Context, string) []netip.Addr // nil: the system resolver
+	mu   sync.Mutex
+	seen map[string][]netip.Addr
+}
+
+type fwdMemoKey struct{}
+
+func (m *fwdMemo) get(host string) ([]netip.Addr, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	as, ok := m.seen[host]
+	return as, ok
+}
+
+func (m *fwdMemo) put(host string, as []netip.Addr) {
+	m.mu.Lock()
+	m.seen[host] = as
+	m.mu.Unlock()
+}
+
+func (m *fwdMemo) lookup(ctx context.Context, host string) []netip.Addr {
+	if as, ok := m.get(host); ok {
+		return as
+	}
+	as := domain.FwdLookup(domain.WithFwdLookup(ctx, m.base), host)
+	m.put(host, as)
+	return as
+}
+
+// FwdCtx is ctx with one memoised forward auth resolver, under the Flow's
+// FwdLookup (the real resolver when nil). Use one per build or plan; a later
+// one looks again.
+func (f *Flow) FwdCtx(ctx context.Context) context.Context {
+	m := &fwdMemo{base: domain.FwdResolver(ctx), seen: map[string][]netip.Addr{}}
+	if f.FwdLookup != nil {
+		m.base = f.FwdLookup
+	}
+	return domain.WithFwdLookup(context.WithValue(ctx, fwdMemoKey{}, m), m.lookup)
+}
+
+// fwdLookupBudget is the whole time one FwdPrefetch may take, and
+// fwdLookupWidth how many lookups run at once.
+const (
+	fwdLookupBudget = 15 * time.Second
+	fwdLookupWidth  = 32
+)
+
+// FwdPrefetch looks hosts up together into ctx's FwdCtx memo, so a build of
+// many dead hosts costs one 3 s lookup per 32 of them and not one after the
+// other. A host not answered inside the total budget counts as not resolved.
+func (f *Flow) FwdPrefetch(ctx context.Context, hosts []string) {
+	m, _ := ctx.Value(fwdMemoKey{}).(*fwdMemo)
+	if m == nil {
+		return
+	}
+	var todo []string
+	for _, h := range hosts {
+		if _, ok := m.get(h); !ok && !slices.Contains(todo, h) {
+			todo = append(todo, h)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, fwdLookupBudget)
+	defer cancel()
+	sem := make(chan struct{}, fwdLookupWidth)
+	var wg sync.WaitGroup
+	for _, h := range todo {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			m.put(h, nil)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			m.lookup(ctx, h)
+		}()
+	}
+	wg.Wait()
 }

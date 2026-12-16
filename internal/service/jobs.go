@@ -177,6 +177,67 @@ func withStopped(payload string, st *promote.Stopped) string {
 	return string(b)
 }
 
+// withLeftOut records the domains a deploy's proxy build left out, one line
+// each (nil clears it), keeping every other key: JobView shows them as the
+// job's note.
+func withLeftOut(payload string, lines []string) string {
+	if len(lines) == 0 && !strings.Contains(payload, `"left_out"`) {
+		return payload
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
+		m = map[string]any{}
+	}
+	if len(lines) == 0 {
+		delete(m, "left_out")
+	} else {
+		m["left_out"] = lines
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// LeftOutNote is what a finished deploy, promote or sync says of the domains
+// it did not serve, "" when it served them all.
+func LeftOutNote(j Job) string {
+	var p struct {
+		LeftOut []string `json:"left_out"`
+	}
+	_ = json.Unmarshal([]byte(j.Payload), &p)
+	return strings.Join(p.LeftOut, " ")
+}
+
+// leftOutLines names each domain of tileIDs the proxy left out and why. The
+// containers run, so the job still ends done: this is what keeps it from
+// claiming those sites work.
+func (o *Orchestrator) leftOutLines(ctx context.Context, tileIDs []string) []string {
+	var out []string
+	for _, id := range tileIDs {
+		why, ok := o.domApply.leftWhy(id)
+		if !ok {
+			continue
+		}
+		ds, err := o.Domains(ctx, id)
+		if err != nil {
+			continue
+		}
+		for _, d := range ds {
+			out = append(out, d.Host+" is not served. "+why)
+		}
+	}
+	return out
+}
+
+// noteLeftOut writes the left-out lines of tileIDs to the job's log and its
+// payload; no lines clears an earlier run's (a parked job runs again).
+func (o *Orchestrator) noteLeftOut(ctx context.Context, r *jobs.Run, tileIDs []string) {
+	lines := o.leftOutLines(ctx, tileIDs)
+	for _, l := range lines {
+		_, _ = fmt.Fprintln(r.Log, "warning: "+l)
+	}
+	r.Job.Payload = withLeftOut(r.Job.Payload, lines)
+}
+
 // withSkipped records the envs a push did not make and why, keeping every
 // other key: PushState reads it for a stack with no environments.
 func withSkipped(payload string, skipped []string) string {
@@ -221,6 +282,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					_, _ = fmt.Fprintln(r.Log, "warning: "+l)
 				}
 			}
+			r.Job.Payload = withLeftOut(r.Job.Payload, nil) // a parked job runs again: no stale note
 			ctx, err := o.withTileNode(ctx, p.TileID)
 			if err != nil {
 				return err
@@ -258,9 +320,12 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				return o.parkOnApproval(ctx, r, err)
 			}
-			return o.afterDeploy(ctx, []string{p.TileID}, false)
+			err = o.afterDeploy(ctx, []string{p.TileID}, false)
+			o.noteLeftOut(ctx, r, []string{p.TileID})
+			return err
 		}),
 		kindPromote: payload(func(ctx context.Context, r *jobs.Run, p promoteJob) error {
+			r.Job.Payload = withLeftOut(r.Job.Payload, nil)
 			ctx, err := o.withEnvIDNode(ctx, p.EnvID)
 			if err != nil {
 				return err
@@ -283,6 +348,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			err = o.friendlyUpgrade(ctx, p.EnvID, err)
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
+				o.noteLeftOut(ctx, r, plan.Deployed)
 			}
 			var st *promote.Stopped
 			if errors.As(err, &st) {
@@ -291,6 +357,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			return o.parkOnApproval(ctx, r, err)
 		}),
 		kindEnvSync: payload(func(ctx context.Context, r *jobs.Run, p envSyncJob) error {
+			r.Job.Payload = withLeftOut(r.Job.Payload, nil)
 			ctx, err := o.withEnvIDNode(ctx, p.EnvID)
 			if err != nil {
 				return err
@@ -319,6 +386,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			}
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
+				o.noteLeftOut(ctx, r, plan.Deployed)
 			}
 			return o.parkOnApproval(ctx, r, err)
 		}),

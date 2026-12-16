@@ -8,7 +8,9 @@ package hostgrant
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,6 +83,30 @@ func Unpin(perm string) string {
 	}
 	p, _, _ := strings.Cut(perm, "@")
 	return p
+}
+
+// Fwd is a forward auth approval: the address a host resolved to when a
+// server admin approved it.
+type Fwd struct {
+	Host, Port string
+	IP         netip.Addr
+}
+
+// ParseFwd reads a perm "fwdauth:<host>@<ip>:<port>" (IPv6 ip in brackets).
+func ParseFwd(perm string) (Fwd, bool) {
+	rest, ok := strings.CutPrefix(perm, FwdAuth)
+	if !ok {
+		return Fwd{}, false
+	}
+	host, at, ok := strings.Cut(rest, "@")
+	if !ok || host == "" {
+		return Fwd{}, false
+	}
+	ap, err := netip.ParseAddrPort(at)
+	if err != nil {
+		return Fwd{}, false
+	}
+	return Fwd{Host: host, Port: strconv.Itoa(int(ap.Port())), IP: ap.Addr().Unmap()}, true
 }
 
 // Norm sorts and dedupes the lines.
@@ -184,7 +210,9 @@ func (l *Leaf) Check(ctx context.Context, stackID string, want Set) error {
 }
 
 // Approve adds ask to the stack's grant (the row is the union, so another
-// env's lines survive) and records who approved it.
+// env's lines survive) and records who approved it. A forward auth line in
+// ask supersedes the slug's older lines of the same host and port, so a
+// changed address never leaves the old approval behind.
 func (l *Leaf) Approve(ctx context.Context, stackID, userID string, ask Set) (store.HostGrant, error) {
 	g, err := l.rows.GetByStack(ctx, stackID)
 	fresh := errors.Is(err, errs.ErrNotFound)
@@ -193,7 +221,29 @@ func (l *Leaf) Approve(ctx context.Context, stackID, userID string, ask Set) (st
 	} else if err != nil {
 		return g, err
 	}
-	u := Set{Lines: lines(g.Lines)}.Union(ask)
+	have := lines(g.Lines)
+	have = slices.DeleteFunc(have, func(ln string) bool {
+		sl, p := Split(ln)
+		old, ok := ParseFwd(p)
+		return ok && slices.ContainsFunc(ask.Lines, func(a string) bool {
+			as, ap := Split(a)
+			nw, ok := ParseFwd(ap)
+			return ok && as == sl && nw.Host == old.Host && nw.Port == old.Port
+		})
+	})
+	// One ask never stores two addresses of one host and port: the first in
+	// order stays.
+	ask = ask.Norm()
+	ask.Lines = slices.DeleteFunc(ask.Lines, func(a string) bool {
+		as, ap := Split(a)
+		nw, ok := ParseFwd(ap)
+		return ok && slices.ContainsFunc(ask.Lines, func(b string) bool {
+			bs, bp := Split(b)
+			o, ok := ParseFwd(bp)
+			return ok && b < a && bs == as && o.Host == nw.Host && o.Port == nw.Port
+		})
+	})
+	u := Set{Lines: have}.Union(ask)
 	g.Lines, g.ApprovedBy = strings.Join(u.Lines, "\n"), userID
 	if fresh {
 		return g, l.rows.Create(ctx, g)
@@ -292,6 +342,40 @@ func (l *Leaf) Retain(ctx context.Context, stackID, tileSlug string, keep []stri
 	}
 	g.Lines = strings.Join(next, "\n")
 	return true, l.rows.Update(ctx, g)
+}
+
+// KeepFwd cuts slug's forward auth lines for host and port down to the one at
+// ip, in one write on a fresh read of the row, and returns the lines it cut.
+// Nothing is cut when that line is not there.
+func (l *Leaf) KeepFwd(ctx context.Context, stackID, slug, host, port string, ip netip.Addr) (cut []string, err error) {
+	g, err := l.rows.GetByStack(ctx, stackID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var next, same []string
+	for _, ln := range lines(g.Lines) {
+		sl, p := Split(ln)
+		if f, ok := ParseFwd(p); ok && sl == slug && f.Host == host && f.Port == port {
+			same = append(same, ln)
+			if f.IP != ip {
+				cut = append(cut, ln)
+			}
+			continue
+		}
+		next = append(next, ln)
+	}
+	if len(cut) == 0 || len(cut) == len(same) {
+		return nil, nil
+	}
+	for _, ln := range same {
+		if !slices.Contains(cut, ln) {
+			next = append(next, ln)
+		}
+	}
+	g.Lines = strings.Join(Set{Lines: next}.Norm().Lines, "\n")
+	return cut, l.rows.Update(ctx, g)
 }
 
 // All is every stack's grant row, for the admin list.

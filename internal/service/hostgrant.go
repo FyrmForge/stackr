@@ -13,6 +13,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -122,15 +123,68 @@ func (o *Orchestrator) HostGrant(ctx context.Context, stackID string) (HostGrant
 	} else if _, err = o.stacks.Get(ctx, stackID); err != nil {
 		return out, err
 	}
-	_, what, err := o.asks(ctx, stackID)
-	for _, w := range what {
-		if s, ok := hostgrant.Parse(w); ok {
-			out.Pending = append(out.Pending, s.Missing(hostgrant.Set{Lines: out.Lines})...)
+	js, what, err := o.asks(ctx, stackID)
+	// Jobs asking for different addresses of one tile, host and port (the DNS
+	// answer changed between them): only the newest job's line is shown, and
+	// what the admin approves is exactly that. The others are requeued by the
+	// approval and ask again by themselves if they still differ.
+	order := make([]int, len(what))
+	for i := range order {
+		order[i] = len(order) - 1 - i // asks lists oldest first: on a tie the later one is newer
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return js[b].CreatedAt.Compare(js[a].CreatedAt) })
+	fwdShown := map[string]string{}
+	for _, i := range order {
+		s, ok := hostgrant.Parse(what[i])
+		if !ok {
+			continue
+		}
+		for _, l := range s.Missing(hostgrant.Set{Lines: out.Lines}) {
+			if k, ok := fwdKey(l); ok {
+				if shown, dup := fwdShown[k]; dup && shown != l {
+					continue
+				}
+				fwdShown[k] = l
+			}
+			out.Pending = append(out.Pending, l)
 		}
 	}
 	slices.Sort(out.Pending)
 	out.Pending = slices.Compact(out.Pending)
 	return out, err
+}
+
+// fwdKey is the tile, host and port of a forward auth line: its address is
+// not part of it.
+func fwdKey(line string) (string, bool) {
+	slug, p := hostgrant.Split(line)
+	f, ok := hostgrant.ParseFwd(p)
+	return slug + "\x00" + f.Host + "\x00" + f.Port, ok
+}
+
+// RenameCutsSite says whether renaming t would take a site offline: one of
+// its own domains has a forward auth host and port that t's approval covers
+// now, and a new name loses that approval until an admin gives it again. Not
+// in a preview env; the same-org name check is left out, see TileFwdChecks.
+func (o *Orchestrator) RenameCutsSite(ctx context.Context, t Tile) (bool, error) {
+	cs, err := o.deploy.TileFwdChecks(ctx, t.ID)
+	return len(cs) > 0, err
+}
+
+// HostGrantOf is HostGrant as the tile's own screens show it: a tile in a
+// preview env never uses a forward auth approval (it gets no LAN access), so
+// those lines and asks are left out.
+func (o *Orchestrator) HostGrantOf(ctx context.Context, t Tile) (HostGrant, error) {
+	g, err := o.HostGrant(ctx, t.StackID)
+	if err != nil {
+		return g, err
+	}
+	if e, err := o.envs.Get(ctx, t.EnvironmentID); err == nil && e.Type == environment.Ephemeral {
+		isFwd := func(l string) bool { _, p := hostgrant.Split(l); return strings.HasPrefix(p, hostgrant.FwdAuth) }
+		g.Lines = slices.DeleteFunc(g.Lines, isFwd)
+		g.Pending = slices.DeleteFunc(g.Pending, isFwd)
+	}
+	return g, nil
 }
 
 // ApproveHostGrant (server admin) grants the stack what its waiting jobs ask

@@ -40,7 +40,49 @@ type domainApply struct {
 	inline bool // tests: the add waits for its push (WithInlineDomainApply)
 	mu     sync.Mutex
 	state  map[string]applyState
+	left   map[string]leftOut // tile id -> why the proxy left it out (leftOutBuilt)
 	wg     sync.WaitGroup
+}
+
+// leftOut is a tile the last proxy build left out: why is the sentence its
+// domains and its problem read, err what the build said (the watch asks
+// whether the auth host did not resolve). host is the domain that caused it:
+// the tile's other rows say so (leftOutOf).
+type leftOut struct {
+	why  string
+	host string // host and path of the domain that caused it, "" = the whole tile's
+	err  error
+}
+
+// leftWhy is why the proxy left the tile out, ok false when it serves it.
+func (a *domainApply) leftWhy(tileID string) (string, bool) {
+	l, ok := a.leftOf(tileID)
+	return l.why, ok
+}
+
+func (a *domainApply) leftOf(tileID string) (leftOut, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l, ok := a.left[tileID]
+	return l, ok
+}
+
+// judged records a build's verdicts: a tile that built leaves the record, a
+// bad one enters it. whole (the build finished, so it judged every tile)
+// also drops the tiles it did not judge: a deleted tile never lingers.
+func (a *domainApply) judged(verdict map[string]leftOut, whole bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if whole || a.left == nil {
+		a.left = map[string]leftOut{}
+	}
+	for id, l := range verdict {
+		if l.why == "" {
+			delete(a.left, id)
+		} else {
+			a.left[id] = l
+		}
+	}
 }
 
 // applyState is one domain's: why is the failure ("" = none), gen the number
@@ -182,6 +224,15 @@ func (o *Orchestrator) viewDomain(ctx context.Context, d Domain) DomainView {
 		v.Status, v.Reason = DomainFailed, failed
 	case applying:
 		v.Status = DomainApplying
+	default:
+		// A tile the proxy left out serves none of its rows, whatever each
+		// row's own save said.
+		if l, ok := o.domApply.leftOf(d.TileID); ok {
+			v.Status, v.Reason = DomainFailed, l.why
+			if l.host != "" && l.host != d.Host+d.Path {
+				v.Reason = "Not served because of " + l.host + ". " + l.why
+			}
+		}
 	}
 	return v
 }

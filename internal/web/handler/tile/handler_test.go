@@ -848,3 +848,44 @@ func TestInternetAccessSection(t *testing.T) {
 		t.Fatalf("no internet section\n%s", b)
 	}
 }
+
+// The name field says a rename takes the site offline only while the tile's
+// approval covers a forward auth host one of its domains uses.
+func TestRenameHintOnlyWhenItCutsTheSite(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	const hint = "Renaming takes this site offline until an admin approves it again."
+	form := func() string { return s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String() }
+	if body := form(); strings.Contains(body, hint) || !strings.Contains(body, `<div id="live-rename-cuts">`) {
+		t.Fatal("a tile with no forward auth shows the hint, or the always present element is missing")
+	}
+	if _, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "app.acme.dev", Extras: service.DomainExtras{ForwardAuth: &service.ForwardAuth{URL: "http://10.1.2.3:9091/verify"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Orch.Deploy(ctx, s.Tile.ID); err != nil {
+		t.Fatal(err)
+	}
+	var g service.HostGrant
+	for range 500 {
+		if g, _ = s.Orch.HostGrant(ctx, s.Tile.Stack); len(g.Pending) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(g.Pending) == 0 || strings.Contains(form(), hint) {
+		t.Fatalf("asked but not approved: pending %v, hint shown", g.Pending)
+	}
+	root := s.User(t, "root@x.test", true)
+	if _, err := s.Orch.ApproveHostGrant(ctx, s.Tile.Stack, root, g.Pending, nil); err != nil {
+		t.Fatal(err)
+	}
+	body := form()
+	at := strings.Index(body, hint)
+	name, form2 := strings.Index(body, `name="name"`), strings.Index(body, `hx-post="`+drawer+`/rename?open=general"`)
+	if !strings.Contains(body, `hx-select-oob="#live-rename-cuts"`) {
+		t.Fatal("the domains span does not pick the hint up")
+	}
+	if at < 0 || at < name || name < form2 || strings.Count(body, hint) != 1 {
+		t.Fatalf("hint at %d, name field at %d, form at %d\n%s", at, name, form2, body)
+	}
+}

@@ -256,7 +256,7 @@ func (f *Flow) note(ctx context.Context, n *Node, stackID string) {
 	}
 	if f.Parked != nil {
 		if param, href, ok := f.Parked(ctx, stackID, ""); ok {
-			n.Note, n.NoteSet = "Waiting for "+param, href
+			n.Note, n.NoteSet = "Waiting for "+errs.AskShown(param), href
 		}
 	}
 }
@@ -1575,7 +1575,7 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 		if err != nil {
 			return n, err
 		}
-		n.Status, n.LastRun, n.Waiting = st.word, st.lastRun, st.waiting
+		n.Status, n.LastRun, n.Waiting = st.word, st.lastRun, errs.AskShown(st.waiting)
 		n.Under, n.Since, n.Phase, n.Fail, n.Job = st.under, st.since, st.phase, st.fail, st.job
 		n.Running = 0
 		for _, c := range st.state.Replicas {

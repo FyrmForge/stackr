@@ -400,6 +400,7 @@ type Orchestrator struct {
 
 	inUseErr  atomic.Pointer[func() error] // tests only: makes ingressesInUse fail
 	buildErr  atomic.Pointer[func() error] // tests only: makes proxyConfigs fail late
+	fwdw      fwdWatcher                   // the forward auth watch (fwdwatch.go)
 	panelSeam atomic.Pointer[panelSeams]   // the outside world, for tests (panelname.go)
 	// downSince is when each instance's primary was first seen down (the
 	// primary-down problem waits for it to last); lease and leasePush: lease.go.
@@ -761,7 +762,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.domains = build("leaf/domain", func() *domain.Leaf {
 		return domain.New(st.Domains, d, ProxyContainer).WithSubnets(nodes).WithController(orch.controllerID).
 			WithOrgNames(func(ctx context.Context, id string) ([]string, error) {
-				return orch.deploy.OrgReplicaNames(ctx, id), nil
+				return orch.deploy.OrgReplicaNames(ctx, id)
+			}).
+			WithApproved(func(ctx context.Context, tileID, host, port string) ([]netip.Addr, error) {
+				return orch.deploy.FwdApprovedFor(ctx, tileID, host, port)
 			}).
 			WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
 				t, err := orch.tiles.Get(ctx, tileID)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,7 +35,26 @@ func row(host string, e domain.Extras) store.Domain {
 }
 
 func one(d store.Domain) []domain.TileRoute {
-	return []domain.TileRoute{{TileID: "t1", Upstreams: []string{"web-r2", "web-r1"}, Domains: []store.Domain{d}}}
+	return []domain.TileRoute{withFwd(domain.TileRoute{TileID: "t1", Upstreams: []string{"web-r2", "web-r1"}, Domains: []store.Domain{d}})}
+}
+
+// withFwd fills the tile's Fwd map the way a caller with working DNS would: an
+// IP literal is itself, every name is public 93.184.216.34.
+func withFwd(t domain.TileRoute) domain.TileRoute {
+	t.Fwd = map[string]domain.FwdTarget{}
+	for _, d := range t.Domains {
+		e, _ := domain.ExtrasOf(d)
+		if e.ForwardAuth == nil {
+			continue
+		}
+		host, _, _ := domain.FwdHost(e.ForwardAuth.URL)
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			ip = netip.MustParseAddr("93.184.216.34")
+		}
+		t.Fwd[e.ForwardAuth.URL] = domain.FwdTarget{IP: ip}
+	}
+	return t
 }
 
 func expand(s string) (string, error) {
@@ -348,6 +368,17 @@ func TestBrokenTileLeftOut(t *testing.T) {
 	}
 	if _, err := domain.Build(domain.Install{}, nil, nil, nil); err == nil {
 		t.Error("a config without the admin listener built")
+	}
+}
+
+// A raw_caddy row that is not JSON leaves its tile out; the others stay.
+func TestBadRawCaddyLeftOut(t *testing.T) {
+	bad := row("bad.io", domain.Extras{})
+	bad.RawCaddy = "{not json"
+	tiles := append(one(row("good.io", domain.Extras{})), domain.TileRoute{TileID: "t-bad", Domains: []store.Domain{bad}})
+	cfg, err := domain.Build(install, tiles, nil, expand)
+	if err == nil || !bytes.Contains(cfg, []byte("good.io")) || bytes.Contains(cfg, []byte("bad.io")) {
+		t.Errorf("err = %v cfg = %s", err, cfg)
 	}
 }
 

@@ -8,9 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +19,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
-	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -46,6 +43,9 @@ type Leaf struct {
 	// orgNames: the replica names of every tile in a tile's org, the only
 	// private hosts a forward-auth URL may name; set by WithOrgNames.
 	orgNames func(ctx context.Context, tileID string) ([]string, error)
+	// approved: the IPs approved for a tile's forward auth to host and port;
+	// set by WithApproved. A host already approved needs no lookup to save.
+	approved func(ctx context.Context, tileID, host, port string) ([]netip.Addr, error)
 	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
 	// host is shared between its rows only inside one org.
 	orgOf func(ctx context.Context, tileID string) (string, error)
@@ -55,6 +55,13 @@ type Leaf struct {
 // forward-auth URL may only name public hosts.
 func (l *Leaf) WithOrgNames(f func(ctx context.Context, tileID string) ([]string, error)) *Leaf {
 	l.orgNames = f
+	return l
+}
+
+// WithApproved sets how the approved addresses of a tile's forward auth host
+// and port are read. Without it nothing is approved.
+func (l *Leaf) WithApproved(f func(ctx context.Context, tileID, host, port string) ([]netip.Addr, error)) *Leaf {
+	l.approved = f
 	return l
 }
 
@@ -403,19 +410,14 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	if redirect == "" && (s.Port < 1 || s.Port > 65535) {
 		return errs.Invalidf("port", "the domain needs a container port")
 	}
-	var names []string
-	if fa := s.Extras.ForwardAuth; fa != nil && l.orgNames != nil {
-		// A public host needs no names; skip the replica listing.
-		if _, pub := publicAddr(fa.URL); !pub {
-			var err error
-			if names, err = l.orgNames(ctx, d.TileID); err != nil {
-				return err
-			}
-		}
-	}
 	raw := strings.TrimSpace(s.RawCaddy)
-	if err := checkExtras(s.Extras, names, raw != ""); err != nil {
+	if err := checkExtras(s.Extras, raw != ""); err != nil {
 		return err
+	}
+	if fa := s.Extras.ForwardAuth; fa != nil {
+		if err := l.checkFwdTarget(ctx, *d, fa.URL); err != nil {
+			return err
+		}
 	}
 	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
@@ -450,11 +452,51 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	return nil
 }
 
-func checkExtras(e Extras, orgNames []string, raw bool) error {
+// checkFwdTarget refuses a new forward auth URL that cannot be served: one
+// that does not resolve, or names a loopback or link-local address. A URL the
+// row already holds is not looked at again, so a row can be edited or promoted
+// while DNS is down. A private host is accepted; the deploy asks for approval.
+// One lookup, under the request's ctx; the org's tile names are listed only
+// when that lookup alone does not settle it.
+func (l *Leaf) checkFwdTarget(ctx context.Context, d store.Domain, rawURL string) error {
+	if old, err := ExtrasOf(d); err == nil && old.ForwardAuth != nil && old.ForwardAuth.URL == rawURL {
+		return nil
+	}
+	var approved []netip.Addr
+	if l.approved != nil {
+		if host, port, herr := FwdHost(rawURL); herr == nil {
+			var aerr error
+			if approved, aerr = l.approved(ctx, d.TileID, host, port); aerr != nil {
+				return aerr
+			}
+		}
+	}
+	err := ResolveFwd(ctx, rawURL, nil, approved).Err
+	var ap *FwdApprovalError
+	if err == nil || errors.As(err, &ap) {
+		return nil
+	}
+	var lk *FwdLookupError
+	if errors.As(err, &lk) && l.orgNames != nil {
+		names, nerr := l.orgNames(ctx, d.TileID)
+		if nerr != nil {
+			return nerr
+		}
+		if OrgHas(names, lk.Host) {
+			return nil
+		}
+	}
+	if _, ok := errs.IsInvalid(err); ok {
+		return err
+	}
+	return errs.Invalidf(fwdField, "%s", err.Error())
+}
+
+func checkExtras(e Extras, raw bool) error {
 	if err := CheckGuard(e, raw); err != nil {
 		return err
 	}
-	return checkRest(e, orgNames)
+	return checkRest(e)
 }
 
 // CheckGuard validates through and allow; raw says the row carries raw Caddy
@@ -477,7 +519,7 @@ func CheckGuard(e Extras, raw bool) error {
 	return nil
 }
 
-func checkRest(e Extras, orgNames []string) error {
+func checkRest(e Extras) error {
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
 	}
@@ -487,7 +529,7 @@ func checkRest(e Extras, orgNames []string) error {
 	if t := e.Timeouts; t != nil && (t.Dial < 0 || t.Read < 0 || t.Write < 0) {
 		return errs.Invalidf("proxy.timeouts", "must not be negative")
 	}
-	if err := checkProxyStrings(e, orgNames); err != nil {
+	if err := checkProxyStrings(e); err != nil {
 		return err
 	}
 	for k := range e.Headers {
@@ -530,19 +572,10 @@ var headerTokenRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 // ones Caddy would expand as placeholders or that name a header. checkExtras
 // runs it on write; domainRoute runs it again on build, so a row that got
 // into the store another way leaves its tile out instead of serving open.
-// orgNames are the replica names of the domain's own org: Caddy sits on every
-// tile's ingress network, so any other private host it dials is another org's
-// tile, the panel or the LAN.
-func checkProxyStrings(e Extras, orgNames []string) error {
+// Grammar only: where the forward auth host leads is the build's Fwd map.
+func checkProxyStrings(e Extras) error {
 	if fa := e.ForwardAuth; fa != nil {
-		u, err := url.Parse(fa.URL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return errs.Invalidf("proxy.forward_auth.url", "must be an http or https URL with a host")
-		}
-		if err := CheckBraces("proxy.forward_auth.url", fa.URL); err != nil {
-			return err
-		}
-		if _, _, err := fwdTarget(fa.URL, orgNames); err != nil {
+		if _, _, err := FwdHost(fa.URL); err != nil {
 			return err
 		}
 		for _, n := range fa.CopyHeaders {
@@ -557,51 +590,4 @@ func checkProxyStrings(e Extras, orgNames []string) error {
 		}
 	}
 	return nil
-}
-
-// publicAddr is the public-address check, a var so tests need no DNS.
-var publicAddr = s3.PublicAddr
-
-// lookupAddrs is every address a URL's host resolves to, a var like publicAddr.
-var lookupAddrs = s3.Addrs
-
-// fwdTarget is where a forward auth URL is dialled. A same-org tile (orgNames)
-// is dialled by name: no ip, no pin. A public host is dialled at the address
-// checked here, so a rebound name is not followed. A host that resolves to a
-// private address is dialled at the address it resolved to and also returns
-// pin, "<host>@<ip>:<port>", what a server admin approves: a later change of
-// resolution is another pin. Loopback, link-local and unspecified addresses
-// are never allowed, and a name that does not resolve is refused.
-func fwdTarget(rawURL string, orgNames []string) (ip netip.Addr, pin string, err error) {
-	bad := errs.Invalidf("proxy.forward_auth.url", "must name a public host, a tile of the same org or a private host")
-	u, perr := url.Parse(rawURL)
-	if perr != nil || u.Hostname() == "" {
-		return ip, "", bad
-	}
-	host := strings.ToLower(u.Hostname())
-	if slices.Contains(orgNames, host) {
-		return ip, "", nil
-	}
-	if ip, ok := publicAddr(rawURL); ok {
-		return ip, "", nil
-	}
-	as := lookupAddrs(rawURL)
-	if len(as) == 0 || slices.ContainsFunc(as, func(a netip.Addr) bool {
-		return a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast()
-	}) {
-		return ip, "", bad
-	}
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-	}
-	return as[0], host + "@" + net.JoinHostPort(as[0].String(), port), nil
-}
-
-// FwdPin is the approval pin of a forward auth URL that names a private host
-// ("<host>@<ip>:<port>"), "" when it asks for none: a public host, a tile of
-// the same org (orgNames), or a name that cannot be used at all.
-func FwdPin(rawURL string, orgNames []string) string {
-	_, pin, _ := fwdTarget(rawURL, orgNames)
-	return pin
 }

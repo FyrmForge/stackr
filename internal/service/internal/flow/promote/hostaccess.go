@@ -31,9 +31,23 @@ func (f *Flow) checkHostAccess(ctx context.Context, p *Plan, w *work) error {
 		return err
 	}
 	want, _ := f.D.PinnedHostSet(ctx, w.st, rows...) // a share that does not resolve keeps its bare line; the deploy reports it
+	// Forward auth asks over the lookups of one memoised resolver for the plan.
+	ctx = f.D.FwdCtx(ctx)
 	// Loosening a server or org rule asks as well, over the file's own stack
 	// and env rungs; a PR env skips the ask (it runs with the tighter value).
-	if w.e.Type != environment.Ephemeral {
+	if w.e.Type == environment.Ephemeral {
+		for _, r := range rows {
+			for _, d := range w.wants[r.Slug] {
+				ask, err := f.D.FwdAuthSet(ctx, r, []deploy.DomainWant{d}, hostgrant.Set{})
+				if err != nil {
+					return err
+				}
+				if len(ask.Lines) > 0 {
+					p.Warnings = append(p.Warnings, fmt.Sprintf("tile %s: %s: the private forward auth host is not available in preview environments, so this domain will not be served", r.Slug, d.Host))
+				}
+			}
+		}
+	} else {
 		stackBlob, envBlob := w.st.Settings, w.e.Settings
 		if w.stackBlob != nil {
 			stackBlob = *w.stackBlob
@@ -50,8 +64,11 @@ func (f *Flow) checkHostAccess(ctx context.Context, p *Plan, w *work) error {
 			return err
 		}
 		for _, r := range rows {
-			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...)).
-				Union(f.D.FwdAuthSet(ctx, r, w.wants[r.Slug]))
+			ask, err := f.D.FwdAuthSet(ctx, r, w.wants[r.Slug], have)
+			if err != nil {
+				return err
+			}
+			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...)).Union(ask)
 		}
 	}
 	if m := want.Missing(have); len(m) > 0 {

@@ -34,6 +34,7 @@ var securityActions = []struct{ Key, Label string }{
 	{"password.reset", "password reset"},
 	{"grant.approve", "host access approved"},
 	{"grant.revoke", "host access revoked"},
+	{"grant.fwd_cut", "forward auth approvals cut"},
 	{"secrets.reveal", "secret revealed"},
 	{"slice.branch", "slice branched"},
 	{"node.bootstrap", "controller created"},

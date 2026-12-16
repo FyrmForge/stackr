@@ -260,7 +260,7 @@ func LiveLines(c *echo.Context, orch *service.Orchestrator) []components.LiveLin
 		out = append(out, components.NewBuilding(s.Stack.Name, b.Sha, b.Started, b.Queued, jobs+b.JobID))
 	}
 	for _, p := range orch.ParkedOn(ctx, s.Stack.ID, envID) {
-		out = append(out, components.NewParkedOn(p.Param, p.Href))
+		out = append(out, components.NewParkedOn(errs.AskShown(p.Param), p.Href))
 	}
 	return out
 }
@@ -586,6 +586,7 @@ func JobView(page string, j service.Job) components.JobStatusView {
 		Kind:      jobKindLabel(j.Kind),
 		State:     j.State,
 		Error:     diskJobError(j),
+		Note:      service.LeftOutNote(j),
 		Href:      page + "/-/jobs/" + j.ID,
 		StreamURL: page + "/-/jobs/" + j.ID + "/events",
 		Live:      j.FinishedAt == nil,

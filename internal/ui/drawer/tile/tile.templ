@@ -824,6 +824,11 @@ templ generalFields(s SettingsView) {
 			<label class="label" for="set-name">Name</label>
 			<input type="text" id="set-name" name="name" value={ c.Kept(ctx, "name", s.Name) } required class="input" { c.Invalid("name", c.KeptErr(ctx, "name", ""))... }/>
 			<p class="mt-1.5 text-xs text-rw-faint" data-hint>A new name changes its URL.</p>
+			<div id="live-rename-cuts">
+				if s.RenameCuts {
+					<p class="mt-1.5 text-xs text-rw-faint" data-hint>Renaming takes this site offline until an admin approves it again.</p>
+				}
+			</div>
 			@c.FieldError("name", c.KeptErr(ctx, "name", ""))
 		</div>
 		<div data-field>
@@ -1440,12 +1445,18 @@ templ addDomain(v View, d DomainsView) {
 
 templ domainList(v View, d DomainsView) {
 	<div id="live-domains">
-		// rows: an open "Who can reach it" editor holds the poll, so a redraw never closes it
+		// rows: the drawer's stream sends "domains" when the rendered rows change;
+		// an open editor holds the read and it is tried again after (data-poll-retry)
 		if v.Live != "" {
-			<span hidden data-poll-guard="region rows" hx-get={ v.Base + "?tab=settings" } hx-trigger="every 4s" hx-select="#live-domains" hx-target="#live-domains" hx-swap="morph"></span>
+			<span hidden data-poll-guard="region rows" data-poll-retry="sse:domains" hx-get={ v.Base + "?tab=settings" } hx-trigger="sse:domains" hx-select="#live-domains" hx-select-oob="#live-rename-cuts" hx-target="#live-domains" hx-swap="morph"></span>
 		}
 		@domainRowsList(v, d)
 	</div>
+}
+
+// LiveDomains is the rows the stream compares to know when to send "domains".
+templ LiveDomains(v View, d DomainsView) {
+	@domainRowsList(v, d)
 }
 
 templ domainRowsList(v View, d DomainsView) {
@@ -1492,7 +1503,7 @@ templ domainRowsList(v View, d DomainsView) {
 						<p class="mt-1">@c.Chip("applying", "warn")</p>
 					}
 					if r.ApplyErr != "" {
-						<p class="mt-1 text-xs text-rw-danger">
+						<p class="mt-1 text-xs text-rw-danger flex flex-wrap items-center gap-x-2 gap-y-1">
 							@c.Chip("failed", "danger")
 							<span>{ r.ApplyErr }</span>
 						</p>

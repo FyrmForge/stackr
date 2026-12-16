@@ -91,7 +91,7 @@ func TestFirewallKinds(t *testing.T) {
 
 func TestForwardAuthKind(t *testing.T) {
 	p := Parse("media fwdauth:auth.vulpe.dev@192.168.1.103:443")
-	if p.Kind != KindFwdAuth || p.Label != "Forward auth" || p.Detail != "to 192.168.1.103:443 (auth.vulpe.dev)" {
+	if p.Kind != KindFwdAuth || p.Label != "Forward auth" || p.Detail != "any path on 192.168.1.103:443 (auth.vulpe.dev)" {
 		t.Errorf("fwdauth = %+v", p)
 	}
 }

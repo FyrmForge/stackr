@@ -607,6 +607,10 @@ type Route struct {
 // address is locked ("" = not locked).
 type GateInfo = deploy.GateInfo
 
+// GateUnreadable is the lock reason of a row whose proxy settings cannot be
+// read: a row that also says why it is left out need not say it twice.
+const GateUnreadable = deploy.GateUnreadable
+
 // DomainGates is the gate of each domain id of env envID, in one pass: one
 // read of the domains and of the env's tiles, then Gates. A domain with no
 // gate is absent from the map; one that fails to read is locked with the

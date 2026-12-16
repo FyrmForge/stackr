@@ -431,6 +431,16 @@ func (o *Orchestrator) RenameTile(ctx context.Context, id, name string) (Tile, [
 		if err := o.dropTileGrant(ctx, old); err != nil {
 			return t, warn, err
 		}
+		// The lines stay when another env's tile of the old slug holds them; the
+		// renamed one lost its forward auth approval all the same, so the proxy
+		// is told either way.
+		ds, err := o.domains.ListByTile(ctx, id)
+		if err != nil {
+			return t, warn, err
+		}
+		if slices.ContainsFunc(deploy.DomainWants(ds), func(w deploy.DomainWant) bool { return w.FwdURL != "" }) {
+			_ = o.grantTook(ctx) // logged; the next sync repairs a failed push
+		}
 		o.cancelWaitingTile(ctx, id)
 	}
 	return t, warn, o.refreshAutoHosts(ctx, []Tile{t})

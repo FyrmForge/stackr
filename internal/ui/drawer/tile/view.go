@@ -408,6 +408,9 @@ type ImageView struct {
 // access, ingress and exits) sits in its row.
 type SettingsView struct {
 	Name, Kind string
+	// RenameCuts: a new name loses a forward auth approval a domain of the tile
+	// uses, so its site is offline until an admin approves it again.
+	RenameCuts bool
 	Refs       string            // where the ${{ popup loads the references from
 	Vals       map[string]string // form key → stored value; a key the kind does not carry is absent
 	From       map[string]string // an empty limit: the rung it inherits from ("org")

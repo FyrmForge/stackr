@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -78,35 +77,17 @@ func Private(endpoint string) bool {
 	return false
 }
 
-// PublicAddr is the address a URL's host should be dialled at: its first
-// resolved address in sorted order, when the host resolves and every address
-// it resolves to is public. A name that does not resolve is not public.
-func PublicAddr(rawURL string) (netip.Addr, bool) {
-	aps := resolve(Addr(rawURL))
-	if len(aps) == 0 {
-		return netip.Addr{}, false
-	}
-	first := aps[0].Addr()
-	for _, ap := range aps {
-		if !publicIP(ap.Addr()) {
-			return netip.Addr{}, false
-		}
-		if ap.Addr().Less(first) {
-			first = ap.Addr()
-		}
-	}
-	return first, true
-}
+// PublicIP reports whether a is a public address (see publicIP).
+func PublicIP(a netip.Addr) bool { return publicIP(a) }
 
-// Addrs is every address a URL's host resolves to, sorted (IPv4 first); empty
-// when it does not resolve.
-func Addrs(rawURL string) []netip.Addr {
-	var out []netip.Addr
-	for _, ap := range resolve(Addr(rawURL)) {
-		out = append(out, ap.Addr().Unmap())
+// Lookup is the addresses a host name resolves to, under ctx; an IP literal
+// is itself. Empty when it does not resolve.
+func Lookup(ctx context.Context, host string) []netip.Addr {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{ip}
 	}
-	slices.SortFunc(out, netip.Addr.Compare)
-	return slices.Compact(out)
+	ips, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return ips
 }
 
 var (

@@ -138,7 +138,7 @@ func (h *handler) accessTab(c *echo.Context) (templ.Component, error) {
 		where := st.org + " / " + st.name
 		if len(g.Pending) > 0 {
 			addrs, panel := h.orch.HostAddrs()
-			warn, err := render.ControllerWarn(ctx, h.orch, st.orgSlug, st.id, st.slug)
+			warn, err := render.ControllerWarn(ctx, h.orch, st.orgSlug, st.id, st.slug, g.Pending)
 			if err != nil {
 				return nil, err
 			}
@@ -163,6 +163,10 @@ func (h *handler) accessTab(c *echo.Context) (templ.Component, error) {
 			if !matches(t, where, v.Filter.Perm, v.Filter.Q) {
 				continue
 			}
+			warn := "The running container keeps going; the next deploy waits again."
+			if slices.ContainsFunc(t.Perms, func(p access.Perm) bool { return p.Kind == access.KindFwdAuth }) {
+				warn += " Its sites behind the approved forward auth go offline at once."
+			}
 			v.Rows = append(v.Rows, ui.AccessRow{
 				Org: st.org, Stack: st.name, Tile: t.Tile,
 				Perms: t.Perms,
@@ -171,7 +175,7 @@ func (h *handler) accessTab(c *echo.Context) (templ.Component, error) {
 				Revoke: comp.ConfirmView{
 					Button:  "Revoke",
 					Title:   "Revoke " + t.Tile + "'s access?",
-					Warning: "The running container keeps going; the next deploy waits again.",
+					Warning: warn,
 					Action:  ui.Base + "/access/revoke?stack=" + url.QueryEscape(g.StackID) + "&tile=" + url.QueryEscape(t.Tile),
 					Target:  ui.Target,
 				},

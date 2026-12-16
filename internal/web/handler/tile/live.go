@@ -2,6 +2,8 @@ package tile
 
 import (
 	"context"
+	"hash/fnv"
+	"strconv"
 	"time"
 
 	"github.com/a-h/templ"
@@ -27,6 +29,7 @@ var LiveEvery = 3 * time.Second
 func (h *handler) Live(c *echo.Context) error {
 	t, env, b := *tileOf(c), render.EnvURL(c), base(c)
 	withStatus := c.QueryParam("tab") == "status"
+	withDomains := c.QueryParam("tab") == "settings" && !runKind(t.Kind)
 	v := ui.View{Kind: t.Kind, Name: t.Name, Base: b, ReadOnly: !can(c, "tile.write"), Rebuild: service.Rebuildable(t)}
 	sent := map[string]stream.HTML{}
 	var last time.Time
@@ -62,6 +65,29 @@ func (h *handler) Live(c *echo.Context) error {
 			regions["status"], regions["lastjob"] = ui.LiveStatus(v, sv), ui.LiveJob(v, sv)
 			regions["urls"], regions["access"] = ui.LiveURLs(v, sv), ui.LiveAccess(sv)
 			order = append(order, "status", "lastjob", "urls", "access")
+		}
+		if withDomains {
+			// Only a marker goes out: the region reads itself again (a guarded
+			// read that waits while an editor is open), so what changes is
+			// told by a hash of the rows as they would draw now.
+			if rows, err := h.domainRowsOf(c, t); err == nil {
+				body, err := render.Event(ctx, ui.LiveDomains(v, ui.DomainsView{Rows: rows, Admin: isAdmin(c)}))
+				if err != nil {
+					return nil, err
+				}
+				sum := fnv.New64a()
+				_, _ = sum.Write([]byte(body))
+				if cuts, err := h.orch.RenameCutsSite(ctx, t); err == nil && cuts { // the rename hint rides on this marker
+					_, _ = sum.Write([]byte("|rename-cuts"))
+				}
+				mark := stream.HTML(strconv.FormatUint(sum.Sum64(), 16))
+				if was, ok := sent["domains"]; !ok || was != mark {
+					sent["domains"] = mark
+					out = append(out, stream.Msg{Name: "domains", Body: mark})
+				}
+			} else if ctx.Err() != nil {
+				return nil, err
+			}
 		}
 		for _, name := range order {
 			body, err := render.Event(ctx, regions[name])

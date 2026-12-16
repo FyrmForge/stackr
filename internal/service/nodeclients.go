@@ -717,6 +717,7 @@ func (o *Orchestrator) watchNodeClients() {
 			o.retryDNS()
 			o.recheckPanelName(ctx)
 			o.proxyWatch(ctx, time.Now())
+			o.fwdw.tick(ctx, o)
 			o.domApply.pruneDone(ctx, o)
 			o.detach(ctx, o.autoUpgradeCheck)
 			o.detach(ctx, o.reconcileConnectors)

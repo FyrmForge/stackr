@@ -929,6 +929,9 @@ func (f *Flow) planDomains(
 		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through}
 		if sp.Extras.ForwardAuth != nil {
 			dwant.FwdURL = sp.Extras.ForwardAuth.URL
+			if _, _, err := domain.FwdHost(dwant.FwdURL); err != nil {
+				p.block("tile %s: %s: %v", name, host, err)
+			}
 		}
 		w.wants[name] = append(w.wants[name], dwant)
 		key := strings.ToLower(host) + normPath(dc.Path)

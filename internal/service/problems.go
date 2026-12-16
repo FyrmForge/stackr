@@ -11,9 +11,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
@@ -262,7 +265,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return "/" + o.scopePath(ctx, ScopeOrg, id) + "?drawer=org:" + id + "&tab=config", "Open config", true
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
-	case "crash", "down", "allow", "oomapp", "route": // allow.<tile id>: port sources that do not resolve
+	case "crash", "down", "allow", "oomapp", "route", "fwdaddr": // allow.<tile id>: port sources that do not resolve
 		t, err := o.store.Tiles.Get(ctx, rest)
 		if errors.Is(err, errs.ErrNotFound) {
 			return "", "", false
@@ -332,15 +335,59 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 // proxy config.
 func routeAlertKey(tileID string) string { return "alert.route." + tileID }
 
-// routeProblems opens a problem on each tile the proxy build left out and
-// clears the ones that build again. leftOut is only complete after a build
-// that finished, so the caller runs it then.
-func (o *Orchestrator) routeProblems(ctx context.Context, leftOut map[string]error) {
-	for id, err := range leftOut {
-		msg := err.Error()
-		o.openProblem(ctx, routeAlertKey(id), SevWarning, strings.ToUpper(msg[:1])+msg[1:]+".")
+// leftOutBuilt keeps the left-out record and the route problems to what a
+// build judged: a bad tile opens its problem, a tile that built clears it.
+// whole says the build finished, so a tile it did not judge is gone and its
+// problem goes too.
+func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string]error, whole bool) {
+	verdict := make(map[string]leftOut, len(judged))
+	for id, err := range judged {
+		if err == nil {
+			verdict[id] = leftOut{}
+			o.clearProblem(ctx, routeAlertKey(id))
+			continue
+		}
+		why := sentence(domain.LeftOutWhy(err))
+		host := domain.LeftOutHost(err)
+		verdict[id] = leftOut{why: why, host: host, err: err}
+		who := ""
+		if ds, derr := o.domains.ListByTile(ctx, id); host != "" && derr == nil && len(ds) > 1 {
+			who = "Domain " + host + ": " // the tile has others: say which one
+		}
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+who+why)
 	}
-	o.sweep(ctx, "route.", func(rest string) bool { _, bad := leftOut[rest]; return bad })
+	o.domApply.judged(verdict, whole)
+	if whole {
+		o.sweep(ctx, "route.", func(rest string) bool { return judged[rest] != nil })
+	}
+}
+
+// tileLabel starts a tile problem's text: "web in dev: " as the down problem
+// names it, so three tiles never give three identical rows.
+func (o *Orchestrator) tileLabel(ctx context.Context, tileID string) string {
+	t, err := o.store.Tiles.Get(ctx, tileID)
+	if err != nil {
+		return ""
+	}
+	if e, err := o.store.Environments.Get(ctx, t.EnvironmentID); err == nil {
+		return t.Name + " in " + e.Name + ": "
+	}
+	return t.Name + ": "
+}
+
+// sentence is s as one capitalised sentence with a full stop.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return s
+	}
+	if r, n := utf8.DecodeRuneInString(s); unicode.IsLower(r) {
+		s = string(unicode.ToUpper(r)) + s[n:]
+	}
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
 }
 
 const bootRulesAlertKey = "alert.bootrules"

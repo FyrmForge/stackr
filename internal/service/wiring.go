@@ -128,16 +128,27 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		}
 	}
 	// A tile whose route will not build is left out with a problem on it; it
-	// never fails the push or a promote of the others.
-	leftOut := map[string]error{}
-	in.LeftOut = func(tileID string, err error) { leftOut[tileID] = err }
+	// never fails the push or a promote of the others. The problems follow
+	// what the build judged even when it also returned another error (a bad
+	// proxy_custom): only the sweep of tiles it did not judge needs a build
+	// that finished. A build that failed before judging anything changes
+	// nothing.
+	judged := map[string]error{}
+	in.OnTile = func(id string, err error) {
+		if judged[id] == nil {
+			judged[id] = err
+		}
+	}
 	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	if len(judged) > 0 || err == nil {
+		o.leftOutBuilt(ctx, judged, err == nil)
+	}
 	if err == nil {
-		o.routeProblems(ctx, leftOut)
 		// Only a finished build counts as seen: the daily watch pushes again
 		// when a failed one left the proxy on the old list (the Syncer does
 		// not retry a failed build, only a failed push).
 		o.trustedSeen.Store(seen)
+		o.fwdw.kick(ctx, o) // an approval that just landed ends its address problem now
 	}
 	return cfgs, err
 }
