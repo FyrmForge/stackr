@@ -288,7 +288,7 @@ Change tags with `stkr node tag` and `stkr node untag`. The default ingress and 
 
 ## Public address
 
-A node's public address is Automatic, Fixed or Off. Automatic follows the address stackr finds for a node behind a router; Fixed is one you type; Off means stackr does not follow the node's address and its records use the node's own public address. New nodes start on Automatic. Nodes that existed when you upgraded start on Off (or Fixed and not watched, if an address was typed) and change nothing until you switch them. The node's Network tab shows the mode, the address and when stackr found it.
+A node's public address is Automatic, Fixed or Off. Automatic follows the address stackr finds for a node behind a router; Fixed is one you type; Off means stackr does not follow the node's address and its records use the node's own public address, or stay as they are when it has none. New nodes start on Automatic. Nodes that existed when you upgraded start on Off (or Fixed and not watched, if an address was typed) and change nothing until you switch them. The node's Network tab shows the mode, the address its records hold now (or the one new records get) and when stackr found it.
 
 ```bash
 stkr node show vps-home

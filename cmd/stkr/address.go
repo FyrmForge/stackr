@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -82,15 +83,23 @@ func (a *app) confirmAutomatic(node string, force bool) error {
 	for _, z := range asList(p["unread"]) {
 		a.say("could not read zone %s: its records are not listed", cell(z))
 	}
+	others := strs(p["others"])
+	if len(others) > 0 {
+		a.say("Records at %s move too.", strings.Join(others, ", "))
+	}
 	left := len(asList(p["left"])) + len(asList(p["files"]))
-	if moved == 0 && left == 0 && found != nil && found != "" {
+	if moved == 0 && left == 0 && len(others) == 0 && found != nil && found != "" {
 		return nil
+	}
+	stay, move := "stay", "move"
+	if moved == 1 {
+		stay, move = "stays", "moves"
 	}
 	q := "Switch " + cell(p["node"]) + " to Automatic? "
 	if found == nil || found == "" {
-		q += "No address has been found yet, so " + plural(moved, "record", "records") + " pointing at " + typed + " stay there until one is found, then move."
+		q += "No address has been found yet, so " + plural(moved, "record", "records") + " pointing at " + typed + " " + stay + " there until one is found, then " + move + "."
 	} else {
-		q += plural(moved, "record", "records") + " pointing at " + typed + " move to " + cell(found) + "."
+		q += plural(moved, "record", "records") + " pointing at " + typed + " " + move + " to " + cell(found) + "."
 	}
 	return a.confirm(q)
 }

@@ -388,8 +388,8 @@ func TestDismissRefusedWhileMoving(t *testing.T) {
 	t.Parallel()
 	r := newAddrRig(t)
 	ctx := context.Background()
+	r.o.dnsKick.Close() // the boot's own sync would finish the change scripted here
 	r.hold(t, AddressChange{ID: "mv", Old: ipX, New: ipY, At: time.Now().UTC(), Nodes: []string{"w1"}, Zones: []string{"home.dev"}})
-	r.o.WaitDNS()
 	err := r.o.DismissAddressChange(ctx, r.admin, "mv")
 	if c, ok := errs.IsConflict(err); !ok || c.Msg != "This change is being moved." {
 		t.Fatalf("dismiss while moving = %v", err)

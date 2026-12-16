@@ -30,6 +30,9 @@ func TestAddressPlanStates(t *testing.T) {
 			[]string{"No record moves.", "1 record stays at 198.51.100.7, outside"}},
 		"unread": {AddressPlanView{Typed: "198.51.100.7", Unread: []string{"a.dev"}, Confirm: "/c", Cancel: "/x"},
 			[]string{"Records at 198.51.100.7 are not all known.", "Could not read a.dev."}},
+		"others": {AddressPlanView{Typed: "198.51.100.7", Found: "203.0.113.9", Others: []string{"198.51.100.30", "198.51.100.31"}, Confirm: "/c", Cancel: "/x",
+			Zones: []AddressZone{{Zone: "acme.dev", Records: []AddressRecord{{Host: "shop.acme.dev"}}}}},
+			[]string{"1 record moves to 203.0.113.9.", "Records at 198.51.100.30 and 198.51.100.31 move too."}},
 		"refused": {AddressPlanView{Refused: "Not allowed.", Cancel: "/x"}, []string{"Not allowed.", ">Cancel<"}},
 	} {
 		body := render(t, AddressPlan(c.v))
@@ -91,7 +94,7 @@ func TestAddressChangeWithoutDismiss(t *testing.T) {
 func TestNodeAddressOffAndOldTypedStates(t *testing.T) {
 	off := render(t, nodeAddress(NodeAddress{Value: "Off, no public address", Mode: "off", Line: "stackr does not follow this node's address.", Switch: true, Action: "/a"}))
 	for _, w := range []string{"Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic",
-		`value="off" checked`, `value="automatic" class`, "Records use the node's own address."} {
+		`value="off" checked`, `value="automatic" class`, "Records use the node's own public address. If it has none, they stay as they are."} {
 		if !strings.Contains(off, w) {
 			t.Errorf("off lacks %q", w)
 		}

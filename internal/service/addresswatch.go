@@ -256,10 +256,10 @@ func (o *Orchestrator) CheckAddresses(ctx context.Context) {
 			cands[n.ID] = r.cand
 		}
 		o.addr.mu.Lock()
-		switch {
-		case r.cand == "":
+		switch r.cand {
+		case "":
 			delete(o.addr.pend, n.ID)
-		case r.cand == n.FoundIP:
+		case n.FoundIP:
 			delete(o.addr.pend, n.ID)
 			o.addr.src[n.ID] = r.src
 		default:
@@ -578,7 +578,7 @@ func (o *Orchestrator) probeVantage(ctx context.Context, ids []string, ctl, oldI
 	a := o.nodeAddress(ctx, c)
 	// the controller shares the network when it is on the old address, or
 	// already on the new one (both behind the router that moved)
-	return "", !(a.V4.IsValid() && a.V4.String() != oldIP && a.V4.String() != newIP)
+	return "", !a.V4.IsValid() || a.V4.String() == oldIP || a.V4.String() == newIP
 }
 
 // probeAt fetches url from the vantage, connecting to addr. Answers are

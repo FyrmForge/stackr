@@ -30,26 +30,48 @@ type AddressNote struct {
 const (
 	RecordsUpdating = "updating"
 	RecordsFailed   = "failed"
+	// RecordsWaiting: nothing is written, an Automatic node has no address
+	// to write yet. It is no failure and no update.
+	RecordsWaiting = "waiting"
 )
 
-func addressRecordsState(busy bool, failed string) string {
+func addressRecordsState(f addressFactsOut) string {
 	switch {
-	case busy:
+	case f.Busy:
 		return RecordsUpdating
-	case failed != "":
+	case f.Failed != "":
 		return RecordsFailed
+	case f.Looking:
+		return RecordsWaiting
 	}
 	return ""
+}
+
+// addressFactsOut is what addressFacts says. Failed is empty while Looking.
+// Waiting is the new address of the open held change naming the node ("" =
+// none); NoIPv4 is false while one waits (the address is found, it waits for
+// the admin).
+type addressFactsOut struct {
+	Since   *time.Time
+	Busy    bool
+	Failed  string
+	Looking bool
+	Waiting string
+	NoIPv4  bool
+	Notes   []AddressNote
 }
 
 // addressFacts is a node's address as its drawer shows it beyond the mode:
 // since when the found address is the one in use, whether its records are
 // being updated, why the last update failed, and the open notes.
-func (o *Orchestrator) addressFacts(ctx context.Context, n store.Node, found string, foundAt *time.Time, effective string) (since *time.Time, busy bool, failed string, notes []AddressNote) {
+func (o *Orchestrator) addressFacts(ctx context.Context, n store.Node, found string, foundAt *time.Time, effective string) (out addressFactsOut) {
 	if n.PublicIP == "" && found != "" && found == effective && foundAt != nil {
-		since = foundAt
+		out.Since = foundAt
 	}
-	busy, failed = o.addressSync(ctx, n)
+	auto := n.PublicIP == "" && !n.AddressOff
+	busy, failed := o.addressSync(ctx, n)
+	out.Looking = auto && o.dnsSync.onlyLooking(failed)
+	var notes []AddressNote
 	for _, key := range []string{addrTypedAlert(n.ID), addrClosedAlert(n.ID)} {
 		v, ok, err := o.store.Settings.Get(ctx, problemKey(key))
 		if err != nil || !ok {
@@ -69,13 +91,19 @@ func (o *Orchestrator) addressFacts(ctx context.Context, n store.Node, found str
 			}
 			link := "/-/admin/domains?change=" + c.ID
 			if c.Hold != "" {
+				out.Waiting = c.New
 				notes = append(notes, AddressNote{Message: "New address " + c.New + " is waiting for you.", Severity: SevWarning, Link: link, LinkText: "Open domains"})
 			} else if c.Runnable() && failed == "" && !busy && !o.dnsKick.isBusy() {
 				failed = o.moveFailure(ctx, c)
 			}
 		}
 	}
-	return since, busy, failed, notes
+	if out.Looking {
+		failed = "" // the block says it is looking, or that a found address waits
+	}
+	out.Busy, out.Failed, out.Notes = busy, failed, notes
+	out.NoIPv4 = auto && o.onlyIPv6(ctx, n, AddressAutomatic) && out.Waiting == ""
+	return out
 }
 
 // addressDo is what an address problem offers in place, by its key: the

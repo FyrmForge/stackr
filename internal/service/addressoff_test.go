@@ -369,12 +369,16 @@ func TestAddressOffHeldRecordsAreNotRewrittenOnTheFirstFind(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want string
-	}{{looking, ""}, {bad, bad.Error()}} {
+		rec  string
+	}{{looking, "", RecordsWaiting}, {bad, bad.Error(), RecordsFailed}} {
 		r.o.dnsSync.mu.Lock()
 		r.o.dnsSync.failed, r.o.dnsSync.err = map[string]string{ctl: c.err.Error()}, c.err
 		r.o.dnsSync.mu.Unlock()
 		if d, err := r.o.NodeDetail(ctx, ctl); err != nil || d.AddressFailed != c.want || d.AddressNoIPv4 {
 			t.Fatalf("%v: failed %q, no IPv4 %v, %v", c.err, d.AddressFailed, d.AddressNoIPv4, err)
+		}
+		if out, err := r.o.GetNode(ctx, ctl); err != nil || out.AddressRecords != c.rec || out.AddressFailed != c.want || out.AddressWaiting != cs[0].New || out.AddressNoIPv4 {
+			t.Fatalf("%v: api records %q failed %q, %v", c.err, out.AddressRecords, out.AddressFailed, err)
 		}
 	}
 	// the API has no such block: it says the records are not written

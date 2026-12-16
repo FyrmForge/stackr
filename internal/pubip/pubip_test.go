@@ -50,7 +50,7 @@ func TestLookup(t *testing.T) {
 func TestRedirectNotFollowed(t *testing.T) {
 	target := srv("8.8.8.8", 200)
 	defer target.Close()
-	r := httptest.NewServer(http.RedirectHandler(target.URL, 302))
+	r := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
 	defer r.Close()
 	_, err := Finder{URLs: [2]string{r.URL, target.URL}, Client: &http.Client{CheckRedirect: client().CheckRedirect}}.Lookup(t0)
 	if !errors.Is(err, ErrNoAnswer) {

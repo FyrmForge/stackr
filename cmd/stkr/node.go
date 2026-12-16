@@ -939,7 +939,7 @@ func globMatch(pat, s string) bool {
 func savedLine(node, ip string, out map[string]any) string {
 	watch := " see: stkr node show " + node
 	if out["address_mode"] == "off" && out["address_records"] != "failed" { // busy or not, nothing is followed
-		return node + ": Saved. Off, stackr does not follow this node's address, DNS records use its own public address"
+		return node + ": Saved. Off, stackr does not follow this node's address, DNS records use its own public address if it has one"
 	}
 	switch recordsRow(out) {
 	case "":
@@ -964,22 +964,49 @@ func recordsRow(n map[string]any) string {
 	switch n["address_records"] {
 	case "updating":
 		return "being updated"
+	case "waiting":
+		return "waiting for an address"
 	case "failed":
 		return "update failed: " + cell(n["address_failed"]) + " (stackr tries again every 5 minutes)"
 	}
 	return ""
 }
 
+// heldRow is word with what the node's DNS records hold (records_at), else
+// what new ones get (effective_ip); none says it when there is neither. An
+// older server sends no records_at: then effective_ip is all it can say.
+func heldRow(word, none string, n map[string]any) string {
+	at, ok := n["records_at"].([]any)
+	e := cell(n["effective_ip"])
+	switch {
+	case !ok:
+		if e != "(none)" {
+			return word + ", " + e
+		}
+	case len(at) == 1:
+		return word + ", " + cell(at[0])
+	case len(at) > 1:
+		var vs []string
+		for _, v := range at {
+			vs = append(vs, cell(v))
+		}
+		return word + ", records differ: " + strings.Join(vs, ", ")
+	case e != "(none)":
+		return word + ", no records yet (new ones get " + e + ")"
+	}
+	if none == "" {
+		return word
+	}
+	return word + ", " + none
+}
+
 // publicAddressRow is the node's public address as `node show` says it:
 // Fixed with the typed value (not watched for a node from before the
-// upgrade), Off with the address its records use, or Automatic with what the
-// watch found.
+// upgrade), Off or Automatic with what its records hold, or would get, and
+// for Automatic what the watch found.
 func publicAddressRow(n map[string]any) string {
 	if n["address_mode"] == "off" {
-		if e := cell(n["effective_ip"]); e != "(none)" {
-			return "off, " + e
-		}
-		return "off, no public address"
+		return heldRow("off", "no public address", n)
 	}
 	if n["address_mode"] == "fixed" {
 		s := "fixed, " + cell(n["public_ip"])
@@ -991,14 +1018,19 @@ func publicAddressRow(n map[string]any) string {
 		}
 		return s
 	}
-	s := "automatic"
-	if e := cell(n["effective_ip"]); e != "(none)" {
-		s += ", " + e
-		if n["address_no_ipv4"] == true {
+	s := heldRow("automatic", "", n)
+	w := cell(n["address_waiting"])
+	if w != "(none)" {
+		s += " (new address " + w + " is waiting, see: stkr server address)"
+	}
+	if n["address_no_ipv4"] == true {
+		if at, _ := n["records_at"].([]any); len(at) > 0 {
+			s += " (no new IPv4 address found yet)"
+		} else {
 			s += " (no IPv4 address found yet)"
 		}
 	}
-	if f := cell(n["found_ip"]); f != "(none)" {
+	if f := cell(n["found_ip"]); f != "(none)" && f != w {
 		s += " (found " + f
 		if at := cell(n["found_at"]); at != "(none)" && len(at) >= 10 {
 			s += " on " + at[8:10] + "-" + at[5:7]

@@ -1,13 +1,13 @@
 package admin
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"hash/fnv"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/labstack/echo/v5"
@@ -134,7 +134,7 @@ func (h *handler) addressPlan(c *echo.Context) error {
 		v.Refused = "This node is on Automatic already."
 		return respond.HTML(c, http.StatusOK, ui.AddressPlan(v))
 	}
-	v.Typed, v.Found, v.Unread, v.Files = p.Typed, p.Found, p.Unread, p.Files
+	v.Typed, v.Found, v.Unread, v.Files, v.Others = p.Typed, p.Found, p.Unread, p.Files, p.Others
 	for _, z := range p.Zones {
 		v.Zones = append(v.Zones, ui.AddressZone{Zone: z.Zone, Records: records(z.Records)})
 	}
@@ -159,28 +159,56 @@ func addressView(d service.NodeDetail, base string) ui.NodeAddress {
 	}
 	switch {
 	case d.AddressMode == service.AddressOff:
-		a.Value = "Off, " + cmp.Or(d.EffectiveIP, "no public address")
+		a.Value, a.Records = heldWords("Off", "no public address", d)
 		a.Line, a.Switch = "stackr does not follow this node's address.", true
 	case d.PublicIP != "":
 		a.Value = "Fixed, " + d.PublicIP
 		if !d.AddressWatched {
 			a.Line, a.Switch = "stackr does not watch this address.", true
 		}
-	case d.EffectiveIP == "":
-		a.Value = "Automatic, not found yet"
 	default:
-		a.Value = "Automatic, " + d.EffectiveIP
-		if d.AddressNoIPv4 {
+		a.Value, a.Records = heldWords("Automatic", "not found yet", d)
+		held := len(d.RecordsAt) > 0
+		// a found address that waits for the admin has its own note
+		waiting := slices.ContainsFunc(d.AddressNotes, func(n service.AddressNote) bool { return n.Link != "" })
+		switch {
+		case d.AddressNoIPv4 && held:
+			a.Line = "No new IPv4 address found yet."
+		case d.AddressNoIPv4:
 			a.Line = "No IPv4 address found yet."
+		case held && d.EffectiveIP == "" && !waiting:
+			a.Line = "No new IPv4 address found yet."
 		}
-	}
-	if d.AddressSince != nil {
-		a.Note = "since " + d.AddressSince.Format("02-01")
+		if len(d.RecordsAt) == 1 && d.AddressSince != nil && d.RecordsAt[0] == d.FoundIP {
+			a.Note = "since " + d.AddressSince.Format("02-01")
+		}
 	}
 	for _, n := range d.AddressNotes {
 		a.Notes = append(a.Notes, ui.AddressNote{Message: n.Message, Tone: tone(n.Severity), Switch: n.CanSwitch, Keep: n.CanKeep, Link: n.Link, LinkText: n.LinkText})
 	}
 	return a
+}
+
+// heldWords is the value and the line under it for a node whose records
+// stackr follows or leaves: what the records hold, else what new ones get.
+func heldWords(mode, none string, d service.NodeDetail) (value, line string) {
+	switch at := d.RecordsAt; {
+	case len(at) == 1:
+		return mode + ", " + at[0], ""
+	case len(at) > 1:
+		return mode + ", records differ", "Records point at " + joinWords(at) + "."
+	case d.EffectiveIP != "":
+		return mode + ", no records yet", "New records get " + d.EffectiveIP + "."
+	}
+	return mode + ", " + none, ""
+}
+
+// joinWords is "A", "A and B" or "A, B and C".
+func joinWords(xs []string) string {
+	if len(xs) < 2 {
+		return strings.Join(xs, "")
+	}
+	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
 }
 
 // tone is a severity's colour; info is the quiet one.

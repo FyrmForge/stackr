@@ -441,7 +441,7 @@ func TestNoticeProblemLink(t *testing.T) {
 
 func TestSeverityRankInfoIsLowest(t *testing.T) {
 	t.Parallel()
-	if !(sevRank(SevCritical) > sevRank(SevWarning) && sevRank(SevWarning) > sevRank(SevInfo)) {
+	if sevRank(SevCritical) <= sevRank(SevWarning) || sevRank(SevWarning) <= sevRank(SevInfo) {
 		t.Fatal("rank order")
 	}
 	if !(Problem{Severity: SevInfo}).Info() || (Problem{Severity: SevWarning}).Info() {

@@ -53,7 +53,7 @@ type NodeOut struct {
 	// (nothing typed, stackr does not follow the address). AddressWatched is
 	// false for a node that is Off, and for a Fixed one from before the
 	// upgrade. FoundIP and FoundAt are what the address watch found for a
-	// node behind a router; EffectiveIP is the one the records point at now.
+	// node behind a router; EffectiveIP is the address stackr writes to records.
 	AddressMode    string `json:"address_mode"`
 	AddressWatched bool   `json:"address_watched"`
 	// AddressNoIPv4: Automatic, and only an IPv6 address is known so far.
@@ -61,8 +61,15 @@ type NodeOut struct {
 	FoundIP       string     `json:"found_ip"`
 	FoundAt       *time.Time `json:"found_at"`
 	EffectiveIP   string     `json:"effective_ip"`
+	// RecordsAt is the addresses the node's DNS records hold now (A, else
+	// AAAA; sorted, never null).
+	RecordsAt []string `json:"records_at"`
+	// AddressWaiting is the new address of a change that waits for the admin
+	// (see `stkr server address`), "" = none.
+	AddressWaiting string `json:"address_waiting"`
 	// AddressRecords is what the DNS records are doing after a saved
-	// address: "updating", "failed" (AddressFailed says why) or "" (up to
+	// address: "updating", "failed" (AddressFailed says why), "waiting" (not
+	// written, no address to write yet) or "" (up to
 	// date). Watch it with GET /admin/nodes/<name>.
 	AddressRecords string `json:"address_records"`
 	AddressFailed  string `json:"address_failed,omitempty"`
@@ -291,6 +298,16 @@ func (o *Orchestrator) reportedFacts(ctx context.Context, n store.Node) *worker.
 }
 
 func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, error) {
+	rf, err := o.recordFacts(ctx)
+	if err != nil {
+		return NodeOut{}, err
+	}
+	return o.nodeOutWith(ctx, n, rf)
+}
+
+// nodeOutWith is nodeOut with the record facts read by the caller, so a list
+// reads them once.
+func (o *Orchestrator) nodeOutWith(ctx context.Context, n store.Node, rf recordFacts) (NodeOut, error) {
 	es, err := o.store.Environments.ListByNode(ctx, n.ID)
 	if err != nil {
 		return NodeOut{}, err
@@ -321,9 +338,10 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 	}
 	out.AddressMode, out.FoundIP, out.FoundAt, out.EffectiveIP = o.addressFields(ctx, n)
 	out.AddressWatched = !n.AddressOff
-	out.AddressNoIPv4 = noIPv4Yet(out.AddressMode, out.EffectiveIP)
-	_, busy, failed, _ := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
-	out.AddressRecords, out.AddressFailed = addressRecordsState(busy, failed), failed
+	out.RecordsAt = rf.recordsAt(n.ID)
+	af := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
+	out.AddressNoIPv4, out.AddressWaiting = af.NoIPv4, af.Waiting
+	out.AddressRecords, out.AddressFailed = addressRecordsState(af), af.Failed
 	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
 	out.Warnings = o.nodeWarnings(ctx, n, f)
@@ -354,6 +372,10 @@ func (o *Orchestrator) ListNodes(ctx context.Context) ([]NodeOut, error) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	rf, err := o.recordFacts(ctx) // once for all nodes
+	if err != nil {
+		return nil, err
+	}
 	out := make([]NodeOut, len(ns))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -362,7 +384,7 @@ func (o *Orchestrator) ListNodes(ctx context.Context) ([]NodeOut, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			v, err := o.nodeOut(ctx, n)
+			v, err := o.nodeOutWith(ctx, n, rf)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

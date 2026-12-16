@@ -253,6 +253,12 @@
           "off": {
             "type": "boolean"
           },
+          "others": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "typed": {
             "type": "string"
           },
@@ -281,7 +287,8 @@
           "zones",
           "left",
           "files",
-          "unread"
+          "unread",
+          "others"
         ],
         "type": "object"
       },
@@ -1223,6 +1230,9 @@
           "address_records": {
             "type": "string"
           },
+          "address_waiting": {
+            "type": "string"
+          },
           "address_watched": {
             "type": "boolean"
           },
@@ -1307,6 +1317,12 @@
           "range": {
             "type": "string"
           },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "role": {
             "type": "string"
           },
@@ -1352,6 +1368,8 @@
           "address_no_ipv4",
           "found_ip",
           "effective_ip",
+          "records_at",
+          "address_waiting",
           "address_records",
           "cpu",
           "mem_total",
@@ -5739,6 +5757,9 @@
           "address_records": {
             "type": "string"
           },
+          "address_waiting": {
+            "type": "string"
+          },
           "address_watched": {
             "type": "boolean"
           },
@@ -5855,6 +5876,12 @@
           "range": {
             "type": "string"
           },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "role": {
             "type": "string"
           },
@@ -5902,6 +5929,8 @@
           "address_no_ipv4",
           "found_ip",
           "effective_ip",
+          "records_at",
+          "address_waiting",
           "address_records",
           "cpu",
           "mem_total",
@@ -5929,6 +5958,9 @@
             "type": "boolean"
           },
           "address_records": {
+            "type": "string"
+          },
+          "address_waiting": {
             "type": "string"
           },
           "address_watched": {
@@ -6009,6 +6041,12 @@
           "range": {
             "type": "string"
           },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "role": {
             "type": "string"
           },
@@ -6053,6 +6091,8 @@
           "address_no_ipv4",
           "found_ip",
           "effective_ip",
+          "records_at",
+          "address_waiting",
           "address_records",
           "cpu",
           "mem_total",

@@ -556,7 +556,11 @@ func (o *Orchestrator) servedBy(ctx context.Context, nodeID string, envID string
 	var out []IngressDomain
 	var nodes []string
 	for _, d := range ds {
+		// a tile or domain deleted since the list is skipped, never an error
 		t, err := o.tiles.Get(ctx, d.TileID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -564,6 +568,9 @@ func (o *Orchestrator) servedBy(ctx context.Context, nodeID string, envID string
 			continue
 		}
 		in, err := o.IngressFor(ctx, t.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -572,12 +579,17 @@ func (o *Orchestrator) servedBy(ctx context.Context, nodeID string, envID string
 			continue
 		}
 		ch, og, err := o.chain(ctx, ScopeTile, t.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 		st, err1 := o.store.Stacks.Get(ctx, ch[2].id)
 		e, err2 := o.store.Environments.Get(ctx, ch[1].id)
-		if err := errors.Join(err1, err2); err != nil {
+		if err := errors.Join(err1, err2); errors.Is(err, errs.ErrNotFound) {
+			continue
+		} else if err != nil {
 			return nil, nil, err
 		}
 		out = append(out, IngressDomain{Host: d.Host, Org: og.Slug, Stack: st.Slug, Env: e.Slug})

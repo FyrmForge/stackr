@@ -149,7 +149,7 @@ func (o *Orchestrator) addressZoneDone(ctx context.Context, z dnscap.ZoneMoved, 
 			c.Done = mergeZoneMoved(c.Done, z)
 			// A last zone also waits while panel_address still says Old: no
 			// kick for that one, the 5 minute path retries it.
-			if !left && !(panelWaits && len(c.Zones) == 1) {
+			if !left && (!panelWaits || len(c.Zones) != 1) {
 				c.Zones = slices.Delete(slices.Clone(c.Zones), j, j+1)
 			}
 			if len(c.Zones) == 0 {

@@ -249,9 +249,7 @@ func TestAddressMoveEverything(t *testing.T) {
 	// the detached info notice of the finished change: 7 records moved
 	var info []service.Problem
 	for i := 0; i < 2000 && len(info) == 0; i++ {
-		for _, p := range problemsOf(t, env, "address.changed.") {
-			info = append(info, p)
-		}
+		info = append(info, problemsOf(t, env, "address.changed.")...)
 		if len(info) == 0 {
 			time.Sleep(5 * time.Millisecond)
 		}

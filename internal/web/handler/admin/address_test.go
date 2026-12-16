@@ -85,9 +85,9 @@ func TestAdminNodeAddressRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := tab()
-	addrHas(t, "automatic row", body, "Automatic, 109.158.123.183", "since 12-12", ">Change</span>",
+	addrHas(t, "automatic row", body, "Automatic, no records yet", "New records get 109.158.123.183.", ">Change</span>",
 		`<show-when field="address_mode" equals="fixed" hidden`, `name="address_mode" value="automatic" checked`, "node-address-box")
-	addrLacks(t, "automatic row", body, `value="198.`)
+	addrLacks(t, "automatic row", body, `value="198.`, "since 12-12")
 
 	n.PublicIP = "198.51.100.7"
 	if err := s.Store.Nodes.Update(t.Context(), n); err != nil {
@@ -392,7 +392,7 @@ func TestAdminNodeAddressOffAndOldTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := tab()
-	addrHas(t, "off", off, "Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic", `name="address_mode" value="off" checked`, "Records use the node's own address.")
+	addrHas(t, "off", off, "Off, no public address", "stackr does not follow this node&#39;s address.", "Switch to Automatic", `name="address_mode" value="off" checked`, "Records use the node's own public address. If it has none, they stay as they are.")
 	addrLacks(t, "off", off, `value="automatic" checked`, "Automatic, ")
 	// the same facts in the block's stream
 	if rec := s.As(t, root, "GET", base+"/address-plan", nil); !strings.Contains(rec.Body.String(), "No record moves.") || strings.Contains(rec.Body.String(), "on Automatic already") {

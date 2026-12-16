@@ -29,6 +29,7 @@ type AddressPlanView struct {
 	Left         []AddressRecord
 	Files        []string // "host TYPE (file)"
 	Unread       []string
+	Others       []string // other addresses the records hold: they move too
 	Refused      string // why the plan could not be made
 	Confirm      string // POST: switch
 	Cancel       string // GET: the drawer's network tab as it was
@@ -55,6 +56,7 @@ type AddressNote struct {
 type NodeAddress struct {
 	Value, Note string // "Automatic, 1.2.3.4" and "found, since 12-12"
 	Mode        string // "automatic" (or ""), "fixed" or "off": the stored one, for the form
+	Records     string // what the records hold or new ones get, under the value ("" = none)
 	Line        string // one short line under the value ("" = none)
 	Switch      bool   // Switch to Automatic is offered under the line
 	Typed       string // the typed address, for the form
@@ -103,6 +105,13 @@ type AddressChangesView struct {
 	Gone    string // a press found its change finished or gone
 	Events  string // GET: this region's stream
 	Refetch string // GET: the page, fetched once a held update may land
+}
+
+func joinAddrs(xs []string) string {
+	if len(xs) < 2 {
+		return strings.Join(xs, "")
+	}
+	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
 }
 
 func moveWord(n int) string {
@@ -180,6 +189,9 @@ templ AddressPlan(p AddressPlanView) {
 			if len(p.Left) > 0 {
 				<p class="text-xs text-rw-muted">{ plural(len(p.Left), "record") + " " + stayWord(len(p.Left)) + " at " + p.Typed + ", outside what stackr manages." }</p>
 			}
+			if len(p.Others) > 0 {
+				<p class="text-xs text-rw-muted break-words">{ "Records at " + joinAddrs(p.Others) + " move too." }</p>
+			}
 			for _, f := range p.Files {
 				<p class="text-xs text-rw-muted break-words">{ f + " stays: edit the stack file." }</p>
 			}
@@ -248,11 +260,14 @@ templ NodeAddressInner(a NodeAddress) {
 		} else {
 			<div id="node-address" class="space-y-3">
 				<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
-					<span class="text-rw-text font-mono break-all">{ a.Value }</span>
+					<span class="text-rw-text font-mono break-words min-w-0">{ a.Value }</span>
 					if a.Note != "" {
 						<span class="text-xs text-rw-faint">{ a.Note }</span>
 					}
 				</div>
+				if a.Records != "" {
+					<p class="text-sm text-rw-muted break-words">{ a.Records }</p>
+				}
 				if a.Line != "" {
 					<p class="text-sm text-rw-muted">{ a.Line }</p>
 					if a.Switch {
@@ -308,7 +323,7 @@ templ NodeAddressInner(a NodeAddress) {
 								</div>
 							</fieldset>
 							<show-when field="address_mode" equals="off" hidden?={ a.Mode != "off" } class="[&:not([hidden])]:block">
-								<p class="text-xs text-rw-muted">Records use the node's own address.</p>
+								<p class="text-xs text-rw-muted">Records use the node's own public address. If it has none, they stay as they are.</p>
 							</show-when>
 							<show-when field="address_mode" equals="fixed" hidden?={ a.Mode != "fixed" } class="space-y-1 [&:not([hidden])]:block">
 								<label for="public_ip" class="label">Address</label>

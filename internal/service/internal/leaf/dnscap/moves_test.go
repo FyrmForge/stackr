@@ -70,10 +70,10 @@ func (z *zoneFake) Delete(_ context.Context, zone string, rs []libdns.Record) ([
 type replacer struct{ *zoneFake }
 
 func (r replacer) Replace(ctx context.Context, zone string, del, put []libdns.Record) error {
-	if _, err := r.zoneFake.Delete(ctx, zone, del); err != nil {
+	if _, err := r.Delete(ctx, zone, del); err != nil {
 		return err
 	}
-	_, err := r.zoneFake.Append(ctx, zone, put)
+	_, err := r.Append(ctx, zone, put)
 	return err
 }
 

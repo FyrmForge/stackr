@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -462,6 +463,10 @@ type AddressPlan struct {
 	Files []string            `json:"files"`
 	// Unread are the zones whose provider did not answer.
 	Unread []string `json:"unread"`
+	// Others are the other addresses the node's records hold (not Typed, not
+	// Found): those records are rewritten to the found address too, once it
+	// is proven or confirmed. Never null.
+	Others []string `json:"others"`
 }
 
 // AddressPlanZone is one zone's records that would move.
@@ -493,44 +498,11 @@ func (o *Orchestrator) leavingAddress(ctx context.Context, n store.Node) (string
 	if !n.AddressOff || o.nodeAddress(ctx, n).V4.IsValid() {
 		return "", nil
 	}
-	zones, err := o.dns.All(ctx)
-	if err != nil || len(zones) == 0 {
-		return "", err
-	}
-	rows, err := o.dns.Records(ctx)
+	f, err := o.recordFacts(ctx)
 	if err != nil {
 		return "", err
 	}
-	served, _, err := o.servedBy(ctx, n.ID, "")
-	if err != nil {
-		return "", err
-	}
-	var hosts []string
-	for _, d := range served {
-		hosts = append(hosts, d.Host)
-	}
-	def, err := o.DefaultIngress(ctx)
-	if err != nil {
-		return "", err
-	}
-	if def == n.ID {
-		if p := o.panelDomain(ctx); p != "" {
-			hosts = append(hosts, p)
-		}
-	}
-	count := map[string]int{}
-	for _, h := range hosts {
-		z, ok := dnscap.ZoneOf(h, zones)
-		if !ok {
-			continue
-		}
-		name := dnscap.Name(h, z.Name)
-		for _, r := range rows {
-			if r.Type == "A" && r.Zone == z.Name && strings.EqualFold(r.Name, name) {
-				count[r.Value]++
-			}
-		}
-	}
+	count := f.values(n.ID, "A")
 	best := ""
 	for v, c := range count {
 		if best == "" || c > count[best] || (c == count[best] && v < best) {
@@ -538,6 +510,72 @@ func (o *Orchestrator) leavingAddress(ctx context.Context, n store.Node) (string
 		}
 	}
 	return best, nil
+}
+
+// recordFacts is stackr's stored records and the hosts each node serves (the
+// panel name too, on the default ingress), read once for any number of nodes.
+// No zones: nothing is held and hosts is empty.
+type recordFacts struct {
+	zones []store.DNSDomain
+	rows  []store.DNSRecord
+	hosts map[string][]string // node id -> hosts
+}
+
+func (o *Orchestrator) recordFacts(ctx context.Context) (recordFacts, error) {
+	var f recordFacts
+	zones, err := o.dns.All(ctx)
+	if err != nil || len(zones) == 0 {
+		return f, err
+	}
+	rows, err := o.dns.Records(ctx)
+	if err != nil {
+		return f, err
+	}
+	served, nodes, err := o.servedBy(ctx, "", "")
+	if err != nil {
+		return f, err
+	}
+	def, err := o.DefaultIngress(ctx)
+	if err != nil {
+		return f, err
+	}
+	f = recordFacts{zones: zones, rows: rows, hosts: map[string][]string{}}
+	for i, d := range served {
+		f.hosts[nodes[i]] = append(f.hosts[nodes[i]], d.Host)
+	}
+	if p := o.panelDomain(ctx); p != "" {
+		f.hosts[def] = append(f.hosts[def], p)
+	}
+	return f, nil
+}
+
+// values counts the typ records' values on the hosts node id serves.
+func (f recordFacts) values(id, typ string) map[string]int {
+	count := map[string]int{}
+	for _, h := range f.hosts[id] {
+		z, ok := dnscap.ZoneOf(h, f.zones)
+		if !ok {
+			continue
+		}
+		name := dnscap.Name(h, z.Name)
+		for _, r := range f.rows {
+			if r.Type == typ && r.Zone == z.Name && strings.EqualFold(r.Name, name) {
+				count[r.Value]++
+			}
+		}
+	}
+	return count
+}
+
+// recordsAt is the addresses a node's records hold now, from stackr's own
+// rows: the distinct A values, sorted; only without any A, the AAAA ones.
+// Never nil.
+func (f recordFacts) recordsAt(id string) []string {
+	vs := f.values(id, "A")
+	if len(vs) == 0 {
+		vs = f.values(id, "AAAA")
+	}
+	return nonNil(slices.Sorted(maps.Keys(vs)))
 }
 
 // PlanAutomaticAddress (server admin) lists what moves when node ref goes
@@ -550,7 +588,7 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 	if err != nil {
 		return AddressPlan{}, err
 	}
-	p := AddressPlan{Node: n.Name, Zones: []AddressPlanZone{}, Left: []AddressPlanRecord{}, Files: []string{}, Unread: []string{}}
+	p := AddressPlan{Node: n.Name, Zones: []AddressPlanZone{}, Left: []AddressPlanRecord{}, Files: []string{}, Unread: []string{}, Others: []string{}}
 	p.Off, p.Watched = n.AddressOff && n.PublicIP == "", !n.AddressOff
 	from, err := o.leavingAddress(ctx, n)
 	if err != nil {
@@ -564,6 +602,15 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 	after.PublicIP, after.AddressOff = "", false
 	if a := o.nodeAddress(ctx, after); a.V4.IsValid() {
 		p.Found = a.V4.String()
+	}
+	rf, err := o.recordFacts(ctx)
+	if err != nil {
+		return p, err
+	}
+	for _, a := range rf.recordsAt(n.ID) {
+		if a != p.Typed && a != p.Found {
+			p.Others = append(p.Others, a)
+		}
 	}
 	zones, err := o.dns.All(ctx)
 	if err != nil {
@@ -676,7 +723,8 @@ func (o *Orchestrator) addressLink(ctx context.Context, rest string, nodes map[s
 
 // addressFields are a node's address as the outputs show it: Automatic,
 // Fixed or Off (nothing typed and not watched), what the watch found and
-// when, and the address records point at. Fixed on a node that is not
+// when, and the address stackr writes to records (not the one they hold:
+// recordFacts.recordsAt says that). Fixed on a node that is not
 // watched is told apart by NodeOut.AddressWatched.
 func (o *Orchestrator) addressFields(ctx context.Context, n store.Node) (mode, found string, at *time.Time, effective string) {
 	switch {
@@ -687,11 +735,12 @@ func (o *Orchestrator) addressFields(ctx context.Context, n store.Node) (mode, f
 	default:
 		mode = AddressAutomatic
 	}
+	// the address the records get (nodeAddrs): an IPv6 only while that is on
 	a := o.nodeAddress(ctx, n)
 	switch {
 	case a.V4.IsValid():
 		effective = a.V4.String()
-	case a.V6.IsValid():
+	case a.V6.IsValid() && o.ipv6On(ctx):
 		effective = a.V6.String()
 	}
 	return mode, n.FoundIP, n.FoundAt, effective
@@ -707,6 +756,18 @@ func nodeAddressWord(n store.Node) string {
 		return AddressOff
 	}
 	return AddressAutomatic
+}
+
+// onlyIPv6 is noIPv4Yet for the node's own addresses, whether or not IPv6
+// records are on (EffectiveIP is only what stackr writes).
+func (o *Orchestrator) onlyIPv6(ctx context.Context, n store.Node, mode string) bool {
+	a, eff := o.nodeAddress(ctx, n), ""
+	if a.V4.IsValid() {
+		eff = a.V4.String()
+	} else if a.V6.IsValid() {
+		eff = a.V6.String()
+	}
+	return noIPv4Yet(mode, eff)
 }
 
 // noIPv4Yet: an Automatic node whose records point at an IPv6 address only,
