@@ -127,6 +127,24 @@ document.addEventListener('htmx:beforeSwap', function (evt) {
     pollRetry(el);
 });
 
+// A stream that dropped and opened again (a proxy reload, a lost network)
+// may have missed changes, and a state that went and came back sends nothing
+// on its own. So the first open after a drop fires the stream's refresh once,
+// through the poll guard: the event named by data-poll-retry on the element or
+// under it. Only a drop arms it, so a morph, a close or a replaced element
+// starts no cycle. A stream with sse-close (a job) resumes by Last-Event-ID
+// and is left alone; a canvas (#graph) fetches its page through graph-stale.
+document.addEventListener('htmx:sseError', function (evt) { evt.target._sseDropped = true; });
+document.addEventListener('htmx:sseOpen', function (evt) {
+    var el = evt.target;
+    if (!el._sseDropped) return;
+    el._sseDropped = false;
+    if (el.hasAttribute('sse-close')) return;
+    if (el.id === 'graph') { document.dispatchEvent(new Event('graph-stale')); return; }
+    var r = el.hasAttribute('data-poll-retry') ? el : el.querySelector('[data-poll-retry]');
+    if (r) htmx.trigger(r, r.getAttribute('data-poll-retry'));
+});
+
 // Live regions that hold one stream each ([data-stream]: the header's problem
 // banner, Overview's tab) are connected only while the tab is visible. A
 // browser allows 6 connections per host over HTTP/1.1, and a few background
