@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -22,6 +23,7 @@ import (
 type refusedRows struct {
 	mu     sync.Mutex
 	rows   map[string]string                                  // row id -> the signature Caddy refused
+	why    map[string]string                                  // row id -> why, in short plain words
 	routes map[[sha256.Size]byte]map[string][]domain.RouteRow // config -> server -> rows of its routes
 }
 
@@ -31,6 +33,17 @@ func (r *refusedRows) snapshot() map[string]string {
 	defer r.mu.Unlock()
 	out := make(map[string]string, len(r.rows))
 	for k, v := range r.rows {
+		out[k] = v
+	}
+	return out
+}
+
+// whys is the reason of every refused row as Install.RefusedWhy wants it.
+func (r *refusedRows) whys() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(r.why))
+	for k, v := range r.why {
 		out[k] = v
 	}
 	return out
@@ -72,18 +85,43 @@ func (r *refusedRows) rowAt(cfg json.RawMessage, server string, i int) (domain.R
 	return rows[i], true
 }
 
-// add reports whether the row is newly refused.
-func (r *refusedRows) add(row domain.RouteRow) bool {
+// add reports whether the row is newly refused. why is Caddy's answer.
+func (r *refusedRows) add(row domain.RouteRow, why error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.rows == nil {
-		r.rows = map[string]string{}
+		r.rows, r.why = map[string]string{}, map[string]string{}
 	}
+	r.why[row.ID] = refusalWhy(why)
 	if r.rows[row.ID] == row.Sig {
 		return false
 	}
 	r.rows[row.ID] = row.Sig
 	return true
+}
+
+var (
+	unknownModule = regexp.MustCompile(`unknown module: http\.(handlers|matchers)\.([A-Za-z0-9_.]+)`)
+	badHostName   = regexp.MustCompile(`converting hostname '([^']*)' to ASCII`)
+	badRange      = regexp.MustCompile(`parsing CIDR expression '([^']*)'`)
+)
+
+// refusalWhy is Caddy's refusal in a few plain words, never its own text.
+func refusalWhy(err error) string {
+	s := err.Error()
+	switch m := unknownModule.FindStringSubmatch(s); {
+	case m != nil:
+		return "the proxy does not know the " + strings.TrimSuffix(m[1], "s") + " " + m[2]
+	case badHostName.MatchString(s):
+		return "the proxy cannot read the host name " + badHostName.FindStringSubmatch(s)[1]
+	case badRange.MatchString(s):
+		return badRange.FindStringSubmatch(s)[1] + " is not an address range"
+	case strings.Contains(s, "invalid duration"):
+		return "a time is too long"
+	case strings.Contains(s, "invalid URL escape"):
+		return "a path has a broken % escape"
+	}
+	return "the proxy would not load it"
 }
 
 // refusedRoute is the route Caddy's load error names: "server https: setting
@@ -109,7 +147,7 @@ func (o *Orchestrator) repairPush(push func(context.Context, string, json.RawMes
 				break
 			}
 			slog.Warn("proxy: the config was refused over one row, which is held now", "node", node, "row", row.ID, "err", err)
-			fresh = o.refused.add(row) || fresh
+			fresh = o.refused.add(row, err) || fresh
 			o.refused.alias(cfg, fixed)
 			cfg = fixed
 			err = push(ctx, node, cfg)

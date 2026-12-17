@@ -344,7 +344,7 @@ func (o *Orchestrator) planRename(ctx context.Context, r DomainResource, host st
 			// back; another tile's, another org's included, still holds its host.
 			own := slices.ContainsFunc(p.rows, func(r Domain) bool { return r.TileID == d.TileID })
 			if !generatedRedirect(d) || !own {
-				return p, errs.Conflictf("%s%s is already attached to a tile.", d.Host, d.Path)
+				return p, errs.Conflictf("%s%s already exists on %s (upper and lower case count as the same).", d.Host, d.Path, "tile "+o.tileNameOf(ctx, d.TileID))
 			}
 			p.reclaim = append(p.reclaim, d)
 		}
@@ -669,4 +669,12 @@ func (o *Orchestrator) renameRoot(ctx context.Context, inst DomainResource, bare
 		return err
 	}
 	return nil
+}
+
+// tileNameOf is the name of a tile for a message; the id when it is gone.
+func (o *Orchestrator) tileNameOf(ctx context.Context, id string) string {
+	if t, err := o.tiles.Get(ctx, id); err == nil && t.Name != "" {
+		return t.Name
+	}
+	return id
 }

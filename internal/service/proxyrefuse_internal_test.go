@@ -31,7 +31,7 @@ func domRow(id, host, raw string) store.Domain {
 func (r *refuseRig) build(t *testing.T, rows ...store.Domain) {
 	t.Helper()
 	trace := map[string][]domain.RouteRow{}
-	in := domain.Install{AdminListen: "0.0.0.0:2019", Refused: r.o.refused.snapshot()}
+	in := domain.Install{AdminListen: "0.0.0.0:2019", Refused: r.o.refused.snapshot(), RefusedWhy: r.o.refused.whys()}
 	in.Routes = func(_, server string, rows []domain.RouteRow) { trace[server] = rows }
 	r.seen = nil
 	in.OnTile = func(_ string, err error) { r.seen = append(r.seen, domain.HeldRows(err)...) }

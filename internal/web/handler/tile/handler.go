@@ -732,7 +732,9 @@ func (h *handler) AttachDomain(c *echo.Context) error {
 		return h.offerAsk(c, cn)
 	}
 	if _, ok := render.Refused(err); err != nil && ok {
-		return h.refuseDomain(c, err)
+		// each reason under the field it is about (the gate user is the one
+		// the service calls by its settings key)
+		return h.refuseDomain(c, render.AsFields(err, map[string]string{"proxy.basic_auth.user": "gate_user"}))
 	}
 	return h.after(c, "settings", "Attached "+s.Host+".", err)
 }

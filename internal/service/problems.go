@@ -421,22 +421,14 @@ func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]dom
 		}
 		hs = slices.SortedFunc(slices.Values(hs), func(a, b domain.Held) int { return cmp.Compare(a.Addr, b.Addr) })
 		for i := range hs {
-			hs[i].Why = sentence(hs[i].Why)
+			hs[i].Why = whySentence(hs[i].Addr, hs[i].Why)
 		}
 		verdict[id] = hs
 		many := len(hs) > 1
 		if ds, derr := o.domains.ListByTile(ctx, id); derr == nil && len(ds) > 1 {
 			many = true // the tile has others: say which one
 		}
-		var text []string
-		for _, h := range hs {
-			if many {
-				text = append(text, "Domain "+h.Addr+": "+h.Why)
-			} else {
-				text = append(text, h.Why)
-			}
-		}
-		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+strings.Join(text, " "))
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+heldText(hs, many))
 	}
 	o.domApply.judged(verdict, whole, freed)
 	o.settleFreed(ctx) // rows the proxy has taken already end their problem now
@@ -486,6 +478,35 @@ func (o *Orchestrator) tileLabel(ctx context.Context, tileID string) string {
 		return t.Name + " in " + e.Name + ": "
 	}
 	return t.Name + ": "
+}
+
+// heldText is the problem of a tile's held rows: each one's reason, with its
+// address in front when the tile has several rows, unless the reason names it.
+func heldText(hs []domain.Held, many bool) string {
+	var text []string
+	for _, h := range hs {
+		switch {
+		case strings.HasPrefix(h.Why, h.Addr+": "):
+			text = append(text, h.Why) // names its address already: once is enough
+		case many:
+			text = append(text, "Domain "+h.Addr+": "+h.Why)
+		default:
+			text = append(text, h.Why)
+		}
+	}
+	return strings.Join(text, " ")
+}
+
+// whySentence is sentence for the reason a row is held, which may start with
+// the row's address: a host never gets a capital letter.
+func whySentence(addr, why string) string {
+	if strings.HasPrefix(why, addr+": ") {
+		if !strings.HasSuffix(why, ".") {
+			why += "."
+		}
+		return why
+	}
+	return sentence(why)
 }
 
 // sentence is s as one capitalised sentence with a full stop.

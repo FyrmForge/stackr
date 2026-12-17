@@ -145,7 +145,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	// A tile is judged by every node build and by the private listener: its
 	// held rows are the union, one per address.
 	judged := map[string][]domain.Held{}
-	in.Refused = o.refused.snapshot()
+	in.Refused, in.RefusedWhy = o.refused.snapshot(), o.refused.whys()
 	var traceMu sync.Mutex
 	trace := map[string]map[string][]domain.RouteRow{}
 	in.Routes = func(node, server string, rows []domain.RouteRow) {

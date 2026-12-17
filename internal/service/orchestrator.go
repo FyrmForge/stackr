@@ -804,7 +804,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 					return "", err
 				}
 				return orch.tileOrg(ctx, t)
-			})
+			}).
+			WithTileName(orch.tileNameOf)
 	})
 	// An edit that clears a host's pick is judged by what is left of it.
 	orch.domains.SetPostClear(orch.checkClearedHost)

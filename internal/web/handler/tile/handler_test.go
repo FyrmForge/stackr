@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -241,7 +242,7 @@ func TestAutoDomain(t *testing.T) {
 	setPort(t, s, 0)
 	rec = s.Do(t, "POST", drawer+"/domains", url.Values{"auto": {"1"}})
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Set a container port on the tile first.") ||
-		strings.Contains(rec.Body.String(), "the domain needs a container port") {
+		strings.Contains(rec.Body.String(), "the container port must be 1 to 65535") {
 		t.Errorf("auto with no port = %d\n%s", rec.Code, rec.Body)
 	}
 	setPort(t, s, 80)
@@ -882,5 +883,28 @@ func TestRenameHintOnlyWhenItCutsTheSite(t *testing.T) {
 	}
 	if at < 0 || at < name || name < form2 || strings.Count(body, hint) != 1 {
 		t.Fatalf("hint at %d, name field at %d, form at %d\n%s", at, name, form2, body)
+	}
+}
+
+// A refused value in the Add domain form shows its reason under its own
+// field, not at the bottom of the form.
+func TestAddDomainRefusalUnderItsField(t *testing.T) {
+	s := webtest.New(t)
+	setPort(t, s, 80)
+	for _, c := range []struct {
+		form  url.Values
+		field string
+		text  string
+	}{
+		{url.Values{"host": {"a.example.com"}, "port": {"80"}, "path": {"/a*"}}, "path", "a path starts with /"},
+		{url.Values{"host": {"bad host"}, "port": {"80"}}, "host", "is not a host name"},
+		{url.Values{"host": {"a.example.com"}, "port": {"70000"}}, "port", "must be 1 to 65535"},
+		{url.Values{"host": {"a.example.com"}, "port": {"80"}, "gate_user": {"a:b"}}, "gate_pw", "Pick the gate password"},
+	} {
+		rec := s.Do(t, "POST", drawer+"/domains?open=network", c.form)
+		m := regexp.MustCompile(`id="error-` + c.field + `" data-has-error="true"[^>]*>([^<]*)`).FindStringSubmatch(rec.Body.String())
+		if rec.Code != 422 || m == nil || !strings.Contains(m[1], c.text) {
+			t.Errorf("%s: %d, the field says %q, want %q", c.field, rec.Code, m, c.text)
+		}
 	}
 }
