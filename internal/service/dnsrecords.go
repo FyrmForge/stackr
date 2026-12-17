@@ -324,9 +324,23 @@ func (o *Orchestrator) reconcileDNSOnce(ctx context.Context, replace map[string]
 // managedZone is the managed domain host sits in, for a tile of orgID. ok
 // false: none. A domain the org may not use refuses a literal host.
 func (o *Orchestrator) managedZone(ctx context.Context, orgID, host string) (store.DNSDomain, bool, error) {
+	return o.managedZoneWith(ctx, orgID, host, hostChange{})
+}
+
+// managedZoneWith is managedZone with the zone edits (and removals) of c laid
+// over the stored rows: the zone a host would sit in after the change.
+func (o *Orchestrator) managedZoneWith(ctx context.Context, orgID, host string, c hostChange) (store.DNSDomain, bool, error) {
 	zones, err := o.dns.All(ctx)
 	if err != nil {
 		return store.DNSDomain{}, false, err
+	}
+	if len(c.ZoneEdit) > 0 || len(c.ZoneGone) > 0 {
+		zones = slices.DeleteFunc(slices.Clone(zones), func(z store.DNSDomain) bool { return c.ZoneGone[z.ID] })
+		for i, z := range zones {
+			if e, ok := c.ZoneEdit[z.ID]; ok {
+				zones[i] = e
+			}
+		}
 	}
 	z, ok := dnscap.ZoneOf(host, zones)
 	if !ok {

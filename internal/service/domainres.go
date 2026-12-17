@@ -93,11 +93,12 @@ func (o *Orchestrator) PatchDomainResource(
 	host *string,
 	includeEnvOnDefault *bool,
 	acmeEmail *string,
+	confirm ...string,
 ) (DomainResource, error) {
 	var r DomainResource
 	var err error
 	if host != nil {
-		r, err = o.RenameDomainResource(ctx, id, *host)
+		r, err = o.RenameDomainResource(ctx, id, *host, confirm...)
 	} else {
 		r, err = o.domainres.Get(ctx, id)
 	}
@@ -492,13 +493,16 @@ func (o *Orchestrator) republishOperated(ctx context.Context, rows []Domain) err
 // org level only: a stack's domains are its stack file's. The instance row
 // takes the undeclared org rows under it along, and root_domain follows.
 // Everything is checked before the first write.
-func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string) (DomainResource, error) {
+func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string, confirm ...string) (DomainResource, error) {
 	r, err := o.domainres.Get(ctx, id)
 	if err != nil {
 		return r, err
 	}
 	p, err := o.planRename(ctx, r, host)
 	if err != nil {
+		return r, err
+	}
+	if _, err := o.guard(ctx, renameChange(p), pinChange{}, strings.Join(confirm, "")); err != nil {
 		return r, err
 	}
 	orgs, err := o.orgs.ListAll(ctx)
@@ -638,4 +642,14 @@ func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
 		}
 	}
 	return o.settings.Set(ctx, "root_domain", clean)
+}
+
+// renameChange is the hosts' view of a resource rename: every row it rewrites
+// takes its new name and keeps its own pick.
+func renameChange(p renamePlan) hostChange {
+	c := hostChange{}
+	for i, d := range p.rows {
+		c.Rows = append(c.Rows, hostRow{ID: d.ID, Host: p.rowTo[i], Explicit: d.TileIngress})
+	}
+	return c
 }

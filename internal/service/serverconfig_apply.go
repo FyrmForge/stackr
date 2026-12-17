@@ -82,6 +82,21 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 			live.DomainHosts[*d.ResourceID]++
 		}
 	}
+	live.RenameFlips = func(from, to string) string {
+		i := slices.IndexFunc(live.Domains, func(r DomainResource) bool { return r.Level == domainres.Instance && r.Host == from })
+		if i < 0 {
+			return ""
+		}
+		p, err := o.planRename(ctx, live.Domains[i], to)
+		if err != nil {
+			return ""
+		}
+		flips, err := o.planFlips(ctx, renameChange(p))
+		if err != nil {
+			return ""
+		}
+		return impactText(flips, nil)
+	}
 	ing, err := o.resourceIngress(ctx, live.Domains)
 	if err != nil {
 		return live, err

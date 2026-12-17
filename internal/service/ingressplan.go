@@ -244,10 +244,16 @@ type hostChange struct {
 	PR    *string           // the org's PR default
 	Envs  map[string]string // env id to its new slug (a rename)
 	Zones map[string]string // managed domain id to its new default ingress ("" = direct)
+	// ZoneEdit: a managed domain id to its row after the change (a new scope,
+	// a new "available to"); ZoneGone: managed domains the change forgets. A
+	// host that falls out of a zone, or whose org may no longer use it, is
+	// served direct.
+	ZoneEdit map[string]store.DNSDomain
+	ZoneGone map[string]bool
 	// Quiet is a host the person edits by hand: its own flip to private needs
 	// no confirm (a flip to public, or of any other host, still does).
 	Quiet string
-	Rows  []hostRow         // rows a change adds, edits or removes (see hostRow)
+	Rows  []hostRow // rows a change adds, edits or removes (see hostRow)
 	// Cleared: hosts whose stored pick the change clears (a stack file that
 	// names none), so the pick no longer quiets the check.
 	Cleared map[string]bool
@@ -403,7 +409,7 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	if ns, ok := c.Envs[f.envID]; ok {
 		slug = ns
 	}
-	z, ok, err := o.managedZone(ctx, f.org, d.Host)
+	z, ok, err := o.managedZoneWith(ctx, f.org, d.Host, c)
 	if _, conflict := errs.IsConflict(err); conflict || (err == nil && !ok) {
 		// No managed domain to ask: direct, unless the tailscale name is
 		// wanted, which has no public fallback.
@@ -628,9 +634,10 @@ func (o *Orchestrator) checkHostConflicts(ctx context.Context, c hostChange) err
 
 // IngressFlip is a host whose address would move between public and private.
 type IngressFlip struct {
-	Host      string
-	From, To  string // the ingress before and after
-	ToPrivate bool
+	Host      string `json:"host"`
+	From      string `json:"from"`
+	To        string `json:"to"` // From and To: the ingress before and after
+	ToPrivate bool   `json:"to_private"`
 }
 
 // planFlips is the hosts whose Private would flip under c, for the plan shown
@@ -657,6 +664,26 @@ func (o *Orchestrator) planFlips(ctx context.Context, c hostChange) ([]IngressFl
 		if b, ok := before[h]; ok && b.Private != a.Private {
 			out = append(out, IngressFlip{Host: h, From: b.Want, To: a.Want, ToPrivate: a.Private})
 		}
+	}
+	// a row that moves to another name takes its site along: a private name
+	// that leaves for a public one opens the site
+	for _, r := range c.Rows {
+		if r.ID == "" || r.Remove {
+			continue
+		}
+		d, err := o.domains.Get(ctx, r.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		from, to := canonHost(d.Host), canonHost(r.Host)
+		b, a := before[from], after[to]
+		_, stays := after[from]
+		if from == to || stays || !b.Private || a.Want == "" || a.Private {
+			continue
+		}
+		out = append(out, IngressFlip{Host: to, From: b.Want, To: a.Want})
 	}
 	sortFlips(out)
 	return out, nil

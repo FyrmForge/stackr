@@ -987,7 +987,7 @@ func (a *app) domainResources() *cobra.Command {
 			if err := a.confirm("Rename domain resource " + args[0] + " to " + args[1] + "? Every hostname under it moves and the old one redirects. Point DNS at the new name first."); err != nil {
 				return err
 			}
-			v, err := a.call(PATCH, base()+"/"+url.PathEscape(id), map[string]any{"host": args[1]})
+			v, err := a.callAsk(PATCH, base()+"/"+url.PathEscape(id), map[string]any{"host": args[1]})
 			if err != nil {
 				return err
 			}

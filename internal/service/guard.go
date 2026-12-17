@@ -84,7 +84,7 @@ func trustedApply(ctx context.Context) context.Context {
 
 // empty: c changes nothing a host's ingress reads.
 func (c hostChange) empty() bool {
-	return len(c.Tiers) == 0 && c.PR == nil && len(c.Envs) == 0 && len(c.Rows) == 0 && len(c.Zones) == 0 && len(c.Cleared) == 0
+	return len(c.Tiers) == 0 && c.PR == nil && len(c.Envs) == 0 && len(c.Rows) == 0 && len(c.Zones) == 0 && len(c.ZoneEdit) == 0 && len(c.ZoneGone) == 0 && len(c.Cleared) == 0
 }
 
 // guard works out everything c (addresses) and pp (envs that move) do, and
@@ -128,3 +128,59 @@ func (c hostChange) touches(host, org string) bool {
 }
 
 var errNoCheck = errs.Conflictf("Some addresses could not be checked. Try again once their connections are healthy.")
+
+// Lines is one line per site and env the change touches, private to public
+// first: what a person is shown before the one yes.
+func (e *ConfirmNeeded) Lines() []string {
+	var out []string
+	for _, toPrivate := range []bool{false, true} {
+		for _, f := range e.Flips {
+			if f.ToPrivate != toPrivate {
+				continue
+			}
+			if toPrivate {
+				out = append(out, f.Host+" becomes private")
+			} else {
+				out = append(out, f.Host+" becomes public")
+			}
+		}
+	}
+	for _, m := range e.Moves {
+		for _, env := range m.Envs {
+			out = append(out, env.Path+" moves from "+m.From+" to "+m.To)
+		}
+		if len(m.Envs) == 0 {
+			out = append(out, m.Placement+" moves from "+m.From+" to "+m.To)
+		}
+	}
+	return out
+}
+
+// Act names what the one yes does: "Make public", "Move 2 envs", "Make
+// public and move".
+func (e *ConfirmNeeded) Act() string {
+	opens, closes := false, false
+	for _, f := range e.Flips {
+		opens, closes = opens || !f.ToPrivate, closes || f.ToPrivate
+	}
+	envs := 0
+	for _, m := range e.Moves {
+		envs += max(len(m.Envs), 1)
+	}
+	act := ""
+	switch {
+	case opens && closes:
+		act = "Change access"
+	case opens:
+		act = "Make public"
+	case closes:
+		act = "Make private"
+	}
+	switch {
+	case act == "" && envs > 0:
+		return "Move " + plural(envs, "env")
+	case envs > 0:
+		return act + " and move"
+	}
+	return act
+}

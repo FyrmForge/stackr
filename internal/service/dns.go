@@ -158,7 +158,7 @@ func (o *Orchestrator) ManageDNSDomain(ctx context.Context, orgID *string, id, d
 // at our nodes. Anything else in adopt is ignored. under is the name stackr
 // manages at and under ("" = the whole domain); a managed domain keeps the
 // one it was managed with.
-func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef) (out DNSDomain, err error) {
+func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef, confirm ...string) (out DNSDomain, err error) {
 	domain, under, err = plainNames(domain, under)
 	if err != nil {
 		return DNSDomain{}, err
@@ -204,6 +204,19 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		if _, err := o.orgs.Get(ctx, oid); errors.Is(err, errs.ErrNotFound) {
 			return DNSDomain{}, errs.Invalidf("org_ids", "No organization %q", oid)
 		} else if err != nil {
+			return DNSDomain{}, err
+		}
+	}
+	if exists {
+		// who may use a managed domain changes: hosts of an org that may not
+		// anymore fall out of its default
+		row := rows[slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain })]
+		row.ShareAll, row.OrgIDs = len(orgIDs) == 0 && c.OrgID == nil, store.StringList(orgIDs)
+		ch := hostChange{ZoneEdit: map[string]store.DNSDomain{row.ID: row}}
+		if c.OrgID != nil {
+			ch.OrgID = *c.OrgID
+		}
+		if _, err := o.guard(ctx, ch, pinChange{}, strings.Join(confirm, "")); err != nil {
 			return DNSDomain{}, err
 		}
 	}

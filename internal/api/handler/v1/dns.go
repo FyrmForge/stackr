@@ -21,9 +21,10 @@ type (
 	// Under is the name below the domain stackr manages at and under ("" =
 	// the whole domain); a managed domain keeps its own.
 	ManageIn struct {
-		OrgIDs []string         `json:"org_ids"`
-		Adopt  []service.DNSRef `json:"adopt"`
-		Under  string           `json:"under,omitempty"`
+		Confirm string           `json:"confirm,omitempty"`
+		OrgIDs  []string         `json:"org_ids"`
+		Adopt   []service.DNSRef `json:"adopt"`
+		Under   string           `json:"under,omitempty"`
 	}
 	// RescopeIn is a managed domain's new scope: the name below it stackr
 	// manages at and under ("" = the whole domain), and the existing
@@ -31,9 +32,10 @@ type (
 	// plan's from, required ("" is a scope, so a pointer tells missing
 	// apart): a confirm of a plan gone stale is refused.
 	RescopeIn struct {
-		Under string           `json:"under,omitempty"`
-		From  *string          `json:"from" api:"required"`
-		Adopt []service.DNSRef `json:"adopt"`
+		Confirm string           `json:"confirm,omitempty"`
+		Under   string           `json:"under,omitempty"`
+		From    *string          `json:"from" api:"required"`
+		Adopt   []service.DNSRef `json:"adopt"`
 	}
 	// TileIngressIn is a managed domain's default ingress: "" or "direct"
 	// clears it.
@@ -104,7 +106,7 @@ func (h *H) DNSDomains(l Level) Endpoint {
 }
 
 func (h *H) ManageDNSDomain(l Level) Endpoint {
-	return JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
+	return h.asks(JSON(200, func(c *echo.Context, in ManageIn) (DNSDomainOut, error) {
 		ctx := rc(c)
 		if h.Orch.ProofNeeded(ctx, l.org(c), c.Param("connector"), c.Param("zone")) {
 			// the check takes up to a minute, the request's clock is shorter
@@ -113,9 +115,9 @@ func (h *H) ManageDNSDomain(l Level) Endpoint {
 			c.SetRequest(c.Request().WithContext(rest))
 			ctx = work
 		}
-		d, err := h.Orch.ManageDNSDomainAdopting(ctx, l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt)
+		d, err := h.Orch.ManageDNSDomainAdopting(ctx, l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.OrgIDs, in.Adopt, in.Confirm)
 		return dnsDomainOut(d), err
-	})
+	}))
 }
 
 // SetDNSDomainTileIngress sets the ingress new addresses in the managed
@@ -148,12 +150,12 @@ func (h *H) PlanRescopeDNSDomain(l Level) Endpoint {
 }
 
 func (h *H) RescopeDNSDomain(l Level) Endpoint {
-	return JSON(200, func(c *echo.Context, in RescopeIn) (service.DNSDomain, error) {
+	return h.asks(JSON(200, func(c *echo.Context, in RescopeIn) (service.DNSDomain, error) {
 		if in.From == nil {
 			return service.DNSDomain{}, errs.Invalidf("from", "from is required: the from of the rescope plan this confirms")
 		}
-		return h.Orch.RescopeDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.From, in.Adopt)
-	})
+		return h.Orch.RescopeDNSDomain(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), service.DNSScope(c.Param("zone"), in.Under), in.From, in.Adopt, in.Confirm)
+	}))
 }
 
 // DNSDomainRecords is the custom records declared on a managed domain

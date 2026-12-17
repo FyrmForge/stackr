@@ -117,7 +117,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(PUT, path, body)
+			v, err := a.callAsk(PUT, path, body)
 			if err != nil {
 				return err
 			}
@@ -172,7 +172,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(POST, path, body)
+			v, err := a.callAsk(POST, path, body)
 			if err != nil {
 				return err
 			}

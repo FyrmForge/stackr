@@ -39,6 +39,9 @@ type Live struct {
 
 	Domains     []store.DomainResource // every resource on the server; the file owns the instance ones
 	DomainHosts map[string]int         // resource id -> tile domains named under it
+	// RenameFlips names the addresses an instance resource rename from from
+	// to to would turn public or private ("" when none, or not worked out).
+	RenameFlips func(from, to string) string
 	Taken       []string               // every host the tile domains and domain resources hold
 
 	Connectors []ConnectorLive // server connectors (org_id NULL)
@@ -610,6 +613,11 @@ func (d *differ) renameImpact(what, from, to string, hosts int) string {
 		what, from, to, plural(hosts, "host"), plural(hosts, "certificate"))
 	if hosts > 50 && domain.ManagedOf(to, d.live.Managed) == "" {
 		s += ". Let's Encrypt allows about 50 certificates a week per domain"
+	}
+	if d.live.RenameFlips != nil {
+		if f := d.live.RenameFlips(from, to); f != "" {
+			s += "; " + f
+		}
 	}
 	return s
 }
