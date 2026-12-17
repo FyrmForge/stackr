@@ -176,7 +176,7 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 	}
 	r.mu.Unlock()
 	if old != nil {
-		r.discard(ctx, old)
+		r.discardNamed(ctx, old)
 	}
 	return nil
 }
@@ -192,6 +192,14 @@ func (r *Runtime) discard(ctx context.Context, n *Node) (deleted bool) {
 	deleted = r.apiDelete(ctx, n.S, id)
 	n.Close()
 	return deleted
+}
+
+// discardNamed is discard, and a device that stays is named in the note.
+func (r *Runtime) discardNamed(ctx context.Context, n *Node) {
+	name := cmp.Or(selfName(ctx, n), n.S.DeviceName)
+	if !r.discard(ctx, n) {
+		r.leftNote(n.S.Mode, name)
+	}
 }
 
 // leftNote adds the device to the note of what the owner still deletes by hand.
@@ -248,7 +256,7 @@ func (r *Runtime) Tick(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pending != nil && time.Since(r.pendAt) > 15*time.Minute {
-		r.discard(ctx, r.pending)
+		r.discardNamed(ctx, r.pending)
 		r.pending = nil
 		_ = r.St.Delete(ctx, keyDevPending)
 	}
@@ -338,9 +346,13 @@ func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 		// each is taken off, and one that stays is named in the note, never the settings' name for it
 		if p := r.pending; p != nil {
 			r.pending = nil
-			name := cmp.Or(selfName(ctx, p), p.S.DeviceName)
-			if !r.discard(ctx, p) {
-				r.leftNote(p.S.Mode, name)
+			r.discardNamed(ctx, p)
+			_ = r.St.Delete(ctx, keyDevPending)
+		}
+		// one an earlier process left (its record is all that is known)
+		if rec, found, err := loadJSON[deviceRec](ctx, r.St, keyDevPending); err == nil && found && ok {
+			if !r.removeStranded(ctx, s, rec) {
+				r.leftNote(rec.Mode, rec.Name)
 			}
 			_ = r.St.Delete(ctx, keyDevPending)
 		}

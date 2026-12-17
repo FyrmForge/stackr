@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func cleanupHandoff(raw []byte) *Handoff {
@@ -66,5 +67,37 @@ func TestCleanupSettlesAReplacedDevice(t *testing.T) {
 	r.cleanup(ctx, cleanupHandoff(raw))
 	if r.retiring != nil || len(deletes(ts)) != 2 {
 		t.Fatalf("retiring %v del %v", r.retiring, ts.delPaths)
+	}
+}
+
+// A candidate recorded before a restart (nothing in memory) is taken off by an uninstall, or named when it cannot be.
+func TestCleanupReadsARecordedPendingDevice(t *testing.T) {
+	ctx := context.Background()
+	r, ts, s, raw := tsRuntime(t)
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID(s.OAuthClientID), ID: "nPEND", Name: "d-2"}))
+	r.cleanup(ctx, cleanupHandoff(raw))
+	if len(deletes(ts)) != 1 || !strings.Contains(deletes(ts)[0], "/device/nPEND") || r.retired.note != "" {
+		t.Fatalf("del %v note %q", ts.delPaths, r.retired.note)
+	}
+	r2, ts2, s2, raw2 := tsRuntime(t)
+	ts2.delCode = 403
+	must(t, saveJSON(ctx, r2.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID(s2.OAuthClientID), ID: "nPEND", Name: "d-2"}))
+	r2.cleanup(ctx, cleanupHandoff(raw2))
+	if got := r2.St.(*delStack).last; !strings.Contains(got.RetiredNote, "d-2") {
+		t.Fatalf("status %+v", got)
+	}
+}
+
+// An unadopted device that cannot be deleted (expiry, or replaced by a new enrolment) is named, not forgotten.
+func TestDiscardedDeviceThatStaysIsNamed(t *testing.T) {
+	ctx := context.Background()
+	r, ts, s, _ := tsRuntime(t)
+	ts.delCode = 403
+	old := stubNode(t, s, "nOLD", new(int))
+	old.selfFn = func(context.Context) (string, string) { return "nOLD", "d-1" }
+	r.pending, r.pendAt = old, time.Now().Add(-time.Hour)
+	r.Tick(ctx)
+	if !strings.Contains(r.retired.note, "d-1") {
+		t.Fatalf("note %q", r.retired.note)
 	}
 }
