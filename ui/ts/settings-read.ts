@@ -10,6 +10,11 @@ const CONTROL = "input:not([type=hidden]):not([type=radio]), input[type=radio]:c
 
 class SettingsRead extends HTMLElement {
   private was = new WeakMap<HTMLElement, Node[]>();
+  // A change fires when a press on Apply blurs the field; closing its editor
+  // then moves Apply from under the pointer and the click is lost. Rows held
+  // while a pointer is down are committed once it is released (after the click).
+  private down = false;
+  private later: HTMLElement[] = [];
 
   private old(val: HTMLElement): Node[] {
     return (this.was.get(val) ?? []).map((n) => n.cloneNode(true));
@@ -175,7 +180,23 @@ class SettingsRead extends HTMLElement {
 
   private onChange = (e: Event): void => {
     const row = (e.target as Element).closest<HTMLElement>("[data-row]");
-    if (row && (e.target as Element).closest("[data-editor]")) this.commit(row);
+    if (!row || !(e.target as Element).closest("[data-editor]")) return;
+    if (this.down) this.later.push(row);
+    else this.commit(row);
+  };
+
+  private onDown = (): void => {
+    this.down = true;
+  };
+
+  private onUp = (): void => {
+    this.down = false;
+    if (!this.later.length) return;
+    setTimeout(() => {
+      const rows = this.later;
+      this.later = [];
+      for (const r of rows) this.commit(r);
+    }, 0);
   };
 
   connectedCallback(): void {
@@ -183,6 +204,9 @@ class SettingsRead extends HTMLElement {
     this.addEventListener("dblclick", this.onDblClick);
     this.addEventListener("change", this.onChange);
     this.addEventListener("keydown", this.onKeyDown);
+    document.addEventListener("pointerdown", this.onDown, true);
+    document.addEventListener("pointerup", this.onUp, true);
+    document.addEventListener("pointercancel", this.onUp, true);
     // a form that came back from a refused save holds edits: show them as held
     for (const r of this.rows()) this.paint(r);
     this.refresh();
@@ -193,6 +217,9 @@ class SettingsRead extends HTMLElement {
     this.removeEventListener("dblclick", this.onDblClick);
     this.removeEventListener("change", this.onChange);
     this.removeEventListener("keydown", this.onKeyDown);
+    document.removeEventListener("pointerdown", this.onDown, true);
+    document.removeEventListener("pointerup", this.onUp, true);
+    document.removeEventListener("pointercancel", this.onUp, true);
   }
 }
 

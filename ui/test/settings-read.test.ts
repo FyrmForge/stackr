@@ -87,3 +87,20 @@ test("a held value reads with the unit of the row at rest", () => {
   assert.equal(r.said(text({ value: "0.5", dataset: { unit: "" } })), "0.5");
   assert.equal(r.said(text({ value: "7" })), "7");
 });
+
+test("a change made while the pointer is down is held until the pointer is up", async () => {
+  const r = new Read();
+  const row = {};
+  const done: unknown[] = [];
+  r.commit = (x: unknown) => done.push(x);
+  const e = { target: { closest: (s: string) => (s === "[data-row]" ? row : s === "[data-editor]" ? {} : null) } };
+  r.onDown();
+  r.onChange(e);
+  assert.equal(done.length, 0);
+  r.onUp();
+  assert.equal(done.length, 0, "not before the click that follows the release");
+  await new Promise((res) => setTimeout(res, 5));
+  assert.deepEqual(done, [row]);
+  r.onChange(e);
+  assert.equal(done.length, 2, "with no pointer down a change commits at once");
+});
