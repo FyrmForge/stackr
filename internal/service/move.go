@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
@@ -239,11 +241,36 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		if _, live := o.moveJobOf(ctx, m); live {
 			continue
 		}
+		if o.cancelledByOlder(ctx, m) {
+			o.markCancelled(ctx, m.ID)
+		}
 		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
 	}
 	return nil
+}
+
+// cancelledByOlder: v0.8.59 left a cancelled move unfinished, its env stopped
+// and nothing but the job's own state to say so. This build marks or ends the
+// row, so a move whose newest job was cancelled is such a leftover: its cancel
+// is finished, the move never runs on. One that already started on the new
+// node runs on: that is the shorter way to a running env.
+func (o *Orchestrator) cancelledByOlder(ctx context.Context, m EnvMove) bool {
+	if move.IsBack(m) || m.Phase == move.Starting || m.Phase == move.Cleaning {
+		return false
+	}
+	js, err := o.store.Jobs.ListTouching(ctx, []string{"env:" + m.EnvID}, string(kindMoveEnv), 50)
+	if err != nil {
+		return false
+	}
+	for _, j := range js { // newest first
+		var p moveJob
+		if json.Unmarshal([]byte(j.Payload), &p) == nil && p.MoveID == m.ID {
+			return j.State == job.Cancelled
+		}
+	}
+	return false
 }
 
 // runMove is the "move-env" job. Every rsync pass admits its source node to

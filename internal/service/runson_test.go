@@ -246,7 +246,7 @@ func TestResumeMovesKeepsWas(t *testing.T) {
 	n := newPMFix(t)
 	m := n.seedMove(t, "m1", n.dev.ID, move.Syncing, true)
 	was := n.eu.ID
-	n.seedJob(t, m, job.Cancelled, &was)
+	n.seedJob(t, m, job.Failed, &was)
 	must(t, n.orch.resumeMoves(ctx))
 	js, err := n.st.Jobs.ListTouching(ctx, []string{"env:" + n.dev.ID}, string(kindMoveEnv), 10)
 	must(t, err)
@@ -254,7 +254,7 @@ func TestResumeMovesKeepsWas(t *testing.T) {
 	for _, j := range js {
 		var p moveJob
 		must(t, json.Unmarshal([]byte(j.Payload), &p))
-		if j.State != job.Cancelled && p.Was != nil && *p.Was == was {
+		if j.State != job.Failed && p.Was != nil && *p.Was == was {
 			got++
 		}
 	}
@@ -396,5 +396,25 @@ func TestFailedMoveOfAnOlderBuildNamesWhereTheEnvRuns(t *testing.T) {
 		if !on(n.orch.placementName(ctx, e.PlacementID)) {
 			t.Fatalf("was %v: placement = %s, want one on the old node", was, n.orch.placementName(ctx, e.PlacementID))
 		}
+	}
+}
+
+// A move cancelled on v0.8.59 is left unfinished with its env stopped and no
+// mark: the upgrade ends it on the old node, it never runs the move on.
+func TestUpgradeEndsAMoveAnOlderBuildCancelled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	m := n.seedMove(t, "m59c", n.dev.ID, move.Final, true)
+	n.seedJob(t, m, job.Cancelled, nil)
+	must(t, n.orch.resumeMoves(ctx))
+	got := waitMovePhase(t, n, m.ID, move.RolledBack)
+	if e, _ := n.orch.envs.Get(ctx, n.dev.ID); got.Error != "the move was cancelled" || e.NodeID != n.ctl.ID {
+		t.Fatalf("row = %+v, env on %q; want it cancelled on the old node", got, e.NodeID)
+	}
+	late := n.seedMove(t, "m59s", n.dev.ID, move.Starting, true) // already starting on the new node: it finishes
+	n.seedJob(t, late, job.Cancelled, nil)
+	if n.orch.cancelledByOlder(ctx, late) {
+		t.Fatal("a move that started on the new node would be turned back")
 	}
 }
