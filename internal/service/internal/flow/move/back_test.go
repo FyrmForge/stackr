@@ -218,6 +218,10 @@ type cenv struct {
 	onStart func(node string) error
 	err     map[string]error
 	vols    []store.Volume // nil = one volume, "data"
+	// beforeStart runs first in Start(node); with ctxBound a cancelled ctx
+	// then fails the start, as the real one does.
+	beforeStart func(node string)
+	ctxBound    bool
 }
 
 func (e *cenv) rec(s string) error {
@@ -247,7 +251,13 @@ func (e *cenv) Stop(_ context.Context, _ string) error {
 	return nil
 }
 
-func (e *cenv) Start(_ context.Context, _, node string) error {
+func (e *cenv) Start(ctx context.Context, _, node string) error {
+	if e.beforeStart != nil {
+		e.beforeStart(node)
+	}
+	if e.ctxBound && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := e.rec("start " + node); err != nil {
 		return err
 	}
@@ -257,7 +267,10 @@ func (e *cenv) Start(_ context.Context, _, node string) error {
 	return nil
 }
 
-func (e *cenv) Remove(_ context.Context, _, node string) error {
+func (e *cenv) Remove(ctx context.Context, _, node string) error {
+	if e.ctxBound && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := e.rec("remove " + node); err != nil {
 		return err
 	}
@@ -849,4 +862,28 @@ func TestBackResumeAtFinalStopsTheNewSideFirst(t *testing.T) {
 
 func isMissing(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "is missing on the node it is copied from")
+}
+
+// Once the data is back on the old node a cancel has nothing left to cancel:
+// the old side starts and the target's containers go, whatever the state of
+// the job's context. The move ends rolled back and the copy back done.
+func TestCancelAfterTheCopyBackStillStartsTheOldSide(t *testing.T) {
+	r := newBackRig(t)
+	r.env.ctxBound = true
+	r.env.onStart = tileThreeFails(r)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	r.env.beforeStart = func(node string) {
+		if node == "a" {
+			cancel(errors.New("cancelled")) // the user's cancel lands as the old side starts
+		}
+	}
+	m := r.begin(t, true)
+	got, _ := r.f.Run(ctx, m.ID, nil)
+	back, err := r.moves.Get(context.Background(), BackID(m.ID))
+	if err != nil || back.Phase != Done || got.Phase != RolledBack {
+		t.Fatalf("back = %+v (%v), original = %+v", back, err, got)
+	}
+	if want := []string{"stop", "start b", "stop", "start a", "remove b"}; !slices.Equal(r.env.calls(), want) {
+		t.Fatalf("env calls = %v, want %v", r.env.calls(), want)
+	}
 }

@@ -169,7 +169,7 @@ func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 	}
 	for _, m := range have {
 		if !ended(m.Phase) {
-			return store.EnvMove{}, errs.Conflictf("a move of this env is already running")
+			return store.EnvMove{}, errs.Conflictf("A move of this env is already running.")
 		}
 	}
 	m := store.EnvMove{
@@ -259,7 +259,8 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 		return m, errs.Conflictf("the move already started on the target")
 	}
 	run := ctx
-	ctx = context.WithoutCancel(ctx)
+	ctx, stop := detach(ctx) // nothing ran on the target, or its writes are copied back below: a cancel does not leave the env stopped
+	defer stop()
 	logf(log, "move %s: rolling back: %v\n", m.ID, cause)
 	var rerr error
 	if m.Phase == Starting {
@@ -287,6 +288,7 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 			rerr = f.Env.Start(WithRestart(ctx, m.ID), m.EnvID, m.FromNode)
 		}
 	}
+	ctx = context.WithoutCancel(ctx) // how it ended is written even when the bound ran out
 	if rerr != nil {
 		m.Error = fmt.Sprintf("%v; rollback: %v", cause, rerr)
 		return m, errors.Join(cause, rerr, f.Moves.Update(ctx, m))

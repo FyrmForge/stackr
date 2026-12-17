@@ -587,8 +587,11 @@ func (o *Orchestrator) nodePlacementName(ctx context.Context, nodeID string) str
 	return "another placement"
 }
 
-// envRuns says whether a container of the env runs on its node now. ok is
-// false when nobody can tell: a node that does not answer may still run it.
+// envRuns says whether the env runs on its node now (every tile has a running
+// container) or not at all (none has). ok is false when nobody can tell: a
+// node that does not answer may still run it, and a half started env is
+// neither. The box that shows it is not redrawn when containers come or go,
+// so it says nothing rather than a guess.
 func (o *Orchestrator) envRuns(ctx context.Context, e store.Environment) (runs, ok bool) {
 	if e.NodeID == "" {
 		return false, true
@@ -601,14 +604,18 @@ func (o *Orchestrator) envRuns(ctx context.Context, e store.Environment) (runs, 
 		return false, false
 	}
 	nctx := docker.WithNode(ctx, e.NodeID)
+	up := 0
 	for _, t := range ts {
 		cs, err := o.docker.List(nctx, map[string]string{tile.LabelTile: t.ID})
 		if err != nil {
 			return false, false
 		}
 		if slices.ContainsFunc(cs, func(c docker.Container) bool { return c.State == "running" }) {
-			return true, true
+			up++
 		}
 	}
-	return false, true
+	if up > 0 && up < len(ts) {
+		return false, false // half started: neither "runs" nor "stopped" is true
+	}
+	return up > 0, true
 }

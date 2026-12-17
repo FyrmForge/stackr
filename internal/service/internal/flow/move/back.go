@@ -104,11 +104,19 @@ func (f *Flow) runBack(ctx context.Context, b store.EnvMove, cause error, log io
 			err = f.restop(ctx, b)
 			resumed = false
 		}
-		if err == nil {
-			err = f.step(ctx, &b, log)
+		// Past the copy the data is back where it belongs: a cancel has nothing
+		// left to cancel and the only right end is the old side running, so
+		// the start and the cleaning run on, bounded (see detach).
+		sctx, stop, past := ctx, func() {}, b.Phase == Starting || b.Phase == Cleaning
+		if past {
+			sctx, stop = detach(ctx)
 		}
+		if err == nil {
+			err = f.step(sctx, &b, log)
+		}
+		stop()
 		if err != nil {
-			if ctx.Err() == nil { // a stopped run is resumed, not failed
+			if past || ctx.Err() == nil { // a stopped run is resumed, not failed
 				b.Error = err.Error()
 				if uerr := f.Moves.Update(context.WithoutCancel(ctx), b); uerr != nil {
 					err = errors.Join(err, uerr)
@@ -135,4 +143,18 @@ func (f *Flow) StartOldCopy(ctx context.Context, backID string) (store.EnvMove, 
 	}
 	b.Phase, b.Error = Starting, ""
 	return b, f.Moves.Update(ctx, b)
+}
+
+// restartBound bounds a step that runs on after its job was cancelled: a
+// start of the old side waits on health checks that each have their own
+// timeout, and this caps the whole of it, so a start that never gets healthy
+// fails (the row keeps its phase, and a Try again or a boot resumes it)
+// instead of holding the move for ever.
+const restartBound = 30 * time.Minute
+
+// detach is ctx without its cancel (the user's, or a shutdown's: a panel
+// restart in the window leaves the row at its phase and boot resumes it) but
+// with restartBound.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), restartBound)
 }
