@@ -1424,9 +1424,12 @@ func (o *Orchestrator) moveConnector(ctx context.Context, by *Principal, org *st
 	if arch := o.nodeArch(ctx, n.ID); arch != "" && arch != runtime.GOARCH && arch != o.nodeArch(ctx, in.NodeID) {
 		return ConnectorInstallView{}, errs.Conflictf("%s was checked for another CPU type than that server's. Install it again there.", in.Label)
 	}
-	if _, bound, err := o.tsBoundTo(ctx, id); err != nil {
+	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
 	} else if bound {
+		if b.State == tsRemoving { // read under the install lock: a removal that started meanwhile is not moved
+			return ConnectorInstallView{}, errs.Conflictf("The Tailscale connection is being removed. It is not moved meanwhile.")
+		}
 		if def, err := o.DefaultIngress(ctx); err != nil {
 			return ConnectorInstallView{}, err
 		} else if n.ID != def {

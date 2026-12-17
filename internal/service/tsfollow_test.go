@@ -150,3 +150,18 @@ func TestTSFollowProblemGoesWithTheBindingAfterARestart(t *testing.T) {
 		t.Fatalf("problem left behind: %q", p)
 	}
 }
+
+// A removal that started after the beat looked: the move itself refuses a connection that is being removed.
+func TestTSMoveRefusesAConnectionBeingRemoved(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	w.defaultIngressTo(t, "w1")
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State = tsRemoving
+	must(t, w.orch.saveTSBinding(ctx, b))
+	if _, err := w.orch.moveConnector(ctx, nil, nil, w.in.ID, "w1"); err == nil || w.installNode() == "w1" {
+		t.Fatalf("moved: %v node %s", err, w.installNode())
+	}
+}
