@@ -344,6 +344,9 @@ func (o *Orchestrator) planRename(ctx context.Context, r DomainResource, host st
 			// back; another tile's, another org's included, still holds its host.
 			own := slices.ContainsFunc(p.rows, func(r Domain) bool { return r.TileID == d.TileID })
 			if !generatedRedirect(d) || !own {
+				if !o.sameOrgTiles(ctx, m.TileID, d.TileID) {
+					return p, errs.Conflictf("%s%s is already used by another organization.", p.rowTo[i], m.Path)
+				}
 				return p, errs.Conflictf("%s%s already exists on %s (upper and lower case count as the same).", d.Host, d.Path, "tile "+o.tileNameOf(ctx, d.TileID))
 			}
 			p.reclaim = append(p.reclaim, d)
@@ -677,4 +680,23 @@ func (o *Orchestrator) tileNameOf(ctx context.Context, id string) string {
 		return t.Name
 	}
 	return id
+}
+
+// sameOrgTiles is whether two tiles are in one org; an unreadable one counts
+// as another's.
+func (o *Orchestrator) sameOrgTiles(ctx context.Context, a, b string) bool {
+	if a == b {
+		return true
+	}
+	var orgs [2]string
+	for i, id := range []string{a, b} {
+		t, err := o.tiles.Get(ctx, id)
+		if err != nil {
+			return false
+		}
+		if orgs[i], err = o.tileOrg(ctx, t); err != nil {
+			return false
+		}
+	}
+	return orgs[0] == orgs[1]
 }

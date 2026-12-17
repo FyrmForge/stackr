@@ -88,6 +88,20 @@ func (l *Leaf) WithOrgOf(f func(ctx context.Context, tileID string) (string, err
 	return l
 }
 
+// sameOrg is whether two tiles are in one org; without orgOf every tile is,
+// and a tile whose org cannot be read counts as another's.
+func (l *Leaf) sameOrg(ctx context.Context, a, b string) bool {
+	if l.orgOf == nil || a == b {
+		return true
+	}
+	oa, err := l.orgOf(ctx, a)
+	if err != nil {
+		return false
+	}
+	ob, err := l.orgOf(ctx, b)
+	return err == nil && oa == ob
+}
+
 // WithTileName sets how a tile's name is found, for the clash message.
 func (l *Leaf) WithTileName(f func(ctx context.Context, tileID string) string) *Leaf {
 	l.tileName = f
@@ -480,6 +494,9 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	if i := slices.IndexFunc(all, func(o store.Domain) bool {
 		return o.ID != d.ID && strings.EqualFold(o.Host, host) && PathKey(o.Path) == PathKey(path)
 	}); i >= 0 {
+		if !l.sameOrg(ctx, d.TileID, all[i].TileID) {
+			return errs.Conflictf("%s%s is already used by another organization", host, path) // nothing of theirs is named
+		}
 		on := "another tile"
 		if l.tileName != nil {
 			on = "tile " + l.tileName(ctx, all[i].TileID)

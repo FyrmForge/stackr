@@ -127,6 +127,17 @@ func TestSaveWords(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "w.example.com/admin already exists on tile web-") || !strings.Contains(err.Error(), "upper and lower case count as the same") {
 		t.Errorf("clash: %v", err)
 	}
+	// another org's row is not named: no tile, no spelling, only that it is taken
+	l.WithOrgOf(func(_ context.Context, id string) (string, error) {
+		if id == api {
+			return "org-b", nil
+		}
+		return "org-a", nil
+	})
+	_, err = l.Attach(ctx, api, domain.Spec{Host: "W.example.com", Path: "/Admin/", Port: 80}, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "is already used by another organization") || strings.Contains(err.Error(), "tile") || strings.Contains(err.Error(), "web-") {
+		t.Errorf("clash with another org: %v", err)
+	}
 	for _, port := range []int{70000, -1} {
 		_, err = l.Attach(ctx, api, domain.Spec{Host: "p.example.com", Port: port}, false, nil)
 		if err == nil || !strings.Contains(err.Error(), "must be 1 to 65535") {
