@@ -34,7 +34,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],

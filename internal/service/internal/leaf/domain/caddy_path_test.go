@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,5 +151,56 @@ func TestGuardsReadDirtyPaths(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The absolute form of a host (a trailing dot) is answered exactly like the
+// host, whatever sits beside it, hostless custom routes included.
+func TestAbsoluteHostAnswersLikeTheHost(t *testing.T) {
+	asks := []req{}
+	for _, h := range []string{"a.example.com", "b.example.com", "c.example.com", "x.example.com"} {
+		for _, p := range []string{"/", "/admin", "/admin/x", "/api", "/other"} {
+			for _, m := range []string{"GET", "POST"} {
+				asks = append(asks, req{h, p, m}, req{h + ".", p, m})
+			}
+		}
+	}
+	for seed := int64(0); seed < 300; seed++ {
+		in := install
+		in.TrustedProxies = []string{"10.9.9.9"}
+		in.Custom = `[{"handle":[{"handler":"static_response","status_code":200,"body":"custom"}]}]`
+		in.Probe, in.ProbeID = "/.probe", "n"
+		cfg, err := domain.Build(in, randTilesSeed(seed), nil, expand)
+		must(t, err)
+		for _, l := range []string{"http", "https"} {
+			rs := routesOf(t, cfg, l)
+			for i := 0; i < len(asks); i += 2 {
+				a, b := resolve(t, rs, asks[i]), resolve(t, rs, asks[i+1])
+				if a.what != b.what || !slicesEqual(a.gates, b.gates) {
+					t.Fatalf("seed %d %s %v: %+v, with a dot %+v", seed, l, asks[i], a, b)
+				}
+			}
+		}
+	}
+}
+
+func slicesEqual(a, b []string) bool { return strings.Join(a, "|") == strings.Join(b, "|") }
+
+// No certificate is asked for the absolute form of a host, on any listener;
+// the host itself keeps its own.
+func TestAbsoluteHostIsNoCertificate(t *testing.T) {
+	tl := mkTile(cause{name: "ok"}, "t1", "app1", okRow("h.example.com", ""), okRow("*.wild.example.com", "/x"), waitRow("w.example.com", ""))
+	in := install
+	in.Managed = []string{"wild.example.com"}
+	cfg, err := domain.Build(in, []domain.TileRoute{tl}, nil, expand)
+	must(t, err)
+	got := managed(t, cfg, "https")
+	for _, h := range got {
+		if strings.HasSuffix(h, ".") {
+			t.Errorf("a certificate is requested for %q", h)
+		}
+	}
+	if !slices.Contains(got, "h.example.com") {
+		t.Errorf("h.example.com lost its certificate: %v", got)
 	}
 }

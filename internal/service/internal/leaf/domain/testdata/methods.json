@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "dav.example.com"
+                    "dav.example.com",
+                    "dav.example.com."
                   ]
                 }
               ],
@@ -47,7 +48,10 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "dav.example.com."
+            ]
           },
           "listen": [
             ":443"
@@ -70,7 +74,8 @@
               "match": [
                 {
                   "host": [
-                    "dav.example.com"
+                    "dav.example.com",
+                    "dav.example.com."
                   ],
                   "method": [
                     "GET",

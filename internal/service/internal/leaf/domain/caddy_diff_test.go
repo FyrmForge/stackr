@@ -10,6 +10,8 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+func randTilesSeed(seed int64) []domain.TileRoute { return randTiles(rand.New(rand.NewSource(seed))) }
+
 // randTiles is a random mix of rows on a few hosts and paths: every kind of
 // login, http-only and https rows, redirects, raw rows, wildcards.
 func randTiles(rng *rand.Rand) []domain.TileRoute {

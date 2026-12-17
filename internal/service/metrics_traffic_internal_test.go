@@ -134,3 +134,22 @@ func TestWGPoints(t *testing.T) {
 		t.Fatalf("reset: %v", v)
 	}
 }
+
+// A request for the absolute host (a trailing dot) is the same site's.
+func TestCaddyTrafficAbsoluteHost(t *testing.T) {
+	t.Parallel()
+	text := `caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https",le="+Inf"} 3
+caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https"} 1
+caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="https",le="+Inf"} 4
+caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="https"} 2
+caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="https"} 4
+`
+	hs, err := parseCaddy(strings.NewReader(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hs["shop.example.com"]; len(hs) != 1 || c.n != 7 || c.sum != 3 {
+		t.Fatalf("hosts = %v", hs)
+	}
+}

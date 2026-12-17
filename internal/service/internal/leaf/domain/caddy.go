@@ -363,6 +363,11 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 	if tlsOn {
 		servers["https"] = server(bind+":443", secure, in.TrustedProxies, custom, in)
 		auto := route{"disable_redirects": true}
+		for _, p := range secure {
+			if p.host != "" { // the absolute form of a host matcher is no certificate either
+				noCert = append(noCert, p.host+".")
+			}
+		}
 		if skip := skipCerts(noCert, httpsHosts); len(skip) > 0 {
 			auto["skip_certificates"] = skip
 		}
@@ -722,6 +727,11 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 		"automatic_https": route{"disable_redirects": true},
 		"routes":          routes,
 	}
+	for _, p := range rs {
+		if p.host != "" {
+			noCert = append(noCert, p.host+".")
+		}
+	}
 	if skip := skipCerts(noCert, nil); len(skip) > 0 {
 		s["automatic_https"].(route)["skip_certificates"] = skip
 	}
@@ -827,8 +837,14 @@ func pathMatch(path string) []string {
 	return []string{p, p + "/*"}
 }
 
+// hostMatch is a host as Caddy's host matcher takes it: the name and its
+// absolute form (a trailing dot), which Caddy compares as it is sent. Without
+// the second a request for app.example.com. falls past every login of the
+// row into a route with no host of its own.
+func hostMatch(h string) []string { return []string{h, h + "."} }
+
 func match(host, path string, methods []string) []route {
-	m := route{"host": []string{host}}
+	m := route{"host": hostMatch(host)}
 	if path != "" {
 		m["path"] = pathMatch(path)
 	}
@@ -842,9 +858,7 @@ func match(host, path string, methods []string) []route {
 // method the row does not list must not fall to a shorter path), and says
 // nothing of why.
 func heldRoute(host, path string) route {
-	m := match(host, path, nil)
-	m[0]["host"] = []string{host, host + "."}
-	return route{"match": m, "terminal": true, "handle": []route{{
+	return route{"match": match(host, path, nil), "terminal": true, "handle": []route{{
 		"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",
 	}}}
 }
@@ -1321,7 +1335,11 @@ func foreignRanges(in Install, host string) []string {
 // X-Forwarded-For stays what it sets) and the visitor address becomes the
 // connecting one, so a visitor list or the panel's throttle judges that.
 func ingressGuard(in Install, hosts []string, path string, foreign []string) route {
-	m := route{"host": hosts, "remote_ip": route{"ranges": foreign}}
+	var dotted []string
+	for _, h := range hosts {
+		dotted = append(dotted, hostMatch(h)...)
+	}
+	m := route{"host": dotted, "remote_ip": route{"ranges": foreign}}
 	if path != "" {
 		m["path"] = pathMatch(path)
 	}
@@ -1372,7 +1390,7 @@ func allowRanges(allow []string, t TileRoute, expand Expand, d store.Domain) (ra
 // that is not in ranges (matcher is remote_ip or client_ip). No ranges blocks
 // every request.
 func guard(d store.Domain, reason string, ranges []string, matcher string) route {
-	m := route{"host": []string{d.Host}}
+	m := route{"host": hostMatch(d.Host)}
 	if d.Path != "" {
 		m["path"] = pathMatch(d.Path)
 	}
