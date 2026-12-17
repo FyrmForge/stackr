@@ -110,13 +110,17 @@ type typed struct {
 	replace *ui.ReplaceOffer  // the Settings tab asks "Replace it"
 	noIP    *ui.NoIPRefusal   // the ingress node has no public IP
 	kept    map[string]string // a refused add's form, drawn again
+	ask     *comp.AskView     // the add waits for its yes (flips an address)
 	access  *accessStage      // a domain's open "Who can reach it" editor
 	ports   *accessStage      // the open "Allowed sources" editor
 	ingress *ingressStage     // a domain's open "Tile ingress" editor
 }
 
 // ingressStage is a refused "Tile ingress" save: the editor stays open with why.
-type ingressStage struct{ id, err, confirm string }
+type ingressStage struct {
+	id, err string
+	ask     *comp.AskView
+}
 
 // accessStage is what the editor of one domain holds: the form as it stands
 // (an address added or removed, or a refused save), drawn over the stored row.
@@ -231,7 +235,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 		if ty != nil {
 			ty.ports.drawPorts(sv.Ports)
 			if sv.Domains != nil {
-				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept = ty.replace, ty.noIP, ty.kept
+				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept, sv.Domains.Ask = ty.replace, ty.noIP, ty.kept, ty.ask
 				ty.access.draw(sv.Domains.Rows)
 				ty.ingress.draw(sv.Domains.Rows)
 			}
@@ -680,6 +684,7 @@ func (h *handler) AttachDomain(c *echo.Context) error {
 		Path:       c.FormValue("path"),
 		RedirectTo: strings.TrimSpace(c.FormValue("redirect_to")),
 		HTTPS:      &https,
+		Confirm:    c.FormValue("confirm"),
 	}
 	if u := strings.TrimSpace(c.FormValue("forward_auth")); u != "" {
 		s.Extras.ForwardAuth = &service.ForwardAuth{URL: u}
@@ -722,6 +727,9 @@ func (h *handler) AttachDomain(c *echo.Context) error {
 	}
 	if np := new(service.NoPublicIP); errors.As(err, &np) {
 		return h.refuseNoIP(c, np)
+	}
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		return h.offerAsk(c, cn)
 	}
 	if _, ok := render.Refused(err); err != nil && ok {
 		return h.refuseDomain(c, err)
@@ -785,6 +793,23 @@ func (h *handler) offerReplace(c *echo.Context, host string, adopt bool) error {
 		return middleware.HTTPError(err)
 	}
 	return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{replace: &ui.ReplaceOffer{Host: host, Vals: string(b), Form: form, Adopt: adopt}})
+}
+
+// offerAsk answers an add that flips an address: the form kept, the ask open;
+// its yes posts the form again with the code.
+func (h *handler) offerAsk(c *echo.Context, cn *service.ConfirmNeeded) error {
+	form := domainForm(c)
+	vals := maps.Clone(form)
+	vals["confirm"] = cn.Code
+	b, err := json.Marshal(vals)
+	if err != nil {
+		return err
+	}
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{kept: form, ask: &comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Vals: string(b)}})
 }
 
 // domainForm is the add domain form as posted, for drawing it again.
@@ -891,15 +916,15 @@ func (h *handler) SetDomainTileIngress(c *echo.Context) error {
 	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"), c.FormValue("confirm"))
 	if msg, ok := render.Refused(err); err != nil && ok {
 		var cn *service.ConfirmNeeded
-		code := ""
+		var ask *comp.AskView
 		if errors.As(err, &cn) {
-			code = cn.Code
+			ask = &comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code}
 		}
 		v, hd, err := h.view(c, "settings")
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, confirm: code}})
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, ask: ask}})
 	}
 	return h.after(c, "settings", "Saved.", err)
 }

@@ -29,6 +29,14 @@ type DomainsView struct {
 	Rows     []DomainRow
 	Plan     *PlanView    // the confirm that comes before managing a domain; nil = none
 	Suggest  []Suggestion // the setup card: a domain the panel or the tiles sit on
+	Ask      *c.AskView   // a change that flips addresses or moves envs, waiting for its one yes
+}
+
+// ask is Ask aimed at this list.
+func (v DomainsView) ask() c.AskView {
+	a := *v.Ask
+	a.Target = "#" + listID(v.ID)
+	return a
 }
 
 // Suggestion offers managing Host (the panel address when Panel, else the
@@ -230,6 +238,9 @@ templ Domains(v DomainsView) {
 		}
 		if v.Note != "" {
 			<p class="text-sm text-rw-success" role="status">{ v.Note }</p>
+		}
+		if v.Ask != nil {
+			@c.Ask(v.ask())
 		}
 		if len(v.Rows) == 0 && v.Error == "" {
 			<p class="text-sm text-rw-faint">No domains on this account.</p>

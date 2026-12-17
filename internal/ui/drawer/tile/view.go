@@ -175,6 +175,7 @@ type DomainsView struct {
 	Managed []string          // the managed domains the tile may use: the add form's list
 	Replace *ReplaceOffer     // an add refused on a record stackr did not create
 	NoIP    *NoIPRefusal      // an add refused on an ingress node with no public IP
+	Ask     *c.AskView        // an add refused until it flips an address: one yes posts it again
 	Kept    map[string]string // a refused add's form, drawn again open; nil = none
 	Port    string            // the tile's container port: the add form's prefill
 	// GateRefs are the env's variable and secret names as `${{ params.c.n }}`
@@ -257,10 +258,10 @@ type TileIngressView struct {
 	Private bool   // Picked has no public address record
 	Blocked string // Private but not servable: the reason; "" = it can be
 	Choices []IngressChoice
-	Edit    string // where the editor posts; "" = no pencil
-	Open    bool   // the editor is open after a refusal
-	Error   string // a refused save's reason
-	Confirm string // the code of a refusal that lists what the save flips: rides in a hidden field
+	Edit    string     // where the editor posts; "" = no pencil
+	Open    bool       // the editor is open after a refusal
+	Error   string     // a refused save's reason
+	Ask     *c.AskView // a refusal that lists what the save flips: one yes, then the save goes through
 }
 
 // IngressChoice is one radio of the editor.
@@ -1022,4 +1023,18 @@ func PortRows(ports []string, perms []access.Perm) (rows []PortRow, rest []acces
 		rest = append(rest, p)
 	}
 	return rows, rest
+}
+
+// ask is the editor's Ask, aimed at the editor's own form.
+func (t TileIngressView) ask() c.AskView {
+	a := *t.Ask
+	a.Action, a.Target = t.Edit, "#"+Root
+	return a
+}
+
+// ask is the add form's Ask, aimed at the add form.
+func (d DomainsView) ask(action string) c.AskView {
+	a := *d.Ask
+	a.Action, a.Target = action, "#"+Root
+	return a
 }

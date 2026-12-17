@@ -24,6 +24,8 @@ type Refused struct {
 	// More is every field the save was refused on, by name, Field's too:
 	// each field shows its own reason at once.
 	More map[string]string
+	// Ask is set when the change waits for a yes: AskRefused draws it.
+	Ask  *AskView
 	used bool // a field drew Msg
 }
 
@@ -386,5 +388,3 @@ func noted(note string, body templ.Component) templ.Component {
 		return err
 	})
 }
-
-

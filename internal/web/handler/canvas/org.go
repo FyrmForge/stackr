@@ -263,7 +263,7 @@ func (p *pendingPlan) view(action string) *orgui.TierPlan {
 	}
 	if p.cn != nil {
 		moves(p.cn.Moves)
-		v.Code = p.cn.Code
+		v.Code, v.Lines, v.Act = p.cn.Code, p.cn.Lines(), p.cn.Act()
 		for _, f := range p.cn.Flips { // private to public first
 			if f.ToPrivate {
 				v.Flips = append(v.Flips, f.Host+" becomes private")
@@ -715,7 +715,7 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		return "Domain resource removed.", h.orch.DeleteDomainResource(c.Request().Context(), c.Param("resource"))
 	}), res)
 	site.POST(o+"/domains/:resource/rename", h.orgAction("domains", func(c *echo.Context, _ *service.Org) (string, error) {
-		r, err := h.orch.RenameDomainResource(c.Request().Context(), c.Param("resource"), c.FormValue("host"))
+		r, err := h.orch.RenameDomainResource(c.Request().Context(), c.Param("resource"), c.FormValue("host"), c.FormValue("confirm"))
 		return "Domain renamed to " + r.Host + ". Old names redirect until removed.", err
 	}), res)
 	shr := a.Require("share.write")

@@ -4,6 +4,7 @@
 package render
 
 import (
+	"encoding/json"
 	"cmp"
 	"context"
 	"errors"
@@ -557,12 +558,14 @@ func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 		return msg, true
 	}
 	form, _ := c.FormValues()
-	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
-		// the form draws again with the code in its hidden confirm: pressing Save confirms
-		form = maps.Clone(form)
-		form.Set("confirm", cn.Code)
-	}
 	r := &components.Refused{Row: row, Msg: msg, Vals: form}
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		// the form draws again and opens the ask: only its button confirms, a second Save asks again
+		r.Ask = AskOf(c, cn)
+		r.Ask.Drawer = row == ""
+		r.Vals = maps.Clone(form)
+		r.Vals.Del("confirm")
+	}
 	if bad, invalid := errs.IsInvalid(err); invalid && row != "" {
 		r.Field = bad.Field
 		r.More = FieldErrs(err)
@@ -572,6 +575,24 @@ func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 		return msg, true
 	}
 	return "", true
+}
+
+// AskOf is cn as the ask a form-less place draws (a list with its own
+// buttons): the yes posts the request's whole form again, to the request's
+// own path, with the code added.
+func AskOf(c *echo.Context, cn *service.ConfirmNeeded) *components.AskView {
+	form, _ := c.FormValues()
+	vals := map[string]any{}
+	for k, vs := range form {
+		if len(vs) == 1 {
+			vals[k] = vs[0]
+		} else {
+			vals[k] = vs
+		}
+	}
+	vals["confirm"] = cn.Code
+	b, _ := json.Marshal(vals)
+	return &components.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: c.Request().URL.Path, Vals: string(b)}
 }
 
 // EnvURL is the env page's path from the request's scope: /org/stack/env.

@@ -1387,7 +1387,7 @@ templ domains(v View, d DomainsView) {
 }
 
 templ addDomain(v View, d DomainsView) {
-	<details class="mb-4" open?={ d.Replace != nil || d.Kept != nil }>
+	<details class="mb-4" open?={ d.Replace != nil || d.Kept != nil || d.Ask != nil }>
 		<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
 			<span class="text-rw-accentHi">+</span> Add domain
 		</summary>
@@ -1449,6 +1449,9 @@ templ addDomain(v View, d DomainsView) {
 			</form>
 		}
 	</details>
+	if d.Ask != nil {
+		@c.Ask(d.ask(v.Base + "/domains?open=network"))
+	}
 	if d.Replace != nil && d.Replace.Adopt {
 		@c.Confirm(c.ConfirmView{
 			Open:    true,
@@ -1705,7 +1708,9 @@ templ tileIngress(v View, id string, t TileIngressView) {
 				@ingressRead(t, true)
 			</summary>
 			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
-				<input type="hidden" name="confirm" value={ t.Confirm }/>
+				if t.Ask != nil {
+					@c.Ask(t.ask())
+				}
 				<div data-field class="group/f space-y-1 py-1">
 					<fieldset class="m-0 min-w-0 border-0 p-0">
 						<legend class="settings-label p-0">Tile ingress <span class="hidden group-data-[edited]/f:inline" data-find-skip><span class="changed-dot" title="Changed"></span></span></legend>

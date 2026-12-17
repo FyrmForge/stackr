@@ -104,6 +104,7 @@ templ Drawer(v DrawerView, body templ.Component) {
 			if v.Error != "" {
 				<p class="banner banner-danger" role="alert">{ v.Error }</p>
 			}
+			@AskDrawer()
 			@noted(v.Note, body)
 		</div>
 	</div>

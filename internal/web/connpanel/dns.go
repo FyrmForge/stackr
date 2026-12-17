@@ -1,6 +1,7 @@
 package connpanel
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -175,7 +176,7 @@ func (p Panel) manage(c *echo.Context) error {
 		c.SetRequest(c.Request().WithContext(rest))
 		ctx = work
 	}
-	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
+	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form), form.Get("confirm"))
 	return p.done(c, "Saved.", err)
 }
 
@@ -192,7 +193,7 @@ func (p Panel) rescope(c *echo.Context) error {
 		f := form.Get("from")
 		from = &f
 	}
-	_, err = p.Orch.RescopeDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), from, adoptOf(form))
+	_, err = p.Orch.RescopeDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), from, adoptOf(form), form.Get("confirm"))
 	return p.answer(c, "Scope changed.", err)
 }
 
@@ -267,7 +268,7 @@ func Records(rs service.CustomRecords, key, add, remove, target string) ui.Recor
 // POST <dns>/:connector/tile-ingress (domain, ingress): the domain's default
 // tile ingress ("direct" = none).
 func (p Panel) tileIngress(c *echo.Context) error {
-	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"))
+	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"), c.FormValue("confirm"))
 	return p.answer(c, "Saved.", err)
 }
 
@@ -356,6 +357,9 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 		}
 		v.Error, v.Note, status = msg, "", http.StatusUnprocessableEntity
 		v.InUse = InUse(actErr)
+		if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
+			v.Ask = render.AskOf(c, cn)
+		}
 	}
 	ds, err := p.Orch.DNSDomains(ctx, org, id)
 	if err != nil {

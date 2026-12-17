@@ -67,7 +67,9 @@ type PRRow struct {
 type TierPlan struct {
 	Action string
 	Word   string
-	Code   string // set: the confirm rides in a hidden field, nobody types it
+	Code   string // set: the plan is an Ask (Lines, Act); nobody types the code
+	Act    string
+	Lines  []string
 	Vals   []Opt  // the form's fields, posted again
 	Moves  []string
 	Flips  []string
@@ -433,6 +435,20 @@ templ optSelect(id, name, label, none string, opts []Opt, picked string) {
 // tierPlan is a save that waits for its confirm: what moves, what flips, and
 // the slug to type. Flat, one row of its own inside the tier's card.
 templ tierPlan(p TierPlan) {
+	if p.Code != "" && len(p.Failed) == 0 {
+		<form novalidate hx-post={ p.Action } hx-target={ target() } hx-swap="outerHTML" class="basis-full">
+			for _, o := range p.Vals {
+				<input type="hidden" name={ o.Value } value={ o.Label }/>
+			}
+			@c.Ask(c.AskView{Lines: p.Lines, Act: p.Act, Code: p.Code, Action: p.Action, Target: target()})
+		</form>
+	} else {
+		@tierTyped(p)
+	}
+}
+
+// tierTyped is a plan whose confirm is a name typed, as it was released.
+templ tierTyped(p TierPlan) {
 	<div class="basis-full pt-2 mt-1 border-t border-rw-border text-sm" role="status">
 		<p class="font-medium text-rw-text">Review the change</p>
 		if len(p.Moves) > 0 {
@@ -463,14 +479,9 @@ templ tierPlan(p TierPlan) {
 				for _, o := range p.Vals {
 					<input type="hidden" name={ o.Value } value={ o.Label }/>
 				}
-				if p.Code != "" {
-					<input type="hidden" name="confirm" value={ p.Code }/>
-					<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
-				} else {
-					<input name="confirm" required autocomplete="off" class="input font-mono flex-1 min-w-32" placeholder={ p.Word } aria-label={ "Type " + p.Word + " to confirm" }/>
-					<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
-					<p class="basis-full text-xs text-rw-faint" data-hint>{ "Type " + p.Word + " to go ahead." }</p>
-				}
+				<input name="confirm" required autocomplete="off" class="input font-mono flex-1 min-w-32" placeholder={ p.Word } aria-label={ "Type " + p.Word + " to confirm" }/>
+				<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
+				<p class="basis-full text-xs text-rw-faint" data-hint>{ "Type " + p.Word + " to go ahead." }</p>
 			</form>
 		}
 	</div>

@@ -356,7 +356,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)))
 	}, a.LoginFirst(), a.Require("org.read"))
 	site.POST(e+"/promote/:release", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
-		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID, c.Param("release"), render.ApproveOpts(c).Ticked)
+		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID, c.Param("release"), render.ApproveOpts(c).Ticked, c.FormValue("confirm"))
 		if err != nil {
 			return "", err
 		}

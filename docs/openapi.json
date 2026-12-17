@@ -2246,6 +2246,15 @@
             },
             "type": "array"
           },
+          "code": {
+            "type": "string"
+          },
+          "flips": {
+            "items": {
+              "$ref": "#/components/schemas/IngressFlip"
+            },
+            "type": "array"
+          },
           "from": {
             "type": "string"
           },
@@ -2842,6 +2851,9 @@
                 "type": "null"
               }
             ]
+          },
+          "confirm": {
+            "type": "string"
           },
           "host": {
             "oneOf": [
@@ -4005,6 +4017,29 @@
         ],
         "type": "object"
       },
+      "IngressFlip": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "to_private": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "from",
+          "to",
+          "to_private"
+        ],
+        "type": "object"
+      },
       "IngressHost": {
         "properties": {
           "error": {
@@ -4733,6 +4768,9 @@
               "$ref": "#/components/schemas/Ref"
             },
             "type": "array"
+          },
+          "confirm": {
+            "type": "string"
           },
           "org_ids": {
             "items": {
@@ -8280,6 +8318,9 @@
       },
       "PromoteIn": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "ticked": {
             "items": {
               "type": "string"
@@ -8680,6 +8721,9 @@
               "$ref": "#/components/schemas/Ref"
             },
             "type": "array"
+          },
+          "confirm": {
+            "type": "string"
           },
           "from": {
             "type": "string"
@@ -10223,6 +10267,15 @@
               "$ref": "#/components/schemas/Gap"
             },
             "type": "array"
+          },
+          "opens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "opens_code": {
+            "type": "string"
           },
           "release": {
             "type": "integer"
@@ -25892,6 +25945,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {
