@@ -5,14 +5,16 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"net"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 )
 
 // Domain statuses: where a domain's proxy update stands.
@@ -28,6 +30,9 @@ type DomainView struct {
 	Domain
 	Status string `json:"status" enum:"applying,ok,failed"`
 	Reason string `json:"reason,omitempty"`
+	// Held: the proxy holds this row closed (Reason is its why), as apart from
+	// a push that failed.
+	Held bool `json:"-"`
 }
 
 // domainApply is which domains still wait on a proxy push. A domain is
@@ -43,6 +48,7 @@ type domainApply struct {
 	mu     sync.Mutex
 	state  map[string]applyState
 	left   map[string][]domain.Held // tile id -> the rows the proxy holds (leftOutBuilt)
+	freed  map[string][]freedHeld   // tile id -> rows the last builds freed, not yet applied by the proxy that answers
 	wg     sync.WaitGroup
 	cut    cutoverState // the ingress cutover driver (cutover.go)
 }
@@ -54,27 +60,140 @@ type HeldAddress struct {
 	Addr          string
 	Why           string
 	NeedsApproval bool
-	// Target is "Forward auth to <ip:port> (<host>)" and Auth "<host>:<port>"
-	// (the key an approval request carries) when NeedsApproval; else "".
-	Target, Auth string
+	// Target is "Forward auth to <ip:port> (<host>)" when NeedsApproval; else "".
+	Target string
+	// Asked: a request for exactly this address (host, port and ip) waits for
+	// a server admin. Offer is what the viewer who may act is offered:
+	// "review" when Asked, "deploy" when not (a deploy by an admin approves it
+	// on the spot), "" for a row no approval frees.
+	Asked bool
+	Offer string
+	// Applying: the build no longer holds it, the proxy has not taken that
+	// config yet, so visitors may still get the 503.
+	Applying bool
+}
+
+// heldApplying is what a freed row says until the proxy that answers has
+// taken the config that frees it.
+const heldApplying = "Waiting for the proxy to take the change."
+
+// freedHeld is a row a build stopped holding, still shown closed until every
+// node serving the tile has applied the run (gen) that freed it: the
+// controller's verdict is ahead of the proxy that answers visitors.
+type freedHeld struct {
+	addr  string
+	gen   uint64
+	nodes []string
 }
 
 // HeldAddresses are the held addresses of the tile as the last proxy build
-// judged them, sorted by address. It reads memory only, so a screen may ask
-// for every card of a canvas.
-func (o *Orchestrator) HeldAddresses(tileID string) []HeldAddress {
+// judged them, sorted by address, and the rows it freed that the proxy has
+// not applied yet. The forward auth ones say whether a request for exactly
+// their address waits and what the viewer who may approve is offered. It
+// reads the host access of the tile's stack, so a card list uses HeldCount.
+func (o *Orchestrator) HeldAddresses(ctx context.Context, t Tile) ([]HeldAddress, error) {
+	var pending []hostgrant.Fwd
+	rows := o.heldOf(t.ID)
+	if slices.ContainsFunc(rows, func(h domain.Held) bool { return errors.As(h.Err, new(*domain.FwdApprovalError)) }) {
+		g, err := o.HostGrantOf(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range g.Pending {
+			if slug, p := hostgrant.Split(l); slug == t.Slug {
+				if f, ok := hostgrant.ParseFwd(p); ok {
+					pending = append(pending, f)
+				}
+			}
+		}
+	}
 	var out []HeldAddress
-	for _, h := range o.domApply.leftHeld(tileID) {
-		x := HeldAddress{Addr: h.Addr, Why: h.Why}
+	for _, h := range rows {
+		x := HeldAddress{Addr: h.Addr, Why: h.Why, Applying: h.Why == heldApplying}
 		var fa *domain.FwdApprovalError
 		if errors.As(h.Err, &fa) {
-			_, port, _ := net.SplitHostPort(fa.Addr)
-			x.NeedsApproval, x.Target, x.Auth = true, "Forward auth to "+fa.Addr+" ("+fa.Host+")", fa.Host+":"+port
+			x.NeedsApproval, x.Target = true, "Forward auth to "+fa.Addr+" ("+fa.Host+")"
+			ap, err := netip.ParseAddrPort(fa.Addr)
+			x.Asked = err == nil && slices.ContainsFunc(pending, func(f hostgrant.Fwd) bool {
+				return f.Host == fa.Host && f.Port == strconv.Itoa(int(ap.Port())) && f.IP == ap.Addr().Unmap()
+			})
+			x.Offer = "deploy"
+			if x.Asked {
+				x.Offer = "review"
+			}
 		}
 		out = append(out, x)
 	}
-	slices.SortFunc(out, func(a, b HeldAddress) int { return strings.Compare(a.Addr, b.Addr) })
-	return out
+	return out, nil
+}
+
+// HeldCount is how many addresses of the tile are closed, memory only, so a
+// screen may ask for every card of a canvas.
+func (o *Orchestrator) HeldCount(tileID string) int { return len(o.heldOf(tileID)) }
+
+// heldOf is the tile's closed rows sorted by address: the last build's, and
+// each row an earlier build freed while a serving node has not applied that
+// run (shown applying), so no screen says recovered before the proxy has.
+func (o *Orchestrator) heldOf(tileID string) []domain.Held {
+	rows := o.domApply.leftHeld(tileID)
+	known := map[string]domain.NodeState{}
+	for _, n := range o.sync.Nodes() {
+		known[n.Node] = n
+	}
+	for _, f := range o.domApply.freedOf(tileID) {
+		if slices.ContainsFunc(rows, func(h domain.Held) bool { return h.Addr == f.addr }) || f.landed(known) {
+			continue
+		}
+		rows = append(rows, domain.Held{Addr: f.addr, Why: heldApplying})
+	}
+	slices.SortFunc(rows, func(a, b domain.Held) int { return strings.Compare(a.Addr, b.Addr) })
+	return rows
+}
+
+// landed says whether every serving node the Syncer knows applied the run
+// that freed the row; a node it does not know (lost ingress) does not block.
+func (f freedHeld) landed(known map[string]domain.NodeState) bool {
+	for _, n := range f.nodes {
+		if s, ok := known[n]; ok && s.Applied < f.gen {
+			return false
+		}
+	}
+	return true
+}
+
+// settleFreed forgets the freed rows the serving nodes have applied and ends
+// the route problem of each tile left with none.
+func (o *Orchestrator) settleFreed(ctx context.Context) {
+	for _, id := range o.domApply.pruneFreed(o) {
+		o.clearProblem(ctx, routeAlertKey(id))
+	}
+}
+
+func (a *domainApply) freedOf(tileID string) []freedHeld {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.freed[tileID])
+}
+
+// pruneFreed forgets freed rows every serving node has applied and returns the
+// tiles that have none left.
+func (a *domainApply) pruneFreed(o *Orchestrator) (done []string) {
+	known := map[string]domain.NodeState{}
+	for _, n := range o.sync.Nodes() {
+		known[n.Node] = n
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, fs := range a.freed {
+		fs = slices.DeleteFunc(fs, func(f freedHeld) bool { return f.landed(known) })
+		if len(fs) == 0 {
+			delete(a.freed, id)
+			done = append(done, id)
+		} else {
+			a.freed[id] = fs
+		}
+	}
+	return done
 }
 
 // leftHeld is the tile's held rows (Why already a sentence), none when the
@@ -88,18 +207,32 @@ func (a *domainApply) leftHeld(tileID string) []domain.Held {
 // judged records a build's verdicts: a tile with no held row leaves the
 // record, one with held rows enters it. whole (the build finished, so it
 // judged every tile) also drops the tiles it did not judge: a deleted tile
-// never lingers.
-func (a *domainApply) judged(verdict map[string][]domain.Held, whole bool) {
+// never lingers. freed are the rows these verdicts stopped holding, per tile.
+func (a *domainApply) judged(verdict map[string][]domain.Held, whole bool, freed map[string][]freedHeld) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if whole || a.left == nil {
 		a.left = map[string][]domain.Held{}
+	}
+	if a.freed == nil {
+		a.freed = map[string][]freedHeld{}
 	}
 	for id, hs := range verdict {
 		if len(hs) == 0 {
 			delete(a.left, id)
 		} else {
 			a.left[id] = hs
+		}
+		a.freed[id] = slices.DeleteFunc(a.freed[id], func(f freedHeld) bool {
+			return slices.ContainsFunc(hs, func(h domain.Held) bool { return h.Addr == f.addr })
+		})
+	}
+	for id, fs := range freed {
+		a.freed[id] = append(a.freed[id], fs...)
+	}
+	for id, fs := range a.freed {
+		if len(fs) == 0 {
+			delete(a.freed, id)
 		}
 	}
 }
@@ -246,9 +379,12 @@ func (o *Orchestrator) viewDomain(ctx context.Context, d Domain) DomainView {
 	default:
 		// Only the row the proxy holds fails, whatever its own save said;
 		// the tile's other rows are served.
-		for _, h := range o.domApply.leftHeld(d.TileID) {
+		for _, h := range o.heldOf(d.TileID) {
 			if h.Addr == d.Host+d.Path {
-				v.Status, v.Reason = DomainFailed, h.Why
+				v.Status, v.Reason, v.Held = DomainFailed, h.Why, true
+				if h.Why == heldApplying {
+					v.Status, v.Reason = DomainApplying, ""
+				}
 			}
 		}
 	}

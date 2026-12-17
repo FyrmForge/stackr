@@ -165,7 +165,7 @@ templ Footer(id string, f FooterView) {
 			default:
 				if !f.Since.IsZero() {
 					@progress(f)
-				} else if f.Held > 0 && f.Status == "running" && f.Wait == 0 && f.Want <= 1 {
+				} else if f.ClosedLine() {
 					@line("warn", heldWord(f.Held))
 				} else if f.Want > 1 && f.Up > 0 && f.Up < f.Want {
 					@line("warn", "degraded · "+itoa(f.Up)+"/"+itoa(f.Want)+heldSuffix(f.Held))

@@ -965,7 +965,7 @@ func Footer(id string, f FooterView) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-			} else if f.Held > 0 && f.Status == "running" && f.Wait == 0 && f.Want <= 1 {
+			} else if f.ClosedLine() {
 				templ_7745c5c3_Err = line("warn", heldWord(f.Held)).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

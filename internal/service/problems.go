@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -408,10 +409,14 @@ func routeAlertKey(tileID string) string { return "alert.route." + tileID }
 // its problem goes too.
 func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]domain.Held, whole bool) {
 	verdict := make(map[string][]domain.Held, len(judged))
+	freed := o.freedBy(ctx, judged, whole)
 	for id, hs := range judged {
 		if len(hs) == 0 {
 			verdict[id] = nil
-			o.clearProblem(ctx, routeAlertKey(id))
+			// the problem ends when the proxy has taken the change (HeldCount, pruneFreed)
+			if len(freed[id]) == 0 && len(o.domApply.freedOf(id)) == 0 {
+				o.clearProblem(ctx, routeAlertKey(id))
+			}
 			continue
 		}
 		hs = slices.SortedFunc(slices.Values(hs), func(a, b domain.Held) int { return cmp.Compare(a.Addr, b.Addr) })
@@ -433,10 +438,41 @@ func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]dom
 		}
 		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+strings.Join(text, " "))
 	}
-	o.domApply.judged(verdict, whole)
+	o.domApply.judged(verdict, whole, freed)
+	o.settleFreed(ctx) // rows the proxy has taken already end their problem now
 	if whole {
-		o.sweep(ctx, "route.", func(rest string) bool { return len(judged[rest]) > 0 })
+		o.sweep(ctx, "route.", func(rest string) bool { return len(judged[rest]) > 0 || len(o.domApply.freedOf(rest)) > 0 })
 	}
+}
+
+// freedBy is, per tile, the rows verdict stops holding that the last verdict
+// held, with the run that frees them and the nodes that must apply it. A
+// finished build (whole) also frees the rows of a tile it did not judge: it
+// has no route for them any more. The build runs inside the Syncer's current
+// run, so Runs is that run's number.
+func (o *Orchestrator) freedBy(ctx context.Context, verdict map[string][]domain.Held, whole bool) map[string][]freedHeld {
+	out := map[string][]freedHeld{}
+	gen := o.sync.Runs()
+	ids := slices.Collect(maps.Keys(verdict))
+	if whole {
+		o.domApply.mu.Lock()
+		ids = slices.AppendSeq(ids, maps.Keys(o.domApply.left))
+		o.domApply.mu.Unlock()
+	}
+	for _, id := range ids {
+		hs := verdict[id]
+		var nodes []string
+		for _, old := range o.domApply.leftHeld(id) {
+			if slices.ContainsFunc(hs, func(h domain.Held) bool { return h.Addr == old.Addr }) || slices.ContainsFunc(out[id], func(f freedHeld) bool { return f.addr == old.Addr }) {
+				continue
+			}
+			if nodes == nil {
+				nodes, _ = o.servingNodes(ctx, id)
+			}
+			out[id] = append(out[id], freedHeld{addr: old.Addr, gen: gen, nodes: nodes})
+		}
+	}
+	return out
 }
 
 // tileLabel starts a tile problem's text: "web in dev: " as the down problem

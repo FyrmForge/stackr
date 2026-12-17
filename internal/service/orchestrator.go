@@ -885,7 +885,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 	})
 	orch.sync = build("leaf/domain.Syncer", func() *domain.Syncer {
-		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: orch.dnsKick.Kick}
+		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: func() { orch.dnsKick.Kick(); orch.settleFreed(context.Background()) }}
 	})
 	orch.deploy = build("flow/deploy", func() *deploy.Flow {
 		return &deploy.Flow{
@@ -1077,7 +1077,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Target:         orch.deploy.Target,
 			Slice:          orch.engines.SliceWord,
 			ExtUpdates:     orch.pgExtUpdateCount,
-			Held:           func(id string) int { return len(orch.domApply.leftHeld(id)) },
+			Held:           orch.HeldCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
 			PausedFor:      orch.PausedFor,

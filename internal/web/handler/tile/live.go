@@ -50,7 +50,7 @@ func (h *handler) Live(c *echo.Context) error {
 		}
 		var out []stream.Msg
 		v.Status, v.Stopped, v.Paused = st.Word, st.Word == "stopped", st.Paused
-		v.Held = len(h.orch.HeldAddresses(t.ID))
+		v.Held = h.orch.HeldCount(t.ID)
 		regions, order := map[string]templ.Component{"actions": ui.LiveActions(v), "held": ui.LiveHeld(v)}, []string{"actions", "held"}
 		w := st.Word
 		if st.Paused {

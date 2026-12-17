@@ -15,6 +15,26 @@ import (
 
 const fwdURL = "http://192.168.1.103:9091/verify"
 
+// held is the tile's closed addresses as the drawer asks for them.
+func held(t *testing.T, s *webtest.Site) []service.HeldAddress {
+	t.Helper()
+	ts, err := s.Orch.Tiles(context.Background(), s.Tile.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range ts {
+		if tl.ID == s.Tile.ID {
+			hs, err := s.Orch.HeldAddresses(context.Background(), tl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hs
+		}
+	}
+	t.Fatal("tile not found")
+	return nil
+}
+
 // hold attaches an open address and a forward auth one the proxy cannot serve
 // before a server admin approves it; only the second is held.
 func hold(t *testing.T, s *webtest.Site) service.Domain {
@@ -27,7 +47,7 @@ func hold(t *testing.T, s *webtest.Site) service.Domain {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hs := s.Orch.HeldAddresses(s.Tile.ID); len(hs) != 1 || hs[0].Addr != "mon.acme.dev" || !hs[0].NeedsApproval {
+	if hs := held(t, s); len(hs) != 1 || hs[0].Addr != "mon.acme.dev" || !hs[0].NeedsApproval {
 		t.Fatalf("held = %+v, want mon.acme.dev waiting for an approval", hs)
 	}
 	return d
@@ -143,7 +163,7 @@ func TestHeldLive(t *testing.T) {
 		if n := strings.Count(body, "event: held\n"); n != 2 || strings.Count(body, "event: urls\n") != 2 {
 			t.Errorf("the removal was not sent (held %d):\n%s", n, body)
 		}
-		if hs := s.Orch.HeldAddresses(s.Tile.ID); len(hs) != 0 {
+		if hs := held(t, s); len(hs) != 0 {
 			t.Errorf("still held: %+v", hs)
 		}
 	})

@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 )
 
 // lanes is a worker ingress (h4) whose pushes the test holds, fails or
@@ -195,5 +197,48 @@ func TestDomainDNSFailureSurvivesPush(t *testing.T) {
 	o.domApply.set(d.ID, applyState{why: "Update failed.", gen: gen, tile: l.n.devT.ID, fin: true})
 	if _, failed := o.DomainApply(ctx, d.ID); failed != "" {
 		t.Fatalf("a push failure stayed after the push landed: %q", failed)
+	}
+}
+
+// A row the build stopped holding stays closed, "applying", until the serving
+// worker has taken that config; the route problem ends with it. No screen says
+// recovered while the worker still answers 503.
+func TestHeldRowFreedStaysClosedUntilServingWorkerLands(t *testing.T) {
+	t.Parallel()
+	l := newLanes(t)
+	o := l.n.orch
+	dns := &fwdDNS{}
+	dns.set("auth.lan", "192.168.1.103")
+	o.deploy.FwdLookup = dns.lookup
+	ctx := domain.WithFwdLookup(context.Background(), dns.lookup)
+	must(t, o.SyncProxy(ctx))
+	l.applied(t, 0)
+	d, err := o.AttachDomain(ctx, l.n.devT.ID, DomainSpec{Host: "mon.example.org", Extras: DomainExtras{ForwardAuth: &ForwardAuth{URL: "http://auth.lan:9091/verify"}}})
+	must(t, err)
+	o.WaitDomainApply()
+	if n := o.HeldCount(l.n.devT.ID); n != 1 || !o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)) {
+		t.Fatalf("held %d, problem %v: want the row closed with its problem", n, o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)))
+	}
+	l.hold.Store(true)
+	gen := o.sync.Runs()
+	must(t, o.DetachDomain(ctx, d.ID)) // the build holds nothing now, the worker is still on the old config
+	o.WaitDomainApply()
+	hs, err := o.HeldAddresses(ctx, l.n.devT)
+	must(t, err)
+	if len(hs) != 1 || !hs[0].Applying || hs[0].NeedsApproval || hs[0].Offer != "" {
+		t.Fatalf("worker not landed: held = %+v, want the row closed and applying", hs)
+	}
+	o.settleFreed(ctx)
+	if !o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)) {
+		t.Fatal("the problem ended before the worker applied")
+	}
+	l.open()
+	l.applied(t, gen)
+	if n := o.HeldCount(l.n.devT.ID); n != 0 {
+		t.Fatalf("worker landed: %d held", n)
+	}
+	o.settleFreed(ctx)
+	if o.hasProblem(ctx, routeAlertKey(l.n.devT.ID)) {
+		t.Fatal("the problem stayed after the worker applied")
 	}
 }

@@ -295,6 +295,12 @@ func word(status, waiting string) (tone, text string) {
 	return "faint", status
 }
 
+// ClosedLine says the card's line is "Online, N addresses closed": a running
+// single-replica tile with no release waiting and a closed address.
+func (f FooterView) ClosedLine() bool {
+	return f.Held > 0 && f.Status == "running" && f.Wait == 0 && f.Want <= 1
+}
+
 // heldWord is the status line of an online tile that has closed addresses.
 func heldWord(n int) string {
 	if n == 1 {
