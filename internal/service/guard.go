@@ -77,21 +77,26 @@ func sortFlips(fs []IngressFlip) {
 
 type trustedKey struct{}
 
-// approval is what the person was shown: the words of the plan's impact
-// lines, which name every host that becomes public and every env that moves.
-type approval map[string]bool
+// approval is what the person was shown: the hosts a plan opens and the envs
+// it moves, as the plan's changes carry them (Change.Opens, Change.Moves).
+// Words in the impact lines count for nothing.
+type approval struct {
+	opens, moves map[string]bool
+}
 
 // trustedApply marks ctx as an apply of a plan the owner approved: the caller
 // has compared the plan with the approved one, so guard does not ask again,
-// but a step of it may open only a host, and move only an env, that the
-// impact lines name. Never set it from a request.
-func trustedApply(ctx context.Context, impacts []string) context.Context {
-	a := approval{}
-	for _, s := range impacts {
-		for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("._*/-", r))
-		}) {
-			a[strings.Trim(w, ".")] = true
+// but a step of it may open only a host, and move only an env, that the plan's
+// changes carry. A plan with none opens and moves nothing. Never set it from
+// a request.
+func trustedApply(ctx context.Context, p planfile.Plan) context.Context {
+	a := approval{opens: map[string]bool{}, moves: map[string]bool{}}
+	for _, c := range p.Changes {
+		for _, h := range strings.Fields(c.Opens) {
+			a.opens[canonHost(h)] = true
+		}
+		for _, m := range strings.Fields(c.Moves) {
+			a.moves[strings.ToLower(m)] = true
 		}
 	}
 	return context.WithValue(ctx, trustedKey{}, a)
@@ -101,17 +106,17 @@ func trustedApply(ctx context.Context, impacts []string) context.Context {
 // every host it opens and every env it moves was in the approved lines.
 func (a approval) holds(e *ConfirmNeeded) error {
 	for _, f := range e.Flips {
-		if !f.ToPrivate && !a[canonHost(f.Host)] {
+		if !f.ToPrivate && !a.opens[canonHost(f.Host)] {
 			return errs.Conflictf("%s would become public; it changed since the plan. Plan again.", f.Host)
 		}
 	}
 	for _, m := range e.Moves {
 		for _, env := range m.Envs {
-			if !a[strings.ToLower(env.Path)] {
+			if !a.moves[strings.ToLower(env.Path)] {
 				return errs.Conflictf("%s would move; it changed since the plan. Plan again.", env.Path)
 			}
 		}
-		if len(m.Envs) == 0 && !a[strings.ToLower(m.Placement)] {
+		if len(m.Envs) == 0 && !a.moves[strings.ToLower(m.Placement)] {
 			return errs.Conflictf("%s would move; it changed since the plan. Plan again.", m.Placement)
 		}
 	}
@@ -246,13 +251,4 @@ func (o *Orchestrator) passed() {
 	if f := o.afterGuard.Load(); f != nil {
 		(*f)()
 	}
-}
-
-// planImpacts is the impact lines of the changes an approver saw.
-func planImpacts(p planfile.Plan) []string {
-	var out []string
-	for _, c := range p.Changes {
-		out = append(out, c.Impact)
-	}
-	return out
 }

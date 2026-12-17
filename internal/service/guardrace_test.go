@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -322,5 +324,29 @@ func TestServerFileApplyStopsOnAHostThatChangedAfterTheCompare(t *testing.T) {
 		if !ip.Hosts[h].Private {
 			t.Errorf("%s opened although the apply stopped", h)
 		}
+	}
+}
+
+// A trusted step may open only the hosts the plan's changes carry as data.
+// A host the plan showed as becoming private is in its words but not in its
+// Opens: a step that opens it is stopped.
+func TestTrustedStepOpensOnlyWhatThePlanCarries(t *testing.T) {
+	ctx := context.Background()
+	r, host := filesRig(t)
+	both := service.HostChange{OrgID: r.org, Tiers: map[string]*string{"dev": new(string), "prod": new(string)}}
+	shown := planfile.Plan{Changes: []planfile.Change{{
+		Kind: "tier-ingress", Tile: "dev", Impact: "1 address(es) move between public and private: " + host + " becomes private",
+		Opens: "other.example.com",
+	}}}
+	err := r.env.Orch.GuardTrustedForTest(ctx, shown, both)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), host) {
+		t.Fatalf("a step opening %s, shown only as becoming private = %v, want it stopped", host, err)
+	}
+	shown.Changes[0].Opens = host
+	if err := r.env.Orch.GuardTrustedForTest(ctx, shown, both); err != nil {
+		t.Fatalf("a step opening %s, carried as data = %v, want it to pass", host, err)
+	}
+	if err := r.env.Orch.GuardTrustedForTest(ctx, planfile.Plan{}, both); err == nil {
+		t.Fatal("a plan with no Opens let a step open a host")
 	}
 }

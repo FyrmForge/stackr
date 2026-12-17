@@ -860,6 +860,9 @@
           "kind": {
             "type": "string"
           },
+          "moves": {
+            "type": "string"
+          },
           "new": {
             "type": "string"
           },
@@ -867,6 +870,9 @@
             "type": "string"
           },
           "old": {
+            "type": "string"
+          },
+          "opens": {
             "type": "string"
           },
           "optional": {

@@ -432,7 +432,7 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 		return err
 	}
 	// the approver saw exactly these hosts and envs: the guard does not ask again
-	ctx = trustedApply(ctx, planImpacts(plan.Plan))
+	ctx = trustedApply(ctx, plan.Plan)
 	if f := o.afterCompare.Load(); f != nil {
 		(*f)()
 	}
@@ -789,6 +789,7 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		return err
 	}
 	live.IngressFlips, live.PinMoves = map[string][]string{}, map[string]int{}
+	live.IngressOpens, live.OpensOf, live.MovesOf = map[string][]string{}, map[string][]string{}, map[string][]string{}
 	live.DropsPrivate, live.Impact = map[string]bool{}, map[string]string{}
 	fail := func(key, field string, err error) error {
 		_, conflict := errs.IsConflict(err)
@@ -835,6 +836,9 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		}
 		for _, fl := range flips {
 			live.IngressFlips[key] = append(live.IngressFlips[key], fl.Host)
+			if !fl.ToPrivate {
+				live.IngressOpens[key] = append(live.IngressOpens[key], fl.Host)
+			}
 		}
 		live.DropsPrivate[key] = haveName != "" && private(haveName) && !private(want)
 		return nil
@@ -866,6 +870,7 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 			}
 			live.PinMoves[w.Slug] = len(plans)
 			live.Impact["tier-pin:"+w.Slug] = impactText(nil, plans)
+			live.MovesOf["tier-pin:"+w.Slug] = movedNames(plans)
 		}
 	}
 	pr := f.PRTileIngress
@@ -907,6 +912,9 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 			for _, fl := range flips {
 				if !named[fl.Host] && len(keys) > 0 {
 					live.IngressFlips[keys[0]] = append(live.IngressFlips[keys[0]], fl.Host)
+					if !fl.ToPrivate {
+						live.IngressOpens[keys[0]] = append(live.IngressOpens[keys[0]], fl.Host)
+					}
 				}
 			}
 		}
@@ -926,6 +934,8 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 			return fail(slug, kind, err)
 		}
 		live.Impact[kind+":"+slug] = impactText(flips, pp.plans)
+		live.OpensOf[kind+":"+slug] = openedHosts(flips)
+		live.MovesOf[kind+":"+slug] = movedNames(pp.plans)
 		return nil
 	}
 	for to, from := range renamed {
@@ -1007,4 +1017,29 @@ func (o *Orchestrator) privateIngress(ctx context.Context, orgID, name string) b
 		}
 	}
 	return false
+}
+
+// openedHosts are the hosts of flips that turn public.
+func openedHosts(flips []IngressFlip) []string {
+	var out []string
+	for _, f := range flips {
+		if !f.ToPrivate {
+			out = append(out, f.Host)
+		}
+	}
+	return out
+}
+
+// movedNames are the envs plans move, by path (a placement with no env by its name).
+func movedNames(plans []PlacementMovePlan) []string {
+	var out []string
+	for _, p := range plans {
+		for _, e := range p.Envs {
+			out = append(out, e.Path)
+		}
+		if len(p.Envs) == 0 {
+			out = append(out, p.Placement)
+		}
+	}
+	return out
 }

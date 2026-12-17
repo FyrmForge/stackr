@@ -1,6 +1,10 @@
 package service
 
-import "context"
+import (
+	"context"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
+)
 
 type HostChange = hostChange
 type HostRow = hostRow
@@ -33,3 +37,9 @@ func (o *Orchestrator) AfterGuardForTest(f func()) { o.afterGuard.Store(&f) }
 
 // AfterCompareForTest sets f to run after a file apply compared its plan.
 func (o *Orchestrator) AfterCompareForTest(f func()) { o.afterCompare.Store(&f) }
+
+// GuardTrustedForTest runs the guard for c as a step of an apply of plan p.
+func (o *Orchestrator) GuardTrustedForTest(ctx context.Context, p planfile.Plan, c HostChange) error {
+	_, err := o.guard(trustedApply(ctx, p), c, pinChange{}, "")
+	return err
+}
