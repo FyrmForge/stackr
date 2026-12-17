@@ -159,6 +159,17 @@ func (o *Orchestrator) promoteBusy(ctx context.Context, envID string, live, clea
 	return nil
 }
 
+// plainPromoteBusy is promoteBusy for a plain promote, at the queue and again
+// when its job runs: an unfinished move that has a job is waited for (or ran
+// behind this promote and goes on after it), one with no job is stuck or
+// stopped and refuses.
+func (o *Orchestrator) plainPromoteBusy(ctx context.Context, envID string) error {
+	if o.moveJobLive(ctx, envID) {
+		return nil
+	}
+	return o.promoteBusy(ctx, envID, false, false)
+}
+
 func movesEnv(ms []promote.PlanMove, envID string) bool {
 	return slices.ContainsFunc(ms, func(m promote.PlanMove) bool { return m.EnvID == envID })
 }
@@ -170,8 +181,8 @@ func (o *Orchestrator) promoteGate(ctx context.Context, pj promoteJob) error {
 	// A plain promote queues behind a move that has a job (the locks order
 	// them, and the promote job asks again when it runs); a move with no job
 	// is stuck or stopped, and nothing would ever end the wait.
-	if len(pj.Moves) == 0 && !o.moveJobLive(ctx, pj.EnvID) {
-		if err := o.promoteBusy(ctx, pj.EnvID, false, false); err != nil {
+	if len(pj.Moves) == 0 {
+		if err := o.plainPromoteBusy(ctx, pj.EnvID); err != nil {
 			return err
 		}
 	}

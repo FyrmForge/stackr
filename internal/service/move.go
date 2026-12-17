@@ -283,11 +283,17 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		}
 	}
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
-	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) && !moveEnded(m) && !move.IsBack(m) {
+	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) && !moveEnded(m) {
 		// The cancel itself is a normal job (the Ended hook queues it, runMove
 		// does it first under the move's locks, on a context a second cancel
-		// ends). The mark makes a restart or a Try again in between do it too.
-		o.markCancelled(context.WithoutCancel(ctx), p.MoveID)
+		// ends). The mark makes a restart or a Try again in between do it too;
+		// a copy back stays where it is, and its stop mark is written here, as
+		// before, so no restart in between resumes it.
+		if move.IsBack(m) {
+			o.stopBack(context.WithoutCancel(ctx), p.MoveID)
+		} else {
+			o.markCancelled(context.WithoutCancel(ctx), p.MoveID)
+		}
 		if err == nil {
 			err = jobs.ErrCancelled
 		}
@@ -322,6 +328,9 @@ func (o *Orchestrator) finishCancel(ctx context.Context, f *move.Flow, r *jobs.R
 // moveTail is what a move leaves behind once its flow stopped: the audit row,
 // the notes, the placement and the pins, unless a copy back still holds the env.
 func (o *Orchestrator) moveTail(ctx context.Context, p moveJob, m EnvMove, err error) error {
+	// A cancel (or a shutdown) that lands while the move ended by itself must
+	// not skip the audit, the settle or the placement restore.
+	ctx = context.WithoutCancel(ctx)
 	// A copy back that is not done holds the env: the move has not finished.
 	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(p.MoveID, "-back"))); berr == nil && !moveEnded(b) {
 		return err

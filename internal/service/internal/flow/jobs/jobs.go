@@ -674,6 +674,19 @@ func (r *Runner) EnqueueExclusive(
 	return j, nil
 }
 
+// EnqueueInPlace is for the Ended hook, which runs under the runner's lock: a
+// queued row that takes the place (created_at) of the job that just ended, so
+// no other job can be picked in between and the work it finishes is not sent
+// behind everything queued since. It supersedes nothing.
+func (r *Runner) EnqueueInPlace(ctx context.Context, kind Kind, lock []string, payload string, at time.Time) (store.Job, error) {
+	j, err := r.jobs.Create(ctx, string(kind), lock, payload, nil, r.logDir)
+	if err != nil {
+		return j, err
+	}
+	j.CreatedAt = at
+	return j, r.jobs.SetLock(ctx, j)
+}
+
 // Skip records a job that never ran, finished at once as skipped with the
 // reason (a schedule that fired while its node was offline). It takes no
 // tile lock and supersedes nothing.

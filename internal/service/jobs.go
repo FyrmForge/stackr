@@ -343,7 +343,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				return err
 			}
 			if len(p.Moves) == 0 { // the move it queued behind is over: one that did not finish refuses it
-				if err := o.promoteBusy(ctx, p.EnvID, false, false); err != nil {
+				if err := o.plainPromoteBusy(ctx, p.EnvID); err != nil {
 					return err
 				}
 			}

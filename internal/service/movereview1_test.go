@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -324,10 +325,154 @@ func TestStuckMoveSaysWhereItRunsAndSaysTheCauseOnce(t *testing.T) {
 	n.fill(t, n.dev)
 	m := n.seedMove(t, "mst1", n.dev.ID, move.Starting, true)
 	m.Error = "deploy web: Error response from daemon: boom; rollback: deploy web: Error response from daemon: boom"
+	if got := n.orch.PlacementWording(ctx, "the copy of pg-data broke off (rsync exit 137)"); got != "the copy of pg-data broke off" {
+		t.Fatalf("wording = %q", got)
+	}
 	must(t, n.st.Moves.Update(ctx, m))
 	v, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
 	must(t, err)
 	if v.State != RunsOnStuck || v.Still == "" || strings.Count(v.Reason, "boom") != 1 || strings.Contains(v.Reason, "Error response") {
 		t.Fatalf("view = %+v", v)
+	}
+}
+
+// The cancel of a move takes the cancelled job's place in the queue: with
+// several moves queued on the same nodes it runs before them, so its env is
+// started again at once and not after the others.
+func TestCancelJobKeepsThePlaceOfTheCancelledMove(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", "")
+	ctx := context.Background()
+	envs := []Environment{r.n().dev, r.prod, r.qa}
+	for _, e := range envs {
+		r.volume(t, e, false)
+	}
+	r.orch.upgrading.Store(true) // hold the queue
+	var js []Job
+	for _, e := range envs {
+		j, err := r.orch.MoveEnvToPlacement(ctx, testAdmin(), e.ID, r.w1pl.Name, e.Slug)
+		must(t, err)
+		js = append(js, j)
+		time.Sleep(5 * time.Millisecond)
+	}
+	// the first move took its steps: its env stopped
+	var first moveJob
+	must(t, json.Unmarshal([]byte(js[0].Payload), &first))
+	m, err := r.st.Moves.Get(ctx, first.MoveID)
+	must(t, err)
+	m.Phase = move.Final
+	must(t, r.st.Moves.Update(ctx, m))
+	must(t, r.orch.CancelJob(ctx, js[0].ID))
+	r.orch.upgrading.Store(false)
+	r.orch.jobs.Wake()
+	var started []time.Time
+	var cancelJob store.Job
+	for range 600 {
+		all, _ := r.st.Jobs.ListByState(ctx, "queued", "running", "done", "failed", "cancelled")
+		started, cancelJob = nil, store.Job{}
+		for _, j := range all {
+			if j.Kind != string(kindMoveEnv) || j.ID == js[0].ID {
+				continue
+			}
+			var p moveJob
+			_ = json.Unmarshal([]byte(j.Payload), &p)
+			if p.MoveID == first.MoveID {
+				cancelJob = j
+			} else if j.StartedAt != nil {
+				started = append(started, *j.StartedAt)
+			}
+		}
+		if len(started) == 2 && cancelJob.StartedAt != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cancelJob.ID == "" || cancelJob.StartedAt == nil || len(started) != 2 {
+		t.Fatalf("cancel job %+v, other starts %v", cancelJob, started)
+	}
+	for _, s := range started {
+		if s.Before(*cancelJob.StartedAt) {
+			t.Fatalf("a queued move started before the cancel of the running one: %v < %v", s, cancelJob.StartedAt)
+		}
+	}
+}
+
+// A move that ended by itself (rolled back) while its owner pressed cancel is
+// still settled: the placement goes back and the finish audit row is written,
+// whatever the state of the context moveTail is handed.
+func TestMoveTailSettlesAnEndedMoveOnACancelledContext(t *testing.T) {
+	t.Parallel()
+	r, _ := queuedPromoteMove(t)
+	ctx := context.Background()
+	js, err := r.st.Jobs.ListByState(ctx, "queued", "waiting")
+	must(t, err)
+	var p moveJob
+	for _, j := range js {
+		if j.Kind == string(kindMoveEnv) {
+			must(t, json.Unmarshal([]byte(j.Payload), &p))
+		}
+	}
+	m, err := r.st.Moves.Get(ctx, p.MoveID)
+	must(t, err)
+	now := time.Now().UTC()
+	m.Phase, m.FinishedAt = move.RolledBack, &now
+	must(t, r.st.Moves.Update(ctx, m))
+	if r.env(t, r.prod.ID).PlacementID != r.w1pl.ID {
+		t.Fatal("the placement was not on the target before the tail")
+	}
+	cctx, cancel := context.WithCancelCause(ctx)
+	cancel(jobs.ErrCancelled)
+	_ = r.orch.moveTail(cctx, p, m, errors.New("the move failed"))
+	if r.env(t, r.prod.ID).PlacementID == r.w1pl.ID {
+		t.Error("the placement stays on the target")
+	}
+	if got := finishEvents(t, r.twoNodes); got != 1 {
+		t.Errorf("finish audit rows = %d, want 1", got)
+	}
+}
+
+// A promote queued before a move runs first and is not refused for the move
+// that was queued after it.
+func TestPromoteQueuedBeforeAMoveRunsBeforeIt(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", "")
+	ctx := context.Background()
+	r.volume(t, r.prod, false)
+	r.orch.upgrading.Store(true)
+	pj, err := r.orch.Promote(ctx, adminP(), r.prod.ID, r.rel)
+	must(t, err)
+	mj, err := r.orch.MoveEnvToPlacement(ctx, testAdmin(), r.prod.ID, r.w1pl.Name, r.prod.Slug)
+	must(t, err)
+	r.orch.upgrading.Store(false)
+	r.orch.jobs.Wake()
+	if p := r.wait(t, pj); p.State != job.Done {
+		t.Fatalf("promote = %s %q", p.State, p.Error)
+	}
+	if m := r.wait(t, mj); m.State != job.Done {
+		t.Fatalf("move = %s %q", m.State, m.Error)
+	}
+}
+
+// The ask a refused move leaves never approves itself, not even for a server
+// admin: the admin approves it on purpose under Host access.
+func TestAccessAskOfARefusedMoveStaysWaitingForAnAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := WithActor(context.Background(), "u-admin", "")
+	n := hostMountRig(t, false)
+	if _, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "dev"); err == nil {
+		t.Fatal("the move was not refused")
+	}
+	pending := n.pendingGrant(t) // fails when the job approved it by itself
+	g, err := n.orch.HostGrant(ctx, n.stack)
+	must(t, err)
+	if len(g.Lines) != 0 {
+		t.Fatalf("the grant changed by itself: %v", g.Lines)
+	}
+	_, err = n.orch.ApproveHostGrant(ctx, n.stack, "u-admin", pending, nil)
+	must(t, err)
+	j, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "dev")
+	must(t, err)
+	if j = n.wait(t, j); j.State != job.Done {
+		t.Fatalf("move after the approval = %s %q", j.State, j.Error)
 	}
 }

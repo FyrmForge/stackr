@@ -481,6 +481,9 @@ func runsOnStep(ms *MoveStatus) (int, int) {
 	return 0, len(ms.Steps)
 }
 
+// rsyncExit is the exit code a copy that broke off names; the job log keeps it.
+var rsyncExit = regexp.MustCompile(` \(rsync exit \d+\)`)
+
 // PlacementWording is text a move wrote, with every node's name, id and
 // address swapped for the name of the placement on it: what a member may read.
 func (o *Orchestrator) PlacementWording(ctx context.Context, text string) string {
@@ -492,6 +495,7 @@ func (o *Orchestrator) PlacementWording(ctx context.Context, text string) string
 		text = a
 	}
 	text = strings.ReplaceAll(text, "Error response from daemon: ", "")
+	text = rsyncExit.ReplaceAllString(text, "")
 	ns, err := o.store.Nodes.List(ctx)
 	if err != nil {
 		return "The move did not finish."

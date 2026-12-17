@@ -74,7 +74,8 @@ func (o *Orchestrator) parkOnApproval(ctx context.Context, r *jobs.Run, err erro
 				return p == hostgrant.InternetOpen || strings.HasPrefix(p, hostgrant.FwdAuth)
 			})
 		}
-		if ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
+		// The ask a refused move leaves is for an admin to approve on purpose.
+		if ok && r.Job.Kind != string(kindAccessAsk) && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {
 			if gerr := o.grantLines(ctx, n.Stack, r.Job.ActorID, ask); gerr != nil {
 				slog.Error("auto-approve host access", "stack", n.Stack, "error", gerr.Error())
 			} else {

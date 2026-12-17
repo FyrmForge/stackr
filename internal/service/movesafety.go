@@ -179,8 +179,8 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 		if _, berr := o.store.Moves.Get(ctx, move.BackID(m.ID)); berr == nil {
 			return // a copy back holds the env: it stays stopped
 		}
-		o.markCancelled(ctx, m.ID) // before the job's end can be seen: a restart resumes the cancel
-		go o.queueParkedCancel(p)  // not under the runner's lock; runMove does the cancel under the move's locks
+		o.markCancelled(ctx, m.ID)               // before the job's end can be seen: a restart resumes the cancel
+		o.queueParkedCancel(ctx, p, j.CreatedAt) // in the cancelled job's place; runMove does the cancel under the move's locks
 		return
 	}
 	now := time.Now().UTC()
@@ -201,13 +201,12 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 }
 
 // queueParkedCancel queues a normal move-env job for a move whose job was
-// cancelled while parked. runMove sees the cancelled mark first and ends the
-// move under its locks, so a Try again that comes in at once never runs next
-// to it (it finds the mark too, or the ended row). One job already live (a
-// Try again) does the same work.
-func (o *Orchestrator) queueParkedCancel(p moveJob) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+// cancelled while parked or running, in that job's place in the queue (it is
+// written under the runner's lock, so nothing is picked in between). runMove
+// sees the cancelled mark first and ends the move under its locks, so a Try
+// again that comes in at once never runs next to it (it finds the mark too,
+// or the ended row). One job already live (a Try again) does the same work.
+func (o *Orchestrator) queueParkedCancel(ctx context.Context, p moveJob, at time.Time) {
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
 	if err != nil || moveEnded(m) {
 		return
@@ -215,7 +214,16 @@ func (o *Orchestrator) queueParkedCancel(p moveJob) {
 	if _, live := o.moveJobOf(ctx, m); live {
 		return
 	}
-	if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
+	ts, err := o.tiles.List(ctx, m.EnvID)
+	if err != nil {
+		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+		return
+	}
+	b, err := json.Marshal(moveJob{MoveID: m.ID, EnvID: m.EnvID, Was: o.moveWas(ctx, m)})
+	if err == nil {
+		_, err = o.jobs.EnqueueInPlace(ctx, kindMoveEnv, moveLocks(m, ts), string(o.withOrg(ctx, b)), at)
+	}
+	if err != nil {
 		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
 	}
 }
