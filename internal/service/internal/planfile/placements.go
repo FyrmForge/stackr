@@ -161,6 +161,9 @@ func PlacingPlan(in PlacingIn) (cs []Change, blockers, warnings []string) {
 func moveFails(pin string, moves map[string]MoveFact) []string {
 	var out []string
 	for _, path := range slices.Sorted(maps.Keys(moves)) {
+		if b := moves[path].Busy; b != "" {
+			out = append(out, b)
+		}
 		for _, c := range moves[path].Checks {
 			if !c.OK {
 				s := fmt.Sprintf("pin %s: %s cannot move: %s", pin, path, c.Name)
@@ -179,7 +182,7 @@ func moveFails(pin string, moves map[string]MoveFact) []string {
 func moveImpact(pin string, all map[string]MoveFact) string {
 	moves := map[string]MoveFact{}
 	for p, m := range all {
-		if !m.Empty {
+		if !m.Empty && m.Busy == "" {
 			moves[p] = m
 		}
 	}

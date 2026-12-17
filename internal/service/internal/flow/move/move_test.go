@@ -222,6 +222,47 @@ func TestStartFailureRemovesTargetAndRestartsSource(t *testing.T) {
 	}
 }
 
+// A rollback whose start of the old side fails (or half runs) must put the
+// row back at a phase that copies again: the old side may have run and taken
+// writes, so a resume at starting would start the target from older data.
+func TestRollbackWithFailedOldStartCopiesAgain(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		r := newRig(t)
+		r.env.err = map[string]error{"start b": errors.New("no room"), "start a": errors.New("second tile")}
+		m := r.begin(t, live)
+		got, err := r.f.Run(context.Background(), m.ID, nil)
+		if err == nil {
+			t.Fatal("run succeeded")
+		}
+		want := Copying
+		if live {
+			want = Final
+		}
+		if row, _ := r.moves.Get(context.Background(), m.ID); row.Phase != want || got.Phase != want {
+			t.Fatalf("live=%t phase = %q / %q, want %q", live, row.Phase, got.Phase, want)
+		}
+		r.env.err = nil
+		r.env.log = nil
+		got, err = r.f.Run(context.Background(), m.ID, nil)
+		if err != nil || got.Phase != Done {
+			t.Fatalf("live=%t rerun = %+v err = %v", live, got, err)
+		}
+		if want := []string{"stop", "start b", "remove a"}; !slices.Equal(r.env.log, want) {
+			t.Fatalf("live=%t rerun env calls = %v, want %v (stop again, then copy)", live, r.env.log, want)
+		}
+		if c := 0; !live {
+			for _, call := range r.dst.Calls() {
+				if call.Method == "UntarVolume" {
+					c++
+				}
+			}
+			if c != 2 {
+				t.Fatalf("untar calls = %d, want 2 (a full copy again)", c)
+			}
+		}
+	}
+}
+
 func TestCleaningFailureIsRetried(t *testing.T) {
 	r := newRig(t)
 	r.env.err = map[string]error{"remove a": errors.New("busy")}

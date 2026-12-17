@@ -97,15 +97,44 @@ func (o *Orchestrator) moveRuns(ctx context.Context, moveID string) {
 // (see move.Flow.Cancelled). A copy back is left where it is and marked, so
 // no restart resumes it.
 func (o *Orchestrator) cancelMove(ctx context.Context, f *move.Flow, id string, log io.Writer, m EnvMove, err error) (EnvMove, error) {
-	if got, cerr := f.Cancelled(ctx, id, log); cerr == nil || got.ID != "" {
+	// Nothing to do (a copy back, or a move a copy back holds) comes back with
+	// a nil error: the caller's own error (the cancelled context) stays.
+	if got, cerr := f.Cancelled(ctx, id, log); got.ID != "" && (cerr != nil || moveEnded(got)) || got.ID == "" && cerr != nil {
 		m, err = got, cerr
 	}
-	if b, berr := o.store.Moves.Get(ctx, move.BackID(id)); berr == nil && !moveEnded(b) {
+	o.stopBack(ctx, id)
+	return m, err
+}
+
+// stopBack marks the copy back of the move (id is the forward row's or the
+// back row's own, as a job payload names either) as stopped by its user,
+// unless it ended.
+func (o *Orchestrator) stopBack(ctx context.Context, id string) {
+	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(id, "-back"))); berr == nil && !moveEnded(b) {
 		if serr := o.store.Settings.Set(ctx, stoppedKeyPrefix+b.ID, "1"); serr != nil {
 			slog.Warn("move: stop mark not written", "move", b.ID, "err", serr)
 		}
 	}
-	return m, err
+}
+
+// moveJobResumes is the runner's Resume hook: a move job a restart cut off
+// goes back to queued in its old place, unless its move is over, or its user
+// cancelled or stopped it (resumeMoves then does what those marks ask).
+func (o *Orchestrator) moveJobResumes(j store.Job) bool {
+	if j.Kind != string(kindMoveEnv) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var p moveJob
+	if json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return false
+	}
+	m, err := o.store.Moves.Get(ctx, p.MoveID)
+	if err != nil || moveEnded(m) {
+		return false
+	}
+	return !o.moveCancelled(ctx, m.ID) && !o.moveStopped(ctx, m.ID) && !o.moveStopped(ctx, move.BackID(strings.TrimSuffix(m.ID, "-back")))
 }
 
 // jobEnded is the job runner's Ended hook (it holds the runner's lock: no call
@@ -137,7 +166,11 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 		return
 	}
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
-	if err != nil || moveEnded(m) || move.IsBack(m) {
+	if err != nil {
+		return
+	}
+	o.stopBack(ctx, m.ID) // a copy back the user cancelled stays stopped, queued or not
+	if moveEnded(m) || move.IsBack(m) {
 		return
 	}
 	if m.Phase != move.Queued {
@@ -147,7 +180,7 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 			return // a copy back holds the env: it stays stopped
 		}
 		o.markCancelled(ctx, m.ID) // before the job's end can be seen: a restart resumes the cancel
-		go o.cancelParkedMove(p)
+		go o.queueParkedCancel(p)  // not under the runner's lock; runMove does the cancel under the move's locks
 		return
 	}
 	now := time.Now().UTC()
@@ -167,23 +200,24 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 	}
 }
 
-// cancelParkedMove ends a move whose job was cancelled while it was parked:
-// rolled back, finished in cleaning, or a copy back, as cancelMove does.
-func (o *Orchestrator) cancelParkedMove(p moveJob) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+// queueParkedCancel queues a normal move-env job for a move whose job was
+// cancelled while parked. runMove sees the cancelled mark first and ends the
+// move under its locks, so a Try again that comes in at once never runs next
+// to it (it finds the mark too, or the ended row). One job already live (a
+// Try again) does the same work.
+func (o *Orchestrator) queueParkedCancel(p moveJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	ctx, err := o.withController(ctx)
-	if err != nil {
-		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+	m, err := o.store.Moves.Get(ctx, p.MoveID)
+	if err != nil || moveEnded(m) {
 		return
 	}
-	o.markCancelled(ctx, p.MoveID)
-	m, err := o.moveFlow().Cancelled(ctx, p.MoveID, io.Discard)
-	if m.ID == "" {
-		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+	if _, live := o.moveJobOf(ctx, m); live {
 		return
 	}
-	_ = o.moveTail(ctx, p, m, o.plainApproval(ctx, p.EnvID, err))
+	if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
+		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+	}
 }
 
 // forgetBack drops what the copy back of a finished move kept: its "since",

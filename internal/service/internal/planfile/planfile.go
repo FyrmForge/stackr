@@ -463,6 +463,9 @@ type MoveFact struct {
 	// takes the pin with no move and no question; only the target's checks
 	// are in Checks.
 	Empty bool
+	// Busy is why the env cannot take the pin now: a move of it did not
+	// finish. A blocker, never a move to confirm.
+	Busy string
 	// Env, Volumes, Tiles and Bytes (-1 unknown) say what a move of a filled
 	// env takes along.
 	Env            string

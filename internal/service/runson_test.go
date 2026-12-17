@@ -194,7 +194,7 @@ func TestRunsOnRestInherited(t *testing.T) {
 	if v.State != RunsOnRest || v.Name != "eu" || v.Own != "" || v.From != "" || v.Inherit != DefaultPlacement { // dev sits on eu while its pins give default: no origin
 		t.Fatalf("env box = %+v", v)
 	}
-	must(t, n.orch.setPin(ctx, ScopeOrg, n.orgID(t), "eu", nil))
+	must(t, n.orch.setPin(ctx, ScopeOrg, n.orgID(t), "eu", nil, true))
 	if v, _ = n.orch.RunsOn(ctx, ScopeStack, n.stack); v.Name != "eu" || v.From != "org" || v.Own != "" {
 		t.Fatalf("stack box = %+v", v)
 	}

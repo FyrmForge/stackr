@@ -519,7 +519,7 @@ func TestFilePinMovesEnv(t *testing.T) {
 	pw := n.placement(t, "pw", "w1")
 	st, err := n.st.Stacks.Get(ctx, n.stack)
 	must(t, err)
-	must(t, n.orch.setPin(ctx, ScopeOrg, st.OrgID, "pw", nil))
+	must(t, n.orch.setPin(ctx, ScopeOrg, st.OrgID, "pw", nil, true))
 	js, err := n.st.Jobs.ListTouching(ctx, []string{n.devT.ID}, string(kindMoveEnv), 10)
 	must(t, err)
 	if len(js) != 1 {

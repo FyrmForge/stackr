@@ -83,3 +83,12 @@ func TestAskShown(t *testing.T) {
 		t.Errorf("other text changed: %q", got)
 	}
 }
+
+func TestAskShownHidesTheImageFingerprint(t *testing.T) {
+	if got := AskShown("elevated access: mnt host:/srv:/srv:ro, mnt src:6ad7bac19ab3"); got != "elevated access: mnt host:/srv:/srv:ro" {
+		t.Errorf("shown = %q", got)
+	}
+	if got := AskShown("elevated access: web src:6ad7bac19ab3"); got != "elevated access: web: a changed image or command" {
+		t.Errorf("shown = %q", got)
+	}
+}

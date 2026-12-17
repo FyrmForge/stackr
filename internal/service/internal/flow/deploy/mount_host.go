@@ -380,10 +380,24 @@ func (f *Flow) checkGrant(ctx context.Context, stackID string, want hostgrant.Se
 	if err != nil {
 		return err
 	}
-	if m := want.Missing(have.Union(allowed)); len(m) > 0 {
-		return errs.NeedsApproval{Stack: stackID, What: hostgrant.Text(m)}
+	// Covered by the grant alone, or by the record alone: a union would let
+	// the old image's recorded mount pass for a new image's approval.
+	m := want.Missing(have)
+	if len(m) == 0 || len(want.Missing(allowed)) == 0 {
+		return nil
 	}
-	return nil
+	return errs.NeedsApproval{Stack: stackID, What: hostgrant.Text(m)}
+}
+
+// mountCheck is a bind's own line with the tile's source line: a grant is
+// bound to the image, so the line alone must not pass for another image.
+func mountCheck(t store.Tile, line string) hostgrant.Set {
+	s := hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, line)}}
+	if len(s.Missing(hostgrant.Set{})) == 0 {
+		return s // a plain share line is no elevated access: nothing to bind
+	}
+	s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.Source+tileSource(t)))
+	return s
 }
 
 // CheckAccess is checkAccess for a caller that asks before it starts
@@ -455,7 +469,7 @@ func (f *Flow) hostBind(ctx context.Context, st store.Stack, t store.Tile, m til
 	if f.HostGrants == nil {
 		return "", errs.Conflictf("%s: host mounts need the grant leaf", t.Slug)
 	}
-	if err := f.checkGrant(ctx, st.ID, hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, HostLine(m))}}); err != nil {
+	if err := f.checkGrant(ctx, st.ID, mountCheck(t, HostLine(m))); err != nil {
 		return "", err
 	}
 	return m.Host + ":" + m.Path + roSuffix(m), nil

@@ -101,21 +101,36 @@ func (e NeedsApproval) Error() string {
 func (e NeedsApproval) shown() string { return AskShown(e.What) }
 
 // AskShown is an approval ask ("elevated access: web fwdauth:h@1.2.3.4:80, ...")
-// as a person reads it: a forward auth item says what it approves. Any other
-// text comes back as it is.
+// as a person reads it: a forward auth item says what it approves, and the
+// image fingerprint ("web src:6ad7bac19ab3") is dropped when the tile has
+// another item, else it says the image or command changed. Any other text
+// comes back as it is. The stored ask keeps every line.
 func AskShown(what string) string {
 	pre, rest, ok := strings.Cut(what, ": ")
-	if !ok || !strings.Contains(rest, " fwdauth:") {
+	if !ok || !strings.Contains(rest, " fwdauth:") && !strings.Contains(rest, " src:") {
 		return what
 	}
 	items := strings.Split(rest, ", ")
-	for i, it := range items {
-		if slug, perm, ok := strings.Cut(it, " fwdauth:"); ok {
-			host, addr, _ := strings.Cut(perm, "@")
-			items[i] = slug + ": forward auth, any path on " + addr + " (" + host + ")"
+	slugs := map[string]int{}
+	for _, it := range items {
+		if slug, _, ok := strings.Cut(it, " "); ok {
+			slugs[slug]++
 		}
 	}
-	return pre + ": " + strings.Join(items, ", ")
+	out := items[:0:0]
+	for _, it := range items {
+		if slug, perm, ok := strings.Cut(it, " fwdauth:"); ok {
+			host, addr, _ := strings.Cut(perm, "@")
+			it = slug + ": forward auth, any path on " + addr + " (" + host + ")"
+		} else if slug, _, ok := strings.Cut(it, " src:"); ok {
+			if slugs[slug] > 1 {
+				continue
+			}
+			it = slug + ": a changed image or command"
+		}
+		out = append(out, it)
+	}
+	return pre + ": " + strings.Join(out, ", ")
 }
 
 func Refusedf(format string, a ...any) error {

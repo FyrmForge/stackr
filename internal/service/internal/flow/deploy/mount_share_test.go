@@ -60,7 +60,7 @@ func shareWorld(t *testing.T) (*Flow, *dockerfake.Fake, store.Org, store.Org) {
 	// Both stacks may mount every share the tests name from the tile "web".
 	grants := memGrants{}
 	for _, o := range []string{"acme", "globex"} {
-		var ls []string
+		ls := []string{hostgrant.Line("web", hostgrant.Source+tileSource(store.Tile{Slug: "web"}))}
 		for _, sh := range []string{"media", "docs", "q", "bad"} {
 			ls = append(ls, hostgrant.Line("web", ShareGrant(sh, "10.0.0.5")))
 		}
@@ -233,7 +233,7 @@ func TestShareBindRefusesStackParams(t *testing.T) {
 		Params:     params.New(st.Params),
 		Tiers:      tier.New(st.Tiers),
 		Envs:       environment.New(st.Environments, nil),
-		HostGrants: hostgrant.New(memGrants{"s-o-acme": {ID: "g", StackID: "s-o-acme", Lines: "web share:bad@10.0.0.5"}}),
+		HostGrants: hostgrant.New(memGrants{"s-o-acme": {ID: "g", StackID: "s-o-acme", Lines: "web share:bad@10.0.0.5\nweb src:" + tileSource(store.Tile{Slug: "web"})}}),
 	}
 	o := store.Org{ID: "o-acme", Name: "acme", Slug: "acme", EnvColors: "{}", Settings: "{}", CreatedAt: time.Now()}
 	if err := st.Orgs.Create(ctx, o); err != nil {

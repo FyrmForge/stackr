@@ -231,6 +231,13 @@ func (l *Leaf) Requeue(ctx context.Context, j store.Job) error {
 	return l.jobs.RequeueIfWaiting(ctx, j.ID)
 }
 
+// Resume puts a job a restart cut off back in line at its original age (its
+// id, log and place in the queue stay).
+func (l *Leaf) Resume(ctx context.Context, j store.Job) error {
+	j.State, j.StartedAt, j.WaitingParam, j.Error = Queued, nil, nil, ""
+	return l.jobs.Update(ctx, j)
+}
+
 // History is the newest jobs touching any of tileIDs (one tile, or every
 // tile of an env), newest first, at most limit.
 func (l *Leaf) History(ctx context.Context, tileIDs []string, limit int) ([]store.Job, error) {

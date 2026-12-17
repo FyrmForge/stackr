@@ -30,7 +30,7 @@ type PlanMove struct {
 func (p *Plan) planMoves(moves map[string]planfile.MoveFact) {
 	for _, path := range slices.Sorted(maps.Keys(moves)) {
 		m := moves[path]
-		if m.Empty {
+		if m.Empty || m.Busy != "" { // a busy env is a blocker of its own, not a move to confirm
 			continue
 		}
 		p.Moves = append(p.Moves, PlanMove{

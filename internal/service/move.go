@@ -233,10 +233,6 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		if o.moveStopped(ctx, m.ID) { // its user stopped it: the way out is theirs
 			continue
 		}
-		if o.moveCancelled(ctx, m.ID) { // its user cancelled it: end the cancel, never run it on
-			go o.cancelParkedMove(moveJob{MoveID: m.ID, EnvID: m.EnvID})
-			continue
-		}
 		// Its job had not started and kept its place in the queue, ahead of the
 		// promote that waits for it: a second one would land behind that promote.
 		// (The runner failed the jobs the restart cut off before this runs.)
@@ -262,6 +258,12 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	if err != nil {
 		return err
 	}
+	// First, under the move's locks: a cancel a restart or a parked job left
+	// unfinished is done here, never run on (resumeMoves and a Try again both
+	// queue this job).
+	if !move.IsBack(m) && o.moveCancelled(ctx, m.ID) {
+		return o.finishCancel(ctx, f, r, p)
+	}
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
 	}
@@ -281,12 +283,40 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		}
 	}
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
-	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) {
-		ctx = context.WithoutCancel(ctx) // the audit, the placement and the pins still have to be written
-		o.markCancelled(ctx, p.MoveID)   // a restart in the middle finishes the cancel
-		m, err = o.cancelMove(ctx, f, p.MoveID, r.Log, m, err)
+	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) && !moveEnded(m) && !move.IsBack(m) {
+		// The cancel itself is a normal job (the Ended hook queues it, runMove
+		// does it first under the move's locks, on a context a second cancel
+		// ends). The mark makes a restart or a Try again in between do it too.
+		o.markCancelled(context.WithoutCancel(ctx), p.MoveID)
+		if err == nil {
+			err = jobs.ErrCancelled
+		}
+		return err
 	}
 	return o.moveTail(ctx, p, m, o.plainApproval(ctx, p.EnvID, err))
+}
+
+// finishCancel ends a move its user cancelled (see runMove). The mark goes
+// once the attempt ended, also a failed one, so a later Try again runs the
+// move; a restart before that finds the mark and does the cancel again.
+func (o *Orchestrator) finishCancel(ctx context.Context, f *move.Flow, r *jobs.Run, p moveJob) error {
+	dctx := context.WithoutCancel(ctx)
+	m, err := o.cancelMove(ctx, f, p.MoveID, r.Log, EnvMove{}, nil)
+	if m.ID == "" {
+		return err
+	}
+	jobErr := err
+	err = o.moveTail(dctx, p, m, o.plainApproval(dctx, p.EnvID, err))
+	if cause := context.Cause(ctx); cause == nil || errors.Is(cause, jobs.ErrCancelled) {
+		o.dropCancelled(dctx, p.MoveID) // a shutdown keeps it: the restart does the cancel again
+	}
+	if jobErr != nil && ctx.Err() != nil {
+		return jobErr // a second cancel (or a shutdown): the job ends as such
+	}
+	if m.Phase == move.RolledBack && jobErr != nil {
+		return nil // the cancel did what it was asked: the job is not a failure
+	}
+	return err
 }
 
 // moveTail is what a move leaves behind once its flow stopped: the audit row,

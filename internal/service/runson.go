@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -56,7 +59,9 @@ type RunsOnView struct {
 	// "waiting"); "" when it runs. Set with State moving, queued or back.
 	Waiting string
 	Reason  string // failed, stuck, stopped: why
-	Still   string // failed: the placement it still runs on
+	Still   string // failed, stuck: the placement it runs on; "" = cannot tell
+	// Stopped: stuck, and nothing of the env runs there now.
+	Stopped bool
 
 	// Envs (stack and org): every env below that moves or did not move, one
 	// line each, apart from the one a single-move line above already says.
@@ -68,6 +73,7 @@ type RunsOnEnv struct {
 	Path, EnvPath, EnvID  string // shop/prod, org/shop/prod
 	State                 string
 	Target, Reason, Still string
+	Stopped               bool // see RunsOnView.Stopped
 	Step, Steps           int
 	JobID                 string
 	Waiting               string // see RunsOnView.Waiting
@@ -240,7 +246,7 @@ func (o *Orchestrator) RunsOn(ctx context.Context, kind, id string) (RunsOnView,
 		}
 		if s.State != "" {
 			v.State, v.Target, v.Step, v.Steps, v.JobID, v.Reason, v.Still, v.Since = s.State, s.Target, s.Step, s.Steps, s.JobID, o.PlacementWording(ctx, s.Reason), s.Still, s.Since
-			v.Newer, v.Waiting = s.Newer, s.Waiting
+			v.Newer, v.Waiting, v.Stopped = s.Newer, s.Waiting, s.Stopped
 			v.EnvID = e.ID
 			v.EnvPath, _ = o.pmEnvPath(ctx, e)
 		}
@@ -316,7 +322,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 		if len(active)+done == 1 {
 			a := active[0]
 			v.State, v.Target, v.Step, v.Steps, v.JobID, v.EnvID = a.s.State, a.s.Target, a.s.Step, a.s.Steps, a.s.JobID, a.e.ID
-			v.Waiting = a.s.Waiting
+			v.Waiting, v.Still, v.Stopped = a.s.Waiting, a.s.Still, a.s.Stopped
 			v.EnvPath, _ = o.pmEnvPath(ctx, a.e)
 			single = a.e.ID
 		} else {
@@ -344,7 +350,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 		path, _ := o.pmEnvPath(ctx, it.e)
 		v.Envs = append(v.Envs, RunsOnEnv{
 			Path: slug + "/" + it.e.Slug, EnvPath: path, EnvID: it.e.ID, State: it.s.State,
-			Target: it.s.Target, Reason: o.PlacementWording(ctx, it.s.Reason), Still: it.s.Still,
+			Target: it.s.Target, Reason: o.PlacementWording(ctx, it.s.Reason), Still: it.s.Still, Stopped: it.s.Stopped,
 			Step: it.s.Step, Steps: it.s.Steps, JobID: it.s.JobID, Waiting: it.s.Waiting, Since: it.s.Since,
 		})
 	}
@@ -355,6 +361,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 type envMoveState struct {
 	State, Target, JobID, Reason, Still string
 	Waiting                             string
+	Stopped                             bool
 	Step, Steps                         int
 	Since                               time.Time
 	Newer                               []string
@@ -430,6 +437,10 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 			s.State = RunsOnStopped
 		default:
 			s.State = RunsOnStuck
+			// the placement field names the target; where the env is recorded to run is its node
+			if runs, ok := o.envRuns(ctx, e); ok {
+				s.Still, s.Stopped = o.nodePlacementName(ctx, e.NodeID), !runs
+			}
 		}
 		return s, nil
 	}
@@ -476,6 +487,11 @@ func (o *Orchestrator) PlacementWording(ctx context.Context, text string) string
 	if text == "" {
 		return ""
 	}
+	// said once when the rollback failed the same way; the job log keeps the raw text
+	if a, b, ok := strings.Cut(text, "; rollback: "); ok && strings.TrimSpace(a) == strings.TrimSpace(b) {
+		text = a
+	}
+	text = strings.ReplaceAll(text, "Error response from daemon: ", "")
 	ns, err := o.store.Nodes.List(ctx)
 	if err != nil {
 		return "The move did not finish."
@@ -565,4 +581,30 @@ func (o *Orchestrator) nodePlacementName(ctx context.Context, nodeID string) str
 		return ps[i].Name
 	}
 	return "another placement"
+}
+
+// envRuns says whether a container of the env runs on its node now. ok is
+// false when nobody can tell: a node that does not answer may still run it.
+func (o *Orchestrator) envRuns(ctx context.Context, e store.Environment) (runs, ok bool) {
+	if e.NodeID == "" {
+		return false, true
+	}
+	if n, err := o.store.Nodes.Get(ctx, e.NodeID); err != nil || n.Role != node.Controller && n.Status != node.StatusOnline {
+		return false, false
+	}
+	ts, err := o.store.Tiles.ListByEnv(ctx, e.ID)
+	if err != nil {
+		return false, false
+	}
+	nctx := docker.WithNode(ctx, e.NodeID)
+	for _, t := range ts {
+		cs, err := o.docker.List(nctx, map[string]string{tile.LabelTile: t.ID})
+		if err != nil {
+			return false, false
+		}
+		if slices.ContainsFunc(cs, func(c docker.Container) bool { return c.State == "running" }) {
+			return true, true
+		}
+	}
+	return false, true
 }

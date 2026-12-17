@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -166,7 +167,10 @@ func movesEnv(ms []promote.PlanMove, envID string) bool {
 // re-homes onto another node is not held by its old node being down: the
 // re-home runs the target's own gates.
 func (o *Orchestrator) promoteGate(ctx context.Context, pj promoteJob) error {
-	if len(pj.Moves) == 0 {
+	// A plain promote queues behind a move that has a job (the locks order
+	// them, and the promote job asks again when it runs); a move with no job
+	// is stuck or stopped, and nothing would ever end the wait.
+	if len(pj.Moves) == 0 && !o.moveJobLive(ctx, pj.EnvID) {
 		if err := o.promoteBusy(ctx, pj.EnvID, false, false); err != nil {
 			return err
 		}
@@ -298,10 +302,16 @@ func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID s
 	for _, pm := range p.Moves {
 		pe := PromoteMoveEnv{Path: pm.Path, Target: pm.To, State: "done"}
 		m, err := o.store.Moves.Get(ctx, pm.ID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue // the row went with a deleted sibling env
+		}
 		if err != nil {
 			return nil, err
 		}
 		e, err := o.store.Environments.Get(ctx, m.EnvID)
+		if errors.Is(err, errs.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -309,16 +319,20 @@ func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID s
 		pe.EnvPath, _ = o.pmEnvPath(ctx, e)
 		if !movedPhase(m) {
 			allDone = false
-			st, err := o.envMoveState(ctx, e)
-			if err != nil {
-				return nil, err
+			// The env's state is its newest move's: another, later move of the
+			// env says nothing about this one, whose own row speaks instead.
+			if f, ok := o.newestForward(ctx, e.ID); ok && f.ID == strings.TrimSuffix(m.ID, "-back") {
+				st, err := o.envMoveState(ctx, e)
+				if err != nil {
+					return nil, err
+				}
+				pe.State, pe.Step, pe.Steps, pe.JobID = st.State, st.Step, st.Steps, st.JobID
+				pe.Reason, pe.Still = o.PlacementWording(ctx, st.Reason), st.Still
+				anyStep = anyStep || st.Step > 0 || st.State == RunsOnBack
 			}
-			pe.State, pe.Step, pe.Steps, pe.JobID = st.State, st.Step, st.Steps, st.JobID
-			pe.Reason, pe.Still = o.PlacementWording(ctx, st.Reason), st.Still
-			if st.State == "" { // ended without finishing, and nothing else says why
+			if pe.State == "done" || pe.State == "" { // not the newest move, or ended without finishing, and nothing else says why
 				pe.State, pe.Reason = RunsOnFailed, o.PlacementWording(ctx, m.Error)
 			}
-			anyStep = anyStep || st.Step > 0 || st.State == RunsOnBack
 			switch pe.State {
 			case RunsOnFailed, RunsOnStuck, RunsOnStopped:
 				bad = true

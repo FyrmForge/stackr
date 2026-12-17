@@ -232,3 +232,39 @@ func TestInternetAskServerNoneBeatsOrgOpen(t *testing.T) {
 		}
 	}
 }
+
+// A restart may use what its move recorded, or what the grant holds, never a
+// mix: revoke, approve another image with another mount, switch the mount
+// back, and the new image must not get the old image's mount.
+func TestRestartNeverMixesTheRecordWithTheGrant(t *testing.T) {
+	w := setup(t)
+	w.f.HostGrants = hostgrant.New(w.st.HostGrants)
+	now := time.Now()
+	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
+	tl := w.tile
+	tl.ImageRef, tl.Volumes = "nginx:1", "host:/srv/a:/a:ro"
+	want := deploy.HostSet(tl)
+	recorded := want // what the move noted while the old image ran
+	_, err := w.f.HostGrants.Approve(ctx, tl.StackID, "adm", want)
+	must(t, err)
+	must(t, w.f.HostGrants.Revoke(ctx, tl.StackID, ""))
+
+	tl.ImageRef, tl.Volumes = "nginx:2", "host:/srv/b:/b:ro"
+	_, err = w.f.HostGrants.Approve(ctx, tl.StackID, "adm", deploy.HostSet(tl))
+	must(t, err)
+	tl.Volumes = "host:/srv/a:/a:ro" // the mount of the old image, on the new one
+
+	rctx := deploy.WithRestart(ctx, recorded)
+	_, err = w.f.Run(rctx, tl, "nginx:2", io.Discard, nil)
+	if _, ok := errs.IsNeedsApproval(err); !ok {
+		t.Fatalf("restart with a mixed record and grant = %v", err)
+	}
+	if len(w.fake.Specs) != 0 {
+		t.Fatalf("a container started: %+v", w.fake.Specs)
+	}
+	// The record alone still restarts the old image.
+	tl.ImageRef = "nginx:1"
+	if _, err = w.f.Run(rctx, tl, "nginx:1", io.Discard, nil); err != nil {
+		t.Fatalf("restart of the recorded image: %v", err)
+	}
+}

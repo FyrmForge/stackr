@@ -182,6 +182,12 @@ func (o *Orchestrator) markCancelled(ctx context.Context, moveID string) {
 	}
 }
 
+func (o *Orchestrator) dropCancelled(ctx context.Context, moveID string) {
+	if err := o.store.Settings.Delete(ctx, cancelledKeyPrefix+moveID); err != nil {
+		slog.Warn("move: cancel mark not removed", "move", moveID, "err", err)
+	}
+}
+
 func (o *Orchestrator) moveCancelled(ctx context.Context, moveID string) bool {
 	_, ok, err := o.store.Settings.Get(ctx, cancelledKeyPrefix+moveID)
 	return err == nil && ok

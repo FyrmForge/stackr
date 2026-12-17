@@ -1256,6 +1256,9 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 		return Job{}, err
 	}
 	if len(plan.Envs) == 0 {
+		if err := o.promoteBusy(ctx, e.ID, false, false); err != nil { // a placement written beside an unfinished move would lie
+			return Job{}, err
+		}
 		return Job{}, o.store.Environments.SetPlacement(ctx, e.ID, p.ID)
 	}
 	if e.NodeID != "" && !plan.Restore && o.envEmpty(ctx, e.ID) && o.promoteBusy(ctx, e.ID, true, true) == nil {

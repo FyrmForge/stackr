@@ -146,7 +146,23 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 	out := map[string]planfile.MoveFact{}
 	for _, path := range slices.Sorted(maps.Keys(envs)) {
 		e := envs[path]
-		if e.PlacementID == target.ID {
+		// The placement says target while a move that failed may have left the
+		// env on the old node: it takes the pin only when it also runs there
+		// (or nowhere yet) and no move of it is unfinished. A move in cleaning
+		// is leftovers only once the env stays where it is.
+		same := e.PlacementID == target.ID && (e.NodeID == "" || e.NodeID == target.NodeID)
+		var berr error
+		if !o.moveJobLive(ctx, e.ID) { // a move with a job is waited for: its promote asks again when it runs
+			berr = o.promoteBusy(ctx, e.ID, false, !same)
+		}
+		if berr != nil {
+			if _, ok := errs.IsConflict(berr); !ok && !errors.Is(berr, errs.ErrRefused) {
+				return nil, berr
+			}
+			out[path] = planfile.MoveFact{From: o.placementName(ctx, e.PlacementID), To: placement, Env: e.ID, Busy: berr.Error()}
+			continue
+		}
+		if same {
 			continue
 		}
 		if o.envEmpty(ctx, e.ID) { // nothing on it: it takes the pin, no move
@@ -462,7 +478,7 @@ func (o *Orchestrator) stackPlacements(ctx context.Context, envID string) (promo
 func (o *Orchestrator) setPlacing(ctx context.Context, w promote.PlacementWrite) error {
 	switch w.Field {
 	case "pin":
-		return o.setPin(ctx, w.Scope, w.ScopeID, w.Refs[0], w.Except)
+		return o.setPin(ctx, w.Scope, w.ScopeID, w.Refs[0], w.Except, false)
 	case "ingress":
 		return o.SetIngress(ctx, nil, w.Scope, w.ScopeID, w.Refs[0])
 	case "exits":
@@ -472,12 +488,20 @@ func (o *Orchestrator) setPlacing(ctx context.Context, w promote.PlacementWrite)
 }
 
 // setPin pins a scope and moves the envs it takes along (D4), but the ones
-// in except. The plan was approved, so the moves are confirmed: they act as
-// the config file (the security log reads "configfile"; no admin rights, so
-// the org's open-to check still holds). A move is a queued job, not awaited.
-func (o *Orchestrator) setPin(ctx context.Context, kind, id, placement string, except []string) error {
+// in except. A move is a queued job, not awaited; the writes act as the
+// config file (the security log reads "configfile"; no admin rights, so the
+// org's open-to check still holds). confirmed says the moves of filled envs
+// were approved: the org file's plan names them and its approval stands for
+// them. A promote's pin is not: it only takes envs with nothing on them, and
+// one that filled up since the plan refuses (a filled env moves by Move and
+// promote, before the promote runs).
+func (o *Orchestrator) setPin(ctx context.Context, kind, id, placement string, except []string, confirmed bool) error {
 	by := &Principal{User: User{ID: "configfile"}}
-	_, err := o.PinScope(ctx, by, kind, id, placement, o.scopeSlug(ctx, kind, id), except...)
+	confirm := ""
+	if confirmed {
+		confirm = o.scopeSlug(ctx, kind, id)
+	}
+	_, err := o.PinScope(ctx, by, kind, id, placement, confirm, except...)
 	return err
 }
 
@@ -486,7 +510,7 @@ func (o *Orchestrator) setPin(ctx context.Context, kind, id, placement string, e
 func (o *Orchestrator) applyOrgPlacing(ctx context.Context, og store.Org, f *orgconfig.File, live orgconfig.Live, kind string) error {
 	switch kind {
 	case "pin":
-		return o.setPin(ctx, ScopeOrg, og.ID, f.Pin, nil)
+		return o.setPin(ctx, ScopeOrg, og.ID, f.Pin, nil, true)
 	case "ingress":
 		return o.SetIngress(ctx, nil, ScopeOrg, og.ID, f.Ingress)
 	case "exits":

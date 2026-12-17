@@ -342,6 +342,11 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				r.Job.Payload = withMovesFailed(r.Job.Payload)
 				return err
 			}
+			if len(p.Moves) == 0 { // the move it queued behind is over: one that did not finish refuses it
+				if err := o.promoteBusy(ctx, p.EnvID, false, false); err != nil {
+					return err
+				}
+			}
 			ctx, err := o.withEnvIDNode(ctx, p.EnvID)
 			if err != nil {
 				return err
@@ -690,12 +695,13 @@ func (o *Orchestrator) runPush(ctx context.Context, stackID string, ev promote.E
 		return err
 	}
 	_, _ = fmt.Fprintf(log, "release #%d\n", rel.Number)
+	var failed []error
 	for _, e := range auto {
 		if _, err := o.enqueuePromote(ctx, e.ID, rel.ID, false, false); err != nil {
-			return err
+			failed = append(failed, err) // the other envs still get their promote
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // ladderEnvs makes the envs the stack file's ladder names and the stack

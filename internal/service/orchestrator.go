@@ -1136,6 +1136,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			// The upgrade that swapped this panel in: its row was still
 			// running when the helper stopped the old panel.
 			Survived: func(j store.Job) bool { return orch.upgradeLanded(j) || orch.movePanelLanded(j) },
+			Resume:   orch.moveJobResumes,
 			Ended:    orch.jobEnded,
 		})
 	})

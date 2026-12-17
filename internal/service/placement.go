@@ -991,16 +991,26 @@ type pinChange struct {
 	moves  []envMove
 	moving []envMove // the ones that change node
 	plans  []PlacementMovePlan
+	// confirmed: the caller confirmed the moves. Unconfirmed, an env that filled
+	// up since the plan is refused by its own move, never moved.
+	confirmed bool
 }
 
 // planChange computes ch's delta, refuses what does not fit or cannot move,
 // and asks for confirmation (confirmed = the caller typed the scope's slug)
 // when a move would touch running things. Nothing is written.
 func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeChange, except []string, confirmed bool) (pinChange, error) {
-	var pp pinChange
+	pp := pinChange{confirmed: confirmed}
 	moves, s, err := o.pinDelta(ctx, og, ch, except)
 	if err != nil {
 		return pp, err
+	}
+	// An env with an unfinished move keeps its placement as it is: writing a
+	// new one would not move it, and the move's own finish would then undo it.
+	for _, m := range moves {
+		if err := o.promoteBusy(ctx, m.Env.ID, false, m.New.NodeID != m.Env.NodeID); err != nil {
+			return pp, err
+		}
 	}
 	if err := o.pinFits(ctx, s, ch, moves, except); err != nil {
 		return pp, err
@@ -1031,7 +1041,11 @@ func (o *Orchestrator) runMoves(ctx context.Context, by *Principal, pp pinChange
 		if err != nil {
 			return jobs, err
 		}
-		j, err := o.MoveEnvToPlacement(ctx, by, e.ID, m.New.Name, e.Slug)
+		confirm := ""
+		if pp.confirmed {
+			confirm = e.Slug
+		}
+		j, err := o.MoveEnvToPlacement(ctx, by, e.ID, m.New.Name, confirm)
 		if err != nil {
 			return jobs, err
 		}
@@ -1050,7 +1064,9 @@ func (o *Orchestrator) pinPlans(ctx context.Context, moves []envMove) ([]envMove
 	var moving []envMove
 	var plans []PlacementMovePlan
 	for _, m := range moves {
-		if m.New.NodeID == "" || m.Env.PlacementID == m.New.ID || m.Env.NodeID == m.New.NodeID {
+		// an env whose placement already names the new one but runs elsewhere
+		// (a move left it so) is still moved to where it belongs
+		if m.New.NodeID == "" || m.Env.NodeID == m.New.NodeID || m.Env.PlacementID == m.New.ID && m.Env.NodeID == "" {
 			continue
 		}
 		pl, err := o.PlanEnvPin(ctx, m.Env.ID, m.New.Name)
@@ -1159,6 +1175,9 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 		}
 	} else {
 		pin = &p.ID
+	}
+	if err := o.promoteBusy(ctx, envID, false, p.NodeID != e.NodeID); err != nil {
+		return nil, err
 	}
 	record := func(tx store.Tx) error {
 		if err := o.setEnvPin(ctx, tx, envID, pin); err != nil {

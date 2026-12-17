@@ -78,6 +78,14 @@ func (r *Run) Lock(ctx context.Context, ids ...string) error {
 
 type idleKey struct{}
 
+// IDOf is the id of the job whose handler ctx belongs to, "" outside a job.
+func IDOf(ctx context.Context) string {
+	if rn, ok := ctx.Value(idleKey{}).(*Run); ok {
+		return rn.Job.ID
+	}
+	return ""
+}
+
 // Idle is called by a handler that is about to only wait on other jobs: until
 // the returned func runs, this job does not count against the workers, so
 // the jobs it waits for can start (two such waits would otherwise hold both
@@ -153,6 +161,11 @@ type Options struct {
 	// completed (the upgrade that swapped this panel in): it is finished
 	// done, not failed. nil = none.
 	Survived func(j store.Job) bool
+	// Resume reports a job still running at boot that goes back to queued in
+	// its old place instead of failing (a move: the work is resumable, and a
+	// promote that waits behind it keeps waiting). Asked before anything is
+	// dispatched. nil = none.
+	Resume func(j store.Job) bool
 	// Ended runs after a job's row is finished for good (any end but a
 	// park), whether or not its handler ran: a job cancelled or superseded
 	// while queued or waiting still lets go of what it holds. Called with
@@ -284,6 +297,9 @@ func (r *Runner) Start(ctx context.Context) error {
 		return err
 	}
 	for _, j := range stale {
+		if r.opt.Resume != nil && r.opt.Resume(j) && r.jobs.Resume(ctx, j) == nil {
+			continue
+		}
 		state, reason := job.Failed, "stackrd restarted while this job ran; run it again"
 		if r.opt.Survived != nil && r.opt.Survived(j) {
 			state, reason = job.Done, ""

@@ -272,7 +272,20 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 	}
 	f.dropHelpers(ctx, m)
 	if reachedStop(m) {
-		rerr = f.Env.Start(WithRestart(ctx, m.ID), m.EnvID, m.FromNode)
+		if m.Phase == Starting {
+			// The old side may run and take writes before a later tile or the
+			// proxy sync fails: a resume at starting would then start the
+			// target from the older copy. The target never wrote here, so
+			// every later run copies again (and stops the env first).
+			m.Phase = Copying
+			if m.Live {
+				m.Phase = Final
+			}
+			rerr = f.Moves.Update(ctx, m)
+		}
+		if rerr == nil {
+			rerr = f.Env.Start(WithRestart(ctx, m.ID), m.EnvID, m.FromNode)
+		}
 	}
 	if rerr != nil {
 		m.Error = fmt.Sprintf("%v; rollback: %v", cause, rerr)
@@ -293,18 +306,20 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 // old node; once data may have been written there it is a copy back, and in
 // cleaning it finishes. A copy back that was stopped stays where it is: the
 // old copy is never started by a cancel, and the env stays held until the
-// way out (start the old copy, or try again) is taken. ctx need not be live.
+// way out (start the old copy, or try again) is taken. ctx is the cancel's
+// own: the rollback's steps run detached from it, but a copy back it turns
+// into ends with it (a second cancel), and is then resumed or held.
 func (f *Flow) Cancelled(ctx context.Context, id string, log io.Writer) (store.EnvMove, error) {
-	ctx = context.WithoutCancel(ctx)
-	m, err := f.Moves.Get(ctx, id)
+	dctx := context.WithoutCancel(ctx)
+	m, err := f.Moves.Get(dctx, id)
 	if err != nil || ended(m.Phase) || IsBack(m) {
 		return m, err
 	}
-	if _, err := f.Moves.Get(ctx, BackID(m.ID)); err == nil {
+	if _, err := f.Moves.Get(dctx, BackID(m.ID)); err == nil {
 		return m, nil // the copy back row is what is running: stays stopped
 	}
 	if m.Phase == Cleaning {
-		return f.Run(ctx, id, log)
+		return f.Run(dctx, id, log)
 	}
 	return f.Rollback(ctx, m, errCancelled, log)
 }
@@ -710,6 +725,7 @@ func logf(log io.Writer, format string, a ...any) {
 }
 
 // cleanScript removes what an aborted --delay-updates pass leaves in a volume.
+// ponytail: an app folder named .~tmp~ is rsync's own temp name and goes with them on a copy back; a different temp dir (--temp-dir) would avoid it.
 const cleanScript = `find /data -type d -name '.~tmp~' -prune -exec rm -rf {} +`
 
 // cleanTemp clears the old side's volumes of an aborted pass's leftovers

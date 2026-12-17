@@ -267,8 +267,14 @@ func TestRestartAfterACancelEndsItNotRunsTheMove(t *testing.T) {
 	must(t, n.orch.resumeMoves(ctx))
 	for range 300 {
 		if got, _ := n.st.Moves.Get(ctx, m.ID); got.Phase == move.RolledBack {
-			if moveJobs(t, n.twoNodes) != 0 {
-				t.Fatal("a move job was queued for the cancelled move")
+			for range 300 {
+				if !n.orch.moveCancelled(ctx, m.ID) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n.orch.moveCancelled(ctx, m.ID) {
+				t.Fatal("the cancel mark is still there")
 			}
 			return
 		}

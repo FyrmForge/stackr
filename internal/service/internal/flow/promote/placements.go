@@ -223,6 +223,9 @@ func (f *Flow) refuseFilled(ctx context.Context, w *work, s placeStep) error {
 		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(moves)) {
+		if b := moves[path].Busy; b != "" {
+			return errs.Conflictf("%s", b)
+		}
 		if !moves[path].Empty {
 			return errs.Conflictf("%s has something on it now, so the pin needs a move. Confirm the move, then promote again.", path)
 		}

@@ -8,7 +8,9 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -108,6 +110,11 @@ func (o *Orchestrator) rehomeEnvBy(ctx context.Context, by *Principal, envID str
 	if !o.envEmpty(ctx, e.ID) {
 		return ctx, errs.Conflictf("%s has something on it now, so the pin needs a move. Confirm the move, then promote again.", path)
 	}
+	// A first deploy that is still pulling has nothing on the node yet, so the
+	// env reads empty: the node must not switch under it.
+	if err := o.jobsTouching(ctx, e.ID, path); err != nil {
+		return ctx, err
+	}
 	nm := pmPlacementNames("", "", p.NodeID, p.Name)
 	cs, err := o.pmChecks(ctx, []string{e.ID}, "", p.NodeID, Needs{}, nm, nil)
 	if err != nil {
@@ -152,4 +159,27 @@ func (o *Orchestrator) rehomeEnvBy(ctx context.Context, by *Principal, envID str
 	// "keep DNS" is no part of a re-home, nothing ran there.
 	o.dnsKick.Kick()
 	return nctx, nil
+}
+
+// jobsTouching refuses while a job other than the caller's own runs on the env
+// or its tiles. One that only waits or is queued finds the env's node when it
+// starts.
+func (o *Orchestrator) jobsTouching(ctx context.Context, envID, path string) error {
+	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
+	if err != nil {
+		return err
+	}
+	ids := []string{"env:" + envID}
+	for _, t := range ts {
+		ids = append(ids, t.ID)
+	}
+	js, err := o.store.Jobs.ListTouching(ctx, ids, "", 50)
+	if err != nil {
+		return err
+	}
+	self := jobs.IDOf(ctx)
+	if slices.ContainsFunc(js, func(j store.Job) bool { return j.ID != self && j.State == job.Running }) {
+		return errs.Conflictf("Something is still running on %s. Wait for it, then try again.", path)
+	}
+	return nil
 }
