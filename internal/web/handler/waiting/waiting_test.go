@@ -23,6 +23,10 @@ func TestWaitingPage(t *testing.T) {
 			t.Errorf("page lacks %q:\n%s", want, body)
 		}
 	}
+	// an htmx swap of #main opens no drawer, so the link is a plain one
+	if !strings.Contains(body, `href="/acme/shop/dev?drawer=env%3A`) || strings.Contains(body, `hx-get="/acme/shop/dev?drawer=`) {
+		t.Errorf("Set is not a plain link to the drawer:\n%s", body)
+	}
 	if poll := s.Do(t, "GET", "/-/banners", nil).Body.String(); !strings.Contains(poll, `hx-swap-oob="true">1</span>`) {
 		t.Errorf("banners poll lacks the count:\n%s", poll)
 	}
