@@ -26,6 +26,7 @@ type MoveStatus struct {
 	Path     string // org/stack/env
 	From, To string // node names
 	Active   bool
+	Back     bool // a copy back row: the env stays stopped until its data is back
 	Steps    []MoveStep
 }
 
@@ -35,19 +36,31 @@ func (o *Orchestrator) EnvMoveStatus(ctx context.Context, envID string) (*MoveSt
 	if err != nil || len(ms) == 0 {
 		return nil, err
 	}
-	m := slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) })
+	return o.moveStatusOf(ctx, slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) }))
+}
+
+// moveStatusOf is the status of one move row, a copy back row included.
+func (o *Orchestrator) moveStatusOf(ctx context.Context, m store.EnvMove) (*MoveStatus, error) {
 	name := o.nodeNamer(ctx)
-	s := &MoveStatus{Move: m, From: name(m.FromNode), To: name(m.ToNode)}
-	if e, err := o.store.Environments.Get(ctx, envID); err == nil {
+	s := &MoveStatus{Move: m, From: name(m.FromNode), To: name(m.ToNode), Back: move.IsBack(m)}
+	// step labels name placements, never nodes: a member reads them too
+	from, to := o.nodePlacementName(ctx, m.FromNode), o.nodePlacementName(ctx, m.ToNode)
+	if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil {
 		s.Path, _ = o.pmEnvPath(ctx, e)
 	}
 	s.Active = m.Phase != move.Done && m.Phase != move.RolledBack
 	type stepDef struct{ phase, label string }
-	defs := []stepDef{{move.Stopping, "Stop"}, {move.Copying, "Copy"}, {move.Starting, "Start on " + s.To}, {move.Cleaning, "Remove old containers"}}
-	if m.Live {
-		defs = []stepDef{{move.Syncing, "Copy while running"}, {move.Stopping, "Stop"}, {move.Final, "Final copy"}, {move.Starting, "Start on " + s.To}, {move.Cleaning, "Remove old containers"}}
+	defs := []stepDef{{move.Stopping, "Stop"}, {move.Copying, "Copy"}, {move.Starting, "Start on " + to}, {move.Cleaning, "Remove old containers"}}
+	if move.IsBack(m) { // phases of the copy back, as the forward ones read
+		defs = []stepDef{{move.Stopping, "Stop on " + from}, {move.Copying, "Copy data back to " + to}, {move.Starting, "Start on " + to}, {move.Cleaning, "Remove containers on " + from}}
+	} else if m.Live {
+		defs = []stepDef{{move.Syncing, "Copy while running"}, {move.Stopping, "Stop"}, {move.Final, "Final copy"}, {move.Starting, "Start on " + to}, {move.Cleaning, "Remove old containers"}}
 	}
-	cur := slices.IndexFunc(defs, func(d stepDef) bool { return d.phase == m.Phase })
+	phase := m.Phase
+	if move.IsBack(m) && (phase == move.Syncing || phase == move.Final) {
+		phase = move.Copying
+	}
+	cur := slices.IndexFunc(defs, func(d stepDef) bool { return d.phase == phase })
 	for i, d := range defs {
 		st := MoveStep{Label: d.label, State: "waiting"}
 		switch {

@@ -61,6 +61,9 @@ type PlacementMovePlan struct {
 	// DNS is the hosts the move sends to another ingress node (not looked up;
 	// see CheckDNS).
 	DNS DNSMove
+	// Warnings are facts the owner should see that never fail a check: one
+	// per host path an env mounts, which is not copied.
+	Warnings []string
 }
 
 // PlacementMoveStatus is a running or finished repoint. Envs is every env
@@ -417,10 +420,10 @@ func pmMemory(toName string, f *worker.Facts, tiles []store.Tile) (bool, string)
 
 // ---- plans ----
 
-// pmDowntime is the heuristic shown in plans: 5 s plus 5 s per tile for a
-// live move (it stops the env for the last sync and the start).
-// ponytail: an estimate, not a measurement; weigh it by volume size if it misleads.
-func pmDowntime(tiles int) string { return fmt.Sprintf("about %d s", 5+5*tiles) }
+// pmDowntime is the heuristic shown in plans before sizes are known: 5 s plus
+// 5 s per tile for a live move (it stops the env for the last sync and the
+// start). With sizes it is pmDowntimeBytes (movesafety.go).
+func pmDowntime(tiles int) string { return pmDowntimeBytes(tiles, 0) }
 
 func (o *Orchestrator) pmEnvPath(ctx context.Context, e store.Environment) (string, error) {
 	st, err := o.store.Stacks.Get(ctx, e.StackID)
@@ -495,6 +498,7 @@ func (o *Orchestrator) pmLine(ctx context.Context, e store.Environment, restore 
 			}
 			l.Bytes += sz
 		}
+		l.Downtime = pmDowntimeBytes(len(ts), l.Bytes)
 	}
 	return l, nil
 }
@@ -604,6 +608,9 @@ func (o *Orchestrator) PlanPlacementMove(ctx context.Context, placement, toNode 
 		}
 		plan.Envs = append(plan.Envs, l)
 		ids = append(ids, e.ID)
+	}
+	if plan.Warnings, err = o.pmHostWarnings(ctx, ids, to.Name); err != nil {
+		return plan, err
 	}
 	extra, err := o.pmOverrideNeeds(ctx, p.ID)
 	if err != nil {
@@ -1019,7 +1026,14 @@ func (o *Orchestrator) placementMoveSettleLocked(ctx context.Context, pmID strin
 		return false, err
 	}
 	now := time.Now().UTC()
-	pending := slices.ContainsFunc(es, func(e store.Environment) bool { return e.NodeID != "" && e.NodeID != pm.ToNode })
+	pending := slices.ContainsFunc(es, func(e store.Environment) bool {
+		if e.NodeID == "" {
+			return false
+		}
+		// an env held by a copy back is named on the target but is going home
+		_, held, err := o.heldCopyBack(ctx, e.ID)
+		return e.NodeID != pm.ToNode || held || err != nil
+	})
 	switch {
 	case !pending:
 		if err := o.store.Placements.SetNode(ctx, pm.PlacementID, pm.ToNode); err != nil {
@@ -1186,6 +1200,9 @@ func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) 
 		return plan, err
 	}
 	plan.Envs = []MoveEnvLine{l}
+	if plan.Warnings, err = o.pmHostWarnings(ctx, []string{e.ID}, p.Name); err != nil {
+		return plan, err
+	}
 	nm := pmPlacementNames(e.NodeID, fromName, p.NodeID, p.Name)
 	if plan.Checks, err = o.pmChecks(ctx, []string{e.ID}, e.NodeID, p.NodeID, Needs{}, nm, sizes); err != nil {
 		return plan, err
@@ -1268,7 +1285,8 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 	if err := o.store.Environments.SetPlacement(ctx, e.ID, p.ID); err != nil {
 		return Job{}, err
 	}
-	return o.enqueueMove(ctx, m, by.User.ID, by.KeyID)
+	was := e.PlacementID // a rollback puts it back
+	return o.enqueueMoveWas(ctx, m, by.User.ID, by.KeyID, &was)
 }
 
 // ---- nodeless placements (D6) ----

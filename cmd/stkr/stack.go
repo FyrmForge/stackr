@@ -164,6 +164,7 @@ func (a *app) stackCommands() []*cobra.Command {
 		a.envs(),
 		a.promote(),
 		a.rollback(),
+		a.moveCmd(),
 		a.tiles(),
 		a.deploy(),
 		a.restart(),
@@ -602,46 +603,51 @@ func (a *app) changes(pl map[string]any, lists ...string) {
 	for _, list := range lists {
 		xs, _ := pl[list].([]any)
 		for _, x := range xs {
+			if list == "blockers" && slices.Contains(asList(pl["move_blockers"]), x) {
+				continue // the moves above say it
+			}
 			_, _ = fmt.Fprintf(a.errw, "%s: %s\n", strings.TrimSuffix(list, "s"), cell(x))
 		}
 	}
 }
 
 func (a *app) promote() *cobra.Command {
-	var dry bool
+	var dry, withMove bool
 	var remove []string
 	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run",
 		"Promote a release (number or id) into --env: prints the plan, then asks", exact(1),
 		a.at(atEnv, func(c *cobra.Command, p string, args []string) error {
-			return a.move(c, p, args[0], dry, "promote",
+			return a.move(c, p, args[0], dry, withMove, "promote",
 				fmt.Sprintf("Promote release %s to %s?", args[0], last(p)), remove)
 		})))
 	c.Example = "  stkr promote 7 --stack shop --env prod\n  stkr promote 7 --stack shop --env prod --dry-run"
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
 	c.Flags().StringArrayVar(&remove, "remove", nil, "tick a removal row to apply it (repeatable; the plan lists the keys)")
+	c.Flags().BoolVar(&withMove, "move", false, "also move the envs the plan lists (an org owner); -y does not imply it")
 	return scoped(c, false)
 }
 
 func (a *app) rollback() *cobra.Command {
 	var tag string
-	var dry bool
+	var dry, withMove bool
 	c := waits(leaf("rollback", "release.list,promote.plan,promote.rollback",
 		"Put --env back on an earlier release: prints the plan, then asks", exact(0),
 		a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
 			if tag == "" {
 				return usage("--tag is required: the last good release is a judgement (stkr release ls lists them)")
 			}
-			return a.move(c, p, tag, dry, "rollback",
+			return a.move(c, p, tag, dry, withMove, "rollback",
 				fmt.Sprintf("Roll %s back to release %s?", last(p), tag), nil)
 		})))
 	c.Flags().StringVar(&tag, "tag", "", "the release to go back to (number or id); required")
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
+	c.Flags().BoolVar(&withMove, "move", false, "also move the envs the plan lists (an org owner); -y does not imply it")
 	return scoped(c, false)
 }
 
 // move is promote and rollback, one server path (B2): the plan, a refusal
 // on blockers, then a yes before anything deploys. -y answers for CI.
-func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question string, remove []string) error {
+func (a *app) move(c *cobra.Command, p, release string, dry, withMove bool, verb, question string, remove []string) error {
 	rel, err := a.release(c, release)
 	if err != nil {
 		return err
@@ -661,13 +667,20 @@ func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question
 		}
 		return nil
 	}
+	moves := asList(pl["moves"])
+	if len(moves) > 0 && !a.json {
+		a.sayMoves(moves)
+	}
 	if dry {
 		return nil
 	}
-	if !ok {
+	if len(moves) > 0 && !withMove {
+		return usage("the %s moves %s; run it again with --move to confirm them", verb, plural(len(moves), "env", "envs"))
+	}
+	if !ok && len(moves) == 0 {
 		return fmt.Errorf("the %s is blocked; see the blockers above", verb)
 	}
-	var body any
+	body := map[string]any{}
 	if len(remove) > 0 {
 		keys := removalKeys(pl)
 		for _, k := range remove {
@@ -675,12 +688,40 @@ func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question
 				return usage("--remove %s is no removal row of this plan (rows: %s)", k, cmpJoin(keys))
 			}
 		}
-		body = map[string]any{"ticked": remove}
+		body["ticked"] = remove
+	}
+	if withMove && len(moves) > 0 {
+		var paths []string
+		for _, m := range moves {
+			paths = append(paths, cell(asMap(m)["path"]))
+		}
+		body["move"] = paths
+		question += " It moves " + strings.Join(paths, ", ") + " first; each stops while it moves."
 	}
 	if err := a.confirm(question); err != nil {
 		return err
 	}
-	return a.orgJob(c, POST, p+"/"+verb+"/"+rel, body, verb)
+	if len(body) == 0 {
+		body = nil
+	}
+	if len(moves) == 0 {
+		return a.orgJob(c, POST, p+"/"+verb+"/"+rel, body, verb)
+	}
+	j, err := a.call(POST, p+"/"+verb+"/"+rel, body)
+	if err != nil {
+		return err
+	}
+	if nw, _ := c.Flags().GetBool("no-wait"); nw {
+		return a.show(j, "id", "kind", "state")
+	}
+	if err := a.followMoves(p, rel); err != nil {
+		return err
+	}
+	base, err := a.orgPath()
+	if err != nil {
+		return err
+	}
+	return a.follow(base, j, verb)
 }
 
 // envSync is promote's shape for setup: the plan, a refusal on blockers, a

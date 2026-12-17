@@ -1,0 +1,328 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// Move and promote: a pin in the stack file that moves envs with something on
+// them is confirmed with the exact list of moves. The moves run first, then
+// the one promote that writes the pins.
+
+// promoteMove is one move a promote waits for, in the job's payload so a
+// restart between the move and the promote loses nothing.
+type promoteMove struct {
+	ID   string `json:"id"`   // the move row
+	Path string `json:"path"` // shop/prod
+	To   string `json:"to"`   // placement name
+}
+
+// movingKey is the lock key every move job of the env holds, and the one a
+// promote that waits for the move holds too.
+func movingKey(envID string) string { return "moving:" + envID }
+
+// PromoteMoving (owner) is Promote that also moves the envs the plan lists.
+// moves are the paths the caller agreed to ("shop/prod"); they must be exactly
+// the plan's. Nothing is queued unless every check passes; then each move is
+// queued, then the one promote, which waits for all of them.
+func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, releaseID string, ticked, moves []string) (Job, error) {
+	ok, err := o.mayPlace(ctx, by, envID)
+	if err != nil {
+		return Job{}, err
+	}
+	if !ok {
+		return Job{}, errs.Refusedf("An organization owner has to promote this: it moves envs to another placement.")
+	}
+	pp, err := o.PlanPromote(ctx, by, envID, releaseID)
+	if err != nil {
+		return Job{}, err
+	}
+	var want []string
+	for _, m := range pp.Plan.Moves {
+		want = append(want, m.Path)
+	}
+	slices.Sort(want)
+	got := slices.Compact(slices.Sorted(slices.Values(moves)))
+	if !slices.Equal(want, got) {
+		return Job{}, errs.Conflictf("What moves has changed. Look at the plan again.")
+	}
+	if len(want) == 0 {
+		return o.PromoteTicked(ctx, by, envID, releaseID, ticked)
+	}
+	if rest := pp.Plan.OtherBlockers(); len(rest) > 1 || len(rest) == 1 && !strings.HasPrefix(rest[0], hostgrant.Prefix) {
+		return Job{}, errs.Conflictf("%s", rest[0])
+	}
+	envs := []string{envID}
+	for _, m := range pp.Plan.Moves {
+		e, err := o.store.Environments.Get(ctx, m.EnvID)
+		if err != nil {
+			return Job{}, err
+		}
+		pl, err := o.PlanEnvPin(ctx, m.EnvID, m.To)
+		if err != nil {
+			return Job{}, err
+		}
+		if pl.Restore || e.NodeID == "" {
+			return Job{}, errs.Conflictf("%s cannot be moved from here. Use Runs on in its Placement settings.", m.Path)
+		}
+		envs = append(envs, m.EnvID)
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(envs))) {
+		if err := o.promoteBusy(ctx, id, true, id != envID || movesEnv(pp.Plan.Moves, id)); err != nil {
+			return Job{}, err
+		}
+	}
+	var pms []promoteMove
+	var keys []string
+	for _, m := range pp.Plan.Moves {
+		j, err := o.MoveEnvToPlacement(ctx, by, m.EnvID, m.To, m.Path[strings.LastIndex(m.Path, "/")+1:])
+		if err != nil {
+			if len(pms) > 0 {
+				return Job{}, errs.Conflictf("%s could not start moving, so nothing was promoted. %s already moves: %v", m.Path, pms[0].Path, err)
+			}
+			return Job{}, err
+		}
+		if j.Kind != string(kindMoveEnv) { // recorded with no move: nothing to wait for
+			continue
+		}
+		var mj moveJob
+		if err := json.Unmarshal([]byte(j.Payload), &mj); err != nil {
+			return Job{}, err
+		}
+		pms = append(pms, promoteMove{ID: mj.MoveID, Path: m.Path, To: m.To})
+		keys = append(keys, movingKey(m.EnvID))
+	}
+	pj, err := o.enqueuePromoteJob(ctx, promoteJob{EnvID: envID, ReleaseID: releaseID, Ticked: ticked, MayPlace: true, Admin: by.Access.Admin, Moves: pms}, keys...)
+	if err != nil && len(pms) > 0 {
+		return Job{}, errs.Conflictf("%s moves, but the promote could not be queued: %v", pms[0].Path, err)
+	}
+	return pj, err
+}
+
+// RollbackMoving is PromoteMoving for an older release: one path.
+func (o *Orchestrator) RollbackMoving(ctx context.Context, by *Principal, envID, releaseID string, moves []string) (Job, error) {
+	return o.PromoteMoving(ctx, by, envID, releaseID, nil, moves)
+}
+
+// promoteBusy refuses an env a promote or a move of it is live on, or one with
+// a move or copy back that did not finish.
+func (o *Orchestrator) promoteBusy(ctx context.Context, envID string, live, cleaning bool) error {
+	if err := o.copyBackGate(ctx, envID); err != nil {
+		return err
+	}
+	e, err := o.store.Environments.Get(ctx, envID)
+	if err != nil {
+		return err
+	}
+	path, _ := o.pmEnvPath(ctx, e)
+	ms, err := o.store.Moves.ListByEnv(ctx, envID)
+	if err != nil {
+		return err
+	}
+	// cleaning is only leftovers for an env that does not move again; a new
+	// move of it is refused by move.Begin while any row is unfinished
+	if slices.ContainsFunc(ms, func(m EnvMove) bool { return !moveEnded(m) && (cleaning || m.Phase != move.Cleaning) }) {
+		return errs.Conflictf("The move of %s has not finished. Finish it or try it again in Runs on first.", path)
+	}
+	if !live {
+		return nil
+	}
+	js, err := o.store.Jobs.ListTouching(ctx, []string{"env:" + envID}, "", 50)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(js, func(j store.Job) bool {
+		return (j.Kind == string(kindPromote) || j.Kind == string(kindMoveEnv)) && job.Live(j.State)
+	}) {
+		return errs.Conflictf("A promote or a move of %s is still running. Wait for it.", path)
+	}
+	return nil
+}
+
+func movesEnv(ms []promote.PlanMove, envID string) bool {
+	return slices.ContainsFunc(ms, func(m promote.PlanMove) bool { return m.EnvID == envID })
+}
+
+// promoteGate is what a promote asks before its job is queued. An env the plan
+// re-homes onto another node is not held by its old node being down: the
+// re-home runs the target's own gates.
+func (o *Orchestrator) promoteGate(ctx context.Context, pj promoteJob) error {
+	if len(pj.Moves) == 0 {
+		if err := o.promoteBusy(ctx, pj.EnvID, false, false); err != nil {
+			return err
+		}
+	}
+	err := o.gateEnv(ctx, pj.EnvID, true)
+	if err == nil || len(pj.Moves) > 0 || !pj.MayPlace || o.copyBackGate(ctx, pj.EnvID) != nil {
+		return err
+	}
+	p, perr := o.promote.Plan(context.WithValue(withMayPlace(ctx, true), placeAdminKey{}, pj.Admin), pj.EnvID, pj.ReleaseID, io.Discard)
+	if perr == nil && p.Rehoming {
+		return nil
+	}
+	return err
+}
+
+// promoteMovesDone runs first in a promote job that carries moves: every one
+// must be done, or nothing is applied.
+func (o *Orchestrator) promoteMovesDone(ctx context.Context, p promoteJob) error {
+	var failed error
+	var moved []string
+	for _, pm := range p.Moves {
+		m, err := o.store.Moves.Get(ctx, pm.ID)
+		if err == nil && m.Phase == move.Done {
+			moved = append(moved, pm.Path+" already moved and runs on "+pm.To+".")
+			continue
+		}
+		if failed != nil {
+			continue
+		}
+		cause := "the move had not finished"
+		if err == nil && m.Error != "" {
+			cause = o.PlacementWording(ctx, m.Error)
+		}
+		failed = errs.Conflictf("%s did not move to %s, so nothing was promoted: %s.", pm.Path, pm.To, strings.TrimRight(cause, ". "))
+	}
+	if failed == nil {
+		return nil
+	}
+	if len(moved) > 0 {
+		return errs.Conflictf("%s %s", failed.Error(), strings.Join(moved, " "))
+	}
+	return failed
+}
+
+// withMovesFailed marks the payload of a promote that ended on its moves.
+func withMovesFailed(payload string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(payload), &m) != nil || m == nil {
+		m = map[string]any{}
+	}
+	m["moves_failed"] = true
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// ---- status ----
+
+// PromoteMove states.
+const (
+	PromoteQueued    = "queued"    // nothing has started
+	PromoteMoving    = "moving"    // a move is under way
+	PromotePromoting = "promoting" // the moves are done, the promote runs
+	PromoteFailed    = "failed"
+	PromoteDone      = "done"
+)
+
+// PromoteMoveStatus is the newest Move and promote of an env and release.
+type PromoteMoveStatus struct {
+	State     string `json:"state"`
+	JobID     string `json:"job_id"` // the promote job
+	ReleaseID string `json:"release_id"`
+	Number    int    `json:"number"`
+	Parked    bool   `json:"parked,omitempty"` // the promote waits on an approval
+	// Reason is why a failed one ended, in placement words; Failed is the path
+	// of the env whose move did not finish, "" when the promote itself failed.
+	Reason string `json:"reason,omitempty"`
+	Failed string `json:"failed,omitempty"`
+	// MovesStopped: the promote ended because a move was not done, and applied
+	// nothing; the moves may have finished since.
+	MovesStopped bool             `json:"moves_stopped,omitempty"`
+	Envs         []PromoteMoveEnv `json:"envs"`
+}
+
+// PromoteMoveEnv is one env of it. State is a RunsOn state, or "done".
+type PromoteMoveEnv struct {
+	Path    string `json:"path"`
+	EnvPath string `json:"-"`
+	EnvID   string `json:"env_id"`
+	Target  string `json:"target"`
+	State   string `json:"state"`
+	Step    int    `json:"step,omitempty"`
+	Steps   int    `json:"steps,omitempty"`
+	JobID   string `json:"job_id,omitempty"` // the move job
+	Reason  string `json:"reason,omitempty"`
+	Still   string `json:"still,omitempty"`
+}
+
+// PromoteMoveStatus is nil when the newest promote of the env is not a Move
+// and promote of this release. It reads rows only, so a reload and a second
+// tab see what the first does.
+func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID string) (*PromoteMoveStatus, error) {
+	js, err := o.store.Jobs.ListTouching(ctx, []string{"env:" + envID}, string(kindPromote), 20)
+	if err != nil || len(js) == 0 {
+		return nil, err
+	}
+	j := js[0]
+	var p promoteJob
+	if json.Unmarshal([]byte(j.Payload), &p) != nil || len(p.Moves) == 0 || p.ReleaseID != releaseID || p.EnvID != envID {
+		return nil, nil
+	}
+	s := &PromoteMoveStatus{JobID: j.ID, ReleaseID: releaseID, Parked: j.State == job.Waiting, MovesStopped: p.MovesFailed}
+	if r, err := o.store.Releases.Get(ctx, releaseID); err == nil {
+		s.Number = r.Number
+	}
+	allDone, anyStep, bad := true, false, false
+	for _, pm := range p.Moves {
+		pe := PromoteMoveEnv{Path: pm.Path, Target: pm.To, State: "done"}
+		m, err := o.store.Moves.Get(ctx, pm.ID)
+		if err != nil {
+			return nil, err
+		}
+		e, err := o.store.Environments.Get(ctx, m.EnvID)
+		if err != nil {
+			return nil, err
+		}
+		pe.EnvID = e.ID
+		pe.EnvPath, _ = o.pmEnvPath(ctx, e)
+		if m.Phase != move.Done {
+			allDone = false
+			st, err := o.envMoveState(ctx, e)
+			if err != nil {
+				return nil, err
+			}
+			pe.State, pe.Step, pe.Steps, pe.JobID = st.State, st.Step, st.Steps, st.JobID
+			pe.Reason, pe.Still = o.PlacementWording(ctx, st.Reason), st.Still
+			if st.State == "" { // ended without finishing, and nothing else says why
+				pe.State, pe.Reason = RunsOnFailed, o.PlacementWording(ctx, m.Error)
+			}
+			anyStep = anyStep || st.Step > 0 || st.State == RunsOnBack
+			switch pe.State {
+			case RunsOnFailed, RunsOnStuck, RunsOnStopped:
+				bad = true
+				if s.Failed == "" {
+					s.Failed, s.Reason = pm.Path, pe.Reason
+				}
+			}
+		}
+		s.Envs = append(s.Envs, pe)
+	}
+	switch {
+	case j.State == job.Failed || j.State == job.Cancelled:
+		s.State = PromoteFailed
+		if s.Reason == "" {
+			s.Reason = o.PlacementWording(ctx, j.Error)
+		}
+	case j.State == job.Done:
+		s.State = PromoteDone
+	case bad:
+		s.State = PromoteMoving // the promote ends the next moment and fails
+	case allDone:
+		s.State = PromotePromoting
+	case anyStep:
+		s.State = PromoteMoving
+	default:
+		s.State = PromoteQueued
+	}
+	return s, nil
+}

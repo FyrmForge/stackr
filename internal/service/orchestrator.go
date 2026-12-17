@@ -776,7 +776,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.images = build("leaf/image", func() *image.Leaf { return image.New(st.Images, d).WithSubnets(nodes).WithFilter(orch.filterBuildNode) })
 	orch.params = build("leaf/params", func() *params.Leaf { return params.New(st.Params) })
 	orch.volumes = build("leaf/volume", func() *volume.Leaf {
-		v := volume.New(st.Volumes, d).WithShares(st.Shares).WithNode(orch.scopeNode).WithDisk(diskAdapter{orch})
+		v := volume.New(st.Volumes, d).WithShares(st.Shares).WithNode(orch.scopeNode).WithWhere(orch.nodeWhere).WithDisk(diskAdapter{orch})
 		v.Created = orch.volumeCreated
 		return v
 	})

@@ -294,6 +294,9 @@ func (o *Orchestrator) RestoreBackup(ctx context.Context, by *Principal, runID, 
 	if by != nil && by.Access.KeyStack != "" && (a.Stack != by.Access.KeyStack || b.Stack != a.Stack) {
 		return Job{}, errs.ErrNotFound
 	}
+	if err := o.volumeCopyBackGate(ctx, dst); err != nil {
+		return Job{}, err
+	}
 	if err := o.pitrVolumeRestoreOK(ctx, runID, dst); err != nil {
 		return Job{}, err
 	}
@@ -488,6 +491,9 @@ func imageTag(ref string) string {
 func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob) error {
 	v, org, _, err := o.volumeFacts(ctx, p.TargetVolumeID)
 	if err != nil {
+		return err
+	}
+	if err := o.volumeCopyBackGate(ctx, v); err != nil {
 		return err
 	}
 	run, err := o.backups.GetRun(ctx, p.RunID)

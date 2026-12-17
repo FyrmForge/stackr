@@ -710,6 +710,9 @@ func (o *Orchestrator) setPrimaryState(ctx context.Context, tileID, state string
 // mayStartTile refuses starting the instance tile's container while its
 // primary is fenced.
 func (o *Orchestrator) mayStartTile(ctx context.Context, t store.Tile) error {
+	if err := o.copyBackGate(ctx, t.EnvironmentID); err != nil {
+		return err
+	}
 	m, err := o.operated.GetByTile(ctx, t.ID)
 	if err != nil {
 		return nil
@@ -768,6 +771,9 @@ func (o *Orchestrator) startMember(ctx context.Context, m InstanceMember) error 
 		}
 		if j, ok, err := o.jobRows.Last(ctx, t.ID); err != nil || (ok && job.Live(j.State)) {
 			return err
+		}
+		if err := o.copyBackGate(ctx, t.EnvironmentID); err != nil {
+			return nil // held by a copy back: its stale copy must not start
 		}
 		if o.primaryDiskDown(ctx, t, m, node) {
 			return nil // held with its failed disk: Check disk brings it back

@@ -405,6 +405,9 @@ func (o *Orchestrator) beginFailover(ctx context.Context, by *Principal, ownJob,
 	if err != nil {
 		return t, inst, failover{}, err
 	}
+	if err := o.copyBackGate(ctx, t.EnvironmentID); err != nil { // a promoted standby would start beside the stale copy
+		return t, inst, failover{}, err
+	}
 	if f, ok := o.failoverOf(ctx, inst.ID); ok {
 		return t, inst, failover{}, errs.Conflictf("A %s of %s is in progress (%s). It resumes by itself.", f.Kind, t.Slug, f.Step)
 	}
@@ -665,6 +668,9 @@ func (o *Orchestrator) mayPromote(ctx context.Context, t store.Tile, inst store.
 // A step that fails keeps the cursor (and its error) for the tick to resume.
 func (o *Orchestrator) runFailover(ctx context.Context, t store.Tile, inst store.OperatedInstance, f failover, log io.Writer) error {
 	ctx = context.WithoutCancel(ctx) // a cancelled request must not leave it half done
+	if err := o.copyBackGate(ctx, t.EnvironmentID); err != nil { // a cursor resumed by the tick waits too
+		return err
+	}
 	steps := failoverSteps[f.Kind]
 	from := slices.Index(steps, f.Step)
 	if from < 0 {

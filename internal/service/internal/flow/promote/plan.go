@@ -44,6 +44,15 @@ type Plan struct {
 	Changes  []Change `json:"changes"`
 	Blockers []string `json:"blockers,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Moves are the filled envs a pin in the file would move: what a confirm
+	// of the move shows. Their blockers are in Blockers, and in MoveBlockers
+	// so a caller tells them from the others without reading the words.
+	Moves        []PlanMove `json:"moves,omitempty"`
+	MoveBlockers []string   `json:"move_blockers,omitempty"`
+	// Rehoming: the plan gives this empty env the pinned node (apply does it
+	// first); Rehomed: apply did. The rest of the job runs on the new node.
+	Rehoming bool `json:"-"`
+	Rehomed  bool `json:"-"`
 	// Unsettled: the env does not run this release in full (its pointer is
 	// another release, or a rollout of it stopped), so a plan with no rows
 	// still has work: promote moves the pointer or finishes the rollout.
@@ -76,6 +85,10 @@ type PlacementLive struct {
 	// Set writes one planned change through the service's verbs; a pin that
 	// moves envs also moves them. Nil = changes are not applied.
 	Set func(ctx context.Context, w PlacementWrite) error
+	// Rehome gives the env being promoted, which has nothing on it, the
+	// placement w names: pin, placement and node in one write. It returns ctx
+	// bound to the new node. Nil = an empty env goes through Set like any other.
+	Rehome func(ctx context.Context, envID string, w PlacementWrite) (context.Context, error)
 	// MayPlace says whoever approves this plan may change pin, ingress and
 	// exits (an org owner). False: a plan that changes one is blocked with
 	// NeedsOwner, so it waits for an owner to promote it.
@@ -231,12 +244,14 @@ type work struct {
 	redeploy    map[string]bool
 	unpin       map[string]bool // image tiles whose tag moved: run the tag, pin again
 	sync        bool
-	rules       bool           // port sources moved: the nodes' firewall rules are rebuilt
-	place       *PlacementLive // the placement facts, when the file names a pin, ingress or exits
-	placing     []placeStep    // the pin, ingress and exits changes apply hands to place.Set
-	deployed    []string       // tile ids rolled out, filled by apply
-	removed     []string       // tile ids actually removed, filled by apply
-	owed        []string       // tile ids a parked sync rollout still has to deploy
+	rules       bool            // port sources moved: the nodes' firewall rules are rebuilt
+	place       *PlacementLive  // the placement facts, when the file names a pin, ingress or exits
+	placing     []placeStep     // the pin, ingress and exits changes apply hands to place.Set
+	rehome      *PlacementWrite // the pin that re-homes the env being promoted, which is empty
+	rehomed     bool            // apply re-homed it
+	deployed    []string        // tile ids rolled out, filled by apply
+	removed     []string        // tile ids actually removed, filled by apply
+	owed        []string        // tile ids a parked sync rollout still has to deploy
 }
 
 // instanceWork is an operated tile's allow list and env pairs as the file

@@ -214,7 +214,7 @@ func (f *Flow) ApplyGuarded(ctx context.Context, envID, releaseID string, ticked
 		return p, err
 	}
 	err = f.apply(ctx, w, log, late)
-	p.Deployed, p.Removed = w.deployed, w.removed
+	p.Deployed, p.Removed, p.Rehomed = w.deployed, w.removed, w.rehomed
 	return p, err
 }
 
@@ -261,8 +261,11 @@ func (f *Flow) applyParams(ctx context.Context, w *work) error {
 }
 
 func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() error) error {
+	ctx, err := f.rehomeEnv(ctx, w)
+	if err != nil {
+		return err
+	}
 	d, e := f.D, w.e
-	var err error
 	if w.envEdit != nil {
 		if w.envEdit.Color != e.Color {
 			if e, err = d.Envs.SetColor(ctx, e, w.envEdit.Color); err != nil {

@@ -113,7 +113,7 @@ func TestPlanPlacing(t *testing.T) {
 				return map[string]planfile.MoveFact{"shop/dev": move, "shop/prd": move}, nil
 			}},
 			impact:  "moves 2 envs (shop/dev, shop/prd) to eu-prod; each stops for about 20 s",
-			blocker: "pin eu-prod moves 2 envs (shop/dev, shop/prd) to eu-prod; each stops for about 20 s; confirm that move on the Placement tab or with stkr pin eu-prod --stack shop, then promote again",
+			blocker: "shop/dev moves to eu-prod and stops for about 20 s. Confirm the move to promote.",
 		},
 		{
 			name: "pin whose checks fail", file: placeHead + "environments:\n  dev: {pin: eu-prod}\n  prd: {from: promote}\n", env: "dev", changes: "pin:dev", blocker: "shop/dev cannot move: target online: h4 offline",
@@ -154,7 +154,7 @@ func TestPlanPlacing(t *testing.T) {
 				return sub == "" && len(ss) == 0 || sub != "" && slices.ContainsFunc(ss, func(s string) bool { return strings.Contains(s, sub) })
 			}
 			blockers := slices.DeleteFunc(slices.Clone(p.Blockers), func(s string) bool {
-				return !strings.Contains(s, "placement") && !strings.Contains(s, "cannot move") && !strings.Contains(s, "Placement tab")
+				return !strings.Contains(s, "placement") && !strings.Contains(s, "cannot move") && !strings.Contains(s, "Confirm the move")
 			})
 			if !has(blockers, c.blocker) {
 				t.Errorf("blockers = %v, want %q", p.Blockers, c.blocker)
@@ -206,7 +206,7 @@ func TestApplyPlacing(t *testing.T) {
 	w.files["p"] = placeHead + "pin: eu-prod\nexits: [eu-prod, own]\nenvironments:\n  dev: {ingress: eu-prod}\n  prd: {from: promote}\n"
 	var sets []PlacementWrite
 	moves := func(_ context.Context, scope, pl string, _ []string) (map[string]planfile.MoveFact, error) {
-		return map[string]planfile.MoveFact{"shop/dev": {Checks: []planfile.Check{{Name: "x", OK: true}}}}, nil
+		return map[string]planfile.MoveFact{"shop/dev": {Empty: true, Checks: []planfile.Check{{Name: "x", OK: true}}}}, nil
 	}
 	wire(w, PlacementLive{Moves: moves}, &sets)
 	_, wk, err := w.f.plan(ctx, w.dev.ID, w.release(t, "p").ID, io.Discard)
@@ -289,5 +289,95 @@ func TestPlanPlacingDNSRows(t *testing.T) {
 	}
 	if slices.ContainsFunc(p.Blockers, func(s string) bool { return strings.Contains(s, "hand.io") || strings.Contains(s, "shop.acme.dev") }) {
 		t.Errorf("blockers = %v", p.Blockers)
+	}
+}
+
+// A stack pin lists exactly the filled envs as typed moves; an empty one is
+// no move, no blocker and no impact.
+func TestPlanPlacingTypedMoves(t *testing.T) {
+	w := setup(t)
+	w.files["p"] = placeHead + "pin: eu-prod\n"
+	var sets []PlacementWrite
+	filled := planfile.MoveFact{From: "default", To: "eu-prod", Downtime: "about 10 s", Env: "e1", Volumes: 2, Tiles: 3, Bytes: 42, Checks: []planfile.Check{{Name: "x", OK: true}}}
+	empty := planfile.MoveFact{From: "default", To: "eu-prod", Empty: true, Checks: []planfile.Check{{Name: "x", OK: true}}}
+	wire(w, PlacementLive{Moves: func(context.Context, string, string, []string) (map[string]planfile.MoveFact, error) {
+		return map[string]planfile.MoveFact{"shop/dev": empty, "shop/prd": filled, "shop/qa": filled}, nil
+	}}, &sets)
+	p, err := w.f.Plan(ctx, w.dev.ID, w.release(t, "p").ID, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Moves) != 2 || p.Moves[0].Path != "shop/prd" || p.Moves[1].Path != "shop/qa" {
+		t.Fatalf("moves = %+v", p.Moves)
+	}
+	if m := p.Moves[0]; m.EnvID != "e1" || m.From != "default" || m.To != "eu-prod" || m.Downtime != "about 10 s" || m.Volumes != 2 || m.Tiles != 3 || m.Bytes != 42 {
+		t.Errorf("move = %+v", m)
+	}
+	if len(p.MoveBlockers) != 2 || !slices.Equal(p.MoveBlockers, p.Blockers[len(p.Blockers)-2:]) {
+		t.Errorf("move blockers = %v, blockers = %v", p.MoveBlockers, p.Blockers)
+	}
+	if strings.Contains(strings.Join(p.Blockers, " "), "shop/dev") {
+		t.Errorf("the empty env blocks: %v", p.Blockers)
+	}
+}
+
+// Only empty envs: no impact, no blocker, and the promoted env is re-homed
+// before anything else in apply, with the ctx the hook returns.
+func TestPlanPlacingEmptyRehomes(t *testing.T) {
+	w := setup(t)
+	w.files["p"] = placeHead + "pin: eu-prod\n"
+	var sets []PlacementWrite
+	empty := planfile.MoveFact{From: "default", To: "eu-prod", Empty: true, Checks: []planfile.Check{{Name: "x", OK: true}}}
+	wire(w, PlacementLive{Moves: func(context.Context, string, string, []string) (map[string]planfile.MoveFact, error) {
+		return map[string]planfile.MoveFact{"shop/dev": empty}, nil
+	}}, &sets)
+	p, wk, err := w.f.plan(ctx, w.dev.ID, w.release(t, "p").ID, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Blockers) != 0 || len(p.Moves) != 0 {
+		t.Fatalf("blockers = %v, moves = %v", p.Blockers, p.Moves)
+	}
+	for _, c := range p.Changes {
+		if c.Kind == "pin" && c.Impact != "" {
+			t.Errorf("impact = %q", c.Impact)
+		}
+	}
+	if wk.rehome == nil || wk.rehome.Scope != "stack" || wk.rehome.Refs[0] != "eu-prod" {
+		t.Fatalf("rehome = %+v", wk.rehome)
+	}
+	type key struct{}
+	var called string
+	wk.place.Rehome = func(c context.Context, envID string, pw PlacementWrite) (context.Context, error) {
+		called = envID
+		return context.WithValue(c, key{}, true), nil
+	}
+	nctx, err := w.f.rehomeEnv(ctx, wk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called != w.dev.ID || nctx.Value(key{}) == nil || !wk.rehomed {
+		t.Errorf("called %q, ctx marked %v, rehomed %v", called, nctx.Value(key{}), wk.rehomed)
+	}
+}
+
+// An env that filled up between the plan and the pin write is never moved.
+func TestApplyPlacingRefusesFilledEnv(t *testing.T) {
+	w := setup(t)
+	w.files["p"] = placeHead + "pin: eu-prod\n"
+	var sets []PlacementWrite
+	wire(w, PlacementLive{Moves: func(context.Context, string, string, []string) (map[string]planfile.MoveFact, error) {
+		return map[string]planfile.MoveFact{"shop/dev": {Checks: []planfile.Check{{Name: "x", OK: true}}}}, nil
+	}}, &sets)
+	_, wk, err := w.f.plan(ctx, w.dev.ID, w.release(t, "p").ID, io.Discard)
+	if err == nil {
+		wk.placing = []placeStep{{PlacementWrite{Scope: "stack", ScopeID: w.st.ID, Field: "pin", Refs: []string{"eu-prod"}}}}
+		wk.place.Moves = func(context.Context, string, string, []string) (map[string]planfile.MoveFact, error) {
+			return map[string]planfile.MoveFact{"shop/dev": {Checks: []planfile.Check{{Name: "x", OK: true}}}}, nil
+		}
+		err = w.f.applyPlacing(ctx, wk, io.Discard)
+	}
+	if err == nil || !strings.Contains(err.Error(), "shop/dev") || len(sets) != 0 {
+		t.Errorf("err = %v, sets = %+v", err, sets)
 	}
 }

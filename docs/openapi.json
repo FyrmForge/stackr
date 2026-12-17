@@ -1893,6 +1893,36 @@
         ],
         "type": "object"
       },
+      "CopyBackOut": {
+        "properties": {
+          "held": {
+            "type": "boolean"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "type": "object"
+      },
       "Credential": {
         "properties": {
           "created_at": {
@@ -8215,6 +8245,50 @@
         ],
         "type": "object"
       },
+      "PlanMove": {
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "downtime": {
+            "type": "string"
+          },
+          "env_id": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "tiles": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          },
+          "volumes": {
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "env_id",
+          "from",
+          "to",
+          "volumes",
+          "bytes",
+          "tiles"
+        ],
+        "type": "object"
+      },
       "PoolerStatus": {
         "properties": {
           "active": {
@@ -8271,6 +8345,12 @@
       },
       "PromoteIn": {
         "properties": {
+          "move": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "ticked": {
             "items": {
               "type": "string"
@@ -8279,7 +8359,88 @@
           }
         },
         "required": [
-          "ticked"
+          "ticked",
+          "move"
+        ],
+        "type": "object"
+      },
+      "PromoteMoveEnv": {
+        "properties": {
+          "env_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "steps": {
+            "type": "integer"
+          },
+          "still": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "env_id",
+          "target",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PromoteMoveStatus": {
+        "properties": {
+          "envs": {
+            "items": {
+              "$ref": "#/components/schemas/PromoteMoveEnv"
+            },
+            "type": "array"
+          },
+          "failed": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "moves_stopped": {
+            "type": "boolean"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "parked": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "job_id",
+          "release_id",
+          "number",
+          "envs"
         ],
         "type": "object"
       },
@@ -8303,6 +8464,12 @@
                 "type": "null"
               }
             ]
+          },
+          "rest": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -8708,6 +8875,20 @@
         },
         "required": [
           "role"
+        ],
+        "type": "object"
+      },
+      "RollbackIn": {
+        "properties": {
+          "move": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "move"
         ],
         "type": "object"
       },
@@ -10059,6 +10240,17 @@
         ],
         "type": "object"
       },
+      "StartOldCopyIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "type": "object"
+      },
       "StoreCustomRecord": {
         "properties": {
           "id": {
@@ -10212,6 +10404,18 @@
           "gaps": {
             "items": {
               "$ref": "#/components/schemas/Gap"
+            },
+            "type": "array"
+          },
+          "move_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "moves": {
+            "items": {
+              "$ref": "#/components/schemas/PlanMove"
             },
             "type": "array"
           },
@@ -24927,6 +25131,199 @@
         "x-verb": "tile.read"
       }
     },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/move/copy-back": {
+      "get": {
+        "description": "Says whether a failed move is copying the env's data back, and since when changes on the new placement are lost if the old copy starts.",
+        "operationId": "env.copy-back",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyBackOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/move/old-copy": {
+      "post": {
+        "description": "Starts the env from the old placement's data when the copy back cannot finish; confirm is the env slug. Changes made on the new placement since are lost.",
+        "operationId": "env.move-old-copy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOldCopyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/move/retry": {
+      "post": {
+        "description": "Takes a move that did not finish up again; a move that rolled back moves again to where the pins say.",
+        "operationId": "env.move-retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/network": {
       "get": {
         "description": "Says whether the env's networks need the one-time upgrade that lets a tile run without internet, and which other envs restart with it.",
@@ -25745,6 +26142,69 @@
         "x-verb": "deployment.read"
       }
     },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/promote-move/{release}": {
+      "get": {
+        "description": "The newest Move and promote of this release: each move's step, then the promote; 404 when there is none.",
+        "operationId": "promote.move-status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromoteMoveStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "deployment.read"
+      }
+    },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/promote/{release}": {
       "post": {
         "operationId": "promote.run",
@@ -25872,6 +26332,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {

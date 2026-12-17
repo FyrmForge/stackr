@@ -1583,3 +1583,67 @@ func TestOperatedUpgradeAndRollback(t *testing.T) {
 		t.Errorf("requests = %v", reqs)
 	}
 }
+
+// A plan with moves stops without --move and names the flag; -y never implies
+// it; --move sends exactly the paths it printed, with the warning shown.
+func TestPromoteMoves(t *testing.T) {
+	answers := map[string]string{
+		"/releases": `[{"id":"r7","number":7}]`,
+		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["shop/prod moves to eu-prod"],"move_blockers":["shop/prod moves to eu-prod"],` +
+			`"moves":[{"path":"shop/prod","from":"default","to":"eu-prod","downtime":"about 20 s","volumes":2,"bytes":1073741824,"warnings":["prod mounts /srv/media, which is not copied"]}]}}`,
+		"/promote/r7":      `{"id":"j1","state":"queued"}`,
+		"/promote-move/r7": `{"state":"promoting","envs":[{"path":"shop/prod","target":"eu-prod","state":"done"}]}`,
+	}
+	r := fake(t, answers)
+	code, _, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--no-wait")
+	if code == 0 || !strings.Contains(errw, "--move") || len(writes(r)) != 0 || strings.Contains(errw, "blocker:") {
+		t.Errorf("-y without --move = %d %q, writes %v", code, errw, writes(r))
+	}
+	r = fake(t, answers)
+	code, out, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move", "--no-wait")
+	if w := writes(r); code != 0 || len(w) != 1 || !strings.Contains(w[0], `"move":["shop/prod"]`) ||
+		!strings.Contains(out, "stops for about 20 s") || !strings.Contains(errw, "not copied") {
+		t.Errorf("--move = %d out %q err %q, writes %v", code, out, errw, w)
+	}
+}
+
+// move --retry posts the retry; --start-old-copy asks for the slug, and -y
+// does not answer it.
+func TestMoveWaysOut(t *testing.T) {
+	r := fake(t, map[string]string{
+		"/move/retry":     `{"id":"j1","state":"queued"}`,
+		"/move/copy-back": `{"held":true,"since":"2026-12-17T09:00:00Z"}`,
+		"/move/old-copy":  `{"id":"j2","state":"queued"}`,
+	})
+	at := []string{"move", "--stack", "shop", "--env", "prod", "--no-wait"}
+	if code, _, errw := cli(t, append(at, "--retry")...); code != 0 || len(writes(r)) != 1 {
+		t.Errorf("--retry = %d %q, writes %v", code, errw, writes(r))
+	}
+	r = fake(t, map[string]string{"/move/copy-back": `{"held":true,"since":"2026-12-17T09:00:00Z"}`, "/move/old-copy": `{"id":"j2"}`})
+	if code, _, _ := cli(t, append([]string{"-y"}, append(at, "--start-old-copy")...)...); code == 0 || len(writes(r)) != 0 {
+		t.Errorf("-y answered the slug: %d, writes %v", code, writes(r))
+	}
+	r = fake(t, map[string]string{"/move/copy-back": `{"held":true,"since":"2026-12-17T09:00:00Z"}`, "/move/old-copy": `{"id":"j2"}`})
+	if code, out, errw := cli(t, append(at, "--start-old-copy", "--confirm", "prod")...); code != 0 || len(writes(r)) != 1 ||
+		!strings.Contains(out+errw, "2026-12-17") || !strings.Contains(writes(r)[0], `"confirm":"prod"`) {
+		t.Errorf("--start-old-copy = %d %q %q, writes %v", code, out, errw, writes(r))
+	}
+}
+
+// A move that failed after another finished says so, and the plain
+// "run it again" way out.
+func TestPromoteMovesPartialFailure(t *testing.T) {
+	r := fake(t, map[string]string{
+		"/releases": `[{"id":"r7","number":7}]`,
+		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],` +
+			`"moves":[{"path":"shop/dev","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1},{"path":"shop/prod","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
+		"/promote/r7": `{"id":"j1","state":"queued"}`,
+		"/promote-move/r7": `{"state":"failed","failed":"shop/prod","reason":"The disk is full.","envs":[` +
+			`{"path":"shop/dev","target":"eu-prod","state":"done"},{"path":"shop/prod","target":"eu-prod","state":"failed"}]}`,
+	})
+	code, _, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move")
+	if code == 0 || !strings.Contains(errw, "shop/prod did not move, so nothing was promoted: The disk is full.") ||
+		!strings.Contains(errw, "shop/dev already moved and runs on eu-prod.") || len(writes(r)) != 1 {
+		t.Errorf("partial failure = %d %q", code, errw)
+	}
+}

@@ -9,10 +9,12 @@
 // checksums, start on the target.
 //
 // Before the target starts, any failure rolls back: the env is started on
-// the source again and the row ends rolled_back. After it, the old
-// containers are removed and the old volumes are kept (the operator deletes
-// them); a failure there leaves the phase at cleaning with the error, and
-// Run retries it.
+// the source again and the row ends rolled_back. If a container that holds a
+// volume already ran on the target when Starting failed, its writes exist only
+// there: the rollback first copies them back (back.go, a second row).
+// After the start, the old containers are removed and the old volumes are kept
+// (the operator deletes them); a failure there leaves the phase at cleaning
+// with the error, and Run retries it.
 //
 // The flow holds no Docker handle of its own: the per-node handles and the
 // env operations are injected (the orchestrator adapts the router and the
@@ -24,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +69,10 @@ type Docker interface {
 	Run(ctx context.Context, spec docker.ContainerSpec) (string, error)
 	Wait(ctx context.Context, id string) (int, error)
 	StopRemove(ctx context.Context, id string) error
+	// Kept reports whether the node has the data of the volume name, asking
+	// and making nothing: its Docker object, or the disk folder EnsureVolume
+	// would bind it to.
+	Kept(ctx context.Context, name string) (bool, error)
 }
 
 // Nodes resolves a node id: its Docker handle (lane W1's router) and the
@@ -87,6 +94,10 @@ type Env interface {
 	Start(ctx context.Context, envID, nodeID string) error
 	// Remove removes the env's containers on nodeID, never its volumes.
 	Remove(ctx context.Context, envID, nodeID string) error
+	// Wrote reports whether a container that holds a volume of the env ever
+	// ran on nodeID, and since when (zero = unknown). An error means it cannot
+	// be told; the flow then takes it as yes.
+	Wrote(ctx context.Context, envID, nodeID string) (ran bool, since time.Time, err error)
 }
 
 type Flow struct {
@@ -97,6 +108,29 @@ type Flow struct {
 	// EnsureRsync puts the rsync helper in the cluster registry (on the
 	// controller) before a live move pulls it on both nodes; nil = skip.
 	EnsureRsync func(ctx context.Context) error
+	// Open admits m.FromNode to the rsync ports of m.ToNode for one pass and
+	// returns the undo; nil = nothing to open.
+	Open func(ctx context.Context, m store.EnvMove) (func(), error)
+	// Remember keeps when changes on the target started (a copy back row's
+	// "since"), for the screen that offers the way out; nil = skip.
+	Remember func(ctx context.Context, backID string, since time.Time) error
+	// Landed records that the volume slug is fully back on the source (a copy
+	// back row's passes, one volume each); nil = skip.
+	Landed func(ctx context.Context, backID, slug string) error
+}
+
+type moveKey struct{}
+
+// WithMove is ctx carrying the id of the move whose work it is: Env.Start and
+// Env.Wrote key what they record on it.
+func WithMove(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, moveKey{}, id)
+}
+
+// MoveID is the id WithMove put in ctx, "" when none.
+func MoveID(ctx context.Context) string {
+	id, _ := ctx.Value(moveKey{}).(string)
+	return id
 }
 
 // RsyncImage is the live-move helper (alpine + rsync). Every node has it
@@ -131,9 +165,18 @@ func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 	return m, f.Moves.Create(ctx, m)
 }
 
-// Unfinished are the moves to hand to Run after a restart.
+// Unfinished are the moves to hand to Run after a restart. An original whose
+// copy back row exists is left out: running the back row settles it.
 func (f *Flow) Unfinished(ctx context.Context) ([]store.EnvMove, error) {
-	return f.Moves.ListUnfinished(ctx)
+	ms, err := f.Moves.ListUnfinished(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, m := range ms {
+		ids[m.ID] = true
+	}
+	return slices.DeleteFunc(ms, func(m store.EnvMove) bool { return !IsBack(m) && ids[BackID(m.ID)] }), nil
 }
 
 // Run drives the move from its recorded phase to done or rolled_back. A
@@ -145,9 +188,30 @@ func (f *Flow) Run(ctx context.Context, id string, log io.Writer) (store.EnvMove
 	if err != nil {
 		return m, err
 	}
+	if IsBack(m) {
+		return f.runBack(ctx, m, nil, log)
+	}
+	if !ended(m.Phase) { // a crash after the copy back row was made: never run the original again
+		b, err := f.Moves.Get(ctx, BackID(m.ID))
+		if err == nil {
+			return f.runBack(ctx, b, nil, log)
+		}
+		if !errors.Is(err, errs.ErrNotFound) {
+			return m, err
+		}
+	}
+	resumed := true
 	for !ended(m.Phase) {
 		before := m.Phase
-		if err := f.step(ctx, &m, log); err != nil {
+		err := error(nil)
+		if resumed {
+			err = f.restop(ctx, m)
+			resumed = false
+		}
+		if err == nil {
+			err = f.step(ctx, &m, log)
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return m, err
 			}
@@ -162,17 +226,33 @@ func (f *Flow) Run(ctx context.Context, id string, log io.Writer) (store.EnvMove
 	return m, nil
 }
 
+// restop stops the reading side again when a run enters at the copy: a node
+// reboot, or someone starting tiles in the stuck env, may have started them
+// since the row was written, and a copy of a running volume loses what is
+// written after it. Stopping is safe to repeat.
+func (f *Flow) restop(ctx context.Context, m store.EnvMove) error {
+	if m.Phase != Copying && m.Phase != Final {
+		return nil
+	}
+	return f.Env.Stop(ctx, m.EnvID)
+}
+
 // Rollback ends an unfinished move that has not started on the target:
 // the env runs on the source again, the row ends rolled_back with cause. A
 // move already past the target start cannot be rolled back.
 func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log io.Writer) (store.EnvMove, error) {
-	if m.Phase == Cleaning || ended(m.Phase) {
+	if m.Phase == Cleaning || ended(m.Phase) || IsBack(m) {
 		return m, errs.Conflictf("the move already started on the target")
 	}
+	run := ctx
 	ctx = context.WithoutCancel(ctx)
 	logf(log, "move %s: rolling back: %v\n", m.ID, cause)
 	var rerr error
 	if m.Phase == Starting {
+		// Writes made on the target exist only there. Cannot tell = they were.
+		if ran, since, err := f.Env.Wrote(WithMove(ctx, m.ID), m.EnvID, m.ToNode); err != nil || ran {
+			return f.copyBack(run, m, cause, since, log)
+		}
 		// ponytail: best effort, a partial target start is cleared by the next move's Start
 		_ = f.Env.Remove(ctx, m.EnvID, m.ToNode)
 	}
@@ -232,7 +312,12 @@ func (f *Flow) step(ctx context.Context, m *store.EnvMove, log io.Writer) error 
 	case Final:
 		err = f.sync(ctx, m, true, log)
 	case Starting:
-		err = f.Env.Start(ctx, m.EnvID, m.ToNode)
+		if IsBack(*m) {
+			err = f.cleanTemp(ctx, *m) // leftovers of an aborted pass must not start with the data
+		}
+		if err == nil {
+			err = f.Env.Start(WithMove(ctx, m.ID), m.EnvID, m.ToNode)
+		}
 	case Cleaning:
 		err = f.Env.Remove(ctx, m.EnvID, m.FromNode)
 	}
@@ -264,9 +349,26 @@ func (f *Flow) prepare(ctx context.Context, m store.EnvMove) error {
 			return fmt.Errorf("rsync helper: %w", err)
 		}
 	}
+	if err := f.helpers(ctx, m, src, dst); err != nil {
+		return err
+	}
+	for _, v := range vols {
+		if err := ensureSource(ctx, src, dst, v); err != nil { // never copy an empty stand-in over real data
+			return err
+		}
+		if err := dst.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// helpers puts the copy helper's image on both nodes: the tar helpers' for a
+// cold move, the rsync image (from the registry) for a live one.
+func (f *Flow) helpers(ctx context.Context, m store.EnvMove, src, dst Docker) error {
 	for _, d := range []Docker{src, dst} {
 		if !m.Live {
-			if err := d.EnsureTool(ctx); err != nil { // the tar helpers' image
+			if err := d.EnsureTool(ctx); err != nil {
 				return err
 			}
 			continue
@@ -278,12 +380,37 @@ func (f *Flow) prepare(ctx context.Context, m store.EnvMove) error {
 			return fmt.Errorf("pull %s: %w", RsyncImage, err)
 		}
 	}
-	for _, v := range vols {
-		if err := dst.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil {
-			return err
+	return nil
+}
+
+// SourceMissing is a copy whose source volume does not exist on the node it
+// should be read from while the other side holds data. Mirroring the fresh
+// empty volume the node would make over that data would destroy it.
+type SourceMissing struct{ Volume string }
+
+func (e *SourceMissing) Error() string {
+	return "the data of " + e.Volume + " is missing on the node it is copied from"
+}
+
+// ensureSource makes the source volume mountable by name, deciding BEFORE it
+// makes anything: when the node has neither the volume nor a disk folder to
+// rebind it to, and dst holds data (a size Docker cannot tell counts as
+// data), the copy is refused and nothing is created, so a retry, or a crash
+// at any point, finds the same refusal instead of an empty source that --delete
+// would mirror over the only real copy. With nothing to lose on dst (a volume
+// declared and never run) the empty one is made and the copy goes on.
+func ensureSource(ctx context.Context, src, dst Docker, v store.Volume) error {
+	kept, err := src.Kept(ctx, v.Name)
+	if err != nil {
+		return err
+	}
+	if !kept {
+		info, err := dst.InspectVolume(ctx, v.Name)
+		if !errors.Is(err, docker.ErrNotFound) && (err != nil || info.SizeBytes != 0) {
+			return &SourceMissing{Volume: v.Slug}
 		}
 	}
-	return nil
+	return src.EnsureVolume(ctx, v.Name, volLabels(v))
 }
 
 func volLabels(v store.Volume) map[string]string { return map[string]string{"stackr.volume": v.ID} }
@@ -310,7 +437,7 @@ func (f *Flow) copyCold(ctx context.Context, m *store.EnvMove, log io.Writer) er
 	for _, v := range vols {
 		logf(log, "copying %s\n", v.Slug)
 		// the source helper mounts it by name: a missing object is rebound, never auto-created empty
-		if err := src.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil {
+		if err := ensureSource(ctx, src, dst, v); err != nil {
 			return err
 		}
 		n, err := stream(ctx, src, dst, v.Name)
@@ -376,11 +503,37 @@ func (f *Flow) sync(ctx context.Context, m *store.EnvMove, check bool, log io.Wr
 	if err != nil {
 		return err
 	}
+	if IsBack(*m) { // the forward move prepared its nodes; this one starts cold
+		if f.EnsureRsync != nil {
+			if err := f.EnsureRsync(ctx); err != nil {
+				return fmt.Errorf("rsync helper: %w", err)
+			}
+		}
+		if err := f.helpers(ctx, *m, src, dst); err != nil {
+			return err
+		}
+	}
+	if f.Open != nil {
+		closeFW, err := f.Open(ctx, *m)
+		if err != nil {
+			return err
+		}
+		defer closeFW()
+	}
 	m.Bytes = 0
 	for i, v := range vols {
 		logf(log, "rsync %s (checksum=%t)\n", v.Slug, check)
-		if err := pass(ctx, src, dst, m.ID, i, v, srcAddr, dstAddr, check); err != nil {
+		back := IsBack(*m)
+		if back {
+			if err := f.cleanVolume(ctx, dst, m.ID, i, v); err != nil {
+				return err
+			}
+		}
+		if err := pass(ctx, src, dst, m.ID, i, v, srcAddr, dstAddr, check, back); err != nil {
 			return err
+		}
+		if back && f.Landed != nil {
+			_ = f.Landed(ctx, m.ID, v.Slug) // the screen's "already back"; the copy does not depend on it
 		}
 		// progress bytes only, never a decision: Docker's number is fine for it, even for a disk volume
 		if info, err := src.InspectVolume(ctx, v.Name); err == nil && info.SizeBytes > 0 {
@@ -400,13 +553,22 @@ const daemonScript = `printf 'use chroot = no\nnumeric ids = yes\n[data]\n path 
 // retry covers the daemon still starting (rsync exit 10: connection refused).
 const clientScript = `i=0; while :; do rsync %s /data/ rsync://%s:%d/data/; rc=$?; if [ $rc -ne 10 ] || [ $i -ge 60 ]; then exit $rc; fi; i=$((i+1)); sleep 1; done`
 
-func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Volume, srcAddr, dstAddr string, check bool) error {
+// atomicFlags make a pass replace nothing until every file has arrived: the
+// receiver writes into .~tmp~ folders and renames them all at the end, and
+// deletes at the end too. An aborted pass leaves the old files as they were
+// (and temp folders, which cleanTemp removes).
+const atomicFlags = " --delay-updates --delete-delay"
+
+func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Volume, srcAddr, dstAddr string, check, atomic bool) error {
 	port := RsyncPort + i
 	daemon, client := helperName(moveID, i, "d"), helperName(moveID, i, "c")
 	// A crash can leave last run's helpers behind under the same names.
 	_ = dst.StopRemove(ctx, daemon)
 	_ = src.StopRemove(ctx, client)
-	if err := src.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil {
+	if err := ensureSource(ctx, src, dst, v); err != nil {
+		return err
+	}
+	if err := dst.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil { // the daemon mounts it by name
 		return err
 	}
 	did, err := dst.Run(ctx, docker.ContainerSpec{
@@ -426,6 +588,9 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 	flags := "-aH --numeric-ids --delete"
 	if check {
 		flags += " --checksum"
+	}
+	if atomic {
+		flags += atomicFlags
 	}
 	cid, err := src.Run(ctx, docker.ContainerSpec{
 		Name:    client,
@@ -483,4 +648,58 @@ func logf(log io.Writer, format string, a ...any) {
 	if log != nil {
 		_, _ = fmt.Fprintf(log, format, a...)
 	}
+}
+
+// cleanScript removes what an aborted --delay-updates pass leaves in a volume.
+const cleanScript = `find /data -type d -name '.~tmp~' -prune -exec rm -rf {} +`
+
+// cleanTemp clears the old side's volumes of an aborted pass's leftovers
+// before it starts. Only the target of the copy back is touched.
+func (f *Flow) cleanTemp(ctx context.Context, m store.EnvMove) error {
+	dst, err := f.Nodes.Docker(m.ToNode)
+	if err != nil {
+		return err
+	}
+	vols, err := f.Env.Volumes(ctx, m.EnvID)
+	if err != nil {
+		return err
+	}
+	for i, v := range vols {
+		if err := f.cleanVolume(ctx, dst, m.ID, i, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Flow) cleanVolume(ctx context.Context, d Docker, moveID string, i int, v store.Volume) error {
+	if _, err := d.LocalDigest(ctx, RsyncImage); err != nil {
+		if err := d.Pull(ctx, RsyncImage, "", io.Discard); err != nil {
+			return fmt.Errorf("pull %s: %w", RsyncImage, err)
+		}
+	}
+	if err := d.EnsureVolume(ctx, v.Name, volLabels(v)); err != nil { // a disk volume is bound, never auto-made plain
+		return err
+	}
+	name := helperName(moveID, i, "x")
+	_ = d.StopRemove(ctx, name)
+	id, err := d.Run(ctx, docker.ContainerSpec{
+		Name:    name,
+		Image:   RsyncImage,
+		Cmd:     []string{"sh", "-c", cleanScript},
+		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
+		Volumes: []string{v.Name + ":/data"},
+	})
+	if err != nil {
+		return fmt.Errorf("clean %s: %w", v.Slug, err)
+	}
+	defer func() { _ = d.StopRemove(context.WithoutCancel(ctx), id) }()
+	code, err := d.Wait(ctx, id)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("clean %s exited %d", v.Slug, code)
+	}
+	return nil
 }

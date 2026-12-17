@@ -23,14 +23,14 @@ func TestLiveRegionsPoll(t *testing.T) {
 		c    templ.Component
 		want string
 	}{
-		"placement moving": {placement.Placement(placement.View{Scope: "env", RunsOn: true, Live: "/p"}), `hx-select="#placement-moving"`},
-		"placement offers": {placement.Placement(placement.View{Scope: "org", RunsOn: true, Live: "/p"}), `hx-select="#placement-offers"`},
-		"org members":      {orgui.Members(orgui.MembersView{Base: "/o"}), `hx-select="#org-members"`},
-		"org keys":         {orgui.Keys(orgui.KeysView{Base: "/o"}), `hx-select="#org-keys"`},
-		"slice overview":   {sliceui.Overview(sliceui.View{Base: "/s"}), `hx-select="#tab-overview"`},
-		"dns records":      {dns.Page(dns.PageView{Live: "/d"}), `hx-select="#dns-page"`},
-		"env sync":         {envui.Sync(envui.SyncView{Live: "/e"}), `hx-select="#tab-sync"`},
-		"volume history":   {volumeui.History(volumeui.BackupsView{ID: "v", Base: "/v"}), `every 3s`},
+		"placement env":  {placement.Placement(placement.View{Scope: "env", RunsOn: true, Live: "/p", Stream: "/p/live"}), `hx-select="#placement-runs"`},
+		"placement org":  {placement.Placement(placement.View{Scope: "org", RunsOn: true, Live: "/p", Stream: "/p/live"}), `hx-trigger="sse:placement"`},
+		"org members":    {orgui.Members(orgui.MembersView{Base: "/o"}), `hx-select="#org-members"`},
+		"org keys":       {orgui.Keys(orgui.KeysView{Base: "/o"}), `hx-select="#org-keys"`},
+		"slice overview": {sliceui.Overview(sliceui.View{Base: "/s"}), `hx-select="#tab-overview"`},
+		"dns records":    {dns.Page(dns.PageView{Live: "/d"}), `hx-select="#dns-page"`},
+		"env sync":       {envui.Sync(envui.SyncView{Live: "/e"}), `hx-select="#tab-sync"`},
+		"volume history": {volumeui.History(volumeui.BackupsView{ID: "v", Base: "/v"}), `every 3s`},
 	} {
 		var b strings.Builder
 		if err := tc.c.Render(context.Background(), &b); err != nil {

@@ -88,6 +88,26 @@ func TestPlacingPlan(t *testing.T) {
 			t.Errorf("got %+v %v", cs, b)
 		}
 	})
+	t.Run("empty envs are no impact", func(t *testing.T) {
+		empty := MoveFact{From: "a", To: "eu-prod", Empty: true, Checks: []Check{{Name: "target online", OK: true}}}
+		cs, b, _ := PlacingPlan(PlacingIn{Scope: "stack", Tile: "api", Want: Placing{Pin: "eu-prod"}, Have: Placing{Pin: "eu-db"}, Facts: facts,
+			Moves: map[string]MoveFact{"api/dev": empty}})
+		if len(b) != 0 || len(cs) != 1 || cs[0].Impact != "" {
+			t.Errorf("only empty: got %+v %v", cs, b)
+		}
+		cs, _, _ = PlacingPlan(PlacingIn{Scope: "stack", Tile: "api", Want: Placing{Pin: "eu-prod"}, Have: Placing{Pin: "eu-db"}, Facts: facts,
+			Moves: map[string]MoveFact{"api/dev": empty, "api/prod": pass}})
+		if cs[0].Impact != "moves 1 env (api/prod) to eu-prod; each stops for about 20 s" {
+			t.Errorf("mixed: got %q", cs[0].Impact)
+		}
+	})
+	t.Run("a failed target check of an empty env still blocks", func(t *testing.T) {
+		_, b, _ := PlacingPlan(PlacingIn{Scope: "env", Tile: "prod", Want: Placing{Pin: "eu-prod"}, Have: Placing{Pin: "eu-db"}, Facts: facts,
+			Moves: map[string]MoveFact{"api/prod": {Empty: true, Checks: fail.Checks}}})
+		if len(b) != 1 {
+			t.Errorf("got %v", b)
+		}
+	})
 	t.Run("move fails is a blocker", func(t *testing.T) {
 		cs, b, _ := PlacingPlan(PlacingIn{Scope: "env", Tile: "prod", Want: Placing{Pin: "eu-prod"}, Have: Placing{Pin: "eu-db"}, Facts: facts,
 			Moves: map[string]MoveFact{"api/prod": fail}})

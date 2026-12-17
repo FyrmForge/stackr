@@ -208,18 +208,34 @@ func (h *H) PlanPromote() Endpoint {
 // (Change.Key) to apply; unticked ones stay.
 type PromoteIn struct {
 	Ticked []string `json:"ticked"`
+	// Move are the envs the plan lists as moving ("shop/prod"), confirmed. They
+	// must be exactly the plan's moves; without them a plan with moves is refused.
+	Move []string `json:"move"`
 }
 
 func (PromoteIn) BodyOptional() {}
 
 func (h *H) Promote() Endpoint {
 	return Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
+		if len(in.Move) > 0 {
+			return h.Orch.PromoteMoving(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked, in.Move)
+		}
 		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked)
 	})
 }
 
+// RollbackIn is a rollback's optional body: the moves it confirms, as a promote's.
+type RollbackIn struct {
+	Move []string `json:"move"`
+}
+
+func (RollbackIn) BodyOptional() {}
+
 func (h *H) Rollback() Endpoint {
-	return Job(func(c *echo.Context, _ None) (service.Job, error) {
+	return Job(func(c *echo.Context, in RollbackIn) (service.Job, error) {
+		if len(in.Move) > 0 {
+			return h.Orch.RollbackMoving(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Move)
+		}
 		return h.Orch.Rollback(rc(c), middleware.Principal(c), envID(c), c.Param("release"))
 	})
 }

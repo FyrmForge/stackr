@@ -104,6 +104,12 @@ type promoteJob struct {
 	// CleanOnly: queued from a list with no plan read, so the job refuses
 	// unless its final plan has no problems (PlanProblems).
 	CleanOnly bool `json:"clean_only,omitempty"`
+	// Moves are the moves this promote waits for (Move and promote): each must
+	// be done, or the job ends without applying anything.
+	Moves []promoteMove `json:"moves,omitempty"`
+	// MovesFailed is written by the job itself when it ended because a move
+	// was not done: nothing was applied.
+	MovesFailed bool `json:"moves_failed,omitempty"`
 }
 
 type envSyncJob struct {
@@ -331,6 +337,10 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 		}),
 		kindPromote: payload(func(ctx context.Context, r *jobs.Run, p promoteJob) error {
 			r.Job.Payload = withLeftOut(r.Job.Payload, nil)
+			if err := o.promoteMovesDone(ctx, p); err != nil {
+				r.Job.Payload = withMovesFailed(r.Job.Payload)
+				return err
+			}
 			ctx, err := o.withEnvIDNode(ctx, p.EnvID)
 			if err != nil {
 				return err
@@ -351,6 +361,10 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			}
 			plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
 			err = o.friendlyUpgrade(ctx, p.EnvID, err)
+			if plan != nil && plan.Rehomed { // an empty env took the pinned node: what follows runs there
+				nctx, nerr := o.withEnvIDNode(ctx, p.EnvID)
+				ctx, err = nctx, errors.Join(err, nerr)
+			}
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
 				o.noteLeftOut(ctx, r, plan.Deployed)
@@ -635,9 +649,9 @@ func (o *Orchestrator) enqueuePromote(ctx context.Context, envID, releaseID stri
 	return o.enqueuePromoteJob(ctx, promoteJob{EnvID: envID, ReleaseID: releaseID, Ticked: ticked, MayPlace: mayPlace, Admin: admin})
 }
 
-func (o *Orchestrator) enqueuePromoteJob(ctx context.Context, pj promoteJob) (Job, error) {
+func (o *Orchestrator) enqueuePromoteJob(ctx context.Context, pj promoteJob, extraLocks ...string) (Job, error) {
 	envID, releaseID := pj.EnvID, pj.ReleaseID
-	if err := o.gateEnv(ctx, envID, true); err != nil {
+	if err := o.promoteGate(ctx, pj); err != nil {
 		return Job{}, err
 	}
 	ts, err := o.tiles.List(ctx, envID)
@@ -648,6 +662,7 @@ func (o *Orchestrator) enqueuePromoteJob(ctx context.Context, pj promoteJob) (Jo
 	for _, t := range ts {
 		lock = append(lock, t.ID)
 	}
+	lock = append(lock, extraLocks...)
 	b, _ := json.Marshal(pj)
 	j, err := o.jobs.Enqueue(ctx, kindPromote, lock, string(o.withOrg(ctx, b)), &releaseID)
 	return j, o.noted(ctx, err, securitylog.JobQueue, "job", j.ID, "kind=promote release="+releaseID)

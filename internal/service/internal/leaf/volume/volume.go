@@ -48,6 +48,8 @@ type Leaf struct {
 	// Node, when set, is the node a scope's volumes live on: an env's own
 	// node; "" (a stack, an org, a share) is the controller.
 	Node func(ctx context.Context, scopeKind, scopeID string) (nodeID string, err error)
+	// NodeName, when set, names a node in a refusal.
+	NodeName func(ctx context.Context, nodeID string) string
 	// Created, when set, is called with each volume Declare makes new (never
 	// an adopted orphan). The service uses it to give the volume its default
 	// backup schedule; a failure there never fails the declare.
@@ -179,6 +181,11 @@ func (l *Leaf) Declare(
 		return v, false, err
 	}
 	adopted = v.OrphanedAt != nil
+	if adopted {
+		if v, err = l.takeBack(ctx, v); err != nil {
+			return v, false, err
+		}
+	}
 	v.OrphanedAt, v.InstanceID, v.FromInstance = nil, instanceID, false
 	l.orphanMu.Lock()
 	defer l.orphanMu.Unlock()
@@ -522,6 +529,10 @@ func (l *Leaf) Wipe(ctx context.Context, v store.Volume) error {
 // Restore takes an orphan back: it is live again with its data. Re-declaring
 // the same slug does the same.
 func (l *Leaf) Restore(ctx context.Context, v store.Volume) (store.Volume, error) {
+	v, err := l.takeBack(ctx, v)
+	if err != nil {
+		return v, err
+	}
 	v.OrphanedAt = nil
 	l.orphanMu.Lock()
 	defer l.orphanMu.Unlock()

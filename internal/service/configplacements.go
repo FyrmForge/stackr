@@ -149,6 +149,15 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		if e.PlacementID == target.ID {
 			continue
 		}
+		if o.envEmpty(ctx, e.ID) { // nothing on it: it takes the pin, no move
+			if e.NodeID == target.NodeID {
+				continue
+			}
+			if out[path], err = o.emptyMoveFact(ctx, e, target); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		pl, err := o.PlanEnvPin(ctx, e.ID, placement)
 		if err != nil {
 			return nil, err
@@ -156,7 +165,11 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		if len(pl.Envs) == 0 { // same node: the env is re-homed, nothing moves
 			continue
 		}
-		out[path] = planfile.MoveFact{From: pl.From, To: placement, Checks: pl.Checks, Downtime: pl.Envs[0].Downtime}
+		l := pl.Envs[0]
+		out[path] = planfile.MoveFact{
+			From: pl.From, To: placement, Checks: pl.Checks, Downtime: l.Downtime,
+			Env: e.ID, Volumes: l.Volumes, Tiles: l.Tiles, Bytes: l.Bytes, Warnings: pl.Warnings,
+		}
 	}
 	return out, nil
 }
@@ -439,6 +452,7 @@ func (o *Orchestrator) stackPlacements(ctx context.Context, envID string) (promo
 		return o.pinMoves(ctx, live.Placements, placement, envs)
 	}
 	live.Set = func(ctx context.Context, w promote.PlacementWrite) error { return o.setPlacing(ctx, w) }
+	live.Rehome = o.rehomeEnv
 	live.DNS = o.configDNS
 	live.MayPlace, _ = ctx.Value(mayPlaceKey{}).(bool)
 	return live, nil

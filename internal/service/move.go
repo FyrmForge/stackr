@@ -42,12 +42,15 @@ type moveJob struct {
 	EnvID  string `json:"env_id"`
 	By     string `json:"by,omitempty"`
 	KeyID  string `json:"key_id,omitempty"`
+	// Was is the env's placement before this move took it; a rollback puts it
+	// back. nil = the move did not change it (a placement repoint's own).
+	Was *string `json:"was,omitempty"`
 }
 
 // moveFlow is the flow wired to this orchestrator; it holds no state of its
 // own (the rows are the state), so it is cheap to build per call.
 func (o *Orchestrator) moveFlow() *move.Flow {
-	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady}
+	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady, Open: o.openRsync, Remember: o.rememberSince, Landed: o.keepLanded}
 }
 
 // rsyncDockerfile is the live-move helper. The controller builds it once
@@ -189,23 +192,32 @@ func (o *Orchestrator) pushLocal(ctx context.Context, ref string) (imgcopy.Resul
 
 // enqueueMove locks the env and every tile it has, like a promote.
 func (o *Orchestrator) enqueueMove(ctx context.Context, m EnvMove, by, keyID string) (Job, error) {
+	return o.enqueueMoveWas(ctx, m, by, keyID, nil)
+}
+
+func (o *Orchestrator) enqueueMoveWas(ctx context.Context, m EnvMove, by, keyID string, was *string) (Job, error) {
 	ts, err := o.tiles.List(ctx, m.EnvID)
 	if err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindMoveEnv, moveJob{MoveID: m.ID, EnvID: m.EnvID, By: by, KeyID: keyID}, moveLocks(m, ts)...)
+	return o.enqueue(ctx, kindMoveEnv, moveJob{MoveID: m.ID, EnvID: m.EnvID, By: by, KeyID: keyID, Was: was}, moveLocks(m, ts)...)
 }
 
-// moveLocks is a move's job locks: its env and tiles, and for a live move
-// the target node, whose rsync helpers publish fixed host ports
-// (move.RsyncPort up), so two live moves onto one node run one at a time.
+// moveLocks is a move's job locks: its env and tiles, and both nodes, whose
+// rsync helpers publish fixed host ports (move.RsyncPort up): a live move
+// copies onto the target, and a copy back (any move can need one, a cold one
+// too) onto the source, so moves that share a node run one at a time.
 func moveLocks(m EnvMove, ts []Tile) []string {
-	lock := []string{"env:" + m.EnvID}
+	// moving: is what a Move and promote waits on; "env:" would cancel the
+	// queued promote of the env (flow/jobs supersedes by contained lock sets)
+	lock := []string{"env:" + m.EnvID, movingKey(m.EnvID)}
 	for _, t := range ts {
 		lock = append(lock, t.ID)
 	}
-	if m.Live {
-		lock = append(lock, "rsync-target:"+m.ToNode)
+	for _, n := range []string{m.ToNode, m.FromNode} {
+		if n != "" {
+			lock = append(lock, "rsync-target:"+n)
+		}
 	}
 	return lock
 }
@@ -217,15 +229,15 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		return err
 	}
 	for _, m := range ms {
-		if _, err := o.enqueueMove(ctx, m, "", ""); err != nil {
+		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
 	}
 	return nil
 }
 
-// runMove is the "move-env" job. A live move admits the source node to the
-// target's rsync ports for as long as it runs.
+// runMove is the "move-env" job. Every rsync pass admits its source node to
+// its target's rsync ports while it runs (the flow's Open).
 func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) error {
 	ctx, err := o.withController(ctx)
 	if err != nil {
@@ -239,13 +251,6 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
 	}
-	if m.Live {
-		closeFW, err := o.openRsync(ctx, m)
-		if err != nil {
-			return err
-		}
-		defer closeFW()
-	}
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
 	if m.Phase == move.Done || m.Phase == move.RolledBack {
 		cause := ""
@@ -253,9 +258,13 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 			cause = err.Error()
 		}
 		o.auditMove(ctx, securitylog.MoveFinish, p, m, cause)
+		o.forgetRan(ctx, m.ID)
 	}
 	if err == nil && m.Phase == move.Done {
 		err = o.relinkMoved(ctx, m.EnvID, m.FromNode, m.ToNode)
+	}
+	if moveEnded(m) {
+		o.restorePlacementAfterRollback(ctx, p, m)
 	}
 	if m.PlacementMoveID != nil && (m.Phase == move.Done || m.Phase == move.RolledBack) {
 		if serr := o.placementMoveSettle(ctx, *m.PlacementMoveID, &m); serr != nil {
@@ -321,7 +330,7 @@ func (o *Orchestrator) openRsync(ctx context.Context, m EnvMove) (func(), error)
 type moveNodes struct{ o *Orchestrator }
 
 func (n moveNodes) Docker(nodeID string) (move.Docker, error) {
-	return nodeDocker{n.o.docker, nodeID, n.o.volumes.EnsureNamed}, nil
+	return nodeDocker{n.o.docker, nodeID, n.o.volumes.EnsureNamed, n.o.volumes.HasFolder}, nil
 }
 
 // Addr is the node's WireGuard address, without a mask.
@@ -341,6 +350,17 @@ type nodeDocker struct {
 	d      Docker
 	id     string
 	ensure func(ctx context.Context, nodeID, name string, labels map[string]string) error // the volume leaf's EnsureNamed
+	folder func(ctx context.Context, nodeID, name string) (bool, error)                     // the volume leaf's HasFolder
+}
+
+// Kept says the node has the data of the volume: its Docker object, or the
+// disk folder EnsureVolume would bind a new object to. Nothing is made.
+func (n nodeDocker) Kept(ctx context.Context, name string) (bool, error) {
+	found, _, err := n.d.VolumeDevice(n.c(ctx), name)
+	if err != nil || found {
+		return found, err
+	}
+	return n.folder(ctx, n.id, name)
 }
 
 func (n nodeDocker) c(ctx context.Context) context.Context { return docker.WithNode(ctx, n.id) }
@@ -405,7 +425,7 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 			return err
 		}
 		for _, c := range cs {
-			if c.State != "running" {
+			if c.State != "running" && c.State != "restarting" { // a crash-looping one writes too
 				continue
 			}
 			if err := e.o.tiles.Stop(ctx, t.ID, c.ID); err != nil {
@@ -428,6 +448,10 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 		if err := o.noStandbyOn(ctx, envID, nodeID); err != nil {
 			return err
 		}
+		// the env's kept volumes stay where their data is
+		if err := o.volumes.StampKept(ctx, envID, cur); err != nil {
+			return err
+		}
 		if err := o.store.Environments.SetNode(ctx, envID, nodeID); err != nil {
 			return err
 		}
@@ -443,7 +467,11 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	var done []string
 	for _, t := range deployOrder(ts) {
 		_, _ = fmt.Fprintf(log, "deploying %s on the new node\n", t.Slug)
-		if err := o.deploy.Redeploy(ctx, t.ID, log, nil); err != nil {
+		tctx, err := o.markDataStart(ctx, t)
+		if err != nil {
+			return fmt.Errorf("deploy %s: %w", t.Slug, err)
+		}
+		if err := o.deploy.Redeploy(tctx, t.ID, log, nil); err != nil {
 			return fmt.Errorf("deploy %s: %w", t.Slug, err)
 		}
 		done = append(done, t.ID)

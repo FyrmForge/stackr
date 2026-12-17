@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
@@ -15,6 +16,8 @@ type (
 	Pin     = release.Pin
 	Plan    = promote.Plan
 	Change  = promote.Change
+	// PlanMove is a filled env a pin in the file would move.
+	PlanMove = promote.PlanMove
 )
 
 // PromotePlan is the dry run and its verdict: CanDeploy is false exactly
@@ -27,6 +30,10 @@ type PromotePlan struct {
 	// Access is the "<tile> <perm>" lines of the elevated access the plan
 	// waits on, when that is its only blocker; nil = none.
 	Access []string `json:"access,omitempty"`
+	// Rest is what still blocks the plan once its moves are agreed to (and, for
+	// the review, the host access it shows apart and the owner line the moves
+	// say themselves). Only set when the plan has moves.
+	Rest []string `json:"rest,omitempty"`
 }
 
 func (o *Orchestrator) Releases(ctx context.Context, stackID string) ([]Release, error) {
@@ -56,9 +63,18 @@ func (o *Orchestrator) PlanPromote(ctx context.Context, by *Principal, envID, re
 		return PromotePlan{}, err
 	}
 	out := PromotePlan{Plan: p, CanDeploy: !p.Blocked() || p.OnlyHostAccess()}
-	if p.OnlyHostAccess() {
-		if s, ok := hostgrant.Parse(p.Blockers[0]); ok {
+	// moves beside host access: can_deploy stays false until the moves are
+	// confirmed, but the access is still shown
+	if o := p.OtherBlockers(); len(o) == 1 && strings.HasPrefix(o[0], hostgrant.Prefix) {
+		if s, ok := hostgrant.Parse(o[0]); ok {
 			out.Access = s.Lines
+		}
+	}
+	if len(p.Moves) > 0 {
+		for _, b := range p.OtherBlockers() {
+			if b != promote.NeedsOwner && !strings.HasPrefix(b, hostgrant.Prefix) {
+				out.Rest = append(out.Rest, b)
+			}
 		}
 	}
 	p.Unsettled = o.unsettled(ctx, envID, p.Release)

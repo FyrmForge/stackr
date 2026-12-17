@@ -33,9 +33,42 @@ type ReviewView struct {
 	Danger  bool
 	Action  string // POST of the button; "" = the viewer cannot promote
 	Include string // hx-include of the removal ticks, "" = none
-	// Live is this view's own GET, polled while a block can clear by itself.
+	// Live is this view's own GET, fetched when Stream says the state moved.
 	Live string
+	// Stream is an SSE stream that sends "review" when what the screen shows
+	// changes (a deploy, a move, the promote after it); "" = nothing to watch.
+	Stream string
+	// Moves are the filled envs the pin moves; Run is the Move and promote of
+	// this release under way or ended. Both nil = neither.
+	Moves *ReviewMoves
+	Run   *ReviewRun
 }
+
+// ReviewMoves is what the owner agrees to with "Move and promote". Paths are
+// posted as they are shown. Owner false: the viewer may not, and the lines say
+// who can.
+type ReviewMoves struct {
+	Lines    []string
+	Warnings []string
+	Paths    []string
+	Owner    bool
+	NotOwner string
+}
+
+// ReviewRun is a Move and promote: Lines while it runs (each may link to its
+// job log), Failed and Done when it ended. Held: the env waits on a way out in
+// Runs on, so the button stays off; Open is that link.
+type ReviewRun struct {
+	Live        bool
+	Lines       []ReviewRunLine
+	Failed      string
+	Done        string
+	Held        bool
+	Open, Label string
+}
+
+// ReviewRunLine is one step in words and the link to its job log.
+type ReviewRunLine struct{ Text, Href string }
 
 // ReviewSkip is the line "Release 3 (b653b0c) is newer config and is not in
 // this release." and the GET of that release's own review.
@@ -85,7 +118,7 @@ func secretGaps(p PlanView) []GapView {
 
 // blocked: the button is off.
 func (v ReviewView) blocked() bool {
-	return v.Action == "" || v.Running != nil || len(secretGaps(v.Plan)) > 0 || len(v.Plan.Blockers) > 0
+	return v.Action == "" || (v.Run != nil && v.Run.Held) || v.Running != nil || len(secretGaps(v.Plan)) > 0 || len(v.Plan.Blockers) > 0
 }
 
 // reviewNote is the footer's reason, or the promise on a plain promote.
@@ -93,6 +126,8 @@ func (v ReviewView) reviewNote() string {
 	switch {
 	case v.Running != nil:
 		return "This page updates by itself."
+	case v.Moves != nil && !v.Moves.Owner:
+		return "" // its own line says who can
 	case v.Action == "":
 		return "You cannot promote in this environment."
 	case len(secretGaps(v.Plan)) > 0:
@@ -102,6 +137,8 @@ func (v ReviewView) reviewNote() string {
 			return f.Hint
 		}
 		return "Fix what blocks it first."
+	case v.Moves != nil:
+		return ""
 	case v.Danger || v.Access != nil || len(v.Notes) > 0 || v.Skip != nil:
 		return ""
 	}
@@ -282,8 +319,8 @@ templ reviewHead(p PlanView, c ChangeView, opens bool) {
 templ Review(v ReviewView) {
 	{{ add, change, remove := PlanCounts(v.Plan.Changes) }}
 	<div id="tab-releases" class="flex flex-col gap-4">
-		if v.Live != "" {
-			@LiveTab(v.Live, "tab-releases")
+		if v.Stream != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="region rows fields dirty" data-poll-retry="sse:review" hx-get={ v.Live } hx-trigger="sse:review" hx-select="#tab-releases" hx-target="#tab-releases" hx-swap="morph"></span>
 		}
 		<div>
 			<a href={ templ.SafeURL(v.Back) } hx-get={ v.Back } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML" class="link inline-flex items-center gap-1 text-sm">
@@ -325,6 +362,12 @@ templ Review(v ReviewView) {
 					}
 				</p>
 			</div>
+		}
+		if v.Run != nil {
+			@reviewRun(*v.Run)
+		}
+		if v.Moves != nil && (v.Run == nil || !v.Run.Live) {
+			@reviewMoves(*v.Moves)
 		}
 		if gs := secretGaps(v.Plan); len(gs) > 0 {
 			<div class="banner banner-danger" role="status">
@@ -391,6 +434,7 @@ templ Review(v ReviewView) {
 			</p>
 		}
 		@reviewRows(v.Plan)
+		if v.Run == nil || !v.Run.Live {
 		<div class="flex flex-wrap items-center gap-3">
 			<button
 				type="button"
@@ -409,5 +453,53 @@ templ Review(v ReviewView) {
 				<span class="text-sm text-rw-muted">{ n }</span>
 			}
 		</div>
+		}
 	</div>
+}
+
+// reviewMoves lists the moves one line each, flat, with the host folders that
+// are not copied as warning lines; the paths ride along as hidden fields.
+templ reviewMoves(m ReviewMoves) {
+	<section class="flex flex-col gap-1 text-sm" aria-label="What moves">
+		for _, l := range m.Lines {
+			<p class="text-rw-text">{ l }</p>
+		}
+		for _, w := range m.Warnings {
+			<p class="text-rw-warn">{ w }</p>
+		}
+		if m.Owner {
+			for _, p := range m.Paths {
+				<input type="hidden" name="move" value={ p }/>
+			}
+		} else {
+			<p class="text-rw-muted">{ m.NotOwner }</p>
+		}
+	</section>
+}
+
+// reviewRun is the Move and promote under way (one line per step), failed or done.
+templ reviewRun(r ReviewRun) {
+	if r.Live {
+		<div class="banner" role="status">
+			for _, l := range r.Lines {
+				<p class="text-rw-text">
+					{ l.Text }
+					if l.Href != "" {
+						{ " " }<a href={ templ.SafeURL(l.Href) } class="underline">Job log</a>
+					}
+				</p>
+			}
+		</div>
+	}
+	if r.Failed != "" {
+		<div class="banner banner-danger" role="alert">
+			<p>{ r.Failed }</p>
+			if r.Open != "" {
+				<p class="mt-1"><a href={ templ.SafeURL(r.Open) } class="underline">{ r.Label }</a></p>
+			}
+		</div>
+	}
+	if r.Done != "" {
+		<p class="text-sm text-rw-text" role="status">{ r.Done }</p>
+	}
 }

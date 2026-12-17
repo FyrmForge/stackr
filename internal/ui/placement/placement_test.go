@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-h/templ"
 
@@ -127,5 +128,147 @@ func TestChanged(t *testing.T) {
 	body := render(t, ui.Placement(ui.View{Scope: "env", RunsOn: true, Pin: "p1", Ingress: "p2", Inherited: true}))
 	if strings.Count(body, "data-field data-changed") != 1 || !strings.Contains(body, `data-field data-changed><form hx-target="#placement" hx-swap="outerHTML" class="flex flex-wrap items-center gap-2"><label for="ingress-node"`) {
 		t.Errorf("only the env's ingress pick should be marked:\n%s", body)
+	}
+}
+
+// The Runs on box is one line in a move, with no Save, no Saved. and no poll;
+// a viewer who may not change anything gets no button, in any state.
+func TestRunsOnBox(t *testing.T) {
+	box := func(r ui.Runs, base string) string {
+		return render(t, ui.Placement(ui.View{Base: base, Scope: "env", RunsOn: true, Runs: r, Live: "/p", Stream: "/p/live", Note: "", Pin: "x", Nodes: []ui.Option{{ID: "a", Name: "a"}}}))
+	}
+	for name, tc := range map[string]struct {
+		r    ui.Runs
+		want string
+	}{
+		"queued": {ui.Runs{State: "queued", Target: "eu-prod", JobHref: "/j"}, "Moving to eu-prod, waiting to start"},
+		"moving": {ui.Runs{State: "moving", Target: "eu-prod", Step: 2, Steps: 5, JobHref: "/j"}, "Moving to eu-prod, step 2 of 5"},
+		"back":   {ui.Runs{State: "back", Target: "eu", Step: 2, Steps: 4}, "Moving back to eu, step 2 of 4"},
+		"many":   {ui.Runs{State: "many", Target: "eu-prod", Done: 1, Total: 3}, "Moving to eu-prod, 1 of 3 envs done"},
+		"failed": {ui.Runs{State: "failed", Target: "eu-prod", Reason: "disk full", Still: "default", Retry: "/r"}, "Could not move to eu-prod: disk full. Still runs on default."},
+	} {
+		body := box(tc.r, "/p")
+		if !strings.Contains(body, tc.want) {
+			t.Errorf("%s: lacks %q\n%s", name, tc.want, body)
+		}
+		part, _, _ := strings.Cut(body, ">Ingress<")
+		for _, bad := range []string{">Save<", "Saved.", "every ", ">Change<", `id="runs-on"`, `class="banner"`} {
+			if strings.Contains(part, bad) {
+				t.Errorf("%s: has %q", name, bad)
+			}
+		}
+	}
+	if b := box(ui.Runs{State: "moving", Target: "x", Step: 1, Steps: 4, JobHref: "/j"}, "/p"); !strings.Contains(b, ">Job log<") {
+		t.Error("moving has no Job log link")
+	}
+	if b := box(ui.Runs{State: "failed", Target: "x", Still: "y", Retry: "/r"}, "/p"); !strings.Contains(b, "Try again") {
+		t.Error("an owner has no Try again")
+	}
+	if b := box(ui.Runs{State: "failed", Target: "x", Still: "y"}, ""); strings.Contains(b, "Try again") {
+		t.Error("a viewer has Try again")
+	}
+	if b := box(ui.Runs{State: "rest", Name: "eu", From: "stack", Inherited: true}, ""); strings.Contains(b, "Change") || !strings.Contains(b, "Inherited from stack") {
+		t.Errorf("viewer's rest line:\n%s", b)
+	}
+}
+
+// Host folder warnings show in the move dialog, one per line, and never block.
+func TestMoveDialogWarnings(t *testing.T) {
+	v := ui.MoveView{Action: "/m", Env: "prod", From: "a", To: "b", OK: true, Vals: `{}`, Warnings: []string{"/srv/media is not copied.", "/srv/x is not copied."}}
+	body := render(t, ui.Move(v))
+	if strings.Count(body, "is not copied.") != 2 || !strings.Contains(body, "confirm-dialog") {
+		t.Errorf("warnings:\n%s", body)
+	}
+}
+
+// Under a stack, each env that moves or did not move has a plain line, with
+// the log and Try again where they apply, and Try again posts to this box.
+func TestRunsOnEnvLines(t *testing.T) {
+	r := ui.Runs{State: "many", Target: "eu-prod", Done: 1, Total: 3, Retry: "/s/-/placement/move/retry", Envs: []ui.RunsEnv{
+		{Path: "shop/qa", State: "moving", Step: 2, Steps: 5, JobHref: "/j"},
+		{Path: "shop/prod", State: "failed", Target: "eu-prod", Reason: "disk full.", Still: "default", EnvID: "e1"},
+		{Path: "shop/old", State: "stopped", Reason: "node down", EnvID: "e2", Open: "/o/shop/old/-/placement"},
+	}}
+	body := render(t, ui.Placement(ui.View{Base: "/s/-/placement", Scope: "stack", RunsOn: true, Runs: r}))
+	for _, w := range []string{
+		"Moving to eu-prod, 1 of 3 envs done", "shop/qa: step 2 of 5", ">Job log<",
+		"shop/prod: could not move to eu-prod: disk full. Still runs on default.", `hx-post="/s/-/placement/move/retry"`, "&#34;env&#34;:&#34;e1&#34;",
+		"shop/old: stopped, the data is not copied back: node down.", `href="/o/shop/old/-/placement"`,
+	} {
+		if !strings.Contains(body, w) {
+			t.Errorf("lacks %q\n%s", w, body)
+		}
+	}
+	r.Target = ""
+	if body = render(t, ui.Placement(ui.View{Base: "/s/-/placement", Scope: "stack", RunsOn: true, Runs: r})); !strings.Contains(body, "Moving, 1 of 3 envs done") || !strings.Contains(body, "shop/qa to") && strings.Contains(body, "shop/qa: step") == false {
+		t.Errorf("mixed targets:\n%s", body)
+	}
+	if body = render(t, ui.Placement(ui.View{Scope: "stack", RunsOn: true, Runs: r})); strings.Contains(body, "Try again") {
+		t.Error("a viewer has Try again in a line")
+	}
+}
+
+// A stopped env offers Start the old copy with its own confirm: the env slug
+// typed, and the time since which changes are lost.
+func TestRunsOnStoppedOldCopy(t *testing.T) {
+	since := time.Date(2026, 12, 17, 14, 32, 0, 0, time.UTC)
+	r := ui.Runs{State: "stopped", Target: "eu-prod", Reason: "node down", Retry: "/r", OldCopy: "/p/move/old-copy", Slug: "prod", Since: since}
+	body := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r}))
+	for _, w := range []string{"Stopped. The move to eu-prod did not finish and the data is not copied back: node down.", "Start the old copy", "Changes made since", "14:32", "are lost", `hx-post="/p/move/old-copy"`, `word="prod"`, "Try again"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("lacks %q", w)
+		}
+	}
+	r.OldCopy = ""
+	if body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); strings.Contains(body, "Start the old copy") {
+		t.Error("a viewer can start the old copy")
+	}
+}
+
+// An inherited placement with no level behind it says only Inherited.
+func TestRunsOnInheritedWording(t *testing.T) {
+	for from, want := range map[string]string{"": "Inherited", "org": "Inherited from org"} {
+		body := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: ui.Runs{State: "rest", Name: "eu", Inherited: true, From: from}}))
+		if !strings.Contains(body, ">"+want+"<") {
+			t.Errorf("from %q: lacks %q", from, want)
+		}
+	}
+}
+
+// The old copy confirm says which volumes already hold the newer data; Try
+// again comes first and is the primary button.
+func TestRunsOnOldCopyNewer(t *testing.T) {
+	r := ui.Runs{State: "stopped", Target: "eu-prod", Retry: "/r", OldCopy: "/oc", Slug: "prod", Newer: []string{"db"}}
+	body := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r}))
+	if !strings.Contains(body, "db already has the newer data, the rest does not.") {
+		t.Errorf("no newer line\n%s", body)
+	}
+	if i, j := strings.Index(body, "Try again"), strings.Index(body, "Start the old copy"); i < 0 || j < 0 || i > j || !strings.Contains(body[:i], "btn-primary") {
+		t.Error("Try again is not first and primary")
+	}
+	if strings.Contains(body, "The old copy stays as it is") {
+		t.Error("the confirm still says the old copy stays as it is")
+	}
+	r.Newer = []string{"db", "cache"}
+	if body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); !strings.Contains(body, "db, cache already have the newer data, the rest does not.") {
+		t.Error("plural newer line")
+	}
+	r.Newer = nil
+	if body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); strings.Contains(body, "newer data") {
+		t.Error("newer line with nothing newer")
+	}
+}
+
+// A copy back's progress says the env stays stopped; a forward move says it
+// starts again where it was.
+func TestProgressCopyBackWording(t *testing.T) {
+	v := ui.ProgressView{Env: "prod", State: "running"}
+	if b := render(t, ui.Progress(v)); !strings.Contains(b, "If it fails, prod starts again where it was.") {
+		t.Errorf("forward move:\n%s", b)
+	}
+	v.Back = true
+	b := render(t, ui.Progress(v))
+	if !strings.Contains(b, "prod stays stopped until its data is back.") || strings.Contains(b, "starts again") {
+		t.Errorf("copy back:\n%s", b)
 	}
 }

@@ -175,7 +175,14 @@ func moveFails(pin string, moves map[string]MoveFact) []string {
 }
 
 // moveImpact is the impact line of a pin that moves envs; "" when none move.
-func moveImpact(pin string, moves map[string]MoveFact) string {
+// An empty env takes the pin with no move, so it is not counted.
+func moveImpact(pin string, all map[string]MoveFact) string {
+	moves := map[string]MoveFact{}
+	for p, m := range all {
+		if !m.Empty {
+			moves[p] = m
+		}
+	}
 	if len(moves) == 0 {
 		return ""
 	}

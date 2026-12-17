@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/storetest"
@@ -23,6 +24,11 @@ type ensuring struct{ *dockerfake.Fake }
 
 func (e ensuring) EnsureVolume(ctx context.Context, name string, labels map[string]string) error {
 	return e.CreateVolume(ctx, name, "local", nil, labels)
+}
+
+func (e ensuring) Kept(ctx context.Context, name string) (bool, error) {
+	found, _, err := e.VolumeDevice(ctx, name)
+	return found, err
 }
 
 func (n nodes) Docker(id string) (Docker, error) {
@@ -47,6 +53,8 @@ type env struct {
 	err  map[string]error
 	// guard runs inside Stop: the copy must not have begun.
 	guard func()
+	// wrote is what Wrote answers: a volume-holding container ran on the target.
+	wrote bool
 }
 
 func (e *env) rec(s string) error {
@@ -65,6 +73,9 @@ func (e *env) Stop(_ context.Context, _ string) error {
 }
 func (e *env) Start(_ context.Context, _, node string) error  { return e.rec("start " + node) }
 func (e *env) Remove(_ context.Context, _, node string) error { return e.rec("remove " + node) }
+func (e *env) Wrote(context.Context, string, string) (bool, time.Time, error) {
+	return e.wrote, time.Time{}, nil
+}
 
 type rig struct {
 	f        *Flow
@@ -90,6 +101,7 @@ func newRig(t *testing.T) *rig {
 	src.RunID = "helper"
 	dst.RunID = "helper"
 	src.TarOut = []byte("tar bytes")
+	src.Volumes = []docker.VolumeInfo{{Name: "stackr-vol-v1"}} // the data exists on the source
 	e := &env{vols: []store.Volume{{ID: "v1", Slug: "data", Name: "stackr-vol-v1"}}}
 	m := store.NewMoves(st.DB(), nil)
 	return &rig{&Flow{Moves: m, Nodes: nodes{src, dst}, Env: e}, src, dst, e, m}
@@ -189,7 +201,7 @@ func TestResumeFromRecordedPhase(t *testing.T) {
 	if err != nil || got.Phase != Done {
 		t.Fatalf("move = %+v err = %v", got, err)
 	}
-	if want := []string{"start b", "remove a"}; !slices.Equal(r.env.log, want) {
+	if want := []string{"stop", "start b", "remove a"}; !slices.Equal(r.env.log, want) { // a resume at the copy stops the env again first
 		t.Fatalf("env calls = %v, want %v", r.env.log, want)
 	}
 	if un, _ = r.f.Unfinished(context.Background()); len(un) != 0 {
@@ -314,7 +326,7 @@ func TestLiveFinalFailureRestartsSource(t *testing.T) {
 	if got.Phase != RolledBack {
 		t.Fatalf("move = %+v", got)
 	}
-	if want := []string{"start a"}; !slices.Equal(r.env.log, want) {
+	if want := []string{"stop", "start a"}; !slices.Equal(r.env.log, want) {
 		t.Fatalf("env calls = %v, want %v", r.env.log, want)
 	}
 }

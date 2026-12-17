@@ -189,6 +189,9 @@ func (o *Orchestrator) gateEnv(ctx context.Context, envID string, disk bool) err
 	if err != nil {
 		return nil
 	}
+	if err := o.copyBackGate(ctx, envID); err != nil {
+		return err
+	}
 	if e.NodeID == "" {
 		if e.PlacementID != "" { // waiting for its placement's node (D6)
 			return o.noNode(ctx, e)

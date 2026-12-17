@@ -225,6 +225,9 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 	if err != nil {
 		return err
 	}
+	if err := o.volumeCopyBackGate(ctx, v); err != nil {
+		return err
+	}
 	mounting, running, err := o.wipeChecks(ctx, v)
 	if err != nil {
 		return err

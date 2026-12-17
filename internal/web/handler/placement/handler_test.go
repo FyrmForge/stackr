@@ -56,7 +56,7 @@ func (b browser) do(t *testing.T, method, path string, form url.Values) *httptes
 // An owner sees and saves the org's placement; a viewer sees it read-only.
 func TestOrgPlacement(t *testing.T) {
 	b := newBrowser(t, "owner")
-	rec := b.do(t, "GET", "/acme/-/placement", nil)
+	rec := b.do(t, "GET", "/acme/-/placement?edit=1", nil)
 	body := rec.Body.String()
 	for _, want := range []string{`id="placement"`, "Runs on", "Ingress", "Exits", `hx-post="/acme/-/placement/pin"`, "Inherit: out through the placement the app runs on."} {
 		if rec.Code != http.StatusOK || !strings.Contains(body, want) {

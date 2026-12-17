@@ -178,7 +178,7 @@ var helpGroups = []struct {
 }{
 	{"session", "Session:", []string{"login", "logout", "profile", "link", "unlink", "status", "password", "key"}},
 	{"work", "Stacks and tiles:", []string{
-		"stack", "env", "tile", "deploy", "restart", "promote", "rollback", "release", "logs", "metrics", "ssh", "forward",
+		"stack", "env", "tile", "deploy", "restart", "promote", "rollback", "move", "release", "logs", "metrics", "ssh", "forward",
 		"job", "params", "domain", "volume", "backup", "operated", "slice",
 	}},
 	{"org", "Org and server:", []string{

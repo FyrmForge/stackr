@@ -1377,6 +1377,30 @@ Example:
   stkr tile metrics api --stack shop --env prod --range 24h
 ```
 
+## `stkr move`
+
+Try a move that did not finish again, or start the old copy of a failed one (owner)
+
+```
+stkr move [flags]
+```
+
+```
+      --confirm string                with --start-old-copy: the env's slug, to skip the prompt
+      --env string                    the environment (default: the linked one)
+      --no-wait[=true|false]          print the job and return; it runs server-side
+      --retry[=true|false]            take the move up again
+      --stack string                  the stack (default: the linked one)
+      --start-old-copy[=true|false]   start the env from the old placement's data; -y does not answer it
+```
+
+Example:
+
+```
+  stkr move --stack shop --env prod --retry
+  stkr move --stack shop --env prod --start-old-copy
+```
+
 ## `stkr node`
 
 The cluster's machines: the controller and its workers
@@ -3065,6 +3089,7 @@ stkr promote <release> [flags]
 ```
       --dry-run[=true|false]   print the plan and change nothing
       --env string             the environment (default: the linked one)
+      --move[=true|false]      also move the envs the plan lists (an org owner); -y does not imply it
       --no-wait[=true|false]   print the job and return; it runs server-side
       --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
       --stack string           the stack (default: the linked one)
@@ -3189,6 +3214,7 @@ stkr rollback [flags]
 ```
       --dry-run[=true|false]   print the plan and change nothing
       --env string             the environment (default: the linked one)
+      --move[=true|false]      also move the envs the plan lists (an org owner); -y does not imply it
       --no-wait[=true|false]   print the job and return; it runs server-side
       --stack string           the stack (default: the linked one)
       --tag string             the release to go back to (number or id); required

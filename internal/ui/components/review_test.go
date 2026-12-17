@@ -82,12 +82,15 @@ func TestReviewMissingSecret(t *testing.T) {
 // A running deploy blocks, names its release and its log, and the view
 // follows it.
 func TestReviewRunning(t *testing.T) {
-	body := renderReview(t, ReviewView{Plan: sampleRows, Button: "Promote to prod", Action: "/go", Live: "/live",
+	body := renderReview(t, ReviewView{Plan: sampleRows, Button: "Promote to prod", Action: "/go", Live: "/live", Stream: "/stream",
 		Running: &ReviewRunning{Text: "Release 11 is still deploying to prod.", Href: "/jobs/1"}})
-	for _, want := range []string{"Release 11 is still deploying to prod.", `href="/jobs/1"`, "This page updates by itself.", `hx-get="/live"`, "disabled"} {
+	for _, want := range []string{"Release 11 is still deploying to prod.", `href="/jobs/1"`, "This page updates by itself.", `hx-get="/live"`, `sse-connect="/stream"`, `hx-trigger="sse:review"`, "disabled"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review lacks %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "every ") {
+		t.Errorf("review polls:\n%s", body)
 	}
 }
 
@@ -122,5 +125,53 @@ func TestReviewHeadlineSummaryAndBlocked(t *testing.T) {
 	}
 	if strings.Index(body, "fix login") > strings.Index(body, "pushed by") || strings.Contains(body, "Promote anyway") {
 		t.Errorf("message must lead, no override:\n%s", body)
+	}
+}
+
+// The moves are plain lines, no "Cannot promote yet" for them, and the one
+// button carries the paths it shows; no screen text polls.
+func TestReviewMoves(t *testing.T) {
+	m := &ReviewMoves{Owner: true, Paths: []string{"shop/prod", "shop/qa"},
+		Lines:    []string{"shop/prod moves from default to eu-prod. All 3 apps stop for about 20 s.", "shop/qa moves from default to eu-prod."},
+		Warnings: []string{"prod mounts /srv/media, which is not copied"}}
+	body := renderReview(t, ReviewView{Plan: sampleRows, Button: "Move and promote", Action: "/go", Include: "[name=move]", Moves: m})
+	for _, want := range []string{"shop/prod moves from default to eu-prod. All 3 apps stop for about 20 s.", "shop/qa moves from default to eu-prod.", "which is not copied",
+		`name="move" value="shop/prod"`, `name="move" value="shop/qa"`, ">Move and promote<", `hx-post="/go"`, `hx-include="[name=move]"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Cannot promote yet") || strings.Contains(body, "every ") || strings.Contains(body, "Placement tab") {
+		t.Errorf("dead end or poll left:\n%s", body)
+	}
+	m.Owner, m.NotOwner = false, "An organization owner has to promote this, it moves shop/prod to eu-prod."
+	body = renderReview(t, ReviewView{Plan: sampleRows, Button: "Move and promote", Moves: m})
+	if !strings.Contains(body, "An organization owner has to promote this") || strings.Contains(body, `name="move"`) || strings.Contains(body, "hx-post") {
+		t.Errorf("not an owner:\n%s", body)
+	}
+}
+
+// Running shows one line per step with its log and no button; failed offers
+// the button again; held leaves only the link out.
+func TestReviewRunStates(t *testing.T) {
+	base := ReviewView{Plan: sampleRows, Button: "Move and promote", Action: "/go"}
+	v := base
+	v.Run = &ReviewRun{Live: true, Lines: []ReviewRunLine{{Text: "Moving shop/prod to eu-prod, step 2 of 5", Href: "/j/1"}}}
+	body := renderReview(t, v)
+	if !strings.Contains(body, "Moving shop/prod to eu-prod, step 2 of 5") || !strings.Contains(body, `href="/j/1"`) || strings.Contains(body, ">Move and promote<") {
+		t.Errorf("running:\n%s", body)
+	}
+	v = base
+	v.Run = &ReviewRun{Failed: "shop/prod did not move to eu-prod, so nothing was promoted. It still runs on default."}
+	if body = renderReview(t, v); !strings.Contains(body, "so nothing was promoted") || !strings.Contains(body, ">Move and promote<") {
+		t.Errorf("failed:\n%s", body)
+	}
+	v.Run = &ReviewRun{Failed: "stopped", Held: true, Open: "/acme/shop/prod/-/placement", Label: "Open Runs on"}
+	if body = renderReview(t, v); !strings.Contains(body, "Open Runs on") || !strings.Contains(body, "disabled") {
+		t.Errorf("held:\n%s", body)
+	}
+	v.Run = &ReviewRun{Done: "prod runs release 7 on eu-prod."}
+	if body = renderReview(t, v); !strings.Contains(body, "prod runs release 7 on eu-prod.") {
+		t.Errorf("done:\n%s", body)
 	}
 }

@@ -5,6 +5,7 @@
 package placement
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ import (
 
 // Root is the id every answer replaces (outerHTML).
 const Root = "placement"
+
+// RunsID is the Runs on box, the part a flip of the stream draws again.
+const RunsID = "placement-runs"
 
 func target() string { return "#" + Root }
 
@@ -38,6 +42,75 @@ type Offer struct {
 	Why        string
 }
 
+// Runs is the Runs on box, as the service says it. State is rest, queued,
+// moving, back, many, failed, stuck or stopped. Retry is the Try again POST;
+// "" = the viewer may not.
+type Runs struct {
+	State                   string
+	Name, From, Own         string
+	Inherited               bool   // the placement comes from a level above or the default
+	Slug                    string // the env's slug, typed to start the old copy
+	Since                   time.Time
+	Newer                   []string // volumes already back with the newer data
+	OldCopy                 string // POST: start the old copy; "" = the viewer may not or not here
+	Envs                    []RunsEnv
+	Inherit                 string // the Inherit option's words
+	Target, Reason, Still   string
+	JobHref, Retry          string
+	Step, Steps, Done, Total int
+}
+
+// newerText says which volumes already came back; "" when none did.
+func (r Runs) newerText() string {
+	switch len(r.Newer) {
+	case 0:
+		return ""
+	case 1:
+		return r.Newer[0] + " already has the newer data, the rest does not."
+	}
+	return strings.Join(r.Newer, ", ") + " already have the newer data, the rest does not."
+}
+
+func (r Runs) manyText() string {
+	done := strconv.Itoa(r.Done) + " of " + count(r.Total, "env") + " done"
+	if r.Target == "" {
+		return "Moving, " + done
+	}
+	return "Moving to " + r.Target + ", " + done
+}
+
+func (r Runs) inheritedText() string {
+	if r.From == "" {
+		return "Inherited"
+	}
+	return "Inherited from " + r.From
+}
+
+func (r Runs) failedText() string {
+	s := "Could not move to " + r.Target
+	if r.Reason != "" {
+		s += ": " + strings.TrimRight(r.Reason, ".")
+	}
+	return s + ". Still runs on " + r.Still + "."
+}
+
+// unfinishedText is what, then why: "What: why."
+func (r Runs) unfinishedText(what string) string {
+	if r.Reason == "" {
+		return what + "."
+	}
+	return what + ": " + strings.TrimRight(r.Reason, ".") + "."
+}
+
+// RunsEnv is one env's line under a stack or org box. Open is the env's own
+// box; JobHref is "" when the viewer may not read the log.
+type RunsEnv struct {
+	Path, State           string
+	Target, Reason, Still string
+	Step, Steps           int
+	JobHref, Open, EnvID  string
+}
+
 // View is the tab. Base is the placement route all actions hang off; ""
 // means the viewer may not change anything.
 type View struct {
@@ -50,14 +123,16 @@ type View struct {
 	RunsOn  bool
 	Nodes   []Option        // the placements open to the org
 	Pin     string          // picked placement; "" = inherit (org, stack)
-	PinFrom string          // "From stack: eu-prod."
-	Moving  string          // env: link to the progress tab while a move runs
 	Offers  []Offer         // org: what it may use
 	Move    templ.Component // env: the pin change dialog, when the pin moves it
 
 	Why string // a viewer who cannot change it: why, over the disabled controls
 
-	Live string // the tab's own GET: Moving (env) and Offers (org) poll it; "" = static
+	Runs        Runs   // the Runs on box
+	Edit        bool   // the picker is open
+	FocusChange bool   // the box is back from the picker: Change takes focus
+	Live        string // the tab's own GET: the stream's flip fetches it
+	Stream      string // SSE sending "placement" when the box or the org's list changes; "" = static
 
 	// Ingress
 	NoIngress   bool // a cron or function: no inbound traffic, no Ingress section
@@ -124,30 +199,197 @@ templ Placement(v View) {
 
 templ runsOn(v View) {
 	@part(v, "Runs on") {
-		if v.Live != "" && v.Scope == "env" {
-			<div id="placement-moving">
-				@c.LiveTab(v.Live, "placement-moving")
-				if v.Moving != "" {
-					<p class="banner" role="status"><a href={ templ.SafeURL(v.Moving) } class="link">Moving: see progress</a></p>
+		<div id={ RunsID } class="space-y-3">
+			if v.Stream != "" {
+				<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="region fields dirty hold" data-poll-retry="sse:placement" hx-get={ v.Live } hx-trigger="sse:placement" hx-select={ "#" + RunsID } hx-target={ "#" + RunsID } hx-swap="morph"></span>
+			}
+			@runsLine(v)
+			@runsEnvs(v)
+			if v.Move != nil {
+				@v.Move
+			}
+			if len(v.Offers) > 0 {
+				@offers(v.Offers)
+			}
+		</div>
+	}
+}
+
+// moveLink is the move's job page, while there is one.
+templ jobLink(href string) {
+	if href != "" {
+		<a href={ templ.SafeURL(href) } class="link inline-flex min-h-11 items-center sm:min-h-0">Job log</a>
+	}
+}
+
+templ retryButton(v View, primary bool) {
+	if v.editable() && v.Runs.Retry != "" {
+		<button type="button" class={ "btn btn-sm", templ.KV("btn-primary", primary), templ.KV("btn-ghost", !primary) } hx-post={ v.Runs.Retry } hx-target={ target() } hx-swap="outerHTML">Try again</button>
+	}
+}
+
+// runsLine is the Runs on box: one line at rest or in a move, the picker
+// only on Change.
+templ runsLine(v View) {
+	switch v.Runs.State {
+		case "queued":
+			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
+				{ "Moving to " + v.Runs.Target + ", waiting to start" }
+				@jobLink(v.Runs.JobHref)
+			</p>
+		case "moving":
+			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
+				{ "Moving to " + v.Runs.Target + ", step " + strconv.Itoa(v.Runs.Step) + " of " + strconv.Itoa(v.Runs.Steps) }
+				@jobLink(v.Runs.JobHref)
+			</p>
+		case "back":
+			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
+				{ "Moving back to " + v.Runs.Target + ", step " + strconv.Itoa(v.Runs.Step) + " of " + strconv.Itoa(v.Runs.Steps) }
+				@jobLink(v.Runs.JobHref)
+			</p>
+		case "many":
+			<p class="text-sm text-rw-text" role="status">{ v.Runs.manyText() }</p>
+		case "failed":
+			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
+				<p>{ v.Runs.failedText() }</p>
+				@retryButton(v, false)
+			</div>
+		case "stuck":
+			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
+				<p>{ v.Runs.unfinishedText("The move to " + v.Runs.Target + " did not finish") }</p>
+				@retryButton(v, false)
+			</div>
+		case "stopped":
+			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
+				<p>{ v.Runs.unfinishedText("Stopped. The move to " + v.Runs.Target + " did not finish and the data is not copied back") }</p>
+				@retryButton(v, true)
+				if v.editable() && v.Runs.OldCopy != "" {
+					@oldCopy(v)
 				}
 			</div>
-		} else if v.Moving != "" {
-			<p class="banner" role="status"><a href={ templ.SafeURL(v.Moving) } class="link">Moving: see progress</a></p>
+		default:
+			if v.Edit && v.editable() {
+				@picker(v)
+			} else {
+				@rest(v)
+			}
+	}
+}
+
+// oldCopy starts the env from the old node's copy; what the new node wrote
+// since is lost, and the env slug is typed to say yes.
+templ oldCopy(v View) {
+	@c.Confirm(c.ConfirmView{
+		Button:  "Start the old copy",
+		Title:   "Start the old copy?",
+		Primary: false,
+		Action:  v.Runs.OldCopy,
+		Target:  target(),
+		Word:    v.Runs.Slug,
+		Kept:    []string{"The data on the new node is not deleted."},
+		Vals:    `{"confirm":"` + v.Runs.Slug + `"}`,
+		Body:    lostBody(v.Runs.Since, v.Runs.newerText()),
+	})
+}
+
+templ lostBody(since time.Time, newer string) {
+	<div class="space-y-2 text-sm text-rw-muted">
+		<p>
+			if since.IsZero() {
+				Changes made on the new copy are lost.
+			} else {
+				{ "Changes made since " }
+				@c.Time(since, "15:04")
+				{ " are lost." }
+			}
+		</p>
+		if newer != "" {
+			<p>{ newer }</p>
 		}
-		<div data-field data-changed?={ v.pinSet() }>
-		<form if v.editable() { hx-post={ v.Base + "/pin" } } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
+	</div>
+}
+
+// runsEnvs is the envs under a stack or org that move or did not move, one
+// plain line each.
+templ runsEnvs(v View) {
+	if len(v.Runs.Envs) > 0 {
+		<ul class="divide-y divide-rw-border text-sm text-rw-text">
+			for _, e := range v.Runs.Envs {
+				<li class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
+					<span class={ "min-w-0 flex-1", templ.KV("basis-full sm:basis-60", e.long()) }>{ e.text(v.Runs.Target) }</span>
+					if e.JobHref != "" {
+						<a href={ templ.SafeURL(e.JobHref) } class="link inline-flex min-h-11 items-center sm:min-h-0">Job log</a>
+					}
+					if v.editable() && (e.State == "failed" || e.State == "stuck" || e.State == "stopped") {
+						<button type="button" class="btn btn-ghost btn-sm" hx-post={ v.Base + "/move/retry" } hx-vals={ envVals(e.EnvID) } hx-target={ target() } hx-swap="outerHTML">Try again</button>
+					}
+					if e.State == "stopped" && e.Open != "" {
+						<a href={ templ.SafeURL(e.Open) } class="link inline-flex min-h-11 items-center sm:min-h-0">Open</a>
+					}
+				</li>
+			}
+		</ul>
+	}
+}
+
+func envVals(id string) string {
+	b, _ := json.Marshal(map[string]string{"env": id})
+	return string(b)
+}
+
+// long is a line with a reason: its buttons wait below it on a phone.
+func (e RunsEnv) long() bool { return e.State == "failed" || e.State == "stuck" || e.State == "stopped" }
+
+// text is the env's line. top is the placement the top line names, "" when
+// it names none: then an env says its own.
+func (e RunsEnv) text(top string) string {
+	to := ""
+	if top == "" && e.Target != "" {
+		to = " to " + e.Target
+	}
+	reason := ""
+	if e.Reason != "" {
+		reason = ": " + strings.TrimRight(e.Reason, ".")
+	}
+	switch e.State {
+	case "queued":
+		return e.Path + to + ": waiting to start"
+	case "moving":
+		return e.Path + to + ": step " + strconv.Itoa(e.Step) + " of " + strconv.Itoa(e.Steps)
+	case "back":
+		return e.Path + ": moving back to " + e.Target + ", step " + strconv.Itoa(e.Step) + " of " + strconv.Itoa(e.Steps)
+	case "failed":
+		return e.Path + ": could not move to " + e.Target + reason + ". Still runs on " + e.Still + "."
+	case "stopped":
+		return e.Path + ": stopped, the data is not copied back" + reason + "."
+	}
+	return e.Path + ": the move to " + e.Target + " did not finish" + reason + "."
+}
+
+templ rest(v View) {
+	<div data-field data-changed?={ v.pinSet() } class="flex flex-wrap items-center gap-x-3 gap-y-1">
+		<p class="text-sm text-rw-text">Runs on <span class="font-medium">{ v.Runs.Name }</span></p>
+		if v.Runs.Inherited {
+			<span class="text-xs text-rw-faint" data-hint>{ v.Runs.inheritedText() }</span>
+		}
+		if v.editable() {
+			<button type="button" id="runs-on-change" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?edit=1" } hx-target={ target() } hx-swap="outerHTML" hx-push-url="false" autofocus?={ v.FocusChange }>Change</button>
+		}
+	</div>
+}
+
+templ picker(v View) {
+	<div data-field data-changed?={ v.pinSet() }>
+		<form data-hold hx-post={ v.Base + "/pin" } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
 			<label for="runs-on" class="sr-only">Runs on</label>
-			<select id="runs-on" name="placement" class="input w-auto max-w-full" disabled?={ !v.editable() }>
-				if v.Scope != "env" {
-					<option value="" selected?={ v.Pin == "" }>Inherit</option>
-				}
+			<select id="runs-on" name="placement" class="input w-auto max-w-full min-h-11 sm:min-h-0" autofocus>
+				<option value="" selected?={ v.Runs.Own == "" }>{ v.Runs.Inherit }</option>
 				for _, n := range v.Nodes {
-					<option value={ n.ID } selected?={ n.ID == v.Pin }>{ n.Name + n.Hint }</option>
+					<option value={ n.ID } selected?={ n.Name == v.Runs.Own }>{ n.Name + n.Hint }</option>
 				}
 			</select>
-			if v.editable() {
-				<button type="submit" class="btn btn-primary btn-sm">Save</button>
-			}
+			<button type="submit" class="btn btn-primary btn-sm">Save</button>
+			<button type="button" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?back=1" } hx-target={ target() } hx-swap="outerHTML" hx-push-url="false">Cancel</button>
 		</form>
 		<p class="mt-2 text-xs text-rw-faint" data-hint>
 			if v.Scope == "env" {
@@ -155,25 +397,8 @@ templ runsOn(v View) {
 			} else {
 				New envs below this start here. A change that moves a running env asks first.
 			}
-			if v.PinFrom != "" {
-				{ " " + inherited(v.PinFrom) }
-			}
 		</p>
-		</div>
-		if v.Move != nil {
-			@v.Move
-		}
-		if v.Live != "" && v.Scope == "org" {
-			<div id="placement-offers">
-				@c.LiveTab(v.Live, "placement-offers")
-				if len(v.Offers) > 0 {
-					@offers(v.Offers)
-				}
-			</div>
-		} else if len(v.Offers) > 0 {
-			@offers(v.Offers)
-		}
-	}
+	</div>
 }
 
 templ offers(rows []Offer) {
@@ -533,6 +758,7 @@ type MoveView struct {
 	Downtime string
 	DNS      DNSView
 	Idle     bool // nothing stops or holds data: no word to type
+	Warnings []string // things the move does not do for the viewer; they never block
 }
 
 // word is what the confirm types: nothing for an idle move.
@@ -583,6 +809,13 @@ templ moveBody(v MoveView) {
 				<li class="text-rw-text">{ e.Path } <span class="text-rw-faint">{ e.Detail }</span></li>
 			}
 		</ul>
+		if len(v.Warnings) > 0 {
+			<ul class="text-sm space-y-1" aria-label="Warnings">
+				for _, w := range v.Warnings {
+					<li class="text-rw-warn">{ w }</li>
+				}
+			</ul>
+		}
 		if !v.DNS.Empty() {
 			@DNS(v.DNS)
 		}
@@ -608,26 +841,26 @@ templ moveBody(v MoveView) {
 // waiting.
 type StepView struct{ Label, State, Detail string }
 
-// ProgressView is the move progress tab. Refresh, while set, polls it.
+// ProgressView is the move progress tab. Stream, while set, redraws it on the
+// move's next step.
 type ProgressView struct {
 	Env, From, To string
 	Started       time.Time
+	Back          bool   // a copy back: the env stays stopped meanwhile
 	State         string // running | done | rolled_back
 	Error         string
 	Steps         []StepView
-	Refresh       string
+	Stream, Refresh string // while the move runs: its SSE, and what a flip fetches
 }
 
 templ Progress(v ProgressView) {
 	<div
 		id={ Root }
 		class="space-y-4"
-		if v.Refresh != "" {
-			hx-get={ v.Refresh }
-			hx-trigger="every 2s"
-			hx-swap="outerHTML"
-		}
 	>
+		if v.Stream != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="fields dirty-drawer" data-poll-retry="sse:placement" hx-get={ v.Refresh } hx-trigger="sse:placement" hx-target={ target() } hx-swap="outerHTML"></span>
+		}
 		<div>
 			if v.To != "" {
 				<h3 class="text-base font-semibold text-rw-text">Move to { v.To }</h3>
@@ -646,7 +879,7 @@ templ Progress(v ProgressView) {
 			for i, s := range v.Steps {
 				<li class="panel px-4 py-3 flex flex-wrap items-center gap-3 text-sm">
 					<span class="w-5 text-rw-faint">{ strconv.Itoa(i+1) }</span>
-					<span class="flex-1 min-w-0 truncate text-rw-text">{ s.Label }</span>
+					<span class="flex-1 min-w-0 text-rw-text">{ s.Label }</span>
 					if s.Detail != "" {
 						<span class="text-xs text-rw-faint">{ s.Detail }</span>
 					}
@@ -656,7 +889,11 @@ templ Progress(v ProgressView) {
 		</ol>
 		switch v.State {
 			case "running":
-				<p class="text-xs text-rw-faint" data-hint>If it fails, { v.Env } starts again where it was.</p>
+				if v.Back {
+					<p class="text-xs text-rw-faint" data-hint>{ v.Env } stays stopped until its data is back.</p>
+				} else {
+					<p class="text-xs text-rw-faint" data-hint>If it fails, { v.Env } starts again where it was.</p>
+				}
 			case "rolled_back":
 				<p class="banner banner-danger" role="alert">
 					Rolled back: { v.Env } runs where it did.

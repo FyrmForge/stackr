@@ -194,8 +194,9 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	if ei > 0 && !back && runs(es[ei-1]) < n {
 		rv.Notes = append(rv.Notes, es[ei-1].Name+" does not run this release yet.")
 	}
+	rv.Live = f.Base + "?tab=releases&env=" + e.ID + "&plan=" + plan // what the review's stream fetches
 	if rv.Running = h.rolloutRunning(ctx, cd, e, rs); rv.Running != nil {
-		rv.Live = f.Base + "?tab=releases&env=" + e.ID + "&plan=" + plan // it clears by itself
+		rv.Stream = h.reviewStreamURL(ctx, cd, e, plan) // it clears by itself
 	}
 	if canGo {
 		rv.Action = f.Base + "/promote/" + plan
@@ -205,6 +206,12 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	}
 	if rv.Plan.Ticks && slices.ContainsFunc(rv.Plan.Changes, func(c comp.ChangeView) bool { return c.Optional }) {
 		rv.Include = "[name=ticked]" // htmx logs an error when the selector finds nothing
+	}
+	if err := h.moveReview(c, cd, &rv, p, e, plan, back); err != nil {
+		return nil, err
+	}
+	if rv.Run != nil && rv.Run.Live {
+		rv.Running = nil // it is this promote
 	}
 	return comp.Review(rv), nil
 }

@@ -459,6 +459,17 @@ type MoveFact struct {
 	From, To string // placement names
 	Checks   []Check
 	Downtime string
+	// Empty: nothing runs and no data is on the env (the service decides). It
+	// takes the pin with no move and no question; only the target's checks
+	// are in Checks.
+	Empty bool
+	// Env, Volumes, Tiles and Bytes (-1 unknown) say what a move of a filled
+	// env takes along.
+	Env            string
+	Volumes, Tiles int
+	Bytes          int64
+	// Warnings are facts to read before confirming: host folders not copied.
+	Warnings []string
 }
 
 // Fits is why a node with tags does not fit n; nil = it fits. This is the

@@ -592,6 +592,7 @@ func (o *Orchestrator) refreshNodeClients(ctx context.Context) error {
 					o.sync.Wake(n.ID)
 				}
 				o.reconcileShares(ctx) // volumes a delete left while it was away
+				o.resumeCleaning(ctx, n.ID)
 			}
 			changed = true
 		}

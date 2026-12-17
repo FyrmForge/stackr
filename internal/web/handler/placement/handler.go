@@ -49,10 +49,16 @@ var levels = []level{
 // Mount registers the tab on g. The env's move routes sit under its own path.
 // A pin change that moves the env answers with the dialog; Move confirms it.
 func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
-	for _, l := range levels {
+	for i, l := range levels {
 		read, write := a.Require(l.read), a.Require(write)
 		g.GET(l.path, h.Get, read)
-		g.POST(l.path+"/pin", h.act("Saved.", h.pin), write)
+		if i < 2 { // a stack's and an org's box retries the envs it lists
+			g.POST(l.path+"/move/retry", h.Retry, write)
+		}
+		if l.path != levels[3].path {
+			g.GET(l.path+"/live", h.Live, read)
+		}
+		g.POST(l.path+"/pin", h.act("", h.pin), write)
 		g.POST(l.path+"/ingress", h.act("Saved.", h.ingress), write)
 		g.POST(l.path+"/exits", h.act("Saved.", h.reorder), write)
 		g.POST(l.path+"/exits/add", h.act("Saved.", h.add), write)
@@ -61,6 +67,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	}
 	e := levels[2].path
 	g.POST(e+"/move", h.Move, a.Require(write))
+	g.POST(e+"/move/retry", h.Retry, a.Require(write))
+	g.POST(e+"/move/old-copy", h.OldCopy, a.Require(write))
 	g.GET(e+"/move/status", h.Status, a.Require("org.read"))
 }
 
@@ -76,10 +84,6 @@ func scopeOf(c *echo.Context) (string, string) {
 		return service.ScopeStack, s.Stack.ID
 	}
 	return service.ScopeOrg, s.Org.ID
-}
-
-func envURL(s service.Scope) string {
-	return "/" + s.Org.Slug + "/" + s.Stack.Slug
 }
 
 // base is the route all of this tab's actions hang off.
@@ -163,6 +167,11 @@ func options(ns []service.PlacementNode, by map[string]service.PlacementOffer, k
 func (h *handler) build(c *echo.Context) (ui.View, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	kind, id := scopeOf(c)
+	// the stream's mark is taken before the rows are read: a change after it is never lost
+	var stream string
+	if kind != service.ScopeTile {
+		stream = h.streamURL(c)
+	}
 	pv, err := h.orch.Placement(ctx, kind, id)
 	if err != nil {
 		return ui.View{}, err
@@ -176,7 +185,6 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 		RunsOn:      kind != service.ScopeTile,
 		Nodes:       options(pv.Nodes, by, nil),
 		Pin:         pv.Pin,
-		PinFrom:     pv.PinFrom,
 		Ingress:     pv.Ingress,
 		IngressFrom: pv.IngressFrom,
 		IngressOpts: options(pv.Nodes, by, func(n service.PlacementNode) bool { return n.Ingress }),
@@ -187,6 +195,16 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 		NoNet:       pv.NoNet,
 		NoNetWhy:    pv.NoNetWhy,
 		Live:        base(c),
+		Stream:      stream,
+		Edit:        c.QueryParam("edit") != "",
+		FocusChange: c.QueryParam("back") != "",
+	}
+	if kind != service.ScopeTile {
+		r, err := h.orch.RunsOn(ctx, kind, id)
+		if err != nil {
+			return v, err
+		}
+		v.Runs = h.runs(c, kind, r)
 	}
 	if can(c, write) {
 		v.Base = base(c)
@@ -202,15 +220,6 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 	}
 	for _, r := range pv.Rungs {
 		v.Rungs = append(v.Rungs, ui.Rung{NodeID: r.NodeID, Name: r.Name, State: r.State, Detail: r.Detail, Own: r.Own, Up: r.Up, Down: r.Down})
-	}
-	if kind == service.ScopeEnv {
-		ms, err := h.orch.EnvMoveStatus(ctx, s.Env.ID)
-		if err != nil {
-			return v, err
-		}
-		if ms != nil && ms.Active {
-			v.Moving = envURL(s) + "?drawer=env:" + s.Env.ID + "&tab=moving"
-		}
 	}
 	return v, nil
 }
@@ -254,6 +263,7 @@ func moveView(action, word string, ps []service.PlacementMovePlan, dns ui.DNSVie
 			v.From = "their placements"
 		}
 		v.OK = v.OK && p.OK
+		v.Warnings = append(v.Warnings, p.Warnings...)
 		v.Restore = v.Restore || p.Restore
 		for _, e := range p.Envs {
 			d := count(e.Volumes, "volume")
@@ -453,8 +463,8 @@ func (h *handler) moved(c *echo.Context, kind string, mv *service.MoveNeeded) er
 	return h.showWith(c, http.StatusOK, "", "", &v)
 }
 
-// Move is POST …/move (placement, confirm): queue the env's move and open
-// the progress tab.
+// Move is POST …/move (placement, confirm): queue the env's move and stay on
+// the box, which shows it.
 func (h *handler) Move(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	_, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), service.ScopeEnv, s.Env.ID, c.FormValue("placement"), c.FormValue("confirm"))
@@ -465,11 +475,43 @@ func (h *handler) Move(c *echo.Context) error {
 		}
 		return h.show(c, http.StatusUnprocessableEntity, "", msg)
 	}
-	c.Response().Header().Set("HX-Redirect", envURL(s)+"?drawer=env:"+s.Env.ID+"&tab=moving")
-	return c.NoContent(http.StatusOK)
+	return h.show(c, http.StatusOK, "", "")
 }
 
-// Status is the progress tab; it polls itself while the move runs.
+// Retry is POST …/move/retry: take a move that did not finish up again. At
+// an env it is the env's; under a stack or org it is the env given as "env",
+// and the answer is this scope's tab.
+func (h *handler) Retry(c *echo.Context) error {
+	ctx := c.Request().Context()
+	var err error
+	if kind, id := scopeOf(c); kind == service.ScopeEnv {
+		_, err = h.orch.RetryEnvMove(ctx, middleware.Principal(c), id)
+	} else {
+		_, err = h.orch.RetryEnvMoveBelow(ctx, middleware.Principal(c), kind, id, c.FormValue("env"))
+	}
+	return h.answer(c, err)
+}
+
+// OldCopy is POST …/move/old-copy (confirm): start the env from the old
+// node's copy after a copy back that cannot finish.
+func (h *handler) OldCopy(c *echo.Context) error {
+	_, err := h.orch.StartOldCopy(c.Request().Context(), middleware.Principal(c), middleware.ScopeOf(c).Env.ID, c.FormValue("confirm"))
+	return h.answer(c, err)
+}
+
+// answer is the tab after a move action; a refusal shows over it (422).
+func (h *handler) answer(c *echo.Context, err error) error {
+	if err != nil {
+		msg, ok := refused(err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		return h.show(c, http.StatusUnprocessableEntity, "", msg)
+	}
+	return h.show(c, http.StatusOK, "", "")
+}
+
+// Status is the progress tab; it redraws on the box's stream while the move runs.
 func (h *handler) Status(c *echo.Context) error {
 	if ok, err := render.ToShellTab(c, drawerNode(c), "moving", ""); ok {
 		return err
@@ -485,16 +527,18 @@ func (h *handler) Status(c *echo.Context) error {
 	v := ui.ProgressView{
 		Env:     s.Env.Name,
 		Started: ms.Move.StartedAt,
-		State:   "running", Error: ms.Move.Error,
+		Back:    ms.Back,
+		State:   "running", Error: h.orch.PlacementWording(c.Request().Context(), ms.Move.Error),
 	}
 	if admin(c) { // node names are an admin's
 		v.From, v.To = ms.From, ms.To
+		v.Error = ms.Move.Error
 	}
-	switch ms.Move.Phase {
-	case "done", "rolled_back":
+	switch {
+	case ms.Move.Phase == "done" || ms.Move.Phase == "rolled_back":
 		v.State = ms.Move.Phase
 	default:
-		v.Refresh = base(c) + "/move/status"
+		v.Refresh, v.Stream = base(c)+"/move/status", h.streamURL(c)
 	}
 	for _, st := range ms.Steps {
 		v.Steps = append(v.Steps, ui.StepView{Label: st.Label, State: st.State, Detail: st.Detail})

@@ -1,0 +1,395 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// A move never loses writes. When Starting fails after a tile that holds data
+// ran on the target, flow/move copies the target's data back before the source
+// starts (a second row, "<id>-back", see flow/move/back.go). This file is what
+// the service adds: the "did anything write" question, the gate that keeps the
+// source's stale copy from starting meanwhile, the way out when the target
+// cannot answer, and the move's other data-safety facts (kept volumes, host
+// mounts, the downtime estimate).
+
+const (
+	auditStartOldCopy = "move.start-old-copy"
+	sinceKeyPrefix    = "move.since."
+	ranKeyPrefix      = "move.ran."
+	landedKeyPrefix   = "move.landed."
+)
+
+// ---- did the target write ----
+
+// rememberSince keeps when changes on the target started, for the screen that
+// offers the way out while the target does not answer.
+func (o *Orchestrator) rememberSince(ctx context.Context, backID string, at time.Time) error {
+	return o.store.Settings.Set(ctx, sinceKeyPrefix+backID, at.UTC().Format(time.RFC3339Nano))
+}
+
+// markDataStart records, durably and before it can happen, that a container
+// of a tile that holds data is about to start on the target during move
+// ctx names. A deploy removes a container that failed its health check, so the
+// containers that exist afterwards say nothing about what ran. An operated
+// tile starts through its own flow: it is marked at once. Any other tile is
+// marked by the deploy's guard, right before its first container changes, so
+// a deploy that fails earlier (an image that does not pull) writes nothing
+// down. A mark that cannot be written stops the start.
+func (o *Orchestrator) markDataStart(ctx context.Context, t store.Tile) (context.Context, error) {
+	id := move.MoveID(ctx)
+	if id == "" || !tileHoldsVolume(t) {
+		return ctx, nil
+	}
+	mark := func() error { return o.markRan(ctx, id) }
+	if t.Kind == tile.Operated {
+		return ctx, mark()
+	}
+	return startguard.With(ctx, mark), nil
+}
+
+func (o *Orchestrator) markRan(ctx context.Context, moveID string) error {
+	if _, ok, err := o.store.Settings.Get(ctx, ranKeyPrefix+moveID); err != nil || ok {
+		return err // the first start is the one that counts
+	}
+	return o.store.Settings.Set(ctx, ranKeyPrefix+moveID, time.Now().UTC().Format(time.RFC3339Nano))
+}
+
+func (o *Orchestrator) forgetRan(ctx context.Context, moveID string) {
+	if err := o.store.Settings.Delete(ctx, ranKeyPrefix+moveID); err != nil {
+		slog.Warn("move: start mark not removed", "move", moveID, "err", err)
+	}
+}
+
+// keepLanded notes that the volume slug is fully back on the old node.
+func (o *Orchestrator) keepLanded(ctx context.Context, backID, slug string) error {
+	have, _, err := o.store.Settings.Get(ctx, landedKeyPrefix+backID)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(strings.Fields(have), slug) {
+		return nil
+	}
+	return o.store.Settings.Set(ctx, landedKeyPrefix+backID, strings.TrimSpace(have+" "+slug))
+}
+
+// Wrote is move.Env: a container that holds data ran on nodeID. The durable
+// mark markDataStart wrote answers first, and survives a panel restart. Else
+// only an env that Start already named nodeID the node of can have run there.
+// A tile holds data when it is operated or mounts a volume (a line that does
+// not parse counts); a container that exists in any state but "created" has
+// run. An error is "cannot tell", which the flow takes as yes.
+func (e moveEnv) Wrote(ctx context.Context, envID, nodeID string) (bool, time.Time, error) {
+	o := e.o
+	if id := move.MoveID(ctx); id != "" {
+		v, ok, err := o.store.Settings.Get(ctx, ranKeyPrefix+id)
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		if ok {
+			at, _ := time.Parse(time.RFC3339Nano, v)
+			return true, at, nil
+		}
+	}
+	env, err := o.store.Environments.Get(ctx, envID)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if env.NodeID != nodeID {
+		return false, time.Time{}, nil
+	}
+	ts, err := o.tiles.List(ctx, envID)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	nctx := docker.WithNode(ctx, nodeID)
+	var ran bool
+	var since time.Time
+	for _, t := range ts {
+		if !tileHoldsVolume(t) {
+			continue
+		}
+		cs, err := o.tiles.Replicas(nctx, t)
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		for _, c := range cs {
+			if c.State == "created" {
+				continue
+			}
+			ran = true
+			d, err := o.tiles.Inspect(nctx, c.ID)
+			if err != nil {
+				continue // the time stays unknown; it ran
+			}
+			if at, err := time.Parse(time.RFC3339Nano, d.Started); err == nil && !at.IsZero() && at.Year() > 1 && (since.IsZero() || at.Before(since)) {
+				since = at
+			}
+		}
+	}
+	return ran, since, nil
+}
+
+func tileHoldsVolume(t store.Tile) bool {
+	if t.Kind == tile.Operated {
+		return true
+	}
+	for _, l := range tile.Lines(t.Volumes) {
+		if m, err := tile.ParseMount(strings.TrimSpace(l)); err != nil || m.Kind == tile.MountVolume {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- the held state ----
+
+// heldCopyBack is the env's copy back that has not reached starting: the env
+// is stopped for data, and the old node's copy must not start. It also holds
+// in starting while the env is still recorded on the new node (Start failed
+// before it set the node): a deploy there would run on the new node and the
+// next start would run the older copy.
+func (o *Orchestrator) heldCopyBack(ctx context.Context, envID string) (store.EnvMove, bool, error) {
+	ms, err := o.store.Moves.ListByEnv(ctx, envID)
+	if err != nil {
+		return store.EnvMove{}, false, err
+	}
+	var env store.Environment
+	haveEnv := false
+	i := slices.IndexFunc(ms, func(m store.EnvMove) bool {
+		if move.Holding(m) {
+			return true
+		}
+		if !move.IsBack(m) || m.Phase != move.Starting {
+			return false
+		}
+		if !haveEnv {
+			env, err = o.store.Environments.Get(ctx, envID)
+			haveEnv = true
+		}
+		return err != nil || env.NodeID == m.FromNode
+	})
+	if err != nil {
+		return store.EnvMove{}, false, err
+	}
+	if i < 0 {
+		return store.EnvMove{}, false, nil
+	}
+	return ms[i], true, nil
+}
+
+// copyBackGate is the one check every start path asks (deploy, promote, sync,
+// start, restart, a manual or cron run, an image-watch deploy and the member
+// healer, through runGateEnv, runGateTile, gateEnv and startMember). While it
+// holds, a start would run the old node's stale copy, or deploy on the new
+// node, which is where the env is still recorded.
+// A read that fails refuses too.
+func (o *Orchestrator) copyBackGate(ctx context.Context, envID string) error {
+	_, held, err := o.heldCopyBack(ctx, envID)
+	if err != nil {
+		return err
+	}
+	if held {
+		return errs.Refusedf("A move failed and is copying this env's data back. The env stays stopped until it is done.")
+	}
+	return nil
+}
+
+// volumeCopyBackGate is copyBackGate for a write into a volume: an env volume
+// of a held env is refused (a restore or a wipe would destroy the newer data
+// the copy back is about to carry home). Reading backups goes on.
+func (o *Orchestrator) volumeCopyBackGate(ctx context.Context, v store.Volume) error {
+	if v.ScopeKind != "env" {
+		return nil
+	}
+	return o.copyBackGate(ctx, v.ScopeID)
+}
+
+// moveJobLive: a move-env job of the env is queued, running or parked.
+func (o *Orchestrator) moveJobLive(ctx context.Context, envID string) bool {
+	js, err := o.store.Jobs.ListTouching(ctx, []string{"env:" + envID}, string(kindMoveEnv), 50)
+	if err != nil {
+		return true // cannot tell: do not start a second one
+	}
+	return slices.ContainsFunc(js, func(j store.Job) bool { return job.Live(j.State) })
+}
+
+// CopyBackStatus is what the screen needs of an env stopped by a failed copy
+// back.
+type CopyBackStatus struct {
+	MoveID string
+	// Phase is where the copy back stands: stopping, final (the copy itself).
+	Phase string
+	// Reason is why the move failed; Problem is why the copy back stopped, ""
+	// while it runs or waits to run.
+	Reason, Problem string
+	// Since is when changes on the new node began: StartOldCopy loses what
+	// they wrote after it. The time Starting began when that is not known.
+	Since time.Time
+	// Partial: the copy had begun, so the old copy may be part updated.
+	Partial bool
+	// Newer are the volumes already fully back on the old node: they hold
+	// the newer data while the others still hold the old. StartOldCopy would
+	// start a mix of the two.
+	Newer []string
+	// Running: a move job is queued or running for it.
+	Running bool
+	// NewNode and OldNode are node names: where the data is, and where it
+	// would go back.
+	NewNode, OldNode string
+}
+
+// EnvCopyBack is the env's held copy back, nil when there is none.
+func (o *Orchestrator) EnvCopyBack(ctx context.Context, envID string) (*CopyBackStatus, error) {
+	b, held, err := o.heldCopyBack(ctx, envID)
+	if err != nil || !held {
+		return nil, err
+	}
+	got, _, _ := o.store.Settings.Get(ctx, landedKeyPrefix+b.ID)
+	s := &CopyBackStatus{MoveID: b.ID, Newer: strings.Fields(got), Phase: b.Phase, Problem: b.Error, Partial: b.Phase != move.Stopping, Running: o.moveJobLive(ctx, envID)}
+	name := o.nodeNamer(ctx)
+	s.NewNode, s.OldNode = name(b.FromNode), name(b.ToNode)
+	orig, err := o.store.Moves.Get(ctx, strings.TrimSuffix(b.ID, "-back"))
+	if err == nil {
+		s.Reason, s.Since = orig.Error, orig.StartedAt
+	}
+	if v, ok, err := o.store.Settings.Get(ctx, sinceKeyPrefix+b.ID); err == nil && ok {
+		if at, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			s.Since = at
+		}
+	}
+	if s.Running {
+		s.Problem = ""
+	}
+	return s, nil
+}
+
+// StartOldCopy (owner) is the way out of a copy back that cannot finish, the
+// new node being dead: it skips the copy and starts the env on the old node
+// from the data that node has. Whatever the new node wrote since is lost;
+// confirm is the env slug. Only an env held by a copy back that is not running
+// qualifies. The new node's containers are removed by the same row once it
+// answers again (see resumeCleaning).
+func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, confirm string) (Job, error) {
+	if by == nil {
+		return Job{}, errs.ErrRefused
+	}
+	e, err := o.store.Environments.Get(ctx, envID)
+	if err != nil {
+		return Job{}, err
+	}
+	b, held, err := o.heldCopyBack(ctx, envID)
+	if err != nil {
+		return Job{}, err
+	}
+	if !held {
+		return Job{}, errs.Conflictf("This env is not waiting for a copy back.")
+	}
+	if confirm != e.Slug {
+		return Job{}, errs.Invalidf("confirm", "Type %s to confirm.", e.Slug)
+	}
+	if o.moveJobLive(ctx, envID) {
+		return Job{}, errs.Conflictf("The copy back is still running. Wait for it to stop, then try again.")
+	}
+	row, err := o.moveFlow().StartOldCopy(ctx, b.ID)
+	if err != nil {
+		return Job{}, err
+	}
+	detail := fmt.Sprintf("%s -> %s phase=%s", b.FromNode, b.ToNode, b.Phase)
+	if s, err := o.EnvCopyBack(ctx, envID); err == nil && s != nil && len(s.Newer) > 0 {
+		detail += " newer=" + strings.Join(s.Newer, ",") // the old side starts with a mix of the two
+	}
+	o.pmAudit(ctx, by, auditStartOldCopy, "env", envID, detail)
+	return o.enqueueMoveWas(ctx, row, by.User.ID, by.KeyID, o.moveWas(ctx, row))
+}
+
+// resumeCleaning queues the moves that wait to remove containers from a node
+// that did not answer (a copy back sent the env home, or a move finished
+// while its old node was down) the moment that node is back, so what it
+// restarted at boot does not run next to the env's real copy.
+func (o *Orchestrator) resumeCleaning(ctx context.Context, nodeID string) {
+	ms, err := o.store.Moves.ListUnfinished(ctx)
+	if err != nil {
+		slog.Warn("moves: cleaning not resumed", "node", nodeID, "err", err)
+		return
+	}
+	for _, m := range ms {
+		if m.Phase != move.Cleaning || m.FromNode != nodeID || o.moveJobLive(ctx, m.EnvID) {
+			continue
+		}
+		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
+			slog.Warn("moves: cleaning not resumed", "move", m.ID, "err", err)
+		}
+	}
+}
+
+// ---- kept volumes ----
+
+// nodeWhere names a node in a refusal the way a member sees it: the
+// placement that stands on it, else the node.
+func (o *Orchestrator) nodeWhere(ctx context.Context, nodeID string) string {
+	if ps, err := o.store.Placements.ListByNode(ctx, nodeID); err == nil && len(ps) > 0 {
+		return ps[0].Name
+	}
+	return o.nodeNamer(ctx)(nodeID)
+}
+
+// ---- plans ----
+
+// moveRate is how fast the final pass reads and writes: it checksums every
+// byte of every volume with the env stopped.
+// ponytail: one rate for every disk and link; measure it if the estimate misleads.
+const moveRate = 100 << 20
+
+// pmDowntimeBytes is the downtime shown in plans: 5 s plus 5 s per tile, plus
+// the volume bytes at moveRate. bytes < 0 is unknown size: "at least".
+func pmDowntimeBytes(tiles int, bytes int64) string {
+	secs := 5 + 5*tiles
+	if bytes > 0 {
+		secs += int((bytes + moveRate - 1) / moveRate)
+	}
+	lead := "about"
+	if bytes < 0 {
+		lead = "at least"
+	}
+	if secs >= 120 {
+		return fmt.Sprintf("%s %d min", lead, (secs+30)/60)
+	}
+	return fmt.Sprintf("%s %d s", lead, secs)
+}
+
+// pmHostWarnings is one line per host path the envs mount: a host mount is
+// never copied, so the target must already have it.
+func (o *Orchestrator) pmHostWarnings(ctx context.Context, envIDs []string, to string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range envIDs {
+		ts, err := o.store.Tiles.ListByEnv(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			for _, l := range tile.Lines(t.Volumes) {
+				m, err := tile.ParseMount(strings.TrimSpace(l))
+				if err != nil || m.Kind != tile.MountHost || seen[m.Host] {
+					continue
+				}
+				seen[m.Host] = true
+				out = append(out, fmt.Sprintf("%s is not copied. %s must already have it.", m.Host, to))
+			}
+		}
+	}
+	return out, nil
+}

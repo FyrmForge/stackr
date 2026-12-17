@@ -95,7 +95,7 @@ func TestReviewBlockedWhileDeploying(t *testing.T) {
 	rel := s.Release(t, s.Tile.Stack, 5)
 	s.JobWith(t, "promote", "running", `{"org_id":"`+s.Org+`","stack_id":"`+s.Tile.Stack+`","env_id":"`+s.Tile.Env+`"}`)
 	body := get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel)
-	for _, want := range []string{"Cannot promote yet", "A deploy is still running in dev.", "This page updates by itself.", `hx-trigger="every 3s"`, "disabled"} {
+	for _, want := range []string{"Cannot promote yet", "A deploy is still running in dev.", "This page updates by itself.", `sse-connect=`, `hx-trigger="sse:review"`, "disabled"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review lacks %q:\n%s", want, body)
 		}

@@ -346,6 +346,8 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 	// the release as a dialog over the page (the release modal): the env's
 	// own plan for it, Promote when it waits and is clean. The route above
 	// stays the full review.
+	// the stream the review draws again on: a deploy, a move, the promote after it
+	site.GET("/:org/:stack/:env/-/releases/:release/live", h.reviewLive, a.LoginFirst(), a.Require("org.read"))
 	site.GET("/:org/:stack/:env/-/releases/:release/dialog", func(c *echo.Context) error {
 		cd, _ := h.cardOf(c, "env")
 		d, err := h.orch.ReleaseDetail(c.Request().Context(), middleware.Principal(c), cd.s.Stack.ID, cd.s.Env.ID, c.Param("release"))
@@ -356,7 +358,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)))
 	}, a.LoginFirst(), a.Require("org.read"))
 	site.POST(e+"/promote/:release", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
-		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), cd.s.Env.ID, c.Param("release"), render.ApproveOpts(c).Ticked)
+		j, err := h.promoteJob(c, cd.s.Env.ID, c.Param("release"))
 		if err != nil {
 			return "", err
 		}

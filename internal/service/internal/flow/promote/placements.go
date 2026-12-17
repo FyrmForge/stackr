@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
@@ -136,16 +137,20 @@ func (f *Flow) planScope(
 	for _, b := range blockers {
 		p.block("%s", b)
 	}
-	// A promote has no confirm step, so a pin that moves running envs waits
-	// for the move to be confirmed where it can be; once they are there, the
-	// pin moves nothing and lands.
-	cmd := "stkr pin " + want.Pin + " --stack " + w.st.Slug
-	if scope == "env" {
-		cmd += " --env " + tile
-	}
+	// A promote without a confirm never moves a filled env: the review lists
+	// the move and waits for it; an empty env takes the pin by itself.
 	for _, c := range cs {
 		if c.Kind == "pin" && c.Impact != "" {
-			p.block("pin %s %s; confirm that move on the Placement tab or with %s, then promote again", c.New, c.Impact, cmd)
+			p.planMoves(in.Moves)
+		}
+	}
+	for _, c := range cs {
+		if c.Kind != "pin" {
+			continue
+		}
+		if mf, ok := in.Moves[w.st.Slug+"/"+w.e.Slug]; ok && mf.Empty {
+			w.rehome = &PlacementWrite{Scope: scope, ScopeID: scopeID, Field: "pin", Refs: []string{c.New}, Except: except}
+			p.Rehoming = true
 		}
 	}
 	if len(cs) > 0 && !w.place.MayPlace && !slices.Contains(p.Blockers, NeedsOwner) {
@@ -173,6 +178,9 @@ func (f *Flow) applyPlacing(ctx context.Context, w *work, log io.Writer) error {
 		return nil
 	}
 	for _, s := range w.placing {
+		if err := f.refuseFilled(ctx, w, s); err != nil {
+			return err
+		}
 		logf(log, "%s %s %s\n", s.Field, s.Scope, s.Refs)
 		if err := w.place.Set(ctx, s.PlacementWrite); err != nil {
 			return fmt.Errorf("%s: %w", s.Field, err)
@@ -201,4 +209,23 @@ func putPlacing(m *omap, p planfile.Placing) {
 	if len(p.Exits) > 0 {
 		m.put("exits", p.Exits)
 	}
+}
+
+// refuseFilled runs right before a promote writes a pin: what the pin would
+// move is worked out again, and an env with something on it (it filled up
+// since the plan) is never moved here, only by a confirmed move.
+func (f *Flow) refuseFilled(ctx context.Context, w *work, s placeStep) error {
+	if s.Field != "pin" || w.place.Moves == nil {
+		return nil
+	}
+	moves, err := w.place.Moves(ctx, s.Scope, s.Refs[0], s.Except)
+	if err != nil {
+		return err
+	}
+	for _, path := range slices.Sorted(maps.Keys(moves)) {
+		if !moves[path].Empty {
+			return errs.Conflictf("%s has something on it now, so the pin needs a move. Confirm the move, then promote again.", path)
+		}
+	}
+	return nil
 }

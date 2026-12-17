@@ -132,7 +132,7 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 			if plan.OK != (c.want == "") {
 				t.Errorf("OK = %t", plan.OK)
 			}
-			if len(plan.Envs) != 1 || plan.From != n.ctl.Name || plan.To != "w1" || plan.Envs[0].Downtime != "about 10 s" {
+			if len(plan.Envs) != 1 || plan.From != n.ctl.Name || plan.To != "w1" || plan.Envs[0].Downtime != pmDowntimeBytes(1, plan.Envs[0].Bytes) {
 				t.Errorf("plan = %+v", plan)
 			}
 		})

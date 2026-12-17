@@ -51,7 +51,7 @@ func TestReleasesLive(t *testing.T) {
 	if !strings.Contains(renderLive(t, Releases(ReleasesView{Live: "/d?tab=releases"})), `hx-select="#tab-releases"`) {
 		t.Error("releases not live")
 	}
-	if !strings.Contains(renderLive(t, Review(ReviewView{Live: "/d?tab=releases&plan=x", Action: "/p"})), `hx-select="#tab-releases"`) {
+	if !strings.Contains(renderLive(t, Review(ReviewView{Live: "/d?tab=releases&plan=x", Stream: "/s", Action: "/p"})), `hx-select="#tab-releases"`) {
 		t.Error("the review is not live")
 	}
 }
