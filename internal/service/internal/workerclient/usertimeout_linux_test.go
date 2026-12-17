@@ -3,7 +3,6 @@ package workerclient
 import (
 	"crypto/sha256"
 	"io"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,26 +57,6 @@ func TestDialContainerOrphanedUpload(t *testing.T) {
 	t.Logf("node closed the container conn after %v", d)
 	if !ok {
 		t.Fatal("the node kept the tunnel")
-	}
-}
-
-// Real times, production limits (30 s user timeout, 30 s stall, 5 s tick),
-// with and without the option. Slow: STACKR_SLOW=1.
-func TestDialContainerOrphanedUploadReal(t *testing.T) {
-	if os.Getenv("STACKR_SLOW") == "" {
-		t.Skip("slow, set STACKR_SLOW=1")
-	}
-	for _, c := range []struct {
-		name string
-		ut   time.Duration
-	}{{"with", 30 * time.Second}, {"without", 0}} {
-		t.Run(c.name, func(t *testing.T) {
-			old := closeUserTimeout
-			closeUserTimeout = c.ut
-			t.Cleanup(func() { closeUserTimeout = old })
-			d, ok := orphan(t, newTunRig(t), 6*time.Minute)
-			t.Logf("%s: ended=%v after %v", c.name, ok, d)
-		})
 	}
 }
 

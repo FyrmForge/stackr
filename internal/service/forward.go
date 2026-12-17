@@ -70,7 +70,9 @@ func (o *Orchestrator) dialReplica(ctx context.Context, t store.Tile, container 
 		return nil, err
 	}
 	d, err := o.tiles.Dial(ctx, t.ID, id, env.Network)
-	if errors.Is(err, tile.ErrNotRunning) {
+	// No container named and the replica is gone between the lookup and the
+	// check: it was just replaced. A named one stays not found.
+	if errors.Is(err, tile.ErrNotRunning) || (container == "" && errors.Is(err, errs.ErrNotFound)) {
 		return nil, errs.Conflictf("%s is not running", t.Slug)
 	}
 	if err != nil {
@@ -86,7 +88,7 @@ func (o *Orchestrator) dialReplica(ctx context.Context, t store.Tile, container 
 		}
 		// The address may have been given to another container since the
 		// lookup: keep the conn only if it is still this container's.
-		if again, err := o.tiles.Dial(ctx, t.ID, id, env.Network); err != nil || again.ID != d.ID || again.IP != d.IP {
+		if again, err := o.tiles.Dial(ctx, t.ID, d.ID, env.Network); err != nil || again.ID != d.ID || again.IP != d.IP {
 			_ = conn.Close()
 			return nil, errs.Conflictf("%s is not running", t.Slug)
 		}

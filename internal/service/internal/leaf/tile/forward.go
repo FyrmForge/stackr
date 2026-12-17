@@ -27,7 +27,7 @@ func (l *Leaf) Dial(ctx context.Context, tileID, id, network string) (Dial, erro
 	if err != nil {
 		return Dial{}, err
 	}
-	d, err := l.docker.Inspect(ctx, id)
+	d, err := l.docker.Inspect(ctx, c.ID) // the id the guard let through, not the name the caller gave: one container for ID and IP
 	if err != nil {
 		return Dial{}, err
 	}

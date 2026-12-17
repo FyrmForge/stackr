@@ -42,7 +42,7 @@ func TestAdminDialErrorIsBare(t *testing.T) {
 		"Protect":      func() error { return a.Protect(ctx, "b", Protect{}) },
 		"Sizes":        func() error { _, _, err := a.Sizes(ctx, "b"); return err },
 		"Restore": func() error {
-			_, err := a.Restore(ctx, "b", "", false, time.Now(), nil)
+			_, err := a.Restore(ctx, "b", "", false, time.Now(), nil, nil)
 			return err
 		},
 	}

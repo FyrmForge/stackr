@@ -38,16 +38,19 @@ func TestHTTPErrorNodeDown(t *testing.T) {
 // A worker too old is a 409 whose body names the node for an admin only, from
 // the error itself even when HTTPError dropped the wrap.
 func TestJSONErrorsNodeOldNamesNodeForAdminsOnly(t *testing.T) {
-	old := fmt.Errorf("provision: %w", &service.NodeOldError{Name: "h3"})
 	for _, tc := range []struct {
 		name  string
 		admin bool
+		old   *service.NodeOldError
 		want  string
 	}{
-		{"member", false, "this node's worker is too old for this; an admin must upgrade it"},
-		{"admin", true, "worker h3 is too old for this; upgrade it from the Update tab"},
+		{"member", false, &service.NodeOldError{Name: "h3"}, "this node's worker is too old for this; an admin must upgrade it"},
+		{"admin", true, &service.NodeOldError{Name: "h3"}, "worker h3 is too old for this; upgrade it from the Update tab"},
+		{"gate member", false, &service.NodeOldError{Name: "h3", Runs: "v1", Panel: "v2"}, "this node's worker is too old for this; an admin must upgrade it"},
+		{"gate admin", true, &service.NodeOldError{Name: "h3", Runs: "v1", Panel: "v2"}, "h3 runs stackr v1, too old for this panel (v2); upgrade it from the Update tab."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			old := fmt.Errorf("provision: %w", tc.old)
 			e := echo.New()
 			e.GET("/", func(c *echo.Context) error {
 				p := &service.Principal{Access: authz.User{ID: "u1", Admin: tc.admin, Active: true}}
@@ -67,5 +70,30 @@ func TestJSONErrorsNodeOldNamesNodeForAdminsOnly(t *testing.T) {
 				t.Error("a member learned the node's name")
 			}
 		})
+	}
+}
+
+// On a web page the error reaches the error page as an HTTPError: an admin's
+// carries the full sentence, a member's stays as it is (nameless).
+func TestOldNodeDetailWebAdminOnly(t *testing.T) {
+	for _, admin := range []bool{false, true} {
+		e := echo.New()
+		var got error
+		e.GET("/", func(c *echo.Context) error {
+			ctx.Set[any](c, ctx.SubjectKey, &service.Principal{Access: authz.User{ID: "u1", Admin: admin, Active: true}})
+			got = middleware.OldNodeDetail(func(*echo.Context) error {
+				return middleware.HTTPError(&service.NodeOldError{Name: "h3", Runs: "v1", Panel: "v2"})
+			})(c)
+			return nil
+		})
+		e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+		var he *echo.HTTPError
+		if !errors.As(got, &he) {
+			t.Fatalf("admin=%v: %v", admin, got)
+		}
+		named := strings.Contains(fmt.Sprint(he.Message), "h3 runs stackr v1")
+		if named != admin || (!admin && strings.Contains(fmt.Sprint(he.Message), "h3")) {
+			t.Errorf("admin=%v message %q", admin, he.Message)
+		}
 	}
 }

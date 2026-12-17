@@ -146,7 +146,7 @@ func TestRestore(t *testing.T) {
 
 	f := newFakeVersioned(t, list)
 	f.Head = map[string]string{"/bk/dir/ab2": "x1"} // already the live version
-	r, err := f.admin().Restore(context.Background(), "bk", "dir/", false, at, nil)
+	r, err := f.admin().Restore(context.Background(), "bk", "dir/", false, at, nil, nil)
 	if err != nil || r.Restored != 1 || r.Skipped != 3 || r.Failed != 0 {
 		t.Fatalf("prefix: %+v %v", r, err)
 	}
@@ -161,13 +161,13 @@ func TestRestore(t *testing.T) {
 	}
 
 	f = newFakeVersioned(t, list)
-	r, err = f.admin().Restore(context.Background(), "bk", "dir/a b", true, at, nil)
+	r, err = f.admin().Restore(context.Background(), "bk", "dir/a b", true, at, nil, nil)
 	if err != nil || r.Restored != 1 || len(f.Copy) != 1 {
 		t.Fatalf("exact: %+v %v %v", r, err, f.Copy)
 	}
 	// "dir/a" as an exact key must not catch "dir/a b".
 	f = newFakeVersioned(t, list)
-	if r, _ = f.admin().Restore(context.Background(), "bk", "dir/a", true, at, nil); r.Restored+r.Skipped != 0 {
+	if r, _ = f.admin().Restore(context.Background(), "bk", "dir/a", true, at, nil, nil); r.Restored+r.Skipped != 0 {
 		t.Fatalf("exact matched a longer key: %+v", r)
 	}
 }
@@ -266,7 +266,7 @@ func TestPickTieIsAmbiguous(t *testing.T) {
 	}
 	f := newFakeVersioned(t, ver("k", "v1", false, "2026-01-02T00:00:00Z", 1)+marker("k", "m1", false, "2026-01-02T00:00:00Z")+
 		ver("k", "v9", true, "2026-01-03T00:00:00Z", 1))
-	r, _ := f.admin().Restore(context.Background(), "bk", "", false, at.Add(time.Minute), nil)
+	r, _ := f.admin().Restore(context.Background(), "bk", "", false, at.Add(time.Minute), nil, nil)
 	if r.Failed != 1 || r.Restored != 0 || len(f.Copy) != 0 {
 		t.Fatalf("%+v %v", r, f.Copy)
 	}
@@ -279,12 +279,12 @@ func TestRestoreChecksLiveHead(t *testing.T) {
 	list := ver("k", "v1", true, "2026-01-01T00:00:00Z", 1)
 	f := newFakeVersioned(t, list)
 	f.Head = map[string]string{"/bk/k": "v2"} // written after the listing
-	if r, _ := f.admin().Restore(context.Background(), "bk", "", false, at, nil); r.Restored != 1 || len(f.Copy) != 1 {
+	if r, _ := f.admin().Restore(context.Background(), "bk", "", false, at, nil, nil); r.Restored != 1 || len(f.Copy) != 1 {
 		t.Fatalf("stale latest flag skipped the restore: %+v", r)
 	}
 	f = newFakeVersioned(t, list)
 	f.Head = map[string]string{"/bk/k": "v1"}
-	if r, _ := f.admin().Restore(context.Background(), "bk", "", false, at, nil); r.Restored != 0 || r.Skipped != 1 {
+	if r, _ := f.admin().Restore(context.Background(), "bk", "", false, at, nil, nil); r.Restored != 0 || r.Skipped != 1 {
 		t.Fatalf("already current: %+v", r)
 	}
 }

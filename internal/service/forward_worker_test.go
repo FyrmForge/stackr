@@ -427,3 +427,70 @@ func (f *flipInspect) Inspect(ctx context.Context, id string) (docker.Detail, er
 	}
 	return d, err
 }
+
+// byNameInspect answers an Inspect by name as another container: the name
+// moved between the list and the inspect.
+type byNameInspect struct {
+	*dockerfake.Fake
+	name string
+}
+
+func (f *byNameInspect) Inspect(ctx context.Context, id string) (docker.Detail, error) {
+	if id == f.name {
+		return docker.Detail{Running: true, Networks: map[string]string{"n": "127.0.0.2"}}, nil
+	}
+	return f.Fake.Inspect(ctx, id)
+}
+
+// The address comes from the container the guard approved, inspected by its
+// full id, never from a second lookup by the name the caller gave.
+func TestDialTileInspectsByFullID(t *testing.T) {
+	t.Parallel()
+	f := dockerfake.New()
+	f.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(&byNameInspect{Fake: f, name: "api"}))
+	w.fake = f
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	tl := w.tile(t, "api", false)
+	f.Containers = []docker.Container{{ID: "id-A", Name: "api", State: "running",
+		Labels: map[string]string{tile.LabelTile: tl.ID, tile.LabelRole: "replica"}}}
+	f.Details["id-A"] = docker.Detail{Running: true, Networks: map[string]string{"n": "127.0.0.1"}}
+	conn, _, err := w.orch.DialTile(context.Background(), tl.ID, "api", ln.Addr().(*net.TCPAddr).Port)
+	if err != nil {
+		t.Fatalf("a name that moved to another container was believed: %v", err)
+	}
+	_ = conn.Close()
+}
+
+// hideFromGuard lists nothing for an unfiltered list: the tile leaf's guard
+// finds the container already gone, as after a redeploy.
+type hideFromGuard struct{ *dockerfake.Fake }
+
+func (f *hideFromGuard) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
+	if labels == nil {
+		return nil, nil
+	}
+	return f.Fake.List(ctx, labels)
+}
+
+// No container named and the replica gone between the lookup and the check is
+// "not running" and worth another try; a named one stays not found.
+func TestDialTileReplacedReplica(t *testing.T) {
+	t.Parallel()
+	f := dockerfake.New()
+	f.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	w := newWorld(t, WithDocker(&hideFromGuard{f}))
+	w.fake = f
+	tl := w.tile(t, "api", true)
+	f.Details["c-api"] = docker.Detail{Running: true, Networks: map[string]string{"n": "127.0.0.1"}}
+	_, _, err := w.orch.DialTile(context.Background(), tl.ID, "", 80)
+	var c errs.Conflict
+	if !errors.As(err, &c) || err.Error() != "api is not running" || !(&s3.DialError{Err: err}).RetryableError() {
+		t.Errorf("unnamed = %v, want a retryable api is not running", err)
+	}
+	if _, _, err := w.orch.DialTile(context.Background(), tl.ID, "c-api", 80); !errors.Is(err, errs.ErrNotFound) {
+		t.Errorf("named = %v, want not found", err)
+	}
+}

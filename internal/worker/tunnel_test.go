@@ -88,10 +88,11 @@ type tunRig struct {
 	dials atomic.Int32
 	mu    sync.Mutex
 	got   []netip.AddrPort
-	fail  func(netip.AddrPort) bool // dial error for these
-	hang  func(netip.AddrPort) bool // dial waits for its ctx
-	after func()                    // runs after every good dial
-	to    string                    // where a good dial really goes
+	fail  func(netip.AddrPort) bool          // dial error for these
+	hang  func(netip.AddrPort) bool          // dial waits for its ctx
+	after func()                             // runs after every good dial
+	delay func(netip.AddrPort) time.Duration // a good dial takes this long
+	to    string                             // where a good dial really goes
 }
 
 func newTunRig(t *testing.T, cs map[string]map[string]any, meshAddr, to string) *tunRig {
@@ -109,6 +110,13 @@ func newTunRig(t *testing.T, cs map[string]map[string]any, meshAddr, to string) 
 			if r.hang != nil && r.hang(ap) {
 				<-ctx.Done()
 				return nil, ctx.Err()
+			}
+			if r.delay != nil {
+				select {
+				case <-time.After(r.delay(ap)):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.to)
 			if err == nil && r.after != nil {
@@ -599,5 +607,20 @@ func TestTunnelDockerPool(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 	if _, code := s.inspect(context.Background(), idTile); code != 0 {
 		t.Fatalf("after a restart: code %d", code)
+	}
+}
+
+// The time one address did not use goes to the next: the first refuses at
+// once, the second answers after more than half of the limit.
+func TestTunnelDialShareCarriesOver(t *testing.T) {
+	old := tunnelDialTimeout
+	tunnelDialTimeout = 800 * time.Millisecond
+	t.Cleanup(func() { tunnelDialTimeout = old })
+	cs := map[string]map[string]any{idTile: tileCtr(idTile, true, map[string]string{"a": "10.1.2.3", "b": "10.1.2.4"})}
+	r := newTunRig(t, cs, "10.0.0.1:9000", sink(t))
+	r.fail = func(ap netip.AddrPort) bool { return ap.Addr().String() == "10.1.2.3" }
+	r.delay = func(netip.AddrPort) time.Duration { return 600 * time.Millisecond }
+	if resp, _, _ := r.connect(t, idTile+":80"); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
 	}
 }

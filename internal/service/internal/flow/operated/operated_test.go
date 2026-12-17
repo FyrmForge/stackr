@@ -1,6 +1,7 @@
 package operated_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,6 +45,8 @@ type s3Fake struct {
 	grants                        map[string]string // user -> bucket:read|write
 	protect                       []s3.Protect      // each Protect call, in order
 	restored                      string            // "<prefix>|<exact>|<at>" of the last restore
+	res                           *s3.RestoreResult // when set, what Restore answers, with resErr
+	resErr                        error
 }
 
 func (s *s3Fake) Protect(_ context.Context, _ string, p s3.Protect) error {
@@ -51,8 +54,12 @@ func (s *s3Fake) Protect(_ context.Context, _ string, p s3.Protect) error {
 	return nil
 }
 
-func (s *s3Fake) Restore(_ context.Context, _, prefix string, exact bool, at time.Time, _ func(s3.RestoreResult)) (s3.RestoreResult, error) {
+func (s *s3Fake) Restore(_ context.Context, _, prefix string, exact bool, at time.Time, _ func(s3.RestoreResult), note func(string)) (s3.RestoreResult, error) {
 	s.restored = fmt.Sprintf("%s|%t|%d", prefix, exact, at.Unix())
+	if s.res != nil {
+		note("the server is down, waiting for it")
+		return *s.res, s.resErr
+	}
 	return s3.RestoreResult{Restored: 1}, nil
 }
 
@@ -632,4 +639,50 @@ func TestContainerRestartFenceAndStandbys(t *testing.T) {
 
 func sameNet(a, b docker.NetAttach) bool {
 	return a.Name == b.Name && slices.Equal(a.Aliases, b.Aliases)
+}
+
+// The job log gets the total in every case, naming only what is not zero, and
+// the error says failed only for keys that failed, not for those never tried.
+func TestRestoreBucketSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		res     s3.RestoreResult
+		err     error
+		wantLog []string
+		noLog   []string
+		wantErr string
+	}{
+		{"done", s3.RestoreResult{Restored: 3, Skipped: 1}, nil, []string{"restored 3, left 1 alone"}, []string{"failed", "not tried", "changed"}, ""},
+		{"stopped", s3.RestoreResult{Restored: 2, Failed: 1, NotTried: 4, Err: errors.New("boom")}, nil,
+			[]string{"restored 2", "1 failed", "4 not tried"}, []string{"changed"}, "1 files failed, 4 not tried, the first: boom"},
+		{"changed", s3.RestoreResult{Restored: 2, Changed: 1}, nil, []string{"1 changed during the restore, left alone"}, []string{"failed"}, ""},
+		{"cancelled", s3.RestoreResult{Restored: 2, Skipped: 1}, context.Canceled, []string{"restored 2, left 1 alone"}, nil, "context canceled"},
+		{"cancelled at once", s3.RestoreResult{}, context.Canceled, []string{"restored 0"}, nil, "context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := setup(t, "s3")
+			p, err := w.f.Provision(ctx, w.db, w.orders)
+			must(t, err)
+			res := tc.res
+			w.s3.res, w.s3.resErr = &res, tc.err
+			var log bytes.Buffer
+			err = w.f.RestoreBucket(ctx, p, "", false, time.Unix(1700000000, 0), &log)
+			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			for _, s := range tc.wantLog {
+				if !strings.Contains(log.String(), s) {
+					t.Errorf("log lacks %q:\n%s", s, log.String())
+				}
+			}
+			for _, s := range tc.noLog {
+				if strings.Contains(log.String(), s) {
+					t.Errorf("log has %q:\n%s", s, log.String())
+				}
+			}
+			if !strings.Contains(log.String(), "waiting for it") {
+				t.Errorf("the note did not reach the log:\n%s", log.String())
+			}
+		})
+	}
 }

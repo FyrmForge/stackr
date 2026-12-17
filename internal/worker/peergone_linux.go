@@ -18,7 +18,9 @@ const tcpEstablished = 1
 // node sends no keepalive probes while the panel's zero window probes keep the
 // conn busy. The panel's conn gives up by itself: workerclient's Close sets
 // TCP_USER_TIMEOUT, the kernel resets the conn, and the state becomes CLOSE
-// here. Without that it took about 6 minutes.
+// here. Without that it took about 6 minutes, and that is also the time when
+// the panel process is killed: its Close never runs, so the kernel's own
+// timeout applies.
 func peerGone(c net.Conn) bool {
 	if tc, ok := c.(*tls.Conn); ok {
 		c = tc.NetConn()

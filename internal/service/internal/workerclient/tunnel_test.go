@@ -65,13 +65,23 @@ type tunRig struct {
 	dockerCtx chan struct{} // closed when the docker call of idSlow was cancelled
 	stall     time.Duration // the node's stall limit and tick, 0 = its defaults
 	tick      time.Duration
-	closed    chan struct{} // gets a value when the node closes a dialled container conn
+	maxWrite  atomic.Int64
+	delay     func(netip.AddrPort) time.Duration // a good dial takes this long
+	closed    chan struct{}                      // gets a value when the node closes a dialled container conn
 }
 
 // closeConn tells the rig when the node closes it.
 type closeConn struct {
 	net.Conn
-	closed chan struct{}
+	closed   chan struct{}
+	maxWrite *atomic.Int64 // the biggest single Write the node made to the container
+}
+
+func (c *closeConn) Write(p []byte) (int, error) {
+	if n := int64(len(p)); n > c.maxWrite.Load() {
+		c.maxWrite.Store(n)
+	}
+	return c.Conn.Write(p)
 }
 
 func (c *closeConn) CloseWrite() error { return c.Conn.(*net.TCPConn).CloseWrite() }
@@ -141,11 +151,18 @@ func newTunRig(t *testing.T, lim ...time.Duration) *tunRig {
 			if ap.Port() == 1 { // a dead port
 				return nil, errors.New("refused")
 			}
+			if r.delay != nil {
+				select {
+				case <-time.After(r.delay(ap)):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.container.Addr().String())
 			if err != nil {
 				return nil, err
 			}
-			return &closeConn{c, r.closed}, nil
+			return &closeConn{c, r.closed, &r.maxWrite}, nil
 		},
 	}})
 	t.Cleanup(r.s.Stop)
@@ -460,4 +477,45 @@ func TestDialContainerNoLeaks(t *testing.T) {
 		wantEnd(t, panel, "panel")
 		wantEnd(t, ctr, "container")
 	})
+}
+
+// Uploads reach the container in TLS-record sized writes (16 KB is the most a
+// TLS Read gives), not the 4 KB of a bufio buffer; the same goes for what the
+// panel reads. The MB/s is logged for comparison.
+func TestDialContainerWriteSizes(t *testing.T) {
+	r := newTunRig(t)
+	panel, ctr := r.open(t)
+	const total = 128 << 20
+	start := time.Now()
+	go func() {
+		buf := make([]byte, 1<<20)
+		for n := 0; n < total; n += len(buf) {
+			if _, err := panel.Write(buf); err != nil {
+				return
+			}
+		}
+		_ = panel.(halfCloser).CloseWrite()
+	}()
+	if n, err := io.Copy(io.Discard, ctr); err != nil || n != total {
+		t.Fatalf("%d %v", n, err)
+	}
+	t.Logf("upload %.0f MB/s, biggest write %d", total/1e6/time.Since(start).Seconds(), r.maxWrite.Load())
+	if w := r.maxWrite.Load(); w <= 4096 || w > 32<<10 {
+		t.Fatalf("biggest write %d, want a TLS record (up to 16 KB)", w)
+	}
+	// the panel side: a Read with a big buffer is not cut to the 4 KB bufio's
+	go func() { _, _ = ctr.Write(make([]byte, 8<<20)); _ = ctr.(*net.TCPConn).CloseWrite() }()
+	var most, got int
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := panel.Read(buf)
+		got += n
+		most = max(most, n)
+		if err != nil {
+			break
+		}
+	}
+	if got != 8<<20 || most <= 4096 {
+		t.Fatalf("read %d bytes, biggest read %d", got, most)
+	}
 }

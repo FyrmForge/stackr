@@ -969,7 +969,8 @@ func (f *Flow) Sizes(ctx context.Context, p store.Provision) (current, old int64
 // RestoreBucket copies, for every key under prefix (or the one key, exact), the
 // version that was current at at back on top as a new version. It never
 // deletes, and it is per file, not atomic: a failed file is counted and
-// the rest go on. The job log gets a line per hundred files and the total.
+// the rest go on. The job log gets a line per hundred files, the outage notes
+// and, in every case (done, stopped, cancelled), the total.
 func (f *Flow) RestoreBucket(ctx context.Context, p store.Provision, prefix string, exact bool, at time.Time, log io.Writer) error {
 	c, err := f.bucket(ctx, p)
 	if err != nil {
@@ -980,15 +981,42 @@ func (f *Flow) RestoreBucket(ctx context.Context, p store.Provision, prefix stri
 		if done++; done%100 == 0 {
 			logf(log, "%d files done, %d restored\n", done, r.Restored)
 		}
-	})
+	}, func(line string) { logf(log, "%s\n", line) })
+	if err != nil && r == (s3.RestoreResult{}) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err // nothing was done: the listing failed
+	}
+	var left []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{r.Failed, "failed"}, {r.NotTried, "not tried"}, {r.Changed, "changed during the restore, left alone"}} {
+		if c.n > 0 {
+			left = append(left, fmt.Sprintf("%d %s", c.n, c.what))
+		}
+	}
+	logf(log, "restored %d, left %d alone (not there then, or already that version)%s\n", r.Restored, r.Skipped, prefixed(", ", left))
 	if err != nil {
 		return err
 	}
-	logf(log, "restored %d, left %d alone (not there then, or already that version), failed %d\n", r.Restored, r.Skipped, r.Failed)
-	if r.Failed > 0 {
-		return fmt.Errorf("%d files failed, the first: %w", r.Failed, r.Err)
+	if r.Failed > 0 || r.NotTried > 0 {
+		var parts []string
+		if r.Failed > 0 {
+			parts = append(parts, fmt.Sprintf("%d files failed", r.Failed))
+		}
+		if r.NotTried > 0 {
+			parts = append(parts, fmt.Sprintf("%d not tried", r.NotTried))
+		}
+		return fmt.Errorf("%s, the first: %w", strings.Join(parts, ", "), r.Err)
 	}
 	return nil
+}
+
+// prefixed is sep and the parts joined with ", ", "" for none.
+func prefixed(sep string, parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	return sep + strings.Join(parts, ", ")
 }
 
 func grant(b store.Binding) Grant {

@@ -149,8 +149,9 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 	var out net.Conn
 	var at netip.Addr
 	as := s.tunnelAddrs(c)
-	for _, a := range as { // each address gets its share of the limit
-		ctx, cancel := context.WithTimeout(r.Context(), tunnelDialTimeout/time.Duration(len(as)))
+	end := time.Now().Add(tunnelDialTimeout)
+	for i, a := range as { // each address gets what is left, divided by the addresses left
+		ctx, cancel := context.WithTimeout(r.Context(), time.Until(end)/time.Duration(len(as)-i))
 		o, err := dial(ctx, netip.AddrPortFrom(a, uint16(port)))
 		cancel()
 		if err == nil {
@@ -200,7 +201,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 	pipeWith(s.ctx, in, rw, out, stall, tick)
 }
 
-// stallWriter notes when a write started and has not returned.
+// stallWriter notes when the write in flight started.
 type stallWriter struct {
 	w     io.Writer
 	since atomic.Int64 // unix nanos of the write in flight, 0 = none
@@ -221,8 +222,8 @@ func (s *stallWriter) stalled(d time.Duration) bool {
 // half-close and the other direction runs on until it ends too; an error
 // closes both. There is no idle limit: a silent psql session or a paused
 // pager must live. Dead peers are found by TCP keepalive, and a container
-// that stopped reading while the panel is gone by the TCP state is cut after
-// tunnelStall. Both conns are closed and every goroutine is done on return.
+// that takes nothing for over tunnelStall while the panel is gone by the TCP
+// state is cut. Both conns are closed and every goroutine is done on return.
 func pipe(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn) {
 	pipeWith(ctx, in, inR, out, tunnelStall, tunnelStallTick)
 }
@@ -234,11 +235,15 @@ func pipeWith(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn, sta
 	var bg, cp sync.WaitGroup
 	done := make(chan struct{})
 	tw := &stallWriter{w: out}
-	// The panel left (or died) while a write to the container is stuck: no
-	// read of `in` is pending to notice, and the write never ends. Only both
-	// together cut it: a paused container with a living panel, or a panel
-	// that uploaded everything and left while the container still drains,
-	// must go on.
+	// The panel left while a write to the container is stuck: no read of `in`
+	// is pending to notice, and the write never ends. Only both together cut
+	// it: a paused container with a living panel, or a panel that uploaded
+	// everything and left while the container still drains, must go on. The
+	// watcher times one write (16 KB at most), and a container that takes
+	// anything within the limit normally finishes it; so an upload whose
+	// client has left is cut when the container takes nothing for over the
+	// limit. It sees the panel gone only once the kernel resets the conn (see
+	// peerGone).
 	bg.Go(func() {
 		t := time.NewTicker(tick)
 		defer t.Stop()
@@ -283,7 +288,11 @@ func pipeWith(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn, sta
 // half copies src to w until src ends, then half-closes dst (the conn w
 // writes to). False: an error, or dst cannot be half-closed.
 func half(dst net.Conn, w io.Writer, src io.Reader) bool {
-	if _, err := io.Copy(w, src); err != nil {
+	// Only the Reader is passed: a bufio.Reader's WriteTo would copy in its
+	// 4 KB buffer, while a Read with a big buffer bypasses it once it is
+	// empty. A TLS Read gives one record, 16 KB at most, so that is the size
+	// of the writes to the container.
+	if _, err := io.Copy(w, struct{ io.Reader }{src}); err != nil {
 		return false
 	}
 	cw, ok := dst.(interface{ CloseWrite() error })

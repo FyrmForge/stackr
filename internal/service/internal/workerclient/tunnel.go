@@ -101,7 +101,9 @@ func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // queued behind a full window would otherwise keep probing the node for
 // minutes, and the node cannot tell the panel left. Set at Close only: a
 // paused container with a living panel is never cut by it, and a container
-// that drains reopens the window, which restarts the clock.
+// that drains reopens the window, which restarts the clock. Measured on
+// loopback, a client that leaves a stuck 8 MB upload was noticed by the node
+// after 48 s with this option and after 5 min 53 s without it.
 var closeUserTimeout = 30 * time.Second
 
 // Close gives the kernel its limit for what is still queued, then closes.
