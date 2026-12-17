@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -876,11 +877,18 @@ func refill(c *echo.Context, err error, show func() error) error {
 		return middleware.HTTPError(err)
 	}
 	r := pages.Refill{Action: c.Request().URL.Path, Msg: msg}
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		r.Ask, r.Msg = render.AskOf(c, cn), "" // the form stays as typed, the dialog asks
+	}
 	if inv, ok := errs.IsInvalid(err); ok {
 		r.Field, r.Msg = inv.Field, inv.Msg
 	}
 	if r.Form, err = c.FormValues(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	if r.Ask != nil {
+		r.Form = maps.Clone(r.Form)
+		r.Form.Del("confirm")
 	}
 	req := c.Request()
 	c.SetRequest(req.WithContext(pages.WithRefill(req.Context(), r)))

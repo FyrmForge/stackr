@@ -168,6 +168,9 @@ templ ServerDomains(v ServerDomainsView) {
 				<p class="mt-1.5 text-xs text-rw-faint">Certificate notices go here.</p>
 			</div>
 			<button type="submit" class="btn btn-primary w-full">Save and continue</button>
+			if a := askOf(ctx, v.Base + "/domains"); a != nil {
+				@c.Ask(c.AskView{Lines: a.Lines, Act: a.Act, Code: a.Code, Vals: a.Vals, Action: a.Action, Target: "#" + ShellID})
+			}
 		</form>
 		<p class="mt-3 text-center"><a href={ templ.SafeURL(v.Base + "?pick=1") } class="text-xs text-rw-faint hover:text-rw-text transition-colors">Set up from a file instead</a></p>
 	}

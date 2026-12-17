@@ -605,7 +605,7 @@ func (h *handler) serverDomains(c *echo.Context) error {
 	for _, k := range []string{"root_domain", "panel_domain", "acme_email"} {
 		vals[k] = strings.TrimSpace(c.FormValue(k))
 	}
-	if err := h.orch.SetSettings(c.Request().Context(), vals); err != nil {
+	if err := h.orch.SetSettings(c.Request().Context(), vals, strings.TrimSpace(c.FormValue("confirm"))); err != nil {
 		return h.refillStep(c, err, "domains")
 	}
 	hamrmw.SetFlash(c, "Domains saved.", hamrmw.FlashSuccess)

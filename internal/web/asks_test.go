@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 		draw   func(t *testing.T, s *webtest.Site, r rig) string // the page the form is on
 		action func(r rig) string                                // the form's hx-post, query left off
 		typed  func(v url.Values)
+		plain  bool // a form with no save bar: nothing to mark as still to save
 	}
 	get := func(path string) func(*testing.T, *webtest.Site, rig) string {
 		return func(t *testing.T, s *webtest.Site, _ rig) string { return s.Do(t, "GET", path, nil).Body.String() }
@@ -53,6 +55,35 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			typed:  func(v url.Values) { v.Set("name", "dev") },
 		},
 		{
+			name: "setup guide domains",
+			setup: func(t *testing.T, s *webtest.Site) rig {
+				// an auto host under the root, inside a zone whose default is private: renaming the root opens it
+				ctx := context.Background()
+				r := openRowIn(t, s, "", "acme.example.dev")
+				if err := s.Orch.SetSettings(ctx, map[string]string{"root_domain": "example.dev"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Auto: true}); err != nil {
+					t.Fatal(err)
+				}
+				zone, err := s.Store.DNSDomains.GetByName(ctx, "acme.example.dev")
+				if err == nil {
+					err = s.Store.DNSDomains.SetTileIngress(ctx, zone.ID, "tailscale")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.session = s.Env.Session(t, s.Env.User(t, "root@acme.test", true))
+				return r
+			},
+			draw: func(t *testing.T, s *webtest.Site, r rig) string {
+				return s.As(t, r.session, "GET", "/-/setup/server/ui/domains", nil).Body.String()
+			},
+			action: func(rig) string { return "/-/setup/server/domains" },
+			typed:  func(v url.Values) { v.Set("root_domain", "elsewhere.org") },
+			plain:  true,
+		},
+		{
 			name:   "env rename",
 			setup:  privateTier,
 			draw:   get("/acme/shop/dev/-/drawer?tab=settings&open=general"),
@@ -67,7 +98,12 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			action := f.action(r)
 			first := webtest.FormAt(t, f.draw(t, s, r), action)
 			f.typed(first.Form)
-			rec := s.Do(t, "POST", first.Path, first.Form)
+			var rec *httptest.ResponseRecorder
+			if r.session != "" {
+				rec = s.As(t, r.session, "POST", first.Path, first.Form)
+			} else {
+				rec = s.Do(t, "POST", first.Path, first.Form)
+			}
 			if rec.Code != http.StatusUnprocessableEntity && rec.Code != http.StatusOK {
 				t.Fatalf("first post = %d\n%s", rec.Code, rec.Body)
 			}
@@ -86,7 +122,7 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			if !sameForm(kept.Form, first.Form) {
 				t.Errorf("behind the dialog the form holds %v, was typed %v", kept.Form, first.Form)
 			}
-			if !kept.Refused {
+			if !kept.Refused && !f.plain {
 				t.Errorf("behind the dialog the form is not marked still to save")
 			}
 		})
@@ -105,15 +141,20 @@ func sameForm(a, b url.Values) bool {
 }
 
 // rig is what a case's setup made: the row of the tile.
-type rig struct{ row string }
+type rig struct{ row, session string }
 
 // openRow is a row on a managed domain with its own tile ingress (Tailscale
 // opens nothing, "Direct" opens it); "" = the row takes its tier's.
 func openRow(t *testing.T, s *webtest.Site, ingress string) rig {
+	return openRowIn(t, s, ingress, "acme.dev")
+}
+
+// openRowIn is openRow on the managed domain zone.
+func openRowIn(t *testing.T, s *webtest.Site, ingress, zone string) rig {
 	t.Helper()
 	ctx := context.Background()
 	s.Tailscale(t)
-	s.DNS.Zones = []service.DNSZone{{Name: "acme.dev", OurDNS: true}}
+	s.DNS.Zones = []service.DNSZone{{Name: zone, OurDNS: true}}
 	s.DNS.OfferProxy()
 	ns, _ := s.Store.Nodes.List(ctx)
 	ns[0].PublicIP = "198.51.100.1"
@@ -124,14 +165,14 @@ func openRow(t *testing.T, s *webtest.Site, ingress string) rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Orch.ManageDNSDomain(ctx, &s.Org, c.Connector.ID, "acme.dev", nil); err != nil {
+	if _, err := s.Orch.ManageDNSDomain(ctx, &s.Org, c.Connector.ID, zone, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = s.Orch.UpdateTile(ctx, s.Tile.ID, func(tl *service.Tile) error { tl.ContainerPort = 80; return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "shop.acme.dev"})
+	d, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "shop." + zone})
 	if err != nil {
 		t.Fatal(err)
 	}
