@@ -140,9 +140,6 @@ func (o *Orchestrator) bindTailscale(ctx context.Context, installID string, m *e
 	if _, err := o.tsStateKey(ctx, installID); err != nil {
 		return err
 	}
-	if err := o.store.Settings.Delete(ctx, tsLeftoverKey); err != nil { // a new add starts: the old note is done
-		return err
-	}
 	return o.saveTSBinding(ctx, tsBinding{InstallID: installID, State: tsActive})
 }
 

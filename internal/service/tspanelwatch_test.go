@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -850,6 +852,11 @@ func TestForceNoteIsPersistedOnce(t *testing.T) {
 			}
 			if strings.Contains(got[0], "Logged out") {
 				t.Errorf("claims a logout: %q", got[0])
+			}
+			// adding Tailscale again keeps it: nothing was deleted over there
+			must(t, p.orch.bindTailscale(ctx, p.in.ID, &extmanifest.Manifest{TileIngress: []extmanifest.TileIngress{{Name: tailscaleIngress}}}))
+			if again := p.orch.TailscaleLeftovers(ctx); !slices.Equal(again, got) {
+				t.Errorf("after a new add: %q", again)
 			}
 		})
 	}

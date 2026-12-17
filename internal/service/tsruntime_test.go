@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -677,18 +676,6 @@ func TestUninstallTailscaleLeftoverNote(t *testing.T) {
 		if got := w.orch.TailscaleLeftovers(ctx); len(got) != 0 {
 			t.Fatalf("dismissed note stayed: %q", got)
 		}
-	}
-}
-
-// A new Tailscale add clears the note of the last removal.
-func TestTailscaleLeftoverClearedByNewAdd(t *testing.T) {
-	t.Parallel()
-	w := newTSWorld(t)
-	ctx := context.Background()
-	must(t, w.orch.store.Settings.Set(ctx, tsLeftoverKey, "old"))
-	must(t, w.orch.bindTailscale(ctx, w.in.ID, &extmanifest.Manifest{TileIngress: []extmanifest.TileIngress{{Name: tailscaleIngress}}}))
-	if got := w.orch.TailscaleLeftovers(ctx); len(got) != 0 {
-		t.Fatalf("note stayed: %q", got)
 	}
 }
 

@@ -870,7 +870,7 @@ func tsLeftoverText(mode, name string, loggedOut bool) string {
 
 // TailscaleLeftovers are the notes of what is left to delete by hand after a
 // disconnect or a replaced device, oldest first, one per line in the setting.
-// They stay until dismissed one by one or a new add starts.
+// They stay until dismissed one by one: a new add deletes nothing in the old tailnet.
 func (o *Orchestrator) TailscaleLeftovers(ctx context.Context) []string {
 	v, _, _ := o.store.Settings.Get(ctx, tsLeftoverKey)
 	return slices.DeleteFunc(strings.Split(v, "\n"), func(n string) bool { return n == "" })
