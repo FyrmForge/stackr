@@ -83,3 +83,10 @@ func TestRefusedWriteIsNotOwnership(t *testing.T) {
 		t.Fatal("pending lost with the reply")
 	}
 }
+
+// The panel reads the same keys (internal/service tsLedgerKey): this value is pinned in both places.
+func TestLedgerKeyIsPinned(t *testing.T) {
+	if got := ledgerID("client-1"); got != "5704de18fc6045e4" {
+		t.Fatalf("ledgerID = %s", got)
+	}
+}

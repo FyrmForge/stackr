@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -359,11 +361,19 @@ func (o *Orchestrator) TailscalePanelLine(ctx context.Context) (string, error) {
 
 // ---- the removal ----
 
+// tsLedgerKey is the connector's key of one list (written, pending) of the
+// OAuth client's ledger: splitdns/<first 8 bytes of sha256(client) in hex>/<list>.
+// The connector keeps one ledger per client, as a client is one tailnet.
+func tsLedgerKey(client, list string) string {
+	sum := sha256.Sum256([]byte(client))
+	return "splitdns/" + hex.EncodeToString(sum[:8]) + "/" + list
+}
+
 // tsSplitOwned is what the connector says it wrote for name: the values in its
-// written list and its pending write.
-func (o *Orchestrator) tsSplitOwned(ctx context.Context, installID string) (map[string][][]string, error) {
+// written list and its pending write, in the ledger of the OAuth client.
+func (o *Orchestrator) tsSplitOwned(ctx context.Context, installID, client string) (map[string][][]string, error) {
 	out := map[string][][]string{}
-	if raw, err := o.extconn.KVGet(ctx, installID, "splitdns/written"); err == nil {
+	if raw, err := o.extconn.KVGet(ctx, installID, tsLedgerKey(client, "written")); err == nil {
 		var written map[string][]string
 		if err := json.Unmarshal(raw, &written); err != nil {
 			return nil, errors.New("the connector's written list is not readable")
@@ -374,7 +384,7 @@ func (o *Orchestrator) tsSplitOwned(ctx context.Context, installID string) (map[
 	} else if !errors.Is(err, errs.ErrNotFound) {
 		return nil, err
 	}
-	if raw, err := o.extconn.KVGet(ctx, installID, "splitdns/pending"); err == nil {
+	if raw, err := o.extconn.KVGet(ctx, installID, tsLedgerKey(client, "pending")); err == nil {
 		var pend struct {
 			Set map[string][]string `json:"set"`
 		}
@@ -421,7 +431,7 @@ func (o *Orchestrator) tsRemoveEntry(ctx context.Context, w tsWatch, m *tsPause,
 		m.Failed = true
 		slog.Warn("tailscale: the panel's split DNS entry was not removed", "err", tsapi.Clean(err.Error(), w.id, w.secret))
 	}
-	owned, err := o.tsSplitOwned(ctx, w.b.InstallID)
+	owned, err := o.tsSplitOwned(ctx, w.b.InstallID, w.id)
 	if err != nil {
 		fail(err)
 		return false
@@ -474,7 +484,7 @@ func (o *Orchestrator) tsForceCleanup(ctx context.Context, b tsBinding) (mode st
 	}
 	ctx, cancel := context.WithTimeout(ctx, tsForceBudget)
 	defer cancel()
-	owned, err := o.tsSplitOwned(ctx, b.InstallID)
+	owned, err := o.tsSplitOwned(ctx, b.InstallID, id)
 	if err != nil { // what we wrote is unknown: the note says to look
 		slog.Warn("tailscale: force: the written split DNS list was not read", "err", tsapi.Clean(err.Error(), id, secret))
 		return mode, nil, true

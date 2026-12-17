@@ -151,7 +151,7 @@ func newPauseWorld(t *testing.T, mode string) *pauseWorld {
 
 func (p *pauseWorld) written(m map[string][]string) {
 	b, _ := json.Marshal(m)
-	must1(p.orch.extconn.KVPut(context.Background(), p.in.ID, "splitdns/written", b))
+	must1(p.orch.extconn.KVPut(context.Background(), p.in.ID, tsLedgerKey(pwClient, "written"), b))
 }
 
 func must1(err error) {
@@ -308,7 +308,7 @@ func TestPanelPauseExactCompare(t *testing.T) {
 	r := newPauseWorld(t, "tailscale")
 	r.written(map[string][]string{})
 	b, _ := json.Marshal(map[string]any{"set": map[string][]string{pwHost: {"100.64.0.5"}}})
-	must(t, r.orch.extconn.KVPut(context.Background(), r.in.ID, "splitdns/pending", b))
+	must(t, r.orch.extconn.KVPut(context.Background(), r.in.ID, tsLedgerKey(pwClient, "pending"), b))
 	r.beat(r.t0.Add(tsSilence))
 	if len(r.patches()) != 1 {
 		t.Fatal("a pending entry was not removed")
@@ -606,7 +606,7 @@ func TestUnreadableSplitListIsNotNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := newPauseWorld(t, "tailscale")
-	must(t, p.orch.extconn.KVPut(ctx, p.in.ID, "splitdns/written", []byte("{not json")))
+	must(t, p.orch.extconn.KVPut(ctx, p.in.ID, tsLedgerKey(pwClient, "written"), []byte("{not json")))
 	p.beat(p.t0.Add(tsSilence))
 	m, _ := p.paused()
 	if !m.Failed || m.Done || len(p.patches()) != 0 || !strings.Contains(p.problem(), "could not be removed") {
@@ -1084,5 +1084,12 @@ func TestPanelPauseContactBeforeThePatchAndOtherInstall(t *testing.T) {
 	q.beat(at)
 	if _, ok := q.paused(); !ok {
 		t.Fatal("a call of another install held the pause back")
+	}
+}
+
+// The connector keeps its ledger under this key (cmd/stackr-tailscale ledgerID): pinned in both places.
+func TestLedgerKeyIsPinned(t *testing.T) {
+	if got := tsLedgerKey("client-1", "written"); got != "splitdns/5704de18fc6045e4/written" {
+		t.Fatalf("tsLedgerKey = %s", got)
 	}
 }
