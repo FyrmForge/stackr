@@ -534,9 +534,9 @@ func (o *Orchestrator) walkOrgPlan(
 			_, err = o.SetTierLock(ctx, og.ID, c.Tile, c.New == "locked")
 		case "tier-ingress":
 			if c.Tile == tier.PR {
-				err = o.SetPRIngress(ctx, og.ID, f.PRTileIngress, tier.PR)
+				err = o.SetPRIngress(ctx, og.ID, f.PRTileIngress, "")
 			} else {
-				_, err = o.SetTierIngress(ctx, og.ID, c.Tile, fileTier(f, c.Tile).TileIngress, c.Tile)
+				_, err = o.SetTierIngress(ctx, og.ID, c.Tile, fileTier(f, c.Tile).TileIngress, "")
 			}
 		case "tier-pin":
 			err = o.setTierPinFile(ctx, og.ID, c.Tile, fileTier(f, c.Tile).Pin)
