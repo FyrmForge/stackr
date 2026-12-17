@@ -43,6 +43,23 @@ const (
 // ponytail: one global lock, a per-placement one if settles ever queue up.
 var placementMoveMu sync.Mutex
 
+// pmQueued counts the pmRun calls still queueing the env moves of a repoint
+// (under placementMoveMu): an env not begun yet is no leftover.
+var pmQueued = map[string]int{}
+
+func pmQueueing(id string) (end func()) {
+	placementMoveMu.Lock()
+	pmQueued[id]++
+	placementMoveMu.Unlock()
+	return func() {
+		placementMoveMu.Lock()
+		defer placementMoveMu.Unlock()
+		if pmQueued[id]--; pmQueued[id] <= 0 {
+			delete(pmQueued, id)
+		}
+	}
+}
+
 // MoveEnvLine is one env a move takes along.
 type MoveEnvLine struct {
 	Path     string
@@ -738,6 +755,8 @@ func (o *Orchestrator) pmRun(ctx context.Context, by *Principal, pm store.Placem
 	}
 	var first Job
 	var warn []error
+	endQueue := pmQueueing(pm.ID)
+	defer endQueue()
 	for _, e := range pmMovers(es, pm.ToNode) {
 		if e.NodeID == "" {
 			continue
@@ -752,6 +771,7 @@ func (o *Orchestrator) pmRun(ctx context.Context, by *Principal, pm store.Placem
 			first = j
 		}
 	}
+	endQueue()
 	if err := o.placementMoveSettle(ctx, pm.ID, nil); err != nil {
 		return first, err
 	}
@@ -1047,8 +1067,54 @@ func (o *Orchestrator) placementMoveSettleLocked(ctx context.Context, pmID strin
 		return true, o.store.PlacementMoves.SetState(ctx, pm.ID, pmDone, "", &now)
 	case rolled != nil && rolled.Phase == move.RolledBack && pm.State == pmRunning:
 		return false, o.store.PlacementMoves.SetState(ctx, pm.ID, pmFailed, rolled.Error, &now)
+	case pm.State == pmRunning && pmQueued[pm.ID] == 0:
+		if msg := o.pmLeftover(ctx, pm, es); msg != "" {
+			return false, o.store.PlacementMoves.SetState(ctx, pm.ID, pmFailed, msg, &now)
+		}
 	}
 	return false, nil
+}
+
+// pmLeftover: once no env of the placement has a move to wait for, an env still
+// on the old node (it landed in the placement meanwhile) is what is left. The
+// sentence is the repoint's failure, so Try again moves it.
+func (o *Orchestrator) pmLeftover(ctx context.Context, pm store.PlacementMove, es []store.Environment) string {
+	var left *store.Environment
+	for i, e := range es {
+		ms, err := o.store.Moves.ListByEnv(ctx, e.ID)
+		if err != nil || slices.ContainsFunc(ms, func(m EnvMove) bool { return !moveEnded(m) }) {
+			return "" // a move is still to end: it settles again
+		}
+		if e.NodeID == pm.FromNode && left == nil {
+			left = &es[i]
+		}
+	}
+	if left == nil {
+		return ""
+	}
+	path, err := o.pmEnvPath(ctx, *left)
+	if err != nil {
+		return ""
+	}
+	_, path, _ = strings.Cut(path, "/") // stack/env
+	return fmt.Sprintf("%s still runs on %s. Try again to move it.", path, o.pmNodeNames(ctx).label(pm.FromNode))
+}
+
+// healPlacementMoves settles the repoints a restart left running (v0.8.62
+// left some with nothing to do).
+func (o *Orchestrator) healPlacementMoves(ctx context.Context) {
+	ps, err := o.store.Placements.List(ctx)
+	if err != nil {
+		slog.Warn("placement move: boot settle skipped", "err", err)
+		return
+	}
+	for _, p := range ps {
+		if pm, err := o.store.PlacementMoves.Latest(ctx, p.ID); err == nil && pm.State == pmRunning {
+			if err := o.placementMoveSettle(ctx, pm.ID, nil); err != nil {
+				slog.Warn("placement move: boot settle failed", "move", pm.ID, "err", err)
+			}
+		}
+	}
 }
 
 // RetryPlacementMove (admin) moves the envs a failed repoint left behind.

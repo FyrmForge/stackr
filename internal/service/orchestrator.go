@@ -1258,6 +1258,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if err := orch.resumeMoves(ctx); err != nil {
 		slog.Warn("moves: resume failed", "err", err)
 	}
+	orch.healPlacementMoves(ctx)
 	orch.resumePGUpgrades(ctx)
 	orch.resumePGExt(ctx)
 	orch.redeployRestored(ctx)
