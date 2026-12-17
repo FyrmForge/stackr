@@ -27,9 +27,9 @@ func externalRoutes(rs []Route, tlsOn bool, in Install) (plain, secure []placed,
 		// connector's ranges forwarded, when one applies.
 		serve := func(host string, rt route) []placed {
 			if foreign := foreignRanges(in, host); len(foreign) > 0 {
-				return []placed{{host, "", ingressGuard(in, []string{host}, "", foreign)}, {host, "", rt}}
+				return []placed{{host, "", ingressGuard(in, []string{host}, "", foreign), RouteRow{}}, {host, "", rt, RouteRow{}}}
 			}
-			return []placed{{host, "", rt}}
+			return []placed{{host, "", rt, RouteRow{}}}
 		}
 		if r.Mode == "passthrough" {
 			plain = append(plain, serve(r.Host, serveRoute(r.Host, dial(r.Target, "80"), nil))...)
@@ -51,7 +51,7 @@ func externalRoutes(rs []Route, tlsOn bool, in Install) (plain, secure []placed,
 		ps := serve(r.Host, serveRoute(r.Host, r.Target, tr))
 		if tlsOn {
 			secure = append(secure, ps...)
-			plain = append(plain, placed{r.Host, "", forceRoute(r.Host, "")})
+			plain = append(plain, placed{r.Host, "", forceRoute(r.Host, ""), RouteRow{}})
 		} else {
 			plain = append(plain, ps...)
 		}

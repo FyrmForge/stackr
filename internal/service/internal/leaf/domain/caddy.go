@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -94,6 +97,22 @@ type Install struct {
 	// request from them first, whatever the host firewall does with traffic
 	// inside one bridge.
 	ConnectorNets []netip.Prefix
+
+	// Refused are the rows Caddy would not load (id -> the RowSig it refused):
+	// a row still as it was is held, never sent again, so the push of
+	// everybody else lands.
+	Refused map[string]string
+	// Routes, when set, is told of each server built: the stored row behind
+	// each route, in the order of the server's routes, so an error that names
+	// "route 7" can be traced to its row. node is the BuildNode's.
+	Routes func(node, server string, rows []RouteRow)
+	node   string
+}
+
+func (in Install) emit(server string, rows []RouteRow) {
+	if in.Routes != nil {
+		in.Routes(in.node, server, rows)
+	}
 }
 
 // HostSeals fingerprints each host's rows by the ingress they name.
@@ -186,6 +205,20 @@ type route = map[string]any
 type placed struct {
 	host, path string
 	r          any
+	row        RouteRow // the stored row it came from; zero for the rest
+}
+
+// RouteRow names the stored row a route of a Caddy server came from, with a
+// signature of the row as it was read (RowSig).
+type RouteRow struct{ ID, Sig string }
+
+// RowSig is a fingerprint of everything of a row (and its tile's health
+// check) that goes into its routes: an edit changes it.
+func RowSig(d store.Domain, t TileRoute) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|%s|%d|%t|%t|%s|%s|%s|%s|%d|%d|%d|%d", d.Host, d.Path, d.ContainerPort, d.HTTPS, d.ForceHTTPS, d.RedirectTo, d.ProxyJSON, d.RawCaddy,
+		t.HealthPath, t.HealthStatus, t.HealthIntervalS, t.HealthTimeoutS, t.HealthRetries)
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // Build turns every exposed tile and every external route into one whole
@@ -215,21 +248,21 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		var gate []placed
 		if foreign := foreignRanges(in, h); len(foreign) > 0 {
 			// The panel's login throttle reads the forwarded address.
-			gate = []placed{{"", "", ingressGuard(in, []string{h, "registry." + h}, "", foreign)}}
+			gate = []placed{{"", "", ingressGuard(in, []string{h, "registry." + h}, "", foreign), RouteRow{}}}
 		}
 		if tlsOn {
-			secure = append(append(secure, gate...), placed{"", "", serve})
-			plain = append(plain, placed{"", "", forceRoute(h, "")}, placed{"", "", forceRoute("registry."+h, "")})
+			secure = append(append(secure, gate...), placed{"", "", serve, RouteRow{}})
+			plain = append(plain, placed{"", "", forceRoute(h, ""), RouteRow{}}, placed{"", "", forceRoute("registry."+h, ""), RouteRow{}})
 			httpsHosts[h], httpsHosts["registry."+h] = true, true
 		} else {
-			plain = append(append(plain, gate...), placed{"", "", serve})
+			plain = append(append(plain, gate...), placed{"", "", serve, RouteRow{}})
 		}
 	}
 
 	if in.Probe != "" && in.ProbeID != "" {
 		r := route{"match": []route{{"path": []string{in.Probe}}}, "terminal": true,
 			"handle": []route{{"handler": "static_response", "status_code": 200, "body": in.ProbeID}}}
-		plain, secure = append(plain, placed{"", in.Probe, r}), append(secure, placed{"", in.Probe, r})
+		plain, secure = append(plain, placed{"", in.Probe, r, RouteRow{}}), append(secure, placed{"", in.Probe, r, RouteRow{}})
 	}
 
 	plans := planRows(in, tiles, expand, tlsOn, closed, nil)
@@ -246,7 +279,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 				// Never just skipped: the row's address would fall to a shorter
 				// path or a wildcard of the same host, with no login.
 				if tlsOn {
-					s = append(s, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
+					s = append(s, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
 					if d.HTTPS {
 						httpsHosts[d.Host] = true
 					}
@@ -256,7 +289,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 						noCert = append(noCert, d.Host)
 					}
 				}
-				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
+				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
 				continue
 			}
 			// Each guard sits directly before its row's route with the same
@@ -266,11 +299,11 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 			other := otherMethods(d, t)
 			put := func(dst []placed, r any, tail []route) []placed {
 				for _, g := range rp.guards {
-					dst = append(dst, placed{d.Host, lp, g})
+					dst = append(dst, placed{d.Host, lp, g, rp.ref})
 				}
-				dst = append(dst, placed{d.Host, lp, r})
+				dst = append(dst, placed{d.Host, lp, r, rp.ref})
 				for _, x := range tail {
-					dst = append(dst, placed{d.Host, lp, x})
+					dst = append(dst, placed{d.Host, lp, x, rp.ref})
 				}
 				return dst
 			}
@@ -363,7 +396,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		httpTail = nil
 		for _, h := range customHosts(custom) {
 			if !httpsHosts[h] { // a host stackr already routes has its :80 route
-				plain = append(plain, placed{h, "", forceRoute(h, "")})
+				plain = append(plain, placed{h, "", forceRoute(h, ""), RouteRow{}})
 			}
 			httpsHosts[h] = true // the same certificate rules as every other host
 		}
@@ -374,14 +407,18 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		// tcp4: Go binds 0.0.0.0 dual-stack, so the network has to say IPv4.
 		bind = "tcp4/0.0.0.0"
 	}
-	servers := route{"http": server(bind+":80", plain, in.TrustedProxies, httpTail, in)}
+	httpSrv, httpRows := server(bind+":80", plain, in.TrustedProxies, httpTail, in)
+	in.emit("http", httpRows)
+	servers := route{"http": httpSrv}
 	// per_host: requests, status codes and latency per host on the admin
 	// API's /metrics, which the panel's sampler turns into tile traffic.
 	// grace_period: without it a reload waits forever for open SSE/websocket
 	// connections, stalling every config push.
 	apps := route{"http": route{"servers": servers, "metrics": route{"per_host": true}, "grace_period": "5s"}}
 	if tlsOn {
-		servers["https"] = server(bind+":443", secure, in.TrustedProxies, custom, in)
+		httpsSrv, httpsRows := server(bind+":443", secure, in.TrustedProxies, custom, in)
+		in.emit("https", httpsRows)
+		servers["https"] = httpsSrv
 		auto := route{"disable_redirects": true}
 		for _, p := range secure {
 			if p.host != "" { // the absolute form of a host matcher is no certificate either
@@ -443,7 +480,7 @@ func BuildNode(node string, in Install, tiles []TileRoute, routes []NodeRoute, e
 		in.PanelHost = ""
 		in.Private = nil
 	}
-	in.ProbeID = node
+	in.ProbeID, in.node = node, node
 	var ts []TileRoute
 	for _, t := range tiles {
 		if at(t.IngressNode) {
@@ -524,16 +561,17 @@ func BuildAll(in Install, tiles []TileRoute, routes []NodeRoute, expand Expand) 
 
 // server orders routes the way Caddy needs them (it takes the first match):
 // the panel first, exact hosts before wildcards, longer paths first.
-func server(listen string, rs []placed, trusted []string, tail []json.RawMessage, in Install) route {
+func server(listen string, rs []placed, trusted []string, tail []json.RawMessage, in Install) (route, []RouteRow) {
 	sortPlaced(rs)
 	routes := serverHead(in)
+	ids := make([]RouteRow, len(routes), len(routes)+len(rs)+len(tail)+4)
 	if len(in.ConnectorNets) > 0 {
 		nets := make([]string, len(in.ConnectorNets))
 		for i, p := range in.ConnectorNets {
 			nets[i] = p.Masked().String()
 		}
-		routes = append(routes, route{"match": []route{{"remote_ip": route{"ranges": nets}}}, "terminal": true,
-			"handle": []route{{"handler": "static_response", "abort": true}}})
+		routes, ids = append(routes, route{"match": []route{{"remote_ip": route{"ranges": nets}}}, "terminal": true,
+			"handle": []route{{"handler": "static_response", "abort": true}}}), append(ids, RouteRow{})
 	}
 	if hs := hostList(in.ClosedHosts); len(hs) > 0 {
 		// First of all, so no wildcard row, custom route or probe answers for
@@ -546,18 +584,18 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 		for _, h := range slices.Clone(hs) {
 			hs = append(hs, h+".")
 		}
-		routes = append(routes, route{"match": []route{{"host": hs}}, "terminal": true,
-			"handle": []route{{"handler": "log_append", "key": "blocked_by", "value": "private"}, notFound()}})
+		routes, ids = append(routes, route{"match": []route{{"host": hs}}, "terminal": true,
+			"handle": []route{{"handler": "log_append", "key": "blocked_by", "value": "private"}, notFound()}}), append(ids, RouteRow{})
 	}
 	for _, r := range rs {
-		routes = append(routes, r.r)
+		routes, ids = append(routes, r.r), append(ids, r.row)
 	}
 	for _, r := range tail {
-		routes = append(routes, r) // after ours: the first match wins
+		routes, ids = append(routes, r), append(ids, RouteRow{}) // after ours: the first match wins
 	}
 	// A host nothing routes is a 404, not Caddy's empty 200. ACME HTTP
 	// challenges are answered before the routes run.
-	routes = append(routes, route{"handle": []route{notFound()}})
+	routes, ids = append(routes, route{"handle": []route{notFound()}}), append(ids, RouteRow{})
 	s := route{"listen": []string{listen}, "routes": routes}
 	if in.AccessLog {
 		s["logs"] = route{} // switches the server's access log on
@@ -569,7 +607,7 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 		// caller made up, and "visitors" would judge the fake.
 		s["trusted_proxies_strict"] = 1
 	}
-	return s
+	return s, ids
 }
 
 // notFound is the answer of a host stackr does not know, and of a closed one.
@@ -666,7 +704,7 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 	served := map[string]bool{} // private hosts with at least one rendered route
 	var noCert []string
 	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
-		rs = append(rs, placed{"", "", panelRoute(in, []string{h})})
+		rs = append(rs, placed{"", "", panelRoute(in, []string{h}), RouteRow{}})
 	}
 	plans := planRows(in, tiles, expand, true, nil, private)
 	for i, t := range tiles {
@@ -681,17 +719,17 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 					continue
 				}
 				hs = append(hs, hostKey(d.Host)) // the host is served either way: a 503, not a cut connection
-				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
+				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
 				noCert = append(noCert, d.Host+".") // the absolute form of the held route is no certificate
 				continue
 			}
 			hs = append(hs, hostKey(d.Host))
 			for _, g := range rp.guards {
-				p = append(p, placed{d.Host, lp, g})
+				p = append(p, placed{d.Host, lp, g, rp.ref})
 			}
-			p = append(p, placed{d.Host, lp, rp.serve})
+			p = append(p, placed{d.Host, lp, rp.serve, rp.ref})
 			for _, x := range otherMethods(d, t) {
-				p = append(p, placed{d.Host, lp, x})
+				p = append(p, placed{d.Host, lp, x, rp.ref})
 			}
 		}
 		err := errors.Join(held...)
@@ -709,23 +747,25 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 	}
 	sortPlaced(rs)
 	routes := serverHead(in)
+	ids := make([]RouteRow, len(routes), len(routes)+len(rs)+3)
 	// The visitor (the PROXY address) has to be a tailnet address. ponytail:
 	// the connector writes that header, so a forged one carrying a tailnet IP
 	// passes; the listener source rules are what keep others off the socket.
-	routes = append(routes, route{"match": []route{{"not": []route{{"remote_ip": route{"ranges": []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}}}}}},
-		"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}})
+	routes, ids = append(routes, route{"match": []route{{"not": []route{{"remote_ip": route{"ranges": []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}}}}}},
+		"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}}), append(ids, RouteRow{})
 	for _, r := range rs {
-		routes = append(routes, r.r)
+		routes, ids = append(routes, r.r), append(ids, r.row)
 	}
 	// A host this listener serves answers 404 when no route of it matched (a
 	// path-only host has none at /, which the probe asks); only a name it does
 	// not serve is cut.
 	names := hostList(slices.Collect(maps.Keys(served)))
 	if len(names) > 0 {
-		routes = append(routes, route{"match": []route{{"host": names}}, "terminal": true,
-			"handle": []route{{"handler": "static_response", "status_code": 404}}})
+		routes, ids = append(routes, route{"match": []route{{"host": names}}, "terminal": true,
+			"handle": []route{{"handler": "static_response", "status_code": 404}}}), append(ids, RouteRow{})
 	}
-	routes = append(routes, route{"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}})
+	routes, ids = append(routes, route{"terminal": true, "handle": []route{{"handler": "static_response", "abort": true}}}), append(ids, RouteRow{})
+	in.emit("private", ids)
 	// Only the names this listener serves get a handshake: a certificate for
 	// any other name the proxy holds is never offered here.
 	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
@@ -936,7 +976,7 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 		expand = t.Expand
 	}
 	if d.RawCaddy != "" {
-		if !json.Valid([]byte(d.RawCaddy)) {
+		if !json.Valid([]byte(d.RawCaddy)) || checkRaw(d.RawCaddy) != nil {
 			return nil, errBadProxy // one bad row must not break the marshal of every site
 		}
 		return json.RawMessage(d.RawCaddy), nil
@@ -971,6 +1011,15 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 	if err := checkProxyStrings(e); err != nil {
 		return nil, err
 	}
+	if err := checkLimits(e); err != nil {
+		return nil, err
+	}
+	if d.ContainerPort < 1 || d.ContainerPort > 65535 {
+		return nil, errs.Invalidf("port", "the container port is not a port")
+	}
+	if err := checkHealth(t); err != nil {
+		return nil, err
+	}
 	var hs []route
 	auth, err := authHandlers(e, t, expand)
 	if err != nil {
@@ -997,6 +1046,23 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 	}
 	hs = append(hs, upstream(d, t, e))
 	return route{"match": match(d.Host, d.Path, e.Methods), "terminal": true, "handle": hs}, nil
+}
+
+// checkHealth refuses a health check Caddy would not load: a path that is
+// not a URL path, a time beyond a day.
+func checkHealth(t TileRoute) error {
+	if t.HealthPath == "" {
+		return nil
+	}
+	if _, err := url.Parse(t.HealthPath); err != nil {
+		return errs.Invalidf("health", "the health check path is not a valid path")
+	}
+	for _, n := range []int{t.HealthIntervalS, t.HealthTimeoutS} {
+		if n > maxSeconds {
+			return errs.Invalidf("health", "the health check times must be %d seconds or less", maxSeconds)
+		}
+	}
+	return nil
 }
 
 // secs renders n seconds as a Caddy duration, def when n is unset.

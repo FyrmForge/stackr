@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
@@ -415,7 +416,7 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 
 func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) error {
 	host := strings.ToLower(strings.TrimSpace(s.Host))
-	if !hostRe.MatchString(host) {
+	if err := CheckHost(host); err != nil {
 		return errs.Invalidf("host", "%q is not a host name", s.Host)
 	}
 	path, err := CleanPath(s.Path)
@@ -444,9 +445,8 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	}
 	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
-		var route map[string]any
-		if json.Unmarshal([]byte(raw), &route) != nil {
-			return errs.Invalidf("raw_caddy", "raw Caddy config must be one JSON route object")
+		if err := checkRaw(raw); err != nil {
+			return errs.Invalidf("raw_caddy", "%s", err.Error())
 		}
 	}
 	all, err := l.domains.List(ctx)
@@ -542,7 +542,60 @@ func CheckGuard(e Extras, raw bool) error {
 	return nil
 }
 
+// CheckHost is whether h is a host name Caddy's host matcher will take: the
+// shape of a name, and its punycode labels (a bad one, xn--z.example.net, makes
+// Caddy refuse the whole config of the node).
+func CheckHost(h string) error {
+	if !hostRe.MatchString(h) {
+		return errors.New("not a host name")
+	}
+	if _, err := idna.ToASCII(h); err != nil {
+		return err
+	}
+	return nil
+}
+
+// checkRaw is the shape Caddy needs of a raw route: one JSON object, a
+// "match" list of objects and a "handle" list of objects that each name a
+// handler. Whether the handler exists only Caddy can say.
+func checkRaw(raw string) error {
+	var r struct {
+		Match  []map[string]json.RawMessage `json:"match"`
+		Handle []map[string]json.RawMessage `json:"handle"`
+	}
+	if json.Unmarshal([]byte(raw), &r) != nil {
+		return errors.New("raw Caddy config must be one JSON route object with match and handle as lists of objects")
+	}
+	for _, h := range r.Handle {
+		var name string
+		if json.Unmarshal(h["handler"], &name) != nil || name == "" {
+			return errors.New("every handler of a raw Caddy route needs a \"handler\" name")
+		}
+	}
+	return nil
+}
+
+// maxSeconds bounds the timeouts of a row: Caddy refuses a duration it cannot
+// hold (99999999999s), and a day is no useful timeout to go beyond.
+const maxSeconds = 86400
+
+// checkLimits refuses the numbers of a row that Caddy would refuse to load.
+func checkLimits(e Extras) error {
+	if t := e.Timeouts; t != nil && (t.Dial > maxSeconds || t.Read > maxSeconds || t.Write > maxSeconds) {
+		return errs.Invalidf("proxy.timeouts", "must be %d seconds or less", maxSeconds)
+	}
+	if e.MaxBodyMB > maxBodyMB {
+		return errs.Invalidf("proxy.max_body_mb", "must be %d or less", maxBodyMB)
+	}
+	return nil
+}
+
+const maxBodyMB = 1 << 20
+
 func checkRest(e Extras) error {
+	if err := checkLimits(e); err != nil {
+		return err
+	}
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
 	}

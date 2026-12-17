@@ -20,6 +20,7 @@ type rowPlan struct {
 	err     error
 	noRoute bool
 	junk    bool // the stored path could not be cleaned
+	ref     RouteRow
 	serve   any
 	guards  []route
 	// gates are what the row asks of a visitor (a login, a visitor list, a
@@ -56,8 +57,14 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 				continue
 			}
 			d, perr := normRow(orig)
-			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr}
+			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{orig.ID, RowSig(orig, t)}}
 			switch {
+			case orig.ID != "" && in.Refused[orig.ID] == rp.ref.Sig:
+				rp.err = errs.Invalidf("proxy", "The proxy refused this address, so it stays held. Change the row to try it again.")
+			case CheckHost(d.Host) != nil:
+				// No matcher can name it (Caddy refuses a bad punycode name, and
+				// takes the whole node's config with it), so the row has no route.
+				rp.err, rp.noRoute = errs.Invalidf("host", "%q is not a host name", orig.Host), true
 			case private != nil && strings.Contains(d.Host, "*"):
 				// SNI names are exact here, so a wildcard is never served: reported, not rendered.
 				rp.err, rp.noRoute = errors.New("private host is a wildcard"), true
