@@ -109,3 +109,45 @@ func TestForeignNameDoesNotWithholdTheGeneration(t *testing.T) {
 		t.Fatalf("the other name was not written: %v", ts.split)
 	}
 }
+
+type invStack struct {
+	*delStack
+	inv Inventory
+}
+
+func (s *invStack) Addresses(context.Context) (Inventory, error) { return s.inv, nil }
+
+// After a restart with an incomplete inventory the last good list still answers: private names are not refused.
+func TestLastGoodHostsSurviveARestart(t *testing.T) {
+	ctx := context.Background()
+	key := base64.StdEncoding.EncodeToString(testKey)
+	box := &invStack{delStack: &delStack{memBox: newMemBox()}}
+	start := func() (*Runtime, []byte) {
+		r, _, raw := headscaleTagRuntime(t, "Running", []string{"tag:stackr"})
+		r.St, r.Warn = box, newWarner(box)
+		r.started = r.started.Add(-listenerGrace * 2)
+		n := r.node
+		n.IP4, n.served = netip.MustParseAddr(swIP), true
+		n.DNS = NewDNSHandler(n.IP4, netip.Addr{})
+		n.probeFn = func(context.Context, string) error { return nil }
+		return r, raw
+	}
+	r, raw := start()
+	box.inv = Inventory{Generation: "g1", Complete: true, Addresses: []Address{{Host: "wiki.example.com", Private: true, PrivateDNS: true}}}
+	r.run(ctx, &Handoff{State: "run", Settings: raw, StateKey: key})
+	if !r.node.DNS.state.Load().hosts["wiki.example.com"] {
+		t.Fatal("the complete list was not served")
+	}
+	r2, raw2 := start() // a restart: nothing in memory
+	box.inv = Inventory{Generation: "g2", Complete: false}
+	r2.run(ctx, &Handoff{State: "run", Settings: raw2, StateKey: key})
+	if !r2.node.DNS.state.Load().hosts["wiki.example.com"] {
+		t.Fatal("a restart with an incomplete inventory refuses the private names")
+	}
+	// a later complete list replaces it
+	box.inv = Inventory{Generation: "g3", Complete: true}
+	r2.run(ctx, &Handoff{State: "run", Settings: raw2, StateKey: key})
+	if r2.node.DNS.state.Load().hosts["wiki.example.com"] {
+		t.Fatal("a complete list did not replace the old one")
+	}
+}

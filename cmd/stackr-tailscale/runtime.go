@@ -56,6 +56,9 @@ type Runtime struct {
 	retired retiredDevice
 	// the Headscale hosts last published (records file), for the note when the connection moves to Tailscale
 	hsHosts []string
+	// the last complete host list (rememberHosts); hostsKnown says it was read or written
+	lastHosts  []string
+	hostsKnown bool
 	// failed private listener probes in a row
 	probeFails int
 	// a replaced client's ledger is still in the box although its tailnet is clean (ledgerID)
@@ -731,9 +734,15 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		st.Probed, st.ProbedGeneration = nd.ProbeAll(ctx, inv.ProbeHosts()), inv.Generation
 		r.setPanel(nd, inv, st.Probed)
 	}
+	if err != nil || !inv.Complete {
+		// no full inventory (a broken org, or stackr unreachable): the last good list keeps answering,
+		// also after a restart, so names that were private are not refused meanwhile
+		nd.DNS.SetHosts(r.knownHosts(ctx))
+	}
 	if err == nil && inv.Complete {
 		hosts = inv.Hosts()
 		nd.DNS.SetHosts(hosts)
+		r.rememberHosts(ctx, hosts)
 		want := map[string][]string{}
 		for _, x := range hosts {
 			want[x] = []string{nd.IP4.String()}
@@ -770,6 +779,38 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		r.probeFails = 0
 		st.ListenerOK = true
 	}
+}
+
+// keyHosts is the box key of the last complete host list.
+const keyHosts = "inventory/hosts"
+
+// rememberHosts keeps hosts as the last good list, in the box (plain: the names
+// are no secret from stackr, who holds the box) and in memory; unchanged lists write nothing.
+func (r *Runtime) rememberHosts(ctx context.Context, hosts []string) {
+	h := slices.Sorted(slices.Values(hosts))
+	if r.hostsKnown && slices.Equal(h, r.lastHosts) {
+		return
+	}
+	if err := saveJSON(ctx, r.St, keyHosts, h); err != nil {
+		r.Log.Warn("the host list was not kept", "err", errText(err))
+		return
+	}
+	r.lastHosts, r.hostsKnown = h, true
+}
+
+// knownHosts is the last good list: from memory, else from the box once.
+func (r *Runtime) knownHosts(ctx context.Context) []string {
+	if !r.hostsKnown {
+		h, ok, err := loadJSON[[]string](ctx, r.St, keyHosts)
+		if err != nil {
+			return nil
+		}
+		if ok {
+			r.lastHosts = h
+		}
+		r.hostsKnown = true
+	}
+	return r.lastHosts
 }
 
 // setPanel tells the node's DNS whether the panel's private path is ready: the
