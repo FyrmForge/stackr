@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -102,6 +103,66 @@ func (o *Orchestrator) cancelMove(ctx context.Context, f *move.Flow, id string, 
 		}
 	}
 	return m, err
+}
+
+// jobEnded is the job runner's Ended hook (it holds the runner's lock: no call
+// back into the Runner, no waiting).
+func (o *Orchestrator) jobEnded(j store.Job) {
+	seedEnded(j)
+	if j.Kind == string(kindMoveEnv) {
+		o.moveJobEnded(j)
+	}
+}
+
+// moveJobEnded settles a move whose job was cancelled before it ran a single
+// step (a superseded one is left alone: only a newer job of the same move can
+// supersede it, so the move still runs): the row ends rolled back ("the move was cancelled")
+// and the env's placement goes back to what it was, so a restart never runs
+// a move nobody wants and a promote waiting for it ends with that sentence.
+// The runner finishes the job row and calls this under one lock, so the job
+// cannot start meanwhile. A move that took a step is left to its handler
+// (a user's cancel) or to the resume (a shutdown).
+func (o *Orchestrator) moveJobEnded(j store.Job) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cur, err := o.jobRows.Get(ctx, j.ID) // the hook's row is the one before it ended
+	if err != nil || cur.State != job.Cancelled {
+		return
+	}
+	var p moveJob
+	if json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return
+	}
+	m, err := o.store.Moves.Get(ctx, p.MoveID)
+	if err != nil || m.Phase != move.Queued || move.IsBack(m) {
+		return
+	}
+	now := time.Now().UTC()
+	m.Phase, m.FinishedAt, m.Error = move.RolledBack, &now, "the move was cancelled"
+	if err := o.store.Moves.Update(ctx, m); err != nil {
+		slog.Warn("move: cancelled move not settled", "move", m.ID, "err", err)
+		return
+	}
+	o.restorePlacementAfterRollback(ctx, p, m)
+	o.forgetRan(ctx, m.ID)
+	if m.PlacementMoveID != nil {
+		go func() { // pushes routes: not under the runner's lock
+			if err := o.placementMoveSettle(context.WithoutCancel(ctx), *m.PlacementMoveID, &m); err != nil {
+				slog.Warn("move: placement move not settled", "move", m.ID, "err", err)
+			}
+		}()
+	}
+}
+
+// forgetBack drops what the copy back of a finished move kept: its "since",
+// the volumes already back, and the stopped mark.
+func (o *Orchestrator) forgetBack(ctx context.Context, moveID string) {
+	id := move.BackID(strings.TrimSuffix(moveID, "-back"))
+	for _, k := range []string{sinceKeyPrefix, landedKeyPrefix, stoppedKeyPrefix} {
+		if err := o.store.Settings.Delete(ctx, k+id); err != nil {
+			slog.Warn("move: copy back note not removed", "move", id, "err", err)
+		}
+	}
 }
 
 // keepLanded notes that the volume slug is fully back on the old node.

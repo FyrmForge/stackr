@@ -14,6 +14,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -1199,6 +1200,9 @@ func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) 
 	if err != nil {
 		return plan, err
 	}
+	if !plan.Restore && e.NodeID != "" && o.envEmpty(ctx, e.ID) { // nothing runs or is held: it takes the pin and node, no move, no confirm
+		l.Tiles, l.Volumes, l.Bytes, l.Downtime = 0, 0, 0, "none, nothing runs on it"
+	}
 	plan.Envs = []MoveEnvLine{l}
 	if plan.Warnings, err = o.pmHostWarnings(ctx, []string{e.ID}, p.Name); err != nil {
 		return plan, err
@@ -1250,6 +1254,12 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 	}
 	if len(plan.Envs) == 0 {
 		return Job{}, o.store.Environments.SetPlacement(ctx, e.ID, p.ID)
+	}
+	if e.NodeID != "" && !plan.Restore && o.envEmpty(ctx, e.ID) && o.promoteBusy(ctx, e.ID, true, true) == nil {
+		// Nothing runs on it and no data is on it: it takes the placement and
+		// node in one step, like a re-home, and nothing is started there.
+		_, err := o.rehomeEnvBy(ctx, by, e.ID, promote.PlacementWrite{Refs: []string{placement}})
+		return Job{}, err
 	}
 	if confirm != e.Slug {
 		return Job{}, errs.Invalidf("confirm", "type %s to confirm the move", e.Slug)

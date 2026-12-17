@@ -407,15 +407,6 @@ func (f *Flow) helpers(ctx context.Context, m store.EnvMove, src, dst Docker) er
 	return nil
 }
 
-// SourceMissing is a copy whose source volume does not exist on the node it
-// should be read from while the other side holds data. Mirroring the fresh
-// empty volume the node would make over that data would destroy it.
-type SourceMissing struct{ Volume string }
-
-func (e *SourceMissing) Error() string {
-	return "the data of " + e.Volume + " is missing on the node it is copied from"
-}
-
 // ensureSource makes the source volume mountable by name, deciding BEFORE it
 // makes anything: when the node has neither the volume nor a disk folder to
 // rebind it to, and dst holds data (a size Docker cannot tell counts as
@@ -429,9 +420,15 @@ func ensureSource(ctx context.Context, src, dst Docker, v store.Volume) error {
 		return err
 	}
 	if !kept {
+		// data on dst: a Docker object with a size, one whose size Docker
+		// cannot tell, or a disk folder with no object (Kept)
+		dkept, err := dst.Kept(ctx, v.Name)
+		if err != nil {
+			return err
+		}
 		info, err := dst.InspectVolume(ctx, v.Name)
-		if !errors.Is(err, docker.ErrNotFound) && (err != nil || info.SizeBytes != 0) {
-			return &SourceMissing{Volume: v.Slug}
+		if dkept || !errors.Is(err, docker.ErrNotFound) && (err != nil || info.SizeBytes != 0) {
+			return fmt.Errorf("the data of %s is missing on the node it is copied from", v.Slug)
 		}
 	}
 	return src.EnsureVolume(ctx, v.Name, volLabels(v))

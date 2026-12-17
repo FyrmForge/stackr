@@ -232,6 +232,12 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		if o.moveStopped(ctx, m.ID) { // its user stopped it: the way out is theirs
 			continue
 		}
+		// Its job had not started and kept its place in the queue, ahead of the
+		// promote that waits for it: a second one would land behind that promote.
+		// (The runner failed the jobs the restart cut off before this runs.)
+		if _, live := o.moveJobOf(ctx, m); live {
+			continue
+		}
 		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
@@ -260,6 +266,10 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		ctx = context.WithoutCancel(ctx) // the audit, the placement and the pins still have to be written
 		m, err = o.cancelMove(ctx, f, p.MoveID, r.Log, m, err)
 	}
+	// A copy back that is not done holds the env: the move has not finished.
+	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(p.MoveID, "-back"))); berr == nil && !moveEnded(b) {
+		return err
+	}
 	if m.Phase == move.Done || m.Phase == move.RolledBack {
 		cause := ""
 		if err != nil {
@@ -267,6 +277,7 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		}
 		o.auditMove(ctx, securitylog.MoveFinish, p, m, cause)
 		o.forgetRan(ctx, m.ID)
+		o.forgetBack(ctx, m.ID)
 	}
 	if err == nil && m.Phase == move.Done {
 		err = o.relinkMoved(ctx, m.EnvID, m.FromNode, m.ToNode)

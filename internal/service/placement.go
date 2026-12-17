@@ -1035,7 +1035,9 @@ func (o *Orchestrator) runMoves(ctx context.Context, by *Principal, pp pinChange
 		if err != nil {
 			return jobs, err
 		}
-		jobs = append(jobs, j)
+		if j.ID != "" { // an empty env takes it with no job
+			jobs = append(jobs, j)
+		}
 	}
 	return jobs, nil
 }
@@ -1210,10 +1212,14 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 		if err != nil {
 			return nil, err
 		}
-		if err := o.store.Tx(ctx, func(tx store.Tx) error { return o.setEnvPin(ctx, tx, envID, pin) }); err != nil {
-			return []Job{j}, err
+		var js []Job
+		if j.ID != "" { // an empty env takes it with no job
+			js = []Job{j}
 		}
-		return []Job{j}, nil
+		if err := o.store.Tx(ctx, func(tx store.Tx) error { return o.setEnvPin(ctx, tx, envID, pin) }); err != nil {
+			return js, err
+		}
+		return js, nil
 	}
 	if err := o.store.Tx(ctx, record); err != nil {
 		return nil, err

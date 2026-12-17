@@ -81,6 +81,11 @@ func (o *Orchestrator) emptyMoveFact(ctx context.Context, e store.Environment, t
 // node, so the rest of the promote deploys there. Nothing is moved: the env
 // is empty (checked again here) and the target's gates must pass.
 func (o *Orchestrator) rehomeEnv(ctx context.Context, envID string, w promote.PlacementWrite) (context.Context, error) {
+	return o.rehomeEnvBy(ctx, &Principal{User: User{ID: "configfile"}}, envID, w)
+}
+
+// rehomeEnvBy is rehomeEnv with who asked for it, for the audit.
+func (o *Orchestrator) rehomeEnvBy(ctx context.Context, by *Principal, envID string, w promote.PlacementWrite) (context.Context, error) {
 	e, err := o.store.Environments.Get(ctx, envID)
 	if err != nil {
 		return ctx, err
@@ -117,7 +122,6 @@ func (o *Orchestrator) rehomeEnv(ctx context.Context, envID string, w promote.Pl
 	if _, err := o.diskCheck(ctx, p.NodeID); err != nil {
 		return ctx, err
 	}
-	by := &Principal{User: User{ID: "configfile"}}
 	err = o.store.Tx(ctx, func(tx store.Tx) error {
 		if w.Scope == ScopeEnv {
 			if err := o.setEnvPin(ctx, tx, e.ID, &p.ID); err != nil {

@@ -153,7 +153,7 @@ func TestRunsOnBox(t *testing.T) {
 		}
 		part, _, _ := strings.Cut(body, ">Ingress<")
 		for _, bad := range []string{">Save<", "Saved.", "every ", ">Change<", `id="runs-on"`, `class="banner"`} {
-			if strings.Contains(part, bad) && !(name == "failed" && bad == ">Change<") { // failed offers Change
+			if strings.Contains(part, bad) && (name != "failed" || bad != ">Change<") { // failed offers Change
 				t.Errorf("%s: has %q", name, bad)
 			}
 		}

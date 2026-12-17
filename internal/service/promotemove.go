@@ -85,7 +85,11 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 	var pms []promoteMove
 	var keys []string
 	for _, m := range pp.Plan.Moves {
-		j, err := o.MoveEnvToPlacement(ctx, by, m.EnvID, m.To, m.Path[strings.LastIndex(m.Path, "/")+1:])
+		me, err := o.store.Environments.Get(ctx, m.EnvID)
+		if err != nil {
+			return Job{}, err
+		}
+		j, err := o.MoveEnvToPlacement(ctx, by, m.EnvID, m.To, me.Slug)
 		if err != nil {
 			if len(pms) > 0 {
 				return Job{}, errs.Conflictf("%s could not start moving, so nothing was promoted. %s already moves: %v", m.Path, pms[0].Path, err)
@@ -180,7 +184,7 @@ func (o *Orchestrator) promoteMovesDone(ctx context.Context, p promoteJob) error
 	var moved []string
 	for _, pm := range p.Moves {
 		m, err := o.store.Moves.Get(ctx, pm.ID)
-		if err == nil && m.Phase == move.Done {
+		if err == nil && movedPhase(m) {
 			moved = append(moved, pm.Path+" already moved and runs on "+pm.To+".")
 			continue
 		}
@@ -201,6 +205,10 @@ func (o *Orchestrator) promoteMovesDone(ctx context.Context, p promoteJob) error
 	}
 	return failed
 }
+
+// movedPhase: the env runs on the target from cleaning on; only the leftovers
+// of the old node are still to go.
+func movedPhase(m EnvMove) bool { return m.Phase == move.Done || m.Phase == move.Cleaning }
 
 // withMovesFailed marks the payload of a promote that ended on its moves.
 func withMovesFailed(payload string) string {
@@ -285,7 +293,7 @@ func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID s
 		}
 		pe.EnvID = e.ID
 		pe.EnvPath, _ = o.pmEnvPath(ctx, e)
-		if m.Phase != move.Done {
+		if !movedPhase(m) {
 			allDone = false
 			st, err := o.envMoveState(ctx, e)
 			if err != nil {
@@ -308,10 +316,13 @@ func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID s
 		s.Envs = append(s.Envs, pe)
 	}
 	switch {
-	case j.State == job.Failed || j.State == job.Cancelled:
+	case j.State == job.Failed || j.State == job.Cancelled || j.State == job.Superseded || j.State == job.Skipped:
 		s.State = PromoteFailed
 		if s.Reason == "" {
 			s.Reason = o.PlacementWording(ctx, j.Error)
+		}
+		if s.Reason == "" {
+			s.Reason = "The promote was replaced or stopped before it ran."
 		}
 	case j.State == job.Done:
 		s.State = PromoteDone

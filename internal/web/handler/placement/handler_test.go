@@ -107,7 +107,11 @@ func TestStackPinMoveDialog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.env.Tile(t, og.ID)
+	tl := b.env.Tile(t, og.ID)
+	// data on the env: an empty one would take the pin with no question
+	if err := b.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: tl.Env, Slug: "data", Name: "shop-dev-data"}); err != nil {
+		t.Fatal(err)
+	}
 	b.env.Worker(t, "w9", "iss")
 	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
 	if _, err := b.env.Orch.CreatePlacement(t.Context(), adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true}); err != nil {

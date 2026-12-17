@@ -361,10 +361,14 @@ func TestPinEmptyEnvNeedsNoConfirm(t *testing.T) {
 	empty, err := n.orch.CreateEnv(ctx, n.stack, "empty", EnvSpec{Type: environment.Static, FromKind: environment.FromBranch, FromBranch: "main"})
 	must(t, err)
 	js, err := n.orch.PinScope(ctx, adm, ScopeEnv, empty.ID, "w1-twin", "")
-	if err != nil || len(js) != 1 {
-		t.Fatalf("empty env pin = %v, %v; want its move queued without a confirm", js, err)
+	if err != nil || len(js) != 0 {
+		t.Fatalf("empty env pin = %v, %v; want no confirm and no job", js, err)
 	}
-	// dev has a tile: its pin still asks
+	if e, _ := n.orch.envs.Get(ctx, empty.ID); e.NodeID != "w1" {
+		t.Fatalf("empty env is on %q, want w1", e.NodeID)
+	}
+	// dev has data: its pin still asks
+	n.fill(t, n.dev)
 	if _, err := n.orch.PinScope(ctx, adm, ScopeEnv, n.dev.ID, "w1-twin", ""); !errors.As(err, new(*MoveNeeded)) {
 		t.Errorf("env with a tile = %v, want the move to confirm", err)
 	}
@@ -382,6 +386,8 @@ func TestSetPinFollowsAndRefusesMoves(t *testing.T) {
 	adm := adminP()
 	w1 := n.placeW1(t, true)
 	twin := addPlacement(t, n, "w1-twin", "w1", true)
+	n.fill(t, n.dev) // an env with nothing on it takes a pin with no move
+	n.fill(t, n.edge)
 
 	// dev is on the controller: a stack pin to w1-twin is refused with its
 	// move, one plan per env, and nothing is written

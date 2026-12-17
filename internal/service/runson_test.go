@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -41,6 +42,7 @@ func TestRunsOnFailedRollbackAndRetry(t *testing.T) {
 	ctx := context.Background()
 	n := newPMFix(t)
 	pw := n.placement(t, "pw", "w1")
+	n.fillVolume(t, n.dev) // an env with nothing on it takes the pin with no move
 	n.wFake.Err = map[string]error{"Run": context.DeadlineExceeded}
 	js, err := n.orch.PinScope(ctx, n.admin, ScopeEnv, n.dev.ID, "pw", "dev")
 	must(t, err)
@@ -60,6 +62,7 @@ func TestRunsOnFailedRollbackAndRetry(t *testing.T) {
 		t.Fatalf("box = %+v", v)
 	}
 	n.wFake.Err = nil
+	n.wFake.RunDetail = &docker.Detail{Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.2"}} // the volume's copy runs helpers first
 	j, err := n.orch.RetryEnvMove(ctx, n.admin, n.dev.ID)
 	must(t, err)
 	if j = n.wait(t, j); j.State != job.Done {
@@ -342,6 +345,7 @@ func TestRunsOnFailedThenStay(t *testing.T) {
 	ctx := context.Background()
 	n := newPMFix(t)
 	n.placement(t, "pw", "w1")
+	n.fillVolume(t, n.dev) // an env with nothing on it takes the pin with no move
 	n.wFake.Err = map[string]error{"Run": context.DeadlineExceeded}
 	js, err := n.orch.PinScope(ctx, n.admin, ScopeEnv, n.dev.ID, "pw", "dev")
 	must(t, err)

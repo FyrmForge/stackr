@@ -120,6 +120,7 @@ func TestOpenPinAndPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
+	n.fill(t, n.dev) // an env with nothing on it takes a pin with no move
 	adm := adminP()
 	og, err := n.st.Orgs.GetBySlug(ctx, "acme")
 	must(t, err)

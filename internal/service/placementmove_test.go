@@ -451,6 +451,7 @@ func TestEnvPinMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
+	n.fill(t, n.dev) // an env with nothing on it takes a pin with no move
 	pw := n.placement(t, "pw", "w1")
 
 	same, err := n.orch.PlanEnvPin(ctx, n.dev.ID, "eu")
@@ -514,6 +515,7 @@ func TestFilePinMovesEnv(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
+	n.fill(t, n.dev) // an env with nothing on it takes a pin with no move
 	pw := n.placement(t, "pw", "w1")
 	st, err := n.st.Stacks.Get(ctx, n.stack)
 	must(t, err)

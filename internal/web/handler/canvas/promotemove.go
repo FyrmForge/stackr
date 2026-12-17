@@ -155,7 +155,7 @@ func (h *handler) runView(ctx context.Context, st *service.PromoteMoveStatus, e 
 				moved = append(moved, x.Path+" already moved and runs on "+x.Target+".")
 			case x.Path == st.Failed:
 				en = x
-			case x.State == "queued" || x.State == "moving" || x.State == "back":
+			case x.State == service.RunsOnQueued || x.State == service.RunsOnMoving || x.State == service.RunsOnBack:
 				live = x
 			}
 		}
@@ -164,7 +164,7 @@ func (h *handler) runView(ctx context.Context, st *service.PromoteMoveStatus, e 
 			also = " " + strings.Join(moved, " ")
 		}
 		switch {
-		case en != nil && (en.State == "stopped" || en.State == "back"):
+		case en != nil && (en.State == service.RunsOnStopped || en.State == service.RunsOnBack):
 			r.Held = true
 			r.Failed = en.Path + " did not move to " + en.Target + ", so nothing was promoted. Its data is copying back, so it stays stopped until that is done."
 			if reason := trim(en.Reason); reason != "" {
@@ -172,7 +172,7 @@ func (h *handler) runView(ctx context.Context, st *service.PromoteMoveStatus, e 
 			}
 			r.Failed += also
 			r.Open, r.Label = "/"+en.EnvPath+"/-/placement", "Open Runs on"
-		case en != nil && en.State == "stuck":
+		case en != nil && en.State == service.RunsOnStuck:
 			r.Held = true
 			r.Failed = en.Path + " did not move to " + en.Target + ", so nothing was promoted. The move did not finish." + also
 			r.Open, r.Label = "/"+en.EnvPath+"/-/placement", "Open Runs on"

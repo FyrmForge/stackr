@@ -630,8 +630,7 @@ func TestMissingSourceVolumeIsRefusedNotMirroredEmpty(t *testing.T) {
 		r.w.nodes["b"].vols["vol1"] = map[string]string{"older.txt": "from an earlier move"}
 		m := r.begin(t, false)
 		got, err := r.f.Run(context.Background(), m.ID, nil)
-		var miss *SourceMissing
-		if !errors.As(err, &miss) || got.Phase != RolledBack {
+		if !isMissing(err) || got.Phase != RolledBack {
 			t.Fatalf("got %+v err %v", got, err)
 		}
 		if len(r.env.calls()) != 0 {
@@ -661,8 +660,7 @@ func TestMissingSourceVolumeIsRefusedNotMirroredEmpty(t *testing.T) {
 		}
 		m := r.begin(t, true)
 		_, err := r.f.Run(context.Background(), m.ID, nil)
-		var miss *SourceMissing
-		if !errors.As(err, &miss) {
+		if !isMissing(err) {
 			t.Fatalf("err = %v", err)
 		}
 		if v := r.vol("a"); v["old.txt"] != "old" || len(v) != 1 {
@@ -700,8 +698,7 @@ func TestRefusedMissingSourceStaysRefusedOnRetry(t *testing.T) {
 			for try := 1; try <= 3; try++ {
 				m := r.begin(t, live)
 				_, err := r.f.Run(context.Background(), m.ID, nil)
-				var miss *SourceMissing
-				if !errors.As(err, &miss) {
+				if !isMissing(err) {
 					t.Fatalf("try %d: err = %v", try, err)
 				}
 				if _, made := r.w.nodes["a"].vols["vol1"]; made {
@@ -728,8 +725,7 @@ func TestRefusedMissingSourceStaysRefusedOnRetry(t *testing.T) {
 			if try > 1 {
 				_, err = r.f.Run(context.Background(), BackID(m.ID), nil)
 			}
-			var miss *SourceMissing
-			if !errors.As(err, &miss) {
+			if !isMissing(err) {
 				t.Fatalf("try %d: err = %v", try, err)
 			}
 			if _, made := r.w.nodes["b"].vols["vol1"]; made {
@@ -849,4 +845,8 @@ func TestBackResumeAtFinalStopsTheNewSideFirst(t *testing.T) {
 	if c := r.env.calls(); len(c) == 0 || c[0] != "stop" {
 		t.Fatalf("env calls = %v, want stop first", c)
 	}
+}
+
+func isMissing(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "is missing on the node it is copied from")
 }

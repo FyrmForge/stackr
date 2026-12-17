@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 )
 
 // A copy that cannot connect ends in well under two minutes: the client
@@ -68,6 +70,7 @@ func TestCancelBeforeTheTargetStartedRollsBack(t *testing.T) {
 func TestCancelAfterTheTargetRanCopiesBack(t *testing.T) {
 	r := newRig(t)
 	r.env.wrote = true
+	r.dst.Volumes = []docker.VolumeInfo{{Name: "stackr-vol-v1"}} // the data the target wrote
 	m := r.begin(t, true)
 	m.Phase = Starting
 	if err := r.moves.Update(context.Background(), m); err != nil {
@@ -144,5 +147,40 @@ func TestResumeThatFailsAgainEnds(t *testing.T) {
 	}
 	if un, _ := r.f.Unfinished(context.Background()); len(un) != 0 {
 		t.Fatalf("still unfinished: %+v", un)
+	}
+}
+
+// folderOnly is a node whose volume is only a disk folder: Kept is true, but
+// Docker has no object for it.
+type folderOnly struct{ *cnode }
+
+func (f folderOnly) InspectVolume(context.Context, string) (docker.VolumeInfo, error) {
+	return docker.VolumeInfo{}, docker.ErrNotFound
+}
+
+type folderNodes struct{ *world }
+
+func (b folderNodes) Docker(id string) (Docker, error) {
+	n, _ := b.world.Docker(id)
+	if id == "b" {
+		return folderOnly{n.(*cnode)}, nil
+	}
+	return n, nil
+}
+
+// The target holds data only as a disk folder: the source has none, so the
+// copy is refused instead of mirroring an empty volume over the folder.
+func TestMissingSourceWithDataOnlyInADiskFolderOnTheTargetIsRefused(t *testing.T) {
+	r := newBackRig(t)
+	delete(r.w.nodes["a"].vols, "vol1")
+	r.w.nodes["b"].vols["vol1"] = map[string]string{"precious.txt": "data on b's disk folder"}
+	r.f.Nodes = folderNodes{r.w}
+	m := r.begin(t, false)
+	_, err := r.f.Run(context.Background(), m.ID, nil)
+	if !isMissing(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(r.vol("b")) == 0 {
+		t.Fatal("data lost on the target")
 	}
 }
