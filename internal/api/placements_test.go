@@ -3,6 +3,9 @@ package api_test
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service"
 )
 
 // The admin placement routes are for server admins; the dev list is for any
@@ -102,6 +105,11 @@ func TestPlacementsAPI(t *testing.T) {
 // start, one job per env (D4).
 func TestScopePinMoves(t *testing.T) {
 	w := newWorld(t)
+	// a kept volume: an env with nothing on it would take the pin with no question
+	now := time.Now()
+	if err := w.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: w.tile.Env, Slug: "data", Name: "shop-dev-data", OrphanedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
 	w.env.Worker(t, "w9", "iss")
 	if code, body := w.do(t, w.admin, "POST", "/admin/placements", `{"name":"far","node":"w9","orgs":["acme"]}`); code != 201 {
 		t.Fatalf("create = %d %s", code, body)

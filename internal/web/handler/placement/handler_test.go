@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
 
@@ -108,8 +109,9 @@ func TestStackPinMoveDialog(t *testing.T) {
 		t.Fatal(err)
 	}
 	tl := b.env.Tile(t, og.ID)
-	// data on the env: an empty one would take the pin with no question
-	if err := b.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: tl.Env, Slug: "data", Name: "shop-dev-data"}); err != nil {
+	// a kept volume: an env with nothing on it would take the pin with no question
+	now := time.Now()
+	if err := b.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: tl.Env, Slug: "data", Name: "shop-dev-data", OrphanedAt: &now}); err != nil {
 		t.Fatal(err)
 	}
 	b.env.Worker(t, "w9", "iss")

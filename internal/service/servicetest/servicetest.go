@@ -221,7 +221,7 @@ func (e *Env) Worker(t *testing.T, name, issuer string) string {
 	ctx := context.Background()
 	id := uuid.NewString()
 	must(t, e.Store.Nodes.Create(ctx, store.Node{
-		ID: id, Name: name, Slug: name, Role: node.Worker, Tags: "[]", RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2",
+		ID: id, Name: name, Slug: name, Role: node.Worker, Tags: `["storage"]`, RangeCIDR: "10.209.0.0/16", WGAddress: "10.207.255.2",
 		WGPublicKey: "wg-" + name, Status: node.StatusOnline, CreatedAt: now,
 	}))
 	must(t, e.Store.NodeCerts.Create(ctx, store.NodeCert{
