@@ -32,7 +32,7 @@ func TestMoveTakesTheLocksOfTilesMadeAfterTheEnqueue(t *testing.T) {
 	j, err := n.startMove(n.admin, n.dev.ID, "w1", true)
 	must(t, err)
 	t3 := n.newTile(t, "late")
-	v, err := n.orch.DeclareVolume(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "late")
+	v, _, err := n.orch.volumes.Declare(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "late", nil) // as a job does: the panel refuses it now
 	must(t, err)
 	n.orch.upgrading.Store(false)
 	n.wait(t, j)
@@ -51,7 +51,7 @@ func TestMoveWaitsForABackupOfAVolumeMadeAfterTheEnqueue(t *testing.T) {
 	n.orch.upgrading.Store(true)
 	mj, err := n.startMove(n.admin, n.dev.ID, "w1", true)
 	must(t, err)
-	v, err := n.orch.DeclareVolume(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "late")
+	v, _, err := n.orch.volumes.Declare(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "late", nil) // as a job does: the panel refuses it now
 	must(t, err)
 	started, release := make(chan struct{}), make(chan struct{})
 	n.ctlFake.OnTar = func(string) {
@@ -107,6 +107,12 @@ func TestNoTileIsMadeWhileTheEnvMoves(t *testing.T) {
 	if _, err := n.orch.CreateSliceTile(ctx, n.dev.ID, "sl", "", "", nil); !isConflict(err) {
 		t.Fatalf("slice tile while moving: %v", err)
 	}
+	if _, err := n.orch.DeclareVolume(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "late"); !isConflict(err) {
+		t.Fatalf("volume while moving: %v", err)
+	}
+	if _, _, err := n.orch.DeclareEnvVolume(ctx, n.dev.ID, "late"); !isConflict(err) {
+		t.Fatalf("env volume while moving: %v", err)
+	}
 	n.orch.upgrading.Store(false)
 	n.wait(t, j)
 	must(t, mk("two"))
@@ -148,8 +154,9 @@ func TestEndedMoveWithNoPlacementMoveSettlesTheRepoint(t *testing.T) {
 	ctx := context.Background()
 	for _, queuedCancel := range []bool{false, true} {
 		n := newPMFix(t)
-		pm, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
+		pm, end, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
 		must(t, err)
+		end()
 		must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
 		if !queuedCancel {
 			m := n.seedMove(t, "mx", n.dev.ID, move.Done, true)

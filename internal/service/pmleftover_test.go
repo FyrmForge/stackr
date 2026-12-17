@@ -15,11 +15,16 @@ func leftoverRig(t *testing.T) (*pmFix, string) {
 	t.Helper()
 	ctx := context.Background()
 	n := newPMFix(t)
-	pm, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
+	pm, end, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
 	must(t, err)
 	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
 	must(t, n.st.Environments.SetPlacement(ctx, n.edge.ID, n.eu.ID))
 	must(t, n.st.Environments.SetNode(ctx, n.edge.ID, n.ctl.ID))
+	must(t, n.orch.placementMoveSettle(ctx, pm.ID, nil)) // another env's move ends before pmRun queued anything
+	if got, _ := n.st.PlacementMoves.Get(ctx, pm.ID); got.State != pmRunning {
+		t.Fatalf("ended as it began: %s %q", got.State, got.Error)
+	}
+	end()
 	return n, pm.ID
 }
 
@@ -81,9 +86,10 @@ func TestBootEndsAPlacementMoveWithNothingLeft(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
-	pm, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
+	pm, end, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
 	must(t, err)
 	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	end()
 	n.orch.healPlacementMoves(ctx)
 	if got, _ := n.st.PlacementMoves.Get(ctx, pm.ID); got.State != pmDone {
 		t.Fatalf("state = %s %q", got.State, got.Error)

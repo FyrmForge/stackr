@@ -51,7 +51,7 @@ func pmQueueing(id string) (end func()) {
 	placementMoveMu.Lock()
 	pmQueued[id]++
 	placementMoveMu.Unlock()
-	return sync.OnceFunc(func() { // pmRun ends it twice (explicit, then deferred)
+	return sync.OnceFunc(func() { // ended twice: by pmRun, then by its caller's defer
 		placementMoveMu.Lock()
 		defer placementMoveMu.Unlock()
 		if pmQueued[id]--; pmQueued[id] <= 0 {
@@ -703,20 +703,23 @@ func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placeme
 	if plan.Restore {
 		return o.restorePlacement(ctx, by, p.ID, to.ID, acks)
 	}
-	pm, err := o.pmBegin(ctx, by, p, to.ID, false)
+	pm, end, err := o.pmBegin(ctx, by, p, to.ID, false)
+	defer end()
 	if err != nil {
 		return Job{}, err
 	}
 	o.pmAudit(ctx, by, auditPlacementMove, "placement", p.ID, fmt.Sprintf("%s: %s -> %s", p.Name, plan.From, plan.To))
-	return o.pmRun(ctx, by, pm)
+	return o.pmRun(ctx, by, pm, end)
 }
 
-func (o *Orchestrator) pmBegin(ctx context.Context, by *Principal, p store.Placement, toNode string, restore bool) (store.PlacementMove, error) {
-	pm := store.PlacementMove{
+// pmBegin writes the running row. It counts as queueing before it can be
+// seen, until end (pmRun's, safe to repeat): a settle in between ends nothing.
+func (o *Orchestrator) pmBegin(ctx context.Context, by *Principal, p store.Placement, toNode string, restore bool) (pm store.PlacementMove, end func(), err error) {
+	pm = store.PlacementMove{
 		ID: uuid.NewString(), PlacementID: p.ID, FromNode: p.NodeID, ToNode: toNode, Restore: restore,
 		State: pmRunning, By: by.User.ID, KeyID: by.KeyID, StartedAt: time.Now().UTC(),
 	}
-	return pm, o.store.PlacementMoves.Create(ctx, pm)
+	return pm, pmQueueing(pm.ID), o.store.PlacementMoves.Create(ctx, pm)
 }
 
 // restorePlacement is a repoint off a forgotten node (D8): MovePlacement
@@ -733,7 +736,8 @@ func (o *Orchestrator) restorePlacement(ctx context.Context, by *Principal, plac
 	} else if !forgotten {
 		return Job{}, errs.Conflictf("%s is not on a forgotten node", p.Name)
 	}
-	pm, err := o.pmBegin(ctx, by, p, toNodeID, true)
+	pm, end, err := o.pmBegin(ctx, by, p, toNodeID, true)
+	defer end()
 	if err != nil {
 		return Job{}, err
 	}
@@ -742,21 +746,20 @@ func (o *Orchestrator) restorePlacement(ctx context.Context, by *Principal, plac
 		detail += "; acknowledged: " + strings.Join(acks, "; ")
 	}
 	o.pmAudit(ctx, by, auditPlacementMove, "placement", p.ID, detail)
-	return o.pmRun(ctx, by, pm)
+	return o.pmRun(ctx, by, pm, end)
 }
 
 // pmRun starts the env moves of a repoint that are still to do and returns
 // the first job. An env that cannot start ends the repoint failed; the ones
-// already queued carry on, and Retry takes the rest.
-func (o *Orchestrator) pmRun(ctx context.Context, by *Principal, pm store.PlacementMove) (Job, error) {
+// already queued carry on, and Retry takes the rest. endQueue is pmQueueing's,
+// taken before the row turned running.
+func (o *Orchestrator) pmRun(ctx context.Context, by *Principal, pm store.PlacementMove, endQueue func()) (Job, error) {
 	es, err := o.store.Environments.ListByPlacement(ctx, pm.PlacementID)
 	if err != nil {
 		return Job{}, err
 	}
 	var first Job
 	var warn []error
-	endQueue := pmQueueing(pm.ID)
-	defer endQueue()
 	for _, e := range pmMovers(es, pm.ToNode) {
 		if e.NodeID == "" {
 			continue
@@ -1157,11 +1160,13 @@ func (o *Orchestrator) RetryPlacementMove(ctx context.Context, by *Principal, pl
 	if !pmOK(cs) {
 		return Job{}, errs.Conflictf("the checks failed: %s", pmFailedChecks(cs))
 	}
+	end := pmQueueing(pm.ID) // before it reads running
+	defer end()
 	if err := o.store.PlacementMoves.SetState(ctx, pm.ID, pmRunning, "", nil); err != nil {
 		return Job{}, err
 	}
 	pm.State = pmRunning
-	return o.pmRun(ctx, by, pm)
+	return o.pmRun(ctx, by, pm, end)
 }
 
 // PlacementMove is the placement's latest move; nil = none.

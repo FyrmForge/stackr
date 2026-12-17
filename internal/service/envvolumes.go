@@ -82,6 +82,9 @@ func (o *Orchestrator) DeclareEnvVolume(ctx context.Context, envID, name string)
 	if err := o.envVolumesWritable(ctx, envID); err != nil {
 		return v, false, err
 	}
+	if err := o.refuseWhileMoving(ctx, envID); err != nil {
+		return v, false, err
+	}
 	sc := VolumeScope{Kind: "env", ID: envID}
 	name = strings.TrimSpace(name)
 	if cur, err := o.volumes.BySlug(ctx, sc, name); err == nil && cur.OrphanedAt == nil {

@@ -29,6 +29,11 @@ func (o *Orchestrator) Volumes(ctx context.Context, s VolumeScope) ([]Volume, er
 
 // DeclareVolume makes (or adopts an orphaned) volume in a scope.
 func (o *Orchestrator) DeclareVolume(ctx context.Context, s VolumeScope, slug string) (Volume, error) {
+	if s.Kind == "env" {
+		if err := o.refuseWhileMoving(ctx, s.ID); err != nil {
+			return Volume{}, err
+		}
+	}
 	v, _, err := o.volumes.Declare(ctx, s, slug, nil)
 	return v, err
 }

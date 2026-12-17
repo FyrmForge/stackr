@@ -439,7 +439,7 @@ func (o *Orchestrator) moveJobLive(ctx context.Context, envID string) bool {
 	return slices.ContainsFunc(js, func(j store.Job) bool { return job.Live(j.State) })
 }
 
-// refuseWhileMoving refuses a tile made from outside a job while a move of the
+// refuseWhileMoving refuses a tile or volume made from outside a job while a move of the
 // env is live: the move's locks were taken without it. A job (a promote, a
 // push) holds the env lock, so it is let through.
 func (o *Orchestrator) refuseWhileMoving(ctx context.Context, envID string) error {
