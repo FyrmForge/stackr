@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,12 @@ func resolve(t *testing.T, routes []json.RawMessage, r req) result {
 				for _, p := range v.([]any) {
 					ok = ok || caddyPathMatch(p.(string), r.path)
 				}
+			case "path_regexp":
+				d, err := url.PathUnescape(r.path)
+				if err != nil {
+					d = r.path
+				}
+				ok = regexp.MustCompile(v.(map[string]any)["pattern"].(string)).MatchString(d)
 			case "method":
 				ok = slices.Contains(toStrings(v), r.method)
 			case "remote_ip", "client_ip":

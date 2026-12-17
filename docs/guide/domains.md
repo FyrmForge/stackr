@@ -182,6 +182,7 @@ The domain itself and anything else gets its own certificate. The panel's domain
 
 - A path is cleaned when you save it (`/admin/` becomes `/admin`) and compared without case. `/Admin` and `/admin` are one address, and a row with a login wins over an open one.
 - A row served over plain HTTP only keeps its login on port 443 as well, and there it comes before a `proxy_custom` route, unless it would sit before a stronger login of another row. A row with no login or a redirect stays off port 443.
+- A request that writes the path with `;` or `\` (`/admin;x=1`, `/\admin`) gets the same login as the row, since some apps read it as `/admin`.
 - A row Caddy cannot load (a bad host name, an unknown handler in raw Caddy config) is held and shows a problem; the other rows still apply.
 
 ## Node public IP

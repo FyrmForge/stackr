@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -102,6 +103,8 @@ type Install struct {
 	// a row still as it was is held, never sent again, so the push of
 	// everybody else lands.
 	Refused map[string]string
+	// RefusedWhy is why, in short plain words, for the same rows.
+	RefusedWhy map[string]string
 	// Routes, when set, is told of each server built: the stored row behind
 	// each route, in the order of the server's routes, so an error that names
 	// "route 7" can be traced to its row. node is the BuildNode's.
@@ -296,6 +299,12 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 					}
 				}
 				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
+				if h, ok := heldPattern(rp); ok {
+					p = append(p, h)
+					if tlsOn {
+						s = append(s, h)
+					}
+				}
 				continue
 			}
 			// Each guard sits directly before its row's route with the same
@@ -304,14 +313,18 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 			// sits directly after it, so they never fall to a shorter path.
 			other := otherMethods(d, t)
 			put := func(dst []placed, r any, tail []route) []placed {
+				var all []any
 				for _, g := range rp.guards {
 					dst = append(dst, placed{d.Host, lp, g, rp.ref})
+					all = append(all, g)
 				}
 				dst = append(dst, placed{d.Host, lp, r, rp.ref})
+				all = append(all, r)
 				for _, x := range tail {
 					dst = append(dst, placed{d.Host, lp, x, rp.ref})
+					all = append(all, x)
 				}
-				return dst
+				return withSemis(dst, d, len(rp.gates) > 0, rp.ref, all)
 			}
 			if tlsOn {
 				// An http-only row with a login rides :443 too (see onSecure):
@@ -729,17 +742,25 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 				}
 				hs = append(hs, hostKey(d.Host)) // the host is served either way: a 503, not a cut connection
 				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
+				if h, ok := heldPattern(rp); ok {
+					p = append(p, h)
+				}
 				noCert = append(noCert, d.Host+".") // the absolute form of the held route is no certificate
 				continue
 			}
 			hs = append(hs, hostKey(d.Host))
+			var all []any
 			for _, g := range rp.guards {
 				p = append(p, placed{d.Host, lp, g, rp.ref})
+				all = append(all, g)
 			}
 			p = append(p, placed{d.Host, lp, rp.serve, rp.ref})
+			all = append(all, rp.serve)
 			for _, x := range otherMethods(d, t) {
 				p = append(p, placed{d.Host, lp, x, rp.ref})
+				all = append(all, x)
 			}
+			p = withSemis(p, d, len(rp.gates) > 0, rp.ref, all)
 		}
 		err := errors.Join(held...)
 		if in.OnTile != nil {
@@ -921,6 +942,83 @@ func match(host, path string, methods []string) []route {
 		m["method"] = methods
 	}
 	return []route{m}
+}
+
+// syntaxPath is a regular expression for a request whose decoded path holds
+// ; or \ and has the segments of path in order. Tomcat, Jetty and Spring drop
+// ;... from a segment and some stacks read \ as /, so such an app sees the
+// row's address in a path Caddy's path matcher does not take for it. Case is
+// ignored, a segment may have a ;... tail or leading ;, segments are
+// separated by runs of / and \, anything may come before and after.
+func syntaxPath(path string) string {
+	var segs []string
+	for _, s := range strings.Split(strings.Trim(path, "/"), "/") {
+		segs = append(segs, ";*"+regexp.QuoteMeta(s)+`(?:;[^/\\]*)?`)
+	}
+	return `(?is)^(?:.*[/\\])?` + strings.Join(segs, `[/\\]+`) + `(?:[/\\].*)?$`
+}
+
+const noSyntax = `(?s)^[^;\\]*$`
+
+// semi is the route r of a row with a path matched by syntaxPath instead of
+// the path matcher: the same handlers, so the same gates.
+func semi(path string, r any) (any, bool) {
+	rt, ok := r.(route)
+	if !ok {
+		return nil, false
+	}
+	ms, ok := rt["match"].([]route)
+	if !ok || len(ms) != 1 {
+		return nil, false
+	}
+	m := route{}
+	for k, v := range ms[0] {
+		m[k] = v
+	}
+	if _, ok := m["path"]; !ok {
+		return nil, false
+	}
+	delete(m, "path")
+	m["path_regexp"] = route{"pattern": syntaxPath(path)}
+	m["not"] = []route{{"path_regexp": route{"pattern": noSyntax}}}
+	out := route{}
+	for k, v := range rt {
+		out[k] = v
+	}
+	out["match"] = []route{m}
+	return out, true
+}
+
+// withSemis adds to the routes of a row with a gate and a path of its own the
+// copies that catch a path written in that syntax. They sort before every
+// other row of the host (a longer open row included), and only ask for the
+// login: a path without ; or \ never reaches them.
+func withSemis(dst []placed, d store.Domain, gated bool, ref RouteRow, rs []any) []placed {
+	if !gated || d.Path == "" || d.RawCaddy != "" {
+		return dst
+	}
+	for _, r := range rs {
+		if s, ok := semi(d.Path, r); ok {
+			dst = append(dst, placed{d.Host, semiMark + strings.ToLower(d.Path), s, ref})
+		}
+	}
+	return dst
+}
+
+// semiMark starts the sort key of a syntax route: it goes before the rows of
+// its host.
+const semiMark = "\x00"
+
+// heldPattern is the second hold of a junk row whose stored path has a ? or #:
+// the path is cut there for the first (what a URL calls the query), but the
+// glob Caddy made of the stored text (/a?b is /aXb and /a%3fb) is held too,
+// with what is below it.
+func heldPattern(rp *rowPlan) (placed, bool) {
+	raw := strings.TrimSpace(rp.orig.Path)
+	if !rp.junk || rp.cand || !strings.ContainsAny(raw, "?#") {
+		return placed{}, false
+	}
+	return placed{rp.d.Host, strings.ToLower(raw), heldRoute(rp.d.Host, raw), rp.ref}, true
 }
 
 // heldRoute answers a row that cannot be built. It has no method matcher (a

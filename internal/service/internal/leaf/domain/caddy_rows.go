@@ -39,7 +39,7 @@ type rowPlan struct {
 // read that way. A path that cannot be cleaned (junk that got into the store)
 // is held as wide as HeldPath says, unless openJunk lets it serve.
 func normRow(d store.Domain) (store.Domain, error) {
-	d.Host = strings.ToLower(strings.TrimSpace(d.Host))
+	d.Host = hostKey(d.Host) // no dot: the dotted form is matched anyway
 	c, err := CleanPath(d.Path)
 	if err != nil {
 		c = HeldPath(d.Path)
@@ -64,7 +64,11 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{ID: orig.ID, Sig: RowSig(orig, t), Host: d.Host, Path: d.Path}}
 			switch {
 			case orig.ID != "" && in.Refused[orig.ID] == rp.ref.Sig:
-				rp.err = errs.Invalidf("proxy", "The proxy refused this address, so it stays held. Change the row to try it again.")
+				why := in.RefusedWhy[orig.ID]
+				if why == "" {
+					why = "the proxy would not load it"
+				}
+				rp.err = errs.Invalidf("proxy", "The proxy refused this address: %s. It stays held, change the row to try it again.", why)
 			case checkIDNA(d.Host) != nil:
 				// No matcher can name it (Caddy refuses a bad punycode name, and
 				// takes the whole node's config with it), so the row has no route.
@@ -397,6 +401,9 @@ func before(a, b placed) bool {
 	}
 	if wa, wb := strings.HasPrefix(a.host, "*."), strings.HasPrefix(b.host, "*."); wa != wb {
 		return wb
+	}
+	if sa, sb := strings.HasPrefix(a.path, semiMark), strings.HasPrefix(b.path, semiMark); sa != sb {
+		return sa
 	}
 	if len(a.path) != len(b.path) {
 		return len(a.path) > len(b.path)

@@ -51,6 +51,9 @@ type Leaf struct {
 	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
 	// host is shared between its rows only inside one org.
 	orgOf func(ctx context.Context, tileID string) (string, error)
+	// tileName is the name of a tile, for the message that names the row an
+	// address clashes with; set by WithTileName.
+	tileName func(ctx context.Context, tileID string) string
 	// postClear judges the rows of a host after an edit cleared its explicit
 	// ingress (that value is written to every row of the host, so every row
 	// then falls back to its own tier's default); see SetPostClear.
@@ -82,6 +85,12 @@ func (l *Leaf) WithApproved(f func(ctx context.Context, tileID, host, port strin
 // rows of one host. Without it every row of a host counts as one org.
 func (l *Leaf) WithOrgOf(f func(ctx context.Context, tileID string) (string, error)) *Leaf {
 	l.orgOf = f
+	return l
+}
+
+// WithTileName sets how a tile's name is found, for the clash message.
+func (l *Leaf) WithTileName(f func(ctx context.Context, tileID string) string) *Leaf {
+	l.tileName = f
 	return l
 }
 
@@ -418,9 +427,12 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 }
 
 func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) error {
-	host := strings.ToLower(strings.TrimSpace(s.Host))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.Host)), ".") // the dotted form is never stored
 	if err := CheckHost(host); err != nil {
 		return errs.Invalidf("host", "%q is not a host name", s.Host)
+	}
+	if err := checkHostLength(host); err != nil {
+		return err
 	}
 	path, err := CleanPath(s.Path)
 	if err == nil && strings.Contains(strings.TrimSpace(s.Path), " ") {
@@ -428,6 +440,11 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	}
 	if err != nil {
 		return err
+	}
+	if path == "" {
+		if p := strings.TrimSpace(s.Path); p != "" && p != "/" {
+			return errs.Invalidf("path", "that path is the whole host, leave the path empty")
+		}
 	}
 	path = strings.ReplaceAll(path, " ", "%20") // stored as the URL writes it; the build reads it back
 	https, force := On(s.HTTPS), On(s.ForceHTTPS)
@@ -439,7 +456,7 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 		return errs.Invalidf("redirect_to", "%q is not a host name", s.RedirectTo)
 	}
 	if redirect == "" && (s.Port < 1 || s.Port > 65535) {
-		return errs.Invalidf("port", "the domain needs a container port")
+		return errs.Invalidf("port", "the container port must be 1 to 65535")
 	}
 	raw := strings.TrimSpace(s.RawCaddy)
 	if err := checkExtras(s.Extras, raw != ""); err != nil {
@@ -460,11 +477,14 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	if err != nil {
 		return err
 	}
-	taken := slices.ContainsFunc(all, func(o store.Domain) bool {
+	if i := slices.IndexFunc(all, func(o store.Domain) bool {
 		return o.ID != d.ID && strings.EqualFold(o.Host, host) && PathKey(o.Path) == PathKey(path)
-	})
-	if taken {
-		return errs.Conflictf("%s%s is already attached to a tile", host, path)
+	}); i >= 0 {
+		on := "another tile"
+		if l.tileName != nil {
+			on = "tile " + l.tileName(ctx, all[i].TileID)
+		}
+		return errs.Conflictf("%s%s already exists on %s (upper and lower case count as the same)", all[i].Host, all[i].Path, on)
 	}
 	extras, _ := json.Marshal(s.Extras)
 	d.Host = host
@@ -559,6 +579,19 @@ func CheckHost(h string) error {
 	return checkIDNA(h)
 }
 
+// checkHostLength is DNS's limit: 253 characters, 63 in a label.
+func checkHostLength(h string) error {
+	if len(h) > 253 {
+		return errs.Invalidf("host", "a host name has at most 253 characters")
+	}
+	for _, l := range strings.Split(h, ".") {
+		if len(l) > 63 {
+			return errs.Invalidf("host", "a part of a host name has at most 63 characters")
+		}
+	}
+	return nil
+}
+
 // checkIDNA is the one thing about a stored host that Caddy refuses to load.
 func checkIDNA(h string) error {
 	_, err := idna.ToASCII(h)
@@ -627,6 +660,9 @@ func checkRest(e Extras) error {
 	}
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
+	}
+	if a := e.BasicAuth; a != nil && strings.Contains(a.User, ":") && !strings.Contains(a.User, "${{") {
+		return errs.Invalidf("proxy.basic_auth.user", "a user has no colon, a browser would cut it there")
 	}
 	if e.MaxBodyMB < 0 {
 		return errs.Invalidf("proxy.max_body_mb", "must not be negative")
