@@ -178,9 +178,18 @@ func (p Panel) tsLive(c *echo.Context) error {
 	}
 	id := c.Param("connector")
 	return stream.Watch(c, stream.Flips("tsmodal", tsEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
-		m, err := p.Orch.TailscaleModal(ctx, id)
-		return fmt.Sprintf("%+v", m), err
+		return tsState(p.Orch.TailscaleModal(ctx, id))
 	}))
+}
+
+// tsState is the dialog's state as the stream compares it. A connection that
+// is gone (removed in another tab) is a state of its own, not a failed read:
+// the stream sends, and the dialog asks again and is told so by Alive.
+func tsState(m service.TailscaleModalView, err error) (string, error) {
+	if errors.Is(err, errs.ErrNotFound) {
+		return "gone", nil
+	}
+	return fmt.Sprintf("%+v", m), err
 }
 
 // Alive answers a request for a connection that is gone (removed in another

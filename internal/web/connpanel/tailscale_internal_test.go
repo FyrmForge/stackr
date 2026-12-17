@@ -2,19 +2,19 @@ package connpanel
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 )
 
 // modalFlips is the dialog's stream as tsLive builds it, with no mark: the first read is the base.
 func modalFlips(read func(context.Context) (service.TailscaleModalView, error)) func(context.Context) ([]stream.Msg, error) {
 	return stream.Flips("tsmodal", tsEvery, "", func(ctx context.Context) (string, error) {
-		m, err := read(ctx)
-		return fmt.Sprintf("%+v", m), err
+		return tsState(read(ctx))
 	})
 }
 
@@ -76,4 +76,28 @@ func TestTailscaleLiveSendsOnJoinNameAndRecords(t *testing.T) {
 	v.Applied = true
 	step(1)
 	step(0)
+}
+
+// The dialog's stream sends when its connection is removed in another tab, so
+// the open dialog asks again and is told it is gone.
+func TestTailscaleLiveSendsWhenRemoved(t *testing.T) {
+	old := tsEvery
+	tsEvery = 0
+	t.Cleanup(func() { tsEvery = old })
+	var err error
+	poll := modalFlips(func(context.Context) (service.TailscaleModalView, error) {
+		return service.TailscaleModalView{Connected: true, Device: "d"}, err
+	})
+	ctx := context.Background()
+	_, _ = poll(ctx) // the baseline
+	err = errs.ErrNotFound
+	time.Sleep(time.Millisecond)
+	if m, _ := poll(ctx); len(m) != 1 {
+		t.Fatalf("removed: %d events, want 1", len(m))
+	}
+	err = errors.New("db busy") // a passing read error is still no change
+	time.Sleep(time.Millisecond)
+	if m, _ := poll(ctx); len(m) != 0 {
+		t.Fatalf("read error: %d events, want 0", len(m))
+	}
 }
