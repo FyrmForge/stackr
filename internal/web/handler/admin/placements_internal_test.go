@@ -59,6 +59,17 @@ func TestMoveProgressViewDoneRow(t *testing.T) {
 	}
 }
 
+// An env a failed repoint never reached reads "not moved"; while it runs, "moving".
+func TestMoveProgressViewLeftBehindRow(t *testing.T) {
+	left := []service.MoveStatus{{Path: "acme/shop/pr-12", Active: true}}
+	if e := moveProgressView("eu", service.PlacementMoveStatus{State: "failed", Envs: left}).Envs[0]; e.State != "not moved" {
+		t.Errorf("failed row = %+v", e)
+	}
+	if e := moveProgressView("eu", service.PlacementMoveStatus{State: "running", Envs: left}).Envs[0]; e.State != "moving" {
+		t.Errorf("running row = %+v", e)
+	}
+}
+
 // Apply is offered only when the service and every line agree.
 func TestMoveChecksViewGatesApply(t *testing.T) {
 	const ok = `{"Placement":"eu-prod","From":"h3","To":"h4","OK":true,"Envs":[{"Path":"acme/shop/prod","Volumes":2,"Bytes":-1,"Downtime":"about 20 s"}],
