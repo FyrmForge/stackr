@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -151,6 +152,19 @@ func reaches(a, b store.Domain) bool {
 	if pb == "" {
 		return true
 	}
+	forms := []string{pa}
+	if u, err := url.PathUnescape(pa); err == nil && u != pa { // /adm%69n* may be read as /admin*
+		forms = append(forms, u)
+	}
+	for _, pa := range forms {
+		if reachesForm(pa, pb) {
+			return true
+		}
+	}
+	return false
+}
+
+func reachesForm(pa, pb string) bool {
 	for _, t := range []string{pb, pb + "/x", pb + "/x/x"} {
 		if globMatch(pa, t) || globMatch(pa+"/*", t) {
 			return true
@@ -160,6 +174,17 @@ func reaches(a, b store.Domain) bool {
 		if c == pb || strings.HasPrefix(c, pb+"/") || strings.HasPrefix(pb, c+"/") {
 			return true
 		}
+	}
+	// a glob with more segments than pb that fits each of pb's segments
+	// (/*/yyy against /admin: it matches /admin/yyy)
+	sa, sb := strings.Split(strings.Trim(pa, "/"), "/"), strings.Split(strings.Trim(pb, "/"), "/")
+	if len(sa) > len(sb) {
+		for i := range sb {
+			if ok, err := path.Match(sa[i], sb[i]); err == nil && !ok {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

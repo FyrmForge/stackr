@@ -288,3 +288,16 @@ func TestPathsThatDoNotRoundTripAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// A stored open glob that could catch a protected address below it stays held:
+// /*/yyyyyy reads as /admin/yyyyyy, which the login on /admin asks more of.
+func TestOpenGlobThatReachesBelowAProtectedPathIsHeld(t *testing.T) {
+	for _, junk := range []string{"/*/yyyyyy", "/adm%69n*"} {
+		rs, _ := buildPaths(t, "https", loginAt("h.example.com", "/admin"), okRow("h.example.com", junk))
+		for _, p := range []string{"/admin/yyyyyy", "/admin/x"} {
+			if got := answer(t, rs, req{"h.example.com", p, "GET"}); got == app1 {
+				t.Errorf("open %s serves %s with no login", junk, p)
+			}
+		}
+	}
+}
