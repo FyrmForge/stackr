@@ -115,6 +115,14 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 			return
 		}
 		m.Rcode = dns.RcodeServerFailure
+	case (hosts[name] || (st.panel != "" && name == st.panel)) && q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA:
+		// the split entry sends every type of the name here: only the addresses are ours, the rest (MX, TXT, CAA...) is the public answer
+		if resp := h.forward(r); resp != nil {
+			resp.Id = r.Id
+			_ = w.WriteMsg(resp)
+			return
+		}
+		m.Rcode = dns.RcodeServerFailure
 	case hosts[name] || (st.panel != "" && name == st.panel):
 		m.Authoritative = true
 		hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 30}

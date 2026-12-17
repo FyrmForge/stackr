@@ -75,6 +75,9 @@ func TestDNSHandler(t *testing.T) {
 		if r := ask(proto, "WIKI.example.com.", dns.TypeAAAA); len(r.Answer) != 1 || r.Answer[0].(*dns.AAAA).AAAA.String() != "fd7a::5" {
 			t.Errorf("%s AAAA: %v", proto, r.Answer)
 		}
+		if r := ask(proto, "wiki.example.com.", dns.TypeTXT); len(r.Answer) != 1 || r.Authoritative {
+			t.Errorf("%s TXT of a held name is the public answer: %v", proto, r)
+		}
 		if r := ask(proto, "_acme.wiki.example.com.", dns.TypeTXT); len(r.Answer) != 1 {
 			t.Errorf("%s forward: %v", proto, r)
 		}
