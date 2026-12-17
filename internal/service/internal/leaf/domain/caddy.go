@@ -232,20 +232,14 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		plain, secure = append(plain, placed{"", in.Probe, r}), append(secure, placed{"", in.Probe, r})
 	}
 
-	for _, t := range tiles {
+	plans := planRows(in, tiles, expand, tlsOn, closed)
+	for i, t := range tiles {
 		var p, s []placed
 		var held []error
-		for _, d := range t.Domains {
-			if closed[hostKey(d.Host)] {
-				continue // answered by the closed-host route, on the private listener or not at all
-			}
-			serve, err := domainRoute(d, t, expand, tlsOn)
-			var guards []route
-			if err == nil {
-				guards, err = guardRoutes(d, t, in, expand, false)
-			}
-			if err != nil {
-				held = append(held, &leftOut{d.Host + d.Path, err})
+		for _, rp := range plans[i] {
+			d := rp.d
+			if rp.err != nil {
+				held = append(held, &leftOut{d.Host + d.Path, rp.err})
 				// Never just skipped: the row's address would fall to a shorter
 				// path or a wildcard of the same host, with no login.
 				if tlsOn {
@@ -268,7 +262,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 			// sits directly after it, so they never fall to a shorter path.
 			other := otherMethods(d, t)
 			put := func(dst []placed, r any, tail []route) []placed {
-				for _, g := range guards {
+				for _, g := range rp.guards {
 					dst = append(dst, placed{d.Host, d.Path, g})
 				}
 				dst = append(dst, placed{d.Host, d.Path, r})
@@ -278,14 +272,14 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 				return dst
 			}
 			if tlsOn {
-				// Every row is on :443, http-only ones too: with no route of its
-				// own the address would be answered by a shorter path or a
-				// wildcard there, with no login. Where no certificate covers the
-				// host the handshake fails as before, and noCert keeps Caddy
-				// from requesting one for it.
+				// An http-only row with a login rides :443 too (see onSecure):
+				// with no route of its own the address would be answered by a
+				// shorter path or a wildcard there, with no login. Where no
+				// certificate covers the host the handshake fails as before, and
+				// noCert keeps Caddy from requesting one for it.
 				if d.HTTPS {
 					httpsHosts[d.Host] = true
-					s = put(s, serve, other)
+					s = put(s, rp.serve, other)
 				} else {
 					noCert = append(noCert, d.Host)
 					if d.RawCaddy != "" {
@@ -293,15 +287,15 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 						// rides the secure server, its address is held there.
 						s = put(s, heldRoute(d.Host, d.Path), nil)
 						noCert = append(noCert, d.Host+".")
-					} else {
-						s = put(s, serve, other)
+					} else if rp.onSecure {
+						s = put(s, rp.serve, other)
 					}
 				}
 			}
 			if tlsOn && d.HTTPS && d.ForceHTTPS && d.RedirectTo == "" {
 				p = put(p, forceRoute(d.Host, d.Path), nil)
 			} else {
-				p = put(p, serve, other)
+				p = put(p, rp.serve, other)
 			}
 		}
 		err := errors.Join(held...)
@@ -552,27 +546,6 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 
 // notFound is the answer of a host stackr does not know, and of a closed one.
 func notFound() route { return route{"handler": "static_response", "status_code": 404} }
-
-// sortPlaced orders routes the way Caddy needs them (it takes the first
-// match): the panel first, exact hosts before wildcards, longer paths first.
-func sortPlaced(rs []placed) {
-	sort.SliceStable(rs, func(i, j int) bool {
-		a, b := rs[i], rs[j]
-		if (a.host == "") != (b.host == "") {
-			return a.host == ""
-		}
-		if wa, wb := strings.HasPrefix(a.host, "*."), strings.HasPrefix(b.host, "*."); wa != wb {
-			return wb
-		}
-		if len(a.path) != len(b.path) {
-			return len(a.path) > len(b.path)
-		}
-		if a.host != b.host {
-			return a.host < b.host
-		}
-		return a.path < b.path
-	})
-}
 
 // panelRoute reverse proxies the given hosts to the panel.
 func panelRoute(in Install, hosts []string) route {

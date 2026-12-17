@@ -132,17 +132,56 @@ func TestHTTPOnlyRawRowHeldOnHTTPS(t *testing.T) {
 	}
 }
 
-// A redirect row that is http-only redirects on :443 too.
-func TestHTTPOnlyRedirectRowOnHTTPS(t *testing.T) {
-	r := httpOnly(okRow("h.example.com", "/old"))
-	r.RedirectTo = "new.example.com"
+// A redirect row that is http-only stays off :443: with a login saved on it
+// the 301 would answer without asking, and carry the query.
+func TestHTTPOnlyRedirectRowStaysOffHTTPS(t *testing.T) {
+	r := httpOnly(row("h.example.com", domain.Extras{BasicAuth: &domain.BasicAuth{User: "u", Password: "pw"}}))
+	r.Path, r.RedirectTo = "/old", "new.example.com"
 	tl := mkTile(cause{name: "ok"}, "t1", "app1", r, okRow("h.example.com", ""))
 	cfg, err := domain.Build(install, []domain.TileRoute{tl}, nil, expand)
 	must(t, err)
-	for _, l := range []string{"http", "https"} {
-		if got := answer(t, routesOf(t, cfg, l), req{"h.example.com", "/old", "GET"}); got != "301" {
-			t.Errorf("%s /old: %s", l, got)
-		}
+	if got := answer(t, routesOf(t, cfg, "http"), req{"h.example.com", "/old", "GET"}); got != "301" {
+		t.Errorf("http /old: %s", got)
+	}
+	if got := answer(t, routesOf(t, cfg, "https"), req{"h.example.com", "/old", "GET"}); got != app1 {
+		t.Errorf("https /old: %s, want the sibling /", got)
+	}
+}
+
+// An open http-only row on one host is not copied to :443, where it would
+// beat the login of a wildcard row for the same path.
+func TestOpenHTTPOnlyRowDoesNotBeatAWildcardLogin(t *testing.T) {
+	admin := row("*.example.com", domain.Extras{BasicAuth: &domain.BasicAuth{User: "u", Password: "pw"}})
+	admin.Path = "/admin"
+	tiles := []domain.TileRoute{
+		mkTile(cause{name: "ok"}, "t1", "app1", admin),
+		mkTile(cause{name: "ok"}, "t2", "app2", httpOnly(okRow("wiki.example.com", ""))),
+	}
+	cfg, err := domain.Build(install, tiles, nil, expand)
+	must(t, err)
+	if got := answer(t, routesOf(t, cfg, "https"), req{"wiki.example.com", "/admin", "GET"}); got != "login>"+app1 {
+		t.Errorf("https /admin: %s", got)
+	}
+	if got := answer(t, routesOf(t, cfg, "http"), req{"wiki.example.com", "/admin", "GET"}); got != app2 {
+		t.Errorf("http /admin: %s (the http-only row answers on :80)", got)
+	}
+}
+
+// An http-only row whose login is weaker than the one of the row it would
+// sit before is not copied to :443 either.
+func TestHTTPOnlyRowDoesNotShadowAStrongerLogin(t *testing.T) {
+	strong := row("*.example.com", domain.Extras{ForwardAuth: &domain.ForwardAuth{URL: fwdURL}, Allow: []string{"100.64.0.0/10"}})
+	strong.Path, strong.ForceHTTPS = "/admin", false
+	weak := httpOnly(row("wiki.example.com", domain.Extras{BasicAuth: &domain.BasicAuth{User: "u", Password: "pw"}}))
+	a := mkTile(cause{name: "ok"}, "t1", "app1", strong)
+	a.Fwd[fwdURL] = domain.FwdTarget{IP: ip93}
+	cfg, err := domain.Build(install, []domain.TileRoute{a, mkTile(cause{name: "ok"}, "t2", "app2", weak)}, nil, expand)
+	must(t, err)
+	if got := answer(t, routesOf(t, cfg, "https"), req{"wiki.example.com", "/admin", "GET"}); got != "login>"+app1 {
+		t.Errorf("https /admin: %s, want the wildcard's login", got)
+	}
+	if got := answer(t, routesOf(t, cfg, "https"), req{"wiki.example.com", "/", "GET"}); got != "none" && got != "404" {
+		t.Errorf("https /: %s", got)
 	}
 }
 

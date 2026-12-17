@@ -21,6 +21,28 @@ type req struct{ host, path, method string }
 // route ends the request. It knows the matchers the builder emits.
 func answer(t *testing.T, routes []json.RawMessage, r req) string {
 	t.Helper()
+	return resolve(t, routes, r).what
+}
+
+// result is what answers a request and the gates it passed on the way: the
+// guards whose host and path matched but whose range let the visitor
+// through, and the logins before the app.
+type result struct {
+	what  string
+	gates []string
+}
+
+func (r result) app() bool { return strings.Contains(r.what, "app:") }
+func (r result) deny() bool {
+	switch r.what {
+	case "403", "405", "503", "abort":
+		return true
+	}
+	return false
+}
+
+func resolve(t *testing.T, routes []json.RawMessage, r req) result {
+	t.Helper()
 	ip := netip.MustParseAddr("100.64.0.1")
 	var set func(m map[string]any) bool
 	set = func(m map[string]any) bool {
@@ -40,12 +62,13 @@ func answer(t *testing.T, routes []json.RawMessage, r req) string {
 					}
 				}
 			case "path":
+				rp := strings.ToLower(r.path)
 				for _, p := range v.([]any) {
-					p := p.(string)
+					p := strings.ToLower(p.(string))
 					if pre, w := strings.CutSuffix(p, "/*"); w {
-						ok = ok || strings.HasPrefix(r.path, pre+"/")
+						ok = ok || strings.HasPrefix(rp, pre+"/")
 					} else {
-						ok = ok || p == r.path
+						ok = ok || p == rp
 					}
 				}
 			case "method":
@@ -75,19 +98,38 @@ func answer(t *testing.T, routes []json.RawMessage, r req) string {
 		}
 		return true
 	}
+	var gates []string
 	for _, raw := range routes {
 		var rt map[string]any
 		must(t, json.Unmarshal(raw, &rt))
+		hs, _ := rt["handle"].([]any)
 		if ms, has := rt["match"].([]any); has {
 			hit := false
 			for _, m := range ms {
 				hit = hit || set(m.(map[string]any))
 			}
 			if !hit {
+				// A guard this visitor passed: it matches but for its "not".
+				for _, m := range ms {
+					mm := m.(map[string]any)
+					nots, isGuard := mm["not"].([]any)
+					if !isGuard || len(hs) == 0 || hs[0].(map[string]any)["handler"] != "log_append" {
+						continue
+					}
+					rest := map[string]any{}
+					for k, v := range mm {
+						if k != "not" {
+							rest[k] = v
+						}
+					}
+					if set(rest) {
+						b, _ := json.Marshal(nots)
+						gates = append(gates, hs[0].(map[string]any)["value"].(string)+":"+string(b))
+					}
+				}
 				continue
 			}
 		}
-		hs, _ := rt["handle"].([]any)
 		if len(hs) == 0 {
 			continue
 		}
@@ -95,21 +137,32 @@ func answer(t *testing.T, routes []json.RawMessage, r req) string {
 		switch last["handler"] {
 		case "static_response":
 			if last["abort"] == true {
-				return "abort"
+				return result{"abort", gates}
 			}
 			if c, ok := last["status_code"].(float64); ok {
-				return fmt.Sprint(int(c))
+				return result{fmt.Sprint(int(c)), gates}
 			}
-			return "200"
+			return result{"200", gates}
 		case "reverse_proxy":
 			dial := last["upstreams"].([]any)[0].(map[string]any)["dial"].(string)
-			if len(hs) > 1 {
-				return "login>app:" + dial
+			for _, h := range hs[:len(hs)-1] {
+				h := h.(map[string]any)
+				switch h["handler"] {
+				case "authentication":
+					b, _ := json.Marshal(h["providers"])
+					gates = append(gates, "basic:"+string(b))
+				case "reverse_proxy":
+					b, _ := json.Marshal([]any{h["upstreams"], h["rewrite"]})
+					gates = append(gates, "fwd:"+string(b))
+				}
 			}
-			return "app:" + dial
+			if len(hs) > 1 {
+				return result{"login>app:" + dial, gates}
+			}
+			return result{"app:" + dial, gates}
 		}
 	}
-	return "none"
+	return result{"none", gates}
 }
 
 func toStrings(v any) []string {

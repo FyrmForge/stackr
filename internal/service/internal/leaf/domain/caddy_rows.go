@@ -1,0 +1,190 @@
+package domain
+
+import (
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// rowPlan is one row as the build judged it: its route and guards, or why it
+// is held, and the gates a visitor passes to get an answer from it.
+type rowPlan struct {
+	d      store.Domain
+	serve  any
+	guards []route
+	err    error
+	// gates are what the row asks of a visitor (a login, a visitor list, a
+	// proxy requirement), sorted. A held or raw row has one nobody passes.
+	gates []string
+	// onSecure: an http-only row that is also placed on :443.
+	onSecure bool
+}
+
+// planRows judges every row of every tile but the closed hosts' ones (the
+// closed-host route answers those), in order, and decides which http-only
+// rows ride :443.
+func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed map[string]bool) [][]*rowPlan {
+	out := make([][]*rowPlan, len(tiles))
+	var all []*rowPlan
+	for i, t := range tiles {
+		for _, d := range t.Domains {
+			if closed[hostKey(d.Host)] {
+				continue
+			}
+			rp := &rowPlan{d: d}
+			rp.serve, rp.err = domainRoute(d, t, expand, tlsOn)
+			if rp.err == nil {
+				rp.guards, rp.err = guardRoutes(d, t, in, expand, false)
+			}
+			rp.gates = gatesOf(d, t, rp.guards, rp.err)
+			out[i] = append(out[i], rp)
+			all = append(all, rp)
+		}
+	}
+	if tlsOn {
+		markSecure(all)
+	}
+	return out
+}
+
+// gatesOf names what a row asks of a visitor before it serves.
+func gatesOf(d store.Domain, t TileRoute, guards []route, err error) []string {
+	if err != nil {
+		return []string{"held:" + d.Host + d.Path}
+	}
+	var gs []string
+	for _, g := range guards {
+		if k := guardKey(g); k != "" {
+			gs = append(gs, k)
+		}
+	}
+	switch {
+	case d.RawCaddy != "":
+		gs = append(gs, "raw:"+d.Host+d.Path) // its own JSON may carry a login we cannot read
+	case d.RedirectTo == "":
+		e, _ := ExtrasOf(d)
+		a := e.BasicAuth
+		if a == nil {
+			a = t.Protect
+		}
+		if a != nil {
+			gs = append(gs, "basic:"+a.User+"\x00"+a.Password)
+		}
+		if e.ForwardAuth != nil {
+			gs = append(gs, "fwd:"+e.ForwardAuth.URL)
+		}
+	}
+	slices.Sort(gs)
+	return slices.Compact(gs)
+}
+
+// guardKey is a 403 guard (guard()) as a gate: its reason and the ranges it
+// lets through. "" for the guards that never refuse.
+func guardKey(g route) string {
+	hs, _ := g["handle"].([]route)
+	if len(hs) == 0 || hs[0]["handler"] != "log_append" {
+		return ""
+	}
+	var ranges []string
+	ms, _ := g["match"].([]route)
+	if len(ms) > 0 {
+		nots, _ := ms[0]["not"].([]route)
+		for _, n := range nots {
+			for _, v := range n {
+				rs, _ := v.(route)["ranges"].([]string)
+				ranges = append(ranges, rs...)
+			}
+		}
+	}
+	slices.Sort(ranges)
+	return hs[0]["value"].(string) + ":" + strings.Join(ranges, ",")
+}
+
+// markSecure decides which http-only rows with a login also ride :443. A
+// request there must never get less than it got without the row, so a row
+// that would sit before a protected row of another address it overlaps, and
+// does not ask everything that one asks, stays off :443 (the old answer).
+// Open rows and redirects stay off it: a 301 there leaks the query without
+// the login the row would have wanted.
+func markSecure(all []*rowPlan) {
+	rides := func(r *rowPlan) bool { return r.d.HTTPS || r.err != nil || r.d.RawCaddy != "" || r.candidate() }
+	for _, r := range all {
+		if !r.candidate() {
+			continue
+		}
+		r.onSecure = true
+		for _, o := range all {
+			if o == r || len(o.gates) == 0 || !rides(o) {
+				continue
+			}
+			if overlap(r.d, o.d) && before(placed{host: r.d.Host, path: r.d.Path}, placed{host: o.d.Host, path: o.d.Path}) && !subset(o.gates, r.gates) {
+				r.onSecure = false
+				break
+			}
+		}
+	}
+}
+
+// candidate: an http-only row with a login that could ride :443.
+func (r *rowPlan) candidate() bool {
+	return !r.d.HTTPS && r.err == nil && r.d.RawCaddy == "" && r.d.RedirectTo == "" && len(r.gates) > 0
+}
+
+func subset(small, big []string) bool {
+	for _, g := range small {
+		if !slices.Contains(big, g) {
+			return false
+		}
+	}
+	return true
+}
+
+// overlap: some request can match both rows.
+func overlap(a, b store.Domain) bool {
+	ha, hb := strings.ToLower(a.Host), strings.ToLower(b.Host)
+	wa, wb := strings.HasPrefix(ha, "*."), strings.HasPrefix(hb, "*.")
+	switch {
+	case ha == hb:
+	case wa && !wb:
+		if !oneLabelUnder(hb, ha[2:]) {
+			return false
+		}
+	case wb && !wa:
+		if !oneLabelUnder(ha, hb[2:]) {
+			return false
+		}
+	default:
+		return false
+	}
+	pa, pb := strings.ToLower(a.Path), strings.ToLower(b.Path)
+	return pa == pb || pa == "" || pb == "" || strings.HasPrefix(pa, pb+"/") || strings.HasPrefix(pb, pa+"/")
+}
+
+func oneLabelUnder(host, base string) bool {
+	l, ok := strings.CutSuffix(host, "."+base)
+	return ok && l != "" && !strings.Contains(l, ".")
+}
+
+// before is the order Caddy needs (it takes the first match): the panel first,
+// exact hosts before wildcards, longer paths first.
+func before(a, b placed) bool {
+	if (a.host == "") != (b.host == "") {
+		return a.host == ""
+	}
+	if wa, wb := strings.HasPrefix(a.host, "*."), strings.HasPrefix(b.host, "*."); wa != wb {
+		return wb
+	}
+	if len(a.path) != len(b.path) {
+		return len(a.path) > len(b.path)
+	}
+	if a.host != b.host {
+		return a.host < b.host
+	}
+	return a.path < b.path
+}
+
+func sortPlaced(rs []placed) {
+	sort.SliceStable(rs, func(i, j int) bool { return before(rs[i], rs[j]) })
+}
