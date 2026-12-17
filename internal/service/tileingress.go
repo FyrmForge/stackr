@@ -449,6 +449,8 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 			}
 		} else if name := o.noZoneName(ctx, d.TileID, hi[d.Host]); name == tailscaleIngress {
 			v.Picked, v.Label, v.Private, v.Blocked = tailscaleIngress, tsSynthetic.Label, true, tsNotEligible(nil, d.Host)
+			// closed for good as it is: Direct is the one way out, so the row offers it
+			v.Choices = []TileIngressChoice{{Name: tileingress.Direct, Label: "Direct"}, {Name: tailscaleIngress, Label: tsSynthetic.Label}}
 		}
 		out[d.ID] = v
 	}

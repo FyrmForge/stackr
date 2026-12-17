@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -71,13 +72,54 @@ func TestTierDefaultTailscaleRefusedForUnmanagedHost(t *testing.T) {
 
 // A save with no host is refused like any other bad host, it never panics.
 func TestUpdateDomainWithoutAHostIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newTSRig(t)
 	d, err := r.env.Orch.AttachDomain(context.Background(), r.dev.ID, service.DomainSpec{Host: "shop.acme.dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.env.Orch.UpdateDomain(context.Background(), d.ID, service.DomainSpec{})
-	if _, ok := errs.IsInvalid(err); !ok {
-		t.Errorf("update without a host = %v, want a refusal on the host", err)
+	for _, in := range []string{"", "direct", "tailscale"} { // never a question about a site with no name
+		_, err = r.env.Orch.UpdateDomain(context.Background(), d.ID, service.DomainSpec{TileIngress: in})
+		if bad, ok := errs.IsInvalid(err); !ok || bad.Field != "host" {
+			t.Errorf("update without a host, ingress %q = %v, want a refusal on the host", in, err)
+		}
+	}
+}
+
+// A host no managed domain covers is closed under a Tailscale default: its row
+// still offers Direct, which asks with the host's name and then opens it.
+func TestClosedUnmanagedHostCanBeMadeDirect(t *testing.T) {
+	t.Parallel()
+	r := newTSRig(t)
+	ctx := context.Background()
+	env, err := r.env.Store.Environments.Get(ctx, r.dev.Env)
+	must(t, err)
+	_, err = r.env.Orch.SetTierIngress(ctx, r.org, env.Slug, "tailscale", env.Slug)
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		_, err = r.env.Orch.SetTierIngress(ctx, r.org, env.Slug, "tailscale", cn.Code)
+	}
+	must(t, err)
+	must(t, r.env.Store.Domains.Create(ctx, store.Domain{ID: "out", TileID: r.dev.ID, Host: "shop.elsewhere.org", Path: "/", ContainerPort: 80, HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	row := func() service.TileIngressView {
+		t.Helper()
+		ds, err := r.env.Orch.Domains(ctx, r.dev.ID)
+		must(t, err)
+		vs, err := r.env.Orch.TileIngressOf(ctx, r.dev.Env, ds)
+		must(t, err)
+		return vs["out"]
+	}
+	v := row()
+	if !v.Private || v.Blocked == "" || len(v.Choices) == 0 || v.Choices[0].Name != "direct" {
+		t.Fatalf("closed row = %+v, want it closed with Direct on offer", v)
+	}
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, "out", "direct")
+	cn := new(service.ConfirmNeeded)
+	if !errors.As(err, &cn) || !strings.Contains(strings.Join(cn.Lines(), " "), "shop.elsewhere.org becomes public") {
+		t.Fatalf("direct without a yes = %v", err)
+	}
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, "out", "direct", cn.Code)
+	must(t, err)
+	if v := row(); v.Private || v.Blocked != "" {
+		t.Errorf("after the yes = %+v, want it open", v)
 	}
 }

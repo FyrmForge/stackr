@@ -261,6 +261,9 @@ func (o *Orchestrator) UpdateDomain(ctx context.Context, id string, s DomainSpec
 // UpdateDomainReplace is UpdateDomain; replace takes over a record stackr
 // did not create on a new host's name.
 func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s DomainSpec, replace bool) (Domain, error) {
+	if strings.TrimSpace(s.Host) == "" { // before any question that would name it
+		return Domain{}, errs.Invalidf("host", "%q is not a host name", s.Host)
+	}
 	unlock := o.lockIngress()
 	defer unlock()
 	d, err := o.domains.Get(ctx, id)
