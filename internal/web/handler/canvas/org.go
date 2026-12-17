@@ -788,14 +788,13 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 	}), tw)
 	site.POST(o+"/tiers/:tier/defaults", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		ctx, slug, f := c.Request().Context(), c.Param("tier"), c.FormValue
-		_, err := h.orch.SetTierDefaults(ctx, middleware.Principal(c), og.ID, slug, f("ingress"), f("pin"), f("confirm"))
-		vals := url.Values{"ingress": {f("ingress")}, "pin": {f("pin")}}
-		if f("locked") != "" {
+		ingress, pin, locked := f("ingress"), f("pin"), f("locked") != ""
+		_, _, err := h.orch.PatchTier(ctx, middleware.Principal(c), og.ID, slug, service.TierEdit{TileIngress: &ingress, Pin: &pin, Locked: &locked, Confirm: f("confirm")})
+		vals := url.Values{"ingress": {ingress}, "pin": {pin}}
+		if locked {
 			vals.Set("locked", f("locked"))
 		}
-		if err = stashPlan(c, slug, "defaults", err, vals); err == nil && c.Get(tierPlanKey) == nil {
-			_, err = h.orch.SetTierLock(ctx, og.ID, slug, f("locked") != "")
-		}
+		err = stashPlan(c, slug, "defaults", err, vals)
 		keepPlan(c)
 		return planNote(c, "Saved."), err
 	}), tw)
