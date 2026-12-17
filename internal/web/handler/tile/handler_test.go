@@ -908,3 +908,17 @@ func TestAddDomainRefusalUnderItsField(t *testing.T) {
 		}
 	}
 }
+
+// An error under a field of the collapsed More part opens that part.
+func TestAddDomainMoreOpensOnItsError(t *testing.T) {
+	s := webtest.New(t)
+	setPort(t, s, 80)
+	rec := s.Do(t, "POST", drawer+"/domains?open=network", url.Values{"host": {"a.example.com"}, "port": {"80"}, "gate_pw": {"x"}})
+	body := rec.Body.String()
+	if rec.Code != 422 || !strings.Contains(body, `id="error-gate_user" data-has-error="true"`) {
+		t.Fatalf("no gate user error: %d", rec.Code)
+	}
+	if !regexp.MustCompile(`<details class="text-sm"[^>]* open`).MatchString(body) {
+		t.Error("the More part is closed over an error inside it")
+	}
+}

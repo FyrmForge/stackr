@@ -1038,3 +1038,14 @@ func (d DomainsView) ask(action string) c.AskView {
 	a.Action, a.Target = action, "#"+Root
 	return a
 }
+
+// moreErr is whether the refusal is about a field of the Add domain form's
+// folded More part: it opens, or nobody sees the reason.
+func moreErr(ctx context.Context) bool {
+	for _, k := range []string{"path", "redirect_to", "forward_auth", "gate_user", "gate_pw"} {
+		if c.KeptErr(ctx, k, "") != "" {
+			return true
+		}
+	}
+	return false
+}

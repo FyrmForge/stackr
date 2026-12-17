@@ -1419,7 +1419,7 @@ templ addDomain(v View, d DomainsView) {
 					<span class="block text-xs text-rw-faint group-has-[.dns-other:checked]/dom:hidden">Leave empty to use <b data-dom class="font-normal">{ d.Managed[0] }</b> itself.</span>
 				}
 			</p>
-			<details class="text-sm" open?={ d.typed("path") != "" || d.typed("redirect_to") != "" || d.typed("forward_auth") != "" || d.typed("gate_user") != "" }>
+			<details class="text-sm" open?={ d.typed("path") != "" || d.typed("redirect_to") != "" || d.typed("forward_auth") != "" || d.typed("gate_user") != "" || moreErr(ctx) }>
 				<summary class="cursor-pointer text-rw-muted select-none">More</summary>
 				<div class="flex flex-wrap gap-2 mt-2 items-center">
 					<input type="text" name="path" value={ d.typed("path") } aria-label="Path prefix" placeholder="/ (path prefix)" title="Route only requests under this path prefix to this tile" class="input !w-32"/>
