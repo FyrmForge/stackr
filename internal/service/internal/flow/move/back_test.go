@@ -845,7 +845,7 @@ func TestBackResumeAtFinalStopsTheNewSideFirst(t *testing.T) {
 	must(r.moves.Update(context.Background(), m))
 	must(r.moves.Create(context.Background(), store.EnvMove{ID: BackID(m.ID), EnvID: "e1", FromNode: "b", ToNode: "a", Live: true, Phase: Final, StartedAt: time.Now().Add(time.Second)}))
 	r.w.nodes["b"].vols["vol1"] = map[string]string{"old.txt": "old"}
-	r.f.Run(context.Background(), BackID(m.ID), nil)
+	_, _ = r.f.Run(context.Background(), BackID(m.ID), nil)
 	if c := r.env.calls(); len(c) == 0 || c[0] != "stop" {
 		t.Fatalf("env calls = %v, want stop first", c)
 	}

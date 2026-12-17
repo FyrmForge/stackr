@@ -534,8 +534,8 @@ func (h *handler) Status(c *echo.Context) error {
 		v.From, v.To = ms.From, ms.To
 		v.Error = ms.Move.Error
 	}
-	switch {
-	case ms.Move.Phase == "done" || ms.Move.Phase == "rolled_back":
+	switch ms.Move.Phase {
+	case "done", "rolled_back":
 		v.State = ms.Move.Phase
 	default:
 		v.Refresh, v.Stream = base(c)+"/move/status", h.streamURL(c)

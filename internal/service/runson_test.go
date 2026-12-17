@@ -107,7 +107,7 @@ func TestRunsOnStuckRetryKeepsRowAndWas(t *testing.T) {
 	if _, err := n.orch.RetryEnvMove(ctx, n.admin, n.dev.ID); err == nil {
 		t.Error("retried a move that has a job")
 	}
-	n.orch.jobs.Cancel(ctx, j.ID)
+	_ = n.orch.jobs.Cancel(ctx, j.ID)
 }
 
 // The box counts the steps the progress view has; a queued move has none yet.
