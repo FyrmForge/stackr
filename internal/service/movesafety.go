@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -71,6 +72,36 @@ func (o *Orchestrator) forgetRan(ctx context.Context, moveID string) {
 	if err := o.store.Settings.Delete(ctx, ranKeyPrefix+moveID); err != nil {
 		slog.Warn("move: start mark not removed", "move", moveID, "err", err)
 	}
+}
+
+// stoppedKeyPrefix marks a copy back its user cancelled: a restart must not
+// resume it (it would start the old copy by itself at the end).
+const stoppedKeyPrefix = "move-stopped:"
+
+func (o *Orchestrator) moveStopped(ctx context.Context, moveID string) bool {
+	_, ok, err := o.store.Settings.Get(ctx, stoppedKeyPrefix+moveID)
+	return err == nil && ok
+}
+
+// moveRuns notes that a job takes the move up again: a resume, or the user's
+// Try again. The stopped mark of its copy back ends.
+func (o *Orchestrator) moveRuns(ctx context.Context, moveID string) {
+	_ = o.store.Settings.Delete(ctx, stoppedKeyPrefix+move.BackID(strings.TrimSuffix(moveID, "-back")))
+}
+
+// cancelMove ends a move whose job its user cancelled, however far Run got
+// (see move.Flow.Cancelled). A copy back is left where it is and marked, so
+// no restart resumes it.
+func (o *Orchestrator) cancelMove(ctx context.Context, f *move.Flow, id string, log io.Writer, m EnvMove, err error) (EnvMove, error) {
+	if got, cerr := f.Cancelled(ctx, id, log); cerr == nil || got.ID != "" {
+		m, err = got, cerr
+	}
+	if b, berr := o.store.Moves.Get(ctx, move.BackID(id)); berr == nil && !moveEnded(b) {
+		if serr := o.store.Settings.Set(ctx, stoppedKeyPrefix+b.ID, "1"); serr != nil {
+			slog.Warn("move: stop mark not written", "move", b.ID, "err", serr)
+		}
+	}
+	return m, err
 }
 
 // keepLanded notes that the volume slug is fully back on the old node.

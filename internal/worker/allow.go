@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
 )
 
 // AllowTCP is POST /v1/allow-tcp: open (On) or close the node to tcp ports
@@ -78,6 +80,67 @@ func (s *Server) allowRules(ctx context.Context, a AllowTCP) error {
 			continue
 		}
 		for ipt("-D", r...) == nil {
+		}
+	}
+	return nil
+}
+
+// LiftDoors returns the iptables arguments (without "iptables") that put
+// every move door of a chain in front of its other rules, given the chain's
+// `iptables -S` listing; nil when they already are. stackr puts its jumps back
+// at rule 1 on every rebuild, which buries a door below the mesh drop. Each
+// door is inserted first and the old copy deleted by number, so the door is
+// never closed while it moves.
+func LiftDoors(chain, listing string) [][]string {
+	var rules []string
+	for _, l := range strings.Split(listing, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(l), "-A "+chain+" "); ok {
+			rules = append(rules, rest)
+		}
+	}
+	isDoor := func(r string) bool {
+		return strings.Contains(r, "--comment "+moveComment+" ") || strings.HasSuffix(r, "--comment "+moveComment)
+	}
+	buried := false
+	seenOther := false
+	for _, r := range rules {
+		if !isDoor(r) {
+			seenOther = true
+		} else if seenOther {
+			buried = true
+		}
+	}
+	if !buried {
+		return nil
+	}
+	var out [][]string
+	for i, r := range rules {
+		if !isDoor(r) {
+			continue
+		}
+		// Ascending: a door below this one keeps its number (one insert above
+		// it, one delete above it).
+		out = append(out, append([]string{"-I", chain, "1"}, strings.Fields(r)...),
+			[]string{"-D", chain, strconv.Itoa(i + 2)})
+	}
+	return out
+}
+
+// liftDoors puts the move doors of INPUT and the forward chain back in front.
+func (s *Server) liftDoors(ctx context.Context) error {
+	chains := []string{"INPUT", "FORWARD"}
+	if _, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-S", "DOCKER-USER"); err == nil {
+		chains[1] = "DOCKER-USER"
+	}
+	for _, c := range chains {
+		out, err := s.cfg.Runner.Run(ctx, nil, "iptables", "-S", c)
+		if err != nil {
+			continue
+		}
+		for _, argv := range LiftDoors(c, string(out)) {
+			if out, err := s.cfg.Runner.Run(ctx, nil, "iptables", argv...); err != nil {
+				return fmt.Errorf("iptables %v: %w: %s", argv, err, out)
+			}
 		}
 	}
 	return nil

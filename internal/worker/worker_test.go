@@ -82,7 +82,8 @@ func (f *fakeRunner) Run(_ context.Context, stdin []byte, name string, args ...s
 	if name == "iptables" && slices.Contains(args, "-S") {
 		f.calls = append(f.calls, call)
 		if f.haveJumps {
-			return []byte("-N " + args[3] + "\n-A " + args[3] + " -j STACKR\n"), nil
+			ch := args[len(args)-1]
+			return []byte("-N " + ch + "\n-A " + ch + " -j STACKR\n"), nil
 		}
 		return nil, nil
 	}
@@ -266,6 +267,9 @@ func TestStateReplayOrder(t *testing.T) {
 		"iptables -n -L DOCKER-USER", // two earlier failures were not recorded
 		"iptables -t filter -S DOCKER-USER",
 		"iptables -t filter -I DOCKER-USER 1 -j STACKR",
+		"iptables -S DOCKER-USER", // then the move doors are looked for (read only)
+		"iptables -S INPUT",
+		"iptables -S DOCKER-USER",
 	}
 	if strings.Join(r.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("order:\n%v", r.calls)

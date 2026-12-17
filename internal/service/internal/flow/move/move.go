@@ -273,6 +273,30 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 	return m, errors.Join(cause, f.Moves.Update(ctx, m))
 }
 
+// Cancelled ends a move its user stopped (the job's context was cancelled
+// for that, not for a panel shutdown, which leaves the row for a resume).
+// Before the target started a data tile it rolls back, so the env runs on the
+// old node; once data may have been written there it is a copy back, and in
+// cleaning it finishes. A copy back that was stopped stays where it is: the
+// old copy is never started by a cancel, and the env stays held until the
+// way out (start the old copy, or try again) is taken. ctx need not be live.
+func (f *Flow) Cancelled(ctx context.Context, id string, log io.Writer) (store.EnvMove, error) {
+	ctx = context.WithoutCancel(ctx)
+	m, err := f.Moves.Get(ctx, id)
+	if err != nil || ended(m.Phase) || IsBack(m) {
+		return m, err
+	}
+	if _, err := f.Moves.Get(ctx, BackID(m.ID)); err == nil {
+		return m, nil // the copy back row is what is running: stays stopped
+	}
+	if m.Phase == Cleaning {
+		return f.Run(ctx, id, log)
+	}
+	return f.Rollback(ctx, m, errCancelled, log)
+}
+
+var errCancelled = errors.New("the move was cancelled")
+
 func reachedStop(m store.EnvMove) bool {
 	switch m.Phase {
 	case Stopping, Copying, Final, Starting:
@@ -550,8 +574,18 @@ func helperName(moveID string, i int, role string) string {
 // daemonScript serves /data to RSYNC_ALLOW alone.
 const daemonScript = `printf 'use chroot = no\nnumeric ids = yes\n[data]\n path = /data\n read only = no\n uid = 0\n gid = 0\n hosts allow = %s\n hosts deny = *\n' "$RSYNC_ALLOW" > /tmp/rsyncd.conf && exec rsync --daemon --no-detach --config=/tmp/rsyncd.conf`
 
-// retry covers the daemon still starting (rsync exit 10: connection refused).
-const clientScript = `i=0; while :; do rsync %s /data/ rsync://%s:%d/data/; rc=$?; if [ $rc -ne 10 ] || [ $i -ge 60 ]; then exit $rc; fi; i=$((i+1)); sleep 1; done`
+// connectWait is how long the client keeps trying to connect: the daemon may
+// still be starting (rsync exits 10, refused at once), and a blocked path
+// answers nothing until --contimeout. Each try is bounded, and the retries
+// stop at a deadline, so a copy that cannot connect fails in about 100 s.
+// --timeout ends a link that goes silent mid copy; rsync counts silence per
+// side, and a --checksum pass is silent on the side hashing one file, so it
+// is set to 10 minutes, past the hashing of any single file on a slow disk.
+const clientScript = `end=$(( $(date +%%s) + 90 )); while :; do rsync --contimeout=10 --timeout=600 %s /data/ rsync://%s:%d/data/; rc=$?; if [ $rc -ne 10 ] || [ $(date +%%s) -ge $end ]; then exit $rc; fi; sleep 1; done`
+
+// rsyncUnreached is rsync's exit code for no connection (and a socket that
+// broke), which the client script returns once its deadline passed.
+const rsyncUnreached = 10
 
 // atomicFlags make a pass replace nothing until every file has arrived: the
 // receiver writes into .~tmp~ folders and renames them all at the end, and
@@ -606,6 +640,13 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 	code, err := src.Wait(ctx, cid)
 	if err != nil {
 		return err
+	}
+	if code == rsyncUnreached {
+		node := "new"
+		if atomic { // only a copy back is atomic: it goes to the old node
+			node = "old"
+		}
+		return fmt.Errorf("the %s node could not be reached for the copy of %s", node, v.Slug)
 	}
 	if code != 0 {
 		return fmt.Errorf("rsync of %s exited %d", v.Slug, code)

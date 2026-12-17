@@ -229,6 +229,9 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		return err
 	}
 	for _, m := range ms {
+		if o.moveStopped(ctx, m.ID) { // its user stopped it: the way out is theirs
+			continue
+		}
 		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
@@ -251,7 +254,12 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
 	}
+	o.moveRuns(ctx, p.MoveID)
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
+	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) {
+		ctx = context.WithoutCancel(ctx) // the audit, the placement and the pins still have to be written
+		m, err = o.cancelMove(ctx, f, p.MoveID, r.Log, m, err)
+	}
 	if m.Phase == move.Done || m.Phase == move.RolledBack {
 		cause := ""
 		if err != nil {
@@ -264,6 +272,7 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		err = o.relinkMoved(ctx, m.EnvID, m.FromNode, m.ToNode)
 	}
 	if moveEnded(m) {
+		o.closeDoors(ctx, m)
 		o.restorePlacementAfterRollback(ctx, p, m)
 	}
 	if m.PlacementMoveID != nil && (m.Phase == move.Done || m.Phase == move.RolledBack) {
@@ -298,6 +307,23 @@ type portAllower interface {
 // openRsync admits the source node's address to the target's rsync ports and
 // returns the undo. A table without a firewall (a test stub) admits nothing.
 func (o *Orchestrator) openRsync(ctx context.Context, m EnvMove) (func(), error) {
+	set, err := o.rsyncDoor(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	if err := set(true); err != nil {
+		return nil, fmt.Errorf("open rsync ports on the target: %w", err)
+	}
+	return func() {
+		if err := set(false); err != nil {
+			slog.Warn("move: rsync ports left open on the target", "node", m.ToNode, "err", err)
+		}
+	}, nil
+}
+
+// rsyncDoor opens or closes m's rsync ports on its target; a repeat changes
+// nothing, and the close works on a cancelled ctx.
+func (o *Orchestrator) rsyncDoor(ctx context.Context, m EnvMove) (func(on bool) error, error) {
 	vols, err := moveEnv{o}.Volumes(ctx, m.EnvID)
 	if err != nil {
 		return nil, err
@@ -313,17 +339,30 @@ func (o *Orchestrator) openRsync(ctx context.Context, m EnvMove) (func(), error)
 	}
 	fw, ok := t.(portAllower)
 	if !ok || len(vols) == 0 {
-		return func() {}, nil
+		return func(bool) error { return nil }, nil
 	}
-	hi := move.RsyncPort + len(vols) - 1
-	if err := fw.AllowTCP(tctx, src, move.RsyncPort, hi, true); err != nil {
-		return nil, fmt.Errorf("open rsync ports on the target: %w", err)
-	}
-	return func() {
-		if err := fw.AllowTCP(context.WithoutCancel(tctx), src, move.RsyncPort, hi, false); err != nil {
-			slog.Warn("move: rsync ports left open on the target", "node", m.ToNode, "err", err)
+	return func(on bool) error {
+		if !on {
+			tctx = context.WithoutCancel(tctx)
 		}
+		return fw.AllowTCP(tctx, src, move.RsyncPort, move.RsyncPort+len(vols)-1, on)
 	}, nil
+}
+
+// closeDoors closes both directions of an ended move: a crash between a pass's
+// open and close leaves one, and a resume that fails before its next pass
+// would never close it.
+func (o *Orchestrator) closeDoors(ctx context.Context, m EnvMove) {
+	back := m
+	back.FromNode, back.ToNode = m.ToNode, m.FromNode
+	for _, d := range []EnvMove{m, back} {
+		if set, err := o.rsyncDoor(ctx, d); err == nil {
+			err = set(false)
+			if err != nil {
+				slog.Warn("move: rsync ports left open", "node", d.ToNode, "err", err)
+			}
+		}
+	}
 }
 
 // moveNodes is move.Nodes over the router.
@@ -350,7 +389,7 @@ type nodeDocker struct {
 	d      Docker
 	id     string
 	ensure func(ctx context.Context, nodeID, name string, labels map[string]string) error // the volume leaf's EnsureNamed
-	folder func(ctx context.Context, nodeID, name string) (bool, error)                     // the volume leaf's HasFolder
+	folder func(ctx context.Context, nodeID, name string) (bool, error)                   // the volume leaf's HasFolder
 }
 
 // Kept says the node has the data of the volume: its Docker object, or the

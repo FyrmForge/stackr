@@ -451,3 +451,56 @@ func TestCopyBackStatusNamesTheVolumesAlreadyBack(t *testing.T) {
 		t.Fatalf("newer = %v", s.Newer)
 	}
 }
+
+// A user's cancel ends a move that has not started on the target: the env
+// runs on the old node and a new move can begin.
+func TestCancelMoveRollsBackAndFreesTheEnv(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t)
+	f := n.orch.moveFlow()
+	m, err := f.Begin(ctx, move.Request{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1", Live: true})
+	must(t, err)
+	m.Phase = move.Syncing
+	must(t, n.st.Moves.Update(ctx, m))
+	got, _ := n.orch.cancelMove(ctx, f, m.ID, io.Discard, m, context.Canceled)
+	if got.Phase != move.RolledBack {
+		t.Fatalf("phase = %s", got.Phase)
+	}
+	if _, err := f.Begin(ctx, move.Request{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1"}); err != nil {
+		t.Fatalf("a new move after the cancel: %v", err)
+	}
+}
+
+// A cancelled copy back is not resumed by a restart, and a job that takes it
+// up again (Try again) lifts the mark.
+func TestCancelledCopyBackIsNotResumedByARestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t)
+	f := n.orch.moveFlow()
+	m, err := f.Begin(ctx, move.Request{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1", Live: true})
+	must(t, err)
+	now := time.Now()
+	m.Phase, m.FinishedAt = move.RolledBack, &now
+	must(t, n.st.Moves.Update(ctx, m))
+	back := EnvMove{ID: move.BackID(m.ID), EnvID: m.EnvID, FromNode: "w1", ToNode: n.ctl.ID, Live: true,
+		Phase: move.Copying, StartedAt: now}
+	must(t, n.st.Moves.Create(ctx, back))
+	_, _ = n.orch.cancelMove(ctx, f, m.ID, io.Discard, m, context.Canceled)
+	if !n.orch.moveStopped(ctx, back.ID) {
+		t.Fatal("the cancelled copy back is not marked")
+	}
+	must(t, n.orch.resumeMoves(ctx))
+	js, err := n.st.Jobs.ListTouching(ctx, []string{n.devT.ID}, string(kindMoveEnv), 10)
+	must(t, err)
+	for _, j := range js {
+		if strings.Contains(j.Payload, back.ID) {
+			t.Fatalf("a restart resumed the cancelled copy back: %+v", j)
+		}
+	}
+	n.orch.moveRuns(ctx, back.ID)
+	if n.orch.moveStopped(ctx, back.ID) {
+		t.Fatal("a job taking the copy back up again left the mark")
+	}
+}

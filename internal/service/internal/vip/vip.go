@@ -316,6 +316,24 @@ func (t *Table) apply(ctx context.Context, next map[string]Entry, base Base) (er
 			return err
 		}
 	}
+	return t.liftDoors(ctx, fwd)
+}
+
+// liftDoors puts a live move's open doors (AllowTCP) back in front of the
+// jumps just made rule 1: below them the mesh drop would eat the rsync SYN.
+// The doors are read from iptables, not remembered.
+func (t *Table) liftDoors(ctx context.Context, fwd string) error {
+	for _, chain := range []string{"INPUT", fwd} {
+		out, err := t.Read(ctx, "iptables", "-S", chain)
+		if err != nil {
+			continue
+		}
+		for _, argv := range worker.LiftDoors(chain, out) {
+			if err := t.Exec(ctx, append([]string{"iptables"}, argv...)...); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

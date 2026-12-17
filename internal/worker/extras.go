@@ -451,7 +451,9 @@ func (s *Server) jumpsFirst(ctx context.Context, payload string) error {
 			}
 		}
 	}
-	return nil
+	// A live move's door must stay above the jumps just put back. It is read
+	// from iptables, not remembered, so it holds after a worker restart too.
+	return s.liftDoors(ctx)
 }
 
 // onlyFirst reports whether rule is the first of the -A lines in an
