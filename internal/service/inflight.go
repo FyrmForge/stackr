@@ -73,7 +73,7 @@ func (o *Orchestrator) parkedIndex(ctx context.Context) []parkedAt {
 		if err != nil {
 			continue
 		}
-		href := "/" + og.Slug + "/" + st.Slug + "/" + e.Slug + "?drawer=env%3A" + e.ID + "&tab=variables"
+		href := "/" + og.Slug + "/" + st.Slug + "/" + e.Slug + "?drawer=env%3A" + e.ID + "&tab=settings&open=variables"
 		if len(pj.Param) > 4 && pj.Param[:4] == "org." {
 			href = "/" + og.Slug + "?drawer=org%3A" + og.ID + "&tab=variables"
 		}

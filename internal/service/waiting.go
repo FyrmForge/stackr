@@ -416,7 +416,7 @@ func (o *Orchestrator) waitingParked(ctx context.Context, p *Principal, w *Waiti
 		add("Values to set", WaitItem{
 			Title: st.Name + " / " + e.Name + ", " + k.param,
 			Sub:   joinWords(vals[k]) + waits(len(vals[k])),
-			Href:  "/" + og.Slug + "/" + st.Slug + "/" + e.Slug + "?drawer=env%3A" + e.ID + "&tab=variables", Act: "Set",
+			Href:  "/" + og.Slug + "/" + st.Slug + "/" + e.Slug + "?drawer=env%3A" + e.ID + "&tab=settings&open=variables", Act: "Set",
 		})
 	}
 	for _, k := range orgOrder {

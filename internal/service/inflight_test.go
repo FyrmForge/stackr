@@ -91,7 +91,7 @@ func TestParkedOn(t *testing.T) {
 	env.WaitingJob(t, "org.gate.password", `{"tile_id":"`+tl.ID+`"}`)
 	for _, envID := range []string{"", tl.Env} {
 		ps := env.Orch.ParkedOn(ctx, tl.Stack, envID)
-		if len(ps) != 2 || ps[0].Param != "huginn.oidc_secret" || !strings.HasSuffix(ps[0].Href, "&tab=variables") || !strings.Contains(ps[0].Href, "drawer=env%3A") ||
+		if len(ps) != 2 || ps[0].Param != "huginn.oidc_secret" || !strings.HasSuffix(ps[0].Href, "&tab=settings&open=variables") || !strings.Contains(ps[0].Href, "drawer=env%3A") ||
 			ps[1].Param != "org.gate.password" || !strings.Contains(ps[1].Href, "drawer=org%3A") {
 			t.Errorf("env %q: %+v", envID, ps)
 		}

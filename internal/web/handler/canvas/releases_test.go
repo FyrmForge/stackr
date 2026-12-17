@@ -3,6 +3,7 @@ package canvas_test
 import (
 	"context"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -230,9 +231,17 @@ func TestParkedValueShows(t *testing.T) {
 	s.WaitingJob(t, "huginn.oidc_secret", `{"env_id":"`+s.Tile.Env+`"}`)
 	for _, path := range []string{"/acme/shop/dev", "/acme/shop/dev/-/drawer?tab=releases"} {
 		body := get(t, s, path)
-		if !strings.Contains(body, "Waiting for huginn.oidc_secret") || !strings.Contains(body, "&amp;tab=variables") || !strings.Contains(body, ">Set it<") {
+		if !strings.Contains(body, "Waiting for huginn.oidc_secret") || !strings.Contains(body, "&amp;tab=settings&amp;open=variables") || !strings.Contains(body, ">Set it<") {
 			t.Errorf("%s lacks the parked line:\n%s", path, body)
 		}
+	}
+	// the link lands on the Params row, open
+	ps := s.Orch.ParkedOn(t.Context(), s.Tile.Stack, s.Tile.Env)
+	if len(ps) != 1 {
+		t.Fatalf("parked = %+v", ps)
+	}
+	if body := s.DoNoCSRF(t, "GET", ps[0].Href).Body.String(); !regexp.MustCompile(`<details[^>]*env-settings-variables"[^>]* open`).MatchString(body) {
+		t.Errorf("%s does not open Params:\n%s", ps[0].Href, body)
 	}
 	if body := get(t, s, "/acme"); !strings.Contains(body, "Waiting for huginn.oidc_secret") || !strings.Contains(body, ">Set it<") {
 		t.Errorf("stack card:\n%s", body)
