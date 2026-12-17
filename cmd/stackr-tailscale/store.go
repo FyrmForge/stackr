@@ -75,8 +75,11 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(b)
 }
 
-// aadFor binds state to the provider and control URL.
-func aadFor(s Settings) string { return s.Mode + "|" + s.ControlURL }
+// aadFor binds state to the provider, control URL and OAuth client (never the
+// secret: a rotated secret keeps the device). State sealed for one client then
+// cannot open under another client's credentials, which would rejoin the old
+// tailnet while writing into the new one.
+func aadFor(s Settings) string { return s.Mode + "|" + s.ControlURL + "|" + s.OAuthClientID }
 
 func (s *SealedStore) seal(id string, v []byte) []byte {
 	n := make([]byte, s.gcm.NonceSize())
