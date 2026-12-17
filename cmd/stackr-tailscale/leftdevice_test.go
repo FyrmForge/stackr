@@ -40,10 +40,7 @@ func TestCleanupTakesAnUnadoptedDeviceOffToo(t *testing.T) {
 	r.pending.selfFn = func(context.Context) (string, string) { return "nPEND", "d-2" }
 	r.cleanup(ctx, cleanupHandoff(raw))
 	got := r.St.(*delStack).last
-	var dels []string
-	for _, d := range deletes(ts) {
-		dels = append(dels, d)
-	}
+	dels := deletes(ts)
 	if len(dels) != 2 || got.RetiredNote != "" || r.pending != nil {
 		t.Fatalf("del %v status %+v", dels, got)
 	}
