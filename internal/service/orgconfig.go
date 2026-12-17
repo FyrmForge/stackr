@@ -879,6 +879,34 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 				return err
 			}
 		}
+		// tiers that share a host flip it only together: the end state names
+		// what no single tier's change does, on the first row that changes
+		if flips, err := o.planFlips(ctx, end); err != nil {
+			if err := fail("defaults", "tile_ingress", err); err != nil {
+				return err
+			}
+		} else {
+			named := map[string]bool{}
+			for _, hs := range live.IngressFlips {
+				for _, h := range hs {
+					named[h] = true
+				}
+			}
+			keys := []string{}
+			for _, w := range f.Tiers {
+				if _, ok := end.Tiers[w.Slug]; ok {
+					keys = append(keys, w.Slug)
+				}
+			}
+			if end.PR != nil {
+				keys = append(keys, tier.PR)
+			}
+			for _, fl := range flips {
+				if !named[fl.Host] && len(keys) > 0 {
+					live.IngressFlips[keys[0]] = append(live.IngressFlips[keys[0]], fl.Host)
+				}
+			}
+		}
 	}
 	// a rename or a delete of a tier flips addresses and moves envs too
 	og, err := o.orgs.Get(ctx, live.Org.ID)

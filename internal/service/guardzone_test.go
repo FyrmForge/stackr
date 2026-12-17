@@ -124,3 +124,28 @@ func (z zoneRig) private(t *testing.T, host string) bool {
 	}
 	return h.Private
 }
+
+// A row that moves to another name takes its site along: a private address
+// that leaves for a name in no private domain opens it, and the row's id is
+// what says the old name is gone (a domain resource rename moves rows so).
+func TestRenamedRowOpeningItsSiteIsNamed(t *testing.T) {
+	t.Parallel()
+	z := newZoneRig(t)
+	ctx := context.Background()
+	ds, err := z.env.Store.Domains.ListByTile(ctx, z.tile.ID)
+	must(t, err)
+	if len(ds) != 1 {
+		t.Fatalf("rows = %d", len(ds))
+	}
+	flips, err := z.env.Orch.PlanFlipsForTest(ctx, service.HostChange{Rows: []service.HostRow{{ID: ds[0].ID, Host: "shop.elsewhere.org"}}})
+	must(t, err)
+	if len(flips) != 1 || flips[0].Host != "shop.elsewhere.org" || flips[0].ToPrivate {
+		t.Fatalf("flips = %+v, want the new name opened", flips)
+	}
+	// a rename inside the private domain opens nothing
+	flips, err = z.env.Orch.PlanFlipsForTest(ctx, service.HostChange{Rows: []service.HostRow{{ID: ds[0].ID, Host: "www.acme.dev"}}})
+	must(t, err)
+	if len(flips) != 0 {
+		t.Errorf("flips = %+v, want none", flips)
+	}
+}

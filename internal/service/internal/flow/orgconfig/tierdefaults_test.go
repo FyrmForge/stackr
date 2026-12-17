@@ -1,6 +1,7 @@
 package orgconfig_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,5 +107,24 @@ func TestDiffTierDefaults(t *testing.T) {
 	p = orgconfig.Diff(file("", ""), l)
 	if got := rowKinds(p); got != "tier-ingress:prdirect>none" {
 		t.Errorf("pr clear: %s", got)
+	}
+}
+
+// A renamed tier keeps its pin: the file that renames it and names the same
+// pin changes no pin (C9).
+func TestMovedTierKeepsItsPin(t *testing.T) {
+	l := tiersLive()
+	l.TierUsers = nil
+	l.TierPins = map[string]string{"prod": "eu-prod"}
+	f := parseTiers(t, "tiers:\n  dev: {locked: false}\n  live:\n    locked: true\n    pin: eu-prod\nmoved:\n  - from: tier.prod\n    to: tier.live\n")
+	p := orgconfig.Diff(f, l)
+	if got := rowKinds(p); !strings.Contains(got, "tier-rename:prod>live") || strings.Contains(got, "tier-pin") {
+		t.Errorf("rows = %q, want the rename and no pin change", got)
+	}
+	// and the rename's own impact says what it takes along
+	l.Impact = map[string]string{"tier-rename:prod": "app.example.com becomes public"}
+	p = orgconfig.Diff(parseTiers(t, "tiers:\n  dev: {locked: false}\n  live:\n    locked: true\n    pin: eu-prod\nmoved:\n  - from: tier.prod\n    to: tier.live\n"), l)
+	if i := slices.IndexFunc(p.Changes, func(c orgconfig.Change) bool { return c.Kind == "tier-rename" }); i < 0 || !strings.Contains(p.Changes[i].Impact, "app.example.com becomes public") {
+		t.Errorf("rename impact = %+v", p.Changes)
 	}
 }
