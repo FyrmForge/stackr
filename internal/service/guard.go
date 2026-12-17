@@ -159,9 +159,13 @@ func (e *ConfirmNeeded) Lines() []string {
 // Act names what the one yes does: "Make public", "Move 2 envs", "Make
 // public and move".
 func (e *ConfirmNeeded) Act() string {
-	opens, closes := false, false
+	opens, closes := 0, 0
 	for _, f := range e.Flips {
-		opens, closes = opens || !f.ToPrivate, closes || f.ToPrivate
+		if f.ToPrivate {
+			closes++
+		} else {
+			opens++
+		}
 	}
 	envs := 0
 	for _, m := range e.Moves {
@@ -169,11 +173,11 @@ func (e *ConfirmNeeded) Act() string {
 	}
 	act := ""
 	switch {
-	case opens && closes:
-		act = "Change access"
-	case opens:
+	case opens > 0 && closes > 0:
+		act = fmt.Sprintf("Make %d public, %d private", opens, closes)
+	case opens > 0:
 		act = "Make public"
-	case closes:
+	case closes > 0:
 		act = "Make private"
 	}
 	switch {
