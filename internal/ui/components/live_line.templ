@@ -40,8 +40,8 @@ templ LiveLines(ls []LiveLine) {
 	if len(ls) > 0 {
 		<div class="flex flex-col gap-2" role="status">
 			for _, l := range ls {
-				<div class="flex items-center gap-3 rounded-md border border-rw-warn/40 bg-rw-warn/10 px-3 py-2 text-sm text-rw-warn">
-					<span class="min-w-0 flex-1 truncate">{ l.Text }@Time(l.At, "15:04")</span>
+				<div class="flex items-start gap-3 rounded-md border border-rw-warn/40 bg-rw-warn/10 px-3 py-2 text-sm text-rw-warn">
+					<span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{ l.Text }@Time(l.At, "15:04")</span>
 					if l.Href != "" {
 						<a href={ templ.SafeURL(l.Href) } class="shrink-0 underline">{ l.Link }</a>
 					}

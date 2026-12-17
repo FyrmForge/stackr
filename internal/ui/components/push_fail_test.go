@@ -34,3 +34,14 @@ func TestLiveLines(t *testing.T) {
 		t.Errorf("queued = %q", q.Text)
 	}
 }
+
+// A line wraps on a phone, it never cuts its text.
+func TestLiveLinesWrap(t *testing.T) {
+	var b strings.Builder
+	if err := LiveLines([]LiveLine{{Text: "Moving pins/prod to default, step 4 of 5", Link: "Job log", Href: "/j"}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "truncate") || !strings.Contains(b.String(), "overflow-wrap") {
+		t.Errorf("line does not wrap:\n%s", b.String())
+	}
+}

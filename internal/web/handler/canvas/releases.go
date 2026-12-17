@@ -120,7 +120,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	v.Rows = rows
 	v.Live = f.Base + "?tab=releases"
 	v.PushFail = render.PushFailure(c, h.orch)
-	ml, streams := h.moveLines(c, cd, es)
+	ml, streams := h.moveLines(c, cd, es, f.Base)
 	v.Lines, v.LineStreams = append(render.LiveLines(c, h.orch), ml...), streams
 	if q, ok := c.Get(jobKey).(queued); ok {
 		jv := render.JobViewNote(ctx, h.orch, q.page, q.job)

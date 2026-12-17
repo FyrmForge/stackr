@@ -69,18 +69,21 @@ func (h *handler) reviewState(ctx context.Context, cd card, e service.Environmen
 	return s, nil
 }
 
-// moveLines are the live lines of the Move and promote an env of the list
-// waits on, the same words as the review's.
-func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) ([]comp.LiveLine, []string) {
+// moveLines are the lines of the newest promote of each env of the list when
+// it is a Move and promote: live while it runs, the failure (with a link to
+// the review, for who may press its buttons) after it failed. A newer promote
+// of the env, or the env running that release, ends the line. base is the
+// list's own URL.
+func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment, base string) ([]comp.LiveLine, []string) {
 	ctx := c.Request().Context()
-	logs := can(c, cd.s, "deployment.read")
+	logs, review := can(c, cd.s, "deployment.read"), can(c, cd.s, "env.write")
 	var out []comp.LiveLine
 	var streams []string
 	for _, e := range es {
 		if cd.kind == "env" && e.ID != cd.s.Env.ID {
 			continue
 		}
-		js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, e.ID, 10, "queued", "running")
+		js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, e.ID, 50)
 		if err != nil {
 			continue
 		}
@@ -88,8 +91,13 @@ func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) 
 			if j.Kind != "promote" || j.ReleaseID == nil {
 				continue
 			}
-			st, err := h.orch.PromoteMoveStatus(ctx, e.ID, *j.ReleaseID)
-			if err != nil || st == nil {
+			rel := *j.ReleaseID
+			live := j.State == "queued" || j.State == "waiting" || j.State == "running"
+			if !live && e.ReleaseID != nil && *e.ReleaseID == rel {
+				break // the env runs it: nothing to say
+			}
+			st, err := h.orch.PromoteMoveStatus(ctx, e.ID, rel)
+			if err != nil || st == nil || (!live && st.State != service.PromoteFailed) {
 				break
 			}
 			envBase := "/" + cd.s.Org.Slug + "/" + cd.s.Stack.Slug + "/" + e.Slug
@@ -99,12 +107,21 @@ func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) 
 				}
 				return base + "/-/jobs/" + id
 			}
-			lines := h.runView(ctx, st, e, *j.ReleaseID, envBase, href).Lines
-			for _, l := range lines {
-				out = append(out, comp.LiveLine{Text: l.Text, Link: "Job log", Href: l.Href})
+			rv := h.runView(ctx, st, e, rel, envBase, href)
+			if live {
+				for _, l := range rv.Lines {
+					out = append(out, comp.LiveLine{Text: l.Text, Link: "Job log", Href: l.Href})
+				}
+			} else if rv.Failed != "" {
+				l := comp.LiveLine{Text: rv.Failed}
+				if review {
+					l.Link, l.Href = "Open", base+"?tab=releases&env="+e.ID+"&plan="+rel
+				}
+				out = append(out, l)
 			}
-			if len(lines) > 0 { // the list redraws its lines when this Move and promote changes
-				streams = append(streams, h.reviewStreamURL(ctx, cd, e, *j.ReleaseID))
+			// the line can still change by itself: a running move, a copy back that ends
+			if (live && len(rv.Lines) > 0) || (!live && rv.Held) {
+				streams = append(streams, h.reviewStreamURL(ctx, cd, e, rel))
 			}
 			break
 		}

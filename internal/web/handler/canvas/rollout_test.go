@@ -265,3 +265,30 @@ func TestReleasesListNamesPromote(t *testing.T) {
 		t.Errorf("review buttons: release 5 should have none, release 4 one:\n%s", body)
 	}
 }
+
+// A failed Move and promote stays on the list as its failure with a link to
+// the review; a newer promote, a plain failed promote or the env running the
+// release ends it.
+func TestReleasesListKeepsFailedMove(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	r5 := s.Release(t, s.Tile.Stack, 5)
+	if err := s.Store.Moves.Create(ctx, service.EnvMove{ID: "m1", EnvID: s.Tile.Env, FromNode: "a", ToNode: "b", Phase: "rolled_back", Error: "the disk is full."}); err != nil {
+		t.Fatal(err)
+	}
+	pl := func(moves string) string {
+		return `{"org_id":"` + s.Org + `","stack_id":"` + s.Tile.Stack + `","env_id":"` + s.Tile.Env + `","release_id":"` + r5 + `"` + moves + `}`
+	}
+	at := time.Now()
+	s.PromoteJob(t, s.Tile.Env, "failed", "m1: did not move", pl(`,"moves":[{"id":"m1","path":"acme/shop/dev","to":"eu"}]`), r5, at)
+	list := "/acme/shop/dev/-/drawer?tab=releases"
+	body := get(t, s, list)
+	if !strings.Contains(body, "did not move to eu, so nothing was promoted") || !strings.Contains(body, ">Open<") ||
+		!strings.Contains(body, "plan="+r5) || !strings.Contains(body, `id="rel-lines"`) {
+		t.Errorf("failed move line:\n%s", body)
+	}
+	s.PromoteJob(t, s.Tile.Env, "failed", "boom", pl(``), r5, at.Add(time.Minute)) // a newer, plain one
+	if body = get(t, s, list); strings.Contains(body, "nothing was promoted") {
+		t.Errorf("a newer promote left the failure:\n%s", body)
+	}
+}
