@@ -1,0 +1,175 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"log/slog"
+	"regexp"
+	"strconv"
+	"sync"
+
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+)
+
+// refusedRows is what lets one bad row of a tile not keep everybody else's
+// config from landing. Caddy loads a config whole or not at all and names the
+// route it chokes on; the rows behind each route of each config built are
+// kept (by config), so the offender is found, held, and the push repeated.
+// The row is then remembered (held by every later build, a problem names it)
+// until it is edited.
+type refusedRows struct {
+	mu     sync.Mutex
+	rows   map[string]string                                  // row id -> the signature Caddy refused
+	routes map[[sha256.Size]byte]map[string][]domain.RouteRow // config -> server -> rows of its routes
+}
+
+// snapshot is the refused rows as Install.Refused wants them.
+func (r *refusedRows) snapshot() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(r.rows))
+	for k, v := range r.rows {
+		out[k] = v
+	}
+	return out
+}
+
+// remember keeps the rows behind the routes of cfg.
+func (r *refusedRows) remember(cfg json.RawMessage, servers map[string][]domain.RouteRow) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.routes == nil || len(r.routes) > 64 {
+		r.routes = map[[sha256.Size]byte]map[string][]domain.RouteRow{}
+	}
+	r.routes[sha256.Sum256(cfg)] = servers
+}
+
+// alias gives to the config made from cfg (its routes replaced one for one)
+// the rows of cfg.
+func (r *refusedRows) alias(cfg, made json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m, ok := r.routes[sha256.Sum256(cfg)]; ok {
+		r.routes[sha256.Sum256(made)] = m
+	}
+}
+
+func (r *refusedRows) rowAt(cfg json.RawMessage, server string, i int) (domain.RouteRow, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.routes[sha256.Sum256(cfg)][server]
+	if i < 0 || i >= len(rows) || rows[i].ID == "" {
+		return domain.RouteRow{}, false
+	}
+	return rows[i], true
+}
+
+// add reports whether the row is newly refused.
+func (r *refusedRows) add(row domain.RouteRow) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rows == nil {
+		r.rows = map[string]string{}
+	}
+	if r.rows[row.ID] == row.Sig {
+		return false
+	}
+	r.rows[row.ID] = row.Sig
+	return true
+}
+
+// refusedRoute is the route Caddy's load error names: "server https: setting
+// up route handlers: route 3:".
+var refusedRoute = regexp.MustCompile(`server (\S+): setting up route (matchers|handlers): route (\d+):`)
+
+// maxRepairs bounds the pushes one config takes to get past bad rows.
+const maxRepairs = 8
+
+// repairPush is a PushNode that, when Caddy refuses the config because of a
+// route, replaces that route (a 503 for its address, or nothing when its
+// matcher is the fault) and pushes again, up to maxRepairs times. The row is
+// remembered, so every later build holds it and raises its problem, and a
+// sync is asked for now to do that. It sits under the Syncer's inline pushes
+// and its worker lanes alike.
+func (o *Orchestrator) repairPush(push func(context.Context, string, json.RawMessage) error) func(context.Context, string, json.RawMessage) error {
+	return func(ctx context.Context, node string, cfg json.RawMessage) error {
+		err := push(ctx, node, cfg)
+		fresh := false
+		for try := 0; err != nil && try < maxRepairs; try++ {
+			fixed, row, ok := o.holdRefused(cfg, err)
+			if !ok {
+				break
+			}
+			slog.Warn("proxy: the config was refused over one row, which is held now", "node", node, "row", row.ID, "err", err)
+			fresh = o.refused.add(row) || fresh
+			o.refused.alias(cfg, fixed)
+			cfg = fixed
+			err = push(ctx, node, cfg)
+		}
+		if fresh {
+			// A new run: the Syncer holds its run lock while this push is in
+			// it, so the sync waits for it to finish.
+			go func() {
+				sctx, cancel := context.WithTimeout(context.Background(), domain.Timeout)
+				defer cancel()
+				_ = o.SyncProxy(sctx)
+			}()
+		}
+		return err
+	}
+}
+
+// holdRefused reads Caddy's answer err for cfg and returns cfg with the route
+// it names made harmless, and the row it came from. ok is false when the
+// answer names no route of ours.
+func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error) (fixed json.RawMessage, row domain.RouteRow, ok bool) {
+	m := refusedRoute.FindStringSubmatch(err.Error())
+	if m == nil {
+		return nil, row, false
+	}
+	i, _ := strconv.Atoi(m[3])
+	row, ok = o.refused.rowAt(cfg, m[1], i)
+	if !ok {
+		return nil, row, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(cfg))
+	dec.UseNumber()
+	var all map[string]any
+	if dec.Decode(&all) != nil {
+		return nil, row, false
+	}
+	routes := routesIn(all, m[1])
+	if i >= len(routes) {
+		return nil, row, false
+	}
+	r, _ := routes[i].(map[string]any)
+	if r == nil {
+		return nil, row, false
+	}
+	if m[2] == "matchers" {
+		routes[i] = map[string]any{} // nothing to match, nothing to do: the request goes on to the next route
+	} else {
+		routes[i] = map[string]any{"match": r["match"], "terminal": true, "handle": []any{map[string]any{
+			"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",
+		}}}
+		if r["match"] == nil {
+			delete(routes[i].(map[string]any), "match")
+		}
+	}
+	out, merr := json.Marshal(all)
+	if merr != nil {
+		return nil, row, false
+	}
+	return out, row, true
+}
+
+func routesIn(all map[string]any, server string) []any {
+	apps, _ := all["apps"].(map[string]any)
+	h, _ := apps["http"].(map[string]any)
+	ss, _ := h["servers"].(map[string]any)
+	s, _ := ss[server].(map[string]any)
+	rs, _ := s["routes"].([]any)
+	return rs
+}

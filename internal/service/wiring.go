@@ -145,6 +145,17 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	// A tile is judged by every node build and by the private listener: its
 	// held rows are the union, one per address.
 	judged := map[string][]domain.Held{}
+	in.Refused = o.refused.snapshot()
+	var traceMu sync.Mutex
+	trace := map[string]map[string][]domain.RouteRow{}
+	in.Routes = func(node, server string, rows []domain.RouteRow) {
+		traceMu.Lock()
+		defer traceMu.Unlock()
+		if trace[node] == nil {
+			trace[node] = map[string][]domain.RouteRow{}
+		}
+		trace[node][server] = rows
+	}
 	in.OnTile = func(id string, err error) {
 		hs := judged[id]
 		for _, h := range domain.HeldRows(err) {
@@ -155,6 +166,11 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 		judged[id] = hs
 	}
 	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	traceMu.Lock()
+	for node, cfg := range cfgs {
+		o.refused.remember(cfg, trace[node])
+	}
+	traceMu.Unlock()
 	if len(judged) > 0 || err == nil {
 		o.leftOutBuilt(ctx, judged, err == nil)
 	}

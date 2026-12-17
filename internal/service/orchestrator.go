@@ -395,6 +395,7 @@ type Orchestrator struct {
 	jobs      *jobs.Runner
 	sched     *schedule.Runner
 	sync      *domain.Syncer
+	refused   refusedRows // rows Caddy would not load (proxyrefuse.go)
 
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
 	domApply        domainApply           // which domains wait on a proxy push (domainapply.go)
@@ -885,7 +886,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 	})
 	orch.sync = build("leaf/domain.Syncer", func() *domain.Syncer {
-		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: func() { orch.dnsKick.Kick(); orch.settleFreed(context.Background()) }}
+		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(orch.repairPush(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) }))), Soft: orch.isWorker, After: func() { orch.dnsKick.Kick(); orch.settleFreed(context.Background()) }}
 	})
 	orch.deploy = build("flow/deploy", func() *deploy.Flow {
 		return &deploy.Flow{

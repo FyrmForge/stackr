@@ -1,9 +1,9 @@
 package domain_test
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
-	"encoding/json"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
