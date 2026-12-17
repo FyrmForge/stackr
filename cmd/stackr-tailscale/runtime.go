@@ -802,7 +802,7 @@ func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[
 	}
 	if len(res.Foreign) > 0 {
 		warn[wForeign] = "These names already have split DNS that stackr did not write, so they are left alone: " + strings.Join(res.Foreign, ", ")
-		return
+		st.DNSForeign = res.Foreign // reported per name: the others are applied
 	}
 	st.DNSGeneration = inv.Generation
 }

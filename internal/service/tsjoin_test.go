@@ -300,3 +300,37 @@ func TestRemovalShowsAFailedCleanupAtOnce(t *testing.T) {
 		t.Fatal("the removal still waits for the full minute")
 	}
 }
+
+// One split DNS name that is someone else's blocks that host only: the others are confirmed, and going public
+// has nothing of ours to remove for it.
+func TestSplitAppliedIsPerName(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	w.orch.ts.set(w.in.ID, tsRun{Phase: "joined", DNSGen: "g1", DNSForeign: map[string]bool{"wiki.example.com": true}, At: time.Now()})
+	if ok, why := w.orch.cutoverSplitApplied(ctx, "g1", "wiki.example.com", true); ok || !strings.Contains(why, "wiki.example.com") || !strings.Contains(why, "did not write") {
+		t.Fatalf("foreign host going private: %v %q", ok, why)
+	}
+	if ok, why := w.orch.cutoverSplitApplied(ctx, "g1", "app.example.com", true); !ok {
+		t.Fatalf("another host: %q", why)
+	}
+	if ok, why := w.orch.cutoverSplitApplied(ctx, "g1", "wiki.example.com", false); !ok {
+		t.Fatalf("foreign host going public: %q", why)
+	}
+	if ok, _ := w.orch.cutoverSplitApplied(ctx, "g2", "app.example.com", true); ok {
+		t.Fatal("another generation counted")
+	}
+}
+
+// The status body carries the foreign names.
+func TestStatusCarriesForeignNames(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	w.status(t, `{"phase":"joined","dns_generation":"g1","dns_foreign":["Wiki.example.com."]}`)
+	s, _ := w.orch.tsRuntimeOf(w.in.ID)
+	if s.DNSGen != "g1" || !s.DNSForeign["wiki.example.com"] {
+		t.Fatalf("run = %+v", s)
+	}
+}

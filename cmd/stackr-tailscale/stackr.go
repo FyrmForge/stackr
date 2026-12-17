@@ -119,6 +119,9 @@ type Status struct {
 	TailnetIP     string `json:"tailnet_ip"`
 	ListenerOK    bool   `json:"listener_ok"`
 	DNSGeneration string `json:"dns_generation"`
+	// DNSForeign are hosts whose split DNS entry is someone else's, left alone: DNSGeneration
+	// still says every other host of that generation is applied.
+	DNSForeign []string `json:"dns_foreign,omitempty"`
 	// Probed are the hosts whose visitor-path probe passed on the last tick,
 	// against the inventory generation ProbedGeneration. Panel DNS publication gates on them.
 	Probed           []string `json:"probed"`

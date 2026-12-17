@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -88,5 +89,23 @@ func TestRefusedWriteIsNotOwnership(t *testing.T) {
 func TestLedgerKeyIsPinned(t *testing.T) {
 	if got := ledgerID("client-1"); got != "5704de18fc6045e4" {
 		t.Fatalf("ledgerID = %s", got)
+	}
+}
+
+// One foreign split DNS name is reported by name; the generation still counts as applied for the others.
+func TestForeignNameDoesNotWithholdTheGeneration(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ts.split["wiki.example.com"] = []string{"9.9.9.9"}
+	nd := stubNode(t, s, "n1", new(int))
+	nd.IP4 = netip.MustParseAddr(swIP)
+	st := Status{}
+	warn := map[string]string{}
+	inv := Inventory{Generation: "g1", Complete: true}
+	r.syncSplit(context.Background(), s, nd, map[string][]string{"wiki.example.com": {swIP}, "app.example.com": {swIP}}, inv, warn, &st)
+	if st.DNSGeneration != "g1" || len(st.DNSForeign) != 1 || st.DNSForeign[0] != "wiki.example.com" || warn[wForeign] == "" {
+		t.Fatalf("status %+v warn %v", st, warn)
+	}
+	if got := ts.split["app.example.com"]; len(got) != 1 || got[0] != swIP {
+		t.Fatalf("the other name was not written: %v", ts.split)
 	}
 }

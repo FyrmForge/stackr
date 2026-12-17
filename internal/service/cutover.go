@@ -477,7 +477,7 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 				advanced = true // the plan changed under this host: judge by the new generation
 				continue        // the plan now carries the split entry: wait for the connector
 			}
-			if ok, why := o.cutoverSplitApplied(ctx, genOf()); !ok {
+			if ok, why := o.cutoverSplitApplied(ctx, genOf(), p.Host, true); !ok {
 				return o.cutoverWaitSave(ctx, f, &r, why, nil)
 			}
 			return finish()
@@ -492,7 +492,7 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 				return false, err
 			}
 		case cutToPublic + "/" + stepSplit:
-			if ok, why := o.cutoverSplitApplied(ctx, genOf()); !ok {
+			if ok, why := o.cutoverSplitApplied(ctx, genOf(), p.Host, false); !ok {
 				return o.cutoverWaitSave(ctx, f, &r, why, nil)
 			}
 			if err := advance(stepRetire); err != nil {
@@ -717,8 +717,10 @@ func (o *Orchestrator) cutoverProbed(ctx context.Context, host, gen string) (boo
 // cutoverSplitApplied says whether the connector holds the plan's split DNS
 // state: it reports the generation it applied (Headscale: once the owner
 // applied the records). With no connection left to ask (none bound, or it is
-// being removed) there is nothing to wait for.
-func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen string) (bool, string) {
+// being removed) there is nothing to wait for. A host whose split DNS entry is
+// someone else's is blocked by name when it goes private; the other hosts of
+// the generation are confirmed (going public there is nothing of ours to remove).
+func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen, host string, toPrivate bool) (bool, string) {
 	b, bound, err := o.tsBindingOf(ctx)
 	if err != nil {
 		return false, "Waiting for the Tailscale binding to be readable."
@@ -729,6 +731,9 @@ func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen string) (boo
 	s, ok := o.tsRuntimeOf(b.InstallID)
 	if !ok || s.DNSGen != gen {
 		return false, "Waiting for the Tailscale connector to apply the DNS change."
+	}
+	if toPrivate && s.DNSForeign[canonHost(host)] {
+		return false, "Tailscale already has a split DNS entry for " + host + " that stackr did not write. Delete it in the Tailscale admin console, under DNS."
 	}
 	return true, ""
 }

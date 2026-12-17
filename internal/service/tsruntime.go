@@ -48,6 +48,8 @@ type tsRun struct {
 	TailnetIP  string
 	ListenerOK bool
 	DNSGen     string // the plan generation its split DNS applied
+	// DNSForeign are the hosts of that generation whose split DNS entry is someone else's: left alone, not applied.
+	DNSForeign map[string]bool
 	Cleanup    string // none | done | failed
 	LoggedOut  bool   // the cleanup logged the device out of the tailnet
 	// DeviceDeleted: the connector deleted the machine through the API.
@@ -477,20 +479,21 @@ func (a *connAPI) handoff(w http.ResponseWriter, r *http.Request, in store.Conne
 type tsStatusBody struct {
 	DeviceID string `json:"device_id"`
 	// Retired*: a replaced device was taken off the tailnet (see tsRetiredNote).
-	RetiredName      string `json:"retired_name"`
-	RetiredMode      string `json:"retired_mode"`
-	RetiredLoggedOut bool   `json:"retired_logged_out"`
-	RetiredDeleted   bool   `json:"retired_deleted"`
-	RetiredNote      string `json:"retired_note"` // what the replaced connection left beyond the device
-	Phase            string `json:"phase"`
-	TailnetIP        string `json:"tailnet_ip"`
-	ListenerOK       bool   `json:"listener_ok"`
-	DNSGeneration    string `json:"dns_generation"`
-	Cleanup          string `json:"cleanup"`
-	LoggedOut        bool   `json:"logged_out"`
-	DeviceDeleted    bool   `json:"device_deleted"`
-	DeviceName       string `json:"device_name"`
-	Error            string `json:"error"`
+	RetiredName      string   `json:"retired_name"`
+	RetiredMode      string   `json:"retired_mode"`
+	RetiredLoggedOut bool     `json:"retired_logged_out"`
+	RetiredDeleted   bool     `json:"retired_deleted"`
+	RetiredNote      string   `json:"retired_note"` // what the replaced connection left beyond the device
+	Phase            string   `json:"phase"`
+	TailnetIP        string   `json:"tailnet_ip"`
+	ListenerOK       bool     `json:"listener_ok"`
+	DNSGeneration    string   `json:"dns_generation"`
+	DNSForeign       []string `json:"dns_foreign"`
+	Cleanup          string   `json:"cleanup"`
+	LoggedOut        bool     `json:"logged_out"`
+	DeviceDeleted    bool     `json:"device_deleted"`
+	DeviceName       string   `json:"device_name"`
+	Error            string   `json:"error"`
 	// Probed and ProbedGeneration: see tsRun.
 	Probed           []string `json:"probed"`
 	ProbedGeneration string   `json:"probed_generation"`
@@ -536,9 +539,15 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 			s.Probed[canonHost(h)] = true
 		}
 	}
+	if len(body.DNSForeign) > 0 {
+		s.DNSForeign = make(map[string]bool, len(body.DNSForeign))
+		for _, h := range body.DNSForeign {
+			s.DNSForeign[canonHost(h)] = true
+		}
+	}
 	prev, _ := o.ts.get(in.ID)
 	o.ts.set(in.ID, s)
-	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) {
+	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) {
 		o.cutoverKick(ctx) // a waiting cutover need not sit out its timer
 	}
 	o.tsListenerProblem(ctx, in, s, prev)
