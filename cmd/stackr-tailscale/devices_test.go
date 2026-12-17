@@ -187,3 +187,20 @@ func TestStrandedNoteDoesNotEraseTheNewDeviceRecord(t *testing.T) {
 		t.Fatalf("current = %+v %v", cur, ok)
 	}
 }
+
+// A second switch before the first replaced node was retired: that node is taken off the tailnet, not just closed.
+func TestSecondAdoptionRetiresTheWaitingReplacedNode(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ctx := context.Background()
+	logouts := 0
+	r.retiring = stubNode(t, s, "nA", &logouts)
+	r.node = stubNode(t, s, "nB", new(int))
+	r.pending = stubNode(t, s, "nC", new(int))
+	must(t, r.adopt(ctx, testKey, s))
+	if logouts != 1 || len(deletes(ts)) != 1 || !strings.Contains(deletes(ts)[0], "/device/nA") {
+		t.Fatalf("logouts=%d del=%v", logouts, ts.delPaths)
+	}
+	if id, _ := r.retiring.Self(ctx); r.retiring == nil || id != "nB" {
+		t.Fatalf("the middle node is not the one retiring now")
+	}
+}
