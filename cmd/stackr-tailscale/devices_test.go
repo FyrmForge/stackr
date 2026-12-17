@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -202,5 +204,62 @@ func TestSecondAdoptionRetiresTheWaitingReplacedNode(t *testing.T) {
 	}
 	if id, _ := r.retiring.Self(ctx); r.retiring == nil || id != "nB" {
 		t.Fatalf("the middle node is not the one retiring now")
+	}
+}
+
+// A join that ran out of time after the device registered: the device is taken off, or named when that fails.
+func TestFailedJoinThatRegisteredTheDeviceTakesItOff(t *testing.T) {
+	ctx := context.Background()
+	for _, refused := range []bool{false, true} {
+		r, ts, s, _ := tsRuntime(t)
+		if refused {
+			ts.delCode = 403
+		}
+		n := stubNode(t, s, "nJ", new(int))
+		n.selfFn = func(context.Context) (string, string) { return "nJ", "d-1" }
+		n.poll = func(context.Context) (string, []netip.Addr) { return "NoState", nil }
+		n.upFn = func(context.Context) error { return errors.New("timed out") }
+		if _, err := r.upNode(ctx, s, n); err == nil {
+			t.Fatal("no error")
+		}
+		if refused {
+			if !strings.Contains(r.retired.note, "d-1") {
+				t.Fatalf("note %q", r.retired.note)
+			}
+		} else if len(deletes(ts)) != 1 || r.retired.note != "" {
+			t.Fatalf("del %v note %q", ts.delPaths, r.retired.note)
+		}
+	}
+}
+
+// A join that used the caller's whole budget still has its node asked: the device is written down, a Headscale node waiting for approval is kept.
+func TestEnrolReadsTheNodeAfterTheBudgetIsGone(t *testing.T) {
+	r, _, s, _ := tsRuntime(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n := stubNode(t, s, "nP", new(int))
+	n.selfFn = func(c context.Context) (string, string) {
+		if c.Err() != nil {
+			return "", ""
+		}
+		return "nP", "d-1"
+	}
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) { return n, nil }
+	must(t, r.Enrol(ctx, s, "k"))
+	if rec, ok := devRec(t, r, keyDevPending); !ok || rec.ID != "nP" {
+		t.Fatalf("record %+v %v", rec, ok)
+	}
+	hs := swSettings(modeHeadscale, "")
+	hn := stubNode(t, hs, "h1", new(int))
+	hn.poll = func(c context.Context) (string, []netip.Addr) {
+		if c.Err() != nil {
+			return "", nil
+		}
+		return "NeedsMachineAuth", nil
+	}
+	r2, _, _, _ := tsRuntime(t)
+	r2.Joiner = func(context.Context, Settings, string) (*Node, error) { return hn, nil }
+	if err := r2.Enrol(ctx, hs, "k"); err != nil || r2.pending != hn {
+		t.Fatalf("a node waiting for approval was refused: %v", err)
 	}
 }

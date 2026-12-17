@@ -138,7 +138,11 @@ const joinWait = 25 * time.Second
 
 // join is the real Joiner: a memory-only store, so nothing is kept until stackr binds us.
 func (r *Runtime) join(ctx context.Context, s Settings, authKey string) (*Node, error) {
-	n := newNode(s, NewSealedStore(r.St, time.Second), authKey, nodeDir(), r.Log)
+	return r.upNode(ctx, s, newNode(s, NewSealedStore(r.St, time.Second), authKey, nodeDir(), r.Log))
+}
+
+// upNode brings a new node up within joinWait.
+func (r *Runtime) upNode(ctx context.Context, s Settings, n *Node) (*Node, error) {
 	ctx, cancel := context.WithTimeout(ctx, joinWait)
 	defer cancel()
 	if err := n.Up(ctx); err != nil {
@@ -146,7 +150,17 @@ func (r *Runtime) join(ctx context.Context, s Settings, authKey string) (*Node, 
 		if bs == "NeedsMachineAuth" {
 			return n, nil
 		}
-		n.Close()
+		// a join that ran out of time may have registered the device: it is taken off, or named if it cannot be
+		sctx, sc := context.WithTimeout(context.Background(), 3*time.Second)
+		id, name := n.Self(sctx)
+		sc()
+		if id == "" {
+			n.Close()
+		} else if !r.discard(context.Background(), n) {
+			r.mu.Lock()
+			r.leftNote(s.Mode, cmp.Or(name, s.DeviceName))
+			r.mu.Unlock()
+		}
 		r.Log.Warn("join failed", "mode", s.Mode, "err", errText(err))
 		return nil, err
 	}
@@ -159,24 +173,27 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 	if err != nil {
 		return err
 	}
+	// the local reads below need no part of the caller's budget: a join that used it up still has its node to ask
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer lcancel()
 	// A node waiting for approval stays pending (closing it would burn the one-use key).
-	if s.Mode == modeHeadscale && n != nil && n.Backend(ctx) != "NeedsMachineAuth" && !n.hasTag(ctx, s.Tag) {
+	if s.Mode == modeHeadscale && n != nil && n.Backend(lctx) != "NeedsMachineAuth" && !n.hasTag(lctx, s.Tag) {
 		n.Close()
 		return errNoTag
 	}
 	r.mu.Lock()
 	// a device an earlier process left unadopted goes first (a fresh process has no pending node)
-	r.reapDevices(ctx, s, "", "", true)
+	r.reapDevices(lctx, s, "", "", true)
 	old := r.pending
 	r.pending, r.pendAt = n, time.Now()
 	// written as soon as the device is known: a restart before adoption still knows it
 	if n != nil {
-		id, name := n.Self(ctx)
-		r.saveDevice(ctx, keyDevPending, s, id, cmp.Or(name, s.DeviceName))
+		id, name := n.Self(lctx)
+		r.saveDevice(lctx, keyDevPending, s, id, cmp.Or(name, s.DeviceName))
 	}
 	r.mu.Unlock()
 	if old != nil {
-		r.discardNamed(ctx, old)
+		r.discardNamed(lctx, old)
 	}
 	return nil
 }
