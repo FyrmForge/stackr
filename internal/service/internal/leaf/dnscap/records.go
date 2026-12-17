@@ -672,6 +672,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			at(r).put = append(at(r).put, r)
 			putPending[strings.ToLower(r.RR().Name)] = true
 		}
+		var soft error // a put that landed with an error: its delete ran, the error is still reported
 		for _, n := range slices.Sorted(maps.Keys(steps)) {
 			s := steps[n]
 			delFirst := setAgain[n] || slices.ContainsFunc(append(slices.Clone(s.del), s.put...), func(r libdns.Record) bool { return r.RR().Type == "CNAME" })
@@ -695,18 +696,31 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				delete(putPending, n)
 				return nil
 			}
+			// a put that answered an error but is read back as written is done:
+			// the delete paired with it still has to run, or the name keeps both
+			landed := func() bool {
+				return len(s.put) > 0 && !slices.ContainsFunc(s.put, func(r libdns.Record) bool {
+					_, ok := confirmed[Want{Zone: zone, Name: r.RR().Name, Type: r.RR().Type}.key()]
+					return !ok
+				})
+			}
 			first, second := doPut, doDel
 			if delFirst {
 				first, second = doDel, doPut
 			}
 			if err := first(); err != nil {
-				return fail(err)
+				ferr := fail(err)
+				if delFirst || !landed() || len(s.del) == 0 {
+					return ferr
+				}
+				delete(putPending, n)
+				soft = ferr
 			}
 			if err := second(); err != nil {
 				return fail(err)
 			}
 		}
-		return nil
+		return soft
 	})
 	werr := err
 	for i, w := range made { // a record read back keeps only the options it really has

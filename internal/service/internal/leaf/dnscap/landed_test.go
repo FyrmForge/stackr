@@ -28,10 +28,11 @@ type memZone struct {
 	// failGetAfterWrite: reads fail once a write has been tried
 	failGetAfterWrite bool
 	wrote             bool
-	failNth, appends  int // the nth Append is refused
+	failNth, appends  int  // the nth Append is refused
+	failDelNot        bool // with fault: deletes answer no error
 }
 
-func (m *memZone) Zones(context.Context) ([]Zone, error) { return nil, nil }
+func (m *memZone) Zones(context.Context) ([]Zone, error)  { return nil, nil }
 func (m *memZone) TakeOver(context.Context, string) error { return nil }
 func (m *memZone) Get(context.Context, string) ([]libdns.Record, error) {
 	m.mu.Lock()
@@ -75,6 +76,9 @@ func (m *memZone) Delete(_ context.Context, _ string, rs []libdns.Record) ([]lib
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.del(rs)
+	if m.failDelNot {
+		return rs, nil
+	}
 	return rs, m.err()
 }
 func (m *memZone) del(rs []libdns.Record) {
@@ -309,5 +313,26 @@ func TestPartialStepWriteOwnsOnlyWhatLanded(t *testing.T) {
 	live, _ := mz.Get(ctx, "a.dev")
 	if len(rows) != len(live) {
 		t.Fatalf("rows %d, live %d: must match", len(rows), len(live))
+	}
+}
+
+// "Replace it" on a provider with no one step write: the put answers an error
+// but landed, so the delete of the foreign record still runs. The name does not
+// keep both records.
+func TestLandedPutStillDeletesTheReplacedRecord(t *testing.T) {
+	ctx, st, mz, _, _ := rigOf(t, false)
+	mz.recs = []libdns.Record{rr("app", "A", "1.1.1.1")}
+	l := New(st.DNSDomains, st.DNSRecords)
+	mz.fault = true
+	mz.failDelNot = true // only the put is faulty
+	err := l.Reconcile(ctx, func(context.Context) ([]Want, error) { return []Want{appWant}, nil }, map[string]bool{"app.a.dev": true},
+		func(context.Context, string, *string) (Provider, error) { return mz, nil })
+	if err == nil {
+		t.Fatal("the faulty put reported no error")
+	}
+	live, _ := mz.Get(ctx, "a.dev")
+	rows, _ := st.DNSRecords.List(ctx)
+	if len(live) != 1 || live[0].RR().Data != "203.0.113.1" || len(rows) != 1 {
+		t.Fatalf("live %v, rows %d: want only the new record and its row", live, len(rows))
 	}
 }
