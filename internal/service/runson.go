@@ -156,17 +156,23 @@ func (o *Orchestrator) restorePlacementAfterRollback(ctx context.Context, p move
 	}
 	// A move an older build (v0.8.59) began recorded none, or left the target
 	// there when it failed: the env is back on the old node, so say that.
+	e, err := o.store.Environments.Get(ctx, m.EnvID)
+	if err != nil {
+		return
+	}
+	st, err := o.store.Stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return
+	}
 	cur := was
 	if cur == nil {
-		e, eerr := o.store.Environments.Get(ctx, m.EnvID)
-		if eerr != nil {
-			return
-		}
 		cur = &e.PlacementID
 	}
 	if p, perr := o.store.Placements.Get(ctx, *cur); perr == nil && p.NodeID == fwd.ToNode {
 		if old, ok := o.nodePlacement(ctx, fwd.FromNode); ok {
-			was = &old.ID
+			if open, oerr := o.placementOpenTo(ctx, old.ID, st.OrgID); oerr == nil && open {
+				was = &old.ID
+			}
 		}
 	}
 	if was == nil {

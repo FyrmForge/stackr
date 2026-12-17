@@ -254,20 +254,37 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 // cancelledByOlder: v0.8.59 left a cancelled move unfinished, its env stopped
 // and nothing but the job's own state to say so. This build marks or ends the
 // row, so a move whose newest job was cancelled is such a leftover: its cancel
-// is finished, the move never runs on. One that already started on the new
-// node runs on: that is the shorter way to a running env.
+// is finished, the move never runs on. One whose env already is on the new
+// node runs on: that is the shorter way to a running env. At starting with the
+// env still on the old node it must not: what its owner started there since
+// has newer data than the copy.
 func (o *Orchestrator) cancelledByOlder(ctx context.Context, m EnvMove) bool {
-	if move.IsBack(m) || m.Phase == move.Starting || m.Phase == move.Cleaning {
+	if move.IsBack(m) || m.Phase == move.Cleaning {
 		return false
+	}
+	if m.Phase == move.Starting {
+		if e, err := o.store.Environments.Get(ctx, m.EnvID); err != nil || e.NodeID != m.FromNode {
+			return false
+		}
 	}
 	js, err := o.store.Jobs.ListTouching(ctx, []string{"env:" + m.EnvID}, string(kindMoveEnv), 50)
 	if err != nil {
 		return false
 	}
+	var newest time.Time
 	for _, j := range js { // newest first
 		var p moveJob
-		if json.Unmarshal([]byte(j.Payload), &p) == nil && p.MoveID == m.ID {
-			return j.State == job.Cancelled
+		if json.Unmarshal([]byte(j.Payload), &p) != nil || p.MoveID != m.ID {
+			continue
+		}
+		if newest.IsZero() {
+			newest = j.CreatedAt
+		}
+		if !j.CreatedAt.Equal(newest) {
+			return false
+		}
+		if j.State == job.Cancelled { // the job that does a cancel shares the cancelled one's created_at
+			return true
 		}
 	}
 	return false

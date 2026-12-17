@@ -412,9 +412,24 @@ func TestUpgradeEndsAMoveAnOlderBuildCancelled(t *testing.T) {
 	if e, _ := n.orch.envs.Get(ctx, n.dev.ID); got.Error != "the move was cancelled" || e.NodeID != n.ctl.ID {
 		t.Fatalf("row = %+v, env on %q; want it cancelled on the old node", got, e.NodeID)
 	}
-	late := n.seedMove(t, "m59s", n.dev.ID, move.Starting, true) // already starting on the new node: it finishes
-	n.seedJob(t, late, job.Cancelled, nil)
+	// starting, but the env is still on the old node: its owner may have
+	// started it there since, so it must not start from the copy
+	late := n.seedMove(t, "m59s", n.dev.ID, move.Starting, true)
+	j := n.seedJob(t, late, job.Cancelled, nil)
+	if !n.orch.cancelledByOlder(ctx, late) {
+		t.Fatal("a move that never switched the env would start it from the older copy")
+	}
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // the env is on the new node: it finishes there
 	if n.orch.cancelledByOlder(ctx, late) {
 		t.Fatal("a move that started on the new node would be turned back")
+	}
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, n.ctl.ID))
+	// the job that does a cancel takes the cancelled one's created_at: still a cancel
+	old, err := n.st.Jobs.Get(ctx, j)
+	must(t, err)
+	b, _ := json.Marshal(moveJob{MoveID: late.ID, EnvID: late.EnvID})
+	must(t, n.st.Jobs.Create(ctx, store.Job{ID: uuid.NewString(), Kind: string(kindMoveEnv), State: job.Failed, LockSet: store.StringList{"env:" + late.EnvID}, Payload: string(b), CreatedAt: old.CreatedAt}))
+	if !n.orch.cancelledByOlder(ctx, late) {
+		t.Fatal("the failed cancel job hid the cancel")
 	}
 }
