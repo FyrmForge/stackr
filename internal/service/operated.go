@@ -39,6 +39,9 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 	if !deploy.KnownEngine(engine) {
 		return Tile{}, Tile{}, errs.Invalidf("engine", "%q is not an engine stackr runs.", engine)
 	}
+	if err := o.refuseWhileMoving(ctx, t.EnvironmentID); err != nil {
+		return Tile{}, Tile{}, err
+	}
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return Tile{}, Tile{}, err
@@ -249,6 +252,9 @@ func (o *Orchestrator) CreateSliceTile(
 	extensions []string,
 ) (Tile, error) {
 	if err := deploy.CheckExtNames(extensions); err != nil {
+		return Tile{}, err
+	}
+	if err := o.refuseWhileMoving(ctx, envID); err != nil {
 		return Tile{}, err
 	}
 	e, err := o.envs.Get(ctx, envID)

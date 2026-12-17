@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"io"
 	"log/slog"
 	"slices"
@@ -63,10 +64,14 @@ func (o *Orchestrator) markDataStart(ctx context.Context, t store.Tile) (context
 }
 
 func (o *Orchestrator) markRan(ctx context.Context, moveID string) error {
+	return o.markRanAt(ctx, moveID, time.Now())
+}
+
+func (o *Orchestrator) markRanAt(ctx context.Context, moveID string, at time.Time) error {
 	if _, ok, err := o.store.Settings.Get(ctx, ranKeyPrefix+moveID); err != nil || ok {
 		return err // the first start is the one that counts
 	}
-	return o.store.Settings.Set(ctx, ranKeyPrefix+moveID, time.Now().UTC().Format(time.RFC3339Nano))
+	return o.store.Settings.Set(ctx, ranKeyPrefix+moveID, at.UTC().Format(time.RFC3339Nano))
 }
 
 func (o *Orchestrator) forgetRan(ctx context.Context, moveID string) {
@@ -233,13 +238,13 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 	}
 	o.restorePlacementAfterRollback(ctx, p, m)
 	o.forgetRan(ctx, m.ID)
-	if m.PlacementMoveID != nil {
-		go func() { // pushes routes: not under the runner's lock
-			if err := o.placementMoveSettle(context.WithoutCancel(ctx), *m.PlacementMoveID, &m); err != nil {
-				slog.Warn("move: placement move not settled", "move", m.ID, "err", err)
-			}
-		}()
-	}
+	go func() { // pushes routes: not under the runner's lock
+		if m.PlacementMoveID == nil {
+			o.healPlacementMoves(context.WithoutCancel(ctx)) // a repoint may wait for this env's placement
+		} else if err := o.placementMoveSettle(context.WithoutCancel(ctx), *m.PlacementMoveID, &m); err != nil {
+			slog.Warn("move: placement move not settled", "move", m.ID, "err", err)
+		}
+	}()
 }
 
 // queueParkedCancel queues a normal move-env job for a move whose job was
@@ -432,6 +437,16 @@ func (o *Orchestrator) moveJobLive(ctx context.Context, envID string) bool {
 		return true // cannot tell: do not start a second one
 	}
 	return slices.ContainsFunc(js, func(j store.Job) bool { return job.Live(j.State) })
+}
+
+// refuseWhileMoving refuses a tile made from outside a job while a move of the
+// env is live: the move's locks were taken without it. A job (a promote, a
+// push) holds the env lock, so it is let through.
+func (o *Orchestrator) refuseWhileMoving(ctx context.Context, envID string) error {
+	if jobs.IDOf(ctx) == "" && o.moveJobLive(ctx, envID) {
+		return errs.Conflictf("This environment is moving. Add it when the move is done.")
+	}
+	return nil
 }
 
 // CopyBackStatus is what the screen needs of an env stopped by a failed copy

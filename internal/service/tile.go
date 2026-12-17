@@ -140,6 +140,9 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 	if t.Kind == tile.Operated {
 		return Tile{}, errs.Invalidf("kind", "Create an operated tile with its engine.")
 	}
+	if err := o.refuseWhileMoving(ctx, t.EnvironmentID); err != nil {
+		return Tile{}, err
+	}
 	if err := refuseServerRefs(t); err != nil {
 		return Tile{}, err
 	}

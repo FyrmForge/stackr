@@ -51,13 +51,13 @@ func pmQueueing(id string) (end func()) {
 	placementMoveMu.Lock()
 	pmQueued[id]++
 	placementMoveMu.Unlock()
-	return func() {
+	return sync.OnceFunc(func() { // pmRun ends it twice (explicit, then deferred)
 		placementMoveMu.Lock()
 		defer placementMoveMu.Unlock()
 		if pmQueued[id]--; pmQueued[id] <= 0 {
 			delete(pmQueued, id)
 		}
-	}
+	})
 }
 
 // MoveEnvLine is one env a move takes along.

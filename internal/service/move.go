@@ -351,7 +351,7 @@ func (o *Orchestrator) markLostWrites(ctx context.Context, m EnvMove) error {
 		return err
 	}
 	if slices.ContainsFunc(ts, tileHoldsVolume) {
-		return o.markRan(ctx, m.ID)
+		return o.markRanAt(ctx, m.ID, m.StartedAt) // when the target may have started: no later than the move
 	}
 	return nil
 }
@@ -385,6 +385,18 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	f := o.moveFlow()
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
 	if err != nil {
+		return err
+	}
+	// Tiles and volumes made since the enqueue are locked now; a job already
+	// running on one of them is waited for, then the row is read again.
+	lock, err := o.moveLockSet(ctx, m)
+	if err != nil {
+		return err
+	}
+	if err := r.LockWait(ctx, lock...); err != nil {
+		return err
+	}
+	if m, err = o.store.Moves.Get(ctx, p.MoveID); err != nil {
 		return err
 	}
 	if err := o.markLostWrites(ctx, m); err != nil { // before a cancel can roll back
@@ -490,6 +502,8 @@ func (o *Orchestrator) moveTail(ctx context.Context, p moveJob, m EnvMove, err e
 		if serr := o.placementMoveSettle(ctx, *m.PlacementMoveID, &m); serr != nil {
 			slog.Warn("move: placement move not settled", "move", m.ID, "err", serr)
 		}
+	} else if m.PlacementMoveID == nil && moveEnded(m) {
+		o.healPlacementMoves(ctx) // a repoint may wait for this env's placement
 	}
 	return err
 }
@@ -842,4 +856,35 @@ func (c *capped) Write(p []byte) (int, error) {
 	}
 	c.left -= int64(len(p))
 	return c.w.Write(p)
+}
+
+// relockMoveJobs gives every live move-env job the lock set of its move as it
+// is now, before the runner starts: an older build queued them with fewer
+// locks (no volumes, no node, no moving key), and the runner's own requeue of
+// a running row keeps the row's set. Two moves of one env never wait on each
+// other: they share env: and moving:, so the second queues behind the first.
+func (o *Orchestrator) relockMoveJobs(ctx context.Context) {
+	js, err := o.jobRows.List(ctx, job.Queued, job.Running, job.Waiting)
+	if err != nil {
+		slog.Warn("moves: job locks not rewritten", "err", err)
+		return
+	}
+	for _, j := range js {
+		var p moveJob
+		if j.Kind != string(kindMoveEnv) || json.Unmarshal([]byte(j.Payload), &p) != nil {
+			continue
+		}
+		m, err := o.store.Moves.Get(ctx, p.MoveID)
+		if err != nil {
+			continue
+		}
+		lock, err := o.moveLockSet(ctx, m)
+		if err != nil {
+			continue
+		}
+		j.LockSet = job.LockSet(lock...)
+		if err := o.jobRows.SetLock(ctx, j); err != nil {
+			slog.Warn("moves: job locks not rewritten", "job", j.ID, "err", err)
+		}
+	}
 }

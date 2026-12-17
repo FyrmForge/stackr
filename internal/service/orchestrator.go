@@ -1247,7 +1247,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	if realHost { // only a real host runs the boot publish (below)
 		orch.systemPublished = make(chan struct{})
 	}
-	orch.pinConnectors(ctx) // before the queue starts, so no clone runs unpinned
+	orch.pinConnectors(ctx)  // before the queue starts, so no clone runs unpinned
+	orch.relockMoveJobs(ctx) // before Start: its requeue of running rows keeps their lock set
 	if err := orch.jobs.Start(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("start job runner: %w", err)

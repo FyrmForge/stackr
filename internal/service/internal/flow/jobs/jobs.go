@@ -59,21 +59,67 @@ func (r *Run) Swap() error {
 // runner's active lock, so a queued job on a new tile waits for this one.
 // All under Runner.mu, which pass also holds when it starts a job.
 func (r *Run) Lock(ctx context.Context, ids ...string) error {
-	grown := false
+	_, err := r.grow(ctx, ids)
+	return err
+}
+
+// LockWait is Lock, then waits for the jobs already running on one of the
+// added ids (they started before this job held them, so only their end makes
+// the ids ours). The job counts as idle meanwhile; ctx ends the wait.
+func (r *Run) LockWait(ctx context.Context, ids ...string) error {
+	busy, err := r.grow(ctx, ids)
+	if err != nil || len(busy) == 0 {
+		return err
+	}
+	r.r.mu.Lock()
+	r.a.idle = true
+	r.r.mu.Unlock()
+	r.r.poke()
+	defer func() {
+		r.r.mu.Lock()
+		r.a.idle = false
+		r.r.mu.Unlock()
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		r.r.mu.Lock()
+		left := slices.ContainsFunc(busy, func(id string) bool { _, ok := r.r.running[id]; return ok })
+		r.r.mu.Unlock()
+		if !left {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-tick.C:
+		}
+	}
+}
+
+// grow adds ids to the lock set and returns the other running jobs whose lock
+// holds one of the added ids, learned in the same step under Runner.mu.
+func (r *Run) grow(ctx context.Context, ids []string) (busy []string, err error) {
+	var added []string
 	for _, id := range ids {
 		if !slices.Contains(r.Job.LockSet, id) {
 			r.Job.LockSet = append(r.Job.LockSet, id)
-			grown = true
+			added = append(added, id)
 		}
 	}
-	if !grown || r.r == nil {
-		return nil
+	if len(added) == 0 || r.r == nil {
+		return nil, nil
 	}
 	slices.Sort(r.Job.LockSet)
 	r.r.mu.Lock()
 	defer r.r.mu.Unlock()
 	r.a.lock = slices.Clone(r.Job.LockSet)
-	return r.r.jobs.SetLock(context.WithoutCancel(ctx), r.Job)
+	for id, a := range r.r.running {
+		if a != r.a && job.Overlaps(added, a.lock) {
+			busy = append(busy, id)
+		}
+	}
+	return busy, r.r.jobs.SetLock(context.WithoutCancel(ctx), r.Job)
 }
 
 type idleKey struct{}
