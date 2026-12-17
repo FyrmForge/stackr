@@ -1,20 +1,27 @@
 package domain
 
 import (
+	"errors"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // rowPlan is one row as the build judged it: its route and guards, or why it
 // is held, and the gates a visitor passes to get an answer from it.
 type rowPlan struct {
-	d      store.Domain
-	serve  any
-	guards []route
-	err    error
+	d    store.Domain // as the build reads it: host lower case, path cleaned
+	addr string       // the row as stored, host and path: what a problem names
+	// err holds the row (503); noRoute leaves it out altogether (it has no
+	// address of its own, or another row has it).
+	err     error
+	noRoute bool
+	junk    bool // the stored path could not be cleaned
+	serve   any
+	guards  []route
 	// gates are what the row asks of a visitor (a login, a visitor list, a
 	// proxy requirement), sorted. A held or raw row has one nobody passes.
 	gates []string
@@ -22,49 +29,138 @@ type rowPlan struct {
 	onSecure bool
 }
 
-// planRows judges every row of every tile but the closed hosts' ones (the
-// closed-host route answers those), in order, and decides which http-only
-// rows ride :443.
-func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed map[string]bool) [][]*rowPlan {
+// normRow is the row as the build reads it. Caddy compares hosts and paths
+// without case, and a path only matches as cleaned, so the stored row is
+// read that way. A path that cannot be cleaned (junk that got into the store)
+// is held as wide as HeldPath says, protected row or not.
+func normRow(d store.Domain) (store.Domain, error) {
+	d.Host = strings.ToLower(strings.TrimSpace(d.Host))
+	c, err := CleanPath(d.Path)
+	if err != nil {
+		c = HeldPath(d.Path)
+	}
+	d.Path = c
+	return d, err
+}
+
+// planRows judges every row of every tile in order and decides which
+// http-only rows ride :443. A row of a closed host is left out (the
+// closed-host route answers it); with private set only the rows of those
+// hosts are judged, the way the private listener serves them.
+func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, private map[string]bool) [][]*rowPlan {
 	out := make([][]*rowPlan, len(tiles))
 	var all []*rowPlan
 	for i, t := range tiles {
-		for _, d := range t.Domains {
-			if closed[hostKey(d.Host)] {
+		for _, orig := range t.Domains {
+			if k := hostKey(orig.Host); private != nil && !private[k] || private == nil && closed[k] {
 				continue
 			}
-			rp := &rowPlan{d: d}
-			rp.serve, rp.err = domainRoute(d, t, expand, tlsOn)
-			if rp.err == nil {
-				rp.guards, rp.err = guardRoutes(d, t, in, expand, false)
+			d, perr := normRow(orig)
+			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr}
+			switch {
+			case private != nil && strings.Contains(d.Host, "*"):
+				// SNI names are exact here, so a wildcard is never served: reported, not rendered.
+				rp.err, rp.noRoute = errors.New("private host is a wildcard"), true
+			case private != nil && d.RawCaddy != "":
+				rp.err = errors.New("raw Caddy config cannot be served on the private listener")
+			default:
+				rp.serve, rp.err = domainRoute(d, t, expand, tlsOn)
+				if rp.err == nil {
+					rp.guards, rp.err = guardRoutes(d, t, in, expand, private != nil)
+				}
+				if perr != nil {
+					rp.err, rp.junk = perr, true
+				}
 			}
 			rp.gates = gatesOf(d, t, rp.guards, rp.err)
 			out[i] = append(out[i], rp)
 			all = append(all, rp)
 		}
 	}
-	if tlsOn {
+	all = sameAddress(all)
+	if tlsOn && private == nil {
 		markSecure(all)
 	}
 	return out
 }
 
-// gatesOf names what a row asks of a visitor before it serves.
-func gatesOf(d store.Domain, t TileRoute, guards []route, err error) []string {
-	if err != nil {
-		return []string{"held:" + d.Host + d.Path}
+// sameAddress leaves out all but one of the rows that have the same host and
+// path once cleaned and compared without case (the store compares them as
+// written, Caddy does not). The most protected wins, never the open one; a
+// row that is clean beats one that had to be held; else the first stays. The
+// ones left out are held (a problem names them, no route). It returns the
+// rows that stay.
+func sameAddress(all []*rowPlan) []*rowPlan {
+	best := map[string]*rowPlan{}
+	for _, r := range all {
+		if r.noRoute {
+			continue
+		}
+		k := strings.ToLower(r.d.Host) + "\x00" + strings.ToLower(r.d.Path)
+		if b := best[k]; b == nil || r.beats(b) {
+			best[k] = r
+		}
 	}
+	var keep []*rowPlan
+	for _, r := range all {
+		if r.noRoute {
+			continue
+		}
+		if b := best[strings.ToLower(r.d.Host)+"\x00"+strings.ToLower(r.d.Path)]; b != r {
+			r.err = errs.Invalidf("path", "another row has this address, and it is the more protected one")
+			r.noRoute = true
+			continue
+		}
+		keep = append(keep, r)
+	}
+	return keep
+}
+
+func (r *rowPlan) beats(o *rowPlan) bool {
+	if len(r.gates) != len(o.gates) {
+		return len(r.gates) > len(o.gates)
+	}
+	return r.unclean() < o.unclean()
+}
+
+func (r *rowPlan) unclean() int {
+	if r.junk {
+		return 1
+	}
+	return 0
+}
+
+// asks is what a request has to pass on :443 to get an answer from the row:
+// its gates, or for a held row a gate nobody passes.
+func (r *rowPlan) asks() []string {
+	if r.err != nil {
+		return []string{"held:" + r.addr}
+	}
+	return r.gates
+}
+
+// gatesOf names what a row asks of a visitor before it serves. guards is
+// nil for a row that did not build; its extras then stand in for them.
+func gatesOf(d store.Domain, t TileRoute, guards []route, err error) []string {
 	var gs []string
 	for _, g := range guards {
 		if k := guardKey(g); k != "" {
 			gs = append(gs, k)
 		}
 	}
+	e, _ := ExtrasOf(d)
+	if err != nil && guards == nil && d.RawCaddy == "" {
+		if e.Allow != nil {
+			gs = append(gs, "visitors:"+strings.Join(e.Allow, ","))
+		}
+		if e.Through != "" && e.Through != ThroughDirect {
+			gs = append(gs, "through")
+		}
+	}
 	switch {
 	case d.RawCaddy != "":
 		gs = append(gs, "raw:"+d.Host+d.Path) // its own JSON may carry a login we cannot read
 	case d.RedirectTo == "":
-		e, _ := ExtrasOf(d)
 		a := e.BasicAuth
 		if a == nil {
 			a = t.Protect
@@ -116,10 +212,10 @@ func markSecure(all []*rowPlan) {
 		}
 		r.onSecure = true
 		for _, o := range all {
-			if o == r || len(o.gates) == 0 || !rides(o) {
+			if o == r || len(o.asks()) == 0 || !rides(o) {
 				continue
 			}
-			if overlap(r.d, o.d) && before(placed{host: r.d.Host, path: r.d.Path}, placed{host: o.d.Host, path: o.d.Path}) && !subset(o.gates, r.gates) {
+			if overlap(r.d, o.d) && before(placed{host: r.d.Host, path: r.d.Path}, placed{host: o.d.Host, path: o.d.Path}) && !subset(o.asks(), r.gates) {
 				r.onSecure = false
 				break
 			}

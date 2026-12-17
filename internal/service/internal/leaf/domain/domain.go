@@ -418,12 +418,9 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	if !hostRe.MatchString(host) {
 		return errs.Invalidf("host", "%q is not a host name", s.Host)
 	}
-	path := strings.TrimSpace(s.Path)
-	if path == "/" {
-		path = ""
-	}
-	if path != "" && (!strings.HasPrefix(path, "/") || strings.ContainsAny(path, " *{}")) {
-		return errs.Invalidf("path", "a path starts with / and has no spaces, * or braces")
+	path, err := CleanPath(s.Path)
+	if err != nil {
+		return err
 	}
 	https, force := On(s.HTTPS), On(s.ForceHTTPS)
 	if https && strings.HasPrefix(host, "*.") && !dns01 {
@@ -457,7 +454,7 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 		return err
 	}
 	taken := slices.ContainsFunc(all, func(o store.Domain) bool {
-		return o.ID != d.ID && o.Host == host && o.Path == path
+		return o.ID != d.ID && strings.EqualFold(o.Host, host) && PathKey(o.Path) == PathKey(path)
 	})
 	if taken {
 		return errs.Conflictf("%s%s is already attached to a tile", host, path)

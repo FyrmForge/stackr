@@ -336,7 +336,7 @@ func (o *Orchestrator) planRename(ctx context.Context, r DomainResource, host st
 			continue
 		}
 		for i, m := range p.rows {
-			if d.Host != p.rowTo[i] || d.Path != m.Path {
+			if !strings.EqualFold(d.Host, p.rowTo[i]) || domain.PathKey(d.Path) != domain.PathKey(m.Path) {
 				continue
 			}
 			// Only a redirect on the renamer's own moved tiles is theirs to take

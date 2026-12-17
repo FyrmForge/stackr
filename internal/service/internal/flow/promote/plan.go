@@ -926,6 +926,9 @@ func (f *Flow) planDomains(
 		if w.wants == nil {
 			w.wants = map[string][]deploy.DomainWant{}
 		}
+		if _, err := domain.CleanPath(dc.Path); err != nil {
+			p.block("tile %s: %s: %v", name, host, err)
+		}
 		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path)}
 		if sp.Extras.ForwardAuth != nil {
 			dwant.FwdURL = sp.Extras.ForwardAuth.URL
@@ -934,10 +937,10 @@ func (f *Flow) planDomains(
 			}
 		}
 		w.wants[name] = append(w.wants[name], dwant)
-		key := strings.ToLower(host) + normPath(dc.Path)
+		key := domKey(host, dc.Path)
 		want[key] = true
 		for _, o := range all {
-			if o.Host+o.Path == key && o.TileID != old.ID {
+			if domKey(o.Host, o.Path) == key && o.TileID != old.ID {
 				p.block("tile %s: %s is already routed to another tile", name, key)
 			}
 		}
@@ -1041,7 +1044,7 @@ func (f *Flow) planDomains(
 		if row.Auto && row.RedirectTo != "" {
 			continue
 		}
-		if !want[row.Host+row.Path] {
+		if !want[domKey(row.Host, row.Path)] {
 			p.add(Change{Kind: "domain", Tile: name, Old: row.Host + row.Path})
 			dw.remove = append(dw.remove, row)
 		}
@@ -2340,19 +2343,24 @@ func sigRecords(rs []store.CustomRecord) string {
 }
 
 func findDomain(ds []store.Domain, key string) (store.Domain, bool) {
-	i := slices.IndexFunc(ds, func(d store.Domain) bool { return d.Host+d.Path == key })
+	i := slices.IndexFunc(ds, func(d store.Domain) bool { return domKey(d.Host, d.Path) == key })
 	if i < 0 {
 		return store.Domain{}, false
 	}
 	return ds[i], true
 }
 
+// normPath is a file's path as a row stores it; one that cannot be cleaned
+// stays as written (the plan blocks it).
 func normPath(p string) string {
-	if p = strings.TrimSpace(p); p == "/" {
-		return ""
+	if c, err := domain.CleanPath(p); err == nil {
+		return c
 	}
-	return p
+	return strings.TrimSpace(p)
 }
+
+// domKey is the address of a row as Caddy compares it, no case, path cleaned.
+func domKey(host, path string) string { return strings.ToLower(host) + domain.PathKey(path) }
 
 func defaultsJSON(d Defaults) string { return jsonOf(d) }
 

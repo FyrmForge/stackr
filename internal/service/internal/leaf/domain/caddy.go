@@ -232,18 +232,21 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		plain, secure = append(plain, placed{"", in.Probe, r}), append(secure, placed{"", in.Probe, r})
 	}
 
-	plans := planRows(in, tiles, expand, tlsOn, closed)
+	plans := planRows(in, tiles, expand, tlsOn, closed, nil)
 	for i, t := range tiles {
 		var p, s []placed
 		var held []error
 		for _, rp := range plans[i] {
-			d := rp.d
+			d, lp := rp.d, strings.ToLower(rp.d.Path)
 			if rp.err != nil {
-				held = append(held, &leftOut{d.Host + d.Path, rp.err})
+				held = append(held, &leftOut{rp.addr, rp.err})
+				if rp.noRoute {
+					continue
+				}
 				// Never just skipped: the row's address would fall to a shorter
 				// path or a wildcard of the same host, with no login.
 				if tlsOn {
-					s = append(s, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+					s = append(s, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
 					if d.HTTPS {
 						httpsHosts[d.Host] = true
 					}
@@ -253,7 +256,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 						noCert = append(noCert, d.Host)
 					}
 				}
-				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
 				continue
 			}
 			// Each guard sits directly before its row's route with the same
@@ -263,11 +266,11 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 			other := otherMethods(d, t)
 			put := func(dst []placed, r any, tail []route) []placed {
 				for _, g := range rp.guards {
-					dst = append(dst, placed{d.Host, d.Path, g})
+					dst = append(dst, placed{d.Host, lp, g})
 				}
-				dst = append(dst, placed{d.Host, d.Path, r})
+				dst = append(dst, placed{d.Host, lp, r})
 				for _, x := range tail {
-					dst = append(dst, placed{d.Host, d.Path, x})
+					dst = append(dst, placed{d.Host, lp, x})
 				}
 				return dst
 			}
@@ -640,41 +643,30 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
 		rs = append(rs, placed{"", "", panelRoute(in, []string{h})})
 	}
-	for _, t := range tiles {
+	plans := planRows(in, tiles, expand, true, nil, private)
+	for i, t := range tiles {
 		var p []placed
 		var held []error
 		var hs []string
-		for _, d := range t.Domains {
-			h := hostKey(d.Host)
-			if !private[h] {
-				continue
-			}
-			if strings.Contains(h, "*") {
-				// SNI names are exact here, so a wildcard is never served: reported, not rendered.
-				held = append(held, &leftOut{d.Host + d.Path, errors.New("private host is a wildcard")})
-				continue
-			}
-			var serve any
-			var guards []route
-			var err error
-			if d.RawCaddy != "" {
-				err = errors.New("raw Caddy config cannot be served on the private listener")
-			} else if serve, err = domainRoute(d, t, expand, true); err == nil {
-				guards, err = guardRoutes(d, t, in, expand, true)
-			}
-			hs = append(hs, h) // the host is served either way: a 503, not a cut connection
-			if err != nil {
-				held = append(held, &leftOut{d.Host + d.Path, err})
-				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+		for _, rp := range plans[i] {
+			d, lp := rp.d, strings.ToLower(rp.d.Path)
+			if rp.err != nil {
+				held = append(held, &leftOut{rp.addr, rp.err})
+				if rp.noRoute {
+					continue
+				}
+				hs = append(hs, hostKey(d.Host)) // the host is served either way: a 503, not a cut connection
+				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path)})
 				noCert = append(noCert, d.Host+".") // the absolute form of the held route is no certificate
 				continue
 			}
-			for _, g := range guards {
-				p = append(p, placed{d.Host, d.Path, g})
+			hs = append(hs, hostKey(d.Host))
+			for _, g := range rp.guards {
+				p = append(p, placed{d.Host, lp, g})
 			}
-			p = append(p, placed{d.Host, d.Path, serve})
+			p = append(p, placed{d.Host, lp, rp.serve})
 			for _, x := range otherMethods(d, t) {
-				p = append(p, placed{d.Host, d.Path, x})
+				p = append(p, placed{d.Host, lp, x})
 			}
 		}
 		err := errors.Join(held...)
@@ -828,10 +820,17 @@ func dedup(in []string) []string {
 	return out
 }
 
+// pathMatch is a row's path as Caddy's path matcher takes it: the path and
+// everything under it, in lower case (Caddy compares without case).
+func pathMatch(path string) []string {
+	p := strings.ToLower(path)
+	return []string{p, p + "/*"}
+}
+
 func match(host, path string, methods []string) []route {
 	m := route{"host": []string{host}}
 	if path != "" {
-		m["path"] = []string{path, path + "/*"}
+		m["path"] = pathMatch(path)
 	}
 	if len(methods) > 0 {
 		m["method"] = methods
@@ -1324,7 +1323,7 @@ func foreignRanges(in Install, host string) []string {
 func ingressGuard(in Install, hosts []string, path string, foreign []string) route {
 	m := route{"host": hosts, "remote_ip": route{"ranges": foreign}}
 	if path != "" {
-		m["path"] = []string{path, path + "/*"}
+		m["path"] = pathMatch(path)
 	}
 	if admin := dedup(ExpandProxies(in.AdminProxies, false)); len(admin) > 0 {
 		m["not"] = []route{{"remote_ip": route{"ranges": admin}}}
@@ -1375,7 +1374,7 @@ func allowRanges(allow []string, t TileRoute, expand Expand, d store.Domain) (ra
 func guard(d store.Domain, reason string, ranges []string, matcher string) route {
 	m := route{"host": []string{d.Host}}
 	if d.Path != "" {
-		m["path"] = []string{d.Path, d.Path + "/*"}
+		m["path"] = pathMatch(d.Path)
 	}
 	if len(ranges) > 0 {
 		m["not"] = []route{{matcher: route{"ranges": ranges}}}
