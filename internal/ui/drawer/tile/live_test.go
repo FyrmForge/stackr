@@ -2,13 +2,13 @@ package tile
 
 import (
 	"context"
-	c "github.com/FyrmForge/stackr/internal/ui/components"
 	"strings"
 	"testing"
 
 	"github.com/a-h/templ"
 
 	"github.com/FyrmForge/stackr/internal/ui/access"
+	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
 
 // Lists that change under the viewer poll themselves: jobs and runs every
