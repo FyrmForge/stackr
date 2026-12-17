@@ -160,6 +160,8 @@ var causes = []cause{
 	}},
 }
 
+var ip93 = netip.MustParseAddr("93.184.216.34")
+
 func okRow(host, path string) store.Domain {
 	d := row(host, domain.Extras{})
 	d.Path, d.ForceHTTPS = path, false

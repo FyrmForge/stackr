@@ -207,6 +207,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 	var plain, secure []placed
 	var bad []error
 	httpsHosts := map[string]bool{}
+	var noCert []string // hosts on :443 that must not get a certificate of their own
 	closed := hostSet(in.ClosedHosts)
 
 	if h := in.PanelHost; h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
@@ -252,28 +253,55 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 					if d.HTTPS {
 						httpsHosts[d.Host] = true
 					}
+					// The held route's dot form must not be requested a certificate.
+					noCert = append(noCert, d.Host+".")
+					if !d.HTTPS {
+						noCert = append(noCert, d.Host)
+					}
 				}
 				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
 				continue
 			}
 			// Each guard sits directly before its row's route with the same
 			// sort key, so a longer path's row is never judged by a shorter
-			// path's guard.
-			put := func(dst []placed, r any) []placed {
+			// path's guard. The 405 for the methods a login row does not list
+			// sits directly after it, so they never fall to a shorter path.
+			other := otherMethods(d, t)
+			put := func(dst []placed, r any, tail []route) []placed {
 				for _, g := range guards {
 					dst = append(dst, placed{d.Host, d.Path, g})
 				}
-				return append(dst, placed{d.Host, d.Path, r})
+				dst = append(dst, placed{d.Host, d.Path, r})
+				for _, x := range tail {
+					dst = append(dst, placed{d.Host, d.Path, x})
+				}
+				return dst
 			}
-			secured := tlsOn && d.HTTPS
-			if secured {
-				s = put(s, serve)
-				httpsHosts[d.Host] = true
+			if tlsOn {
+				// Every row is on :443, http-only ones too: with no route of its
+				// own the address would be answered by a shorter path or a
+				// wildcard there, with no login. Where no certificate covers the
+				// host the handshake fails as before, and noCert keeps Caddy
+				// from requesting one for it.
+				if d.HTTPS {
+					httpsHosts[d.Host] = true
+					s = put(s, serve, other)
+				} else {
+					noCert = append(noCert, d.Host)
+					if d.RawCaddy != "" {
+						// Raw JSON can match any host or nothing at all: it never
+						// rides the secure server, its address is held there.
+						s = put(s, heldRoute(d.Host, d.Path), nil)
+						noCert = append(noCert, d.Host+".")
+					} else {
+						s = put(s, serve, other)
+					}
+				}
 			}
-			if secured && d.ForceHTTPS && d.RedirectTo == "" {
-				p = put(p, forceRoute(d.Host, d.Path))
+			if tlsOn && d.HTTPS && d.ForceHTTPS && d.RedirectTo == "" {
+				p = put(p, forceRoute(d.Host, d.Path), nil)
 			} else {
-				p = put(p, serve)
+				p = put(p, serve, other)
 			}
 		}
 		err := errors.Join(held...)
@@ -337,7 +365,11 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 	apps := route{"http": route{"servers": servers, "metrics": route{"per_host": true}, "grace_period": "5s"}}
 	if tlsOn {
 		servers["https"] = server(bind+":443", secure, in.TrustedProxies, custom, in)
-		servers["https"].(route)["automatic_https"] = route{"disable_redirects": true}
+		auto := route{"disable_redirects": true}
+		if skip := skipCerts(noCert, httpsHosts); len(skip) > 0 {
+			auto["skip_certificates"] = skip
+		}
+		servers["https"].(route)["automatic_https"] = auto
 		if in.Private != nil {
 			srv, errs := privateServer(in, private, expand)
 			servers["private"] = srv
@@ -625,6 +657,7 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 	var bad []error
 	private := hostSet(in.PrivateHosts)
 	served := map[string]bool{} // private hosts with at least one rendered route
+	var noCert []string
 	if h := in.PanelHost; in.PanelPrivate && h != "" && h != "localhost" && net.ParseIP(h) == nil && in.PanelUpstream != "" {
 		rs = append(rs, placed{"", "", panelRoute(in, []string{h})})
 	}
@@ -654,12 +687,16 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 			if err != nil {
 				held = append(held, &leftOut{d.Host + d.Path, err})
 				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+				noCert = append(noCert, d.Host+".") // the absolute form of the held route is no certificate
 				continue
 			}
 			for _, g := range guards {
 				p = append(p, placed{d.Host, d.Path, g})
 			}
 			p = append(p, placed{d.Host, d.Path, serve})
+			for _, x := range otherMethods(d, t) {
+				p = append(p, placed{d.Host, d.Path, x})
+			}
 		}
 		err := errors.Join(held...)
 		if in.OnTile != nil {
@@ -713,6 +750,9 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 		"protocols":       []string{"h1", "h2"},
 		"automatic_https": route{"disable_redirects": true},
 		"routes":          routes,
+	}
+	if skip := skipCerts(noCert, nil); len(skip) > 0 {
+		s["automatic_https"].(route)["skip_certificates"] = skip
 	}
 	if in.AccessLog {
 		s["logs"] = route{}
@@ -829,6 +869,41 @@ func heldRoute(host, path string) route {
 	return route{"match": m, "terminal": true, "handle": []route{{
 		"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",
 	}}}
+}
+
+// otherMethods is the 405 for a row that lists methods and has a login: a
+// method it does not list must not fall to a shorter path with no login.
+// Guards ignore methods already, so a row with only a guard needs none.
+func otherMethods(d store.Domain, t TileRoute) []route {
+	if d.RawCaddy != "" || d.RedirectTo != "" {
+		return nil
+	}
+	e, err := ExtrasOf(d)
+	if err != nil || len(e.Methods) == 0 || e.BasicAuth == nil && t.Protect == nil && e.ForwardAuth == nil {
+		return nil
+	}
+	return []route{{"match": match(d.Host, d.Path, nil), "terminal": true,
+		"handle": []route{{"handler": "static_response", "status_code": 405}}}}
+}
+
+// skipCerts is the automatic_https skip_certificates of a server: Caddy
+// lower cases host matchers and compares these as written. A name with a
+// trailing dot is the absolute form of a route, never a certificate; a host
+// that another row (or anything else) serves over HTTPS keeps its own.
+func skipCerts(names []string, httpsHosts map[string]bool) []string {
+	keep := hostSet(slices.Collect(maps.Keys(httpsHosts)))
+	var out []string
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if !strings.HasSuffix(n, ".") && keep[hostKey(n)] {
+			continue
+		}
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // forceRoute bounces plain HTTP for this host and path onto HTTPS.
