@@ -342,7 +342,7 @@ func moveProgressView(name string, st service.PlacementMoveStatus) *ui.MoveProgr
 	for _, m := range st.Envs {
 		e := ui.MoveProgressEnv{Path: m.Path, State: "moved", Error: m.Move.Error}
 		switch {
-		case m.Active && st.State != "running": // the repoint ended: nothing moves it now
+		case m.Active && m.Move.ID == "" && st.State != "running": // no move of its own and the repoint ended: nothing moves it now
 			e.State, e.Step = "not moved", ""
 		case m.Active:
 			e.State, e.Step = "moving", ""

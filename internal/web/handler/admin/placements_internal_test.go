@@ -68,6 +68,10 @@ func TestMoveProgressViewLeftBehindRow(t *testing.T) {
 	if e := moveProgressView("eu", service.PlacementMoveStatus{State: "running", Envs: left}).Envs[0]; e.State != "moving" {
 		t.Errorf("running row = %+v", e)
 	}
+	still := []service.MoveStatus{{Path: "acme/shop/b", Active: true, Move: service.EnvMove{ID: "m2"}}} // its own move runs on after a sibling rolled back
+	if e := moveProgressView("eu", service.PlacementMoveStatus{State: "failed", Envs: still}).Envs[0]; e.State != "moving" {
+		t.Errorf("own move row = %+v", e)
+	}
 }
 
 // Apply is offered only when the service and every line agree.
