@@ -268,3 +268,23 @@ func TestOpenJunkNextToLoginHeldAlone(t *testing.T) {
 		}
 	}
 }
+
+// A path that is not UTF-8 or ends in a Unicode space (a no-break space typed
+// as an escape) does not survive the config or a trim: it is refused, and a
+// stored one holds the part before it instead of guarding another path.
+func TestPathsThatDoNotRoundTripAreRefused(t *testing.T) {
+	for _, p := range []string{"/a%C2%A0", "/caf%E9", "/a%E2%80%83"} {
+		if c, err := domain.CleanPath(p); err == nil {
+			t.Errorf("%q cleaned to %q, want refused", p, c)
+		}
+	}
+	if c, err := domain.CleanPath("/my%20app"); err != nil || c != "/my app" {
+		t.Errorf("/my%%20app = %q %v", c, err)
+	}
+	rs, _ := buildPaths(t, "https", loginAt("h.example.com", "/a\u00a0"))
+	for p, want := range map[string]string{"/a": "503", "/a/x": "503", "/b": app2} {
+		if got := answer(t, rs, req{"h.example.com", p, "GET"}); got != want {
+			t.Errorf("stored /a+NBSP, %q: %s, want %s", p, got, want)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 )
@@ -19,14 +20,17 @@ const pathMarks = "*?#[]\\%{}"
 // cannot be cleaned (a mark Caddy reads as a pattern, a control character) is
 // an error. Case is kept; PathKey compares it away.
 func CleanPath(p string) (string, error) {
-	p = strings.TrimSpace(p)
+	p = strings.Trim(p, " \t\r\n")
 	if p == "" || p == "/" {
 		return "", nil
 	}
 	// Escapes are read first: /my%20app is the path "/my app", which Caddy
 	// compares to the decoded request path.
 	d, err := url.PathUnescape(p)
-	if err != nil || !strings.HasPrefix(d, "/") || strings.ContainsAny(d, pathMarks) || strings.IndexFunc(d, unicode.IsControl) >= 0 {
+	// A path that is not UTF-8 or starts or ends in a space (NBSP included) does
+	// not survive the config's JSON or a trim: the row would guard another path.
+	if err != nil || !strings.HasPrefix(d, "/") || strings.ContainsAny(d, pathMarks) || strings.IndexFunc(d, unicode.IsControl) >= 0 ||
+		!utf8.ValidString(d) || strings.TrimSpace(d) != d {
 		return "", errs.Invalidf("path", "a path starts with / and has no marks like * ? # [ ] \\ %% { }")
 	}
 	if c := path.Clean(d); c != "/" {
@@ -61,7 +65,7 @@ func HeldPath(p string) string {
 	if c, err := CleanPath(p); err == nil {
 		return c
 	}
-	i := strings.IndexFunc(p, func(r rune) bool { return strings.ContainsRune(pathMarks, r) || unicode.IsControl(r) })
+	i := strings.IndexFunc(p, func(r rune) bool { return strings.ContainsRune(pathMarks, r) || unicode.IsControl(r) || r == utf8.RuneError })
 	if i < 0 {
 		return ""
 	}
