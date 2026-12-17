@@ -320,11 +320,11 @@ var scheduleKnobs = map[string]bool{
 
 // SetSetting writes one flat knob; see SetSettings. The server file's binding
 // (server_config_*) is bind's: it checks the connector, this would not.
-func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string) error {
+func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string, confirm ...string) error {
 	if slices.ContainsFunc(settings.Catalogue, func(k Knob) bool { return k.Key == key && k.ConfigOnly }) {
 		return errs.Invalidf(key, "%s is set by binding the server file (PUT /admin/config-repo)", key)
 	}
-	return o.SetSettings(ctx, map[string]string{key: raw})
+	return o.SetSettings(ctx, map[string]string{key: raw}, confirm...)
 }
 
 // SetSettings writes flat knobs as one save: every value is checked before
@@ -335,7 +335,7 @@ func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string) error {
 // save's value. The write order is fixed: root_domain (it renames the hosts
 // the panel is checked against), panel_domain, the rest, proxy_custom last (so
 // a failed write before it leaves nothing for the take-back).
-func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) error {
+func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, confirm ...string) error {
 	// ponytail: one process-wide save lock, in the repo lock map; per-key locks if saves ever contend.
 	m, _ := o.repoLocks.LoadOrStore("settings", &sync.Mutex{})
 	mu := m.(*sync.Mutex)
@@ -381,7 +381,7 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) 
 		raw := vals[key]
 		write := func() error { return o.settings.Set(ctx, key, raw) }
 		if key == "root_domain" {
-			write = func() error { return o.setRootDomain(ctx, raw) } // renames the instance domain resource
+			write = func() error { return o.setRootDomain(ctx, raw, strings.Join(confirm, "")) } // renames the instance domain resource
 		}
 		if err := write(); err != nil {
 			return err

@@ -7,6 +7,8 @@ package admin
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -890,9 +892,23 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
-	wrote, actErr := h.orch.SetServerSettings(ctx, vals)
+	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
+	}
+	if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
+		// the root domain move opens private sites: the form draws again as typed, with the one yes
+		c.Set(refusedKey, true)
+		v, err := h.settings(c, form, nil)
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		vals["confirm"], vals["confirm_root"] = cn.Code, "1"
+		b, _ := json.Marshal(vals)
+		ask := comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: ui.Base + "/settings/" + form, Target: "#admin-domains", Vals: string(b)}
+		cv := ask.ConfirmView()
+		v.Confirm = &cv
+		return formAnswer(c, http.StatusOK, form, v)
 	}
 	v, err := h.settings(c, form, actErr)
 	if err != nil {

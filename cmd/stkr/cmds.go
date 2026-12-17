@@ -1430,7 +1430,7 @@ func (a *app) admin() *cobra.Command {
 					m, _ := v.(map[string]any)
 					return a.show(m["value"])
 				}
-				_, err := a.call(PUT, "/admin/settings/"+args[0], map[string]string{"value": args[1]})
+				_, err := a.callAsk(PUT, "/admin/settings/"+args[0], map[string]any{"value": args[1]})
 				return err
 			},
 		),

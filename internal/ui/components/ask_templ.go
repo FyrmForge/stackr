@@ -58,21 +58,26 @@ func Ask(v AskView) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = Confirm(ConfirmView{
-			Title:   "Review the change",
-			Body:    askLines(v.Lines),
-			Action:  v.Action,
-			Target:  v.Target,
-			Vals:    v.vals(),
-			Yes:     v.Act,
-			Open:    true,
-			Primary: true,
-		}).Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = Confirm(v.ConfirmView()).Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		return nil
 	})
+}
+
+// ConfirmView is the dialog Ask draws, for a place that holds a ConfirmView.
+func (v AskView) ConfirmView() ConfirmView {
+	return ConfirmView{
+		Title:   "Review the change",
+		Body:    askLines(v.Lines),
+		Action:  v.Action,
+		Target:  v.Target,
+		Vals:    v.vals(),
+		Yes:     v.Act,
+		Open:    true,
+		Primary: true,
+	}
 }
 
 func askPath(action string) string {
@@ -109,7 +114,7 @@ func askLines(lines []string) templ.Component {
 			var templ_7745c5c3_Var3 string
 			templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(l)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/components/ask.templ`, Line: 56, Col: 10}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/components/ask.templ`, Line: 61, Col: 10}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 			if templ_7745c5c3_Err != nil {

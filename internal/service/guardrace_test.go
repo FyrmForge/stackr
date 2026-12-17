@@ -211,3 +211,34 @@ func TestHandEditOfASharedAddressGoingPrivateAsks(t *testing.T) {
 		t.Fatalf("a sole row going private = %v, want it quiet", err)
 	}
 }
+
+// Moving the root domain in the settings renames the instance domain: the
+// addresses it opens are named and need the code, on the settings road too.
+func TestRootDomainSettingNamesTheAddressesItOpens(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	_, err := z.env.Orch.CreateDomainResource(ctx, "instance", "", "sub.acme.dev", false, "")
+	must(t, err)
+	must(t, z.env.Orch.SetSetting(ctx, "root_domain", "sub.acme.dev"))
+	auto, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true})
+	must(t, err)
+	if !strings.HasSuffix(auto.Host, "sub.acme.dev") || !z.private(t, auto.Host) {
+		t.Fatalf("setup: auto host %s, want a private one under sub.acme.dev", auto.Host)
+	}
+	err = z.env.Orch.SetSetting(ctx, "root_domain", "sub.elsewhere.org")
+	var cn *service.ConfirmNeeded
+	if !errors.As(err, &cn) || !strings.Contains(strings.Join(cn.Lines(), "\n"), "sub.elsewhere.org") {
+		t.Fatalf("setting = %v, want ConfirmNeeded naming the new host", err)
+	}
+	if v, _ := z.env.Orch.Setting(ctx, "root_domain"); v != "sub.acme.dev" {
+		t.Fatalf("root_domain = %q after the refusal", v)
+	}
+	if err := z.env.Orch.SetSetting(ctx, "root_domain", "sub.elsewhere.org", "deadbeef"); !errors.As(err, &cn) {
+		t.Fatalf("wrong code = %v, want ConfirmNeeded", err)
+	}
+	must(t, z.env.Orch.SetSetting(ctx, "root_domain", "sub.elsewhere.org", cn.Code))
+	if got, err := z.env.Store.Domains.Get(ctx, auto.ID); err != nil || !strings.HasSuffix(got.Host, "sub.elsewhere.org") {
+		t.Fatalf("row %+v %v, want it on sub.elsewhere.org", got, err)
+	}
+}

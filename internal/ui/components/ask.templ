@@ -33,7 +33,12 @@ func (v AskView) vals() string {
 // confirms: the yes posts that form again with the code. Saving a second time
 // is not a yes.
 templ Ask(v AskView) {
-	@Confirm(ConfirmView{
+	@Confirm(v.ConfirmView())
+}
+
+// ConfirmView is the dialog Ask draws, for a place that holds a ConfirmView.
+func (v AskView) ConfirmView() ConfirmView {
+	return ConfirmView{
 		Title:   "Review the change",
 		Body:    askLines(v.Lines),
 		Action:  v.Action,
@@ -42,7 +47,7 @@ templ Ask(v AskView) {
 		Yes:     v.Act,
 		Open:    true,
 		Primary: true,
-	})
+	}
 }
 
 func askPath(action string) string {

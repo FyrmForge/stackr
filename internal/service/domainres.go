@@ -610,7 +610,7 @@ func (o *Orchestrator) rootRow(ctx context.Context, oldBare, bare string) (Domai
 // setRootDomain writes a checked root_domain value, stored cleaned (SetSettings
 // pushes once): the instance row whose host is the old root is renamed, or,
 // with no instance row at all, the new root seeds one.
-func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
+func (o *Orchestrator) setRootDomain(ctx context.Context, raw, confirm string) error {
 	old, err := o.settings.Get(ctx, "root_domain")
 	if err != nil {
 		return err
@@ -628,16 +628,7 @@ func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
 			return err
 		}
 		if ok {
-			p, err := o.planRename(ctx, inst, bare)
-			if err != nil {
-				return err
-			}
-			orgs, err := o.orgs.ListAll(ctx)
-			if err != nil {
-				return err
-			}
-			if err := o.applyRename(ctx, p, orgs); err != nil {
-				_ = o.sync.Sync(ctx)
+			if err := o.renameRoot(ctx, inst, bare, confirm); err != nil {
 				return err
 			}
 		} else if err := o.domainres.SeedInstance(ctx, clean); err != nil {
@@ -655,4 +646,27 @@ func renameChange(p renamePlan) hostChange {
 		c.Rows = append(c.Rows, hostRow{ID: d.ID, Host: p.rowTo[i], Explicit: d.TileIngress})
 	}
 	return c
+}
+
+// renameRoot renames the instance resource inst to bare under the ingress
+// lock, after the guard named every address it opens.
+func (o *Orchestrator) renameRoot(ctx context.Context, inst DomainResource, bare, confirm string) error {
+	unlock := o.lockIngress()
+	defer unlock()
+	p, err := o.planRename(ctx, inst, bare)
+	if err != nil {
+		return err
+	}
+	if _, err := o.guard(ctx, renameChange(p), pinChange{}, confirm); err != nil {
+		return err
+	}
+	orgs, err := o.orgs.ListAll(ctx)
+	if err != nil {
+		return err
+	}
+	if err := o.applyRename(ctx, p, orgs); err != nil {
+		_ = o.sync.Sync(ctx)
+		return err
+	}
+	return nil
 }

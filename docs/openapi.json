@@ -9441,6 +9441,20 @@
         },
         "type": "object"
       },
+      "SettingIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
       "Settings": {
         "properties": {
           "cpu_limit": {
@@ -18175,7 +18189,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ValueIn"
+                "$ref": "#/components/schemas/SettingIn"
               }
             }
           },

@@ -17,6 +17,12 @@ type (
 	ValueIn struct {
 		Value string `json:"value"`
 	}
+	// SettingIn sets one knob; Confirm is the code a 409 carried, for a
+	// root_domain change that opens private sites.
+	SettingIn struct {
+		Value   string `json:"value"`
+		Confirm string `json:"confirm,omitempty"`
+	}
 	// AlertsIn sets the alert webhook: url "" keeps the stored one, a
 	// missing secret keeps the stored one, "" clears it.
 	AlertsIn struct {
@@ -138,9 +144,9 @@ func (h *H) Setting() Endpoint {
 }
 
 func (h *H) SetSetting() Endpoint {
-	return Done(func(c *echo.Context, in ValueIn) error {
-		return h.Orch.SetSetting(rc(c), c.Param("setting"), in.Value)
-	})
+	return h.asks(Done(func(c *echo.Context, in SettingIn) error {
+		return h.Orch.SetSetting(rc(c), c.Param("setting"), in.Value, in.Confirm)
+	}))
 }
 
 func (h *H) SettingDefaults() Endpoint {
