@@ -188,7 +188,7 @@ func TestCutoverEndToEnd(t *testing.T) {
 	mustFlags(t, r.want(t, host), false, false, true, true)
 
 	// back to public: route and records come first while the private path serves
-	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct")
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct", rowCode(r, d.ID, "direct"))
 	must(t, err)
 	mustFlags(t, r.want(t, host), true, true, true, true)
 	r.gate(true)
@@ -593,7 +593,7 @@ func TestCutoverParkingKeepsMaybePublished(t *testing.T) {
 	// turned back while parked: public first, the split held
 	r.binding(t, "active", "")
 	r.pass(t)
-	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct")
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct", rowCode(r, d.ID, "direct"))
 	must(t, err)
 	r.binding(t, "active", r.conn)
 	r.status(true, "stale")
@@ -622,7 +622,7 @@ func TestCutoverMassBackToPublicLeavesSplitInOnePass(t *testing.T) {
 	}
 	r.settle(t)
 	for _, id := range ids {
-		_, err := r.env.Orch.SetDomainTileIngress(ctx, id, "direct")
+		_, err := r.env.Orch.SetDomainTileIngress(ctx, id, "direct", rowCode(r, id, "direct"))
 		must(t, err)
 	}
 	for range 4 { // the connector applies nothing: every host waits at split
@@ -646,6 +646,17 @@ func TestCutoverMassBackToPublicLeavesSplitInOnePass(t *testing.T) {
 // flipCode is the code a refused SetTierIngress of slug to name asks for.
 func flipCode(r *cutRig, slug, name string) string {
 	_, err := r.env.Orch.SetTierIngress(context.Background(), r.org, slug, name, "")
+	var cn *service.ConfirmNeeded
+	if errors.As(err, &cn) {
+		return cn.Code
+	}
+	return ""
+}
+
+// rowCode is the code a refused SetDomainTileIngress of row id to name asks
+// for ("" when none is asked).
+func rowCode(r cutRig, id, name string) string {
+	_, err := r.env.Orch.SetDomainTileIngress(context.Background(), id, name)
 	var cn *service.ConfirmNeeded
 	if errors.As(err, &cn) {
 		return cn.Code

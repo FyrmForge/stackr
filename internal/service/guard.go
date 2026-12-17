@@ -104,10 +104,12 @@ func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, co
 			return nil, err
 		}
 	}
-	if len(flips) == 0 && !pmAsks(pp.plans) {
-		return nil, nil
-	}
 	sortFlips(flips)
+	// the address a person edits by hand going private is what they asked for
+	asks := slices.ContainsFunc(flips, func(f IngressFlip) bool { return !(f.ToPrivate && c.Quiet != "" && canonHost(f.Host) == c.Quiet) })
+	if !asks && !pmAsks(pp.plans) {
+		return flips, nil
+	}
 	code := confirmCode(flips, pp.plans)
 	if confirm != code && !trusted {
 		return nil, &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}

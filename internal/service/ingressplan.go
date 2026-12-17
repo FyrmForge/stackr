@@ -244,6 +244,9 @@ type hostChange struct {
 	PR    *string           // the org's PR default
 	Envs  map[string]string // env id to its new slug (a rename)
 	Zones map[string]string // managed domain id to its new default ingress ("" = direct)
+	// Quiet is a host the person edits by hand: its own flip to private needs
+	// no confirm (a flip to public, or of any other host, still does).
+	Quiet string
 	Rows  []hostRow         // rows a change adds, edits or removes (see hostRow)
 	// Cleared: hosts whose stored pick the change clears (a stack file that
 	// names none), so the pick no longer quiets the check.
@@ -480,10 +483,25 @@ func (o *Orchestrator) guardTileRow(ctx context.Context, t Tile, id, host, expli
 		// a new row naming none: only the host's other rows can disagree
 		return o.CheckHostRow(ctx, org, host, "", env.Slug, pr)
 	}
+	if id != "" && normIngress(explicit) == "" {
+		// clearing the pick: the rows left, each on its tier's default, must agree
+		if d, err := o.domains.Get(ctx, id); err != nil {
+			return err
+		} else if d.TileIngress != "" {
+			ds, err := o.domains.List(ctx)
+			if err != nil {
+				return err
+			}
+			ds = slices.DeleteFunc(ds, func(x store.Domain) bool { return canonHost(x.Host) != canonHost(host) })
+			if err := o.checkClearedHost(ctx, ds); err != nil {
+				return err
+			}
+		}
+	}
 	if pr {
 		confirm = "" // asked below, refused
 	}
-	_, err = o.guard(ctx, hostChange{OrgID: org, Rows: []hostRow{row}}, pinChange{}, confirm)
+	_, err = o.guard(ctx, hostChange{OrgID: org, Rows: []hostRow{row}, Quiet: canonHost(host)}, pinChange{}, confirm)
 	if cn := new(ConfirmNeeded); pr && errors.As(err, &cn) {
 		return errs.Conflictf("%s is already served another way; a PR env cannot change who can reach it.", cn.Flips[0].Host)
 	}

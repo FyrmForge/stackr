@@ -133,7 +133,7 @@ func TestCutoverReversalKeepsPossiblyPublishedSplit(t *testing.T) {
 	if live, _ := r.env.Orch.PrivateLiveForTest(ctx); live[host] {
 		t.Fatal("live before the connector applied the entry")
 	}
-	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct")
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct", rowCode(r, d.ID, "direct"))
 	must(t, err)
 	mustFlags(t, r.want(t, host), true, true, true, true) // the entry stays until public is ready
 

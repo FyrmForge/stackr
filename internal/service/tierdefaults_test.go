@@ -174,3 +174,30 @@ func TestTierDefaultTailscaleNeedsConnector(t *testing.T) {
 		t.Error("a refused default was stored")
 	}
 }
+
+// A file that leaves out the tile_ingress of a tier whose default is private
+// clears it, and the plan says so even with no address on the tier today, so
+// an auto apply never does it silently.
+func TestOrgFileClearingPrivateDefaultHasImpact(t *testing.T) {
+	ctx := context.Background()
+	r := newOrgRig(t)
+	tr, err := r.env.Orch.CreateTier(ctx, r.org, "prod")
+	must(t, err)
+	tr.TileIngress = "tailscale"
+	must(t, r.env.Store.Tiers.Update(ctx, tr))
+	r.orgFile(t, "version: 1\norg: acme\n")
+	r.bind(t, false)
+	pv, err := r.env.Orch.PreviewOrgConfig(ctx, r.org, []byte("version: 1\norg: acme\ntiers:\n  prod: {locked: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range pv.Changes {
+		if c.Kind == "tier-ingress" && c.Tile == "prod" {
+			if !strings.Contains(c.Impact, "private default goes") {
+				t.Fatalf("impact = %q", c.Impact)
+			}
+			return
+		}
+	}
+	t.Fatalf("no tier-ingress row: %+v", pv.Changes)
+}
