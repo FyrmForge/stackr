@@ -107,7 +107,7 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 		return Domain{}, err
 	}
-	if err := o.checkTileHostRow(ctx, t, s.Host, s.TileIngress); err != nil {
+	if err := o.guardTileRow(ctx, t, "", s.Host, s.TileIngress, s.Confirm); err != nil {
 		return Domain{}, err
 	}
 	cs, err := o.tiles.Replicas(ctx, t)
@@ -312,7 +312,7 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 			return d, err
 		}
-		if err := o.checkTileHostRow(ctx, t, s.Host, s.TileIngress); err != nil {
+		if err := o.guardTileRow(ctx, t, d.ID, s.Host, s.TileIngress, s.Confirm); err != nil {
 			return d, err
 		}
 		if sameHost && zone == "" { // the same name, another ingress: its records change
@@ -430,6 +430,12 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
+			// the row's own ingress is written to the rows of the host it moves to
+			if s.TileIngress != "" {
+				if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
+					return err
+				}
+			}
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
 			if err != nil {
 				return err

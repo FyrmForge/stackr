@@ -18,6 +18,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
@@ -28,6 +29,12 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
+
+// HostFlip is an address that moves between public and private.
+type HostFlip struct {
+	Host      string
+	ToPrivate bool
+}
 
 // ClearsPick is the explicit value CheckHostRow gets for a row whose file
 // names no tile_ingress while a stored row of the host has one: applying it
@@ -92,6 +99,12 @@ type Flow struct {
 	// sets ("" = its managed domain's default): "direct" or the name. Nil
 	// judges by the names alone.
 	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
+	// RowFlips is the addresses a row (rowID "" = a new one) of the env
+	// envSlug in orgID would flip between public and private. Nil sees none.
+	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]HostFlip, error)
+	// PrivateIngress says whether the ingress name keeps addresses off the
+	// public records. Nil counts none as private.
+	PrivateIngress func(ctx context.Context, orgID, name string) bool
 	// CheckIngressLock refuses a tile ingress name the server lock cannot
 	// open. Asked for a new row or a changed name only. Nil takes it unchecked.
 	CheckIngressLock func(ctx context.Context, orgID, host, name string) error
@@ -355,6 +368,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if err != nil {
 				return err
 			}
+			if err := f.noOpening(ctx, e, id, sp); err != nil {
+				return err
+			}
 			if _, err := d.Domains.Update(ctx, row, sp, dns01(sp.Host)); err != nil {
 				return err
 			}
@@ -370,6 +386,9 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			}
 		}
 		for _, sp := range dw.add {
+			if err := f.noOpening(ctx, e, "", sp); err != nil {
+				return err
+			}
 			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
 				return fmt.Errorf("%s: domain %s: %w", name, sp.Host, err)
 			}
@@ -874,3 +893,26 @@ func depsOf(ts []store.Tile) map[string]TileConf {
 }
 
 func logf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+// noOpening refuses a row write that would open a private address to the
+// public: the plan blocked it, so one found now means the org changed since
+// the plan (plan again).
+func (f *Flow) noOpening(ctx context.Context, e store.Environment, rowID string, sp domain.Spec) error {
+	if f.RowFlips == nil {
+		return nil
+	}
+	st, err := f.D.Stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return err
+	}
+	flips, err := f.RowFlips(ctx, st.OrgID, e.Slug, e.Type == environment.Ephemeral, rowID, sp.Host, sp.TileIngress)
+	if err != nil {
+		return err
+	}
+	for _, fl := range flips {
+		if !fl.ToPrivate || e.Type == environment.Ephemeral {
+			return errs.Conflictf("%s would become public; it changed since the plan. Plan again.", fl.Host)
+		}
+	}
+	return nil
+}

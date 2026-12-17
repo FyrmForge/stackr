@@ -472,10 +472,14 @@ type ConnectorPanel struct {
 // resolved; such a host is left out, never reported as direct, and an
 // incomplete snapshot must never drive a cleanup.
 type ConnectorInventory struct {
-	Generation string             `json:"generation"`
-	Complete   bool               `json:"complete"`
-	Addresses  []ConnectorAddress `json:"addresses"`
-	Panel      *ConnectorPanel    `json:"panel"`
+	Generation string `json:"generation"`
+	Complete   bool   `json:"complete"`
+	// Unknown is the hosts in scope whose ingress could not be resolved (a
+	// broken connection): never public, left out of Addresses. A connector
+	// keeps whatever it holds for them and acts on the rest.
+	Unknown   []string           `json:"unknown,omitempty"`
+	Addresses []ConnectorAddress `json:"addresses"`
+	Panel     *ConnectorPanel    `json:"panel"`
 }
 
 func (a *connAPI) addresses(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
@@ -506,7 +510,16 @@ func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) (C
 // the snapshot incomplete: the generation would claim a host the answer lacks.
 func (o *Orchestrator) addressesOf(ctx context.Context, orgID *string, plan HostPlan, ds []Domain) (ConnectorInventory, error) {
 	slices.SortFunc(ds, func(x, y Domain) int { return strings.Compare(x.ID, y.ID) })
-	complete := plan.Complete
+	// a broken connection of another org does not make this org's answer incomplete
+	complete := true
+	var unknown []string
+	for h, org := range plan.Unknown {
+		if orgID == nil || org == "" || org == *orgID {
+			complete = false
+			unknown = append(unknown, h)
+		}
+	}
+	slices.Sort(unknown)
 	listed := make(map[string]bool, len(ds))
 	for _, d := range ds {
 		listed[canonHost(d.Host)] = true
@@ -572,7 +585,7 @@ func (o *Orchestrator) addressesOf(ctx context.Context, orgID *string, plan Host
 			Node: p.name, NodeAddress: p.addr, TileIngress: pol.Want, Private: pol.Private, PrivateDNS: pol.SplitDNS})
 	}
 	slices.SortFunc(out, func(x, y ConnectorAddress) int { return strings.Compare(x.Host, y.Host) })
-	inv := ConnectorInventory{Generation: plan.Generation, Complete: complete, Addresses: out}
+	inv := ConnectorInventory{Generation: plan.Generation, Complete: complete, Unknown: unknown, Addresses: out}
 	if plan.Panel != nil && orgID == nil {
 		inv.Panel = &ConnectorPanel{Host: plan.Panel.Host, PrivateDNS: plan.Panel.SplitDNS}
 	}

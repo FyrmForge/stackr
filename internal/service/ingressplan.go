@@ -243,6 +243,7 @@ type hostChange struct {
 	Tiers map[string]*string
 	PR    *string           // the org's PR default
 	Envs  map[string]string // env id to its new slug (a rename)
+	Zones map[string]string // managed domain id to its new default ingress ("" = direct)
 	Rows  []hostRow         // rows a change adds, edits or removes (see hostRow)
 	// Cleared: hosts whose stored pick the change clears (a stack file that
 	// names none), so the pick no longer quiets the check.
@@ -423,6 +424,9 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	if err != nil {
 		return hostWant{}, err
 	}
+	if v, ok := c.Zones[z.ID]; ok {
+		z.TileIngress = v
+	}
 	pk, err := o.pickHostWith(ctx, z, d, explicit, func() (tileingress.Tier, error) {
 		return o.envIngressDefault(ctx, f.org, slug, f.pr, c)
 	}, m)
@@ -456,11 +460,12 @@ func (o *Orchestrator) CheckHostRow(ctx context.Context, orgID, host, explicit, 
 	return o.checkHostConflicts(ctx, c)
 }
 
-// checkTileHostRow is CheckHostRow for a row of tile t.
-func (o *Orchestrator) checkTileHostRow(ctx context.Context, t Tile, host, explicit string) error {
-	if normIngress(explicit) != "" {
-		return nil
-	}
+// guardTileRow is the guard for a row of tile t: the new row (id "") or the
+// edit of row id, naming explicit. It refuses a row that gives its host two
+// ingress defaults, and one that flips an address between public and
+// private unless confirm is the code it was refused with. A PR env has no one
+// to ask: it may not flip an address.
+func (o *Orchestrator) guardTileRow(ctx context.Context, t Tile, id, host, explicit, confirm string) error {
 	env, err := o.store.Environments.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return err
@@ -469,7 +474,20 @@ func (o *Orchestrator) checkTileHostRow(ctx context.Context, t Tile, host, expli
 	if err != nil {
 		return err
 	}
-	return o.CheckHostRow(ctx, org, host, "", env.Slug, env.Type == environment.Ephemeral)
+	pr := env.Type == environment.Ephemeral
+	row := hostRow{ID: id, TileID: t.ID, Host: host, Explicit: explicit, EnvSlug: env.Slug, PR: pr}
+	if id == "" && normIngress(explicit) == "" {
+		// a new row naming none: only the host's other rows can disagree
+		return o.CheckHostRow(ctx, org, host, "", env.Slug, pr)
+	}
+	if pr {
+		confirm = "" // asked below, refused
+	}
+	_, err = o.guard(ctx, hostChange{OrgID: org, Rows: []hostRow{row}}, pinChange{}, confirm)
+	if cn := new(ConfirmNeeded); pr && errors.As(err, &cn) {
+		return errs.Conflictf("%s is already served another way; a PR env cannot change who can reach it.", cn.Flips[0].Host)
+	}
+	return err
 }
 
 // checkClearedHost refuses an edit that clears a host's explicit ingress when
@@ -624,4 +642,15 @@ func (o *Orchestrator) planFlips(ctx context.Context, c hostChange) ([]IngressFl
 	}
 	sortFlips(out)
 	return out, nil
+}
+
+// rowFlips is the addresses a stack file row would flip (promote's plan and
+// apply ask it before the row is written).
+func (o *Orchestrator) rowFlips(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]promote.HostFlip, error) {
+	fl, err := o.planFlips(ctx, hostChange{OrgID: orgID, Rows: []hostRow{{ID: rowID, Host: host, Explicit: explicit, EnvSlug: envSlug, PR: pr}}})
+	out := make([]promote.HostFlip, len(fl))
+	for i, f := range fl {
+		out[i] = promote.HostFlip{Host: f.Host, ToPrivate: f.ToPrivate}
+	}
+	return out, err
 }

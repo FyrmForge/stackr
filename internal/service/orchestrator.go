@@ -968,6 +968,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 
 			CheckTileIngress:  orch.CheckTileIngress,
 			CheckHostRow:      orch.CheckHostRow,
+			RowFlips:          orch.rowFlips,
+			PrivateIngress:    orch.privateIngress,
 			CheckIngressLock:  orch.CheckIngressLock,
 			EffectiveIngress:  orch.EffectiveIngress,
 			CheckOtherOrgHost: orch.checkOtherOrgHost,

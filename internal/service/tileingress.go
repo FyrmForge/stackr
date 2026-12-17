@@ -745,7 +745,7 @@ func (o *Orchestrator) checkIngressLockOf(ctx context.Context, t Tile, host, nam
 // SetDomainTileIngress sets the ingress the address names ("" = its domain's
 // default) and takes the rest of its row as it is, by way of UpdateDomain:
 // the same checks, then the records and the proxy follow.
-func (o *Orchestrator) SetDomainTileIngress(ctx context.Context, id, name string) (Domain, error) {
+func (o *Orchestrator) SetDomainTileIngress(ctx context.Context, id, name string, confirm ...string) (Domain, error) {
 	d, err := o.domains.Get(ctx, id)
 	if err != nil {
 		return d, err
@@ -755,6 +755,7 @@ func (o *Orchestrator) SetDomainTileIngress(ctx context.Context, id, name string
 		return d, err
 	}
 	s.TileIngress = normIngress(name)
+	s.Confirm = strings.Join(confirm, "")
 	return o.UpdateDomain(ctx, id, s)
 }
 
@@ -770,7 +771,7 @@ func refuseManagedPrivate(name string) error {
 // SetDNSDomainTileIngress sets the default ingress of managed domain on
 // connector connectorID ("" = direct). The records and the proxy follow; the
 // default is saved even when a provider refuses the records.
-func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *string, connectorID, domain, name string) (DNSDomain, error) {
+func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *string, connectorID, domain, name string, confirm ...string) (DNSDomain, error) {
 	c, p, err := o.dnsAccount(ctx, orgID, connectorID)
 	if err != nil {
 		return DNSDomain{}, err
@@ -802,6 +803,20 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 	}
 	if name == tileingress.Direct {
 		name = ""
+	}
+	// every address the domain's default serves may change who can reach it
+	z, err := o.managedRow(ctx, orgID, connectorID, domain)
+	if err != nil {
+		return DNSDomain{}, err
+	}
+	if z.TileIngress != name {
+		c := hostChange{Zones: map[string]string{z.ID: name}}
+		if z.OrgID != nil {
+			c.OrgID = *z.OrgID
+		}
+		if _, err := o.guard(ctx, c, pinChange{}, strings.Join(confirm, "")); err != nil {
+			return DNSDomain{}, err
+		}
 	}
 	d, err := o.dns.SetTileIngress(ctx, c.ID, domain, name, offered)
 	if err != nil {

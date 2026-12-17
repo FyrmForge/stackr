@@ -15,6 +15,7 @@ import (
 type resIngress struct {
 	Have  string
 	Check func(name string) error
+	Flips func(name string) (string, error)
 }
 
 func foldDirect(s string) string {
@@ -55,6 +56,14 @@ func (o *Orchestrator) resourceIngress(ctx context.Context, res []store.DomainRe
 				continue
 			}
 			out[r.Host] = resIngress{
+				Flips: func(name string) (string, error) {
+					c := hostChange{Zones: map[string]string{z.ID: foldDirect(name)}}
+					if z.OrgID != nil {
+						c.OrgID = *z.OrgID
+					}
+					flips, err := o.planFlips(ctx, c)
+					return impactText(flips, nil), err
+				},
 				Have: foldDirect(z.TileIngress),
 				Check: func(name string) error {
 					if err := refuseManagedPrivate(name); err != nil {

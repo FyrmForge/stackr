@@ -998,6 +998,14 @@ func (f *Flow) planDomains(
 				return err
 			}
 		}
+		rowID := ""
+		if ok {
+			rowID = row.ID
+		}
+		flipNote, err := f.planFlips(ctx, p, w, name, host, rowID, sp)
+		if err != nil {
+			return err
+		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
 			return err
@@ -1013,10 +1021,10 @@ func (f *Flow) planDomains(
 		}
 		switch {
 		case !ok:
-			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes})
+			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes, Impact: flipNote})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
-			public, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
+			public, why, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
 			if err != nil {
 				return err
 			}
@@ -1032,7 +1040,10 @@ func (f *Flow) planDomains(
 				Details: det,
 			}
 			if public {
-				c.Impact = publicImpact
+				c.Impact = why
+			}
+			if flipNote != "" {
+				c.Impact = flipNote
 			}
 			p.add(c)
 			dw.update[row.ID] = sp
@@ -2415,3 +2426,33 @@ func or[T comparable](a, b T) T {
 }
 
 func short(sha string) string { return sha[:min(7, len(sha))] }
+
+// planFlips is what a row of the file does to who can reach its host: a
+// private address it would open to the public blocks the plan (change it in
+// the panel, which names it and asks), as does any flip from a PR env. A
+// private one is the impact line.
+func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec) (string, error) {
+	if f.RowFlips == nil {
+		return "", nil
+	}
+	pr := w.e.Type == environment.Ephemeral
+	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e.Slug, pr, rowID, host, sp.TileIngress)
+	if _, conflict := errs.IsConflict(err); conflict {
+		p.block("tile %s: domain %s: %v", name, host, err)
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, fl := range flips {
+		switch {
+		case pr:
+			p.block("tile %s: domain %s: a PR env cannot change who can reach %s", name, host, fl.Host)
+		case !fl.ToPrivate:
+			p.block("tile %s: domain %s: this would open the private site %s to the public; change it in the panel, which asks, then promote again", name, host, fl.Host)
+		default:
+			lines = append(lines, fl.Host+" becomes private")
+		}
+	}
+	return strings.Join(lines, ", "), nil
+}

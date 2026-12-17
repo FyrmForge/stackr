@@ -139,6 +139,9 @@ type Spec struct {
 	// KeepTileIngress, on an update, says the caller named none and means to
 	// keep the saved one (the service reads it; fill ignores it).
 	KeepTileIngress bool
+	// Confirm is the code of the refusal that listed the addresses this row
+	// flips between public and private (the service reads it; fill ignores it).
+	Confirm string
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.

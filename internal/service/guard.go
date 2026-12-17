@@ -84,7 +84,7 @@ func trustedApply(ctx context.Context) context.Context {
 
 // empty: c changes nothing a host's ingress reads.
 func (c hostChange) empty() bool {
-	return len(c.Tiers) == 0 && c.PR == nil && len(c.Envs) == 0 && len(c.Rows) == 0 && len(c.Cleared) == 0
+	return len(c.Tiers) == 0 && c.PR == nil && len(c.Envs) == 0 && len(c.Rows) == 0 && len(c.Zones) == 0 && len(c.Cleared) == 0
 }
 
 // guard works out everything c (addresses) and pp (envs that move) do, and
@@ -93,8 +93,10 @@ func (c hostChange) empty() bool {
 // Nothing is written.
 func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, confirm string) ([]IngressFlip, error) {
 	var flips []IngressFlip
+	trusted := ctx.Value(trustedKey{}) != nil
 	if !c.empty() {
-		if err := o.checkHostConflicts(ctx, c); err != nil {
+		// an approved file was checked as one end state; the steps in between may disagree
+		if err := o.checkHostConflicts(ctx, c); err != nil && !trusted {
 			return nil, err
 		}
 		var err error
@@ -107,7 +109,7 @@ func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, co
 	}
 	sortFlips(flips)
 	code := confirmCode(flips, pp.plans)
-	if confirm != code && ctx.Value(trustedKey{}) == nil {
+	if confirm != code && !trusted {
 		return nil, &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}
 	}
 	return flips, nil
