@@ -686,7 +686,7 @@ func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
 		return err
 	}
 	_ = r.St.Delete(ctx, keyDevPending) // adopted: no longer a stranded candidate
-	r.retire(ctx) // a replaced node still waiting for its turn goes off the tailnet first, not just closed
+	r.retire(ctx)                       // a replaced node still waiting for its turn goes off the tailnet first, not just closed
 	r.replace()
 	r.node, r.pending = r.pending, nil
 	r.forgetDevice()

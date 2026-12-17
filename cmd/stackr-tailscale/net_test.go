@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -430,4 +431,21 @@ func TestTickHandoffFailureMakesPanelNotReady(t *testing.T) {
 	// a node that does not serve has no handler: no panic
 	r.node = &Node{}
 	r.Tick(context.Background())
+}
+
+// A node that closes takes its tsnet directory with it, and two directories never share a name.
+func TestNodeCloseRemovesItsDirectory(t *testing.T) {
+	t.Setenv("TS_DIR", t.TempDir())
+	a, b := nodeDir(), nodeDir()
+	if a == b {
+		t.Fatal("same directory twice")
+	}
+	if err := os.MkdirAll(a, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n := newNode(Settings{Mode: modeTailscale, DeviceName: "d"}, NewSealedStore(newMemBox(), time.Hour), "", a, quietLog)
+	n.Close()
+	if _, err := os.Stat(a); !os.IsNotExist(err) {
+		t.Fatalf("the directory stayed: %v", err)
+	}
 }

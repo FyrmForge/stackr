@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -24,6 +25,7 @@ import (
 
 // Node is one tsnet server plus the listeners served on it.
 type Node struct {
+	dir   string // its tsnet directory, removed when it closes
 	S     Settings
 	srv   *tsnet.Server
 	Store *SealedStore
@@ -64,7 +66,7 @@ func newNode(s Settings, st *SealedStore, authKey, dir string, log *slog.Logger)
 	if s.Mode == modeTailscale {
 		srv.AdvertiseTags = []string{s.Tag}
 	}
-	return &Node{S: s, srv: srv, Store: st, Fwd: NewForwarder()}
+	return &Node{S: s, srv: srv, Store: st, Fwd: NewForwarder(), dir: dir}
 }
 
 // Up joins (or rejoins from state) and waits until the node runs.
@@ -276,6 +278,9 @@ func (n *Node) Close() {
 	n.StopServing()
 	_ = n.srv.Close()
 	_ = n.Store.Flush(context.Background())
+	if n.dir != "" {
+		_ = os.RemoveAll(n.dir) // every failed rejoin made one: a down control server must not fill /tmp
+	}
 }
 
 // Self is the node's stable ID and the name the tailnet gave it, "" when unknown.
@@ -361,7 +366,7 @@ func ipMatches(s string, ip netip.Addr) bool {
 	return false
 }
 
-var dirSeq int
+var dirSeq atomic.Int64
 
 // nodeDir is a fresh tsnet directory under TS_DIR (default /tmp/ts).
 func nodeDir() string {
@@ -369,6 +374,5 @@ func nodeDir() string {
 	if base == "" {
 		base = "/tmp/ts"
 	}
-	dirSeq++
-	return base + "/n" + strconv.Itoa(dirSeq)
+	return base + "/n" + strconv.FormatInt(dirSeq.Add(1), 10)
 }
