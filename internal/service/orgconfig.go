@@ -823,14 +823,14 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 	}
 	private := func(name string) bool { return o.privateIngress(ctx, live.Org.ID, name) }
 	end := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{}}
-	ingress := func(key, haveName, want string, c hostChange, covers func(rowFacts) bool) error {
+	ingress := func(key, haveName, want string, base, c hostChange, covers func(rowFacts) bool) error {
 		if want == haveName {
 			return nil
 		}
 		if err := o.checkIngressDefault(ctx, live.Org.ID, want, covers); err != nil {
 			return fail(key, "tile_ingress", err)
 		}
-		flips, err := o.planFlips(ctx, c)
+		flips, err := o.flipsBetween(ctx, base, c)
 		if err != nil {
 			return fail(key, "tile_ingress", err)
 		}
@@ -851,7 +851,14 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		if ti != have[w.Slug].TileIngress {
 			maps.Copy(end.Tiers, c.Tiers)
 		}
-		if err := ingress(w.Slug, have[w.Slug].TileIngress, ti, c, covers); err != nil {
+		// a renamed tier's ingress change is the step after its rename: the
+		// envs of the new name already took the old default
+		var base hostChange
+		if from, ok := renamed[w.Slug]; ok {
+			old := have[w.Slug].TileIngress
+			base = hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{from: nil, w.Slug: &old}}
+		}
+		if err := ingress(w.Slug, have[w.Slug].TileIngress, ti, base, c, covers); err != nil {
 			return err
 		}
 		if w.Pin != live.TierPins[w.Slug] && renamed[w.Slug] == "" {
@@ -878,7 +885,7 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 	if pr != live.Org.PRTileIngress {
 		end.PR = &pr
 	}
-	if err := ingress(tier.PR, live.Org.PRTileIngress, pr, prc, func(r rowFacts) bool { return r.pr }); err != nil {
+	if err := ingress(tier.PR, live.Org.PRTileIngress, pr, hostChange{}, prc, func(r rowFacts) bool { return r.pr }); err != nil {
 		return err
 	}
 	if len(end.Tiers) > 0 || end.PR != nil {

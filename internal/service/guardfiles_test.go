@@ -179,3 +179,38 @@ func TestServerFileDomainDefaultNamesTheAddressesItOpens(t *testing.T) {
 		t.Fatalf("approve without the confirm = %v, want Conflict", err)
 	}
 }
+
+// An org file that renames a tier and changes its ingress in one commit is two
+// steps: the rename gives the envs already named like it the old default, the
+// ingress then changes it. The plan carries each step's own addresses, so the
+// approve does not stop halfway on one the second row never named.
+func TestOrgFileTierRenameAndIngressChangeApplies(t *testing.T) {
+	ctx := context.Background()
+	r := newOrgRig(t)
+	dev := r.env.Tile(t, r.org)
+	prod, err := r.env.Orch.CreateEnv(ctx, dev.Stack, "prod", service.EnvSpec{Type: "static", FromKind: "branch", FromBranch: "main"})
+	must(t, err)
+	tl, err := r.env.Orch.CreateTile(ctx, service.Tile{StackID: dev.Stack, EnvironmentID: prod.ID, Name: "web", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	const host = "app.example.com"
+	must(t, r.env.Store.Domains.Create(ctx, store.Domain{ID: "app", TileID: tl.ID, Host: host, Path: "/", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	st, err := r.env.Orch.CreateTier(ctx, r.org, "stage")
+	must(t, err)
+	st.TileIngress = "tailscale"
+	must(t, r.env.Store.Tiers.Update(ctx, st))
+	r.orgFile(t, "version: 1\norg: acme\ntiers:\n  prod: {locked: true, tile_ingress: direct}\nmoved:\n  - from: tier.stage\n    to: tier.prod\n")
+	r.bind(t, false)
+	pl := r.plans(t)[0]
+	if !strings.Contains(pl.Plan, host+" becomes public") {
+		t.Fatalf("the ingress row does not carry %s opening:\n%s", host, pl.Plan)
+	}
+	if _, err := r.env.Orch.ApproveOrgPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, pl.ID)
+	p, err := r.env.Orch.IngressPlanForTest(ctx)
+	must(t, err)
+	if p.Hosts[host].Private {
+		t.Error("the file says direct, the address is still private")
+	}
+}

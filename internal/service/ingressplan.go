@@ -648,7 +648,13 @@ type IngressFlip struct {
 // before a change. It refuses when a host the change touches could not be
 // resolved (one in another org does not matter): a plan must not hide a flip.
 func (o *Orchestrator) planFlips(ctx context.Context, c hostChange) ([]IngressFlip, error) {
-	before, bad1, err := o.hostWants(ctx, hostChange{})
+	return o.flipsBetween(ctx, hostChange{}, c)
+}
+
+// flipsBetween is planFlips for a step that starts from the state base makes
+// (an org file's tier ingress after the rename of the same file went in).
+func (o *Orchestrator) flipsBetween(ctx context.Context, base, c hostChange) ([]IngressFlip, error) {
+	before, bad1, err := o.hostWants(ctx, base)
 	if err != nil {
 		return nil, err
 	}
