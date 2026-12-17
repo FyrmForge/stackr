@@ -144,6 +144,7 @@ func (h *handler) view(c *echo.Context, tab string) (ui.View, head, error) {
 		Terminal: canShell(c, s),
 		ReadOnly: !can(c, "tile.write"),
 		Status:   st.Word,
+		Held:     len(h.orch.HeldAddresses(t.ID)),
 		Stopped:  st.Word == "stopped",
 		Paused:   t.Paused,
 		Rebuild:  service.Rebuildable(*t),
@@ -185,7 +186,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 	var body templ.Component
 	switch v.Tab {
 	case "status":
-		sv, err := h.statusOf(ctx, render.EnvURL(c), v.Base, *t, hd.status)
+		sv, err := h.statusOf(ctx, c, render.EnvURL(c), v.Base, *t, hd.status)
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
@@ -259,7 +260,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 // statusOf is the Status tab's data: the status and last job, the URLs, the
 // ports and the elevated access, read fresh. The tab and its stream both
 // draw from it.
-func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile, st service.TileStatus) (ui.StatusView, error) {
+func (h *handler) statusOf(ctx context.Context, c *echo.Context, env, base string, t service.Tile, st service.TileStatus) (ui.StatusView, error) {
 	ds, err := h.orch.Domains(ctx, t.ID)
 	if err != nil {
 		return ui.StatusView{}, err
@@ -270,6 +271,10 @@ func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile
 		return sv, err
 	}
 	sv.Access = access.ForTile(g.Lines, g.Pending, t.Slug)
+	closed := h.closedOf(c, t, fwdAsked(sv.Access))
+	for i := range sv.URLs {
+		sv.URLs[i].Closed = closed[sv.URLs[i].Host+sv.URLs[i].Path]
+	}
 	if sv.Job != nil {
 		sv.Job.Refresh = base + "?tab=status"
 	}
@@ -421,6 +426,43 @@ func isAdmin(c *echo.Context) bool {
 	return p != nil && p.Access.Admin
 }
 
+// fwdAsked are the auth hosts ("host:port") a forward auth approval of the
+// tile waits on.
+func fwdAsked(perms []access.Perm) []string {
+	var out []string
+	for _, p := range perms {
+		if p.Kind == access.KindFwdAuth && p.Waiting {
+			out = append(out, p.Auth)
+		}
+	}
+	return out
+}
+
+// closedOf is what the viewer sees of the tile's closed addresses, by address:
+// the proxy's own sentence, or once this address's own forward auth request
+// waits, who has to act. A server admin gets the way: Review when the request
+// waits, else the drawer's Deploy (an admin's own deploy approves it on the
+// spot).
+func (h *handler) closedOf(c *echo.Context, t service.Tile, asked []string) map[string]*ui.Closed {
+	out := map[string]*ui.Closed{}
+	admin := isAdmin(c) && can(c, "tile.write")
+	for _, a := range h.orch.HeldAddresses(t.ID) {
+		x := &ui.Closed{Text: a.Why}
+		if a.NeedsApproval {
+			switch waits := slices.Contains(asked, a.Auth); {
+			case waits && admin:
+				x.Text, x.Review = a.Target+" needs your approval.", "/-/admin/host-access"
+			case waits:
+				x.Text = a.Target + " needs a server admin's approval. It was asked for."
+			case admin:
+				x.Deploy = base(c) + "/deploy"
+			}
+		}
+		out[a.Addr] = x
+	}
+	return out
+}
+
 // domainRowsOf is the domain rows as the list draws them: what the Settings
 // tab and the drawer's stream (the "domains" event, read every LiveEvery per
 // open Settings tab) both read. All local reads (the rows, their gates,
@@ -442,6 +484,15 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 		ids[i] = rows[i].ID
 	}
 	gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
+	var asked []string
+	if len(h.orch.HeldAddresses(t.ID)) > 0 {
+		g, err := h.orch.HostGrantOf(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		asked = fwdAsked(access.ForTile(g.Lines, g.Pending, t.Slug))
+	}
+	closed := h.closedOf(c, t, asked)
 	access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
 	ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
 	if err != nil {
@@ -469,6 +520,9 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 		}
 		rows[i].Cert = render.Cert(cs, ok, rc)
 		rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
+		if x := closed[rows[i].Host+rows[i].Path]; x != nil {
+			rows[i].ApplyErr, rows[i].Closed = "", x
+		}
 		if rows[i].ApplyErr != "" && rows[i].Locked == service.GateUnreadable {
 			rows[i].Locked = "" // the failed line already says it
 		}

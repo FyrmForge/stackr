@@ -1077,6 +1077,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Target:         orch.deploy.Target,
 			Slice:          orch.engines.SliceWord,
 			ExtUpdates:     orch.pgExtUpdateCount,
+			Held:           func(id string) int { return len(orch.domApply.leftHeld(id)) },
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
 			PausedFor:      orch.PausedFor,

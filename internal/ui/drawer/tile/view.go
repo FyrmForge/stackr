@@ -42,6 +42,11 @@ func Drawer(v View, body templ.Component) templ.Component {
 		EnvColor: v.EnvColor,
 		Actions:  actions(v),
 	}
+	if v.Live != "" && v.Tab != "terminal" {
+		d.Notice = heldRegion(v)
+	} else if v.Held > 0 {
+		d.Notice = LiveHeld(v)
+	}
 	if v.Live != "" && v.Tab != "terminal" { // the shell session of the Terminal tab is left alone
 		d.Stream = v.Live + "?tab=" + v.Tab
 	}
@@ -62,6 +67,7 @@ type View struct {
 	Error    string // a refused action's message
 	Note     string // what an action did ("Saved. A redeploy is queued.")
 	Status   string // a TileBadge word; "" = unknown
+	Held     int    // addresses of the tile the proxy holds closed: the header's chip
 	Stopped  bool   // offer Start, not Stop / Restart
 	Paused   bool   // cron: offer Resume
 	Rebuild  bool   // a git tile: offer Rebuild
@@ -127,6 +133,19 @@ type StatusView struct {
 	Port        string        // the container port; "" = none
 	Ports       []string      // published host:container pairs
 	Access      []access.Perm // elevated access held or waiting, strongest first
+}
+
+// Closed is what a closed address says and what its viewer can do about it:
+// Text is the line under it; Review is a plain link to the admin's request
+// list, Deploy the drawer's own deploy action; both "" = nothing to do.
+type Closed struct{ Text, Review, Deploy string }
+
+// HeldText is the header chip: how many addresses are closed.
+func HeldText(n int) string {
+	if n == 1 {
+		return "1 address closed"
+	}
+	return strconv.Itoa(n) + " addresses closed"
 }
 
 // Tag is "old" or "new" while a deploy overlaps the tile's containers; "" = a replica.
@@ -203,6 +222,8 @@ type DomainRow struct {
 	HTTPS, Auto          bool
 	Redirect             string
 	Raw                  string
+	// Closed is set when the proxy holds this address closed.
+	Closed *Closed
 	// Gate is the basic-auth user ("" = none); Locked is why the address
 	// answers nobody ("" = not locked).
 	Gate, Locked string

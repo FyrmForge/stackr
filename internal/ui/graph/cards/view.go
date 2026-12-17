@@ -95,6 +95,7 @@ type FooterView struct {
 	Consumers                int       // slice: the tiles that reach it
 	NewVersion               bool      // image watch saw a newer digest or tag: the footer says so where the domain would be
 	ExtUpdates               int       // operated postgres: packages with a newer build; 0 = none
+	Held                     int       // addresses of the tile the proxy holds closed: an online tile says so
 }
 
 // SubView is a sub-tile: the strip of a card dealt under its card, with
@@ -292,6 +293,30 @@ func word(status, waiting string) (tone, text string) {
 		return "faint", "not deployed"
 	}
 	return "faint", status
+}
+
+// heldWord is the status line of an online tile that has closed addresses.
+func heldWord(n int) string {
+	if n == 1 {
+		return "Online, 1 address closed"
+	}
+	return "Online, " + itoa(n) + " addresses closed"
+}
+
+// heldSuffix tells a replica line that addresses are closed too.
+func heldSuffix(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return ", " + itoa(n) + " closed"
+}
+
+// heldTone is amber for a line that has closed addresses, else green.
+func heldTone(n int) string {
+	if n > 0 {
+		return "warn"
+	}
+	return "success"
 }
 
 // elapsed is mm:ss since t, h:mm:ss from an hour (local-time.ts ticks it on).

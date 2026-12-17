@@ -23,7 +23,9 @@ var LiveEvery = 3 * time.Second
 // drawer frame holds the connection: a browser keeps about six per origin,
 // and the canvas and a job slot already hold two). One event per region:
 // every region once at connect, then only when its markup changes. The
-// header's is "actions" (the buttons), plus "word" when the status word or
+// header's are "actions" (the buttons) and "held" (the chip of closed
+// addresses; both come with the first read, so a hold that began between
+// the draw and the connect is not lost), plus "word" when the status word or
 // pause changes, which draws the drawer again for its badge; with tab=status
 // the Status tab's (status, lastjob, urls, access) ride along.
 func (h *handler) Live(c *echo.Context) error {
@@ -48,7 +50,8 @@ func (h *handler) Live(c *echo.Context) error {
 		}
 		var out []stream.Msg
 		v.Status, v.Stopped, v.Paused = st.Word, st.Word == "stopped", st.Paused
-		regions, order := map[string]templ.Component{"actions": ui.LiveActions(v)}, []string{"actions"}
+		v.Held = len(h.orch.HeldAddresses(t.ID))
+		regions, order := map[string]templ.Component{"actions": ui.LiveActions(v), "held": ui.LiveHeld(v)}, []string{"actions", "held"}
 		w := st.Word
 		if st.Paused {
 			w += "/paused"
@@ -58,7 +61,7 @@ func (h *handler) Live(c *echo.Context) error {
 		}
 		word = w
 		if withStatus {
-			sv, err := h.statusOf(ctx, env, b, t, st)
+			sv, err := h.statusOf(ctx, c, env, b, t, st)
 			if err != nil {
 				return nil, err
 			}

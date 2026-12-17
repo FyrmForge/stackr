@@ -26,6 +26,36 @@ templ actions(v View) {
 	}
 }
 
+// heldRegion is the header chip under the drawer's stream: the "held" event
+// swaps it, on every tab but the terminal.
+templ heldRegion(v View) {
+	<span class="contents" sse-swap="held">
+		@LiveHeld(v)
+	</span>
+}
+
+// LiveHeld is the region the head stream sends as the event held.
+templ LiveHeld(v View) {
+	if v.Held > 0 {
+		<span class="shrink-0">@c.Chip(HeldText(v.Held), "warn")</span>
+	}
+}
+
+// closedLine is what a closed address says under it, and its way out.
+templ closedLine(x Closed, tone string) {
+	<span class={ "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs", tone }>
+		if x.Text != "" {
+			<span>{ x.Text }</span>
+		}
+		if x.Review != "" {
+			<a href={ templ.SafeURL(x.Review) } class="link">Review</a>
+		}
+		if x.Deploy != "" {
+			<button type="button" class="link" hx-post={ x.Deploy } hx-target={ "#" + Root } hx-swap="outerHTML">Deploy to approve</button>
+		}
+	</span>
+}
+
 // LiveActions is the region the head stream sends as the event actions.
 templ LiveActions(v View) {
 	@actionButtons(v)
@@ -214,13 +244,19 @@ templ LiveURLs(v View, s StatusView) {
 		<ul class="space-y-1.5">
 			for _, d := range s.URLs {
 				<li class="flex flex-wrap items-center gap-2 text-sm">
-					<a href={ templ.SafeURL(scheme(d.HTTPS) + d.Host + d.Path) } target="_blank" rel="noopener" class="link font-mono text-xs">{ scheme(d.HTTPS) + d.Host + d.Path }</a>
-					if d.HTTPS {
-						<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-success">https</span>
+					if d.Closed != nil {
+						<span class="font-mono text-xs text-rw-warn">{ d.Host + d.Path }</span>
+						@c.Chip("closed", "warn")
+						@closedLine(*d.Closed, "basis-full text-rw-muted")
 					} else {
-						<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-warn">http only</span>
+						<a href={ templ.SafeURL(scheme(d.HTTPS) + d.Host + d.Path) } target="_blank" rel="noopener" class="link font-mono text-xs">{ scheme(d.HTTPS) + d.Host + d.Path }</a>
+						if d.HTTPS {
+							<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-success">https</span>
+						} else {
+							<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-warn">http only</span>
+						}
+						<span class="text-rw-faint text-xs">→ :{ d.Port }</span>
 					}
-					<span class="text-rw-faint text-xs">→ :{ d.Port }</span>
 				</li>
 			}
 		</ul>
@@ -1468,7 +1504,11 @@ templ domainRowsList(v View, d DomainsView) {
 				<li class="py-3" data-field data-changed>
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span class="text-sm text-rw-text min-w-0">
-							<a href={ templ.SafeURL(scheme(r.HTTPS) + r.Host) } target="_blank" rel="noopener" class="hover:underline hover:text-rw-accentHi transition-colors">{ scheme(r.HTTPS) + r.Host }</a>
+							if r.Closed != nil {
+								<span class="text-rw-warn">{ scheme(r.HTTPS) + r.Host }</span>
+							} else {
+								<a href={ templ.SafeURL(scheme(r.HTTPS) + r.Host) } target="_blank" rel="noopener" class="hover:underline hover:text-rw-accentHi transition-colors">{ scheme(r.HTTPS) + r.Host }</a>
+							}
 							if r.Path != "" && r.Path != "/" {
 								<span class="font-mono text-rw-faint">{ r.Path }</span>
 							}
@@ -1506,6 +1546,12 @@ templ domainRowsList(v View, d DomainsView) {
 						<p class="mt-1 text-xs text-rw-danger flex flex-wrap items-center gap-x-2 gap-y-1">
 							@c.Chip("failed", "danger")
 							<span>{ r.ApplyErr }</span>
+						</p>
+					}
+					if r.Closed != nil {
+						<p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+							@c.Chip("closed", "warn")
+							@closedLine(*r.Closed, "text-rw-muted")
 						</p>
 					}
 					if r.Locked != "" {

@@ -45,6 +45,7 @@ type Perm struct {
 	Chip    string // the card chip: "host net", "docker", ...
 	Detail  string // the path, port, address; "" = none
 	Waiting bool   // asked for, not granted yet
+	Auth    string // a forward auth perm: "<host>:<port>" of the auth host, no ip
 }
 
 // HostNetWarning is said wherever host networking is granted.
@@ -71,6 +72,9 @@ func Parse(line string) Perm {
 		// "fwdauth:auth.vulpe.dev@192.168.1.103:443" reads "Forward auth: any path on 192.168.1.103:443 (auth.vulpe.dev)"
 		host, addr, _ := strings.Cut(perm[len("fwdauth:"):], "@")
 		p.Kind, p.Label, p.Chip, p.Detail = KindFwdAuth, "Forward auth", "fwd auth", "any path on "+addr+" ("+host+")"
+		if i := strings.LastIndex(addr, ":"); i >= 0 {
+			p.Auth = host + addr[i:]
+		}
 	case perm == "internet:open":
 		p.Kind, p.Label, p.Chip = KindInternet, LabelInternet, "internet"
 	case strings.HasPrefix(perm, "port:"):

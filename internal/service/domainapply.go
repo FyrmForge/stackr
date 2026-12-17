@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -53,6 +54,9 @@ type HeldAddress struct {
 	Addr          string
 	Why           string
 	NeedsApproval bool
+	// Target is "Forward auth to <ip:port> (<host>)" and Auth "<host>:<port>"
+	// (the key an approval request carries) when NeedsApproval; else "".
+	Target, Auth string
 }
 
 // HeldAddresses are the held addresses of the tile as the last proxy build
@@ -61,7 +65,13 @@ type HeldAddress struct {
 func (o *Orchestrator) HeldAddresses(tileID string) []HeldAddress {
 	var out []HeldAddress
 	for _, h := range o.domApply.leftHeld(tileID) {
-		out = append(out, HeldAddress{h.Addr, h.Why, errors.As(h.Err, new(*domain.FwdApprovalError))})
+		x := HeldAddress{Addr: h.Addr, Why: h.Why}
+		var fa *domain.FwdApprovalError
+		if errors.As(h.Err, &fa) {
+			_, port, _ := net.SplitHostPort(fa.Addr)
+			x.NeedsApproval, x.Target, x.Auth = true, "Forward auth to "+fa.Addr+" ("+fa.Host+")", fa.Host+":"+port
+		}
+		out = append(out, x)
 	}
 	slices.SortFunc(out, func(a, b HeldAddress) int { return strings.Compare(a.Addr, b.Addr) })
 	return out
