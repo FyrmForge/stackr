@@ -70,6 +70,9 @@ type Live struct {
 type IngressLive struct {
 	Have  string
 	Check func(name string) error
+	// Flips names the addresses the default would flip between public and
+	// private under name ("" when none, or not worked out).
+	Flips func(name string) (string, error)
 }
 
 // RecipeLive is one Postgres recipe. Conf is its definition (Share and Enabled
@@ -929,6 +932,16 @@ func (d *differ) tileIngress(host, was, want string) {
 	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
 	if want == "" && live.Have != "" {
 		c.Impact = "the node's address becomes public"
+	}
+	if live.Flips != nil {
+		impact, err := live.Flips(want)
+		if err != nil {
+			d.block("domains: %s: %v", host, err)
+			return
+		}
+		if impact != "" {
+			c.Impact = impact
+		}
 	}
 	d.add(c)
 }

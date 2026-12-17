@@ -70,7 +70,15 @@ type Live struct {
 	// orchestrator fills both once the file is parsed.
 	IngressFlips map[string][]string
 	PinMoves     map[string]int
-	Domains      []store.DomainResource // every domain resource on the server
+	// DropsPrivate: the tier (or pr) has a private default that the file
+	// clears or replaces by a public one, with or without addresses on it:
+	// new sites would start public.
+	DropsPrivate map[string]bool
+	// Impact is extra impact text the orchestrator works out, keyed
+	// "tier-delete:<slug>" and "tier-rename:<old slug>": the addresses and
+	// envs that change, by name.
+	Impact  map[string]string
+	Domains []store.DomainResource // every domain resource on the server
 	// Ingress is the managed DNS domain tied to each domain resource, by
 	// resource host. A resource with no entry is not managed.
 	Ingress    map[string]IngressLive
@@ -119,6 +127,16 @@ func Diff(f *File, live Live) Plan {
 	}
 	p.moved(f.Moved, stacks)
 	tiers, tierParams := p.movedTiers(f.Moved, live)
+	live.TierPins = maps.Clone(live.TierPins)
+	for _, m := range f.Moved { // a renamed tier's pin reads under its new slug
+		if _, from, ok := strings.Cut(m.From, "."); ok && strings.HasPrefix(m.From, "tier.") && slices.ContainsFunc(live.Tiers, func(t store.Tier) bool { return t.Slug == from }) {
+			if pin, ok := live.TierPins[from]; ok {
+				_, to, _ := strings.Cut(m.To, ".")
+				live.TierPins[to] = pin
+				delete(live.TierPins, from)
+			}
+		}
+	}
 	p.org(f.Org, live)
 	// Every scope the file manages: a name it does not set is removed.
 	scopes := map[string]map[string]params.Value{planfile.PR: live.PRParams}
@@ -225,10 +243,11 @@ func (p *Plan) movedTiers(moves []Move, live Live) ([]store.Tier, map[string]map
 			if users := live.TierUsers[from]; len(users) > 0 {
 				p.block("moved: %s is still the tier of %s; rename those envs first", m.From, strings.Join(users, ", "))
 			}
-			p.add(Change{Kind: "tier-rename", Old: from, New: to, Impact: "envs named " + from + " leave the tier"})
+			p.add(Change{Kind: "tier-rename", Old: from, New: to, Impact: joinImpact("envs named "+from+" leave the tier", live.Impact["tier-rename:"+from])})
 			tiers[i].Slug = to
 			vals[to] = vals[from]
 			delete(vals, from)
+
 		}
 	}
 	return tiers, vals
@@ -299,6 +318,9 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 		if w.TileIngress != t.TileIngress {
 			c := Change{Kind: "tier-ingress", Tile: w.Slug, Old: orNone(t.TileIngress), New: orNone(w.TileIngress)}
 			c.Impact = flipImpact(live.IngressFlips[w.Slug])
+			if c.Impact == "" && live.DropsPrivate[w.Slug] {
+				c.Impact = dropsPrivateImpact
+			}
 			p.add(c)
 		}
 		if have := live.TierPins[w.Slug]; w.Pin != have {
@@ -316,6 +338,7 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 			Kind:     "tier-delete",
 			Tile:     t.Slug,
 			Note:     "the tier and its params go; its envs keep running",
+			Impact:   live.Impact["tier-delete:"+t.Slug],
 			Optional: true,
 			Key:      "tier:" + t.Slug,
 		})
@@ -330,6 +353,18 @@ func orNone(s string) string {
 		return "none"
 	}
 	return s
+}
+
+const dropsPrivateImpact = "the private default goes: new sites start public"
+
+func joinImpact(a, b string) string {
+	if b == "" {
+		return a
+	}
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
 }
 
 // flipImpact is the impact line of hosts that would move between public and
@@ -355,7 +390,7 @@ func (p *Plan) tierPin(w Tier, have string, live Live) {
 	}
 	c := Change{Kind: "tier-pin", Tile: w.Slug, Old: orNone(have), New: orNone(w.Pin)}
 	if n := live.PinMoves[w.Slug]; n > 0 {
-		c.Impact = fmt.Sprintf("%d env(s) of %s move to another node", n, w.Slug)
+		c.Impact = joinImpact(fmt.Sprintf("%d env(s) of %s move to another node", n, w.Slug), live.Impact["tier-pin:"+w.Slug])
 	}
 	p.add(c)
 }
@@ -365,7 +400,11 @@ func (p *Plan) prIngress(want string, live Live) {
 	if want == live.Org.PRTileIngress {
 		return
 	}
-	p.add(Change{Kind: "tier-ingress", Tile: planfile.PR, Old: orNone(live.Org.PRTileIngress), New: orNone(want), Impact: flipImpact(live.IngressFlips[planfile.PR])})
+	c := Change{Kind: "tier-ingress", Tile: planfile.PR, Old: orNone(live.Org.PRTileIngress), New: orNone(want), Impact: flipImpact(live.IngressFlips[planfile.PR])}
+	if c.Impact == "" && live.DropsPrivate[planfile.PR] {
+		c.Impact = dropsPrivateImpact
+	}
+	p.add(c)
 }
 
 func lockWord(locked bool) string {
@@ -548,6 +587,9 @@ func pathOf(path string) string {
 type IngressLive struct {
 	Have  string
 	Check func(name string) error
+	// Flips names the addresses the default would flip between public and
+	// private under name ("" when none, or not worked out).
+	Flips func(name string) (string, error)
 }
 
 // domains creates or updates the org's domain resources (DECIDE 191); one
@@ -633,6 +675,16 @@ func (p *Plan) tileIngress(host, want string, live Live) {
 	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(l.Have), New: orDirect(want)}
 	if want == "" && l.Have != "" {
 		c.Impact = "the node's address becomes public"
+	}
+	if l.Flips != nil {
+		impact, err := l.Flips(want)
+		if err != nil {
+			p.block("domains: %s: %v", host, err)
+			return
+		}
+		if impact != "" {
+			c.Impact = impact
+		}
 	}
 	p.add(c)
 }

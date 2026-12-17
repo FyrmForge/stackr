@@ -7,20 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tier"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tileingress"
 	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -427,6 +431,8 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 	if err := newRisk(pl.Plan, pl.Confirmed, plan.Plan); err != nil {
 		return err
 	}
+	// the approver saw exactly these hosts and envs: the guard does not ask again
+	ctx = trustedApply(ctx)
 	bound, err := o.walkOrgPlan(ctx, og, f, live, plan, log)
 	if err != nil {
 		return err
@@ -441,6 +447,10 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 	errList = append(errList, queued.await(ctx, o, log))
 	return errors.Join(errList...)
 }
+
+// fileApplier is who the org file's apply acts as: the approved plan is the
+// owner's say, so its moves run.
+var fileApplier = &Principal{User: User{ID: "configfile"}}
 
 // walkOrgPlan applies plan's changes in its order, each through its verb,
 // and returns the stacks it created or rebound. A stack's rebind fields
@@ -516,7 +526,7 @@ func (o *Orchestrator) walkOrgPlan(
 		case "tier":
 			_, err = o.CreateTier(ctx, og.ID, c.Tile)
 		case "tier-rename":
-			_, err = o.RenameTier(ctx, og.ID, c.Old, c.New)
+			_, _, err = o.RenameTierMove(ctx, fileApplier, og.ID, c.Old, c.New, "")
 		case "tier-lock":
 			_, err = o.SetTierLock(ctx, og.ID, c.Tile, c.New == "locked")
 		case "tier-ingress":
@@ -528,7 +538,7 @@ func (o *Orchestrator) walkOrgPlan(
 		case "tier-pin":
 			err = o.setTierPinFile(ctx, og.ID, c.Tile, fileTier(f, c.Tile).Pin)
 		case "tier-delete":
-			err = o.DeleteTier(ctx, og.ID, c.Tile)
+			_, err = o.DeleteTierMove(ctx, fileApplier, og.ID, c.Tile, "")
 		case "tier-order":
 			err = o.orderOrgTiers(ctx, og.ID, f.Tiers.Slugs())
 		case "defaults":
@@ -767,12 +777,16 @@ func fileTier(f *orgconfig.File, slug string) orgconfig.Tier {
 
 // orgMovesAll is orgMoves plus what the file's tier defaults ask: the hosts
 // a tile_ingress would move between public and private (IngressFlips), the
-// envs a tier pin would move (PinMoves), and a refusal as a FileErrors line.
+// envs a tier pin would move (PinMoves), what a tier rename or delete flips
+// and moves (Impact), a private default the file clears (DropsPrivate), and
+// a refusal as a FileErrors line. The tile_ingress values are checked as one
+// end state, not tier by tier.
 func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f *orgconfig.File) error {
 	if err := o.orgMoves(ctx, live, f); err != nil {
 		return err
 	}
 	live.IngressFlips, live.PinMoves = map[string][]string{}, map[string]int{}
+	live.DropsPrivate, live.Impact = map[string]bool{}, map[string]string{}
 	fail := func(key, field string, err error) error {
 		_, conflict := errs.IsConflict(err)
 		_, invalid := errs.IsInvalid(err)
@@ -782,14 +796,34 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		}
 		return err
 	}
-	ingress := func(key, have, want string, c hostChange, covers func(rowFacts) bool) error {
-		if want == have {
+	have := map[string]store.Tier{}
+	for _, t := range live.Tiers {
+		have[t.Slug] = t
+	}
+	// a tier the file renames (moved) is its new slug with the old one's values
+	renamed := map[string]string{} // new slug -> old slug
+	for _, m := range f.Moved {
+		_, from, ok1 := strings.Cut(m.From, ".")
+		_, to, ok2 := strings.Cut(m.To, ".")
+		if _, has := have[from]; ok1 && ok2 && strings.HasPrefix(m.From, "tier.") && has && have[to].ID == "" {
+			have[to], renamed[to] = have[from], from
+			delete(have, from)
+		}
+	}
+	change := func(slug, ti string) hostChange {
+		c := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{slug: &ti}}
+		if from, ok := renamed[slug]; ok {
+			c.Tiers[from] = nil
+		}
+		return c
+	}
+	private := func(name string) bool { return o.privateIngress(ctx, live.Org.ID, name) }
+	end := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{}}
+	ingress := func(key, haveName, want string, c hostChange, covers func(rowFacts) bool) error {
+		if want == haveName {
 			return nil
 		}
 		if err := o.checkIngressDefault(ctx, live.Org.ID, want, covers); err != nil {
-			return fail(key, "tile_ingress", err)
-		}
-		if err := o.checkHostConflicts(ctx, c); err != nil {
 			return fail(key, "tile_ingress", err)
 		}
 		flips, err := o.planFlips(ctx, c)
@@ -799,21 +833,21 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		for _, fl := range flips {
 			live.IngressFlips[key] = append(live.IngressFlips[key], fl.Host)
 		}
+		live.DropsPrivate[key] = haveName != "" && private(haveName) && !private(want)
 		return nil
-	}
-	have := map[string]store.Tier{}
-	for _, t := range live.Tiers {
-		have[t.Slug] = t
 	}
 	for _, w := range f.Tiers {
 		w := w
 		ti := w.TileIngress
-		c := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{w.Slug: &ti}}
+		c := change(w.Slug, ti)
 		covers := func(r rowFacts) bool { return !r.pr && r.slug == w.Slug }
+		if ti != have[w.Slug].TileIngress {
+			maps.Copy(end.Tiers, c.Tiers)
+		}
 		if err := ingress(w.Slug, have[w.Slug].TileIngress, ti, c, covers); err != nil {
 			return err
 		}
-		if w.Pin != live.TierPins[w.Slug] {
+		if w.Pin != live.TierPins[w.Slug] && renamed[w.Slug] == "" {
 			plan := o.PlanTierPin
 			if _, ok := have[w.Slug]; !ok {
 				plan = func(ctx context.Context, by *Principal, orgID, slug, name string) ([]PlacementMovePlan, error) {
@@ -828,8 +862,118 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 				continue
 			}
 			live.PinMoves[w.Slug] = len(plans)
+			live.Impact["tier-pin:"+w.Slug] = impactText(nil, plans)
 		}
 	}
 	pr := f.PRTileIngress
-	return ingress(tier.PR, live.Org.PRTileIngress, pr, hostChange{OrgID: live.Org.ID, PR: &pr}, func(r rowFacts) bool { return r.pr })
+	prc := hostChange{OrgID: live.Org.ID, PR: &pr}
+	if pr != live.Org.PRTileIngress {
+		end.PR = &pr
+	}
+	if err := ingress(tier.PR, live.Org.PRTileIngress, pr, prc, func(r rowFacts) bool { return r.pr }); err != nil {
+		return err
+	}
+	if len(end.Tiers) > 0 || end.PR != nil {
+		if err := o.checkHostConflicts(ctx, end); err != nil {
+			if err := fail("defaults", "tile_ingress", err); err != nil {
+				return err
+			}
+		}
+	}
+	// a rename or a delete of a tier flips addresses and moves envs too
+	og, err := o.orgs.Get(ctx, live.Org.ID)
+	if err != nil {
+		return err
+	}
+	gone := func(kind, slug string, c hostChange, ch scopeChange) error {
+		flips, err := o.planFlips(ctx, c)
+		if err != nil {
+			return fail(slug, kind, err)
+		}
+		pp, err := o.planChange(ctx, og, ch, nil, true)
+		if err != nil {
+			return fail(slug, kind, err)
+		}
+		live.Impact[kind+":"+slug] = impactText(flips, pp.plans)
+		return nil
+	}
+	for to, from := range renamed {
+		t, err := o.tiers.GetBySlug(ctx, live.Org.ID, from)
+		if err != nil {
+			return err
+		}
+		c := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{from: nil, to: &t.TileIngress}}
+		if err := gone("tier-rename", from, c, scopeChange{Kind: scopeTier, ID: t.ID, Rename: to}); err != nil {
+			return err
+		}
+	}
+	for slug, t := range have {
+		if slices.ContainsFunc(f.Tiers, func(w orgconfig.Tier) bool { return w.Slug == slug }) {
+			continue
+		}
+		c := hostChange{OrgID: live.Org.ID, Tiers: map[string]*string{slug: nil}}
+		if err := gone("tier-delete", slug, c, scopeChange{Kind: scopeTier, ID: t.ID, Delete: true}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// impactText names what a change flips and moves, one sorted line: the
+// addresses that become public first, then those that become private, then
+// the envs that move.
+func impactText(flips []IngressFlip, plans []PlacementMovePlan) string {
+	sortFlips(flips)
+	var parts []string
+	for _, f := range flips {
+		if f.ToPrivate {
+			parts = append(parts, f.Host+" becomes private")
+		} else {
+			parts = append(parts, f.Host+" becomes public")
+		}
+	}
+	var envs []string
+	for _, p := range plans {
+		for _, e := range p.Envs {
+			envs = append(envs, e.Path+" moves")
+		}
+		if len(p.Envs) == 0 {
+			envs = append(envs, p.Placement+" moves")
+		}
+	}
+	slices.Sort(envs)
+	return strings.Join(append(parts, envs...), ", ")
+}
+
+// privateIngress says whether the ingress name keeps its addresses off the
+// public records (tailscale, or an offer that says so). An unknown name is
+// not private.
+func (o *Orchestrator) privateIngress(ctx context.Context, orgID, name string) bool {
+	switch name {
+	case "", tileingress.Direct:
+		return false
+	case tailscaleIngress:
+		return true
+	}
+	m := ingressMemo{}
+	offers, err := o.serverOffers(ctx, m)
+	if err != nil {
+		return false
+	}
+	zones, _ := o.dns.All(ctx)
+	var offered []connectors.Ingress
+	for _, z := range zones {
+		if !dnscap.MayUse(z, orgID) {
+			continue
+		}
+		if zi, err := o.zoneIngress(ctx, z, m); err == nil {
+			offered = append(offered, zi.offered()...)
+		}
+	}
+	for _, i := range withOffers(offered, offers) {
+		if i.Name == name {
+			return i.Private
+		}
+	}
+	return false
 }
