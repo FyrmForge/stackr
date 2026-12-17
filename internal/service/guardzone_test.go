@@ -56,7 +56,7 @@ func TestGuardZoneRoads(t *testing.T) {
 			if len(cn.Flips) != 1 || cn.Flips[0].Host != host || cn.Flips[0].ToPrivate {
 				t.Fatalf("flips = %+v, want %s named", cn.Flips, host)
 			}
-			asked("00000000")
+			_ = asked("00000000")
 			_, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Host: "api.acme.dev"})
 			must(t, err)
 			again := asked(cn.Code)

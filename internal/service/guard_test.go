@@ -79,7 +79,7 @@ func TestGuardRoads(t *testing.T) {
 			if len(cn.Flips) == 0 || cn.Flips[0].Host != host || cn.Flips[0].ToPrivate == rd.open {
 				t.Fatalf("flips = %+v, want %s named", cn.Flips, host)
 			}
-			asked("00000000")
+			_ = asked("00000000")
 			if rd.grows {
 				// another private host joins the set after the code was handed out
 				_, err := r.env.Orch.AttachDomain(ctx, r.prod.ID, service.DomainSpec{Host: "api.acme.dev"})

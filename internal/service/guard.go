@@ -147,7 +147,7 @@ func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, co
 	}
 	sortFlips(flips)
 	// the address a person edits by hand going private is what they asked for
-	asks := slices.ContainsFunc(flips, func(f IngressFlip) bool { return !(f.ToPrivate && c.Quiet != "" && canonHost(f.Host) == c.Quiet) })
+	asks := slices.ContainsFunc(flips, func(f IngressFlip) bool { return !f.ToPrivate || c.Quiet == "" || canonHost(f.Host) != c.Quiet })
 	if !asks && !pmAsks(pp.plans) {
 		o.passed()
 		return flips, nil
