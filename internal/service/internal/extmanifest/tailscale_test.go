@@ -2,6 +2,7 @@ package extmanifest
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -60,5 +61,29 @@ func TestBusyNoteIsChecked(t *testing.T) {
 	long := strings.Replace(string(b), "busy_note: Joining your tailnet. This can take a minute.", "busy_note: "+strings.Repeat("x", 121), 1)
 	if _, err := Parse([]byte(long), func(string) bool { return false }); err == nil {
 		t.Error("a 121 character busy note passed")
+	}
+}
+
+// A credential pasted into any other text box is refused as a secret, so the form never echoes it back.
+func TestTailscaleTextBoxesRefuseAKey(t *testing.T) {
+	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(b, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range m.Setup[0].Fields {
+		if f.Type != TypeText {
+			continue
+		}
+		if f.NotPattern == "" {
+			t.Errorf("%s does not refuse a key", f.Name)
+			continue
+		}
+		if re := regexp.MustCompile(f.NotPattern); !re.MatchString("tskey-client-abc123") && !re.MatchString("tskey-auth-abc123") {
+			t.Errorf("%s: not_pattern misses a key", f.Name)
+		}
 	}
 }
