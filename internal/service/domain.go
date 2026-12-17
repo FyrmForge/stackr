@@ -536,8 +536,11 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 // a wildcard covering the other.
 func hostsOverlap(a, b string) bool {
 	under := func(w, h string) bool { // a wildcard covers one label
+		if !strings.HasPrefix(w, "*.") {
+			return false
+		}
 		l, ok := strings.CutSuffix(h, w[1:])
-		return strings.HasPrefix(w, "*.") && ok && l != "" && !strings.Contains(l, ".")
+		return ok && l != "" && !strings.Contains(l, ".")
 	}
 	return a == b || under(a, b) || under(b, a)
 }

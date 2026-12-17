@@ -68,3 +68,16 @@ func TestTierDefaultTailscaleRefusedForUnmanagedHost(t *testing.T) {
 		t.Fatalf("SetTierIngress = %v", err)
 	}
 }
+
+// A save with no host is refused like any other bad host, it never panics.
+func TestUpdateDomainWithoutAHostIsRefused(t *testing.T) {
+	r := newTSRig(t)
+	d, err := r.env.Orch.AttachDomain(context.Background(), r.dev.ID, service.DomainSpec{Host: "shop.acme.dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.env.Orch.UpdateDomain(context.Background(), d.ID, service.DomainSpec{})
+	if _, ok := errs.IsInvalid(err); !ok {
+		t.Errorf("update without a host = %v, want a refusal on the host", err)
+	}
+}
