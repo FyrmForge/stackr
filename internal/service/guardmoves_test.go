@@ -100,3 +100,24 @@ func TestOrgFileTierRenameThatMovesEnvsApplies(t *testing.T) {
 	r.applied(t, p.ID)
 	r.movedTo(t, prod.ID, pl.ID)
 }
+
+// A tier renamed onto an env's slug and pinned in the same commit: the env
+// ends on the new pin, and the pin's row names that move, not only the rename.
+func TestOrgFileTierRenameAndPinNamesTheMove(t *testing.T) {
+	r, tl, pl := movesRig(t)
+	ctx := context.Background()
+	_, err := r.env.Orch.CreateTier(ctx, r.org, "stage")
+	must(t, err)
+	r.orgFile(t, "version: 1\norg: acme\ntiers:\n  dev: {locked: true, pin: plain}\nmoved:\n  - from: tier.stage\n    to: tier.dev\n")
+	r.bind(t, false)
+	p := r.plans(t)[0]
+	i := strings.Index(p.Plan, `"kind":"tier-pin"`)
+	if i < 0 || !strings.Contains(p.Plan[i:], `"moves":"`) {
+		t.Fatalf("the pin row does not name the move: %s", p.Plan)
+	}
+	if _, err := r.env.Orch.ApproveOrgPlan(ctx, p.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, p.ID)
+	r.movedTo(t, tl.Env, pl.ID)
+}

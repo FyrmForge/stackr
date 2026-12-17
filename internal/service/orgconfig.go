@@ -861,9 +861,25 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		if err := ingress(w.Slug, have[w.Slug].TileIngress, ti, base, c, covers); err != nil {
 			return err
 		}
-		if w.Pin != live.TierPins[w.Slug] && renamed[w.Slug] == "" {
+		pinWas, from := live.TierPins[w.Slug], renamed[w.Slug]
+		if from != "" {
+			pinWas = live.TierPins[from]
+		}
+		if w.Pin != pinWas {
 			plan := o.PlanTierPin
-			if _, ok := have[w.Slug]; !ok {
+			if from != "" { // the pin step after the rename: the moves of the end state, the renamed envs included
+				plan = func(ctx context.Context, by *Principal, orgID, _, name string) ([]PlacementMovePlan, error) {
+					t, err := o.tiers.GetBySlug(ctx, orgID, from)
+					if err != nil {
+						return nil, err
+					}
+					og, err := o.store.Orgs.Get(ctx, orgID)
+					if err != nil {
+						return nil, err
+					}
+					return o.planPinOf(ctx, by, og, scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true, Rename: w.Slug}, name)
+				}
+			} else if _, ok := have[w.Slug]; !ok {
 				plan = func(ctx context.Context, by *Principal, orgID, slug, name string) ([]PlacementMovePlan, error) {
 					return o.planNewTierPin(ctx, orgID, slug, name)
 				}
