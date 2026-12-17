@@ -243,6 +243,9 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		return nil, errors.New("domain: the Caddy config needs the admin listen address")
 	}
 	tlsOn := !in.TLSOff
+	// A closed or private name Caddy cannot read (bad punycode) would fail the
+	// whole load; its row is already left out, so the name has nothing to close.
+	in.ClosedHosts, in.PrivateHosts = readableHosts(in.ClosedHosts), readableHosts(in.PrivateHosts)
 	var plain, secure []placed
 	var bad []error
 	httpsHosts := map[string]bool{}
@@ -676,6 +679,11 @@ func hostSet(hs []string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// readableHosts is hs without the names Caddy cannot read.
+func readableHosts(hs []string) []string {
+	return slices.DeleteFunc(slices.Clone(hs), func(h string) bool { return checkIDNA(strings.TrimPrefix(h, "*.")) != nil })
 }
 
 // hostList is hs sorted, without doubles and without wildcards: a closed

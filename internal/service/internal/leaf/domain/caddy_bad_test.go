@@ -103,3 +103,17 @@ func TestStoredBigValuesStillServe(t *testing.T) {
 		}
 	}
 }
+
+// A closed or private host Caddy cannot read does not reach the config: one
+// bad name must not fail the load of every site.
+func TestUnreadableClosedHostsStayOut(t *testing.T) {
+	in := install
+	in.Managed = []string{"example.com"}
+	in.ClosedHosts = []string{"xn--99999999999.example.com", "blocked.example.com"}
+	in.PrivateHosts = []string{"xn--z.example.net"}
+	cfg, err := domain.Build(in, []domain.TileRoute{mkTile(cause{name: "ok"}, "t1", "app1", okRow("ok.example.com", ""))}, nil, expand)
+	must(t, err)
+	if strings.Contains(string(cfg), "xn--") || !strings.Contains(string(cfg), "blocked.example.com") {
+		t.Errorf("config: %s", cfg)
+	}
+}
