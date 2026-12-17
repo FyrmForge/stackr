@@ -257,6 +257,9 @@ templ LiveURLs(v View, s StatusView) {
 						}
 						<span class="text-rw-faint text-xs">→ :{ d.Port }</span>
 					}
+					if d.Move != "" {
+						<span class="basis-full text-xs text-rw-muted" data-move>{ d.Move }</span>
+					}
 				</li>
 			}
 		</ul>
@@ -1552,6 +1555,12 @@ templ domainRowsList(v View, d DomainsView) {
 						<p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
 							@c.Chip("closed", "warn")
 							@closedLine(*r.Closed, "text-rw-muted")
+						</p>
+					}
+					if r.Move != "" {
+						<p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" data-move>
+							@c.Chip("moving", "warn")
+							<span class="text-xs text-rw-muted">{ r.Move }</span>
 						</p>
 					}
 					if r.Locked != "" {

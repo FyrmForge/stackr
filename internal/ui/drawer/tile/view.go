@@ -224,6 +224,9 @@ type DomainRow struct {
 	Raw                  string
 	// Closed is set when the proxy holds this address closed.
 	Closed *Closed
+	// Move is where the address stands in a move between public and private
+	// ("Going private, 2 of 4: ..."); "" = not moving.
+	Move string
 	// Gate is the basic-auth user ("" = none); Locked is why the address
 	// answers nobody ("" = not locked).
 	Gate, Locked string

@@ -30,6 +30,10 @@ type DomainView struct {
 	Domain
 	Status string `json:"status" enum:"applying,ok,failed"`
 	Reason string `json:"reason,omitempty"`
+	// Move is where the host stands in a move between the public and the
+	// private ingress ("Going private, 2 of 4: waiting for the proxy to apply the
+	// change."); empty when it is not moving.
+	Move string `json:"move,omitempty"`
 	// Held: the proxy holds this row closed (Reason is its why), as apart from
 	// a push that failed.
 	Held bool `json:"-"`
@@ -394,9 +398,12 @@ func (o *Orchestrator) viewDomain(ctx context.Context, d Domain) DomainView {
 // DomainViews is the tile's domains with their proxy update state.
 func (o *Orchestrator) DomainViews(ctx context.Context, tileID string) ([]DomainView, error) {
 	ds, err := o.Domains(ctx, tileID)
+	moves, _ := o.HostMoves(ctx) // a failed read leaves the rows without the line
 	out := make([]DomainView, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, o.viewDomain(ctx, d))
+		v := o.viewDomain(ctx, d)
+		v.Move = moves[canonHost(d.Host)].Text
+		out = append(out, v)
 	}
 	return out, err
 }

@@ -601,3 +601,15 @@ func (e *Env) Stack(t *testing.T, orgID, slug string) Tile {
 	must(t, err)
 	return Tile{Stack: st.ID, Env: en.ID, ID: tl.ID}
 }
+
+// Cutover stores a host's move between the public and the private ingress, at
+// step and waiting for why ("" = none), as the cutover driver leaves it.
+func (e *Env) Cutover(t *testing.T, host, direction, step, why string) {
+	t.Helper()
+	now := time.Now()
+	if err := e.Store.IngressCutovers.Upsert(context.Background(), store.IngressCutover{
+		Host: host, Direction: direction, Step: step, Acks: "[]", Error: why, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

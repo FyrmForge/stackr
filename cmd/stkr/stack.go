@@ -26,7 +26,7 @@ var (
 	operatedCols = []string{"engine", "allow", "env_pairs", "tile_id", "id"}
 	sliceCols    = []string{"slug", "kind", "provision_from", "default_access", "on_remove", "url", "id"}
 	releaseCols  = []string{"number", "commit", "message", "source", "runs_in", "state", "created_at", "id"}
-	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "id"}
+	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "move", "id"}
 	paramCols    = []string{"collection", "name", "kind", "value", "scope_kind"}
 	volumeCols   = []string{"slug", "name", "scope_kind", "orphaned_at", "id"}
 	schedCols    = []string{"id", "method", "cron", "timezone", "keep", "mode", "dest_id"}

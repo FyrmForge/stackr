@@ -275,8 +275,13 @@ func (h *handler) statusOf(ctx context.Context, c *echo.Context, env, base strin
 	if err != nil {
 		return sv, err
 	}
+	moves, err := h.orch.HostMoves(ctx)
+	if err != nil {
+		return sv, err
+	}
 	for i := range sv.URLs {
 		sv.URLs[i].Closed = closed[sv.URLs[i].Host+sv.URLs[i].Path]
+		sv.URLs[i].Move = moves[strings.TrimSuffix(strings.ToLower(sv.URLs[i].Host), ".")].Text
 	}
 	if sv.Job != nil {
 		sv.Job.Refresh = base + "?tab=status"
@@ -507,7 +512,7 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 			rc = base(c) + "/domains/" + rows[i].ID + "/recheck?open=network"
 		}
 		rows[i].Cert = render.Cert(cs, ok, rc)
-		rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
+		rows[i].Applying, rows[i].ApplyErr, rows[i].Move = views[i].Status == service.DomainApplying, views[i].Reason, views[i].Move
 		if x := closed[rows[i].Host+rows[i].Path]; x != nil {
 			rows[i].Closed = x
 			if views[i].Held { // its why is the closed line; a failed push is a separate line and stays

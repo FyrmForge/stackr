@@ -2887,6 +2887,9 @@
           "id": {
             "type": "string"
           },
+          "move": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },

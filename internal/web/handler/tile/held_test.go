@@ -201,3 +201,25 @@ func TestHeldWaitsPerAddress(t *testing.T) {
 		t.Errorf("settings rows are not closed-style:\n%s", body)
 	}
 }
+
+// A host in a move between public and private says which step it is on and
+// what it waits for, in the Settings address row and in the Status list, live
+// from the stored cutover.
+func TestMoveShowsInSettingsAndStatus(t *testing.T) {
+	s := webtest.New(t)
+	if _, err := s.Orch.AttachDomain(context.Background(), s.Tile.ID, service.DomainSpec{Host: "open.acme.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range []string{"status", "settings"} {
+		if body := s.Do(t, "GET", drawer+"?tab="+tab, nil).Body.String(); strings.Contains(body, "Going private") {
+			t.Errorf("%s: a move with none stored", tab)
+		}
+	}
+	s.Cutover(t, "open.acme.dev", "to_private", "records", "Waiting for the public DNS records to be removed.")
+	for _, tab := range []string{"status", "settings"} {
+		body := s.Do(t, "GET", drawer+"?tab="+tab, nil).Body.String()
+		if !strings.Contains(body, "Going private, 2 of 4: waiting for the public DNS records to be removed.") {
+			t.Errorf("%s lacks the move:\n%s", tab, body)
+		}
+	}
+}
