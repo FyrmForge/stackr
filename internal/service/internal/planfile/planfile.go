@@ -28,13 +28,13 @@ import (
 // (route:<host>, dest:<name>, domain:<host>, share:<slug>,
 // connector-share:<conn>/<org>, org-binding:<slug>).
 type Change struct {
-	Kind     string `json:"kind"`
-	Tile     string `json:"tile,omitempty"`
-	Field    string `json:"field,omitempty"`
-	Old      string `json:"old,omitempty"`
-	New      string `json:"new,omitempty"`
-	Note     string `json:"note,omitempty"`
-	Impact   string `json:"impact,omitempty"`
+	Kind   string `json:"kind"`
+	Tile   string `json:"tile,omitempty"`
+	Field  string `json:"field,omitempty"`
+	Old    string `json:"old,omitempty"`
+	New    string `json:"new,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Impact string `json:"impact,omitempty"`
 	// Opens are the hosts the change makes public and Moves the envs it moves,
 	// one per line: the data a file apply holds its steps to. A plan stored
 	// without them may open and move nothing.
