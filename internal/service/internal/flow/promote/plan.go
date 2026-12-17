@@ -1093,15 +1093,15 @@ func (f *Flow) planDomains(
 				left = append(left, r)
 			}
 		}
-		if len(left) != 1 || slices.ContainsFunc(adds, func(o added) bool { return o.path == a.path && o.host != a.host }) {
-			continue
-		}
-		note, err := f.planFlips(ctx, p, w, name, a.host, left[0].ID, a.sp)
-		if err != nil {
-			return err
-		}
-		if c := &p.Changes[a.change]; note != "" && !strings.Contains(c.Impact, note) {
-			c.Impact = strings.Trim(c.Impact+", "+note, ", ")
+		// a split or a merge: every new host takes the place of every row that left the path
+		for _, l := range left {
+			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, a.sp)
+			if err != nil {
+				return err
+			}
+			if c := &p.Changes[a.change]; note != "" && !strings.Contains(c.Impact, note) {
+				c.Impact = strings.Trim(c.Impact+", "+note, ", ")
+			}
 		}
 	}
 	if len(dw.add)+len(dw.update)+len(dw.remove) > 0 {
