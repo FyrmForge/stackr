@@ -619,11 +619,17 @@ func checkIDNA(h string) error {
 // "match" list of objects and a "handle" list of objects that each name a
 // handler. Whether the handler exists only Caddy can say.
 func checkRaw(raw string) error {
+	// Caddy decodes a route strictly: a key it does not know or one of the
+	// wrong type fails the whole config before any route is set up.
 	var r struct {
-		Match  []map[string]json.RawMessage `json:"match"`
-		Handle []map[string]json.RawMessage `json:"handle"`
+		Group    string                       `json:"group"`
+		Match    []map[string]json.RawMessage `json:"match"`
+		Handle   []map[string]json.RawMessage `json:"handle"`
+		Terminal bool                         `json:"terminal"`
 	}
-	if json.Unmarshal([]byte(raw), &r) != nil {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&r) != nil {
 		return errors.New("raw Caddy config must be one JSON route object with match and handle as lists of objects")
 	}
 	for _, h := range r.Handle {
