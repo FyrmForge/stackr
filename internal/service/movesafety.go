@@ -137,6 +137,48 @@ func (o *Orchestrator) moveJobResumes(j store.Job) bool {
 	return !o.moveCancelled(ctx, m.ID) && !o.moveStopped(ctx, m.ID) && !o.moveStopped(ctx, move.BackID(strings.TrimSuffix(m.ID, "-back")))
 }
 
+// markMoveCancel makes the cancel of a live move job durable before the job is
+// cancelled: a running handler writes its marks 10 s or more after the cancel,
+// and a restart in between would run the move on. It writes what runMove
+// writes: the stop mark of an unfinished copy back (the payload names either
+// row), else the cancelled mark of a forward move. undo removes the mark, but
+// only when this call wrote it. Anything else (no move job, an ended move)
+// writes nothing.
+func (o *Orchestrator) markMoveCancel(ctx context.Context, jobID string) (undo func(), err error) {
+	undo = func() {}
+	j, jerr := o.jobRows.Get(ctx, jobID)
+	if jerr != nil || j.Kind != string(kindMoveEnv) || !job.Live(j.State) {
+		return undo, nil // the runner answers for it
+	}
+	var p moveJob
+	if json.Unmarshal([]byte(j.Payload), &p) != nil {
+		return undo, nil
+	}
+	m, merr := o.store.Moves.Get(ctx, p.MoveID)
+	if merr != nil {
+		return undo, nil
+	}
+	// the original row ends as soon as its copy back starts: look at the back row first
+	var key string
+	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(m.ID, "-back"))); berr == nil && !moveEnded(b) {
+		if b.Phase == move.Starting || b.Phase == move.Cleaning {
+			return undo, nil // the data is back: a cancel no longer stops it, so a restart must finish it
+		}
+		key = stoppedKeyPrefix + b.ID
+	} else if moveEnded(m) || move.IsBack(m) {
+		return undo, nil
+	} else {
+		key = cancelledKeyPrefix + m.ID
+	}
+	if _, had, gerr := o.store.Settings.Get(ctx, key); gerr != nil || had {
+		return undo, gerr
+	}
+	if err := o.store.Settings.Set(ctx, key, "1"); err != nil {
+		return undo, err
+	}
+	return func() { _ = o.store.Settings.Delete(context.WithoutCancel(ctx), key) }, nil
+}
+
 // jobEnded is the job runner's Ended hook (it holds the runner's lock: no call
 // back into the Runner, no waiting).
 func (o *Orchestrator) jobEnded(j store.Job) {

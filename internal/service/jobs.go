@@ -1193,7 +1193,15 @@ func (o *Orchestrator) TileJobs(ctx context.Context, tileIDs []string, limit int
 // CancelJob stops a queued, waiting or building job. Mid-swap is a
 // Conflict, and so is an already finished job.
 func (o *Orchestrator) CancelJob(ctx context.Context, id string) error {
-	return o.jobs.Cancel(ctx, id)
+	undo, err := o.markMoveCancel(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := o.jobs.Cancel(ctx, id); err != nil {
+		undo() // refused: the job goes on
+		return err
+	}
+	return nil
 }
 
 // lockLog is the log a promote or env sync writes to: each "deploying <slug>"

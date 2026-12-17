@@ -488,3 +488,92 @@ func TestAccessAskOfARefusedMoveStaysWaitingForAnAdmin(t *testing.T) {
 		t.Fatalf("move after the approval = %s %q", j.State, j.Error)
 	}
 }
+
+// The cancel of a running move is durable before CancelJob answers: a restart
+// before the handler returns rolls the move back, never runs it on. The copy
+// helper winds down slowly, so the handler's own marks come much later.
+func TestCancelOfARunningMoveIsDurableBeforeTheHandlerReturns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := hostMountRig(t, true)
+	n.ctlFake.WaitBlock, n.ctlFake.WaitLinger, n.ctlFake.RunID = true, 3*time.Second, "h1"
+	n.wFake.RunID = "h2"
+	must(t, n.orch.grantLines(ctx, n.stack, "u-admin", mustMissing(t, n)))
+	j, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "dev")
+	must(t, err)
+	for range 500 {
+		if strings.Contains(strings.Join(callNames(n.ctlFake), " "), "Wait(") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(strings.Join(callNames(n.ctlFake), " "), "Wait(") {
+		t.Fatal("the move never reached its copy")
+	}
+	var p moveJob
+	must(t, json.Unmarshal([]byte(j.Payload), &p))
+	must(t, n.orch.CancelJob(ctx, j.ID))
+	if !n.orch.moveCancelled(ctx, p.MoveID) {
+		t.Fatal("no cancelled mark when CancelJob answered")
+	}
+	cur, _ := n.orch.jobRows.Get(ctx, j.ID)
+	if n.orch.moveJobResumes(cur) {
+		t.Fatal("a restart would resume the cancelled move")
+	}
+}
+
+// The same for a copy back, whichever row the payload names: its stop mark is
+// there when the cancel is accepted, so a restart does not resume it, and the
+// mark goes again when the cancel is refused.
+func TestCancelOfARunningCopyBackMarksItBeforeTheCancel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n, m, back := heldBackRig(t, move.Final)
+	for _, id := range []string{back.ID, m.ID} {
+		jid := (&pmFix{twoNodes: n}).seedJob(t, EnvMove{ID: id, EnvID: m.EnvID}, job.Running, nil)
+		undo, err := n.orch.markMoveCancel(ctx, jid)
+		must(t, err)
+		if !n.orch.moveStopped(ctx, back.ID) {
+			t.Fatalf("payload %s: no stop mark", id)
+		}
+		cur, _ := n.orch.jobRows.Get(ctx, jid)
+		if n.orch.moveJobResumes(cur) {
+			t.Fatalf("payload %s: a restart would resume the copy back", id)
+		}
+		undo()
+		if n.orch.moveStopped(ctx, back.ID) {
+			t.Fatalf("payload %s: the undo left the mark", id)
+		}
+	}
+	// the data is back and the old side is starting: a restart finishes it
+	back.Phase = move.Starting
+	must(t, n.st.Moves.Update(ctx, back))
+	jid := (&pmFix{twoNodes: n}).seedJob(t, EnvMove{ID: back.ID, EnvID: m.EnvID}, job.Running, nil)
+	_, err := n.orch.markMoveCancel(ctx, jid)
+	must(t, err)
+	if n.orch.moveStopped(ctx, back.ID) {
+		t.Fatal("a cancel after the data is back would leave the env stopped at a restart")
+	}
+}
+
+// A cancel the runner refuses leaves no mark, and keeps one that was there.
+func TestRefusedCancelLeavesNoMarkAndKeepsAnOld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := hostMountRig(t, true)
+	m := n.seedMove(t, "mk3", n.dev.ID, move.Syncing, true)
+	id := n.seedJob(t, m, job.Running, nil) // a row no runner holds: Cancel refuses it
+	if err := n.orch.CancelJob(ctx, id); err == nil {
+		t.Fatal("the cancel of a job nobody runs was accepted")
+	}
+	if n.orch.moveCancelled(ctx, m.ID) {
+		t.Fatal("a refused cancel left a mark")
+	}
+	n.orch.markCancelled(ctx, m.ID) // a queued cancel job needs this one
+	if err := n.orch.CancelJob(ctx, id); err == nil {
+		t.Fatal("the cancel was accepted")
+	}
+	if !n.orch.moveCancelled(ctx, m.ID) {
+		t.Fatal("a refused cancel wiped the mark that was there")
+	}
+}

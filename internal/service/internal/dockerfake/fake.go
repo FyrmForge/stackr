@@ -106,6 +106,7 @@ type Fake struct {
 	StreamOut     []string             // the lines StreamLogs sends
 	ExitCode      int                  // what Wait answers
 	WaitBlock     bool                 // Wait blocks until its ctx ends
+	WaitLinger    time.Duration        // ... and then takes this long to return
 	StreamHold    bool                 // StreamLogs keeps its channel open until stop is called
 	WaitFor       time.Duration        // Wait takes this long first (ctx ends it early)
 	PullFor       time.Duration        // Pull takes this long first (ctx ends it early)
@@ -436,6 +437,7 @@ func (f *Fake) Wait(ctx context.Context, id string) (int, error) {
 	}
 	if f.WaitBlock {
 		<-ctx.Done()
+		time.Sleep(f.WaitLinger)
 		return -1, ctx.Err()
 	}
 	if f.WaitFor > 0 {
