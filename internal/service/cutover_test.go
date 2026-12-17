@@ -293,6 +293,10 @@ func TestCutoverBlockedHostParksThenProbes(t *testing.T) {
 	if live, _ := r.env.Orch.PrivateLiveForTest(ctx); live[host] {
 		t.Fatal("a closed host is not live")
 	}
+	// a host that cannot be served promises no address that is getting ready
+	if ms, err := r.env.Orch.HostMoves(ctx); err != nil || strings.Contains(ms[host].Text, "getting the private address ready") {
+		t.Fatalf("move line %q (%v): the host cannot be served, nothing is getting ready", ms[host].Text, err)
+	}
 
 	// connected: served, but the split entry waits for the probe
 	r.binding(t, "active", r.conn)

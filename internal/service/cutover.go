@@ -442,7 +442,7 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 			}
 		case cutToPrivate + "/" + stepSplit:
 			if p.Blocked != "" { // closed, with no private path to wait for: parked until it can be served
-				if r.Generation == cutPublished { // the probe is void: it republishes only after a new one, but the entry may still be out
+				if r.Generation != cutParked { // the probe is void: it republishes only after a new one, but the entry may still be out
 					r.Generation = cutParked
 					f.rows[p.Host] = r
 					if err := o.saveCutover(ctx, &r); err != nil {
