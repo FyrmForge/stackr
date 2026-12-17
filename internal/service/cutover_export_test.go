@@ -115,3 +115,14 @@ func (o *Orchestrator) SetTSProbeFailedForTest(id, host, gen, why string) {
 
 // SyncRunsForTest is how many proxy builds ran.
 func (o *Orchestrator) SyncRunsForTest() uint64 { return o.sync.Runs() }
+
+// SetCutoverPushedForTest says the wait of key (host/step) last pushed ago ago.
+func (o *Orchestrator) SetCutoverPushedForTest(key string, ago time.Duration) {
+	st := &o.domApply.cut
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.pushed == nil {
+		st.pushed = map[string]time.Time{}
+	}
+	st.pushed[key] = time.Now().Add(-ago)
+}

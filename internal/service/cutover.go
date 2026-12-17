@@ -55,14 +55,15 @@ var cutoverEvery = 30 * time.Second
 
 // cutoverState is the driver's in memory part (a restart rebases it).
 type cutoverState struct {
-	run    sync.Mutex           // one pass at a time
-	mu     sync.Mutex           // guards the fields below
-	base   map[string]uint64    // proxy run count when a wait began, by host and step
-	pushed map[string]time.Time // when a wait last pushed, by host and step
-	active bool                 // a background pass is going
-	again  bool                 // a kick landed during it
-	armed  bool                 // the 30 s timer is set
-	manual bool                 // tests: no background passes
+	run     sync.Mutex           // one pass at a time
+	mu      sync.Mutex           // guards the fields below
+	base    map[string]uint64    // proxy run count when a wait began, by host and step
+	pushed  map[string]time.Time // when a wait last pushed, by host and step
+	retries map[string]int       // pushes made again after a failed probe, by host and step: each waits twice as long
+	active  bool                 // a background pass is going
+	again   bool                 // a kick landed during it
+	armed   bool                 // the 30 s timer is set
+	manual  bool                 // tests: no background passes
 }
 
 // cutoverFacts is what the plan needs besides the wants.
@@ -558,6 +559,7 @@ func (o *Orchestrator) forgetCutoverBase(host string) {
 		if k == host || strings.HasPrefix(k, host+"/") {
 			delete(st.base, k)
 			delete(st.pushed, k)
+			delete(st.retries, k)
 		}
 	}
 }
@@ -607,7 +609,11 @@ func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes [
 	st := &o.domApply.cut
 	st.mu.Lock()
 	last, pushedBefore := st.pushed[key]
-	if have && pushedBefore && time.Since(last) < cutoverEvery {
+	gap := cutoverEvery
+	if retry { // a probe that keeps failing is not worth a build every look: twice as long each time, ten minutes at most
+		gap = min(cutoverEvery<<min(st.retries[key], 5), 10*time.Minute)
+	}
+	if have && pushedBefore && time.Since(last) < gap {
 		st.mu.Unlock()
 		if w := behind(); w != "" || !retry {
 			return false, w, nil
@@ -618,6 +624,12 @@ func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes [
 		st.pushed = map[string]time.Time{}
 	}
 	st.pushed[key] = time.Now()
+	if retry {
+		if st.retries == nil {
+			st.retries = map[string]int{}
+		}
+		st.retries[key]++
+	}
 	st.mu.Unlock()
 	serr := o.sync.Sync(ctx) // the first look, or a node still behind after a pause: push again
 	if w := behind(); w != "" {

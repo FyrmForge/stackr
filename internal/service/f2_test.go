@@ -271,3 +271,38 @@ func TestCutoverToPrivateWaitsForAnAppThatIsDown(t *testing.T) {
 		t.Fatal("still waiting after the connector applied the DNS")
 	}
 }
+
+// A probe that keeps failing pushes again at growing gaps, not on every look.
+func TestCutoverRetryPushBacksOff(t *testing.T) {
+	t.Parallel()
+	r := newCutRig(t)
+	ctx := context.Background()
+	host := "shop.acme.dev"
+	d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+	must(t, err)
+	must(t, r.env.Orch.ReconcileDNSForTest(ctx))
+	r.settle(t)
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+	must(t, err)
+	r.gate(false)
+	r.status(true, "")
+	r.pass(t)
+	r.env.Orch.SetTSProbeFailedForTest(r.install, host, r.gen(t), "the site answers 503")
+	r.pass(t) // the wait is known
+	look := func(ago time.Duration) bool {
+		before := r.env.Orch.SyncRunsForTest()
+		r.env.Orch.SetCutoverPushedForTest(host+"/private", ago)
+		_, err := r.env.Orch.CutoverPassForTest(ctx)
+		must(t, err)
+		return r.env.Orch.SyncRunsForTest() != before
+	}
+	// the known wait made the first retry: the next waits 60 s, then 120 s, then 240 s
+	for i, gap := range []time.Duration{60, 120, 240} {
+		if look(gap*time.Second - time.Second) {
+			t.Fatalf("retry %d pushed %d s after the last push", i+1, gap-1)
+		}
+		if !look(gap*time.Second + time.Second) {
+			t.Fatalf("retry %d did not push %d s after the last push", i+1, gap+1)
+		}
+	}
+}
