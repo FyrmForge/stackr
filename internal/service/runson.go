@@ -154,6 +154,21 @@ func (o *Orchestrator) restorePlacementAfterRollback(ctx context.Context, p move
 	if was == nil {
 		was = o.moveWas(ctx, m)
 	}
+	// A move an older build (v0.8.59) began recorded none, or left the target
+	// there when it failed: the env is back on the old node, so say that.
+	cur := was
+	if cur == nil {
+		e, eerr := o.store.Environments.Get(ctx, m.EnvID)
+		if eerr != nil {
+			return
+		}
+		cur = &e.PlacementID
+	}
+	if p, perr := o.store.Placements.Get(ctx, *cur); perr == nil && p.NodeID == fwd.ToNode {
+		if old, ok := o.nodePlacement(ctx, fwd.FromNode); ok {
+			was = &old.ID
+		}
+	}
 	if was == nil {
 		return
 	}
@@ -452,6 +467,9 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 		return envMoveState{}, nil
 	}
 	s.State, s.Target, s.Reason, s.Still = RunsOnFailed, w.Name, f.Error, o.placementName(ctx, e.PlacementID)
+	if p, err := o.store.Placements.Get(ctx, e.PlacementID); err == nil && p.NodeID != e.NodeID {
+		s.Still = o.nodePlacementName(ctx, e.NodeID) // an older build left the target's name behind
+	}
 	return s, nil
 }
 
@@ -580,11 +598,22 @@ func (o *Orchestrator) RetryEnvMoveBelow(ctx context.Context, by *Principal, kin
 // nodePlacementName is the name of the placement on a node, for text a member
 // reads; none = "another placement".
 func (o *Orchestrator) nodePlacementName(ctx context.Context, nodeID string) string {
-	ps, _ := o.store.Placements.List(ctx)
-	if i := slices.IndexFunc(ps, func(p store.Placement) bool { return p.NodeID == nodeID }); i >= 0 {
-		return ps[i].Name
+	if p, ok := o.nodePlacement(ctx, nodeID); ok {
+		return p.Name
 	}
 	return "another placement"
+}
+
+// nodePlacement is a placement on the node, the default one first.
+func (o *Orchestrator) nodePlacement(ctx context.Context, nodeID string) (store.Placement, bool) {
+	ps, _ := o.store.Placements.ListByNode(ctx, nodeID)
+	if len(ps) == 0 {
+		return store.Placement{}, false
+	}
+	if i := slices.IndexFunc(ps, func(p store.Placement) bool { return p.Name == DefaultPlacement }); i >= 0 {
+		return ps[i], true
+	}
+	return ps[0], true
 }
 
 // envRuns says whether the env runs on its node now (every tile has a running

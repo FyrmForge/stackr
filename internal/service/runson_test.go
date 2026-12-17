@@ -368,3 +368,33 @@ func TestRunsOnFailedThenStay(t *testing.T) {
 		t.Error("a retry is still offered after staying")
 	}
 }
+
+// v0.8.59 set the placement to the target, recorded no placement to put back,
+// and left it there when the move failed. The box still names where the env
+// runs, and a resumed move that rolls back here puts the placement right.
+func TestFailedMoveOfAnOlderBuildNamesWhereTheEnvRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	pw := n.placement(t, "pw", "w1")
+	must(t, n.st.Tx(ctx, func(tx store.Tx) error { return n.orch.setEnvPin(ctx, tx, n.dev.ID, &pw.ID) }))
+	must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, pw.ID))
+	m := n.seedMove(t, "m59", n.dev.ID, move.RolledBack, true)
+	on := func(name string) bool {
+		p, err := n.st.Placements.GetByName(ctx, name)
+		return err == nil && p.NodeID == n.ctl.ID
+	}
+	v, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
+	must(t, err)
+	if v.State != RunsOnFailed || v.Target != "pw" || !on(v.Still) {
+		t.Fatalf("box = %+v, want it to name a placement on the old node", v)
+	}
+	for _, was := range []*string{nil, &pw.ID} { // none recorded, or the leftover of an earlier failure
+		must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, pw.ID))
+		n.orch.restorePlacementAfterRollback(ctx, moveJob{MoveID: m.ID, EnvID: n.dev.ID, Was: was}, m)
+		e, _ := n.orch.envs.Get(ctx, n.dev.ID)
+		if !on(n.orch.placementName(ctx, e.PlacementID)) {
+			t.Fatalf("was %v: placement = %s, want one on the old node", was, n.orch.placementName(ctx, e.PlacementID))
+		}
+	}
+}
