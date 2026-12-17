@@ -251,13 +251,17 @@ func TestRefusedRowGoesWholeNotRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			for name, s := range cfg.Apps.HTTP.Servers {
-				seenGood, seenRoot := false, false
+				seenGood, seenRoot, seenSemi := false, false, false
 				for _, rt := range s.Routes {
+					seenSemi = seenSemi || has(rt, "path_regexp") && has(rt, "503") && has(rt, "bad.example.com")
 					if has(rt, "/admin") && (has(rt, "authentication") || has(rt, "visitors") || has(rt, "reverse_proxy")) {
 						t.Errorf("%s: a route of the refused row is left: %v", name, rt)
 					}
 					seenGood = seenGood || has(rt, "good.example.com") && has(rt, "reverse_proxy")
 					seenRoot = seenRoot || has(rt, "/open") && has(rt, "reverse_proxy")
+				}
+				if !seenSemi && c.name != "the host" {
+					t.Errorf("%s: /admin;x=1 is not held with the row", name)
 				}
 				if !seenGood || !seenRoot && c.name != "the host" {
 					t.Errorf("%s: the neighbours are not served (good %v, root %v)", name, seenGood, seenRoot)

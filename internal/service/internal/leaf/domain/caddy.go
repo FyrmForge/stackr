@@ -289,6 +289,9 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 				// path or a wildcard of the same host, with no login.
 				if tlsOn {
 					s = append(s, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
+					if !rp.cand {
+						s = heldSemis(s, d, rp.ref)
+					}
 					if d.HTTPS {
 						httpsHosts[d.Host] = true
 					}
@@ -299,6 +302,9 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 					}
 				}
 				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
+				if !rp.cand {
+					p = heldSemis(p, d, rp.ref)
+				}
 				if h, ok := heldPattern(rp); ok {
 					p = append(p, h)
 					if tlsOn {
@@ -742,6 +748,9 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 				}
 				hs = append(hs, hostKey(d.Host)) // the host is served either way: a 503, not a cut connection
 				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
+				if !rp.cand {
+					p = heldSemis(p, d, rp.ref)
+				}
 				if h, ok := heldPattern(rp); ok {
 					p = append(p, h)
 				}
@@ -1026,6 +1035,27 @@ func heldPattern(rp *rowPlan) (placed, bool) {
 // heldRoute answers a row that cannot be built. It has no method matcher (a
 // method the row does not list must not fall to a shorter path), and says
 // nothing of why.
+// heldSemis adds to a held row the copy of its 503 for the ; and \ spellings
+// of its path (see withSemis): a hold that only knew the plain path let
+// /admin;x=1 fall to the open row below it, with no login.
+func heldSemis(dst []placed, d store.Domain, ref RouteRow) []placed {
+	if d.Path == "" {
+		return dst
+	}
+	if s, ok := semi(d.Path, heldRoute(d.Host, d.Path)); ok {
+		dst = append(dst, placed{d.Host, semiMark + strings.ToLower(d.Path), s, ref})
+	}
+	return dst
+}
+
+// HeldSemiRoute is HeldRoute for the ; and \ spellings of path.
+func HeldSemiRoute(host, path string) (any, bool) {
+	if path == "" {
+		return nil, false
+	}
+	return semi(path, heldRoute(host, path))
+}
+
 func heldRoute(host, path string) route {
 	return route{"match": match(host, path, nil), "terminal": true, "handle": []route{{
 		"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",

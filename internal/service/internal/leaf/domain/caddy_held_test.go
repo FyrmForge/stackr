@@ -276,8 +276,9 @@ var heldCases = []heldCase{
 		asks: []req{
 			{"h.example.com", "/", "GET"}, {"h.example.com", "/other", "GET"}, {"h.example.com", "/administrator", "GET"},
 			{"h.example.com", "/admin", "GET"}, {"h.example.com", "/admin/x", "GET"}, {"h.example.com", "/admin/x/y", "POST"},
+			{"h.example.com", "/admin;x=1", "GET"}, {"h.example.com", "/admin%5cx", "GET"}, {"h.example.com", "/;/admin", "GET"}, {"h.example.com", "/administrator;x", "GET"},
 		},
-		want: []string{app1, app1, app1, "503", "503", "503"},
+		want: []string{app1, app1, app1, "503", "503", "503", "503", "503", "503", app1},
 		priv: true,
 	},
 	{
