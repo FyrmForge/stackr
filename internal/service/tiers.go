@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -97,16 +96,17 @@ func (o *Orchestrator) slugEnvs(ctx context.Context, orgID, slug string) ([]Envi
 }
 
 // RenameTier moves the slug. Stack envs keep theirs, so they leave the tier.
-// A rename that moves envs to another placement is refused with *MoveNeeded;
-// RenameTierMove confirms it.
+// A rename that moves envs to another placement or flips addresses between
+// public and private is refused with *ConfirmNeeded; RenameTierMove confirms
+// it with the code.
 func (o *Orchestrator) RenameTier(ctx context.Context, orgID, slug, newSlug string) (Tier, error) {
 	t, _, err := o.RenameTierMove(ctx, nil, orgID, slug, newSlug, "")
 	return t, err
 }
 
-// RenameTierMove is RenameTier that, when confirm is the tier's current slug,
+// RenameTierMove is RenameTier that, when confirm is the code of the refusal,
 // moves the envs that the renamed tier's pin now covers (an env already named
-// newSlug) instead of refusing.
+// newSlug) and starts the cutovers of the addresses that flip.
 func (o *Orchestrator) RenameTierMove(ctx context.Context, by *Principal, orgID, slug, newSlug, confirm string) (Tier, []Job, error) {
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
@@ -134,15 +134,12 @@ func (o *Orchestrator) RenameTierMove(ctx context.Context, by *Principal, orgID,
 		if err != nil {
 			return t, nil, err
 		}
-		if pp, err = o.planChange(ctx, og, scopeChange{Kind: scopeTier, ID: t.ID, Rename: newSlug}, nil, confirm == slug); err != nil {
+		if pp, err = o.planChange(ctx, og, scopeChange{Kind: scopeTier, ID: t.ID, Rename: newSlug}, nil, true); err != nil {
 			return t, nil, err
-		}
-		if by == nil && len(pp.moving) > 0 {
-			return t, nil, &MoveNeeded{Plans: pp.plans}
 		}
 		// envs already named newSlug join the tier and take its ingress default
 		c := hostChange{OrgID: orgID, Tiers: map[string]*string{slug: nil, newSlug: &t.TileIngress}}
-		if flips, err = o.checkDefaultsChange(ctx, c, confirm == slug); err != nil {
+		if flips, err = o.guardDefaults(ctx, c, by, pp, confirm); err != nil {
 			return t, nil, err
 		}
 	}
@@ -185,15 +182,14 @@ func (o *Orchestrator) ReorderTiers(ctx context.Context, orgID string, slugs []s
 
 // DeleteTier drops the tier; the stack envs named like it leave it (they
 // keep their names and take their own lock). It refuses while its envs'
-// addresses would move between public and private (*IngressFlipNeeded) or
-// its envs would move to another placement (*MoveNeeded);
-// DeleteTierConfirm takes the slug as the confirmation.
+// addresses would move between public and private or its envs would move to
+// another placement (*ConfirmNeeded); DeleteTierConfirm takes its code.
 func (o *Orchestrator) DeleteTier(ctx context.Context, orgID, slug string) error {
 	return o.DeleteTierConfirm(ctx, orgID, slug, "")
 }
 
-// DeleteTierConfirm is DeleteTier that, when confirm is the tier's slug,
-// goes ahead and starts the cutovers of the addresses that flip.
+// DeleteTierConfirm is DeleteTier that, when confirm is the code of the
+// refusal, goes ahead and starts the cutovers of the addresses that flip.
 func (o *Orchestrator) DeleteTierConfirm(ctx context.Context, orgID, slug, confirm string) error {
 	_, err := o.DeleteTierMove(ctx, nil, orgID, slug, confirm)
 	return err
@@ -210,16 +206,13 @@ func (o *Orchestrator) DeleteTierMove(ctx context.Context, by *Principal, orgID,
 	if err != nil {
 		return nil, err
 	}
-	pp, err := o.planChange(ctx, og, scopeChange{Kind: scopeTier, ID: t.ID, Delete: true}, nil, confirm == slug)
+	pp, err := o.planChange(ctx, og, scopeChange{Kind: scopeTier, ID: t.ID, Delete: true}, nil, true)
 	if err != nil {
 		return nil, err
 	}
-	if by == nil && len(pp.moving) > 0 {
-		return nil, &MoveNeeded{Plans: pp.plans}
-	}
 	// the addresses of envs in the tier lose its ingress default (the check
 	// is the same one a rename makes)
-	flips, err := o.checkDefaultsChange(ctx, hostChange{OrgID: orgID, Tiers: map[string]*string{slug: nil}}, confirm == slug)
+	flips, err := o.guardDefaults(ctx, hostChange{OrgID: orgID, Tiers: map[string]*string{slug: nil}}, by, pp, confirm)
 	if err != nil {
 		return nil, err
 	}
@@ -322,39 +315,10 @@ func (o *Orchestrator) SetEnvLock(ctx context.Context, envID string, locked bool
 	return e, o.redeployRunning(ctx, ts)
 }
 
-// IngressFlipNeeded refuses a change that would move addresses between
-// public and private until the caller confirms it (the scope's slug).
-type IngressFlipNeeded struct{ Flips []IngressFlip }
-
-func (e *IngressFlipNeeded) Error() string {
-	hosts := make([]string, len(e.Flips))
-	for i, f := range e.Flips {
-		hosts[i] = f.Host
-	}
-	return fmt.Sprintf("%d addresses would move between public and private: %s. Confirm to continue.", len(hosts), strings.Join(hosts, ", "))
-}
-
-// checkIngressChange refuses c when a host would get two different defaults,
-// and asks for confirmation (*IngressFlipNeeded) when it flips hosts between
-// public and private. It returns the flips a confirmed change makes: the
-// caller enqueues their cutovers in the tx of the change.
-func (o *Orchestrator) checkIngressChange(ctx context.Context, c hostChange, confirmed bool) ([]IngressFlip, error) {
-	if err := o.checkHostConflicts(ctx, c); err != nil {
-		return nil, err
-	}
-	flips, err := o.planFlips(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	if len(flips) > 0 && !confirmed {
-		return nil, &IngressFlipNeeded{Flips: flips}
-	}
-	return flips, nil
-}
-
-// checkDefaultsChange is checkIngressChange for a tier or env rename, which
-// can only matter once the org has an ingress default.
-func (o *Orchestrator) checkDefaultsChange(ctx context.Context, c hostChange, confirmed bool) ([]IngressFlip, error) {
+// guardDefaults is guard for a change of the tier or env names, which can
+// only flip addresses once the org has an ingress default. Without a
+// principal the envs of pp cannot be moved, so they are asked about too.
+func (o *Orchestrator) guardDefaults(ctx context.Context, c hostChange, by *Principal, pp pinChange, confirm string) ([]IngressFlip, error) {
 	og, err := o.orgs.Get(ctx, c.OrgID)
 	if err != nil {
 		return nil, err
@@ -368,9 +332,13 @@ func (o *Orchestrator) checkDefaultsChange(ctx context.Context, c hostChange, co
 		set = set || t.TileIngress != ""
 	}
 	if !set {
-		return nil, nil
+		c = hostChange{}
 	}
-	return o.checkIngressChange(ctx, c, confirmed)
+	flips, err := o.guard(ctx, c, pp, confirm)
+	if err == nil && by == nil && len(pp.moving) > 0 {
+		return nil, &ConfirmNeeded{Moves: pp.plans, Code: confirmCode(nil, pp.plans)}
+	}
+	return flips, err
 }
 
 // checkIngressDefault refuses a default name some address it would cover
@@ -431,7 +399,7 @@ func (o *Orchestrator) ingressFollows(ctx context.Context) error {
 
 // SetTierIngress sets the tile ingress the tier's addresses use unless they
 // name their own ("" clears it). Addresses that would move between public and
-// private are refused with *IngressFlipNeeded unless confirm is the slug.
+// private are refused with *ConfirmNeeded unless confirm is its code.
 func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, confirm string) (Tier, error) {
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
@@ -445,7 +413,7 @@ func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, co
 		return t, err
 	}
 	c := hostChange{OrgID: orgID, Tiers: map[string]*string{slug: &name}}
-	flips, err := o.checkIngressChange(ctx, c, confirm == slug)
+	flips, err := o.guard(ctx, c, pinChange{}, confirm)
 	if err != nil {
 		return t, err
 	}
@@ -462,7 +430,7 @@ func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, co
 	return t, o.ingressFollows(ctx)
 }
 
-// SetPRIngress is SetTierIngress for the org's PR envs (confirm is "pr").
+// SetPRIngress is SetTierIngress for the org's PR envs.
 func (o *Orchestrator) SetPRIngress(ctx context.Context, orgID, name, confirm string) error {
 	og, err := o.orgs.Get(ctx, orgID)
 	if err != nil {
@@ -475,7 +443,7 @@ func (o *Orchestrator) SetPRIngress(ctx context.Context, orgID, name, confirm st
 		return err
 	}
 	c := hostChange{OrgID: orgID, PR: &name}
-	flips, err := o.checkIngressChange(ctx, c, confirm == tier.PR)
+	flips, err := o.guard(ctx, c, pinChange{}, confirm)
 	if err != nil {
 		return err
 	}
@@ -609,35 +577,111 @@ func (o *Orchestrator) TiersPageOf(ctx context.Context, orgID string) (TiersPage
 }
 
 // SetTierDefaults sets a tier's ingress default and its pin ("" clears each)
-// in one go. The ingress goes first; a change that flips addresses or moves
-// envs answers *IngressFlipNeeded or *MoveNeeded until confirm is the slug.
+// in one go: one plan, one confirm, one write. A change that flips addresses
+// or moves envs answers *ConfirmNeeded, with both lists, until confirm is its
+// code; nothing is written before that.
 func (o *Orchestrator) SetTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin, confirm string) (Tier, error) {
-	t, err := o.SetTierIngress(ctx, orgID, slug, ingress, confirm)
-	if err != nil {
-		return t, err
-	}
-	_, err = o.SetTierPin(ctx, by, orgID, slug, pin, confirm)
+	t, _, err := o.setTierDefaults(ctx, by, orgID, slug, ingress, pin, confirm)
 	return t, err
 }
 
-// PlanTierDefaults is what SetTierDefaults with no confirm would answer,
-// with nothing written: *IngressFlipNeeded or *MoveNeeded when the change
-// waits for a confirm, a refusal, or nil.
-func (o *Orchestrator) PlanTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin string) error {
+func (o *Orchestrator) setTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin, confirm string) (Tier, []Job, error) {
+	d, err := o.planTierDefaults(ctx, by, orgID, slug, ingress, pin, confirm)
+	if err != nil {
+		return d.t, nil, err
+	}
+	t := d.t
+	err = o.store.Tx(ctx, func(tx store.Tx) error {
+		if d.ingress {
+			t.TileIngress = d.name
+		}
+		if d.pinSet {
+			t.PlacementID = d.ch.Pin
+		}
+		if d.ingress || d.pinSet {
+			if err := tx.Tiers.Update(ctx, t); err != nil {
+				return err
+			}
+		}
+		if d.pinSet {
+			if err := o.auditPlacement(ctx, tx, by, "placement.pin", scopeTier, t.ID, "placement "+pin); err != nil {
+				return err
+			}
+		}
+		return enqueueFlips(ctx, tx, d.flips)
+	})
+	if err != nil {
+		return t, nil, err
+	}
+	jobs, err := o.runMoves(ctx, by, d.pp)
+	if err == nil {
+		err = o.followPin(ctx, d.pp)
+	}
+	if err != nil {
+		return t, jobs, err
+	}
+	if d.pinSet {
+		o.kickMesh()
+	}
+	return t, jobs, o.ingressFollows(ctx)
+}
+
+// tierDefaults is a tier defaults change worked out, nothing written.
+type tierDefaults struct {
+	t       Tier
+	name    string // the ingress default after
+	ingress bool   // it changes
+	ch      scopeChange
+	pinSet  bool // the pin changes
+	pp      pinChange
+	flips   []IngressFlip
+}
+
+func (o *Orchestrator) planTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin, confirm string) (tierDefaults, error) {
+	var d tierDefaults
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
-		return err
+		return d, err
 	}
-	if name := normIngress(ingress); name != t.TileIngress {
+	d.t = t
+	og, err := o.orgs.Get(ctx, orgID)
+	if err != nil {
+		return d, err
+	}
+	d.name = normIngress(ingress)
+	d.ingress = d.name != t.TileIngress
+	c := hostChange{}
+	if d.ingress {
 		covers := func(f rowFacts) bool { return !f.pr && f.slug == slug }
-		if err := o.checkIngressDefault(ctx, orgID, name, covers); err != nil {
-			return err
+		if err := o.checkIngressDefault(ctx, orgID, d.name, covers); err != nil {
+			return d, err
 		}
-		if _, err := o.checkIngressChange(ctx, hostChange{OrgID: orgID, Tiers: map[string]*string{slug: &name}}, false); err != nil {
-			return err
+		c = hostChange{OrgID: orgID, Tiers: map[string]*string{slug: &d.name}}
+	}
+	d.ch = scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true}
+	if pin != "" {
+		p, err := o.offers(ctx, by, orgID, pin)
+		if err != nil {
+			return d, err
+		}
+		d.ch.Pin = &p.ID
+	}
+	d.pinSet = (d.ch.Pin == nil) != (t.PlacementID == nil) || d.ch.Pin != nil && *d.ch.Pin != *t.PlacementID
+	if d.pinSet {
+		if d.pp, err = o.planChange(ctx, og, d.ch, nil, true); err != nil {
+			return d, err
 		}
 	}
-	return o.planTierPin(ctx, by, orgID, slug, pin)
+	d.flips, err = o.guard(ctx, c, d.pp, confirm)
+	return d, err
+}
+
+// PlanTierDefaults is what SetTierDefaults with no confirm would answer,
+// with nothing written: *ConfirmNeeded when the change waits for a confirm,
+// a refusal, or nil.
+func (o *Orchestrator) PlanTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin string) error {
+	_, err := o.planTierDefaults(ctx, by, orgID, slug, ingress, pin, "")
+	return err
 }
 
 // PlanPRIngress is SetPRIngress with no confirm and nothing written.
@@ -652,6 +696,53 @@ func (o *Orchestrator) PlanPRIngress(ctx context.Context, orgID, name string) er
 	if err := o.checkIngressDefault(ctx, orgID, name, func(f rowFacts) bool { return f.pr }); err != nil {
 		return err
 	}
-	_, err = o.checkIngressChange(ctx, hostChange{OrgID: orgID, PR: &name}, false)
+	_, err = o.guard(ctx, hostChange{OrgID: orgID, PR: &name}, pinChange{}, "")
 	return err
+}
+
+// TierEdit is a tier PATCH: a field left nil stays. A rename stands alone
+// (its moves and flips are its own list); lock may go with anything.
+type TierEdit struct {
+	Slug, TileIngress, Pin *string
+	Locked                 *bool
+	Confirm                string
+}
+
+// PatchTier applies a TierEdit in one call: the ingress and the pin are
+// planned, confirmed and written together before the lock is touched.
+func (o *Orchestrator) PatchTier(ctx context.Context, by *Principal, orgID, slug string, e TierEdit) (Tier, []Job, error) {
+	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
+	if err != nil {
+		return t, nil, err
+	}
+	var jobs []Job
+	switch {
+	case e.Slug != nil && *e.Slug != slug:
+		if e.TileIngress != nil || e.Pin != nil {
+			return t, nil, errs.Invalidf("slug", "rename a tier on its own; change its ingress or pin in another call")
+		}
+		if t, jobs, err = o.RenameTierMove(ctx, by, orgID, slug, *e.Slug, e.Confirm); err != nil {
+			return t, jobs, err
+		}
+		slug = t.Slug
+	case e.TileIngress != nil || e.Pin != nil:
+		v, err := o.TierViewOf(ctx, t)
+		if err != nil {
+			return t, nil, err
+		}
+		ingress, pin := t.TileIngress, v.Pin
+		if e.TileIngress != nil {
+			ingress = *e.TileIngress
+		}
+		if e.Pin != nil {
+			pin = *e.Pin
+		}
+		if t, jobs, err = o.setTierDefaults(ctx, by, orgID, slug, ingress, pin, e.Confirm); err != nil {
+			return t, jobs, err
+		}
+	}
+	if e.Locked != nil {
+		t, err = o.SetTierLock(ctx, orgID, slug, *e.Locked)
+	}
+	return t, jobs, err
 }

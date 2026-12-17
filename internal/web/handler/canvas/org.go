@@ -175,7 +175,7 @@ type pendingPlan struct {
 	slug string
 	verb string
 	mn   *service.MoveNeeded
-	fl   *service.IngressFlipNeeded
+	cn   *service.ConfirmNeeded
 	vals url.Values
 }
 
@@ -183,7 +183,7 @@ type pendingPlan struct {
 // (no error); any other result passes through.
 func stashPlan(c *echo.Context, slug, verb string, err error, vals url.Values) error {
 	p := &pendingPlan{slug: slug, verb: verb, vals: vals}
-	if !errors.As(err, &p.mn) && !errors.As(err, &p.fl) {
+	if !errors.As(err, &p.mn) && !errors.As(err, &p.cn) {
 		return err
 	}
 	c.Set(tierPlanKey, p)
@@ -219,7 +219,7 @@ func keepPlan(c *echo.Context) {
 	}
 	q := u.Query()
 	switch {
-	case p != nil && p.verb != "delete":
+	case p != nil && p.verb != "delete" && p.verb != "rename":
 		q.Set("tab", "general")
 		q.Set("open", "tiers")
 		q.Set(planQ, p.slug)
@@ -243,8 +243,8 @@ func (p *pendingPlan) view(action string) *orgui.TierPlan {
 		v.Vals = append(v.Vals, orgui.Opt{Value: k, Label: vs[0]})
 	}
 	slices.SortFunc(v.Vals, func(a, b orgui.Opt) int { return cmp.Compare(a.Value, b.Value) })
-	if p.mn != nil {
-		for _, pl := range p.mn.Plans {
+	moves := func(ps []service.PlacementMovePlan) {
+		for _, pl := range ps {
 			v.Moves = append(v.Moves, pl.Placement+": "+pl.From+" to "+pl.To)
 			for _, k := range pl.Checks {
 				if !k.OK {
@@ -253,13 +253,18 @@ func (p *pendingPlan) view(action string) *orgui.TierPlan {
 			}
 		}
 	}
-	if p.fl != nil {
-		for _, f := range p.fl.Flips {
-			to := "public"
+	if p.mn != nil {
+		moves(p.mn.Plans)
+	}
+	if p.cn != nil {
+		moves(p.cn.Moves)
+		v.Code = p.cn.Code
+		for _, f := range p.cn.Flips { // private to public first
 			if f.ToPrivate {
-				to = "private"
+				v.Flips = append(v.Flips, f.Host+" becomes private")
+			} else {
+				v.Flips = append(v.Flips, f.Host+" becomes public")
 			}
-			v.Flips = append(v.Flips, f.Host+": "+f.From+" to "+f.To+" ("+to+")")
 		}
 	}
 	return v
@@ -289,7 +294,7 @@ func (h *handler) replan(c *echo.Context, orgID string) *pendingPlan {
 		verb = "pr/ingress"
 	}
 	p := &pendingPlan{slug: slug, verb: verb, vals: vals}
-	if !errors.As(err, &p.mn) && !errors.As(err, &p.fl) {
+	if !errors.As(err, &p.mn) && !errors.As(err, &p.cn) {
 		return nil
 	}
 	return p
@@ -751,8 +756,10 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		return "Saved.", h.orch.ReorderTiers(c.Request().Context(), og.ID, form["slugs"])
 	}), tw)
 	site.POST(o+"/tiers/:tier/rename", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
-		_, err := h.orch.RenameTier(c.Request().Context(), og.ID, c.Param("tier"), c.FormValue("name"))
-		return "Tier renamed.", err
+		slug := c.Param("tier")
+		_, _, err := h.orch.RenameTierMove(c.Request().Context(), middleware.Principal(c), og.ID, slug, c.FormValue("name"), c.FormValue("confirm"))
+		err = stashPlan(c, slug, "rename", err, url.Values{"name": {c.FormValue("name")}})
+		return planNote(c, "Tier renamed."), err
 	}), tw)
 	site.POST(o+"/tiers/:tier/delete", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		slug := c.Param("tier")

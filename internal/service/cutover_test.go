@@ -384,14 +384,14 @@ func TestCutoverTierDefaultFlipEnqueues(t *testing.T) {
 	_, err := r.env.Orch.AttachDomain(ctx, r.prod.ID, service.DomainSpec{Host: host})
 	must(t, err)
 	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "tailscale", "")
-	var need *service.IngressFlipNeeded
+	var need *service.ConfirmNeeded
 	if !errors.As(err, &need) || len(need.Flips) != 1 || need.Flips[0].Host != host {
 		t.Fatalf("err = %v, want the flip refused", err)
 	}
 	if _, ok := r.row(t, host); ok {
 		t.Fatal("a refused change enqueued a cutover")
 	}
-	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "tailscale", "prod")
+	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "tailscale", need.Code)
 	must(t, err)
 	c, ok := r.row(t, host)
 	if !ok || c.Direction != "to_private" || c.Step != "routes" {
@@ -410,7 +410,7 @@ func TestPlanTierDefaultsWritesNothing(t *testing.T) {
 	_, err := r.env.Orch.AttachDomain(ctx, r.prod.ID, service.DomainSpec{Host: host})
 	must(t, err)
 	err = r.env.Orch.PlanTierDefaults(ctx, nil, r.org, "prod", "tailscale", "")
-	var need *service.IngressFlipNeeded
+	var need *service.ConfirmNeeded
 	if !errors.As(err, &need) || len(need.Flips) != 1 || need.Flips[0].Host != host {
 		t.Fatalf("plan = %v, want the flip", err)
 	}
@@ -448,13 +448,14 @@ func TestCutoverRenamesEnqueue(t *testing.T) {
 	must(t, err)
 
 	// the tier takes the env's slug: the env joins it
-	if _, _, err := r.env.Orch.RenameTierMove(ctx, nil, r.org, "live", "stage", ""); !errors.As(err, new(*service.IngressFlipNeeded)) {
+	var cn *service.ConfirmNeeded
+	if _, _, err := r.env.Orch.RenameTierMove(ctx, nil, r.org, "live", "stage", ""); !errors.As(err, &cn) {
 		t.Fatalf("tier rename err = %v, want the flip refused", err)
 	}
 	if _, ok := r.row(t, host); ok {
 		t.Fatal("a refused rename enqueued a cutover")
 	}
-	if _, _, err := r.env.Orch.RenameTierMove(ctx, nil, r.org, "live", "stage", "live"); err != nil {
+	if _, _, err := r.env.Orch.RenameTierMove(ctx, nil, r.org, "live", "stage", cn.Code); err != nil {
 		t.Fatal(err)
 	}
 	if c, ok := r.row(t, host); !ok || c.Direction != "to_private" {
@@ -474,13 +475,13 @@ func TestCutoverRenamesEnqueue(t *testing.T) {
 	host2 := "qa.acme.dev"
 	_, err = r.env.Orch.AttachDomain(ctx, tl2.ID, service.DomainSpec{Host: host2})
 	must(t, err)
-	if _, _, _, err := r.env.Orch.RenameEnvMove(ctx, nil, en2.ID, "gold", ""); !errors.As(err, new(*service.IngressFlipNeeded)) {
+	if _, _, _, err := r.env.Orch.RenameEnvMove(ctx, nil, en2.ID, "gold", ""); !errors.As(err, &cn) {
 		t.Fatalf("env rename err = %v, want the flip refused", err)
 	}
 	if _, ok := r.row(t, host2); ok {
 		t.Fatal("a refused rename enqueued a cutover")
 	}
-	if _, _, _, err := r.env.Orch.RenameEnvMove(ctx, nil, en2.ID, "gold", "qa"); err != nil {
+	if _, _, _, err := r.env.Orch.RenameEnvMove(ctx, nil, en2.ID, "gold", cn.Code); err != nil {
 		t.Fatal(err)
 	}
 	if c, ok := r.row(t, host2); !ok || c.Direction != "to_private" {
@@ -542,7 +543,7 @@ func TestCutoverFlipBackKeepsPublished(t *testing.T) {
 	host := "www.acme.dev"
 	_, err := r.env.Orch.AttachDomain(ctx, r.prod.ID, service.DomainSpec{Host: host})
 	must(t, err)
-	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "tailscale", "prod")
+	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "tailscale", flipCode(&r, "prod", "tailscale"))
 	must(t, err)
 	r.status(false, "")
 	r.pass(t)
@@ -551,7 +552,7 @@ func TestCutoverFlipBackKeepsPublished(t *testing.T) {
 	if c, _ := r.row(t, host); c.Step != "split" || c.Generation != "published" {
 		t.Fatalf("row = %+v, want split published", c)
 	}
-	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "direct", "prod")
+	_, err = r.env.Orch.SetTierIngress(ctx, r.org, "prod", "direct", flipCode(&r, "prod", "direct"))
 	must(t, err)
 	if c, ok := r.row(t, host); !ok || c.Direction != "to_public" || c.Generation != "published" {
 		t.Fatalf("row = %+v %t, want to_public carrying published", c, ok)
@@ -640,4 +641,14 @@ func TestCutoverMassBackToPublicLeavesSplitInOnePass(t *testing.T) {
 			t.Fatalf("%s is still at split: %+v", h, c)
 		}
 	}
+}
+
+// flipCode is the code a refused SetTierIngress of slug to name asks for.
+func flipCode(r *cutRig, slug, name string) string {
+	_, err := r.env.Orch.SetTierIngress(context.Background(), r.org, slug, name, "")
+	var cn *service.ConfirmNeeded
+	if errors.As(err, &cn) {
+		return cn.Code
+	}
+	return ""
 }

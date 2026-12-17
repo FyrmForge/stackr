@@ -67,7 +67,8 @@ type PRRow struct {
 type TierPlan struct {
 	Action string
 	Word   string
-	Vals   []Opt // the form's fields, posted again
+	Code   string // set: the confirm rides in a hidden field, nobody types it
+	Vals   []Opt  // the form's fields, posted again
 	Moves  []string
 	Flips  []string
 	Failed []string // checks that fail: nothing to confirm
@@ -443,7 +444,7 @@ templ tierPlan(p TierPlan) {
 			</ul>
 		}
 		if len(p.Flips) > 0 {
-			<p class="text-rw-text mt-2">These addresses change between public and private:</p>
+			<p class="text-rw-text mt-2">These addresses change:</p>
 			<ul class="text-xs text-rw-muted font-mono">
 				for _, f := range p.Flips {
 					<li>{ f }</li>
@@ -462,9 +463,14 @@ templ tierPlan(p TierPlan) {
 				for _, o := range p.Vals {
 					<input type="hidden" name={ o.Value } value={ o.Label }/>
 				}
-				<input name="confirm" required autocomplete="off" class="input font-mono flex-1 min-w-32" placeholder={ p.Word } aria-label={ "Type " + p.Word + " to confirm" }/>
-				<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
-				<p class="basis-full text-xs text-rw-faint" data-hint>{ "Type " + p.Word + " to go ahead." }</p>
+				if p.Code != "" {
+					<input type="hidden" name="confirm" value={ p.Code }/>
+					<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
+				} else {
+					<input name="confirm" required autocomplete="off" class="input font-mono flex-1 min-w-32" placeholder={ p.Word } aria-label={ "Type " + p.Word + " to confirm" }/>
+					<button type="submit" class="btn btn-danger btn-sm">Confirm</button>
+					<p class="basis-full text-xs text-rw-faint" data-hint>{ "Type " + p.Word + " to go ahead." }</p>
+				}
 			</form>
 		}
 	</div>

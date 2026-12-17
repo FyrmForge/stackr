@@ -95,13 +95,14 @@ func (o *Orchestrator) EnvDefaultBranch(ctx context.Context, stackID string) (st
 // slice target, allow entry and env pair that names it (carrySlug). warn
 // names the references a stack file holds, which only the file can change.
 // A rename that moves the env to another placement (it joins or leaves a
-// pinned tier) is refused with *MoveNeeded; RenameEnvMove confirms it.
+// pinned tier) or flips addresses between public and private is refused with
+// *ConfirmNeeded; RenameEnvMove confirms it with the code.
 func (o *Orchestrator) RenameEnv(ctx context.Context, id, name string) (e Environment, warn []string, err error) {
 	e, warn, _, err = o.RenameEnvMove(ctx, nil, id, name, "")
 	return e, warn, err
 }
 
-// RenameEnvMove is RenameEnv that, when confirm is the env's current slug,
+// RenameEnvMove is RenameEnv that, when confirm is the code of the refusal,
 // moves the env to the placement its new slug resolves to instead of refusing.
 func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, name, confirm string) (e Environment, warn []string, jobs []Job, err error) {
 	var pp pinChange
@@ -113,14 +114,11 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		if err != nil {
 			return cur, nil, nil, err
 		}
-		if pp, err = o.planChange(ctx, og, scopeChange{Kind: ScopeEnv, ID: id, Rename: sl}, nil, confirm == cur.Slug); err != nil {
+		if pp, err = o.planChange(ctx, og, scopeChange{Kind: ScopeEnv, ID: id, Rename: sl}, nil, true); err != nil {
 			return cur, nil, nil, err
 		}
-		if by == nil && len(pp.moving) > 0 {
-			return cur, nil, nil, &MoveNeeded{Plans: pp.plans}
-		}
 		// the env takes the ingress default of its new slug's tier
-		if flips, err = o.checkDefaultsChange(ctx, hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}, confirm == cur.Slug); err != nil {
+		if flips, err = o.guardDefaults(ctx, hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}, by, pp, confirm); err != nil {
 			return cur, nil, nil, err
 		}
 	}

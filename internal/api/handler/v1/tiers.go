@@ -29,12 +29,13 @@ type TierOut struct {
 	Jobs []service.Job `json:"jobs,omitempty"`
 }
 
-// TierAsk is the 409 body of a tier change that needs a confirm: the env
-// moves it would start and the addresses it would flip between public and
-// private. Send the change again with confirm set to the tier's slug.
+// TierAsk is the 409 body of a change that needs a confirm: the env moves it
+// would start and the addresses it would flip between public and private,
+// private to public first. Send the change again with confirm set to Code.
 type TierAsk struct {
 	Error  string           `json:"error"`
 	Status int              `json:"status"`
+	Code   string           `json:"code"`
 	Moves  []MovePlanOut    `json:"moves,omitempty"`
 	Flips  []IngressFlipOut `json:"flips,omitempty"`
 }
@@ -47,22 +48,22 @@ type IngressFlipOut struct {
 	ToPrivate bool   `json:"to_private"`
 }
 
-// asks answers a *MoveNeeded or *IngressFlipNeeded of e as a 409 TierAsk.
+// asks answers a *ConfirmNeeded or *MoveNeeded of e as a 409 TierAsk.
 func (h *H) asks(e Endpoint) Endpoint {
 	inner := e.Handle
 	e.Handle = func(c *echo.Context) error {
 		err := inner(c)
+		var cn *service.ConfirmNeeded
 		var mn *service.MoveNeeded
-		var fl *service.IngressFlipNeeded
 		switch {
-		case errors.As(err, &mn):
-			return c.JSON(http.StatusConflict, TierAsk{Error: err.Error(), Status: http.StatusConflict, Moves: movePlansOut(h.looked(c, mn.Plans...))})
-		case errors.As(err, &fl):
-			out := TierAsk{Error: err.Error(), Status: http.StatusConflict}
-			for _, f := range fl.Flips {
+		case errors.As(err, &cn):
+			out := TierAsk{Error: err.Error(), Status: http.StatusConflict, Code: cn.Code, Moves: movePlansOut(h.looked(c, cn.Moves...))}
+			for _, f := range cn.Flips {
 				out.Flips = append(out.Flips, IngressFlipOut{Host: f.Host, From: f.From, To: f.To, ToPrivate: f.ToPrivate})
 			}
 			return c.JSON(http.StatusConflict, out)
+		case errors.As(err, &mn):
+			return c.JSON(http.StatusConflict, TierAsk{Error: err.Error(), Status: http.StatusConflict, Moves: movePlansOut(h.looked(c, mn.Plans...))})
 		}
 		return err
 	}
@@ -115,36 +116,14 @@ func (h *H) UpdateTier() Endpoint {
 			return TierOut{}, errs.Invalidf("", "send slug, locked, tile_ingress, pin or a mix")
 		}
 		var out TierOut
-		var t service.Tier
-		var err error
-		if in.Slug != nil {
-			var jobs []service.Job
-			if t, jobs, err = h.Orch.RenameTierMove(ctx, by, org, slug, *in.Slug, in.Confirm); err != nil {
-				return out, err
-			}
-			out.Jobs = append(out.Jobs, jobs...)
-			if in.Confirm == slug {
-				in.Confirm = t.Slug
-			}
-			slug = t.Slug
+		t, jobs, err := h.Orch.PatchTier(ctx, by, org, slug, service.TierEdit{
+			Slug: in.Slug, Locked: in.Locked, TileIngress: in.TileIngress, Pin: in.Pin, Confirm: in.Confirm,
+		})
+		out.Jobs = jobs
+		if err != nil {
+			return out, err
 		}
-		if in.Locked != nil {
-			if t, err = h.Orch.SetTierLock(ctx, org, slug, *in.Locked); err != nil {
-				return out, err
-			}
-		}
-		if in.TileIngress != nil {
-			if t, err = h.Orch.SetTierIngress(ctx, org, slug, *in.TileIngress, in.Confirm); err != nil {
-				return out, err
-			}
-		}
-		if in.Pin != nil {
-			jobs, err := h.Orch.SetTierPin(ctx, by, org, slug, *in.Pin, in.Confirm)
-			if err != nil {
-				return out, err
-			}
-			out.Jobs = append(out.Jobs, jobs...)
-		}
+		slug = t.Slug
 		if t, err = h.Orch.TierBySlug(ctx, org, slug); err != nil {
 			return out, err
 		}
@@ -173,6 +152,17 @@ func (h *H) ReorderTiers() Endpoint {
 	return Done(func(c *echo.Context, in SlugsIn) error { return h.Orch.ReorderTiers(rc(c), orgID(c), in.Slugs) })
 }
 
+// TierDeleteIn is the optional body of a tier delete: Confirm is the code of
+// the 409 that listed what the delete flips or moves.
+type TierDeleteIn struct {
+	Confirm string `json:"confirm,omitempty"`
+}
+
+func (TierDeleteIn) BodyOptional() {}
+
 func (h *H) DeleteTier() Endpoint {
-	return Done(func(c *echo.Context, _ None) error { return h.Orch.DeleteTier(rc(c), orgID(c), c.Param("tier")) })
+	return h.asks(Done(func(c *echo.Context, in TierDeleteIn) error {
+		_, err := h.Orch.DeleteTierMove(rc(c), middleware.Principal(c), orgID(c), c.Param("tier"), in.Confirm)
+		return err
+	}))
 }

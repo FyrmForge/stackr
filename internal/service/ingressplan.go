@@ -44,6 +44,7 @@ type HostPolicy struct {
 type HostPlan struct {
 	Generation string                // hex sha256 of the sorted (host, flags) list + panel
 	Complete   bool                  // false when any lookup failed; never drives cleanup
+	Unknown    map[string]string     // hosts whose lookup failed, with their org ("" = not known); never public
 	Hosts      map[string]HostPolicy // by canonical (lower case, no trailing dot) host
 	Panel      *HostPolicy           // non-nil when panel_tailscale is on
 }
@@ -80,11 +81,11 @@ func (o *Orchestrator) ingressPlan(ctx context.Context) (HostPlan, error) {
 
 // rawHostPlan is the wanted policy of every host, flags straight from Want.
 func (o *Orchestrator) rawHostPlan(ctx context.Context) (HostPlan, error) {
-	wants, complete, err := o.hostWants(ctx, hostChange{})
+	wants, failed, err := o.hostWants(ctx, hostChange{})
 	if err != nil {
 		return HostPlan{}, err
 	}
-	plan := HostPlan{Complete: complete, Hosts: make(map[string]HostPolicy, len(wants))}
+	plan := HostPlan{Complete: len(failed) == 0, Unknown: failed, Hosts: make(map[string]HostPolicy, len(wants))}
 	for h, w := range wants {
 		plan.Hosts[h] = policyOf(HostPolicy{Host: h, Want: w.Want, Source: w.Source, ConnectorID: w.ConnectorID, Private: w.Private, Blocked: w.Blocked})
 	}
@@ -242,34 +243,127 @@ type hostChange struct {
 	Tiers map[string]*string
 	PR    *string           // the org's PR default
 	Envs  map[string]string // env id to its new slug (a rename)
-	Rows  []hostRow         // rows an import adds
+	Rows  []hostRow         // rows a change adds, edits or removes (see hostRow)
 	// Cleared: hosts whose stored pick the change clears (a stack file that
 	// names none), so the pick no longer quiets the check.
 	Cleared map[string]bool
 }
 
-// hostRow is a row added by a change.
+// hostRow is a row a change adds (ID ""), edits (ID of the stored row) or
+// removes (Remove). Explicit is the ingress it names, "" for none. A new row
+// sits in the env EnvSlug of c.OrgID (PR: a PR env) unless TileID names its
+// real tile.
 type hostRow struct {
+	ID, TileID              string
 	Host, Explicit, EnvSlug string
-	PR                      bool
+	PR, Remove              bool
+}
+
+// simulateRows lays c.Rows over ds the way leaf/domain writes them: a row
+// that names an ingress (new or changed) is written to every row of its host
+// in the same org (alignHost); a new row naming none takes its siblings' name
+// (joinHost). Nothing is stored. memo gets the facts of rows with no tile.
+func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c hostChange, memo map[string]rowFacts) ([]store.Domain, error) {
+	if len(c.Rows) == 0 {
+		return ds, nil
+	}
+	out := slices.Clone(ds)
+	for i, r := range c.Rows {
+		host := canonHost(r.Host)
+		row := store.Domain{ID: r.ID, Host: host, TileID: r.TileID, TileIngress: normIngress(r.Explicit)}
+		idx := -1
+		if r.ID != "" {
+			idx = slices.IndexFunc(out, func(d store.Domain) bool { return d.ID == r.ID })
+			if idx < 0 {
+				continue // already gone
+			}
+			if r.Remove {
+				out = slices.Delete(out, idx, idx+1)
+				continue
+			}
+			row = out[idx]
+			row.Host = host
+			if r.TileID != "" {
+				row.TileID = r.TileID
+			}
+		} else {
+			row.ID = fmt.Sprintf("zz-new-%d", i)
+			if row.TileID == "" {
+				row.TileID = row.ID
+				memo[row.ID] = rowFacts{org: c.OrgID, slug: r.EnvSlug, pr: r.PR}
+			}
+		}
+		f, err := o.rowFactsOf(ctx, row.TileID, memo)
+		if err != nil {
+			return nil, err
+		}
+		was := ""
+		if idx >= 0 {
+			was = out[idx].TileIngress
+		}
+		named := normIngress(r.Explicit)
+		sibs := func(set func(d *store.Domain)) error {
+			for j := range out {
+				if j == idx || canonHost(out[j].Host) != host {
+					continue
+				}
+				sf, err := o.rowFactsOf(ctx, out[j].TileID, memo)
+				if err != nil {
+					return err
+				}
+				if sf.org == f.org {
+					set(&out[j])
+				}
+			}
+			return nil
+		}
+		switch {
+		case idx < 0 && named == "":
+			// joinHost: the new row takes the name its siblings share
+			var have, from string
+			if err := sibs(func(d *store.Domain) {
+				if d.TileIngress != "" && (from == "" || d.ID < from) {
+					have, from = d.TileIngress, d.ID
+				}
+			}); err != nil {
+				return nil, err
+			}
+			row.TileIngress = have
+		case idx < 0 || named != was:
+			row.TileIngress = named
+			if err := sibs(func(d *store.Domain) { d.TileIngress = named }); err != nil {
+				return nil, err
+			}
+		default:
+			row.TileIngress = was
+		}
+		if idx >= 0 {
+			out[idx] = row
+		} else {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // hostWants resolves every host under c. complete is false when a host's
 // lookup failed; such a host is absent.
-func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]hostWant, bool, error) {
+func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]hostWant, map[string]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
+	}
+	memo, m := map[string]rowFacts{}, ingressMemo{}
+	if ds, err = o.simulateRows(ctx, ds, c, memo); err != nil {
+		return nil, nil, err
 	}
 	slices.SortFunc(ds, func(a, b store.Domain) int { return cmp.Compare(a.ID, b.ID) })
 	hi := domain.HostIngresses(ds)
-	memo, m := map[string]rowFacts{}, ingressMemo{}
 	out := map[string]hostWant{}
-	complete := true
-	failed := map[string]bool{}
+	failed := map[string]string{}
 	for _, d := range ds {
 		host := canonHost(d.Host)
-		if failed[host] {
+		if _, bad := failed[host]; bad {
 			continue
 		}
 		w, err := o.wantOf(ctx, d, hi[d.Host], c, memo, m)
@@ -282,14 +376,15 @@ func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]
 				out[host] = w
 			}
 		case errors.Is(err, errs.ErrNotFound), errors.Is(err, errBrokenConn):
-			complete = false
-			failed[host] = true
+			// never public: the host is left out and named with its org
+			f, _ := o.rowFactsOf(ctx, d.TileID, memo)
+			failed[host] = f.org
 			delete(out, host)
 		default:
-			return nil, false, err
+			return nil, nil, err
 		}
 	}
-	return out, complete, nil
+	return out, failed, nil
 }
 
 var errBrokenConn = errors.New("connection not usable")
@@ -503,26 +598,30 @@ type IngressFlip struct {
 }
 
 // planFlips is the hosts whose Private would flip under c, for the plan shown
-// before a tier or env change. It refuses when a host could not be resolved:
-// a plan must not hide a flip.
+// before a change. It refuses when a host the change touches could not be
+// resolved (one in another org does not matter): a plan must not hide a flip.
 func (o *Orchestrator) planFlips(ctx context.Context, c hostChange) ([]IngressFlip, error) {
-	before, ok1, err := o.hostWants(ctx, hostChange{})
+	before, bad1, err := o.hostWants(ctx, hostChange{})
 	if err != nil {
 		return nil, err
 	}
-	after, ok2, err := o.hostWants(ctx, c)
+	after, bad2, err := o.hostWants(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	if !ok1 || !ok2 {
-		return nil, errs.Conflictf("Some addresses could not be checked. Try again once their connections are healthy.")
+	for _, bad := range []map[string]string{bad1, bad2} {
+		for h, org := range bad {
+			if c.touches(h, org) {
+				return nil, errNoCheck
+			}
+		}
 	}
 	var out []IngressFlip
 	for h, a := range after {
-		if b := before[h]; b.Private != a.Private {
+		if b, ok := before[h]; ok && b.Private != a.Private {
 			out = append(out, IngressFlip{Host: h, From: b.Want, To: a.Want, ToPrivate: a.Private})
 		}
 	}
-	slices.SortFunc(out, func(a, b IngressFlip) int { return cmp.Compare(a.Host, b.Host) })
+	sortFlips(out)
 	return out, nil
 }

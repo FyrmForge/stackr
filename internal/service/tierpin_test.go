@@ -60,9 +60,6 @@ func TestTierPin(t *testing.T) {
 	c3 := addPlacement(t, n, "c3", n.ctl.ID, true)
 	_, err := n.orch.CreateTier(ctx, acme, "dev")
 	must(t, err)
-	if _, err := n.orch.SetTierPin(ctx, &Principal{}, acme, "dev", "c2", ""); err == nil {
-		t.Fatal("a non-owner pinned a tier")
-	}
 	jobs, err := n.orch.SetTierPin(ctx, own, acme, "dev", "c2", "")
 	must(t, err)
 	if len(jobs) != 0 || envPlacement(t, n, n.dev.ID) != c2.ID {
@@ -125,12 +122,12 @@ func TestTierRenameMoves(t *testing.T) {
 	_, err = n.orch.SetTierPin(ctx, own, acme, "prod", "eu", "")
 	must(t, err)
 
-	var need *MoveNeeded
+	var need *ConfirmNeeded
 	if _, err := n.orch.RenameTier(ctx, acme, "prod", "dev"); !errors.As(err, &need) {
-		t.Fatalf("tier rename onto dev = %v, want MoveNeeded", err)
+		t.Fatalf("tier rename onto dev = %v, want ConfirmNeeded", err)
 	}
 	if _, _, err := n.orch.RenameEnv(ctx, n.dev.ID, "prod"); !errors.As(err, &need) {
-		t.Fatalf("env rename into prod = %v, want MoveNeeded", err)
+		t.Fatalf("env rename into prod = %v, want ConfirmNeeded", err)
 	}
 	if got, _ := n.st.Environments.Get(ctx, n.dev.ID); got.Slug != "dev" {
 		t.Errorf("refused rename still renamed: %q", got.Slug)

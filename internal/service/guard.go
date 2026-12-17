@@ -1,0 +1,126 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
+)
+
+// guard.go is the one place that stops a change from opening a private
+// address, or moving an env, that nobody was shown. Every road that writes an
+// ingress default, a row's ingress, an env slug or a pin calls guard right
+// before it writes; the plans of the screens and files call it to show.
+
+// ConfirmNeeded refuses a change that flips addresses between public and
+// private or moves envs, until the caller sends Code back: a fingerprint of
+// exactly this list. A list that changed since is refused again with its own.
+type ConfirmNeeded struct {
+	Flips []IngressFlip       // private to public first
+	Moves []PlacementMovePlan // envs that change node
+	Code  string
+}
+
+func (e *ConfirmNeeded) Error() string {
+	var parts []string
+	for _, f := range e.Flips {
+		if f.ToPrivate {
+			parts = append(parts, f.Host+" becomes private")
+		} else {
+			parts = append(parts, f.Host+" becomes public")
+		}
+	}
+	for _, m := range e.Moves {
+		parts = append(parts, m.Placement+" moves")
+	}
+	return strings.Join(parts, ", ") + ". Confirm to continue."
+}
+
+// confirmCode is the short fingerprint of a set of flips and moves: sorted
+// (host, from, to) and (env, from, to) lines, so the order never matters.
+func confirmCode(flips []IngressFlip, plans []PlacementMovePlan) string {
+	var lines []string
+	for _, f := range flips {
+		lines = append(lines, fmt.Sprintf("flip|%s|%s|%s", canonHost(f.Host), f.From, f.To))
+	}
+	for _, p := range plans {
+		if len(p.Envs) == 0 {
+			lines = append(lines, fmt.Sprintf("move|%s|%s|%s", p.Placement, p.From, p.To))
+		}
+		for _, e := range p.Envs {
+			lines = append(lines, fmt.Sprintf("move|%s|%s|%s", e.Path, p.From, p.To))
+		}
+	}
+	slices.Sort(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// sortFlips puts the private to public flips first, then by host.
+func sortFlips(fs []IngressFlip) {
+	slices.SortFunc(fs, func(a, b IngressFlip) int {
+		if a.ToPrivate != b.ToPrivate {
+			if a.ToPrivate {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Host, b.Host)
+	})
+}
+
+type trustedKey struct{}
+
+// trustedApply marks ctx as an apply of a plan the owner approved: the
+// caller has compared the exact set of hosts and envs with the approved one,
+// so guard does not ask again. Never set it from a request.
+func trustedApply(ctx context.Context) context.Context {
+	return context.WithValue(ctx, trustedKey{}, true)
+}
+
+// empty: c changes nothing a host's ingress reads.
+func (c hostChange) empty() bool {
+	return len(c.Tiers) == 0 && c.PR == nil && len(c.Envs) == 0 && len(c.Rows) == 0 && len(c.Cleared) == 0
+}
+
+// guard works out everything c (addresses) and pp (envs that move) do, and
+// refuses with *ConfirmNeeded unless confirm is the code of exactly that
+// set. It returns the flips for enqueueFlips in the tx of the change.
+// Nothing is written.
+func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, confirm string) ([]IngressFlip, error) {
+	var flips []IngressFlip
+	if !c.empty() {
+		if err := o.checkHostConflicts(ctx, c); err != nil {
+			return nil, err
+		}
+		var err error
+		if flips, err = o.planFlips(ctx, c); err != nil {
+			return nil, err
+		}
+	}
+	if len(flips) == 0 && !pmAsks(pp.plans) {
+		return nil, nil
+	}
+	sortFlips(flips)
+	code := confirmCode(flips, pp.plans)
+	if confirm != code && ctx.Value(trustedKey{}) == nil {
+		return nil, &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}
+	}
+	return flips, nil
+}
+
+// touches says whether a host the change could not resolve is one it may
+// change: its org is the change's, or it is not known, or the change has no
+// org (server wide), or a row edit names it.
+func (c hostChange) touches(host, org string) bool {
+	if c.OrgID == "" || org == "" || org == c.OrgID {
+		return true
+	}
+	return slices.ContainsFunc(c.Rows, func(r hostRow) bool { return canonHost(r.Host) == host })
+}
+
+var errNoCheck = errs.Conflictf("Some addresses could not be checked. Try again once their connections are healthy.")

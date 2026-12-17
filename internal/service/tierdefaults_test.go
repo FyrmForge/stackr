@@ -104,9 +104,9 @@ func TestSetPRIngress(t *testing.T) {
 	}
 }
 
-func TestIngressFlipNeededMessage(t *testing.T) {
-	e := &service.IngressFlipNeeded{Flips: []service.IngressFlip{{Host: "a.acme.dev"}, {Host: "b.acme.dev"}}}
-	if got := e.Error(); !strings.Contains(got, "2 addresses") || !strings.Contains(got, "a.acme.dev, b.acme.dev") {
+func TestConfirmNeededMessage(t *testing.T) {
+	e := &service.ConfirmNeeded{Flips: []service.IngressFlip{{Host: "a.acme.dev"}, {Host: "b.acme.dev", ToPrivate: true}}}
+	if got := e.Error(); !strings.Contains(got, "a.acme.dev becomes public") || !strings.Contains(got, "b.acme.dev becomes private") {
 		t.Errorf("message = %q", got)
 	}
 }

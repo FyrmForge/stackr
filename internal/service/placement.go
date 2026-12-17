@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/exits"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
@@ -806,49 +805,18 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 }
 
 // SetTierPin pins the org's tier to a placement by name ("" clears it): its
-// envs follow, as PinScope does. Owner only.
+// envs follow, as PinScope does. The caller holds tier.write (middleware).
+// Moves that ask are refused with *ConfirmNeeded until confirm is its code.
 func (o *Orchestrator) SetTierPin(ctx context.Context, by *Principal, orgID, slug, name, confirm string) ([]Job, error) {
-	if by == nil || authz.Can(by.Access, "tier.write", authz.Resource{OrgID: orgID}) != nil {
+	if by == nil {
 		return nil, errs.Refusedf("an org owner pins a tier")
 	}
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
 		return nil, err
 	}
-	og, err := o.store.Orgs.Get(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	var p store.Placement
-	if name != "" {
-		if p, err = o.offers(ctx, by, orgID, name); err != nil {
-			return nil, err
-		}
-	}
-	return o.pinScope(ctx, by, og, scopeTier, t.ID, p, name, confirm, nil)
-}
-
-// planTierPin is SetTierPin's answer with nothing written: *MoveNeeded when
-// a confirm is due, a refusal, or nil.
-func (o *Orchestrator) planTierPin(ctx context.Context, by *Principal, orgID, slug, name string) error {
-	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
-	if err != nil {
-		return err
-	}
-	og, err := o.store.Orgs.Get(ctx, orgID)
-	if err != nil {
-		return err
-	}
-	ch := scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true}
-	if name != "" {
-		p, err := o.offers(ctx, by, orgID, name)
-		if err != nil {
-			return err
-		}
-		ch.Pin = &p.ID
-	}
-	_, err = o.planChange(ctx, og, ch, nil, false)
-	return err
+	_, jobs, err := o.setTierDefaults(ctx, by, orgID, slug, t.TileIngress, name, confirm)
+	return jobs, err
 }
 
 // pinScope sets or clears the pin of an org, stack or tier (name "" clears).

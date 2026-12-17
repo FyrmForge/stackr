@@ -29,16 +29,16 @@ func TestTierPlanRender(t *testing.T) {
 	if p == nil {
 		t.Fatal("no plan stashed")
 	}
-	fl := &service.IngressFlipNeeded{Flips: []service.IngressFlip{{Host: "wiki.example.com", From: "direct", To: "tailscale", ToPrivate: true}}}
-	p.fl = fl
+	fl := &service.ConfirmNeeded{Flips: []service.IngressFlip{{Host: "wiki.example.com", From: "direct", To: "tailscale", ToPrivate: true}}}
+	p.cn = fl
 	v := orgui.TiersView{Base: "/t", Rows: []orgui.TierRow{{Slug: "dev", Plan: p.view("/t/dev/defaults")}}}
 	var buf bytes.Buffer
 	if err := orgui.Tiers(v).Render(context.Background(), &buf); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Review the change", "acme/shop/dev: home to eu", "wiki.example.com: direct to tailscale (private)",
-		`hx-post="/t/dev/defaults"`, `name="confirm"`, `placeholder="dev"`,
+		"Review the change", "acme/shop/dev: home to eu", "wiki.example.com becomes private",
+		`hx-post="/t/dev/defaults"`, `name="confirm"`,
 		`name="ingress" value="tailscale"`, `name="pin" value="eu"`,
 	} {
 		if !strings.Contains(buf.String(), want) {
