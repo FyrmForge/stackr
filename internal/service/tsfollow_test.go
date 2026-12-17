@@ -143,7 +143,7 @@ func TestTSFollowProblemGoesWithTheBindingAfterARestart(t *testing.T) {
 	w.breakWorker(true)
 	w.orch.tsFollowWatchAt(ctx, time.Now())
 	w.orch.ts.mu.Lock()
-	w.orch.ts.follow = nil // the restart
+	clear(w.orch.ts.follow) // the restart
 	w.orch.ts.mu.Unlock()
 	must(t, w.orch.dropTSBinding(ctx))
 	if p := w.followProblem(); p != "" {
