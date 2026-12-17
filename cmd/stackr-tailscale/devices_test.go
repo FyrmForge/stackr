@@ -160,3 +160,30 @@ func deletes(ts *fakeTS) []string {
 	}
 	return out
 }
+
+// A pass whose status read failed has no live device id: nothing is judged stranded, the live device is not deleted.
+func TestReapNeedsAKnownLiveDevice(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ctx := context.Background()
+	must(t, saveJSON(ctx, r.St, keyDevCurrent, deviceRec{Mode: modeTailscale, Client: ledgerID(s.OAuthClientID), ID: "nLIVE", Name: "d"}))
+	r.reapDevices(ctx, s, "", "", false)
+	if len(deletes(ts)) != 0 || r.retired.note != "" {
+		t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
+	}
+	if _, ok := devRec(t, r, keyDevCurrent); !ok {
+		t.Fatal("the live device's record was dropped")
+	}
+}
+
+// The note for a stranded old device lands, and the new device's record, written under the same key, survives it.
+func TestStrandedNoteDoesNotEraseTheNewDeviceRecord(t *testing.T) {
+	r, ts, _, _ := tsRuntime(t)
+	ctx := context.Background()
+	ts.delCode = 404 // the old device is not in this client's tailnet: only a note
+	must(t, saveJSON(ctx, r.St, keyDevCurrent, deviceRec{Mode: modeTailscale, Client: ledgerID("A"), ID: "nA", Name: "d-a"}))
+	r.reapDevices(ctx, devSettings("B"), "nB", "d-b", false)
+	r.post(ctx, Status{Phase: "joined"})
+	if cur, ok := devRec(t, r, keyDevCurrent); !ok || cur.ID != "nB" {
+		t.Fatalf("current = %+v %v", cur, ok)
+	}
+}

@@ -989,6 +989,9 @@ func (r *Runtime) saveDevice(ctx context.Context, key string, s Settings, id, na
 // pendingOnly looks at the unadopted record alone (a new enrolment). The live
 // device is written down as the current one.
 func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName string, pendingOnly bool) {
+	if curID == "" && !pendingOnly {
+		return // no known live device (a failed status read): nothing can be judged stranded
+	}
 	for _, key := range []string{keyDevPending, keyDevCurrent} {
 		if key == keyDevCurrent && pendingOnly {
 			continue
@@ -1006,6 +1009,9 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 		}
 		if r.removeStranded(ctx, s, rec) {
 			_ = r.St.Delete(ctx, key)
+			if key == keyDevCurrent {
+				r.devWritten = deviceRec{}
+			}
 			continue
 		}
 		var text string
@@ -1017,7 +1023,8 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 		if !strings.Contains(r.retired.note, text) {
 			r.retired.note = strings.TrimSpace(r.retired.note + " " + text)
 		}
-		if !slices.Contains(r.retired.dropDevices, key) {
+		// the current record is overwritten by the live device just below: queueing it would delete the new one
+		if key != keyDevCurrent && !slices.Contains(r.retired.dropDevices, key) {
 			r.retired.dropDevices = append(r.retired.dropDevices, key)
 		}
 	}
