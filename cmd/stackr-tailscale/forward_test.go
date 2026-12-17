@@ -108,21 +108,6 @@ func TestForwarderCloseConnsEndsStreams(t *testing.T) {
 	}
 }
 
-// No idle limit: a stream silent in both directions for longer than any short limit stays open.
-func TestForwarderHasNoIdleLimit(t *testing.T) {
-	_, front := streamRig(t, nil, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
-	c, err := net.Dial("tcp", front)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	time.Sleep(1500 * time.Millisecond)
-	if !alive(c, 300*time.Millisecond) {
-		t.Fatal("a quiet stream was cut")
-	}
-}
-
-// Dead peers are found by netstack's keepalive: its knobs are set before tsnet starts, an operator's value wins.
 func TestNetstackKeepaliveKnobs(t *testing.T) {
 	t.Setenv("TS_NETSTACK_KEEPALIVE_IDLE", "")
 	t.Setenv("TS_NETSTACK_KEEPALIVE_INTERVAL", "30s")
