@@ -285,6 +285,9 @@ func (n *Node) Self(ctx context.Context) (id, name string) {
 	if n.selfFn != nil {
 		return n.selfFn(ctx)
 	}
+	if n.srv == nil {
+		return "", ""
+	}
 	lc, err := n.srv.LocalClient()
 	if err != nil {
 		return "", ""

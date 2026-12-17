@@ -195,6 +195,7 @@ func TestRuntimeAdoptStopsOldNodeFirst(t *testing.T) {
 	pend := NewSealedStore(box, time.Hour)
 	_ = pend.WriteState("a", []byte("fresh"))
 	r := &Runtime{
+		St:      &delStack{memBox: box.memBox},
 		node:    &Node{S: s, Store: oldStore, srv: deadTsnet(t), Fwd: NewForwarder()},
 		pending: &Node{S: s, Store: pend, srv: deadTsnet(t), Fwd: NewForwarder()},
 	}
@@ -284,6 +285,8 @@ type recWarn struct {
 
 func (*recWarn) Get(context.Context, string) ([]byte, error)    { return nil, nil }
 func (*recWarn) Keys(context.Context, string) ([]string, error) { return nil, nil }
+func (*recWarn) Put(context.Context, string, []byte) error      { return nil }
+func (*recWarn) Delete(context.Context, string) error           { return nil }
 
 func (w *recWarn) SetWarning(_ context.Context, n, m string) error {
 	if w.set == nil {

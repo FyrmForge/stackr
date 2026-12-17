@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func devSettings(client string) Settings {
+	return Settings{Mode: modeTailscale, Tag: "tag:stackr", DeviceName: "d", OAuthClientID: client, OAuthSecret: "s3cret"}
+}
+
+func devRec(t *testing.T, r *Runtime, key string) (deviceRec, bool) {
+	t.Helper()
+	rec, ok, err := loadJSON[deviceRec](context.Background(), r.St, key)
+	must(t, err)
+	return rec, ok
+}
+
+// A device that joined is written down at once, and adoption clears the record.
+func TestEnrolWritesThePendingDevice(t *testing.T) {
+	r, _, s, _ := tsRuntime(t)
+	ctx := context.Background()
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) { return stubNode(t, s, "nP", new(int)), nil }
+	must(t, r.Enrol(ctx, s, "k"))
+	rec, ok := devRec(t, r, keyDevPending)
+	if !ok || rec.ID != "nP" || rec.Client != ledgerID(s.OAuthClientID) || rec.Name != "d" {
+		t.Fatalf("record = %+v %v", rec, ok)
+	}
+	must(t, r.adopt(ctx, testKey, s))
+	if _, ok := devRec(t, r, keyDevPending); ok {
+		t.Fatal("the record outlived the adoption")
+	}
+}
+
+// Restart before adoption: the unadopted device is deleted when the settings at hand are its client's.
+func TestRestartBeforeAdoptionDeletesTheDeviceOfTheSameClient(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ctx := context.Background()
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID(s.OAuthClientID), ID: "nLOST", Name: "d-1"}))
+	r.reapDevices(ctx, s, "nLIVE", "d", false)
+	if len(ts.delPaths) != 1 || !strings.Contains(ts.delPaths[0], "/device/nLOST") || r.retired.note != "" {
+		t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
+	}
+	if _, ok := devRec(t, r, keyDevPending); ok {
+		t.Fatal("record kept after the delete")
+	}
+	if cur, ok := devRec(t, r, keyDevCurrent); !ok || cur.ID != "nLIVE" {
+		t.Fatalf("current = %+v %v", cur, ok)
+	}
+}
+
+// Another client's unadopted device cannot be deleted with these settings: it is named in a note, which is
+// repeated until it landed, then the record goes. A device that is already gone counts as deleted.
+func TestRestartWithAnotherClientNamesTheDevice(t *testing.T) {
+	r, ts, _, _ := tsRuntime(t)
+	ctx := context.Background()
+	other := devSettings("OTHER")
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID("B"), ID: "nB", Name: "d-b"}))
+	r.reapDevices(ctx, other, "nLIVE", "d", false)
+	if len(ts.delPaths) != 0 || !strings.Contains(r.retired.note, "d-b") || !strings.Contains(r.retired.note, "Machines") {
+		t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
+	}
+	r.post(ctx, Status{Phase: "joined"})
+	if _, ok := devRec(t, r, keyDevPending); ok || r.retired.note != "" {
+		t.Fatal("record or note kept after the note landed")
+	}
+	// gone already
+	ts.delCode = 404
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID(other.OAuthClientID), ID: "nGONE", Name: "x"}))
+	r.reapDevices(ctx, other, "nLIVE", "d", false)
+	if r.retired.note != "" {
+		t.Fatalf("a device that is gone raised a note: %q", r.retired.note)
+	}
+}
+
+// Restart in the middle of a switch, after the new device was adopted and before the old one was retired:
+// the old device is in a note (its client is not the one at hand), or deleted when the client is the same.
+func TestRestartAfterAdoptionBeforeRetire(t *testing.T) {
+	for name, c := range map[string]struct {
+		cur     string
+		deleted bool
+	}{"another client": {"B", false}, "the same client": {"A", true}} {
+		t.Run(name, func(t *testing.T) {
+			r, ts, _, _ := tsRuntime(t)
+			ctx := context.Background()
+			must(t, saveJSON(ctx, r.St, keyDevCurrent, deviceRec{Mode: modeTailscale, Client: ledgerID("A"), ID: "nA", Name: "d-a"}))
+			r.reapDevices(ctx, devSettings(c.cur), "nB", "d-b", false)
+			if (len(ts.delPaths) == 1) != c.deleted || (r.retired.note == "") != c.deleted {
+				t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
+			}
+			if cur, _ := devRec(t, r, keyDevCurrent); cur.ID != "nB" {
+				t.Fatalf("current = %+v", cur)
+			}
+		})
+	}
+}
+
+// Headscale devices cannot be deleted by stackr: always a note.
+func TestStrandedHeadscaleNodeIsANote(t *testing.T) {
+	r, _, _, _ := tsRuntime(t)
+	ctx := context.Background()
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeHeadscale, ID: "7", Name: "hs-node"}))
+	r.reapDevices(ctx, swSettings(modeHeadscale, ""), "9", "d", false)
+	if !strings.Contains(r.retired.note, "hs-node") || !strings.Contains(r.retired.note, "headscale nodes delete") {
+		t.Fatalf("note = %q", r.retired.note)
+	}
+}
+
+// A new enrolment on a fresh process first deletes the device an earlier process left unadopted.
+func TestEnrolReapsAnEarlierUnadoptedDevice(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ctx := context.Background()
+	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID(s.OAuthClientID), ID: "nOLDPEND", Name: "d-old"}))
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) {
+		return stubNode(t, s, "nNEWPEND", new(int)), nil
+	}
+	must(t, r.Enrol(ctx, s, "k"))
+	if len(ts.delPaths) != 1 || !strings.Contains(ts.delPaths[0], "nOLDPEND") {
+		t.Fatalf("del=%v", ts.delPaths)
+	}
+	if rec, _ := devRec(t, r, keyDevPending); rec.ID != "nNEWPEND" {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
+// A switch that runs in one process raises no note of its own devices: the retire settled the old one.
+func TestSwitchInOneProcessLeavesNoFalseNote(t *testing.T) {
+	r, ts, sA, _ := tsRuntime(t)
+	ctx := context.Background()
+	sB := devSettings("B")
+	logouts := 0
+	r.node = stubNode(t, sA, "nA", &logouts)
+	r.reapDevices(ctx, sA, "nA", "d", false) // A is live and written down
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) { return stubNode(t, sB, "nB", new(int)), nil }
+	must(t, r.Enrol(ctx, sB, "k"))
+	must(t, r.adopt(ctx, testKey, sB))
+	r.retire(ctx)
+	r.reapDevices(ctx, sB, "nB", "d", false)
+	if r.retired.note != "" && strings.Contains(r.retired.note, "may still be in your tailnet") {
+		t.Fatalf("false note: %q", r.retired.note)
+	}
+	if cur, _ := devRec(t, r, keyDevCurrent); cur.ID != "nB" {
+		t.Fatalf("current = %+v", cur)
+	}
+	_ = ts
+}

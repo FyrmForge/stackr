@@ -52,6 +52,10 @@ type Runtime struct {
 	cleanTried bool
 	// the last panel host seen in the inventory, kept in memory so a leftover split entry still gets the public answer
 	panelHost string
+	// the device retire last settled, so reapDevices leaves it alone
+	retiredID string
+	// the device record last written (current), to write only changes
+	devWritten deviceRec
 	// the replaced device, reported until a status post lands
 	retired retiredDevice
 	// the Headscale hosts last published (records file), for the note when the connection moves to Tailscale
@@ -78,6 +82,7 @@ type retiredDevice struct {
 	loggedOut, deleted bool
 	note               string   // what is left besides the device (see cleanOldSplit)
 	dropLedgers        []string // the note names our split DNS entries: forget these ledgers once it landed
+	dropDevices        []string // the note names a stranded device: forget these device records once it landed
 }
 
 // controlGrace is how long the control server may be unreachable before it is a warning.
@@ -160,8 +165,15 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 		return errNoTag
 	}
 	r.mu.Lock()
+	// a device an earlier process left unadopted goes first (a fresh process has no pending node)
+	r.reapDevices(ctx, s, "", "", true)
 	old := r.pending
 	r.pending, r.pendAt = n, time.Now()
+	// written as soon as the device is known: a restart before adoption still knows it
+	if n != nil {
+		id, name := n.Self(ctx)
+		r.saveDevice(ctx, keyDevPending, s, id, cmp.Or(name, s.DeviceName))
+	}
 	r.mu.Unlock()
 	if old != nil {
 		r.discard(ctx, old)
@@ -226,6 +238,7 @@ func (r *Runtime) Tick(ctx context.Context) {
 	if r.pending != nil && time.Since(r.pendAt) > 15*time.Minute {
 		r.discard(ctx, r.pending)
 		r.pending = nil
+		_ = r.St.Delete(ctx, keyDevPending)
 	}
 	h, err := r.St.Handoff(ctx)
 	if err != nil {
@@ -280,6 +293,9 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 	if (st.RetiredName != "" || st.RetiredNote != "") && st.RetiredName == r.retired.name && st.RetiredNote == r.retired.note {
 		for _, id := range r.retired.dropLedgers {
 			dropLedger(ctx, r.St, id)
+		}
+		for _, k := range r.retired.dropDevices {
+			_ = r.St.Delete(ctx, k)
 		}
 		r.retired = retiredDevice{}
 	}
@@ -388,9 +404,12 @@ func (r *Runtime) retire(ctx context.Context) {
 	if !deleted && old.S.Mode == modeTailscale {
 		r.Log.Warn("the replaced device was not deleted", "id", id)
 	}
+	prev := r.retired
 	note, drop := r.cleanOldSplit(ctx, old.S, r.node)
 	old.Close()
-	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted, note: note, dropLedgers: drop}
+	r.retiredID = id // its device record is settled here: reapDevices does not look at it again
+	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted,
+		note: strings.TrimSpace(prev.note + " " + note), dropLedgers: append(prev.dropLedgers, drop...), dropDevices: prev.dropDevices}
 }
 
 // cleanOldSplit takes our split DNS entries out of the tailnet a replaced
@@ -595,6 +614,7 @@ func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
 	if err := r.pending.Store.Adopt(ctx, key, aadFor(s)); err != nil {
 		return err
 	}
+	_ = r.St.Delete(ctx, keyDevPending) // adopted: no longer a stranded candidate
 	r.replace()
 	r.node, r.pending = r.pending, nil
 	r.forgetDevice()
@@ -722,6 +742,7 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	st.Phase = "joined"
 	nd.DNS.SeedPanel(r.panelHost)
 	r.retire(ctx)
+	r.reapDevices(ctx, s, st.DeviceID, st.DeviceName, false)
 	r.orphanSplit(ctx, s)
 	if ok, known := nd.Traffic(ctx); known && !ok {
 		warn[wTraffic] = "Your access rules let nobody reach this device on port 443. Allow ports 80, 443 and 53 to " + s.Tag + "."
@@ -872,4 +893,97 @@ func (r *Runtime) joinWarn(warn map[string]string, err error, backend string) {
 	default:
 		warn[wJoin] = "The device could not join: " + plainErr(err)
 	}
+}
+
+// Device records: the connector writes down every device it joins, so a restart never
+// leaves one behind unknown. keyDevPending is a device that joined and waits for stackr
+// to adopt it (the state of a pending node is memory only), keyDevCurrent the adopted one.
+const (
+	keyDevPending = "device/pending"
+	keyDevCurrent = "device/current"
+)
+
+type deviceRec struct {
+	Mode   string `json:"mode"`
+	Client string `json:"client,omitempty"` // ledgerID of the OAuth client, Tailscale only
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name"`
+}
+
+func (r *Runtime) saveDevice(ctx context.Context, key string, s Settings, id, name string) {
+	rec := deviceRec{Mode: s.Mode, ID: id, Name: name}
+	if s.Mode == modeTailscale {
+		rec.Client = ledgerID(s.OAuthClientID)
+	}
+	if key == keyDevCurrent {
+		if rec == r.devWritten {
+			return
+		}
+	}
+	if err := saveJSON(ctx, r.St, key, rec); err != nil {
+		r.Log.Warn("the device record was not kept", "err", errText(err))
+		return
+	}
+	if key == keyDevCurrent {
+		r.devWritten = rec
+	}
+}
+
+// reapDevices settles the device records against the device that is live now
+// (curID, curName): an unadopted or replaced device is deleted when s is the
+// client it joined with, else it is named in a note, so nothing stays silently.
+// pendingOnly looks at the unadopted record alone (a new enrolment). The live
+// device is written down as the current one.
+func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName string, pendingOnly bool) {
+	for _, key := range []string{keyDevPending, keyDevCurrent} {
+		if key == keyDevCurrent && pendingOnly {
+			continue
+		}
+		rec, ok, err := loadJSON[deviceRec](ctx, r.St, key)
+		if err != nil || !ok || (key == keyDevPending && r.pending != nil) {
+			continue
+		}
+		live := (curID != "" && rec.ID == curID) || (rec.ID == "" && curName != "" && rec.Name == curName)
+		if live || (rec.ID != "" && rec.ID == r.retiredID) {
+			if key == keyDevPending || rec.ID == r.retiredID {
+				_ = r.St.Delete(ctx, key)
+			}
+			continue
+		}
+		if r.removeStranded(ctx, s, rec) {
+			_ = r.St.Delete(ctx, key)
+			continue
+		}
+		var text string
+		if rec.Mode == modeHeadscale {
+			text = "The node " + rec.Name + " may still be in Headscale. Delete it there (headscale nodes delete)."
+		} else {
+			text = "The device " + rec.Name + " may still be in your tailnet. Delete it in the Tailscale admin console, under Machines."
+		}
+		if !strings.Contains(r.retired.note, text) {
+			r.retired.note = strings.TrimSpace(r.retired.note + " " + text)
+		}
+		if !slices.Contains(r.retired.dropDevices, key) {
+			r.retired.dropDevices = append(r.retired.dropDevices, key)
+		}
+	}
+	if curID != "" && !pendingOnly {
+		r.saveDevice(ctx, keyDevCurrent, s, curID, curName)
+	}
+}
+
+// removeStranded deletes the device when it joined with the client s holds (gone counts); false when it cannot be proven ours to delete here.
+func (r *Runtime) removeStranded(ctx context.Context, s Settings, rec deviceRec) bool {
+	if rec.ID == "" || rec.Mode != modeTailscale || s.Mode != modeTailscale || rec.Client != ledgerID(s.OAuthClientID) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	if err != nil {
+		return false
+	}
+	err = r.API.DeleteDevice(ctx, tok, rec.ID)
+	var ae *APIError
+	return err == nil || (errors.As(err, &ae) && ae.Status == 404)
 }
