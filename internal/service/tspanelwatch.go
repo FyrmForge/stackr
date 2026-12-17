@@ -31,6 +31,10 @@ const (
 	tsPauseBudget = 20 * time.Second               // one removal attempt
 	tsForceBudget = 10 * time.Second               // the force uninstall's cleanup
 	tsPausedWord  = "Panel over Tailscale is paused, the connector is not answering."
+	// tsPausedOff is the word when the connector answers but its device is not on the tailnet
+	// (logged out, deleted, or waiting for approval).
+	tsPausedOff = "Panel over Tailscale is paused, the Tailscale device is not on the tailnet."
+	tsOffHint   = " Join it again, or approve it in Tailscale."
 )
 
 // tsPause is the persisted pause, bound to the install, connection and host it was made for.
@@ -43,6 +47,15 @@ type tsPause struct {
 	Done         bool      `json:"done"`    // the entry is gone, was never there, or is not ours
 	Foreign      bool      `json:"foreign"` // the live entry is someone else's
 	Failed       bool      `json:"failed"`  // the removal failed: delete it by hand
+	Off          bool      `json:"-"`       // the connector answers, its device is not on the tailnet: only the words differ, read live
+}
+
+// lead is the first words of the pause: what is true now.
+func (m tsPause) lead() string {
+	if m.Off {
+		return tsPausedOff
+	}
+	return tsPausedWord
 }
 
 // tsWatch is what the beat knows of the bound connection.
@@ -215,17 +228,50 @@ func (o *Orchestrator) tsSilent(id string, now time.Time) bool {
 	return now.Sub(since) >= tsSilence
 }
 
+// tsOffTailnet says the bound install keeps reporting, but not "joined" (its device was logged out,
+// deleted or waits for approval), for tsSilence without a break: counted from the latest of the first
+// such report, the end of the last job and this process's start, and no job blocks now.
+func (o *Orchestrator) tsOffTailnet(id string, now time.Time) bool {
+	t := &o.ts
+	t.mu.Lock()
+	since, capped := t.offSince[id], !t.busySince.IsZero() && now.Sub(t.busySince) > tsJobCap
+	last, born := t.lastBusy, t.born
+	busy := o.tsBusyLocked(id) && !capped
+	t.mu.Unlock()
+	if since.IsZero() || busy {
+		return false
+	}
+	for _, x := range []time.Time{last, born} {
+		if x.After(since) {
+			since = x
+		}
+	}
+	return now.Sub(since) >= tsSilence
+}
+
+// tsOffNow is the live reason: the install reports, fresh, and is not joined. Only words depend on it.
+func (o *Orchestrator) tsOffNow(id string, now time.Time) bool {
+	s, ok := o.ts.get(id)
+	return ok && s.Phase != "joined" && now.Sub(s.At) < tsSilence
+}
+
+// tsQuiet is silence or a device that is off the tailnet: either way nothing answers the panel's name.
+func (o *Orchestrator) tsQuiet(id string, now time.Time) bool {
+	return o.tsSilent(id, now) || o.tsOffTailnet(id, now)
+}
+
 // tsDead says the connector is not answering for the panel: a marker of this
 // install, connection and host holds until a status newer than the marker
 // arrives (a panel restart does not give the dead connector a new grace),
 // else the plain silence rule.
 func (o *Orchestrator) tsDead(w tsWatch, m tsPause, hasM bool, now time.Time) bool {
 	if hasM && m.of(w) {
-		if s, ok := o.ts.get(w.b.InstallID); !ok || !s.At.After(m.At) {
+		// a newer status ends it, unless that status is still not "joined"
+		if s, ok := o.ts.get(w.b.InstallID); !ok || !s.At.After(m.At) || s.Phase != "joined" {
 			return true
 		}
 	}
-	return o.tsSilent(w.b.InstallID, now)
+	return o.tsQuiet(w.b.InstallID, now)
 }
 
 // ---- the beat ----
@@ -259,6 +305,7 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 	key := warnKey(w.b.InstallID, "panel_paused")
 	s, haveS := o.ts.get(w.b.InstallID)
 	silent := o.tsDead(w, m, hasM, now)
+	m.Off = o.tsOffNow(w.b.InstallID, now)
 	switch {
 	case hasM && m.verifiedSince(s, haveS, now):
 		// the connector is back and reached the panel: it writes its entry through its normal sync
@@ -273,9 +320,9 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 	case !silent:
 		o.clearProblem(ctx, key)
 	case w.mode == "headscale":
-		o.openProblem(ctx, key, SevWarning, tsHeadscaleDead)
+		o.openProblem(ctx, key, SevWarning, tsHeadscaleText(o.tsOffNow(w.b.InstallID, now)))
 	case w.mode == "tailscale":
-		m = tsPause{InstallID: w.b.InstallID, ConnectionID: w.b.ConnectorID, Host: w.host, At: now, Tried: now}
+		m = tsPause{InstallID: w.b.InstallID, ConnectionID: w.b.ConnectorID, Host: w.host, At: now, Tried: now, Off: m.Off}
 		// the plan holds the panel's entry back first, then the entry goes
 		o.saveTSPause(ctx, m)
 		o.keepPanelSplitOff(ctx, w)
@@ -294,14 +341,25 @@ func (o *Orchestrator) keepPanelSplitOff(ctx context.Context, w tsWatch) {
 }
 
 const tsHeadscaleDead = "The connector is not answering. Remove the panel's line from Headscale's records file."
+const tsHeadscaleOff = "The Headscale device is not on the tailnet. Remove the panel's line from Headscale's records file."
+
+func tsHeadscaleText(off bool) string {
+	if off {
+		return tsHeadscaleOff
+	}
+	return tsHeadscaleDead
+}
 
 // tsPauseText is what the pause says, "" while the connector is not silent.
 func tsPauseText(m tsPause) string {
 	switch {
 	case m.Foreign:
-		return tsPausedWord + " Its split DNS entry for " + m.Host + " is not stackr's, so it stays. Delete it in the Tailscale admin console under DNS, or turn Tailscale off on the device to open the panel."
+		return m.lead() + " Its split DNS entry for " + m.Host + " is not stackr's, so it stays. Delete it in the Tailscale admin console under DNS, or turn Tailscale off on the device to open the panel."
 	case m.Failed:
-		return tsPausedWord + " Delete the split DNS entry for " + m.Host + " in the Tailscale admin console under DNS, or turn Tailscale off on the device to open the panel."
+		return m.lead() + " Delete the split DNS entry for " + m.Host + " in the Tailscale admin console under DNS, or turn Tailscale off on the device to open the panel."
+	}
+	if m.Off {
+		return tsPausedOff + tsOffHint
 	}
 	return tsPausedWord
 }
@@ -315,7 +373,7 @@ func tsPauseLine(m tsPause) string {
 	case m.Failed:
 		return "Panel over Tailscale is paused. Its split DNS entry for " + m.Host + " could not be removed."
 	}
-	return tsPausedWord
+	return m.lead()
 }
 
 func (o *Orchestrator) tsPauseProblem(ctx context.Context, m tsPause, silent bool, key string) {
@@ -334,14 +392,17 @@ func (o *Orchestrator) TailscalePanelNote(ctx context.Context) string {
 		return ""
 	}
 	m, has := o.tsPauseOf(ctx)
-	if !o.tsDead(w, m, has, time.Now()) {
+	now := time.Now()
+	if !o.tsDead(w, m, has, now) {
 		return ""
 	}
+	off := o.tsOffNow(w.b.InstallID, now)
 	if has && m.of(w) {
+		m.Off = off
 		return tsPauseText(m)
 	}
 	if w.mode == "headscale" {
-		return tsHeadscaleDead
+		return tsHeadscaleText(off)
 	}
 	return ""
 }
@@ -461,7 +522,7 @@ func (o *Orchestrator) tsRemoveEntry(ctx context.Context, w tsWatch, m *tsPause,
 	if o.ts.beforePatch != nil {
 		o.ts.beforePatch()
 	}
-	if !o.tsSilent(w.b.InstallID, now) { // the connector is back: it is not raced
+	if !o.tsQuiet(w.b.InstallID, now) { // the connector is back: it is not raced
 		return true
 	}
 	if err := api.DeleteSplit(ctx, tok, []string{w.host}); err != nil {

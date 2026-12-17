@@ -107,6 +107,7 @@ type tsRuntime struct {
 	busySince   time.Time            // a job has blocked without a break since
 	lastBusy    time.Time            // the last beat a job blocked
 	missSince   map[string]time.Time // install|host: the first status without it after a good probe
+	offSince    map[string]time.Time // install: the first status of the run of reports that are not "joined"
 	beforePatch func()               // a test's hook just before the pause's PATCH
 }
 
@@ -117,6 +118,14 @@ func (r *tsRuntime) set(id string, s tsRun) {
 		r.by = map[string]tsRun{}
 	}
 	r.by[id] = s
+	if s.Phase == "joined" {
+		delete(r.offSince, id)
+	} else if _, ok := r.offSince[id]; !ok {
+		if r.offSince == nil {
+			r.offSince = map[string]time.Time{}
+		}
+		r.offSince[id] = s.At
+	}
 }
 
 // touch notes an authenticated call of install id at at.
