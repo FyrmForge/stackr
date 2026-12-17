@@ -110,6 +110,7 @@ func (o *Orchestrator) dropTSBinding(ctx context.Context) error {
 		return err
 	}
 	o.clearProblem(ctx, panelTSAlert)
+	o.clearProblem(ctx, warnKey(b.InstallID, "follow_default"))
 	o.clearProblem(ctx, warnKey(b.InstallID, "panel_paused"))
 	return o.store.Settings.Delete(ctx, tsPauseKey)
 }

@@ -114,3 +114,39 @@ func TestTSFollowBeatLeavesJobsAndRemovalAlone(t *testing.T) {
 		t.Fatal("moved a connection that is being removed")
 	}
 }
+
+// Two tries at once (the click and the beat): the one that comes second finds the connector on the
+// default ingress, which is no failure and leaves no problem.
+func TestTSFollowSecondTryIsNoFailure(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	w.status(t, `{"phase":"joined","listener_ok":true}`)
+	w.defaultIngressTo(t, "w1")
+	stale, err := w.orch.extconn.Get(ctx, w.in.ID)
+	must(t, err)
+	must(t, w.orch.tsMoveToDefault(ctx, nil, stale, "w1", time.Now()))
+	if err := w.orch.tsMoveToDefault(ctx, nil, stale, "w1", time.Now()); err != nil || w.followProblem() != "" {
+		t.Fatalf("second try = %v, problem %q", err, w.followProblem())
+	}
+}
+
+// The problem outlives a panel restart, what the beat remembers does not: a removal still clears it.
+func TestTSFollowProblemGoesWithTheBindingAfterARestart(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	w.status(t, `{"phase":"joined","listener_ok":true}`)
+	w.defaultIngressTo(t, "w1")
+	w.breakWorker(true)
+	w.orch.tsFollowWatchAt(ctx, time.Now())
+	w.orch.ts.mu.Lock()
+	w.orch.ts.follow = nil // the restart
+	w.orch.ts.mu.Unlock()
+	must(t, w.orch.dropTSBinding(ctx))
+	if p := w.followProblem(); p != "" {
+		t.Fatalf("problem left behind: %q", p)
+	}
+}

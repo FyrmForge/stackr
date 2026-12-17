@@ -736,6 +736,9 @@ func (o *Orchestrator) tsFollowDefault(ctx context.Context, by *Principal) error
 // tsMoveToDefault is one try of the move, kept in the follow state: its time and reason.
 func (o *Orchestrator) tsMoveToDefault(ctx context.Context, by *Principal, in store.ConnectorInstall, def string, now time.Time) error {
 	_, err := o.moveConnector(ctx, by, nil, in.ID, def)
+	if cur, gerr := o.extconn.Get(ctx, in.ID); err != nil && gerr == nil && cur.NodeID == def {
+		err = nil // the click and the beat tried at once: the other one moved it
+	}
 	o.ts.mu.Lock()
 	if o.ts.follow == nil {
 		o.ts.follow = map[string]tsFollow{}
@@ -785,6 +788,9 @@ func (o *Orchestrator) tsFollowWatchAt(ctx context.Context, now time.Time) {
 	if !bound || b.State != tsActive {
 		for _, id := range known { // the connection is gone or being removed: nothing to follow
 			o.forgetFollow(ctx, id)
+		}
+		if bound { // after a restart nothing is known, the problem is still there
+			o.forgetFollow(ctx, b.InstallID)
 		}
 		return
 	}
