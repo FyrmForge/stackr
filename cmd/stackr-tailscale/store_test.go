@@ -282,7 +282,8 @@ type recWarn struct {
 	set map[string]string
 }
 
-func (*recWarn) Get(context.Context, string) ([]byte, error) { return nil, nil }
+func (*recWarn) Get(context.Context, string) ([]byte, error)    { return nil, nil }
+func (*recWarn) Keys(context.Context, string) ([]string, error) { return nil, nil }
 
 func (w *recWarn) SetWarning(_ context.Context, n, m string) error {
 	if w.set == nil {
@@ -381,5 +382,29 @@ func TestRuntimeCleanupDeletesDevice(t *testing.T) {
 		if len(ts.delPaths) != 1 || ts.delPaths[0] != "DELETE /api/v2/device/nSTABLE1 Bearer tok" {
 			t.Fatalf("%d: delete calls %v", c.code, ts.delPaths)
 		}
+	}
+}
+
+// State sealed for one OAuth client never opens under another client's settings (a restart in the middle of a tailnet switch),
+// while a rotated secret of the same client still does.
+func TestStateIsBoundToTheOAuthClient(t *testing.T) {
+	ctx := context.Background()
+	box := newMemBox()
+	mk := func(client, secret string) string {
+		return aadFor(Settings{Mode: modeTailscale, OAuthClientID: client, OAuthSecret: secret})
+	}
+	s := NewSealedStore(box, time.Hour)
+	if _, err := s.Load(ctx, testKey, mk("A", "one")); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.WriteState("_machinekey", []byte("x"))
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSealedStore(box, time.Hour).Load(ctx, testKey, mk("B", "one")); !errors.Is(err, ErrState) {
+		t.Fatalf("another client opened it: %v", err)
+	}
+	if n, err := NewSealedStore(box, time.Hour).Load(ctx, testKey, mk("A", "two")); err != nil || n != 1 {
+		t.Fatalf("rotated secret: n=%d err=%v", n, err)
 	}
 }

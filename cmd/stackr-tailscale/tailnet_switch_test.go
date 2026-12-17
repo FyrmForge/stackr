@@ -94,7 +94,7 @@ func switchRT(t *testing.T, f *switchTS, old, cur Settings, written map[string][
 	t.Helper()
 	box := &delStack{memBox: newMemBox()}
 	if written != nil {
-		must(t, saveJSON(context.Background(), box, keyWritten, written))
+		must(t, saveJSON(context.Background(), ledger(box, old.OAuthClientID), keyWritten, written))
 	}
 	r := &Runtime{St: box, Log: quietLog, API: NewTSAPI()}
 	r.API.Base = f.url
@@ -133,7 +133,7 @@ func TestSwitchToHeadscaleCleansOldTailnet(t *testing.T) {
 	if st.RetiredNote != "" {
 		t.Fatalf("note = %q", st.RetiredNote)
 	}
-	if b, _ := box.Get(context.Background(), keyWritten); b != nil {
+	if b, _ := ledger(box, "A").Get(context.Background(), keyWritten); b != nil {
 		t.Fatalf("written list kept: %s", b)
 	}
 }
@@ -155,7 +155,7 @@ func TestSwitchCleanupFailureIsANote(t *testing.T) {
 	if r.retired.note != "" {
 		t.Fatal("note kept after it landed")
 	}
-	if b, _ := box.Get(context.Background(), keyWritten); b != nil {
+	if b, _ := ledger(box, "A").Get(context.Background(), keyWritten); b != nil {
 		t.Fatal("written list kept after the note landed")
 	}
 }
@@ -164,10 +164,10 @@ func TestSwitchCleanupFailureIsANote(t *testing.T) {
 func TestSwitchRestartBeforeCleanupIsTold(t *testing.T) {
 	f := newSwitchTS(t, map[string]string{"A": "netA"}, map[string]map[string][]string{"netA": {swPanel: {swIP}}})
 	box := &delStack{memBox: newMemBox()}
-	must(t, saveJSON(context.Background(), box, keyWritten, ours()))
+	must(t, saveJSON(context.Background(), ledger(box, "A"), keyWritten, ours()))
 	r := &Runtime{St: box, Log: quietLog, API: NewTSAPI()} // a fresh process: no retiring node
 	r.API.Base = f.url
-	r.orphanSplit(context.Background())
+	r.orphanSplit(context.Background(), swSettings(modeHeadscale, ""))
 	r.post(context.Background(), Status{Phase: "joined"})
 	n := box.last.RetiredNote
 	if !strings.Contains(n, swPanel) || !strings.Contains(n, swSite) || !strings.Contains(n, "may be left") || !strings.Contains(n, "Tailscale admin console") {
@@ -176,7 +176,7 @@ func TestSwitchRestartBeforeCleanupIsTold(t *testing.T) {
 	if len(f.patches) != 0 {
 		t.Fatal("deleted without credentials")
 	}
-	r.orphanSplit(context.Background())
+	r.orphanSplit(context.Background(), swSettings(modeHeadscale, ""))
 	if r.retired.note != "" {
 		t.Fatal("told twice")
 	}
@@ -197,34 +197,59 @@ func TestSwitchToOtherTailnetCleansOldOnly(t *testing.T) {
 	}
 }
 
-// The same tailnet, a new client or the same client: nothing is deleted, the written list stays for the sync.
-func TestSwitchSameTailnetKeepsEntries(t *testing.T) {
-	for name, newClient := range map[string]string{"new client": "B", "same client": "A"} {
+// The same client again keeps its entries for the sync to move. Another client, even of the same tailnet, is a
+// replaced connection: its entries are taken out with its own credentials and the new client's sync writes its own.
+func TestSwitchSameClientKeepsAnotherClientIsCleaned(t *testing.T) {
+	for name, c := range map[string]struct {
+		client string
+		kept   bool
+	}{"new client": {"B", false}, "same client": {"A", true}} {
 		t.Run(name, func(t *testing.T) {
 			f := newSwitchTS(t, map[string]string{"A": "net1", "B": "net1"}, map[string]map[string][]string{"net1": ours()})
-			r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, newClient), ours())
+			r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, c.client), ours())
 			st := r.retireAndPost(t)
-			if !f.has("net1", swPanel) || !f.has("net1", swSite) || len(f.patches) != 0 || st.RetiredNote != "" {
-				t.Fatalf("entries touched: %v %v note=%q", f.nets, f.patches, st.RetiredNote)
+			if f.has("net1", swPanel) != c.kept || f.has("net1", swSite) != c.kept || st.RetiredNote != "" {
+				t.Fatalf("entries: %v %v note=%q", f.nets, f.patches, st.RetiredNote)
 			}
-			if b, _ := box.Get(context.Background(), keyWritten); b == nil {
-				t.Fatal("written list lost")
+			if b, _ := ledger(box, "A").Get(context.Background(), keyWritten); (b != nil) != c.kept {
+				t.Fatalf("written list kept=%v want %v", b != nil, c.kept)
 			}
 		})
 	}
 }
 
-// When the new tailnet cannot be read nothing is deleted, and the note says what may be left.
-func TestSwitchInDoubtDeletesNothing(t *testing.T) {
+// The new tailnet being unreadable no longer matters: the old client's entries are its own ledger's, and are removed.
+func TestSwitchNewTailnetUnreadableStillCleansOld(t *testing.T) {
 	f := newSwitchTS(t, map[string]string{"A": "netA", "B": "netB"}, map[string]map[string][]string{"netA": ours(), "netB": {}})
 	f.failNet["netB"] = true
-	r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
 	st := r.retireAndPost(t)
-	if !f.has("netA", swPanel) || len(f.patches) != 0 || !strings.Contains(st.RetiredNote, "may be left") || !strings.Contains(st.RetiredNote, swPanel) {
-		t.Fatalf("A=%v patches=%v note=%q", f.nets["netA"], f.patches, st.RetiredNote)
+	if f.has("netA", swPanel) || st.RetiredNote != "" {
+		t.Fatalf("A=%v note=%q", f.nets["netA"], st.RetiredNote)
 	}
-	if b, _ := box.Get(context.Background(), keyWritten); b == nil {
-		t.Fatal("written list lost in doubt")
+}
+
+// Two tailnets that both hold the same name with the same value: the entry in the new one is the administrator's,
+// the sync of the new client never takes it over, and it is never overwritten or deleted.
+func TestSwitchNeverTouchesTheNewTailnetsOwnEntry(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "netA", "B": "netB"}, map[string]map[string][]string{"netA": ours(), "netB": {swPanel: {swIP}}})
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	ctx := context.Background()
+	r.retire(ctx)
+	tok, err := r.API.Token(ctx, "B", "s3cret-B")
+	must(t, err)
+	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), map[string][]string{swPanel: {"100.64.0.9"}, swSite: {"100.64.0.9"}}, true)
+	must(t, err)
+	if len(res.Foreign) != 1 || res.Foreign[0] != swPanel || !f.has("netB", swPanel) {
+		t.Fatalf("foreign=%v netB=%v", res.Foreign, f.nets["netB"])
+	}
+	if got := f.nets["netB"][swPanel]; len(got) != 1 || got[0] != swIP {
+		t.Fatalf("the administrator's entry changed: %v", got)
+	}
+	// and removing the new connection later leaves it
+	must(t, CleanupSplit(ctx, r.API, tok, ledger(r.St, "B")))
+	if !f.has("netB", swPanel) {
+		t.Fatal("the administrator's entry was deleted")
 	}
 }
 
@@ -292,13 +317,13 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 	r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
 	ctx := context.Background()
 	r.retire(ctx)
-	if r.retired.note == "" || r.retired.dropKeys {
+	if r.retired.note == "" || len(r.retired.dropLedgers) != 1 {
 		t.Fatalf("retired = %+v", r.retired)
 	}
 	tok, err := r.API.Token(ctx, "B", "s3cret-B")
 	must(t, err)
 	want := map[string][]string{swPanel: {"100.64.0.9"}, swSite: {"100.64.0.9"}}
-	_, err = SyncSplit(ctx, r.API, tok, r.St, want, true) // the same tick, before the post
+	_, err = SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, true) // the same tick, before the post
 	must(t, err)
 	notes := 0
 	for range 3 { // the post lands late, syncs go on
@@ -306,7 +331,7 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 		if box.last.RetiredNote != "" {
 			notes++
 		}
-		res, err := SyncSplit(ctx, r.API, tok, r.St, want, true)
+		res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, true)
 		must(t, err)
 		if len(res.Foreign) != 0 {
 			t.Fatalf("own entries read as foreign: %v", res.Foreign)
@@ -315,7 +340,7 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 	if notes != 1 {
 		t.Fatalf("note posted %d times", notes)
 	}
-	if b, _ := box.Get(ctx, keyWritten); !strings.Contains(string(b), "100.64.0.9") {
+	if b, _ := ledger(box, "B").Get(ctx, keyWritten); !strings.Contains(string(b), "100.64.0.9") {
 		t.Fatalf("written list = %s", b)
 	}
 }
@@ -330,20 +355,21 @@ func TestSwitchRefusedBookkeepingIsNoLeftover(t *testing.T) {
 	if f.has("netA", swPanel) || f.has("netA", swSite) {
 		t.Fatalf("old tailnet = %v", f.nets["netA"])
 	}
-	if st.RetiredNote != "" || !r.keysStale {
-		t.Fatalf("note %q stale=%v", st.RetiredNote, r.keysStale)
+	hs := swSettings(modeHeadscale, "")
+	if st.RetiredNote != "" || r.staleLedger == "" {
+		t.Fatalf("note %q stale=%v", st.RetiredNote, r.staleLedger)
 	}
-	r.orphanSplit(ctx) // still refused: no note from the old list
+	r.orphanSplit(ctx, hs) // still refused: no note from the old list
 	r.post(ctx, Status{Phase: "joined"})
-	if box.last.RetiredNote != "" || !r.keysStale {
+	if box.last.RetiredNote != "" || r.staleLedger == "" {
 		t.Fatalf("false note %q", box.last.RetiredNote)
 	}
 	box.failDel = false
-	r.orphanSplit(ctx)
-	if r.keysStale || r.retired.note != "" {
-		t.Fatalf("stale=%v note=%q", r.keysStale, r.retired.note)
+	r.orphanSplit(ctx, hs)
+	if r.staleLedger != "" || r.retired.note != "" {
+		t.Fatalf("stale=%v note=%q", r.staleLedger, r.retired.note)
 	}
-	if b, _ := box.Get(ctx, keyWritten); b != nil {
+	if b, _ := ledger(box, "A").Get(ctx, keyWritten); b != nil {
 		t.Fatal("written list kept")
 	}
 }

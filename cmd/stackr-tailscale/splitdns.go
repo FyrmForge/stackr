@@ -2,17 +2,69 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 )
 
 const (
 	keyWritten = "splitdns/written"
 	keyPending = "splitdns/pending"
 )
+
+// ledgerRoot holds one ledger (written and pending lists) per OAuth client. A
+// client belongs to one tailnet, so a name another client or tailnet wrote
+// is never ours, whatever its value.
+const ledgerRoot = "splitdns/"
+
+// ledgerID names the ledger of an OAuth client.
+func ledgerID(client string) string {
+	sum := sha256.Sum256([]byte(client))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ledgerBox is the box seen through one ledger: keyWritten and keyPending sit under splitdns/<id>/.
+type ledgerBox struct {
+	Box
+	id string
+}
+
+func ledger(b Box, client string) Box { return ledgerBox{b, ledgerID(client)} }
+
+func (l ledgerBox) key(k string) string {
+	return ledgerRoot + l.id + "/" + strings.TrimPrefix(k, ledgerRoot)
+}
+func (l ledgerBox) Get(ctx context.Context, k string) ([]byte, error) {
+	return l.Box.Get(ctx, l.key(k))
+}
+func (l ledgerBox) Put(ctx context.Context, k string, v []byte) error {
+	return l.Box.Put(ctx, l.key(k), v)
+}
+func (l ledgerBox) Delete(ctx context.Context, k string) error { return l.Box.Delete(ctx, l.key(k)) }
+
+// ledgerIDs are the ledgers in the box.
+func ledgerIDs(ctx context.Context, b Box) ([]string, error) {
+	keys, err := b.Keys(ctx, ledgerRoot)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range keys {
+		if id, _, ok := strings.Cut(strings.TrimPrefix(k, ledgerRoot), "/"); ok && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
 
 // Pending is a write that was started and not confirmed.
 type Pending struct {
@@ -156,6 +208,11 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 		return res, err
 	}
 	if err := api.PatchSplit(ctx, tok, set, del); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 {
+			// refused: nothing landed, so the pending names are not ours; a lost reply keeps them
+			_ = box.Delete(ctx, keyPending)
+		}
 		return res, err
 	}
 	res.Wrote = true

@@ -58,9 +58,9 @@ type Runtime struct {
 	hsHosts []string
 	// failed private listener probes in a row
 	probeFails int
-	// the old written and pending lists are still in the box although the tailnet is clean (Headscale mode)
-	keysStale bool
-	// the leftover split DNS list was looked at once in this process (Headscale mode)
+	// a replaced client's ledger is still in the box although its tailnet is clean (ledgerID)
+	staleLedger string
+	// the ledgers of other clients were looked at once in this process
 	orphanDone bool
 	// when the control server was first seen unreachable; zero while it answers
 	ctrlDown time.Time
@@ -73,8 +73,8 @@ type Runtime struct {
 type retiredDevice struct {
 	name, mode         string
 	loggedOut, deleted bool
-	note               string // what is left besides the device (see cleanOldSplit)
-	dropKeys           bool   // the note names our split DNS entries: forget the written list once it landed
+	note               string   // what is left besides the device (see cleanOldSplit)
+	dropLedgers        []string // the note names our split DNS entries: forget these ledgers once it landed
 }
 
 // controlGrace is how long the control server may be unreachable before it is a warning.
@@ -161,9 +161,21 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 	r.pending, r.pendAt = n, time.Now()
 	r.mu.Unlock()
 	if old != nil {
-		old.Close()
+		r.discard(ctx, old)
 	}
 	return nil
+}
+
+// discard takes a device that joined and was never adopted off the tailnet
+// (logout, then delete with its own credentials), then closes the node. Best
+// effort, as retire.
+func (r *Runtime) discard(ctx context.Context, n *Node) {
+	id, _ := n.Self(ctx)
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_ = n.Logout(lctx)
+	cancel()
+	r.apiDelete(ctx, n.S, id)
+	n.Close()
 }
 
 func noTagMsg(tag string) string {
@@ -209,7 +221,7 @@ func (r *Runtime) Tick(ctx context.Context) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pending != nil && time.Since(r.pendAt) > 15*time.Minute {
-		r.pending.Close()
+		r.discard(ctx, r.pending)
 		r.pending = nil
 	}
 	h, err := r.St.Handoff(ctx)
@@ -263,9 +275,8 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 	}
 	r.lastPost, r.lastAt = st, time.Now()
 	if (st.RetiredName != "" || st.RetiredNote != "") && st.RetiredName == r.retired.name && st.RetiredNote == r.retired.note {
-		if r.retired.dropKeys && r.node != nil && r.node.S.Mode == modeHeadscale { // in Tailscale mode the sync replaces the list itself
-			_ = r.St.Delete(ctx, keyWritten)
-			_ = r.St.Delete(ctx, keyPending)
+		for _, id := range r.retired.dropLedgers {
+			dropLedger(ctx, r.St, id)
 		}
 		r.retired = retiredDevice{}
 	}
@@ -370,94 +381,97 @@ func (r *Runtime) retire(ctx context.Context) {
 	}
 	note, drop := r.cleanOldSplit(ctx, old.S, r.node)
 	old.Close()
-	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted, note: note, dropKeys: drop}
+	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted, note: note, dropLedgers: drop}
 }
 
 // cleanOldSplit takes our split DNS entries out of the tailnet a replaced
 // Tailscale node was in, with its own credentials, when the new node is on
-// Headscale or in another tailnet (CleanupSplit: only entries that still hold
-// our value). In the same tailnet the sync moves them, with no gap. Two clients
-// are the same tailnet when the new one's live list holds one of our values
-// exactly; when that cannot be read nothing is deleted and the note says what
-// may be left. A replaced Headscale node leaves its records file lines. The
-// note is "" when nothing is left; drop says the written list can go once the
-// note landed.
-func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (note string, drop bool) {
+// Headscale or uses another OAuth client (CleanupSplit: only entries of that
+// client's ledger that still hold our value). A client is one tailnet, and the
+// ledger is the client's, so nothing the new tailnet holds is ever touched;
+// the new node's sync writes its own entries. A replaced Headscale node leaves
+// its records file lines. The note is "" when nothing is left; drop names the
+// ledgers to forget once the note landed.
+func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (note string, drop []string) {
 	if cur == nil {
-		return "", false
+		return "", nil
 	}
 	if old.Mode == modeHeadscale {
 		hosts := r.hsHosts
 		r.hsHosts = nil
 		if cur.S.Mode == modeTailscale && len(hosts) > 0 {
-			return "The lines for " + nameList(hosts) + " in Headscale's records file are left. Remove them there.", false
+			return "The lines for " + nameList(hosts) + " in Headscale's records file are left. Remove them there.", nil
 		}
-		return "", false
+		return "", nil
 	}
 	if old.Mode != modeTailscale || (cur.S.Mode == modeTailscale && cur.S.OAuthClientID == old.OAuthClientID) {
-		return "", false
+		return "", nil
 	}
-	written, _, err := loadJSON[map[string][]string](ctx, r.St, keyWritten)
-	pend, _, err2 := loadJSON[Pending](ctx, r.St, keyPending)
+	id := ledgerID(old.OAuthClientID)
+	written, _, err := loadJSON[map[string][]string](ctx, ledger(r.St, old.OAuthClientID), keyWritten)
+	pend, _, err2 := loadJSON[Pending](ctx, ledger(r.St, old.OAuthClientID), keyPending)
 	if err != nil || err2 != nil {
-		return splitMaybe(nil), false
+		return splitMaybe(nil), nil
 	}
 	names := ownedNames(written, pend)
 	if len(names) == 0 {
-		return "", false
-	}
-	if cur.S.Mode == modeTailscale {
-		tok, err := r.API.Token(ctx, cur.S.OAuthClientID, cur.S.OAuthSecret)
-		var live map[string][]string
-		if err == nil {
-			live, err = r.API.GetSplit(ctx, tok)
-		}
-		if err != nil {
-			r.Log.Warn("the new tailnet's split DNS could not be read, the old entries are left alone", "err", errText(err))
-			return splitMaybe(names), false
-		}
-		for _, m := range []map[string][]string{written, pend.Set} {
-			for n, w := range m {
-				if c, ok := live[n]; ok && eqSet(c, w) {
-					return "", false // the same tailnet
-				}
-			}
-		}
+		return "", nil
 	}
 	var be *bookErr
 	if err := r.cleanupSplit(ctx, old); errors.As(err, &be) {
 		// the tailnet is clean, only our lists stay: forget them on a later pass, with no note
 		r.Log.Warn("the replaced connection's split DNS lists were not forgotten, retried", "err", errText(err))
-		r.keysStale = cur.S.Mode == modeHeadscale // in Tailscale mode the sync replaces them
-		return "", false
+		r.staleLedger = id
+		return "", nil
 	} else if err != nil {
 		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
-		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", cur.S.Mode == modeHeadscale
+		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", []string{id}
 	}
-	return "", false
+	return "", nil
 }
 
-// orphanSplit, once per process in Headscale mode, tells of split DNS entries
-// still in the written list: a Tailscale connection was replaced and the
-// connector restarted before it could clean them (its credentials are gone).
-func (r *Runtime) orphanSplit(ctx context.Context) {
-	if r.keysStale {
-		if r.St.Delete(ctx, keyWritten) == nil && r.St.Delete(ctx, keyPending) == nil {
-			r.keysStale = false
+// dropLedger forgets one ledger's lists.
+func dropLedger(ctx context.Context, b Box, id string) bool {
+	l := ledgerBox{b, id}
+	return l.Delete(ctx, keyWritten) == nil && l.Delete(ctx, keyPending) == nil
+}
+
+// orphanSplit, once per process, tells of split DNS entries in the ledger of
+// another OAuth client than the current one: a connection was replaced and the
+// connector restarted before it could clean them (the old credentials are gone).
+func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
+	if r.staleLedger != "" {
+		if dropLedger(ctx, r.St, r.staleLedger) {
+			r.staleLedger = ""
 		}
 		return
 	}
 	if r.orphanDone || r.retired.note != "" {
 		return
 	}
-	written, _, err := loadJSON[map[string][]string](ctx, r.St, keyWritten)
-	pend, _, err2 := loadJSON[Pending](ctx, r.St, keyPending)
-	if err != nil || err2 != nil {
+	ids, err := ledgerIDs(ctx, r.St)
+	if err != nil {
 		return
 	}
+	var names, drop []string
+	for _, id := range ids {
+		if cur.Mode == modeTailscale && id == ledgerID(cur.OAuthClientID) {
+			continue
+		}
+		l := ledgerBox{r.St, id}
+		written, _, err := loadJSON[map[string][]string](ctx, l, keyWritten)
+		pend, _, err2 := loadJSON[Pending](ctx, l, keyPending)
+		if err != nil || err2 != nil {
+			return
+		}
+		if n := ownedNames(written, pend); len(n) > 0 {
+			names, drop = append(names, n...), append(drop, id)
+		}
+	}
 	r.orphanDone = true
-	if names := ownedNames(written, pend); len(names) > 0 {
-		r.retired.note, r.retired.dropKeys = splitMaybe(names), true
+	if len(names) > 0 {
+		slices.Sort(names)
+		r.retired.note, r.retired.dropLedgers = splitMaybe(slices.Compact(names)), drop
 	}
 }
 
@@ -528,7 +542,7 @@ func (r *Runtime) cleanupSplit(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
-	return CleanupSplit(ctx, r.API, tok, r.St)
+	return CleanupSplit(ctx, r.API, tok, ledger(r.St, s.OAuthClientID))
 }
 
 // errText is an error as shown or logged: secrets masked, at most 400 bytes.
@@ -653,6 +667,7 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		r.node = nd
 	}
 	nd := r.node
+	nd.S = s // the same device with a rotated secret: every later cleanup uses the current one
 	nd.Fwd.SetTarget(h.Listener)
 	bs := nd.Settle(ctx)
 	if id, name := nd.Self(ctx); name != "" {
@@ -698,9 +713,7 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	st.Phase = "joined"
 	nd.DNS.SeedPanel(r.panelHost)
 	r.retire(ctx)
-	if s.Mode == modeHeadscale {
-		r.orphanSplit(ctx)
-	}
+	r.orphanSplit(ctx, s)
 	if ok, known := nd.Traffic(ctx); known && !ok {
 		warn[wTraffic] = "Your access rules let nobody reach this device on port 443. Allow ports 80, 443 and 53 to " + s.Tag + "."
 	}
@@ -771,7 +784,7 @@ func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
 		return
 	}
-	res, err := SyncSplit(ctx, r.API, tok, r.St, want, inv.Complete)
+	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, s.OAuthClientID), want, inv.Complete)
 	var ae *APIError
 	if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)

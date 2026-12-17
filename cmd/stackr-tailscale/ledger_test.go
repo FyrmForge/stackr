@@ -1,0 +1,85 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// A connector that restarted before the old client's entries were cleaned tells of them in Tailscale mode too.
+func TestOrphanLedgerIsToldInTailscaleMode(t *testing.T) {
+	ctx := context.Background()
+	box := &delStack{memBox: newMemBox()}
+	must(t, saveJSON(ctx, ledger(box, "A"), keyWritten, ours()))
+	must(t, saveJSON(ctx, ledger(box, "B"), keyWritten, map[string][]string{"mine.example.com": {swIP}}))
+	r := &Runtime{St: box, Log: quietLog, API: NewTSAPI()}
+	r.orphanSplit(ctx, swSettings(modeTailscale, "B"))
+	n := r.retired.note
+	if !strings.Contains(n, swPanel) || !strings.Contains(n, swSite) || strings.Contains(n, "mine.example.com") || !strings.Contains(n, "may be left") {
+		t.Fatalf("note = %q", n)
+	}
+	if len(r.retired.dropLedgers) != 1 {
+		t.Fatalf("drop = %v", r.retired.dropLedgers)
+	}
+}
+
+// A device that joined and was replaced before stackr adopted it is logged out and deleted, not left in the tailnet.
+func TestReplacedPendingEnrolmentIsDeleted(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	logouts, n := 0, 0
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) {
+		n++
+		return stubNode(t, s, "nP"+string(rune('0'+n)), &logouts), nil
+	}
+	ctx := context.Background()
+	must(t, r.Enrol(ctx, s, "k1"))
+	must(t, r.Enrol(ctx, s, "k2"))
+	if logouts != 1 || len(ts.delPaths) != 1 || ts.delPaths[0] != "DELETE /api/v2/device/nP1 Bearer tok" {
+		t.Fatalf("logouts=%d del=%v", logouts, ts.delPaths)
+	}
+}
+
+// A rotated secret of the same client is the one every later cleanup uses.
+func TestRotatedSecretReachesTheNode(t *testing.T) {
+	r, _, s, _ := tsRuntime(t)
+	rec := &addrRec{}
+	r.St, r.Warn = rec, newWarner(rec)
+	r.node = stubNode(t, s, "n1", new(int))
+	s2 := s
+	s2.OAuthSecret = "rotated"
+	raw, _ := json.Marshal(s2)
+	r.run(context.Background(), &Handoff{State: "run", Settings: raw, StateKey: base64.StdEncoding.EncodeToString(testKey)})
+	if r.node.S.OAuthSecret != "rotated" {
+		t.Fatalf("node still holds %q", r.node.S.OAuthSecret)
+	}
+}
+
+// A refused write (4xx) did not land: its pending names are not ours, an equal entry that shows up later is foreign.
+func TestRefusedWriteIsNotOwnership(t *testing.T) {
+	ctx := context.Background()
+	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
+	api.patchFn = func() error { return &APIError{Status: 403, Msg: "no"} }
+	want := map[string][]string{"a.example.com": {"100.1.1.1"}}
+	if _, err := SyncSplit(ctx, api, "t", box, want, true); err == nil {
+		t.Fatal("want the refusal")
+	}
+	if box.m[keyPending] != nil {
+		t.Fatal("pending kept after a refusal")
+	}
+	api.patchFn = nil
+	api.dns["a.example.com"] = []string{"100.1.1.1"} // an administrator adds the same value
+	res, err := SyncSplit(ctx, api, "t", box, want, true)
+	if err != nil || len(res.Foreign) != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	// a lost reply (no HTTP answer) keeps pending: the entry may be ours
+	box2, api2 := newMemBox(), &fakeSplit{dns: map[string][]string{}}
+	api2.patchFn = func() error { return errors.New("Tailscale could not be reached") }
+	_, _ = SyncSplit(ctx, api2, "t", box2, want, true)
+	if box2.m[keyPending] == nil {
+		t.Fatal("pending lost with the reply")
+	}
+}
