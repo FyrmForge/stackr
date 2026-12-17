@@ -1,10 +1,15 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
@@ -51,5 +56,34 @@ func TestStartStopRestartPushTheProxy(t *testing.T) {
 				t.Fatalf("after %s: no-running-replica route = %v", verb, got)
 			}
 		})
+	}
+}
+
+// A failing proxy push after Stop fails the job like a deploy's does, the log
+// and the error say it is the push, and the container stayed stopped.
+func TestStopWithAFailingProxyPushSaysSo(t *testing.T) {
+	t.Parallel()
+	var fail atomic.Bool
+	w, _, mon, ctx := dnsRig(t, WithProxy(func(context.Context, json.RawMessage) error {
+		if fail.Load() {
+			return errors.New("proxy admin refused")
+		}
+		return nil
+	}))
+	w.fake.Containers = append(w.fake.Containers, docker.Container{
+		ID: "c-mon", Name: "c-mon", State: "running",
+		Labels: map[string]string{tile.LabelTile: mon.ID, tile.LabelRole: "replica"},
+	})
+	w.fake.StopExits = map[string]bool{"c-mon": true}
+	fail.Store(true)
+	j, err := w.orch.StopTile(ctx, mon.ID)
+	must(t, err)
+	got := w.wait(t, j.ID)
+	if got.State != job.Failed || !strings.Contains(got.Error, "proxy push failed") {
+		t.Fatalf("job = %s %q, want failed naming the proxy push", got.State, got.Error)
+	}
+	cs, _ := w.orch.tiles.Replicas(ctx, mon)
+	if len(cs) != 1 || cs[0].State != "exited" {
+		t.Fatalf("replicas = %+v, want stopped", cs)
 	}
 }

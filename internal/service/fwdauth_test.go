@@ -158,11 +158,11 @@ func (d *fwdDNS) n(host string) int {
 
 // dnsRig is widenRig with a fake resolver, and a ctx that carries it for the
 // calls the test makes itself (a domain attach checks its URL under that ctx).
-func dnsRig(t *testing.T) (*world, *fwdDNS, Tile, context.Context) {
+func dnsRig(t *testing.T, opts ...Option) (*world, *fwdDNS, Tile, context.Context) {
 	t.Helper()
 	dns := &fwdDNS{}
 	dns.set("auth.lan")
-	w := newWorld(t, withSetup(func(o *Orchestrator) { o.deploy.FwdLookup = dns.lookup }))
+	w := newWorld(t, append([]Option{withSetup(func(o *Orchestrator) { o.deploy.FwdLookup = dns.lookup })}, opts...)...)
 	ctx := domain.WithFwdLookup(context.Background(), dns.lookup)
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))

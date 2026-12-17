@@ -432,7 +432,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.container.Restart(ctx, t, r.Log); err != nil {
 					return err
 				}
-				return o.sync.Sync(ctx) // the routes follow the replicas that run
+				return o.pushAfter(ctx, r, "restarted")
 			})
 		}),
 		kindStop: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -442,7 +442,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				o.clearProblem(ctx, downAlertKey(t.ID)) // stopped on purpose is not down
 				o.setPrimaryState(ctx, t.ID, opmember.Stopped)
-				return o.sync.Sync(ctx) // the routes follow the replicas that run
+				return o.pushAfter(ctx, r, "stopped")
 			})
 		}),
 		kindStart: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -457,7 +457,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)
-				return o.sync.Sync(ctx) // a route built while it was stopped says "no running replica"
+				return o.pushAfter(ctx, r, "started")
 			})
 		}),
 		kindBackup: payload(func(ctx context.Context, r *jobs.Run, p backupJob) error {
@@ -920,6 +920,19 @@ func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts 
 		}
 	}
 	return err
+}
+
+// pushAfter pushes the proxy config once a replica verb is done (the routes
+// follow the replicas that run: one built while the app was stopped says
+// "no running replica"). A failed push fails the job like a deploy's does, and
+// the log says it is the push, not the container.
+func (o *Orchestrator) pushAfter(ctx context.Context, r *jobs.Run, did string) error {
+	err := o.sync.Sync(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(r.Log, "the container is %s, but the proxy push failed: %v\n", did, err)
+		return fmt.Errorf("the container is %s, but the proxy push failed: %w", did, err)
+	}
+	return nil
 }
 
 func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) error {
