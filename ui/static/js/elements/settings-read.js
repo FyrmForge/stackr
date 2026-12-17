@@ -1,8 +1,6 @@
 const CONTROL = "input:not([type=hidden]):not([type=radio]), input[type=radio]:checked, select, textarea";
 class SettingsRead extends HTMLElement {
     was = new WeakMap();
-    down = false;
-    later = [];
     old(val) {
         return (this.was.get(val) ?? []).map((n) => n.cloneNode(true));
     }
@@ -162,45 +160,19 @@ class SettingsRead extends HTMLElement {
         const row = e.target.closest("[data-row]");
         if (!row || !e.target.closest("[data-editor]"))
             return;
-        if (this.down)
-            this.later.push(row);
-        else
-            this.commit(row);
-    };
-    onDown = () => {
-        this.down = true;
-    };
-    onUp = () => {
-        this.down = false;
-        if (!this.later.length)
-            return;
-        setTimeout(() => {
-            const rows = this.later;
-            this.later = [];
-            for (const r of rows)
-                this.commit(r);
-        }, 0);
+        if (!document.querySelector(":active"))
+            return this.commit(row);
+        for (const t of ["pointerup", "pointercancel"])
+            document.addEventListener(t, () => setTimeout(() => this.commit(row), 0), { once: true, capture: true });
     };
     connectedCallback() {
         this.addEventListener("click", this.onClick);
         this.addEventListener("dblclick", this.onDblClick);
         this.addEventListener("change", this.onChange);
         this.addEventListener("keydown", this.onKeyDown);
-        document.addEventListener("pointerdown", this.onDown, true);
-        document.addEventListener("pointerup", this.onUp, true);
-        document.addEventListener("pointercancel", this.onUp, true);
         for (const r of this.rows())
             this.paint(r);
         this.refresh();
-    }
-    disconnectedCallback() {
-        this.removeEventListener("click", this.onClick);
-        this.removeEventListener("dblclick", this.onDblClick);
-        this.removeEventListener("change", this.onChange);
-        this.removeEventListener("keydown", this.onKeyDown);
-        document.removeEventListener("pointerdown", this.onDown, true);
-        document.removeEventListener("pointerup", this.onUp, true);
-        document.removeEventListener("pointercancel", this.onUp, true);
     }
 }
 customElements.define("settings-read", SettingsRead);
