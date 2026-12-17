@@ -641,6 +641,9 @@ func diskJobError(j service.Job) string {
 // tiles it has stopped. Rows only.
 func JobViewNote(ctx context.Context, orch *service.Orchestrator, page string, j service.Job) components.JobStatusView {
 	v := JobView(page, j)
+	if t := promoteTitle(ctx, orch, j); t != "" {
+		v.Kind = t
+	}
 	if j.Kind == "volume-to-disk" && j.State == "running" {
 		if ts := orch.MoveJobTiles(ctx, j); len(ts) > 0 {
 			v.Note = TilesStopped(ts) + " while it copies."

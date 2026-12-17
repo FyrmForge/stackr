@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func (h *handler) reviewState(ctx context.Context, cd card, e service.Environmen
 	if st != nil {
 		s = fmt.Sprintf("%+v", *st)
 	}
-	if run := h.rolloutRunning(ctx, cd, e, nil); run != nil {
+	if run := h.rolloutRunning(ctx, cd, e, nil, release); run != nil {
 		s += fmt.Sprintf("|%+v", *run)
 	}
 	// a promote without moves flips it too: the newest promote or deploy of
@@ -274,4 +275,25 @@ func moveLine(mv service.PlanMove) string {
 		l += " Everything in it stops for " + mv.Downtime + "."
 	}
 	return l
+}
+
+// promoting is the env|release pairs a promote of this stack is queued or
+// running for. One parked on an approval or a value keeps its review: that
+// page says what it waits for.
+func (h *handler) promoting(ctx context.Context, cd card) map[string]bool {
+	out := map[string]bool{}
+	js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, "", 0, "queued", "running")
+	if err != nil {
+		return out
+	}
+	for _, j := range js {
+		var p struct {
+			EnvID     string `json:"env_id"`
+			ReleaseID string `json:"release_id"`
+		}
+		if j.Kind == "promote" && json.Unmarshal([]byte(j.Payload), &p) == nil && p.EnvID != "" && p.ReleaseID != "" {
+			out[p.EnvID+"|"+p.ReleaseID] = true
+		}
+	}
+	return out
 }

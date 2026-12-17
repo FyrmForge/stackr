@@ -83,10 +83,15 @@ func TestReviewMissingSecret(t *testing.T) {
 // follows it.
 func TestReviewRunning(t *testing.T) {
 	body := renderReview(t, ReviewView{Plan: sampleRows, Button: "Promote to prod", Action: "/go", Live: "/live", Stream: "/stream",
-		Running: &ReviewRunning{Text: "Release 11 is still deploying to prod.", Href: "/jobs/1"}})
-	for _, want := range []string{"Release 11 is still deploying to prod.", `href="/jobs/1"`, "This page updates by itself.", `hx-get="/live"`, `sse-connect="/stream"`, `hx-trigger="sse:review"`, "disabled"} {
+		Running: &ReviewRunning{Text: "Release 11 is deploying to prod. Wait for it.", Href: "/jobs/1"}})
+	for _, want := range []string{"Release 11 is deploying to prod. Wait for it.", `href="/jobs/1"`, `hx-get="/live"`, `sse-connect="/stream"`, `hx-trigger="sse:review"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review lacks %q:\n%s", want, body)
+		}
+	}
+	for _, not := range []string{"banner-danger", "Cannot promote yet", "<button", "to change", "image"} {
+		if strings.Contains(body, not) {
+			t.Errorf("running review has %q:\n%s", not, body)
 		}
 	}
 	if strings.Contains(body, "every ") {

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -61,7 +62,7 @@ func scopeJob(c *echo.Context, orch *service.Orchestrator, where map[string]stri
 	}
 	for _, j := range js { // newest first
 		if (len(kinds) == 0 || slices.Contains(kinds, j.Kind)) && inPayload(j, where) && !j.CreatedAt.Before(since) {
-			v := JobView(page, j)
+			v := JobViewNote(ctx, orch, page, j)
 			return &v, nil
 		}
 	}
@@ -146,4 +147,43 @@ func JobLive(orch *service.Orchestrator) echo.HandlerFunc {
 		}
 		return respond.HTML(c, http.StatusOK, components.JobSlotLive(*v))
 	}
+}
+
+// promoteTitle names a promote job's release and env ("Release 6 to qa"), from
+// its payload; "" for any other job or one it cannot name.
+func promoteTitle(ctx context.Context, orch *service.Orchestrator, j service.Job) string {
+	if j.Kind != "promote" {
+		return ""
+	}
+	var p struct {
+		StackID   string `json:"stack_id"`
+		EnvID     string `json:"env_id"`
+		ReleaseID string `json:"release_id"`
+	}
+	if json.Unmarshal([]byte(j.Payload), &p) != nil || p.StackID == "" {
+		return ""
+	}
+	rs, err := orch.Releases(ctx, p.StackID)
+	if err != nil {
+		return ""
+	}
+	es, err := orch.Ladder(ctx, p.StackID)
+	if err != nil {
+		return ""
+	}
+	n, name := 0, ""
+	for _, r := range rs {
+		if r.ID == p.ReleaseID {
+			n = r.Number
+		}
+	}
+	for _, e := range es {
+		if e.ID == p.EnvID {
+			name = e.Name
+		}
+	}
+	if n == 0 || name == "" {
+		return ""
+	}
+	return "Release " + strconv.Itoa(n) + " to " + name
 }

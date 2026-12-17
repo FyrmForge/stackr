@@ -49,7 +49,7 @@ type ReviewView struct {
 
 // working: a job of this release is moving or promoting, so the plan, which
 // reads a half moved env, is not drawn.
-func (v ReviewView) working() bool { return v.Run != nil && v.Run.Live }
+func (v ReviewView) working() bool { return (v.Run != nil && v.Run.Live) || v.Running != nil }
 
 // canPress: the button is drawn only for someone who can press it, and not
 // while the job runs or when the env already runs this release.
@@ -368,9 +368,8 @@ templ Review(v ReviewView) {
 			</p>
 		}
 		if v.Running != nil {
-			<div class="banner banner-danger" role="status">
-				<p class="font-medium">Cannot promote yet</p>
-				<p class="mt-0.5 text-sm">
+			<div class="banner" role="status">
+				<p class="text-rw-text">
 					{ v.Running.Text }
 					if v.Running.Href != "" {
 						{ " " }<a href={ templ.SafeURL(v.Running.Href) } class="underline">Job log</a>

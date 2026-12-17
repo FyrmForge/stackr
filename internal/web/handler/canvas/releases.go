@@ -79,6 +79,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 			targets = append(targets, e)
 		}
 	}
+	busy := h.promoting(ctx, cd) // a release being promoted has no review meanwhile
 	rows := make([]comp.ReleaseRow, len(rs))
 	for i, r := range rs {
 		rows[i] = comp.ReleaseRow{Number: strconv.Itoa(r.Number), By: byWord(r.CreatedBy, who), Avatar: render.AvatarOf(r.CreatedBy, r.AuthorName, r.AuthorLogin), Commit: r.Commit, Message: r.Message, When: r.CreatedAt, Push: r.CreatedBy == "push" || r.CreatedBy == "",
@@ -89,7 +90,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 			}
 		}
 		for _, e := range targets {
-			if runs(e) == r.Number {
+			if runs(e) == r.Number || busy[e.ID+"|"+r.ID] {
 				continue
 			}
 			label := "Review plan"
@@ -121,7 +122,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	v.PushFail = render.PushFailure(c, h.orch)
 	v.Lines = append(render.LiveLines(c, h.orch), h.moveLines(c, cd, es)...)
 	if q, ok := c.Get(jobKey).(queued); ok {
-		jv := render.JobView(q.page, q.job)
+		jv := render.JobViewNote(ctx, h.orch, q.page, q.job)
 		jv.Refresh = f.Base + "?tab=releases"
 		v.Job = &jv
 	} else if jv, _ := render.ActiveJob(c, h.orch, "promote", "deploy"); jv != nil {
@@ -195,7 +196,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 		rv.Notes = append(rv.Notes, es[ei-1].Name+" does not run this release yet.")
 	}
 	rv.Live = f.Base + "?tab=releases&env=" + e.ID + "&plan=" + plan // what the review's stream fetches
-	rv.Running = h.rolloutRunning(ctx, cd, e, rs)
+	rv.Running = h.rolloutRunning(ctx, cd, e, rs, plan)
 	rv.Stream = h.reviewStreamURL(ctx, cd, e, plan) // any promote of the env redraws it
 	if canGo {
 		rv.Action = f.Base + "/promote/" + plan
@@ -212,8 +213,11 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	if rv.Run != nil && rv.Run.Live {
 		rv.Running = nil // it is this promote
 	}
+	if rv.Running != nil || (rv.Run != nil && rv.Run.Live) { // the plan reads a half deployed env: only the live line
+		rv.Plan.Blockers, rv.Plan.Gaps, rv.Plan.Warnings, rv.Access, rv.Skip, rv.Notes = nil, nil, nil, nil, nil, nil
+	}
 	// the env runs this release and the plan has nothing to do: nothing to press
-	if runs(e) == n && !back && len(rv.Plan.Changes) == 0 && len(rv.Plan.Gaps) == 0 && len(rv.Plan.Blockers) == 0 && rv.Access == nil && rv.Moves == nil {
+	if runs(e) == n && !back && rv.Running == nil && len(rv.Plan.Changes) == 0 && len(rv.Plan.Gaps) == 0 && len(rv.Plan.Blockers) == 0 && rv.Access == nil && rv.Moves == nil {
 		rv.Current = e.Name + " runs release " + strconv.Itoa(n) + "."
 	}
 	return comp.Review(rv), nil
@@ -282,7 +286,7 @@ func byWord(by string, names map[string]string) string { return render.SourceWor
 
 // rolloutRunning is a promote or deploy of the env that is queued or
 // running: a new promote waits for it, so the review says so.
-func (h *handler) rolloutRunning(ctx context.Context, cd card, e service.Environment, rs []service.Release) *comp.ReviewRunning {
+func (h *handler) rolloutRunning(ctx context.Context, cd card, e service.Environment, rs []service.Release, plan string) *comp.ReviewRunning {
 	js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, e.ID, 0, "queued", "running")
 	if err != nil {
 		return nil
@@ -291,10 +295,13 @@ func (h *handler) rolloutRunning(ctx context.Context, cd card, e service.Environ
 		if j.Kind != "promote" && j.Kind != "deploy" {
 			continue
 		}
-		run := &comp.ReviewRunning{Text: "A deploy is still running in " + e.Name + ".", Href: "/" + cd.s.Org.Slug + "/" + cd.s.Stack.Slug + "/" + e.Slug + "/-/jobs/" + j.ID}
+		run := &comp.ReviewRunning{Text: "A deploy is running in " + e.Name + ". Wait for it.", Href: "/" + cd.s.Org.Slug + "/" + cd.s.Stack.Slug + "/" + e.Slug + "/-/jobs/" + j.ID}
 		if j.ReleaseID != nil {
 			if i := slices.IndexFunc(rs, func(r service.Release) bool { return r.ID == *j.ReleaseID }); i >= 0 {
-				run.Text = "Release " + strconv.Itoa(rs[i].Number) + " is still deploying to " + e.Name + "."
+				run.Text = "Release " + strconv.Itoa(rs[i].Number) + " is deploying to " + e.Name + "."
+				if *j.ReleaseID != plan {
+					run.Text += " Wait for it."
+				}
 			}
 		}
 		return run

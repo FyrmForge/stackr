@@ -100,7 +100,7 @@ func TestReviewBlockedWhileDeploying(t *testing.T) {
 	rel := s.Release(t, s.Tile.Stack, 5)
 	s.JobWith(t, "promote", "running", `{"org_id":"`+s.Org+`","stack_id":"`+s.Tile.Stack+`","env_id":"`+s.Tile.Env+`"}`)
 	body := get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel)
-	for _, want := range []string{"Cannot promote yet", "A deploy is still running in dev.", "This page updates by itself.", `sse-connect=`, `hx-trigger="sse:review"`, "disabled"} {
+	for _, want := range []string{"A deploy is running in dev. Wait for it.", `sse-connect=`, `hx-trigger="sse:review"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review lacks %q:\n%s", want, body)
 		}
@@ -228,10 +228,40 @@ func TestReviewStreamFlipsOnPlainPromote(t *testing.T) {
 		if body := s.Stream(t, url, nil); !strings.Contains(body, "event: review") {
 			t.Errorf("the env landing on the release did not flip the review:\n%s", body)
 		}
-		// the env runs it but the plan still has changes: the button stays
-		page = get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel)
-		if strings.Contains(page, "dev runs release 5.") || !strings.Contains(page, ">Promote to dev<") {
-			t.Errorf("a plan with changes lost its button:\n%s", page)
-		}
 	})
+}
+
+// A promote of this release that runs is one neutral line; another release's
+// deploy says to wait. Neither draws the plan, the button or a red box.
+func TestReviewWhileThisOrAnotherReleaseDeploys(t *testing.T) {
+	s := webtest.New(t)
+	r4, r5 := s.Release(t, s.Tile.Stack, 4), s.Release(t, s.Tile.Stack, 5)
+	pl := `{"org_id":"` + s.Org + `","stack_id":"` + s.Tile.Stack + `","env_id":"` + s.Tile.Env + `"}`
+	s.PromoteJob(t, s.Tile.Env, "running", "", pl, r5, time.Now())
+	for plan, want := range map[string]string{r5: "Release 5 is deploying to dev.", r4: "Release 5 is deploying to dev. Wait for it."} {
+		body := get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+plan)
+		if !strings.Contains(body, want) || strings.Contains(body, "banner-danger") || strings.Contains(body, "Cannot promote yet") ||
+			strings.Contains(body, "Promote to dev") || strings.Contains(body, "What changes:") || strings.Contains(body, "runs release") {
+			t.Errorf("review of %s while 5 deploys:\n%s", plan, body)
+		}
+		if plan == r5 && strings.Contains(body, "Wait for it.") {
+			t.Errorf("this release is told to wait:\n%s", body)
+		}
+	}
+}
+
+// The list names a queued promote by its release and env, and offers no
+// review of the release that is being promoted.
+func TestReleasesListNamesPromote(t *testing.T) {
+	s := webtest.New(t)
+	r4, r5 := s.Release(t, s.Tile.Stack, 4), s.Release(t, s.Tile.Stack, 5)
+	pl := `{"org_id":"` + s.Org + `","stack_id":"` + s.Tile.Stack + `","env_id":"` + s.Tile.Env + `","release_id":"` + r5 + `"}`
+	s.PromoteJob(t, s.Tile.Env, "queued", "", pl, r5, time.Now())
+	body := get(t, s, "/acme/shop/dev/-/drawer?tab=releases")
+	if !strings.Contains(body, ">Release 5 to dev<") || strings.Contains(body, ">promote<") {
+		t.Errorf("row does not name the promote:\n%s", body)
+	}
+	if strings.Contains(body, "plan="+r5) || !strings.Contains(body, "plan="+r4) {
+		t.Errorf("review buttons: release 5 should have none, release 4 one:\n%s", body)
+	}
 }
