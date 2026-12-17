@@ -63,6 +63,33 @@ func (e *NodeDownError) Since() string {
 
 func (e *NodeDownError) Unwrap() error { return errs.ErrBusy }
 
+// NodeOldError is a refusal because a worker is too old for the call. It is
+// an errs.Conflict (409); Error does not name the node (job errors reach
+// members), Detail does, for admins.
+type NodeOldError struct {
+	Name string
+	// Runs and Panel, when set, are the worker's and the panel's versions (the
+	// Docker gate); Detail says them.
+	Runs, Panel string
+}
+
+func (e *NodeOldError) Error() string {
+	return "this node's worker is too old for this; an admin must upgrade it"
+}
+
+// Detail is Error with the node's name: admins only.
+func (e *NodeOldError) Detail() string {
+	if e.Panel != "" {
+		return fmt.Sprintf("%s runs stackr %s, too old for this panel (%s); upgrade it from the Update tab.", e.Name, e.Runs, e.Panel)
+	}
+	return "worker " + e.Name + " is too old for this; upgrade it from the Update tab"
+}
+
+func (e *NodeOldError) Unwrap() error { return errs.Conflict{Msg: e.Error()} }
+
+// RetryableError: only an upgrade fixes it.
+func (e *NodeOldError) RetryableError() bool { return false }
+
 // PlacementNoNodeError is a refusal because the env's placement has no node
 // yet (D6). It is an errs.ErrBusy (503), like an offline node.
 type PlacementNoNodeError struct{ Placement string }
@@ -361,7 +388,7 @@ func (o *Orchestrator) gate(ctx context.Context, nodeID string, connected bool) 
 	if v == "" {
 		v = "(unknown version)"
 	}
-	return errs.Conflictf("%s runs stackr %s, too old for this panel (%s); upgrade it from the Update tab.", name, v, o.cfg.Version)
+	return &NodeOldError{Name: name, Runs: v, Panel: o.cfg.Version}
 }
 
 // skip records a job that never ran because its node is offline.

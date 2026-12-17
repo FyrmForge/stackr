@@ -169,7 +169,7 @@ func protection(t *testing.T, root Bucket) {
 	_, err := ub.client().DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(name), Key: aws.String("doc"), VersionId: aws.String(id)})
 	denied(t, "app key deletes a version", err)
 
-	r, err := a.Restore(ctx, name, "doc", true, mid, nil)
+	r, err := a.Restore(ctx, name, "doc", true, mid, nil, nil)
 	if err != nil || r.Restored != 1 {
 		t.Fatalf("restore: %+v %v", r, err)
 	}

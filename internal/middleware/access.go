@@ -370,6 +370,10 @@ func HTTPError(err error) error {
 		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, v.Msg)
 	}
 	if v, ok := errs.IsConflict(err); ok {
+		var old *service.NodeOldError
+		if errors.As(err, &old) { // OldNodeDetail and JSONErrors give admins its name
+			return echo.NewHTTPError(http.StatusConflict, v.Msg).Wrap(old)
+		}
 		return echo.NewHTTPError(http.StatusConflict, v.Msg)
 	}
 	if v, ok := errs.IsUnset(err); ok {
@@ -471,9 +475,12 @@ func JSONErrors() echo.MiddlewareFunc {
 				if m := he.Message; m != "" {
 					body.Error = m
 				}
-				var down *service.NodeDownError
-				if p := Principal(c); p != nil && errors.As(he, &down) && authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
-					body.Error = down.Detail()
+				// the node's name is for admins; HTTPError may have dropped the
+				// wrap, so the error itself is read as well
+				var named interface{ Detail() string }
+				if p := Principal(c); p != nil && (errors.As(he, &named) || errors.As(err, &named)) &&
+					authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
+					body.Error = named.Detail()
 				}
 			} else {
 				logging.FromContext(c.Request().Context()).Error("api", "error", err.Error())
@@ -501,5 +508,23 @@ func APICSRF(cookie string, secure bool) echo.MiddlewareFunc {
 			}
 			return checked(c)
 		}
+	}
+}
+
+// OldNodeDetail gives a server admin the full sentence of a too-old worker
+// (its name and versions) on web pages, as JSONErrors does in the API. The
+// error page reads the message of the HTTPError, which is nameless for
+// everyone else.
+func OldNodeDetail(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		err := next(c)
+		var old *service.NodeOldError
+		if err == nil || !errors.As(err, &old) {
+			return err
+		}
+		if p := Principal(c); p != nil && authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
+			return echo.NewHTTPError(http.StatusConflict, old.Detail())
+		}
+		return err
 	}
 }

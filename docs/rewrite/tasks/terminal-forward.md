@@ -19,7 +19,8 @@ its websocket plumbing.
   (`internal/installspec/installspec.go` `HostNetwork: true`), and the host
   reaches every env bridge: checked on the rig 2026-10-08, the host and
   the panel container both open 172.22.0.2:5432 and 10.213.48.4:80. The
-  panel dials the replica IP directly. `hamr dev` runs on the host too.
+  panel dials its own tiles directly; a tile on a worker goes through that
+  worker's agent over the panel's mTLS line. `hamr dev` runs on the host too.
 - Forward presence cards on the canvas (v0 avatars) stay parked
   (`ui-plan.md`); the graph poll can show them later without a presence
   socket.

@@ -201,12 +201,13 @@ func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error))
 				}
 				var m struct{ Type string }
 				if json.Unmarshal(b, &m) == nil && m.Type == "eof" {
-					if t, ok := conn.(*net.TCPConn); ok {
+					if t, ok := conn.(interface{ CloseWrite() error }); ok {
 						_ = t.CloseWrite()
 					}
 					// keep reading: pongs are only processed inside Read
 					for {
 						if _, _, err := ws.Read(ctx); err != nil {
+							_ = conn.Close()
 							return
 						}
 					}

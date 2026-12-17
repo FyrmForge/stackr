@@ -1218,7 +1218,7 @@ func topBar(s Shell, oob bool) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		} else if l, ok := s.nav("/-/waiting"); ok {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 89, "<div class=\"flex items-center justify-end border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 89, "<div class=\"flex items-center justify-end min-h-14 border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

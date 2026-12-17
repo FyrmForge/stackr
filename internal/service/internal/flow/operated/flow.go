@@ -41,8 +41,9 @@ type Flow struct {
 	// refuse.
 	Adopt func(ctx context.Context, t store.Tile) error
 	// S3 is the bucket client for an instance's API (s3.Admin in
-	// production); nil = no s3 engine.
-	S3 func(endpoint, access, secret string) S3Admin
+	// production); nil = no s3 engine. endpoint is the row's own, "" = reach
+	// the instance tile t.
+	S3 func(t store.Tile, endpoint, access, secret string) S3Admin
 	// PublicBase is the instance tile's public scheme+host, "" when it has
 	// none (the orchestrator's, through leaf/domainres AutoHost); nil = none.
 	PublicBase func(ctx context.Context, t store.Tile) string
@@ -866,11 +867,7 @@ func (f *Flow) withNodeMem(ctx context.Context, t store.Tile, i Instance) Instan
 }
 
 // tools reach the instance: exec in its first running replica, and the S3
-// API at its endpoint (the row's, else the running replica's bridge IP,
-// else the alias).
-// ponytail: stackrd runs on the host network, which routes to any bridge
-// IP; a stackrd on its own bridge would have to join the instance network
-// instead (DECIDE 28).
+// API at its endpoint (the row's, else the tile itself, see S3).
 func (f *Flow) tools(ctx context.Context, t store.Tile, m store.OperatedInstance) Tools {
 	x := Tools{
 		Exec: func(ctx context.Context, cmd []string) (string, error) {
@@ -899,20 +896,7 @@ func (f *Flow) tools(ctx context.Context, t store.Tile, m store.OperatedInstance
 		},
 	}
 	if f.S3 != nil {
-		ep := m.Endpoint
-		if ep == "" {
-			host := t.Slug
-			if cs, err := f.Tiles.Replicas(ctx, t); err == nil {
-				for _, c := range cs {
-					if c.State == "running" && len(c.IPs) > 0 {
-						host = c.IPs[0]
-						break
-					}
-				}
-			}
-			ep = fmt.Sprintf("http://%s:%d", host, Engines[m.Engine].Definition().Port)
-		}
-		x.S3 = f.S3(ep, m.AdminUser, m.AdminPassword)
+		x.S3 = f.S3(t, m.Endpoint, m.AdminUser, m.AdminPassword)
 	}
 	return x
 }
@@ -985,7 +969,8 @@ func (f *Flow) Sizes(ctx context.Context, p store.Provision) (current, old int64
 // RestoreBucket copies, for every key under prefix (or the one key, exact), the
 // version that was current at at back on top as a new version. It never
 // deletes, and it is per file, not atomic: a failed file is counted and
-// the rest go on. The job log gets a line per hundred files and the total.
+// the rest go on. The job log gets a line per hundred files, the outage notes
+// and, in every case (done, stopped, cancelled), the total.
 func (f *Flow) RestoreBucket(ctx context.Context, p store.Provision, prefix string, exact bool, at time.Time, log io.Writer) error {
 	c, err := f.bucket(ctx, p)
 	if err != nil {
@@ -996,15 +981,42 @@ func (f *Flow) RestoreBucket(ctx context.Context, p store.Provision, prefix stri
 		if done++; done%100 == 0 {
 			logf(log, "%d files done, %d restored\n", done, r.Restored)
 		}
-	})
+	}, func(line string) { logf(log, "%s\n", line) })
+	if err != nil && r == (s3.RestoreResult{}) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err // nothing was done: the listing failed
+	}
+	var left []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{r.Failed, "failed"}, {r.NotTried, "not tried"}, {r.Changed, "changed during the restore, left alone"}} {
+		if c.n > 0 {
+			left = append(left, fmt.Sprintf("%d %s", c.n, c.what))
+		}
+	}
+	logf(log, "restored %d, left %d alone (not there then, or already that version)%s\n", r.Restored, r.Skipped, prefixed(", ", left))
 	if err != nil {
 		return err
 	}
-	logf(log, "restored %d, left %d alone (not there then, or already that version), failed %d\n", r.Restored, r.Skipped, r.Failed)
-	if r.Failed > 0 {
-		return fmt.Errorf("%d files failed, the first: %w", r.Failed, r.Err)
+	if r.Failed > 0 || r.NotTried > 0 {
+		var parts []string
+		if r.Failed > 0 {
+			parts = append(parts, fmt.Sprintf("%d files failed", r.Failed))
+		}
+		if r.NotTried > 0 {
+			parts = append(parts, fmt.Sprintf("%d not tried", r.NotTried))
+		}
+		return fmt.Errorf("%s, the first: %w", strings.Join(parts, ", "), r.Err)
 	}
 	return nil
+}
+
+// prefixed is sep and the parts joined with ", ", "" for none.
+func prefixed(sep string, parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	return sep + strings.Join(parts, ", ")
 }
 
 func grant(b store.Binding) Grant {

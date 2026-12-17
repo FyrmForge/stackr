@@ -236,7 +236,7 @@ templ topBar(s Shell, oob bool) {
 				}
 			</div>
 		} else if l, ok := s.nav("/-/waiting"); ok {
-			<div class="flex items-center justify-end border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5">
+			<div class="flex items-center justify-end min-h-14 border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5">
 				@waitingLink(l, s.WaitingYou)
 			</div>
 		}

@@ -75,10 +75,13 @@ type Config struct {
 	// connector API forward.
 	MeshClient *http.Client
 	MeshURL    string
+	// Tunnel is the CONNECT route's test seam; zero = the real route.
+	Tunnel TunnelConfig
 }
 
 type Server struct {
 	cfg      Config
+	docker   *http.Client   // the tunnel's inspect calls, one client for the pooled conns
 	mu       sync.Mutex     // serialises applies and replay
 	resuming sync.WaitGroup // a resumed rotation in flight
 	ctx      context.Context
@@ -124,6 +127,11 @@ func New(cfg Config) *Server {
 	} else {
 		s.own.set(cfg.Recover.Own)
 	}
+	s.docker = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		IdleConnTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", s.cfg.DockerSock)
+		}}}
 	s.renewNow.Store(cfg.RenewCertNow)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.readDisk, s.diskEvery, s.diskTimeout = s.readDiskDefault, diskEvery, diskTimeout
@@ -178,6 +186,12 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(VersionHeader, APIVersion)
 		s.heardController()
+		// ServeMux does not route an authority form CONNECT to its own
+		// pattern (it answers 405 or hands it to "/"), so it is taken here.
+		if r.Method == http.MethodConnect {
+			s.tunnel(w, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
