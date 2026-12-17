@@ -766,23 +766,38 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		st.ProbedGeneration = inv.Generation
 		r.setPanel(nd, inv, st.Probed)
 	}
-	if err != nil || !inv.Complete {
-		// no full inventory (a broken org, or stackr unreachable): the last good list keeps answering,
-		// also after a restart, so names that were private are not refused meanwhile
+	var named map[string]bool // nil: the list is complete
+	if err != nil {
+		// stackr unreachable: the last good list keeps answering, also after a restart,
+		// so names that were private are not refused meanwhile
 		nd.DNS.SetHosts(r.knownHosts(ctx))
 	}
-	if err == nil && inv.Complete {
+	if err == nil {
 		hosts = inv.Hosts()
-		nd.DNS.SetHosts(hosts)
-		r.rememberHosts(ctx, hosts)
+		served := hosts
+		if !inv.Complete {
+			// a broken org: hosts the list names are decided by it (a host gone public leaves), a host it
+			// does not name keeps its last state, and a name never served stays refused
+			named = inv.Named()
+			for _, h := range r.knownHosts(ctx) {
+				if !named[h] {
+					served = append(served, h)
+				}
+			}
+		}
+		nd.DNS.SetHosts(served)
+		r.rememberHosts(ctx, served)
 		want := map[string][]string{}
 		for _, x := range hosts {
 			want[x] = []string{nd.IP4.String()}
 		}
 		switch s.Mode {
 		case modeTailscale:
-			r.syncSplit(ctx, s, nd, want, inv, warn, &st)
+			r.syncSplit(ctx, s, nd, want, named, inv, warn, &st)
 		case modeHeadscale:
+			if !inv.Complete {
+				break // the file is replaced whole: a partial list is not confirmed
+			}
 			r.hsHosts = hosts
 			// nothing was ever applied and no host wants a record: there is no file to replace, so nothing to wait for;
 			// with a file applied before, the owner confirms the new (empty) one like any other
@@ -860,13 +875,13 @@ func (r *Runtime) setPanel(nd *Node, inv Inventory, probed []string) {
 	nd.DNS.SetPanel(r.panelHost, ready)
 }
 
-func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[string][]string, inv Inventory, warn map[string]string, st *Status) {
+func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[string][]string, named map[string]bool, inv Inventory, warn map[string]string, st *Status) {
 	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
 	if err != nil {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
 		return
 	}
-	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, s.OAuthClientID), want, inv.Complete)
+	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, s.OAuthClientID), want, named)
 	var ae *APIError
 	if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)

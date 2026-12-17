@@ -80,7 +80,6 @@ type SplitAPI interface {
 
 // SplitResult is what one sync did.
 type SplitResult struct {
-	Skipped bool     // incomplete inventory: nothing was touched
 	Foreign []string // names held by someone else, left alone
 	Wrote   bool
 }
@@ -110,14 +109,12 @@ func saveJSON(ctx context.Context, box Box, key string, v any) error {
 }
 
 // SyncSplit makes the names we own match want (name to resolvers) and nothing else.
-// It never deletes on an incomplete inventory or a failed read, replays a
+// known is nil when the inventory is complete; on an incomplete one it is the hosts the
+// list does name, and only those may be deleted (a host that is missing keeps its entry).
+// It never deletes on a failed read, replays a
 // pending write after a restart, and leaves foreign or drifted names alone.
-func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[string][]string, complete bool) (SplitResult, error) {
+func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[string][]string, known map[string]bool) (SplitResult, error) {
 	var res SplitResult
-	if !complete {
-		res.Skipped = true
-		return res, nil
-	}
 	read, err := api.GetSplit(ctx, tok)
 	if err != nil {
 		return res, err
@@ -171,6 +168,9 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 		if _, wanted := want[name]; wanted {
 			continue
 		}
+		if known != nil && !known[name] {
+			continue // an incomplete list does not say this host is gone
+		}
 		if cur, exists := read[name]; exists && ours(name, cur) {
 			del = append(del, name)
 		}
@@ -193,6 +193,13 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 	}
 	for n, w := range set {
 		next[n] = w
+	}
+	if known != nil {
+		for n, w := range written { // a missing host keeps its entry and stays ours
+			if _, wanted := want[n]; !wanted && !known[n] {
+				next[n] = w
+			}
+		}
 	}
 	if len(set) == 0 && len(del) == 0 {
 		// ownership first: a crash between the two must not lose a recovered entry

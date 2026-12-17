@@ -13,7 +13,7 @@ func TestSyncSplit(t *testing.T) {
 	ctx := context.Background()
 	t.Run("writes ours, adopts nothing foreign", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"foreign.com": ips("9.9.9.9")}}
-		res, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+		res, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 		if err != nil || !res.Wrote {
 			t.Fatalf("%+v %v", res, err)
 		}
@@ -23,59 +23,62 @@ func TestSyncSplit(t *testing.T) {
 	})
 	t.Run("own changed is rewritten", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.2.2.2")}, true)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.2.2.2")}, nil)
 		if err != nil || !reflect.DeepEqual(api.dns["a.example.com"], ips("100.2.2.2")) {
 			t.Fatalf("%v %v", api.dns, err)
 		}
 	})
 	t.Run("foreign entry untouched and reported", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("9.9.9.9")}}
-		res, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+		res, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 		if err != nil || !reflect.DeepEqual(res.Foreign, []string{"a.example.com"}) || api.patches != 0 {
 			t.Fatalf("%+v %v patches=%d", res, err, api.patches)
 		}
 	})
 	t.Run("drifted entry is left alone", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 		api.dns["a.example.com"] = ips("5.5.5.5") // someone changed it
-		res, _ := SyncSplit(ctx, api, "t", box, map[string][]string{}, true)
+		res, _ := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil)
 		if len(res.Foreign) != 0 || !reflect.DeepEqual(api.dns["a.example.com"], ips("5.5.5.5")) {
 			t.Fatalf("%+v %v", res, api.dns)
 		}
 	})
 	t.Run("removed host is deleted when ours", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, true)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil)
 		if err != nil || len(api.dns) != 0 {
 			t.Fatalf("%v %v", api.dns, err)
 		}
 	})
 	t.Run("partial read never deletes", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 		api.getErr = errors.New("read failed")
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, true)
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil)
 		if err == nil || len(api.dns) != 1 {
 			t.Fatalf("%v %v", api.dns, err)
 		}
 	})
-	t.Run("incomplete inventory never deletes", func(t *testing.T) {
+	t.Run("an incomplete inventory deletes only the names it lists", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
-		before := api.patches
-		res, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, false)
-		if err != nil || !res.Skipped || api.patches != before || len(api.dns) != 1 {
-			t.Fatalf("%+v %v", res, err)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1"), "b.example.com": ips("100.1.1.1")}, nil)
+		// a is listed as no longer private, b is missing from the list
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, map[string]bool{"a.example.com": true})
+		if _, ok := api.dns["a.example.com"]; ok || err != nil {
+			t.Fatalf("a stays: %v %v", api.dns, err)
+		}
+		if _, ok := api.dns["b.example.com"]; !ok {
+			t.Fatalf("b was deleted on an incomplete list: %v", api.dns)
 		}
 	})
 	t.Run("pending write is replayed after restart", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
 		api.patchFn = func() error { return errors.New("down") }
 		want := map[string][]string{"a.example.com": ips("100.1.1.1")}
-		if _, err := SyncSplit(ctx, api, "t", box, want, true); err == nil {
+		if _, err := SyncSplit(ctx, api, "t", box, want, nil); err == nil {
 			t.Fatal("want failure")
 		}
 		if box.m[keyPending] == nil {
@@ -84,14 +87,14 @@ func TestSyncSplit(t *testing.T) {
 		// the write landed at Tailscale but the connector died before it noted it
 		api.patchFn = nil
 		api.dns["a.example.com"] = ips("100.1.1.1")
-		if _, err := SyncSplit(ctx, api, "t", box, want, true); err != nil {
+		if _, err := SyncSplit(ctx, api, "t", box, want, nil); err != nil {
 			t.Fatal(err)
 		}
 		if box.m[keyPending] != nil || box.m[keyWritten] == nil {
 			t.Fatalf("box: %v", box.m)
 		}
 		// pending value later replaced by another want: still ours via written
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.9.9.9")}, true)
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.9.9.9")}, nil)
 		if err != nil || !reflect.DeepEqual(api.dns["a.example.com"], ips("100.9.9.9")) {
 			t.Fatalf("%v %v", api.dns, err)
 		}
@@ -99,7 +102,7 @@ func TestSyncSplit(t *testing.T) {
 	t.Run("pending set that did land is ours when removed", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
 		_ = saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, true)
+		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil)
 		if err != nil || len(api.dns) != 0 {
 			t.Fatalf("%v %v", api.dns, err)
 		}
@@ -110,7 +113,7 @@ func TestSyncSplitEqualUnownedEntryIsForeign(t *testing.T) {
 	ctx := context.Background()
 	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
 	want := map[string][]string{"a.example.com": ips("100.1.1.1")}
-	res, err := SyncSplit(ctx, api, "t", box, want, true)
+	res, err := SyncSplit(ctx, api, "t", box, want, nil)
 	if err != nil || !reflect.DeepEqual(res.Foreign, []string{"a.example.com"}) {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -118,7 +121,7 @@ func TestSyncSplitEqualUnownedEntryIsForeign(t *testing.T) {
 		t.Fatalf("claimed an entry it never wrote: %s", box.m[keyWritten])
 	}
 	// it is not ours, so removing the host must not delete it, and cleanup leaves it
-	if _, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, true); err != nil || len(api.dns) != 1 {
+	if _, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil); err != nil || len(api.dns) != 1 {
 		t.Fatalf("%v %v", api.dns, err)
 	}
 	if err := CleanupSplit(ctx, api, "t", box); err != nil || len(api.dns) != 1 {
@@ -145,7 +148,7 @@ func TestSyncSplitRecoveredOwnershipPersistedBeforePendingCleared(t *testing.T) 
 	box := &failDelBox{memBox: mb, key: keyPending}
 	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
 	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
-	if _, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true); err == nil {
+	if _, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil); err == nil {
 		t.Fatal("want the pending delete to fail")
 	}
 	if mb.m[keyWritten] == nil {
@@ -156,7 +159,7 @@ func TestSyncSplitRecoveredOwnershipPersistedBeforePendingCleared(t *testing.T) 
 func TestCleanupSplit(t *testing.T) {
 	ctx := context.Background()
 	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"foreign.com": ips("9.9.9.9")}}
-	_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+	_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 	if err := CleanupSplit(ctx, api, "t", box); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +176,7 @@ func TestSyncSplitRecoveredOwnershipSurvivesPendingOverwrite(t *testing.T) {
 	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}, patchFn: func() error { return errors.New("api down") }}
 	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
 	want := map[string][]string{"a.example.com": ips("100.1.1.1"), "b.example.com": ips("100.1.1.2")}
-	if _, err := SyncSplit(ctx, api, "t", mb, want, true); err == nil {
+	if _, err := SyncSplit(ctx, api, "t", mb, want, nil); err == nil {
 		t.Fatal("want the patch to fail")
 	}
 	w, _, _ := loadJSON[map[string][]string](ctx, mb, keyWritten)
@@ -190,7 +193,7 @@ func TestSyncSplitPendingNameDeletedStaysOwnedOnFailure(t *testing.T) {
 	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}, patchFn: func() error { return errors.New("api down") }}
 	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
 	want := map[string][]string{"b.example.com": ips("100.1.1.2")}
-	if _, err := SyncSplit(ctx, api, "t", mb, want, true); err == nil {
+	if _, err := SyncSplit(ctx, api, "t", mb, want, nil); err == nil {
 		t.Fatal("want the patch to fail")
 	}
 	w, _, _ := loadJSON[map[string][]string](ctx, mb, keyWritten)
@@ -205,14 +208,14 @@ func TestSyncSplitEntryRemovedByStackr(t *testing.T) {
 	ctx := context.Background()
 	for _, wanted := range []bool{true, false} {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
-		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, true)
+		_, _ = SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil)
 		delete(api.dns, "a.example.com") // the panel removed it
 		want := map[string][]string{}
 		if wanted {
 			want["a.example.com"] = ips("100.1.1.1")
 		}
 		before := api.patches
-		if _, err := SyncSplit(ctx, api, "t", box, want, true); err != nil {
+		if _, err := SyncSplit(ctx, api, "t", box, want, nil); err != nil {
 			t.Fatal(err)
 		}
 		_, back := api.dns["a.example.com"]
@@ -236,20 +239,20 @@ func TestSyncSplitHandEditedEntryIsForeignUntilRestored(t *testing.T) {
 	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
 	want := map[string][]string{"p.example.com": ips("100.1.1.1")}
 	for range 2 { // the first pass writes, the next one confirms it into the written list
-		if _, err := SyncSplit(ctx, api, "t", box, want, true); err != nil {
+		if _, err := SyncSplit(ctx, api, "t", box, want, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	api.dns["p.example.com"] = ips("9.9.9.9")
 	for range 3 {
-		res, err := SyncSplit(ctx, api, "t", box, want, true)
+		res, err := SyncSplit(ctx, api, "t", box, want, nil)
 		if err != nil || !reflect.DeepEqual(res.Foreign, []string{"p.example.com"}) || !reflect.DeepEqual(api.dns["p.example.com"], ips("9.9.9.9")) {
 			t.Fatalf("%+v %v %v", res, err, api.dns)
 		}
 	}
 	// the owner deletes it: stackr writes its own again and the warning goes
 	delete(api.dns, "p.example.com")
-	if res, err := SyncSplit(ctx, api, "t", box, want, true); err != nil || len(res.Foreign) != 0 || !reflect.DeepEqual(api.dns["p.example.com"], ips("100.1.1.1")) {
+	if res, err := SyncSplit(ctx, api, "t", box, want, nil); err != nil || len(res.Foreign) != 0 || !reflect.DeepEqual(api.dns["p.example.com"], ips("100.1.1.1")) {
 		t.Fatalf("deleted: %+v %v %v", res, err, api.dns)
 	}
 }

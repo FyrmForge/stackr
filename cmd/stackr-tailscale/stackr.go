@@ -57,6 +57,19 @@ type Inventory struct {
 	} `json:"panel"`
 }
 
+// Named is every host the inventory names, private or not (the panel's host included): what an
+// incomplete list still says something about. A host missing from it is unknown.
+func (i Inventory) Named() map[string]bool {
+	out := map[string]bool{}
+	for _, a := range i.Addresses {
+		out[strings.ToLower(strings.TrimSuffix(a.Host, "."))] = true
+	}
+	if i.Panel != nil {
+		out[strings.ToLower(strings.TrimSuffix(i.Panel.Host, "."))] = true
+	}
+	return out
+}
+
 // Hosts are the hosts the connector holds in DNS: private_dns addresses and the panel when it asks.
 func (i Inventory) Hosts() []string {
 	seen := map[string]bool{}

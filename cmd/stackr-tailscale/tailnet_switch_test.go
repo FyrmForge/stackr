@@ -267,7 +267,7 @@ func TestSwitchNeverTouchesTheNewTailnetsOwnEntry(t *testing.T) {
 	r.retire(ctx)
 	tok, err := r.API.Token(ctx, "B", "s3cret-B")
 	must(t, err)
-	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), map[string][]string{swPanel: {"100.64.0.9"}, swSite: {"100.64.0.9"}}, true)
+	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), map[string][]string{swPanel: {"100.64.0.9"}, swSite: {"100.64.0.9"}}, nil)
 	must(t, err)
 	if len(res.Foreign) != 1 || res.Foreign[0] != swPanel || !f.has("netB", swPanel) {
 		t.Fatalf("foreign=%v netB=%v", res.Foreign, f.nets["netB"])
@@ -352,7 +352,7 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 	tok, err := r.API.Token(ctx, "B", "s3cret-B")
 	must(t, err)
 	want := map[string][]string{swPanel: {"100.64.0.9"}, swSite: {"100.64.0.9"}}
-	_, err = SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, true) // the same tick, before the post
+	_, err = SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, nil) // the same tick, before the post
 	must(t, err)
 	notes := 0
 	for range 3 { // the post lands late, syncs go on
@@ -360,7 +360,7 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 		if box.last.RetiredNote != "" {
 			notes++
 		}
-		res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, true)
+		res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, "B"), want, nil)
 		must(t, err)
 		if len(res.Foreign) != 0 {
 			t.Fatalf("own entries read as foreign: %v", res.Foreign)

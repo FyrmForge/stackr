@@ -64,7 +64,7 @@ func TestRefusedWriteIsNotOwnership(t *testing.T) {
 	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
 	api.patchFn = func() error { return &APIError{Status: 403, Msg: "no"} }
 	want := map[string][]string{"a.example.com": {"100.1.1.1"}}
-	if _, err := SyncSplit(ctx, api, "t", box, want, true); err == nil {
+	if _, err := SyncSplit(ctx, api, "t", box, want, nil); err == nil {
 		t.Fatal("want the refusal")
 	}
 	if box.m[keyPending] != nil {
@@ -72,14 +72,14 @@ func TestRefusedWriteIsNotOwnership(t *testing.T) {
 	}
 	api.patchFn = nil
 	api.dns["a.example.com"] = []string{"100.1.1.1"} // an administrator adds the same value
-	res, err := SyncSplit(ctx, api, "t", box, want, true)
+	res, err := SyncSplit(ctx, api, "t", box, want, nil)
 	if err != nil || len(res.Foreign) != 1 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 	// a lost reply (no HTTP answer) keeps pending: the entry may be ours
 	box2, api2 := newMemBox(), &fakeSplit{dns: map[string][]string{}}
 	api2.patchFn = func() error { return errors.New("Tailscale could not be reached") }
-	_, _ = SyncSplit(ctx, api2, "t", box2, want, true)
+	_, _ = SyncSplit(ctx, api2, "t", box2, want, nil)
 	if box2.m[keyPending] == nil {
 		t.Fatal("pending lost with the reply")
 	}
@@ -101,7 +101,7 @@ func TestForeignNameDoesNotWithholdTheGeneration(t *testing.T) {
 	st := Status{}
 	warn := map[string]string{}
 	inv := Inventory{Generation: "g1", Complete: true}
-	r.syncSplit(context.Background(), s, nd, map[string][]string{"wiki.example.com": {swIP}, "app.example.com": {swIP}}, inv, warn, &st)
+	r.syncSplit(context.Background(), s, nd, map[string][]string{"wiki.example.com": {swIP}, "app.example.com": {swIP}}, nil, inv, warn, &st)
 	if st.DNSGeneration != "g1" || len(st.DNSForeign) != 1 || st.DNSForeign[0] != "wiki.example.com" || warn[wForeign] == "" {
 		t.Fatalf("status %+v warn %v", st, warn)
 	}

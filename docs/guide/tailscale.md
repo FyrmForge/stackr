@@ -155,6 +155,8 @@ Each switch is a short, ordered change, so a name is never open on both sides by
 
 The private path counts as ready when the app answers, or the proxy answers on purpose (a login, a refusal, a 404). A 502, 503 or 504 does not: it is what the proxy says when the app is down. The switch then waits and says so. Fix the app, or change the address back to its old ingress to end the wait.
 
+If stackr cannot read one org (a broken connection), the other orgs go on: their new private sites are served and published, a site that went public leaves, and a site stackr could not read keeps its last state. Nothing is deleted for a site the list does not name. Headscale's records file waits for a complete list.
+
 A change from a tier default that would move addresses between public and private shows them in a plan first. Nothing moves until you confirm.
 
 Records stackr did not write, such as an adopted record, a CNAME or a wildcard answer, are not removed. They are reported, so you can remove them. While one survives, the name may still answer publicly.
