@@ -8,7 +8,7 @@ It works with Tailscale and with Headscale (0.28 and 0.29).
 
 - One container runs for the whole server. It joins your tailnet, answers DNS for the private names and hands the traffic to a private listener in the default ingress proxy.
 - Your tailnet's split DNS sends the private names to the connector. Nothing else about your DNS changes.
-- A private address has no public A or AAAA record. On the public listeners it answers 404 with an empty body, exactly as a name stackr does not know. If an app of yours answers a whole wildcard, a private name under it still stands out by its 404. The reason is in the access log (`blocked_by: private`), when the access log is on.
+- A private address has no public A or AAAA record. On the public listeners it answers 404 with an empty body, exactly as a name stackr does not know. If an app of yours answers a whole wildcard, or a `proxy_custom` route has no host, a private name beside it still stands out by its 404. The reason is in the access log (`blocked_by: private`), when the access log is on.
 - The names are not secret. A certificate for `wiki.example.com` still shows up in certificate transparency logs. The promise is "no public address record", nothing more.
 - A private address never falls back to direct. If the connector is down, missing or removed, the address stays closed and a problem is raised.
 
