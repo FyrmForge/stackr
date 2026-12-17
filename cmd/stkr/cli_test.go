@@ -1646,4 +1646,15 @@ func TestPromoteMovesPartialFailure(t *testing.T) {
 		!strings.Contains(errw, "shop/dev already moved and runs on eu-prod.") || len(writes(r)) != 1 {
 		t.Errorf("partial failure = %d %q", code, errw)
 	}
+	fake(t, map[string]string{ // no env to name: the reason alone
+		"/releases": `[{"id":"r7","number":7}]`,
+		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],` +
+			`"moves":[{"path":"shop/dev","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
+		"/promote/r7":      `{"id":"j1","state":"queued"}`,
+		"/promote-move/r7": `{"state":"failed","reason":"The image is gone.","envs":[]}`,
+	})
+	if code, _, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move"); code == 0 ||
+		!strings.Contains(errw, "the promote failed: The image is gone.") || strings.Contains(errw, "(none)") {
+		t.Errorf("failure without an env = %d %q", code, errw)
+	}
 }

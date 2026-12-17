@@ -60,7 +60,7 @@ func (a *app) followMoves(p, release string) error {
 					also += fmt.Sprintf(" %s already moved and runs on %s.", cell(e["path"]), cell(e["target"]))
 				}
 			}
-			if f := cell(m["failed"]); f != "" {
+			if f, _ := m["failed"].(string); f != "" { // cell() reads a missing one as "(none)"
 				return fmt.Errorf("%s did not move, so nothing was promoted: %s.%s Run the same command again to retry", f, strings.TrimRight(cell(m["reason"]), ". "), also)
 			}
 			if m["moves_stopped"] == true {
