@@ -99,7 +99,7 @@ func (o *Orchestrator) moveRuns(ctx context.Context, moveID string) {
 func (o *Orchestrator) cancelMove(ctx context.Context, f *move.Flow, id string, log io.Writer, m EnvMove, err error) (EnvMove, error) {
 	// Nothing to do (a copy back, or a move a copy back holds) comes back with
 	// a nil error: the caller's own error (the cancelled context) stays.
-	if got, cerr := f.Cancelled(ctx, id, log); got.ID != "" && (cerr != nil || moveEnded(got)) || got.ID == "" && cerr != nil {
+	if got, cerr := f.Cancelled(ctx, id, o.cancelWhy(ctx, id), log); got.ID != "" && (cerr != nil || moveEnded(got)) || got.ID == "" && cerr != nil {
 		m, err = got, cerr
 	}
 	o.stopBack(ctx, id)
@@ -256,14 +256,14 @@ func (o *Orchestrator) queueParkedCancel(ctx context.Context, p moveJob, at time
 	if _, live := o.moveJobOf(ctx, m); live {
 		return
 	}
-	ts, err := o.tiles.List(ctx, m.EnvID)
+	lock, err := o.moveLockSet(ctx, m)
 	if err != nil {
 		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
 		return
 	}
 	b, err := json.Marshal(moveJob{MoveID: m.ID, EnvID: m.EnvID, Was: o.moveWas(ctx, m)})
 	if err == nil {
-		_, err = o.jobs.EnqueueInPlace(ctx, kindMoveEnv, moveLocks(m, ts), string(o.withOrg(ctx, b)), at)
+		_, err = o.jobs.EnqueueInPlace(ctx, kindMoveEnv, lock, string(o.withOrg(ctx, b)), at)
 	}
 	if err != nil {
 		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)

@@ -310,8 +310,9 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 // old copy is never started by a cancel, and the env stays held until the
 // way out (start the old copy, or try again) is taken. ctx is the cancel's
 // own: the rollback's steps run detached from it, but a copy back it turns
-// into ends with it (a second cancel), and is then resumed or held.
-func (f *Flow) Cancelled(ctx context.Context, id string, log io.Writer) (store.EnvMove, error) {
+// into ends with it (a second cancel), and is then resumed or held. why is
+// the reason the row ends with, nil = the move was cancelled.
+func (f *Flow) Cancelled(ctx context.Context, id string, why error, log io.Writer) (store.EnvMove, error) {
 	dctx := context.WithoutCancel(ctx)
 	m, err := f.Moves.Get(dctx, id)
 	if err != nil || ended(m.Phase) || IsBack(m) {
@@ -323,7 +324,10 @@ func (f *Flow) Cancelled(ctx context.Context, id string, log io.Writer) (store.E
 	if m.Phase == Cleaning {
 		return f.Run(dctx, id, log)
 	}
-	return f.Rollback(ctx, m, errCancelled, log)
+	if why == nil { // a move nobody cancelled ends with its own reason
+		why = errCancelled
+	}
+	return f.Rollback(ctx, m, why, log)
 }
 
 var errCancelled = errors.New("the move was cancelled")

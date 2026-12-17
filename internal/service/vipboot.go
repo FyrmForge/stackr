@@ -43,6 +43,13 @@ import (
 // shows up in the Docker daemon's load. A deploy routing between the reads
 // and the Rebuild is overwritten until the next tick.
 func (o *Orchestrator) rebuildVIPs(ctx context.Context) error {
+	return o.rebuildVIPsOf(ctx, "")
+}
+
+// rebuildVIPsOf is rebuildVIPs where only the node named by must can fail it
+// ("" = every node): the others are still rebuilt, a failure there is logged.
+// A move starting on a node answers for that node's table alone.
+func (o *Orchestrator) rebuildVIPsOf(ctx context.Context, must string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	go func() { // Close ends a rebuild stuck on a dead node; a nil stopNodes never fires
@@ -61,6 +68,10 @@ func (o *Orchestrator) rebuildVIPs(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			if err := o.rebuildNodeVIPs(ctx, n); err != nil {
+				if must != "" && n.ID != must {
+					slog.Warn("vip: rebuild failed", "node", n.Name, "err", err)
+					return
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				failed = append(failed, fmt.Errorf("node %s: %w", n.Name, err))

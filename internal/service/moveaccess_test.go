@@ -131,6 +131,7 @@ func TestRevokedAfterTheEnvStoppedTheOldCopyStartsAgain(t *testing.T) {
 	n := hostMountRig(t, true)
 	n.wFake.RunDetail = nil
 	m := n.seedMove(t, "m1", n.dev.ID, move.Starting, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
 	n.noteThenRevoke(t, m.ID)
 	err := n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: m.ID, EnvID: n.dev.ID})
 	if _, ok := errs.IsNeedsApproval(err); ok || err == nil {
@@ -193,6 +194,7 @@ func restartRefused(t *testing.T, record bool, change func(*Tile)) {
 	n := hostMountRig(t, true)
 	n.wFake.RunDetail = nil
 	m := n.seedMove(t, "m1", n.dev.ID, move.Starting, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
 	if record {
 		n.noteThenRevoke(t, m.ID)
 	}
@@ -250,6 +252,7 @@ func TestAccessIsNotNotedAfterTheEnvStopped(t *testing.T) {
 	ctx := context.Background()
 	n := hostMountRig(t, true)
 	m := n.seedMove(t, "m1", n.dev.ID, move.Starting, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
 	_ = n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: m.ID, EnvID: n.dev.ID})
 	if got := n.orch.recordedAccess(ctx, m.ID); len(got.Lines) != 0 {
 		t.Fatalf("noted %v", got.Lines)

@@ -48,7 +48,7 @@ func TestCancelBeforeTheTargetStartedRollsBack(t *testing.T) {
 			if err := r.moves.Update(context.Background(), m); err != nil {
 				t.Fatal(err)
 			}
-			got, _ := r.f.Cancelled(context.Background(), m.ID, nil)
+			got, _ := r.f.Cancelled(context.Background(), m.ID, nil, nil)
 			if got.Phase != RolledBack {
 				t.Fatalf("phase = %s", got.Phase)
 			}
@@ -76,7 +76,7 @@ func TestCancelAfterTheTargetRanCopiesBack(t *testing.T) {
 	if err := r.moves.Update(context.Background(), m); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := r.f.Cancelled(context.Background(), m.ID, nil)
+	got, _ := r.f.Cancelled(context.Background(), m.ID, nil, nil)
 	if got.Phase != RolledBack {
 		t.Fatalf("phase = %s", got.Phase)
 	}
@@ -93,7 +93,7 @@ func TestCancelInCleaningFinishes(t *testing.T) {
 	if err := r.moves.Update(context.Background(), m); err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.f.Cancelled(context.Background(), m.ID, nil)
+	got, err := r.f.Cancelled(context.Background(), m.ID, nil, nil)
 	if err != nil || got.Phase != Done || !slices.Contains(r.env.log, "remove a") {
 		t.Fatalf("move = %+v err = %v log = %v", got, err, r.env.log)
 	}
@@ -117,7 +117,7 @@ func TestCancelOfACopyBackStaysStopped(t *testing.T) {
 	}
 	before := slices.Clone(r.env.log)
 	for _, id := range []string{back.ID, m.ID} {
-		_, _ = r.f.Cancelled(context.Background(), id, nil)
+		_, _ = r.f.Cancelled(context.Background(), id, nil, nil)
 	}
 	if now, _ := r.moves.Get(context.Background(), back.ID); ended(now.Phase) || now.Phase != back.Phase {
 		t.Fatalf("a cancelled copy back moved: %s -> %s", back.Phase, now.Phase)

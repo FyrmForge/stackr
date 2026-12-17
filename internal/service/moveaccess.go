@@ -177,7 +177,16 @@ func (o *Orchestrator) recordedAccess(ctx context.Context, moveID string) hostgr
 // markCancelled notes that the user cancelled the move: a restart finishes the
 // cancel, it never runs the move on.
 func (o *Orchestrator) markCancelled(ctx context.Context, moveID string) {
-	if err := o.store.Settings.Set(ctx, cancelledKeyPrefix+moveID, "1"); err != nil {
+	o.markCancelledWhy(ctx, moveID, "")
+}
+
+// markCancelledWhy is markCancelled for a move nobody cancelled: its row ends
+// with why (an older build's leftover), not "the move was cancelled".
+func (o *Orchestrator) markCancelledWhy(ctx context.Context, moveID, why string) {
+	if why == "" {
+		why = "1"
+	}
+	if err := o.store.Settings.Set(ctx, cancelledKeyPrefix+moveID, why); err != nil {
 		slog.Warn("move: cancel mark not written", "move", moveID, "err", err)
 	}
 }
@@ -186,6 +195,14 @@ func (o *Orchestrator) dropCancelled(ctx context.Context, moveID string) {
 	if err := o.store.Settings.Delete(ctx, cancelledKeyPrefix+moveID); err != nil {
 		slog.Warn("move: cancel mark not removed", "move", moveID, "err", err)
 	}
+}
+
+// cancelWhy is the reason the mark of the move carries, nil for a real cancel.
+func (o *Orchestrator) cancelWhy(ctx context.Context, moveID string) error {
+	if v, ok, err := o.store.Settings.Get(ctx, cancelledKeyPrefix+moveID); err == nil && ok && v != "1" {
+		return errors.New(v)
+	}
+	return nil
 }
 
 func (o *Orchestrator) moveCancelled(ctx context.Context, moveID string) bool {

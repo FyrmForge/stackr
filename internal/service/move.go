@@ -199,11 +199,29 @@ func (o *Orchestrator) enqueueMove(ctx context.Context, m EnvMove, by, keyID str
 }
 
 func (o *Orchestrator) enqueueMoveWas(ctx context.Context, m EnvMove, by, keyID string, was *string) (Job, error) {
-	ts, err := o.tiles.List(ctx, m.EnvID)
+	lock, err := o.moveLockSet(ctx, m)
 	if err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindMoveEnv, moveJob{MoveID: m.ID, EnvID: m.EnvID, By: by, KeyID: keyID, Was: was}, moveLocks(m, ts)...)
+	return o.enqueue(ctx, kindMoveEnv, moveJob{MoveID: m.ID, EnvID: m.EnvID, By: by, KeyID: keyID, Was: was}, lock...)
+}
+
+// moveLockSet is moveLocks of the env's tiles as they are now, plus a lock per
+// volume of the env: a backup, restore or wipe of it must not overlap the copy.
+func (o *Orchestrator) moveLockSet(ctx context.Context, m EnvMove) ([]string, error) {
+	ts, err := o.tiles.List(ctx, m.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	vs, err := o.store.Volumes.ListByScope(ctx, "env", m.EnvID)
+	if err != nil {
+		return nil, err
+	}
+	lock := moveLocks(m, ts)
+	for _, v := range vs {
+		lock = append(lock, "volume:"+v.ID)
+	}
+	return lock, nil
 }
 
 // moveLocks is a move's job locks: its env and tiles, and both nodes, whose
@@ -243,6 +261,8 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		}
 		if o.cancelledByOlder(ctx, m) {
 			o.markCancelled(ctx, m.ID)
+		} else if why, ok := o.strandedByOlder(ctx, m); ok {
+			o.markCancelledWhy(ctx, m.ID, why)
 		}
 		if _, err := o.enqueueMoveWas(ctx, m, "", "", o.moveWas(ctx, m)); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
@@ -290,6 +310,71 @@ func (o *Orchestrator) cancelledByOlder(ctx context.Context, m EnvMove) bool {
 	return false
 }
 
+// strandedByOlder: a move at starting whose env still is on the old node, and
+// no job running it, was left by a build whose rollback failed (v0.8.62 on its
+// last line) or whose job died. The old side may run and have taken writes
+// since, so it must not start the target from the copy: it ends on the old
+// node, with the reason its row names (cut before the rollback's own).
+func (o *Orchestrator) strandedByOlder(ctx context.Context, m EnvMove) (string, bool) {
+	if move.IsBack(m) || m.Phase != move.Starting {
+		return "", false
+	}
+	if e, err := o.store.Environments.Get(ctx, m.EnvID); err != nil || e.NodeID != m.FromNode {
+		return "", false
+	}
+	why, _, _ := strings.Cut(m.Error, "; rollback: ")
+	if why == "" {
+		why = "the move was cut off before it finished"
+	}
+	return why, true
+}
+
+// markLostWrites: a forward row at starting with the env on the new node, no
+// mark of what ran there and no access note is an older build's failed
+// rollback. The target's volume may hold the newest writes: "cannot tell" = it
+// wrote, so a failure or a cancel copies back.
+func (o *Orchestrator) markLostWrites(ctx context.Context, m EnvMove) error {
+	if move.IsBack(m) || m.Phase != move.Starting {
+		return nil
+	}
+	e, err := o.store.Environments.Get(ctx, m.EnvID)
+	if err != nil || e.NodeID != m.ToNode {
+		return err
+	}
+	for _, k := range []string{ranKeyPrefix, accessKeyPrefix} {
+		if _, ok, err := o.store.Settings.Get(ctx, k+m.ID); err != nil || ok {
+			return err
+		}
+	}
+	ts, err := o.tiles.List(ctx, m.EnvID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(ts, tileHoldsVolume) {
+		return o.markRan(ctx, m.ID)
+	}
+	return nil
+}
+
+// restopStartingRow: a forward row at starting with the env still on the old
+// node may have been started there since, so the target must not start from
+// the copy. The row goes back to the copy, which stops the env and copies
+// again first.
+func (o *Orchestrator) restopStartingRow(ctx context.Context, m EnvMove) error {
+	if move.IsBack(m) || m.Phase != move.Starting {
+		return nil
+	}
+	e, err := o.store.Environments.Get(ctx, m.EnvID)
+	if err != nil || e.NodeID != m.FromNode {
+		return err
+	}
+	m.Phase = move.Copying
+	if m.Live {
+		m.Phase = move.Final
+	}
+	return o.store.Moves.Update(ctx, m)
+}
+
 // runMove is the "move-env" job. Every rsync pass admits its source node to
 // its target's rsync ports while it runs (the flow's Open).
 func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) error {
@@ -302,11 +387,17 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	if err != nil {
 		return err
 	}
+	if err := o.markLostWrites(ctx, m); err != nil { // before a cancel can roll back
+		return err
+	}
 	// First, under the move's locks: a cancel a restart or a parked job left
 	// unfinished is done here, never run on (resumeMoves and a Try again both
 	// queue this job).
 	if !move.IsBack(m) && o.moveCancelled(ctx, m.ID) {
 		return o.finishCancel(ctx, f, r, p)
+	}
+	if err := o.restopStartingRow(ctx, m); err != nil {
+		return err
 	}
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
@@ -572,7 +663,8 @@ func (e moveEnv) Volumes(ctx context.Context, envID string) ([]store.Volume, err
 	return slices.DeleteFunc(vs, func(v store.Volume) bool { return v.OrphanedAt != nil }), err
 }
 
-// Stop stops every replica of the env on the node it is on now.
+// Stop stops every replica of the env on the node it is on now, a paused one
+// (a backup's) unpaused first.
 func (e moveEnv) Stop(ctx context.Context, envID string) error {
 	ts, err := e.o.tiles.List(ctx, envID)
 	if err != nil {
@@ -584,8 +676,17 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 			return err
 		}
 		for _, c := range cs {
-			if c.State != "running" && c.State != "restarting" { // a crash-looping one writes too
+			switch c.State {
+			case "exited", "created", "dead": // anything else may write
 				continue
+			case "paused": // a backup's: Docker cannot end a paused process cleanly
+				nctx, err := e.o.withTileNode(ctx, t.ID)
+				if err == nil {
+					err = e.o.docker.Unpause(nctx, c.ID)
+				}
+				if err != nil {
+					return fmt.Errorf("unpause %s: %w", t.Slug, err)
+				}
 			}
 			if err := e.o.tiles.Stop(ctx, t.ID, c.ID); err != nil {
 				return fmt.Errorf("stop %s: %w", t.Slug, err)
@@ -598,7 +699,7 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 // Start makes nodeID the env's node (a fresh /24 from its range) and deploys
 // every tile there, dependencies first, then re-publishes the proxy config
 // and rebuilds every node's VIP table, which rewires links, ingress routes
-// and exits. A repeat redeploys.
+// and exits; only nodeID's own table can fail it. A repeat redeploys.
 func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	o := e.o
 	plain := ctx // asks the grant alone
@@ -652,7 +753,7 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	// The old copy is removed next: an ingress worker must route to the new
 	// one first.
 	o.waitProxyLanded(ctx, 15*time.Second)
-	return o.rebuildVIPs(ctx)
+	return o.rebuildVIPsOf(ctx, nodeID) // a node outside the move never fails it
 }
 
 // Remove drops the env's containers (and VIP rules) on nodeID, never its
