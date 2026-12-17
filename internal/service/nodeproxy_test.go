@@ -20,10 +20,10 @@ type lanes struct {
 	gate chan struct{}
 }
 
-func newLanes(t *testing.T) *lanes {
+func newLanes(t *testing.T, more ...Option) *lanes {
 	t.Helper()
 	l := &lanes{gate: make(chan struct{})}
-	l.n = newTwoNodes(t, withSetup(func(o *Orchestrator) {
+	l.n = newTwoNodes(t, append(more, withSetup(func(o *Orchestrator) {
 		o.sync.PushNode = func(ctx context.Context, node string, _ json.RawMessage) error {
 			if ctl, _ := o.controllerID(ctx); node == ctl {
 				return nil
@@ -40,7 +40,7 @@ func newLanes(t *testing.T) *lanes {
 			}
 			return nil
 		}
-	}))
+	}))...)
 	ingressNode(t, l.n, "h4", "")
 	p := addPlacement(t, l.n, "h4", "h4", true)
 	must(t, l.n.st.IngressPicks.Set(context.Background(), ScopeTile, l.n.devT.ID, p.ID))
@@ -205,11 +205,10 @@ func TestDomainDNSFailureSurvivesPush(t *testing.T) {
 // recovered while the worker still answers 503.
 func TestHeldRowFreedStaysClosedUntilServingWorkerLands(t *testing.T) {
 	t.Parallel()
-	l := newLanes(t)
-	o := l.n.orch
 	dns := &fwdDNS{}
 	dns.set("auth.lan", "192.168.1.103")
-	o.deploy.FwdLookup = dns.lookup
+	l := newLanes(t, withSetup(func(o *Orchestrator) { o.deploy.FwdLookup = dns.lookup }))
+	o := l.n.orch
 	ctx := domain.WithFwdLookup(context.Background(), dns.lookup)
 	must(t, o.SyncProxy(ctx))
 	l.applied(t, 0)
