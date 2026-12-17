@@ -166,3 +166,20 @@ func TestRefusedMatcherAndUnattributable(t *testing.T) {
 		t.Fatalf("calls %d: %v", calls, err)
 	}
 }
+
+// The words of Caddy's own answers (read from a real one) name the server and
+// the route.
+func TestRefusedRouteReadsCaddysOwnWords(t *testing.T) {
+	for _, c := range []struct {
+		answer, server, kind string
+		route                int
+	}{
+		{`{"error":"loading config: loading new config: loading http app module: provision http: server http: setting up route matchers: route 1: loading matcher modules: module name 'host': provision http.matchers.host: converting hostname 'xn--z.example.net' to ASCII: idna: invalid label \"z\""}`, "http", "matchers", 1},
+		{`{"error":"loading config: loading new config: loading http app module: provision http: server https: setting up route handlers: route 12: loading handler modules: position 0: loading module 'nonesuch': unknown module: http.handlers.nonesuch"}`, "https", "handlers", 12},
+	} {
+		m := refusedRoute.FindStringSubmatch("caddy POST /load: 400 Bad Request: " + c.answer)
+		if m == nil || m[1] != c.server || m[2] != c.kind || m[3] != fmt.Sprint(c.route) {
+			t.Errorf("%s: %q", c.answer, m)
+		}
+	}
+}
