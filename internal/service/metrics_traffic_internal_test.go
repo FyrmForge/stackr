@@ -138,7 +138,8 @@ func TestWGPoints(t *testing.T) {
 // A request for the absolute host (a trailing dot) is the same site's.
 func TestCaddyTrafficAbsoluteHost(t *testing.T) {
 	t.Parallel()
-	text := `caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https",le="+Inf"} 3
+	text := `# TYPE caddy_http_request_duration_seconds histogram
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https",le="+Inf"} 3
 caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https"} 1
 caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="Shop.Example.com.",method="GET",server="https"} 3
 caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="https",le="+Inf"} 4
