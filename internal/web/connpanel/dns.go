@@ -282,8 +282,9 @@ func ingressOf(c *echo.Context, d service.DNSDomain, action string, refused bool
 	v := &ui.IngressView{Action: action, Label: "Direct", Picked: d.TileIngress}
 	if refused && c.FormValue("domain") == d.Name {
 		v.Open = true
-		if in := c.FormValue("ingress"); in != "direct" {
-			v.Picked = in
+		v.Picked = c.FormValue("ingress")
+		if v.Picked == "direct" { // the editor names direct ""
+			v.Picked = ""
 		}
 	}
 	for _, i := range d.Ingresses {

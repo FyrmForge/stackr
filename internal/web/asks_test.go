@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,40 +21,51 @@ import (
 func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 	type form struct {
 		name   string
-		setup  func(t *testing.T, s *webtest.Site)
-		page   string // where the form is drawn
-		action string // the form's hx-post, query left off
+		setup  func(t *testing.T, s *webtest.Site) rig
+		draw   func(t *testing.T, s *webtest.Site, r rig) string // the page the form is on
+		action func(r rig) string                                // the form's hx-post, query left off
 		typed  func(v url.Values)
 	}
+	get := func(path string) func(*testing.T, *webtest.Site, rig) string {
+		return func(t *testing.T, s *webtest.Site, _ rig) string { return s.Do(t, "GET", path, nil).Body.String() }
+	}
+	const tile = "/acme/shop/dev/-/tiles/api"
 	forms := []form{
 		{
 			name:   "tile ingress of a domain row",
-			setup:  func(t *testing.T, s *webtest.Site) { openRow(t, s, "tailscale") },
-			page:   "/acme/shop/dev/-/tiles/api?tab=settings",
-			action: "/acme/shop/dev/-/tiles/api/domains/{row}/tile-ingress",
+			setup:  func(t *testing.T, s *webtest.Site) rig { return openRow(t, s, "tailscale") },
+			draw:   get(tile + "?tab=settings"),
+			action: func(r rig) string { return tile + "/domains/" + r.row + "/tile-ingress" },
 			typed:  func(v url.Values) { v.Set("ingress", "direct") },
 		},
 		{
 			name:   "tier defaults",
 			setup:  privateTier,
-			page:   "/acme/-/drawer?tab=general&open=tiers",
-			action: "/acme/-/drawer/tiers/dev/defaults",
+			draw:   get("/acme/-/drawer?tab=general&open=tiers"),
+			action: func(rig) string { return "/acme/-/drawer/tiers/dev/defaults" },
 			typed:  func(v url.Values) { v.Set("ingress", "direct"); v.Set("locked", "1") },
+		},
+		{
+			name:   "tier rename",
+			setup:  tierJoin,
+			draw:   get("/acme/-/drawer?tab=general&open=tiers"),
+			action: func(rig) string { return "/acme/-/drawer/tiers/x/rename" },
+			typed:  func(v url.Values) { v.Set("name", "dev") },
+		},
+		{
+			name:   "env rename",
+			setup:  privateTier,
+			draw:   get("/acme/shop/dev/-/drawer?tab=settings&open=general"),
+			action: func(rig) string { return "/acme/shop/dev/-/drawer/rename" },
+			typed:  func(v url.Values) { v.Set("name", "qa") },
 		},
 	}
 	for _, f := range forms {
 		t.Run(f.name, func(t *testing.T) {
 			s := webtest.New(t)
-			f.setup(t, s)
-			if strings.Contains(f.action, "{row}") {
-				ds, err := s.Orch.Domains(context.Background(), s.Tile.ID)
-				if err != nil || len(ds) == 0 {
-					t.Fatalf("domains %v %v", ds, err)
-				}
-				f.action = strings.ReplaceAll(f.action, "{row}", ds[0].ID)
-			}
-			drawn := s.Do(t, "GET", f.page, nil).Body.String()
-			first := webtest.FormAt(t, drawn, f.action)
+			r := f.setup(t, s)
+			action := f.action(r)
+			first := webtest.FormAt(t, f.draw(t, s, r), action)
 			f.typed(first.Form)
 			rec := s.Do(t, "POST", first.Path, first.Form)
 			if rec.Code != http.StatusUnprocessableEntity && rec.Code != http.StatusOK {
@@ -67,10 +79,10 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			}
 			want := maps.Clone(first.Form)
 			want.Set("confirm", code)
-			if yes.Path != first.Path || !sameForm(yes.Form, want) {
+			if !strings.HasPrefix(yes.Path, strings.SplitN(first.Path, "?", 2)[0]) || !sameForm(yes.Form, want) {
 				t.Errorf("the yes posts %s %v\nwant %s %v", yes.Path, yes.Form, first.Path, want)
 			}
-			kept := webtest.FormAt(t, body, f.action)
+			kept := webtest.FormAt(t, body, action)
 			if !sameForm(kept.Form, first.Form) {
 				t.Errorf("behind the dialog the form holds %v, was typed %v", kept.Form, first.Form)
 			}
@@ -81,27 +93,23 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 	}
 }
 
+// sameForm: every field alike by the value the server reads (the first),
+// a field with no value as one that is not there.
 func sameForm(a, b url.Values) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, av := range a {
-		bv := b[k]
-		if len(av) != len(bv) {
+	for _, k := range slices.Concat(slices.Collect(maps.Keys(a)), slices.Collect(maps.Keys(b))) {
+		if a.Get(k) != b.Get(k) {
 			return false
-		}
-		for i := range av {
-			if av[i] != bv[i] {
-				return false
-			}
 		}
 	}
 	return true
 }
 
+// rig is what a case's setup made: the row of the tile.
+type rig struct{ row string }
+
 // openRow is a row on a managed domain with its own tile ingress (Tailscale
 // opens nothing, "Direct" opens it); "" = the row takes its tier's.
-func openRow(t *testing.T, s *webtest.Site, ingress string) {
+func openRow(t *testing.T, s *webtest.Site, ingress string) rig {
 	t.Helper()
 	ctx := context.Background()
 	s.Tailscale(t)
@@ -112,11 +120,11 @@ func openRow(t *testing.T, s *webtest.Site, ingress string) {
 	if err := s.Store.Nodes.Update(ctx, ns[0]); err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: "namecheap", Values: map[string]string{"user": "jo", "key": "k", "client_ip": "203.0.113.7"}})
+	c, err := s.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &s.Org, Kind: "namecheap", Values: map[string]string{"user": "jo", "key": "k", "client_ip": "203.0.113.7"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Orch.ManageDNSDomain(ctx, nil, c.Connector.ID, "acme.dev", nil); err != nil {
+	if _, err := s.Orch.ManageDNSDomain(ctx, &s.Org, c.Connector.ID, "acme.dev", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = s.Orch.UpdateTile(ctx, s.Tile.ID, func(tl *service.Tile) error { tl.ContainerPort = 80; return nil })
@@ -135,14 +143,15 @@ func openRow(t *testing.T, s *webtest.Site, ingress string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return rig{row: d.ID}
 }
 
 // privateTier is the tier dev holding the env shop/dev, with a row on a
 // managed domain, set to Tailscale: "Direct" opens the row.
-func privateTier(t *testing.T, s *webtest.Site) {
+func privateTier(t *testing.T, s *webtest.Site) rig {
 	t.Helper()
 	ctx := context.Background()
-	openRow(t, s, "")
+	r := openRow(t, s, "")
 	if _, err := s.Orch.CreateTier(ctx, s.Org, "dev"); err != nil {
 		t.Fatal(err)
 	}
@@ -154,4 +163,20 @@ func privateTier(t *testing.T, s *webtest.Site) {
 	if _, err := s.Orch.SetTierIngress(ctx, s.Org, "dev", "tailscale", cn.Code); err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+// tierJoin is the private tier x with no env, and the env shop/dev: naming
+// the tier dev takes the env in, and its row closes.
+func tierJoin(t *testing.T, s *webtest.Site) rig {
+	t.Helper()
+	ctx := context.Background()
+	r := openRow(t, s, "")
+	if _, err := s.Orch.CreateTier(ctx, s.Org, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Orch.SetTierIngress(ctx, s.Org, "x", "tailscale", ""); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

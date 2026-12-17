@@ -50,6 +50,16 @@ func Kept(ctx context.Context, name, stored string) string {
 	return stored
 }
 
+// KeptAsk is a field's value in a form that has no refusal row of its own and
+// waits behind the ask the request answered: what was typed when action is
+// the request that asked, else stored.
+func KeptAsk(ctx context.Context, action, name, stored string) string {
+	if r := refusedOf(ctx); r != nil && r.Ask != nil && askPath(action) == r.Ask.Action && r.Vals.Has(name) {
+		return r.Vals.Get(name)
+	}
+	return stored
+}
+
 // KeptOn is a checkbox's state. An unticked box posts nothing, so a form
 // with boxes lists its drawn keys in a hidden "fields" (as the tile rows
 // do): a box listed there and not posted was unticked.

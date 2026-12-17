@@ -761,7 +761,7 @@ templ Domains(v DomainsView) {
 							if r.Rename != "" {
 								<form novalidate data-nosubmit class="basis-full flex flex-wrap items-center gap-2">
 									<label for={ "rename-" + r.Host } class="sr-only">New host for { r.Host }</label>
-									<input id={ "rename-" + r.Host } name="host" type="text" required placeholder="new host" class="input font-mono flex-1 min-w-40"/>
+									<input id={ "rename-" + r.Host } name="host" type="text" required placeholder="new host" value={ c.KeptAsk(ctx, r.Rename, "host", "") } class="input font-mono flex-1 min-w-40"/>
 									@c.Confirm(c.ConfirmView{
 										Button:  "Rename",
 										Title:   "Rename " + r.Host + "?",
