@@ -42,6 +42,12 @@ const (
 	tsCleanupPoll = 250 * time.Millisecond
 )
 
+// tsFollow is the last try of the connector to follow the default ingress, and why it failed.
+type tsFollow struct {
+	Tried time.Time
+	Err   string
+}
+
 // tsRun is what the connector last said of itself.
 type tsRun struct {
 	Phase      string // joining | joined | failed
@@ -107,6 +113,8 @@ type tsRuntime struct {
 	busySince   time.Time            // a job has blocked without a break since
 	lastBusy    time.Time            // the last beat a job blocked
 	missSince   map[string]time.Time // install|host: the first status without it after a good probe
+	followMu    sync.Mutex           // one look at the default ingress at a time
+	follow      map[string]tsFollow  // install: the connector is not on the default ingress; the last try
 	offSince    map[string]time.Time // install: the first status of the run of reports that are not "joined"
 	beforePatch func()               // a test's hook just before the pause's PATCH
 }
@@ -706,6 +714,9 @@ func (o *Orchestrator) fenceConnector(ctx context.Context, id, nodeID string) er
 
 // tsFollowDefault moves the bound install to the (new) default ingress node,
 // connected or not: a later connection finds it in place.
+//
+// It is tried at once by the click that changed the default (by is that admin),
+// and again by the reconcile beat (tsFollowWatch) with a gap until it works.
 func (o *Orchestrator) tsFollowDefault(ctx context.Context, by *Principal) error {
 	b, bound, err := o.tsBindingOf(ctx)
 	if err != nil || !bound || b.State != tsActive {
@@ -719,10 +730,93 @@ func (o *Orchestrator) tsFollowDefault(ctx context.Context, by *Principal) error
 	if err != nil || in.NodeID == def {
 		return err
 	}
-	if _, err := o.MoveConnector(ctx, by, nil, b.InstallID, def); err != nil {
+	return o.tsMoveToDefault(ctx, by, in, def, time.Now())
+}
+
+// tsMoveToDefault is one try of the move, kept in the follow state: its time and reason.
+func (o *Orchestrator) tsMoveToDefault(ctx context.Context, by *Principal, in store.ConnectorInstall, def string, now time.Time) error {
+	_, err := o.moveConnector(ctx, by, nil, in.ID, def)
+	o.ts.mu.Lock()
+	if o.ts.follow == nil {
+		o.ts.follow = map[string]tsFollow{}
+	}
+	f := tsFollow{Tried: now}
+	if err != nil {
+		f.Err = oneLine(err.Error())
+	}
+	o.ts.follow[in.ID] = f
+	o.ts.mu.Unlock()
+	if err != nil {
+		o.tsFollowProblem(ctx, in, def, f.Err)
 		return errs.Conflictf("The default ingress moved, but the Tailscale connector did not follow: %s", oneLine(err.Error()))
 	}
+	o.clearProblem(ctx, warnKey(in.ID, "follow_default"))
 	return nil
+}
+
+// tsFollowProblem says which server the connector is still on and that private sites stay closed.
+func (o *Orchestrator) tsFollowProblem(ctx context.Context, in store.ConnectorInstall, def, why string) {
+	o.openProblem(ctx, warnKey(in.ID, "follow_default"), SevWarning,
+		"The Tailscale connector is still on "+o.nodeName(ctx, in.NodeID)+", not on the default ingress "+o.nodeName(ctx, def)+", so private sites stay closed. Last try: "+why)
+}
+
+// tsFollowWatch is the reconcile beat's look at the connector's server: while it differs from the
+// default ingress and no job runs on it, the move is tried again every tsPauseRetry. A restart
+// of the panel between the switch and the move finds the difference here. It never touches a
+// connection that is being removed, nor an install a job works on; it clears by itself when the
+// connector is on the default ingress (it followed, or the default moved back).
+func (o *Orchestrator) tsFollowWatch(ctx context.Context) { o.tsFollowWatchAt(ctx, time.Now()) }
+
+func (o *Orchestrator) tsFollowWatchAt(ctx context.Context, now time.Time) {
+	if !o.ts.followMu.TryLock() {
+		return
+	}
+	defer o.ts.followMu.Unlock()
+	b, bound, err := o.tsBindingOf(ctx)
+	if err != nil {
+		return
+	}
+	o.ts.mu.Lock()
+	known := make([]string, 0, len(o.ts.follow))
+	for id := range o.ts.follow {
+		known = append(known, id)
+	}
+	o.ts.mu.Unlock()
+	if !bound || b.State != tsActive {
+		for _, id := range known { // the connection is gone or being removed: nothing to follow
+			o.forgetFollow(ctx, id)
+		}
+		return
+	}
+	def, err := o.DefaultIngress(ctx)
+	if err != nil {
+		return
+	}
+	in, err := o.extconn.Get(ctx, b.InstallID)
+	if err != nil {
+		return
+	}
+	if in.NodeID == def {
+		o.forgetFollow(ctx, in.ID)
+		return
+	}
+	if o.tsBusyNow(in.ID) {
+		return // an update, join, removal or move runs: not fought
+	}
+	o.ts.mu.Lock()
+	f, tried := o.ts.follow[in.ID]
+	o.ts.mu.Unlock()
+	if tried && now.Sub(f.Tried) < tsPauseRetry {
+		return
+	}
+	_ = o.tsMoveToDefault(ctx, nil, in, def, now)
+}
+
+func (o *Orchestrator) forgetFollow(ctx context.Context, id string) {
+	o.ts.mu.Lock()
+	delete(o.ts.follow, id)
+	o.ts.mu.Unlock()
+	o.clearProblem(ctx, warnKey(id, "follow_default"))
 }
 
 // tsApplyLimits sets the install's memory (MB) and CPU when they differ from

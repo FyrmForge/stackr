@@ -857,6 +857,7 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 	})
 	o.tsProblems(ctx)
 	o.tsPanelWatch(ctx)
+	o.detach(ctx, o.tsFollowWatch)
 	o.ts.stopStuckRejoins(time.Now())
 	o.tsRetryCleanup(ctx)
 }
