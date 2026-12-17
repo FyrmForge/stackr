@@ -35,7 +35,7 @@ type HeadscaleRecords struct {
 	Hosts   []string `json:"hosts"`
 	Applied bool     `json:"applied"`
 	// None: no host wants split DNS yet, so there is no file to put anywhere.
-	None bool `json:"none"`
+	None bool `json:"none"` // no host and no file was ever put in place: nothing to apply. With a file applied before, an empty list still has to be applied
 	// Check is a client side command that shows the name resolves; "" while no host.
 	Check string `json:"check"`
 }
@@ -152,7 +152,7 @@ func (o *Orchestrator) headscaleRecords(ctx context.Context, b tsBinding) (Heads
 	}
 	file, hash := RecordsText(hosts, ip)
 	slices.Sort(hosts)
-	r := HeadscaleRecords{File: file, Hash: hash, Hosts: hosts, Applied: b.HeadscaleApplied == hash, None: len(hosts) == 0}
+	r := HeadscaleRecords{File: file, Hash: hash, Hosts: hosts, Applied: b.HeadscaleApplied == hash, None: len(hosts) == 0 && b.HeadscaleApplied == ""}
 	if len(hosts) > 0 {
 		r.Check = "tailscale dns query " + hosts[0]
 	}
@@ -656,7 +656,7 @@ type TailscaleModalView struct {
 	Headscale            bool
 	Records, Hash, Check string
 	Applied              bool
-	NoRecords            bool // the connector has an address but no host wants records yet
+	NoRecords            bool // the connector has an address, no host wants records and none were ever applied
 }
 
 // TailscaleModal is connection id's dialog state.

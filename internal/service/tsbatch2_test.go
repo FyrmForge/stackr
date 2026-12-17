@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -252,5 +253,38 @@ func TestTailscaleGoodStatusRechecksFailedConnection(t *testing.T) {
 				t.Fatalf("asked again = %v, want %v (check %q)", asked, tc.asked, c.CheckError)
 			}
 		})
+	}
+}
+
+// The last record going leaves an empty file: with one applied before, both screens show it and its Applied
+// ack works, so a cutover that waits for it can end. With none ever applied there is nothing to put in place.
+func TestHeadscaleEmptyFileIsConfirmable(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	must(t, w.orch.store.Connectors.SetSettings(ctx, w.cn, `{"name":"H","settings":{"mode":"headscale","tag":"tag:stackr"}}`))
+	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":true}`)
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	_, oldHash := RecordsText([]string{"wiki.example.com"}, netip.MustParseAddr("100.64.0.7"))
+	b.HeadscaleApplied = oldHash // the file with the site was applied; now the site is gone
+	must(t, w.orch.saveTSBinding(ctx, b))
+	w.orch.reconcileConnectors(ctx)
+	if !w.orch.tsRecordsDue(ctx) {
+		t.Fatal("no warning while the old file is still the applied one")
+	}
+	m, err := w.orch.TailscaleModal(ctx, w.cn)
+	must(t, err)
+	if m.NoRecords || m.Records != "[]" || m.Applied {
+		t.Fatalf("modal = %+v", m)
+	}
+	st, err := w.orch.TailscaleStatus(ctx, adminP())
+	must(t, err)
+	if st.Headscale == nil || st.Headscale.None {
+		t.Fatalf("the install screen hides the empty file: %+v", st.Headscale)
+	}
+	must(t, w.orch.ApplyHeadscaleRecords(ctx, adminP(), m.Hash))
+	if w.orch.tsRecordsDue(ctx) {
+		t.Fatal("still due after Applied")
 	}
 }

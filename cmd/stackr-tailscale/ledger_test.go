@@ -151,3 +151,27 @@ func TestLastGoodHostsSurviveARestart(t *testing.T) {
 		t.Fatal("a complete list did not replace the old one")
 	}
 }
+
+// Headscale with no host left: a file applied before has to be replaced by the empty one (the owner confirms it); with none ever applied nothing is awaited.
+func TestHeadscaleEmptyListConfirmation(t *testing.T) {
+	ctx := context.Background()
+	key := base64.StdEncoding.EncodeToString(testKey)
+	for name, c := range map[string]struct {
+		applied string
+		want    bool
+	}{"never applied": {"", true}, "an old file applied": {"oldhash", false}, "the empty file applied": {RecordsHash(nil, netip.MustParseAddr(swIP)), true}} {
+		t.Run(name, func(t *testing.T) {
+			box := &invStack{delStack: &delStack{memBox: newMemBox()}, inv: Inventory{Generation: "g1", Complete: true}}
+			r, _, raw := headscaleTagRuntime(t, "Running", []string{"tag:stackr"})
+			r.St, r.Warn = box, newWarner(box)
+			r.started = r.started.Add(-listenerGrace * 2)
+			r.node.IP4, r.node.served = netip.MustParseAddr(swIP), true
+			r.node.DNS = NewDNSHandler(r.node.IP4, netip.Addr{})
+			r.node.probeFn = func(context.Context, string) error { return nil }
+			r.run(ctx, &Handoff{State: "run", Settings: raw, StateKey: key, HeadscaleApplied: c.applied})
+			if got := box.last.DNSGeneration == "g1"; got != c.want {
+				t.Fatalf("confirmed=%v want %v", got, c.want)
+			}
+		})
+	}
+}

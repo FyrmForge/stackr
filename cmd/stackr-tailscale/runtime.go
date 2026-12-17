@@ -752,7 +752,10 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 			r.syncSplit(ctx, s, nd, want, inv, warn, &st)
 		case modeHeadscale:
 			r.hsHosts = hosts
-			if h.HeadscaleApplied != "" && (h.HeadscaleApplied == RecordsHash(hosts, nd.IP4) || h.HeadscaleApplied == inv.Generation) {
+			// nothing was ever applied and no host wants a record: there is no file to replace, so nothing to wait for;
+			// with a file applied before, the owner confirms the new (empty) one like any other
+			if (h.HeadscaleApplied == "" && len(hosts) == 0) ||
+				(h.HeadscaleApplied != "" && (h.HeadscaleApplied == RecordsHash(hosts, nd.IP4) || h.HeadscaleApplied == inv.Generation)) {
 				st.DNSGeneration = inv.Generation
 			}
 		}
