@@ -1,0 +1,395 @@
+package workerclient
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/clusterca"
+	"github.com/FyrmForge/stackr/internal/worker"
+)
+
+var (
+	idTile = strings.Repeat("a", 64)
+	idSys  = strings.Repeat("b", 64)
+	idConn = strings.Repeat("c", 64)
+	idStop = strings.Repeat("d", 64)
+	idSlow = strings.Repeat("e", 64)
+)
+
+func cert(t *testing.T, ca *clusterca.CA, node string) tls.Certificate {
+	t.Helper()
+	key, _ := clusterca.NewKey()
+	csr, _ := clusterca.NewCSR(key)
+	var iss clusterca.Issued
+	var err error
+	if node == "" {
+		iss, err = ca.IssueController(csr, time.Now())
+	} else {
+		iss, err = ca.IssueNode(csr, node, time.Now())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, _ := clusterca.KeyPEM(key)
+	c, err := tls.X509KeyPair(iss.CertPEM, kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+type tunRig struct {
+	ca        *clusterca.CA
+	s         *worker.Server
+	srv       *httptest.Server
+	client    *Client
+	container net.Listener // where every good dial really goes
+	dials     atomic.Int32
+	dockerCtx chan struct{} // closed when the docker call of idSlow was cancelled
+}
+
+func newTunRig(t *testing.T) *tunRig {
+	t.Helper()
+	ca, err := clusterca.NewCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	r := &tunRig{ca: ca, dockerCtx: make(chan struct{})}
+	if r.container, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.container.Close() })
+
+	dir, _ := os.MkdirTemp("", "wc")
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	ln, _ := net.Listen("unix", sock)
+	d := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		id := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/containers/"), "/json")
+		labels := map[string]string{"stackr.tile": "t1"}
+		running := true
+		switch id {
+		case idSys:
+			labels["stackr.system"] = "panel"
+		case idConn:
+			labels["stackr.connector"] = "x"
+		case idStop:
+			running = false
+		case idSlow:
+			<-req.Context().Done()
+			once.Do(func() { close(r.dockerCtx) })
+			return
+		case idTile:
+		default:
+			http.NotFound(w, req)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id": id, "State": map[string]any{"Running": running}, "Config": map[string]any{"Labels": labels},
+			"NetworkSettings": map[string]any{"Networks": map[string]any{"n": map[string]string{"IPAddress": "10.1.2.3"}}},
+		})
+	})}
+	go func() { _ = d.Serve(ln) }()
+	t.Cleanup(func() { _ = d.Close() })
+
+	r.s = worker.New(worker.Config{StateDir: t.TempDir(), DockerSock: sock, Tunnel: worker.TunnelConfig{
+		Dial: func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
+			r.dials.Add(1)
+			if ap.Port() == 1 { // a dead port
+				return nil, errors.New("refused")
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", r.container.Addr().String())
+		},
+	}})
+	t.Cleanup(r.s.Stop)
+	r.srv = httptest.NewUnstartedServer(r.s.Handler())
+	r.srv.TLS = clusterca.ServerConfig(clusterca.StaticRoots(ca.Cert), cert(t, ca, "w1"), nil)
+	r.srv.StartTLS()
+	t.Cleanup(r.srv.Close)
+	r.client = r.clientWith(cert(t, ca, ""))
+	return r
+}
+
+func (r *tunRig) clientWith(c tls.Certificate) *Client {
+	return New(r.srv.Listener.Addr().String(), clusterca.ClientConfig(clusterca.StaticRoots(r.ca.Cert), c, "", nil))
+}
+
+// open dials the tile container and accepts the container's end.
+func (r *tunRig) open(t *testing.T) (panel, container net.Conn) {
+	t.Helper()
+	panel, err := r.client.DialContainer(context.Background(), idTile, 5432)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = panel.Close() })
+	container, err = r.container.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = container.Close() })
+	return panel, container
+}
+
+func wantEnd(t *testing.T, c net.Conn, what string) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("%s: conn not closed: %v", what, err)
+	}
+}
+
+type halfCloser interface{ CloseWrite() error }
+
+func TestDialContainerStream(t *testing.T) {
+	r := newTunRig(t)
+	var seen *x509.Certificate
+	r.client.Seen = func(c *x509.Certificate) { seen = c }
+	panel, ctr := r.open(t)
+	if seen == nil {
+		t.Fatal("Seen not called")
+	}
+	if _, ok := panel.(halfCloser); !ok {
+		t.Fatal("no CloseWrite")
+	}
+	for _, c := range []struct {
+		name     string
+		from, to net.Conn
+	}{{"panel to container", panel, ctr}, {"container to panel", ctr, panel}} {
+		go func() { _, _ = io.WriteString(c.from, "hello") }()
+		b := make([]byte, 5)
+		if _, err := io.ReadFull(c.to, b); err != nil || string(b) != "hello" {
+			t.Fatalf("%s: %q %v", c.name, b, err)
+		}
+	}
+}
+
+// A server that answers only after it saw the end of the request, with a
+// reply far bigger than any buffer: the half-close must reach it, and the
+// answer must still come back whole.
+func TestDialContainerHalfClose(t *testing.T) {
+	r := newTunRig(t)
+	panel, ctr := r.open(t)
+	reply := make([]byte, 6<<20)
+	for i := range reply {
+		reply[i] = byte(i * 7)
+	}
+	want := sha256.Sum256(reply)
+	go func() {
+		q, _ := io.ReadAll(ctr) // returns on the half-close only
+		if string(q) != "query" {
+			_ = ctr.Close()
+			return
+		}
+		_, _ = ctr.Write(reply)
+		_ = ctr.(*net.TCPConn).CloseWrite()
+	}()
+	_, _ = io.WriteString(panel, "query")
+	if err := panel.(halfCloser).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, panel)
+	if err != nil || int(n) != len(reply) || [32]byte(h.Sum(nil)) != want {
+		t.Fatalf("got %d bytes, %v", n, err)
+	}
+}
+
+// The other direction: the container ends its side first, the panel's bytes still arrive.
+func TestDialContainerHalfCloseFromContainer(t *testing.T) {
+	r := newTunRig(t)
+	panel, ctr := r.open(t)
+	_ = ctr.(*net.TCPConn).CloseWrite()
+	if b, err := io.ReadAll(panel); err != nil || len(b) != 0 {
+		t.Fatalf("%q %v", b, err)
+	}
+	big := make([]byte, 3<<20)
+	go func() { _, _ = panel.Write(big); _ = panel.(halfCloser).CloseWrite() }()
+	n, err := io.Copy(io.Discard, ctr)
+	if err != nil || int(n) != len(big) {
+		t.Fatalf("%d %v", n, err)
+	}
+}
+
+func TestDialContainerErrors(t *testing.T) {
+	r := newTunRig(t)
+	for _, c := range []struct {
+		name string
+		id   string
+		port int
+		want error
+	}{
+		{"system", idSys, 80, ErrTunnelRefused},
+		{"connector", idConn, 80, ErrTunnelRefused},
+		{"a name", "web", 80, ErrTunnelRefused},
+		{"port 0", idTile, 0, ErrTunnelRefused},
+		{"port 65536", idTile, 65536, ErrTunnelRefused},
+		{"unknown", strings.Repeat("9", 64), 80, ErrContainerNotRunning},
+		{"stopped", idStop, 80, ErrContainerNotRunning},
+		{"dead port", idTile, 1, ErrContainerUnreachable},
+	} {
+		before := r.dials.Load()
+		conn, err := r.client.DialContainer(context.Background(), c.id, c.port)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if got := r.dials.Load() - before; (c.want != ErrContainerUnreachable) != (got == 0) {
+			t.Errorf("%s: %d dials", c.name, got)
+		}
+	}
+}
+
+func TestDialContainerOldAgent(t *testing.T) {
+	// An older agent hands a CONNECT to Docker: some answer, no tunnel header.
+	for _, code := range []int{404, 200, 400, 502} {
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(worker.VersionHeader, "1")
+			w.WriteHeader(code)
+		}))
+		c := New(ts.Listener.Addr().String(), ts.Client().Transport.(*http.Transport).TLSClientConfig)
+		if _, err := c.DialContainer(context.Background(), idTile, 80); !errors.Is(err, ErrAgentTooOld) {
+			t.Fatalf("status %d: %v", code, err)
+		}
+		ts.Close()
+	}
+}
+
+func TestDialContainerNodeOffline(t *testing.T) {
+	r := newTunRig(t)
+	r.srv.Close()
+	if _, err := r.client.DialContainer(context.Background(), idTile, 80); !errors.Is(err, ErrNodeUnreachable) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Only the controller's certificate gets in: another node's does not, and
+// neither does one from another CA; and the client verifies the node.
+func TestDialContainerOnlyController(t *testing.T) {
+	r := newTunRig(t)
+	other, _ := clusterca.NewCA(time.Now())
+	for name, c := range map[string]tls.Certificate{
+		"another node": cert(t, r.ca, "w2"),
+		"another CA":   cert(t, other, ""),
+	} {
+		conn, err := r.clientWith(c).DialContainer(context.Background(), idTile, 80)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatalf("%s got a tunnel", name)
+		}
+	}
+	wrong := New(r.srv.Listener.Addr().String(), clusterca.ClientConfig(clusterca.StaticRoots(other.Cert), cert(t, other, ""), "", nil))
+	if conn, err := wrong.DialContainer(context.Background(), idTile, 80); err == nil {
+		_ = conn.Close()
+		t.Fatal("a node of another CA was trusted")
+	}
+}
+
+func TestDialContainerContext(t *testing.T) {
+	r := newTunRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := r.client.DialContainer(ctx, idSlow, 80) // docker never answers
+		errc <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel did not end the dial")
+	}
+	select {
+	case <-r.dockerCtx: // the worker side stopped too
+	case <-time.After(3 * time.Second):
+		t.Fatal("the node kept working for a caller that left")
+	}
+	dctx, dcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer dcancel()
+	if _, err := r.client.DialContainer(dctx, idSlow, 80); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline: %v", err)
+	}
+}
+
+// ctx bounds the setup only: cancelling it afterwards leaves the conn alone.
+func TestDialContainerCtxAfterSetup(t *testing.T) {
+	r := newTunRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	panel, err := r.client.DialContainer(ctx, idTile, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = panel.Close() }()
+	ctr, _ := r.container.Accept()
+	defer func() { _ = ctr.Close() }()
+	cancel()
+	time.Sleep(600 * time.Millisecond) // past the deadline too
+	go func() { _, _ = io.WriteString(panel, "still") }()
+	b := make([]byte, 5)
+	if _, err := io.ReadFull(ctr, b); err != nil || string(b) != "still" {
+		t.Fatalf("%q %v", b, err)
+	}
+}
+
+func TestDialContainerNoLeaks(t *testing.T) {
+	t.Run("panel closes", func(t *testing.T) {
+		panel, ctr := newTunRig(t).open(t)
+		_ = panel.Close()
+		wantEnd(t, ctr, "container")
+	})
+	t.Run("container closes", func(t *testing.T) {
+		panel, ctr := newTunRig(t).open(t)
+		_ = ctr.Close()
+		wantEnd(t, panel, "panel")
+	})
+	// The panel half-closes and goes away, the container stays silent and
+	// ignores the half-close: its conn must still be closed by the node.
+	t.Run("half-close then close, silent container", func(t *testing.T) {
+		panel, ctr := newTunRig(t).open(t)
+		_ = panel.(halfCloser).CloseWrite()
+		time.Sleep(200 * time.Millisecond)
+		_ = panel.Close()
+		_ = ctr.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.Copy(io.Discard, ctr); err != nil { // the half-close, as EOF
+			t.Fatal(err)
+		}
+		// The node closing its end shows as a failing write (RST).
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if _, err := ctr.Write([]byte("x")); err != nil {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal("the node kept the container conn open")
+			}
+		}
+	})
+	t.Run("node stops", func(t *testing.T) {
+		r := newTunRig(t)
+		panel, ctr := r.open(t)
+		r.s.Stop()
+		wantEnd(t, panel, "panel")
+		wantEnd(t, ctr, "container")
+	})
+}

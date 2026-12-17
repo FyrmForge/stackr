@@ -77,7 +77,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/metrics"
 	"github.com/FyrmForge/stackr/internal/service/internal/proxy"
-	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/secrets"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/vip"
@@ -849,8 +848,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Volumes:   orch.volumes,
 			Envs:      orch.envs,
 			Stacks:    orch.stacks,
-			S3: func(endpoint, access, secret string) mflow.S3Admin {
-				return s3.Admin{Endpoint: endpoint, AccessKey: access, SecretKey: secret}
+			S3: func(t store.Tile, endpoint, access, secret string) mflow.S3Admin {
+				return orch.s3Admin(t, endpoint, access, secret)
 			},
 			PublicBase:      orch.publicBase,
 			NodeMemMB:       orch.nodeMemMB,

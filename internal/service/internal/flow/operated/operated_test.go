@@ -126,7 +126,7 @@ func setup(t *testing.T, engine string) *world {
 		Envs:      environment.New(st.Environments, fake),
 		Stacks:    stack.New(st.Stacks),
 		Members:   opmember.New(st.OperatedMembers),
-		S3: func(string, string, string) mflow.S3Admin {
+		S3: func(store.Tile, string, string, string) mflow.S3Admin {
 			return s3
 		},
 		ReadyWait: 20 * time.Millisecond,

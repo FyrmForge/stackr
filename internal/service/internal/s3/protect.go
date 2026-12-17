@@ -37,7 +37,8 @@ type Protect struct {
 // and CORS. Every call writes all of it, so it is idempotent and a re-sync
 // repairs drift. Only the root key (this Admin) may do any of it; an app key
 // never holds the actions (see GrantUser).
-func (a Admin) Protect(ctx context.Context, name string, p Protect) error {
+func (a Admin) Protect(ctx context.Context, name string, p Protect) (err error) {
+	defer unDial(&err)
 	c := a.c()
 	status := types.BucketVersioningStatusSuspended
 	days := DefaultVersionDays
@@ -146,6 +147,7 @@ func (a Admin) versions(ctx context.Context, name, prefix string, fn func([]entr
 
 // Sizes is the bytes of current objects and of old versions, apart.
 func (a Admin) Sizes(ctx context.Context, name string) (current, old int64, err error) {
+	defer unDial(&err)
 	err = a.versions(ctx, name, "", func(page []entry) error {
 		for _, e := range page {
 			if e.Latest {
@@ -214,7 +216,8 @@ type RestoreResult struct {
 // ponytail: collects every version under prefix in memory and copies one key
 // at a time; a bucket past a few million versions wants paging by key. An
 // object over 5 GiB fails (CopyObject's cap); multipart UploadPartCopy later.
-func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t time.Time, progress func(RestoreResult)) (RestoreResult, error) {
+func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t time.Time, progress func(RestoreResult)) (res RestoreResult, err error) {
+	defer unDial(&err)
 	by := map[string][]entry{}
 	if err := a.versions(ctx, name, prefix, func(page []entry) error {
 		for _, e := range page {
@@ -243,7 +246,7 @@ func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t t
 			var err error
 			if cur, err = a.current(ctx, name, k); err != nil {
 				r.Failed++
-				r.Err = cmpErr(r.Err, fmt.Errorf("%s: %w", k, err))
+				r.Err = cmpErr(r.Err, keyErr(k, err))
 				continue
 			}
 		}
@@ -262,7 +265,7 @@ func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t t
 				Bucket: aws.String(name), Key: aws.String(k), CopySource: aws.String(src),
 			}); err != nil {
 				r.Failed++
-				r.Err = cmpErr(r.Err, fmt.Errorf("%s: %w", k, err))
+				r.Err = cmpErr(r.Err, keyErr(k, err))
 			} else {
 				r.Restored++
 			}

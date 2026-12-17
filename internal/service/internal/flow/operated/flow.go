@@ -41,8 +41,9 @@ type Flow struct {
 	// refuse.
 	Adopt func(ctx context.Context, t store.Tile) error
 	// S3 is the bucket client for an instance's API (s3.Admin in
-	// production); nil = no s3 engine.
-	S3 func(endpoint, access, secret string) S3Admin
+	// production); nil = no s3 engine. endpoint is the row's own, "" = reach
+	// the instance tile t.
+	S3 func(t store.Tile, endpoint, access, secret string) S3Admin
 	// PublicBase is the instance tile's public scheme+host, "" when it has
 	// none (the orchestrator's, through leaf/domainres AutoHost); nil = none.
 	PublicBase func(ctx context.Context, t store.Tile) string
@@ -866,11 +867,7 @@ func (f *Flow) withNodeMem(ctx context.Context, t store.Tile, i Instance) Instan
 }
 
 // tools reach the instance: exec in its first running replica, and the S3
-// API at its endpoint (the row's, else the running replica's bridge IP,
-// else the alias).
-// ponytail: stackrd runs on the host network, which routes to any bridge
-// IP; a stackrd on its own bridge would have to join the instance network
-// instead (DECIDE 28).
+// API at its endpoint (the row's, else the tile itself, see S3).
 func (f *Flow) tools(ctx context.Context, t store.Tile, m store.OperatedInstance) Tools {
 	x := Tools{
 		Exec: func(ctx context.Context, cmd []string) (string, error) {
@@ -899,20 +896,7 @@ func (f *Flow) tools(ctx context.Context, t store.Tile, m store.OperatedInstance
 		},
 	}
 	if f.S3 != nil {
-		ep := m.Endpoint
-		if ep == "" {
-			host := t.Slug
-			if cs, err := f.Tiles.Replicas(ctx, t); err == nil {
-				for _, c := range cs {
-					if c.State == "running" && len(c.IPs) > 0 {
-						host = c.IPs[0]
-						break
-					}
-				}
-			}
-			ep = fmt.Sprintf("http://%s:%d", host, Engines[m.Engine].Definition().Port)
-		}
-		x.S3 = f.S3(ep, m.AdminUser, m.AdminPassword)
+		x.S3 = f.S3(t, m.Endpoint, m.AdminUser, m.AdminPassword)
 	}
 	return x
 }

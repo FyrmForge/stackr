@@ -824,11 +824,17 @@ var errSystem = errors.New("system container")
 // guard is the one system-container rule over start, stop and the terminal.
 // A fact about the container, not the caller: an admin is refused too.
 func (l *Leaf) guard(ctx context.Context, tileID, id, verb string) error {
-	_, err := l.find(ctx, tileID, id)
-	if errors.Is(err, errSystem) {
-		return errs.Conflictf("%s cannot be %s from here", systemNames, verb)
-	}
+	_, err := l.guarded(ctx, tileID, id, verb)
 	return err
+}
+
+// guarded is guard that also returns the container it let through.
+func (l *Leaf) guarded(ctx context.Context, tileID, id, verb string) (docker.Container, error) {
+	c, err := l.find(ctx, tileID, id)
+	if errors.Is(err, errSystem) {
+		return c, errs.Conflictf("%s cannot be %s from here", systemNames, verb)
+	}
+	return c, err
 }
 
 // find resolves id among stackr's containers. Fails closed: a list error
