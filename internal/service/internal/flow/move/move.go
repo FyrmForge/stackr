@@ -602,22 +602,45 @@ func helperName(moveID string, i int, role string) string {
 }
 
 // daemonScript serves /data to RSYNC_ALLOW alone.
-const daemonScript = `printf 'use chroot = no\nnumeric ids = yes\n[data]\n path = /data\n read only = no\n uid = 0\n gid = 0\n hosts allow = %s\n hosts deny = *\n' "$RSYNC_ALLOW" > /tmp/rsyncd.conf && exec rsync --daemon --no-detach --config=/tmp/rsyncd.conf`
+const daemonScript = `printf 'use chroot = no\nnumeric ids = yes\nsocket options = SO_KEEPALIVE\n[data]\n path = /data\n read only = no\n uid = 0\n gid = 0\n hosts allow = %s\n hosts deny = *\n' "$RSYNC_ALLOW" > /tmp/rsyncd.conf && exec rsync --daemon --no-detach --config=/tmp/rsyncd.conf`
 
 // connectWait is how long the client keeps trying to connect: the daemon may
 // still be starting (rsync exits 10, refused at once), and a blocked path
 // answers nothing until --contimeout (exit 35). Each try is bounded, and the retries
 // stop at a deadline, so a copy that cannot connect fails in about 100 s.
-// --timeout ends a link that goes silent mid copy; rsync counts silence per
-// side, and a --checksum pass is silent on the side hashing one file, so it
-// is set to 10 minutes, past the hashing of any single file on a slow disk.
-const clientScript = `end=$(( $(date +%%s) + 90 )); while :; do rsync --contimeout=10 --timeout=600 %s /data/ rsync://%s:%d/data/; rc=$?; if { [ $rc -ne 10 ] && [ $rc -ne 35 ]; } || [ $(date +%%s) -ge $end ]; then exit $rc; fi; sleep 1; done`
+//
+// A link that dies mid copy (packets dropped, the far node gone) is not ended
+// by --timeout in time. Measured with packets dropped on an established copy:
+// while bytes were flowing --timeout fired after 602 s (exit 30); while the far
+// side was silent (a --checksum pass) rsync's keepalives into the socket keep it
+// busy, --timeout never fired and only the kernel ended it, after tcp_retries2=15,
+// 968 s (exit 10). The two containers therefore carry helperSysctls and the
+// client sets SO_KEEPALIVE: both cases end in about 110 s, and a --checksum pass
+// silent for 5.6 minutes on a healthy link was not cut. rsync exits 10 for such a
+// link as for a refused connect, but an attempt that lasted 30 s or more cannot
+// have been a refused connect, so the script exits 250 (rsyncBroke) and does not
+// retry. --timeout=600 stays for a far side that hangs while its link is fine:
+// rsync counts silence per side, and a --checksum pass is silent on the side
+// hashing one file, so it is set past the hashing of any single file on a slow disk.
+const clientScript = `end=$(( $(date +%%s) + 90 )); while :; do t=$(date +%%s); rsync --contimeout=10 --timeout=600 --sockopts=SO_KEEPALIVE %s /data/ rsync://%s:%d/data/; rc=$?; if { [ $rc -eq 10 ] || [ $rc -eq 35 ]; } && [ $(( $(date +%%s) - t )) -ge 30 ]; then exit 250; fi; if { [ $rc -ne 10 ] && [ $rc -ne 35 ]; } || [ $(date +%%s) -ge $end ]; then exit $rc; fi; sleep 1; done`
+
+// helperSysctls make the kernel end a dead link in about 110 s (retransmits
+// after 8 tries) or, with nothing to send, after 30 s of silence plus six
+// probes ten seconds apart. Set on both helpers.
+var helperSysctls = map[string]string{
+	"net.ipv4.tcp_retries2":         "8",
+	"net.ipv4.tcp_keepalive_time":   "30",
+	"net.ipv4.tcp_keepalive_intvl":  "10",
+	"net.ipv4.tcp_keepalive_probes": "6",
+}
 
 // rsync's exit codes for no connection: refused (or a socket that broke) and
 // no answer. The client script returns them once its deadline passed.
+// rsyncBroke is the script's own code for a link that broke after it connected.
 const (
 	rsyncRefused  = 10
 	rsyncNoAnswer = 35
+	rsyncBroke    = 250
 )
 
 // atomicFlags make a pass replace nothing until every file has arrived: the
@@ -643,6 +666,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Image:   RsyncImage,
 		Cmd:     []string{"sh", "-c", daemonScript},
 		Env:     []string{"RSYNC_ALLOW=" + srcAddr},
+		Sysctls: helperSysctls,
 		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
 		Volumes: []string{v.Name + ":/data"},
 		Ports:   map[string]string{fmt.Sprint(port): "873"},
@@ -665,6 +689,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Cmd:     []string{"sh", "-c", fmt.Sprintf(clientScript, flags, dstAddr, port)},
 		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
 		Volumes: []string{v.Name + ":/data:ro"},
+		Sysctls: helperSysctls,
 	})
 	if err != nil {
 		return fmt.Errorf("rsync client for %s: %w", v.Slug, err)
@@ -675,16 +700,23 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		return err
 	}
 	if code == rsyncRefused || code == rsyncNoAnswer {
-		node := "new"
-		if atomic { // only a copy back is atomic: it goes to the old node
-			node = "old"
-		}
-		return fmt.Errorf("the %s node could not be reached for the copy of %s", node, v.Slug)
+		return fmt.Errorf("the %s node could not be reached for the copy of %s", nodeWord(atomic), v.Slug)
+	}
+	if code == rsyncBroke {
+		return fmt.Errorf("the link to the %s node broke during the copy of %s", nodeWord(atomic), v.Slug)
 	}
 	if code != 0 {
 		return fmt.Errorf("the copy of %s broke off (rsync exit %d)", v.Slug, code)
 	}
 	return nil
+}
+
+// nodeWord names the node a pass copies to: only a copy back is atomic, and it goes to the old node.
+func nodeWord(atomic bool) string {
+	if atomic {
+		return "old"
+	}
+	return "new"
 }
 
 // dropHelpers removes the rsync helpers of a move, best effort.

@@ -70,8 +70,10 @@ type ContainerSpec struct {
 	MemLimitMB int      // MB, 0 = unlimited
 	PidsLimit  int64    // processes and threads, 0 = unlimited
 
-	User       string   // "uid[:gid]" ("" = image default)
-	ShmSizeMB  int      // 0 = docker default (64MB)
+	User      string // "uid[:gid]" ("" = image default)
+	ShmSizeMB int    // 0 = docker default (64MB)
+	// Sysctls are namespaced kernel settings of this container (docker run --sysctl).
+	Sysctls    map[string]string
 	Privileged bool     // the caller gates who may set it
 	Devices    []Device // already parsed
 	// Restart is docker's word: no | always | on-failure | unless-stopped.

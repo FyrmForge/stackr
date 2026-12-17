@@ -90,6 +90,7 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 		DNS:           spec.DNS,
 		CapDrop:       spec.CapDrop,
 		ShmSize:       int64(spec.ShmSizeMB) << 20,
+		Sysctls:       spec.Sysctls,
 		Resources: container.Resources{
 			NanoCPUs:  int64(spec.CPULimit * 1e9),
 			Memory:    int64(spec.MemLimitMB) << 20,
