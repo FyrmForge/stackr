@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +130,22 @@ func TestPanelPauseOffHeadscale(t *testing.T) {
 	p.beat(at)
 	if txt := p.problem(); !strings.Contains(txt, "not on the tailnet") || !strings.Contains(txt, "records file") || p.api.calls != 0 {
 		t.Fatalf("problem %q calls %d", txt, p.api.calls)
+	}
+}
+
+// A removal whose cleanup keeps failing on a connector with no node reports "failed": the panel's name is paused like for any device off the tailnet.
+func TestPanelPauseRemovalWithAFailedCleanupAndNoNode(t *testing.T) {
+	t.Parallel()
+	p := newPauseWorld(t, "tailscale")
+	ctx := context.Background()
+	b, _, _ := p.orch.tsBindingOf(ctx)
+	b.State = tsRemoving
+	must(t, p.orch.saveTSBinding(ctx, b))
+	for _, d := range []time.Duration{0, time.Minute, 2 * time.Minute, tsSilence} {
+		p.orch.ts.set(p.in.ID, tsRun{Phase: "failed", Cleanup: tsCleanupFailed, Error: "boom", At: p.t0.Add(d)})
+		p.beat(p.t0.Add(d))
+	}
+	if m, ok := p.paused(); !ok || !m.Done || len(p.patches()) != 1 {
+		t.Fatalf("not paused: %+v %v %v", m, ok, p.patches())
 	}
 }

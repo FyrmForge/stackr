@@ -334,6 +334,9 @@ func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 		err := r.cleanupSplit(ctx, s)
 		if err != nil {
 			st.Cleanup, st.Error = "failed", errText(err)
+			if r.node == nil { // after a restart nothing answers DNS here: not "joined", so the panel's watch pauses its name
+				st.Phase = "failed"
+			}
 		}
 	} else if !ok && r.node != nil && r.node.S.Mode == modeTailscale {
 		st.Cleanup, st.Error = "failed", "no credentials to remove the split DNS entries"

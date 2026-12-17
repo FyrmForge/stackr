@@ -101,3 +101,22 @@ func TestDiscardedDeviceThatStaysIsNamed(t *testing.T) {
 		t.Fatalf("note %q", r.retired.note)
 	}
 }
+
+// A failed split cleanup with no node (after a restart) reports the phase honestly: nothing answers DNS here.
+func TestFailedCleanupWithoutANodeIsNotJoined(t *testing.T) {
+	ctx := context.Background()
+	r, ts, s, raw := tsRuntime(t)
+	must(t, saveJSON(ctx, ledger(r.St, s.OAuthClientID), keyWritten, map[string][]string{swPanel: {swIP}}))
+	ts.split[swPanel] = []string{swIP}
+	ts.patchCode = 403
+	r.cleanup(ctx, cleanupHandoff(raw))
+	if got := r.St.(*delStack).last; got.Cleanup != "failed" || got.Phase != "failed" {
+		t.Fatalf("status %+v", got)
+	}
+	// with a live node it keeps answering, so it stays joined
+	r.node = stubNode(t, s, "n1", new(int))
+	r.cleanup(ctx, cleanupHandoff(raw))
+	if got := r.St.(*delStack).last; got.Cleanup != "failed" || got.Phase != "joined" {
+		t.Fatalf("status %+v", got)
+	}
+}
