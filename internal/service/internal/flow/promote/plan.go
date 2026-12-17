@@ -1019,9 +1019,13 @@ func (f *Flow) planDomains(
 		if ok {
 			rowID = row.ID
 		}
-		flipNote, err := f.planFlips(ctx, p, w, name, host, rowID, sp)
-		if err != nil {
-			return err
+		// a row the file leaves as it is flips nothing; only the others are worked out
+		flipNote := ""
+		if !ok || sigOf(sp) != sigRow(row) {
+			var err error
+			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, sp); err != nil {
+				return err
+			}
 		}
 		notes, err := f.planRecords(ctx, p, w, name, dc, host, row, &sp)
 		if err != nil {
