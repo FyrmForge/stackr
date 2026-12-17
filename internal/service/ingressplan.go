@@ -507,7 +507,17 @@ func (o *Orchestrator) guardTileRow(ctx context.Context, t Tile, id, host, expli
 	if pr {
 		confirm = "" // asked below, refused
 	}
-	_, err = o.guard(ctx, hostChange{OrgID: org, Rows: []hostRow{row}, Quiet: canonHost(host)}, pinChange{}, confirm)
+	// the address a person edits by hand going private is what they asked for,
+	// unless a PR env edits it, or the host also has rows they are not looking at
+	quiet := canonHost(host)
+	if pr {
+		quiet = ""
+	} else if all, err := o.domains.List(ctx); err != nil {
+		return err
+	} else if slices.ContainsFunc(all, func(x store.Domain) bool { return x.ID != id && canonHost(x.Host) == quiet }) {
+		quiet = ""
+	}
+	_, err = o.guard(ctx, hostChange{OrgID: org, Rows: []hostRow{row}, Quiet: quiet}, pinChange{}, confirm)
 	if cn := new(ConfirmNeeded); pr && errors.As(err, &cn) {
 		return errs.Conflictf("%s is already served another way; a PR env cannot change who can reach it.", cn.Flips[0].Host)
 	}

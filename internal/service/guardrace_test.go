@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // One admin makes the dev tier's default direct while another clears the
@@ -145,5 +146,68 @@ func TestServerFileDomainRenameNamesTheAddressesItOpens(t *testing.T) {
 	must(t, err)
 	if _, err := z.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); !isConflict(err) {
 		t.Fatalf("approve without the confirm = %v, want Conflict", err)
+	}
+}
+
+// A PR env row that names a private ingress for an address another env
+// serves publicly must not take that site private: a PR env has no one to ask.
+func TestPREnvRowCannotTakeASharedAddressPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newCutRig(t)
+	ns, err := r.env.Store.Nodes.List(ctx)
+	must(t, err)
+	must(t, r.env.Store.Environments.Create(ctx, store.Environment{
+		NodeID: ns[0].ID, ID: "pr8", StackID: r.dev.Stack, Name: "pr-8", Slug: "pr-8", Type: "ephemeral", Settings: "{}",
+		Network: "n8", FromKind: "branch", FromBranch: "feat", CreatedAt: time.Now(),
+	}))
+	tl, err := r.env.Orch.CreateTile(ctx, service.Tile{StackID: r.dev.Stack, EnvironmentID: "pr8", Name: "pr", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	r.env.Domain(t, r.dev.ID, "shared.acme.dev")
+	if r.want(t, "shared.acme.dev").Private {
+		t.Fatal("setup: the address is private")
+	}
+	_, err = r.env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shared.acme.dev", Path: "/pr", TileIngress: "tailscale"})
+	if err == nil || !strings.Contains(err.Error(), "a PR env cannot change who can reach it") {
+		t.Fatalf("err = %v, want the plain refusal", err)
+	}
+	if r.want(t, "shared.acme.dev").Private {
+		t.Error("the PR row took the address private")
+	}
+}
+
+// A hand edit that takes an address private is quiet only when the address
+// has no other rows: with rows in other tiles or envs the person changes
+// more than they look at, so they are asked.
+func TestHandEditOfASharedAddressGoingPrivateAsks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newCutRig(t)
+	other, err := r.env.Orch.CreateTile(ctx, service.Tile{StackID: r.dev.Stack, EnvironmentID: r.dev.Env, Name: "web2", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	a := r.env.Domain(t, r.dev.ID, "shared2.acme.dev")
+	must(t, r.env.Store.Domains.Create(ctx, store.Domain{ID: "shared2b", TileID: other.ID, Host: "shared2.acme.dev", Path: "/b", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	r.env.Domain(t, r.dev.ID, "solo.acme.dev")
+	solo, err := r.env.Store.Domains.ListByTile(ctx, r.dev.ID)
+	must(t, err)
+	var soloID string
+	for _, d := range solo {
+		if d.Host == "solo.acme.dev" {
+			soloID = d.ID
+		}
+	}
+	for _, id := range []string{a, soloID} {
+		d, err := r.env.Store.Domains.Get(ctx, id)
+		must(t, err)
+		d.ContainerPort = 80
+		must(t, r.env.Store.Domains.Update(ctx, d))
+	}
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, a, "tailscale")
+	var cn *service.ConfirmNeeded
+	if !errors.As(err, &cn) {
+		t.Fatalf("shared address going private = %v, want ConfirmNeeded", err)
+	}
+	if _, err := r.env.Orch.SetDomainTileIngress(ctx, soloID, "tailscale"); err != nil {
+		t.Fatalf("a sole row going private = %v, want it quiet", err)
 	}
 }
