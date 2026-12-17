@@ -217,9 +217,9 @@ type work struct {
 	params    []params.Entry
 	// paramScope (set by planParams) is where params land: the env's own scope.
 	paramScope  params.Scope
-	prParams    []params.Entry // a static env's promote also writes the file's pr block to the stack pr scope
-	drops       []paramDrop    // names the file no longer sets
-	ticked      []string       // secret removal keys the caller ticked
+	prParams    []params.Entry  // a static env's promote also writes the file's pr block to the stack pr scope
+	drops       []paramDrop     // names the file no longer sets
+	ticked      []string        // secret removal keys the caller ticked
 	opens       map[string]bool // private sites the plan opens to the public
 	declare     map[string]VolumeConf
 	orphan      []store.Volume

@@ -42,7 +42,7 @@ type Live struct {
 	// RenameFlips names the addresses an instance resource rename from from
 	// to to would turn public or private ("" when none, or not worked out).
 	RenameFlips func(from, to string) string
-	Taken       []string               // every host the tile domains and domain resources hold
+	Taken       []string // every host the tile domains and domain resources hold
 
 	Connectors []ConnectorLive // server connectors (org_id NULL)
 	Orgs       []store.Org     // every org
