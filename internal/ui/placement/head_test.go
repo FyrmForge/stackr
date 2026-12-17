@@ -12,6 +12,7 @@ func TestHead(t *testing.T) {
 		{"moving", "eu-prod", "moving to eu-prod"},
 		{"queued", "eu-prod", "moving to eu-prod"},
 		{"many", "", "moving"},
+		{"back", "default", "moving back to default"},
 		{"failed", "eu-prod", "move failed"},
 		{"stuck", "eu-prod", "move stopped"},
 	} {

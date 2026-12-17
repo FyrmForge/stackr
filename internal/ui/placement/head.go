@@ -4,7 +4,9 @@ package placement
 // row's own summary); during a move it says so, the same words as the box.
 func Head(rest, state, target string) string {
 	switch state {
-	case "queued", "moving", "many", "back":
+	case "back":
+		return "moving back to " + target
+	case "queued", "moving", "many":
 		if target == "" {
 			return "moving"
 		}

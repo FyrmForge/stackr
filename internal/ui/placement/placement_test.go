@@ -319,3 +319,23 @@ func TestRunsOnWaitingWording(t *testing.T) {
 		t.Errorf("a running move waits:\n%s", b)
 	}
 }
+
+// A move that did not finish says where the env is, or nothing when nobody
+// can tell.
+func TestStuckSaysWhereItIs(t *testing.T) {
+	for _, c := range []struct {
+		still      string
+		down       bool
+		want, lack string
+	}{
+		{"", false, "did not finish.", "Still runs on"},
+		{"default", false, "Still runs on default.", "It is stopped."},
+		{"default", true, "It is stopped.", "Still runs on"},
+	} {
+		r := ui.Runs{State: "stuck", Name: "default", Own: "default", Target: "eu-prod", Still: c.still, Down: c.down, Retry: "/r"}
+		b := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r}))
+		if !strings.Contains(b, c.want) || strings.Contains(b, c.lack) {
+			t.Errorf("still %q down %t: want %q, not %q", c.still, c.down, c.want, c.lack)
+		}
+	}
+}

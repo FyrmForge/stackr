@@ -46,18 +46,19 @@ type Offer struct {
 // moving, back, many, failed, stuck or stopped. Retry is the Try again POST;
 // "" = the viewer may not.
 type Runs struct {
-	State                   string
-	Name, From, Own         string
-	Inherited               bool   // the placement comes from a level above or the default
-	Slug                    string // the env's slug, typed to start the old copy
-	Since                   time.Time
-	Newer                   []string // volumes already back with the newer data
-	OldCopy                 string // POST: start the old copy; "" = the viewer may not or not here
-	Envs                    []RunsEnv
-	Inherit                 string // the Inherit option's words
-	Target, Reason, Still   string
-	JobHref, Retry          string
-	Waiting                 string // why the move's job waits; "" when it runs
+	State                    string
+	Name, From, Own          string
+	Inherited                bool   // the placement comes from a level above or the default
+	Slug                     string // the env's slug, typed to start the old copy
+	Since                    time.Time
+	Newer                    []string // volumes already back with the newer data
+	OldCopy                  string   // POST: start the old copy; "" = the viewer may not or not here
+	Envs                     []RunsEnv
+	Inherit                  string // the Inherit option's words
+	Target, Reason, Still    string
+	Down                     bool // stuck: nothing of the env runs
+	JobHref, Retry           string
+	Waiting                  string // why the move's job waits; "" when it runs
 	Step, Steps, Done, Total int
 }
 
@@ -107,6 +108,17 @@ func (r Runs) failedText() string {
 	return s + ". Still runs on " + r.Still + "."
 }
 
+// whereNow is where an env whose move did not finish is: "" when nobody can tell.
+func whereNow(still string, stopped bool) string {
+	switch {
+	case stopped:
+		return " It is stopped."
+	case still != "":
+		return " Still runs on " + still + "."
+	}
+	return ""
+}
+
 // unfinishedText is what, then why: "What: why."
 func (r Runs) unfinishedText(what string) string {
 	if r.Reason == "" {
@@ -120,6 +132,7 @@ func (r Runs) unfinishedText(what string) string {
 type RunsEnv struct {
 	Path, State           string
 	Target, Reason, Still string
+	Down                  bool // see Runs.Down
 	Step, Steps           int
 	Waiting               string
 	JobHref, Open, EnvID  string
@@ -134,11 +147,11 @@ type View struct {
 	Note  string // what an action did
 
 	// Runs on (not for a tile)
-	RunsOn  bool
-	Nodes   []Option        // the placements open to the org
-	Pin     string          // picked placement; "" = inherit (org, stack)
-	Offers  []Offer         // org: what it may use
-	Move    templ.Component // env: the pin change dialog, when the pin moves it
+	RunsOn bool
+	Nodes  []Option        // the placements open to the org
+	Pin    string          // picked placement; "" = inherit (org, stack)
+	Offers []Offer         // org: what it may use
+	Move   templ.Component // env: the pin change dialog, when the pin moves it
 
 	Why string // a viewer who cannot change it: why, over the disabled controls
 
@@ -277,7 +290,7 @@ templ runsLine(v View) {
 			}
 		case "stuck":
 			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
-				<p>{ v.Runs.unfinishedText("The move to " + v.Runs.Target + " did not finish") }</p>
+				<p>{ v.Runs.unfinishedText("The move to " + v.Runs.Target + " did not finish") + whereNow(v.Runs.Still, v.Runs.Down) }</p>
 				@retryButton(v, false)
 			</div>
 		case "stopped":
@@ -359,7 +372,9 @@ func envVals(id string) string {
 }
 
 // long is a line with a reason: its buttons wait below it on a phone.
-func (e RunsEnv) long() bool { return e.State == "failed" || e.State == "stuck" || e.State == "stopped" }
+func (e RunsEnv) long() bool {
+	return e.State == "failed" || e.State == "stuck" || e.State == "stopped"
+}
 
 // text is the env's line. top is the placement the top line names, "" when
 // it names none: then an env says its own.
@@ -384,7 +399,7 @@ func (e RunsEnv) text(top string) string {
 	case "stopped":
 		return e.Path + ": stopped, the data is not copied back" + reason + "."
 	}
-	return e.Path + ": the move to " + e.Target + " did not finish" + reason + "."
+	return e.Path + ": the move to " + e.Target + " did not finish" + reason + "." + whereNow(e.Still, e.Down)
 }
 
 templ rest(v View) {
@@ -467,24 +482,31 @@ func yesNo(b bool) string {
 templ ingress(v View) {
 	@part(v, "Ingress") {
 		<div data-field data-changed?={ v.Ingress != "" }>
-		<form if v.editable() { hx-post={ v.Base + "/ingress" } } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
-			<label for="ingress-node" class="sr-only">Ingress</label>
-			<select id="ingress-node" name="placement" class="input w-auto max-w-full" disabled?={ !v.editable() }>
-				<option value="" selected?={ v.Ingress == "" }>Inherit</option>
-				for _, n := range v.IngressOpts {
-					<option value={ n.ID } selected?={ n.ID == v.Ingress }>{ n.Name + n.Hint }</option>
+			<form
+				if v.editable() {
+					hx-post={ v.Base + "/ingress" }
 				}
-			</select>
-			if v.editable() {
-				<button type="submit" class="btn btn-primary btn-sm">Save</button>
-			}
-		</form>
-		<p class="mt-2 text-xs text-rw-faint" data-hint>
-			Public traffic comes in here.
-			if v.IngressFrom != "" {
-				{ " " + inherited(v.IngressFrom) }
-			}
-		</p>
+				hx-target={ target() }
+				hx-swap="outerHTML"
+				class="flex flex-wrap items-center gap-2"
+			>
+				<label for="ingress-node" class="sr-only">Ingress</label>
+				<select id="ingress-node" name="placement" class="input w-auto max-w-full" disabled?={ !v.editable() }>
+					<option value="" selected?={ v.Ingress == "" }>Inherit</option>
+					for _, n := range v.IngressOpts {
+						<option value={ n.ID } selected?={ n.ID == v.Ingress }>{ n.Name + n.Hint }</option>
+					}
+				</select>
+				if v.editable() {
+					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+				}
+			</form>
+			<p class="mt-2 text-xs text-rw-faint" data-hint>
+				Public traffic comes in here.
+				if v.IngressFrom != "" {
+					{ " " + inherited(v.IngressFrom) }
+				}
+			</p>
 		</div>
 		if v.IngressAsk != nil {
 			@v.IngressAsk
@@ -543,7 +565,7 @@ type DNSHost struct {
 type DNSView struct {
 	Hand, Managed          []DNSHost
 	Held                   []DNSHost // hosts left as they are, whichever kind
-	Connectors             string // "Cloudflare", "Cloudflare, Namecheap"
+	Connectors             string    // "Cloudflare", "Cloudflare, Namecheap"
 	CheckAction, CheckVals string
 }
 
@@ -652,63 +674,63 @@ templ hostList(hosts []string) {
 templ exits(v View) {
 	@part(v, "Exits") {
 		<div data-field data-changed?={ v.exitsSet() }>
-		if v.NoNet {
-			<div class="banner banner-danger mb-3" role="alert">
-				<p class="font-medium">No internet for these apps.</p>
-				<p>Every exit in the list is down. Add own placement to fall back to it.</p>
-				if v.NoNetWhy != "" {
-					<p class="text-xs">{ v.NoNetWhy }</p>
-				}
-			</div>
-		}
-		if len(v.Rungs) == 0 || v.Inherited {
-			<p class="text-sm text-rw-muted">
-				if v.ExitsFrom != "" {
-					{ v.ExitsFrom }
-				} else {
-					Inherit: out through the placement the app runs on.
-				}
-			</p>
-		}
-		if len(v.Rungs) > 0 {
-			<ol class={ "divide-y divide-rw-border", templ.KV("opacity-70", v.Inherited) }>
-				for i, r := range v.Rungs {
-					<li class="py-3 flex flex-wrap items-center gap-3 text-sm">
-						<span class="w-5 text-rw-faint">{ strconv.Itoa(i+1) }</span>
-						<span class="flex-1 min-w-0 truncate text-rw-text">{ r.Name }</span>
-						if r.State != "" {
-							@c.Pill(r.State, stateTone(r.State))
-						}
-						if r.Detail != "" {
-							<span class="text-xs text-rw-faint">{ r.Detail }</span>
-						}
-						if v.editable() && !v.Inherited {
-							@reorder("Up", v.Base+"/exits", r.Up)
-							@reorder("Down", v.Base+"/exits", r.Down)
-							<form hx-post={ v.Base + "/exits/remove" } hx-target={ target() } hx-swap="outerHTML">
-								<input type="hidden" name="placement" value={ r.NodeID }/>
-								<button type="submit" class="btn btn-ghost btn-sm" aria-label={ "Remove " + r.Name }>Remove</button>
-							</form>
-						}
-					</li>
-				}
-			</ol>
-		}
-		if v.editable() && (len(v.Spare) > 0 || !v.OwnListed) {
-			<form hx-post={ v.Base + "/exits/add" } hx-target={ target() } hx-swap="outerHTML" class="mt-3 flex flex-wrap items-center gap-2">
-				<label for="exit-add" class="sr-only">Add exit</label>
-				<select id="exit-add" name="placement" class="input w-auto max-w-full">
-					for _, n := range v.Spare {
-						<option value={ n.ID }>{ n.Name + n.Hint }</option>
+			if v.NoNet {
+				<div class="banner banner-danger mb-3" role="alert">
+					<p class="font-medium">No internet for these apps.</p>
+					<p>Every exit in the list is down. Add own placement to fall back to it.</p>
+					if v.NoNetWhy != "" {
+						<p class="text-xs">{ v.NoNetWhy }</p>
 					}
-					if !v.OwnListed {
-						<option value="own">own placement (no exit)</option>
+				</div>
+			}
+			if len(v.Rungs) == 0 || v.Inherited {
+				<p class="text-sm text-rw-muted">
+					if v.ExitsFrom != "" {
+						{ v.ExitsFrom }
+					} else {
+						Inherit: out through the placement the app runs on.
 					}
-				</select>
-				<button type="submit" class="btn btn-ghost btn-sm">Add exit</button>
-			</form>
-		}
-		<p class="mt-2 text-xs text-rw-faint" data-hint>Tried top to bottom. Never falls back unless listed.</p>
+				</p>
+			}
+			if len(v.Rungs) > 0 {
+				<ol class={ "divide-y divide-rw-border", templ.KV("opacity-70", v.Inherited) }>
+					for i, r := range v.Rungs {
+						<li class="py-3 flex flex-wrap items-center gap-3 text-sm">
+							<span class="w-5 text-rw-faint">{ strconv.Itoa(i+1) }</span>
+							<span class="flex-1 min-w-0 truncate text-rw-text">{ r.Name }</span>
+							if r.State != "" {
+								@c.Pill(r.State, stateTone(r.State))
+							}
+							if r.Detail != "" {
+								<span class="text-xs text-rw-faint">{ r.Detail }</span>
+							}
+							if v.editable() && !v.Inherited {
+								@reorder("Up", v.Base+"/exits", r.Up)
+								@reorder("Down", v.Base+"/exits", r.Down)
+								<form hx-post={ v.Base + "/exits/remove" } hx-target={ target() } hx-swap="outerHTML">
+									<input type="hidden" name="placement" value={ r.NodeID }/>
+									<button type="submit" class="btn btn-ghost btn-sm" aria-label={ "Remove " + r.Name }>Remove</button>
+								</form>
+							}
+						</li>
+					}
+				</ol>
+			}
+			if v.editable() && (len(v.Spare) > 0 || !v.OwnListed) {
+				<form hx-post={ v.Base + "/exits/add" } hx-target={ target() } hx-swap="outerHTML" class="mt-3 flex flex-wrap items-center gap-2">
+					<label for="exit-add" class="sr-only">Add exit</label>
+					<select id="exit-add" name="placement" class="input w-auto max-w-full">
+						for _, n := range v.Spare {
+							<option value={ n.ID }>{ n.Name + n.Hint }</option>
+						}
+						if !v.OwnListed {
+							<option value="own">own placement (no exit)</option>
+						}
+					</select>
+					<button type="submit" class="btn btn-ghost btn-sm">Add exit</button>
+				</form>
+			}
+			<p class="mt-2 text-xs text-rw-faint" data-hint>Tried top to bottom. Never falls back unless listed.</p>
 		</div>
 	}
 }
@@ -782,7 +804,7 @@ type MoveView struct {
 	Restore  bool
 	Vals     string
 	DNS      DNSView
-	Idle     bool // nothing stops or holds data: no word to type
+	Idle     bool     // nothing stops or holds data: no word to type
 	Warnings []string // things the move does not do for the viewer; they never block
 }
 
@@ -839,21 +861,21 @@ templ moveBody(v MoveView) {
 			@DNS(v.DNS)
 		}
 		if len(v.Checks) > 0 {
-		<ul class="text-sm space-y-1" aria-label="Checks">
-			for _, k := range v.Checks {
-				<li>
-					if k.OK {
-						<span class="text-rw-ok">Pass</span>
-					} else {
-						<span class="text-rw-danger">Fail</span>
-					}
-					{ " " + k.Name }
-					if k.Detail != "" {
-						<span class="text-xs text-rw-faint">{ " " + k.Detail }</span>
-					}
-				</li>
-			}
-		</ul>
+			<ul class="text-sm space-y-1" aria-label="Checks">
+				for _, k := range v.Checks {
+					<li>
+						if k.OK {
+							<span class="text-rw-ok">Pass</span>
+						} else {
+							<span class="text-rw-danger">Fail</span>
+						}
+						{ " " + k.Name }
+						if k.Detail != "" {
+							<span class="text-xs text-rw-faint">{ " " + k.Detail }</span>
+						}
+					</li>
+				}
+			</ul>
 		}
 	</div>
 }
@@ -865,12 +887,12 @@ type StepView struct{ Label, State, Detail string }
 // ProgressView is the move progress tab. Stream, while set, redraws it on the
 // move's next step.
 type ProgressView struct {
-	Env, From, To string
-	Started       time.Time
-	Back          bool   // a copy back: the env stays stopped meanwhile
-	State         string // running | done | rolled_back
-	Error         string
-	Steps         []StepView
+	Env, From, To   string
+	Started         time.Time
+	Back            bool   // a copy back: the env stays stopped meanwhile
+	State           string // running | done | rolled_back
+	Error           string
+	Steps           []StepView
 	Stream, Refresh string // while the move runs: its SSE, and what a flip fetches
 }
 
