@@ -200,6 +200,14 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 				next[n] = w
 			}
 		}
+		for n, w := range pend.Set { // a write that landed before a crash: still ours while the list does not name it
+			if _, wanted := want[n]; wanted || known[n] {
+				continue
+			}
+			if cur, ok := read[n]; ok && eqSet(cur, w) {
+				next[n] = w
+			}
+		}
 	}
 	if len(set) == 0 && len(del) == 0 {
 		// ownership first: a crash between the two must not lose a recovered entry

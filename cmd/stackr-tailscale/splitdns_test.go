@@ -256,3 +256,22 @@ func TestSyncSplitHandEditedEntryIsForeignUntilRestored(t *testing.T) {
 		t.Fatalf("deleted: %+v %v %v", res, err, api.dns)
 	}
 }
+
+// A write that landed before a crash (the value is in pending) stays ours across a sync whose incomplete list does not name it.
+func TestSyncSplitIncompleteKeepsARecoveredPendingName(t *testing.T) {
+	ctx := context.Background()
+	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
+	must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}}))
+	_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"b.example.com": ips("100.1.1.1")}, map[string]bool{"b.example.com": true})
+	must(t, err)
+	written, _, _ := loadJSON[map[string][]string](ctx, box, keyWritten)
+	if _, ok := written["a.example.com"]; !ok {
+		t.Fatalf("ownership of a.example.com lost: %v", written)
+	}
+	// healing: the complete list does not want it, so it goes
+	_, err = SyncSplit(ctx, api, "t", box, map[string][]string{"b.example.com": ips("100.1.1.1")}, nil)
+	must(t, err)
+	if _, ok := api.dns["a.example.com"]; ok {
+		t.Fatalf("the entry stayed: %v", api.dns)
+	}
+}
