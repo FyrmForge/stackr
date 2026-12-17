@@ -563,8 +563,7 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 		return
 	}
 	if b.State == tsRemoving && b.ConnectorID != "" && s.Cleanup == tsCleanupFailed && b.CleanupError != s.Error {
-		b.CleanupError = s.Error
-		_ = o.saveTSBinding(ctx, b)
+		_, _ = o.updateRemovingTSBinding(ctx, b.InstallID, b.ConnectorID, func(cur *tsBinding) { cur.CleanupError = s.Error })
 	}
 	apiOK(w)
 }

@@ -64,6 +64,35 @@ func (o *Orchestrator) saveTSBinding(ctx context.Context, b tsBinding) error {
 	return o.store.Settings.Set(ctx, tsBindingKey, string(raw))
 }
 
+// updateRemovingTSBinding applies mut to the binding only while it is still the
+// removing connection (install, connector) it was read for, in one transaction.
+// A late status report must not write back a stale copy: after a force uninstall
+// freed the binding that would bring a dead connection back. false when it is gone.
+func (o *Orchestrator) updateRemovingTSBinding(ctx context.Context, installID, connectorID string, mut func(*tsBinding)) (bool, error) {
+	done := false
+	err := o.store.Tx(ctx, func(tx store.Tx) error {
+		v, ok, err := tx.Settings.Get(ctx, tsBindingKey)
+		if err != nil || !ok || v == "" {
+			return err
+		}
+		var cur tsBinding
+		if err := json.Unmarshal([]byte(v), &cur); err != nil {
+			return fmt.Errorf("tailscale binding: %w", err)
+		}
+		if cur.InstallID != installID || cur.ConnectorID != connectorID || cur.State != tsRemoving {
+			return nil
+		}
+		mut(&cur)
+		raw, err := json.Marshal(cur)
+		if err != nil {
+			return err
+		}
+		done = true
+		return tx.Settings.Set(ctx, tsBindingKey, string(raw))
+	})
+	return done && err == nil, err
+}
+
 // dropTSBinding deletes the binding and the bound install's sealed state key.
 func (o *Orchestrator) dropTSBinding(ctx context.Context) error {
 	b, ok, err := o.tsBindingOf(ctx)

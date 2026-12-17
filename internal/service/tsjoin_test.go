@@ -334,3 +334,23 @@ func TestStatusCarriesForeignNames(t *testing.T) {
 		t.Fatalf("run = %+v", s)
 	}
 }
+
+// A late failed-cleanup report must not write the binding back once a force uninstall freed it.
+func TestLateCleanupReportDoesNotBringTheBindingBack(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State = tsRemoving
+	must(t, w.orch.saveTSBinding(ctx, b))
+	ok, err := w.orch.updateRemovingTSBinding(ctx, b.InstallID, b.ConnectorID, func(cur *tsBinding) { cur.CleanupError = "x" })
+	if cur, _, _ := w.orch.tsBindingOf(ctx); !ok || err != nil || cur.CleanupError != "x" {
+		t.Fatalf("update: %v %v %+v", ok, err, cur)
+	}
+	must(t, w.orch.tsFinishRemoval(ctx, nil, b, "")) // the force uninstall: connection gone, binding free
+	ok, err = w.orch.updateRemovingTSBinding(ctx, b.InstallID, b.ConnectorID, func(cur *tsBinding) { cur.CleanupError = "late" })
+	if cur, _, _ := w.orch.tsBindingOf(ctx); ok || err != nil || cur.ConnectorID != "" || cur.State != tsActive || cur.CleanupError != "" {
+		t.Fatalf("the late report changed the binding: %v %v %+v", ok, err, cur)
+	}
+}
