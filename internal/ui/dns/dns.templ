@@ -98,6 +98,8 @@ type DomainRow struct {
 	Open                       *RecordsView // the custom records, open under the row; nil = closed
 	All                        bool
 	Orgs                       []Org
+	ShareOnly                  bool         // "Only these orgs" was picked in a refused save: draw it so
+	ShareError                 string       // why the share was refused
 	Ingress                    *IngressView // the default tile ingress; nil = the connection offers none
 	Facts                      []FactRow
 }
@@ -138,7 +140,7 @@ func leftAlone(p PlanView) string {
 // share is a managed domain's "Available to": every org when none is
 // ticked, as the service reads an empty list.
 func share(v DomainsView, d DomainRow) connectors.ShareView {
-	sv := connectors.ShareView{ID: listID(v.ID) + "-" + d.Name, Action: d.Manage, Target: "#" + listID(v.ID), Hidden: map[string]string{"domain": d.Name}, All: true}
+	sv := connectors.ShareView{ID: listID(v.ID) + "-" + d.Name, Action: d.Manage, Target: "#" + listID(v.ID), Hidden: map[string]string{"domain": d.Name}, All: !d.ShareOnly, Error: d.ShareError}
 	for _, o := range d.Orgs {
 		sv.Orgs = append(sv.Orgs, connectors.ShareOrg{ID: o.ID, Name: o.Name, On: o.On})
 		if o.On {

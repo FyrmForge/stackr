@@ -168,6 +168,10 @@ func (p Panel) manage(c *echo.Context) error {
 	if form.Get("scope") == "all" {
 		orgs = nil
 	}
+	// the service reads no org as every org (the API's rule); a form that says "only" with none ticked means nobody
+	if form.Get("scope") == "only" && len(orgs) == 0 && p.Org(c) == nil {
+		return p.done(c, "", errs.Invalidf("org", "Tick at least one org."))
+	}
 	ctx := c.Request().Context()
 	if p.Orch.ProofNeeded(ctx, p.Org(c), c.Param("connector"), form.Get("domain")) {
 		// the check takes up to a minute, the request's clock is 30 seconds
@@ -347,6 +351,7 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 	}
 	base := p.DNSBase(c) + "/" + id
 	v := ui.DomainsView{ID: id, Provider: label, Shared: org == nil, Note: note, Plan: plan}
+	var shareErr string
 	status := http.StatusOK
 	if plan != nil && plan.UnderError != "" || recs != nil && recs.Error != "" {
 		status = http.StatusUnprocessableEntity
@@ -357,6 +362,9 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 			return middleware.HTTPError(actErr)
 		}
 		v.Error, v.Note, status = msg, "", http.StatusUnprocessableEntity
+		if bad, ok := errs.IsInvalid(actErr); ok && bad.Field == "org" { // under the share boxes of its domain
+			shareErr, v.Error = msg, ""
+		}
 		v.InUse = InUse(actErr)
 		if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
 			v.Ask = render.AskOf(c, cn)
@@ -410,6 +418,9 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 			if recs != nil && recs.Key == d.Name {
 				r.Open = recs
 			}
+		}
+		if shareErr != "" && c.FormValue("domain") == d.Name {
+			r.ShareOnly, r.ShareError = true, shareErr
 		}
 		for _, og := range orgs {
 			r.Orgs = append(r.Orgs, ui.Org{ID: og.ID, Name: og.Name, On: !d.ShareAll && slices.Contains(d.OrgIDs, og.ID)})

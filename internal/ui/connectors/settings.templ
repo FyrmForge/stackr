@@ -326,6 +326,7 @@ type ShareView struct {
 	Hidden map[string]string
 	All    bool
 	Orgs   []ShareOrg
+	Error  string // why a save was refused, under the boxes
 }
 
 // ShareOrg is an org and whether it is ticked.
@@ -352,6 +353,7 @@ templ Share(v ShareView) {
 				}
 			</div>
 		</fieldset>
+		@c.FieldError(v.ID+"-orgs", v.Error)
 		<div class="flex items-center gap-2 pt-2">
 			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</div>
