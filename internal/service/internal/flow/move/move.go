@@ -576,16 +576,19 @@ const daemonScript = `printf 'use chroot = no\nnumeric ids = yes\n[data]\n path 
 
 // connectWait is how long the client keeps trying to connect: the daemon may
 // still be starting (rsync exits 10, refused at once), and a blocked path
-// answers nothing until --contimeout. Each try is bounded, and the retries
+// answers nothing until --contimeout (exit 35). Each try is bounded, and the retries
 // stop at a deadline, so a copy that cannot connect fails in about 100 s.
 // --timeout ends a link that goes silent mid copy; rsync counts silence per
 // side, and a --checksum pass is silent on the side hashing one file, so it
 // is set to 10 minutes, past the hashing of any single file on a slow disk.
-const clientScript = `end=$(( $(date +%%s) + 90 )); while :; do rsync --contimeout=10 --timeout=600 %s /data/ rsync://%s:%d/data/; rc=$?; if [ $rc -ne 10 ] || [ $(date +%%s) -ge $end ]; then exit $rc; fi; sleep 1; done`
+const clientScript = `end=$(( $(date +%%s) + 90 )); while :; do rsync --contimeout=10 --timeout=600 %s /data/ rsync://%s:%d/data/; rc=$?; if { [ $rc -ne 10 ] && [ $rc -ne 35 ]; } || [ $(date +%%s) -ge $end ]; then exit $rc; fi; sleep 1; done`
 
-// rsyncUnreached is rsync's exit code for no connection (and a socket that
-// broke), which the client script returns once its deadline passed.
-const rsyncUnreached = 10
+// rsync's exit codes for no connection: refused (or a socket that broke) and
+// no answer. The client script returns them once its deadline passed.
+const (
+	rsyncRefused  = 10
+	rsyncNoAnswer = 35
+)
 
 // atomicFlags make a pass replace nothing until every file has arrived: the
 // receiver writes into .~tmp~ folders and renames them all at the end, and
@@ -641,7 +644,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 	if err != nil {
 		return err
 	}
-	if code == rsyncUnreached {
+	if code == rsyncRefused || code == rsyncNoAnswer {
 		node := "new"
 		if atomic { // only a copy back is atomic: it goes to the old node
 			node = "old"
@@ -649,7 +652,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		return fmt.Errorf("the %s node could not be reached for the copy of %s", node, v.Slug)
 	}
 	if code != 0 {
-		return fmt.Errorf("rsync of %s exited %d", v.Slug, code)
+		return fmt.Errorf("the copy of %s broke off (rsync exit %d)", v.Slug, code)
 	}
 	return nil
 }

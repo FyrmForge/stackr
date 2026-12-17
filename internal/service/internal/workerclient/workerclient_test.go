@@ -64,7 +64,13 @@ func TestClientRoundTrip(t *testing.T) {
 	if err := c.Replay(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 2 {
+	restores := 0 // the rest are the probes that look for a move's open door
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "iptables-restore") {
+			restores++
+		}
+	}
+	if restores != 2 {
 		t.Fatalf("%v", r.calls)
 	}
 	if err := c.ApplyWG(ctx, []byte("{}")); err == nil || !strings.Contains(err.Error(), "501") {

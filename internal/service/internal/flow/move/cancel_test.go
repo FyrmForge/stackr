@@ -8,18 +8,23 @@ import (
 )
 
 // A copy that cannot connect ends in well under two minutes: the client
-// gives up on a silent connect (--contimeout, exit 10 retried only until a
-// deadline) and a silent link (--timeout), and the move rolls back with an
+// gives up on a silent connect (--contimeout), retries only until a deadline, and on a silent link (--timeout), and the move rolls back with an
 // error that says which node could not be reached.
 func TestCopyBoundsItsConnectAndNamesTheUnreachableNode(t *testing.T) {
-	r := newRig(t)
-	r.src.ExitCode = 10 // rsync: error in socket IO, what a connect timeout exits with
-	m := r.begin(t, true)
-	got, err := r.f.Run(context.Background(), m.ID, nil)
-	if got.Phase != RolledBack || err == nil || !strings.Contains(err.Error(), "new node could not be reached") {
-		t.Fatalf("move = %+v err = %v", got, err)
+	for _, code := range []int{10, 35} { // refused, no answer within --contimeout
+		r := newRig(t)
+		r.src.ExitCode = code
+		m := r.begin(t, true)
+		got, err := r.f.Run(context.Background(), m.ID, nil)
+		if got.Phase != RolledBack || err == nil || !strings.Contains(err.Error(), "new node could not be reached") {
+			t.Fatalf("exit %d: move = %+v err = %v", code, got, err)
+		}
+		checkBounds(t, r.src.Specs[0].Cmd[2])
 	}
-	script := r.src.Specs[0].Cmd[2]
+}
+
+func checkBounds(t *testing.T, script string) {
+	t.Helper()
 	for _, w := range []string{"--contimeout=", "--timeout="} {
 		if !strings.Contains(script, w) {
 			t.Errorf("client script lacks %s: %s", w, script)
