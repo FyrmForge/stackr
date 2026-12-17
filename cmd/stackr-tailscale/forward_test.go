@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -107,40 +108,26 @@ func TestForwarderCloseConnsEndsStreams(t *testing.T) {
 	}
 }
 
-// The idle limit closes a silent stream and spares one that moves bytes in either direction (a websocket).
-func TestForwarderIdleLimit(t *testing.T) {
-	// silent both ways: closed
-	_, front := streamRig(t, func(f *Forwarder) { f.idle = 300 * time.Millisecond }, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
+// No idle limit: a stream silent in both directions for longer than any short limit stays open.
+func TestForwarderHasNoIdleLimit(t *testing.T) {
+	_, front := streamRig(t, nil, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
 	c, err := net.Dial("tcp", front)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := c.Read(make([]byte, 1)); err == nil {
-		t.Fatalf("a silent stream was not closed: %v", err)
+	time.Sleep(1500 * time.Millisecond)
+	if !alive(c, 300*time.Millisecond) {
+		t.Fatal("a quiet stream was cut")
 	}
-	// only the upstream talks (the client is silent): kept
-	_, front2 := streamRig(t, func(f *Forwarder) { f.idle = 300 * time.Millisecond }, func(c net.Conn) {
-		for range 30 {
-			if _, err := c.Write([]byte("p")); err != nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	})
-	c2, err := net.Dial("tcp", front2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c2.Close() }()
-	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
-	got := 0
-	for got < 20 {
-		n, err := c2.Read(make([]byte, 64))
-		if err != nil {
-			t.Fatalf("a stream that moved bytes was cut after %d: %v", got, err)
-		}
-		got += n
+}
+
+// Dead peers are found by netstack's keepalive: its knobs are set before tsnet starts, an operator's value wins.
+func TestNetstackKeepaliveKnobs(t *testing.T) {
+	t.Setenv("TS_NETSTACK_KEEPALIVE_IDLE", "")
+	t.Setenv("TS_NETSTACK_KEEPALIVE_INTERVAL", "30s")
+	setNetstackKeepalive()
+	if os.Getenv("TS_NETSTACK_KEEPALIVE_IDLE") != "60s" || os.Getenv("TS_NETSTACK_KEEPALIVE_INTERVAL") != "30s" {
+		t.Fatalf("idle=%q interval=%q", os.Getenv("TS_NETSTACK_KEEPALIVE_IDLE"), os.Getenv("TS_NETSTACK_KEEPALIVE_INTERVAL"))
 	}
 }

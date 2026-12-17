@@ -32,6 +32,7 @@ var errNoStackr = errors.New("stackr: STACKR_URL or STACKR_TOKEN is not set")
 
 func main() {
 	_ = os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+	setNetstackKeepalive()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))

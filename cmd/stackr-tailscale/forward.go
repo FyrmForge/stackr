@@ -31,9 +31,10 @@ type Forwarder struct {
 	dial   func(ctx context.Context, addr string) (net.Conn, error)
 	roots  *x509.CertPool // probe trust, nil means the system roots
 
-	// idle is how long a stream may carry no byte in either direction; drain is how long
-	// the client's side may stay open after the upstream closed.
-	idle, drain time.Duration
+	// drain is how long the client's side may stay open after the upstream closed. There is no
+	// idle limit: a quiet but living stream (a websocket) stays, and a dead peer is found by the
+	// TCP keepalive netstack sets on every accepted connection (see keepalive.go).
+	drain time.Duration
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{} // both ends of every stream in flight
@@ -42,8 +43,8 @@ type Forwarder struct {
 func NewForwarder() *Forwarder {
 	d := &net.Dialer{Timeout: 5 * time.Second}
 	return &Forwarder{
-		dial: func(ctx context.Context, a string) (net.Conn, error) { return d.DialContext(ctx, "tcp", a) },
-		idle: 15 * time.Minute, drain: 5 * time.Second,
+		dial:  func(ctx context.Context, a string) (net.Conn, error) { return d.DialContext(ctx, "tcp", a) },
+		drain: 5 * time.Second,
 	}
 }
 
@@ -93,23 +94,6 @@ func (f *Forwarder) Serve(ln net.Listener) {
 	}
 }
 
-// activity stamps the last byte that moved on a stream, in either direction.
-type activity struct {
-	last atomic.Int64
-}
-
-func (a *activity) touch() { a.last.Store(time.Now().UnixNano()) }
-
-type touchWriter struct {
-	io.Writer
-	a *activity
-}
-
-func (w touchWriter) Write(p []byte) (int, error) {
-	w.a.touch()
-	return w.Writer.Write(p)
-}
-
 func (f *Forwarder) handle(c net.Conn) {
 	f.track(c)
 	defer f.untrack(c)
@@ -130,29 +114,9 @@ func (f *Forwarder) handle(c net.Conn) {
 	if err := writeProxy(up, c.RemoteAddr(), c.LocalAddr()); err != nil {
 		return
 	}
-	var act activity
-	act.touch()
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() { // one idle limit for the stream: a quiet direction is fine while the other moves
-		tk := time.NewTicker(max(f.idle/4, time.Millisecond))
-		defer tk.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tk.C:
-				if time.Since(time.Unix(0, act.last.Load())) > f.idle {
-					_ = c.Close()
-					_ = up.Close()
-					return
-				}
-			}
-		}
-	}()
 	done := make(chan bool, 2) // true: the upstream side ended
 	cp := func(dst, src net.Conn, fromUp bool) {
-		_, _ = io.Copy(touchWriter{dst, &act}, src)
+		_, _ = io.Copy(dst, src)
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite() // the half close: the other end sees the end of this direction only
 		}
@@ -168,7 +132,7 @@ func (f *Forwarder) handle(c net.Conn) {
 		}
 		return
 	}
-	<-done // the client finished sending; the upstream may answer for as long as the stream is not idle
+	<-done // the client finished sending; the upstream may answer
 }
 
 // Probe dials the private listener the way the forwarder does and finishes a TLS
@@ -240,9 +204,23 @@ func (f *Forwarder) ProbeHost(ctx context.Context, src, dst net.Addr, host strin
 	_ = res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return fmt.Errorf("the private route answered %d", res.StatusCode)
+		return &probeStatusErr{res.StatusCode}
 	}
 	return nil
+}
+
+// probeStatusErr is a gateway answer that fails the probe.
+type probeStatusErr struct{ code int }
+
+func (e *probeStatusErr) Error() string { return fmt.Sprintf("the private route answered %d", e.code) }
+
+// probeReason is a failed probe in plain words for the cutover's waiting text.
+func probeReason(err error) string {
+	var pe *probeStatusErr
+	if errors.As(err, &pe) {
+		return fmt.Sprintf("the site answers %d", pe.code)
+	}
+	return "the private path does not answer"
 }
 
 // RedirectHandler answers port 80 with a 308 to https.
