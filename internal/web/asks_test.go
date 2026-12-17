@@ -125,6 +125,14 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			if !kept.Refused && !f.plain {
 				t.Errorf("behind the dialog the form is not marked still to save")
 			}
+			if f.plain { // the yes saves: the code it carries is read from the form
+				post := func(session string, y webtest.Post) *httptest.ResponseRecorder {
+					return s.As(t, session, "POST", y.Path, y.Form)
+				}
+				if done := post(r.session, yes); strings.Contains(done.Body.String(), "Review the change") {
+					t.Errorf("the yes asked again: %d", done.Code)
+				}
+			}
 		})
 	}
 }
