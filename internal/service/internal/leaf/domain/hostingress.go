@@ -61,10 +61,12 @@ func JoinHost(d store.Domain, sibs []store.Domain) store.Domain {
 	if d.TileIngress != "" {
 		return d
 	}
-	for i := range sibs {
-		sibs[i].Host = d.Host // rows of one host, whatever the case they were stored in
+	same := make([]store.Domain, len(sibs)) // a copy: the caller's rows stay as they are
+	for i, o := range sibs {
+		o.Host = d.Host // rows of one host, whatever the case they were stored in
+		same[i] = o
 	}
-	d.TileIngress = HostIngresses(sibs)[d.Host]
+	d.TileIngress = HostIngresses(same)[d.Host]
 	return d
 }
 
