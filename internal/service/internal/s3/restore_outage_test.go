@@ -143,11 +143,11 @@ func notes() (func(string), func() string) {
 		func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(out, "\n") }
 }
 
-func restoreAll(t *testing.T, f *bucketFake, ctx context.Context) (RestoreResult, error, string) {
+func restoreAll(t *testing.T, f *bucketFake, ctx context.Context) (RestoreResult, string, error) {
 	t.Helper()
 	note, got := notes()
 	r, err := f.admin().Restore(ctx, "bk", "", false, restoreAt, nil, note)
-	return r, err, got()
+	return r, got(), err
 }
 
 // One key that always answers 503 while the server is up is that key's own
@@ -161,7 +161,7 @@ func TestRestoreOneBadKeyDoesNotStopTheRest(t *testing.T) {
 			}
 			return ""
 		}
-		r, err, _ := restoreAll(t, f, context.Background())
+		r, _, err := restoreAll(t, f, context.Background())
 		if err != nil || r.Restored != 4 || r.Failed != 1 || r.NotTried != 0 || r.Err == nil || !strings.HasPrefix(r.Err.Error(), "k2: ") {
 			t.Fatalf("%+v %v", r, err)
 		}
@@ -195,7 +195,7 @@ func TestRestoreSurvivesRestartDuringListing(t *testing.T) {
 					}
 					return ""
 				}
-				r, err, log := restoreAll(t, f, context.Background())
+				r, log, err := restoreAll(t, f, context.Background())
 				if err != nil || r.Restored != 4 || r.Failed != 0 {
 					t.Fatalf("%+v %v", r, err)
 				}
@@ -224,7 +224,7 @@ func TestRestoreLeavesAnAppWriteAlone(t *testing.T) {
 			}
 			return ""
 		}
-		r, err, log := restoreAll(t, f, context.Background())
+		r, log, err := restoreAll(t, f, context.Background())
 		if err != nil || r.Restored != 2 || r.Changed != 1 || r.Failed != 0 || f.live["k1"] != "app" || f.copy["k1"] != 0 {
 			t.Fatalf("%+v %v live=%s copies=%d", r, err, f.live["k1"], f.copy["k1"])
 		}
@@ -247,7 +247,7 @@ func TestRestoreCopyThatLandedIsNotRepeated(t *testing.T) {
 			}
 			return nil
 		}
-		r, err, _ := restoreAll(t, f, context.Background())
+		r, _, err := restoreAll(t, f, context.Background())
 		if err != nil || r.Restored != 2 || r.Failed != 0 || r.Changed != 0 || f.copy["k0"] != 1 {
 			t.Fatalf("%+v %v copies=%d", r, err, f.copy["k0"])
 		}
@@ -275,7 +275,7 @@ func TestRestoreOutageLongerThanTheLimit(t *testing.T) {
 					return ""
 				}
 				start := time.Now()
-				r, err, log := restoreAll(t, f, context.Background())
+				r, log, err := restoreAll(t, f, context.Background())
 				if err != nil || r.Restored != 2 || r.Failed != 1 || r.NotTried != 3 || r.Skipped != 2 || r.Err == nil {
 					t.Fatalf("%+v %v", r, err)
 				}
@@ -302,7 +302,7 @@ func TestRestoreTwoOutagesAreFine(t *testing.T) {
 			}
 			return ""
 		}
-		r, err, log := restoreAll(t, f, context.Background())
+		r, log, err := restoreAll(t, f, context.Background())
 		if err != nil || r.Restored != 10 || r.Failed != 0 || r.NotTried != 0 {
 			t.Fatalf("%+v %v", r, err)
 		}
@@ -327,7 +327,7 @@ func TestRestoreCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() { time.Sleep(10 * time.Second); cancel() }()
 			start := time.Now()
-			r, err, _ := restoreAll(t, f, ctx)
+			r, _, err := restoreAll(t, f, ctx)
 			if !errors.Is(err, context.Canceled) || r.Restored != 1 || time.Since(start) > 20*time.Second {
 				t.Fatalf("%+v %v after %v", r, err, time.Since(start))
 			}
@@ -343,7 +343,7 @@ func TestRestoreCancel(t *testing.T) {
 				}
 				return nil
 			}
-			r, err, _ := restoreAll(t, f, ctx)
+			r, _, err := restoreAll(t, f, ctx)
 			if !errors.Is(err, context.Canceled) || r.Restored != 2 {
 				t.Fatalf("%+v %v, want the finished copy counted", r, err)
 			}
@@ -399,7 +399,7 @@ func TestRestoreOneOff500(t *testing.T) {
 			}
 			return ""
 		}
-		if r, err, _ := restoreAll(t, f, context.Background()); err != nil || r.Restored != 3 || r.Failed != 0 {
+		if r, _, err := restoreAll(t, f, context.Background()); err != nil || r.Restored != 3 || r.Failed != 0 {
 			t.Fatalf("%+v %v", r, err)
 		}
 	})
