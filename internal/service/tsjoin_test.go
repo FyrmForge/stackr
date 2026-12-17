@@ -277,10 +277,9 @@ func TestInstallAndRemoveTailscaleWords(t *testing.T) {
 // and waiting out the minute only hides the failure.
 func TestRemovalShowsAFailedCleanupAtOnce(t *testing.T) {
 	t.Parallel()
-	w := newTSWorld(t)
+	w := newTSWorld(t, withSetup(func(o *Orchestrator) { o.ts.wait = time.Minute }))
 	ctx := context.Background()
 	w.connect(t)
-	w.orch.ts.wait = time.Minute
 	done := make(chan error, 1)
 	go func() { _, err := w.disconnect(ctx, false); done <- err }()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) { // the removal is under way once the proxy is detached
