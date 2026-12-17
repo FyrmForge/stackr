@@ -220,3 +220,26 @@ func TestTSPlainDisconnectAndNewConnectionAreNotUninstalled(t *testing.T) {
 		t.Fatalf("the new connection's install was removed: %v", err)
 	}
 }
+
+// The beat's resume finds a connection added since it looked: it stops and removes nothing.
+func TestTSResumeLeavesAConnectionAddedMeanwhile(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.WithValue(context.Background(), resumeKey{}, true)
+	for _, flag := range []bool{false, true} {
+		b, _, _ := w.orch.tsBindingOf(ctx)
+		b.Uninstalling = flag
+		must(t, w.orch.saveTSBinding(ctx, b))
+		if _, err := w.orch.removeConnectorInstall(ctx, nil, nil, w.in.ID, false, true); err != nil {
+			t.Fatal(err)
+		}
+		b, bound, _ := w.orch.tsBindingOf(ctx)
+		if !bound || b.ConnectorID == "" || b.Uninstalling != flag {
+			t.Fatalf("flag %t: binding = %+v", flag, b)
+		}
+		if _, err := w.orch.extconn.Get(ctx, w.in.ID); err != nil {
+			t.Fatalf("flag %t: install removed: %v", flag, err)
+		}
+	}
+}

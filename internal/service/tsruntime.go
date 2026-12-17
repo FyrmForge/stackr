@@ -967,7 +967,7 @@ func (o *Orchestrator) tsRetryCleanup(ctx context.Context) {
 		return
 	}
 	// after the removal lock is let go: removeConnectorInstall takes the install's own first
-	if _, err := o.removeConnectorInstall(ctx, nil, nil, id, false, true); err != nil {
+	if _, err := o.removeConnectorInstall(context.WithValue(ctx, resumeKey{}, true), nil, nil, id, false, true); err != nil {
 		slog.Warn("tailscale: removal retry: install not removed", "err", err)
 	}
 }

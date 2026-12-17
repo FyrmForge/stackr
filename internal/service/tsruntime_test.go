@@ -501,7 +501,7 @@ func TestTSRetryFinishesWhenConnectionGone(t *testing.T) {
 	w.connect(t)
 	ctx := context.Background()
 	b, _, _ := w.orch.tsBindingOf(ctx)
-	b.State = tsRemoving
+	b.State, b.Uninstalling = tsRemoving, true // the uninstall that began the removal set it
 	must(t, w.orch.saveTSBinding(ctx, b))
 	must(t, w.orch.conns.Remove(ctx, nil, w.cn))
 	w.orch.reconcileConnectors(ctx)

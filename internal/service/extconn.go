@@ -1236,6 +1236,11 @@ func (o *Orchestrator) RemoveConnectorInstallForce(ctx context.Context, by *Prin
 	return err
 }
 
+type resumeKey struct{}
+
+// resumed says ctx belongs to the beat finishing an uninstall, not to a person asking for one.
+func resumed(ctx context.Context) bool { v, _ := ctx.Value(resumeKey{}).(bool); return v }
+
 // removeConnectorInstall returns the note for what is left to do by hand.
 // trusted skips the caller check: only for a caller that has passed its own
 // (the server connector delete, whose route is connector.admin).
@@ -1273,6 +1278,8 @@ func (o *Orchestrator) removeConnectorInstallOnce(ctx context.Context, by *Princ
 	// The uninstall is kept in the binding first: if the panel stops half way, the beat finishes it.
 	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
 		return "", err
+	} else if resumed(ctx) && (!bound || !b.Uninstalling || b.ConnectorID != "") {
+		return "", nil // the beat's resume: a connection added since the check is not its to remove
 	} else if bound && !b.Uninstalling {
 		b.Uninstalling = true
 		if err := o.saveTSBinding(ctx, b); err != nil {
