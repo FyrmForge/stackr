@@ -82,6 +82,7 @@ func TestCutoverPushNotRepeatedWithinPause(t *testing.T) {
 			},
 		}
 	}))
+	n.orch.trustAsync.Wait() // the boot chores push to the node too: not the pushes this test counts
 	rig.Store(n)
 	ctx := context.Background()
 	w, err := n.st.Nodes.Get(ctx, "w1")
