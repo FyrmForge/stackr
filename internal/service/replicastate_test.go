@@ -87,3 +87,26 @@ func TestStopWithAFailingProxyPushSaysSo(t *testing.T) {
 		t.Fatalf("replicas = %+v, want stopped", cs)
 	}
 }
+
+// A build that only left a row out is not the verb's failure: the container
+// stopped and the config went out, so the job is done and its log says what was left.
+func TestStopWithABuildThatLeftARowOutIsDone(t *testing.T) {
+	t.Parallel()
+	w, _, mon, ctx := dnsRig(t, withSetup(func(o *Orchestrator) {
+		build := o.sync.BuildAll
+		o.sync.BuildAll = func(ctx context.Context) (map[string]json.RawMessage, error) {
+			cfgs, err := build(ctx)
+			return cfgs, errors.Join(err, errors.New("a pass-through route over wiki.example.com was left out"))
+		}
+	}))
+	w.fake.Containers = append(w.fake.Containers, docker.Container{
+		ID: "c-mon", Name: "c-mon", State: "running",
+		Labels: map[string]string{tile.LabelTile: mon.ID, tile.LabelRole: "replica"},
+	})
+	w.fake.StopExits = map[string]bool{"c-mon": true}
+	j, err := w.orch.StopTile(ctx, mon.ID)
+	must(t, err)
+	if got := w.wait(t, j.ID); got.State != job.Done {
+		t.Fatalf("job = %s %q, want done", got.State, got.Error)
+	}
+}

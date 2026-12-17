@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
@@ -924,15 +925,22 @@ func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts 
 
 // pushAfter pushes the proxy config once a replica verb is done (the routes
 // follow the replicas that run: one built while the app was stopped says
-// "no running replica"). A failed push fails the job like a deploy's does, and
-// the log says it is the push, not the container.
+// "no running replica"). A push that failed fails the job like a deploy's
+// does, and the log says it is the push, not the container. A build that only
+// left a row out (a held address, a pass-through route over a private host)
+// is not the verb's: the config went out, and the log says what was left.
 func (o *Orchestrator) pushAfter(ctx context.Context, r *jobs.Run, did string) error {
 	err := o.sync.Sync(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(r.Log, "the container is %s, but the proxy push failed: %v\n", did, err)
-		return fmt.Errorf("the container is %s, but the proxy push failed: %w", did, err)
+	var pe *domain.NodePushError
+	switch {
+	case err == nil:
+		return nil
+	case !errors.As(err, &pe):
+		_, _ = fmt.Fprintf(r.Log, "the container is %s; the proxy config went out, but not every row built: %v\n", did, err)
+		return nil
 	}
-	return nil
+	_, _ = fmt.Fprintf(r.Log, "the container is %s, but the proxy push failed: %v\n", did, err)
+	return fmt.Errorf("the container is %s, but the proxy push failed: %w", did, err)
 }
 
 func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) error {
