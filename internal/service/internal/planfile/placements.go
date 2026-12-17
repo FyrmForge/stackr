@@ -130,6 +130,7 @@ func PlacingPlan(in PlacingIn) (cs []Change, blockers, warnings []string) {
 				blockers = append(blockers, fails...)
 				if len(fails) == 0 {
 					c.Impact = moveImpact(w.Pin, in.Moves)
+					c.Moves = Lines(slices.Collect(maps.Keys(in.Moves)))
 				}
 			}
 			cs = append(cs, c)
