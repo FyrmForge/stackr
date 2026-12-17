@@ -59,7 +59,7 @@ func (r WaitReleaseView) firstProblem() string {
 	if len(r.Problems) < 2 {
 		return strings.Join(r.Problems, "")
 	}
-	return r.Problems[0] + ", and " + strconv.Itoa(len(r.Problems)-1) + " more"
+	return strings.TrimRight(r.Problems[0], ". ") + ", and " + strconv.Itoa(len(r.Problems)-1) + " more"
 }
 
 func (v WaitingView) pickable() bool {

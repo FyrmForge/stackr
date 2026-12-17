@@ -25,12 +25,12 @@ func render(t *testing.T, c templ.Component) string {
 func TestMoveDialog(t *testing.T) {
 	v := ui.MoveView{
 		Action: "/acme/shop/prod/-/placement/move", Env: "prod", From: "eu-prod", To: "eu-db",
-		Envs:     []ui.MoveLine{{Path: "acme/shop/prod", Detail: "2 volumes"}},
-		Checks:   []ui.CheckLine{{Name: "tags", OK: true}, {Name: "disk", OK: false, Detail: "needs 9 GB"}},
-		Downtime: "20 s", Vals: `{"placement":"eu-db","confirm":"prod"}`,
+		Envs:   []ui.MoveLine{{Path: "acme/shop/prod", Detail: "eu-prod to eu-db, 2 volumes, stops about 20 s"}},
+		Checks: []ui.CheckLine{{Name: "disk", OK: false, Detail: "needs 9 GB"}},
+		Vals:   `{"placement":"eu-db","confirm":"prod"}`,
 	}
 	body := render(t, ui.Move(v))
-	for _, w := range []string{"cannot move to eu-db yet", "needs 9 GB", "Fail", "Pass", "acme/shop/prod"} {
+	for _, w := range []string{"cannot move to eu-db yet", "needs 9 GB", "Fail", "acme/shop/prod"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("blocked dialog lacks %q", w)
 		}
@@ -38,9 +38,9 @@ func TestMoveDialog(t *testing.T) {
 	if strings.Contains(body, "confirm-dialog") {
 		t.Error("a failing check still offers Confirm")
 	}
-	v.OK, v.Checks[1].OK = true, true
+	v.OK, v.Checks = true, nil
 	body = render(t, ui.Move(v))
-	for _, w := range []string{"confirm-dialog", "Move prod to eu-db?", "Stops for 20 s", "/acme/shop/prod/-/placement/move"} {
+	for _, w := range []string{"confirm-dialog", "Move prod to eu-db?", "stops about 20 s", "/acme/shop/prod/-/placement/move"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("confirm dialog lacks %q", w)
 		}
@@ -301,5 +301,21 @@ func TestRunsOnFailedChange(t *testing.T) {
 	s := ui.Runs{State: "rest", Name: "default", Own: "default", Retry: "/r", Envs: []ui.RunsEnv{{Path: "shop/prod", State: "failed", Target: "eu-prod", Still: "default", EnvID: "e1"}}}
 	if b := render(t, ui.Placement(ui.View{Base: "/s/-/placement", Scope: "stack", RunsOn: true, Runs: s})); !strings.Contains(b, ">Change<") || !strings.Contains(b, "shop/prod: could not move") {
 		t.Errorf("stack box with a failed env\n%s", b)
+	}
+}
+
+// A waiting move says so on its live line; no reason says only "Waiting.".
+func TestRunsOnWaitingWording(t *testing.T) {
+	line := func(w string) string {
+		return render(t, ui.Placement(ui.View{Scope: "env", RunsOn: true, Runs: ui.Runs{State: "moving", Target: "eu-prod", Step: 4, Steps: 5, Waiting: w}}))
+	}
+	if b := line("elevated access for web"); !strings.Contains(b, "Moving to eu-prod, step 4 of 5. Waiting for elevated access for web.") {
+		t.Errorf("no reason:\n%s", b)
+	}
+	if b := line("waiting"); !strings.Contains(b, "step 4 of 5. Waiting.") {
+		t.Errorf("no plain waiting:\n%s", b)
+	}
+	if b := line(""); strings.Contains(b, "Waiting") {
+		t.Errorf("a running move waits:\n%s", b)
 	}
 }

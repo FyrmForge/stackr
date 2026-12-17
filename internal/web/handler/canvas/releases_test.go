@@ -52,7 +52,7 @@ func TestEnvReleases(t *testing.T) {
 	}
 	body = get(t, s, base+"?tab=releases&plan="+id)
 	if !strings.Contains(body, "Release 1 for dev") || !strings.Contains(body, `hx-post="`+base+"/promote/"+id+`"`) || !strings.Contains(body, ">Promote to dev<") || strings.Contains(body, "<confirm-dialog") {
-		t.Errorf("dry run:\n%s", body)
+		t.Errorf("dry run:\n%s", body) // the env runs it, but the plan has changes: the button stays
 	}
 	if strings.Contains(body, "hx-trigger=\"every 3s\"") && strings.Contains(body, "plan="+id) {
 		t.Errorf("an idle review polls:\n%s", body)
@@ -62,6 +62,9 @@ func TestEnvReleases(t *testing.T) {
 	}
 	// the release modal is its own route; the review page stays at the id
 	body = get(t, s, "/acme/shop/dev/-/releases/"+id+"/dialog")
+	if !strings.Contains(body, `sse-connect="/acme/shop/dev/-/releases/`+id+`/live?was=`) || !strings.Contains(body, `hx-get="/acme/shop/dev/-/releases/`+id+`/dialog"`) || !strings.Contains(body, `hx-target="#rel-modal-in"`) {
+		t.Errorf("release modal has no stream:\n%s", body)
+	}
 	if !strings.Contains(body, `id="rel-modal"`) || !strings.Contains(body, ">shop<") || !strings.Contains(body, "Release 1") || !strings.Contains(body, `href="/acme/shop/dev/-/releases/`+id+`"`) {
 		t.Errorf("release modal:\n%s", body)
 	}
@@ -69,9 +72,7 @@ func TestEnvReleases(t *testing.T) {
 		t.Errorf("an unknown release was planned:\n%s", body)
 	}
 	rec := s.Do(t, "POST", base+"/promote/"+id, nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Queued") ||
-		!strings.Contains(rec.Body.String(), "/-/jobs/") ||
-		!strings.Contains(rec.Body.String(), `hx-get="`+base+`?tab=releases" hx-trigger="sse:end"`) {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "Queued") {
 		t.Errorf("promote = %d\n%s", rec.Code, rec.Body)
 	}
 	// the ticked removal rows ride the form into the job
@@ -111,7 +112,7 @@ func TestStackReleasesPromote(t *testing.T) {
 		t.Errorf("dry run lacks the slug url:\n%s", body)
 	}
 	rec := s.Do(t, "POST", base+"/promote/dev/"+id, nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Queued") {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "Queued") {
 		t.Errorf("promote = %d\n%s", rec.Code, rec.Body)
 	}
 	if rec := s.Do(t, "POST", base+"/promote/"+s.Tile.Env+"/"+id, nil); rec.Code != 404 {

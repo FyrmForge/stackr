@@ -46,7 +46,7 @@ templ SettingsAccordion(v SettingsAcc) {
 		</div>
 		<p class="text-xs text-rw-faint mb-2 empty:mb-0" role="status" aria-live="polite" data-find-status></p>
 		if v.Refresh != "" {
-			<span hidden data-acc-refresh hx-get={ v.Refresh } hx-trigger="refresh" hx-swap="none" hx-select-oob={ v.heads() }></span>
+			<span hidden data-acc-refresh hx-get={ v.Refresh } hx-trigger="refresh, sse:placement from:body" hx-swap="none" hx-select-oob={ v.heads() }></span>
 		}
 		<div class="space-y-2">
 			for _, r := range v.Rows {

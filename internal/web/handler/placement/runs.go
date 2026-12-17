@@ -25,7 +25,7 @@ func (h *handler) runs(c *echo.Context, kind string, r service.RunsOnView) ui.Ru
 		State: r.State, Name: r.Name, Own: r.Own, Inherit: inherit + ")",
 		Inherited: r.From != "", From: r.From,
 		Target: r.Target, Reason: r.Reason, Still: r.Still, Since: r.Since, Newer: r.Newer,
-		Step: r.Step, Steps: r.Steps, Done: r.Done, Total: r.Total,
+		Waiting: r.Waiting, Step: r.Step, Steps: r.Steps, Done: r.Done, Total: r.Total,
 	}
 	if r.From == "default" {
 		v.From = ""
@@ -45,7 +45,7 @@ func (h *handler) runs(c *echo.Context, kind string, r service.RunsOnView) ui.Ru
 	for _, e := range r.Envs {
 		l := ui.RunsEnv{
 			Path: e.Path, State: e.State, Target: e.Target, Reason: e.Reason, Still: e.Still,
-			Step: e.Step, Steps: e.Steps, EnvID: e.EnvID, Open: "/" + e.EnvPath + "/-/placement",
+			Waiting: e.Waiting, Step: e.Step, Steps: e.Steps, EnvID: e.EnvID, Open: "/" + e.EnvPath + "/-/placement",
 		}
 		if logs && e.JobID != "" {
 			l.JobHref = "/" + e.EnvPath + "/-/jobs/" + e.JobID

@@ -174,3 +174,11 @@ func TestAccordionMarksRefusedForm(t *testing.T) {
 		t.Errorf("form not marked\n%s", b.String())
 	}
 }
+
+// The row heads redraw when the placement stream flips, in every open tab.
+func TestSettingsAccordionRefreshesOnPlacement(t *testing.T) {
+	html := render(t, SettingsAccordion(SettingsAcc{ID: "s", Refresh: "/x?tab=settings", Rows: []AccRow{{Key: "a", Title: "A"}}}))
+	if !strings.Contains(html, `hx-trigger="refresh, sse:placement from:body"`) {
+		t.Errorf("heads do not follow the placement stream:\n%s", html)
+	}
+}

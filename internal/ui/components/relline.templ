@@ -225,6 +225,10 @@ type ReleaseModalView struct {
 	// elsewhere only the notice shows.
 	Promote, Pair string
 	Rows          bool
+	// Live is this modal's own GET, fetched when Stream says the release or
+	// its env moved; "" = static. The dialog itself is never swapped, only
+	// what is inside it.
+	Live, Stream string
 }
 
 // line is the modal's line 2 as the row's view, so relSegs words both; only a
@@ -241,7 +245,7 @@ func (v ReleaseModalView) line() ReleaseLineView {
 // primary action; a risky release has none and points at the full review.
 templ ReleaseModal(v ReleaseModalView) {
 	<div id="rel-modal">
-		@releaseModalFrame(releaseModalHead(v), releaseModalFoot(v)) {
+		@releaseModalFrame(releaseModalHead(v), releaseModalFoot(v), v.Live, v.Stream) {
 			<p class="text-rw-text">{ relCause(v) }</p>
 			<p class="flex flex-wrap items-center gap-x-2 text-xs text-rw-muted">
 				for i, g := range relSegs(v.line()) {
@@ -307,16 +311,21 @@ templ relSection(title, tone string, rows []string) {
 // releaseModalFrame is the release dialog: the shared modal panel plus a grab
 // handle on phones, where it is a bottom sheet; the body scrolls between the
 // head and the foot, which stay in view.
-templ releaseModalFrame(head, foot templ.Component) {
+templ releaseModalFrame(head, foot templ.Component, live, stream string) {
 	<confirm-dialog open>
 		<dialog class="modal-panel modal-sheet text-rw-text" aria-labelledby="rel-modal-title rel-modal-num">
 			<div class="modal-grab" aria-hidden="true"></div>
-			@head
-			<div class="modal-body">
-				{ children... }
-			</div>
-			<div class="modal-foot">
-				@foot
+			<div id="rel-modal-in" class="contents">
+				if stream != "" {
+					<span hidden hx-ext="sse" sse-connect={ stream } data-poll-guard="outside" data-poll-retry="sse:review" hx-get={ live } hx-trigger="sse:review" hx-select="#rel-modal-in" hx-target="#rel-modal-in" hx-swap="morph"></span>
+				}
+				@head
+				<div class="modal-body">
+					{ children... }
+				</div>
+				<div class="modal-foot">
+					@foot
+				</div>
 			</div>
 		</dialog>
 	</confirm-dialog>

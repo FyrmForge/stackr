@@ -51,6 +51,10 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 	if err != nil {
 		return nil, err
 	}
+	ro, err := h.orch.RunsOn(ctx, service.ScopeStack, st.ID)
+	if err != nil {
+		return nil, err
+	}
 	set, secret, err := h.varCounts(c, cd.s, es)
 	if err != nil {
 		return nil, err
@@ -70,7 +74,7 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 		Vars:          comp.VarsSummary(set, secret),
 		VarsSet:       set > 0,
 		VarsBody:      varsLoad(cd.s),
-		Placement:     stackui.PlacementSummary(pv.Pin, pv.PinName, pv.Ingress),
+		Placement:     placementui.Head(stackui.PlacementSummary(pv.Pin, pv.PinName, pv.Ingress), ro.State, ro.Target),
 		PlacementSet:  placementui.Changed(service.ScopeStack, pv.Pin, pv.Ingress, pv.Inherited, len(pv.Rungs)),
 		PlacementBody: placementui.Load(urlOf(cd.s) + "/-/placement"),
 	}
@@ -258,7 +262,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 			return "", err
 		}
 		c.Set(jobKey, queued{job: j, page: urlOf(cd.s)})
-		return "Queued: the job below follows it.", nil
+		return "", nil // the review shows the job itself
 	}), a.Require("env.write"))
 	site.POST(s+"/promote/:env/:release/secret", h.stackAction("releases", func(c *echo.Context, cd card) (string, error) {
 		if cd.s.Env == nil {

@@ -2,12 +2,17 @@ package canvas_test
 
 import (
 	"context"
+	"html"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/web/handler/canvas"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
 )
 
@@ -188,4 +193,45 @@ func TestRolloutStopClearsWhenALaterReleaseLands(t *testing.T) {
 	if body := get(t, s, "/acme/shop/dev"); strings.Contains(body, "stopped at") {
 		t.Errorf("a later release left the failure:\n%s", body)
 	}
+}
+
+// A review of a plain promote (no move) redraws on the stream when a promote
+// of the env is queued, runs, ends or fails; the env running the release
+// leaves no button.
+func TestReviewStreamFlipsOnPlainPromote(t *testing.T) {
+	stream.PollEvery, canvas.ReviewEvery = 10*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) {
+		s := webtest.New(t)
+		rel := s.Release(t, s.Tile.Stack, 5)
+		page := get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel)
+		m := regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(page)
+		if m == nil || !strings.Contains(page, ">Promote to dev<") {
+			t.Fatalf("plain review has no stream or button:\n%s", page)
+		}
+		url := html.UnescapeString(m[1])
+		if body := s.Stream(t, url, nil); strings.Contains(body, "event: review") {
+			t.Errorf("flipped with nothing changed:\n%s", body)
+		}
+		for _, state := range []string{"queued", "running", "failed", "done"} {
+			if body := s.Stream(t, url, func() {
+				s.PromoteJob(t, s.Tile.Env, state, "", `{"org_id":"`+s.Org+`","stack_id":"`+s.Tile.Stack+`","env_id":"`+s.Tile.Env+`"}`, rel, time.Now())
+			}); !strings.Contains(body, "event: review") {
+				t.Errorf("a %s promote did not flip the review (%s):\n%s", state, url, body)
+			}
+			url = html.UnescapeString(regexp.MustCompile(`sse-connect="([^"]+)"`).FindStringSubmatch(get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel))[1])
+		}
+		row, _ := s.Store.Environments.Get(context.Background(), s.Tile.Env)
+		row.ReleaseID = &rel
+		if err := s.Store.Environments.Update(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+		if body := s.Stream(t, url, nil); !strings.Contains(body, "event: review") {
+			t.Errorf("the env landing on the release did not flip the review:\n%s", body)
+		}
+		// the env runs it but the plan still has changes: the button stays
+		page = get(t, s, "/acme/shop/dev/-/drawer?tab=releases&plan="+rel)
+		if strings.Contains(page, "dev runs release 5.") || !strings.Contains(page, ">Promote to dev<") {
+			t.Errorf("a plan with changes lost its button:\n%s", page)
+		}
+	})
 }

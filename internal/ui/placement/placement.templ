@@ -57,7 +57,20 @@ type Runs struct {
 	Inherit                 string // the Inherit option's words
 	Target, Reason, Still   string
 	JobHref, Retry          string
+	Waiting                 string // why the move's job waits; "" when it runs
 	Step, Steps, Done, Total int
+}
+
+// withWaiting adds why the move waits to a live line: "Moving to x, step 2
+// of 5. Waiting for <reason>."; "waiting" alone says "Waiting."
+func withWaiting(line, waiting string) string {
+	switch waiting {
+	case "":
+		return line
+	case "waiting":
+		return line + ". Waiting."
+	}
+	return line + ". Waiting for " + strings.TrimRight(waiting, ".") + "."
 }
 
 // newerText says which volumes already came back; "" when none did.
@@ -108,6 +121,7 @@ type RunsEnv struct {
 	Path, State           string
 	Target, Reason, Still string
 	Step, Steps           int
+	Waiting               string
 	JobHref, Open, EnvID  string
 }
 
@@ -234,17 +248,17 @@ templ runsLine(v View) {
 	switch v.Runs.State {
 		case "queued":
 			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
-				{ "Moving to " + v.Runs.Target + ", waiting to start" }
+				{ withWaiting("Moving to "+v.Runs.Target+", waiting to start", v.Runs.Waiting) }
 				@jobLink(v.Runs.JobHref)
 			</p>
 		case "moving":
 			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
-				{ "Moving to " + v.Runs.Target + ", step " + strconv.Itoa(v.Runs.Step) + " of " + strconv.Itoa(v.Runs.Steps) }
+				{ withWaiting("Moving to "+v.Runs.Target+", step "+strconv.Itoa(v.Runs.Step)+" of "+strconv.Itoa(v.Runs.Steps), v.Runs.Waiting) }
 				@jobLink(v.Runs.JobHref)
 			</p>
 		case "back":
 			<p class="flex flex-wrap items-center gap-x-3 text-sm text-rw-text" role="status">
-				{ "Moving back to " + v.Runs.Target + ", step " + strconv.Itoa(v.Runs.Step) + " of " + strconv.Itoa(v.Runs.Steps) }
+				{ withWaiting("Moving back to "+v.Runs.Target+", step "+strconv.Itoa(v.Runs.Step)+" of "+strconv.Itoa(v.Runs.Steps), v.Runs.Waiting) }
 				@jobLink(v.Runs.JobHref)
 			</p>
 		case "many":
@@ -360,11 +374,11 @@ func (e RunsEnv) text(top string) string {
 	}
 	switch e.State {
 	case "queued":
-		return e.Path + to + ": waiting to start"
+		return withWaiting(e.Path+to+": waiting to start", e.Waiting)
 	case "moving":
-		return e.Path + to + ": step " + strconv.Itoa(e.Step) + " of " + strconv.Itoa(e.Steps)
+		return withWaiting(e.Path+to+": step "+strconv.Itoa(e.Step)+" of "+strconv.Itoa(e.Steps), e.Waiting)
 	case "back":
-		return e.Path + ": moving back to " + e.Target + ", step " + strconv.Itoa(e.Step) + " of " + strconv.Itoa(e.Steps)
+		return withWaiting(e.Path+": moving back to "+e.Target+", step "+strconv.Itoa(e.Step)+" of "+strconv.Itoa(e.Steps), e.Waiting)
 	case "failed":
 		return e.Path + ": could not move to " + e.Target + reason + ". Still runs on " + e.Still + "."
 	case "stopped":
@@ -767,7 +781,6 @@ type MoveView struct {
 	OK       bool // every check passed
 	Restore  bool
 	Vals     string
-	Downtime string
 	DNS      DNSView
 	Idle     bool // nothing stops or holds data: no word to type
 	Warnings []string // things the move does not do for the viewer; they never block
@@ -798,7 +811,7 @@ templ Move(v MoveView) {
 			Body:    moveBody(v),
 		})
 	} else {
-		<div class="panel p-4 mt-4 space-y-3" role="alert">
+		<div class="space-y-3" role="alert">
 			<p class="text-sm font-medium text-rw-text">{ v.Env } cannot move to { v.To } yet.</p>
 			@moveBody(v)
 		</div>
@@ -807,18 +820,12 @@ templ Move(v MoveView) {
 
 templ moveBody(v MoveView) {
 	<div class="space-y-4">
-		<p class="text-sm text-rw-muted">
-			Moves from { v.From } to { v.To }.
-			if v.Restore {
-				{ " " + "The old copy is gone: data comes back from backups." }
-			}
-			if v.Downtime != "" {
-				{ " Stops for " + v.Downtime + "." }
-			}
-		</p>
+		if v.Restore {
+			<p class="text-sm text-rw-muted">The old copy is gone: data comes back from backups.</p>
+		}
 		<ul class="text-sm space-y-1">
 			for _, e := range v.Envs {
-				<li class="text-rw-text">{ e.Path } <span class="text-rw-faint">{ e.Detail }</span></li>
+				<li class="text-rw-text">{ e.Path } <span class="text-rw-muted">{ e.Detail }</span></li>
 			}
 		</ul>
 		if len(v.Warnings) > 0 {
@@ -831,6 +838,7 @@ templ moveBody(v MoveView) {
 		if !v.DNS.Empty() {
 			@DNS(v.DNS)
 		}
+		if len(v.Checks) > 0 {
 		<ul class="text-sm space-y-1" aria-label="Checks">
 			for _, k := range v.Checks {
 				<li>
@@ -846,6 +854,7 @@ templ moveBody(v MoveView) {
 				</li>
 			}
 		</ul>
+		}
 	</div>
 }
 

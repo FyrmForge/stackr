@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
@@ -195,5 +196,70 @@ func TestMemberOpensJobLog(t *testing.T) {
 	id := m.env.QueuedJob(t, og.ID, m.env.Tile(t, og.ID).ID)
 	if rec := m.do(t, "GET", "/acme/shop/dev/-/jobs/"+id, nil); rec.Code != http.StatusOK {
 		t.Errorf("member job log = %d", rec.Code)
+	}
+}
+
+// seedMoving leaves a move of dev under a waiting job; param is why it waits.
+func seedMoving(t *testing.T, b browser, envID, param string) service.Job {
+	t.Helper()
+	ctx := t.Context()
+	b.env.Worker(t, "w9", "iss")
+	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	pl, err := b.env.Orch.CreatePlacement(ctx, adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.env.Store.Environments.SetPlacement(ctx, envID, pl.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.env.Store.Moves.Create(ctx, service.EnvMove{ID: "mv", EnvID: envID, FromNode: "a", ToNode: "w9", Live: true, Phase: "copying", StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	j := service.Job{ID: "jmv", Kind: "move-env", State: "waiting", LockSet: []string{"env:" + envID}, Payload: `{"move_id":"mv","env_id":"` + envID + `"}`, CreatedAt: time.Now()}
+	if param != "" {
+		j.WaitingParam = &param
+	}
+	if err := b.env.Store.Jobs.Create(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// A move that waits says why on the same line, at env and stack, and the
+// stream flips when it stops waiting.
+func TestRunsOnWaitingLine(t *testing.T) {
+	b := newBrowser(t, "owner")
+	envID := seedEnv(t, b)
+	j := seedMoving(t, b, envID, "elevated access for web")
+	env := b.do(t, "GET", "/acme/shop/dev/-/placement", nil).Body.String()
+	for _, path := range []string{"/acme/shop/dev/-/placement", "/acme/shop/-/placement"} {
+		body := b.do(t, "GET", path, nil).Body.String()
+		if !strings.Contains(body, "Waiting for elevated access for web.") {
+			t.Errorf("%s lacks the reason\n%s", path, body)
+		}
+	}
+	mark := regexp.MustCompile(`live\?was=([0-9a-z]+)`).FindStringSubmatch(env)
+	if mark == nil {
+		t.Fatal("no stream mark")
+	}
+	flips := func() bool {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(1500*time.Millisecond, cancel)
+		req := httptest.NewRequest("GET", "/acme/shop/dev/-/placement/live?was="+mark[1], nil).WithContext(ctx)
+		req.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+		rec := httptest.NewRecorder()
+		b.h.ServeHTTP(rec, req)
+		return strings.Contains(rec.Body.String(), "event: placement")
+	}
+	if flips() {
+		t.Error("flip with nothing changed")
+	}
+	j.State, j.WaitingParam = "running", nil // the access came: it runs
+	if err := b.env.Store.Jobs.Update(t.Context(), j); err != nil {
+		t.Fatal(err)
+	}
+	if !flips() {
+		t.Error("no flip when the move stopped waiting")
 	}
 }

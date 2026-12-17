@@ -27,8 +27,8 @@ func (h *handler) promoteJob(c *echo.Context, envID, release string) (service.Jo
 	return h.orch.PromoteTicked(ctx, by, envID, release, ticked)
 }
 
-// reviewEvery is how often the review's stream re-reads what it shows.
-var reviewEvery = 2 * time.Second
+// ReviewEvery (tests set it) is how often the review's stream re-reads what it shows.
+var ReviewEvery = 2 * time.Second
 
 // reviewState is what the review can change on by itself, as text: the Move
 // and promote of the release and the deploy that holds it.
@@ -44,7 +44,66 @@ func (h *handler) reviewState(ctx context.Context, cd card, e service.Environmen
 	if run := h.rolloutRunning(ctx, cd, e, nil); run != nil {
 		s += fmt.Sprintf("|%+v", *run)
 	}
+	// a promote without moves flips it too: the newest promote or deploy of
+	// the env in any state, and the release the env runs
+	js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, e.ID, 10)
+	if err != nil {
+		return "", err
+	}
+	for _, j := range js { // newest first
+		if j.Kind == "promote" || j.Kind == "deploy" {
+			s += "|" + j.ID + ":" + j.State
+			break
+		}
+	}
+	es, err := h.orch.Ladder(ctx, cd.s.Stack.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, en := range es {
+		if en.ID == e.ID && en.ReleaseID != nil {
+			s += "|runs:" + *en.ReleaseID
+		}
+	}
 	return s, nil
+}
+
+// moveLines are the live lines of the Move and promote an env of the list
+// waits on, the same words as the review's.
+func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) []comp.LiveLine {
+	ctx := c.Request().Context()
+	logs := can(c, cd.s, "deployment.read")
+	var out []comp.LiveLine
+	for _, e := range es {
+		if cd.kind == "env" && e.ID != cd.s.Env.ID {
+			continue
+		}
+		js, err := h.orch.ScopeJobs(ctx, cd.s.Org.ID, cd.s.Stack.ID, e.ID, 10, "queued", "running")
+		if err != nil {
+			continue
+		}
+		for _, j := range js { // newest first
+			if j.Kind != "promote" || j.ReleaseID == nil {
+				continue
+			}
+			st, err := h.orch.PromoteMoveStatus(ctx, e.ID, *j.ReleaseID)
+			if err != nil || st == nil {
+				break
+			}
+			envBase := "/" + cd.s.Org.Slug + "/" + cd.s.Stack.Slug + "/" + e.Slug
+			href := func(base, id string) string {
+				if !logs || id == "" {
+					return ""
+				}
+				return base + "/-/jobs/" + id
+			}
+			for _, l := range h.runView(ctx, st, e, *j.ReleaseID, envBase, href).Lines {
+				out = append(out, comp.LiveLine{Text: l.Text, Link: "Job log", Href: l.Href})
+			}
+			break
+		}
+	}
+	return out
 }
 
 // reviewStreamURL is the stream with the mark of the state the page draws.
@@ -61,7 +120,7 @@ func (h *handler) reviewStreamURL(ctx context.Context, cd card, e service.Enviro
 func (h *handler) reviewLive(c *echo.Context) error {
 	cd, _ := h.cardOf(c, "env")
 	e, release := *cd.s.Env, c.Param("release")
-	return stream.Watch(c, stream.Flips("review", reviewEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
+	return stream.Watch(c, stream.Flips("review", ReviewEvery, c.QueryParam("was"), func(ctx context.Context) (string, error) {
 		return h.reviewState(ctx, cd, e, release)
 	}))
 }
@@ -114,9 +173,6 @@ func (h *handler) moveReview(c *echo.Context, cd card, rv *comp.ReviewView, p se
 	}
 	if st != nil {
 		rv.Run = h.runView(ctx, st, e, release, envBase, jobHref)
-	}
-	if len(p.Plan.Moves) > 0 || st != nil {
-		rv.Stream = h.reviewStreamURL(ctx, cd, e, release)
 	}
 	return nil
 }

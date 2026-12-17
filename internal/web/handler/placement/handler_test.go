@@ -114,16 +114,24 @@ func TestStackPinMoveDialog(t *testing.T) {
 	if err := b.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: tl.Env, Slug: "data", Name: "shop-dev-data", OrphanedAt: &now}); err != nil {
 		t.Fatal(err)
 	}
-	b.env.Worker(t, "w9", "iss")
 	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	if err := b.env.Orch.SetNodeTags(t.Context(), adm, b.env.Worker(t, "w9", "iss"), []string{"storage"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := b.env.Orch.CreatePlacement(t.Context(), adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true}); err != nil {
 		t.Fatal(err)
 	}
 	rec := b.do(t, "POST", "/acme/shop/-/placement/pin", url.Values{"placement": {"far"}})
 	body := rec.Body.String()
-	for _, want := range []string{"acme/shop/dev", "Moves from default to far", "/acme/shop/-/placement/pin", `word="shop"`, "Move shop to far?"} {
+	for _, want := range []string{"acme/shop/dev", "default to far, stops about", "/acme/shop/-/placement/pin", `word="shop"`, "Move shop to far?"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dialog lacks %q (%d)\n%s", want, rec.Code, body)
+		}
+	}
+	// one line per env, no zero counts, no passing checks
+	for _, no := range []string{"0 volumes", "Pass"} {
+		if strings.Contains(body, no) {
+			t.Errorf("dialog shows %q\n%s", no, body)
 		}
 	}
 	if st, _ := b.env.Store.Stacks.GetBySlug(t.Context(), og.ID, "shop"); st.PlacementID != nil {

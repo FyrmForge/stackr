@@ -266,21 +266,29 @@ func moveView(action, word string, ps []service.PlacementMovePlan, dns ui.DNSVie
 		v.Warnings = append(v.Warnings, p.Warnings...)
 		v.Restore = v.Restore || p.Restore
 		for _, e := range p.Envs {
-			d := count(e.Volumes, "volume")
-			if e.Bytes >= 0 {
-				d += ", " + service.HumanBytes(e.Bytes)
+			d := p.From + " to " + p.To
+			if e.Volumes > 0 {
+				d += ", " + count(e.Volumes, "volume")
+				if e.Bytes > 0 {
+					d += " " + service.HumanBytes(e.Bytes)
+				}
+			}
+			if rest, none := strings.CutPrefix(e.Downtime, "none"); none {
+				d += ", no stop" + rest
+			} else if e.Downtime != "" {
+				d += ", stops " + e.Downtime
 			}
 			v.Envs = append(v.Envs, ui.MoveLine{Path: e.Path, Detail: d})
-			if v.Downtime == "" {
-				v.Downtime = strings.TrimPrefix(e.Downtime, "about ")
-			}
 		}
 		for _, k := range p.Checks {
+			if k.OK {
+				continue // a check that passes is not shown
+			}
 			name := k.Name
 			if len(ps) > 1 {
 				name = p.Placement + ": " + name
 			}
-			v.Checks = append(v.Checks, ui.CheckLine{Name: name, Detail: k.Detail, OK: k.OK})
+			v.Checks = append(v.Checks, ui.CheckLine{Name: name, Detail: k.Detail, OK: false})
 		}
 	}
 	v.Vals = confirmVals(map[string]string{"placement": v.To, "confirm": word}, dns)

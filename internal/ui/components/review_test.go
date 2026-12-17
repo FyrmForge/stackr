@@ -30,7 +30,7 @@ func TestReviewRows(t *testing.T) {
 	}
 	body := renderReview(t, ReviewView{Back: "/b", Title: "Release 12 for prod", Chip: "Waiting", Tone: "accent", Plan: sampleRows, Button: "Promote to prod", Action: "/go"})
 	for _, want := range []string{"2 to add", "1 to change", "1 to remove", "postgres 18", "image 1.4 to 1.5", "service, shop-bazarr:2", "pgdata, new",
-		`<details class="group" open>`, `hx-post="/go"`, ">Promote to prod<", "Nothing is deployed until you press it.", ">Waiting<", `hx-get="/b"`} {
+		`<details class="group" data-keep-open open>`, `hx-post="/go"`, ">Promote to prod<", "Nothing is deployed until you press it.", ">Waiting<", `hx-get="/b"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review lacks %q:\n%s", want, body)
 		}
@@ -173,5 +173,28 @@ func TestReviewRunStates(t *testing.T) {
 	v.Run = &ReviewRun{Done: "prod runs release 7 on eu-prod."}
 	if body = renderReview(t, v); !strings.Contains(body, "prod runs release 7 on eu-prod.") {
 		t.Errorf("done:\n%s", body)
+	}
+}
+
+// A viewer who cannot press the button gets none, the sentence stays; a
+// running job hides the plan; a release the env runs offers nothing.
+func TestReviewLiveGaps(t *testing.T) {
+	m := &ReviewMoves{Owner: false, NotOwner: "An organization owner has to promote this."}
+	body := renderReview(t, ReviewView{Plan: sampleRows, Button: "Move and promote", Action: "", Moves: m})
+	if strings.Contains(body, "<button") || !strings.Contains(body, "An organization owner has to promote this.") {
+		t.Errorf("member:\n%s", body)
+	}
+	body = renderReview(t, ReviewView{Plan: sampleRows, Button: "Move and promote", Action: "/go",
+		Run: &ReviewRun{Live: true, Lines: []ReviewRunLine{{Text: "Moving shop/dev to default, step 4 of 5"}}}})
+	if !strings.Contains(body, "step 4 of 5") || strings.Contains(body, "to change") || strings.Contains(body, "image") {
+		t.Errorf("running shows the plan:\n%s", body)
+	}
+	body = renderReview(t, ReviewView{Plan: PlanView{}, Button: "Promote to prod", Action: "/go", Current: "prod runs release 12."})
+	if !strings.Contains(body, "prod runs release 12.") || strings.Contains(body, "Promote to prod") || strings.Contains(body, "Nothing is deployed until") || strings.Contains(body, "What changes:") || !strings.Contains(body, "Nothing changes.") {
+		t.Errorf("current:\n%s", body)
+	}
+	body = renderReview(t, ReviewView{Plan: PlanView{}, Action: "/go", Current: "x", Run: &ReviewRun{Done: "prod runs release 12 on eu-prod."}})
+	if strings.Count(body, "runs release 12") != 1 {
+		t.Errorf("said twice:\n%s", body)
 	}
 }

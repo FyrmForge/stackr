@@ -110,7 +110,7 @@ func TestReleaseLineOpensAndTruncates(t *testing.T) {
 func TestWaitingReleaseRows(t *testing.T) {
 	clean := &WaitReleaseView{Line: ReleaseLineView{Stack: "immich", Number: "4"}, Pair: "r4:e1", Promote: true}
 	risky := &WaitReleaseView{Line: ReleaseLineView{Stack: "bazarr", Number: "2", Open: "/o/s/prod/-/releases/r2/dialog?on=waiting"}, Pair: "r2:e1", Promote: true,
-		Problems: []string{"Value db.pass is not set", "Removes route x", "api restarts"}, Review: "/o/s/prod/-/releases/r2"}
+		Problems: []string{"Value db.pass is not set.", "Removes route x", "api restarts"}, Review: "/o/s/prod/-/releases/r2"}
 	v := WaitingView{Count: 2, Promote: "/-/waiting/promote", Notice: "1 of 3 skipped: needs full review", Groups: []WaitGroupView{{Title: "Releases to promote", Rows: []WaitRowView{
 		{Title: "t", Rel: clean, Href: "/x", Act: "Review plan"}, {Title: "t", Rel: risky, Href: "/y", Act: "Review plan"},
 		{Title: "t", Rel: &WaitReleaseView{Line: ReleaseLineView{Stack: "lidarr", Number: "7"}, Pair: "r7:e1", PlanFailed: true}, Href: "/z", Act: "Review plan"}}}}}

@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
@@ -198,7 +200,7 @@ func TestEnvSettingsRows(t *testing.T) {
 	body := get(t, s, "/acme/shop/dev/-/drawer?tab=settings&open=placement")
 	for _, w := range []string{
 		`data-acc="placement" open>`,
-		`<span hidden data-acc-refresh hx-get="/acme/shop/dev/-/drawer?tab=settings" hx-trigger="refresh" hx-swap="none" hx-select-oob="#env-settings-general-head,#env-settings-deploys-head,`, // an in-row save redraws the heads
+		`<span hidden data-acc-refresh hx-get="/acme/shop/dev/-/drawer?tab=settings" hx-trigger="refresh, sse:placement from:body" hx-swap="none" hx-select-oob="#env-settings-general-head,#env-settings-deploys-head,`, // an in-row save redraws the heads
 		`<summary id="env-settings-placement-head"`,
 		`hx-get="/acme/shop/dev/-/placement"`,
 		`hx-get="/acme/shop/dev/-/vars?bare=1"`,
@@ -508,5 +510,45 @@ func TestCreateStackNeedsItsFirstStep(t *testing.T) {
 	}
 	if sts, _ := s.Orch.Stacks(context.Background(), s.Org); len(sts) != 1 {
 		t.Errorf("stacks = %d, a bare one was made", len(sts))
+	}
+}
+
+// The Placement row's head says "moving to X" while a move runs and the rest
+// text once it is over.
+func TestPlacementHeadFollowsMove(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	s.Worker(t, "w9", "iss")
+	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	pl, err := s.Orch.CreatePlacement(ctx, adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := struct{ ID string }{s.Tile.Env}
+	if err := s.Store.Environments.SetPlacement(ctx, e.ID, pl.ID); err != nil {
+		t.Fatal(err)
+	}
+	m := service.EnvMove{ID: "m1", EnvID: e.ID, FromNode: "a", ToNode: "w9", Live: true, Phase: "copying", StartedAt: time.Now()}
+	if err := s.Store.Moves.Create(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	jid := "j1"
+	if err := s.Store.Jobs.Create(ctx, service.Job{ID: jid, Kind: "move-env", State: "running", LockSet: []string{"env:" + e.ID}, Payload: `{"move_id":"m1","env_id":"` + e.ID + `"}`, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	const tab = "/acme/shop/dev/-/drawer?tab=settings&open=placement"
+	if body := get(t, s, tab); !strings.Contains(body, "moving to far") {
+		t.Errorf("head does not say moving\n%s", body)
+	}
+	now := time.Now()
+	m.Phase, m.FinishedAt = "done", &now
+	if err := s.Store.Moves.Update(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.Jobs.Delete(ctx, jid); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(t, s, tab); strings.Contains(body, "moving to") || !strings.Contains(body, "own uplink") {
+		t.Errorf("head is not at rest after the move\n%s", body)
 	}
 }

@@ -133,6 +133,10 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 			v.Net.Upgrade = dialog.UpgradeNetwork(e.Name, nu.Neighbours, f.Base+"/network-upgrade", "#"+comp.DrawerRoot)
 		}
 	}
+	ro, err := h.orch.RunsOn(ctx, service.ScopeEnv, e.ID)
+	if err != nil {
+		return nil, err
+	}
 	v.Sums = envui.Sums{
 		General:          envui.GeneralSummary(e.Name, e.Color, v.Lock),
 		Deploys:          envui.DeploysSummary(e.FromKind, e.FromBranch, e.Auto, v.Below),
@@ -141,7 +145,7 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 		Volumes:          envui.VolumesSummary(len(vols.Volumes)),
 		Variables:        comp.VarsSummary(set, secret),
 		VariablesChanged: set > 0,
-		Placement:        envui.PlacementSummary(pv.PinName, pv.IngressName, exitOf(pv.Rungs)),
+		Placement:        placementui.Head(envui.PlacementSummary(pv.PinName, pv.IngressName, exitOf(pv.Rungs)), ro.State, ro.Target),
 		PlacementChanged: placementui.Changed(service.ScopeEnv, pv.Pin, pv.Ingress, pv.Inherited, len(pv.Rungs)),
 	}
 	if write {
@@ -355,7 +359,9 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 			return middleware.HTTPError(err)
 		}
 		who, _ := h.who(c.Request().Context(), cd.s.Org.ID)
-		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)))
+		mv := render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)
+		mv.Live, mv.Stream = c.Request().URL.RequestURI(), h.reviewStreamURL(c.Request().Context(), cd, *cd.s.Env, c.Param("release"))
+		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(mv))
 	}, a.LoginFirst(), a.Require("org.read"))
 	site.POST(e+"/promote/:release", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
 		j, err := h.promoteJob(c, cd.s.Env.ID, c.Param("release"))
@@ -363,7 +369,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 			return "", err
 		}
 		c.Set(jobKey, queued{job: j, page: urlOf(cd.s)})
-		return "Queued: the job below follows it.", nil
+		return "", nil // the review shows the job itself
 	}), write)
 	site.POST(e+"/promote/:release/secret", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
 		return "Saved.", h.fillPromoteGap(c, cd.s.Env.ID, c.Param("release"))

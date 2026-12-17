@@ -42,6 +42,19 @@ type ReviewView struct {
 	// this release under way or ended. Both nil = neither.
 	Moves *ReviewMoves
 	Run   *ReviewRun
+	// Current says the env already runs this release ("prod runs release 12.");
+	// "" = it does not. Nothing is left to press then.
+	Current string
+}
+
+// working: a job of this release is moving or promoting, so the plan, which
+// reads a half moved env, is not drawn.
+func (v ReviewView) working() bool { return v.Run != nil && v.Run.Live }
+
+// canPress: the button is drawn only for someone who can press it, and not
+// while the job runs or when the env already runs this release.
+func (v ReviewView) canPress() bool {
+	return !v.working() && v.Current == "" && !(v.Moves != nil && !v.Moves.Owner)
 }
 
 // ReviewMoves is what the owner agrees to with "Move and promote". Paths are
@@ -225,7 +238,7 @@ templ reviewRows(p PlanView) {
 			for i, c := range groupCreates(p.Changes) {
 				<li class="py-2.5 first:pt-0 last:pb-0">
 					if rowOpens(c) {
-						<details class="group" open?={ i == 0 && c.Kind == "create" && len(c.Details) > 0 }>
+						<details class="group" data-keep-open open?={ i == 0 && c.Kind == "create" && len(c.Details) > 0 }>
 							<summary class="flex w-full cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 text-sm font-mono [&::-webkit-details-marker]:hidden">
 								@reviewHead(p, c, true)
 							</summary>
@@ -320,7 +333,7 @@ templ Review(v ReviewView) {
 	{{ add, change, remove := PlanCounts(v.Plan.Changes) }}
 	<div id="tab-releases" class="flex flex-col gap-4">
 		if v.Stream != "" {
-			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="region rows fields dirty" data-poll-retry="sse:review" hx-get={ v.Live } hx-trigger="sse:review" hx-select="#tab-releases" hx-target="#tab-releases" hx-swap="morph"></span>
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="region fields dirty" data-poll-retry="sse:review" hx-get={ v.Live } hx-trigger="sse:review" hx-target={ "#" + DrawerRoot } hx-swap="morph"></span>
 		}
 		<div>
 			<a href={ templ.SafeURL(v.Back) } hx-get={ v.Back } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML" class="link inline-flex items-center gap-1 text-sm">
@@ -348,10 +361,12 @@ templ Review(v ReviewView) {
 				@When(v.When)
 			</span>
 		</p>
-		<p class="text-sm text-rw-muted">
-			What changes:
-			{ " " + strconv.Itoa(add) + " to add, " + strconv.Itoa(change) + " to change, " + strconv.Itoa(remove) + " to remove" }
-		</p>
+		if !v.working() && v.Current == "" {
+			<p class="text-sm text-rw-muted">
+				What changes:
+				{ " " + strconv.Itoa(add) + " to add, " + strconv.Itoa(change) + " to change, " + strconv.Itoa(remove) + " to remove" }
+			</p>
+		}
 		if v.Running != nil {
 			<div class="banner banner-danger" role="status">
 				<p class="font-medium">Cannot promote yet</p>
@@ -433,8 +448,13 @@ templ Review(v ReviewView) {
 				<button type="button" class="link" hx-get={ v.Skip.Ask } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML">{ v.Skip.Label }</button>
 			</p>
 		}
-		@reviewRows(v.Plan)
-		if v.Run == nil || !v.Run.Live {
+		if v.Current != "" && (v.Run == nil || v.Run.Done == "") {
+			<p class="text-sm text-rw-text" role="status">{ v.Current }</p>
+		}
+		if !v.working() {
+			@reviewRows(v.Plan)
+		}
+		if v.canPress() {
 		<div class="flex flex-wrap items-center gap-3">
 			<button
 				type="button"

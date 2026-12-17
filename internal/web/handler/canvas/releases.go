@@ -119,7 +119,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	v.Rows = rows
 	v.Live = f.Base + "?tab=releases"
 	v.PushFail = render.PushFailure(c, h.orch)
-	v.Lines = render.LiveLines(c, h.orch)
+	v.Lines = append(render.LiveLines(c, h.orch), h.moveLines(c, cd, es)...)
 	if q, ok := c.Get(jobKey).(queued); ok {
 		jv := render.JobView(q.page, q.job)
 		jv.Refresh = f.Base + "?tab=releases"
@@ -195,9 +195,8 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 		rv.Notes = append(rv.Notes, es[ei-1].Name+" does not run this release yet.")
 	}
 	rv.Live = f.Base + "?tab=releases&env=" + e.ID + "&plan=" + plan // what the review's stream fetches
-	if rv.Running = h.rolloutRunning(ctx, cd, e, rs); rv.Running != nil {
-		rv.Stream = h.reviewStreamURL(ctx, cd, e, plan) // it clears by itself
-	}
+	rv.Running = h.rolloutRunning(ctx, cd, e, rs)
+	rv.Stream = h.reviewStreamURL(ctx, cd, e, plan) // any promote of the env redraws it
 	if canGo {
 		rv.Action = f.Base + "/promote/" + plan
 		if cd.kind == "stack" {
@@ -212,6 +211,10 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	}
 	if rv.Run != nil && rv.Run.Live {
 		rv.Running = nil // it is this promote
+	}
+	// the env runs this release and the plan has nothing to do: nothing to press
+	if runs(e) == n && !back && len(rv.Plan.Changes) == 0 && len(rv.Plan.Gaps) == 0 && len(rv.Plan.Blockers) == 0 && rv.Access == nil && rv.Moves == nil {
+		rv.Current = e.Name + " runs release " + strconv.Itoa(n) + "."
 	}
 	return comp.Review(rv), nil
 }
