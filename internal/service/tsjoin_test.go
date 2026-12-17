@@ -334,6 +334,26 @@ func TestStatusCarriesForeignNames(t *testing.T) {
 	}
 }
 
+// A report without foreign names clears an earlier one: the owner removed the foreign entry, the host is free again.
+func TestStatusWithoutForeignNamesClearsThem(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	w.status(t, `{"phase":"joined","dns_generation":"g1","dns_foreign":["wiki.example.com"]}`)
+	if ok, _ := w.orch.cutoverSplitApplied(ctx, "g1", "wiki.example.com", true); ok {
+		t.Fatal("a foreign name was confirmed")
+	}
+	w.status(t, `{"phase":"joined","dns_generation":"g1"}`)
+	s, _ := w.orch.tsRuntimeOf(w.in.ID)
+	if len(s.DNSForeign) != 0 {
+		t.Fatalf("foreign names kept: %v", s.DNSForeign)
+	}
+	if ok, why := w.orch.cutoverSplitApplied(ctx, "g1", "wiki.example.com", true); !ok {
+		t.Fatalf("the host stays blocked: %q", why)
+	}
+}
+
 // A late failed-cleanup report must not write the binding back once a force uninstall freed it.
 func TestLateCleanupReportDoesNotBringTheBindingBack(t *testing.T) {
 	t.Parallel()
