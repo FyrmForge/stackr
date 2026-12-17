@@ -183,3 +183,86 @@ func TestRefusedRouteReadsCaddysOwnWords(t *testing.T) {
 		}
 	}
 }
+
+// refuseWhen is a Caddy that refuses the first route (servers in name order)
+// that pred accepts, as the matcher or the handler of it.
+func refuseWhen(t *testing.T, kind string, pred func(r map[string]any) bool, pushed *[]json.RawMessage) func(context.Context, string, json.RawMessage) error {
+	return func(_ context.Context, _ string, cfg json.RawMessage) error {
+		var c struct {
+			Apps struct {
+				HTTP struct {
+					Servers map[string]struct {
+						Routes []map[string]any `json:"routes"`
+					} `json:"servers"`
+				} `json:"http"`
+			} `json:"apps"`
+		}
+		if err := json.Unmarshal(cfg, &c); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"http", "https"} {
+			for i, r := range c.Apps.HTTP.Servers[name].Routes {
+				if pred(r) {
+					return fmt.Errorf("caddy POST /load: 400 Bad Request: {\"error\":\"server %s: setting up route %s: route %d: x\"}", name, kind, i)
+				}
+			}
+		}
+		*pushed = append(*pushed, cfg)
+		return nil
+	}
+}
+
+// When Caddy refuses one route of a row, all routes of the row go, replaced
+// by its held 503, in every server, before anything else is built: no
+// request reaches the app without its gates, the neighbours serve.
+func TestRefusedRowGoesWholeNotRoute(t *testing.T) {
+	has := func(r map[string]any, s string) bool { b, _ := json.Marshal(r); return strings.Contains(string(b), s) }
+	for _, c := range []struct {
+		name, kind string
+		pred       func(r map[string]any) bool
+	}{
+		{"the guard", "matchers", func(r map[string]any) bool { return has(r, `"visitors"`) }},
+		{"the app route", "handlers", func(r map[string]any) bool { return has(r, `"authentication"`) }},
+		{"the host", "matchers", func(r map[string]any) bool { return has(r, `"bad.example.com"`) && !has(r, `"/open"`) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRefuseRig()
+			bad := domRow("bad", "bad.example.com", "")
+			bad.Path = "/admin"
+			bad.ProxyJSON = `{"allow":["10.0.0.0/8"],"basic_auth":{"user":"u","password":"pw"}}`
+			root := domRow("root", "bad.example.com", "")
+			root.Path = "/open"
+			r.build(t, domRow("good", "good.example.com", ""), root, bad)
+			var pushed []json.RawMessage
+			push := r.o.repairPush(refuseWhen(t, c.kind, c.pred, &pushed))
+			if err := push(context.Background(), "ctl", r.cfg); err != nil || len(pushed) != 1 {
+				t.Fatalf("%d pushed: %v", len(pushed), err)
+			}
+			var cfg struct {
+				Apps struct {
+					HTTP struct {
+						Servers map[string]struct {
+							Routes []map[string]any `json:"routes"`
+						} `json:"servers"`
+					} `json:"http"`
+				} `json:"apps"`
+			}
+			if err := json.Unmarshal(pushed[0], &cfg); err != nil {
+				t.Fatal(err)
+			}
+			for name, s := range cfg.Apps.HTTP.Servers {
+				seenGood, seenRoot := false, false
+				for _, rt := range s.Routes {
+					if has(rt, "/admin") && (has(rt, "authentication") || has(rt, "visitors") || has(rt, "reverse_proxy")) {
+						t.Errorf("%s: a route of the refused row is left: %v", name, rt)
+					}
+					seenGood = seenGood || has(rt, "good.example.com") && has(rt, "reverse_proxy")
+					seenRoot = seenRoot || has(rt, "/open") && has(rt, "reverse_proxy")
+				}
+				if !seenGood || !seenRoot && c.name != "the host" {
+					t.Errorf("%s: the neighbours are not served (good %v, root %v)", name, seenGood, seenRoot)
+				}
+			}
+		})
+	}
+}

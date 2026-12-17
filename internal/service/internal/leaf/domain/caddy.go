@@ -210,7 +210,10 @@ type placed struct {
 
 // RouteRow names the stored row a route of a Caddy server came from, with a
 // signature of the row as it was read (RowSig).
-type RouteRow struct{ ID, Sig string }
+type RouteRow struct{ ID, Sig, Host, Path string }
+
+// HeldRoute is the 503 a row's address answers when the row is held.
+func HeldRoute(host, path string) map[string]any { return heldRoute(host, path) }
 
 // RowSig is a fingerprint of everything of a row (and its tile's health
 // check) that goes into its routes: an edit changes it.

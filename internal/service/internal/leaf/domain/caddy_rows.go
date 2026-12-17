@@ -57,7 +57,7 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 				continue
 			}
 			d, perr := normRow(orig)
-			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{orig.ID, RowSig(orig, t)}}
+			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{ID: orig.ID, Sig: RowSig(orig, t), Host: d.Host, Path: d.Path}}
 			switch {
 			case orig.ID != "" && in.Refused[orig.ID] == rp.ref.Sig:
 				rp.err = errs.Invalidf("proxy", "The proxy refused this address, so it stays held. Change the row to try it again.")

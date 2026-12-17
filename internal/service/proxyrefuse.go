@@ -56,6 +56,12 @@ func (r *refusedRows) alias(cfg, made json.RawMessage) {
 	}
 }
 
+func (r *refusedRows) serversOf(cfg json.RawMessage) map[string][]domain.RouteRow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.routes[sha256.Sum256(cfg)]
+}
+
 func (r *refusedRows) rowAt(cfg json.RawMessage, server string, i int) (domain.RouteRow, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -88,8 +94,7 @@ var refusedRoute = regexp.MustCompile(`server (\S+): setting up route (matchers|
 const maxRepairs = 8
 
 // repairPush is a PushNode that, when Caddy refuses the config because of a
-// route, replaces that route (a 503 for its address, or nothing when its
-// matcher is the fault) and pushes again, up to maxRepairs times. The row is
+// route, replaces all routes of that row with its held 503 and pushes again, up to maxRepairs times. The row is
 // remembered, so every later build holds it and raises its problem, and a
 // sync is asked for now to do that. It sits under the Syncer's inline pushes
 // and its worker lanes alike.
@@ -97,8 +102,9 @@ func (o *Orchestrator) repairPush(push func(context.Context, string, json.RawMes
 	return func(ctx context.Context, node string, cfg json.RawMessage) error {
 		err := push(ctx, node, cfg)
 		fresh := false
+		done := map[string]bool{}
 		for try := 0; err != nil && try < maxRepairs; try++ {
-			fixed, row, ok := o.holdRefused(cfg, err)
+			fixed, row, ok := o.holdRefused(cfg, err, done)
 			if !ok {
 				break
 			}
@@ -121,10 +127,14 @@ func (o *Orchestrator) repairPush(push func(context.Context, string, json.RawMes
 	}
 }
 
-// holdRefused reads Caddy's answer err for cfg and returns cfg with the route
-// it names made harmless, and the row it came from. ok is false when the
-// answer names no route of ours.
-func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error) (fixed json.RawMessage, row domain.RouteRow, ok bool) {
+// holdRefused reads Caddy's answer err for cfg and returns cfg with every
+// route of the row it names (the login, the guards, the 405, in every server)
+// replaced at once by the row's held 503, the route the next build would
+// emit. A row whose held route is refused too (its host cannot be named)
+// becomes inert, and nothing can reach it by that host anyway. done is the
+// rows already held in this repair. ok is false when the answer names no
+// route of ours.
+func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[string]bool) (fixed json.RawMessage, row domain.RouteRow, ok bool) {
 	m := refusedRoute.FindStringSubmatch(err.Error())
 	if m == nil {
 		return nil, row, false
@@ -140,22 +150,18 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error) (fixed json.R
 	if dec.Decode(&all) != nil {
 		return nil, row, false
 	}
-	routes := routesIn(all, m[1])
-	if i >= len(routes) {
-		return nil, row, false
+	var repl any = map[string]any{} // nothing to match, nothing to do
+	if !done[row.ID] {
+		b, _ := json.Marshal(domain.HeldRoute(row.Host, row.Path))
+		_ = json.Unmarshal(b, &repl)
 	}
-	r, _ := routes[i].(map[string]any)
-	if r == nil {
-		return nil, row, false
-	}
-	if m[2] == "matchers" {
-		routes[i] = map[string]any{} // nothing to match, nothing to do: the request goes on to the next route
-	} else {
-		routes[i] = map[string]any{"match": r["match"], "terminal": true, "handle": []any{map[string]any{
-			"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",
-		}}}
-		if r["match"] == nil {
-			delete(routes[i].(map[string]any), "match")
+	done[row.ID] = true
+	for server, rows := range o.refused.serversOf(cfg) {
+		routes := routesIn(all, server)
+		for j, x := range rows {
+			if x.ID == row.ID && j < len(routes) {
+				routes[j] = repl
+			}
 		}
 	}
 	out, merr := json.Marshal(all)
