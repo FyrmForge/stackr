@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 )
@@ -108,12 +109,14 @@ func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, co
 	// the address a person edits by hand going private is what they asked for
 	asks := slices.ContainsFunc(flips, func(f IngressFlip) bool { return !(f.ToPrivate && c.Quiet != "" && canonHost(f.Host) == c.Quiet) })
 	if !asks && !pmAsks(pp.plans) {
+		o.passed()
 		return flips, nil
 	}
 	code := confirmCode(flips, pp.plans)
 	if confirm != code && !trusted {
 		return nil, &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}
 	}
+	o.passed()
 	return flips, nil
 }
 
@@ -187,4 +190,20 @@ func (e *ConfirmNeeded) Act() string {
 		return act + " and move"
 	}
 	return act
+}
+
+// lockIngress takes the one ingress lock and returns its release, which may
+// be called twice. Take it before the guard and release it once the write is
+// committed; moves, proxy pushes, DNS and Docker calls stay outside. A verb
+// that calls another locking verb must not hold it: lock at the outer one.
+func (o *Orchestrator) lockIngress() func() {
+	o.ingressMu.Lock()
+	var once sync.Once
+	return func() { once.Do(o.ingressMu.Unlock) }
+}
+
+func (o *Orchestrator) passed() {
+	if o.afterGuard != nil {
+		o.afterGuard()
+	}
 }

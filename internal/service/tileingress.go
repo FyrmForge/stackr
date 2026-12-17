@@ -804,6 +804,8 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 	if name == tileingress.Direct {
 		name = ""
 	}
+	unlock := o.lockIngress()
+	defer unlock()
 	// every address the domain's default serves may change who can reach it
 	z, err := o.managedRow(ctx, orgID, connectorID, domain)
 	if err != nil {
@@ -819,6 +821,7 @@ func (o *Orchestrator) SetDNSDomainTileIngress(ctx context.Context, orgID *strin
 		}
 	}
 	d, err := o.dns.SetTileIngress(ctx, c.ID, domain, name, offered)
+	unlock()
 	if err != nil {
 		return d, err
 	}

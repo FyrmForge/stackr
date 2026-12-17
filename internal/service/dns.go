@@ -207,7 +207,10 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 			return DNSDomain{}, err
 		}
 	}
+	unlock := func() {}
+	defer func() { unlock() }()
 	if exists {
+		unlock = o.lockIngress()
 		// who may use a managed domain changes: hosts of an org that may not
 		// anymore fall out of its default
 		row := rows[slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain })]
@@ -233,6 +236,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		recheck = func(ctx context.Context) error { return o.dnsOverlap(ctx, c.OrgID, domain, cmp.Or(scope, domain)) }
 	}
 	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs, recheck)
+	unlock()
 	if err != nil {
 		return d, err
 	}

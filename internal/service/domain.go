@@ -107,6 +107,8 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 		return Domain{}, err
 	}
+	unlock := o.lockIngress()
+	defer unlock()
 	if err := o.guardTileRow(ctx, t, "", s.Host, s.TileIngress, s.Confirm); err != nil {
 		return Domain{}, err
 	}
@@ -124,6 +126,7 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 		ids = nil
 	}
 	d, err := o.domains.Attach(ctx, tileID, s, o.dns01(ctx, s.Host), ids)
+	unlock()
 	if err != nil {
 		return d, err
 	}
@@ -258,6 +261,8 @@ func (o *Orchestrator) UpdateDomain(ctx context.Context, id string, s DomainSpec
 // UpdateDomainReplace is UpdateDomain; replace takes over a record stackr
 // did not create on a new host's name.
 func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s DomainSpec, replace bool) (Domain, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	d, err := o.domains.Get(ctx, id)
 	if err != nil {
 		return d, err
@@ -339,7 +344,9 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			a.Password = old.BasicAuth.Password
 		}
 	}
-	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+	d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+	unlock()
+	if err != nil {
 		return d, err
 	}
 	if err := o.retainGrant(ctx, t, true); err != nil { // a changed forward auth host loses its line: the new one asks
@@ -431,12 +438,15 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			s.Host = host
 			s.ResourceID = &res.ID
 			// the row's own ingress is written to the rows of the host it moves to
+			unlock := o.lockIngress()
 			if s.TileIngress != "" {
 				if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
+					unlock()
 					return err
 				}
 			}
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+			unlock()
 			if err != nil {
 				return err
 			}

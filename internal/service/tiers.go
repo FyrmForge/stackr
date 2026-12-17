@@ -108,6 +108,8 @@ func (o *Orchestrator) RenameTier(ctx context.Context, orgID, slug, newSlug stri
 // moves the envs that the renamed tier's pin now covers (an env already named
 // newSlug) and starts the cutovers of the addresses that flip.
 func (o *Orchestrator) RenameTierMove(ctx context.Context, by *Principal, orgID, slug, newSlug, confirm string) (Tier, []Job, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
 		return t, nil, err
@@ -157,6 +159,7 @@ func (o *Orchestrator) RenameTierMove(ctx context.Context, by *Principal, orgID,
 		}
 		return enqueueFlips(ctx, tx, flips)
 	})
+	unlock()
 	if err != nil {
 		return t, nil, err
 	}
@@ -198,6 +201,8 @@ func (o *Orchestrator) DeleteTierConfirm(ctx context.Context, orgID, slug, confi
 // DeleteTierMove is DeleteTierConfirm that, with a principal, also moves the
 // envs whose placement the tier's pin gave them (one job each).
 func (o *Orchestrator) DeleteTierMove(ctx context.Context, by *Principal, orgID, slug, confirm string) ([]Job, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
 		return nil, err
@@ -234,6 +239,7 @@ func (o *Orchestrator) DeleteTierMove(ctx context.Context, by *Principal, orgID,
 		}
 		return enqueueFlips(ctx, tx, flips)
 	})
+	unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +407,8 @@ func (o *Orchestrator) ingressFollows(ctx context.Context) error {
 // name their own ("" clears it). Addresses that would move between public and
 // private are refused with *ConfirmNeeded unless confirm is its code.
 func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, confirm string) (Tier, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
 		return t, err
@@ -424,6 +432,7 @@ func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, co
 		}
 		return enqueueFlips(ctx, tx, flips)
 	})
+	unlock()
 	if err != nil {
 		return t, err
 	}
@@ -432,6 +441,8 @@ func (o *Orchestrator) SetTierIngress(ctx context.Context, orgID, slug, name, co
 
 // SetPRIngress is SetTierIngress for the org's PR envs.
 func (o *Orchestrator) SetPRIngress(ctx context.Context, orgID, name, confirm string) error {
+	unlock := o.lockIngress()
+	defer unlock()
 	og, err := o.orgs.Get(ctx, orgID)
 	if err != nil {
 		return err
@@ -454,6 +465,7 @@ func (o *Orchestrator) SetPRIngress(ctx context.Context, orgID, name, confirm st
 		}
 		return enqueueFlips(ctx, tx, flips)
 	})
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -586,6 +598,8 @@ func (o *Orchestrator) SetTierDefaults(ctx context.Context, by *Principal, orgID
 }
 
 func (o *Orchestrator) setTierDefaults(ctx context.Context, by *Principal, orgID, slug, ingress, pin, confirm string) (Tier, []Job, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	d, err := o.planTierDefaults(ctx, by, orgID, slug, ingress, pin, confirm)
 	if err != nil {
 		return d.t, nil, err
@@ -610,6 +624,7 @@ func (o *Orchestrator) setTierDefaults(ctx context.Context, by *Principal, orgID
 		}
 		return enqueueFlips(ctx, tx, d.flips)
 	})
+	unlock()
 	if err != nil {
 		return t, nil, err
 	}

@@ -300,6 +300,13 @@ func WithProxy(push func(context.Context, json.RawMessage) error) Option {
 // main, the API and the web handlers see. One method per user-facing verb.
 type Orchestrator struct {
 	cfg Config
+	// ingressMu is "ingress changes one at a time": every road that can
+	// change which hosts are public holds it from its guard to its commit
+	// (lockIngress), so two admins cannot each pass the guard and together
+	// open a private host.
+	ingressMu sync.Mutex
+	// afterGuard is called when a guard let a change through; only tests set it.
+	afterGuard func()
 	// pgFns replaces the recipe engine's functions; only tests set it.
 	pgFns *pgRecipeFns
 	// recMu guards the recovery key's public half and generation, which a
@@ -968,6 +975,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 
 			CheckTileIngress:  orch.CheckTileIngress,
 			CheckHostRow:      orch.CheckHostRow,
+			IngressLock:       orch.lockIngress,
 			RowFlips:          orch.rowFlips,
 			PrivateIngress:    orch.privateIngress,
 			CheckIngressLock:  orch.CheckIngressLock,

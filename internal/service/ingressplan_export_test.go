@@ -27,3 +27,6 @@ func (r *tsRuntime) forgetAll() {
 	defer r.mu.Unlock()
 	r.by = nil
 }
+
+// AfterGuardForTest sets f to run each time a guard lets a change through.
+func (o *Orchestrator) AfterGuardForTest(f func()) { o.afterGuard = f }

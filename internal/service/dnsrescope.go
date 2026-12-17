@@ -101,6 +101,8 @@ func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, 
 	if err != nil {
 		return DNSDomain{}, err
 	}
+	unlock := o.lockIngress()
+	defer unlock()
 	if _, err := o.guard(ctx, rescopeChange(c, row, scope), pinChange{}, strings.Join(confirm, "")); err != nil {
 		return DNSDomain{}, err
 	}
@@ -114,7 +116,9 @@ func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, 
 	if err != nil {
 		return DNSDomain{}, err
 	}
-	if err := o.moveResource(ctx, c, row.Name, res); err != nil {
+	err = o.moveResource(ctx, c, row.Name, res)
+	unlock()
+	if err != nil {
 		return DNSDomain{}, err
 	}
 	o.dnsChanged(ctx)

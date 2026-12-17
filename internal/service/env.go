@@ -105,6 +105,8 @@ func (o *Orchestrator) RenameEnv(ctx context.Context, id, name string) (e Enviro
 // RenameEnvMove is RenameEnv that, when confirm is the code of the refusal,
 // moves the env to the placement its new slug resolves to instead of refusing.
 func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, name, confirm string) (e Environment, warn []string, jobs []Job, err error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	var pp pinChange
 	var flips []IngressFlip
 	if cur, err := o.envs.Get(ctx, id); err != nil {
@@ -154,6 +156,7 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		})
 		return out, err
 	})
+	unlock()
 	if err != nil {
 		return e, nil, nil, err
 	}

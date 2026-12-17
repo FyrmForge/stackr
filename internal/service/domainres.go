@@ -494,6 +494,8 @@ func (o *Orchestrator) republishOperated(ctx context.Context, rows []Domain) err
 // takes the undeclared org rows under it along, and root_domain follows.
 // Everything is checked before the first write.
 func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string, confirm ...string) (DomainResource, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	r, err := o.domainres.Get(ctx, id)
 	if err != nil {
 		return r, err
@@ -510,6 +512,7 @@ func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string
 		return r, err
 	}
 	err = o.applyRename(ctx, p, orgs)
+	unlock()
 	if err == nil && r.Level == domainres.Instance {
 		err = o.followRoot(ctx, r.Host, p.to[0])
 	}

@@ -99,6 +99,8 @@ type Flow struct {
 	// sets ("" = its managed domain's default): "direct" or the name. Nil
 	// judges by the names alone.
 	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
+	// IngressLock takes the panel's ingress lock; the func it returns frees it.
+	IngressLock func() func()
 	// RowFlips is the addresses a row (rowID "" = a new one) of the env
 	// envSlug in orgID would flip between public and private. Nil sees none.
 	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]HostFlip, error)
@@ -371,10 +373,14 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if err != nil {
 				return err
 			}
+			unlock := f.hold()
 			if err := f.noOpening(ctx, w, e, id, sp); err != nil {
+				unlock()
 				return err
 			}
-			if _, err := d.Domains.Update(ctx, row, sp, dns01(sp.Host)); err != nil {
+			_, err = d.Domains.Update(ctx, row, sp, dns01(sp.Host))
+			unlock()
+			if err != nil {
 				return err
 			}
 		}
@@ -389,10 +395,14 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			}
 		}
 		for _, sp := range dw.add {
+			unlock := f.hold()
 			if err := f.noOpening(ctx, w, e, "", sp); err != nil {
+				unlock()
 				return err
 			}
-			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
+			_, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps)
+			unlock()
+			if err != nil {
 				return fmt.Errorf("%s: domain %s: %w", name, sp.Host, err)
 			}
 			// the replicas joined an ingress network after they started: the
@@ -896,6 +906,15 @@ func depsOf(ts []store.Tile) map[string]TileConf {
 }
 
 func logf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+// hold takes the panel's one ingress lock around a row's check and write, so
+// no other change lands between them; the returned func releases it.
+func (f *Flow) hold() func() {
+	if f.IngressLock == nil {
+		return func() {}
+	}
+	return f.IngressLock()
+}
 
 // noOpening refuses a row write that would open a private address to the
 // public unless the plan named it (and checkOpens had it confirmed): one
