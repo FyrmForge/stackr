@@ -443,9 +443,18 @@ func (o *Orchestrator) publicBase(ctx context.Context, t store.Tile) string {
 // visible to its stack, and that resource: what an auto domain attaches and
 // what publicBase looks for.
 func (o *Orchestrator) autoHost(ctx context.Context, t store.Tile) (string, DomainResource, error) {
+	return o.autoHostAs(ctx, t, "")
+}
+
+// autoHostAs is autoHost for the env under slug (""  = its own): the name
+// the tile gets once the env is renamed.
+func (o *Orchestrator) autoHostAs(ctx context.Context, t store.Tile, slug string) (string, DomainResource, error) {
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return "", DomainResource{}, err
+	}
+	if slug != "" {
+		e.Slug = slug
 	}
 	st, err := o.stacks.Get(ctx, t.StackID)
 	if err != nil {

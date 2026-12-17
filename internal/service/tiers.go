@@ -338,7 +338,7 @@ func (o *Orchestrator) guardDefaults(ctx context.Context, c hostChange, by *Prin
 		set = set || t.TileIngress != ""
 	}
 	if !set {
-		c = hostChange{}
+		c = hostChange{OrgID: c.OrgID, Rows: c.Rows} // only a row that moves can still flip an address
 	}
 	flips, err := o.guard(ctx, c, pp, confirm)
 	if err == nil && by == nil && len(pp.moving) > 0 {

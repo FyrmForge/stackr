@@ -122,7 +122,8 @@ func (o *Orchestrator) RenameOrg(ctx context.Context, orgID, name string) (Org, 
 	if err != nil {
 		return og, warn, err
 	}
-	return og, warn, o.refreshAutoHosts(ctx, ts)
+	held, err := o.refreshAutoHosts(ctx, ts)
+	return og, append(warn, held...), err
 }
 
 // SetOrgSettings writes the org's rung of the defaults cascade and

@@ -1,0 +1,90 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
+)
+
+// An env rename that moves its generated hosts asks for them before it
+// commits, under their new names: a refused rename leaves the env alone, and
+// the code covers the move, so no second question comes after the rename is
+// in.
+func TestEnvRenameAsksForItsAutoHostsBeforeCommitting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", true, "")
+	must(t, err)
+	auto, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true})
+	must(t, err)
+	row, err := z.env.Store.Domains.Get(ctx, auto.ID)
+	must(t, err)
+	row.TileIngress = "direct" // its own pick: the move writes it to the rows of the new name
+	must(t, z.env.Store.Domains.Update(ctx, row))
+	en, err := z.env.Store.Environments.Get(ctx, z.tile.Env)
+	must(t, err)
+	next := strings.Replace(auto.Host, "."+en.Slug+".", ".qb.", 1)
+	if next == auto.Host {
+		t.Fatalf("setup: %s has no env label", auto.Host)
+	}
+	must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "sitter", TileID: z.tile.ID, Host: next, Path: "/s", HTTPS: true, ProxyJSON: "{}", TileIngress: "tailscale", CreatedAt: time.Now()}))
+	_, _, _, err = z.env.Orch.RenameEnvMove(ctx, nil, z.tile.Env, "qb", "")
+	var cn *service.ConfirmNeeded
+	if !errors.As(err, &cn) || !strings.Contains(strings.Join(cn.Lines(), "\n"), next) {
+		t.Fatalf("err = %v, want the list naming %s", err, next)
+	}
+	if now, _ := z.env.Store.Environments.Get(ctx, z.tile.Env); now.Slug != en.Slug {
+		t.Fatalf("the refused rename went in: env is %s", now.Slug)
+	}
+	if _, _, _, err = z.env.Orch.RenameEnvMove(ctx, nil, z.tile.Env, "qb", cn.Code); err != nil {
+		t.Fatalf("with the code: %v", err)
+	}
+	if got, err := z.env.Store.Domains.Get(ctx, auto.ID); err != nil || got.Host != next {
+		t.Errorf("row %+v %v, want it on %s", got, err, next)
+	}
+}
+
+// A tile rename moves its generated host; a row that names no ingress joins
+// the rows already on the new name. Where that would change who can reach an
+// address nobody can be asked (the rename is in), so the row stays on its old
+// name and the rename says so.
+func TestAutoHostMoveOntoADirectHostIsHeldBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", false, "")
+	must(t, err)
+	auto, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true})
+	must(t, err)
+	if !z.private(t, auto.Host) {
+		t.Fatalf("setup: %s is not private", auto.Host)
+	}
+	tl, err := z.env.Store.Tiles.Get(ctx, z.tile.ID)
+	must(t, err)
+	next := strings.Replace(auto.Host, tl.Slug+".", "renamed.", 1)
+	if next == auto.Host {
+		t.Fatalf("setup: %s does not hold the tile slug %s", auto.Host, tl.Slug)
+	}
+	must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "sitter", TileID: z.tile.ID, Host: next, Path: "/s", HTTPS: true, ProxyJSON: "{}", TileIngress: "direct", CreatedAt: time.Now()}))
+	_, warn, err := z.env.Orch.RenameTile(ctx, z.tile.ID, "renamed")
+	must(t, err)
+	if got, err := z.env.Store.Domains.Get(ctx, auto.ID); err != nil || got.Host != auto.Host {
+		t.Errorf("row %+v %v, want it still on %s", got, err, auto.Host)
+	}
+	if !strings.Contains(strings.Join(warn, "\n"), auto.Host+" stays on its old name") {
+		t.Errorf("warn = %v, want the held row named", warn)
+	}
+	if !z.private(t, auto.Host) {
+		t.Error("the held row's address is no longer private")
+	}
+}

@@ -443,7 +443,8 @@ func (o *Orchestrator) RenameTile(ctx context.Context, id, name string) (Tile, [
 		}
 		o.cancelWaitingTile(ctx, id)
 	}
-	return t, warn, o.refreshAutoHosts(ctx, []Tile{t})
+	held, err := o.refreshAutoHosts(ctx, []Tile{t})
+	return t, append(warn, held...), err
 }
 
 // DeleteTile queues the tile's removal: containers, ingress, slices, row.

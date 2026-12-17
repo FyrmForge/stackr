@@ -407,12 +407,51 @@ func specOf(d Domain) (DomainSpec, error) {
 // a domain resource added or removed that changes the nearest one, leaves
 // the host until the stack's next promote. Under the org's own resource the
 // org slug is in the resource's host, which a rename does not move.
-func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
+func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) ([]string, error) {
+	return o.refreshAutoHostsGuarded(ctx, ts, false)
+}
+
+// autoHostRows are the rows of env id's tiles that the generated names move
+// when the env is renamed to slug: the guard of the rename lays them over the
+// stored rows, so one yes names the new hosts and nothing asks afterwards.
+func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hostRow, error) {
+	ts, err := o.tiles.List(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var rows []hostRow
+	for _, t := range ts {
+		ds, err := o.domains.ListByTile(ctx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range ds {
+			if !d.Auto || generatedRedirect(d) {
+				continue
+			}
+			host, _, err := o.autoHostAs(ctx, t, slug)
+			if err != nil {
+				return nil, err
+			}
+			if host != d.Host {
+				rows = append(rows, hostRow{ID: d.ID, Host: host, Explicit: d.TileIngress})
+			}
+		}
+	}
+	return rows, nil
+}
+
+// refreshAutoHostsGuarded is refreshAutoHosts; guarded says the caller's
+// guard already named these moves (autoHostRows), so none is asked again.
+// Otherwise a move that would flip an address between public and private has
+// nobody to ask (the rename is in): that row stays on its old name and the
+// returned lines say so.
+func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, guarded bool) (held []string, err error) {
 	moved := false
 	for _, t := range ts {
 		ds, err := o.domains.ListByTile(ctx, t.ID)
 		if err != nil {
-			return err
+			return held, err
 		}
 		for _, d := range ds {
 			if !d.Auto || generatedRedirect(d) {
@@ -420,49 +459,54 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			host, res, err := o.autoHost(ctx, t)
 			if err != nil {
-				return err
+				return held, err
 			}
 			if host == d.Host {
 				continue
 			}
 			if err := o.checkRouteHost(ctx, host); err != nil {
-				return err
+				return held, err
 			}
 			if err := o.checkNotCustom(ctx, host); err != nil {
-				return err
+				return held, err
 			}
 			if err := o.checkMovedRecords(ctx, t, host, d.Records, false); err != nil {
-				return err
+				return held, err
 			}
 			s, err := specOf(d)
 			if err != nil {
-				return err
+				return held, err
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
-			// the row's own ingress is written to the rows of the host it moves to
+			// the row joins the rows of the host it moves to: its own ingress is written
+			// to them, or it takes theirs
 			unlock := o.lockIngress()
-			if s.TileIngress != "" {
+			if !guarded {
 				if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
 					unlock()
-					return err
+					if errors.As(err, new(*ConfirmNeeded)) {
+						held = append(held, d.Host+" stays on its old name: "+host+" would change who can reach it. Move it by hand.")
+						continue
+					}
+					return held, err
 				}
 			}
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
 			unlock()
 			if err != nil {
-				return err
+				return held, err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
-				return err
+				return held, err
 			}
 			moved = true
 		}
 	}
 	if !moved {
-		return nil
+		return held, nil
 	}
-	return o.sync.Sync(ctx)
+	return held, o.sync.Sync(ctx)
 }
 
 // repointRedirects sends every generated redirect that pointed at from to

@@ -119,8 +119,13 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		if pp, err = o.planChange(ctx, og, scopeChange{Kind: ScopeEnv, ID: id, Rename: sl}, nil, true); err != nil {
 			return cur, nil, nil, err
 		}
-		// the env takes the ingress default of its new slug's tier
-		if flips, err = o.guardDefaults(ctx, hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}, by, pp, confirm); err != nil {
+		// the env takes the ingress default of its new slug's tier, and its
+		// generated hosts move to the names the slug gives them
+		c := hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}
+		if c.Rows, err = o.autoHostRows(ctx, id, sl); err != nil {
+			return cur, nil, nil, err
+		}
+		if flips, err = o.guardDefaults(ctx, c, by, pp, confirm); err != nil {
 			return cur, nil, nil, err
 		}
 	}
@@ -170,7 +175,9 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	if err != nil {
 		return e, warn, jobs, err
 	}
-	if err := o.refreshAutoHosts(ctx, ts); err != nil {
+	held, err := o.refreshAutoHostsGuarded(ctx, ts, true)
+	warn = append(warn, held...)
+	if err != nil {
 		return e, warn, jobs, err
 	}
 	now, err := o.readersOf(ctx, sc, true)
