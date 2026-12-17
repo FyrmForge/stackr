@@ -1014,7 +1014,7 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 	if err := checkLimits(e); err != nil {
 		return nil, err
 	}
-	if d.ContainerPort < 1 || d.ContainerPort > 65535 {
+	if d.ContainerPort < 0 || d.ContainerPort > 65535 {
 		return nil, errs.Invalidf("port", "the container port is not a port")
 	}
 	if err := checkHealth(t); err != nil {
