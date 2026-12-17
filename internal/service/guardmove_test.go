@@ -120,7 +120,8 @@ func TestRenameAskedOfTheProviderDoesNotHoldTheIngressLock(t *testing.T) {
 			free <- err
 		}()
 		select {
-		case <-free:
+		case err := <-free:
+			t.Log("the other verb finished:", err)
 		case <-time.After(3 * time.Second):
 			t.Error("another ingress verb waited for the provider's answer")
 		}
