@@ -202,6 +202,7 @@ func (st *ingressStage) draw(rows []ui.DomainRow) {
 	for i := range rows {
 		if rows[i].ID == st.id && rows[i].Ingress != nil {
 			rows[i].Ingress.Error, rows[i].Ingress.Open, rows[i].Ingress.Ask = st.err, true, st.ask
+			rows[i].Ingress.Picked, rows[i].Ingress.Refused = st.picked, true
 		}
 	}
 }

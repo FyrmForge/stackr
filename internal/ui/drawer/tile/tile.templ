@@ -1713,7 +1713,7 @@ templ tileIngress(v View, id string, t TileIngressView) {
 			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 				@ingressRead(t, true)
 			</summary>
-			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
+			<form id={ "tile-ingress-" + id } data-bar data-refused?={ t.Refused } novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
 				if t.Ask != nil {
 					@c.Ask(t.ask())
 				}

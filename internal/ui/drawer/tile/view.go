@@ -262,6 +262,7 @@ type TileIngressView struct {
 	Open    bool       // the editor is open after a refusal
 	Error   string     // a refused save's reason
 	Ask     *c.AskView // a refusal that lists what the save flips: one yes, then the save goes through
+	Refused bool       // drawn again after a refusal: Picked is the typed pick, still to save
 }
 
 // IngressChoice is one radio of the editor.

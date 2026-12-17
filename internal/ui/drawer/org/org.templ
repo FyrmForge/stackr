@@ -60,6 +60,14 @@ type PRRow struct {
 	Set     string // the stored name
 	Choices []Opt
 	Plan    *TierPlan
+	Typed   *TierTyped
+}
+
+// TierTyped is what was typed in a defaults form whose save waits for its
+// confirm: the form is drawn again with it, open, still to save.
+type TierTyped struct {
+	Ingress, Pin, Name string
+	Locked             bool
 }
 
 // TierPlan is what a save would do, shown before it is confirmed. Action
@@ -89,6 +97,7 @@ type TierRow struct {
 	Pin      string // placement name, "" = none
 	Choices  []Opt
 	Plan     *TierPlan
+	Typed    *TierTyped
 }
 
 type MembersView struct {
@@ -349,22 +358,22 @@ templ Tiers(v TiersView) {
 								@tierMove(v.Base, "Move "+t.Slug+" down", "↓", t.Down)
 							</span>
 						}
-						<details class="contents">
+						<details class="contents" open?={ t.Typed != nil && t.Typed.Name != "" }>
 							<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Rename</summary>
-							<form id={ "bar-tier-" + t.Slug } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
-								<input name="name" value={ t.Slug } required class="input font-mono flex-1 min-w-32" aria-label={ "New name for " + t.Slug }/>
+							<form id={ "bar-tier-" + t.Slug } data-bar data-refused?={ t.Typed != nil && t.Typed.Name != "" } novalidate hx-post={ v.Base + "/" + t.Slug + "/rename" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+								<input name="name" value={ typedName(t) } required class="input font-mono flex-1 min-w-32" aria-label={ "New name for " + t.Slug }/>
 								<p class="basis-full text-xs text-rw-faint" data-hint>Envs keep the old name until renamed to match.</p>
 							</form>
 						</details>
-						<details class="contents">
+						<details class="contents" open?={ t.Typed != nil && t.Typed.Name == "" }>
 							<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Defaults</summary>
-							<form id={ "bar-tier-" + t.Slug + "-defaults" } data-bar novalidate hx-post={ v.Base + "/" + t.Slug + "/defaults" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
-								<label class="basis-full text-sm flex items-center gap-2 text-rw-text"><input type="checkbox" name="locked" value="1" checked?={ t.Locked } class="accent-rw-accent"/> <span>Locked</span></label>
+							<form id={ "bar-tier-" + t.Slug + "-defaults" } data-bar data-refused?={ t.Typed != nil && t.Typed.Name == "" } novalidate hx-post={ v.Base + "/" + t.Slug + "/defaults" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+								<label class="basis-full text-sm flex items-center gap-2 text-rw-text"><input type="checkbox" name="locked" value="1" checked?={ typedLocked(t) } class="accent-rw-accent"/> <span>Locked</span></label>
 								<label class="text-sm text-rw-text" for={ "ingress-" + t.Slug }>Tile ingress</label>
-								@optSelect("ingress-"+t.Slug, "ingress", "Tile ingress of "+t.Slug, "Not set", t.Choices, t.Set)
+								@optSelect("ingress-"+t.Slug, "ingress", "Tile ingress of "+t.Slug, "Not set", t.Choices, typedIngress(t.Typed, t.Set))
 								if v.CanPin {
 									<label class="text-sm text-rw-text" for={ "pin-" + t.Slug }>Placement</label>
-									@optSelect("pin-"+t.Slug, "pin", "Placement of "+t.Slug, "No pin", v.Places, t.Pin)
+									@optSelect("pin-"+t.Slug, "pin", "Placement of "+t.Slug, "No pin", v.Places, typedPin(t))
 								}
 								<p class="basis-full text-xs text-rw-faint" data-hint>Addresses that name their own tile ingress keep it.</p>
 							</form>
@@ -383,11 +392,11 @@ templ Tiers(v TiersView) {
 					<span class="block text-xs text-rw-muted">{ "Tile ingress " + v.PR.Ingress }</span>
 				</span>
 				if v.Base != "" {
-					<details class="contents">
+					<details class="contents" open?={ v.PR.Typed != nil }>
 						<summary class="btn btn-ghost btn-sm cursor-pointer list-none">Defaults</summary>
-						<form id="bar-tier-pr-defaults" data-bar novalidate hx-post={ v.Base + "/pr/ingress" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
+						<form id="bar-tier-pr-defaults" data-bar data-refused?={ v.PR.Typed != nil } novalidate hx-post={ v.Base + "/pr/ingress" } hx-target={ target() } hx-swap="outerHTML" class="basis-full flex flex-wrap items-center gap-2 pt-2 mt-1">
 							<label class="text-sm text-rw-text" for="ingress-pr">Tile ingress</label>
-							@optSelect("ingress-pr", "ingress", "Tile ingress of PR envs", "Not set", v.PR.Choices, v.PR.Set)
+							@optSelect("ingress-pr", "ingress", "Tile ingress of PR envs", "Not set", v.PR.Choices, typedIngress(v.PR.Typed, v.PR.Set))
 						</form>
 					</details>
 					if v.PR.Plan != nil {
@@ -408,6 +417,36 @@ templ Tiers(v TiersView) {
 			<p class="mt-1.5 text-xs text-rw-faint" data-hint>A new tier starts locked. Envs named like it join it.</p>
 		}
 	</div>
+}
+
+// typedIngress is the pick of a defaults form drawn again with what was
+// typed, else the stored one.
+func typedIngress(t *TierTyped, stored string) string {
+	if t != nil {
+		return t.Ingress
+	}
+	return stored
+}
+
+func typedPin(t TierRow) string {
+	if t.Typed != nil {
+		return t.Typed.Pin
+	}
+	return t.Pin
+}
+
+func typedLocked(t TierRow) bool {
+	if t.Typed != nil && t.Typed.Name == "" {
+		return t.Typed.Locked
+	}
+	return t.Locked
+}
+
+func typedName(t TierRow) string {
+	if t.Typed != nil && t.Typed.Name != "" {
+		return t.Typed.Name
+	}
+	return t.Slug
 }
 
 // tierValues is a tier's defaults as text.

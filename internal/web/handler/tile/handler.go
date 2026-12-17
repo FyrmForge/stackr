@@ -119,6 +119,7 @@ type typed struct {
 // ingressStage is a refused "Tile ingress" save: the editor stays open with why.
 type ingressStage struct {
 	id, err string
+	picked  string // the radio the person chose, not the stored one
 	ask     *comp.AskView
 }
 
@@ -926,7 +927,7 @@ func (h *handler) SetDomainTileIngress(c *echo.Context) error {
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, ask: ask}})
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, picked: c.FormValue("ingress"), ask: ask}})
 	}
 	return h.after(c, "settings", "Saved.", err)
 }

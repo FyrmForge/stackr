@@ -237,6 +237,18 @@ func keepPlan(c *echo.Context) {
 	c.Response().Header().Set("HX-Replace-Url", u.RequestURI())
 }
 
+// typed is the form the plan came from, as the person left it: drawn open
+// and unsaved while the plan waits, so Cancel loses nothing. Delete has no form.
+func (p *pendingPlan) typed() *orgui.TierTyped {
+	if p.verb == "delete" {
+		return nil
+	}
+	return &orgui.TierTyped{
+		Ingress: p.vals.Get("ingress"), Pin: p.vals.Get("pin"), Name: p.vals.Get("name"),
+		Locked: p.vals.Get("locked") != "",
+	}
+}
+
 func (p *pendingPlan) view(action string) *orgui.TierPlan {
 	v := &orgui.TierPlan{Action: action, Word: p.slug}
 	for k, vs := range p.vals {
@@ -368,6 +380,7 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 	v.PR.Choices, v.PR.Ingress = choices(pg.PRIngress)
 	if plan != nil && plan.slug == "pr" {
 		v.PR.Plan = plan.view(v.Base + "/pr/ingress")
+		v.PR.Typed = plan.typed()
 	}
 	slugs := make([]string, len(ts))
 	for i, t := range ts {
@@ -386,6 +399,7 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 		r.Choices, r.Ingress = choices(t.TileIngress)
 		if plan != nil && plan.slug == t.Slug {
 			r.Plan = plan.view(v.Base + "/" + t.Slug + "/" + plan.verb)
+			r.Typed = plan.typed()
 		}
 		if owner {
 			r.Delete = comp.ConfirmView{
