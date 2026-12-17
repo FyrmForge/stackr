@@ -112,3 +112,6 @@ func (o *Orchestrator) SetTSProbeFailedForTest(id, host, gen, why string) {
 	s.ProbeFailed = map[string]string{canonHost(host): why}
 	o.ts.set(id, s)
 }
+
+// SyncRunsForTest is how many proxy builds ran.
+func (o *Orchestrator) SyncRunsForTest() uint64 { return o.sync.Runs() }

@@ -203,6 +203,36 @@ func TestClearingTheHostPickIsCheckedAfterTheEdit(t *testing.T) {
 	}
 }
 
+// The wait on a failed probe pushes the proxy config again on every look: the
+// probe may have hit a config that was stale, and nothing else would build it.
+func TestCutoverToPrivatePushesAgainWhileTheProbeFails(t *testing.T) {
+	t.Parallel()
+	r := newCutRig(t)
+	ctx := context.Background()
+	host := "shop.acme.dev"
+	d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+	must(t, err)
+	must(t, r.env.Orch.ReconcileDNSForTest(ctx))
+	r.settle(t)
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+	must(t, err)
+	r.gate(false)
+	r.status(true, "")
+	r.pass(t)
+	r.env.Orch.SetTSProbeFailedForTest(r.install, host, r.gen(t), "the site answers 503")
+	r.pass(t) // the wait is known
+	for range 2 {
+		before := r.env.Orch.SyncRunsForTest()
+		r.pass(t)
+		if r.env.Orch.SyncRunsForTest() == before {
+			t.Fatal("a look at a failed probe pushed no proxy config")
+		}
+		if c, _ := r.row(t, host); !strings.Contains(c.Error, "Waiting because the site answers 503.") {
+			t.Fatalf("row = %+v", c)
+		}
+	}
+}
+
 // An app that answers 502 (or a held address, or one with no running replica) does not publish its split entry.
 // The row says what came back, the public side stays closed meanwhile, and the switch ends once the app answers.
 func TestCutoverToPrivateWaitsForAnAppThatIsDown(t *testing.T) {

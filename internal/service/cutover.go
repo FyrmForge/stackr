@@ -459,12 +459,12 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 				if err != nil {
 					return false, err
 				}
-				if ok, why, err := o.cutoverPushAcked(ctx, p.Host+"/private", []string{dn}); err != nil || !ok {
-					return o.cutoverWaitSave(ctx, f, &r, why, err)
-				}
 				gen := passGen
 				if advanced {
 					gen = eff.Generation
+				}
+				if ok, why, err := o.cutoverPushAcked(ctx, p.Host+"/private", []string{dn}, o.cutoverProbeFailed(ctx, p.Host, gen)); err != nil || !ok {
+					return o.cutoverWaitSave(ctx, f, &r, why, err)
 				}
 				if ok, why := o.cutoverProbed(ctx, p.Host, gen); !ok {
 					return o.cutoverWaitSave(ctx, f, &r, why, nil)
@@ -569,7 +569,8 @@ func (o *Orchestrator) forgetCutoverBase(host string) {
 // begins at the first look after a start or a restart, and is kept when a
 // push fails: only what each node applied counts, never the error of a run.
 // A node the last build left out (its config failed) has applied nothing.
-func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes []string) (ok bool, why string, err error) {
+func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes []string, again ...bool) (ok bool, why string, err error) {
+	retry := len(again) > 0 && again[0] // the last probe failed: the config it hit may be stale, push once more per look
 	if o.sync == nil {
 		return true, "", nil
 	}
@@ -600,7 +601,7 @@ func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes [
 		}
 		return ""
 	}
-	if behind() == "" && have {
+	if behind() == "" && have && !retry {
 		return true, "", nil
 	}
 	st := &o.domApply.cut
@@ -608,7 +609,10 @@ func (o *Orchestrator) cutoverPushAcked(ctx context.Context, key string, nodes [
 	last, pushedBefore := st.pushed[key]
 	if have && pushedBefore && time.Since(last) < cutoverEvery {
 		st.mu.Unlock()
-		return false, behind(), nil // a push is out: the kicks of a records sync do not repeat it
+		if w := behind(); w != "" || !retry {
+			return false, w, nil
+		}
+		return true, "", nil // a push is out: the kicks of a records sync do not repeat it
 	}
 	if st.pushed == nil {
 		st.pushed = map[string]time.Time{}
@@ -696,6 +700,17 @@ func (o *Orchestrator) hostServingNodes(ctx context.Context, host string) ([]str
 	}
 	slices.Sort(out)
 	return slices.Compact(out), true, nil
+}
+
+// cutoverProbeFailed says the connector's last probe of host, against gen,
+// reached the listener and was not served.
+func (o *Orchestrator) cutoverProbeFailed(ctx context.Context, host, gen string) bool {
+	b, bound, err := o.tsBindingOf(ctx)
+	if err != nil || !bound || b.State != tsActive {
+		return false
+	}
+	s, ok := o.tsRuntimeOf(b.InstallID)
+	return ok && s.ProbedGen == gen && s.ProbeFailed[canonHost(host)] != "" && !s.Probed[canonHost(host)]
 }
 
 // cutoverProbed says whether the connector reached host through the private
