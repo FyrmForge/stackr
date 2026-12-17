@@ -12,10 +12,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -333,6 +335,16 @@ func TestStuckMoveSaysWhereItRunsAndSaysTheCauseOnce(t *testing.T) {
 	must(t, err)
 	if v.State != RunsOnStuck || v.Still == "" || strings.Count(v.Reason, "boom") != 1 || strings.Contains(v.Reason, "Error response") {
 		t.Fatalf("view = %+v", v)
+	}
+	// a cron tile has no container between its runs: the env still runs
+	for _, f := range []*dockerfake.Fake{n.ctlFake, n.wFake} {
+		for i := range f.Containers {
+			f.Containers[i].State = "running"
+		}
+	}
+	must(t, n.st.Tiles.Create(ctx, store.Tile{ID: "nightly", StackID: n.stack, EnvironmentID: n.dev.ID, Name: "nightly", Slug: "nightly", Kind: tile.Cron, UpdatePolicy: "manual"}))
+	if c, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); err != nil || c.Still != v.Still || c.Stopped {
+		t.Fatalf("with a cron tile beside it: %+v, %v", c, err)
 	}
 }
 
