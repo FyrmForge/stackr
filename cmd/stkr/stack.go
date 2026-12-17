@@ -614,7 +614,7 @@ func (a *app) changes(pl map[string]any, lists ...string) {
 func (a *app) promote() *cobra.Command {
 	var dry, withMove bool
 	var remove []string
-	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run",
+	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run,promote.move-status",
 		"Promote a release (number or id) into --env: prints the plan, then asks", exact(1),
 		a.at(atEnv, func(c *cobra.Command, p string, args []string) error {
 			return a.move(c, p, args[0], dry, withMove, "promote",
@@ -630,7 +630,7 @@ func (a *app) promote() *cobra.Command {
 func (a *app) rollback() *cobra.Command {
 	var tag string
 	var dry, withMove bool
-	c := waits(leaf("rollback", "release.list,promote.plan,promote.rollback",
+	c := waits(leaf("rollback", "release.list,promote.plan,promote.rollback,promote.move-status",
 		"Put --env back on an earlier release: prints the plan, then asks", exact(0),
 		a.at(atEnv, func(c *cobra.Command, p string, _ []string) error {
 			if tag == "" {

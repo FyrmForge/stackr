@@ -188,7 +188,7 @@ func TestRunsOnRestInherited(t *testing.T) {
 	n := newPMFix(t)
 	v, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
 	must(t, err)
-	if v.State != RunsOnRest || v.Name != "eu" || v.Own != "" || v.From != "default" || v.Inherit != DefaultPlacement {
+	if v.State != RunsOnRest || v.Name != "eu" || v.Own != "" || v.From != "" || v.Inherit != DefaultPlacement { // dev sits on eu while its pins give default: no origin
 		t.Fatalf("env box = %+v", v)
 	}
 	must(t, n.orch.setPin(ctx, ScopeOrg, n.orgID(t), "eu", nil))
