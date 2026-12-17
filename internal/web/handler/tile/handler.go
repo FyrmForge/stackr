@@ -116,7 +116,7 @@ type typed struct {
 }
 
 // ingressStage is a refused "Tile ingress" save: the editor stays open with why.
-type ingressStage struct{ id, err string }
+type ingressStage struct{ id, err, confirm string }
 
 // accessStage is what the editor of one domain holds: the form as it stands
 // (an address added or removed, or a refused save), drawn over the stored row.
@@ -888,13 +888,18 @@ func (h *handler) SetDomainTileIngress(c *echo.Context) error {
 	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
-	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"))
+	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"), c.FormValue("confirm"))
 	if msg, ok := render.Refused(err); err != nil && ok {
+		var cn *service.ConfirmNeeded
+		code := ""
+		if errors.As(err, &cn) {
+			code = cn.Code
+		}
 		v, hd, err := h.view(c, "settings")
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg}})
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, confirm: code}})
 	}
 	return h.after(c, "settings", "Saved.", err)
 }

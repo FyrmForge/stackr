@@ -299,7 +299,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		if err != nil {
 			return "", err
 		}
-		en, warn, err := h.orch.RenameEnv(ctx, cd.s.Env.ID, c.FormValue("name"))
+		en, warn, _, err := h.orch.RenameEnvMove(ctx, middleware.Principal(c), cd.s.Env.ID, c.FormValue("name"), c.FormValue("confirm"))
 		if err != nil {
 			return "", err
 		}

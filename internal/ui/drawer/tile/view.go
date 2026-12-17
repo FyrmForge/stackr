@@ -260,6 +260,7 @@ type TileIngressView struct {
 	Edit    string // where the editor posts; "" = no pencil
 	Open    bool   // the editor is open after a refusal
 	Error   string // a refused save's reason
+	Confirm string // the code of a refusal that lists what the save flips: rides in a hidden field
 }
 
 // IngressChoice is one radio of the editor.

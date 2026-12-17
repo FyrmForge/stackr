@@ -245,7 +245,12 @@ func (p *pendingPlan) view(action string) *orgui.TierPlan {
 	slices.SortFunc(v.Vals, func(a, b orgui.Opt) int { return cmp.Compare(a.Value, b.Value) })
 	moves := func(ps []service.PlacementMovePlan) {
 		for _, pl := range ps {
-			v.Moves = append(v.Moves, pl.Placement+": "+pl.From+" to "+pl.To)
+			for _, e := range pl.Envs { // one line per env, by name
+				v.Moves = append(v.Moves, e.Path+": "+pl.From+" to "+pl.To)
+			}
+			if len(pl.Envs) == 0 {
+				v.Moves = append(v.Moves, pl.Placement+": "+pl.From+" to "+pl.To)
+			}
 			for _, k := range pl.Checks {
 				if !k.OK {
 					v.Failed = append(v.Failed, k.Name+": "+k.Detail)

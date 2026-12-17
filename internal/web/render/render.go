@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -556,6 +557,11 @@ func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 		return msg, true
 	}
 	form, _ := c.FormValues()
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		// the form draws again with the code in its hidden confirm: pressing Save confirms
+		form = maps.Clone(form)
+		form.Set("confirm", cn.Code)
+	}
 	r := &components.Refused{Row: row, Msg: msg, Vals: form}
 	if bad, invalid := errs.IsInvalid(err); invalid && row != "" {
 		r.Field = bad.Field

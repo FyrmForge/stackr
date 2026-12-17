@@ -201,7 +201,7 @@ func (st *ingressStage) draw(rows []ui.DomainRow) {
 	}
 	for i := range rows {
 		if rows[i].ID == st.id && rows[i].Ingress != nil {
-			rows[i].Ingress.Error, rows[i].Ingress.Open = st.err, true
+			rows[i].Ingress.Error, rows[i].Ingress.Open, rows[i].Ingress.Confirm = st.err, true, st.confirm
 		}
 	}
 }

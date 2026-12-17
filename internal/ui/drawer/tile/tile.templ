@@ -1705,6 +1705,7 @@ templ tileIngress(v View, id string, t TileIngressView) {
 				@ingressRead(t, true)
 			</summary>
 			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
+				<input type="hidden" name="confirm" value={ t.Confirm }/>
 				<div data-field class="group/f space-y-1 py-1">
 					<fieldset class="m-0 min-w-0 border-0 p-0">
 						<legend class="settings-label p-0">Tile ingress <span class="hidden group-data-[edited]/f:inline" data-find-skip><span class="changed-dot" title="Changed"></span></span></legend>
