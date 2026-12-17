@@ -65,12 +65,7 @@ func (o *Orchestrator) moveAccessGate(ctx context.Context, envID string) error {
 	if err != nil || len(miss) == 0 {
 		return err
 	}
-	what := hostgrant.Text(miss)
-	if _, asked, err := o.asks(ctx, stackID); err == nil && !slices.Contains(asked, what) {
-		if _, err := o.enqueue(ctx, kindAccessAsk, accessAskJob{EnvID: envID}, "access:"+envID); err != nil {
-			slog.Warn("move: access ask not queued", "env", envID, "err", err)
-		}
-	}
+	o.askAccess(ctx, stackID, envID, miss)
 	path := "The env"
 	if e, err := o.envs.Get(ctx, envID); err == nil {
 		if p, err := o.pmEnvPath(ctx, e); err == nil && p != "" {
@@ -78,7 +73,17 @@ func (o *Orchestrator) moveAccessGate(ctx context.Context, envID string) error {
 		}
 	}
 	return errs.Conflictf("%s cannot move yet: it needs %s, and no server admin has approved that. A server admin approves it under Host access on the stack, then try again.",
-		path, strings.TrimPrefix(errs.AskShown(what), hostgrant.Prefix))
+		path, strings.TrimPrefix(errs.AskShown(hostgrant.Text(miss)), hostgrant.Prefix))
+}
+
+// askAccess leaves one ask for the lines miss on the stack, for a server admin.
+func (o *Orchestrator) askAccess(ctx context.Context, stackID, envID string, miss []string) {
+	if _, asked, err := o.asks(ctx, stackID); err != nil || slices.Contains(asked, hostgrant.Text(miss)) {
+		return
+	}
+	if _, err := o.enqueue(ctx, kindAccessAsk, accessAskJob{EnvID: envID}, "access:"+envID); err != nil {
+		slog.Warn("move: access ask not queued", "env", envID, "err", err)
+	}
 }
 
 // runAccessAsk parks on what the env's tiles lack until it is granted.
@@ -91,11 +96,14 @@ func (o *Orchestrator) runAccessAsk(ctx context.Context, r *jobs.Run, p accessAs
 }
 
 // plainApproval turns an approval park inside a move's error into plain
-// words. A move never parks on approval: it would hold the env for ever with
-// nothing for an admin to approve.
-func plainApproval(err error) error {
+// words. A move never parks on approval: it would hold the env for ever. What
+// it lacks is left as an ask, so it can be approved and the move tried again.
+func (o *Orchestrator) plainApproval(ctx context.Context, envID string, err error) error {
 	if _, ok := errs.IsNeedsApproval(err); !ok {
 		return err
+	}
+	if stackID, miss, merr := o.moveMissing(ctx, envID); merr == nil && len(miss) > 0 {
+		o.askAccess(ctx, stackID, envID, miss)
 	}
 	return errors.New(strings.ReplaceAll(err.Error(), "waiting: ", "needs "))
 }

@@ -277,7 +277,7 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		}
 		if gerr != nil {
 			m, err = f.Rollback(ctx, m, gerr, r.Log)
-			return o.moveTail(ctx, p, m, plainApproval(err))
+			return o.moveTail(ctx, p, m, o.plainApproval(ctx, p.EnvID, err))
 		}
 	}
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
@@ -286,7 +286,7 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		o.markCancelled(ctx, p.MoveID)   // a restart in the middle finishes the cancel
 		m, err = o.cancelMove(ctx, f, p.MoveID, r.Log, m, err)
 	}
-	return o.moveTail(ctx, p, m, plainApproval(err))
+	return o.moveTail(ctx, p, m, o.plainApproval(ctx, p.EnvID, err))
 }
 
 // moveTail is what a move leaves behind once its flow stopped: the audit row,
@@ -518,8 +518,9 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 // and exits. A repeat redeploys.
 func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	o := e.o
-	if id, ok := move.RestartOf(ctx); ok { // the old copy again: only what it was checked for
-		o.restartedWithoutGrant(ctx, envID)
+	plain := ctx // asks the grant alone
+	id, restart := move.RestartOf(ctx)
+	if restart { // the old copy again: only what it was checked for
 		ctx = deploy.WithRestart(ctx, o.recordedAccess(ctx, id))
 	}
 	if cur, err := o.envNode(ctx, envID); err != nil {
@@ -555,6 +556,9 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 			return fmt.Errorf("deploy %s: %w", t.Slug, err)
 		}
 		done = append(done, t.ID)
+	}
+	if restart {
+		o.restartedWithoutGrant(plain, envID)
 	}
 	if err := o.afterDeploy(ctx, done, true); err != nil {
 		return err

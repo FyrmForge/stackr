@@ -208,6 +208,10 @@ func restartRefused(t *testing.T, record bool, change func(*Tile)) {
 	if got := strings.Count(strings.Join(callNames(n.ctlFake), " "), "Run("); got != runs {
 		t.Fatalf("the old copy started with access nobody approved")
 	}
+	if evs, _ := n.orch.SecurityLog(ctx, SecurityFilter{Action: "move.restart-without-grant"}); len(evs) != 0 {
+		t.Fatalf("the log says the refused old copy started")
+	}
+	n.pendingGrant(t) // something for an admin to approve
 }
 
 func TestRestartRefusesAMountAddedDuringTheMove(t *testing.T) {

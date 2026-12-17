@@ -183,7 +183,7 @@ func (o *Orchestrator) cancelParkedMove(p moveJob) {
 		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
 		return
 	}
-	_ = o.moveTail(ctx, p, m, plainApproval(err))
+	_ = o.moveTail(ctx, p, m, o.plainApproval(ctx, p.EnvID, err))
 }
 
 // forgetBack drops what the copy back of a finished move kept: its "since",
