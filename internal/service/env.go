@@ -109,6 +109,7 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	defer unlock()
 	var pp pinChange
 	var flips []IngressFlip
+	var approved map[string]bool // what the guard named and got a yes for; a type that cannot ask has none
 	if cur, err := o.envs.Get(ctx, id); err != nil {
 		return cur, nil, nil, err
 	} else if sl := slug.Make(strings.TrimSpace(name)); cur.Type == environment.Static && sl != "" && sl != cur.Slug {
@@ -127,6 +128,10 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		}
 		if flips, err = o.guardDefaults(ctx, c, by, pp, confirm); err != nil {
 			return cur, nil, nil, err
+		}
+		approved = map[string]bool{}
+		for _, f := range flips {
+			approved[canonHost(f.Host)] = true
 		}
 	}
 	// [old] and [new] refs from other envs, and its own view if it joins or
@@ -175,7 +180,7 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	if err != nil {
 		return e, warn, jobs, err
 	}
-	held, err := o.refreshAutoHostsGuarded(ctx, ts, true)
+	held, err := o.refreshAutoHostsGuarded(ctx, ts, approved)
 	warn = append(warn, held...)
 	if err != nil {
 		return e, warn, jobs, err

@@ -417,7 +417,7 @@ func specOf(d Domain) (DomainSpec, error) {
 // the host until the stack's next promote. Under the org's own resource the
 // org slug is in the resource's host, which a rename does not move.
 func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) ([]string, error) {
-	return o.refreshAutoHostsGuarded(ctx, ts, false)
+	return o.refreshAutoHostsGuarded(ctx, ts, nil)
 }
 
 // autoHostRows are the rows of env id's tiles that the generated names move
@@ -450,12 +450,12 @@ func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hos
 	return rows, nil
 }
 
-// refreshAutoHostsGuarded is refreshAutoHosts; guarded says the caller's
-// guard already named these moves (autoHostRows), so none is asked again.
-// Otherwise a move that would flip an address between public and private has
-// nobody to ask (the rename is in): that row stays on its old name and the
-// returned lines say so.
-func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, guarded bool) (held []string, err error) {
+// refreshAutoHostsGuarded is refreshAutoHosts; approved is the hosts the
+// caller's guard already named and got a yes for (autoHostRows). A move that
+// would flip an address between public and private, or any not in approved
+// as it stands now, has nobody to ask (the rename is in): that row stays on
+// its old name and the returned lines say so.
+func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, approved map[string]bool) (held []string, err error) {
 	moved := false
 	for _, t := range ts {
 		ds, err := o.domains.ListByTile(ctx, t.ID)
@@ -491,10 +491,12 @@ func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, g
 			// the row joins the rows of the host it moves to: its own ingress is written
 			// to them, or it takes theirs
 			unlock := o.lockIngress()
-			if !guarded {
-				if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
+			if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
+				var cn *ConfirmNeeded
+				isAsk := errors.As(err, &cn)
+				if !isAsk || !confirmedBy(cn, approved) {
 					unlock()
-					if errors.As(err, new(*ConfirmNeeded)) {
+					if isAsk {
 						held = append(held, d.Host+" stays on its old name: "+host+" would change who can reach it. Move it by hand.")
 						continue
 					}
@@ -725,4 +727,18 @@ type RefName = deploy.RefName
 // autocomplete and the unknown-ref check; see deploy.Flow.RefNames.
 func (o *Orchestrator) RefNames(ctx context.Context, envID, tileID string, forDomain bool) ([]RefName, error) {
 	return o.deploy.RefNames(ctx, envID, tileID, forDomain)
+}
+
+// confirmedBy says whether every address a refusal names was approved
+// before, and it moves no env.
+func confirmedBy(cn *ConfirmNeeded, approved map[string]bool) bool {
+	if len(cn.Moves) > 0 {
+		return false
+	}
+	for _, f := range cn.Flips {
+		if !approved[canonHost(f.Host)] {
+			return false
+		}
+	}
+	return true
 }
