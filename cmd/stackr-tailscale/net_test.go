@@ -242,6 +242,17 @@ func TestProbeHost(t *testing.T) {
 	}
 }
 
+// The proxy's own gateway answers (dead upstream, held route, no replica) are no readiness; an app's other answers are.
+func TestProbeHostGatewayErrorsAreNotReady(t *testing.T) {
+	src, dst := probeAddrs()
+	for code, ready := range map[int]bool{200: true, 301: true, 401: true, 403: true, 404: true, 500: true, 502: false, 503: false, 504: false} {
+		_, f := proxyTLS(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+		if err := f.ProbeHost(context.Background(), src, dst, "example.com"); (err == nil) != ready {
+			t.Errorf("%d: ready=%v err=%v", code, ready, err)
+		}
+	}
+}
+
 func TestProbeHostAbortIsFail(t *testing.T) {
 	src, dst := probeAddrs()
 	_, f := proxyTLS(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })

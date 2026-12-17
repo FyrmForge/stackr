@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -109,9 +110,14 @@ func (f *Forwarder) Probe(ctx context.Context, src, dst net.Addr, sni string) er
 }
 
 // ProbeHost does what a visitor does: a PROXY header, a TLS handshake that
-// verifies the chain and the name host, then HEAD / with Host: host. Any HTTP
-// answer passes (a 403 from an allow list is fine); a closed connection, an
-// abort or a TLS failure does not.
+// verifies the chain and the name host, then HEAD / with Host: host. An answer
+// of the app, or one the proxy gives on purpose (401, 403, 404, a redirect, an
+// app's own 500), passes. 502, 503 and 504 do not: they are what the proxy says
+// itself when the upstream is dead, a route is held or no replica runs, and a HEAD
+// cannot tell them from an app that sends one itself. Such an app is not served
+// to visitors either, so its address stays closed until it answers; the cutover
+// says it waits, and changing the address back to its old ingress ends it. A
+// closed connection, an abort or a TLS failure fail too.
 func (f *Forwarder) ProbeHost(ctx context.Context, src, dst net.Addr, host string) error {
 	t := f.Target()
 	if t == "" {
@@ -145,6 +151,10 @@ func (f *Forwarder) ProbeHost(ctx context.Context, src, dst net.Addr, host strin
 		return err
 	}
 	_ = res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return fmt.Errorf("the private route answered %d", res.StatusCode)
+	}
 	return nil
 }
 
