@@ -173,13 +173,16 @@ class SettingsRead extends HTMLElement {
     if (row && (e.target as Element).closest("[data-val]")) this.open(row);
   };
 
-  // A press on Apply blurs the field: closing its row at once moves Apply from
-  // under the pointer and the click is lost, so a held press ends first.
+  // A press on a button (Apply) blurs the field: closing its row at once moves
+  // the button from under the pointer and the click is lost, so the commit
+  // waits for the press to end. Whichever of up or cancel comes first drops the other.
   private onChange = (e: Event): void => {
     const row = (e.target as Element).closest<HTMLElement>("[data-row]");
     if (!row || !(e.target as Element).closest("[data-editor]")) return;
-    if (!document.querySelector(":active")) return this.commit(row);
-    for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, () => setTimeout(() => this.commit(row), 0), { once: true, capture: true });
+    if (!document.querySelector("button:active")) return this.commit(row);
+    const stop = new AbortController();
+    const end = (): void => (stop.abort(), void setTimeout(() => this.commit(row), 0));
+    for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, end, { capture: true, signal: stop.signal });
   };
 
   connectedCallback(): void {

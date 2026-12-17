@@ -160,10 +160,12 @@ class SettingsRead extends HTMLElement {
         const row = e.target.closest("[data-row]");
         if (!row || !e.target.closest("[data-editor]"))
             return;
-        if (!document.querySelector(":active"))
+        if (!document.querySelector("button:active"))
             return this.commit(row);
+        const stop = new AbortController();
+        const end = () => (stop.abort(), void setTimeout(() => this.commit(row), 0));
         for (const t of ["pointerup", "pointercancel"])
-            document.addEventListener(t, () => setTimeout(() => this.commit(row), 0), { once: true, capture: true });
+            document.addEventListener(t, end, { capture: true, signal: stop.signal });
     };
     connectedCallback() {
         this.addEventListener("click", this.onClick);
