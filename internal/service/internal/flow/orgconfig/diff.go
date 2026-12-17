@@ -324,7 +324,7 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 		}
 		if w.TileIngress != t.TileIngress {
 			c := Change{Kind: "tier-ingress", Tile: w.Slug, Old: orNone(t.TileIngress), New: orNone(w.TileIngress)}
-			c.Impact = flipImpact(live.IngressFlips[w.Slug])
+			c.Impact = flipImpact(live.IngressFlips[w.Slug], live.IngressOpens[w.Slug])
 			c.Opens = planfile.Lines(live.IngressOpens[w.Slug])
 			if c.Impact == "" && live.DropsPrivate[w.Slug] {
 				c.Impact = dropsPrivateImpact
@@ -379,11 +379,18 @@ func joinImpact(a, b string) string {
 
 // flipImpact is the impact line of hosts that would move between public and
 // private ("" when none would).
-func flipImpact(hosts []string) string {
+func flipImpact(hosts, opens []string) string {
 	if len(hosts) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d address(es) move between public and private: %s", len(hosts), strings.Join(hosts, ", "))
+	say := make([]string, len(hosts))
+	for i, h := range hosts {
+		say[i] = h + " becomes private"
+		if slices.Contains(opens, h) {
+			say[i] = h + " becomes public"
+		}
+	}
+	return fmt.Sprintf("%d address(es) move between public and private: %s", len(hosts), strings.Join(say, ", "))
 }
 
 // tierPin is the row of a tier's pin: a pin that moves envs is an impact
@@ -411,7 +418,7 @@ func (p *Plan) prIngress(want string, live Live) {
 	if want == live.Org.PRTileIngress {
 		return
 	}
-	c := Change{Kind: "tier-ingress", Tile: planfile.PR, Old: orNone(live.Org.PRTileIngress), New: orNone(want), Impact: flipImpact(live.IngressFlips[planfile.PR]), Opens: planfile.Lines(live.IngressOpens[planfile.PR])}
+	c := Change{Kind: "tier-ingress", Tile: planfile.PR, Old: orNone(live.Org.PRTileIngress), New: orNone(want), Impact: flipImpact(live.IngressFlips[planfile.PR], live.IngressOpens[planfile.PR]), Opens: planfile.Lines(live.IngressOpens[planfile.PR])}
 	if c.Impact == "" && live.DropsPrivate[planfile.PR] {
 		c.Impact = dropsPrivateImpact
 	}

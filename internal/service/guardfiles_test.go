@@ -43,7 +43,7 @@ func TestOrgFileTiersSharingAHostChangeTogether(t *testing.T) {
 	r.orgFile(t, "version: 1\norg: acme\ntiers:\n  dev: {locked: false, tile_ingress: direct}\n  prod: {tile_ingress: direct}\n")
 	r.bind(t, false)
 	pl := r.plans(t)[0]
-	if pl.Status != "pending" || !strings.Contains(pl.Plan, "move between public and private: "+host) {
+	if pl.Status != "pending" || !strings.Contains(pl.Plan, "move between public and private: "+host+" becomes public") {
 		t.Fatalf("plan %s: status %s, plan:\n%s", pl.ID, pl.Status, pl.Plan)
 	}
 	if _, err := r.env.Orch.ApproveOrgPlan(ctx, pl.ID, service.ApproveOpts{}); !isConflict(err) {
