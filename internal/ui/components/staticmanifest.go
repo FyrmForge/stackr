@@ -32,7 +32,7 @@ var StaticManifest = map[string]string{
 	"js/main.js": "js/main.e957e328e30e.js",
 	"js/vendor/htmx.min.js": "js/vendor/htmx.min.e209dda5c823.js",
 	"js/vendor/idiomorph.min.js": "js/vendor/idiomorph.min.4cbd535caf76.js",
-	"js/vendor/sse.min.js": "js/vendor/sse.min.e39082065977.js",
+	"js/vendor/sse.min.js": "js/vendor/sse.min.c7f4ceb4d6c6.js",
 	"js/vendor/uplot.min.js": "js/vendor/uplot.min.19c8d4c6ad88.js",
 	"js/vendor/xterm-addon-fit.js": "js/vendor/xterm-addon-fit.ba3ea256ce06.js",
 	"js/vendor/xterm.js": "js/vendor/xterm.14903579ff54.js",
