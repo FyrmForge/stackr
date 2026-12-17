@@ -325,13 +325,33 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 	}
 
 	if tlsOn {
-		// The answer of a closed host and the private listener need a
-		// certificate whatever the host's rows say: certificates are a
-		// per-node policy here, the routes are not.
-		for _, h := range slices.Concat(in.ClosedHosts, in.PrivateHosts) {
-			if k := hostKey(h); k != "" && !strings.Contains(k, "*") {
-				httpsHosts[k] = true
+		// A closed host or a private one is a host matcher too, so Caddy would
+		// ask a public CA for it. Only a host a row serves over https, or a
+		// managed wildcard covers, gets a certificate; any other is skipped
+		// (it could never get one, and a closed host must look like an unknown
+		// one from outside, which has none either).
+		secured := map[string]bool{}
+		for _, ts := range [][]TileRoute{tiles, private} {
+			for _, t := range ts {
+				for _, d := range t.Domains {
+					if d.HTTPS {
+						secured[hostKey(d.Host)] = true
+					}
+				}
 			}
+		}
+		for _, h := range slices.Concat(in.ClosedHosts, in.PrivateHosts) {
+			k := hostKey(h)
+			switch {
+			case k == "" || strings.Contains(k, "*"):
+			case secured[k] || httpsHosts[k] || ManagedOf(k, in.Managed) != "":
+				httpsHosts[k] = true
+			default:
+				noCert = append(noCert, k)
+			}
+		}
+		for _, h := range hostList(in.ClosedHosts) {
+			noCert = append(noCert, h+".") // the absolute form of the closed-host route
 		}
 	}
 	custom, err := customRoutes(in.Custom)

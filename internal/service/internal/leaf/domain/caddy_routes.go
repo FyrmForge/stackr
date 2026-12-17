@@ -22,6 +22,7 @@ type Route struct {
 func externalRoutes(rs []Route, tlsOn bool, in Install) (plain, secure []placed, wrapper route) {
 	var l4 []placed
 	for _, r := range rs {
+		r.Host = strings.ToLower(strings.TrimSpace(r.Host)) // Caddy compares skip lists as written
 		// serve is the route's proxy, behind the gate that drops what a
 		// connector's ranges forwarded, when one applies.
 		serve := func(host string, rt route) []placed {

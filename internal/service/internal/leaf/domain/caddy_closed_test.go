@@ -1,6 +1,8 @@
 package domain_test
 
 import (
+	"slices"
+	"strings"
 	"encoding/json"
 	"testing"
 
@@ -83,5 +85,61 @@ func TestClosedHostChangeLeavesGuardsAndHeld(t *testing.T) {
 		if got := answer(t, rs, req{"w.example.com", "/", "GET"}); got != "503" {
 			t.Errorf("%s held: %s", l, got)
 		}
+	}
+}
+
+// A closed or private host is asked a certificate only when a row serves it
+// over https or a managed wildcard covers it. An http-only private row on an
+// unmanaged domain gets none (no CA could issue it), and its closed answer is
+// still the unknown host's.
+func TestClosedHostCertificate(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		managed []string
+		row     store.Domain
+		cert    bool
+	}{
+		{"http-only, unmanaged", nil, httpOnly(okRow("wiki.example.com", "")), false},
+		{"http-only, mixed case", nil, httpOnly(okRow("Wiki.Example.COM", "")), false},
+		{"http-only, managed wildcard", []string{"example.com"}, httpOnly(okRow("wiki.example.com", "")), true},
+		{"https, unmanaged", nil, okRow("wiki.example.com", ""), true},
+		{"no row", nil, okRow("other.example.com", ""), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := privInstall()
+			in.Managed = c.managed
+			in.ClosedHosts = []string{"wiki.example.com"}
+			tl := mkTile(cause{name: "ok"}, "t1", "app1", c.row)
+			all, err := domain.BuildAll(in, []domain.TileRoute{tl}, nil, expand)
+			must(t, err)
+			got := managed(t, all["ctl"], "https")
+			if has := slices.Contains(got, "wiki.example.com"); has != c.cert {
+				t.Errorf("certificate for wiki.example.com: %v, want %v (%v)", has, c.cert, got)
+			}
+			for _, h := range got {
+				if strings.HasSuffix(h, ".") {
+					t.Errorf("a certificate is requested for %q", h)
+				}
+			}
+			for _, p := range []string{"/", "/x"} {
+				if a := answer(t, routesOf(t, all["ctl"], "https"), req{"wiki.example.com", p, "GET"}); a != "404" {
+					t.Errorf("closed host %s: %s", p, a)
+				}
+			}
+		})
+	}
+}
+
+// A stored mixed case wildcard (rows written before hosts were lower cased)
+// is skipped under its lower case name.
+func TestStoredMixedCaseWildcardIsSkipped(t *testing.T) {
+	tl := mkTile(cause{name: "ok"}, "t1", "app1", httpOnly(okRow("*.Legacy.Example.net", "")), okRow("keep.example.com", ""))
+	cfg, err := domain.Build(install, []domain.TileRoute{tl}, nil, expand)
+	must(t, err)
+	if got := managed(t, cfg, "https"); slices.Contains(got, "*.legacy.example.net") || !slices.Contains(got, "keep.example.com") {
+		t.Errorf("managed = %v", got)
+	}
+	if strings.Contains(string(cfg), "Legacy") {
+		t.Error("a host matcher keeps its upper case: Caddy compares the skip list as written")
 	}
 }
