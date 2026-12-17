@@ -223,7 +223,7 @@ func TestCutoverToPrivateWaitsForAnAppThatIsDown(t *testing.T) {
 	for range 2 {
 		r.pass(t)
 		c, _ := r.row(t, host)
-		if c.Generation != "" || !strings.Contains(c.Error, "Waiting: the site answers 502.") {
+		if c.Generation != "" || !strings.Contains(c.Error, "Waiting because the site answers 502.") {
 			t.Fatalf("row = %+v, want unpublished with the reason", c)
 		}
 		if got := r.records(host); len(got) != 0 {

@@ -710,7 +710,7 @@ func (o *Orchestrator) cutoverProbed(ctx context.Context, host, gen string) (boo
 	s, ok := o.tsRuntimeOf(b.InstallID)
 	if !ok || !s.ProbedOK(host, time.Now()) || s.ProbedGen != gen {
 		if why := s.ProbeFailed[canonHost(host)]; ok && why != "" && s.ProbedGen == gen && !s.Probed[canonHost(host)] {
-			return false, "Waiting: " + why + "."
+			return false, "Waiting because " + why + "."
 		}
 		return false, wait
 	}
@@ -736,7 +736,7 @@ func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen, host string
 		return false, "Waiting for the Tailscale connector to apply the DNS change."
 	}
 	if toPrivate && s.DNSForeign[canonHost(host)] {
-		return false, "Tailscale already has a split DNS entry for " + host + " that stackr did not write. Delete it in the Tailscale admin console, under DNS."
+		return false, "Waiting for you to delete the split DNS entry for " + host + " in the Tailscale admin console, under DNS. stackr did not write it."
 	}
 	return true, ""
 }

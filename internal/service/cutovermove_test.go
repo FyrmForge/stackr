@@ -18,6 +18,7 @@ func TestMoveOfWords(t *testing.T) {
 		{store.IngressCutover{Direction: cutToPrivate, Step: stepRoutes, Error: "Waiting for the proxy on h4 to apply the change."}, "Going private, 1 of 4: waiting for the proxy on h4 to apply the change."},
 		{store.IngressCutover{Direction: cutToPrivate, Step: stepRecords, Error: "Waiting for the public DNS records to be removed."}, "Going private, 2 of 4: waiting for the public DNS records to be removed."},
 		{store.IngressCutover{Direction: cutToPrivate, Step: stepSplit, Error: "Waiting for the Tailscale connector to reach wiki.example.org on its private listener."}, "Going private, 3 of 4: waiting for the Tailscale connector to reach wiki.example.org on its private listener."},
+		{store.IngressCutover{Direction: cutToPrivate, Step: stepSplit, Error: "Waiting because the site answers 502."}, "Going private, 3 of 4: waiting because the site answers 502."},
 		{store.IngressCutover{Direction: cutToPrivate, Step: stepSplit, Generation: cutPublished, Error: "Waiting for the Tailscale connector to apply the DNS change."}, "Going private, 4 of 4: waiting for the Tailscale connector to apply the DNS change."},
 		{store.IngressCutover{Direction: cutToPrivate, Step: stepSplit, Generation: cutParked}, "Going private, 3 of 4: waiting until it can be served privately."},
 		{store.IngressCutover{Direction: cutToPublic, Step: stepRoutes, Error: "Waiting for the public DNS records to be written."}, "Going public, 1 of 3: waiting for the public DNS records to be written."},
