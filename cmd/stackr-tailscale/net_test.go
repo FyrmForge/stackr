@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -247,8 +248,12 @@ func TestProbeHostGatewayErrorsAreNotReady(t *testing.T) {
 	src, dst := probeAddrs()
 	for code, ready := range map[int]bool{200: true, 301: true, 401: true, 403: true, 404: true, 500: true, 502: false, 503: false, 504: false} {
 		_, f := proxyTLS(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
-		if err := f.ProbeHost(context.Background(), src, dst, "example.com"); (err == nil) != ready {
+		err := f.ProbeHost(context.Background(), src, dst, "example.com")
+		if (err == nil) != ready {
 			t.Errorf("%d: ready=%v err=%v", code, ready, err)
+		}
+		if !ready && probeReason(err) != fmt.Sprintf("the site answers %d", code) {
+			t.Errorf("%d: reason %q", code, probeReason(err))
 		}
 	}
 }
@@ -264,11 +269,11 @@ func TestProbeHostAbortIsFail(t *testing.T) {
 func TestProbeAllReturnsOnlyPassingHosts(t *testing.T) {
 	_, f := proxyTLS(t, func(http.ResponseWriter, *http.Request) {})
 	n := &Node{Fwd: f, IP4: netip.MustParseAddr("127.0.0.1")}
-	got := n.ProbeAll(context.Background(), []string{"example.com", "nope.example.org"})
-	if len(got) != 1 || got[0] != "example.com" {
-		t.Fatalf("probed: %v", got)
+	got, failed := n.ProbeAll(context.Background(), []string{"example.com", "nope.example.org"})
+	if len(got) != 1 || got[0] != "example.com" || failed["nope.example.org"] == "" {
+		t.Fatalf("probed: %v %v", got, failed)
 	}
-	if got := n.ProbeAll(context.Background(), nil); got == nil || len(got) != 0 {
+	if got, _ := n.ProbeAll(context.Background(), nil); got == nil || len(got) != 0 {
 		t.Fatalf("empty must be a non-nil empty list, got %#v", got)
 	}
 }

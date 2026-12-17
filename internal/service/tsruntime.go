@@ -66,6 +66,8 @@ type tsRun struct {
 	Probed    map[string]bool
 	ProbedGen string
 	ProbedAt  time.Time
+	// ProbeFailed is why a host failed the probe of ProbedGen, in the connector's plain words.
+	ProbeFailed map[string]string
 }
 
 // Ready is joined and the private listener answering.
@@ -497,6 +499,8 @@ type tsStatusBody struct {
 	// Probed and ProbedGeneration: see tsRun.
 	Probed           []string `json:"probed"`
 	ProbedGeneration string   `json:"probed_generation"`
+	// ProbeFailed: host to why its probe failed ("the site answers 502").
+	ProbeFailed map[string]string `json:"probe_failed"`
 }
 
 // status is POST /v1/status, for the bound install only.
@@ -539,6 +543,15 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 			s.Probed[canonHost(h)] = true
 		}
 	}
+	if len(body.ProbeFailed) > 0 && len(body.ProbeFailed) <= 1000 {
+		s.ProbeFailed = make(map[string]string, len(body.ProbeFailed))
+		for h, why := range body.ProbeFailed {
+			if why = connectors.PlainText(connectorsTrunc(why)); len(why) > 80 {
+				why = why[:80]
+			}
+			s.ProbeFailed[canonHost(h)] = strings.TrimRight(why, ".")
+		}
+	}
 	if len(body.DNSForeign) > 0 {
 		s.DNSForeign = make(map[string]bool, len(body.DNSForeign))
 		for _, h := range body.DNSForeign {
@@ -547,7 +560,7 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 	}
 	prev, _ := o.ts.get(in.ID)
 	o.ts.set(in.ID, s)
-	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) {
+	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) || !maps.Equal(prev.ProbeFailed, s.ProbeFailed) {
 		o.cutoverKick(ctx) // a waiting cutover need not sit out its timer
 	}
 	o.tsListenerProblem(ctx, in, s, prev)

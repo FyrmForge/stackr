@@ -731,7 +731,8 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	hosts := []string(nil)
 	if err == nil {
 		// before the split DNS sync: names are only published for hosts that answer
-		st.Probed, st.ProbedGeneration = nd.ProbeAll(ctx, inv.ProbeHosts()), inv.Generation
+		st.Probed, st.ProbeFailed = nd.ProbeAll(ctx, inv.ProbeHosts())
+		st.ProbedGeneration = inv.Generation
 		r.setPanel(nd, inv, st.Probed)
 	}
 	if err != nil || !inv.Complete {

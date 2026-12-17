@@ -226,12 +226,13 @@ func (n *Node) Probe(ctx context.Context, sni string) error {
 }
 
 // ProbeAll runs the visitor-path probe for each host and returns the sorted
-// hosts that passed.
-func (n *Node) ProbeAll(ctx context.Context, hosts []string) []string {
+// hosts that passed, and why each other host failed.
+func (n *Node) ProbeAll(ctx context.Context, hosts []string) ([]string, map[string]string) {
 	src := &net.TCPAddr{IP: n.IP4.AsSlice(), Port: 40000}
 	dst := &net.TCPAddr{IP: n.IP4.AsSlice(), Port: 443}
 	var mu sync.Mutex
 	ok := []string{}
+	failed := map[string]string{}
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for _, h := range hosts {
@@ -242,6 +243,9 @@ func (n *Node) ProbeAll(ctx context.Context, hosts []string) []string {
 			defer func() { <-sem }()
 			if err := n.Fwd.ProbeHost(ctx, src, dst, h); err != nil {
 				slog.Warn("probe failed", "host", h, "err", errText(err))
+				mu.Lock()
+				failed[h] = probeReason(err)
+				mu.Unlock()
 				return
 			}
 			mu.Lock()
@@ -251,7 +255,7 @@ func (n *Node) ProbeAll(ctx context.Context, hosts []string) []string {
 	}
 	wg.Wait()
 	sort.Strings(ok)
-	return ok
+	return ok, failed
 }
 
 // StopServing closes the listeners but keeps the node joined.

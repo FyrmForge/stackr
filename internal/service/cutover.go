@@ -709,6 +709,9 @@ func (o *Orchestrator) cutoverProbed(ctx context.Context, host, gen string) (boo
 	}
 	s, ok := o.tsRuntimeOf(b.InstallID)
 	if !ok || !s.ProbedOK(host, time.Now()) || s.ProbedGen != gen {
+		if why := s.ProbeFailed[canonHost(host)]; ok && why != "" && s.ProbedGen == gen && !s.Probed[canonHost(host)] {
+			return false, "Waiting: " + why + "."
+		}
 		return false, wait
 	}
 	return true, ""

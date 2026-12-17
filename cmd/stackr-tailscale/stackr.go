@@ -126,12 +126,14 @@ type Status struct {
 	// against the inventory generation ProbedGeneration. Panel DNS publication gates on them.
 	Probed           []string `json:"probed"`
 	ProbedGeneration string   `json:"probed_generation"`
-	Cleanup          string   `json:"cleanup"` // none | done | failed
-	LoggedOut        bool     `json:"logged_out"`
-	DeviceDeleted    bool     `json:"device_deleted"` // the cleanup deleted the machine through the API
-	DeviceName       string   `json:"device_name"`    // the name the tailnet gave the device
-	DeviceID         string   `json:"device_id"`      // its stable id: a new join shows as another id
-	Error            string   `json:"error"`
+	// ProbeFailed says why a probed host failed, in plain words ("the site answers 502").
+	ProbeFailed   map[string]string `json:"probe_failed,omitempty"`
+	Cleanup       string            `json:"cleanup"` // none | done | failed
+	LoggedOut     bool              `json:"logged_out"`
+	DeviceDeleted bool              `json:"device_deleted"` // the cleanup deleted the machine through the API
+	DeviceName    string            `json:"device_name"`    // the name the tailnet gave the device
+	DeviceID      string            `json:"device_id"`      // its stable id: a new join shows as another id
+	Error         string            `json:"error"`
 	// Retired* say a replaced device was taken off the tailnet (sent until stackr has them):
 	// its name, the mode it joined in, whether it logged out and whether it was deleted.
 	RetiredName      string `json:"retired_name,omitempty"`

@@ -202,3 +202,42 @@ func TestClearingTheHostPickIsCheckedAfterTheEdit(t *testing.T) {
 		t.Fatalf("clearing with the tiers alike: %v", err)
 	}
 }
+
+// An app that answers 502 (or a held address, or one with no running replica) does not publish its split entry.
+// The row says what came back, the public side stays closed meanwhile, and the switch ends once the app answers.
+func TestCutoverToPrivateWaitsForAnAppThatIsDown(t *testing.T) {
+	t.Parallel()
+	r := newCutRig(t)
+	ctx := context.Background()
+	host := "shop.acme.dev"
+	d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+	must(t, err)
+	must(t, r.env.Orch.ReconcileDNSForTest(ctx))
+	r.settle(t)
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+	must(t, err)
+	r.gate(false)
+	r.status(true, "")
+	r.pass(t)
+	r.env.Orch.SetTSProbeFailedForTest(r.install, host, r.gen(t), "the site answers 502")
+	for range 2 {
+		r.pass(t)
+		c, _ := r.row(t, host)
+		if c.Generation != "" || !strings.Contains(c.Error, "Waiting: the site answers 502.") {
+			t.Fatalf("row = %+v, want unpublished with the reason", c)
+		}
+		if got := r.records(host); len(got) != 0 {
+			t.Fatalf("public records are back while the app is down: %v", got)
+		}
+		mustFlags(t, r.want(t, host), false, false, true, false) // public closed, no split entry
+	}
+	r.env.Orch.SetTSProbeForTest(r.install, []string{host}, r.gen(t), time.Now()) // the app is back
+	r.pass(t)
+	if c, _ := r.row(t, host); c.Generation != "published" {
+		t.Fatalf("row = %+v, want published once the app answers", c)
+	}
+	r.status(true, r.gen(t))
+	if r.pass(t) {
+		t.Fatal("still waiting after the connector applied the DNS")
+	}
+}

@@ -104,3 +104,11 @@ func (o *Orchestrator) ReconcileDNSForTest(ctx context.Context) error {
 func (o *Orchestrator) ConnectorAddressesForTest(ctx context.Context) (ConnectorInventory, error) {
 	return o.connectorAddresses(ctx, nil)
 }
+
+// SetTSProbeFailedForTest is a status post of install id whose probe of host failed with why, against gen.
+func (o *Orchestrator) SetTSProbeFailedForTest(id, host, gen, why string) {
+	s, _ := o.ts.get(id)
+	s.Probed, s.ProbedGen, s.ProbedAt = map[string]bool{}, gen, time.Now()
+	s.ProbeFailed = map[string]string{canonHost(host): why}
+	o.ts.set(id, s)
+}
