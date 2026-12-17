@@ -33,6 +33,7 @@ func (w *world) answersAt(t *testing.T, host, path string) string {
 							Match []struct {
 								Host []string `json:"host"`
 								Path []string `json:"path"`
+								Re   any      `json:"path_regexp"` // a copy for the ; and \ spellings, not the row's own route
 							} `json:"match"`
 							Handle []map[string]any `json:"handle"`
 						} `json:"routes"`
@@ -43,7 +44,7 @@ func (w *world) answersAt(t *testing.T, host, path string) string {
 		must(t, json.Unmarshal(c, &cfg))
 		for _, name := range []string{"https", "http"} {
 			for _, r := range cfg.Apps.HTTP.Servers[name].Routes {
-				if len(r.Match) == 0 || len(r.Handle) == 0 || !slices.Contains(r.Match[0].Host, host) || (path == "") != (r.Match[0].Path == nil) || path != "" && r.Match[0].Path[0] != path {
+				if len(r.Match) == 0 || len(r.Handle) == 0 || !slices.Contains(r.Match[0].Host, host) || r.Match[0].Re != nil || (path == "") != (r.Match[0].Path == nil) || path != "" && r.Match[0].Path[0] != path {
 					continue
 				}
 				switch last := r.Handle[len(r.Handle)-1]; last["handler"] {
