@@ -242,3 +242,85 @@ func TestRootDomainSettingNamesTheAddressesItOpens(t *testing.T) {
 		t.Fatalf("row %+v %v, want it on sub.elsewhere.org", got, err)
 	}
 }
+
+// An approved org file apply opens only what its plan showed. Another
+// admin's change that lands between the compare and the first step would
+// open a host the approver never saw: the apply stops and nothing opens.
+func TestOrgFileApplyStopsOnAHostThatChangedAfterTheCompare(t *testing.T) {
+	ctx := context.Background()
+	r, host := filesRig(t)
+	r.orgFile(t, "version: 1\norg: acme\ntiers:\n  dev: {locked: false, tile_ingress: direct}\n  prod: {tile_ingress: direct}\n")
+	r.bind(t, false)
+	pl := r.plans(t)[0]
+	devEnv, err := r.env.Orch.Stacks(ctx, r.org)
+	must(t, err)
+	tiles, err := r.env.Store.Tiles.ListByStack(ctx, devEnv[0].ID)
+	must(t, err)
+	const late = "late.example.com"
+	r.env.Orch.AfterCompareForTest(func() {
+		// a private address in the dev tier joins after the compare
+		must(t, r.env.Store.Domains.Create(ctx, store.Domain{ID: "late", TileID: tiles[0].ID, Host: late, Path: "/", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	})
+	if _, err := r.env.Orch.ApproveOrgPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the plan stops", func() bool {
+		p, err := r.env.Orch.OrgPlan(ctx, pl.ID)
+		must(t, err)
+		return p.Status == "error" || p.Status == "applied"
+	})
+	p, err := r.env.Orch.OrgPlan(ctx, pl.ID)
+	must(t, err)
+	if p.Status != "error" || !strings.Contains(p.Error, late) || !strings.Contains(p.Error, "Plan again") {
+		t.Fatalf("plan = %s %q, want it stopped naming %s", p.Status, p.Error, late)
+	}
+	ip, err := r.env.Orch.IngressPlanForTest(ctx)
+	must(t, err)
+	for _, h := range []string{host, late} {
+		if !ip.Hosts[h].Private {
+			t.Errorf("%s opened although the apply stopped", h)
+		}
+	}
+}
+
+// The same for a server file: a private address that joins the managed
+// domain after the compare is not in the approved lines, so the apply stops.
+func TestServerFileApplyStopsOnAHostThatChangedAfterTheCompare(t *testing.T) {
+	ctx := context.Background()
+	env, tl, _, _ := ingressRig(t)
+	_, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"})
+	must(t, err)
+	zone, err := env.Store.DNSDomains.GetByName(ctx, "acme.dev")
+	must(t, err)
+	must(t, env.Store.DNSDomains.SetTileIngress(ctx, zone.ID, "tailscale"))
+	out, err := env.Orch.ExportServerConfig(ctx)
+	must(t, err)
+	in := []byte(strings.Replace(string(out), "tile_ingress: tailscale", "tile_ingress: proxy", 1))
+	pl, err := env.Orch.PlanServerFile(ctx, in)
+	must(t, err)
+	const late = "late.acme.dev"
+	env.Orch.AfterCompareForTest(func() {
+		_, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: late})
+		must(t, err)
+	})
+	if _, err := env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the plan stops", func() bool {
+		p, err := env.Orch.ServerPlan(ctx, pl.ID)
+		must(t, err)
+		return p.Status == "error" || p.Status == "applied"
+	})
+	p, err := env.Orch.ServerPlan(ctx, pl.ID)
+	must(t, err)
+	if p.Status != "error" || !strings.Contains(p.Error, late) {
+		t.Fatalf("plan = %s %q, want it stopped naming %s", p.Status, p.Error, late)
+	}
+	ip, err := env.Orch.IngressPlanForTest(ctx)
+	must(t, err)
+	for _, h := range []string{"shop.acme.dev", late} {
+		if !ip.Hosts[h].Private {
+			t.Errorf("%s opened although the apply stopped", h)
+		}
+	}
+}

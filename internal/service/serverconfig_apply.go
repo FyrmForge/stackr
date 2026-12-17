@@ -328,7 +328,10 @@ func (o *Orchestrator) applyServerPlan(ctx context.Context, job serverApplyJob, 
 	if err := newRisk(pl.Plan, pl.Confirmed, plan.Plan); err != nil {
 		return err
 	}
-	ctx = trustedApply(ctx) // the approver saw exactly these changes
+	if f := o.afterCompare.Load(); f != nil {
+		(*f)()
+	}
+	ctx = trustedApply(ctx, planImpacts(plan.Plan)) // the approver saw exactly these changes
 	w := &serverWalk{o: o, ctx: ctx, f: f, live: live, plan: plan, approver: job.ApproverID, log: log, orgIDs: map[string]string{}}
 	for _, og := range live.Orgs {
 		w.orgIDs[og.Slug] = og.ID

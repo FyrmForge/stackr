@@ -30,3 +30,6 @@ func (r *tsRuntime) forgetAll() {
 
 // AfterGuardForTest sets f to run each time a guard lets a change through.
 func (o *Orchestrator) AfterGuardForTest(f func()) { o.afterGuard.Store(&f) }
+
+// AfterCompareForTest sets f to run after a file apply compared its plan.
+func (o *Orchestrator) AfterCompareForTest(f func()) { o.afterCompare.Store(&f) }

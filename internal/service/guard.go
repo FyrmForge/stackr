@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
 )
 
 // guard.go is the one place that stops a change from opening a private
@@ -76,11 +77,45 @@ func sortFlips(fs []IngressFlip) {
 
 type trustedKey struct{}
 
-// trustedApply marks ctx as an apply of a plan the owner approved: the
-// caller has compared the exact set of hosts and envs with the approved one,
-// so guard does not ask again. Never set it from a request.
-func trustedApply(ctx context.Context) context.Context {
-	return context.WithValue(ctx, trustedKey{}, true)
+// approval is what the person was shown: the words of the plan's impact
+// lines, which name every host that becomes public and every env that moves.
+type approval map[string]bool
+
+// trustedApply marks ctx as an apply of a plan the owner approved: the caller
+// has compared the plan with the approved one, so guard does not ask again,
+// but a step of it may open only a host, and move only an env, that the
+// impact lines name. Never set it from a request.
+func trustedApply(ctx context.Context, impacts []string) context.Context {
+	a := approval{}
+	for _, s := range impacts {
+		for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("._*/-", r))
+		}) {
+			a[strings.Trim(w, ".")] = true
+		}
+	}
+	return context.WithValue(ctx, trustedKey{}, a)
+}
+
+// holds says whether a trusted apply may do what c, a refusal's list, names:
+// every host it opens and every env it moves was in the approved lines.
+func (a approval) holds(e *ConfirmNeeded) error {
+	for _, f := range e.Flips {
+		if !f.ToPrivate && !a[canonHost(f.Host)] {
+			return errs.Conflictf("%s would become public; it changed since the plan. Plan again.", f.Host)
+		}
+	}
+	for _, m := range e.Moves {
+		for _, env := range m.Envs {
+			if !a[strings.ToLower(env.Path)] {
+				return errs.Conflictf("%s would move; it changed since the plan. Plan again.", env.Path)
+			}
+		}
+		if len(m.Envs) == 0 && !a[strings.ToLower(m.Placement)] {
+			return errs.Conflictf("%s would move; it changed since the plan. Plan again.", m.Placement)
+		}
+	}
+	return nil
 }
 
 // empty: c changes nothing a host's ingress reads.
@@ -94,7 +129,7 @@ func (c hostChange) empty() bool {
 // Nothing is written.
 func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, confirm string) ([]IngressFlip, error) {
 	var flips []IngressFlip
-	trusted := ctx.Value(trustedKey{}) != nil
+	approved, trusted := ctx.Value(trustedKey{}).(approval)
 	if !c.empty() {
 		// an approved file was checked as one end state; the steps in between may disagree
 		if err := o.checkHostConflicts(ctx, c); err != nil && !trusted {
@@ -113,8 +148,13 @@ func (o *Orchestrator) guard(ctx context.Context, c hostChange, pp pinChange, co
 		return flips, nil
 	}
 	code := confirmCode(flips, pp.plans)
-	if confirm != code && !trusted {
-		return nil, &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}
+	ask := &ConfirmNeeded{Flips: flips, Moves: pp.plans, Code: code}
+	if trusted {
+		if err := approved.holds(ask); err != nil {
+			return nil, err
+		}
+	} else if confirm != code {
+		return nil, ask
 	}
 	o.passed()
 	return flips, nil
@@ -206,4 +246,13 @@ func (o *Orchestrator) passed() {
 	if f := o.afterGuard.Load(); f != nil {
 		(*f)()
 	}
+}
+
+// planImpacts is the impact lines of the changes an approver saw.
+func planImpacts(p planfile.Plan) []string {
+	var out []string
+	for _, c := range p.Changes {
+		out = append(out, c.Impact)
+	}
+	return out
 }

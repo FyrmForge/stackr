@@ -432,7 +432,10 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 		return err
 	}
 	// the approver saw exactly these hosts and envs: the guard does not ask again
-	ctx = trustedApply(ctx)
+	ctx = trustedApply(ctx, planImpacts(plan.Plan))
+	if f := o.afterCompare.Load(); f != nil {
+		(*f)()
+	}
 	bound, err := o.walkOrgPlan(ctx, og, f, live, plan, log)
 	if err != nil {
 		return err

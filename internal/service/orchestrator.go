@@ -307,6 +307,8 @@ type Orchestrator struct {
 	ingressMu sync.Mutex
 	// afterGuard is called when a guard let a change through; only tests set it.
 	afterGuard atomic.Pointer[func()]
+	// afterCompare runs after a file apply compared its plan, before its first step; only tests set it.
+	afterCompare atomic.Pointer[func()]
 	// pgFns replaces the recipe engine's functions; only tests set it.
 	pgFns *pgRecipeFns
 	// recMu guards the recovery key's public half and generation, which a
