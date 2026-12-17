@@ -90,7 +90,8 @@ func TestPrivateServerShape(t *testing.T) {
 	if len(p.Wrappers) != 2 || p.Wrappers[0]["wrapper"] != "proxy_protocol" || p.Wrappers[1]["wrapper"] != "tls" {
 		t.Fatalf("wrappers %v", p.Wrappers)
 	}
-	if _, has := p.Wrappers[0]["allow"]; has || p.Wrappers[0]["fallback_policy"] != "require" {
+	// only the connector's range may speak PROXY; any other source is refused by Caddy itself
+	if al, _ := p.Wrappers[0]["allow"].([]any); len(al) != 1 || al[0] != "10.200.0.0/24" || p.Wrappers[0]["fallback_policy"] != "reject" {
 		t.Errorf("proxy_protocol %v", p.Wrappers[0])
 	}
 	if !p.StrictSNI || p.TrustedProxies != nil {
@@ -228,15 +229,29 @@ func TestClosedHostDropsPassthrough(t *testing.T) {
 	}
 }
 
-// A config with the private listener loads in real Caddy; a connection
-// without a PROXY header is dropped before TLS, one with it reaches TLS.
+// A config with the private listener loads in real Caddy. Only a source in
+// the connector's range may speak PROXY: from another one a connection is
+// dropped before TLS even with a forged header; from inside it, one with the
+// header reaches TLS.
 func TestPrivateServerLoadsInRealCaddy(t *testing.T) {
+	for _, c := range []struct {
+		name, allow string
+		served      bool // a connection with a PROXY header reaches TLS
+	}{
+		{"source outside the range", "10.200.0.0/24", false},
+		{"source inside the range", "127.0.0.0/8", true},
+	} {
+		t.Run(c.name, func(t *testing.T) { privateInRealCaddy(t, c.allow, c.served) })
+	}
+}
+
+func privateInRealCaddy(t *testing.T, allow string, served bool) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	addr := l.Addr().(*net.TCPAddr)
 	must(t, l.Close())
 	in := privInstall()
-	in.Private = &domain.PrivateServer{Listen: netip.MustParseAddrPort(addr.String()), Allow: netip.MustParsePrefix("10.200.0.0/24")}
+	in.Private = &domain.PrivateServer{Listen: netip.MustParseAddrPort(addr.String()), Allow: netip.MustParsePrefix(allow)}
 	tile := domain.TileRoute{TileID: "t1", Upstreams: []string{"127.0.0.1"}, Domains: []store.Domain{row("wiki.example.com", domain.Extras{})}}
 	raw, err := domain.Build(in, []domain.TileRoute{tile}, nil, nil)
 	must(t, err)
@@ -269,11 +284,8 @@ func TestPrivateServerLoadsInRealCaddy(t *testing.T) {
 	answered := func(err error) bool {
 		return err != nil && (strings.Contains(err.Error(), "remote error") || strings.Contains(err.Error(), "does not look like a TLS"))
 	}
-	if err := handshake(""); err == nil || answered(err) {
-		t.Errorf("a connection without a PROXY header was served: %v", err)
-	}
-	if err := handshake("PROXY TCP4 100.64.0.9 10.200.0.254 40000 8443\r\n"); !answered(err) {
-		t.Errorf("a connection with a PROXY header was refused: %v", err)
+	if err := handshake("PROXY TCP4 100.64.0.9 10.200.0.254 40000 8443\r\n"); answered(err) != served {
+		t.Errorf("a connection with a PROXY header: %v, want served = %v", err, served)
 	}
 }
 

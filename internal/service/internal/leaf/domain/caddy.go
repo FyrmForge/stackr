@@ -825,8 +825,10 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 		"listen":                  []string{"tcp/" + in.Private.Listen.String()},
 		"tls_connection_policies": []route{{"match": route{"sni": names}}},
 		"listener_wrappers": []route{
-			// a PROXY header is required on every connection (an allow list would only make it optional); sources are limited by the firewall and the bind
-			{"wrapper": "proxy_protocol", "fallback_policy": "require"},
+			// Only the connector's range may speak PROXY; any other source is refused by Caddy itself,
+			// also when the filter rules are missing. A source inside the range may omit the header
+			// (only the connector sits there).
+			{"wrapper": "proxy_protocol", "allow": []string{in.Private.Allow.String()}, "fallback_policy": "reject"},
 			{"wrapper": "tls"},
 		},
 		"strict_sni_host": true,

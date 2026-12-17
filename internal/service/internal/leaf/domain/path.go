@@ -65,7 +65,9 @@ func HeldPath(p string) string {
 	if c, err := CleanPath(p); err == nil {
 		return c
 	}
-	i := strings.IndexFunc(p, func(r rune) bool { return strings.ContainsRune(pathMarks, r) || unicode.IsControl(r) || r == utf8.RuneError })
+	i := strings.IndexFunc(p, func(r rune) bool {
+		return strings.ContainsRune(pathMarks, r) || unicode.IsControl(r) || r == utf8.RuneError
+	})
 	if i < 0 {
 		return ""
 	}
