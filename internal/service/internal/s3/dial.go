@@ -17,8 +17,12 @@ type DialError struct{ Err error }
 func (e *DialError) Error() string { return e.Err.Error() }
 func (e *DialError) Unwrap() error { return e.Err }
 
-// RetryableError tells the SDK not to retry: the refusal is already the answer.
-func (e *DialError) RetryableError() bool { return false }
+// RetryableError is what the cause says (default no): the SDK and admin()
+// retry a dial the cause calls transient, and fail at once on the rest.
+func (e *DialError) RetryableError() bool {
+	var r interface{ RetryableError() bool }
+	return errors.As(e.Err, &r) && r.RetryableError()
+}
 
 // dialLimit bounds one connection setup: net/http runs the dial detached from
 // the request, so a hung one would outlive it.

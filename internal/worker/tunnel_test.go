@@ -151,12 +151,12 @@ func sink(t *testing.T) string {
 // are the odd ones, straight at the check.
 func TestTunnelTarget(t *testing.T) {
 	for _, a := range []string{idTile + ":-1", idTile + ":http", idTile + ":+80", idTile + ": 80", idTile + ":80:80", ":80", "", idTile + ":"} {
-		if _, _, code := tunnelTarget(a); code != 403 {
-			t.Errorf("%q: %d", a, code)
+		if _, _, ok := tunnelTarget(a); ok {
+			t.Errorf("%q accepted", a)
 		}
 	}
-	if id, port, code := tunnelTarget(idTile + ":80"); id != idTile || port != 80 || code != 0 {
-		t.Errorf("%q %d %d", id, port, code)
+	if id, port, ok := tunnelTarget(idTile + ":80"); id != idTile || port != 80 || !ok {
+		t.Errorf("%q %d %v", id, port, ok)
 	}
 }
 
@@ -249,6 +249,28 @@ func TestTunnelRoute(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Bytes sent right behind the CONNECT head, before the 200, reach the container.
+func TestTunnelReadAhead(t *testing.T) {
+	cs := map[string]map[string]any{idTile: tileCtr(idTile, true, map[string]string{"n": "10.1.2.3"})}
+	r := newTunRig(t, cs, "10.0.0.1:9000", sink(t))
+	c, err := net.Dial("tcp", r.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	a := idTile + ":80"
+	_, _ = io.WriteString(c, "CONNECT "+a+" HTTP/1.1\r\nHost: "+a+"\r\n\r\nEARLY") // one write
+	br := bufio.NewReader(c)
+	if resp, err := http.ReadResponse(br, nil); err != nil || resp.StatusCode != 200 {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b := make([]byte, 5) // the sink echoes
+	if _, err := io.ReadFull(br, b); err != nil || string(b) != "EARLY" {
+		t.Fatalf("%q %v", b, err)
 	}
 }
 

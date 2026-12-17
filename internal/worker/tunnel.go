@@ -34,15 +34,14 @@ type TunnelConfig struct {
 	Dial func(ctx context.Context, addr netip.AddrPort) (net.Conn, error) // nil = tcp
 }
 
-// tunnelTarget checks a CONNECT authority "<container id>:<port>". The answer
-// is the status to send when it is refused.
-func tunnelTarget(authority string) (id string, port, code int) {
+// tunnelTarget checks a CONNECT authority "<container id>:<port>".
+func tunnelTarget(authority string) (id string, port int, ok bool) {
 	id, ps, err := net.SplitHostPort(authority)
 	port, perr := strconv.Atoi(ps)
 	if err != nil || perr != nil || !containerIDRe.MatchString(id) || port < 1 || port > 65535 || strconv.Itoa(port) != ps {
-		return "", 0, http.StatusForbidden
+		return "", 0, false
 	}
-	return id, port, 0
+	return id, port, true
 }
 
 type inspected struct {
@@ -122,9 +121,9 @@ func (s *Server) tunnelAddrs(c inspected) []netip.Addr {
 // container id and port come from the caller; the address is the container's.
 func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(TunnelHeader, "1")
-	id, port, code := tunnelTarget(r.Host)
-	if code != 0 {
-		http.Error(w, "refused", code)
+	id, port, ok := tunnelTarget(r.Host)
+	if !ok {
+		http.Error(w, "refused", http.StatusForbidden)
 		return
 	}
 	c, code := s.inspect(r.Context(), id)
@@ -164,8 +163,6 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		_ = out.Close()
 		return
 	}
-	// No deadline may be left over from the header read: a stream is silent for hours.
-	_ = in.SetDeadline(time.Time{})
 	_, err = io.WriteString(in, "HTTP/1.1 200 Connection Established\r\n"+VersionHeader+": "+APIVersion+"\r\n"+TunnelHeader+": 1\r\n\r\n")
 	if err != nil {
 		_ = in.Close()
@@ -183,15 +180,8 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 func pipe(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn) {
 	var once sync.Once
 	stop := func() { once.Do(func() { _ = in.Close(); _ = out.Close() }) }
-	done := make(chan struct{})
+	defer context.AfterFunc(ctx, stop)()
 	var bg, cp sync.WaitGroup
-	bg.Go(func() {
-		select {
-		case <-ctx.Done():
-			stop()
-		case <-done:
-		}
-	})
 	cp.Go(func() { // inR holds what the server read ahead of the hijack
 		if !half(out, inR) {
 			stop()
@@ -214,7 +204,6 @@ func pipe(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn) {
 	})
 	cp.Wait()
 	stop()
-	close(done)
 	bg.Wait()
 }
 

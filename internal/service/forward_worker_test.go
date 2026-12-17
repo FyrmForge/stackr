@@ -289,3 +289,52 @@ func TestDialTileNodeDownAndCancel(t *testing.T) {
 		t.Errorf("no client = %v, want a NodeDownError", err)
 	}
 }
+
+// A deadline on the caller's own ctx is that ctx's error, not "node offline":
+// only the panel's own 10s setup limit means the node did not answer.
+func TestDialTileCallerDeadline(t *testing.T) {
+	t.Parallel()
+	r := newWrig(t, echoServer(t))
+	hang := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, q *http.Request) { <-q.Context().Done() }))
+	t.Cleanup(hang.Close)
+	r.useWorker(hang)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := r.dial(ctx)
+	var nd *NodeDownError
+	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &nd) {
+		t.Fatalf("err = %v, want the caller's deadline", err)
+	}
+}
+
+// A controller tile with no address on the env network is refused and
+// nothing is dialled: an empty address would dial the panel's own loopback.
+func TestDialTileNoAddressDialsNothing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var got atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			got.Add(1)
+			_ = c.Close()
+		}
+	}()
+	w.fake.Details = map[string]docker.Detail{"c-api": {Running: true, Networks: map[string]string{"other": "10.9.9.9"}}}
+	api := w.tile(t, "api", true)
+	_, _, err = w.orch.DialTile(context.Background(), api.ID, "", ln.Addr().(*net.TCPAddr).Port)
+	var c errs.Conflict
+	if !errors.As(err, &c) || err.Error() != "api is not running" {
+		t.Fatalf("err = %v, want api is not running", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got.Load() != 0 {
+		t.Fatalf("the panel dialled %d times", got.Load())
+	}
+}

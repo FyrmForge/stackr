@@ -156,7 +156,7 @@ func (a Admin) admin(ctx context.Context, method, op string, q url.Values, body 
 				return ctx.Err()
 			}
 			var d *DialError
-			if errors.As(err, &d) {
+			if errors.As(err, &d) && !d.RetryableError() {
 				return err
 			}
 			continue

@@ -77,7 +77,7 @@ func (o *Orchestrator) dialReplica(ctx context.Context, t store.Tile, container 
 		return nil, err
 	}
 	if d.Node == "" || o.cluster == nil || !o.isWorker(d.Node) {
-		if d.IP == "" {
+		if d.IP == "" { // security guard: JoinHostPort("", port) dials the panel's own loopback
 			return nil, errs.Conflictf("%s is not running", t.Slug)
 		}
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(d.IP, strconv.Itoa(port)))
@@ -117,8 +117,15 @@ func (o *Orchestrator) cannotReach(ctx context.Context, t store.Tile, port int, 
 		return ctx.Err()
 	}
 	slog.Debug("dial failed", "tile", t.Slug, "port", port, "err", cause)
-	return errs.Conflictf("cannot reach %s:%d", t.Slug, port)
+	return retryable{errs.Conflictf("cannot reach %s:%d", t.Slug, port)}
 }
+
+// retryable marks a refusal worth another try (S3 retries a port that did
+// not answer); it still unwraps to the errs.Conflict.
+type retryable struct{ error }
+
+func (e retryable) Unwrap() error        { return e.error }
+func (e retryable) RetryableError() bool { return true }
 
 // s3Admin is the flow's S3 client: the row's own endpoint is dialled plainly;
 // without one, the instance tile t is reached by dialReplica, every new

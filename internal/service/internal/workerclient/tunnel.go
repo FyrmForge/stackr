@@ -47,10 +47,7 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 			c.Seen(pc[0])
 		}
 	}
-	// ctx ends the setup: a deadline bounds it, a cancel breaks the blocked I/O.
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
+	// ctx ends the setup: its cancel or deadline breaks the blocked I/O.
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	br, err := c.connect(conn, net.JoinHostPort(container, strconv.Itoa(port)))
 	if !stop() || err != nil { // the AfterFunc ran: ctx ended first
@@ -60,7 +57,6 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 		}
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return &bufConn{Conn: conn, r: br}, nil
 }
 

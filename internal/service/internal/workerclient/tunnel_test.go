@@ -62,6 +62,23 @@ type tunRig struct {
 	container net.Listener // where every good dial really goes
 	dials     atomic.Int32
 	dockerCtx chan struct{} // closed when the docker call of idSlow was cancelled
+	closed    chan struct{} // gets a value when the node closes a dialled container conn
+}
+
+// closeConn tells the rig when the node closes it.
+type closeConn struct {
+	net.Conn
+	closed chan struct{}
+}
+
+func (c *closeConn) CloseWrite() error { return c.Conn.(*net.TCPConn).CloseWrite() }
+
+func (c *closeConn) Close() error {
+	select {
+	case c.closed <- struct{}{}:
+	default:
+	}
+	return c.Conn.Close()
 }
 
 func newTunRig(t *testing.T) *tunRig {
@@ -71,7 +88,7 @@ func newTunRig(t *testing.T) *tunRig {
 		t.Fatal(err)
 	}
 	var once sync.Once
-	r := &tunRig{ca: ca, dockerCtx: make(chan struct{})}
+	r := &tunRig{ca: ca, dockerCtx: make(chan struct{}), closed: make(chan struct{}, 1)}
 	if r.container, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +132,11 @@ func newTunRig(t *testing.T) *tunRig {
 			if ap.Port() == 1 { // a dead port
 				return nil, errors.New("refused")
 			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", r.container.Addr().String())
+			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.container.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			return &closeConn{c, r.closed}, nil
 		},
 	}})
 	t.Cleanup(r.s.Stop)
@@ -348,7 +369,43 @@ func TestDialContainerCtxAfterSetup(t *testing.T) {
 	time.Sleep(600 * time.Millisecond) // past the deadline too
 	go func() { _, _ = io.WriteString(panel, "still") }()
 	b := make([]byte, 5)
+	_ = ctr.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.ReadFull(ctr, b); err != nil || string(b) != "still" {
+		t.Fatalf("%q %v", b, err)
+	}
+	// and the other way, with no deadline of ours: the conn must carry none of its own
+	_ = panel.SetReadDeadline(time.Time{})
+	go func() { time.Sleep(100 * time.Millisecond); _, _ = io.WriteString(ctr, "back") }()
+	done := make(chan error, 1)
+	go func() { _, err := io.ReadFull(panel, b[:4]); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil || string(b[:4]) != "back" {
+			t.Fatalf("%q %v", b[:4], err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer")
+	}
+}
+
+// A banner the server sends right behind the 200, in the same read, is not lost.
+func TestDialContainerReadAhead(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\n"+worker.TunnelHeader+": 1\r\n\r\nBANNER")
+		time.Sleep(time.Second)
+		_ = c.Close()
+	}))
+	defer ts.Close()
+	c := New(ts.Listener.Addr().String(), ts.Client().Transport.(*http.Transport).TLSClientConfig)
+	conn, err := c.DialContainer(context.Background(), idTile, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b := make([]byte, 6)
+	if _, err := io.ReadFull(conn, b); err != nil || string(b) != "BANNER" {
 		t.Fatalf("%q %v", b, err)
 	}
 }
@@ -367,22 +424,23 @@ func TestDialContainerNoLeaks(t *testing.T) {
 	// The panel half-closes and goes away, the container stays silent and
 	// ignores the half-close: its conn must still be closed by the node.
 	t.Run("half-close then close, silent container", func(t *testing.T) {
-		panel, ctr := newTunRig(t).open(t)
+		r := newTunRig(t)
+		panel, ctr := r.open(t)
 		_ = panel.(halfCloser).CloseWrite()
-		time.Sleep(200 * time.Millisecond)
-		_ = panel.Close()
 		_ = ctr.SetReadDeadline(time.Now().Add(5 * time.Second))
 		if _, err := io.Copy(io.Discard, ctr); err != nil { // the half-close, as EOF
 			t.Fatal(err)
 		}
-		// The node closing its end shows as a failing write (RST).
-		for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			if _, err := ctr.Write([]byte("x")); err != nil {
-				return
-			}
-			if time.Now().After(end) {
-				t.Fatal("the node kept the container conn open")
-			}
+		select { // the container says nothing, the node still has both conns open
+		case <-r.closed:
+			t.Fatal("closed before the panel left")
+		case <-time.After(200 * time.Millisecond):
+		}
+		_ = panel.Close()
+		select {
+		case <-r.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the node kept the container conn open")
 		}
 	})
 	t.Run("node stops", func(t *testing.T) {
