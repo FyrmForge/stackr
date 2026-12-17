@@ -135,6 +135,14 @@ func TestProblemRetryNotes(t *testing.T) {
 	if body := retry(); !strings.Contains(body, "Retry queued.") {
 		t.Errorf("first press:\n%s", body)
 	}
+	// the queued backup really runs and clears the row: let it, then seed again
+	for range 500 {
+		if _, ok, _ := s.Store.Settings.Get(t.Context(), "problem.backup.panel"); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	panelRow(t, s, "")
 	s.JobWith(t, "panel-backup", "running", `{"scheduled":true}`)
 	if body := retry(); !strings.Contains(body, "Already running.") {
 		t.Errorf("second press:\n%s", body)
