@@ -47,7 +47,19 @@ type Panel struct {
 	Return  func(c *echo.Context) string
 	Delete  func(c *echo.Context, conn service.Connector) comp.ConfirmView
 	Drawer  func(c *echo.Context, conn service.Connector) string
+	Live    func(c *echo.Context) string // the list's stream, ?was= the state it is in now (nil = Refresh + "/live", no mark)
 	Only    string // the capability the level lists ("" = every connector)
+}
+
+// joinLive is what a Joining dialog watches: the list's stream and the GET that
+// draws the dialog again. Taken before the join is read, so a join that ends
+// in between still sends.
+func (p Panel) joinLive(c *echo.Context) connectors.Live {
+	stream := p.Refresh(c) + "/live"
+	if p.Live != nil {
+		stream = p.Live(c)
+	}
+	return connectors.Live{Stream: stream, Reload: p.Base(c) + "/tailscale"}
 }
 
 // Mount adds the kind screens under prefix (the level's base pattern),
@@ -373,9 +385,12 @@ func (p Panel) view(c *echo.Context, k service.ConnectorKind, alt bool, vals, er
 		v.Alt, v.AltLabel, v.AltHint = post+back+"&alt=1", k.Alt.Label, k.Alt.Hint
 	}
 	if p.Org(c) == nil && !alt {
+		live := p.joinLive(c)
 		if t, err := p.Orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c)); err == nil && t.Installed && k.Name == service.ConnectorKindName(t.InstallID) {
 			v.Details = p.tsDetails(c, t.InstallID)
-			v.Joining = t.Joining
+			if v.Joining = t.Joining; v.Joining {
+				v.JoiningLive = live
+			}
 		}
 	}
 	for _, s := range formSteps(k, alt) {
@@ -474,6 +489,7 @@ func (p Panel) add(c *echo.Context) error {
 		a, err = p.Orch.AddConnector(ctx, add)
 	}
 	if err == nil {
+		live := p.joinLive(c) // the list as the save leaves it, before the join is read
 		v := connectors.SetupView{Total: total(k, alt)}
 		id := a.Connector.ID
 		switch {
@@ -482,7 +498,7 @@ func (p Panel) add(c *echo.Context) error {
 		case p.Org(c) == nil && p.Orch.TailscaleBusyChip(ctx, id) != "":
 			// saved, but the device is not up: the dialog says what the row says until it is
 			v.Joining = true
-			v.JoiningLive = connectors.Live{Stream: p.Refresh(c) + "/live", Reload: p.Base(c) + "/tailscale"}
+			v.JoiningLive = live
 		case hasDNS(k):
 			v.Done = &connectors.DoneView{Step: v.Total, Title: dnsui.Title, Body: dnsui.Connected(id, p.DNSBase(c)+"/"+id+"/domains", k.Label)}
 		case slices.Contains(k.Caps, service.CapGit):

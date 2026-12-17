@@ -231,6 +231,7 @@ func (p Panel) tailscaleInstalled(c *echo.Context) error {
 	if p.Org(c) != nil || p.Orch.TailscaleInstallRef() == "" {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
+	live := p.joinLive(c) // before the join is read: one that ends in between still sends
 	t, err := p.Orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c))
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -253,7 +254,7 @@ func (p Panel) tailscaleInstalled(c *echo.Context) error {
 	v.Back = ""
 	if t.Joining || t.Waiting {
 		v.Joining = true
-		v.JoiningLive = connectors.Live{Stream: p.Refresh(c) + "/live", Reload: p.Base(c) + "/tailscale"}
+		v.JoiningLive = live
 	}
 	return respond.HTML(c, http.StatusOK, connectors.Setup(v))
 }

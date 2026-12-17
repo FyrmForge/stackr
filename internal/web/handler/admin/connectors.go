@@ -83,6 +83,7 @@ func (h *handler) panel() connpanel.Panel {
 		},
 		Back:    func(*echo.Context) string { return connBase + "/new?pick=1" },
 		Refresh: refresh,
+		Live:    h.connectorsStream,
 	}
 }
 

@@ -157,3 +157,39 @@ func TestAdminTailscaleLeftoverNote(t *testing.T) {
 	do("POST", "/-/admin/connectors/tailscale/leftover/dismiss", url.Values{"note": {note}})
 	tsLacks(t, do("GET", "/-/admin/connectors", nil), "Delete stackr-test-1", "Dismiss")
 }
+
+// The dialog that says "Joining your tailnet" watches the list from the state it
+// was drawn in (?was=), so a join that ends before the stream's first read still
+// sends.
+func TestAdminTailscaleJoiningDialogStreamHasAMark(t *testing.T) {
+	mf, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the test's connector runs the example kind, which needs a token
+	mf = []byte(strings.Replace(string(mf), "    fields:\n", "    fields:\n      - name: token\n        label: Token\n        type: secret\n        required: true\n", 1))
+	s := webtest.NewWith(t, nil, func(c *service.Config) { c.TailscaleImage = tsRef + "@" + servicetest.Digest("b") })
+	x := s.Connectors(t)
+	x.Release(tsRef, servicetest.Digest("a"), mf)
+	x.Release(tsRef, servicetest.Digest("b"), mf)
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	do := func(method, path string, form url.Values) string {
+		return s.As(t, root, method, path, form).Body.String()
+	}
+	do("POST", "/-/admin/connectors/tailscale", url.Values{})
+	ctx := context.Background()
+	rows, err := s.Store.ConnectorInstalls.ListAll(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("installs: %v %v", rows, err)
+	}
+	in := rows[0]
+	in.Digest = servicetest.Digest("a")
+	if err := s.Store.ConnectorInstalls.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// connected, the connector has not reported: the device is still joining
+	if _, err := s.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: service.ConnectorKindName(in.ID), Values: map[string]string{"mode": "tailscale", "oauth_client_id": "id", "oauth_secret": "secret", "token": "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	tsHas(t, do("GET", "/-/admin/connectors/tailscale", nil), "Joining your tailnet", `sse-connect="/-/admin/connectors/live?was=`, `hx-trigger="sse:connectors"`)
+}
