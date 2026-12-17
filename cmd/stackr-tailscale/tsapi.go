@@ -40,7 +40,11 @@ func NewTSAPI() *TSAPI {
 	if base == "" {
 		base = "https://api.tailscale.com"
 	}
-	return &TSAPI{Base: strings.TrimRight(base, "/"), HC: &http.Client{Timeout: 10 * time.Second}, tok: map[string]cachedTok{}}
+	// No kept-alive connections: a call is rare, and a connection that went stale while the
+	// container was paused (or a NAT forgot it) would hang every later call for the whole timeout.
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
+	return &TSAPI{Base: strings.TrimRight(base, "/"), HC: &http.Client{Timeout: 10 * time.Second, Transport: tr}, tok: map[string]cachedTok{}}
 }
 
 // APIError is a non-2xx answer.

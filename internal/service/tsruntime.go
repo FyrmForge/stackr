@@ -784,23 +784,21 @@ func (o *Orchestrator) tsWaitCleanup(ctx context.Context, installID string) erro
 	defer deadline.Stop()
 	tick := time.NewTicker(cmp.Or(o.ts.poll, tsCleanupPoll))
 	defer tick.Stop()
-	last := ""
 	for {
 		if s, ok := o.ts.get(installID); ok {
 			if s.Cleanup == tsCleanupDone {
 				return nil
 			}
 			if s.Cleanup == tsCleanupFailed {
-				last = s.Error
+				// the connector goes on retrying and the retry loop finishes the removal when it
+				// lands; waiting out the minute for a failure only hides it
+				return errors.New(strings.TrimRight(s.Error, ".") + ".")
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			if last != "" {
-				return errors.New(strings.TrimRight(last, ".") + ".")
-			}
 			return errors.New("The connector did not confirm the cleanup in time.") //nolint:staticcheck // shown as is
 		case <-tick.C:
 		}

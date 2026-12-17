@@ -1093,3 +1093,21 @@ func TestLedgerKeyIsPinned(t *testing.T) {
 		t.Fatalf("tsLedgerKey = %s", got)
 	}
 }
+
+// A removal that failed must not strand the panel's name: a connector that went silent while its connection is
+// being removed gets the same pause and entry removal as an active one.
+func TestPanelPauseDuringARemoval(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := newPauseWorld(t, "tailscale")
+	b, _, _ := p.orch.tsBindingOf(ctx)
+	b.State, b.Detached, b.CleanupError = tsRemoving, true, "Tailscale could not be reached."
+	must(t, p.orch.saveTSBinding(ctx, b))
+	p.beat(p.t0.Add(tsSilence))
+	if m, ok := p.paused(); !ok || !m.Done {
+		t.Fatalf("marker %+v %v", m, ok)
+	}
+	if got := p.patches(); len(got) != 1 || got[0] != `{"`+pwHost+`":null}` {
+		t.Fatalf("patches %v", got)
+	}
+}

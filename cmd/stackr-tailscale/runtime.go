@@ -285,8 +285,11 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 	st := Status{Phase: "joined", Cleanup: "done"}
 	s, ok := parseSettings(h.Settings)
+	// The node keeps answering DNS until our split DNS entries are gone: a failed removal then leaves
+	// a working state (the panel's name gets its public answer, as the proxy no longer serves it),
+	// never a resolver that answers nothing while the tailnet still points at it.
 	if r.node != nil {
-		r.node.StopServing()
+		r.node.DNS.PanelNotReady()
 	}
 	if ok && s.Mode == modeTailscale {
 		err := r.cleanupSplit(ctx, s)
@@ -297,6 +300,9 @@ func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 		st.Cleanup, st.Error = "failed", "no credentials to remove the split DNS entries"
 	}
 	if st.Cleanup == "done" {
+		if r.node != nil {
+			r.node.StopServing()
+		}
 		if r.node == nil && ok && !r.cleanTried {
 			r.cleanTried = true
 			r.node = r.loadForCleanup(ctx, h, s)

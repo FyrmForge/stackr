@@ -66,7 +66,8 @@ func (o *Orchestrator) tsWatchOf(ctx context.Context) (tsWatch, bool) {
 		return tsWatch{}, false
 	}
 	b, bound, err := o.tsBindingOf(ctx)
-	if err != nil || !bound || b.State != tsActive || b.ConnectorID == "" {
+	// a connection being removed still has its entry: a removal that failed must not strand the panel's name
+	if err != nil || !bound || (b.State != tsActive && b.State != tsRemoving) || b.ConnectorID == "" {
 		return tsWatch{}, false
 	}
 	w := tsWatch{b: b, host: canonHost(host)}
@@ -237,7 +238,7 @@ func (o *Orchestrator) tsPanelWatchAt(ctx context.Context, now time.Time) {
 		return
 	}
 	defer o.ts.pauseMu.Unlock()
-	if b, bound, _ := o.tsBindingOf(ctx); bound && b.State == tsActive {
+	if b, bound, _ := o.tsBindingOf(ctx); bound && (b.State == tsActive || b.State == tsRemoving) {
 		o.tsTrack(b.InstallID, now) // also with the panel switch off: the row says "not answering" by it
 	}
 	m, hasM := o.tsPauseOf(ctx)

@@ -272,3 +272,31 @@ func TestInstallAndRemoveTailscaleWords(t *testing.T) {
 		t.Fatalf("nothing installed: %v", err)
 	}
 }
+
+// A failure the connector reports ends the wait at once: the retry loop finishes the removal when it lands,
+// and waiting out the minute only hides the failure.
+func TestRemovalShowsAFailedCleanupAtOnce(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	ctx := context.Background()
+	w.connect(t)
+	w.orch.ts.wait = time.Minute
+	done := make(chan error, 1)
+	go func() { _, err := w.disconnect(ctx, false); done <- err }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) { // the removal is under way once the proxy is detached
+		if b, _, _ := w.orch.tsBindingOf(ctx); b.Detached {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the removal never started")
+		}
+	}
+	w.status(t, `{"phase":"joined","cleanup":"failed","error":"Tailscale could not be reached"}`)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the removal passed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal still waits for the full minute")
+	}
+}
