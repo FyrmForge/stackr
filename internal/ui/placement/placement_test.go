@@ -153,7 +153,7 @@ func TestRunsOnBox(t *testing.T) {
 		}
 		part, _, _ := strings.Cut(body, ">Ingress<")
 		for _, bad := range []string{">Save<", "Saved.", "every ", ">Change<", `id="runs-on"`, `class="banner"`} {
-			if strings.Contains(part, bad) {
+			if strings.Contains(part, bad) && !(name == "failed" && bad == ">Change<") { // failed offers Change
 				t.Errorf("%s: has %q", name, bad)
 			}
 		}
@@ -270,5 +270,36 @@ func TestProgressCopyBackWording(t *testing.T) {
 	b := render(t, ui.Progress(v))
 	if !strings.Contains(b, "prod stays stopped until its data is back.") || strings.Contains(b, "starts again") {
 		t.Errorf("copy back:\n%s", b)
+	}
+}
+
+// A failed move offers Try again and Change; Change opens the picker in
+// place, Cancel brings the failed line back. Stuck and stopped have no
+// Change, and a stack box keeps its own Change while an env below failed.
+func TestRunsOnFailedChange(t *testing.T) {
+	r := ui.Runs{State: "failed", Target: "eu-prod", Reason: "disk full", Still: "default", Retry: "/r", Inherit: "Inherit (default)"}
+	body := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r, Nodes: []ui.Option{{ID: "default", Name: "default"}}}))
+	i, j := strings.Index(body, "Try again"), strings.Index(body, ">Change<")
+	if i < 0 || j < 0 || i > j || !strings.Contains(body, `hx-get="/p?edit=1"`) {
+		t.Errorf("failed has no Try again then Change\n%s", body)
+	}
+	body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r, Edit: true, Nodes: []ui.Option{{ID: "default", Name: "default"}}}))
+	for _, w := range []string{`id="runs-on"`, ">Save<", ">Cancel<", `hx-get="/p?back=1"`} {
+		if !strings.Contains(body, w) {
+			t.Errorf("picker over a failed move lacks %q", w)
+		}
+	}
+	if strings.Contains(body, "Could not move") {
+		t.Error("the failed line shows beside the open picker")
+	}
+	for _, st := range []string{"stuck", "stopped"} {
+		r.State = st
+		if b := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); strings.Contains(b, ">Change<") {
+			t.Errorf("%s has Change", st)
+		}
+	}
+	s := ui.Runs{State: "rest", Name: "default", Own: "default", Retry: "/r", Envs: []ui.RunsEnv{{Path: "shop/prod", State: "failed", Target: "eu-prod", Still: "default", EnvID: "e1"}}}
+	if b := render(t, ui.Placement(ui.View{Base: "/s/-/placement", Scope: "stack", RunsOn: true, Runs: s})); !strings.Contains(b, ">Change<") || !strings.Contains(b, "shop/prod: could not move") {
+		t.Errorf("stack box with a failed env\n%s", b)
 	}
 }

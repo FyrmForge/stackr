@@ -334,3 +334,33 @@ func TestPlacementWording(t *testing.T) {
 		t.Errorf("back steps = %+v", ms.Steps)
 	}
 }
+
+// After a failed move, picking the placement the env still runs on saves at
+// once, with no dialog and no job, and the box rests on it.
+func TestRunsOnFailedThenStay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	n.placement(t, "pw", "w1")
+	n.wFake.Err = map[string]error{"Run": context.DeadlineExceeded}
+	js, err := n.orch.PinScope(ctx, n.admin, ScopeEnv, n.dev.ID, "pw", "dev")
+	must(t, err)
+	if j := n.wait(t, js[0]); j.State != job.Failed {
+		t.Fatalf("move job = %s", j.State)
+	}
+	if v, _ := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); v.State != RunsOnFailed {
+		t.Fatalf("box = %+v, want failed", v)
+	}
+	js, err = n.orch.PinScope(ctx, n.admin, ScopeEnv, n.dev.ID, "eu", "")
+	if err != nil || len(js) != 0 {
+		t.Fatalf("staying put = %v, %v; want no dialog, no job", js, err)
+	}
+	v, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
+	must(t, err)
+	if v.State != RunsOnRest || v.Name != "eu" || v.Own != "eu" {
+		t.Fatalf("box after staying = %+v", v)
+	}
+	if _, err := n.orch.RetryEnvMove(ctx, n.admin, n.dev.ID); err == nil {
+		t.Error("a retry is still offered after staying")
+	}
+}

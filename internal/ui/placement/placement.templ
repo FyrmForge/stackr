@@ -250,10 +250,17 @@ templ runsLine(v View) {
 		case "many":
 			<p class="text-sm text-rw-text" role="status">{ v.Runs.manyText() }</p>
 		case "failed":
-			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
-				<p>{ v.Runs.failedText() }</p>
-				@retryButton(v, false)
-			</div>
+			if v.Edit && v.editable() {
+				@picker(v)
+			} else {
+				<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
+					<p>{ v.Runs.failedText() }</p>
+					@retryButton(v, false)
+					if v.editable() {
+						@changeButton(v)
+					}
+				</div>
+			}
 		case "stuck":
 			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
 				<p>{ v.Runs.unfinishedText("The move to " + v.Runs.Target + " did not finish") }</p>
@@ -373,9 +380,14 @@ templ rest(v View) {
 			<span class="text-xs text-rw-faint" data-hint>{ v.Runs.inheritedText() }</span>
 		}
 		if v.editable() {
-			<button type="button" id="runs-on-change" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?edit=1" } hx-target={ target() } hx-swap="outerHTML" hx-push-url="false" autofocus?={ v.FocusChange }>Change</button>
+			@changeButton(v)
 		}
 	</div>
+}
+
+// changeButton opens the picker in place; Cancel brings back the line it came from.
+templ changeButton(v View) {
+	<button type="button" id="runs-on-change" class="btn btn-ghost btn-sm" hx-get={ v.Base + "?edit=1" } hx-target={ target() } hx-swap="outerHTML" hx-push-url="false" autofocus?={ v.FocusChange }>Change</button>
 }
 
 templ picker(v View) {
