@@ -389,13 +389,14 @@ func (a *app) warnVersion(res *http.Response) {
 }
 
 // callAsk is call for a change that may flip addresses or move envs. A 409
-// with a code prints the list and asks y/N (--yes goes on after printing it);
-// the call is then sent again with confirm set to that code. A list that
-// changed in between is printed and the call stops.
+// with a list and a code (a plain refusal has a code too, but no list) prints
+// the list and asks y/N (--yes goes on after printing it); the call is then
+// sent again with confirm set to that code. A list that changed in between is
+// printed and the call stops.
 func (a *app) callAsk(method, path string, body map[string]any) (any, error) {
 	v, err := a.call(method, path, body)
 	var ask *apiErr
-	if !errors.As(err, &ask) || ask.Status != http.StatusConflict || ask.Code == "" {
+	if !errors.As(err, &ask) || ask.Status != http.StatusConflict || ask.Code == "" || len(ask.lines()) == 0 {
 		return v, err
 	}
 	a.say("%s", "This change:")
@@ -412,7 +413,7 @@ func (a *app) callAsk(method, path string, body map[string]any) (any, error) {
 	b["confirm"] = ask.Code
 	v, err = a.call(method, path, b)
 	var again *apiErr
-	if errors.As(err, &again) && again.Code != "" && again.Code != ask.Code {
+	if errors.As(err, &again) && again.Code != ask.Code && len(again.lines()) > 0 {
 		a.say("%s", "The list changed meanwhile. Nothing was done:")
 		for _, l := range again.lines() {
 			a.say("  %s", l)

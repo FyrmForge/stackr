@@ -43,6 +43,33 @@ func TestTierSetConfirmsWithTheCode(t *testing.T) {
 	}
 }
 
+// Only an answer with a list is a question. Any other refusal is printed as
+// it is: asked nothing, sent once, and after a yes it never says that nothing
+// was done (a change can be saved while the DNS provider refuses its records).
+func TestAnErrorWithACodeIsNotTheList(t *testing.T) {
+	var answers []string
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, answers[min(calls, len(answers)-1)])
+		calls++
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv.URL)
+	const refused = `{"error":"Cloudflare refused: Internal error","status":409,"code":"conflict"}`
+	answers = []string{refused}
+	code, out, errw := cli(t, "tier", "set", "prod", "--tile-ingress", "direct", "--yes")
+	if all := out + errw; code == 0 || calls != 1 || strings.Contains(all, "This change") || !strings.Contains(all, "Cloudflare refused") {
+		t.Errorf("plain refusal = %d, %d calls, %q", code, calls, all)
+	}
+	calls = 0
+	answers = []string{`{"error":"x","status":409,"code":"c0de0001","flips":[{"host":"a.acme.dev","to_private":false}]}`, refused}
+	code, out, errw = cli(t, "tier", "set", "prod", "--tile-ingress", "direct", "--yes")
+	if all := out + errw; code == 0 || calls != 2 || strings.Contains(all, "Nothing was done") || !strings.Contains(all, "Cloudflare refused") {
+		t.Errorf("refusal after the yes = %d, %d calls, %q", code, calls, all)
+	}
+}
+
 // Removing the Tailscale connector never falls back to a plain delete when
 // reading its state failed.
 func TestUninstallStopsOnFailedRead(t *testing.T) {
