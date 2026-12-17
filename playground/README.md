@@ -264,11 +264,11 @@ trusts the API CA from the next deploy).
 
 `playground.mocks.tailscale.enable` runs Headscale 0.28 at `https://headscale.stackr.test`
 (203.0.113.3, certificate from the Pebble API CA) and a fake Tailscale API at
-`http://203.0.113.1:8082` (OAuth token, auth key minting, split DNS). Keys are real Headscale
+`http://203.0.113.1:8082` (OAuth token, auth key minting, split DNS, device delete). Keys are real Headscale
 pre-auth keys (tags only; the Headscale is patched to let a node ask for the tags its key already has, as Tailscale does); a split DNS write is put into Headscale's config, which is restarted.
 Headscale's `extra_records_path` is `/var/lib/playground/tailscale/extra-records.json` and is
 read live. The base config sets a global resolver (203.0.113.1) because a userspace client has
-no OS resolver to fall back to. Any OAuth client ID and secret work. The fake logs each request (method and path, and the domains of a split DNS write, never a token or key): `journalctl -u fake-tailscale`.
+no OS resolver to fall back to. Any OAuth client ID and secret work; the secret `nodevices` gets a token without the devices scope (device delete answers 403), and device delete on an id Headscale does not know answers 404. The fake logs each request (method and path, and the domains of a split DNS write, never a token or key): `journalctl -u fake-tailscale`.
 
 Fixtures must not use `stackr.test` (a DNS catch-all answers every name there, so "no public
 record" would prove nothing). Both fake zones exist: `cf.test` and `tsdemo.test` (managed

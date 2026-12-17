@@ -178,3 +178,60 @@ func TestSplitDNSRoundTrip(t *testing.T) {
 		t.Fatalf("reload: %v", s2.split)
 	}
 }
+
+func TestDeleteDevice(t *testing.T) {
+	s, _ := newServer(t.TempDir(), "", "", "", "")
+	s.devices["n123"] = true
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	tok := getToken(t, ts.URL)
+	u := ts.URL + "/api/v2/device/"
+	if code, _ := do(t, "DELETE", u+"n123", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := do(t, "GET", u+"n123", tok, ""); code != http.StatusMethodNotAllowed {
+		t.Fatalf("get: %d", code)
+	}
+	if code, b := do(t, "DELETE", u+"nope", tok, ""); code != http.StatusNotFound || !strings.Contains(string(b), `"message"`) {
+		t.Fatalf("unknown: %d %s", code, b)
+	}
+	if code, _ := do(t, "DELETE", u+"n123", tok, ""); code != http.StatusOK || s.devices["n123"] {
+		t.Fatalf("delete: %d %v", code, s.devices)
+	}
+	if code, _ := do(t, "DELETE", u+"n123", tok, ""); code != http.StatusNotFound {
+		t.Fatalf("twice: %d", code)
+	}
+	// a client without the devices scope
+	resp, _ := http.PostForm(ts.URL+"/api/v2/oauth/token", url.Values{"client_id": {"id"}, "client_secret": {"nodevices"}})
+	var nt struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&nt)
+	_ = resp.Body.Close()
+	s.devices["n9"] = true
+	if code, _ := do(t, "DELETE", u+"n9", nt.AccessToken, ""); code != http.StatusForbidden || !s.devices["n9"] {
+		t.Fatalf("no scope: %d", code)
+	}
+}
+
+func TestDeleteDeviceCallsHeadscale(t *testing.T) {
+	dir := t.TempDir()
+	sh := filepath.Join(dir, "hs")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"nodes list\" ]; then echo '[{\"id\":7}]'; else echo \"$@\" > " + dir + "/args; fi\n"
+	if err := os.WriteFile(sh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(dir, "", "", sh, "")
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	tok := getToken(t, ts.URL)
+	if code, _ := do(t, "DELETE", ts.URL+"/api/v2/device/8", tok, ""); code != http.StatusNotFound {
+		t.Fatalf("unknown: %d", code)
+	}
+	if code, _ := do(t, "DELETE", ts.URL+"/api/v2/device/7", tok, ""); code != http.StatusOK {
+		t.Fatalf("delete: %d", code)
+	}
+	if args, _ := os.ReadFile(dir + "/args"); string(args) != "nodes delete -i 7 --force\n" {
+		t.Fatalf("args %q", args)
+	}
+}

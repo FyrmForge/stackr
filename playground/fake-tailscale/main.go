@@ -1,6 +1,6 @@
 // fake-tailscale is a stand-in for the Tailscale control API, enough for
 // stackr's Tailscale connector: the OAuth token call, auth key minting and
-// split DNS. Keys are real Headscale pre-auth keys (tags only), and split DNS
+// split DNS and device delete. Keys are real Headscale pre-auth keys (tags only), and split DNS
 // is persisted and written into the Headscale config, which is then restarted
 // (as the DNS fakes restart dnsmasq).
 package main
@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ type server struct {
 	restartCmd string // run after each split write; empty disables
 	split      map[string][]string
 	keys       int
+	scopes     map[string]string // token to its scope
+	devices    map[string]bool   // the stub's devices (without headscale-cmd); with it Headscale's nodes are the devices
 }
 
 // logf is the request log: methods, paths and domain names, never a token, key or secret.
@@ -60,7 +63,7 @@ func main() {
 }
 
 func newServer(dir, base, config, keyCmd, restart string) (*server, error) {
-	s := &server{dir: dir, basePath: base, configPath: config, keyCmd: keyCmd, restartCmd: restart, split: map[string][]string{}}
+	s := &server{dir: dir, basePath: base, configPath: config, keyCmd: keyCmd, restartCmd: restart, split: map[string][]string{}, scopes: map[string]string{}, devices: map[string]bool{}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -89,6 +92,7 @@ func (s *server) routes(m *http.ServeMux) http.Handler {
 	m.HandleFunc("/api/v2/oauth/token", s.token)
 	m.HandleFunc("/api/v2/tailnet/-/keys", s.mintKey)
 	m.HandleFunc("/api/v2/tailnet/-/dns/split-dns", s.splitDNS)
+	m.HandleFunc("/api/v2/device/", s.device)
 	return m
 }
 
@@ -125,12 +129,94 @@ func (s *server) token(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_client"})
 		return
 	}
+	// a client with the secret "nodevices" has no devices scope
+	scope := "auth_keys dns devices:core"
+	if secret == "nodevices" {
+		scope = "auth_keys dns"
+	}
+	tok := fmt.Sprintf("%s%d", tokenPrefix, time.Now().UnixNano())
+	s.mu.Lock()
+	s.scopes[tok] = scope
+	s.mu.Unlock()
 	reply(w, http.StatusOK, map[string]any{
-		"access_token": fmt.Sprintf("%s%d", tokenPrefix, time.Now().UnixNano()),
+		"access_token": tok,
 		"token_type":   "Bearer",
 		"expires_in":   3600,
-		"scope":        "auth_keys dns",
+		"scope":        scope,
 	})
+}
+
+// device answers DELETE /api/v2/device/{id} like the real API: 200 and the
+// device gone, 404 with a message for an unknown id, 403 without the devices
+// scope. The id is a node id or the numeric id; behind Headscale it is the node's id.
+func (s *server) device(w http.ResponseWriter, r *http.Request) {
+	if !authed(w, r) {
+		return
+	}
+	if r.Method != http.MethodDelete {
+		fail(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/v2/device/")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scope := s.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	if !slices.Contains(strings.Fields(scope), "devices:core") && !slices.Contains(strings.Fields(scope), "all") {
+		fail(w, http.StatusForbidden, "calling actor does not have enough permissions to perform this function")
+		return
+	}
+	known, err := s.hasDevice(id)
+	if err != nil {
+		log.Print(err)
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !known {
+		fail(w, http.StatusNotFound, "device not found")
+		return
+	}
+	if err := s.removeDevice(id); err != nil {
+		log.Print(err)
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// hasDevice asks Headscale's node list, or the stub's own.
+func (s *server) hasDevice(id string) (bool, error) {
+	if s.keyCmd == "" {
+		return s.devices[id], nil
+	}
+	args := append(strings.Fields(s.keyCmd), "nodes", "list", "-o", "json")
+	out, err := exec.Command(args[0], args[1:]...).Output()
+	if err != nil {
+		return false, fmt.Errorf("headscale nodes list: %v", err)
+	}
+	var nodes []struct {
+		ID json.Number `json:"id"`
+	}
+	if err := json.Unmarshal(out, &nodes); err != nil {
+		return false, fmt.Errorf("headscale nodes list: %v", err)
+	}
+	for _, n := range nodes {
+		if n.ID.String() == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *server) removeDevice(id string) error {
+	if s.keyCmd == "" {
+		delete(s.devices, id)
+		return nil
+	}
+	args := append(strings.Fields(s.keyCmd), "nodes", "delete", "-i", id, "--force")
+	if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("headscale nodes delete: %v: %s", err, out)
+	}
+	return nil
 }
 
 type keyRequest struct {
