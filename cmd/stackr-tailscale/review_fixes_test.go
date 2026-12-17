@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"tailscale.com/tsnet"
 )
 
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -72,8 +70,8 @@ func tsRuntime(t *testing.T) (*Runtime, *fakeTS, Settings, []byte) {
 	return r, ts, s, raw
 }
 
-func stubNode(s Settings, id string, logouts *int) *Node {
-	n := &Node{S: s, Store: NewSealedStore(newMemBox(), time.Hour), srv: &tsnet.Server{}, Fwd: NewForwarder()}
+func stubNode(t *testing.T, s Settings, id string, logouts *int) *Node {
+	n := &Node{S: s, Store: NewSealedStore(newMemBox(), time.Hour), srv: deadTsnet(t), Fwd: NewForwarder()}
 	n.logoutFn = func(context.Context) error { *logouts++; return nil }
 	n.selfFn = func(context.Context) (string, string) { return id, "d" }
 	return n
@@ -83,8 +81,8 @@ func stubNode(s Settings, id string, logouts *int) *Node {
 func TestRuntimeAdoptRetiresOldDevice(t *testing.T) {
 	r, ts, s, _ := tsRuntime(t)
 	logouts := 0
-	old := stubNode(s, "nOLD", &logouts)
-	pend := stubNode(s, "nNEW", new(int))
+	old := stubNode(t, s, "nOLD", &logouts)
+	pend := stubNode(t, s, "nNEW", new(int))
 	r.node, r.pending = old, pend
 	r.loggedOut, r.devDeleted, r.devID, r.devName = true, true, "nOLD", "d"
 	if err := r.adopt(context.Background(), testKey, s); err != nil {
@@ -116,7 +114,7 @@ func TestRuntimeCleanupWithoutNodeLoadsSavedState(t *testing.T) {
 	built := 0
 	r.NewNode = func(s Settings, st *SealedStore) *Node {
 		built++
-		n := stubNode(s, "nREAL", &logouts)
+		n := stubNode(t, s, "nREAL", &logouts)
 		n.Store = st
 		n.upFn = func(context.Context) error { return nil }
 		n.selfFn = func(context.Context) (string, string) { return "nREAL", "d-2" }
@@ -132,7 +130,7 @@ func TestRuntimeCleanupWithoutNodeLoadsSavedState(t *testing.T) {
 	r2, _, _, _ := tsRuntime(t)
 	r2.St = &delStack{memBox: box}
 	r2.NewNode = func(s Settings, st *SealedStore) *Node {
-		n := stubNode(s, "", new(int))
+		n := stubNode(t, s, "", new(int))
 		n.Store = st
 		n.upFn = func(context.Context) error { return errors.New("needs login") }
 		return n

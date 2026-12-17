@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"tailscale.com/ipn"
-	"tailscale.com/tsnet"
 )
 
 var testKey = bytes.Repeat([]byte{7}, 32)
@@ -196,8 +195,8 @@ func TestRuntimeAdoptStopsOldNodeFirst(t *testing.T) {
 	pend := NewSealedStore(box, time.Hour)
 	_ = pend.WriteState("a", []byte("fresh"))
 	r := &Runtime{
-		node:    &Node{S: s, Store: oldStore, srv: &tsnet.Server{}, Fwd: NewForwarder()},
-		pending: &Node{S: s, Store: pend, srv: &tsnet.Server{}, Fwd: NewForwarder()},
+		node:    &Node{S: s, Store: oldStore, srv: deadTsnet(t), Fwd: NewForwarder()},
+		pending: &Node{S: s, Store: pend, srv: deadTsnet(t), Fwd: NewForwarder()},
 	}
 	if err := r.adopt(ctx, testKey, s); err != nil {
 		t.Fatal(err)
@@ -271,7 +270,7 @@ func headscaleTagRuntime(t *testing.T, backend string, tags []string) (*Runtime,
 	raw, _ := json.Marshal(s)
 	st := &recWarn{}
 	r := &Runtime{St: st, Warn: newWarner(st), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	n := &Node{S: s, Store: NewSealedStore(newMemBox(), time.Hour), srv: &tsnet.Server{}, Fwd: NewForwarder()}
+	n := &Node{S: s, Store: NewSealedStore(newMemBox(), time.Hour), srv: deadTsnet(t), Fwd: NewForwarder()}
 	n.poll = func(context.Context) (string, []netip.Addr) { return backend, nil }
 	n.tagsFn = func(context.Context) []string { return tags }
 	r.node = n

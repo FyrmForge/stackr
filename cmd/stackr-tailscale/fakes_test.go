@@ -6,7 +6,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
+
+	"tailscale.com/tsnet"
 )
+
+// deadTsnet is a node that never reaches a control server and keeps its files
+// in the test's folder: a bare tsnet.Server asks Tailscale's real one.
+func deadTsnet(t *testing.T) *tsnet.Server {
+	quiet := func(string, ...any) {}
+	return &tsnet.Server{Dir: t.TempDir(), Hostname: "stackr-test", ControlURL: "http://127.0.0.1:1", Logf: quiet, UserLogf: quiet}
+}
 
 // memBox is an in-memory Box and Stackr storage.
 type memBox struct {

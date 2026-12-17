@@ -99,7 +99,7 @@ func switchRT(t *testing.T, f *switchTS, old, cur Settings, written map[string][
 	r := &Runtime{St: box, Log: quietLog, API: NewTSAPI()}
 	r.API.Base = f.url
 	logouts := 0
-	r.node, r.pending = stubNode(old, "nOLD", &logouts), stubNode(cur, "nNEW", new(int))
+	r.node, r.pending = stubNode(t, old, "nOLD", &logouts), stubNode(t, cur, "nNEW", new(int))
 	must(t, r.adopt(context.Background(), testKey, cur))
 	return r, box
 }

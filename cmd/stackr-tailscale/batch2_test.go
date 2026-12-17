@@ -15,7 +15,7 @@ func TestRetiredDeviceIsReportedOnce(t *testing.T) {
 	rec := &statusRec{}
 	r.St = rec
 	s.Mode = modeHeadscale // Headscale: nothing is deleted through an API
-	old, pend := stubNode(s, "nOLD", new(int)), stubNode(s, "nNEW", new(int))
+	old, pend := stubNode(t, s, "nOLD", new(int)), stubNode(t, s, "nNEW", new(int))
 	old.selfFn = func(context.Context) (string, string) { return "nOLD", "old-name" }
 	r.node, r.pending = old, pend
 	if err := r.adopt(context.Background(), testKey, s); err != nil {
