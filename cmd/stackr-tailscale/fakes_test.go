@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +13,8 @@ type memBox struct {
 	mu   sync.Mutex
 	m    map[string][]byte
 	puts map[string]int
+	// failDel makes Delete fail (a refused box)
+	failDel bool
 }
 
 func newMemBox() *memBox { return &memBox{m: map[string][]byte{}, puts: map[string]int{}} }
@@ -31,6 +34,9 @@ func (b *memBox) Put(_ context.Context, k string, v []byte) error {
 func (b *memBox) Delete(_ context.Context, k string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.failDel {
+		return errors.New("stackr: the box answered 429")
+	}
 	delete(b.m, k)
 	return nil
 }

@@ -319,3 +319,60 @@ func TestSwitchFailedCleanupKeepsTheNewListWhenThePostLandsLate(t *testing.T) {
 		t.Fatalf("written list = %s", b)
 	}
 }
+
+// The tailnet was cleaned but the box refused to forget our lists: no note (nothing is left), the lists go on a later pass, and no orphan note comes from them.
+func TestSwitchRefusedBookkeepingIsNoLeftover(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "netA"}, map[string]map[string][]string{"netA": ours()})
+	r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeHeadscale, ""), ours())
+	box.failDel = true
+	ctx := context.Background()
+	st := r.retireAndPost(t)
+	if f.has("netA", swPanel) || f.has("netA", swSite) {
+		t.Fatalf("old tailnet = %v", f.nets["netA"])
+	}
+	if st.RetiredNote != "" || !r.keysStale {
+		t.Fatalf("note %q stale=%v", st.RetiredNote, r.keysStale)
+	}
+	r.orphanSplit(ctx) // still refused: no note from the old list
+	r.post(ctx, Status{Phase: "joined"})
+	if box.last.RetiredNote != "" || !r.keysStale {
+		t.Fatalf("false note %q", box.last.RetiredNote)
+	}
+	box.failDel = false
+	r.orphanSplit(ctx)
+	if r.keysStale || r.retired.note != "" {
+		t.Fatalf("stale=%v note=%q", r.keysStale, r.retired.note)
+	}
+	if b, _ := box.Get(ctx, keyWritten); b != nil {
+		t.Fatal("written list kept")
+	}
+}
+
+// stackr's rate limit (429) is waited out inside the client, with Retry-After, and gives up with the 429 after the cap.
+func TestStackrClientRetriesRateLimit(t *testing.T) {
+	calls, refuse := 0, 2
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls <= refuse {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := newStackr(srv.URL, "tok")
+	if err := c.Put(context.Background(), "k", []byte("v")); err != nil || calls != 3 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+	calls, refuse = 0, 1000
+	if err := c.Delete(context.Background(), "k"); err == nil || !strings.Contains(err.Error(), "429") || calls != retries429+1 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	if err := c.Delete(ctx, "k"); err == nil || calls > 1 {
+		t.Fatalf("a cancelled call went on: calls=%d", calls)
+	}
+}

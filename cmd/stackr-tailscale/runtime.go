@@ -58,6 +58,8 @@ type Runtime struct {
 	hsHosts []string
 	// failed private listener probes in a row
 	probeFails int
+	// the old written and pending lists are still in the box although the tailnet is clean (Headscale mode)
+	keysStale bool
 	// the leftover split DNS list was looked at once in this process (Headscale mode)
 	orphanDone bool
 	// when the control server was first seen unreachable; zero while it answers
@@ -422,7 +424,13 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (n
 			}
 		}
 	}
-	if err := r.cleanupSplit(ctx, old); err != nil {
+	var be *bookErr
+	if err := r.cleanupSplit(ctx, old); errors.As(err, &be) {
+		// the tailnet is clean, only our lists stay: forget them on a later pass, with no note
+		r.Log.Warn("the replaced connection's split DNS lists were not forgotten, retried", "err", errText(err))
+		r.keysStale = cur.S.Mode == modeHeadscale // in Tailscale mode the sync replaces them
+		return "", false
+	} else if err != nil {
 		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
 		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", cur.S.Mode == modeHeadscale
 	}
@@ -433,6 +441,12 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (n
 // still in the written list: a Tailscale connection was replaced and the
 // connector restarted before it could clean them (its credentials are gone).
 func (r *Runtime) orphanSplit(ctx context.Context) {
+	if r.keysStale {
+		if r.St.Delete(ctx, keyWritten) == nil && r.St.Delete(ctx, keyPending) == nil {
+			r.keysStale = false
+		}
+		return
+	}
 	if r.orphanDone || r.retired.note != "" {
 		return
 	}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -170,21 +171,42 @@ func newStackr(base, token string) Stackr {
 	return &stackrClient{base: base, token: token, hc: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// do never puts the token in an error.
+// retries429 is how often a call that stackr's per-install rate limit refused is tried again.
+const retries429 = 5
+
+// retryWait is how long to wait for a 429: Retry-After when stackr sends it, else a short beat; never over 3 s.
+func retryWait(h http.Header) time.Duration {
+	if n, err := strconv.Atoi(h.Get("Retry-After")); err == nil && n >= 0 {
+		return min(time.Duration(n)*time.Second, 3*time.Second)
+	}
+	return 500 * time.Millisecond
+}
+
+// do never puts the token in an error. A 429 (the rate limit, which a burst of
+// state writes can hit) is waited out and tried again, within ctx.
 func (c *stackrClient) do(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, errors.New("stackr: bad request")
+	for try := 0; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, errors.New("stackr: bad request")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := c.hc.Do(req)
+		if err != nil {
+			return 0, nil, errors.New("stackr: could not be reached")
+		}
+		b, err := io.ReadAll(io.LimitReader(res.Body, maxStackrReply))
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusTooManyRequests || try >= retries429 {
+			return res.StatusCode, b, err
+		}
+		select {
+		case <-ctx.Done():
+			return res.StatusCode, b, err
+		case <-time.After(retryWait(res.Header)):
+		}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := c.hc.Do(req)
-	if err != nil {
-		return 0, nil, errors.New("stackr: could not be reached")
-	}
-	defer func() { _ = res.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(res.Body, maxStackrReply))
-	return res.StatusCode, b, err
 }
 
 func (c *stackrClient) ok(method, path string, body []byte, ctx context.Context) error {

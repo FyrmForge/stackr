@@ -180,7 +180,15 @@ func saveIfChanged(ctx context.Context, box Box, old, next map[string][]string) 
 	return saveJSON(ctx, box, keyWritten, next)
 }
 
+// bookErr is a failure of our own bookkeeping (the written and pending keys)
+// after the tailnet was already cleaned: nothing is left in the tailnet.
+type bookErr struct{ err error }
+
+func (e *bookErr) Error() string { return e.err.Error() }
+func (e *bookErr) Unwrap() error { return e.err }
+
 // CleanupSplit removes every entry we own that still has the value we wrote.
+// A failure to forget the lists afterwards is a *bookErr.
 func CleanupSplit(ctx context.Context, api SplitAPI, tok string, box Box) error {
 	read, err := api.GetSplit(ctx, tok)
 	if err != nil {
@@ -210,7 +218,10 @@ func CleanupSplit(ctx context.Context, api SplitAPI, tok string, box Box) error 
 		}
 	}
 	if err := box.Delete(ctx, keyWritten); err != nil {
-		return err
+		return &bookErr{err}
 	}
-	return box.Delete(ctx, keyPending)
+	if err := box.Delete(ctx, keyPending); err != nil {
+		return &bookErr{err}
+	}
+	return nil
 }
