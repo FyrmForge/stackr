@@ -521,7 +521,7 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node, ol
 		if r.cleanLedgerAsCurrent(ctx, cur.S, id, oldDevID) {
 			return "", nil
 		}
-		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", []string{id}
+		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS." + scopeHint, []string{id}
 	}
 	return "", nil
 }
@@ -591,10 +591,13 @@ func ownedNames(written map[string][]string, pend Pending) []string {
 
 func splitMaybe(names []string) string {
 	if len(names) == 0 {
-		return "Split DNS entries of the old connection may be left. Check the Tailscale admin console, under DNS."
+		return "Split DNS entries of the old connection may be left. Check the Tailscale admin console, under DNS." + scopeHint
 	}
-	return "Split DNS entries " + nameList(names) + " may be left in the old tailnet. Check them in the Tailscale admin console, under DNS."
+	return "Split DNS entries " + nameList(names) + " may be left in the old tailnet. Check them in the Tailscale admin console, under DNS." + scopeHint
 }
+
+// scopeHint is the one line that says why they were not removed here and what makes it work next time.
+const scopeHint = " The new OAuth client needs the Devices Core scope to remove the old device and entries."
 
 // nameList is names for a note: the first few, then how many more.
 func nameList(names []string) string {

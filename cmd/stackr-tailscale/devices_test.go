@@ -263,3 +263,12 @@ func TestEnrolReadsTheNodeAfterTheBudgetIsGone(t *testing.T) {
 		t.Fatalf("a node waiting for approval was refused: %v", err)
 	}
 }
+
+// The note about entries left by an earlier client says what makes the removal work next time.
+func TestLeftEntriesNoteSaysTheDevicesScope(t *testing.T) {
+	for _, n := range []string{splitMaybe(nil), splitMaybe([]string{"a.example.com"})} {
+		if !strings.Contains(n, "Devices Core scope") {
+			t.Fatalf("note %q", n)
+		}
+	}
+}

@@ -128,7 +128,7 @@ setup:
         not_message: This is a key. Keys go in their own box.
       - name: reenrol
         label: Join again with new credentials
-        hint: Replaces the saved device identity.
+        hint: Replaces the saved device. A new OAuth client needs the Devices Core scope to remove the old device and its entries.
         type: switch
         edit_only: true
 jobs:
