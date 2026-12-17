@@ -503,11 +503,12 @@ func (h *handler) xLive(c *echo.Context) error {
 
 func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 	for _, l := range []struct {
-		path string
-		gate echo.MiddlewareFunc
+		path    string
+		gate    echo.MiddlewareFunc
+		applied echo.MiddlewareFunc // the Headscale acknowledgement's own gate
 	}{
-		{"/:org/-/xconnectors/:install", a.Require("connector.manage")},
-		{"/-/xconnectors/:install", a.Authed()}, // the admin check is in xinst: anyone else is not found
+		{"/:org/-/xconnectors/:install", a.Require("connector.manage"), a.Require("connector.manage")},
+		{"/-/xconnectors/:install", a.Authed(), a.Require("connector.admin")}, // the other routes check admin in xinst: anyone else is not found
 	} {
 		site.GET(l.path, h.xDrawer, l.gate)
 		site.GET(l.path+"/live", h.xLive, l.gate)
@@ -515,6 +516,6 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)
 		site.POST(l.path+"/remove", h.xRemove, l.gate)
-		site.POST(l.path+"/headscale-applied", h.xApplied, l.gate)
+		site.POST(l.path+"/headscale-applied", h.xApplied, l.applied)
 	}
 }

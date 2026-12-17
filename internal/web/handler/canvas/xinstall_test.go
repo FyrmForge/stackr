@@ -553,6 +553,12 @@ func TestXInstallTailscale(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("applied without a connection = %d\n%s", rec.Code, rec.Body)
 	}
+	// a signed-in non-admin is stopped by the route's gate, before any handler or service runs
+	for name, b := range map[string]browser{"owner": r.owner, "member": r.member, "plain": r.plain} {
+		if rec := b.do(t, "POST", r.srvPath("/headscale-applied"), url.Values{"hash": {"x"}}, true); rec.Code != http.StatusForbidden {
+			t.Errorf("%s applied on the server install = %d, want 403 from the gate", name, rec.Code)
+		}
+	}
 	// an install that is not the bound one has no such route; neither has an org's
 	if rec := r.owner.do(t, "POST", r.orgPath("/headscale-applied"), url.Values{"hash": {"x"}}, true); rec.Code != http.StatusNotFound {
 		t.Errorf("org install applied = %d", rec.Code)
