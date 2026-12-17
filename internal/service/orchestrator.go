@@ -1407,6 +1407,10 @@ func (o *Orchestrator) Close() error {
 			o.stopMesh()
 		}
 	})
+	// a records sync in flight must not outlive the database, and none starts
+	// after; it ends first because its cutover pass starts a detached task, and
+	// that must not begin while the wait below runs
+	o.dnsKick.Close()
 	o.trustAsync.Wait()
 	o.loops.Wait()
 	if o.sync != nil {
@@ -1415,7 +1419,6 @@ func (o *Orchestrator) Close() error {
 	o.alertsDone.Wait()
 	o.sched.Stop()
 	o.jobs.Close()
-	o.dnsKick.Close() // a records sync in flight must not outlive the database, and none starts after
 	return o.db.Close()
 }
 
