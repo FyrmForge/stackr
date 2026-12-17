@@ -1,7 +1,7 @@
 # Build with the module directory as context:
 #   docker build -f cmd/stackr-tailscale/Dockerfile \
 #     --build-arg MANIFEST="$(cat cmd/stackr-tailscale/manifest.yml)" cmd/stackr-tailscale
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 COPY go.mod go.sum ./

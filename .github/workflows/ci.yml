@@ -111,10 +111,15 @@ jobs:
           # GO-2026-7067: Swarm encrypted overlay frames in the docker daemon; stackr only uses the client. No fix released.
           # GO-2026-6875 and GO-2026-6872: echo's Proxy and RateLimiter middleware defaults; stackr uses
           # neither, and hamr sets an explicit trusted-proxy IPExtractor. No fix released.
+          # the Tailscale connector is its own module: scan it too
           rc=0; out=$(govulncheck ./...) || rc=$?
-          echo "$out" | tail -20
+          rc2=0; out2=$(cd cmd/stackr-tailscale && govulncheck ./...) || rc2=$?
+          out="$out"$'\n'"$out2"
+          echo "$out" | tail -40
           # 3 = vulnerabilities found (judged below); anything else is a scanner failure.
-          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo "::error::govulncheck failed ($rc)"; exit 1; fi
+          for c in $rc $rc2; do
+            if [ "$c" -ne 0 ] && [ "$c" -ne 3 ]; then echo "::error::govulncheck failed ($c)"; exit 1; fi
+          done
           bad=$(echo "$out" | grep -oE '^Vulnerability #[0-9]+: GO-[0-9]+-[0-9]+' | awk '{print $3}' | grep -vE '^GO-2026-(4887|4883|7067|6810|6811|6812|6813|6875|6872)$' || true)
           if [ -n "$bad" ]; then echo "::error::new vulnerabilities: $bad"; exit 1; fi
 
