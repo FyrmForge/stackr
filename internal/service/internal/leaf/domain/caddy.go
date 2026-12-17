@@ -980,7 +980,9 @@ func semi(path string, r any) (any, bool) {
 	}
 	delete(m, "path")
 	m["path_regexp"] = route{"pattern": syntaxPath(path)}
-	m["not"] = []route{{"path_regexp": route{"pattern": noSyntax}}}
+	// one "not" holds every set that must fail: the guard's own ranges stay in it
+	nots, _ := m["not"].([]route)
+	m["not"] = append(slices.Clone(nots), route{"path_regexp": route{"pattern": noSyntax}})
 	out := route{}
 	for k, v := range rt {
 		out[k] = v

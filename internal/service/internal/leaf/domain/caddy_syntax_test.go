@@ -164,3 +164,21 @@ func TestLoginCatchesPathSyntaxPrivate(t *testing.T) {
 		}
 	}
 }
+
+// A visitor list keeps its ranges in the copy that catches ; and \ in a
+// path: a visitor in range gets the app, one outside gets 403.
+func TestPathSyntaxKeepsTheVisitorRanges(t *testing.T) {
+	for _, tc := range []struct {
+		allow string
+		deny  bool
+	}{{"100.64.0.0/10", false}, {"10.0.0.0/8", true}} {
+		d := row("h.example.com", domain.Extras{Allow: []string{tc.allow}})
+		d.Path, d.ForceHTTPS = "/api", false
+		rs, _ := buildPaths(t, "https", d)
+		for _, p := range []string{"/api", "/api/x", "/api;jsessionid=a", "/api\\x"} {
+			if got := answer(t, rs, req{"h.example.com", p, "GET"}); (got == "403") != tc.deny {
+				t.Errorf("allow %s %q: %s, deny = %v", tc.allow, p, got, tc.deny)
+			}
+		}
+	}
+}
