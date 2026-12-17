@@ -25,12 +25,13 @@ type switchTS struct {
 	failNet map[string]bool                // tailnet whose reads and writes fail
 	dead    map[string]bool                // clients that were deleted: no token
 	devs    map[string]string              // device id -> tailnet
+	ext     map[string]bool                // devices that are shared into the tailnet that reads them
 	noScope bool                           // the devices scope is missing: every device call is 403
 	patches []string
 }
 
 func newSwitchTS(t *testing.T, clients map[string]string, nets map[string]map[string][]string) *switchTS {
-	f := &switchTS{nets: nets, client: clients, tokNet: map[string]string{}, failNet: map[string]bool{}, dead: map[string]bool{}, devs: map[string]string{}}
+	f := &switchTS{nets: nets, client: clients, tokNet: map[string]string{}, failNet: map[string]bool{}, dead: map[string]bool{}, devs: map[string]string{}, ext: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v2/oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -59,6 +60,10 @@ func newSwitchTS(t *testing.T, clients map[string]string, nets map[string]map[st
 		default:
 			if r.Method == "DELETE" {
 				delete(f.devs, id)
+			}
+			if f.ext[id] {
+				_, _ = w.Write([]byte(`{"isExternal":true}`))
+				return
 			}
 			_, _ = w.Write([]byte(`{}`))
 		}
@@ -491,5 +496,18 @@ func TestSwitchDeadOldClientWithoutDeviceScopeTouchesNothing(t *testing.T) {
 	st := r.retireAndPost(t)
 	if !f.has("net1", swPanel) || !f.hasDev("nOLD") || st.RetiredNote == "" {
 		t.Fatalf("net=%v dev=%v note=%q", f.nets["net1"], f.devs, st.RetiredNote)
+	}
+}
+
+// The old device is shared into the new tailnet: it is visible there, which proves nothing. An equal entry of that tailnet stays.
+func TestSwitchSharedDeviceIsNoProofOfOneTailnet(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "netA", "B": "netB"}, map[string]map[string][]string{"netA": ours(), "netB": {swPanel: {swIP}, swSite: {swIP}}})
+	f.dead["A"] = true
+	f.devs["nOLD"] = "netB" // visible to B ...
+	f.ext["nOLD"] = true    // ... as a device shared in
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	st := r.retireAndPost(t)
+	if !f.has("netB", swPanel) || !f.has("netB", swSite) || !f.hasDev("nOLD") || st.RetiredNote == "" {
+		t.Fatalf("B=%v dev=%v note=%q", f.nets["netB"], f.devs, st.RetiredNote)
 	}
 }
