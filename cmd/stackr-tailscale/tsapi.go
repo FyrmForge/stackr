@@ -195,6 +195,13 @@ func (a *TSAPI) PatchSplit(ctx context.Context, tok string, set map[string][]str
 	return a.call(ctx, http.MethodPatch, "/api/v2/tailnet/-/dns/split-dns", tok, "application/json", b, nil)
 }
 
+// GetDevice reads one device: nil when the token's tailnet holds it, an *APIError otherwise
+// (404: not in this tailnet or gone, 403: no devices scope). The read is the proof that a
+// device and the token belong to one tailnet.
+func (a *TSAPI) GetDevice(ctx context.Context, tok, id string) error {
+	return a.call(ctx, http.MethodGet, "/api/v2/device/"+url.PathEscape(id), tok, "", nil, nil)
+}
+
 // DeleteDevice removes a machine from the tailnet. Needs the devices:core write scope.
 func (a *TSAPI) DeleteDevice(ctx context.Context, tok, id string) error {
 	return a.call(ctx, http.MethodDelete, "/api/v2/device/"+url.PathEscape(id), tok, "", nil, nil)

@@ -394,6 +394,9 @@ func (r *Runtime) retire(ctx context.Context) {
 	}
 	r.retiring = nil
 	id, name := old.Self(ctx)
+	// the entries first: the proof that a dead old client is this tailnet is its device, which goes below
+	prev := r.retired
+	note, drop := r.cleanOldSplit(ctx, old.S, r.node, id)
 	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err := old.Logout(lctx)
 	if err != nil {
@@ -401,11 +404,12 @@ func (r *Runtime) retire(ctx context.Context) {
 	}
 	cancel()
 	deleted := r.apiDelete(ctx, old.S, id)
+	if !deleted && old.S.Mode == modeTailscale && r.node != nil && r.sameTailnet(ctx, r.node.S, id) {
+		deleted = r.deleteWith(ctx, r.node.S, id) // the old client is dead, the new one proved to be in the same tailnet
+	}
 	if !deleted && old.S.Mode == modeTailscale {
 		r.Log.Warn("the replaced device was not deleted", "id", id)
 	}
-	prev := r.retired
-	note, drop := r.cleanOldSplit(ctx, old.S, r.node)
 	old.Close()
 	r.retiredID = id // its device record is settled here: reapDevices does not look at it again
 	r.retired = retiredDevice{name: cmp.Or(name, old.S.DeviceName), mode: old.S.Mode, loggedOut: err == nil, deleted: deleted,
@@ -420,7 +424,7 @@ func (r *Runtime) retire(ctx context.Context) {
 // the new node's sync writes its own entries. A replaced Headscale node leaves
 // its records file lines. The note is "" when nothing is left; drop names the
 // ledgers to forget once the note landed.
-func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (note string, drop []string) {
+func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node, oldDevID string) (note string, drop []string) {
 	if cur == nil {
 		return "", nil
 	}
@@ -453,6 +457,9 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node) (n
 		return "", nil
 	} else if err != nil {
 		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
+		if r.cleanLedgerAsCurrent(ctx, cur.S, id, oldDevID) {
+			return "", nil
+		}
 		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS.", []string{id}
 	}
 	return "", nil
@@ -493,6 +500,9 @@ func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 			return
 		}
 		if n := ownedNames(written, pend); len(n) > 0 {
+			if r.cleanLedgerAsCurrent(ctx, cur, id, r.deviceOfLedger(ctx, id)) {
+				continue // the old client is dead but its device is in this tailnet: the entries went
+			}
 			names, drop = append(names, n...), append(drop, id)
 		}
 	}
@@ -742,8 +752,8 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	st.Phase = "joined"
 	nd.DNS.SeedPanel(r.panelHost)
 	r.retire(ctx)
+	r.orphanSplit(ctx, s) // before the device records: its proof is the old device's id
 	r.reapDevices(ctx, s, st.DeviceID, st.DeviceName, false)
-	r.orphanSplit(ctx, s)
 	if ok, known := nd.Traffic(ctx); known && !ok {
 		warn[wTraffic] = "Your access rules let nobody reach this device on port 443. Allow ports 80, 443 and 53 to " + s.Tag + "."
 	}
@@ -974,16 +984,73 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 
 // removeStranded deletes the device when it joined with the client s holds (gone counts); false when it cannot be proven ours to delete here.
 func (r *Runtime) removeStranded(ctx context.Context, s Settings, rec deviceRec) bool {
-	if rec.ID == "" || rec.Mode != modeTailscale || s.Mode != modeTailscale || rec.Client != ledgerID(s.OAuthClientID) {
+	if rec.ID == "" || rec.Mode != modeTailscale || s.Mode != modeTailscale {
 		return false
 	}
+	// its own client, or another client that proves to be in the same tailnet (the device is visible to it)
+	if rec.Client != ledgerID(s.OAuthClientID) && !r.sameTailnet(ctx, s, rec.ID) {
+		return false
+	}
+	return r.deleteWith(ctx, s, rec.ID)
+}
+
+// deleteWith deletes a device with client s's token; a device that is gone counts as deleted.
+func (r *Runtime) deleteWith(ctx context.Context, s Settings, id string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
 	if err != nil {
 		return false
 	}
-	err = r.API.DeleteDevice(ctx, tok, rec.ID)
+	err = r.API.DeleteDevice(ctx, tok, id)
 	var ae *APIError
 	return err == nil || (errors.As(err, &ae) && ae.Status == 404)
+}
+
+// sameTailnet says the device id, which an earlier OAuth client's node held, is visible to client s:
+// one device cannot be in two tailnets, so this is the proof that both clients are one tailnet. It
+// never guesses: an unknown id, a device that is not found, a missing devices scope or a failed
+// read all say no, and nothing is touched on that.
+func (r *Runtime) sameTailnet(ctx context.Context, s Settings, id string) bool {
+	if id == "" || s.Mode != modeTailscale {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	return err == nil && r.API.GetDevice(ctx, tok, id) == nil
+}
+
+// cleanLedgerAsCurrent removes the entries of an earlier client's ledger with client s's token, when
+// the old client's own credentials no longer work and s is proved to be in the same tailnet. Only
+// entries that still hold what that ledger wrote go (CleanupSplit); the ledger is forgotten with them.
+func (r *Runtime) cleanLedgerAsCurrent(ctx context.Context, s Settings, ledgerHash, devID string) bool {
+	if !r.sameTailnet(ctx, s, devID) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
+	if err != nil {
+		return false
+	}
+	err = CleanupSplit(ctx, r.API, tok, ledgerBox{r.St, ledgerHash})
+	var be *bookErr
+	if err != nil && !errors.As(err, &be) {
+		return false
+	}
+	if be != nil {
+		r.staleLedger = ledgerHash // the tailnet is clean, the lists go on a later pass
+	}
+	return true
+}
+
+// deviceOfLedger is the id of the device a client's ledger belongs to, from the device records, "" when unknown.
+func (r *Runtime) deviceOfLedger(ctx context.Context, ledger string) string {
+	for _, k := range []string{keyDevCurrent, keyDevPending} {
+		if rec, ok, err := loadJSON[deviceRec](ctx, r.St, k); err == nil && ok && rec.Client == ledger && rec.ID != "" {
+			return rec.ID
+		}
+	}
+	return ""
 }

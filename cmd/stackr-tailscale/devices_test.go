@@ -56,9 +56,10 @@ func TestRestartWithAnotherClientNamesTheDevice(t *testing.T) {
 	r, ts, _, _ := tsRuntime(t)
 	ctx := context.Background()
 	other := devSettings("OTHER")
+	ts.delCode = 404 // the device is not in this client's tailnet: no proof
 	must(t, saveJSON(ctx, r.St, keyDevPending, deviceRec{Mode: modeTailscale, Client: ledgerID("B"), ID: "nB", Name: "d-b"}))
 	r.reapDevices(ctx, other, "nLIVE", "d", false)
-	if len(ts.delPaths) != 0 || !strings.Contains(r.retired.note, "d-b") || !strings.Contains(r.retired.note, "Machines") {
+	if len(deletes(ts)) != 0 || !strings.Contains(r.retired.note, "d-b") || !strings.Contains(r.retired.note, "Machines") {
 		t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
 	}
 	r.post(ctx, Status{Phase: "joined"})
@@ -84,9 +85,12 @@ func TestRestartAfterAdoptionBeforeRetire(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, ts, _, _ := tsRuntime(t)
 			ctx := context.Background()
+			if !c.deleted {
+				ts.delCode = 404 // not in this client's tailnet
+			}
 			must(t, saveJSON(ctx, r.St, keyDevCurrent, deviceRec{Mode: modeTailscale, Client: ledgerID("A"), ID: "nA", Name: "d-a"}))
 			r.reapDevices(ctx, devSettings(c.cur), "nB", "d-b", false)
-			if (len(ts.delPaths) == 1) != c.deleted || (r.retired.note == "") != c.deleted {
+			if (len(deletes(ts)) == 1) != c.deleted || (r.retired.note == "") != c.deleted {
 				t.Fatalf("del=%v note=%q", ts.delPaths, r.retired.note)
 			}
 			if cur, _ := devRec(t, r, keyDevCurrent); cur.ID != "nB" {
@@ -144,4 +148,15 @@ func TestSwitchInOneProcessLeavesNoFalseNote(t *testing.T) {
 		t.Fatalf("current = %+v", cur)
 	}
 	_ = ts
+}
+
+// deletes are the DELETE calls the fake Tailscale saw.
+func deletes(ts *fakeTS) []string {
+	var out []string
+	for _, p := range ts.delPaths {
+		if strings.HasPrefix(p, "DELETE") {
+			out = append(out, p)
+		}
+	}
+	return out
 }

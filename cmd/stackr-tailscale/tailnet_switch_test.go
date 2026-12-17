@@ -23,23 +23,45 @@ type switchTS struct {
 	client  map[string]string              // client id -> tailnet
 	tokNet  map[string]string              // token -> tailnet
 	failNet map[string]bool                // tailnet whose reads and writes fail
+	dead    map[string]bool                // clients that were deleted: no token
+	devs    map[string]string              // device id -> tailnet
+	noScope bool                           // the devices scope is missing: every device call is 403
 	patches []string
 }
 
 func newSwitchTS(t *testing.T, clients map[string]string, nets map[string]map[string][]string) *switchTS {
-	f := &switchTS{nets: nets, client: clients, tokNet: map[string]string{}, failNet: map[string]bool{}}
+	f := &switchTS{nets: nets, client: clients, tokNet: map[string]string{}, failNet: map[string]bool{}, dead: map[string]bool{}, devs: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v2/oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		net, ok := f.client[r.Form.Get("client_id")]
-		if !ok {
+		if !ok || f.dead[r.Form.Get("client_id")] {
 			w.WriteHeader(401)
 			return
 		}
 		f.tokNet["tok-"+net] = net
 		_, _ = w.Write([]byte(`{"access_token":"tok-` + net + `","expires_in":3600}`))
+	})
+	mux.HandleFunc("/api/v2/device/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		net := f.tokNet[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		id := strings.TrimPrefix(r.URL.Path, "/api/v2/device/")
+		switch {
+		case net == "":
+			w.WriteHeader(401)
+		case f.noScope:
+			w.WriteHeader(403)
+		case f.devs[id] != net:
+			w.WriteHeader(404)
+		default:
+			if r.Method == "DELETE" {
+				delete(f.devs, id)
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}
 	})
 	mux.HandleFunc("/api/v2/tailnet/-/dns/split-dns", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -64,6 +86,13 @@ func newSwitchTS(t *testing.T, clients map[string]string, nets map[string]map[st
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	return f
+}
+
+func (f *switchTS) hasDev(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.devs[id]
+	return ok
 }
 
 func (f *switchTS) has(net, name string) bool {
@@ -400,5 +429,67 @@ func TestStackrClientRetriesRateLimit(t *testing.T) {
 	calls = 0
 	if err := c.Delete(ctx, "k"); err == nil || calls > 1 {
 		t.Fatalf("a cancelled call went on: calls=%d", calls)
+	}
+}
+
+// The old client was deleted right away, but its device is visible to the new client: both are one tailnet, so the old
+// entries and the old device go, under the checks of our own. Nothing is left for the new client to see as foreign.
+func TestSwitchDeadOldClientInTheSameTailnet(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "net1", "B": "net1"}, map[string]map[string][]string{"net1": {swPanel: {swIP}, swSite: {swIP}, "keep.example.com": {"1.1.1.1"}}})
+	f.dead["A"] = true
+	f.devs["nOLD"] = "net1"
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	st := r.retireAndPost(t)
+	if f.has("net1", swPanel) || f.has("net1", swSite) || !f.has("net1", "keep.example.com") || f.hasDev("nOLD") || st.RetiredNote != "" || st.RetiredName != "" && !st.RetiredDeleted {
+		t.Fatalf("net=%v dev=%v status=%+v", f.nets["net1"], f.devs, st)
+	}
+}
+
+// The same after a restart in the middle of the switch: the old device is known from its record, the old ledger from its keys.
+func TestRestartDeadOldClientInTheSameTailnet(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "net1", "B": "net1"}, map[string]map[string][]string{"net1": ours()})
+	f.dead["A"] = true
+	f.devs["nOLD"] = "net1"
+	f.devs["nNEW"] = "net1"
+	ctx := context.Background()
+	box := &delStack{memBox: newMemBox()}
+	must(t, saveJSON(ctx, ledger(box, "A"), keyWritten, ours()))
+	must(t, saveJSON(ctx, box, keyDevCurrent, deviceRec{Mode: modeTailscale, Client: ledgerID("A"), ID: "nOLD", Name: "d-old"}))
+	r := &Runtime{St: box, Log: quietLog, API: NewTSAPI()}
+	r.API.Base = f.url
+	sB := swSettings(modeTailscale, "B")
+	r.orphanSplit(ctx, sB)
+	r.reapDevices(ctx, sB, "nNEW", "d", false)
+	if f.has("net1", swPanel) || f.has("net1", swSite) || f.hasDev("nOLD") || r.retired.note != "" {
+		t.Fatalf("net=%v dev=%v note=%q", f.nets["net1"], f.devs, r.retired.note)
+	}
+	if ids, _ := ledgerIDs(ctx, box); len(ids) != 0 {
+		t.Fatalf("ledgers left: %v", ids)
+	}
+}
+
+// Another tailnet holds an entry equal to the dead client's: the old device is not visible there, so nothing is touched
+// (not the entry, not the device) and the note names what may be left.
+func TestSwitchDeadOldClientInAnotherTailnetTouchesNothing(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "netA", "B": "netB"}, map[string]map[string][]string{"netA": ours(), "netB": {swPanel: {swIP}}})
+	f.dead["A"] = true
+	f.devs["nOLD"] = "netA"
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	st := r.retireAndPost(t)
+	if !f.has("netB", swPanel) || !f.has("netA", swPanel) || !f.hasDev("nOLD") || !strings.Contains(st.RetiredNote, "may be left") && !strings.Contains(st.RetiredNote, "could not be removed") {
+		t.Fatalf("A=%v B=%v dev=%v note=%q", f.nets["netA"], f.nets["netB"], f.devs, st.RetiredNote)
+	}
+}
+
+// Without the devices scope the read is refused: unknown, so nothing is touched and the note stays.
+func TestSwitchDeadOldClientWithoutDeviceScopeTouchesNothing(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "net1", "B": "net1"}, map[string]map[string][]string{"net1": ours()})
+	f.dead["A"] = true
+	f.devs["nOLD"] = "net1"
+	f.noScope = true
+	r, _ := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeTailscale, "B"), ours())
+	st := r.retireAndPost(t)
+	if !f.has("net1", swPanel) || !f.hasDev("nOLD") || st.RetiredNote == "" {
+		t.Fatalf("net=%v dev=%v note=%q", f.nets["net1"], f.devs, st.RetiredNote)
 	}
 }
