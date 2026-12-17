@@ -429,7 +429,10 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.runGateTile(ctx, t.ID); err != nil {
 					return err
 				}
-				return o.container.Restart(ctx, t, r.Log)
+				if err := o.container.Restart(ctx, t, r.Log); err != nil {
+					return err
+				}
+				return o.sync.Sync(ctx) // the routes follow the replicas that run
 			})
 		}),
 		kindStop: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -439,7 +442,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				o.clearProblem(ctx, downAlertKey(t.ID)) // stopped on purpose is not down
 				o.setPrimaryState(ctx, t.ID, opmember.Stopped)
-				return nil
+				return o.sync.Sync(ctx) // the routes follow the replicas that run
 			})
 		}),
 		kindStart: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -454,7 +457,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)
-				return nil
+				return o.sync.Sync(ctx) // a route built while it was stopped says "no running replica"
 			})
 		}),
 		kindBackup: payload(func(ctx context.Context, r *jobs.Run, p backupJob) error {
