@@ -184,13 +184,25 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 // discard takes a device that joined and was never adopted off the tailnet
 // (logout, then delete with its own credentials), then closes the node. Best
 // effort, as retire.
-func (r *Runtime) discard(ctx context.Context, n *Node) {
+func (r *Runtime) discard(ctx context.Context, n *Node) (deleted bool) {
 	id, _ := n.Self(ctx)
 	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	_ = n.Logout(lctx)
 	cancel()
-	r.apiDelete(ctx, n.S, id)
+	deleted = r.apiDelete(ctx, n.S, id)
 	n.Close()
+	return deleted
+}
+
+// leftNote adds the device to the note of what the owner still deletes by hand.
+func (r *Runtime) leftNote(mode, name string) {
+	text := "The device " + name + " may still be in your tailnet. Delete it in the Tailscale admin console, under Machines."
+	if mode == modeHeadscale {
+		text = "The node " + name + " may still be in Headscale. Delete it there (headscale nodes delete)."
+	}
+	if !strings.Contains(r.retired.note, text) {
+		r.retired.note = strings.TrimSpace(r.retired.note + " " + text)
+	}
 }
 
 func noTagMsg(tag string) string {
@@ -322,6 +334,17 @@ func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 		if r.node != nil {
 			r.node.StopServing()
 		}
+		// a device that joined and was never adopted, or a replaced one not settled yet, is on the tailnet too:
+		// each is taken off, and one that stays is named in the note, never the settings' name for it
+		if p := r.pending; p != nil {
+			r.pending = nil
+			name := cmp.Or(selfName(ctx, p), p.S.DeviceName)
+			if !r.discard(ctx, p) {
+				r.leftNote(p.S.Mode, name)
+			}
+			_ = r.St.Delete(ctx, keyDevPending)
+		}
+		r.retire(ctx)
 		if r.node == nil && ok && !r.cleanTried {
 			r.cleanTried = true
 			r.node = r.loadForCleanup(ctx, h, s)
@@ -329,14 +352,20 @@ func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
 		if r.node != nil && r.devID == "" {
 			r.devID, r.devName = r.node.Self(ctx)
 		}
+		if r.devID == "" { // no node to ask (a restart): the device written down when it was adopted
+			if rec, found, err := loadJSON[deviceRec](ctx, r.St, keyDevCurrent); err == nil && found {
+				r.devID, r.devName = rec.ID, rec.Name
+			}
+		}
 		st.LoggedOut, st.Error = r.logout(ctx)
 		if ok {
 			st.DeviceDeleted = r.deleteDevice(ctx, s)
 		}
 		if st.DeviceDeleted {
 			st.Error = ""
+			_ = r.St.Delete(ctx, keyDevCurrent)
 		}
-		st.DeviceName = r.devName
+		st.DeviceName, st.DeviceID = r.devName, r.devID
 	}
 	r.post(ctx, st)
 }
@@ -1068,4 +1097,10 @@ func (r *Runtime) deviceOfLedger(ctx context.Context, ledger string) string {
 		}
 	}
 	return ""
+}
+
+// selfName is the name the tailnet gave the node, "" when it cannot be read.
+func selfName(ctx context.Context, n *Node) string {
+	_, name := n.Self(ctx)
+	return name
 }
