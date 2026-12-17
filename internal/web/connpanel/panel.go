@@ -220,6 +220,8 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 			cf.Retype = errs != nil && vals[f.Name] != "" || retype[f.Name]
 		case vals == nil:
 			fv.Value = p.Orch.ConnectorPrefill(c.Request().Context(), f)
+		case f.Refused(vals[f.Name]):
+			// refused as a secret in the wrong box: never sent back, whatever the type
 		default:
 			fv.Value = vals[f.Name]
 		}

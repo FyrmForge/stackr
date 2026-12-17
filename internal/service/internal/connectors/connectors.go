@@ -229,6 +229,16 @@ const (
 	FieldChoice    = "choice"
 )
 
+// Refused is whether v matches NotPattern: a secret pasted into the wrong box,
+// which no screen may send back.
+func (f Field) Refused(v string) bool {
+	if f.NotPattern == "" {
+		return false
+	}
+	ok, err := regexp.MatchString(f.NotPattern, strings.TrimSpace(v))
+	return err == nil && ok
+}
+
 // Check is the refusal text for value v of a typed field, "" when it is
 // fine. An untyped field is never refused here. A value of only spaces is
 // empty. An empty optional value passes; an empty switch is off.

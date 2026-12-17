@@ -66,3 +66,18 @@ func TestRefusedCredentialsRetypeHint(t *testing.T) {
 		t.Error(b.String())
 	}
 }
+
+// A value refused as a secret (not_pattern) never comes back, whatever the field's type.
+func TestRefusedAsSecretNeverEchoes(t *testing.T) {
+	const marker = "tskey-MARKER-s3cret-value-123"
+	fs := []service.ConnectorField{{Name: "id", Label: "Client ID", Type: service.FieldText, NotPattern: "(?i)^tskey-", NotMessage: "This is the secret. Paste the client ID."}}
+	e := echo.New()
+	c := e.NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
+	errs := map[string]string{"id": fs[0].Check(marker)}
+	out := Panel{}.fieldsOf(c, fs, map[string]string{"id": marker}, errs, "/x/validate/")
+	var b bytes.Buffer
+	_ = connectors.Setup(connectors.SetupView{Total: 1, Errors: errs, Steps: []connectors.Step{{Fields: out}}}).Render(context.Background(), &b)
+	if strings.Contains(b.String(), "MARKER") || !strings.Contains(b.String(), "Paste the client ID.") {
+		t.Error("the refused secret is in the response, or the error is gone")
+	}
+}
