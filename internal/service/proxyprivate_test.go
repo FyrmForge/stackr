@@ -84,7 +84,7 @@ func hasServer(t *testing.T, cfg, name string) bool {
 }
 
 // With the address confirmed the config carries the listener and the host
-// is served on it only; the public listeners answer 403 for it.
+// is served on it only; the public listeners answer as for an unknown host (404).
 func TestPrivateListenerRenderedOnceAttached(t *testing.T) {
 	t.Parallel()
 	r := newPrivRig(t)
@@ -93,8 +93,8 @@ func TestPrivateListenerRenderedOnceAttached(t *testing.T) {
 	if !hasServer(t, cfg, "private") || !strings.Contains(cfg, "tcp/"+privAddr+":8443") || !strings.Contains(cfg, `"fallback_policy":"require"`) {
 		t.Fatalf("no private listener: %s", cfg)
 	}
-	if !strings.Contains(cfg, `"status_code":403`) || r.problems(t) != 0 {
-		t.Errorf("403 missing or a problem raised: %d", r.problems(t))
+	if !strings.Contains(cfg, `"value":"private"`) || r.problems(t) != 0 {
+		t.Errorf("closed route missing or a problem raised: %d", r.problems(t))
 	}
 	if ls := r.env.Orch.PrivateListenersForTest(context.Background(), r.node); len(ls) != 1 || ls[0].Addr.String() != privAddr || ls[0].HostNet {
 		t.Errorf("filter listeners %+v", ls)
@@ -102,7 +102,7 @@ func TestPrivateListenerRenderedOnceAttached(t *testing.T) {
 }
 
 // A missing address builds without the listener, raises the problem, and the
-// host stays closed: 403, never served on a public listener. The problem
+// host stays closed (404 as an unknown host), never served on a public listener. The problem
 // clears once the address is there.
 func TestPrivateAddressMissingBuildsWithout(t *testing.T) {
 	t.Parallel()
@@ -112,7 +112,7 @@ func TestPrivateAddressMissingBuildsWithout(t *testing.T) {
 	if hasServer(t, cfg, "private") {
 		t.Fatal("a private listener without its address")
 	}
-	if !strings.Contains(cfg, `"status_code":403`) {
+	if !strings.Contains(cfg, `"value":"private"`) {
 		t.Errorf("host not closed: %s", cfg)
 	}
 	if r.problems(t) != 1 {
@@ -131,7 +131,7 @@ func TestPrivateRemovingRendersWithout(t *testing.T) {
 	r.attached(privAddr)
 	r.binding(t, "removing", r.conn)
 	cfg := r.config(t)
-	if hasServer(t, cfg, "private") || !strings.Contains(cfg, `"status_code":403`) {
+	if hasServer(t, cfg, "private") || !strings.Contains(cfg, `"value":"private"`) {
 		t.Fatalf("removing binding: %s", cfg)
 	}
 	// the filter keeps its rules until the proxy has left the network
@@ -175,7 +175,7 @@ func TestRejoinProxyReattachesAndDetachLeaves(t *testing.T) {
 }
 
 // A pass-through route over a private host is refused: layer4 would answer
-// before the 403.
+// before the closed-host answer.
 func TestPassthroughOverPrivateHostRefused(t *testing.T) {
 	t.Parallel()
 	r := newPrivRig(t)

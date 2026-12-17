@@ -300,7 +300,7 @@ tailscale 1.106.5, the connector's `tailscale.com` version: a 1.90.9 client cann
 connector over WireGuard (the connector's handshake is the hybrid one).
 
 Public side of a private name: `dig +short @203.0.113.1 app.tsdemo.test` (no answer) and
-`curl -sk --resolve app.tsdemo.test:443:203.0.113.1 https://app.tsdemo.test/` from ext (403).
+`curl -sk --resolve app.tsdemo.test:443:203.0.113.1 https://app.tsdemo.test/` from ext (404, the same as an unknown name; the access log says `blocked_by: private`).
 
 Headscale mode: the records file the panel shows goes into `extra-records.json`, then
 `stkr server connectors tailscale-applied <hash>`. Headscale nodes: on the VM,

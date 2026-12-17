@@ -162,7 +162,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 		case !known: // its ingress could not be resolved: judged below, and never written
 		case !pol.PublicRecords: // private or closed: stackr writes none, and the ones it made are removed (adopted and foreign ones stay)
 			continue
-		case pol.Private: // a move to private, 403 not acknowledged yet: what stackr has stays, nothing new is made
+		case pol.Private: // a move to private, closed-host answer not acknowledged yet: what stackr has stays, nothing new is made
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}

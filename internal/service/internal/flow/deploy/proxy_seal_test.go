@@ -22,19 +22,19 @@ func TestProxyConfigClosesRowsTheClosedSetNeverSaw(t *testing.T) {
 
 	cfg, err := w.f.ProxyConfig(ctx, in, nil)
 	must(t, err)
-	if strings.Contains(string(cfg), `"status_code":403`) {
+	if strings.Contains(string(cfg), `"blocked_by"`) {
 		t.Fatalf("no seals changed the config: %s", cfg)
 	}
 	in.RowSeals = domain.HostSeals([]store.Domain{d})
 	cfg, err = w.f.ProxyConfig(ctx, in, nil)
 	must(t, err)
-	if strings.Contains(string(cfg), `"status_code":403`) {
+	if strings.Contains(string(cfg), `"blocked_by"`) {
 		t.Fatalf("a matching seal closed the host: %s", cfg)
 	}
 	in.RowSeals = map[string]string{} // the plan was read before the row existed
 	cfg, err = w.f.ProxyConfig(ctx, in, nil)
 	must(t, err)
-	if !strings.Contains(string(cfg), `"host":["late.example.com","late.example.com."]`) || !strings.Contains(string(cfg), `"status_code":403`) {
+	if !strings.Contains(string(cfg), `"host":["late.example.com","late.example.com."]`) || !strings.Contains(string(cfg), `"blocked_by"`) {
 		t.Fatalf("a host the plan never saw is not closed: %s", cfg)
 	}
 	d.TileIngress = "tailscale" // a pick saved after the plan was read
@@ -42,7 +42,7 @@ func TestProxyConfigClosesRowsTheClosedSetNeverSaw(t *testing.T) {
 	in.RowSeals = domain.HostSeals([]store.Domain{{ID: d.ID, Host: d.Host}})
 	cfg, err = w.f.ProxyConfig(ctx, in, nil)
 	must(t, err)
-	if !strings.Contains(string(cfg), `"status_code":403`) {
+	if !strings.Contains(string(cfg), `"blocked_by"`) {
 		t.Fatalf("a row changed since the plan is not closed: %s", cfg)
 	}
 }

@@ -110,11 +110,11 @@ func TestPrivateServerShape(t *testing.T) {
 	if last := priv[len(priv)-1]; !strings.Contains(last, `"abort":true`) || !strings.Contains(last, `"terminal":true`) {
 		t.Errorf("last private route is not a terminal abort: %s", last)
 	}
-	// Public servers: the wiki host is a 403 first, the app row stays.
+	// Public servers: the wiki host is a 404 first, the app row stays.
 	for _, name := range []string{"http", "https"} {
 		s := c.Apps.HTTP.Servers[name]
-		if h := hostsOf(t, s.Routes[0]); !slices.Equal(h, []string{"blocked.example.com", "wiki.example.com", "blocked.example.com.", "wiki.example.com."}) || !strings.Contains(string(s.Routes[0]), `"status_code":403`) {
-			t.Errorf("%s: first route is not the closed 403: %s", name, s.Routes[0])
+		if h := hostsOf(t, s.Routes[0]); !slices.Equal(h, []string{"blocked.example.com", "wiki.example.com", "blocked.example.com.", "wiki.example.com."}) || !strings.Contains(string(s.Routes[0]), `"status_code":404`) || !strings.Contains(string(s.Routes[0]), `"blocked_by"`) {
+			t.Errorf("%s: first route is not the closed host answer: %s", name, s.Routes[0])
 		}
 		var all string
 		for _, r := range s.Routes[1:] {
@@ -134,7 +134,7 @@ func TestPrivateServerShape(t *testing.T) {
 	_ = raw
 }
 
-// Another node's config has the 403 but never the private listener, and no
+// Another node's config has the closed route but never the private listener, and no
 // config carries it when the address is not there.
 func TestPrivateServerOnlyOnDefaultIngress(t *testing.T) {
 	in := privInstall()
@@ -150,7 +150,7 @@ func TestPrivateServerOnlyOnDefaultIngress(t *testing.T) {
 	if strings.Contains(string(all["edge"]), "10.9.0.7") || strings.Contains(string(all["edge"]), "10.9.0.8") {
 		t.Error("the private row is routed on the edge node")
 	}
-	if got := string(edge.Apps.HTTP.Servers["https"].Routes[0]); !strings.Contains(got, "403") {
+	if got := string(edge.Apps.HTTP.Servers["https"].Routes[0]); !strings.Contains(got, `"blocked_by"`) {
 		t.Errorf("edge does not close the host: %s", got)
 	}
 	// The tile is on another node and edge is its public ingress: the
@@ -165,12 +165,12 @@ func TestPrivateServerOnlyOnDefaultIngress(t *testing.T) {
 	if _, ok := parse(t, all["ctl"]).Apps.HTTP.Servers["private"]; ok {
 		t.Error("a private server without an address")
 	}
-	if !strings.Contains(string(all["ctl"]), "403") || strings.Contains(string(all["ctl"]), "web-r1") {
+	if !strings.Contains(string(all["ctl"]), `"blocked_by"`) || strings.Contains(string(all["ctl"]), "web-r1") {
 		t.Errorf("without the address the host must stay closed and unserved: %s", all["ctl"])
 	}
 }
 
-// The 403 beats a wildcard row, a custom route and an external route of the
+// The closed-host answer beats a wildcard row, a custom route and an external route of the
 // same host, on both public listeners.
 func TestClosedHostBeatsWildcardAndCustom(t *testing.T) {
 	in := privInstall()
@@ -186,12 +186,12 @@ func TestClosedHostBeatsWildcardAndCustom(t *testing.T) {
 	c := parse(t, raw)
 	for name, s := range c.Apps.HTTP.Servers {
 		first := string(s.Routes[0])
-		if !strings.Contains(first, "wiki.example.com") || !strings.Contains(first, `"status_code":403`) {
+		if !strings.Contains(first, "wiki.example.com") || !strings.Contains(first, `"status_code":404`) {
 			t.Errorf("%s: first route %s", name, first)
 		}
 		for _, r := range s.Routes[1:] {
 			if strings.Contains(string(r), `"wiki.example.com"`) && strings.Contains(string(r), "10.0.0.5") {
-				// reachable only after the 403; Caddy takes the first match
+				// reachable only after the closed route; Caddy takes the first match
 				continue
 			}
 		}
@@ -214,7 +214,7 @@ func TestPrivateRawRowLeftOut(t *testing.T) {
 }
 
 // A pass-through route over a closed host is left out: layer4 answers before
-// the 403 could.
+// the closed-host answer could.
 func TestClosedHostDropsPassthrough(t *testing.T) {
 	in := privInstall()
 	for _, host := range []string{"wiki.example.com", "*.example.com"} {

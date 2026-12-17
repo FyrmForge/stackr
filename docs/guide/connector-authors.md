@@ -125,7 +125,7 @@ Key by key:
 | `network` | Hosts you reach, each with a `reason`. |
 | `run` | `port` (default 8080), `memory_mb` (16 to 4096), `cpu` (0.05 to 8), and an optional `limits_note` that says when to raise them. |
 
-A tile ingress entry can also say `public_records: false`. stackr then writes no public address record for a host on that ingress, never falls back to direct if the connector is missing (the host answers 403 on public listeners and raises a problem), and skips the trusted ranges call. A private entry must leave `max_depth` at 0 and needs a `stackr_proxy` network entry. Only the Tailscale connector that ships with stackr may offer a private ingress, and its name is `tailscale`. Ingress names are unique across connectors.
+A tile ingress entry can also say `public_records: false`. stackr then writes no public address record for a host on that ingress, never falls back to direct if the connector is missing (the host answers 404 on public listeners, as an unknown name does, and raises a problem), and skips the trusted ranges call. A private entry must leave `max_depth` at 0 and needs a `stackr_proxy` network entry. Only the Tailscale connector that ships with stackr may offer a private ingress, and its name is `tailscale`. Ingress names are unique across connectors.
 
 A tile ingress entry has a `name` (a lower case letter, then up to 31 lower case letters, digits and dashes), a `label`, a `hint`, `needs_public_ip` (set it when the ingress needs the node to have a public IP address), `max_depth` (how many labels below the zone your certificate covers, 0 for any, at most 20), `record_options` (what a record of this ingress carries, up to 10) and up to 6 `hops` for the picture. A hop's `where` is `outside` or `node`.
 

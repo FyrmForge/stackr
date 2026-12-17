@@ -73,9 +73,9 @@ type Install struct {
 	// Private is the private listener, rendered only by BuildNode on the
 	// default ingress node (nil = none: the address is not attached yet, or
 	// nothing is private). PrivateHosts are the hosts it serves, exact names
-	// only. ClosedHosts are every host whose public listeners answer a 403
-	// (the private ones, and the ones that are blocked): on every node, first,
-	// before any other route.
+	// only. ClosedHosts are every host whose public listeners answer as a host
+	// stackr does not know does, a 404 (the private ones, and the ones that
+	// are blocked): on every node, first, before any other route.
 	Private *PrivateServer
 	// PanelPrivate also serves the panel host (the exact name, no registry.
 	// host) on the private listener; its certificate is the public one.
@@ -237,7 +237,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 		var held []error
 		for _, d := range t.Domains {
 			if closed[hostKey(d.Host)] {
-				continue // answered by the 403 route, on the private listener or not at all
+				continue // answered by the closed-host route, on the private listener or not at all
 			}
 			serve, err := domainRoute(d, t, expand, tlsOn)
 			var guards []route
@@ -328,7 +328,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 	}
 
 	if tlsOn {
-		// The 403 of a closed host and the private listener need a
+		// The answer of a closed host and the private listener need a
 		// certificate whatever the host's rows say: certificates are a
 		// per-node policy here, the routes are not.
 		for _, h := range slices.Concat(in.ClosedHosts, in.PrivateHosts) {
@@ -516,13 +516,16 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 	if hs := hostList(in.ClosedHosts); len(hs) > 0 {
 		// First of all, so no wildcard row, custom route or probe answers for
 		// a closed host; a loaded wildcard certificate would otherwise give
-		// Caddy's empty 200. Caddy compares the Host header as sent, so the
-		// absolute form (a trailing dot) is listed too.
+		// Caddy's empty 200. It answers what a host stackr does not know
+		// answers (notFound, no redirect), so nobody outside can tell a
+		// private name from a free one; only the access log says why.
+		// Caddy compares the Host header as sent, so the absolute form (a
+		// trailing dot) is listed too.
 		for _, h := range slices.Clone(hs) {
 			hs = append(hs, h+".")
 		}
 		routes = append(routes, route{"match": []route{{"host": hs}}, "terminal": true,
-			"handle": []route{{"handler": "static_response", "status_code": 403}}})
+			"handle": []route{{"handler": "log_append", "key": "blocked_by", "value": "private"}, notFound()}})
 	}
 	for _, r := range rs {
 		routes = append(routes, r.r)
@@ -532,7 +535,7 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 	}
 	// A host nothing routes is a 404, not Caddy's empty 200. ACME HTTP
 	// challenges are answered before the routes run.
-	routes = append(routes, route{"handle": []route{{"handler": "static_response", "status_code": 404}}})
+	routes = append(routes, route{"handle": []route{notFound()}})
 	s := route{"listen": []string{listen}, "routes": routes}
 	if in.AccessLog {
 		s["logs"] = route{} // switches the server's access log on
@@ -546,6 +549,9 @@ func server(listen string, rs []placed, trusted []string, tail []json.RawMessage
 	}
 	return s
 }
+
+// notFound is the answer of a host stackr does not know, and of a closed one.
+func notFound() route { return route{"handler": "static_response", "status_code": 404} }
 
 // sortPlaced orders routes the way Caddy needs them (it takes the first
 // match): the panel first, exact hosts before wildcards, longer paths first.
@@ -622,7 +628,7 @@ func hostList(hs []string) []string {
 }
 
 // dropClosedPassthrough leaves out the pass-through routes whose SNI covers a
-// closed host: layer4 answers before HTTP, so the 403 would never be seen.
+// closed host: layer4 answers before HTTP, so the closed-host answer would never be seen.
 func dropClosedPassthrough(rs []Route, closed map[string]bool) ([]Route, error) {
 	var bad []error
 	out := rs[:0:0]

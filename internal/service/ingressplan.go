@@ -35,7 +35,7 @@ type HostPolicy struct {
 	Blocked     string // private but not servable: reason; fail closed
 	ConnectorID string // connection carrying Want ("" for direct)
 	// Consumer flags (here: straight from Want; the cutover state refines them):
-	PublicRoute   bool // false = public listeners answer an exact-host 403
+	PublicRoute   bool // false = public listeners answer an exact host as an unknown one (404)
 	PublicRecords bool // stackr-owned A/AAAA wanted
 	PrivateRoute  bool // rendered on the private listener (default ingress node)
 	SplitDNS      bool // the connector should hold a split DNS entry now

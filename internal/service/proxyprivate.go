@@ -239,7 +239,7 @@ func (o *Orchestrator) privateConfigGone(ctx context.Context, withDefault bool) 
 	return fmt.Errorf("The proxy on %s has not applied the change yet.", w) //nolint:staticcheck // shown as is
 }
 
-// closedHosts are the hosts the public listeners answer 403 for: every host
+// closedHosts are the hosts the public listeners answer as for an unknown host (404): every host
 // whose policy has no public route. A host that could not be resolved (an
 // incomplete plan) stays closed if the last complete plan closed it.
 func (o *Orchestrator) closedHosts(ctx context.Context, plan HostPlan) []string {
@@ -459,7 +459,7 @@ func (o *Orchestrator) connectorSource(ctx context.Context, t privateTarget) net
 }
 
 // checkL4Overlap refuses a pass-through route over a private or blocked
-// host: layer4 answers before HTTP, so the 403 would never be seen.
+// host: layer4 answers before HTTP, so the closed-host answer would never be seen.
 func (o *Orchestrator) checkL4Overlap(ctx context.Context, host string) error {
 	plan, err := o.ingressPlan(ctx)
 	if err != nil {

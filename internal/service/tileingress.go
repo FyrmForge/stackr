@@ -275,7 +275,7 @@ func (o *Orchestrator) tsState(ctx context.Context, offers []serverOffer) (so se
 
 // tsPick is the pick of the tailscale ingress for host: always private,
 // never direct. blocked says why it cannot be served; the address stays
-// closed (no public record, 403 on the public listeners) until it can.
+// closed (no public record, 404 on the public listeners, as for an unknown host) until it can.
 func (o *Orchestrator) tsPick(ctx context.Context, z *store.DNSDomain, host string, pk tileingress.Picked, offers []serverOffer) (ingressPick, error) {
 	so, offered, why, err := o.tsState(ctx, offers)
 	if err != nil {

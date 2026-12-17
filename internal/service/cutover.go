@@ -24,7 +24,7 @@ import (
 // DNS and the connector inventory all read the same per step result
 // (ingressPlan applies it). The order is the point:
 //
-//	to_private: public 403 acked by every serving proxy, then the stackr
+//	to_private: public closed-host answer acked by every serving proxy, then the stackr
 //	  A/AAAA go, then the private route renders and the connector is ready
 //	  (the probe), then split DNS is published and the connector confirms it.
 //	to_public: public route and records ready while the private path still
