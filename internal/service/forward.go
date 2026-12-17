@@ -84,32 +84,57 @@ func (o *Orchestrator) dialReplica(ctx context.Context, t store.Tile, container 
 		if err != nil {
 			return nil, o.cannotReach(ctx, t, port, err)
 		}
+		// The address may have been given to another container since the
+		// lookup: keep the conn only if it is still this container's.
+		if again, err := o.tiles.Dial(ctx, t.ID, id, env.Network); err != nil || again.ID != d.ID || again.IP != d.IP {
+			_ = conn.Close()
+			return nil, errs.Conflictf("%s is not running", t.Slug)
+		}
 		return conn, nil
 	}
 	cl, err := o.nodeExtras(d.Node)
 	if err != nil {
 		return nil, err
 	}
-	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// The worker inspects, dials (5s) and inspects again: more than the 10s a
+	// dead node needs to answer, which the tls dial keeps.
+	sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	conn, err := cl.DialContainer(sctx, d.ID, port)
-	switch {
-	case err == nil:
+	if err == nil {
 		return conn, nil
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case errors.Is(err, workerclient.ErrAgentTooOld):
-		slog.Debug("tunnel: agent too old", "node", d.Node, "err", err)
-		return nil, errs.Conflictf("worker %s is too old for this; upgrade it from the Update tab", o.nodeDown(ctx, d.Node).Name)
-	case errors.Is(err, workerclient.ErrContainerNotRunning):
-		slog.Debug("tunnel: not running", "tile", t.Slug, "err", err)
-		return nil, errs.Conflictf("%s is not running", t.Slug)
-	case errors.Is(err, workerclient.ErrNodeUnreachable), errors.Is(err, context.DeadlineExceeded):
-		slog.Debug("tunnel: node did not answer", "node", d.Node, "err", err)
-		return nil, o.nodeDown(ctx, d.Node)
 	}
-	return nil, o.cannotReach(ctx, t, port, err)
+	return nil, o.tunnelErr(ctx, t, d.Node, port, err)
 }
+
+// tunnelErr is the refusal for a DialContainer failure, one plain sentence
+// each; the cause stays in the log. A failure that repeating cannot fix says
+// RetryableError false (S3 retries the rest).
+func (o *Orchestrator) tunnelErr(ctx context.Context, t store.Tile, node string, port int, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	slog.Debug("tunnel failed", "node", node, "tile", t.Slug, "port", port, "err", err)
+	switch {
+	case errors.Is(err, workerclient.ErrAgentTooOld):
+		return &NodeOldError{Name: o.nodeDown(ctx, node).Name}
+	case errors.Is(err, workerclient.ErrTunnelRefused):
+		return final{errs.Conflictf("the node refused the connection to %s", t.Slug)}
+	case errors.Is(err, workerclient.ErrContainerNotRunning):
+		return errs.Conflictf("%s is not running", t.Slug)
+	case errors.Is(err, workerclient.ErrAgentFailed):
+		return errs.Conflictf("the node could not open the connection to %s, try again", t.Slug)
+	case errors.Is(err, workerclient.ErrNodeUnreachable), errors.Is(err, context.DeadlineExceeded):
+		return o.nodeDown(ctx, node) // our own setup limit ran out: the node did not answer
+	}
+	return o.cannotReach(ctx, t, port, err)
+}
+
+// final marks a refusal that waiting does not fix: S3 does not retry it.
+type final struct{ error }
+
+func (e final) Unwrap() error      { return e.error }
+func (final) RetryableError() bool { return false }
 
 // cannotReach is the refusal for a port that was not dialled; the cause stays in the log.
 func (o *Orchestrator) cannotReach(ctx context.Context, t store.Tile, port int, cause error) error {
@@ -117,15 +142,8 @@ func (o *Orchestrator) cannotReach(ctx context.Context, t store.Tile, port int, 
 		return ctx.Err()
 	}
 	slog.Debug("dial failed", "tile", t.Slug, "port", port, "err", cause)
-	return retryable{errs.Conflictf("cannot reach %s:%d", t.Slug, port)}
+	return errs.Conflictf("cannot reach %s:%d", t.Slug, port)
 }
-
-// retryable marks a refusal worth another try (S3 retries a port that did
-// not answer); it still unwraps to the errs.Conflict.
-type retryable struct{ error }
-
-func (e retryable) Unwrap() error        { return e.error }
-func (e retryable) RetryableError() bool { return true }
 
 // s3Admin is the flow's S3 client: the row's own endpoint is dialled plainly;
 // without one, the instance tile t is reached by dialReplica, every new
@@ -136,7 +154,15 @@ func (o *Orchestrator) s3Admin(t store.Tile, endpoint, access, secret string) op
 	if endpoint == "" {
 		port := operated.Engines["s3"].Definition().Port
 		b.Endpoint = "http://" + net.JoinHostPort(t.Slug, strconv.Itoa(port))
-		b.HTTP = s3.NewDialClient(func(ctx context.Context) (net.Conn, error) { return o.dialReplica(ctx, t, "", port) })
+		b.HTTP = s3.NewDialClient(func(ctx context.Context) (net.Conn, error) {
+			c, err := o.dialReplica(ctx, t, "", port)
+			// Any dial is worth repeating (a restart, a node coming back),
+			// except what a retry cannot change.
+			if _, bad := errs.IsInvalid(err); bad || errors.Is(err, errs.ErrNotFound) || errors.Is(err, errs.ErrRefused) {
+				err = final{err}
+			}
+			return c, err
+		})
 	}
 	return s3.Admin(b)
 }

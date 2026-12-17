@@ -468,9 +468,12 @@ func JSONErrors() echo.MiddlewareFunc {
 				if m := he.Message; m != "" {
 					body.Error = m
 				}
-				var down *service.NodeDownError
-				if p := Principal(c); p != nil && errors.As(he, &down) && authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
-					body.Error = down.Detail()
+				// the node's name is for admins; HTTPError may have dropped the
+				// wrap, so the error itself is read as well
+				var named interface{ Detail() string }
+				if p := Principal(c); p != nil && (errors.As(he, &named) || errors.As(err, &named)) &&
+					authz.Can(p.Access, "node.manage", authz.Resource{}) == nil {
+					body.Error = named.Detail()
 				}
 			} else {
 				logging.FromContext(c.Request().Context()).Error("api", "error", err.Error())

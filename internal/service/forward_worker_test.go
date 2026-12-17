@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,10 +20,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/internal/workerclient"
 	"github.com/FyrmForge/stackr/internal/worker"
@@ -248,7 +253,7 @@ func TestDialTileWorkerErrors(t *testing.T) {
 			old := httptest.NewTLSServer(http.NotFoundHandler()) // no tunnel route: Docker's 404, no marker
 			t.Cleanup(old.Close)
 			r.useWorker(old)
-		}, "worker w1 is too old for this; upgrade it from the Update tab"},
+		}, "this node's worker is too old for this; an admin must upgrade it"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,4 +342,88 @@ func TestDialTileNoAddressDialsNothing(t *testing.T) {
 	if got.Load() != 0 {
 		t.Fatalf("the panel dialled %d times", got.Load())
 	}
+}
+
+// Every tunnel failure has one plain sentence, and S3 retries all of them but
+// the ones a retry cannot fix.
+func TestTunnelErrSentences(t *testing.T) {
+	t.Parallel()
+	r := newWrig(t, echoServer(t))
+	o := r.w.orch
+	cases := []struct {
+		name  string
+		err   error
+		want  string
+		retry bool
+	}{
+		{"too old", workerclient.ErrAgentTooOld, "this node's worker is too old for this; an admin must upgrade it", false},
+		{"refused", workerclient.ErrTunnelRefused, "the node refused the connection to api", false},
+		{"not running", workerclient.ErrContainerNotRunning, "api is not running", true},
+		{"agent failed", workerclient.ErrAgentFailed, "the node could not open the connection to api, try again", true},
+		{"unreachable port", workerclient.ErrContainerUnreachable, "cannot reach api:80", true},
+		{"node unreachable", workerclient.ErrNodeUnreachable, "the node is offline, never seen", true},
+		{"setup limit", context.DeadlineExceeded, "the node is offline, never seen", true},
+		{"unknown", errors.New("odd"), "cannot reach api:80", true},
+	}
+	for _, tc := range cases {
+		err := o.tunnelErr(context.Background(), r.tile, "w1", 80, fmt.Errorf("dial: %w", tc.err))
+		if err.Error() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, err, tc.want)
+		}
+		if got := (&s3.DialError{Err: err}).RetryableError(); got != tc.retry {
+			t.Errorf("%s: retryable = %v, want %v", tc.name, got, tc.retry)
+		}
+	}
+	// Not "cannot reach" and not "offline" for the two new ones.
+	for _, tc := range cases[1:4] {
+		if strings.Contains(o.tunnelErr(context.Background(), r.tile, "w1", 80, tc.err).Error(), "offline") {
+			t.Errorf("%s reads as offline", tc.name)
+		}
+	}
+	// The caller's own ctx ending is its error.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := o.tunnelErr(ctx, r.tile, "w1", 80, workerclient.ErrNodeUnreachable); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled = %v", err)
+	}
+}
+
+// An address the container no longer holds is not dialled for long: the
+// conn is closed and the tile is "not running".
+func TestDialTileAddressReused(t *testing.T) {
+	t.Parallel()
+	f := dockerfake.New()
+	f.Details = map[string]docker.Detail{installspec.ProxyName: {}}
+	flip := &flipInspect{Fake: f}
+	w := newWorld(t, WithDocker(flip))
+	w.fake = f
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	f.Details["c-api"] = docker.Detail{Running: true, Networks: map[string]string{"n": "127.0.0.1"}}
+	api := w.tile(t, "api", true)
+	port := ln.Addr().(*net.TCPAddr).Port
+	conn, _, err := w.orch.DialTile(context.Background(), api.ID, "", port)
+	must(t, err)
+	_ = conn.Close()
+	flip.swap.Store(true) // after the dial, the address is another container's
+	if _, _, err := w.orch.DialTile(context.Background(), api.ID, "", port); err == nil || err.Error() != "api is not running" {
+		t.Fatalf("err = %v, want api is not running", err)
+	}
+}
+
+// flipInspect answers one Inspect as it is, then (after swap) the same
+// container with another address on its second look.
+type flipInspect struct {
+	*dockerfake.Fake
+	swap  atomic.Bool
+	calls atomic.Int32
+}
+
+func (f *flipInspect) Inspect(ctx context.Context, id string) (docker.Detail, error) {
+	d, err := f.Fake.Inspect(ctx, id)
+	if f.swap.Load() && f.calls.Add(1)%2 == 0 {
+		d.Networks = map[string]string{"n": "127.0.0.2"}
+	}
+	return d, err
 }

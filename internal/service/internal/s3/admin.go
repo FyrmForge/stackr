@@ -127,7 +127,9 @@ func (a Admin) admin(ctx context.Context, method, op string, q url.Values, body 
 	signer := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
 	hc := adminHTTP
 	if a.HTTP != nil { // the shared transport, with the admin timeout
-		hc = &http.Client{Transport: a.HTTP.Transport, Timeout: adminHTTP.Timeout}
+		c := *a.HTTP
+		c.Timeout = adminHTTP.Timeout
+		hc = &c
 	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {

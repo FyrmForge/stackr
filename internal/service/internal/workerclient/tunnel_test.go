@@ -30,6 +30,7 @@ var (
 	idConn = strings.Repeat("c", 64)
 	idStop = strings.Repeat("d", 64)
 	idSlow = strings.Repeat("e", 64)
+	idBad  = strings.Repeat("f", 64)
 )
 
 func cert(t *testing.T, ca *clusterca.CA, node string) tls.Certificate {
@@ -62,6 +63,8 @@ type tunRig struct {
 	container net.Listener // where every good dial really goes
 	dials     atomic.Int32
 	dockerCtx chan struct{} // closed when the docker call of idSlow was cancelled
+	stall     time.Duration // the node's stall limit and tick, 0 = its defaults
+	tick      time.Duration
 	closed    chan struct{} // gets a value when the node closes a dialled container conn
 }
 
@@ -81,7 +84,7 @@ func (c *closeConn) Close() error {
 	return c.Conn.Close()
 }
 
-func newTunRig(t *testing.T) *tunRig {
+func newTunRig(t *testing.T, lim ...time.Duration) *tunRig {
 	t.Helper()
 	ca, err := clusterca.NewCA(time.Now())
 	if err != nil {
@@ -89,6 +92,9 @@ func newTunRig(t *testing.T) *tunRig {
 	}
 	var once sync.Once
 	r := &tunRig{ca: ca, dockerCtx: make(chan struct{}), closed: make(chan struct{}, 1)}
+	if len(lim) == 2 {
+		r.stall, r.tick = lim[0], lim[1]
+	}
 	if r.container, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +115,9 @@ func newTunRig(t *testing.T) *tunRig {
 			labels["stackr.connector"] = "x"
 		case idStop:
 			running = false
+		case idBad: // dockerd in trouble
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		case idSlow:
 			<-req.Context().Done()
 			once.Do(func() { close(r.dockerCtx) })
@@ -126,7 +135,7 @@ func newTunRig(t *testing.T) *tunRig {
 	go func() { _ = d.Serve(ln) }()
 	t.Cleanup(func() { _ = d.Close() })
 
-	r.s = worker.New(worker.Config{StateDir: t.TempDir(), DockerSock: sock, Tunnel: worker.TunnelConfig{
+	r.s = worker.New(worker.Config{StateDir: t.TempDir(), DockerSock: sock, Tunnel: worker.TunnelConfig{Stall: r.stall, StallTick: r.tick,
 		Dial: func(ctx context.Context, ap netip.AddrPort) (net.Conn, error) {
 			r.dials.Add(1)
 			if ap.Port() == 1 { // a dead port
@@ -264,6 +273,7 @@ func TestDialContainerErrors(t *testing.T) {
 		{"unknown", strings.Repeat("9", 64), 80, ErrContainerNotRunning},
 		{"stopped", idStop, 80, ErrContainerNotRunning},
 		{"dead port", idTile, 1, ErrContainerUnreachable},
+		{"docker fails", idBad, 80, ErrAgentFailed},
 	} {
 		before := r.dials.Load()
 		conn, err := r.client.DialContainer(context.Background(), c.id, c.port)

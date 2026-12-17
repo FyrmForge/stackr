@@ -196,7 +196,10 @@ func (a Admin) current(ctx context.Context, name, key string) (string, error) {
 	if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusNotFound {
 		return "", nil
 	}
-	return aws.ToString(out.VersionId), err
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.VersionId), nil
 }
 
 // copyMax is the largest object one CopyObject moves.
@@ -218,14 +221,18 @@ type RestoreResult struct {
 // object over 5 GiB fails (CopyObject's cap); multipart UploadPartCopy later.
 func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t time.Time, progress func(RestoreResult)) (res RestoreResult, err error) {
 	defer unDial(&err)
-	by := map[string][]entry{}
-	if err := a.versions(ctx, name, prefix, func(page []entry) error {
-		for _, e := range page {
-			if !exact || e.Key == prefix {
-				by[e.Key] = append(by[e.Key], e)
+	ob := &outage{step: time.Second, left: outageBudget}
+	var by map[string][]entry
+	if _, err := ob.retry(ctx, func() error {
+		by = map[string][]entry{}
+		return a.versions(ctx, name, prefix, func(page []entry) error {
+			for _, e := range page {
+				if !exact || e.Key == prefix {
+					by[e.Key] = append(by[e.Key], e)
+				}
 			}
-		}
-		return nil
+			return nil
+		})
 	}); err != nil {
 		return RestoreResult{}, err
 	}
@@ -236,17 +243,34 @@ func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t t
 	sort.Strings(keys)
 	var r RestoreResult
 	c := a.c()
-	for _, k := range keys {
+	for i, k := range keys {
 		if err := ctx.Err(); err != nil {
 			return r, err
+		}
+		// fail counts k as failed; stop is true when the outage budget is spent:
+		// the rest of the keys are failed too, not tried one by one.
+		fail := func(err error, spent bool) (stop bool) {
+			r.Failed++
+			r.Err = cmpErr(r.Err, keyErr(k, err))
+			if spent {
+				r.Failed += len(keys) - i - 1
+			}
+			if progress != nil {
+				progress(r)
+			}
+			return spent
 		}
 		e, ok, amb := pick(by[k], t)
 		cur := ""
 		if ok && !amb {
-			var err error
-			if cur, err = a.current(ctx, name, k); err != nil {
-				r.Failed++
-				r.Err = cmpErr(r.Err, keyErr(k, err))
+			spent, err := ob.retry(ctx, func() (err error) { cur, err = a.current(ctx, name, k); return })
+			if ctx.Err() != nil {
+				return r, ctx.Err()
+			}
+			if err != nil {
+				if fail(err, spent) {
+					return r, nil
+				}
 				continue
 			}
 		}
@@ -261,20 +285,66 @@ func (a Admin) Restore(ctx context.Context, name, prefix string, exact bool, t t
 			r.Err = cmpErr(r.Err, fmt.Errorf("%s: over 5 GiB, too large to restore", k))
 		default:
 			src := (&url.URL{Path: name + "/" + k}).EscapedPath() + "?versionId=" + url.QueryEscape(e.ID)
-			if _, err := c.CopyObject(ctx, &s3.CopyObjectInput{
-				Bucket: aws.String(name), Key: aws.String(k), CopySource: aws.String(src),
-			}); err != nil {
-				r.Failed++
-				r.Err = cmpErr(r.Err, keyErr(k, err))
-			} else {
-				r.Restored++
+			spent, err := ob.retry(ctx, func() error {
+				_, err := c.CopyObject(ctx, &s3.CopyObjectInput{
+					Bucket: aws.String(name), Key: aws.String(k), CopySource: aws.String(src),
+				})
+				return err
+			})
+			if ctx.Err() != nil {
+				return r, ctx.Err()
 			}
+			if err != nil {
+				if fail(err, spent) {
+					return r, nil
+				}
+				continue
+			}
+			r.Restored++
 		}
 		if progress != nil {
 			progress(r)
 		}
 	}
 	return r, nil
+}
+
+// outageBudget is the most one Restore waits for a server that is down.
+const outageBudget = 60 * time.Second
+
+// outage is Restore's wait for a server that is down: steps of 1, 2, 4, 8,
+// then 15 s, out of one budget for the whole restore.
+type outage struct{ step, left time.Duration }
+
+// retry runs f again, after a wait, while it fails because the server is
+// down (a dial the panel may repeat, or a 502/503). It ends on success, on
+// any other failure, on ctx, or with spent true when the budget is gone.
+func (o *outage) retry(ctx context.Context, f func() error) (spent bool, err error) {
+	for {
+		if err = f(); err == nil || !down(err) || ctx.Err() != nil {
+			return false, err
+		}
+		if o.left <= 0 {
+			return true, err
+		}
+		d := min(o.step, o.left)
+		o.step, o.left = min(o.step*2, 15*time.Second), o.left-d
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(d):
+		}
+	}
+}
+
+// down: waiting may fix it. Other failures (a refused copy, a bad key) stay.
+func down(err error) bool {
+	var d *DialError
+	if errors.As(err, &d) {
+		return d.RetryableError()
+	}
+	var re *awshttp.ResponseError
+	return errors.As(err, &re) && (re.HTTPStatusCode() == http.StatusBadGateway || re.HTTPStatusCode() == http.StatusServiceUnavailable)
 }
 
 func cmpErr(first, next error) error {

@@ -81,6 +81,7 @@ type Config struct {
 
 type Server struct {
 	cfg      Config
+	docker   *http.Client   // the tunnel's inspect calls, one client for the pooled conns
 	mu       sync.Mutex     // serialises applies and replay
 	resuming sync.WaitGroup // a resumed rotation in flight
 	ctx      context.Context
@@ -126,6 +127,11 @@ func New(cfg Config) *Server {
 	} else {
 		s.own.set(cfg.Recover.Own)
 	}
+	s.docker = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		IdleConnTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", s.cfg.DockerSock)
+		}}}
 	s.renewNow.Store(cfg.RenewCertNow)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.readDisk, s.diskEvery, s.diskTimeout = s.readDiskDefault, diskEvery, diskTimeout

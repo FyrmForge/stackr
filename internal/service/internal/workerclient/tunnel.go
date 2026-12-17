@@ -26,6 +26,8 @@ var (
 	ErrContainerNotRunning = errors.New("the container is not running on the node")
 	// ErrContainerUnreachable: the container runs, but its port was not dialled.
 	ErrContainerUnreachable = errors.New("the node could not reach the container")
+	// ErrAgentFailed: the node's agent answered, but could not open the connection.
+	ErrAgentFailed = errors.New("the node's agent could not open the connection")
 	// ErrNodeUnreachable: the node itself did not answer.
 	ErrNodeUnreachable = errors.New("the node is unreachable")
 )
@@ -42,13 +44,13 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
 	}
 	conn := raw.(*tls.Conn)
+	// ctx ends the setup: its cancel or deadline breaks the blocked I/O.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	if c.Seen != nil {
 		if pc := conn.ConnectionState().PeerCertificates; len(pc) > 0 {
 			c.Seen(pc[0])
 		}
 	}
-	// ctx ends the setup: its cancel or deadline breaks the blocked I/O.
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	br, err := c.connect(conn, net.JoinHostPort(container, strconv.Itoa(port)))
 	if !stop() || err != nil { // the AfterFunc ran: ctx ended first
 		_ = conn.Close()
@@ -82,7 +84,8 @@ func (c *Client) connect(conn net.Conn, addr string) (*bufio.Reader, error) {
 	case resp.StatusCode == http.StatusBadGateway:
 		return nil, ErrContainerUnreachable
 	}
-	return nil, fmt.Errorf("%w: the node answered %d", ErrNodeUnreachable, resp.StatusCode)
+	// The tunnel header says a live agent answered: the node is reachable.
+	return nil, fmt.Errorf("%w: the node answered %d", ErrAgentFailed, resp.StatusCode)
 }
 
 // bufConn reads what the answer's reader already took off the wire first.
@@ -92,6 +95,22 @@ type bufConn struct {
 }
 
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// closeUserTimeout is how long the kernel keeps a closed conn's unsent data
+// when the node does not take it (0 = no limit set). A conn closed with data
+// queued behind a full window would otherwise keep probing the node for
+// minutes, and the node cannot tell the panel left. Set at Close only: a
+// paused container with a living panel is never cut by it, and a container
+// that drains reopens the window, which restarts the clock.
+var closeUserTimeout = 30 * time.Second
+
+// Close gives the kernel its limit for what is still queued, then closes.
+func (b *bufConn) Close() error {
+	if closeUserTimeout > 0 {
+		setUserTimeout(b.Conn.(*tls.Conn), closeUserTimeout)
+	}
+	return b.Conn.Close()
+}
 
 // CloseWrite sends the TLS close_notify: the container sees EOF and can still answer.
 func (b *bufConn) CloseWrite() error { return b.Conn.(*tls.Conn).CloseWrite() }

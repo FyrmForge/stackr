@@ -68,7 +68,7 @@ func TestS3WorkerErrors(t *testing.T) {
 			old := httptest.NewTLSServer(http.NotFoundHandler())
 			t.Cleanup(old.Close)
 			r.useWorker(old)
-		}, "worker w1 is too old for this; upgrade it from the Update tab"},
+		}, "this node's worker is too old for this; an admin must upgrade it"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,9 +22,17 @@ import (
 // header as "agent too old", whatever the status.
 const TunnelHeader = "X-Stackr-Tunnel"
 
+const labelSystem = "stackr.system" // docker.LabelSystem
+
+// The dial limit is shared by the container's addresses. Variables so tests
+// can shrink them.
+var tunnelDialTimeout = 5 * time.Second
+
+// A write that stalls for tunnelStall, checked every tunnelStallTick, may end
+// a tunnel whose panel is gone (TunnelConfig can shrink them for tests).
 const (
-	tunnelDialTimeout = 5 * time.Second
-	labelSystem       = "stackr.system" // docker.LabelSystem
+	tunnelStall     = 30 * time.Second
+	tunnelStallTick = 5 * time.Second
 )
 
 // containerIDRe is the full id Docker prints: a name or a prefix never matches.
@@ -31,7 +40,9 @@ var containerIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // TunnelConfig is for tests: a zero value is the real route.
 type TunnelConfig struct {
-	Dial func(ctx context.Context, addr netip.AddrPort) (net.Conn, error) // nil = tcp
+	Dial      func(ctx context.Context, addr netip.AddrPort) (net.Conn, error) // nil = tcp
+	Stall     time.Duration                                                    // 0 = tunnelStall
+	StallTick time.Duration                                                    // 0 = tunnelStallTick
 }
 
 // tunnelTarget checks a CONNECT authority "<container id>:<port>".
@@ -61,27 +72,23 @@ type inspected struct {
 }
 
 // inspect asks the local Docker about one container. The status is 0 when
-// the container is one of stackr's running tile containers.
+// the container is one of stackr's running tile containers; 503 when Docker
+// could not be asked.
 func (s *Server) inspect(ctx context.Context, id string) (c inspected, code int) {
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", s.cfg.DockerSock)
-		}}}
-	defer hc.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://local/containers/"+id+"/json", nil)
 	if err != nil {
-		return c, http.StatusBadGateway
+		return c, http.StatusServiceUnavailable
 	}
-	resp, err := hc.Do(req)
+	resp, err := s.docker.Do(req)
 	if err != nil {
-		return c, http.StatusBadGateway
+		return c, http.StatusServiceUnavailable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return c, http.StatusNotFound
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c) != nil {
-		return c, http.StatusBadGateway
+		return c, http.StatusServiceUnavailable
 	}
 	l := c.Config.Labels
 	if c.ID != id || l[labelTile] == "" || l[labelSystem] != "" || l[LabelConnector] != "" {
@@ -98,7 +105,8 @@ func (s *Server) tunnelAddrs(c inspected) []netip.Addr {
 	if c.HostConfig.NetworkMode == "host" {
 		// A host-network tile shares the node's network: the mesh address
 		// reaches what listens on all addresses, and not the node's
-		// loopback-only services.
+		// loopback-only services. Whoever may forward here may also open a
+		// shell on that same network, so any port of the mesh address is fine.
 		host, _, err := net.SplitHostPort(s.cfg.Addr)
 		a, perr := netip.ParseAddr(host)
 		if err != nil || perr != nil || a.IsLoopback() || a.IsUnspecified() {
@@ -131,8 +139,6 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", code)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), tunnelDialTimeout)
-	defer cancel()
 	dial := s.cfg.Tunnel.Dial
 	if dial == nil {
 		d := &net.Dialer{KeepAlive: 15 * time.Second}
@@ -141,15 +147,30 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var out net.Conn
-	for _, a := range s.tunnelAddrs(c) {
-		var err error
-		if out, err = dial(ctx, netip.AddrPortFrom(a, uint16(port))); err == nil {
+	var at netip.Addr
+	as := s.tunnelAddrs(c)
+	for _, a := range as { // each address gets its share of the limit
+		ctx, cancel := context.WithTimeout(r.Context(), tunnelDialTimeout/time.Duration(len(as)))
+		o, err := dial(ctx, netip.AddrPortFrom(a, uint16(port)))
+		cancel()
+		if err == nil {
+			out, at = o, a
 			break
 		}
-		out = nil
 	}
 	if out == nil {
 		http.Error(w, "unreachable", http.StatusBadGateway)
+		return
+	}
+	// The address may have been given to another container while we dialled:
+	// it must still be this running container's.
+	c, code = s.inspect(r.Context(), id)
+	if code == 0 && !slices.Contains(s.tunnelAddrs(c), at) {
+		code = http.StatusNotFound
+	}
+	if code != 0 {
+		_ = out.Close()
+		http.Error(w, "refused", code)
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -169,21 +190,72 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		_ = out.Close()
 		return
 	}
-	pipe(s.ctx, in, rw, out)
+	stall, tick := s.cfg.Tunnel.Stall, s.cfg.Tunnel.StallTick
+	if stall == 0 {
+		stall = tunnelStall
+	}
+	if tick == 0 {
+		tick = tunnelStallTick
+	}
+	pipeWith(s.ctx, in, rw, out, stall, tick)
+}
+
+// stallWriter notes when a write started and has not returned.
+type stallWriter struct {
+	w     io.Writer
+	since atomic.Int64 // unix nanos of the write in flight, 0 = none
+}
+
+func (s *stallWriter) Write(p []byte) (int, error) {
+	s.since.Store(time.Now().UnixNano())
+	defer s.since.Store(0)
+	return s.w.Write(p)
+}
+
+func (s *stallWriter) stalled(d time.Duration) bool {
+	t := s.since.Load()
+	return t != 0 && time.Since(time.Unix(0, t)) > d
 }
 
 // pipe copies both ways. An end (EOF) of one side is passed on as a
 // half-close and the other direction runs on until it ends too; an error
 // closes both. There is no idle limit: a silent psql session or a paused
-// pager must live. Dead peers are found by TCP keepalive. Both conns are
-// closed and every goroutine is done on return.
+// pager must live. Dead peers are found by TCP keepalive, and a container
+// that stopped reading while the panel is gone by the TCP state is cut after
+// tunnelStall. Both conns are closed and every goroutine is done on return.
 func pipe(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn) {
+	pipeWith(ctx, in, inR, out, tunnelStall, tunnelStallTick)
+}
+
+func pipeWith(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn, stall, tick time.Duration) {
 	var once sync.Once
 	stop := func() { once.Do(func() { _ = in.Close(); _ = out.Close() }) }
 	defer context.AfterFunc(ctx, stop)()
 	var bg, cp sync.WaitGroup
+	done := make(chan struct{})
+	tw := &stallWriter{w: out}
+	// The panel left (or died) while a write to the container is stuck: no
+	// read of `in` is pending to notice, and the write never ends. Only both
+	// together cut it: a paused container with a living panel, or a panel
+	// that uploaded everything and left while the container still drains,
+	// must go on.
+	bg.Go(func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				if tw.stalled(stall) && peerGone(in) {
+					stop()
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	})
 	cp.Go(func() { // inR holds what the server read ahead of the hijack
-		if !half(out, inR) {
+		if !half(out, tw, inR) {
 			stop()
 			return
 		}
@@ -198,19 +270,20 @@ func pipe(ctx context.Context, in net.Conn, inR io.Reader, out net.Conn) {
 		}
 	})
 	cp.Go(func() {
-		if !half(in, out) {
+		if !half(in, in, out) {
 			stop()
 		}
 	})
 	cp.Wait()
 	stop()
+	close(done)
 	bg.Wait()
 }
 
-// half copies src to dst until src ends, then half-closes dst. False: an
-// error, or dst cannot be half-closed.
-func half(dst net.Conn, src io.Reader) bool {
-	if _, err := io.Copy(dst, src); err != nil {
+// half copies src to w until src ends, then half-closes dst (the conn w
+// writes to). False: an error, or dst cannot be half-closed.
+func half(dst net.Conn, w io.Writer, src io.Reader) bool {
+	if _, err := io.Copy(w, src); err != nil {
 		return false
 	}
 	cw, ok := dst.(interface{ CloseWrite() error })

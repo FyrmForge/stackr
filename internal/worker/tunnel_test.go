@@ -46,7 +46,9 @@ func ctr(id string, running bool, labels map[string]string, mode string, nets ma
 	}
 }
 
-// TunnelDocker is a fake Docker socket answering GET /containers/<id>/json.
+var tunnelDockerMu sync.Mutex // guards the maps tunnelDocker serves, a test may change one
+
+// tunnelDocker is a fake Docker socket answering GET /containers/<id>/json.
 func tunnelDocker(t *testing.T, cs map[string]map[string]any) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "tn")
@@ -61,7 +63,9 @@ func tunnelDocker(t *testing.T, cs map[string]map[string]any) string {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /containers/{id}/json", func(w http.ResponseWriter, r *http.Request) {
+		tunnelDockerMu.Lock()
 		c, ok := cs[r.PathValue("id")]
+		tunnelDockerMu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -85,6 +89,8 @@ type tunRig struct {
 	mu    sync.Mutex
 	got   []netip.AddrPort
 	fail  func(netip.AddrPort) bool // dial error for these
+	hang  func(netip.AddrPort) bool // dial waits for its ctx
+	after func()                    // runs after every good dial
 	to    string                    // where a good dial really goes
 }
 
@@ -100,7 +106,15 @@ func newTunRig(t *testing.T, cs map[string]map[string]any, meshAddr, to string) 
 			if r.fail != nil && r.fail(ap) {
 				return nil, net.ErrClosed
 			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", r.to)
+			if r.hang != nil && r.hang(ap) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", r.to)
+			if err == nil && r.after != nil {
+				r.after()
+			}
+			return c, err
 		},
 	}})
 	ts := httptest.NewUnstartedServer(r.s.Handler())
@@ -274,12 +288,13 @@ func TestTunnelReadAhead(t *testing.T) {
 	}
 }
 
-// The docker socket answering nothing is a 502, not a hang or a 403.
+// The docker socket answering nothing is a 503 (not a 502, which is the
+// container's port), not a hang or a 403.
 func TestTunnelDockerDown(t *testing.T) {
 	r := newTunRig(t, nil, "10.0.0.1:9", "127.0.0.1:1")
 	r.s.cfg.DockerSock = filepath.Join(t.TempDir(), "none.sock")
 	resp, _, _ := r.connect(t, idTile+":80")
-	if resp.StatusCode != 502 || resp.Header.Get(TunnelHeader) == "" || r.dials.Load() != 0 {
+	if resp.StatusCode != 503 || resp.Header.Get(TunnelHeader) == "" || r.dials.Load() != 0 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
@@ -293,7 +308,7 @@ type pipeRig struct {
 	cancel    context.CancelFunc
 }
 
-func newPipeRig(t *testing.T) *pipeRig {
+func newPipeRig(t *testing.T, lim ...time.Duration) *pipeRig {
 	t.Helper()
 	ts := httptest.NewTLSServer(nil)
 	t.Cleanup(ts.Close)
@@ -336,6 +351,10 @@ func newPipeRig(t *testing.T) *pipeRig {
 	t.Cleanup(func() { cancel(); _ = panel.Close(); _ = ctrSide.Close() })
 	go func() {
 		defer close(p.done)
+		if len(lim) == 2 {
+			pipeWith(ctx, in.c, bufio.NewReader(in.c), out.c, lim[0], lim[1])
+			return
+		}
 		pipe(ctx, in.c, bufio.NewReader(in.c), out.c)
 	}()
 	return p
@@ -470,4 +489,115 @@ func TestPipeNoIdleLimit(t *testing.T) {
 		_ = panel.Close()
 		_ = ctr.Close()
 	})
+}
+
+// The address was given to someone else between the inspect and the dial:
+// the answer is 404 and nothing crosses the conn that was dialled.
+func TestTunnelAddressMoved(t *testing.T) {
+	cs := map[string]map[string]any{idTile: tileCtr(idTile, true, map[string]string{"n": "10.1.2.3"})}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer func() { _ = ln.Close() }()
+	got := make(chan []byte, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		b, _ := io.ReadAll(c) // ends when the node closes it
+		got <- b
+	}()
+	r := newTunRig(t, cs, "10.0.0.1:9000", ln.Addr().String())
+	r.after = func() {
+		tunnelDockerMu.Lock()
+		cs[idTile] = tileCtr(idTile, true, map[string]string{"n": "10.5.5.5"})
+		tunnelDockerMu.Unlock()
+	}
+	resp, c, br := r.connect(t, idTile+":80")
+	if resp.StatusCode != 404 || resp.Header.Get(TunnelHeader) == "" {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	_, _ = io.WriteString(c, "secret") // nothing is relayed to the moved address
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.Copy(io.Discard, br)
+	select {
+	case b := <-got:
+		if len(b) != 0 {
+			t.Fatalf("the container conn got %q", b)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dialled conn was not closed")
+	}
+	// Stopped in between: also 404.
+	r.after = func() {
+		tunnelDockerMu.Lock()
+		cs[idTile] = tileCtr(idTile, false, map[string]string{"n": "10.1.2.3"})
+		tunnelDockerMu.Unlock()
+	}
+	tunnelDockerMu.Lock()
+	cs[idTile] = tileCtr(idTile, true, map[string]string{"n": "10.1.2.3"})
+	tunnelDockerMu.Unlock()
+	if resp, _, _ := r.connect(t, idTile+":80"); resp.StatusCode != 404 {
+		t.Fatalf("stopped: status %d", resp.StatusCode)
+	}
+}
+
+// Each address gets its share of the limit: a first one that hangs does not
+// use up the time of the second.
+func TestTunnelDialShare(t *testing.T) {
+	old := tunnelDialTimeout
+	tunnelDialTimeout = 800 * time.Millisecond
+	t.Cleanup(func() { tunnelDialTimeout = old })
+	cs := map[string]map[string]any{idTile: tileCtr(idTile, true, map[string]string{"a": "10.1.2.3", "b": "10.1.2.4"})}
+	r := newTunRig(t, cs, "10.0.0.1:9000", sink(t))
+	r.hang = func(ap netip.AddrPort) bool { return ap.Addr().String() == "10.1.2.3" }
+	start := time.Now()
+	resp, _, _ := r.connect(t, idTile+":80")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if d := time.Since(start); d < 350*time.Millisecond || d > 790*time.Millisecond {
+		t.Fatalf("took %v: the first address should wait its half, 400ms", d)
+	}
+}
+
+// One docker client for all calls: its conn is reused, and one that dockerd
+// closed (a restart) is retried.
+func TestTunnelDockerPool(t *testing.T) {
+	dir, _ := os.MkdirTemp("", "tn")
+	defer func() { _ = os.RemoveAll(dir) }()
+	sock := filepath.Join(dir, "d.sock")
+	var accepts atomic.Int32
+	serve := func() *http.Server {
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(tileCtr(idTile, true, map[string]string{"n": "10.1.2.3"}))
+		}), ConnState: func(_ net.Conn, st http.ConnState) {
+			if st == http.StateNew {
+				accepts.Add(1)
+			}
+		}}
+		go func() { _ = srv.Serve(ln) }()
+		return srv
+	}
+	srv := serve()
+	s := New(Config{StateDir: t.TempDir(), DockerSock: sock})
+	defer s.Stop()
+	for range 3 {
+		if _, code := s.inspect(context.Background(), idTile); code != 0 {
+			t.Fatalf("code %d", code)
+		}
+	}
+	if n := accepts.Load(); n != 1 {
+		t.Fatalf("%d docker conns for 3 calls", n)
+	}
+	_ = srv.Close() // dockerd restarts: the pooled conn is dead
+	_ = os.Remove(sock)
+	srv = serve()
+	defer func() { _ = srv.Close() }()
+	if _, code := s.inspect(context.Background(), idTile); code != 0 {
+		t.Fatalf("after a restart: code %d", code)
+	}
 }
