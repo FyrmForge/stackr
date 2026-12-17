@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,11 +30,21 @@ type Forwarder struct {
 	target atomic.Value // string ip:port
 	dial   func(ctx context.Context, addr string) (net.Conn, error)
 	roots  *x509.CertPool // probe trust, nil means the system roots
+
+	// idle is how long a stream may carry no byte in either direction; drain is how long
+	// the client's side may stay open after the upstream closed.
+	idle, drain time.Duration
+
+	mu    sync.Mutex
+	conns map[net.Conn]struct{} // both ends of every stream in flight
 }
 
 func NewForwarder() *Forwarder {
 	d := &net.Dialer{Timeout: 5 * time.Second}
-	return &Forwarder{dial: func(ctx context.Context, a string) (net.Conn, error) { return d.DialContext(ctx, "tcp", a) }}
+	return &Forwarder{
+		dial: func(ctx context.Context, a string) (net.Conn, error) { return d.DialContext(ctx, "tcp", a) },
+		idle: 15 * time.Minute, drain: 5 * time.Second,
+	}
 }
 
 func (f *Forwarder) SetTarget(a string) { f.target.Store(a) }
@@ -41,6 +52,34 @@ func (f *Forwarder) SetTarget(a string) { f.target.Store(a) }
 func (f *Forwarder) Target() string {
 	s, _ := f.target.Load().(string)
 	return s
+}
+
+func (f *Forwarder) track(c net.Conn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.conns == nil {
+		f.conns = map[net.Conn]struct{}{}
+	}
+	f.conns[c] = struct{}{}
+}
+
+func (f *Forwarder) untrack(c net.Conn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.conns, c)
+}
+
+// CloseConns ends every stream in flight (the listener stopped serving).
+func (f *Forwarder) CloseConns() {
+	f.mu.Lock()
+	cs := make([]net.Conn, 0, len(f.conns))
+	for c := range f.conns {
+		cs = append(cs, c)
+	}
+	f.mu.Unlock()
+	for _, c := range cs {
+		_ = c.Close()
+	}
 }
 
 // Serve accepts until ln closes.
@@ -54,7 +93,26 @@ func (f *Forwarder) Serve(ln net.Listener) {
 	}
 }
 
+// activity stamps the last byte that moved on a stream, in either direction.
+type activity struct {
+	last atomic.Int64
+}
+
+func (a *activity) touch() { a.last.Store(time.Now().UnixNano()) }
+
+type touchWriter struct {
+	io.Writer
+	a *activity
+}
+
+func (w touchWriter) Write(p []byte) (int, error) {
+	w.a.touch()
+	return w.Writer.Write(p)
+}
+
 func (f *Forwarder) handle(c net.Conn) {
+	f.track(c)
+	defer f.untrack(c)
 	defer func() { _ = c.Close() }()
 	t := f.Target()
 	if t == "" {
@@ -66,22 +124,51 @@ func (f *Forwarder) handle(c net.Conn) {
 	if err != nil {
 		return
 	}
+	f.track(up)
+	defer f.untrack(up)
 	defer func() { _ = up.Close() }()
 	if err := writeProxy(up, c.RemoteAddr(), c.LocalAddr()); err != nil {
 		return
 	}
-	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
+	var act activity
+	act.touch()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // one idle limit for the stream: a quiet direction is fine while the other moves
+		tk := time.NewTicker(max(f.idle/4, time.Millisecond))
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				if time.Since(time.Unix(0, act.last.Load())) > f.idle {
+					_ = c.Close()
+					_ = up.Close()
+					return
+				}
+			}
 		}
-		done <- struct{}{}
+	}()
+	done := make(chan bool, 2) // true: the upstream side ended
+	cp := func(dst, src net.Conn, fromUp bool) {
+		_, _ = io.Copy(touchWriter{dst, &act}, src)
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite() // the half close: the other end sees the end of this direction only
+		}
+		done <- fromUp
 	}
-	go cp(up, c)
-	go cp(c, up)
-	<-done
-	<-done
+	go cp(up, c, false)
+	go cp(c, up, true)
+	if <-done {
+		// the upstream is done: what the client still sends has nowhere to go, so it gets a short grace
+		select {
+		case <-done:
+		case <-time.After(f.drain):
+		}
+		return
+	}
+	<-done // the client finished sending; the upstream may answer for as long as the stream is not idle
 }
 
 // Probe dials the private listener the way the forwarder does and finishes a TLS

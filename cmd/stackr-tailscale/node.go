@@ -208,7 +208,7 @@ func (n *Node) Serve() error {
 	go func() { _ = ts.ActivateAndServe() }()
 	go func() { _ = us.ActivateAndServe() }()
 	n.closers = []func(){
-		func() { _ = ln443.Close() }, func() { _ = hs.Close() },
+		func() { _ = ln443.Close() }, func() { n.Fwd.CloseConns() }, func() { _ = hs.Close() },
 		func() { _ = ts.Shutdown() }, func() { _ = us.Shutdown() },
 	}
 	n.served = true
