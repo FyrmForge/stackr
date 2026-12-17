@@ -214,11 +214,16 @@ func TestRunsOnStoppedOldCopy(t *testing.T) {
 	since := time.Date(2026, 12, 17, 14, 32, 0, 0, time.UTC)
 	r := ui.Runs{State: "stopped", Target: "eu-prod", Reason: "node down", Retry: "/r", OldCopy: "/p/move/old-copy", Slug: "prod", Since: since}
 	body := render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r}))
-	for _, w := range []string{"Stopped. The move to eu-prod did not finish and the data is not copied back: node down.", "Start the old copy", "Changes made since", "14:32", "are lost", `hx-post="/p/move/old-copy"`, `word="prod"`, "Try again"} {
+	for _, w := range []string{"Stopped. The move to eu-prod did not finish and the data is not copied back: node down. The newest data is on eu-prod.", "Start the old copy", "Changes made since", "14:32", "are lost", `hx-post="/p/move/old-copy"`, `word="prod"`, "Try again"} {
 		if !strings.Contains(body, w) {
 			t.Errorf("lacks %q", w)
 		}
 	}
+	r.Newer = []string{"pg-data"}
+	if body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); !strings.Contains(body, "The newest data is on eu-prod, except pg-data, which came back.") {
+		t.Error("the box says the newest data is all on the target although pg-data is back")
+	}
+	r.Newer = nil
 	r.OldCopy = ""
 	if body = render(t, ui.Placement(ui.View{Base: "/p", Scope: "env", RunsOn: true, Runs: r})); strings.Contains(body, "Start the old copy") {
 		t.Error("a viewer can start the old copy")

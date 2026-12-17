@@ -17,6 +17,9 @@ type ReleasesView struct {
 	PushFail *PushFailView
 	// Lines is the work in progress: the push building, a value a job waits for.
 	Lines []LiveLine
+	// LineStreams are the streams that redraw the lines when a Move and
+	// promote they show changes: one per env; none = nothing moves.
+	LineStreams []string
 }
 
 // EnvRun is one env and the release it runs ("" = nothing deployed).
@@ -69,11 +72,16 @@ templ Releases(v ReleasesView) {
 				@PushFailed(*v.PushFail)
 			</div>
 		}
-		if len(v.Lines) > 0 {
-			<div class="mb-4">
-				@LiveLines(v.Lines)
-			</div>
-		}
+		<div id="rel-lines">
+			if len(v.Lines) > 0 {
+				<div class="mb-4">
+					@LiveLines(v.Lines)
+				</div>
+			}
+			for _, u := range v.LineStreams {
+				<span hidden hx-ext="sse" sse-connect={ u } data-poll-guard="region" data-poll-retry="sse:review" hx-get={ v.Live } hx-trigger="sse:review" hx-select="#rel-lines" hx-target="#rel-lines" hx-swap="morph"></span>
+			}
+		</div>
 		@JobSlot(v.Job, "promote,deploy")
 		if len(v.Ladder) > 0 {
 			<ul class="flex flex-wrap gap-2 mb-6">

@@ -85,6 +85,18 @@ func (r Runs) newerText() string {
 	return strings.Join(r.Newer, ", ") + " already have the newer data, the rest does not."
 }
 
+// newestText says where the newest data is after a broken copy back: on the
+// target, except the volumes that already came back.
+func (r Runs) newestText() string {
+	if r.Target == "" {
+		return ""
+	}
+	if len(r.Newer) == 0 {
+		return " The newest data is on " + r.Target + "."
+	}
+	return " The newest data is on " + r.Target + ", except " + strings.Join(r.Newer, ", ") + ", which came back."
+}
+
 func (r Runs) manyText() string {
 	done := strconv.Itoa(r.Done) + " of " + count(r.Total, "env") + " done"
 	if r.Target == "" {
@@ -295,7 +307,7 @@ templ runsLine(v View) {
 			</div>
 		case "stopped":
 			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
-				<p>{ v.Runs.unfinishedText("Stopped. The move to " + v.Runs.Target + " did not finish and the data is not copied back") }</p>
+				<p>{ v.Runs.unfinishedText("Stopped. The move to " + v.Runs.Target + " did not finish and the data is not copied back") + v.Runs.newestText() }</p>
 				@retryButton(v, true)
 				if v.editable() && v.Runs.OldCopy != "" {
 					@oldCopy(v)

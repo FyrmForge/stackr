@@ -158,3 +158,18 @@ func TestMemberCannotPin(t *testing.T) {
 		}
 	}
 }
+
+// A member sees why there is no button, at the env as at the stack.
+func TestMemberSeesWhyAtEnvAndStack(t *testing.T) {
+	m := newBrowser(t, "member")
+	og, err := m.env.Store.Orgs.GetBySlug(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.env.Tile(t, og.ID)
+	for _, p := range []string{"/acme/shop/-/placement", "/acme/shop/dev/-/placement"} {
+		if body := m.do(t, "GET", p, nil).Body.String(); !strings.Contains(body, "Only an owner of this organization can change placement.") {
+			t.Errorf("member at %s has no reason\n%s", p, body)
+		}
+	}
+}

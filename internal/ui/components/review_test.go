@@ -203,3 +203,26 @@ func TestReviewLiveGaps(t *testing.T) {
 		t.Errorf("said twice:\n%s", body)
 	}
 }
+
+// The list's lines sit in an element that is always there; each Move and
+// promote they show brings its stream, and nothing moving brings none.
+func TestReleasesLinesStream(t *testing.T) {
+	draw := func(v ReleasesView) string {
+		var b strings.Builder
+		if err := Releases(v).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	body := draw(ReleasesView{Live: "/d?tab=releases", Lines: []LiveLine{{Text: "Moving shop/dev to eu-prod, step 4 of 5", Link: "Job log", Href: "/j"}},
+		LineStreams: []string{"/a/s/dev/-/releases/r1/live?was=abc"}})
+	for _, want := range []string{`id="rel-lines"`, "step 4 of 5", `sse-connect="/a/s/dev/-/releases/r1/live?was=abc"`, `hx-trigger="sse:review"`, `hx-select="#rel-lines"`, `hx-target="#rel-lines"`, `hx-swap="morph"`, `hx-get="/d?tab=releases"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list lacks %q:\n%s", want, body)
+		}
+	}
+	body = draw(ReleasesView{Live: "/d?tab=releases"})
+	if !strings.Contains(body, `id="rel-lines"`) || strings.Contains(body, "sse:review") {
+		t.Errorf("idle list:\n%s", body)
+	}
+}

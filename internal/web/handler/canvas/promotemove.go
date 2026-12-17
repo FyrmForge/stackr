@@ -71,10 +71,11 @@ func (h *handler) reviewState(ctx context.Context, cd card, e service.Environmen
 
 // moveLines are the live lines of the Move and promote an env of the list
 // waits on, the same words as the review's.
-func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) []comp.LiveLine {
+func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) ([]comp.LiveLine, []string) {
 	ctx := c.Request().Context()
 	logs := can(c, cd.s, "deployment.read")
 	var out []comp.LiveLine
+	var streams []string
 	for _, e := range es {
 		if cd.kind == "env" && e.ID != cd.s.Env.ID {
 			continue
@@ -98,13 +99,17 @@ func (h *handler) moveLines(c *echo.Context, cd card, es []service.Environment) 
 				}
 				return base + "/-/jobs/" + id
 			}
-			for _, l := range h.runView(ctx, st, e, *j.ReleaseID, envBase, href).Lines {
+			lines := h.runView(ctx, st, e, *j.ReleaseID, envBase, href).Lines
+			for _, l := range lines {
 				out = append(out, comp.LiveLine{Text: l.Text, Link: "Job log", Href: l.Href})
+			}
+			if len(lines) > 0 { // the list redraws its lines when this Move and promote changes
+				streams = append(streams, h.reviewStreamURL(ctx, cd, e, *j.ReleaseID))
 			}
 			break
 		}
 	}
-	return out
+	return out, streams
 }
 
 // reviewStreamURL is the stream with the mark of the state the page draws.
