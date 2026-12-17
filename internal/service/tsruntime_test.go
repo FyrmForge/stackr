@@ -709,3 +709,16 @@ func TestPanelTailscaleOffWhenBindingRemoved(t *testing.T) {
 		t.Error("alert stayed open")
 	}
 }
+
+// A probe where no host passed still says which generation it ran against, so
+// the failure reasons of that generation are read (and a failed probe pushes again).
+func TestTSStatusKeepsTheGenerationWhenNothingPassed(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":true,"probed":[],"probed_generation":"g7","probe_failed":{"a.example.com":"the site answers 502"}}`)
+	s, _ := w.orch.tsRuntimeOf(w.in.ID)
+	if s.ProbedGen != "g7" || s.ProbeFailed["a.example.com"] == "" || s.ProbedOK("a.example.com", time.Now()) {
+		t.Fatalf("run = %+v, want generation g7 with the failure and no host passed", s)
+	}
+}

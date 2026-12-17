@@ -554,7 +554,7 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 	s := tsRun{Phase: body.Phase, TailnetIP: body.TailnetIP, ListenerOK: body.ListenerOK, DNSGen: body.DNSGeneration,
 		Cleanup: body.Cleanup, LoggedOut: body.LoggedOut,
 		DeviceDeleted: body.DeviceDeleted, DeviceName: connectors.PlainText(connectorsTrunc(body.DeviceName)), DeviceID: connectors.PlainText(connectorsTrunc(body.DeviceID)), Error: connectors.PlainText(connectorsTrunc(body.Error)), At: time.Now()}
-	if len(body.Probed) > 0 {
+	if len(body.Probed) > 0 || body.ProbedGeneration != "" { // a probe where nothing passed still ran against its generation
 		s.Probed, s.ProbedGen, s.ProbedAt = make(map[string]bool, len(body.Probed)), body.ProbedGeneration, s.At
 		for _, h := range body.Probed {
 			s.Probed[canonHost(h)] = true
