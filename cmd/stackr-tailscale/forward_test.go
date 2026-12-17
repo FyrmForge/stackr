@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -114,5 +116,26 @@ func TestNetstackKeepaliveKnobs(t *testing.T) {
 	setNetstackKeepalive()
 	if os.Getenv("TS_NETSTACK_KEEPALIVE_IDLE") != "60s" || os.Getenv("TS_NETSTACK_KEEPALIVE_INTERVAL") != "30s" {
 		t.Fatalf("idle=%q interval=%q", os.Getenv("TS_NETSTACK_KEEPALIVE_IDLE"), os.Getenv("TS_NETSTACK_KEEPALIVE_INTERVAL"))
+	}
+}
+
+// A connection accepted just before the listener stopped registers after the close: it is ended at once, no upstream is dialled.
+func TestForwarderRefusesAConnectionThatRegistersAfterTheClose(t *testing.T) {
+	f := NewForwarder()
+	dialled := false
+	f.dial = func(context.Context, string) (net.Conn, error) { dialled = true; return nil, errors.New("no") }
+	f.SetTarget("127.0.0.1:1")
+	f.CloseConns()
+	a, b := net.Pipe()
+	defer func() { _ = b.Close() }()
+	done := make(chan struct{})
+	go func() { f.handle(a); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the late connection was not ended")
+	}
+	if dialled {
+		t.Fatal("it dialled the upstream")
 	}
 }

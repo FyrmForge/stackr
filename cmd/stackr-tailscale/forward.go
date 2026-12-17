@@ -38,6 +38,7 @@ type Forwarder struct {
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{} // both ends of every stream in flight
+	shut  bool                  // CloseConns ran and no Serve began since: nothing new is accepted
 }
 
 func NewForwarder() *Forwarder {
@@ -55,13 +56,18 @@ func (f *Forwarder) Target() string {
 	return s
 }
 
-func (f *Forwarder) track(c net.Conn) {
+// track registers c; false when the forwarder was shut meanwhile (the caller ends the stream).
+func (f *Forwarder) track(c net.Conn) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.shut {
+		return false
+	}
 	if f.conns == nil {
 		f.conns = map[net.Conn]struct{}{}
 	}
 	f.conns[c] = struct{}{}
+	return true
 }
 
 func (f *Forwarder) untrack(c net.Conn) {
@@ -73,6 +79,7 @@ func (f *Forwarder) untrack(c net.Conn) {
 // CloseConns ends every stream in flight (the listener stopped serving).
 func (f *Forwarder) CloseConns() {
 	f.mu.Lock()
+	f.shut = true // a connection accepted just before the stop registers after this: it is refused there
 	cs := make([]net.Conn, 0, len(f.conns))
 	for c := range f.conns {
 		cs = append(cs, c)
@@ -85,6 +92,9 @@ func (f *Forwarder) CloseConns() {
 
 // Serve accepts until ln closes.
 func (f *Forwarder) Serve(ln net.Listener) {
+	f.mu.Lock()
+	f.shut = false
+	f.mu.Unlock()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -95,9 +105,11 @@ func (f *Forwarder) Serve(ln net.Listener) {
 }
 
 func (f *Forwarder) handle(c net.Conn) {
-	f.track(c)
-	defer f.untrack(c)
 	defer func() { _ = c.Close() }()
+	if !f.track(c) {
+		return
+	}
+	defer f.untrack(c)
 	t := f.Target()
 	if t == "" {
 		return
@@ -108,9 +120,11 @@ func (f *Forwarder) handle(c net.Conn) {
 	if err != nil {
 		return
 	}
-	f.track(up)
-	defer f.untrack(up)
 	defer func() { _ = up.Close() }()
+	if !f.track(up) {
+		return
+	}
+	defer f.untrack(up)
 	if err := writeProxy(up, c.RemoteAddr(), c.LocalAddr()); err != nil {
 		return
 	}
