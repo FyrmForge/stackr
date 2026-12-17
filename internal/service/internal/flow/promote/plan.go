@@ -918,6 +918,13 @@ func (f *Flow) planDomains(
 	}
 	dw := domainWork{update: map[string]domain.Spec{}}
 	want := map[string]bool{}
+	type added struct { // a new row, to be paired with the row its path left
+		change int
+		host   string
+		path   string
+		sp     domain.Spec
+	}
+	var adds []added
 	for _, dc := range tc.Domains {
 		host, resID, ok := claimHost(p, w, rr, name, dc)
 		if !ok {
@@ -1031,6 +1038,7 @@ func (f *Flow) planDomains(
 		}
 		switch {
 		case !ok:
+			adds = append(adds, added{len(p.Changes), host, domain.PathKey(dc.Path), sp})
 			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes, Impact: flipNote})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
@@ -1068,6 +1076,28 @@ func (f *Flow) planDomains(
 		if !want[domKey(row.Host, row.Path)] {
 			p.add(Change{Kind: "domain", Tile: name, Old: row.Host + row.Path})
 			dw.remove = append(dw.remove, row)
+		}
+	}
+	// A host the file changes is one row out and one in, but the site is the
+	// same: where one row left a path and one came for it, the new row takes
+	// the old one's place for the flip check (a private name that leaves for
+	// a public one opens the site).
+	for _, a := range adds {
+		var left []store.Domain
+		for _, r := range dw.remove {
+			if domain.PathKey(r.Path) == a.path {
+				left = append(left, r)
+			}
+		}
+		if len(left) != 1 || slices.ContainsFunc(adds, func(o added) bool { return o.path == a.path && o.host != a.host }) {
+			continue
+		}
+		note, err := f.planFlips(ctx, p, w, name, a.host, left[0].ID, a.sp)
+		if err != nil {
+			return err
+		}
+		if c := &p.Changes[a.change]; note != "" && !strings.Contains(c.Impact, note) {
+			c.Impact = strings.Trim(c.Impact+", "+note, ", ")
 		}
 	}
 	if len(dw.add)+len(dw.update)+len(dw.remove) > 0 {

@@ -106,3 +106,45 @@ func TestStackFileOpeningAPrivateSiteIsAConfirmedImpact(t *testing.T) {
 		t.Fatalf("confirmed promote = %s %q, private %v", j.State, j.Error, private())
 	}
 }
+
+// A stack file that changes a row's host is one row out and one in, but the
+// site is the same: a private name that leaves for a public one is an opening
+// the plan names, as a hand edit of the host would be. A new path beside the
+// old one is a new site, not a move.
+func TestStackFileHostChangeOpeningAPrivateSiteIsNamed(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	w.fake.RunID = "c1"
+	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.5"}}}
+	w.fake.Digests = map[string]string{"nginx:1": "sha256:n1"}
+	tl := w.promoteTile(t, "mon", "    mon:\n      image: nginx:1\n      port: 80\n")
+	must(t, w.st.Domains.Create(ctx, store.Domain{ID: "a", TileID: tl.ID, Host: "app.example.org", Path: "/app", HTTPS: true, ProxyJSON: "{}", TileIngress: "tailscale", CreatedAt: time.Now()}))
+	plan := func(sha string, rows ...[2]string) *Plan {
+		st, err := w.st.Stacks.Get(ctx, w.stack)
+		must(t, err)
+		w.setPromoteConfig(func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
+			y := "version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n      domains:\n"
+			for _, r := range rows {
+				y += "        - host: " + r[0] + "\n          path: " + r[1] + "\n"
+				if r[0] == "app.example.org" {
+					y += "          tile_ingress: tailscale\n"
+				}
+			}
+			return []byte(y), nil, nil
+		})
+		rel, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: st.ConfigRepo, CommitSHA: sha}})
+		must(t, err)
+		pp, err := w.orch.PlanPromote(ctx, nil, w.env, rel.ID)
+		must(t, err)
+		return pp.Plan
+	}
+	moved := plan("c2", [2]string{"new.example.org", "/app"})
+	if got := strings.Join(moved.Opens, ","); got != "new.example.org" || moved.OpensCode == "" {
+		t.Errorf("a host change: opens = %q code %q, want new.example.org named", got, moved.OpensCode)
+	}
+	beside := plan("c3", [2]string{"app.example.org", "/app"}, [2]string{"new.example.org", "/other"})
+	if len(beside.Opens) != 0 {
+		t.Errorf("a new site beside the old one: opens = %v, want none", beside.Opens)
+	}
+}
