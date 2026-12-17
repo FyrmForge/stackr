@@ -292,6 +292,14 @@ func (o *Orchestrator) checkCert(ctx context.Context, n store.Node, addr string,
 // RecheckCert probes one host of the tile now, not the daily pass over every
 // host, and answers the new state.
 func (o *Orchestrator) RecheckCert(ctx context.Context, tileID, host string) (CertState, error) {
+	if o.sync != nil { // a check asked for also pushes the proxy config: a stale one is the likeliest reason it fails
+		_ = o.sync.Sync(ctx)
+	}
+	return o.recheckCert(ctx, tileID, host)
+}
+
+// recheckCert is RecheckCert without the push (the check after a domain is added).
+func (o *Orchestrator) recheckCert(ctx context.Context, tileID, host string) (CertState, error) {
 	ds, err := o.Domains(ctx, tileID)
 	if err != nil {
 		return CertState{}, err
