@@ -39,7 +39,9 @@ func TestPrivateRowForwardAuth(t *testing.T) {
 	hook := func(id string, err error) {
 		if err != nil {
 			seen = append(seen, id)
-			host = domain.LeftOutHost(err)
+			if h := domain.HeldRows(err); len(h) == 1 {
+				host = h[0].Addr
+			}
 		}
 	}
 	for _, tgt := range []domain.FwdTarget{
@@ -51,7 +53,7 @@ func TestPrivateRowForwardAuth(t *testing.T) {
 		if err != nil {
 			t.Errorf("a left out private row fails the build with a hook: %v", err)
 		}
-		if strings.Contains(got, "wiki.example.com") && strings.Contains(got, "reverse_proxy") {
+		if strings.Contains(got, "reverse_proxy") {
 			t.Errorf("a private row with no approved forward auth is served: %s", got)
 		}
 		if !slices.Equal(seen, []string{"t1"}) || host != "wiki.example.com" {

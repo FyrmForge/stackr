@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -40,48 +41,55 @@ type domainApply struct {
 	inline bool // tests: the add waits for its push (WithInlineDomainApply)
 	mu     sync.Mutex
 	state  map[string]applyState
-	left   map[string]leftOut // tile id -> why the proxy left it out (leftOutBuilt)
+	left   map[string][]domain.Held // tile id -> the rows the proxy holds (leftOutBuilt)
 	wg     sync.WaitGroup
 	cut    cutoverState // the ingress cutover driver (cutover.go)
 }
 
-// leftOut is a tile the last proxy build left out: why is the sentence its
-// domains and its problem read, err what the build said (the watch asks
-// whether the auth host did not resolve). host is the domain that caused it:
-// the tile's other rows say so (leftOutOf).
-type leftOut struct {
-	why  string
-	host string // host and path of the domain that caused it, "" = the whole tile's
-	err  error
+// HeldAddress is a host and path the proxy holds (answers 503) because its
+// route cannot be built, with one plain sentence why. NeedsApproval is set
+// when a server admin's approval of a forward auth address would free it.
+type HeldAddress struct {
+	Addr          string
+	Why           string
+	NeedsApproval bool
 }
 
-// leftWhy is why the proxy left the tile out, ok false when it serves it.
-func (a *domainApply) leftWhy(tileID string) (string, bool) {
-	l, ok := a.leftOf(tileID)
-	return l.why, ok
+// HeldAddresses are the held addresses of the tile as the last proxy build
+// judged them, sorted by address. It reads memory only, so a screen may ask
+// for every card of a canvas.
+func (o *Orchestrator) HeldAddresses(tileID string) []HeldAddress {
+	var out []HeldAddress
+	for _, h := range o.domApply.leftHeld(tileID) {
+		out = append(out, HeldAddress{h.Addr, h.Why, errors.As(h.Err, new(*domain.FwdApprovalError))})
+	}
+	slices.SortFunc(out, func(a, b HeldAddress) int { return strings.Compare(a.Addr, b.Addr) })
+	return out
 }
 
-func (a *domainApply) leftOf(tileID string) (leftOut, bool) {
+// leftHeld is the tile's held rows (Why already a sentence), none when the
+// proxy serves every row of it.
+func (a *domainApply) leftHeld(tileID string) []domain.Held {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	l, ok := a.left[tileID]
-	return l, ok
+	return slices.Clone(a.left[tileID])
 }
 
-// judged records a build's verdicts: a tile that built leaves the record, a
-// bad one enters it. whole (the build finished, so it judged every tile)
-// also drops the tiles it did not judge: a deleted tile never lingers.
-func (a *domainApply) judged(verdict map[string]leftOut, whole bool) {
+// judged records a build's verdicts: a tile with no held row leaves the
+// record, one with held rows enters it. whole (the build finished, so it
+// judged every tile) also drops the tiles it did not judge: a deleted tile
+// never lingers.
+func (a *domainApply) judged(verdict map[string][]domain.Held, whole bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if whole || a.left == nil {
-		a.left = map[string]leftOut{}
+		a.left = map[string][]domain.Held{}
 	}
-	for id, l := range verdict {
-		if l.why == "" {
+	for id, hs := range verdict {
+		if len(hs) == 0 {
 			delete(a.left, id)
 		} else {
-			a.left[id] = l
+			a.left[id] = hs
 		}
 	}
 }
@@ -226,12 +234,11 @@ func (o *Orchestrator) viewDomain(ctx context.Context, d Domain) DomainView {
 	case applying:
 		v.Status = DomainApplying
 	default:
-		// A tile the proxy left out serves none of its rows, whatever each
-		// row's own save said.
-		if l, ok := o.domApply.leftOf(d.TileID); ok {
-			v.Status, v.Reason = DomainFailed, l.why
-			if l.host != "" && l.host != d.Host+d.Path {
-				v.Reason = "Not served because of " + l.host + ". " + l.why
+		// Only the row the proxy holds fails, whatever its own save said;
+		// the tile's other rows are served.
+		for _, h := range o.domApply.leftHeld(d.TileID) {
+			if h.Addr == d.Host+d.Path {
+				v.Status, v.Reason = DomainFailed, h.Why
 			}
 		}
 	}

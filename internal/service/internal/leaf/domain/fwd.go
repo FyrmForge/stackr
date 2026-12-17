@@ -255,30 +255,49 @@ func FwdAsk(ctx context.Context, rawURL string, orgNames []string, approved []ne
 	return ""
 }
 
-// leftOut is a domain's build error, naming the domain.
+// leftOut is the build error of one held row, naming its address.
 type leftOut struct {
 	host string
 	err  error
 }
 
-func (e *leftOut) Error() string { return "domain " + e.host + " is left out: " + e.err.Error() }
+func (e *leftOut) Error() string { return "domain " + e.host + " is held: " + e.err.Error() }
 func (e *leftOut) Unwrap() error { return e.err }
 
-// LeftOutHost is the host and path of the domain that left its tile out, ""
-// when the cause is the whole tile's.
-func LeftOutHost(err error) string {
-	var lo *leftOut
-	if errors.As(err, &lo) {
-		return lo.host
+// Held is one row the proxy answers 503 for: its host and path, one plain
+// sentence of why, and the cause.
+type Held struct {
+	Addr, Why string
+	Err       error
+}
+
+// HeldRows is every held row inside err (a build's tile error, however
+// wrapped or joined), in the order they were found.
+func HeldRows(err error) []Held {
+	var out []Held
+	var walk func(error)
+	walk = func(e error) {
+		switch x := e.(type) {
+		case nil:
+		case *leftOut:
+			out = append(out, Held{x.host, LeftOutWhy(x), x.err})
+		case interface{ Unwrap() []error }:
+			for _, c := range x.Unwrap() {
+				walk(c)
+			}
+		case interface{ Unwrap() error }:
+			walk(x.Unwrap())
+		}
 	}
-	return ""
+	walk(err)
+	return out
 }
 
 // errBadProxy marks a row whose proxy_json cannot be read.
 var errBadProxy = errors.New("proxy settings cannot be read")
 
-// LeftOutWhy is one short plain sentence for why a tile was left out of the
-// config, for the domain row and the problem; never raw parser or Docker text.
+// LeftOutWhy is one short plain sentence for why a row is held, for the domain
+// row and the problem; never raw parser or Docker text.
 func LeftOutWhy(err error) string {
 	host := ""
 	var lo *leftOut
@@ -305,7 +324,7 @@ func LeftOutWhy(err error) string {
 }
 
 // typedText is the message of the typed error inside err, without the
-// "domain x is left out" wrapper.
+// "domain x is held" wrapper.
 func typedText(err error) string {
 	var lo *leftOut
 	if errors.As(err, &lo) {

@@ -212,22 +212,14 @@ func LeftOutNote(j Job) string {
 	return strings.Join(p.LeftOut, " ")
 }
 
-// leftOutLines names each domain of tileIDs the proxy left out and why. The
+// leftOutLines names each domain of tileIDs the proxy holds and why. The
 // containers run, so the job still ends done: this is what keeps it from
 // claiming those sites work.
-func (o *Orchestrator) leftOutLines(ctx context.Context, tileIDs []string) []string {
+func (o *Orchestrator) leftOutLines(tileIDs []string) []string {
 	var out []string
 	for _, id := range tileIDs {
-		why, ok := o.domApply.leftWhy(id)
-		if !ok {
-			continue
-		}
-		ds, err := o.Domains(ctx, id)
-		if err != nil {
-			continue
-		}
-		for _, d := range ds {
-			out = append(out, d.Host+" is not served. "+why)
+		for _, h := range o.domApply.leftHeld(id) {
+			out = append(out, h.Addr+" is not served. "+h.Why)
 		}
 	}
 	return out
@@ -236,7 +228,7 @@ func (o *Orchestrator) leftOutLines(ctx context.Context, tileIDs []string) []str
 // noteLeftOut writes the left-out lines of tileIDs to the job's log and its
 // payload; no lines clears an earlier run's (a parked job runs again).
 func (o *Orchestrator) noteLeftOut(ctx context.Context, r *jobs.Run, tileIDs []string) {
-	lines := o.leftOutLines(ctx, tileIDs)
+	lines := o.leftOutLines(tileIDs)
 	for _, l := range lines {
 		_, _ = fmt.Fprintln(r.Log, "warning: "+l)
 	}

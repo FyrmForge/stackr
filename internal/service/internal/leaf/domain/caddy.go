@@ -62,10 +62,10 @@ type Install struct {
 	// for the tile-serving servers. By default the line carries no query
 	// string, no headers but User-Agent, and the client address; the three
 	// flags below put those parts back or take the address away.
-	// OnTile, when set, is told of every tile judged: nil error = built, else
-	// why it is left out. The tile is then no error of the build (one tile's
-	// bad route must not fail the push of the others). Nil: Build returns the
-	// errors.
+	// OnTile, when set, is told of every tile judged: nil error = every row
+	// built, else the tile's held rows (HeldRows). They are then no error of
+	// the build (one tile's bad route must not fail the push of the others).
+	// Nil: Build returns the errors.
 	OnTile                               func(tileID string, err error)
 	AccessLog                            bool
 	AccessQuery, AccessIP, AccessHeaders bool
@@ -189,9 +189,9 @@ type placed struct {
 }
 
 // Build turns every exposed tile and every external route into one whole
-// Caddy config. A tile whose rows will not parse is left out (a dead route
-// beats a wrong one) and named in the error; the config is still good to
-// push.
+// Caddy config. A row that will not build is held (503, a dead route beats a
+// wrong one) and named in the error; the tile's other rows are served and the
+// config is still good to push.
 func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.RawMessage, error) {
 	return build(in, tiles, tiles, routes, expand)
 }
@@ -233,20 +233,28 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 
 	for _, t := range tiles {
 		var p, s []placed
-		var err error
+		var held []error
 		for _, d := range t.Domains {
-			var serve any
-			var guards []route
 			if closed[hostKey(d.Host)] {
 				continue // answered by the 403 route, on the private listener or not at all
 			}
-			if serve, err = domainRoute(d, t, expand, tlsOn); err != nil {
-				err = &leftOut{d.Host + d.Path, err}
-				break
+			serve, err := domainRoute(d, t, expand, tlsOn)
+			var guards []route
+			if err == nil {
+				guards, err = guardRoutes(d, t, in, expand, false)
 			}
-			if guards, err = guardRoutes(d, t, in, expand, false); err != nil {
-				err = &leftOut{d.Host + d.Path, err}
-				break
+			if err != nil {
+				held = append(held, &leftOut{d.Host + d.Path, err})
+				// Never just skipped: the row's address would fall to a shorter
+				// path or a wildcard of the same host, with no login.
+				if tlsOn {
+					s = append(s, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+					if d.HTTPS {
+						httpsHosts[d.Host] = true
+					}
+				}
+				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+				continue
 			}
 			// Each guard sits directly before its row's route with the same
 			// sort key, so a longer path's row is never judged by a shorter
@@ -268,13 +276,11 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 				p = put(p, serve)
 			}
 		}
+		err := errors.Join(held...)
 		if in.OnTile != nil {
 			in.OnTile(t.TileID, err)
 		} else if err != nil {
 			bad = append(bad, fmt.Errorf("tile %s: %w", t.TileID, err))
-		}
-		if err != nil {
-			continue
 		}
 		plain, secure = append(plain, p...), append(secure, s...)
 	}
@@ -612,7 +618,7 @@ func dropClosedPassthrough(rs []Route, closed map[string]bool) ([]Route, error) 
 // only one believed (allow); a connection from anywhere else is refused
 // before TLS, and the SNI has to match the Host. Exact hosts only, a final
 // route that cuts the connection, and no trusted proxies: the visitor is the
-// address in the PROXY header. Rows with raw Caddy config are left out and
+// address in the PROXY header. Rows with raw Caddy config are held (503) and
 // named in the error.
 func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error) {
 	var rs []placed
@@ -624,7 +630,7 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 	}
 	for _, t := range tiles {
 		var p []placed
-		var err error
+		var held []error
 		var hs []string
 		for _, d := range t.Domains {
 			h := hostKey(d.Host)
@@ -632,38 +638,36 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 				continue
 			}
 			if strings.Contains(h, "*") {
-				err = fmt.Errorf("private host %s is a wildcard", d.Host)
-				break
-			}
-			if d.RawCaddy != "" {
-				bad = append(bad, fmt.Errorf("private host %s: raw Caddy config cannot be served on the private listener", d.Host))
+				// SNI names are exact here, so a wildcard is never served: reported, not rendered.
+				held = append(held, &leftOut{d.Host + d.Path, errors.New("private host is a wildcard")})
 				continue
 			}
 			var serve any
 			var guards []route
-			if serve, err = domainRoute(d, t, expand, true); err != nil {
-				err = &leftOut{d.Host + d.Path, err}
-				break
+			var err error
+			if d.RawCaddy != "" {
+				err = errors.New("raw Caddy config cannot be served on the private listener")
+			} else if serve, err = domainRoute(d, t, expand, true); err == nil {
+				guards, err = guardRoutes(d, t, in, expand, true)
 			}
-			if guards, err = guardRoutes(d, t, in, expand, true); err != nil {
-				err = &leftOut{d.Host + d.Path, err}
-				break
+			hs = append(hs, h) // the host is served either way: a 503, not a cut connection
+			if err != nil {
+				held = append(held, &leftOut{d.Host + d.Path, err})
+				p = append(p, placed{d.Host, d.Path, heldRoute(d.Host, d.Path)})
+				continue
 			}
 			for _, g := range guards {
 				p = append(p, placed{d.Host, d.Path, g})
 			}
 			p = append(p, placed{d.Host, d.Path, serve})
-			hs = append(hs, h)
 		}
+		err := errors.Join(held...)
 		if in.OnTile != nil {
 			if err != nil {
-				in.OnTile(t.TileID, err) // judged like a public row: left out with a problem, never open
+				in.OnTile(t.TileID, err) // judged like a public row: held with a problem, never open
 			}
 		} else if err != nil {
 			bad = append(bad, fmt.Errorf("tile %s: private rows: %w", t.TileID, err))
-		}
-		if err != nil {
-			continue
 		}
 		rs = append(rs, p...)
 		for _, h := range hs {
@@ -814,6 +818,17 @@ func match(host, path string, methods []string) []route {
 		m["method"] = methods
 	}
 	return []route{m}
+}
+
+// heldRoute answers a row that cannot be built. It has no method matcher (a
+// method the row does not list must not fall to a shorter path), and says
+// nothing of why.
+func heldRoute(host, path string) route {
+	m := match(host, path, nil)
+	m[0]["host"] = []string{host, host + "."}
+	return route{"match": m, "terminal": true, "handle": []route{{
+		"handler": "static_response", "status_code": 503, "body": "This address is not available right now.",
+	}}}
 }
 
 // forceRoute bounces plain HTTP for this host and path onto HTTPS.

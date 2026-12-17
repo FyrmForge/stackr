@@ -597,7 +597,7 @@ var headerTokenRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 // checkProxyStrings is every user string that lands in the Caddy JSON, the
 // ones Caddy would expand as placeholders or that name a header. checkExtras
 // runs it on write; domainRoute runs it again on build, so a row that got
-// into the store another way leaves its tile out instead of serving open.
+// into the store another way is held instead of served open.
 // Grammar only: where the forward auth host leads is the build's Fwd map.
 func checkProxyStrings(e Extras) error {
 	if fa := e.ForwardAuth; fa != nil {

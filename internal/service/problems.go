@@ -399,34 +399,43 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 	o.openProblem(ctx, downAlertKey(tileID), SevCritical, t.Name+env+" is down: its deploy failed.")
 }
 
-// routeAlertKey is the problem of a tile whose domain is left out of the
-// proxy config.
+// routeAlertKey is the problem of a tile with a domain the proxy holds.
 func routeAlertKey(tileID string) string { return "alert.route." + tileID }
 
-// leftOutBuilt keeps the left-out record and the route problems to what a
-// build judged: a bad tile opens its problem, a tile that built clears it.
-// whole says the build finished, so a tile it did not judge is gone and its
-// problem goes too.
-func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string]error, whole bool) {
-	verdict := make(map[string]leftOut, len(judged))
-	for id, err := range judged {
-		if err == nil {
-			verdict[id] = leftOut{}
+// leftOutBuilt keeps the held record and the route problems to what a build
+// judged: a tile with held rows opens its problem, a tile that built clears
+// it. whole says the build finished, so a tile it did not judge is gone and
+// its problem goes too.
+func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]domain.Held, whole bool) {
+	verdict := make(map[string][]domain.Held, len(judged))
+	for id, hs := range judged {
+		if len(hs) == 0 {
+			verdict[id] = nil
 			o.clearProblem(ctx, routeAlertKey(id))
 			continue
 		}
-		why := sentence(domain.LeftOutWhy(err))
-		host := domain.LeftOutHost(err)
-		verdict[id] = leftOut{why: why, host: host, err: err}
-		who := ""
-		if ds, derr := o.domains.ListByTile(ctx, id); host != "" && derr == nil && len(ds) > 1 {
-			who = "Domain " + host + ": " // the tile has others: say which one
+		hs = slices.SortedFunc(slices.Values(hs), func(a, b domain.Held) int { return cmp.Compare(a.Addr, b.Addr) })
+		for i := range hs {
+			hs[i].Why = sentence(hs[i].Why)
 		}
-		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+who+why)
+		verdict[id] = hs
+		many := len(hs) > 1
+		if ds, derr := o.domains.ListByTile(ctx, id); derr == nil && len(ds) > 1 {
+			many = true // the tile has others: say which one
+		}
+		var text []string
+		for _, h := range hs {
+			if many {
+				text = append(text, "Domain "+h.Addr+": "+h.Why)
+			} else {
+				text = append(text, h.Why)
+			}
+		}
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+strings.Join(text, " "))
 	}
 	o.domApply.judged(verdict, whole)
 	if whole {
-		o.sweep(ctx, "route.", func(rest string) bool { return judged[rest] != nil })
+		o.sweep(ctx, "route.", func(rest string) bool { return len(judged[rest]) > 0 })
 	}
 }
 

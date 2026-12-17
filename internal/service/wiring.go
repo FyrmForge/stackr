@@ -135,17 +135,24 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 			return nil, fmt.Errorf("proxy config: panel on the private listener: %w", err)
 		}
 	}
-	// A tile whose route will not build is left out with a problem on it; it
-	// never fails the push or a promote of the others. The problems follow
+	// A row whose route will not build is held (503) with a problem on its
+	// tile; it never fails the push or a promote of the others, and the
+	// tile's other rows are served. The problems follow
 	// what the build judged even when it also returned another error (a bad
 	// proxy_custom): only the sweep of tiles it did not judge needs a build
 	// that finished. A build that failed before judging anything changes
 	// nothing.
-	judged := map[string]error{}
+	// A tile is judged by every node build and by the private listener: its
+	// held rows are the union, one per address.
+	judged := map[string][]domain.Held{}
 	in.OnTile = func(id string, err error) {
-		if judged[id] == nil {
-			judged[id] = err
+		hs := judged[id]
+		for _, h := range domain.HeldRows(err) {
+			if !slices.ContainsFunc(hs, func(x domain.Held) bool { return x.Addr == h.Addr }) {
+				hs = append(hs, h)
+			}
 		}
+		judged[id] = hs
 	}
 	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
 	if len(judged) > 0 || err == nil {

@@ -299,23 +299,23 @@ func TestPrivateServerTailnetFirstAnd404(t *testing.T) {
 	}
 }
 
-// A private host with no route that rendered gets neither the 404 fallback
-// nor an SNI entry: the probe must not pass for it.
-func TestPrivateHostWithoutRoutesNotServed(t *testing.T) {
+// A private row that cannot be served is held: its host is on the private
+// listener (SNI and 404 fallback) so the visitor sees the 503, and the raw
+// route itself never runs.
+func TestPrivateHostWithOnlyHeldRowAnswers503(t *testing.T) {
 	in := privInstall()
 	raw := row("wiki.example.com", domain.Extras{})
 	raw.RawCaddy = `{"match":[{"host":["wiki.example.com"]}],"handle":[{"handler":"file_server"}]}`
 	tile := domain.TileRoute{TileID: "t1", Upstreams: []string{"web-r1"}, Domains: []store.Domain{raw}}
 	out, _ := domain.BuildAll(in, []domain.TileRoute{tile}, nil, nil)
-	var c struct {
-		Apps struct {
-			HTTP struct {
-				Servers map[string]json.RawMessage `json:"servers"`
-			} `json:"http"`
-		} `json:"apps"`
+	if strings.Contains(string(out["ctl"]), "file_server") {
+		t.Error("the raw row is served")
 	}
-	must(t, json.Unmarshal(out["ctl"], &c))
-	if s := string(c.Apps.HTTP.Servers["private"]); strings.Contains(s, "wiki.example.com") {
-		t.Errorf("a host with no route is on the private listener: %s", s)
+	c := parse(t, out["ctl"])
+	if got := answer(t, c.Apps.HTTP.Servers["private"].Routes, req{"wiki.example.com", "/", "GET"}); got != "503" {
+		t.Errorf("private answer %s", got)
+	}
+	if !strings.Contains(string(out["ctl"]), `"sni":["wiki.example.com"]`) {
+		t.Error("held host is not in the SNI list")
 	}
 }

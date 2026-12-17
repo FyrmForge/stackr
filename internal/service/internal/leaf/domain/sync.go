@@ -115,7 +115,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	return err
 }
 
-// once is one build and push. A partial build (a tile left out, a node
+// once is one build and push. A partial build (a row held, a node
 // whose config failed) still pushes what built; its error still returns.
 // pushed is false when an inline push failed (lanes retry themselves and do
 // not count: one worker down must not hold every other record).
