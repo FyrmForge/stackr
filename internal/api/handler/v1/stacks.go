@@ -359,10 +359,12 @@ type EnvPatch struct {
 	Name   *string `json:"name,omitempty"`
 	Color  *string `json:"color,omitempty"`
 	Locked *bool   `json:"locked,omitempty"`
+	// Confirm is the code of the 409 that listed what a rename flips or moves.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 func (h *H) UpdateEnv() Endpoint {
-	return JSON(200, func(c *echo.Context, in EnvPatch) (EnvOut, error) {
+	return h.asks(JSON(200, func(c *echo.Context, in EnvPatch) (EnvOut, error) {
 		e := *scope(c).Env
 		var err error
 		if in.Name != nil {
@@ -371,7 +373,7 @@ func (h *H) UpdateEnv() Endpoint {
 					return h.envOut(c)(e, err)
 				}
 			}
-			if e, _, err = h.Orch.RenameEnv(rc(c), envID(c), *in.Name); err != nil { // the panel shows stack file warnings
+			if e, _, _, err = h.Orch.RenameEnvMove(rc(c), middleware.Principal(c), envID(c), *in.Name, in.Confirm); err != nil { // the panel shows stack file warnings
 				return h.envOut(c)(e, err)
 			}
 		}
@@ -384,7 +386,7 @@ func (h *H) UpdateEnv() Endpoint {
 			e, err = h.Orch.SetEnvLock(rc(c), envID(c), *in.Locked)
 		}
 		return h.envOut(c)(e, err)
-	})
+	}))
 }
 
 func (h *H) SetEnvFrom() Endpoint {

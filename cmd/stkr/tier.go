@@ -35,9 +35,6 @@ func (a *app) tiers() *cobra.Command {
 			slug := args[0]
 			fl := c.Flags()
 			body := map[string]any{}
-			if a.yes {
-				body["confirm"] = slug
-			}
 			if fl.Changed("tile-ingress") {
 				body["tile_ingress"], _ = fl.GetString("tile-ingress")
 			}
@@ -51,13 +48,13 @@ func (a *app) tiers() *cobra.Command {
 				if body["pin"] != nil {
 					return usage("pr has no pin: PR envs follow their base env")
 				}
-				v, err := a.call(PUT, p+"/pr", body)
+				v, err := a.callAsk(PUT, p+"/pr", body)
 				if err != nil {
 					return err
 				}
 				return a.show(v, "tile_ingress")
 			}
-			v, err := a.call(PATCH, p+"/"+url.PathEscape(slug), body)
+			v, err := a.callAsk(PATCH, p+"/"+url.PathEscape(slug), body)
 			if err != nil {
 				return err
 			}
@@ -83,7 +80,7 @@ func (a *app) tiers() *cobra.Command {
 			return a.show(v, tierCols...)
 		})),
 		leaf("rename <slug> <new>", "tier.update", "Rename a tier; stack envs keep their slugs and leave it", exact(2), org(func(p string, args []string) error {
-			v, err := a.call(PATCH, p+"/"+url.PathEscape(args[0]), map[string]string{"slug": args[1]})
+			v, err := a.callAsk(PATCH, p+"/"+url.PathEscape(args[0]), map[string]any{"slug": args[1]})
 			if err != nil {
 				return err
 			}
@@ -97,7 +94,7 @@ func (a *app) tiers() *cobra.Command {
 			if err := a.confirm("Delete tier " + args[0] + "? Its org params are deleted with it."); err != nil {
 				return err
 			}
-			_, err := a.call(DELETE, p+"/"+url.PathEscape(args[0]), nil)
+			_, err := a.callAsk(DELETE, p+"/"+url.PathEscape(args[0]), map[string]any{})
 			return err
 		})),
 		lock("lock", "Lock a tier: other envs cannot read its org params", true),

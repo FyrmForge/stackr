@@ -232,7 +232,7 @@ func (a *app) patch(use, op, short string, lv level, key string) *cobra.Command 
 func (a *app) rename(use, op, short string, lv level) *cobra.Command {
 	n := strings.Count(use, " ")
 	return leaf(use, op, short, exact(n), a.at(lv, func(_ *cobra.Command, p string, args []string) error {
-		v, err := a.call(PATCH, p, map[string]string{"name": args[n-1]})
+		v, err := a.callAsk(PATCH, p, map[string]any{"name": args[n-1]})
 		if err == nil {
 			m, _ := v.(map[string]any)
 			err = a.relink(p, cell(m["slug"]))
@@ -1266,7 +1266,7 @@ func (a *app) domains() *cobra.Command {
 			body["host"] = args[0]
 		}
 		guardFlags(c, body)
-		v, err := a.call(POST, p+"/domains"+waitQuery(noWait), body)
+		v, err := a.callAsk(POST, p+"/domains"+waitQuery(noWait), body)
 		if err != nil {
 			return err
 		}
@@ -1317,7 +1317,7 @@ func (a *app) domains() *cobra.Command {
 			body[k] = v
 		}
 		guardFlags(c, body)
-		v, err := a.call(PUT, p+"/domains/"+cell(cur["id"]), body)
+		v, err := a.callAsk(PUT, p+"/domains/"+cell(cur["id"]), body)
 		if err != nil {
 			return err
 		}

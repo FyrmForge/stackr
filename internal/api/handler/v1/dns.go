@@ -39,6 +39,8 @@ type (
 	// clears it.
 	TileIngressIn struct {
 		TileIngress string `json:"tile_ingress"`
+		// Confirm is the code of the 409 that listed the addresses it flips.
+		Confirm string `json:"confirm,omitempty"`
 	}
 	// IngressOut is an ingress a managed domain's connection offers.
 	IngressOut struct {
@@ -119,10 +121,10 @@ func (h *H) ManageDNSDomain(l Level) Endpoint {
 // SetDNSDomainTileIngress sets the ingress new addresses in the managed
 // domain use.
 func (h *H) SetDNSDomainTileIngress(l Level) Endpoint {
-	return JSON(200, func(c *echo.Context, in TileIngressIn) (DNSDomainOut, error) {
-		d, err := h.Orch.SetDNSDomainTileIngress(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), in.TileIngress)
+	return h.asks(JSON(200, func(c *echo.Context, in TileIngressIn) (DNSDomainOut, error) {
+		d, err := h.Orch.SetDNSDomainTileIngress(rc(c), l.org(c), c.Param("connector"), c.Param("zone"), in.TileIngress, in.Confirm)
 		return dnsDomainOut(d), err
-	})
+	}))
 }
 
 // PlanDNSDomain is what managing the zone would write, the existing

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"unicode"
@@ -223,8 +225,14 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			// the Tailscale install goes through its own call, which says what is left to do by hand
 			ts := false
 			if server {
-				if v, err := a.call(GET, "/admin/tailscale", nil); err == nil {
+				v, err := a.call(GET, "/admin/tailscale", nil)
+				var ae *apiErr
+				switch {
+				case err == nil:
 					ts = cell(asMap(v)["install_id"]) == args[0]
+				case !errors.As(err, &ae) || ae.Status != http.StatusNotFound:
+					// a plain delete of the Tailscale install would skip its cleanup: stop
+					return err
 				}
 			}
 			if ts {
