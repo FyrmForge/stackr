@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func TestStoredPathsProtectWhatTheyMeant(t *testing.T) {
 		{"/admin?x=1", held, held, app2},
 		{"/admin#top", held, held, app2},
 		{"/adm[in]", held, held, held},
-		{"/admin%2Fx", held, held, held},
+		{"/admin%2Fx", app2, login, app2},
 		{"/admin\\", held, held, held},
 		{"/admin*", held, held, held},
 		{"/a/b[1]", app2, app2, app2},
@@ -115,7 +116,7 @@ func TestPathOnSave(t *testing.T) {
 			t.Errorf("%q: %v", p, err)
 		}
 	}
-	for _, p := range []string{"/a?b", "/a#b", "/a[b]", "/a\\b", "/a*", "/a%2Fb", "/a b", "/a{b}", "admin"} {
+	for _, p := range []string{"/a?b", "/a#b", "/a[b]", "/a\\b", "/a*", "/a%zz", "/a%2A", "/a b", "/a{b}", "admin"} {
 		_, err := l.Attach(ctx, api, domain.Spec{Host: "b.example.com", Path: p, Port: 80}, false, nil)
 		if inv, ok := errs.IsInvalid(err); !ok || inv.Field != "path" {
 			t.Errorf("%q: %v", p, err)
@@ -202,5 +203,68 @@ func TestAbsoluteHostIsNoCertificate(t *testing.T) {
 	}
 	if !slices.Contains(got, "h.example.com") {
 		t.Errorf("h.example.com lost its certificate: %v", got)
+	}
+}
+
+func buildPaths(t *testing.T, l string, rows ...store.Domain) (rs []json.RawMessage, problems []error) {
+	t.Helper()
+	in := install
+	in.OnTile = func(_ string, err error) {
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
+	tiles := []domain.TileRoute{mkTile(cause{name: "ok"}, "t1", "app1", rows...), mkTile(cause{name: "ok"}, "t2", "app2", okRow("h.example.com", ""))}
+	cfg, err := domain.Build(in, tiles, nil, expand)
+	must(t, err)
+	return routesOf(t, cfg, l), problems
+}
+
+// An escape is read the way Caddy reads a request: /my%20app is the path
+// "/my app", so a login on it protects it, and /admin%2Fx is /admin/x.
+func TestPercentPathsAreDecoded(t *testing.T) {
+	for _, l := range []string{"http", "https"} {
+		rs, problems := buildPaths(t, l, loginAt("h.example.com", "/my%20app"), loginAt("h.example.com", "/admin%2Fx"))
+		for p, want := range map[string]string{"/my app": "login>" + app1, "/MY APP/x": "login>" + app1, "/admin/x": "login>" + app1, "/admin": app2, "/": app2} {
+			if got := answer(t, rs, req{"h.example.com", p, "GET"}); got != want {
+				t.Errorf("%s %q: %s, want %s", l, p, got, want)
+			}
+		}
+		if len(problems) != 0 {
+			t.Errorf("%s: %v", l, problems)
+		}
+	}
+}
+
+// An open row with a path that cannot be read keeps serving where it did
+// (Caddy reads the stored text as it always did); it never closes the host.
+func TestOpenJunkKeepsServing(t *testing.T) {
+	for p, probe := range map[string]string{"/adm[in]": "/admi", "/foo?x": "/foozx", "/a%zz": "/a%zz"} {
+		rs, problems := buildPaths(t, "http", okRow("h.example.com", p))
+		if got := answer(t, rs, req{"h.example.com", probe, "GET"}); got != app1 {
+			t.Errorf("%s: %s", p, got)
+		}
+		if got := answer(t, rs, req{"h.example.com", "/", "GET"}); got != app2 {
+			t.Errorf("%s: the host answers %s", p, got)
+		}
+		if len(problems) != 0 {
+			t.Errorf("%s: %v", p, problems)
+		}
+	}
+}
+
+// ... unless its pattern could catch a protected address: then only its own
+// path is held (503, with a problem), the host and the sibling are not.
+func TestOpenJunkNextToLoginHeldAlone(t *testing.T) {
+	for _, l := range []string{"http", "https"} {
+		rs, problems := buildPaths(t, l, okRow("h.example.com", "/adm[ij]n"), loginAt("h.example.com", "/admin"))
+		for p, want := range map[string]string{"/admjn": "503", "/admin": "login>" + app1, "/admin/x": "login>" + app1, "/": app2} {
+			if got := answer(t, rs, req{"h.example.com", p, "GET"}); got != want {
+				t.Errorf("%s %q: %s, want %s", l, p, got, want)
+			}
+		}
+		if len(problems) != 1 {
+			t.Errorf("%s: %v", l, problems)
+		}
 	}
 }

@@ -279,6 +279,9 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 				if rp.noRoute {
 					continue
 				}
+				if rp.cand {
+					lp = "" // a glob held on its own text sorts last: it never shadows a login
+				}
 				// Never just skipped: the row's address would fall to a shorter
 				// path or a wildcard of the same host, with no login.
 				if tlsOn {
@@ -721,6 +724,9 @@ func privateServer(in Install, tiles []TileRoute, expand Expand) (route, []error
 				if rp.noRoute {
 					continue
 				}
+				if rp.cand {
+					lp = "" // a glob held on its own text sorts last: it never shadows a login
+				}
 				hs = append(hs, hostKey(d.Host)) // the host is served either way: a 503, not a cut connection
 				p = append(p, placed{d.Host, lp, heldRoute(d.Host, d.Path), rp.ref})
 				noCert = append(noCert, d.Host+".") // the absolute form of the held route is no certificate
@@ -1014,7 +1020,7 @@ func domainRoute(d store.Domain, t TileRoute, expand Expand, tlsOn bool) (any, e
 	if err := checkProxyStrings(e); err != nil {
 		return nil, err
 	}
-	if err := checkLimits(e); err != nil {
+	if err := checkCaddyLimits(e); err != nil {
 		return nil, err
 	}
 	if d.ContainerPort < 0 || d.ContainerPort > 65535 {
@@ -1061,8 +1067,8 @@ func checkHealth(t TileRoute) error {
 		return errs.Invalidf("health", "the health check path is not a valid path")
 	}
 	for _, n := range []int{t.HealthIntervalS, t.HealthTimeoutS} {
-		if n > maxSeconds {
-			return errs.Invalidf("health", "the health check times must be %d seconds or less", maxSeconds)
+		if n > caddySeconds {
+			return errs.Invalidf("health", "the health check times are too long for the proxy")
 		}
 	}
 	return nil

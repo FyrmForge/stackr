@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +21,9 @@ type rowPlan struct {
 	err     error
 	noRoute bool
 	junk    bool // the stored path could not be cleaned
+	orig    store.Domain
+	t       TileRoute
+	cand    bool // an open row with a path that cannot be read, see openJunk
 	ref     RouteRow
 	serve   any
 	guards  []route
@@ -33,7 +37,7 @@ type rowPlan struct {
 // normRow is the row as the build reads it. Caddy compares hosts and paths
 // without case, and a path only matches as cleaned, so the stored row is
 // read that way. A path that cannot be cleaned (junk that got into the store)
-// is held as wide as HeldPath says, protected row or not.
+// is held as wide as HeldPath says, unless openJunk lets it serve.
 func normRow(d store.Domain) (store.Domain, error) {
 	d.Host = strings.ToLower(strings.TrimSpace(d.Host))
 	c, err := CleanPath(d.Path)
@@ -61,7 +65,7 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 			switch {
 			case orig.ID != "" && in.Refused[orig.ID] == rp.ref.Sig:
 				rp.err = errs.Invalidf("proxy", "The proxy refused this address, so it stays held. Change the row to try it again.")
-			case CheckHost(d.Host) != nil:
+			case checkIDNA(d.Host) != nil:
 				// No matcher can name it (Caddy refuses a bad punycode name, and
 				// takes the whole node's config with it), so the row has no route.
 				rp.err, rp.noRoute = errs.Invalidf("host", "%q is not a host name", orig.Host), true
@@ -76,7 +80,7 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 					rp.guards, rp.err = guardRoutes(d, t, in, expand, private != nil)
 				}
 				if perr != nil {
-					rp.err, rp.junk = perr, true
+					rp.err, rp.junk, rp.orig, rp.t = perr, true, orig, t
 				}
 			}
 			rp.gates = gatesOf(d, t, rp.guards, rp.err)
@@ -84,9 +88,122 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 			all = append(all, rp)
 		}
 	}
+	openJunk(all, in, expand, tlsOn, private != nil)
 	all = sameAddress(all)
 	if tlsOn && private == nil {
 		markSecure(all)
+	}
+	return out
+}
+
+// openJunk gives an open row whose stored path cannot be cleaned what it got
+// before: it serves at the path as stored, which Caddy reads as it always
+// did. Held wide would close an address that works today. Only when that
+// pattern could also catch a request a protected or held row asks more of
+// does it stay held, and then at its own path only, never the host. A
+// protected row stays held as wide as normRow says.
+func openJunk(all []*rowPlan, in Install, expand Expand, tlsOn, private bool) {
+	for _, r := range all {
+		if !r.junk || r.noRoute || r.d.RawCaddy != "" || len(r.gates) > 0 || r.ref.ID != "" && in.Refused[r.ref.ID] == r.ref.Sig {
+			continue
+		}
+		d := r.d
+		d.Path = strings.TrimSpace(r.orig.Path)
+		serve, err := domainRoute(d, r.t, expand, tlsOn)
+		var guards []route
+		if err == nil {
+			guards, err = guardRoutes(d, r.t, in, expand, private)
+		}
+		if err != nil || len(gatesOf(d, r.t, guards, nil)) > 0 {
+			continue
+		}
+		r.d, r.ref.Path = d, d.Path
+		r.serve, r.guards, r.err, r.cand = serve, guards, nil, true
+	}
+	for _, r := range all {
+		if !r.cand {
+			continue
+		}
+		for _, o := range all {
+			if o != r && !o.cand && !o.noRoute && len(o.asks()) > 0 && reaches(r.d, o.d) {
+				r.err = errs.Invalidf("path", "This path cannot be read as written and could catch a protected address, so it stays held.")
+				break
+			}
+		}
+	}
+}
+
+// reaches: the pattern of a (as stored, so possibly with marks Caddy reads as
+// a glob) can match some request that b covers (b's path, or below it). It
+// errs towards yes: a pattern reaches b when it matches b's path or a path
+// below it, or when one concrete reading of it (a glob mark replaced by a
+// character it allows) is b's path or lies below it, or below the pattern's
+// own path is b.
+func reaches(a, b store.Domain) bool {
+	if !hostsOverlap(a.Host, b.Host) {
+		return false
+	}
+	pa, pb := strings.ToLower(a.Path), strings.ToLower(b.Path)
+	if pb == "" {
+		return true
+	}
+	for _, t := range []string{pb, pb + "/x", pb + "/x/x"} {
+		if globMatch(pa, t) || globMatch(pa+"/*", t) {
+			return true
+		}
+	}
+	for _, c := range concretes(pa) {
+		if c == pb || strings.HasPrefix(c, pb+"/") || strings.HasPrefix(pb, c+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// globMatch is how Caddy reads a path pattern: a single trailing * is a
+// prefix, else the glob of path.Match.
+func globMatch(pattern, p string) bool {
+	if strings.Count(pattern, "*") == 1 && strings.HasSuffix(pattern, "*") {
+		return strings.HasPrefix(p, pattern[:len(pattern)-1])
+	}
+	ok, err := path.Match(pattern, p)
+	return err == nil && ok
+}
+
+// concretes are two readings of a pattern with its glob marks replaced by
+// characters they allow (the first and the last of a [set]).
+func concretes(p string) []string {
+	var out []string
+	for _, last := range []bool{false, true} {
+		var sb strings.Builder
+		rs := []rune(p)
+		for i := 0; i < len(rs); i++ {
+			switch rs[i] {
+			case '*', '?':
+				sb.WriteByte('x')
+			case '\\':
+				if i+1 < len(rs) {
+					i++
+					sb.WriteRune(rs[i])
+				}
+			case '[':
+				j := slices.Index(rs[i:], ']')
+				if j <= 1 {
+					sb.WriteByte('x')
+					continue
+				}
+				set := rs[i+1 : i+j]
+				if last {
+					sb.WriteRune(set[len(set)-1])
+				} else {
+					sb.WriteRune(set[0])
+				}
+				i += j
+			default:
+				sb.WriteRune(rs[i])
+			}
+		}
+		out = append(out, sb.String())
 	}
 	return out
 }
@@ -246,23 +363,25 @@ func subset(small, big []string) bool {
 
 // overlap: some request can match both rows.
 func overlap(a, b store.Domain) bool {
-	ha, hb := strings.ToLower(a.Host), strings.ToLower(b.Host)
-	wa, wb := strings.HasPrefix(ha, "*."), strings.HasPrefix(hb, "*.")
-	switch {
-	case ha == hb:
-	case wa && !wb:
-		if !oneLabelUnder(hb, ha[2:]) {
-			return false
-		}
-	case wb && !wa:
-		if !oneLabelUnder(ha, hb[2:]) {
-			return false
-		}
-	default:
+	if !hostsOverlap(a.Host, b.Host) {
 		return false
 	}
 	pa, pb := strings.ToLower(a.Path), strings.ToLower(b.Path)
 	return pa == pb || pa == "" || pb == "" || strings.HasPrefix(pa, pb+"/") || strings.HasPrefix(pb, pa+"/")
+}
+
+func hostsOverlap(a, b string) bool {
+	ha, hb := strings.ToLower(a), strings.ToLower(b)
+	wa, wb := strings.HasPrefix(ha, "*."), strings.HasPrefix(hb, "*.")
+	switch {
+	case ha == hb:
+		return true
+	case wa && !wb:
+		return oneLabelUnder(hb, ha[2:])
+	case wb && !wa:
+		return oneLabelUnder(ha, hb[2:])
+	}
+	return false
 }
 
 func oneLabelUnder(host, base string) bool {

@@ -85,3 +85,21 @@ func TestStoredValuesCaddyRefusesAreHeld(t *testing.T) {
 		})
 	}
 }
+
+// A stored row with values past the new save limits but inside what Caddy
+// takes (a timeout of 100000 s, a body limit of a million GB) keeps serving:
+// only what Caddy itself refuses holds a row.
+func TestStoredBigValuesStillServe(t *testing.T) {
+	for json, want := range map[string]string{
+		`{"timeouts":{"dial":100000,"read":100000,"write":100000},"max_body_mb":1073741824}`: app1,
+		`{"timeouts":{"dial":99999999999}}`:                                                  "503",
+	} {
+		d := okRow("big.example.com", "")
+		d.ProxyJSON = json
+		rs, problems := buildPaths(t, "http", d)
+		got := strings.TrimPrefix(answer(t, rs, req{"big.example.com", "/", "GET"}), "login>") // the body limit is a handler before the proxy
+		if got != want || (want == "503") != (len(problems) == 1) {
+			t.Errorf("%s: %s %v", json, got, problems)
+		}
+	}
+}

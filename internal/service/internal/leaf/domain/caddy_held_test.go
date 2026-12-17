@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -62,14 +64,8 @@ func resolve(t *testing.T, routes []json.RawMessage, r req) result {
 					}
 				}
 			case "path":
-				rp := strings.ToLower(r.path)
 				for _, p := range v.([]any) {
-					p := strings.ToLower(p.(string))
-					if pre, w := strings.CutSuffix(p, "/*"); w {
-						ok = ok || strings.HasPrefix(rp, pre+"/")
-					} else {
-						ok = ok || p == rp
-					}
+					ok = ok || caddyPathMatch(p.(string), r.path)
 				}
 			case "method":
 				ok = slices.Contains(toStrings(v), r.method)
@@ -532,4 +528,29 @@ func TestHeldRowsThroughOnTile(t *testing.T) {
 	if answer(t, routesOf(t, cfg, "https"), req{"b.example.com", "/", "GET"}) != app1 {
 		t.Error("b is down")
 	}
+}
+
+// caddyPathMatch is Caddy's path matcher as the pinned version behaves
+// (checked against the real server): without case, the request is cleaned, a pattern with no % is
+// compared with the decoded request path and one with a % with the raw one, a
+// single trailing * is a prefix, else the glob of path.Match.
+func caddyPathMatch(pattern, raw string) bool {
+	pat, target := strings.ToLower(pattern), strings.ToLower(raw)
+	if !strings.Contains(pat, "%") {
+		if d, err := url.PathUnescape(raw); err == nil {
+			target = strings.ToLower(d)
+		}
+	}
+	// the request is cleaned first (the real server answers //admin and
+	// /a/../admin as /admin), the pattern never is
+	if c := path.Clean(target); strings.HasSuffix(target, "/") && c != "/" {
+		target = c + "/"
+	} else {
+		target = c
+	}
+	if strings.Count(pat, "*") == 1 && strings.HasSuffix(pat, "*") {
+		return strings.HasPrefix(target, pat[:len(pat)-1])
+	}
+	ok, err := path.Match(pat, target)
+	return err == nil && ok
 }

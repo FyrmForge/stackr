@@ -420,9 +420,13 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 		return errs.Invalidf("host", "%q is not a host name", s.Host)
 	}
 	path, err := CleanPath(s.Path)
+	if err == nil && strings.Contains(strings.TrimSpace(s.Path), " ") {
+		err = errs.Invalidf("path", "a path has no spaces, write %%20")
+	}
 	if err != nil {
 		return err
 	}
+	path = strings.ReplaceAll(path, " ", "%20") // stored as the URL writes it; the build reads it back
 	https, force := On(s.HTTPS), On(s.ForceHTTPS)
 	if https && strings.HasPrefix(host, "*.") && !dns01 {
 		return errs.Invalidf("host", "a wildcard host needs a managed DNS domain for its certificate")
@@ -549,10 +553,13 @@ func CheckHost(h string) error {
 	if !hostRe.MatchString(h) {
 		return errors.New("not a host name")
 	}
-	if _, err := idna.ToASCII(h); err != nil {
-		return err
-	}
-	return nil
+	return checkIDNA(h)
+}
+
+// checkIDNA is the one thing about a stored host that Caddy refuses to load.
+func checkIDNA(h string) error {
+	_, err := idna.ToASCII(h)
+	return err
 }
 
 // checkRaw is the shape Caddy needs of a raw route: one JSON object, a
@@ -591,6 +598,25 @@ func checkLimits(e Extras) error {
 }
 
 const maxBodyMB = 1 << 20
+
+// What Caddy itself cannot hold: a duration is nanoseconds in an int64, a body
+// limit is bytes in one. A stored row below these (the save limits above are
+// newer) serves as before.
+const (
+	caddySeconds = 1<<63/1000000000 - 1
+	caddyBodyMB  = 1<<43 - 1
+)
+
+// checkCaddyLimits holds only what Caddy refuses or overflows.
+func checkCaddyLimits(e Extras) error {
+	if t := e.Timeouts; t != nil && (t.Dial > caddySeconds || t.Read > caddySeconds || t.Write > caddySeconds) {
+		return errs.Invalidf("proxy.timeouts", "a timeout is too long for the proxy")
+	}
+	if e.MaxBodyMB > caddyBodyMB {
+		return errs.Invalidf("proxy.max_body_mb", "the body limit is too large for the proxy")
+	}
+	return nil
+}
 
 func checkRest(e Extras) error {
 	if err := checkLimits(e); err != nil {

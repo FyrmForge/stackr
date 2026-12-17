@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"net/url"
 	"path"
 	"strings"
 	"unicode"
@@ -10,7 +11,7 @@ import (
 
 // pathMarks are the characters Caddy's path matcher or a URL gives a meaning
 // of their own; a row's path may hold none of them.
-const pathMarks = " *?#[]\\%{}"
+const pathMarks = "*?#[]\\%{}"
 
 // CleanPath is the one form of a row's path: "" for the whole host, else
 // /a/b with no trailing slash, doubled slash or dot segment. Caddy compares
@@ -22,10 +23,13 @@ func CleanPath(p string) (string, error) {
 	if p == "" || p == "/" {
 		return "", nil
 	}
-	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, pathMarks) || strings.IndexFunc(p, unicode.IsControl) >= 0 {
-		return "", errs.Invalidf("path", "a path starts with / and has no spaces or marks like * ? # [ ] \\ %% { }")
+	// Escapes are read first: /my%20app is the path "/my app", which Caddy
+	// compares to the decoded request path.
+	d, err := url.PathUnescape(p)
+	if err != nil || !strings.HasPrefix(d, "/") || strings.ContainsAny(d, pathMarks) || strings.IndexFunc(d, unicode.IsControl) >= 0 {
+		return "", errs.Invalidf("path", "a path starts with / and has no marks like * ? # [ ] \\ %% { }")
 	}
-	if c := path.Clean(p); c != "/" {
+	if c := path.Clean(d); c != "/" {
 		return c, nil
 	}
 	return "", nil
