@@ -1578,7 +1578,7 @@ templ domainRowsList(v View, d DomainsView) {
 					if r.Access != nil && r.Access.Problem != "" {
 						<p class="mt-1 text-xs text-rw-danger">Nobody can reach it: { r.Access.Problem }.</p>
 					}
-					if r.HTTPS {
+					if r.HTTPS && (r.Ingress == nil || r.Ingress.Blocked == "") {
 						<div class="mt-1">@c.Cert(r.Cert)</div>
 					}
 					if r.Access != nil {

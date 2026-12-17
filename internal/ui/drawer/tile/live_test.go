@@ -2,6 +2,7 @@ package tile
 
 import (
 	"context"
+	c "github.com/FyrmForge/stackr/internal/ui/components"
 	"strings"
 	"testing"
 
@@ -160,5 +161,24 @@ func TestDomainRowApplyState(t *testing.T) {
 	}
 	if h := render(DomainRow{ID: "d1", Host: "a.io", Port: "80"}); strings.Contains(h, "applying") || strings.Contains(h, "failed") {
 		t.Errorf("settled row:\n%s", h)
+	}
+}
+
+// A name that is closed for Tailscale shows no certificate line: none comes.
+func TestBlockedDomainRowShowsNoCertificate(t *testing.T) {
+	render := func(in *TileIngressView) string {
+		var b strings.Builder
+		v := View{Base: "/o/s/e/-/tiles/api", Kind: "service", Live: "/live"}
+		r := DomainRow{ID: "d1", Host: "a.io", Port: "80", HTTPS: true, Ingress: in, Cert: c.CertView{Status: "waiting", Recheck: "/x"}}
+		if err := domainRowsList(v, DomainsView{Rows: []DomainRow{r}}).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if h := render(&TileIngressView{Picked: "tailscale", Private: true, Blocked: "Tailscale needs a name under a domain stackr manages."}); strings.Contains(h, "certificate") || strings.Contains(h, "Check again now") {
+		t.Errorf("closed row talks of a certificate:\n%s", h)
+	}
+	if h := render(nil); !strings.Contains(h, "Waiting for a certificate.") {
+		t.Errorf("open row lost its certificate line")
 	}
 }
