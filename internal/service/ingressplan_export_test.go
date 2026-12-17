@@ -29,4 +29,4 @@ func (r *tsRuntime) forgetAll() {
 }
 
 // AfterGuardForTest sets f to run each time a guard lets a change through.
-func (o *Orchestrator) AfterGuardForTest(f func()) { o.afterGuard = f }
+func (o *Orchestrator) AfterGuardForTest(f func()) { o.afterGuard.Store(&f) }

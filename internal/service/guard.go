@@ -203,7 +203,7 @@ func (o *Orchestrator) lockIngress() func() {
 }
 
 func (o *Orchestrator) passed() {
-	if o.afterGuard != nil {
-		o.afterGuard()
+	if f := o.afterGuard.Load(); f != nil {
+		(*f)()
 	}
 }

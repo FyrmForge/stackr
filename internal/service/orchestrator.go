@@ -306,7 +306,7 @@ type Orchestrator struct {
 	// open a private host.
 	ingressMu sync.Mutex
 	// afterGuard is called when a guard let a change through; only tests set it.
-	afterGuard func()
+	afterGuard atomic.Pointer[func()]
 	// pgFns replaces the recipe engine's functions; only tests set it.
 	pgFns *pgRecipeFns
 	// recMu guards the recovery key's public half and generation, which a
