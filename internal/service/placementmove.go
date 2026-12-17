@@ -778,6 +778,9 @@ func (o *Orchestrator) pmStartEnv(ctx context.Context, by *Principal, pm store.P
 	if err := o.erroringDiskGate(ctx, pm.ToNode); err != nil {
 		return Job{}, err
 	}
+	if err := o.moveAccessGate(ctx, e.ID); err != nil { // before anything stops
+		return Job{}, err
+	}
 	m, err := o.moveFlow().Begin(ctx, move.Request{EnvID: e.ID, From: e.NodeID, To: pm.ToNode, Live: true})
 	if err != nil {
 		return Job{}, err
@@ -1266,6 +1269,11 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 	}
 	if !plan.OK {
 		return Job{}, errs.Conflictf("the checks failed: %s", pmFailedChecks(plan.Checks))
+	}
+	if e.NodeID != "" && !plan.Restore {
+		if err := o.moveAccessGate(ctx, e.ID); err != nil { // before anything stops
+			return Job{}, err
+		}
 	}
 	if err := o.keepManaged(ctx, plan.DNS); err != nil {
 		return Job{}, err

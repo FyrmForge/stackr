@@ -75,6 +75,11 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 		if pl.Restore || e.NodeID == "" {
 			return Job{}, errs.Conflictf("%s cannot be moved from here. Use Runs on in its Placement settings.", m.Path)
 		}
+		if !o.envEmpty(ctx, m.EnvID) { // nothing may stop before every env is known to start again
+			if err := o.moveAccessGate(ctx, m.EnvID); err != nil {
+				return Job{}, err
+			}
+		}
 		envs = append(envs, m.EnvID)
 	}
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(envs))) {
@@ -195,7 +200,16 @@ func (o *Orchestrator) promoteMovesDone(ctx context.Context, p promoteJob) error
 		if err == nil && m.Error != "" {
 			cause = o.PlacementWording(ctx, m.Error)
 		}
-		failed = errs.Conflictf("%s did not move to %s, so nothing was promoted: %s.", pm.Path, pm.To, strings.TrimRight(cause, ". "))
+		path := pm.Path
+		if path == "" { // never "(none)": say the env
+			path = "the env"
+			if e, eerr := o.store.Environments.Get(ctx, m.EnvID); eerr == nil {
+				if p, perr := o.pmEnvPath(ctx, e); perr == nil && p != "" {
+					path = p
+				}
+			}
+		}
+		failed = errs.Conflictf("%s did not move to %s, so nothing was promoted: %s.", path, pm.To, strings.TrimRight(cause, ". "))
 	}
 	if failed == nil {
 		return nil

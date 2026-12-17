@@ -19,6 +19,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/imgcopy"
@@ -232,6 +233,10 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 		if o.moveStopped(ctx, m.ID) { // its user stopped it: the way out is theirs
 			continue
 		}
+		if o.moveCancelled(ctx, m.ID) { // its user cancelled it: end the cancel, never run it on
+			go o.cancelParkedMove(moveJob{MoveID: m.ID, EnvID: m.EnvID})
+			continue
+		}
 		// Its job had not started and kept its place in the queue, ahead of the
 		// promote that waits for it: a second one would land behind that promote.
 		// (The runner failed the jobs the restart cut off before this runs.)
@@ -261,11 +266,32 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
 	}
 	o.moveRuns(ctx, p.MoveID)
+	if m.Phase == move.Queued || m.Phase == move.Syncing {
+		// Nothing has stopped yet: a grant revoked since the move was asked
+		// for ends it here, rolled back with the reason, never mid way.
+		gerr := o.moveAccessGate(ctx, m.EnvID)
+		if gerr == nil {
+			// The env still runs: this is what it may be started with again if
+			// the move has to put it back. Never written once it stopped.
+			gerr = o.recordAccess(ctx, strings.TrimSuffix(m.ID, "-back"), m.EnvID)
+		}
+		if gerr != nil {
+			m, err = f.Rollback(ctx, m, gerr, r.Log)
+			return o.moveTail(ctx, p, m, plainApproval(err))
+		}
+	}
 	m, err = f.Run(context.WithValue(ctx, moveLogKey{}, r.Log), p.MoveID, r.Log)
 	if errors.Is(context.Cause(ctx), jobs.ErrCancelled) {
 		ctx = context.WithoutCancel(ctx) // the audit, the placement and the pins still have to be written
+		o.markCancelled(ctx, p.MoveID)   // a restart in the middle finishes the cancel
 		m, err = o.cancelMove(ctx, f, p.MoveID, r.Log, m, err)
 	}
+	return o.moveTail(ctx, p, m, plainApproval(err))
+}
+
+// moveTail is what a move leaves behind once its flow stopped: the audit row,
+// the notes, the placement and the pins, unless a copy back still holds the env.
+func (o *Orchestrator) moveTail(ctx context.Context, p moveJob, m EnvMove, err error) error {
 	// A copy back that is not done holds the env: the move has not finished.
 	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(p.MoveID, "-back"))); berr == nil && !moveEnded(b) {
 		return err
@@ -492,6 +518,10 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 // and exits. A repeat redeploys.
 func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	o := e.o
+	if id, ok := move.RestartOf(ctx); ok { // the old copy again: only what it was checked for
+		o.restartedWithoutGrant(ctx, envID)
+		ctx = deploy.WithRestart(ctx, o.recordedAccess(ctx, id))
+	}
 	if cur, err := o.envNode(ctx, envID); err != nil {
 		return err
 	} else if cur != nodeID {

@@ -52,8 +52,11 @@ type RunsOnView struct {
 	Newer       []string  // stopped: volumes already back with the newer data
 	Since       time.Time // stopped: changes made after it are lost on the old copy
 	JobID       string
-	Reason      string // failed, stuck, stopped: why
-	Still       string // failed: the placement it still runs on
+	// Waiting is why the move's job waits (the elevated access it lacks, or
+	// "waiting"); "" when it runs. Set with State moving, queued or back.
+	Waiting string
+	Reason  string // failed, stuck, stopped: why
+	Still   string // failed: the placement it still runs on
 
 	// Envs (stack and org): every env below that moves or did not move, one
 	// line each, apart from the one a single-move line above already says.
@@ -67,7 +70,20 @@ type RunsOnEnv struct {
 	Target, Reason, Still string
 	Step, Steps           int
 	JobID                 string
+	Waiting               string // see RunsOnView.Waiting
 	Since                 time.Time
+}
+
+// moveWaiting is why a move's job waits, in words a member reads: "" when the
+// job is not waiting.
+func (o *Orchestrator) moveWaiting(ctx context.Context, j store.Job) string {
+	if j.State != job.Waiting {
+		return ""
+	}
+	if j.WaitingParam != nil && *j.WaitingParam != "" {
+		return o.PlacementWording(ctx, errs.AskShown(*j.WaitingParam))
+	}
+	return "waiting"
 }
 
 func moveEnded(m EnvMove) bool { return m.Phase == move.Done || m.Phase == move.RolledBack }
@@ -224,7 +240,7 @@ func (o *Orchestrator) RunsOn(ctx context.Context, kind, id string) (RunsOnView,
 		}
 		if s.State != "" {
 			v.State, v.Target, v.Step, v.Steps, v.JobID, v.Reason, v.Still, v.Since = s.State, s.Target, s.Step, s.Steps, s.JobID, o.PlacementWording(ctx, s.Reason), s.Still, s.Since
-			v.Newer = s.Newer
+			v.Newer, v.Waiting = s.Newer, s.Waiting
 			v.EnvID = e.ID
 			v.EnvPath, _ = o.pmEnvPath(ctx, e)
 		}
@@ -300,6 +316,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 		if len(active)+done == 1 {
 			a := active[0]
 			v.State, v.Target, v.Step, v.Steps, v.JobID, v.EnvID = a.s.State, a.s.Target, a.s.Step, a.s.Steps, a.s.JobID, a.e.ID
+			v.Waiting = a.s.Waiting
 			v.EnvPath, _ = o.pmEnvPath(ctx, a.e)
 			single = a.e.ID
 		} else {
@@ -328,7 +345,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 		v.Envs = append(v.Envs, RunsOnEnv{
 			Path: slug + "/" + it.e.Slug, EnvPath: path, EnvID: it.e.ID, State: it.s.State,
 			Target: it.s.Target, Reason: o.PlacementWording(ctx, it.s.Reason), Still: it.s.Still,
-			Step: it.s.Step, Steps: it.s.Steps, JobID: it.s.JobID, Since: it.s.Since,
+			Step: it.s.Step, Steps: it.s.Steps, JobID: it.s.JobID, Waiting: it.s.Waiting, Since: it.s.Since,
 		})
 	}
 	return nil
@@ -337,6 +354,7 @@ func (o *Orchestrator) manyMoving(ctx context.Context, v *RunsOnView, es []store
 // envMoveState is what an env's moves say about its box; State "" = nothing.
 type envMoveState struct {
 	State, Target, JobID, Reason, Still string
+	Waiting                             string
 	Step, Steps                         int
 	Since                               time.Time
 	Newer                               []string
@@ -392,7 +410,7 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 		switch {
 		case live && hasBack:
 			ms, err := o.moveStatusOf(ctx, active)
-			s.State, s.JobID = RunsOnBack, j.ID
+			s.State, s.JobID, s.Waiting = RunsOnBack, j.ID, o.moveWaiting(ctx, j)
 			// the env's placement is still the new one until the copy back ends
 			if was := o.moveWas(ctx, active); was != nil {
 				s.Target = o.placementName(ctx, *was)
@@ -401,7 +419,7 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 			return s, err
 		case live:
 			ms, err := o.moveStatusOf(ctx, active)
-			s.State, s.JobID = RunsOnMoving, j.ID
+			s.State, s.JobID, s.Waiting = RunsOnMoving, j.ID, o.moveWaiting(ctx, j)
 			if s.Step, s.Steps = runsOnStep(ms); s.Step == 0 {
 				s.State = RunsOnQueued
 			}

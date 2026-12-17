@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
@@ -110,7 +111,10 @@ func TestScopePinMoves(t *testing.T) {
 	if err := w.env.Store.Volumes.Create(t.Context(), service.Volume{ID: "v1", ScopeKind: "env", ScopeID: w.tile.Env, Slug: "data", Name: "shop-dev-data", OrphanedAt: &now}); err != nil {
 		t.Fatal(err)
 	}
-	w.env.Worker(t, "w9", "iss")
+	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	if err := w.env.Orch.SetNodeTags(t.Context(), adm, w.env.Worker(t, "w9", "iss"), []string{"storage"}); err != nil {
+		t.Fatal(err)
+	}
 	if code, body := w.do(t, w.admin, "POST", "/admin/placements", `{"name":"far","node":"w9","orgs":["acme"]}`); code != 201 {
 		t.Fatalf("create = %d %s", code, body)
 	}

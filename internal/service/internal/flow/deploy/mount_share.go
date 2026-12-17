@@ -42,7 +42,7 @@ func (f *Flow) shareBindOf(ctx context.Context, o store.Org, e store.Environment
 	if err != nil {
 		return "", store.Share{}, err
 	}
-	if err := f.HostGrants.Check(ctx, st.ID, hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, ShareGrant(s.Slug, addr))}}); err != nil {
+	if err := f.checkGrant(ctx, st.ID, hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, ShareGrant(s.Slug, addr))}}); err != nil {
 		return "", store.Share{}, err
 	}
 	snap, err := f.ParamSnapshot(ctx, e, st, true)

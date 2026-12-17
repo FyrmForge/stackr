@@ -59,6 +59,7 @@ const (
 	kindCleanup        jobs.Kind = "cleanup"
 	kindRegistryClean  jobs.Kind = "registry-clean"
 	kindMoveEnv        jobs.Kind = "move-env"
+	kindAccessAsk      jobs.Kind = "access-ask"
 	kindShareReconcile jobs.Kind = "share-reconcile"
 	kindSeed           jobs.Kind = "seed"
 	kindDiskAdopt      jobs.Kind = "disk-adopt"
@@ -591,6 +592,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 		kindShareReconcile: o.runShareReconcile,
 		kindRegistryClean:  controllerJob(o, payload(o.runRegistryClean)),
 		kindMoveEnv:        payload(o.runMove),
+		kindAccessAsk:      payload(o.runAccessAsk),
 		kindRemoveNode:     controllerJob(o, payload(o.runRemoveNode)),
 		kindForgetNode:     controllerJob(o, payload(o.runForgetNode)),
 		kindNodeBackup:     controllerJob(o, payload(o.runNodeBackup)),

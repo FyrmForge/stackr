@@ -133,6 +133,20 @@ func MoveID(ctx context.Context) string {
 	return id
 }
 
+type restartKey struct{}
+
+// WithRestart marks an Env.Start that puts the old copy back (a rollback, a
+// copy back) for the move id (the forward row's id, also for its copy back).
+func WithRestart(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, restartKey{}, id)
+}
+
+// RestartOf is the move id WithRestart put in ctx.
+func RestartOf(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(restartKey{}).(string)
+	return id, ok
+}
+
 // RsyncImage is the live-move helper (alpine + rsync). Every node has it
 // loaded from the cluster registry on the controller, so no node needs the
 // internet.
@@ -258,7 +272,7 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 	}
 	f.dropHelpers(ctx, m)
 	if reachedStop(m) {
-		rerr = f.Env.Start(ctx, m.EnvID, m.FromNode)
+		rerr = f.Env.Start(WithRestart(ctx, m.ID), m.EnvID, m.FromNode)
 	}
 	if rerr != nil {
 		m.Error = fmt.Sprintf("%v; rollback: %v", cause, rerr)
@@ -340,7 +354,11 @@ func (f *Flow) step(ctx context.Context, m *store.EnvMove, log io.Writer) error 
 			err = f.cleanTemp(ctx, *m) // leftovers of an aborted pass must not start with the data
 		}
 		if err == nil {
-			err = f.Env.Start(WithMove(ctx, m.ID), m.EnvID, m.ToNode)
+			sctx := WithMove(ctx, m.ID)
+			if IsBack(*m) {
+				sctx = WithRestart(sctx, strings.TrimSuffix(m.ID, backSuffix)) // the old copy again
+			}
+			err = f.Env.Start(sctx, m.EnvID, m.ToNode)
 		}
 	case Cleaning:
 		err = f.Env.Remove(ctx, m.EnvID, m.FromNode)

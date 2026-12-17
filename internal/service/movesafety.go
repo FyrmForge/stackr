@@ -70,6 +70,9 @@ func (o *Orchestrator) markRan(ctx context.Context, moveID string) error {
 }
 
 func (o *Orchestrator) forgetRan(ctx context.Context, moveID string) {
+	for _, k := range []string{accessKeyPrefix, cancelledKeyPrefix} {
+		_ = o.store.Settings.Delete(ctx, k+strings.TrimSuffix(moveID, "-back"))
+	}
 	if err := o.store.Settings.Delete(ctx, ranKeyPrefix+moveID); err != nil {
 		slog.Warn("move: start mark not removed", "move", moveID, "err", err)
 	}
@@ -134,7 +137,17 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 		return
 	}
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
-	if err != nil || m.Phase != move.Queued || move.IsBack(m) {
+	if err != nil || moveEnded(m) || move.IsBack(m) {
+		return
+	}
+	if m.Phase != move.Queued {
+		// A cancel of a job with no handler running (one parked, or one that
+		// waited) while its move took steps: end it like a handler would.
+		if _, berr := o.store.Moves.Get(ctx, move.BackID(m.ID)); berr == nil {
+			return // a copy back holds the env: it stays stopped
+		}
+		o.markCancelled(ctx, m.ID) // before the job's end can be seen: a restart resumes the cancel
+		go o.cancelParkedMove(p)
 		return
 	}
 	now := time.Now().UTC()
@@ -152,6 +165,25 @@ func (o *Orchestrator) moveJobEnded(j store.Job) {
 			}
 		}()
 	}
+}
+
+// cancelParkedMove ends a move whose job was cancelled while it was parked:
+// rolled back, finished in cleaning, or a copy back, as cancelMove does.
+func (o *Orchestrator) cancelParkedMove(p moveJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	ctx, err := o.withController(ctx)
+	if err != nil {
+		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+		return
+	}
+	o.markCancelled(ctx, p.MoveID)
+	m, err := o.moveFlow().Cancelled(ctx, p.MoveID, io.Discard)
+	if m.ID == "" {
+		slog.Warn("move: parked move not cancelled", "move", p.MoveID, "err", err)
+		return
+	}
+	_ = o.moveTail(ctx, p, m, plainApproval(err))
 }
 
 // forgetBack drops what the copy back of a finished move kept: its "since",

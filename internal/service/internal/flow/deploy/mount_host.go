@@ -352,6 +352,54 @@ func tileSource(t store.Tile) string {
 	return hex.EncodeToString(h[:6])
 }
 
+type restartKey struct{}
+
+// WithRestart marks a deploy that puts a copy back that ran a moment ago (a
+// move's rollback, a copy back's old copy). allowed is the access that copy
+// was checked for before the move stopped it: a line the grant or allowed
+// covers is not asked again, anything else (a mount, a privilege or an image
+// somebody added since) is refused as ever. Empty allowed is no bypass at all.
+// A tile it starts keeps what it is granted now: a revoked internet line
+// still closes it, and the next real deploy asks again.
+func WithRestart(ctx context.Context, allowed hostgrant.Set) context.Context {
+	return context.WithValue(ctx, restartKey{}, allowed)
+}
+
+func restartAllowed(ctx context.Context) (hostgrant.Set, bool) {
+	v, ok := ctx.Value(restartKey{}).(hostgrant.Set)
+	return v, ok
+}
+
+// checkGrant is HostGrants.Check; a restart also counts what it was allowed.
+func (f *Flow) checkGrant(ctx context.Context, stackID string, want hostgrant.Set) error {
+	allowed, ok := restartAllowed(ctx)
+	if !ok {
+		return f.HostGrants.Check(ctx, stackID, want)
+	}
+	have, err := f.HostGrants.Of(ctx, stackID)
+	if err != nil {
+		return err
+	}
+	if m := want.Missing(have.Union(allowed)); len(m) > 0 {
+		return errs.NeedsApproval{Stack: stackID, What: hostgrant.Text(m)}
+	}
+	return nil
+}
+
+// CheckAccess is checkAccess for a caller that asks before it starts
+// anything: nil, or the errs.NeedsApproval of what the stack's grant lacks for t.
+func (f *Flow) CheckAccess(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) error {
+	_, err := f.checkAccess(ctx, st, e, t)
+	return err
+}
+
+// WantAccess is every access line t asks for now, source line included: what
+// a start of it is checked against.
+func (f *Flow) WantAccess(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (hostgrant.Set, error) {
+	want, _, err := f.wantAccess(ctx, st, e, t)
+	return want, err
+}
+
 // checkAccess parks (errs.NeedsApproval) a tile whose host access the
 // stack's grant does not cover, before any container changes. It returns
 // what the grant allows.
@@ -359,34 +407,45 @@ func (f *Flow) checkAccess(ctx context.Context, st store.Stack, e store.Environm
 	if f.HostGrants == nil {
 		return hostgrant.Set{}, nil
 	}
-	want, err := f.PinnedHostSet(ctx, st, t)
+	want, have, err := f.wantAccess(ctx, st, e, t)
 	if err != nil {
 		return hostgrant.Set{}, err
+	}
+	if err := f.checkGrant(ctx, st.ID, want); err != nil {
+		return hostgrant.Set{}, err
+	}
+	return have, nil
+}
+
+// wantAccess is what t asks for and what the stack's grant is.
+func (f *Flow) wantAccess(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (want, have hostgrant.Set, err error) {
+	if f.HostGrants == nil {
+		return hostgrant.Set{}, hostgrant.Set{}, nil
+	}
+	want, err = f.PinnedHostSet(ctx, st, t)
+	if err != nil {
+		return
 	}
 	w, err := f.Widen(ctx, st, e, t)
 	if err != nil {
-		return hostgrant.Set{}, err
+		return
 	}
-	have, err := f.HostGrants.Of(ctx, st.ID)
-	if err != nil {
-		return hostgrant.Set{}, err
+	if have, err = f.HostGrants.Of(ctx, st.ID); err != nil {
+		return
 	}
 	want = want.Union(w)
 	if e.Type != environment.Ephemeral {
 		ds, err := f.Domains.ListByTile(ctx, t.ID)
 		if err != nil {
-			return hostgrant.Set{}, err
+			return want, have, err
 		}
 		ask, err := f.FwdAuthSet(ctx, t, DomainWants(ds), have)
 		if err != nil {
-			return hostgrant.Set{}, err
+			return want, have, err
 		}
 		want = want.Union(ask)
 	}
-	if err := f.HostGrants.Check(ctx, st.ID, want); err != nil {
-		return hostgrant.Set{}, err
-	}
-	return have, nil
+	return want, have, nil
 }
 
 // hostBind is a "host:/a:/b[:ro]" line: a server path as a Docker bind, once
@@ -396,7 +455,7 @@ func (f *Flow) hostBind(ctx context.Context, st store.Stack, t store.Tile, m til
 	if f.HostGrants == nil {
 		return "", errs.Conflictf("%s: host mounts need the grant leaf", t.Slug)
 	}
-	if err := f.HostGrants.Check(ctx, st.ID, hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, HostLine(m))}}); err != nil {
+	if err := f.checkGrant(ctx, st.ID, hostgrant.Set{Lines: []string{hostgrant.Line(t.Slug, HostLine(m))}}); err != nil {
 		return "", err
 	}
 	return m.Host + ":" + m.Path + roSuffix(m), nil
