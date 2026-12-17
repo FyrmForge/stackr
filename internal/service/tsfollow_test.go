@@ -165,3 +165,58 @@ func TestTSMoveRefusesAConnectionBeingRemoved(t *testing.T) {
 		t.Fatalf("moved: %v node %s", err, w.installNode())
 	}
 }
+
+// The panel stopped after the uninstall removed the connection and before it removed the install: the beat finishes it.
+func TestTSUninstallResumesAfterARestart(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State, b.Uninstalling = tsRemoving, true
+	must(t, w.orch.saveTSBinding(ctx, b))
+	must(t, w.orch.tsFinishRemoval(ctx, nil, b, "")) // the connection is gone, the binding is free again
+	if b, _, _ := w.orch.tsBindingOf(ctx); b.State != tsActive || b.ConnectorID != "" || !b.Uninstalling {
+		t.Fatalf("binding = %+v", b)
+	}
+	w.orch.reconcileConnectors(ctx)
+	if _, err := w.orch.extconn.Get(ctx, w.in.ID); !errorsIsNotFound(err) {
+		t.Fatalf("the install stayed: %v", err)
+	}
+	if _, bound, _ := w.orch.tsBindingOf(ctx); bound {
+		t.Fatal("the binding stayed")
+	}
+}
+
+// A plain disconnect leaves the install; and a connection added meanwhile is never removed with an old uninstall.
+func TestTSPlainDisconnectAndNewConnectionAreNotUninstalled(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State = tsRemoving
+	must(t, w.orch.saveTSBinding(ctx, b))
+	must(t, w.orch.tsFinishRemoval(ctx, nil, b, ""))
+	w.orch.reconcileConnectors(ctx)
+	if _, err := w.orch.extconn.Get(ctx, w.in.ID); err != nil {
+		t.Fatalf("a plain disconnect removed the install: %v", err)
+	}
+	// an uninstall intent, then a new connection: refused while it stands, and a binding that gained a connection drops it
+	b, _, _ = w.orch.tsBindingOf(ctx)
+	b.Uninstalling = true
+	must(t, w.orch.saveTSBinding(ctx, b))
+	if err := w.orch.tsGuardAdd(ctx, connectorKindPrefix+w.in.ID); err == nil {
+		t.Fatal("a connection was added while the uninstall stands")
+	}
+	b.Uninstalling = false
+	must(t, w.orch.saveTSBinding(ctx, b))
+	w.connect(t)
+	if b, _, _ := w.orch.tsBindingOf(ctx); b.Uninstalling || b.ConnectorID == "" {
+		t.Fatalf("binding = %+v", b)
+	}
+	w.orch.reconcileConnectors(ctx)
+	if _, err := w.orch.extconn.Get(ctx, w.in.ID); err != nil {
+		t.Fatalf("the new connection's install was removed: %v", err)
+	}
+}

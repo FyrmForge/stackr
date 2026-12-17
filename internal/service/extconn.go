@@ -1240,6 +1240,18 @@ func (o *Orchestrator) RemoveConnectorInstallForce(ctx context.Context, by *Prin
 // trusted skips the caller check: only for a caller that has passed its own
 // (the server connector delete, whose route is connector.admin).
 func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal, org *string, id string, force, trusted bool) (string, error) {
+	note, err := o.removeConnectorInstallOnce(ctx, by, org, id, force, trusted)
+	if err != nil {
+		// a refused uninstall that left the connection in place leaves no intent behind
+		if b, bound, _ := o.tsBoundTo(context.WithoutCancel(ctx), id); bound && b.Uninstalling && b.State == tsActive && b.ConnectorID != "" {
+			b.Uninstalling = false
+			_ = o.saveTSBinding(context.WithoutCancel(ctx), b)
+		}
+	}
+	return note, err
+}
+
+func (o *Orchestrator) removeConnectorInstallOnce(ctx context.Context, by *Principal, org *string, id string, force, trusted bool) (string, error) {
 	var in store.ConnectorInstall
 	var err error
 	if trusted {
@@ -1257,6 +1269,15 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
 		return "", err
+	}
+	// The uninstall is kept in the binding first: if the panel stops half way, the beat finishes it.
+	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
+		return "", err
+	} else if bound && !b.Uninstalling {
+		b.Uninstalling = true
+		if err := o.saveTSBinding(ctx, b); err != nil {
+			return "", err
+		}
 	}
 	// The bound install's connection is disconnected first (its cleanup runs
 	// while the credentials still exist); a plain install has none to wait for.

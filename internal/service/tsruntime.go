@@ -946,7 +946,7 @@ func (o *Orchestrator) tsFinishRemoval(ctx context.Context, orgID *string, b tsB
 			return err
 		}
 	}
-	if err := o.saveTSBinding(ctx, tsBinding{InstallID: b.InstallID, State: tsActive, HeadscaleApplied: b.HeadscaleApplied}); err != nil {
+	if err := o.saveTSBinding(ctx, tsBinding{InstallID: b.InstallID, State: tsActive, HeadscaleApplied: b.HeadscaleApplied, Uninstalling: b.Uninstalling}); err != nil {
 		return err
 	}
 	o.clearProblem(ctx, warnKey(b.InstallID, "cleanup"))
@@ -980,6 +980,9 @@ func (o *Orchestrator) tsRetryConnection(ctx context.Context) string {
 	}
 	defer o.ts.remMu.Unlock()
 	b, bound, err := o.tsBindingOf(ctx)
+	if err == nil && bound && b.State == tsActive && b.ConnectorID == "" && b.Uninstalling {
+		return b.InstallID // the connection is gone, the uninstall that asked for it did not finish: the install goes now
+	}
 	if err != nil || !bound || b.State != tsRemoving || b.ConnectorID == "" {
 		return ""
 	}

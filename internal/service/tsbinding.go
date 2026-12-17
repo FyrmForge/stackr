@@ -41,6 +41,9 @@ type tsBinding struct {
 	CleanupError     string `json:"cleanup_error"`
 	Detached         bool   `json:"detached"` // removing: the proxy no longer serves privately, so the provider cleanup may start
 	HeadscaleApplied string `json:"headscale_applied"`
+	// Uninstalling: the install is being removed with its connection. If the panel stops after the connection
+	// went and before the install did, the beat finishes the install; a new connection ends it.
+	Uninstalling bool `json:"uninstalling,omitempty"`
 }
 
 // tsBindingOf is the binding, ok false when there is none.
@@ -180,7 +183,7 @@ func (o *Orchestrator) tsGuardAdd(ctx context.Context, kind string) error {
 	if err != nil || !bound || kind != connectorKindPrefix+b.InstallID {
 		return err
 	}
-	if b.State != tsActive {
+	if b.State != tsActive || b.Uninstalling {
 		return errs.Conflictf("Tailscale is being removed.")
 	}
 	n, err := o.store.Connectors.CountByKind(ctx, kind)
@@ -239,7 +242,7 @@ func (o *Orchestrator) tsBindAdded(ctx context.Context, kind, id string) error {
 			return err
 		}
 	}
-	b.ConnectorID = id
+	b.ConnectorID, b.Uninstalling = id, false
 	if err := o.saveTSBinding(ctx, b); err != nil {
 		return err
 	}
