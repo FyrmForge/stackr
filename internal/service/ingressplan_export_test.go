@@ -43,3 +43,21 @@ func (o *Orchestrator) GuardTrustedForTest(ctx context.Context, p planfile.Plan,
 	_, err := o.guard(trustedApply(ctx, p), c, pinChange{}, "")
 	return err
 }
+
+// SimulateRowsForTest is the picks of every stored row after the guard lays c
+// over them, by row id.
+func (o *Orchestrator) SimulateRowsForTest(ctx context.Context, c HostChange) (map[string]string, error) {
+	ds, err := o.domains.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := o.simulateRows(ctx, ds, c, map[string]rowFacts{})
+	if err != nil {
+		return nil, err
+	}
+	picks := map[string]string{}
+	for _, d := range out {
+		picks[d.ID] = d.TileIngress
+	}
+	return picks, nil
+}

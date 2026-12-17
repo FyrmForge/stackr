@@ -54,6 +54,30 @@ func (l *Leaf) siblings(ctx context.Context, d store.Domain) ([]store.Domain, er
 	return out, nil
 }
 
+// JoinHost is d once it joins its host: a row that names no ingress takes the
+// one the host already has (sibs: the other rows of the host in d's org).
+// The write and the guard's simulation both come here.
+func JoinHost(d store.Domain, sibs []store.Domain) store.Domain {
+	if d.TileIngress != "" {
+		return d
+	}
+	for i := range sibs {
+		sibs[i].Host = d.Host // rows of one host, whatever the case they were stored in
+	}
+	d.TileIngress = HostIngresses(sibs)[d.Host]
+	return d
+}
+
+// AlignHost is sibs once d's tile ingress is written to them.
+func AlignHost(d store.Domain, sibs []store.Domain) []store.Domain {
+	out := make([]store.Domain, len(sibs))
+	for i, o := range sibs {
+		o.TileIngress = d.TileIngress
+		out[i] = o
+	}
+	return out
+}
+
 // joinHost gives a row that names no ingress the one its host already has.
 func (l *Leaf) joinHost(ctx context.Context, d *store.Domain) error {
 	if d.TileIngress != "" {
@@ -63,7 +87,7 @@ func (l *Leaf) joinHost(ctx context.Context, d *store.Domain) error {
 	if err != nil {
 		return err
 	}
-	d.TileIngress = HostIngresses(sibs)[d.Host]
+	*d = JoinHost(*d, sibs)
 	return nil
 }
 
@@ -73,11 +97,10 @@ func (l *Leaf) alignHost(ctx context.Context, d store.Domain) error {
 	if err != nil {
 		return err
 	}
-	for _, o := range sibs {
-		if o.TileIngress == d.TileIngress {
+	for i, o := range AlignHost(d, sibs) {
+		if sibs[i].TileIngress == o.TileIngress {
 			continue
 		}
-		o.TileIngress = d.TileIngress
 		if err := l.domains.Update(ctx, o); err != nil {
 			return err
 		}

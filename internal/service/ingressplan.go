@@ -270,9 +270,9 @@ type hostRow struct {
 }
 
 // simulateRows lays c.Rows over ds the way leaf/domain writes them: a row
-// that names an ingress (new or changed) is written to every row of its host
-// in the same org (alignHost); a new row naming none takes its siblings' name
-// (joinHost). Nothing is stored. memo gets the facts of rows with no tile.
+// that names an ingress (new, changed or moved to another host) is written to
+// every row of its host in the same org (alignHost); a new or moved row naming
+// none takes its siblings' name (joinHost). Nothing is stored. memo gets the facts of rows with no tile.
 func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c hostChange, memo map[string]rowFacts) ([]store.Domain, error) {
 	if len(c.Rows) == 0 {
 		return ds, nil
@@ -307,45 +307,39 @@ func (o *Orchestrator) simulateRows(ctx context.Context, ds []store.Domain, c ho
 		if err != nil {
 			return nil, err
 		}
-		was := ""
+		was, moved := "", false
 		if idx >= 0 {
-			was = out[idx].TileIngress
+			was, moved = out[idx].TileIngress, canonHost(out[idx].Host) != host
 		}
 		named := normIngress(r.Explicit)
-		sibs := func(set func(d *store.Domain)) error {
-			for j := range out {
-				if j == idx || canonHost(out[j].Host) != host {
-					continue
-				}
-				sf, err := o.rowFactsOf(ctx, out[j].TileID, memo)
-				if err != nil {
-					return err
-				}
-				if sf.org == f.org {
-					set(&out[j])
-				}
+		// the rows of the host in the row's org, as the write finds them
+		var at []int
+		var sibs []store.Domain
+		for j := range out {
+			if j == idx || canonHost(out[j].Host) != host {
+				continue
 			}
-			return nil
+			sf, err := o.rowFactsOf(ctx, out[j].TileID, memo)
+			if err != nil {
+				return nil, err
+			}
+			if sf.org == f.org {
+				at, sibs = append(at, j), append(sibs, out[j])
+			}
 		}
 		switch {
-		case idx < 0 && named == "":
-			// joinHost: the new row takes the name its siblings share
-			var have, from string
-			if err := sibs(func(d *store.Domain) {
-				if d.TileIngress != "" && (from == "" || d.ID < from) {
-					have, from = d.TileIngress, d.ID
-				}
-			}); err != nil {
-				return nil, err
-			}
-			row.TileIngress = have
-		case idx < 0 || named != was:
+		case idx < 0 || moved: // joins its host like a new row
 			row.TileIngress = named
-			if err := sibs(func(d *store.Domain) { d.TileIngress = named }); err != nil {
-				return nil, err
-			}
+			row = domain.JoinHost(row, sibs)
+			sibs = domain.AlignHost(row, sibs)
+		case named != was:
+			row.TileIngress = named
+			sibs = domain.AlignHost(row, sibs)
 		default:
 			row.TileIngress = was
+		}
+		for k, j := range at {
+			out[j].TileIngress = sibs[k].TileIngress
 		}
 		if idx >= 0 {
 			out[idx] = row
