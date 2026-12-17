@@ -101,6 +101,9 @@ type promoteJob struct {
 	MayPlace bool `json:"may_place,omitempty"`
 	// Admin: a server admin approved it, so standbys may use any node.
 	Admin bool `json:"admin,omitempty"`
+	// Opens is the code of the private sites the person confirmed becoming
+	// public (Plan.OpensCode); a push's or an image watch's promote has none.
+	Opens string `json:"opens,omitempty"`
 	// CleanOnly: queued from a list with no plan read, so the job refuses
 	// unless its final plan has no problems (PlanProblems).
 	CleanOnly bool `json:"clean_only,omitempty"`
@@ -341,7 +344,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			if p.CleanOnly {
 				guard = o.cleanGuard(ctx, p.EnvID, p.ReleaseID)
 			}
-			plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
+			plan, err := o.promote.ApplyGuarded(promote.WithOpens(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.Opens), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
 			err = o.friendlyUpgrade(ctx, p.EnvID, err)
 			if plan != nil {
 				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))

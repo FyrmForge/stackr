@@ -208,20 +208,22 @@ func (h *H) PlanPromote() Endpoint {
 // (Change.Key) to apply; unticked ones stay.
 type PromoteIn struct {
 	Ticked []string `json:"ticked"`
+	// Confirm is the opens_code of the plan, when it turns private sites public.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 func (PromoteIn) BodyOptional() {}
 
 func (h *H) Promote() Endpoint {
-	return Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
-		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked)
-	})
+	return h.asks(Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
+		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked, in.Confirm)
+	}))
 }
 
 func (h *H) Rollback() Endpoint {
-	return Job(func(c *echo.Context, _ None) (service.Job, error) {
-		return h.Orch.Rollback(rc(c), middleware.Principal(c), envID(c), c.Param("release"))
-	})
+	return h.asks(Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
+		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), nil, in.Confirm) // Rollback is Promote
+	}))
 }
 
 // PlanEnvSync is the dry run of syncing the env from :from (a slug in the

@@ -3,6 +3,8 @@ package promote
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +46,11 @@ type Plan struct {
 	Changes  []Change `json:"changes"`
 	Blockers []string `json:"blockers,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Opens are the private sites this promote turns public, OpensCode what
+	// confirms exactly them: a promote that opens any runs only with that
+	// code (WithOpens), and never from a push or an image watch.
+	Opens     []string `json:"opens,omitempty"`
+	OpensCode string   `json:"opens_code,omitempty"`
 	// Unsettled: the env does not run this release in full (its pointer is
 	// another release, or a rollout of it stopped), so a plan with no rows
 	// still has work: promote moves the pointer or finishes the rollout.
@@ -213,6 +220,7 @@ type work struct {
 	prParams    []params.Entry // a static env's promote also writes the file's pr block to the stack pr scope
 	drops       []paramDrop    // names the file no longer sets
 	ticked      []string       // secret removal keys the caller ticked
+	opens       map[string]bool // private sites the plan opens to the public
 	declare     map[string]VolumeConf
 	orphan      []store.Volume
 	creates     []store.Tile
@@ -358,6 +366,8 @@ func (f *Flow) plan(ctx context.Context, envID, releaseID string, log io.Writer)
 	if err := f.planImages(ctx, p, w, pins); err != nil {
 		return nil, nil, err
 	}
+	p.Opens = slices.Sorted(maps.Keys(w.opens))
+	p.OpensCode = opensCode(p.Opens)
 	return p, w, nil
 }
 
@@ -2427,10 +2437,10 @@ func or[T comparable](a, b T) T {
 
 func short(sha string) string { return sha[:min(7, len(sha))] }
 
-// planFlips is what a row of the file does to who can reach its host: a
-// private address it would open to the public blocks the plan (change it in
-// the panel, which names it and asks), as does any flip from a PR env. A
-// private one is the impact line.
+// planFlips is what a row of the file does to who can reach its host. A
+// private address it would open to the public is an impact line the approver
+// confirms (Plan.Opens); a flip from a PR env is refused, nobody there is
+// asked. A private one is the impact line too.
 func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec) (string, error) {
 	if f.RowFlips == nil {
 		return "", nil
@@ -2449,10 +2459,46 @@ func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowI
 		case pr:
 			p.block("tile %s: domain %s: a PR env cannot change who can reach %s", name, host, fl.Host)
 		case !fl.ToPrivate:
-			p.block("tile %s: domain %s: this would open the private site %s to the public; change it in the panel, which asks, then promote again", name, host, fl.Host)
+			if w.opens == nil {
+				w.opens = map[string]bool{}
+			}
+			w.opens[fl.Host] = true
+			lines = append(lines, opensImpact+": "+fl.Host)
 		default:
 			lines = append(lines, fl.Host+" becomes private")
 		}
 	}
 	return strings.Join(lines, ", "), nil
+}
+
+type opensKey struct{}
+
+// WithOpens carries the code a person confirmed the opening of private sites
+// with; Apply runs a plan that opens any only under exactly its code.
+func WithOpens(ctx context.Context, code string) context.Context {
+	return context.WithValue(ctx, opensKey{}, code)
+}
+
+func opensCode(hosts []string) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	h := sha256.Sum256([]byte(strings.Join(hosts, "\n")))
+	return hex.EncodeToString(h[:4])
+}
+
+// checkOpens refuses a plan that opens private sites unless its code was
+// confirmed.
+func checkOpens(ctx context.Context, p *Plan) error {
+	if len(p.Opens) == 0 {
+		return nil
+	}
+	have, _ := ctx.Value(opensKey{}).(string)
+	switch {
+	case have == "":
+		return errs.Conflictf("%s would become public. Only a person who confirms it can promote this; a push or an image watch never does.", strings.Join(p.Opens, ", "))
+	case have != p.OpensCode:
+		return errs.Conflictf("The sites that become public changed since the plan (%s). Plan again.", strings.Join(p.Opens, ", "))
+	}
+	return nil
 }

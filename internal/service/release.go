@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
@@ -86,12 +87,26 @@ func (o *Orchestrator) Promote(ctx context.Context, by *Principal, envID, releas
 
 // PromoteTicked is Promote that also applies the plan's secret removal rows
 // (Change.Key) named in ticked; unticked ones stay.
-func (o *Orchestrator) PromoteTicked(ctx context.Context, by *Principal, envID, releaseID string, ticked []string) (Job, error) {
+//
+// A promote that turns private sites public is refused with a *ConfirmNeeded
+// naming them until confirm is its code; the job carries that code, so a plan
+// that grew since is refused again.
+func (o *Orchestrator) PromoteTicked(ctx context.Context, by *Principal, envID, releaseID string, ticked []string, confirm ...string) (Job, error) {
 	ok, err := o.mayPlace(ctx, by, envID)
 	if err != nil {
 		return Job{}, err
 	}
-	return o.enqueuePromote(ctx, envID, releaseID, ok, by != nil && by.Access.Admin, ticked...)
+	code := strings.Join(confirm, "")
+	// a plan that cannot be read now is read again by the job, which refuses alike
+	if pl, err := o.PlanPromote(ctx, by, envID, releaseID); err == nil && pl.Plan.OpensCode != "" && !pl.Plan.Blocked() && code != pl.Plan.OpensCode {
+		opens := pl.Plan.OpensCode
+		cn := &ConfirmNeeded{Code: opens}
+		for _, h := range pl.Plan.Opens {
+			cn.Flips = append(cn.Flips, IngressFlip{Host: h})
+		}
+		return Job{}, cn
+	}
+	return o.enqueuePromoteJob(ctx, promoteJob{EnvID: envID, ReleaseID: releaseID, Ticked: ticked, MayPlace: ok, Admin: by != nil && by.Access.Admin, Opens: code})
 }
 
 // Rollback is Promote with an older release: one path, one rule (B2).

@@ -216,6 +216,9 @@ func (f *Flow) ApplyGuarded(ctx context.Context, envID, releaseID string, ticked
 		}
 		return p, errs.Conflictf("%s", strings.Join(p.Blockers, "; "))
 	}
+	if err := checkOpens(ctx, p); err != nil {
+		return p, err
+	}
 	if len(p.Changes) == 0 {
 		logf(log, "plan: nothing to change\n")
 	}
@@ -368,7 +371,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if err != nil {
 				return err
 			}
-			if err := f.noOpening(ctx, e, id, sp); err != nil {
+			if err := f.noOpening(ctx, w, e, id, sp); err != nil {
 				return err
 			}
 			if _, err := d.Domains.Update(ctx, row, sp, dns01(sp.Host)); err != nil {
@@ -386,7 +389,7 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			}
 		}
 		for _, sp := range dw.add {
-			if err := f.noOpening(ctx, e, "", sp); err != nil {
+			if err := f.noOpening(ctx, w, e, "", sp); err != nil {
 				return err
 			}
 			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
@@ -895,9 +898,9 @@ func depsOf(ts []store.Tile) map[string]TileConf {
 func logf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 
 // noOpening refuses a row write that would open a private address to the
-// public: the plan blocked it, so one found now means the org changed since
-// the plan (plan again).
-func (f *Flow) noOpening(ctx context.Context, e store.Environment, rowID string, sp domain.Spec) error {
+// public unless the plan named it (and checkOpens had it confirmed): one
+// found now means the org changed since the plan (plan again).
+func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, rowID string, sp domain.Spec) error {
 	if f.RowFlips == nil {
 		return nil
 	}
@@ -910,7 +913,7 @@ func (f *Flow) noOpening(ctx context.Context, e store.Environment, rowID string,
 		return err
 	}
 	for _, fl := range flips {
-		if !fl.ToPrivate || e.Type == environment.Ephemeral {
+		if (!fl.ToPrivate && !w.opens[fl.Host]) || e.Type == environment.Ephemeral {
 			return errs.Conflictf("%s would become public; it changed since the plan. Plan again.", fl.Host)
 		}
 	}

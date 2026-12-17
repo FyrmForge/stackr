@@ -677,6 +677,19 @@ func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question
 		}
 		body = map[string]any{"ticked": remove}
 	}
+	if code, _ := pl["opens_code"].(string); code != "" {
+		// the person sees what opens before the yes; the code ties the yes to exactly that list
+		a.say("%s", "These private sites become public:")
+		for _, h := range asList(pl["opens"]) {
+			a.say("  %s", cell(h))
+		}
+		m, _ := body.(map[string]any)
+		if m == nil {
+			m = map[string]any{}
+		}
+		m["confirm"] = code
+		body = m
+	}
 	if err := a.confirm(question); err != nil {
 		return err
 	}
