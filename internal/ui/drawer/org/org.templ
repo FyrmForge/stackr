@@ -63,8 +63,9 @@ type PRRow struct {
 	Typed   *TierTyped
 }
 
-// TierTyped is what was typed in a defaults form whose save waits for its
-// confirm: the form is drawn again with it, open, still to save.
+// TierTyped is what was typed in a defaults or rename form whose save waits
+// for its confirm: that form is drawn again with it, open, still to save.
+// Name is set for a rename only, and the defaults form then shows what is stored.
 type TierTyped struct {
 	Ingress, Pin, Name string
 	Locked             bool
@@ -422,14 +423,14 @@ templ Tiers(v TiersView) {
 // typedIngress is the pick of a defaults form drawn again with what was
 // typed, else the stored one.
 func typedIngress(t *TierTyped, stored string) string {
-	if t != nil {
+	if t != nil && t.Name == "" {
 		return t.Ingress
 	}
 	return stored
 }
 
 func typedPin(t TierRow) string {
-	if t.Typed != nil {
+	if t.Typed != nil && t.Typed.Name == "" {
 		return t.Typed.Pin
 	}
 	return t.Pin

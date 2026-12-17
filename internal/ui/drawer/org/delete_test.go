@@ -64,3 +64,22 @@ func TestDomainRenameAskKeepsTheTypedHost(t *testing.T) {
 		t.Errorf("typed host kept %d times, want once in the first row:\n%s", n, b.String())
 	}
 }
+
+// A tier rename that asks redraws the tier's Defaults form with the stored
+// picks: saving it after Cancel must not empty them.
+func TestTierRenameAskKeepsTheStoredDefaults(t *testing.T) {
+	var b strings.Builder
+	err := Tiers(TiersView{Base: "/o/tiers", CanPin: true, Places: []PlaceOpt{{Value: "eu", Label: "eu"}}, Rows: []TierRow{{
+		Slug: "live", Set: "tailscale", Pin: "eu", Locked: true,
+		Choices: []Opt{{Value: "tailscale", Label: "Tailscale"}},
+		Typed:   &TierTyped{Name: "prod"},
+	}}}).Render(t.Context(), &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`value="tailscale" selected`, `value="eu" selected`, `name="locked" value="1" checked`, `value="prod"`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %s in\n%s", want, b.String())
+		}
+	}
+}
