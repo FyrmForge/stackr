@@ -36,7 +36,7 @@ A connector whose setup is not finished stays in the Connectors list as "Setup n
 
 The add form shows the fields and the how-to of the control server you pick: Tailscale or Headscale. The how-to has the blocks to copy, with your device tag in them. Device tag and device name are optional, and the blocks in the how-to follow the tag as you type it. Every field is checked as you leave it and again on Connect, all at once. While it joins, the Connect button reads Joining… and a line says it can take a minute. A single mistake shows under its field. Two or more also show a line at the top that links to each one. Join again with new credentials is on a saved connector only. When it joins again, the old device is logged out, and deleted too with Tailscale and the Devices > Core scope.
 
-Moving from Tailscale to Headscale, or to another tailnet, also removes the split DNS entries stackr wrote in the old tailnet. It uses the old credentials and only removes entries that still hold stackr's value. Moving to another client of the same tailnet keeps them: the new connection moves them to its own address with no gap. If an entry cannot be removed, or stackr cannot tell which tailnet it is in, a note names the entries and says to check them in the Tailscale admin console, under DNS. Moving from Headscale to Tailscale leaves the lines in Headscale's records file, and a note names them. Notes stay until you dismiss them.
+Moving from Tailscale to Headscale, or to another OAuth client (another tailnet, or a new client of the same one), also removes the split DNS entries stackr wrote with the old client. It uses the old credentials and only removes entries that still hold stackr's value. The new client writes its own entries, so a name may be unresolved for a moment. stackr keeps its list of written entries per OAuth client, and never changes or deletes an entry that is not on that client's list. A device's saved state opens only for the client it was made for. If an entry cannot be removed, or the connector restarted before it could, a note names the entries and says to check them in the Tailscale admin console, under DNS. A device that joined and was never taken over is logged out and deleted. Moving from Headscale to Tailscale leaves the lines in Headscale's records file, and a note names them. Notes stay until you dismiss them.
 
 CLI: `stkr server connectors install tailscale`, then `stkr server connectors tailscale` shows the same status and the access rules.
 
@@ -52,7 +52,7 @@ Two warnings, shown on the setup screen too:
 - DNS write covers the whole tailnet's DNS, not only the names stackr uses. Someone holding the OAuth secret can rewrite any DNS in the tailnet and add tagged devices.
 - Turn key expiry off for the stackr device. When its key expires, it drops off your tailnet and private sites stay closed. Deleting the OAuth client does not take the device offline. Delete the device in Tailscale to cut it off.
 
-stackr writes one split DNS entry per private host. It only changes entries it wrote. A name that already has an entry stackr did not write is left alone and a warning lists it.
+stackr writes one split DNS entry per private host. It only changes entries it wrote. A name that already has an entry stackr did not write is left alone and a warning lists it. Only that address stays closed (a switch to private for it waits and says why); the others go on.
 
 ## Set up with Headscale
 
@@ -75,7 +75,7 @@ Headscale has no DNS API, so stackr cannot write the names for you. The connecto
 1. Put the file at `dns.extra_records_path`. Once the path is set, Headscale reloads the file live, with no restart.
 2. Click Applied. It only counts for that exact version of the list.
 
-Until you click Applied, a warning says Headscale's DNS is out of date. When a private host is added or removed, the file changes and the warning returns. The screen also shows a command to check a name from a client, such as `tailscale dns query wiki.example.com`.
+When the last private host goes, the file is an empty list: put it in place and click Applied, so the old lines go. Until you click Applied, a warning says Headscale's DNS is out of date. When a private host is added or removed, the file changes and the warning returns. The screen also shows a command to check a name from a client, such as `tailscale dns query wiki.example.com`.
 
 CLI: `stkr server connectors tailscale` shows the file and its hash. `stkr server connectors tailscale-applied <hash>` is the Applied click.
 
@@ -141,6 +141,7 @@ Pick the first that fits:
 What differs:
 
 - Connector running, private path to the panel broken: Tailscale devices get the public address by themselves, because the connector answers the panel's name with it for a short time. Headscale devices never do.
+- Removing the connector: it keeps answering until its split DNS entries are gone. If the removal fails, the panel's name gets its public address meanwhile, and the removal is retried.
 - Connector down with Tailscale: after about 3 minutes without hearing from the connector (it calls stackr every 15 seconds), stackr removes the panel's split DNS entry itself. The public address opens once the device's DNS cache expires. The panel shows "Panel over Tailscale is paused" until the connector is back and has reached the panel again, then the entry returns. Only that one entry is touched, and only when it still holds the value the connector wrote.
 - Connector down with Headscale: nothing changes by itself, because the names are static lines in the records file. Devices never get the public address, so use 1 or 3. The panel shows what to remove.
 - stackr cannot remove the entry when the OAuth client is deleted or lacks the DNS scope, or when stackr has no internet. The panel then names the entry to delete and says to turn Tailscale off on the device.
@@ -151,6 +152,8 @@ Each switch is a short, ordered change, so a name is never open on both sides by
 
 - To private: the public listeners start answering 404, as for an unknown name, first. Then stackr's A and AAAA records go. Then the private path is checked, and last the split DNS entry is published.
 - To public: the public record and route come up while the private path still works. Then the split DNS entry goes, then the private route.
+
+The private path counts as ready when the app answers, or the proxy answers on purpose (a login, a refusal, a 404). A 502, 503 or 504 does not: it is what the proxy says when the app is down. The switch then waits and says so. Fix the app, or change the address back to its old ingress to end the wait.
 
 A change from a tier default that would move addresses between public and private shows them in a plan first. Nothing moves until you confirm.
 
