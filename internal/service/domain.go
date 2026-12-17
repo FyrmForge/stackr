@@ -264,8 +264,6 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if strings.TrimSpace(s.Host) == "" { // before any question that would name it
 		return Domain{}, errs.Invalidf("host", "%q is not a host name", s.Host)
 	}
-	unlock := o.lockIngress()
-	defer unlock()
 	d, err := o.domains.Get(ctx, id)
 	if err != nil {
 		return d, err
@@ -290,6 +288,17 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 
 			return d, err
 		}
+	}
+	// the provider was asked above, without the lock; the guard's check and
+	// the write below are one step under it, on the row as it stands now
+	unlock := o.lockIngress()
+	defer unlock()
+	was := d
+	if d, err = o.domains.Get(ctx, id); err != nil {
+		return d, err
+	}
+	if !strings.EqualFold(d.Host, was.Host) {
+		return d, errs.Conflictf("%s changed while it was checked; try again", was.Host)
 	}
 	if s.Port == 0 {
 		s.Port = d.ContainerPort

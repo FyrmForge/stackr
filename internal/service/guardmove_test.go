@@ -102,3 +102,29 @@ func TestMovedRowSimulationMatchesTheWrite(t *testing.T) {
 		}
 	}
 }
+
+// The provider is asked about a new name without the ingress lock: while it
+// answers, another ingress verb still runs.
+func TestRenameAskedOfTheProviderDoesNotHoldTheIngressLock(t *testing.T) {
+	t.Parallel()
+	z := newZoneRig(t)
+	ctx := context.Background()
+	ds, err := z.env.Store.Domains.ListByTile(ctx, z.tile.ID)
+	must(t, err)
+	other, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Host: "second.acme.dev", Path: "/two", Port: 80})
+	must(t, err)
+	free := make(chan error, 1)
+	z.env.DNS.AfterNextGet(func() {
+		go func() {
+			_, err := z.env.Orch.UpdateDomain(ctx, other.ID, service.DomainSpec{Host: "second.acme.dev", Path: "/two", Port: 80, TileIngress: "tailscale"})
+			free <- err
+		}()
+		select {
+		case <-free:
+		case <-time.After(3 * time.Second):
+			t.Error("another ingress verb waited for the provider's answer")
+		}
+	})
+	_, err = z.env.Orch.UpdateDomain(ctx, ds[0].ID, service.DomainSpec{Host: "third.acme.dev", Path: "/", Port: 80})
+	must(t, err)
+}
