@@ -399,7 +399,14 @@ func (o *Orchestrator) applyRename(ctx context.Context, p renamePlan, orgs []sto
 	}
 	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		res := domainres.New(tx.DomainResources)
-		doms := domain.New(tx.Domains, o.docker, ProxyContainer)
+		doms := domain.New(tx.Domains, o.docker, ProxyContainer).WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+			t, err := tx.Tiles.Get(ctx, tileID)
+			if err != nil {
+				return "", err
+			}
+			st, err := tx.Stacks.Get(ctx, t.StackID)
+			return st.OrgID, err
+		})
 		for i, c := range p.res {
 			if _, err := res.Rename(ctx, c, p.to[i], ownerOf(c), orgs); err != nil {
 				return err

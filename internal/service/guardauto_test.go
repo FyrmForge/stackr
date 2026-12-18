@@ -152,3 +152,40 @@ func TestAutoHostRefusalHoldsOnlyThatRow(t *testing.T) {
 		t.Errorf("warn = %v", warn)
 	}
 }
+
+// A domain resource rename writes its rows in one transaction: a row that
+// lands on a host another org also holds joins only the rows of its own org,
+// as the guard's simulation assumes, and leaves the other org's pick alone.
+func TestResourceRenameLeavesAnotherOrgsRowsOnTheNewHostAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	res, err := z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", false, "")
+	must(t, err)
+	auto, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true})
+	must(t, err)
+	row, err := z.env.Store.Domains.Get(ctx, auto.ID)
+	must(t, err)
+	row.TileIngress = "direct"
+	must(t, z.env.Store.Domains.Update(ctx, row))
+	theirs := z.env.Tile(t, z.other)
+	next := strings.Replace(auto.Host, "sub.acme.dev", "sub2.acme.dev", 1)
+	must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "theirs", TileID: theirs.ID, Host: next, Path: "/x", HTTPS: true, ProxyJSON: "{}", TileIngress: "tailscale", CreatedAt: time.Now()}))
+	if _, err := z.env.Orch.RenameDomainResource(ctx, res.ID, "sub2.acme.dev"); err != nil {
+		var cn *service.ConfirmNeeded
+		if !errors.As(err, &cn) {
+			t.Fatal(err)
+		}
+		if _, err := z.env.Orch.RenameDomainResource(ctx, res.ID, "sub2.acme.dev", cn.Code); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := z.env.Store.Domains.Get(ctx, auto.ID); err != nil || got.Host != next {
+		t.Fatalf("row %+v %v, want it on %s", got, err, next)
+	}
+	if got, _ := z.env.Store.Domains.Get(ctx, "theirs"); got.TileIngress != "tailscale" {
+		t.Errorf("the other org's row on %s was written to %q", next, got.TileIngress)
+	}
+}
