@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -26,7 +27,8 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 		draw   func(t *testing.T, s *webtest.Site, r rig) string // the page the form is on
 		action func(r rig) string                                // the form's hx-post, query left off
 		typed  func(v url.Values)
-		plain  bool // a form with no save bar: nothing to mark as still to save
+		code   string // the field the yes carries its code in; "" = confirm
+		plain  bool   // a form with no save bar: nothing to mark as still to save
 	}
 	get := func(path string) func(*testing.T, *webtest.Site, rig) string {
 		return func(t *testing.T, s *webtest.Site, _ rig) string { return s.Do(t, "GET", path, nil).Body.String() }
@@ -80,7 +82,30 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 				return s.As(t, r.session, "GET", "/-/setup/server/ui/domains", nil).Body.String()
 			},
 			action: func(rig) string { return "/-/setup/server/domains" },
+			typed:  func(v url.Values) { v.Set("root_domain", "elsewhere.org"); v.Set("confirm_root", "1") },
+			plain:  true,
+		},
+		{
+			name: "setup guide domains move",
+			setup: func(t *testing.T, s *webtest.Site) rig {
+				// hosts move and nothing opens: the settings page asks, so does the guide
+				ctx := context.Background()
+				r := openRowIn(t, s, "", "acme.example.dev")
+				if err := s.Orch.SetSettings(ctx, map[string]string{"root_domain": "example.dev"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Auto: true}); err != nil {
+					t.Fatal(err)
+				}
+				r.session = s.Env.Session(t, s.Env.User(t, "root@acme.test", true))
+				return r
+			},
+			draw: func(t *testing.T, s *webtest.Site, r rig) string {
+				return s.As(t, r.session, "GET", "/-/setup/server/ui/domains", nil).Body.String()
+			},
+			action: func(rig) string { return "/-/setup/server/domains" },
 			typed:  func(v url.Values) { v.Set("root_domain", "elsewhere.org") },
+			code:   "confirm_root",
 			plain:  true,
 		},
 		{
@@ -109,17 +134,20 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			}
 			body := rec.Body.String()
 			yes := webtest.YesOf(t, body)
-			code := yes.Form.Get("confirm")
+			field := cmp.Or(f.code, "confirm")
+			code := yes.Form.Get(field)
 			if code == "" {
 				t.Fatalf("the yes carries no code: %v", yes.Form)
 			}
 			want := maps.Clone(first.Form)
-			want.Set("confirm", code)
+			want.Set(field, code)
 			if !strings.HasPrefix(yes.Path, strings.SplitN(first.Path, "?", 2)[0]) || !sameForm(yes.Form, want) {
 				t.Errorf("the yes posts %s %v\nwant %s %v", yes.Path, yes.Form, first.Path, want)
 			}
 			kept := webtest.FormAt(t, body, action)
-			if !sameForm(kept.Form, first.Form) {
+			typed := maps.Clone(first.Form)
+			typed.Del("confirm_root") // the move was answered already: not a field on screen
+			if !sameForm(kept.Form, typed) {
 				t.Errorf("behind the dialog the form holds %v, was typed %v", kept.Form, first.Form)
 			}
 			if !kept.Refused && !f.plain {

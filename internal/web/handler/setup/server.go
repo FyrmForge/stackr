@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	comp "github.com/FyrmForge/stackr/internal/ui/components"
 	"github.com/FyrmForge/stackr/internal/ui/connectors"
 	"github.com/FyrmForge/stackr/internal/ui/drawer/admin"
 	pages "github.com/FyrmForge/stackr/internal/ui/pages/setup"
@@ -605,11 +607,40 @@ func (h *handler) serverDomains(c *echo.Context) error {
 	for _, k := range []string{"root_domain", "panel_domain", "acme_email"} {
 		vals[k] = strings.TrimSpace(c.FormValue(k))
 	}
+	if c.FormValue("confirm_root") == "" {
+		if m := h.orch.RootMoveOf(c.Request().Context(), vals["root_domain"]); m != nil && vals["root_domain"] != "" {
+			return h.askRootMove(c, m)
+		}
+	}
 	if err := h.orch.SetSettings(c.Request().Context(), vals, strings.TrimSpace(c.FormValue("confirm"))); err != nil {
 		return h.refillStep(c, err, "domains")
 	}
 	hamrmw.SetFlash(c, "Domains saved.", hamrmw.FlashSuccess)
 	return respond.Redirect(c, stepURL("certificates"))
+}
+
+// askRootMove draws the Domains form as typed with the question the settings page asks
+// for the same save: the yes posts the form again with confirm_root.
+func (h *handler) askRootMove(c *echo.Context, m *service.RootMove) error {
+	form, err := c.FormValues()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	lines := []string{fmt.Sprintf("Renames %d domains and %d app hosts under %s, and issues %d certificates. Each old host redirects to its new one.", m.Impact.Resources, m.Impact.Hosts, m.Old, m.Impact.Certs)}
+	for i, mv := range m.Moves {
+		if i == 8 {
+			lines = append(lines, fmt.Sprintf("and %d more", len(m.Moves)-8))
+			break
+		}
+		lines = append(lines, mv[0]+" to "+mv[1])
+	}
+	vals := map[string]string{"confirm_root": "1"}
+	for k := range form {
+		vals[k] = form.Get(k)
+	}
+	b, _ := json.Marshal(vals)
+	ask := &comp.AskView{Lines: lines, Act: "Move root domain", Action: c.Request().URL.Path, Vals: string(b)}
+	return refillWith(c, pages.Refill{Action: c.Request().URL.Path, Form: form, Ask: ask}, func() error { return h.showServerStep(c, "domains") })
 }
 
 // POST /-/setup/server/panel-address (panel_address): where the panel's own
