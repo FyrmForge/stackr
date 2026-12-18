@@ -486,6 +486,10 @@ func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, a
 				continue
 			}
 			if err := o.checkAutoMove(ctx, t, d, host); err != nil {
+				if moveRefused(err) {
+					held = append(held, d.Host+" stays on its old name: "+err.Error())
+					continue
+				}
 				return held, err
 			}
 			s, err := specOf(d)
@@ -506,12 +510,20 @@ func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, a
 						held = append(held, d.Host+" stays on its old name: "+host+" would change who can reach it. Move it by hand.")
 						continue
 					}
+					if moveRefused(err) {
+						held = append(held, d.Host+" stays on its old name: "+err.Error())
+						continue
+					}
 					return held, err
 				}
 			}
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
 			unlock()
 			if err != nil {
+				if moveRefused(err) {
+					held = append(held, d.Host+" stays on its old name: "+err.Error())
+					continue
+				}
 				return held, err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
@@ -772,4 +784,12 @@ func (o *Orchestrator) checkAutoMove(ctx context.Context, t Tile, d store.Domain
 		return errs.Conflictf("%s%s is already used; the rename would leave %s%s where it was", host, d.Path, d.Host, d.Path)
 	}
 	return nil
+}
+
+// moveRefused says whether err is a refusal of this move (a name taken, a check
+// that could not be made) and not a failure of stackr itself.
+func moveRefused(err error) bool {
+	_, conflict := errs.IsConflict(err)
+	_, invalid := errs.IsInvalid(err)
+	return conflict || invalid || errors.Is(err, errs.ErrRefused) || errors.Is(err, errNoCheck)
 }

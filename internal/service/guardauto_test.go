@@ -118,3 +118,37 @@ func TestEnvRenameOntoATakenAutoHostIsRefusedBeforeItCommits(t *testing.T) {
 		t.Errorf("the refused rename committed: env is %s", now.Slug)
 	}
 }
+
+// A generated host that cannot move (its new address is taken) stays where it
+// is with a line saying so; the others still move, and the rename is no error.
+func TestAutoHostRefusalHoldsOnlyThatRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", false, "")
+	must(t, err)
+	first, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true, Path: "/one"})
+	must(t, err)
+	second, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true, Path: "/two"})
+	must(t, err)
+	tl, err := z.env.Store.Tiles.Get(ctx, z.tile.ID)
+	must(t, err)
+	next := strings.Replace(first.Host, tl.Slug+".", "renamed.", 1)
+	if next == first.Host {
+		t.Fatalf("setup: %s does not hold the tile slug", first.Host)
+	}
+	must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "taker", TileID: z.tile.ID, Host: next, Path: "/one", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	_, warn, err := z.env.Orch.RenameTile(ctx, z.tile.ID, "renamed")
+	must(t, err)
+	if got, _ := z.env.Store.Domains.Get(ctx, first.ID); got.Host != first.Host {
+		t.Errorf("the refused row moved to %s", got.Host)
+	}
+	if got, _ := z.env.Store.Domains.Get(ctx, second.ID); got.Host != next {
+		t.Errorf("the other row is on %s, want %s", got.Host, next)
+	}
+	if !strings.Contains(strings.Join(warn, "\n"), first.Host+" stays on its old name") {
+		t.Errorf("warn = %v", warn)
+	}
+}
