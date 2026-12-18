@@ -880,8 +880,8 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			vals[k] = vs[0]
 		}
 	}
-	if form == "domains" && f.Get("confirm_root") == "" {
-		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals); q != nil {
+	if form == "domains" {
+		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals, f.Get("confirm_root")); q != nil {
 			c.Set(refusedKey, true) // draw the form again as typed
 			v, err := h.settings(c, form, nil)
 			if err != nil {
@@ -892,6 +892,9 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
+	if from, _, ok := strings.Cut(f.Get("confirm_root"), ">"); ok && from != "" {
+		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
+	}
 	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
