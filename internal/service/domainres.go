@@ -399,14 +399,7 @@ func (o *Orchestrator) applyRename(ctx context.Context, p renamePlan, orgs []sto
 	}
 	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		res := domainres.New(tx.DomainResources)
-		doms := domain.New(tx.Domains, o.docker, ProxyContainer).WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
-			t, err := tx.Tiles.Get(ctx, tileID)
-			if err != nil {
-				return "", err
-			}
-			st, err := tx.Stacks.Get(ctx, t.StackID)
-			return st.OrgID, err
-		})
+		doms := o.txDomains(tx)
 		for i, c := range p.res {
 			if _, err := res.Rename(ctx, c, p.to[i], ownerOf(c), orgs); err != nil {
 				return err
@@ -706,4 +699,17 @@ func (o *Orchestrator) sameOrgTiles(ctx context.Context, a, b string) bool {
 		}
 	}
 	return orgs[0] == orgs[1]
+}
+
+// txDomains is the domain leaf on tx, for a write that lands with others in
+// one transaction. Nothing in it reads through o: the pool is one connection.
+func (o *Orchestrator) txDomains(tx store.Tx) *domain.Leaf {
+	return domain.New(tx.Domains, o.docker, ProxyContainer).WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+		t, err := tx.Tiles.Get(ctx, tileID)
+		if err != nil {
+			return "", err
+		}
+		st, err := tx.Stacks.Get(ctx, t.StackID)
+		return st.OrgID, err
+	})
 }

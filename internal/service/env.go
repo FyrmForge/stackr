@@ -109,6 +109,7 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	defer unlock()
 	var pp pinChange
 	var flips []IngressFlip
+	var moves []autoMove         // the generated rows the new slug moves: they go in the rename's transaction
 	var approved map[string]bool // what the guard named and got a yes for; a type that cannot ask has none
 	if cur, err := o.envs.Get(ctx, id); err != nil {
 		return cur, nil, nil, err
@@ -123,8 +124,11 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		// the env takes the ingress default of its new slug's tier, and its
 		// generated hosts move to the names the slug gives them
 		c := hostChange{OrgID: og.ID, Envs: map[string]string{id: sl}}
-		if c.Rows, err = o.autoHostRows(ctx, id, sl); err != nil {
+		if moves, err = o.autoMoves(ctx, id, sl); err != nil {
 			return cur, nil, nil, err
+		}
+		for _, m := range moves {
+			c.Rows = append(c.Rows, hostRow{ID: m.row.ID, Host: m.host, Explicit: m.row.TileIngress})
 		}
 		if flips, err = o.guardDefaults(ctx, c, by, pp, confirm); err != nil {
 			return cur, nil, nil, err
@@ -144,6 +148,10 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	sc := ParamScope{Kind: "env", ID: id}
 	var was Tier
 	var old []Tile
+	wild := map[string]bool{} // asked before the transaction
+	for _, m := range moves {
+		wild[m.host] = o.dns01(ctx, m.host)
+	}
 	e, err = o.onEnv(ctx, id, func(e Environment) (Environment, error) {
 		var err error
 		if was, _, err = o.envTier(ctx, e); err != nil {
@@ -167,7 +175,23 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 			if err != nil {
 				return out.Slug, err
 			}
-			return out.Slug, enqueueFlips(ctx, tx, flips)
+			if err := enqueueFlips(ctx, tx, flips); err != nil {
+				return out.Slug, err
+			}
+			// the rename and the generated hosts it moves land together or not at all:
+			// the old name is never left under the new tier's default
+			doms := o.txDomains(tx)
+			for _, m := range moves {
+				s, err := specOf(m.row)
+				if err != nil {
+					return out.Slug, err
+				}
+				s.Host, s.ResourceID = m.host, &m.resID
+				if _, err := doms.Update(ctx, m.row, s, wild[m.host]); err != nil {
+					return out.Slug, err
+				}
+			}
+			return out.Slug, nil
 		})
 		return out, err
 	})
@@ -180,6 +204,16 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	}
 	if err != nil {
 		return e, warn, jobs, err
+	}
+	for _, m := range moves {
+		if err := o.repointRedirects(ctx, m.row.Host, m.host); err != nil {
+			return e, warn, jobs, err
+		}
+	}
+	if len(moves) > 0 {
+		if err := o.sync.Sync(ctx); err != nil {
+			return e, warn, jobs, err
+		}
 	}
 	ts, err := o.tiles.List(ctx, id)
 	if err != nil {

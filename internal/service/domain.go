@@ -445,11 +445,29 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) ([]strin
 // when the env is renamed to slug: the guard of the rename lays them over the
 // stored rows, so one yes names the new hosts and nothing asks afterwards.
 func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hostRow, error) {
+	ms, err := o.autoMoves(ctx, id, slug)
+	rows := make([]hostRow, len(ms))
+	for i, m := range ms {
+		rows[i] = hostRow{ID: m.row.ID, Host: m.host, Explicit: m.row.TileIngress}
+	}
+	return rows, err
+}
+
+// autoMove is a generated row and the host the env's new slug gives it.
+type autoMove struct {
+	row   store.Domain
+	host  string
+	resID string
+}
+
+// autoMoves is the generated rows of env id that move when it takes slug,
+// every refusal their move would meet already checked.
+func (o *Orchestrator) autoMoves(ctx context.Context, id, slug string) ([]autoMove, error) {
 	ts, err := o.tiles.List(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	var rows []hostRow
+	var out []autoMove
 	for _, t := range ts {
 		ds, err := o.domains.ListByTile(ctx, t.ID)
 		if err != nil {
@@ -459,20 +477,26 @@ func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hos
 			if !d.Auto || generatedRedirect(d) {
 				continue
 			}
-			host, _, err := o.autoHostAs(ctx, t, slug)
+			host, res, err := o.autoHostAs(ctx, t, slug)
 			if err != nil {
 				return nil, err
 			}
-			if host != d.Host {
-				// every refusal the move would meet comes now, before the rename commits
-				if err := o.checkAutoMove(ctx, t, d, host); err != nil {
-					return nil, err
-				}
-				rows = append(rows, hostRow{ID: d.ID, Host: host, Explicit: d.TileIngress})
+			if host == d.Host {
+				continue
 			}
+			// every refusal the move would meet comes now, before the rename commits
+			if err := o.checkAutoMove(ctx, t, d, host); err != nil {
+				return nil, err
+			}
+			for _, m := range out { // two generated rows cannot land on one address
+				if m.host == host && domain.PathKey(m.row.Path) == domain.PathKey(d.Path) {
+					return nil, errs.Conflictf("%s%s would be the new address of two rows", host, d.Path)
+				}
+			}
+			out = append(out, autoMove{row: d, host: host, resID: res.ID})
 		}
 	}
-	return rows, nil
+	return out, nil
 }
 
 // refreshAutoHostsGuarded is refreshAutoHosts; approved is the hosts the

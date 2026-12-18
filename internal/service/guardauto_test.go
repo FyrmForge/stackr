@@ -189,3 +189,40 @@ func TestResourceRenameLeavesAnotherOrgsRowsOnTheNewHostAlone(t *testing.T) {
 		t.Errorf("the other org's row on %s was written to %q", next, got.TileIngress)
 	}
 }
+
+// Two generated rows whose new names would be the same address stop the
+// rename before anything is written: the env keeps its slug and both rows
+// keep their names, so no row is left under the new tier's default.
+func TestEnvRenameWithTwoRowsOntoOneAddressWritesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", true, "")
+	must(t, err)
+	first, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true, Path: "/app"})
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "stack", st.ID, "stk.acme.dev", true, "")
+	must(t, err)
+	second, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true, Path: "/app"})
+	if err != nil {
+		t.Skipf("setup: %v", err)
+	}
+	if first.Host == second.Host {
+		t.Skip("setup: both rows on one host")
+	}
+	en, err := z.env.Store.Environments.Get(ctx, z.tile.Env)
+	must(t, err)
+	if _, _, _, err = z.env.Orch.RenameEnvMove(ctx, nil, z.tile.Env, "qb", ""); err == nil {
+		t.Fatal("the rename went in")
+	}
+	if now, _ := z.env.Store.Environments.Get(ctx, z.tile.Env); now.Slug != en.Slug {
+		t.Errorf("env is %s", now.Slug)
+	}
+	for _, d := range []service.Domain{first, second} {
+		if got, _ := z.env.Store.Domains.Get(ctx, d.ID); got.Host != d.Host {
+			t.Errorf("row moved to %s", got.Host)
+		}
+	}
+}
