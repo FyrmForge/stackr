@@ -33,6 +33,7 @@ func planWithRows(t *testing.T, oldRows [][3]string, newRows [][2]string) *Plan 
 			for _, o := range oldRows {
 				if o[0] == r[0] && o[2] != "" {
 					y += "          tile_ingress: " + o[2] + "\n"
+					break
 				}
 			}
 		}
@@ -58,5 +59,17 @@ func TestStackFileMergeOfPrivateSitesIntoAPublicHostNamesIt(t *testing.T) {
 	p := planWithRows(t, [][3]string{{"app.example.org", "/app", "tailscale"}, {"b.example.org", "/app", "tailscale"}}, [][2]string{{"n1.example.org", "/app"}})
 	if got := strings.Join(p.Opens, ","); got != "n1.example.org" {
 		t.Errorf("merge: opens = %q, want n1.example.org", got)
+	}
+}
+
+// A private path that moves to a new public host while another path of its old
+// host stays is still an opening: the moved path was private, it is public now.
+func TestStackFileMovingOnePathOffAPrivateHostNamesTheNewHost(t *testing.T) {
+	t.Parallel()
+	p := planWithRows(t,
+		[][3]string{{"app.example.org", "/app", "tailscale"}, {"app.example.org", "/other", "tailscale"}},
+		[][2]string{{"n1.example.org", "/app"}, {"app.example.org", "/other"}})
+	if got := strings.Join(p.Opens, ","); got != "n1.example.org" {
+		t.Errorf("opens = %q, want n1.example.org (blockers %v)", got, p.Blockers)
 	}
 }

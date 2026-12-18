@@ -689,8 +689,7 @@ func (o *Orchestrator) flipsBetween(ctx context.Context, base, c hostChange) ([]
 		}
 		from, to := canonHost(d.Host), canonHost(r.Host)
 		b, a := before[from], after[to]
-		_, stays := after[from]
-		if from == to || stays || !b.Private || a.Want == "" || a.Private {
+		if from == to || !b.Private || a.Want == "" || a.Private {
 			continue
 		}
 		out = append(out, IngressFlip{Host: to, From: b.Want, To: a.Want})
