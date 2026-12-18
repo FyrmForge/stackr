@@ -656,6 +656,9 @@ func renameChange(p renamePlan) hostChange {
 func (o *Orchestrator) renameRoot(ctx context.Context, inst DomainResource, bare, confirm string) error {
 	unlock := o.lockIngress()
 	defer unlock()
+	if from, ok := ctx.Value(rootFromKey{}).(string); ok && from != inst.Host {
+		return errs.Conflictf("The root domain is %s now, not %s. Look at the move again.", inst.Host, from)
+	}
 	p, err := o.planRename(ctx, inst, bare)
 	if err != nil {
 		return err
@@ -712,4 +715,12 @@ func (o *Orchestrator) txDomains(tx store.Tx) *domain.Leaf {
 		st, err := tx.Stacks.Get(ctx, t.StackID)
 		return st.OrgID, err
 	})
+}
+
+type rootFromKey struct{}
+
+// WithRootFrom says which root domain a person saw when they confirmed a move
+// of it: the move is refused if the root is another by the time it is made.
+func WithRootFrom(ctx context.Context, from string) context.Context {
+	return context.WithValue(ctx, rootFromKey{}, from)
 }

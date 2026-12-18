@@ -350,3 +350,25 @@ func TestTrustedStepOpensOnlyWhatThePlanCarries(t *testing.T) {
 		t.Fatal("a plan with no Opens let a step open a host")
 	}
 }
+
+// A root move confirmed for one root is refused when the root is another by
+// the time it is made: the yes was for a move that no longer exists.
+func TestRootMoveIsRefusedWhenTheRootIsNotTheOneConfirmed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	_, err := z.env.Orch.CreateDomainResource(ctx, "instance", "", "sub.acme.dev", false, "")
+	must(t, err)
+	must(t, z.env.Orch.SetSetting(ctx, "root_domain", "sub.acme.dev"))
+	err = z.env.Orch.SetSettings(service.WithRootFrom(ctx, "old.acme.dev"), map[string]string{"root_domain": "sub.elsewhere.org"})
+	if err == nil {
+		t.Fatal("a move confirmed for another root went in")
+	}
+	var cn *service.ConfirmNeeded
+	if errors.As(err, &cn) {
+		t.Fatalf("err = %v, want the refusal of the stale move, not the ask", err)
+	}
+	if v, _ := z.env.Orch.Setting(ctx, "root_domain"); v != "sub.acme.dev" {
+		t.Errorf("root_domain = %q", v)
+	}
+}

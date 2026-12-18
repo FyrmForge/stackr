@@ -611,7 +611,11 @@ func (h *handler) serverDomains(c *echo.Context) error {
 	if m := h.orch.RootMoveOf(c.Request().Context(), vals["root_domain"]); m != nil && vals["root_domain"] != "" && c.FormValue("confirm_root") != m.Old+">"+m.To {
 		return h.askRootMove(c, m)
 	}
-	if err := h.orch.SetSettings(c.Request().Context(), vals, strings.TrimSpace(c.FormValue("confirm"))); err != nil {
+	ctx := c.Request().Context()
+	if from, _, ok := strings.Cut(c.FormValue("confirm_root"), ">"); ok && from != "" {
+		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
+	}
+	if err := h.orch.SetSettings(ctx, vals, strings.TrimSpace(c.FormValue("confirm"))); err != nil {
 		return h.refillStep(c, err, "domains")
 	}
 	hamrmw.SetFlash(c, "Domains saved.", hamrmw.FlashSuccess)
