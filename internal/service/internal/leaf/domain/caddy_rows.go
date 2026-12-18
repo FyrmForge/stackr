@@ -62,7 +62,7 @@ func planRows(in Install, tiles []TileRoute, expand Expand, tlsOn bool, closed, 
 				continue
 			}
 			d, perr := normRow(orig)
-			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{ID: orig.ID, Sig: RowSig(orig, t), Host: d.Host, Path: d.Path}}
+			rp := &rowPlan{d: d, addr: orig.Host + orig.Path, err: perr, ref: RouteRow{ID: orig.ID, Sig: RowSig(orig, t), Host: d.Host, Path: d.Path, Raw: orig.RawCaddy != ""}}
 			switch {
 			case orig.ID != "" && in.Refused[orig.ID] == rp.ref.Sig:
 				why := in.RefusedWhy[orig.ID]

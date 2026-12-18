@@ -321,3 +321,28 @@ func TestRefusedRawRegexpRowGetsTheMainHold(t *testing.T) {
 		}
 	}
 }
+
+// The repair of an ordinary row with no gate holds its own path only: it had no
+// copy for the ; and \ spellings in the build, and /v2/api/items;p=2 belongs to
+// the root row of the host.
+func TestRefusedUngatedRowHoldsItsPathOnly(t *testing.T) {
+	r := newRefuseRig()
+	api := domRow("api", "bad.example.com", "")
+	api.Path = "/api"
+	root := domRow("root", "bad.example.com", "")
+	r.build(t, root, api)
+	var pushed []json.RawMessage
+	push := r.o.repairPush(refuseWhen(t, "handlers", func(m map[string]any) bool {
+		b, _ := json.Marshal(m)
+		return strings.Contains(string(b), "reverse_proxy") && strings.Contains(string(b), `"/api"`)
+	}, &pushed))
+	if err := push(context.Background(), "ctl", r.cfg); err != nil || len(pushed) != 1 {
+		t.Fatalf("%d pushed: %v", len(pushed), err)
+	}
+	if strings.Contains(string(pushed[0]), "path_regexp") {
+		t.Errorf("the repair of an ungated row added a ; and \\ matcher: %s", pushed[0])
+	}
+	if !strings.Contains(string(pushed[0]), `"/api/*"`) || !strings.Contains(string(pushed[0]), "503") {
+		t.Errorf("the row is not held at /api: %s", pushed[0])
+	}
+}

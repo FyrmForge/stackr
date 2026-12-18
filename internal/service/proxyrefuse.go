@@ -207,10 +207,11 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 	for server, rows := range o.refused.serversOf(cfg) {
 		routes := routesIn(all, server)
 		gotPlain := false
-		// A row with no copy of its own (a raw row) holds the ; and \ spellings
-		// in the same slot: one route, two matcher sets.
+		// A raw row (its handlers may be a login) has no copy of its own: it holds
+		// the ; and \ spellings in the same slot, one route with two matcher sets.
+		// An ordinary row without a copy has no gate, so nothing to hold there.
 		own := plain
-		if semiRe != "" {
+		if semiRe != "" && row.Raw {
 			hasCopy := false
 			for j, x := range rows {
 				hasCopy = hasCopy || x.ID == row.ID && j < len(routes) && semiPattern(routes[j]) == semiRe

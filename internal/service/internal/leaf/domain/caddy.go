@@ -213,7 +213,10 @@ type placed struct {
 
 // RouteRow names the stored row a route of a Caddy server came from, with a
 // signature of the row as it was read (RowSig).
-type RouteRow struct{ ID, Sig, Host, Path string }
+type RouteRow struct {
+	ID, Sig, Host, Path string
+	Raw                 bool // a raw Caddy row: its handlers are unknown, so it may be a login
+}
 
 // HeldRoute is the 503 a row's address answers when the row is held.
 func HeldRoute(host, path string) map[string]any { return heldRoute(host, path) }
