@@ -127,6 +127,7 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		// the split entry sends every type of the name here: only the addresses are ours, the rest (MX, TXT, CAA...) is the public answer
 		if resp := h.forward(r); resp != nil {
 			flattenHeld(resp, q.Name, name)
+			dropHeldAddrs(resp, hosts, st.panel)
 			resp.Id = r.Id
 			_ = w.WriteMsg(resp)
 			return
@@ -147,6 +148,7 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		}
 	case h.below(hosts, name) || (st.panel != "" && strings.HasSuffix(name, "."+st.panel)):
 		if resp := h.forward(r); resp != nil {
+			dropHeldAddrs(resp, hosts, st.panel)
 			resp.Id = r.Id
 			_ = w.WriteMsg(resp)
 			return
@@ -177,6 +179,23 @@ func addressMeaning(t uint16) bool {
 		return true
 	}
 	return false
+}
+
+// dropHeldAddrs removes, from every section of a forwarded answer, the A and AAAA records a held name (or
+// the panel name) has in public DNS: a client takes them for the name's address. A CNAME that points at a held
+// name stays, so the client asks again and gets the private address from here.
+func dropHeldAddrs(resp *dns.Msg, hosts map[string]bool, panel string) {
+	drop := func(sec []dns.RR) []dns.RR {
+		return slices.DeleteFunc(sec, func(rr dns.RR) bool {
+			t := rr.Header().Rrtype
+			if t != dns.TypeA && t != dns.TypeAAAA {
+				return false
+			}
+			o := normHost(rr.Header().Name)
+			return hosts[o] || (panel != "" && o == panel)
+		})
+	}
+	resp.Answer, resp.Ns, resp.Extra = drop(resp.Answer), drop(resp.Ns), drop(resp.Extra)
 }
 
 // flattenHeld makes a forwarded public answer safe for a held name: a resolver that keeps the public
