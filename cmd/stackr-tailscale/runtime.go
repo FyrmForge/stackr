@@ -192,8 +192,13 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 		r.saveDevice(lctx, keyDevPending, s, id, cmp.Or(name, s.DeviceName))
 	}
 	r.mu.Unlock()
-	if old != nil {
-		r.discardNamed(lctx, old)
+	if old != nil { // the note is the runtime's: written under the lock, the device calls are not
+		name := cmp.Or(selfName(lctx, old), old.S.DeviceName)
+		if !r.discard(lctx, old) {
+			r.mu.Lock()
+			r.leftNote(old.S.Mode, name)
+			r.mu.Unlock()
+		}
 	}
 	return nil
 }

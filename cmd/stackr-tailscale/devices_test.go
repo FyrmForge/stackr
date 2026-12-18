@@ -272,3 +272,31 @@ func TestLeftEntriesNoteSaysTheDevicesScope(t *testing.T) {
 		}
 	}
 }
+
+// The note a replaced, undeletable pending device leaves is written under the runtime's lock, as a tick reads it.
+func TestEnrolNoteIsWrittenUnderTheLock(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ts.delCode = 500
+	r.pending = stubNode(t, s, "nOLD", new(int))
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) { return stubNode(t, s, "nNEW", new(int)), nil }
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			r.mu.Lock()
+			_ = r.retired.note
+			r.mu.Unlock()
+		}
+	}()
+	must(t, r.Enrol(context.Background(), s, "k"))
+	close(stop)
+	<-done
+	if !strings.Contains(r.retired.note, "may still be in your tailnet") {
+		t.Fatalf("note = %q", r.retired.note)
+	}
+}
