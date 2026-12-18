@@ -97,7 +97,7 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 				if _, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Auto: true}); err != nil {
 					t.Fatal(err)
 				}
-				r.session = s.Env.Session(t, s.Env.User(t, "root@acme.test", true))
+				r.session = s.Session(t, s.User(t, "root@acme.test", true))
 				return r
 			},
 			draw: func(t *testing.T, s *webtest.Site, r rig) string {
