@@ -629,7 +629,7 @@ func checkRaw(raw string) error {
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&r) != nil {
+	if !json.Valid([]byte(raw)) || dec.Decode(&r) != nil { // Valid also refuses what follows the object
 		return errors.New("raw Caddy config must be one JSON route object with match and handle as lists of objects")
 	}
 	for _, h := range r.Handle {

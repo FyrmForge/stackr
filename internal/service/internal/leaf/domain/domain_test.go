@@ -314,6 +314,8 @@ func TestRawCaddyRowsAreStrict(t *testing.T) {
 		{`{"match":[{"host":["x.example.com"]}],"handle":[{"handler":"static_response"}],"terminl":true}`, false},
 		{`{"handle":[{"handler":"static_response"}],"terminal":"yes"}`, false},
 		{`{"handle":[{"handler":"static_response"}],"group":5}`, false},
+		{`{"handle":[{"handler":"static_response"}]} }`, false},
+		{`{"handle":[{"handler":"static_response"}]}{"handle":[]}`, false},
 	} {
 		_, err := l.Attach(ctx, web, domain.Spec{Host: fmt.Sprintf("raw%d.example.com", i), Port: 80, RawCaddy: c.raw}, false, nil)
 		if (err == nil) != c.ok {
