@@ -350,6 +350,7 @@ func build(in Install, tiles, private []TileRoute, routes []Route, expand Expand
 						// Raw JSON can match any host or nothing at all: it never
 						// rides the secure server, its address is held there.
 						s = put(s, heldRoute(d.Host, d.Path), nil)
+						s = heldSemis(s, d, rp.ref)
 						noCert = append(noCert, d.Host+".")
 					} else if rp.onSecure {
 						s = put(s, rp.serve, other)

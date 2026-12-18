@@ -562,3 +562,26 @@ func caddyPathMatch(pattern, raw string) bool {
 	ok, err := path.Match(pat, target)
 	return err == nil && ok
 }
+
+// A raw Caddy row on an http-only host is held on :443 (it never rides the
+// secure server): that hold has its ; and \ copies too, or /admin;x=1 would
+// fall to the root row of the host there.
+func TestRawRowHeldOnSecureHasItsSyntaxCopies(t *testing.T) {
+	raw := okRow("h.example.com", "/admin")
+	raw.ProxyJSON, raw.HTTPS = "", false
+	raw.RawCaddy = `{"match":[{"host":["h.example.com"],"path":["/admin"]}],"handle":[{"handler":"static_response","body":"raw"}]}`
+	top := okRow("h.example.com", "")
+	top.HTTPS = true
+	tiles := []domain.TileRoute{mkTile(cause{name: "ok"}, "t1", "app1", raw), mkTile(cause{name: "ok"}, "t2", "app2", top)}
+	cfg, err := domain.Build(install, tiles, nil, expand)
+	must(t, err)
+	rs := routesOf(t, cfg, "https")
+	for _, p := range []string{"/admin", "/admin;x=1", "/admin%5cx"} {
+		if got := answer(t, rs, req{"h.example.com", p, "GET"}); got != "503" {
+			t.Errorf("%s on :443 answers %s, want the hold", p, got)
+		}
+	}
+	if got := answer(t, rs, req{"h.example.com", "/other", "GET"}); got != app2 {
+		t.Errorf("/other: %s", got)
+	}
+}
