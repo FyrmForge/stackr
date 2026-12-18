@@ -1260,7 +1260,8 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 	defer cancel()
 	// Under the install lock, on a failure: an intent this call wrote while the connection is still there is
 	// taken back, and a binding this call dropped comes back with its intent so the beat finishes the uninstall.
-	setFlag, dropped := false, false
+	setFlag, dropped, past := false, false, false
+	var orig tsBinding
 	defer func() {
 		if err == nil {
 			return
@@ -1271,11 +1272,16 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 			b.Uninstalling = false
 			_ = o.saveTSBinding(ctx, b)
 		case dropped && !bound:
-			_ = o.saveTSBinding(ctx, tsBinding{InstallID: id, State: tsActive, Uninstalling: true})
+			// the binding as it was; only a failure past the point of no return (the kind is gone) keeps the uninstall going
+			orig.Uninstalling = orig.Uninstalling || past
+			_ = o.saveTSBinding(ctx, orig)
 		}
 	}()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
 		return "", err
+	}
+	if b, bound, _ := o.tsBoundTo(ctx, id); bound {
+		orig = b
 	}
 	// The uninstall is kept in the binding first: if the panel stops half way, the beat finishes it.
 	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
@@ -1335,6 +1341,7 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 		putBack()
 		return "", errs.Conflictf("Remove its %s first.", plural(n, "connection"))
 	}
+	past = true // the kind is gone and the counts are clean: what fails from here is finished by the beat
 	// a node that is offline or forgotten cannot be asked: the row goes, and
 	// the stray sweep removes the container and network if the node returns
 	asked, err := o.nodeAskable(ctx, in.NodeID)
