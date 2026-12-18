@@ -986,6 +986,12 @@ func (o *Orchestrator) tsRetryConnection(ctx context.Context) string {
 	if err != nil || !bound || b.State != tsRemoving || b.ConnectorID == "" {
 		return ""
 	}
+	if !b.Uninstalling { // a removal an earlier version began: only an uninstall ever reached the removing state
+		b.Uninstalling = true
+		if err := o.saveTSBinding(ctx, b); err != nil {
+			return ""
+		}
+	}
 	// a crash between the connection's delete and the binding's save: the row is gone, finish
 	if _, err := o.conns.Of(ctx, nil, b.ConnectorID); errors.Is(err, errs.ErrNotFound) {
 		if err := o.tsFinishRemoval(ctx, nil, b, o.tsLeftoverNote(ctx, b)); err != nil {

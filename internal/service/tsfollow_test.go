@@ -243,3 +243,61 @@ func TestTSResumeLeavesAConnectionAddedMeanwhile(t *testing.T) {
 		}
 	}
 }
+
+// A caller that fails its check never touches the intent of an uninstall in progress.
+func TestTSRefusedCallerKeepsTheUninstallIntent(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.Uninstalling = true
+	must(t, w.orch.saveTSBinding(ctx, b))
+	if _, err := w.orch.removeConnectorInstall(ctx, &Principal{User: User{ID: "u-nobody"}}, nil, w.in.ID, false, false); err == nil {
+		t.Fatal("the uninstall of a stranger went through")
+	}
+	if b, _, _ := w.orch.tsBindingOf(ctx); !b.Uninstalling {
+		t.Fatalf("binding = %+v", b)
+	}
+}
+
+// A resumed uninstall that fails stopping the container leaves the intent for the next beat.
+func TestTSResumeFailureKeepsTheIntent(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State, b.Uninstalling = tsRemoving, true
+	must(t, w.orch.saveTSBinding(ctx, b))
+	must(t, w.orch.tsFinishRemoval(ctx, nil, b, ""))
+	boom := map[string]error{"RemoveNetwork(stackr-xconn-" + w.in.ID + ")": errors.New("daemon busy")}
+	w.wFake.Edit(func() { w.wFake.Err = boom })
+	w.ctlFake.Edit(func() { w.ctlFake.Err = boom })
+	w.orch.reconcileConnectors(ctx)
+	if b, bound, _ := w.orch.tsBindingOf(ctx); !bound || !b.Uninstalling || b.ConnectorID != "" {
+		t.Fatalf("after the failed resume: %+v %v", b, bound)
+	}
+	w.wFake.Edit(func() { w.wFake.Err = nil })
+	w.ctlFake.Edit(func() { w.ctlFake.Err = nil })
+	w.orch.reconcileConnectors(ctx)
+	if _, err := w.orch.extconn.Get(ctx, w.in.ID); !errorsIsNotFound(err) {
+		t.Fatalf("the install stayed: %v", err)
+	}
+}
+
+// A removal begun by the version before the flag existed (removing, no flag) still ends in the uninstall.
+func TestTSOldRemovingBindingIsUninstalled(t *testing.T) {
+	t.Parallel()
+	w := newTSWorld(t)
+	w.connect(t)
+	ctx := context.Background()
+	b, _, _ := w.orch.tsBindingOf(ctx)
+	b.State, b.Uninstalling = tsRemoving, false
+	must(t, w.orch.saveTSBinding(ctx, b))
+	must(t, w.orch.conns.Remove(ctx, nil, w.cn))
+	w.orch.reconcileConnectors(ctx)
+	if _, err := w.orch.extconn.Get(ctx, w.in.ID); !errorsIsNotFound(err) {
+		t.Fatalf("the install stayed: %v", err)
+	}
+}
