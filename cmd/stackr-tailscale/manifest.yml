@@ -78,7 +78,7 @@ setup:
         label: OAuth client ID
         type: text
         required: true
-        not_pattern: '(?i)^tskey-'
+        not_pattern: '(?i)^tskey-|^hskey-|^[0-9a-f]{40,}$'
         not_message: This is the secret. Paste the client ID.
         when:
           field: mode
@@ -97,7 +97,7 @@ setup:
         required: true
         pattern: '^https://[^/?#@]+/?$'
         message: Enter an address that starts with https://, no path.
-        not_pattern: '(?i)tskey-'
+        not_pattern: '(?i)tskey-|hskey-|^[0-9a-f]{40,}$'
         not_message: This is a key. Keys go in their own box.
         when:
           field: mode
@@ -116,7 +116,7 @@ setup:
         lowercase: true
         pattern: '^tag:[a-z][a-z0-9-]{0,62}$'
         message: Enter a tag that starts with tag:, like tag:stackr.
-        not_pattern: '(?i)tskey-'
+        not_pattern: '(?i)tskey-|hskey-|^[0-9a-f]{40,}$'
         not_message: This is a key. Keys go in their own box.
       - name: device_name
         label: Device name
@@ -124,7 +124,7 @@ setup:
         type: text
         pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
         message: Use lowercase letters, digits and hyphens.
-        not_pattern: '(?i)tskey-'
+        not_pattern: '(?i)tskey-|hskey-|^[0-9a-f]{40,}$'
         not_message: This is a key. Keys go in their own box.
       - name: reenrol
         label: Join again with new credentials

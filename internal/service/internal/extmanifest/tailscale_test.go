@@ -82,8 +82,11 @@ func TestTailscaleTextBoxesRefuseAKey(t *testing.T) {
 			t.Errorf("%s does not refuse a key", f.Name)
 			continue
 		}
-		if re := regexp.MustCompile(f.NotPattern); !re.MatchString("tskey-client-abc123") && !re.MatchString("tskey-auth-abc123") {
-			t.Errorf("%s: not_pattern misses a key", f.Name)
+		re := regexp.MustCompile(f.NotPattern)
+		for _, key := range []string{"tskey-client-abc123", "tskey-auth-abc123", "hskey-auth-abc123-def456", strings.Repeat("0a1b2c", 8)} {
+			if !re.MatchString(key) {
+				t.Errorf("%s: not_pattern misses the key %s", f.Name, key)
+			}
 		}
 	}
 }
