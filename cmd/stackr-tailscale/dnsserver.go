@@ -125,12 +125,16 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		m.Rcode = dns.RcodeServerFailure
 	case (hosts[name] || (st.panel != "" && name == st.panel)) && q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA && !addressMeaning(q.Qtype):
 		// the split entry sends every type of the name here: only the addresses are ours, the rest (MX, TXT, CAA...) is the public answer
-		if resp := h.forward(r); resp != nil {
+		if resp := h.forward(r); resp != nil && carriesAlias(resp, name) {
+			// the public name is an alias: a resolver that keeps the CNAME would send its A query public too
+			m.Authoritative = true
+		} else if resp != nil {
 			resp.Id = r.Id
 			_ = w.WriteMsg(resp)
 			return
+		} else {
+			m.Rcode = dns.RcodeServerFailure
 		}
-		m.Rcode = dns.RcodeServerFailure
 	case hosts[name] || (st.panel != "" && name == st.panel):
 		m.Authoritative = true
 		hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 30}
@@ -174,6 +178,18 @@ func addressMeaning(t uint16) bool {
 	switch t {
 	case dns.TypeCNAME, dns.TypeDNAME, dns.TypeHTTPS, dns.TypeSVCB, dns.TypeANY:
 		return true
+	}
+	return false
+}
+
+// carriesAlias says resp holds a CNAME or DNAME owned by name, in any section.
+func carriesAlias(resp *dns.Msg, name string) bool {
+	for _, sec := range [][]dns.RR{resp.Answer, resp.Ns, resp.Extra} {
+		for _, rr := range sec {
+			if t := rr.Header().Rrtype; (t == dns.TypeCNAME || t == dns.TypeDNAME) && normHost(rr.Header().Name) == name {
+				return true
+			}
+		}
 	}
 	return false
 }
