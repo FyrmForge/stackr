@@ -280,7 +280,7 @@ func TestSetupRootMoveYesIsBoundToTheMove(t *testing.T) {
 	must(s.Orch.SetSettings(ctx, map[string]string{"root_domain": "example.dev"}))
 	_, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Auto: true})
 	must(err)
-	admin := s.Env.Session(t, s.Env.User(t, "root@acme.test", true))
+	admin := s.Session(t, s.User(t, "root@acme.test", true))
 	// the yes was shown for example.dev to elsewhere.org; another admin moved the root to third.org meanwhile
 	must(s.Orch.SetSettings(ctx, map[string]string{"root_domain": "third.org"}, ""))
 	rec := s.As(t, admin, "POST", "/-/setup/server/domains", url.Values{"root_domain": {"elsewhere.org"}, "confirm_root": {"example.dev>elsewhere.org"}})
