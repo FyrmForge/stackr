@@ -1262,19 +1262,37 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 	// taken back, and a binding this call dropped comes back with its intent so the beat finishes the uninstall.
 	setFlag, dropped, past := false, false, false
 	var orig tsBinding
+	var stateKey, panelTS string
+	var stateKeyOK, panelTSOK bool
 	defer func() {
 		if err == nil {
+			if o.tsUninstallMarked(ctx, id) {
+				o.warnTS("uninstall marker not cleared", o.store.Settings.Delete(context.WithoutCancel(ctx), tsUninstallKey))
+			}
 			return
 		}
-		b, bound, _ := o.tsBoundTo(ctx, id)
+		// the budget may be what ran out: the put-back has its own short one
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer rcancel()
+		b, bound, _ := o.tsBoundTo(rctx, id)
 		switch {
 		case setFlag && bound && b.Uninstalling && b.State == tsActive && b.ConnectorID != "":
 			b.Uninstalling = false
-			_ = o.saveTSBinding(ctx, b)
+			o.warnTS("uninstall intent not taken back", o.saveTSBinding(rctx, b))
+		case dropped && bound: // the drop did not complete: the binding still stands, no marker without a drop
+			o.warnTS("uninstall marker not cleared", o.store.Settings.Delete(rctx, tsUninstallKey))
+		case dropped && !bound && past:
+			// past the point of no return the marker stays: the beat finishes the uninstall
 		case dropped && !bound:
-			// the binding as it was; only a failure past the point of no return (the kind is gone) keeps the uninstall going
-			orig.Uninstalling = orig.Uninstalling || past
-			_ = o.saveTSBinding(ctx, orig)
+			// refused before it: the binding, its state key and the panel switch as they were
+			o.warnTS("binding not put back", o.saveTSBinding(rctx, orig))
+			if stateKeyOK {
+				o.warnTS("state key not put back", o.store.Settings.Set(rctx, tsStateKeyPrefix+id, stateKey))
+			}
+			if panelTSOK {
+				o.warnTS("panel switch not put back", o.store.Settings.Set(rctx, "panel_tailscale", panelTS))
+			}
+			o.warnTS("uninstall marker not cleared", o.store.Settings.Delete(rctx, tsUninstallKey))
 		}
 	}()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
@@ -1286,6 +1304,12 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 	// The uninstall is kept in the binding first: if the panel stops half way, the beat finishes it.
 	if b, bound, err := o.tsBoundTo(ctx, id); err != nil {
 		return "", err
+	} else if resumed(ctx) && !bound && o.tsUninstallMarked(ctx, id) {
+		// the binding went before the panel stopped: the marker is the intent. A connection saved since keeps the install.
+		if n, cerr := o.connectionsOf(ctx, connectorKindPrefix+id); cerr != nil || n > 0 {
+			_ = o.store.Settings.Delete(ctx, tsUninstallKey)
+			return "", cerr
+		}
 	} else if resumed(ctx) && (!bound || !b.Uninstalling || b.ConnectorID != "") {
 		return "", nil // the beat's resume: a connection added since the check is not its to remove
 	} else if bound && !b.Uninstalling {
@@ -1308,10 +1332,21 @@ func (o *Orchestrator) removeConnectorInstall(ctx context.Context, by *Principal
 	} else if bound && cerr != nil && !errors.Is(cerr, errs.ErrNotFound) {
 		return "", cerr // only a connection that is gone may drop the binding
 	} else if bound { // no connection to clean up: the binding goes, then the proxy leaves the network
-		if err := o.dropTSBinding(ctx); err != nil {
+		if n, cerr := o.connectionsOf(ctx, connectorKindPrefix+id); cerr != nil {
+			return "", cerr
+		} else if n > 0 { // refused before anything is dropped
+			return "", errs.Conflictf("Remove its %s first.", plural(n, "connection"))
+		}
+		stateKey, stateKeyOK, _ = o.store.Settings.Get(ctx, tsStateKeyPrefix+id)
+		panelTS, panelTSOK, _ = o.store.Settings.Get(ctx, "panel_tailscale")
+		// durable first: the binding is the intent until it goes, the marker after
+		if err := o.store.Settings.Set(ctx, tsUninstallKey, id); err != nil {
 			return "", err
 		}
 		dropped = true
+		if err := o.dropTSBinding(ctx); err != nil {
+			return "", err
+		}
 		if err := o.detachProxyPrivate(ctx, id); err != nil {
 			return "", stepFail(in.Label, "closing private serving", err)
 		}

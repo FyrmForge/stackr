@@ -96,6 +96,21 @@ func (o *Orchestrator) updateRemovingTSBinding(ctx context.Context, installID, c
 	return done && err == nil, err
 }
 
+// tsUninstallKey holds the id of an install whose uninstall dropped the binding and is not done: the beat
+// finishes it, so a crash or a stop that fails after the drop does not leave the install behind.
+const tsUninstallKey = "tailscale.uninstalling"
+
+func (o *Orchestrator) tsUninstallMarked(ctx context.Context, id string) bool {
+	v, ok, _ := o.store.Settings.Get(ctx, tsUninstallKey)
+	return ok && v == id
+}
+
+func (o *Orchestrator) warnTS(what string, err error) {
+	if err != nil {
+		slog.Warn("tailscale: "+what, "err", err)
+	}
+}
+
 // dropTSBinding deletes the binding and the bound install's sealed state key.
 func (o *Orchestrator) dropTSBinding(ctx context.Context) error {
 	b, ok, err := o.tsBindingOf(ctx)

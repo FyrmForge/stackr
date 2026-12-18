@@ -980,6 +980,17 @@ func (o *Orchestrator) tsRetryConnection(ctx context.Context) string {
 	}
 	defer o.ts.remMu.Unlock()
 	b, bound, err := o.tsBindingOf(ctx)
+	if err == nil && !bound {
+		// the binding went with an uninstall that did not finish: its install goes now
+		if id, ok, _ := o.store.Settings.Get(ctx, tsUninstallKey); ok && id != "" {
+			if _, gerr := o.extconn.Get(ctx, id); gerr == nil {
+				return id
+			} else if errors.Is(gerr, errs.ErrNotFound) {
+				_ = o.store.Settings.Delete(ctx, tsUninstallKey)
+			}
+		}
+		return ""
+	}
 	if err == nil && bound && b.State == tsActive && b.ConnectorID == "" && b.Uninstalling {
 		return b.InstallID // the connection is gone, the uninstall that asked for it did not finish: the install goes now
 	}

@@ -275,8 +275,8 @@ func TestTSResumeFailureKeepsTheIntent(t *testing.T) {
 	w.wFake.Edit(func() { w.wFake.Err = boom })
 	w.ctlFake.Edit(func() { w.ctlFake.Err = boom })
 	w.orch.reconcileConnectors(ctx)
-	if b, bound, _ := w.orch.tsBindingOf(ctx); !bound || !b.Uninstalling || b.ConnectorID != "" {
-		t.Fatalf("after the failed resume: %+v %v", b, bound)
+	if !w.orch.tsUninstallMarked(ctx, w.in.ID) { // the binding went with the drop: the marker is the intent
+		t.Fatal("no intent left after the failed resume")
 	}
 	w.wFake.Edit(func() { w.wFake.Err = nil })
 	w.ctlFake.Edit(func() { w.ctlFake.Err = nil })
