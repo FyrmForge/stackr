@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,13 @@ type DNSHandler struct {
 	ip6     netip.Addr
 	Upstrm  []string // host:port, tried in order
 	timeout time.Duration
+}
+
+// SetUpstream replaces the resolvers forwarded to, while queries are served.
+func (h *DNSHandler) SetUpstream(ups ...string) {
+	h.mu.Lock()
+	h.Upstrm = ups
+	h.mu.Unlock()
 }
 
 func NewDNSHandler(ip4, ip6 netip.Addr) *DNSHandler {
@@ -160,7 +168,10 @@ func (*DNSHandler) below(hosts map[string]bool, name string) bool {
 
 func (h *DNSHandler) forward(r *dns.Msg) *dns.Msg {
 	c := &dns.Client{Timeout: h.timeout}
-	for _, up := range h.Upstrm {
+	h.mu.Lock()
+	ups := slices.Clone(h.Upstrm)
+	h.mu.Unlock()
+	for _, up := range ups {
 		if resp, _, err := c.Exchange(r, up); err == nil {
 			return resp
 		}

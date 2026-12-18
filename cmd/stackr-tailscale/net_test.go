@@ -388,7 +388,7 @@ func TestDNSHandlerPanel(t *testing.T) {
 		t.Error("seed")
 	}
 	// upstream down: SERVFAIL
-	h.Upstrm = []string{"127.0.0.1:1"}
+	h.SetUpstream("127.0.0.1:1")
 	if r := ask("panel.example.com."); r.Rcode != dns.RcodeServerFailure {
 		t.Errorf("upstream down: rcode %d", r.Rcode)
 	}
