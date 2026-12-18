@@ -306,10 +306,18 @@ func TestRefusedRawRegexpRowGetsTheMainHold(t *testing.T) {
 		for _, rt := range s.Routes {
 			b, _ := json.Marshal(rt)
 			j := string(b)
-			plain = plain || strings.Contains(j, `"/admin"`) && strings.Contains(j, "503") && !strings.Contains(j, "path_regexp")
+			plain = plain || strings.Contains(j, `"/admin/*"`) && strings.Contains(j, "503")
 		}
 		if !plain {
 			t.Errorf("%s: the refused raw row has no plain hold of /admin", name)
+		}
+		semi := false
+		for _, rt := range s.Routes {
+			b, _ := json.Marshal(rt)
+			semi = semi || strings.Contains(string(b), "503") && strings.Contains(string(b), "path_regexp") && strings.Contains(string(b), `"/admin/*"`)
+		}
+		if !semi {
+			t.Errorf("%s: the refused raw row does not hold /admin;x=1", name)
 		}
 	}
 }

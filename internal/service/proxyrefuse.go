@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,6 +207,18 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 	for server, rows := range o.refused.serversOf(cfg) {
 		routes := routesIn(all, server)
 		gotPlain := false
+		// A row with no copy of its own (a raw row) holds the ; and \ spellings
+		// in the same slot: one route, two matcher sets.
+		own := plain
+		if semiRe != "" {
+			hasCopy := false
+			for j, x := range rows {
+				hasCopy = hasCopy || x.ID == row.ID && j < len(routes) && semiPattern(routes[j]) == semiRe
+			}
+			if !hasCopy {
+				own = withSemiSet(plain, semi)
+			}
+		}
 		for j, x := range rows {
 			if x.ID != row.ID || j >= len(routes) {
 				continue
@@ -214,7 +227,7 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 			case semiRe != "" && semiPattern(routes[j]) == semiRe:
 				routes[j] = semi
 			case !gotPlain:
-				routes[j], gotPlain = plain, true
+				routes[j], gotPlain = own, true
 			default:
 				routes[j] = map[string]any{}
 			}
@@ -225,6 +238,24 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 		return nil, row, false
 	}
 	return out, row, true
+}
+
+// withSemiSet is the plain hold with the matcher set of the ; and \ copy added
+// to its match list, so one route holds both spellings.
+func withSemiSet(plain, semi any) any {
+	p, _ := plain.(map[string]any)
+	s, _ := semi.(map[string]any)
+	pm, _ := p["match"].([]any)
+	sm, _ := s["match"].([]any)
+	if p == nil || len(pm) == 0 || len(sm) == 0 {
+		return plain
+	}
+	out := map[string]any{}
+	for k, v := range p {
+		out[k] = v
+	}
+	out["match"] = append(slices.Clone(pm), sm...)
+	return out
 }
 
 // semiPattern is the path_regexp pattern of a route that matches by one
