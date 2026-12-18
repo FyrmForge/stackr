@@ -123,7 +123,7 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 			return
 		}
 		m.Rcode = dns.RcodeServerFailure
-	case (hosts[name] || (st.panel != "" && name == st.panel)) && q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA:
+	case (hosts[name] || (st.panel != "" && name == st.panel)) && q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA && !addressMeaning(q.Qtype):
 		// the split entry sends every type of the name here: only the addresses are ours, the rest (MX, TXT, CAA...) is the public answer
 		if resp := h.forward(r); resp != nil {
 			resp.Id = r.Id
@@ -162,6 +162,18 @@ func (*DNSHandler) below(hosts map[string]bool, name string) bool {
 		if strings.HasSuffix(name, "."+h) {
 			return true
 		}
+	}
+	return false
+}
+
+// addressMeaning are the types that say where a name is or lead to another name: a held name answers
+// them here, empty, and never asks the public resolver (it would learn the name, and a public wildcard
+// CNAME or HTTPS record would send a browser away from the tailnet address). MX, TXT, CAA and the rest
+// carry no address and are forwarded.
+func addressMeaning(t uint16) bool {
+	switch t {
+	case dns.TypeCNAME, dns.TypeDNAME, dns.TypeHTTPS, dns.TypeSVCB, dns.TypeANY:
+		return true
 	}
 	return false
 }

@@ -449,3 +449,31 @@ func TestNodeCloseRemovesItsDirectory(t *testing.T) {
 		t.Fatalf("the directory stayed: %v", err)
 	}
 }
+
+// A held name answers the types that say where it is (HTTPS, SVCB, CNAME, ANY) itself, empty, and never asks upstream.
+func TestHeldNameAnswersAddressTypesLocally(t *testing.T) {
+	var asked atomic.Int32
+	up := startDNS(t, dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		asked.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Answer = append(m.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET}, Txt: []string{"upstream"}})
+		_ = w.WriteMsg(m)
+	}))
+	h := NewDNSHandler(netip.MustParseAddr("100.64.0.5"), netip.Addr{})
+	h.SetUpstream(up)
+	h.SetHosts([]string{"wiki.example.com"})
+	addr := startDNS(t, h)
+	for _, typ := range []uint16{dns.TypeHTTPS, dns.TypeSVCB, dns.TypeCNAME, dns.TypeANY} {
+		r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(new(dns.Msg).SetQuestion("wiki.example.com.", typ), addr)
+		if err != nil || r.Rcode != dns.RcodeSuccess || len(r.Answer) != 0 {
+			t.Errorf("type %d: %v %v", typ, r, err)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("upstream asked %d times", n)
+	}
+	if r, _, err := (&dns.Client{Timeout: 2 * time.Second}).Exchange(new(dns.Msg).SetQuestion("wiki.example.com.", dns.TypeMX), addr); err != nil || len(r.Answer) != 1 {
+		t.Errorf("MX is forwarded: %v %v", r, err)
+	}
+}
