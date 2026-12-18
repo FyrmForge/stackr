@@ -24,7 +24,7 @@ func (h *handler) runs(c *echo.Context, kind string, r service.RunsOnView) ui.Ru
 	v := ui.Runs{
 		State: r.State, Name: r.Name, Own: r.Own, Inherit: inherit + ")",
 		Inherited: r.From != "", From: r.From,
-		Target: r.Target, Reason: r.Reason, Still: r.Still, Down: r.Stopped, Since: r.Since, Newer: r.Newer,
+		Target: r.Target, Reason: r.Reason, Still: r.Still, Down: r.Stopped, Since: r.Since, Newer: r.Newer, BackID: r.BackID,
 		Waiting: r.Waiting, Step: r.Step, Steps: r.Steps, Done: r.Done, Total: r.Total,
 	}
 	if r.From == "default" {
@@ -55,8 +55,22 @@ func (h *handler) runs(c *echo.Context, kind string, r service.RunsOnView) ui.Ru
 	return v
 }
 
-// state is everything the box shows, as text: the box itself and, for an org,
-// its list of placements.
+// runsMark is everything the box shows, as text: the box itself and, for an
+// org, its list of placements.
+func runsMark(kind string, r service.RunsOnView, list []service.PlacementOffer) string {
+	s := r.Mark()
+	if kind == service.ScopeOrg {
+		s += fmt.Sprintf("|%+v", list)
+	}
+	return s
+}
+
+// streamURL is the stream with the mark of the state the page is about to draw.
+func streamURL(c *echo.Context, kind string, r service.RunsOnView, list []service.PlacementOffer) string {
+	return base(c) + "/live?was=" + stream.Mark(runsMark(kind, r, list))
+}
+
+// state is the box's mark as the stream reads it now.
 func (h *handler) state(c *echo.Context) (string, error) {
 	kind, id := scopeOf(c)
 	ctx := c.Request().Context()
@@ -64,19 +78,17 @@ func (h *handler) state(c *echo.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := fmt.Sprintf("%+v", r)
+	var list []service.PlacementOffer
 	if kind == service.ScopeOrg {
-		_, list, err := h.offers(c)
-		if err != nil {
+		if list, err = h.orch.OrgPlacements(ctx, middleware.ScopeOf(c).Org.ID); err != nil {
 			return "", err
 		}
-		s += fmt.Sprintf("|%+v", list)
 	}
-	return s, nil
+	return runsMark(kind, r, list), nil
 }
 
-// streamURL is the stream with the mark of the state the page is about to draw.
-func (h *handler) streamURL(c *echo.Context) string {
+// liveURL is the stream with the box's mark as it reads now.
+func (h *handler) liveURL(c *echo.Context) string {
 	u := base(c) + "/live"
 	if s, err := h.state(c); err == nil {
 		u += "?was=" + stream.Mark(s)

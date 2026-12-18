@@ -32,10 +32,9 @@ func hostMountRig(t *testing.T, data bool) *pmFix {
 		return nil
 	})
 	must(t, err)
+	n.fill(t, n.dev)
 	if data {
 		n.fillVolume(t, n.dev)
-	} else {
-		n.fill(t, n.dev)
 	}
 	return n
 }
@@ -131,8 +130,8 @@ func TestRevokedAfterTheEnvStoppedTheOldCopyStartsAgain(t *testing.T) {
 	n := hostMountRig(t, true)
 	n.wFake.RunDetail = nil
 	m := n.seedMove(t, "m1", n.dev.ID, move.Starting, true)
+	n.noteThenRevoke(t, m.ID)                               // noted while the env still runs on the old node
 	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
-	n.noteThenRevoke(t, m.ID)
 	err := n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: m.ID, EnvID: n.dev.ID})
 	if _, ok := errs.IsNeedsApproval(err); ok || err == nil {
 		t.Fatalf("err = %v, want a plain failure", err)
@@ -194,10 +193,10 @@ func restartRefused(t *testing.T, record bool, change func(*Tile)) {
 	n := hostMountRig(t, true)
 	n.wFake.RunDetail = nil
 	m := n.seedMove(t, "m1", n.dev.ID, move.Starting, true)
-	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
 	if record {
 		n.noteThenRevoke(t, m.ID)
 	}
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start puts the env on the target before it deploys
 	if change != nil {
 		_, _, err := n.orch.UpdateTile(ctx, n.devT.ID, func(x *Tile) error { change(x); return nil })
 		must(t, err)

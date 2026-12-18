@@ -28,13 +28,18 @@ type promoteMove struct {
 	To   string `json:"to"`   // placement name
 }
 
+// MoveRef is what a confirm names for one listed move: the path and the mark
+// of the env, its nodes and placements as the plan showed them.
+func MoveRef(m promote.PlanMove) string { return m.Path + "@" + m.Mark }
+
 // movingKey is the lock key every move job of the env holds, and the one a
 // promote that waits for the move holds too.
 func movingKey(envID string) string { return "moving:" + envID }
 
 // PromoteMoving (owner) is Promote that also moves the envs the plan lists.
-// moves are the paths the caller agreed to ("shop/prod"); they must be exactly
-// the plan's. Nothing is queued unless every check passes; then each move is
+// moves are the refs the caller agreed to (MoveRef, "shop/prod@mark"); they
+// must be exactly the fresh plan's, so a review that is out of date confirms
+// nothing. Nothing is queued unless every check passes; then each move is
 // queued, then the one promote, which waits for all of them.
 func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, releaseID string, ticked, moves []string) (Job, error) {
 	ok, err := o.mayPlace(ctx, by, envID)
@@ -50,7 +55,7 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 	}
 	var want []string
 	for _, m := range pp.Plan.Moves {
-		want = append(want, m.Path)
+		want = append(want, MoveRef(m))
 	}
 	slices.Sort(want)
 	got := slices.Compact(slices.Sorted(slices.Values(moves)))
@@ -63,19 +68,12 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 	if rest := pp.Plan.OtherBlockers(); len(rest) > 1 || len(rest) == 1 && !strings.HasPrefix(rest[0], hostgrant.Prefix) {
 		return Job{}, errs.Conflictf("%s", rest[0])
 	}
+	pj := promoteJob{EnvID: envID, ReleaseID: releaseID, Ticked: ticked, MayPlace: true, Admin: by.Access.Admin}
+	if err := o.promoteGateFor(ctx, pj, true, movesEnv(pp.Plan.Moves, envID)); err != nil { // before anything is queued
+		return Job{}, err
+	}
 	envs := []string{envID}
 	for _, m := range pp.Plan.Moves {
-		e, err := o.store.Environments.Get(ctx, m.EnvID)
-		if err != nil {
-			return Job{}, err
-		}
-		pl, err := o.PlanEnvPin(ctx, m.EnvID, m.To)
-		if err != nil {
-			return Job{}, err
-		}
-		if pl.Restore || e.NodeID == "" {
-			return Job{}, errs.Conflictf("%s cannot be moved from here. Use Runs on in its Placement settings.", m.Path)
-		}
 		if !o.envEmpty(ctx, m.EnvID) { // nothing may stop before every env is known to start again
 			if err := o.moveAccessGate(ctx, m.EnvID); err != nil {
 				return Job{}, err
@@ -112,11 +110,12 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 		pms = append(pms, promoteMove{ID: mj.MoveID, Path: m.Path, To: m.To})
 		keys = append(keys, movingKey(m.EnvID))
 	}
-	pj, err := o.enqueuePromoteJob(ctx, promoteJob{EnvID: envID, ReleaseID: releaseID, Ticked: ticked, MayPlace: true, Admin: by.Access.Admin, Moves: pms}, keys...)
+	pj.Moves = pms
+	pjob, err := o.enqueuePromoteJob(ctx, pj, keys...)
 	if err != nil && len(pms) > 0 {
 		return Job{}, errs.Conflictf("%s moves, but the promote could not be queued: %v", pms[0].Path, err)
 	}
-	return pj, err
+	return pjob, err
 }
 
 // RollbackMoving is PromoteMoving for an older release: one path.
@@ -178,16 +177,34 @@ func movesEnv(ms []promote.PlanMove, envID string) bool {
 // re-homes onto another node is not held by its old node being down: the
 // re-home runs the target's own gates.
 func (o *Orchestrator) promoteGate(ctx context.Context, pj promoteJob) error {
+	moved := false
+	for _, pm := range pj.Moves {
+		if m, err := o.store.Moves.Get(ctx, pm.ID); err == nil && m.EnvID == pj.EnvID {
+			moved = true
+		}
+	}
+	return o.promoteGateFor(ctx, pj, len(pj.Moves) > 0, moved)
+}
+
+// promoteGateFor is promoteGate for a promote that does or does not carry
+// moves; an env that is itself moved is not held by its old node (a full or
+// down node is why it moves), the move's own gates ask the nodes.
+func (o *Orchestrator) promoteGateFor(ctx context.Context, pj promoteJob, hasMoves, moved bool) error {
 	// A plain promote queues behind a move that has a job (the locks order
 	// them, and the promote job asks again when it runs); a move with no job
 	// is stuck or stopped, and nothing would ever end the wait.
-	if len(pj.Moves) == 0 {
+	if !hasMoves {
 		if err := o.plainPromoteBusy(ctx, pj.EnvID); err != nil {
 			return err
 		}
 	}
-	err := o.gateEnv(ctx, pj.EnvID, true)
-	if err == nil || len(pj.Moves) > 0 || !pj.MayPlace || o.copyBackGate(ctx, pj.EnvID) != nil {
+	var err error
+	if moved {
+		err = o.copyBackGate(ctx, pj.EnvID)
+	} else {
+		err = o.gateEnv(ctx, pj.EnvID, true)
+	}
+	if err == nil || hasMoves || !pj.MayPlace || o.copyBackGate(ctx, pj.EnvID) != nil {
 		return err
 	}
 	p, perr := o.promote.Plan(context.WithValue(withMayPlace(ctx, true), placeAdminKey{}, pj.Admin), pj.EnvID, pj.ReleaseID, io.Discard)
@@ -204,6 +221,9 @@ func (o *Orchestrator) promoteMovesDone(ctx context.Context, p promoteJob) error
 	var moved []string
 	for _, pm := range p.Moves {
 		m, err := o.store.Moves.Get(ctx, pm.ID)
+		if errors.Is(err, errs.ErrNotFound) { // the row went with a deleted sibling env
+			continue
+		}
 		if err == nil && movedPhase(m) {
 			moved = append(moved, pm.Path+" already moved and runs on "+pm.To+".")
 			continue
@@ -290,6 +310,9 @@ type PromoteMoveEnv struct {
 	JobID   string `json:"job_id,omitempty"` // the move job
 	Reason  string `json:"reason,omitempty"`
 	Still   string `json:"still,omitempty"`
+	// Back is the placement a copy back (State "back") sends the data to: the
+	// one the env ran on before the move began.
+	Back string `json:"back,omitempty"`
 }
 
 // PromoteMoveStatus is nil when the newest promote of the env is not a Move
@@ -339,13 +362,16 @@ func (o *Orchestrator) PromoteMoveStatus(ctx context.Context, envID, releaseID s
 				}
 				pe.State, pe.Step, pe.Steps, pe.JobID = st.State, st.Step, st.Steps, st.JobID
 				pe.Reason, pe.Still = o.PlacementWording(ctx, st.Reason), st.Still
+				if st.State == RunsOnBack {
+					pe.Back = st.Target
+				}
 				anyStep = anyStep || st.Step > 0 || st.State == RunsOnBack
 			}
 			if pe.State == "done" || pe.State == "" { // not the newest move, or ended without finishing, and nothing else says why
 				pe.State, pe.Reason = RunsOnFailed, o.PlacementWording(ctx, m.Error)
 			}
 			switch pe.State {
-			case RunsOnFailed, RunsOnStuck, RunsOnStopped:
+			case RunsOnFailed, RunsOnStuck, RunsOnStopped, RunsOnCleaning:
 				bad = true
 				if s.Failed == "" {
 					s.Failed, s.Reason = pm.Path, pe.Reason

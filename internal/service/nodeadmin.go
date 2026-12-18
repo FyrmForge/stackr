@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -387,10 +390,52 @@ func (o *Orchestrator) dropNode(ctx context.Context, by *Principal, n store.Node
 		})
 	})
 	if err == nil {
+		if forget {
+			o.endCleaningOn(ctx, n.ID)
+		}
 		o.refreshNodes(ctx)
 		o.kickMesh()
 	}
 	return err
+}
+
+// endCleaningOn ends the moves left at cleaning whose node is gone for good:
+// nothing there is left to clean, and the row would hide the env's real state
+// and block every later move. The tail then runs as for any ended move.
+func (o *Orchestrator) endCleaningOn(ctx context.Context, nodeID string) {
+	ms, err := o.store.Moves.ListUnfinished(ctx)
+	if err != nil {
+		slog.Warn("moves: cleaning on a forgotten node not ended", "node", nodeID, "err", err)
+		return
+	}
+	for _, m := range ms {
+		if m.Phase != move.Cleaning || m.FromNode != nodeID {
+			continue
+		}
+		now := time.Now().UTC()
+		m.Phase, m.FinishedAt, m.Error = move.Done, &now, ""
+		if err := o.store.Moves.Update(ctx, m); err != nil {
+			slog.Warn("moves: cleaning on a forgotten node not ended", "move", m.ID, "err", err)
+			continue
+		}
+		// as a copy back ends: the tail runs for the original row, rolled back
+		var cause error
+		if move.IsBack(m) {
+			orig, err := o.store.Moves.Get(ctx, strings.TrimSuffix(m.ID, "-back"))
+			if err != nil {
+				slog.Warn("moves: original of a copy back not found", "move", m.ID, "err", err)
+				continue
+			}
+			if orig.Error != "" {
+				cause = errors.New(orig.Error)
+			}
+			m = orig
+		}
+		p := moveJob{MoveID: m.ID, EnvID: m.EnvID, Was: o.moveWas(ctx, m)}
+		if err := o.moveTail(ctx, p, m, cause); err != nil && err != cause {
+			slog.Warn("moves: tail of a move on a forgotten node", "move", m.ID, "err", err)
+		}
+	}
 }
 
 // refreshNodes drops the deleted node's client.

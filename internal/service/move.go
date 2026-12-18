@@ -48,12 +48,15 @@ type moveJob struct {
 	// Was is the env's placement before this move took it; a rollback puts it
 	// back. nil = the move did not change it (a placement repoint's own).
 	Was *string `json:"was,omitempty"`
+	// keep: this run ended the row without a rollback of the env's own, so
+	// the placement stays as it is (the env runs on the node it is on).
+	keep bool
 }
 
 // moveFlow is the flow wired to this orchestrator; it holds no state of its
 // own (the rows are the state), so it is cheap to build per call.
 func (o *Orchestrator) moveFlow() *move.Flow {
-	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady, Open: o.openRsync, Remember: o.rememberSince, Landed: o.keepLanded}
+	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady, Open: o.openRsync, Remember: o.rememberSince, Landed: o.keepLanded, Rolling: o.markRolling}
 }
 
 // rsyncDockerfile is the live-move helper. The controller builds it once
@@ -310,17 +313,21 @@ func (o *Orchestrator) cancelledByOlder(ctx context.Context, m EnvMove) bool {
 	return false
 }
 
-// strandedByOlder: a move at starting whose env still is on the old node, and
-// no job running it, was left by a build whose rollback failed (v0.8.62 on its
-// last line) or whose job died. The old side may run and have taken writes
-// since, so it must not start the target from the copy: it ends on the old
-// node, with the reason its row names (cut before the rollback's own).
+// strandedByOlder: an unfinished forward row with no job running it and no
+// mark (its user did not stop it, a cancel is not recorded) was left by a
+// build that died or lost its job. The old side may have run and taken
+// writes since, so no phase goes on from the copy: the row ends on the old
+// node with the reason it names (cut before the rollback's own) and waits for
+// Try again. Not so at cleaning (the move is done), a copy back, or starting
+// with the env already on the target: that runs on.
 func (o *Orchestrator) strandedByOlder(ctx context.Context, m EnvMove) (string, bool) {
-	if move.IsBack(m) || m.Phase != move.Starting {
+	if move.IsBack(m) || m.Phase == move.Cleaning || o.moveCancelled(ctx, m.ID) {
 		return "", false
 	}
-	if e, err := o.store.Environments.Get(ctx, m.EnvID); err != nil || e.NodeID != m.FromNode {
-		return "", false
+	if m.Phase == move.Starting && !o.rollingBack(ctx, m.ID) { // a cut rollback ends on the old node whatever the env says
+		if e, err := o.store.Environments.Get(ctx, m.EnvID); err != nil || e.NodeID != m.FromNode {
+			return "", false
+		}
 	}
 	why, _, _ := strings.Cut(m.Error, "; rollback: ")
 	if why == "" {
@@ -411,6 +418,15 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	if err := o.restopStartingRow(ctx, m); err != nil {
 		return err
 	}
+	o.dropRolling(ctx, m.ID) // a run that goes on is no cut rollback any more
+	if !move.IsBack(m) && m.Phase == move.Queued {
+		// a second press queued behind one that moved the env: nothing is on this node to copy
+		if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil && e.NodeID != m.FromNode {
+			m, err = f.Rollback(ctx, m, errors.New("The env is no longer on the node this move started from. Try again."), r.Log) //nolint:staticcheck // shown as is
+			p.keep = true
+			return o.moveTail(ctx, p, m, err)
+		}
+	}
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")
 	}
@@ -496,7 +512,9 @@ func (o *Orchestrator) moveTail(ctx context.Context, p moveJob, m EnvMove, err e
 	}
 	if moveEnded(m) {
 		o.closeDoors(ctx, m)
-		o.restorePlacementAfterRollback(ctx, p, m)
+		if !p.keep {
+			o.restorePlacementAfterRollback(ctx, p, m)
+		}
 	}
 	if m.PlacementMoveID != nil && (m.Phase == move.Done || m.Phase == move.RolledBack) {
 		if serr := o.placementMoveSettle(ctx, *m.PlacementMoveID, &m); serr != nil {
@@ -696,7 +714,7 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 			case "paused": // a backup's: Docker cannot end a paused process cleanly
 				nctx, err := e.o.withTileNode(ctx, t.ID)
 				if err == nil {
-					err = e.o.docker.Unpause(nctx, c.ID)
+					err = e.o.tiles.Release(nctx, c.ID)
 				}
 				if err != nil {
 					return fmt.Errorf("unpause %s: %w", t.Slug, err)
@@ -744,7 +762,15 @@ func (e moveEnv) Start(ctx context.Context, envID, nodeID string) error {
 	// included) runs on the target
 	ctx = docker.WithNode(ctx, nodeID)
 	var done []string
+	noteID := move.MoveID(ctx)
+	if restart {
+		noteID = id // a rollback skips the same tiles the move did
+	}
+	ran, noted := o.movedTiles(ctx, noteID)
 	for _, t := range deployOrder(ts) {
+		if noted && !ran[t.ID] { // never ran before the move: not started by it
+			continue
+		}
 		_, _ = fmt.Fprintf(log, "deploying %s on the new node\n", t.Slug)
 		tctx, err := o.markDataStart(ctx, t)
 		if err != nil {
@@ -782,6 +808,15 @@ func (e moveEnv) Remove(ctx context.Context, envID, nodeID string) error {
 	if err != nil {
 		return err
 	}
+	return o.teardownOn(ctx, env, ts, nodeID)
+}
+
+// teardownOn drops ts's containers (and VIP rules) on nodeID; a node the env
+// does not live on loses its network too. A node with no row is already clean.
+func (o *Orchestrator) teardownOn(ctx context.Context, env store.Environment, ts []store.Tile, nodeID string) error {
+	if _, err := o.store.Nodes.Get(ctx, nodeID); errors.Is(err, errs.ErrNotFound) {
+		return nil // a forgotten node holds nothing to clean
+	}
 	nctx := docker.WithNode(ctx, nodeID)
 	// No Node on this leaf: it must act on nodeID, not on the env's node.
 	leaf := tile.New(o.store.Tiles, o.docker, o.vip)
@@ -790,9 +825,35 @@ func (e moveEnv) Remove(ctx context.Context, envID, nodeID string) error {
 			return fmt.Errorf("remove %s: %w", t.Slug, err)
 		}
 	}
-	if cur, _ := o.envNode(ctx, envID); cur != nodeID {
+	if cur, _ := o.envNode(ctx, env.ID); cur != nodeID {
 		if err := o.docker.RemoveNetwork(nctx, env.Network); err != nil {
 			slog.Warn("move: old network kept", "env", env.Slug, "node", nodeID, "err", err)
+		}
+	}
+	return nil
+}
+
+// removeMoveLeftovers clears, before the env's tiles go, every other node an
+// unfinished move row of the env names: the delete drops the row that would
+// have cleaned them later. A node that does not answer fails the removal.
+func (o *Orchestrator) removeMoveLeftovers(ctx context.Context, env store.Environment, ts []store.Tile) error {
+	ms, err := o.store.Moves.ListByEnv(ctx, env.ID)
+	if err != nil {
+		return err
+	}
+	done := map[string]bool{env.NodeID: true}
+	for _, m := range ms {
+		if moveEnded(m) {
+			continue
+		}
+		for _, n := range []string{m.FromNode, m.ToNode} {
+			if n == "" || done[n] {
+				continue
+			}
+			done[n] = true
+			if err := o.teardownOn(ctx, env, ts, n); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

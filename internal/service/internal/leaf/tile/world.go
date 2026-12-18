@@ -1191,6 +1191,16 @@ func (l *Leaf) Unpause(ctx context.Context) error {
 	return errors.Join(failed...)
 }
 
+// Release unpauses one container under its hold and drops its pause record:
+// a move's stop of a paused replica (a backup's pause cannot be stopped).
+func (l *Leaf) Release(ctx context.Context, id string) error {
+	h := holdOf(id)
+	h.Lock()
+	defer h.Unlock()
+	defer putHold(id, h)
+	return l.release(ctx, ctx, id)
+}
+
 func (l *Leaf) recover(ctx context.Context, id string, paused bool) error {
 	h := holdOf(id)
 	h.Lock()

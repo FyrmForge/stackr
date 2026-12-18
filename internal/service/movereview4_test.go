@@ -2,15 +2,25 @@ package service
 
 import (
 	"context"
+	"errors"
+	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/planfile"
+	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 func (n *pmFix) newTile(t *testing.T, slug string) store.Tile {
@@ -213,5 +223,380 @@ func TestLostWritesMarkKeepsTheMoveStart(t *testing.T) {
 	at, _ := time.Parse(time.RFC3339Nano, v)
 	if !ok || !at.Equal(m.StartedAt) {
 		t.Fatalf("mark = %q (%t), want %s", v, ok, m.StartedAt)
+	}
+}
+
+// A tile with no volume that depends on one that holds data (an on_deploy
+// function that writes) counts as data holding: its start is marked.
+func TestMarkDataStartCountsTilesWhoseDependencyHoldsData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	init := n.newTile(t, "init")
+	init.Volumes = "state:/state"
+	must(t, n.st.Tiles.Update(ctx, init))
+	web := n.devT
+	web.DependsOn = "init:completed"
+	must(t, n.st.Tiles.Update(ctx, web))
+	mctx := move.WithMove(ctx, "m-dep")
+	tctx, err := n.orch.markDataStart(mctx, web)
+	must(t, err)
+	must(t, startguard.Check(tctx))
+	if _, ok, _ := n.st.Settings.Get(ctx, ranKeyPrefix+"m-dep"); !ok {
+		t.Fatal("a start that runs a data tile inline was not marked")
+	}
+	web.DependsOn = ""
+	must(t, n.st.Tiles.Update(ctx, web))
+	tctx, err = n.orch.markDataStart(move.WithMove(ctx, "m-none"), web)
+	must(t, err)
+	must(t, startguard.Check(tctx))
+	if _, ok, _ := n.st.Settings.Get(ctx, ranKeyPrefix+"m-none"); ok {
+		t.Fatal("a tile with no data and no data dependency was marked")
+	}
+}
+
+// Wrote counts the run containers of a data tile too (a function run).
+func TestWroteCountsRunContainersOfADataTile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	n.dataTile(t)
+	n.ctlFake.Containers = []docker.Container{{
+		ID: "r1", Name: "r1", State: "exited", Image: "nginx:1",
+		Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "run"},
+	}}
+	n.ctlFake.Details = map[string]docker.Detail{"r1": {Started: "2026-12-01T10:00:00Z"}}
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, n.ctl.ID))
+	if ran, _, err := (moveEnv{n.orch}).Wrote(ctx, n.dev.ID, n.ctl.ID); err != nil || !ran {
+		t.Fatalf("a run container that exited: ran=%t err=%v", ran, err)
+	}
+}
+
+// The restart bypass covers only tiles that had a container when the access
+// was recorded: a tile that never ran gets no free pass, and the move's Start
+// does not deploy it.
+func TestRestartBypassAndStartSkipATileThatNeverRan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := hostMountRig(t, true)
+	n.ctlFake.Containers = []docker.Container{{
+		ID: "c1", Name: "c1", State: "running", Image: "nginx:1",
+		Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "replica"},
+	}}
+	maint := n.newTile(t, "maint")
+	maint.Volumes = "host:/srv/maint:/maint"
+	must(t, n.st.Tiles.Update(ctx, maint))
+	want, err := n.orch.moveWanted(ctx, n.dev.ID)
+	must(t, err)
+	_, err = n.orch.hostgrant.Approve(ctx, n.stack, "u-admin", want)
+	must(t, err)
+	must(t, n.orch.recordAccess(ctx, "m-ran", n.dev.ID))
+	for _, l := range n.orch.recordedAccess(ctx, "m-ran").Lines {
+		if strings.Contains(l, "maint") {
+			t.Fatalf("the note covers a tile that never ran: %v", n.orch.recordedAccess(ctx, "m-ran").Lines)
+		}
+	}
+	if len(n.orch.recordedAccess(ctx, "m-ran").Lines) == 0 {
+		t.Fatal("the note lost the tile that ran")
+	}
+	n.wFake.RunDetail = nil
+	must(t, moveEnv{n.orch}.Start(move.WithMove(ctx, "m-ran"), n.dev.ID, "w1"))
+	for _, c := range callNames(n.wFake) {
+		if strings.HasPrefix(c, "Run(") && strings.Contains(c, "maint") {
+			t.Fatalf("Start deployed a tile that never ran: %s", c)
+		}
+	}
+	if !sawCall(n.wFake, "Run(") {
+		t.Fatalf("Start deployed nothing: %v", callNames(n.wFake))
+	}
+}
+
+// Taking an env's tiles down also clears the other node an unfinished move row
+// of the env names: the delete would drop the row that remembers the leftovers.
+func TestRemoveTilesClearsTheNodeAnUnfinishedMoveNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	back := n.seedMove(t, "m1-back", n.dev.ID, move.Cleaning, true)
+	back.FromNode, back.ToNode = "w1", n.ctl.ID // the old side runs on the controller again
+	must(t, n.st.Moves.Update(ctx, back))
+	n.wFake.Containers = []docker.Container{{
+		ID: "left1", Name: "left1", State: "running", Image: "nginx:1",
+		Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "replica"},
+	}}
+	e, err := n.orch.envs.Get(ctx, n.dev.ID)
+	must(t, err)
+	ts, err := n.orch.tiles.List(ctx, n.dev.ID)
+	must(t, err)
+	must(t, n.orch.removeTiles(ctx, e, ts, io.Discard))
+	if !sawCall(n.wFake, "StopRemove(left1)") && !sawCall(n.wFake, "Stop(left1)") {
+		t.Fatalf("the leftover on the other node was not removed: %v", callNames(n.wFake))
+	}
+}
+
+// A removed volume is not restored while its env moves, as a new one is not
+// declared: the move's locks were taken without it.
+func TestRestoreVolumeRefusedWhileTheEnvMoves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	v, _, err := n.orch.volumes.Declare(ctx, VolumeScope{Kind: "env", ID: n.dev.ID}, "data", nil)
+	must(t, err)
+	v, err = n.orch.volumes.Orphan(ctx, v)
+	must(t, err)
+	m := n.seedMove(t, "m-live", n.dev.ID, move.Syncing, true)
+	n.seedJob(t, m, job.Running, nil)
+	err = n.orch.RestoreVolume(ctx, v.ID)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "moving") {
+		t.Fatalf("restore while moving = %v", err)
+	}
+}
+
+// A node on an older stackr than the panel refuses the move: its firewall
+// rules are ordered the old way, and the copy can be blocked.
+func TestMoveChecksRefuseANodeOnAnOlderBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "v9.9.9" }))
+	check := func() planfile.Check {
+		cs, err := n.orch.moveChecks(ctx, []string{n.dev.ID}, n.ctl.ID, "w1")
+		must(t, err)
+		for _, c := range cs {
+			if c.Name == "version" {
+				return c
+			}
+		}
+		return planfile.Check{OK: true} // listed only when it fails
+	}
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v9.8.0"})
+	if c := check(); !c.OK {
+		t.Fatalf("an env with nothing to copy was refused: %+v", c)
+	}
+	n.fillVolume(t, n.dev)
+	if c := check(); c.OK || !strings.Contains(c.Detail, "runs stackr v9.8.0, the panel runs v9.9.9. Put both on the same version first.") {
+		t.Fatalf("older worker = %+v", c)
+	}
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v9.8.0"})
+	cs, err := n.orch.moveChecks(ctx, []string{n.dev.ID}, "", "w1") // a restore: no source to copy from
+	must(t, err)
+	if slices.ContainsFunc(cs, func(c planfile.Check) bool { return c.Name == "version" }) {
+		t.Fatal("a restore from backups was held by the version check")
+	}
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v10.0.0"})
+	if c := check(); c.OK || !strings.Contains(c.Detail, "runs stackr v10.0.0, the panel runs v9.9.9. Put both on the same version first.") {
+		t.Fatalf("newer worker = %+v", c)
+	}
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v9.9.9"})
+	if c := check(); !c.OK {
+		t.Fatalf("same build = %+v", c)
+	}
+}
+
+// A boot ends every unfinished forward row nothing runs, whatever its phase,
+// on the old node; only cleaning, a copy back and a starting row whose env is
+// already on the target run on.
+func TestBootEndsOrphanedForwardRowsOnTheOldNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	for _, ph := range []string{move.Queued, move.Syncing, move.Stopping, move.Copying, move.Final, move.Starting} {
+		m := n.seedMove(t, "m-"+ph, n.dev.ID, ph, true)
+		m.Error = "tile 3 did not start; rollback: node w1 gone"
+		must(t, n.st.Moves.Update(ctx, m))
+		why, ok := n.orch.strandedByOlder(ctx, m)
+		if !ok || why != "tile 3 did not start" {
+			t.Fatalf("%s: stranded = %q %v", ph, why, ok)
+		}
+		must(t, n.st.Moves.Delete(ctx, m.ID))
+	}
+	m := n.seedMove(t, "m-clean", n.dev.ID, move.Cleaning, true)
+	if _, ok := n.orch.strandedByOlder(ctx, m); ok {
+		t.Fatal("cleaning ended")
+	}
+	b := n.seedMove(t, "m-clean-back", n.dev.ID, move.Final, true)
+	if _, ok := n.orch.strandedByOlder(ctx, b); ok {
+		t.Fatal("a copy back ended")
+	}
+	must(t, n.st.Moves.Delete(ctx, m.ID))
+	must(t, n.st.Moves.Delete(ctx, b.ID))
+	s := n.seedMove(t, "m-on", n.dev.ID, move.Starting, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	if _, ok := n.orch.strandedByOlder(ctx, s); ok {
+		t.Fatal("a starting row with the env on the target ended")
+	}
+}
+
+// A second press queued behind a move that took the env away: its row is
+// still queued and names a node the env is no longer on, so it ends rolled
+// back before anything stops.
+func TestQueuedMoveFromTheWrongNodeEndsBeforeAnythingStops(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	m := n.seedMove(t, "m-late", n.dev.ID, move.Queued, true)
+	pw := n.placement(t, "pw", "w1")
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, pw.ID)) // the earlier move put it here
+	was := n.eu.ID
+	_ = n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: m.ID, EnvID: n.dev.ID, Was: &was})
+	if e, _ := n.orch.envs.Get(ctx, n.dev.ID); e.PlacementID != pw.ID {
+		t.Fatalf("the placement was written back to %q while the env runs on the new node", e.PlacementID)
+	}
+	got, err := n.st.Moves.Get(ctx, m.ID)
+	must(t, err)
+	if got.Phase != move.RolledBack || !strings.Contains(got.Error, "no longer on the node this move started from. Try again.") {
+		t.Fatalf("row = %s %q", got.Phase, got.Error)
+	}
+	for _, f := range []*dockerfake.Fake{n.ctlFake, n.wFake} {
+		if sawCall(f, "Stop(") {
+			t.Fatalf("something stopped: %v", callNames(f))
+		}
+	}
+}
+
+// A copy back left at cleaning whose node (the new side, still holding
+// leftovers) is forgotten ends there: the old side runs, the row stops
+// blocking, and the tail puts the placement back.
+func TestForgettingTheNodeOfAStuckCleaningEndsTheCopyBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	orig := n.seedMove(t, "m1", n.dev.ID, move.RolledBack, true)
+	orig.Error = "tile 3 did not start"
+	must(t, n.st.Moves.Update(ctx, orig))
+	b := n.seedMove(t, "m1-back", n.dev.ID, move.Cleaning, true)
+	b.FromNode, b.ToNode = "w1", n.ctl.ID
+	must(t, n.st.Moves.Update(ctx, b))
+	w, err := n.st.Nodes.Get(ctx, "w1")
+	must(t, err)
+	must(t, n.orch.dropNode(ctx, n.admin, w, auditNodeForget, true))
+	got, err := n.st.Moves.Get(ctx, b.ID)
+	must(t, err)
+	if got.Phase != move.Done || got.FinishedAt == nil {
+		t.Fatalf("row = %s", got.Phase)
+	}
+	if ms, _ := n.st.Moves.ListUnfinished(ctx); len(ms) != 0 {
+		t.Fatalf("still unfinished: %v", ms)
+	}
+	// ended as a copy back ends: the tail is the original's, rolled back (a done tail relinks consumers)
+	evs, err := n.orch.SecurityLog(ctx, SecurityFilter{Action: "move.finish"})
+	must(t, err)
+	if len(evs) != 1 || !strings.Contains(evs[0].Detail, "phase=rolled_back") {
+		t.Fatalf("move.finish = %+v", evs)
+	}
+}
+
+// The access note lists deployed tiles: a cron tile has no container but a
+// release that pins it, so a move still starts it; one never deployed is left
+// out.
+func TestAccessNoteListsDeployedCronTilesWithoutAContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := hostMountRig(t, false)
+	cron := n.newTile(t, "nightly")
+	cron.Kind, cron.Schedule = tile.Cron, "0 3 * * *"
+	must(t, n.st.Tiles.Update(ctx, cron))
+	idle := n.newTile(t, "idle")
+	idle.Kind, idle.Schedule = tile.Cron, "0 4 * * *"
+	must(t, n.st.Tiles.Update(ctx, idle))
+	r, err := n.orch.releases.Derive(ctx, n.stack, "", "test", release.EnvLine(n.dev.ID), release.Pin{Slug: "nightly", Repo: "nginx", Digest: "sha256:aa"})
+	must(t, err)
+	_, err = n.orch.envs.SetRelease(ctx, n.dev, r.ID)
+	must(t, err)
+	ts, err := n.orch.ranTiles(ctx, n.dev.ID)
+	must(t, err)
+	var got []string
+	for _, x := range ts {
+		got = append(got, x.Slug)
+	}
+	if !slices.Contains(got, "nightly") || slices.Contains(got, "idle") {
+		t.Fatalf("ran tiles = %v", got)
+	}
+}
+
+// A plain rollback restarts the old copy: the tile that never ran is skipped
+// as the move's own start skips it, so its mount (not in the note) cannot
+// fail the rollback.
+func TestRollbackStartSkipsATileThatNeverRan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := hostMountRig(t, true)
+	n.ctlFake.Containers = append(n.ctlFake.Containers, docker.Container{
+		ID: "c1", Name: "c1", State: "running", Image: "nginx:1",
+		Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "replica"},
+	})
+	maint := n.newTile(t, "maint")
+	maint.Volumes = "host:/srv/maint:/maint"
+	must(t, n.st.Tiles.Update(ctx, maint))
+	n.noteThenRevoke(t, "m-rb") // the note lists the ran tile only, then the grant goes
+	if err := (moveEnv{n.orch}).Start(move.WithRestart(ctx, "m-rb"), n.dev.ID, n.ctl.ID); err != nil && strings.Contains(err.Error(), "maint") {
+		t.Fatalf("the rollback start tried the tile that never ran: %v", err)
+	}
+	for _, c := range callNames(n.ctlFake) {
+		if strings.HasPrefix(c, "Run(") && strings.Contains(c, "maint") {
+			t.Fatalf("deployed maint: %s", c)
+		}
+	}
+}
+
+// A node forgotten before the old copy was started holds nothing to clean:
+// the back row's cleaning ends, and a tile delete is not blocked by it.
+func TestAForgottenNodeCountsAsCleaned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	b := n.seedMove(t, "m1-back", n.dev.ID, move.Cleaning, true)
+	b.FromNode, b.ToNode = "w1", n.ctl.ID
+	must(t, n.st.Moves.Update(ctx, b))
+	must(t, n.st.Nodes.Delete(ctx, "w1")) // gone without endCleaningOn
+	n.wFake.Err = map[string]error{"List": errors.New("no such node"), "Remove": errors.New("no such node"), "Stop": errors.New("no such node")}
+	if err := (moveEnv{n.orch}).Remove(ctx, n.dev.ID, "w1"); err != nil {
+		t.Fatalf("cleaning a forgotten node = %v", err)
+	}
+	e, err := n.orch.envs.Get(ctx, n.dev.ID)
+	must(t, err)
+	ts, err := n.orch.tiles.List(ctx, n.dev.ID)
+	must(t, err)
+	if err := n.orch.removeMoveLeftovers(ctx, e, ts); err != nil {
+		t.Fatalf("removeMoveLeftovers = %v", err)
+	}
+}
+
+// A rollback cut by a restart left its mark: the row, at starting with the
+// env named on the target, ends on the old node instead of running forward.
+func TestBootEndsACutRollbackOnTheOldNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	m := n.seedMove(t, "m-rb", n.dev.ID, move.Starting, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	if _, ok := n.orch.strandedByOlder(ctx, m); ok {
+		t.Fatal("no mark: a starting row with the env on the target runs on")
+	}
+	must(t, n.orch.markRolling(ctx, m.ID))
+	if _, ok := n.orch.strandedByOlder(ctx, m); !ok {
+		t.Fatal("a cut rollback was not ended")
+	}
+}
+
+// A job whose move is rolling back is not resumed after a crash: boot fails
+// it, and the boot rule ends the row on the old node.
+func TestRollingBackMoveJobIsNotResumed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	m := n.seedMove(t, "m-roll", n.dev.ID, move.Starting, true)
+	j, err := n.st.Jobs.Get(ctx, n.seedJob(t, m, job.Running, nil))
+	must(t, err)
+	if !n.orch.moveJobResumes(j) {
+		t.Fatal("a running move job is not resumed")
+	}
+	must(t, n.orch.markRolling(ctx, m.ID))
+	if n.orch.moveJobResumes(j) {
+		t.Fatal("a job cut mid rollback was resumed")
+	}
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	if _, ok := n.orch.strandedByOlder(ctx, m); !ok {
+		t.Fatal("the boot rule did not end the cut rollback")
 	}
 }

@@ -137,6 +137,7 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 	if err != nil {
 		return nil, err
 	}
+	v.Stream = placementStream(urlOf(cd.s), ro)
 	v.Sums = envui.Sums{
 		General:          envui.GeneralSummary(e.Name, e.Color, v.Lock),
 		Deploys:          envui.DeploysSummary(e.FromKind, e.FromBranch, e.Auto, v.Below),
@@ -360,7 +361,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		}
 		who, _ := h.who(c.Request().Context(), cd.s.Org.ID)
 		mv := render.ReleaseModalOf(d, urlOf(cd.s), canStack(c, cd.s, "env.write"), c.QueryParam("on") == "waiting", who)
-		mv.Live, mv.Stream = c.Request().URL.RequestURI(), h.reviewStreamURL(c.Request().Context(), cd, *cd.s.Env, c.Param("release"))
+		mv.Live, mv.Stream = c.Request().URL.RequestURI(), h.reviewStreamURL(c, cd, *cd.s.Env, c.Param("release"))
 		return respond.HTML(c, http.StatusOK, comp.ReleaseModal(mv))
 	}, a.LoginFirst(), a.Require("org.read"))
 	site.POST(e+"/promote/:release", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {

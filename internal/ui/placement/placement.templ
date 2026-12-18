@@ -43,7 +43,7 @@ type Offer struct {
 }
 
 // Runs is the Runs on box, as the service says it. State is rest, queued,
-// moving, back, many, failed, stuck or stopped. Retry is the Try again POST;
+// moving, back, many, failed, stuck, stopped or cleaning. Retry is the Try again POST;
 // "" = the viewer may not.
 type Runs struct {
 	State                    string
@@ -53,6 +53,7 @@ type Runs struct {
 	Since                    time.Time
 	Newer                    []string // volumes already back with the newer data
 	OldCopy                  string   // POST: start the old copy; "" = the viewer may not or not here
+	BackID                   string   // the held copy back the box shows: Start the old copy names it
 	Envs                     []RunsEnv
 	Inherit                  string // the Inherit option's words
 	Target, Reason, Still    string
@@ -129,6 +130,15 @@ func whereNow(still string, stopped bool) string {
 		return " Still runs on " + still + "."
 	}
 	return ""
+}
+
+// cleaningText is where an env runs while its old leftovers are still to go.
+func cleaningText(still, target, reason string) string {
+	s := "Runs on " + still + ". Leftovers on " + target + " could not be removed"
+	if reason = strings.TrimRight(reason, ". "); reason != "" {
+		s += ": " + reason
+	}
+	return s + "."
 }
 
 // unfinishedText is what, then why: "What: why."
@@ -305,6 +315,11 @@ templ runsLine(v View) {
 				<p>{ v.Runs.unfinishedText("The move to " + v.Runs.Target + " did not finish") + whereNow(v.Runs.Still, v.Runs.Down) }</p>
 				@retryButton(v, false)
 			</div>
+		case "cleaning":
+			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
+				<p>{ cleaningText(v.Runs.Still, v.Runs.Target, v.Runs.Reason) }</p>
+				@retryButton(v, false)
+			</div>
 		case "stopped":
 			<div class="flex flex-wrap items-center gap-3 text-sm text-rw-text" role="alert">
 				<p>{ v.Runs.unfinishedText("Stopped. The move to " + v.Runs.Target + " did not finish and the data is not copied back") + v.Runs.newestText() }</p>
@@ -333,12 +348,19 @@ templ oldCopy(v View) {
 		Target:  target(),
 		Word:    v.Runs.Slug,
 		Kept:    []string{"The data on the new node is not deleted."},
-		Vals:    `{"confirm":"` + v.Runs.Slug + `"}`,
-		Body:    lostBody(v.Runs.Since, v.Runs.newerText()),
+		Vals:    oldCopyVals(v.Runs.Slug, v.Runs.BackID),
+		Body:    lostBody(v.Runs.Since, v.Runs.newerText(), v.Runs.Target),
 	})
 }
 
-templ lostBody(since time.Time, newer string) {
+// oldCopyVals is the form of Start the old copy: the slug typed and the copy
+// back row the box shows, so a confirm of another copy back is refused.
+func oldCopyVals(slug, backID string) string {
+	b, _ := json.Marshal(map[string]string{"confirm": slug, "back_id": backID})
+	return string(b)
+}
+
+templ lostBody(since time.Time, newer, target string) {
 	<div class="space-y-2 text-sm text-rw-muted">
 		<p>
 			if since.IsZero() {
@@ -352,6 +374,7 @@ templ lostBody(since time.Time, newer string) {
 		if newer != "" {
 			<p>{ newer }</p>
 		}
+		<p>{ "If " + target + " cannot be reached, its copy may still run there until it answers." }</p>
 	</div>
 }
 
@@ -366,7 +389,7 @@ templ runsEnvs(v View) {
 					if e.JobHref != "" {
 						<a href={ templ.SafeURL(e.JobHref) } class="link inline-flex min-h-11 items-center sm:min-h-0">Job log</a>
 					}
-					if v.editable() && (e.State == "failed" || e.State == "stuck" || e.State == "stopped") {
+					if v.editable() && (e.State == "failed" || e.State == "stuck" || e.State == "stopped" || e.State == "cleaning") {
 						<button type="button" class="btn btn-ghost btn-sm" hx-post={ v.Base + "/move/retry" } hx-vals={ envVals(e.EnvID) } hx-target={ target() } hx-swap="outerHTML">Try again</button>
 					}
 					if e.State == "stopped" && e.Open != "" {
@@ -385,7 +408,7 @@ func envVals(id string) string {
 
 // long is a line with a reason: its buttons wait below it on a phone.
 func (e RunsEnv) long() bool {
-	return e.State == "failed" || e.State == "stuck" || e.State == "stopped"
+	return e.State == "failed" || e.State == "stuck" || e.State == "stopped" || e.State == "cleaning"
 }
 
 // text is the env's line. top is the placement the top line names, "" when
@@ -410,6 +433,8 @@ func (e RunsEnv) text(top string) string {
 		return e.Path + ": could not move to " + e.Target + reason + ". Still runs on " + e.Still + "."
 	case "stopped":
 		return e.Path + ": stopped, the data is not copied back" + reason + "."
+	case "cleaning":
+		return e.Path + ": " + cleaningText(e.Still, e.Target, e.Reason)
 	}
 	return e.Path + ": the move to " + e.Target + " did not finish" + reason + "." + whereNow(e.Still, e.Down)
 }

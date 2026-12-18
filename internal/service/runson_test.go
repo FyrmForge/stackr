@@ -218,7 +218,7 @@ func TestRunsOnBackRows(t *testing.T) {
 	b := n.seedMove(t, "m1-back", n.dev.ID, move.Copying, true)
 	b.StartedAt = f.StartedAt.Add(time.Second)
 	must(t, n.st.Moves.Update(ctx, b))
-	if v, _ := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); v.State != RunsOnStopped || v.Reason != "start failed" {
+	if v, _ := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); v.State != RunsOnStopped || v.Reason != "start failed" || v.BackID != "m1-back" {
 		t.Fatalf("no job: box = %+v", v)
 	}
 	pw := n.placement(t, "pw", "w1")
@@ -233,8 +233,18 @@ func TestRunsOnBackRows(t *testing.T) {
 	must(t, n.st.Jobs.Update(ctx, store.Job{ID: jid, Kind: string(kindMoveEnv), State: job.Done, LockSet: store.StringList{"env:" + n.dev.ID}, Payload: "{}", CreatedAt: time.Now().UTC()}))
 	b.Phase = move.Cleaning
 	must(t, n.st.Moves.Update(ctx, b))
-	if v, _ = n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); v.State != RunsOnRest {
-		t.Fatalf("cleaning: box = %+v, want rest", v)
+	b.Error = "node w1 does not answer"
+	must(t, n.st.Moves.Update(ctx, b))
+	// the old side runs; removing the new side's containers did not finish and no job runs it
+	v, _ = n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
+	if v.State != RunsOnCleaning || v.Reason == "" || v.Target == "" || v.Still == "" {
+		t.Fatalf("cleaning: box = %+v, want a stuck cleaning with its reason and both places", v)
+	}
+	// Try again runs the cleaning of the same row
+	j, err := n.orch.RetryEnvMove(ctx, n.admin, n.dev.ID)
+	must(t, err)
+	if !strings.Contains(j.Payload, b.ID) {
+		t.Fatalf("retry job %q does not name the copy back row", j.Payload)
 	}
 }
 
@@ -431,5 +441,33 @@ func TestUpgradeEndsAMoveAnOlderBuildCancelled(t *testing.T) {
 	must(t, n.st.Jobs.Create(ctx, store.Job{ID: uuid.NewString(), Kind: string(kindMoveEnv), State: job.Failed, LockSet: store.StringList{"env:" + late.EnvID}, Payload: string(b), CreatedAt: old.CreatedAt}))
 	if !n.orch.cancelledByOlder(ctx, late) {
 		t.Fatal("the failed cancel job hid the cancel")
+	}
+}
+
+// After Start the old copy the old side runs: the box is at rest, not still
+// "could not move" with the old cause. The same rows without the owner's
+// choice (a copy back that ran to its end) still offer Try again.
+func TestRunsOnRestAfterStartOldCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	n.placement(t, "pw", "w1")
+	must(t, n.orch.setPin(ctx, ScopeEnv, n.dev.ID, "pw", nil, true))
+	must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, n.eu.ID)) // the move rolled back: it runs where it did
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, n.ctl.ID))
+	f := n.seedMove(t, "m1", n.dev.ID, move.RolledBack, true)
+	f.Error = "deploy app: range of CPUs"
+	must(t, n.st.Moves.Update(ctx, f))
+	b := n.seedMove(t, "m1-back", n.dev.ID, move.Done, true)
+	b.StartedAt = f.StartedAt.Add(time.Second)
+	must(t, n.st.Moves.Update(ctx, b))
+	if v, _ := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID); v.State != RunsOnFailed {
+		t.Fatalf("copy back ran to its end: box = %+v", v)
+	}
+	must(t, n.st.Settings.Set(ctx, oldCopyKeyPrefix+b.ID, "1"))
+	v, err := n.orch.RunsOn(ctx, ScopeEnv, n.dev.ID)
+	must(t, err)
+	if v.State != RunsOnRest || v.Reason != "" || v.Name == "" {
+		t.Errorf("after the old copy: box = %+v", v)
 	}
 }

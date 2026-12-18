@@ -744,3 +744,33 @@ func TestRunLockHoldsQueuedJob(t *testing.T) {
 	}
 	close(b.release)
 }
+
+// Close leaves a job the Resume hook takes running when the handler was cut by
+// the shutdown, but finishes one that failed for a real reason in the grace.
+func TestCloseKeepsOnlyShutdownCutJobsRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  func(context.Context) error
+		want string
+	}{
+		{"cut", func(c context.Context) error { return c.Err() }, job.Running},
+		{"real failure", func(context.Context) error { return errors.New("disk full") }, job.Failed},
+	} {
+		g := newGate(false)
+		h := map[jobs.Kind]jobs.Handler{"k": func(c context.Context, r *jobs.Run) error {
+			g.started <- r.Job.ID
+			<-c.Done()
+			return tc.err(c)
+		}}
+		r, l := setup(t, h, jobs.Options{Resume: func(store.Job) bool { return true }})
+		if err := r.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		id := enqueue(t, r, "k")
+		started(t, g)
+		r.Close()
+		if j, _ := l.Get(ctx, id); j.State != tc.want {
+			t.Fatalf("%s: state = %s, want %s", tc.name, j.State, tc.want)
+		}
+	}
+}

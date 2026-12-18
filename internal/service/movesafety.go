@@ -33,6 +33,9 @@ const (
 	sinceKeyPrefix    = "move.since."
 	ranKeyPrefix      = "move.ran."
 	landedKeyPrefix   = "move.landed."
+	// oldCopyKeyPrefix marks a copy back the owner ended with Start the old
+	// copy: the env runs where it did, so the box says no more of the failure.
+	oldCopyKeyPrefix = "move.oldcopy."
 )
 
 // ---- did the target write ----
@@ -53,14 +56,54 @@ func (o *Orchestrator) rememberSince(ctx context.Context, backID string, at time
 // down. A mark that cannot be written stops the start.
 func (o *Orchestrator) markDataStart(ctx context.Context, t store.Tile) (context.Context, error) {
 	id := move.MoveID(ctx)
-	if id == "" || !tileHoldsVolume(t) {
+	if id == "" {
 		return ctx, nil
+	}
+	if hold, err := o.holdsData(ctx, t); err != nil || !hold {
+		return ctx, err
 	}
 	mark := func() error { return o.markRan(ctx, id) }
 	if t.Kind == tile.Operated {
 		return ctx, mark()
 	}
 	return startguard.With(ctx, mark), nil
+}
+
+// holdsData: t holds a volume, or depends (depends_on, transitively) on a tile
+// that does: its start runs that tile inline (an on_deploy function), which
+// writes under t's own guard. A tile that cannot be read cannot be ruled out.
+func (o *Orchestrator) holdsData(ctx context.Context, t store.Tile) (bool, error) {
+	if tileHoldsVolume(t) {
+		return true, nil
+	}
+	ts, err := o.tiles.List(ctx, t.EnvironmentID)
+	if err != nil {
+		return false, err
+	}
+	bySlug := map[string]store.Tile{}
+	for _, x := range ts {
+		bySlug[x.Slug] = x
+	}
+	seen := map[string]bool{}
+	var walk func(x store.Tile) bool
+	walk = func(x store.Tile) bool {
+		if seen[x.Slug] {
+			return false
+		}
+		seen[x.Slug] = true
+		if tileHoldsVolume(x) {
+			return true
+		}
+		for _, l := range tile.Lines(x.DependsOn) {
+			if s, _, err := tile.ParseDep(l); err == nil {
+				if d, ok := bySlug[s]; ok && walk(d) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(t), nil
 }
 
 func (o *Orchestrator) markRan(ctx context.Context, moveID string) error {
@@ -75,7 +118,7 @@ func (o *Orchestrator) markRanAt(ctx context.Context, moveID string, at time.Tim
 }
 
 func (o *Orchestrator) forgetRan(ctx context.Context, moveID string) {
-	for _, k := range []string{accessKeyPrefix, cancelledKeyPrefix} {
+	for _, k := range []string{accessKeyPrefix, cancelledKeyPrefix, tilesKeyPrefix, rollingKeyPrefix} {
 		_ = o.store.Settings.Delete(ctx, k+strings.TrimSuffix(moveID, "-back"))
 	}
 	if err := o.store.Settings.Delete(ctx, ranKeyPrefix+moveID); err != nil {
@@ -139,7 +182,7 @@ func (o *Orchestrator) moveJobResumes(j store.Job) bool {
 	if err != nil || moveEnded(m) {
 		return false
 	}
-	return !o.moveCancelled(ctx, m.ID) && !o.moveStopped(ctx, m.ID) && !o.moveStopped(ctx, move.BackID(strings.TrimSuffix(m.ID, "-back")))
+	return !o.rollingBack(ctx, m.ID) && !o.moveCancelled(ctx, m.ID) && !o.moveStopped(ctx, m.ID) && !o.moveStopped(ctx, move.BackID(strings.TrimSuffix(m.ID, "-back")))
 }
 
 // markMoveCancel makes the cancel of a live move job durable before the job is
@@ -338,7 +381,11 @@ func (e moveEnv) Wrote(ctx context.Context, envID, nodeID string) (bool, time.Ti
 		if err != nil {
 			return false, time.Time{}, err
 		}
-		for _, c := range cs {
+		runs, err := o.tiles.Role(nctx, t, "run") // a function's run writes too
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		for _, c := range append(cs, runs...) {
 			if c.State == "created" {
 				continue
 			}
@@ -502,10 +549,11 @@ func (o *Orchestrator) EnvCopyBack(ctx context.Context, envID string) (*CopyBack
 // StartOldCopy (owner) is the way out of a copy back that cannot finish, the
 // new node being dead: it skips the copy and starts the env on the old node
 // from the data that node has. Whatever the new node wrote since is lost;
-// confirm is the env slug. Only an env held by a copy back that is not running
+// confirm is the env slug and backID the copy back row the screen showed
+// (CopyBackStatus.MoveID). Only an env held by a copy back that is not running
 // qualifies. The new node's containers are removed by the same row once it
 // answers again (see resumeCleaning).
-func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, confirm string) (Job, error) {
+func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, confirm, backID string) (Job, error) {
 	if by == nil {
 		return Job{}, errs.ErrRefused
 	}
@@ -523,11 +571,17 @@ func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, c
 	if confirm != e.Slug {
 		return Job{}, errs.Invalidf("confirm", "Type %s to confirm.", e.Slug)
 	}
+	if backID != b.ID { // the data the screen showed is not the data this would discard
+		return Job{}, errs.Conflictf("This is not the copy back you saw. Look again.")
+	}
 	if o.moveJobLive(ctx, envID) {
 		return Job{}, errs.Conflictf("The copy back is still running. Wait for it to stop, then try again.")
 	}
 	row, err := o.moveFlow().StartOldCopy(ctx, b.ID)
 	if err != nil {
+		return Job{}, err
+	}
+	if err := o.store.Settings.Set(ctx, oldCopyKeyPrefix+b.ID, "1"); err != nil {
 		return Job{}, err
 	}
 	detail := fmt.Sprintf("%s -> %s phase=%s", b.FromNode, b.ToNode, b.Phase)

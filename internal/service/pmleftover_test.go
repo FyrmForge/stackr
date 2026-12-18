@@ -4,9 +4,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // leftoverRig: placement eu was repointed to w1 and dev landed there; edge was
@@ -96,5 +99,40 @@ func TestBootEndsAPlacementMoveWithNothingLeft(t *testing.T) {
 	}
 	if p, _ := n.st.Placements.Get(ctx, n.eu.ID); p.NodeID != "w1" {
 		t.Fatalf("placement on %q", p.NodeID)
+	}
+}
+
+// An env already recorded on the target whose move is still starting does not
+// make the repoint done: the move may yet fall back to the old node.
+func TestPlacementMoveWaitsForAnEnvWhoseMoveIsStillStarting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	pm := store.PlacementMove{ID: "pm-starting", PlacementID: n.eu.ID, FromNode: n.ctl.ID, ToNode: "w1", State: pmRunning, By: "u-admin", StartedAt: time.Now().UTC()}
+	must(t, n.st.PlacementMoves.Create(ctx, pm))
+	n.seedMove(t, "m-start", n.dev.ID, "starting", true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1")) // Start sets it before any tile starts
+	must(t, n.orch.placementMoveSettle(ctx, pm.ID, nil))
+	if got, _ := n.st.PlacementMoves.Get(ctx, pm.ID); got.State != pmRunning {
+		t.Fatalf("state = %s %q, want running", got.State, got.Error)
+	}
+	if p, _ := n.st.Placements.Get(ctx, n.eu.ID); p.NodeID == "w1" {
+		t.Fatal("the placement took the new node")
+	}
+}
+
+// An env on the target whose move is at cleaning (leftovers only) has moved:
+// the repoint settles.
+func TestPlacementMoveSettlesOverAnEnvAtCleaning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	pm := store.PlacementMove{ID: "pm-clean", PlacementID: n.eu.ID, FromNode: n.ctl.ID, ToNode: "w1", State: pmRunning, By: "u-admin", StartedAt: time.Now().UTC()}
+	must(t, n.st.PlacementMoves.Create(ctx, pm))
+	n.seedMove(t, "m-clean", n.dev.ID, move.Cleaning, true)
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	must(t, n.orch.placementMoveSettle(ctx, pm.ID, nil))
+	if p, _ := n.st.Placements.Get(ctx, n.eu.ID); p.NodeID != "w1" {
+		t.Fatalf("placement on %q, want w1", p.NodeID)
 	}
 }

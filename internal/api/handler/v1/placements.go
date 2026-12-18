@@ -67,6 +67,9 @@ type MovePlanOut struct {
 	Envs      []MoveEnvOut `json:"envs"`
 	Checks    []CheckOut   `json:"checks"`
 	OK        bool         `json:"ok"`
+	// Asks: the move stops something, moves data or changes an ingress, so it
+	// needs the confirm; false = it takes the pin with nothing to stop.
+	Asks bool `json:"asks"`
 	// DNS: the hosts the move sends to another ingress node, hand-managed
 	// ones with the records they need, managed ones with the repoint; each
 	// looked up now.
@@ -121,7 +124,7 @@ func placementOut(p service.Placement) PlacementOut {
 }
 
 func movePlanOut(p service.PlacementMovePlan) MovePlanOut {
-	out := MovePlanOut{Placement: p.Placement, From: p.From, To: p.To, Restore: p.Restore, OK: p.OK, Envs: []MoveEnvOut{}, Checks: []CheckOut{}, DNS: p.DNS}
+	out := MovePlanOut{Placement: p.Placement, From: p.From, To: p.To, Restore: p.Restore, OK: p.OK, Asks: p.Asks(), Envs: []MoveEnvOut{}, Checks: []CheckOut{}, DNS: p.DNS}
 	if out.DNS.Hand == nil {
 		out.DNS = service.DNSMove{Hand: []service.DNSHost{}, Managed: []service.DNSHost{}}
 	}

@@ -194,6 +194,11 @@ func (o *Orchestrator) RestoreVolume(ctx context.Context, id string) error {
 	if _, err := o.scopeOrg(ctx, v.ScopeKind, v.ScopeID); err != nil {
 		return err // its environment or stack is gone too
 	}
+	if v.ScopeKind == "env" {
+		if err := o.refuseWhileMoving(ctx, v.ScopeID); err != nil {
+			return err
+		}
+	}
 	_, err = o.volumes.Restore(ctx, v)
 	return err
 }

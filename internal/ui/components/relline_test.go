@@ -168,3 +168,17 @@ func TestReleaseLineSecondLine(t *testing.T) {
 		t.Error("no separators")
 	}
 }
+
+// A row with review buttons wraps them under the text on a narrow drawer: the
+// text keeps a floor width and the row may wrap, so it never squeezes to a
+// letter per line.
+func TestReleaseLineWrapsItsButtons(t *testing.T) {
+	var b strings.Builder
+	v := ReleaseLineView{Stack: "many", Number: "5", Moves: []ReleaseMove{{Label: "Review plan for qa", Ask: "/x"}}}
+	if err := ReleaseLine(v).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "flex min-w-0 flex-wrap items-center") || !strings.Contains(b.String(), "flex-[1_1_14rem]") {
+		t.Errorf("row does not wrap:\n%s", b.String())
+	}
+}

@@ -1895,6 +1895,9 @@
       },
       "CopyBackOut": {
         "properties": {
+          "back_id": {
+            "type": "string"
+          },
           "held": {
             "type": "boolean"
           },
@@ -5252,6 +5255,9 @@
       },
       "MovePlanOut": {
         "properties": {
+          "asks": {
+            "type": "boolean"
+          },
           "checks": {
             "items": {
               "$ref": "#/components/schemas/CheckOut"
@@ -5291,6 +5297,7 @@
           "envs",
           "checks",
           "ok",
+          "asks",
           "dns"
         ],
         "type": "object"
@@ -8259,6 +8266,9 @@
           "from": {
             "type": "string"
           },
+          "mark": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -8280,6 +8290,7 @@
         },
         "required": [
           "path",
+          "mark",
           "env_id",
           "from",
           "to",
@@ -8366,6 +8377,9 @@
       },
       "PromoteMoveEnv": {
         "properties": {
+          "back": {
+            "type": "string"
+          },
           "env_id": {
             "type": "string"
           },
@@ -10242,12 +10256,16 @@
       },
       "StartOldCopyIn": {
         "properties": {
+          "back_id": {
+            "type": "string"
+          },
           "confirm": {
             "type": "string"
           }
         },
         "required": [
-          "confirm"
+          "confirm",
+          "back_id"
         ],
         "type": "object"
       },
@@ -25188,7 +25206,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/move/old-copy": {
       "post": {
-        "description": "Starts the env from the old placement's data when the copy back cannot finish; confirm is the env slug. Changes made on the new placement since are lost.",
+        "description": "Starts the env from the old placement's data when the copy back cannot finish; confirm is the env slug and back_id the copy back from GET move/copy-back. Changes made on the new placement since are lost.",
         "operationId": "env.move-old-copy",
         "parameters": [
           {

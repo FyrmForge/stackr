@@ -202,6 +202,7 @@ func TestEnvSettingsRows(t *testing.T) {
 		`data-acc="placement" open>`,
 		`<span hidden data-acc-refresh hx-get="/acme/shop/dev/-/drawer?tab=settings" hx-trigger="refresh, sse:placement from:body" hx-swap="none" hx-select-oob="#env-settings-general-head,#env-settings-deploys-head,`, // an in-row save redraws the heads
 		`<summary id="env-settings-placement-head"`,
+		`sse-connect="/acme/shop/dev/-/placement/live?was=`, // the head follows the box's own stream
 		`hx-get="/acme/shop/dev/-/placement"`,
 		`hx-get="/acme/shop/dev/-/vars?bare=1"`,
 		`data-acc="deploys">`,

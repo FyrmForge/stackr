@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -33,6 +34,11 @@ const (
 	RunsOnFailed  = "failed"  // the newest move rolled back; the env is where it was
 	RunsOnStuck   = "stuck"   // an unfinished move with no job behind it
 	RunsOnStopped = "stopped" // a copy back that did not finish: the env is stopped
+	// RunsOnCleaning: the old side runs again, removing the new side's
+	// containers did not finish and no job runs it. Reason is why, Target the
+	// placement that still holds the leftovers, Still the one the env runs on.
+	// Try again (RetryEnvMove) runs the cleaning.
+	RunsOnCleaning = "cleaning"
 )
 
 // RunsOnView is what the box shows. Names are placement names, never nodes.
@@ -53,6 +59,7 @@ type RunsOnView struct {
 	EnvID       string    // the env a single move is of
 	EnvPath     string    // org/stack/env of EnvID
 	Newer       []string  // stopped: volumes already back with the newer data
+	BackID      string    // stopped: the held copy back row, which Start the old copy must name
 	Since       time.Time // stopped: changes made after it are lost on the old copy
 	JobID       string
 	// Waiting is why the move's job waits (the elevated access it lacks, or
@@ -67,6 +74,10 @@ type RunsOnView struct {
 	// line each, apart from the one a single-move line above already says.
 	Envs []RunsOnEnv
 }
+
+// Mark is the box's state as text: what a stream compares to know the box (or
+// a row head that sums it up) changed.
+func (v RunsOnView) Mark() string { return fmt.Sprintf("%+v", v) }
 
 // RunsOnEnv is one env under a stack or org in a state worth a line.
 type RunsOnEnv struct {
@@ -267,7 +278,7 @@ func (o *Orchestrator) RunsOn(ctx context.Context, kind, id string) (RunsOnView,
 		}
 		if s.State != "" {
 			v.State, v.Target, v.Step, v.Steps, v.JobID, v.Reason, v.Still, v.Since = s.State, s.Target, s.Step, s.Steps, s.JobID, o.PlacementWording(ctx, s.Reason), s.Still, s.Since
-			v.Newer, v.Waiting, v.Stopped = s.Newer, s.Waiting, s.Stopped
+			v.Newer, v.Waiting, v.Stopped, v.BackID = s.Newer, s.Waiting, s.Stopped, s.BackID
 			v.EnvID = e.ID
 			v.EnvPath, _ = o.pmEnvPath(ctx, e)
 		}
@@ -300,6 +311,30 @@ func (o *Orchestrator) RunsOn(ctx context.Context, kind, id string) (RunsOnView,
 		return v, err
 	}
 	return v, o.manyMoving(ctx, &v, es)
+}
+
+// PlacementTab is what the Placement tab of a scope draws, read once: the
+// settings, the Runs on box (not for a tile) and the org's placements.
+type PlacementTab struct {
+	Placement PlacementView
+	RunsOn    RunsOnView
+	Offers    []PlacementOffer
+}
+
+// PlacementTab reads the tab of an org, stack, env or tile of org orgID.
+func (o *Orchestrator) PlacementTab(ctx context.Context, kind, id, orgID string) (PlacementTab, error) {
+	var t PlacementTab
+	var err error
+	if t.Placement, err = o.Placement(ctx, kind, id); err != nil {
+		return t, err
+	}
+	if t.Offers, err = o.OrgPlacements(ctx, orgID); err != nil {
+		return t, err
+	}
+	if kind != ScopeTile {
+		t.RunsOn, err = o.RunsOn(ctx, kind, id)
+	}
+	return t, err
 }
 
 // manyMoving fills v with the envs under a stack or org: the top line says
@@ -386,6 +421,7 @@ type envMoveState struct {
 	Step, Steps                         int
 	Since                               time.Time
 	Newer                               []string
+	BackID                              string // stopped: the held copy back row
 	started                             time.Time
 }
 
@@ -453,7 +489,8 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 			}
 			return s, err
 		case hasBack && active.Phase == move.Cleaning:
-			return envMoveState{}, nil // runs on the old side, only leftovers remain
+			s.State, s.Reason = RunsOnCleaning, active.Error // runs on the old side, only leftovers remain
+			s.Target, s.Still = o.nodePlacementName(ctx, active.FromNode), o.nodePlacementName(ctx, e.NodeID)
 		case hasBack && o.heldBack(ctx, e.ID, &s):
 			s.State = RunsOnStopped
 		default:
@@ -467,6 +504,11 @@ func (o *Orchestrator) envMoveState(ctx context.Context, e store.Environment) (e
 	}
 	if f.Phase != move.RolledBack {
 		return envMoveState{}, nil
+	}
+	if hasBack { // the owner chose the old copy: it runs, the failure is behind it
+		if _, chose, _ := o.store.Settings.Get(ctx, oldCopyKeyPrefix+back.ID); chose {
+			return envMoveState{}, nil
+		}
 	}
 	w, err := o.resolvePlacement(ctx, envLikeOf(e))
 	if err != nil || w.NodeID == "" || w.NodeID == e.NodeID {
@@ -485,7 +527,7 @@ func (o *Orchestrator) heldBack(ctx context.Context, envID string, s *envMoveSta
 	if err != nil || cb == nil {
 		return false
 	}
-	s.Since, s.Newer = cb.Since, cb.Newer
+	s.Since, s.Newer, s.BackID = cb.Since, cb.Newer, cb.MoveID
 	if cb.Problem != "" {
 		s.Reason = cb.Problem
 	}

@@ -935,6 +935,9 @@ func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts 
 			aw = append(aw, away{t, m})
 		}
 	}
+	if err := o.removeMoveLeftovers(ctx, e, ts); err != nil {
+		return err
+	}
 	removed, err := o.promote.Remove(ctx, e, ts, log)
 	for _, a := range aw {
 		if !slices.Contains(removed, a.t.ID) {

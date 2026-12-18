@@ -249,21 +249,31 @@ func TestStartOldCopyNeedsTheSlugAndAHeldCopyBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
-	if _, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug); !isConflict(err) {
+	if _, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug, "x"); !isConflict(err) {
 		t.Fatalf("no copy back: %v", err)
 	}
 	_, back := heldRows(t, n, move.Stopping)
-	if _, err := n.orch.StartOldCopy(ctx, nil, n.dev.ID, n.dev.Slug); !errors.Is(err, errs.ErrRefused) {
+	if _, err := n.orch.StartOldCopy(ctx, nil, n.dev.ID, n.dev.Slug, back.ID); !errors.Is(err, errs.ErrRefused) {
 		t.Fatalf("no principal: %v", err)
 	}
-	if _, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, "nope"); err == nil {
+	if _, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, "nope", back.ID); err == nil {
 		t.Fatal("a wrong confirm was accepted")
 	}
 	if got, _ := n.st.Moves.Get(ctx, back.ID); got.Phase != move.Stopping {
 		t.Fatalf("phase moved without a confirm: %s", got.Phase)
 	}
+	// a confirm of another copy back (an older screen) changes nothing
+	for _, id := range []string{"", "other-back"} {
+		_, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug, id)
+		if !isConflict(err) || !strings.Contains(err.Error(), "This is not the copy back you saw. Look again.") {
+			t.Fatalf("back id %q: %v", id, err)
+		}
+	}
+	if got, _ := n.st.Moves.Get(ctx, back.ID); got.Phase != move.Stopping {
+		t.Fatalf("phase moved for another copy back: %s", got.Phase)
+	}
 	n.ctlFake.Details = map[string]docker.Detail{}
-	j, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug)
+	j, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug, back.ID)
 	must(t, err)
 	if !strings.Contains(j.Payload, back.ID) {
 		t.Fatalf("job payload %q does not name the copy back row", j.Payload)

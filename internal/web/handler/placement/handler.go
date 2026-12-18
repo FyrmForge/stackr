@@ -140,19 +140,6 @@ func hint(o service.PlacementOffer) string {
 	return " (" + strings.Join(parts, ", ") + ")"
 }
 
-// offers is the org's placement list, by name and in order.
-func (h *handler) offers(c *echo.Context) (map[string]service.PlacementOffer, []service.PlacementOffer, error) {
-	list, err := h.orch.OrgPlacements(c.Request().Context(), middleware.ScopeOf(c).Org.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	by := map[string]service.PlacementOffer{}
-	for _, o := range list {
-		by[o.Name] = o
-	}
-	return by, list, nil
-}
-
 func options(ns []service.PlacementNode, by map[string]service.PlacementOffer, keep func(service.PlacementNode) bool) []ui.Option {
 	var out []ui.Option
 	for _, n := range ns {
@@ -167,18 +154,19 @@ func options(ns []service.PlacementNode, by map[string]service.PlacementOffer, k
 func (h *handler) build(c *echo.Context) (ui.View, error) {
 	ctx, s := c.Request().Context(), middleware.ScopeOf(c)
 	kind, id := scopeOf(c)
-	// the stream's mark is taken before the rows are read: a change after it is never lost
+	tab, err := h.orch.PlacementTab(ctx, kind, id, s.Org.ID)
+	if err != nil {
+		return ui.View{}, err
+	}
+	pv, list := tab.Placement, tab.Offers
+	by := map[string]service.PlacementOffer{}
+	for _, o := range list {
+		by[o.Name] = o
+	}
+	// the stream's mark is of the rows the page draws: a change after it is never lost
 	var stream string
 	if kind != service.ScopeTile {
-		stream = h.streamURL(c)
-	}
-	pv, err := h.orch.Placement(ctx, kind, id)
-	if err != nil {
-		return ui.View{}, err
-	}
-	by, list, err := h.offers(c)
-	if err != nil {
-		return ui.View{}, err
+		stream = streamURL(c, kind, tab.RunsOn, list)
 	}
 	v := ui.View{
 		Scope:       kind,
@@ -200,11 +188,7 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 		FocusChange: c.QueryParam("back") != "",
 	}
 	if kind != service.ScopeTile {
-		r, err := h.orch.RunsOn(ctx, kind, id)
-		if err != nil {
-			return v, err
-		}
-		v.Runs = h.runs(c, kind, r)
+		v.Runs = h.runs(c, kind, tab.RunsOn)
 	}
 	if can(c, write) {
 		v.Base = base(c)
@@ -503,7 +487,7 @@ func (h *handler) Retry(c *echo.Context) error {
 // OldCopy is POST …/move/old-copy (confirm): start the env from the old
 // node's copy after a copy back that cannot finish.
 func (h *handler) OldCopy(c *echo.Context) error {
-	_, err := h.orch.StartOldCopy(c.Request().Context(), middleware.Principal(c), middleware.ScopeOf(c).Env.ID, c.FormValue("confirm"))
+	_, err := h.orch.StartOldCopy(c.Request().Context(), middleware.Principal(c), middleware.ScopeOf(c).Env.ID, c.FormValue("confirm"), c.FormValue("back_id"))
 	return h.answer(c, err)
 }
 
@@ -546,7 +530,7 @@ func (h *handler) Status(c *echo.Context) error {
 	case "done", "rolled_back":
 		v.State = ms.Move.Phase
 	default:
-		v.Refresh, v.Stream = base(c)+"/move/status", h.streamURL(c)
+		v.Refresh, v.Stream = base(c)+"/move/status", h.liveURL(c)
 	}
 	for _, st := range ms.Steps {
 		v.Steps = append(v.Steps, ui.StepView{Label: st.Label, State: st.State, Detail: st.Detail})

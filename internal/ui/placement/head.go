@@ -13,6 +13,8 @@ func Head(rest, state, target string) string {
 		return "moving to " + target
 	case "failed":
 		return "move failed"
+	case "cleaning":
+		return "cleanup stopped"
 	case "stuck", "stopped":
 		return "move stopped"
 	}

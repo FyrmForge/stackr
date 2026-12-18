@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -181,13 +183,24 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		if len(pl.Envs) == 0 { // same node: the env is re-homed, nothing moves
 			continue
 		}
+		if pl.Restore || e.NodeID == "" { // no way to confirm it here: Runs on does it
+			out[path] = planfile.MoveFact{From: pl.From, To: placement, Env: e.ID, Busy: path + " cannot be moved from here. Use Runs on in its Placement settings."}
+			continue
+		}
 		l := pl.Envs[0]
 		out[path] = planfile.MoveFact{
 			From: pl.From, To: placement, Checks: pl.Checks, Downtime: l.Downtime,
-			Env: e.ID, Volumes: l.Volumes, Tiles: l.Tiles, Bytes: l.Bytes, Warnings: pl.Warnings,
+			Env: e.ID, Mark: moveMark(e.ID, e.NodeID, target.NodeID, pl.From, placement), Volumes: l.Volumes, Tiles: l.Tiles, Bytes: l.Bytes, Warnings: pl.Warnings,
 		}
 	}
 	return out, nil
+}
+
+// moveMark names one move: the env, both nodes and both placements. Sizes are
+// not in it, they change all the time.
+func moveMark(envID, fromNode, toNode, from, to string) string {
+	h := sha256.Sum256([]byte(strings.Join([]string{envID, fromNode, toNode, from, to}, "\x00")))
+	return hex.EncodeToString(h[:6])
 }
 
 // movable are the stack's envs a pin can move: static ones, by path.

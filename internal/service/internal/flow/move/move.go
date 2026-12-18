@@ -28,6 +28,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,6 +118,10 @@ type Flow struct {
 	// Landed records that the volume slug is fully back on the source (a copy
 	// back row's passes, one volume each); nil = skip.
 	Landed func(ctx context.Context, backID, slug string) error
+	// Rolling makes a rollback durable before it touches anything: a restart
+	// that cuts it off must end the move on the old node, never run it
+	// forward (the rollback rewrites the phase); nil = skip.
+	Rolling func(ctx context.Context, moveID string) error
 }
 
 type moveKey struct{}
@@ -158,18 +163,23 @@ type Request struct {
 	Live            bool
 }
 
+// beginMu makes Begin's check and insert one step (a Flow is made per call).
+var beginMu sync.Mutex
+
 // Begin writes the queued row. One unfinished move per env.
 func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 	if r.From == r.To {
 		return store.EnvMove{}, errs.Invalidf("node", "the env is already on that node")
 	}
+	beginMu.Lock()
+	defer beginMu.Unlock()
 	have, err := f.Moves.ListByEnv(ctx, r.EnvID)
 	if err != nil {
 		return store.EnvMove{}, err
 	}
 	for _, m := range have {
 		if !ended(m.Phase) {
-			return store.EnvMove{}, errs.Conflictf("A move of this env is already running.")
+			return store.EnvMove{}, errs.Conflictf("A move of this env has not finished. Open Runs on and use Try again.")
 		}
 	}
 	m := store.EnvMove{
@@ -227,7 +237,7 @@ func (f *Flow) Run(ctx context.Context, id string, log io.Writer) (store.EnvMove
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return m, err
+				return m, errors.Join(context.Cause(ctx), err) // the runner sees why it was cut
 			}
 			if m.Phase == Cleaning {
 				m.Error = err.Error()
@@ -268,6 +278,13 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 		if ran, since, err := f.Env.Wrote(WithMove(ctx, m.ID), m.EnvID, m.ToNode); err != nil || ran {
 			return f.copyBack(run, m, cause, since, log)
 		}
+	}
+	if f.Rolling != nil {
+		if err := f.Rolling(ctx, m.ID); err != nil {
+			return m, errors.Join(cause, fmt.Errorf("rollback mark: %w", err))
+		}
+	}
+	if m.Phase == Starting {
 		// ponytail: best effort, a partial target start is cleared by the next move's Start
 		_ = f.Env.Remove(ctx, m.EnvID, m.ToNode)
 	}
@@ -372,7 +389,10 @@ func (f *Flow) step(ctx context.Context, m *store.EnvMove, log io.Writer) error 
 		err = f.sync(ctx, m, true, log)
 	case Starting:
 		if IsBack(*m) {
-			err = f.cleanTemp(ctx, *m) // leftovers of an aborted pass must not start with the data
+			err = f.stopReceivers(ctx, *m) // no receiver of the copy may write while the app opens the volume
+			if err == nil {
+				err = f.cleanTemp(ctx, *m) // leftovers of an aborted pass must not start with the data
+			}
 		}
 		if err == nil {
 			sctx := WithMove(ctx, m.ID)
@@ -650,10 +670,15 @@ const (
 )
 
 // atomicFlags make a pass replace nothing until every file has arrived: the
-// receiver writes into .~tmp~ folders and renames them all at the end, and
-// deletes at the end too. An aborted pass leaves the old files as they were
-// (and temp folders, which cleanTemp removes).
+// receiver writes into a temp folder per directory (partialDir) and renames
+// them all at the end, and deletes at the end too. An aborted pass leaves the
+// old files as they were (and temp folders, which cleanTemp removes).
 const atomicFlags = " --delay-updates --delete-delay"
+
+// partialDir is the temp folder name of the copy back move id: relative, so
+// it stays in the volume (same filesystem as the final names), and its own, so
+// an app folder named .~tmp~ is never taken for rsync's.
+func partialDir(moveID string) string { return ".stkr-" + moveID + "~" }
 
 func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Volume, srcAddr, dstAddr string, check, atomic bool) error {
 	port := RsyncPort + i
@@ -687,7 +712,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		flags += " --checksum"
 	}
 	if atomic {
-		flags += atomicFlags
+		flags += atomicFlags + " --partial-dir=" + partialDir(moveID)
 	}
 	cid, err := src.Run(ctx, docker.ContainerSpec{
 		Name:    client,
@@ -744,6 +769,28 @@ func (f *Flow) dropHelpers(ctx context.Context, m store.EnvMove) {
 	}
 }
 
+// stopReceivers removes the rsync helpers of a copy back before the old side
+// starts: the daemon that receives on the node it starts on (a failure stops
+// the start: it may still be renaming files into the volume), the client on
+// the far node best effort. A helper that is gone is fine.
+func (f *Flow) stopReceivers(ctx context.Context, m store.EnvMove) error {
+	src, dst, err := f.docks(m)
+	if err != nil {
+		return err
+	}
+	vols, err := f.Env.Volumes(ctx, m.EnvID)
+	if err != nil {
+		return err
+	}
+	for i := range vols {
+		if err := dst.StopRemove(ctx, helperName(m.ID, i, "d")); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return fmt.Errorf("the copy's receiver for %s could not be removed: %w", vols[i].Slug, err)
+		}
+		_ = src.StopRemove(ctx, helperName(m.ID, i, "c"))
+	}
+	return nil
+}
+
 // safeAddr: the address goes into a shell line.
 func safeAddr(a string) bool {
 	return a != "" && strings.Trim(a, "0123456789abcdefABCDEF.:") == ""
@@ -762,9 +809,11 @@ func logf(log io.Writer, format string, a ...any) {
 	}
 }
 
-// cleanScript removes what an aborted --delay-updates pass leaves in a volume.
-// ponytail: an app folder named .~tmp~ is rsync's own temp name and goes with them on a copy back; a different temp dir (--temp-dir) would avoid it.
-const cleanScript = `find /data -type d -name '.~tmp~' -prune -exec rm -rf {} +`
+// cleanScript removes what an aborted --delay-updates pass of the move leaves
+// in a volume: its own temp folders, nothing else.
+func cleanScript(moveID string) string {
+	return fmt.Sprintf("find /data -type d -name '%s' -prune -exec rm -rf {} +", partialDir(moveID))
+}
 
 // cleanTemp clears the old side's volumes of an aborted pass's leftovers
 // before it starts. Only the target of the copy back is touched.
@@ -799,7 +848,7 @@ func (f *Flow) cleanVolume(ctx context.Context, d Docker, moveID string, i int, 
 	id, err := d.Run(ctx, docker.ContainerSpec{
 		Name:    name,
 		Image:   RsyncImage,
-		Cmd:     []string{"sh", "-c", cleanScript},
+		Cmd:     []string{"sh", "-c", cleanScript(moveID)},
 		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
 		Volumes: []string{v.Name + ":/data"},
 	})

@@ -228,6 +228,7 @@ func TestMovePlacementFailureAndRetry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
+	n.fill(t, n.dev) // a tile that never ran is not started by a move
 	n.wFake.Err = map[string]error{"Run": context.DeadlineExceeded}
 	j, err := n.orch.MovePlacement(ctx, n.admin, "eu", "w1", "eu", false)
 	must(t, err)

@@ -123,7 +123,7 @@ func queuedPromoteMove(t *testing.T) (*rehomeRig, Job) {
 	ctx := context.Background()
 	r.volume(t, r.prod, false)
 	r.orch.upgrading.Store(true) // hold the queue
-	pj, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	pj, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	return r, pj
 }

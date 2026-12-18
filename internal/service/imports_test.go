@@ -148,6 +148,7 @@ func TestMovePullsImports(t *testing.T) {
 	n.ctlFake.Host.Arch, n.wFake.Host.Arch = "x86_64", "aarch64"
 	n.wFake.RunID = "new"
 	n.wFake.Details = map[string]docker.Detail{"new": {Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.2"}}}
+	n.fill(t, n.dev) // a tile that never ran is not started by a move
 
 	j, err := n.startMove(&Principal{User: User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}, n.dev.ID, "w1", false)
 	must(t, err)

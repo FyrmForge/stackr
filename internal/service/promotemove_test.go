@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -21,6 +23,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/release"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -71,6 +74,20 @@ func (r *rehomeRig) promoteJobs(t *testing.T) []Job {
 	return out
 }
 
+// refs are the confirm refs of the plan's moves of the paths (all when none).
+func (r *rehomeRig) refs(t *testing.T, envID string, paths ...string) []string {
+	t.Helper()
+	pp, err := r.orch.PlanPromote(context.Background(), adminP(), envID, r.rel)
+	must(t, err)
+	var out []string
+	for _, m := range pp.Plan.Moves {
+		if len(paths) == 0 || slices.Contains(paths, m.Path) {
+			out = append(out, MoveRef(m))
+		}
+	}
+	return out
+}
+
 func notOwner() *Principal {
 	return &Principal{User: User{ID: "u-x"}, Access: authz.User{ID: "u-x", Active: true}}
 }
@@ -93,7 +110,7 @@ func TestPromoteMovingOneClick(t *testing.T) {
 	if n := moveJobs(t, r.twoNodes); n != 0 {
 		t.Fatalf("a bare promote queued %d moves", n)
 	}
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	if j = r.wait(t, j); j.State != job.Done {
 		t.Fatalf("promote = %s %q", j.State, j.Error)
@@ -151,7 +168,7 @@ func TestPromoteMovingFailedMoveThenRetry(t *testing.T) {
 	ctx := context.Background()
 	r.volume(t, r.prod, false)
 	r.wFake.Err = map[string]error{"Run": errors.New("daemon down")}
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	if j = r.wait(t, j); j.State != job.Failed || !strings.Contains(j.Error, "so nothing was promoted") {
 		t.Fatalf("promote = %s %q", j.State, j.Error)
@@ -171,7 +188,7 @@ func TestPromoteMovingFailedMoveThenRetry(t *testing.T) {
 		t.Fatalf("the plan no longer offers the move: %+v", pp.Plan)
 	}
 	r.wFake.Err = nil
-	j, err = r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err = r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	if j = r.wait(t, j); j.State != job.Done {
 		t.Fatalf("retry = %s %q", j.State, j.Error)
@@ -198,7 +215,7 @@ func TestPromoteMovingStackPinSeveralEnvs(t *testing.T) {
 	if !slices.Equal(paths, []string{"shop/prod", "shop/qa"}) {
 		t.Fatalf("moves = %v", paths)
 	}
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.n().dev.ID, r.rel, nil, paths)
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.n().dev.ID, r.rel, nil, r.refs(t, r.n().dev.ID))
 	must(t, err)
 	for _, k := range []string{movingKey(r.prod.ID), movingKey(r.qa.ID)} {
 		if !slices.Contains(j.LockSet, k) {
@@ -271,7 +288,7 @@ func TestPromoteMovingOtherBlockerAndAutomatic(t *testing.T) {
 	if len(pp.Plan.Moves) != 1 || len(pp.Plan.OtherBlockers()) == 0 {
 		t.Fatalf("plan = moves %v blockers %v", pp.Plan.Moves, pp.Plan.Blockers)
 	}
-	if _, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"}); err == nil {
+	if _, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod")); err == nil {
 		t.Error("another blocker was not refused")
 	}
 	if n := moveJobs(t, r.twoNodes); n != 0 {
@@ -294,7 +311,7 @@ func TestPromoteMovingKeepsOtherQueuedPromote(t *testing.T) {
 	r.volume(t, r.prod, false)
 	qj, err := r.orch.enqueuePromote(ctx, r.qa.ID, r.rel, false, false)
 	must(t, err)
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	r.wait(t, j)
 	if got, err := r.orch.GetJob(ctx, qj.ID); err != nil || got.State == job.Cancelled {
@@ -317,8 +334,8 @@ func TestPromoteMovesDoneReadsRows(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "shop/qa did not move to w1pl, so nothing was promoted: ") || strings.Contains(err.Error(), "on w1 ") {
 		t.Errorf("failed move: %v", err)
 	}
-	if err := r.orch.promoteMovesDone(ctx, promoteJob{Moves: []promoteMove{{ID: "gone", Path: "shop/qa", To: "w1pl"}}}); err == nil {
-		t.Error("a missing move row passed")
+	if err := r.orch.promoteMovesDone(ctx, promoteJob{Moves: []promoteMove{{ID: "gone", Path: "shop/qa", To: "w1pl"}}}); err != nil {
+		t.Errorf("a move row that went with its deleted env refused: %v", err)
 	}
 }
 
@@ -358,7 +375,7 @@ func TestPromoteMovingSecondMoveFails(t *testing.T) {
 	r.volume(t, r.qa, false)
 	r.wFake.Err = map[string]error{"CreateVolume(data-qa)": errors.New("disk full")}
 	dev := r.n().dev
-	j, err := r.orch.PromoteMoving(ctx, adminP(), dev.ID, r.rel, nil, []string{"shop/prod", "shop/qa"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), dev.ID, r.rel, nil, r.refs(t, dev.ID, "shop/prod", "shop/qa"))
 	must(t, err)
 	j = r.wait(t, j)
 	if j.State != job.Failed || !strings.Contains(j.Error, "shop/qa did not move to w1pl, so nothing was promoted") ||
@@ -399,7 +416,7 @@ func TestPromoteMovingSecondMoveFails(t *testing.T) {
 		t.Error("the old list was accepted")
 	}
 	r.wFake.Err = nil
-	j, err = r.orch.PromoteMoving(ctx, adminP(), dev.ID, r.rel, nil, []string{"shop/qa"})
+	j, err = r.orch.PromoteMoving(ctx, adminP(), dev.ID, r.rel, nil, r.refs(t, dev.ID, "shop/qa"))
 	must(t, err)
 	if j = r.wait(t, j); j.State != job.Done {
 		t.Fatalf("retry = %s %q", j.State, j.Error)
@@ -459,7 +476,7 @@ func TestRollbackMovingMovesThenRollsBack(t *testing.T) {
 	if len(pp.Plan.Moves) != 1 || !r.orch.IsRollback(ctx, r.prod.ID, r.rel) {
 		t.Fatalf("plan = %+v", pp.Plan)
 	}
-	j, err := r.orch.RollbackMoving(ctx, adminP(), r.prod.ID, r.rel, []string{"shop/prod"})
+	j, err := r.orch.RollbackMoving(ctx, adminP(), r.prod.ID, r.rel, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	if j = r.wait(t, j); j.State != job.Done {
 		t.Fatalf("rollback = %s %q", j.State, j.Error)
@@ -499,7 +516,7 @@ func TestRestartMoveDonePromoteQueued(t *testing.T) {
 	h[kindPromote] = func(ctx context.Context, _ *jobs.Run) error { <-ctx.Done(); return ctx.Err() } // the promote has not run
 	first := jobs.New(r.orch.jobRows, h, t.TempDir(), jobs.Options{})
 	must(t, first.Start(ctx))
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	for range 500 {
 		ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID)
@@ -539,7 +556,7 @@ func TestRestartMoveInterrupted(t *testing.T) {
 	h[kindMoveEnv] = func(ctx context.Context, _ *jobs.Run) error { <-ctx.Done(); return ctx.Err() } // cut off at its start
 	first := jobs.New(r.orch.jobRows, h, t.TempDir(), jobs.Options{})
 	must(t, first.Start(ctx))
-	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"})
+	j, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	for range 500 {
 		if js, _ := r.st.Jobs.ListByState(ctx, "running"); len(js) > 0 {
@@ -548,7 +565,7 @@ func TestRestartMoveInterrupted(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	first.Close()
-	must(t, r.orch.resumeMoves(ctx)) // what a boot does
+	must(t, r.orch.resumeMoves(ctx)) // what a boot does: nothing runs the move, so it ends on the old node
 	r.restartRunner(t)
 	if j = r.wait(t, j); j.State != job.Failed {
 		t.Fatalf("promote = %s %q, want it to apply nothing", j.State, j.Error)
@@ -556,18 +573,18 @@ func TestRestartMoveInterrupted(t *testing.T) {
 	if e := r.env(t, r.prod.ID); e.ReleaseID != nil {
 		t.Error("promote applied before the move was done")
 	}
-	for range 500 { // the resumed move ends
-		if ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID); len(ms) == 1 && ms[0].Phase == move.Done {
+	for range 500 { // the move ends rolled back, waiting for Try again
+		if ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID); len(ms) == 1 && ms[0].Phase == move.RolledBack {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	st, err := r.orch.PromoteMoveStatus(ctx, r.prod.ID, r.rel)
 	must(t, err)
-	if st == nil || st.State != PromoteFailed || !st.MovesStopped || st.Envs[0].State != "done" {
+	if st == nil || st.State != PromoteFailed || !st.MovesStopped || st.Envs[0].State != "failed" || !strings.Contains(st.Envs[0].Reason, "cut off") {
 		t.Fatalf("status = %+v", st)
 	}
-	j2, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, nil)
+	j2, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
 	must(t, err)
 	if j2 = r.wait(t, j2); j2.State != job.Done {
 		t.Fatalf("promote again = %s %q", j2.State, j2.Error)
@@ -615,4 +632,190 @@ func TestRehomeManagedRecordFollowsNode(t *testing.T) {
 	if got := f.shop(); !slices.Equal(got, []string{"A 198.51.100.2"}) {
 		t.Errorf("after the re-home = %v, want the new node's address", got)
 	}
+}
+
+// A promote the gate refuses queues no move, and an env that moves off a full
+// node is not held by that node's disk.
+func TestPromoteMovingGateBeforeMoves(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "pin: ctlpl\n", "")
+	ctx := context.Background()
+	addPlacement(t, r.twoNodes, "ctlpl", r.ctl.ID, true)
+	for _, e := range []Environment{r.n().dev, r.prod, r.qa} {
+		must(t, r.st.Environments.SetNode(ctx, e.ID, "w1"))
+		must(t, r.st.Environments.SetPlacement(ctx, e.ID, r.w1pl.ID))
+	}
+	r.volume(t, r.prod, false)
+	r.volume(t, r.qa, false)
+	small := worker.Facts{Arch: "amd64", DiskFree: 100 << 20, DiskTotal: 1000 << 30, MemFree: 8 << 30}
+	r.orch.mesh.Report(ctx, "w1", small)
+	paths := func(envID string) []string {
+		pp, err := r.orch.PlanPromote(ctx, adminP(), envID, r.rel)
+		must(t, err)
+		var out []string
+		for _, mv := range pp.Plan.Moves {
+			out = append(out, MoveRef(mv))
+		}
+		return out
+	}
+	// dev stays where it is on the full node: refused, and nothing moved
+	if _, err := r.orch.PromoteMoving(ctx, adminP(), r.n().dev.ID, r.rel, nil, paths(r.n().dev.ID)); err == nil {
+		t.Fatal("a promote the disk gate refuses was queued")
+	}
+	if n := moveJobs(t, r.twoNodes); n != 0 {
+		t.Errorf("%d moves queued before the refused promote", n)
+	}
+	// prod moves off the full node: that node's disk does not hold it
+	r2 := newPinMoveRig(t, "", ", pin: ctlpl")
+	addPlacement(t, r2.twoNodes, "ctlpl", r2.ctl.ID, true)
+	must(t, r2.st.Environments.SetNode(ctx, r2.prod.ID, "w1"))
+	must(t, r2.st.Environments.SetPlacement(ctx, r2.prod.ID, r2.w1pl.ID))
+	r2.volume(t, r2.prod, false)
+	r2.orch.mesh.Report(ctx, "w1", small)
+	r2.ctlFake.RunDetail = r2.wFake.RunDetail
+	j, err := r2.orch.PromoteMoving(ctx, adminP(), r2.prod.ID, r2.rel, nil, paths2(r2))
+	must(t, err)
+	if j = r2.wait(t, j); j.State != job.Done {
+		t.Fatalf("promote = %s %q", j.State, j.Error)
+	}
+}
+
+func paths2(r *rehomeRig) []string {
+	pp, _ := r.orch.PlanPromote(context.Background(), adminP(), r.prod.ID, r.rel)
+	var out []string
+	for _, mv := range pp.Plan.Moves {
+		out = append(out, MoveRef(mv))
+	}
+	return out
+}
+
+// The confirm names the move it was shown: a plain path, or a mark of an
+// earlier plan (another node, another placement), confirms nothing.
+func TestPromoteMovingRefusesStaleMark(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", ", pin: w1pl")
+	ctx := context.Background()
+	r.volume(t, r.prod, false)
+	ref := r.refs(t, r.prod.ID)[0]
+	if !strings.HasPrefix(ref, "shop/prod@") || len(ref) <= len("shop/prod@") {
+		t.Fatalf("ref = %q", ref)
+	}
+	for _, bad := range []string{"shop/prod", "shop/prod@", "shop/prod@0123456789ab"} {
+		_, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{bad})
+		if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "What moves has changed") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if n := moveJobs(t, r.twoNodes); n != 0 {
+		t.Errorf("%d moves queued", n)
+	}
+	// another owner moved the env to another node meanwhile: the old ref no longer matches
+	must(t, r.st.Environments.SetNode(ctx, r.prod.ID, "w2"))
+	if got := r.refs(t, r.prod.ID); len(got) > 0 && got[0] == ref {
+		t.Errorf("ref %q did not change with the node", ref)
+	}
+	must(t, r.st.Environments.SetNode(ctx, r.prod.ID, r.ctl.ID))
+	if _, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{ref}); err != nil {
+		t.Errorf("the shown ref: %v", err)
+	}
+}
+
+// A pin that read as "empty, no question" re-homes only: an env a promote is
+// busy on is not moved with no question, the box asks.
+func TestEnvPinOfABusyEmptyEnvAsksInsteadOfMoving(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", "")
+	ctx := context.Background()
+	r.n().tile(t, r.prod)
+	if !r.orch.envEmpty(ctx, r.prod.ID) {
+		t.Fatal("rig: the env is not empty")
+	}
+	r.orch.upgrading.Store(true) // hold the queue: the promote stays queued
+	if _, err := r.orch.enqueuePromote(ctx, r.prod.ID, r.rel, false, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.orch.PinScope(ctx, adminP(), ScopeEnv, r.prod.ID, "w1pl", "")
+	var mn *MoveNeeded
+	if !errors.As(err, &mn) {
+		t.Fatalf("err = %v, want the confirm", err)
+	}
+	if n := moveJobs(t, r.twoNodes); n != 0 {
+		t.Errorf("%d moves queued with no question", n)
+	}
+	if e := r.env(t, r.prod.ID); e.NodeID == "w1" || e.PinPlacementID != nil {
+		t.Errorf("env = node %q pin %v", e.NodeID, e.PinPlacementID)
+	}
+}
+
+// An env that waits for a node needs no move, so no confirm: the pin gives it
+// the target's node.
+func TestEnvWithNoNodeTakesAPinWithNoConfirm(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", "")
+	ctx := context.Background()
+	must(t, r.st.Environments.SetNode(ctx, r.qa.ID, ""))
+	if _, err := r.orch.MoveEnvToPlacement(ctx, adminP(), r.qa.ID, "w1pl", ""); err != nil {
+		t.Fatalf("a nodeless env asked for a confirm: %v", err)
+	}
+	if e := r.env(t, r.qa.ID); e.NodeID != "w1" || e.PlacementID != r.w1pl.ID {
+		t.Errorf("env = node %q placement %q", e.NodeID, e.PlacementID)
+	}
+}
+
+// A listed move that cannot be confirmed from the review (no node to copy
+// from) is a plan blocker with the way out, not a move with a button.
+func TestMoveWithNoNodeIsABlockerNotAMove(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "pin: w1pl\n", "")
+	ctx := context.Background()
+	must(t, r.st.Environments.SetNode(ctx, r.qa.ID, ""))
+	must(t, r.st.Volumes.Create(ctx, store.Volume{ID: uuid.NewString(), ScopeKind: "env", ScopeID: r.qa.ID, Slug: "data", Name: "data-qa", NodeID: r.ctl.ID, CreatedAt: time.Now()}))
+	pp, err := r.orch.PlanPromote(ctx, adminP(), r.n().dev.ID, r.rel)
+	must(t, err)
+	if len(pp.Plan.Moves) != 0 {
+		t.Errorf("moves = %+v", pp.Plan.Moves)
+	}
+	want := "shop/qa cannot be moved from here. Use Runs on in its Placement settings."
+	if !slices.ContainsFunc(pp.Plan.Blockers, func(b string) bool { return strings.Contains(b, want) }) {
+		t.Errorf("blockers = %q, want %q", pp.Plan.Blockers, want)
+	}
+}
+
+// A panel restart (Close) cuts a move job but does not end it: the row stays
+// running, the next Start resumes it, and the move finishes on the target. A
+// move whose job failed for a real reason ends on the old node at boot.
+func TestGracefulRestartResumesAMoveAndAFailedJobEndsIt(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", ", pin: w1pl")
+	ctx := context.Background()
+	r.volume(t, r.prod, false)
+	r.orch.jobs.Close()
+	h := r.orch.handlers()
+	h[kindMoveEnv] = func(ctx context.Context, _ *jobs.Run) error { <-ctx.Done(); return ctx.Err() } // cut off at its start
+	first := jobs.New(r.orch.jobRows, h, t.TempDir(), jobs.Options{Resume: r.orch.moveJobResumes})
+	must(t, first.Start(ctx))
+	_, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, r.refs(t, r.prod.ID, "shop/prod"))
+	must(t, err)
+	for range 500 {
+		if js, _ := r.st.Jobs.ListByState(ctx, "running"); len(js) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	first.Close()
+	if js, _ := r.st.Jobs.ListByState(ctx, job.Running); !slices.ContainsFunc(js, func(j store.Job) bool { return j.Kind == string(kindMoveEnv) }) {
+		t.Fatal("the move job did not stay running through Close")
+	}
+	rn := jobs.New(r.orch.jobRows, r.orch.handlers(), t.TempDir(), jobs.Options{Resume: r.orch.moveJobResumes})
+	must(t, rn.Start(ctx))
+	t.Cleanup(rn.Close)
+	must(t, r.orch.resumeMoves(ctx))
+	for range 1000 {
+		if ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID); len(ms) == 1 && ms[0].Phase == move.Done {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID)
+	t.Fatalf("the resumed move did not finish: %+v", ms)
 }

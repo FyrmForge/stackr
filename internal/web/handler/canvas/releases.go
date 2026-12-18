@@ -198,7 +198,7 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 	}
 	rv.Live = f.Base + "?tab=releases&env=" + e.ID + "&plan=" + plan // what the review's stream fetches
 	rv.Running = h.rolloutRunning(ctx, cd, e, rs, plan)
-	rv.Stream = h.reviewStreamURL(ctx, cd, e, plan) // any promote of the env redraws it
+	rv.Stream = h.reviewStreamURL(c, cd, e, plan) // any promote of the env redraws it
 	if canGo {
 		rv.Action = f.Base + "/promote/" + plan
 		if cd.kind == "stack" {

@@ -208,8 +208,10 @@ func (h *H) PlanPromote() Endpoint {
 // (Change.Key) to apply; unticked ones stay.
 type PromoteIn struct {
 	Ticked []string `json:"ticked"`
-	// Move are the envs the plan lists as moving ("shop/prod"), confirmed. They
-	// must be exactly the plan's moves; without them a plan with moves is refused.
+	// Move are the moves the plan lists, confirmed, each as the plan shows it:
+	// "shop/prod@<mark>", the path and its mark (plan moves[].mark). They must be
+	// exactly the plan's moves now, else "What moves has changed"; without them
+	// a plan with moves is refused.
 	Move []string `json:"move"`
 }
 

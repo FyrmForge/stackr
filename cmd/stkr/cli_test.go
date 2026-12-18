@@ -1590,7 +1590,7 @@ func TestPromoteMoves(t *testing.T) {
 	answers := map[string]string{
 		"/releases": `[{"id":"r7","number":7}]`,
 		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["shop/prod moves to eu-prod"],"move_blockers":["shop/prod moves to eu-prod"],` +
-			`"moves":[{"path":"shop/prod","from":"default","to":"eu-prod","downtime":"about 20 s","volumes":2,"bytes":1073741824,"warnings":["prod mounts /srv/media, which is not copied"]}]}}`,
+			`"moves":[{"path":"shop/prod","mark":"abc123","from":"default","to":"eu-prod","downtime":"about 20 s","volumes":2,"bytes":1073741824,"warnings":["prod mounts /srv/media, which is not copied"]}]}}`,
 		"/promote/r7":      `{"id":"j1","state":"queued"}`,
 		"/promote-move/r7": `{"state":"promoting","envs":[{"path":"shop/prod","target":"eu-prod","state":"done"}]}`,
 	}
@@ -1601,7 +1601,7 @@ func TestPromoteMoves(t *testing.T) {
 	}
 	r = fake(t, answers)
 	code, out, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move", "--no-wait")
-	if w := writes(r); code != 0 || len(w) != 1 || !strings.Contains(w[0], `"move":["shop/prod"]`) ||
+	if w := writes(r); code != 0 || len(w) != 1 || !strings.Contains(w[0], `"move":["shop/prod@abc123"]`) ||
 		!strings.Contains(out, "stops for about 20 s") || !strings.Contains(errw, "not copied") {
 		t.Errorf("--move = %d out %q err %q, writes %v", code, out, errw, w)
 	}
@@ -1636,7 +1636,7 @@ func TestPromoteMovesPartialFailure(t *testing.T) {
 	r := fake(t, map[string]string{
 		"/releases": `[{"id":"r7","number":7}]`,
 		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],` +
-			`"moves":[{"path":"shop/dev","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1},{"path":"shop/prod","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
+			`"moves":[{"path":"shop/dev","mark":"d1","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1},{"path":"shop/prod","mark":"p1","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
 		"/promote/r7": `{"id":"j1","state":"queued"}`,
 		"/promote-move/r7": `{"state":"failed","failed":"shop/prod","reason":"The disk is full.","envs":[` +
 			`{"path":"shop/dev","target":"eu-prod","state":"done"},{"path":"shop/prod","target":"eu-prod","state":"failed"}]}`,
@@ -1649,12 +1649,57 @@ func TestPromoteMovesPartialFailure(t *testing.T) {
 	fake(t, map[string]string{ // no env to name: the reason alone
 		"/releases": `[{"id":"r7","number":7}]`,
 		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],` +
-			`"moves":[{"path":"shop/dev","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
+			`"moves":[{"path":"shop/dev","mark":"d1","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
 		"/promote/r7":      `{"id":"j1","state":"queued"}`,
 		"/promote-move/r7": `{"state":"failed","reason":"The image is gone.","envs":[]}`,
 	})
 	if code, _, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move"); code == 0 ||
 		!strings.Contains(errw, "the promote failed: The image is gone.") || strings.Contains(errw, "(none)") {
 		t.Errorf("failure without an env = %d %q", code, errw)
+	}
+}
+
+// A copy back that stopped is not retried by promoting again: the way out
+// is stkr move --retry.
+func TestPromoteMovesStoppedCopyBackSaysMoveRetry(t *testing.T) {
+	fake(t, map[string]string{
+		"/releases": `[{"id":"r7","number":7}]`,
+		"/plan/r7": `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],` +
+			`"moves":[{"path":"shop/prod","mark":"p1","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`,
+		"/promote/r7":      `{"id":"j1","state":"queued"}`,
+		"/promote-move/r7": `{"state":"failed","failed":"shop/prod","reason":"The node did not answer.","envs":[{"path":"shop/prod","target":"eu-prod","state":"stopped"}]}`,
+	})
+	code, _, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move")
+	if code == 0 || !strings.Contains(errw, "stkr move --stack shop --env prod --retry") || strings.Contains(errw, "same command again") {
+		t.Errorf("stopped copy back = %d %q", code, errw)
+	}
+}
+
+// A 404 from the move status (a newer promote of the env, or no move job) is
+// no failure: the promote is followed by its job id.
+func TestPromoteMovesFollowsTheJobWhenStatusIsGone(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p := req.URL.Path
+		switch {
+		case strings.HasSuffix(p, "/releases"):
+			_, _ = io.WriteString(w, `[{"id":"r7","number":7}]`)
+		case strings.HasSuffix(p, "/plan/r7"):
+			_, _ = io.WriteString(w, `{"can_deploy":false,"plan":{"changes":[],"blockers":["x"],"move_blockers":["x"],`+
+				`"moves":[{"path":"shop/prod","mark":"abc123","from":"default","to":"eu-prod","downtime":"about 5 s","volumes":1,"bytes":1}]}}`)
+		case strings.HasSuffix(p, "/promote-move/r7"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"Not Found"}`)
+		case strings.HasSuffix(p, "/events"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: end\ndata: {\"job\":{\"id\":\"j1\",\"state\":\"done\"},\"log\":\"promoted\\n\"}\n\n")
+		default:
+			_, _ = io.WriteString(w, `{"id":"j1","kind":"promote","state":"queued"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv.URL)
+	code, out, errw := cli(t, "-y", "promote", "7", "--stack", "shop", "--env", "prod", "--move")
+	if code != 0 || !strings.Contains(out, "promoted") {
+		t.Errorf("promote = %d out %q err %q", code, out, errw)
 	}
 }

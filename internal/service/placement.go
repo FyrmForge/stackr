@@ -1227,7 +1227,15 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 		if confirm != e.Slug && pmAsks([]PlacementMovePlan{plan}) {
 			return nil, &MoveNeeded{Plans: []PlacementMovePlan{plan}}
 		}
-		j, err := o.MoveEnvToPlacement(ctx, by, envID, p.Name, e.Slug)
+		// What the caller typed goes on: a plan that read "empty, no question"
+		// only re-homes, and an env that is no longer empty (or is busy)
+		// asks like any other.
+		j, err := o.MoveEnvToPlacement(ctx, by, envID, p.Name, confirm)
+		if inv, ok := errs.IsInvalid(err); ok && inv.Field == "confirm" && confirm != e.Slug {
+			if plan, perr := o.PlanEnvPin(ctx, envID, p.Name); perr == nil {
+				return nil, &MoveNeeded{Plans: []PlacementMovePlan{plan}}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

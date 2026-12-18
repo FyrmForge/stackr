@@ -174,7 +174,8 @@ func TestRunsOnStoppedOldCopy(t *testing.T) {
 		}
 	}
 	body := b.do(t, "GET", "/acme/shop/dev/-/placement", nil).Body.String()
-	for _, want := range []string{"Stopped.", "start failed", "Start the old copy", `word="dev"`, "Changes made since", `hx-post="/acme/shop/dev/-/placement/move/old-copy"`, "Try again"} {
+	for _, want := range []string{"Stopped.", "start failed", "Start the old copy", `word="dev"`, "Changes made since", `hx-post="/acme/shop/dev/-/placement/move/old-copy"`, "Try again",
+		"&#34;back_id&#34;:&#34;m1-back&#34;", "If default cannot be reached, its copy may still run there until it answers."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("stopped box lacks %q\n%s", want, body)
 		}
@@ -183,6 +184,28 @@ func TestRunsOnStoppedOldCopy(t *testing.T) {
 	seedEnv(t, m)
 	if rec := m.do(t, "POST", "/acme/shop/dev/-/placement/move/old-copy", url.Values{"confirm": {"dev"}}); rec.Code != http.StatusForbidden {
 		t.Errorf("member old copy = %d, want 403", rec.Code)
+	}
+}
+
+// A copy back that ended with leftovers still on the new side says where the
+// env runs and why they stay, with Try again for an owner only.
+func TestRunsOnCleaning(t *testing.T) {
+	b := newBrowser(t, "owner")
+	envID := seedEnv(t, b)
+	now := time.Now()
+	for _, m := range []service.EnvMove{
+		{ID: "m1", EnvID: envID, FromNode: "a", ToNode: "b", Live: true, Phase: "rolled_back", StartedAt: now, FinishedAt: &now, Error: "start failed"},
+		{ID: "m1-back", EnvID: envID, FromNode: "b", ToNode: "a", Live: true, Phase: "cleaning", StartedAt: now.Add(time.Second), Error: "the disk is busy"},
+	} {
+		if err := b.env.Store.Moves.Create(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := b.do(t, "GET", "/acme/shop/dev/-/placement", nil).Body.String()
+	for _, want := range []string{"Runs on ", "Leftovers on ", "could not be removed: the disk is busy.", "Try again", `hx-post="/acme/shop/dev/-/placement/move/retry"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("cleaning box lacks %q\n%s", want, body)
+		}
 	}
 }
 

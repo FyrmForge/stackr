@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +40,9 @@ type cnode struct {
 	daemons map[int]string // published port -> volume
 	clients map[string]docker.ContainerSpec
 	cleaned []string // volumes whose leftovers were cleared
+	removed []string // containers StopRemove was asked for
+	// failRemove, when set, answers a StopRemove of that name
+	failRemove func(name string) error
 	// rsync, when set, runs instead of the mirror: it may copy part of it and
 	// fail.
 	rsync func(from, to *cnode, src, dst string) error
@@ -154,7 +158,7 @@ func (n *cnode) Run(_ context.Context, s docker.ContainerSpec) (string, error) {
 	n.w.mu.Lock()
 	defer n.w.mu.Unlock()
 	vol, _, _ := strings.Cut(s.Volumes[0], ":")
-	if s.Cmd[2] == cleanScript { // leftovers of an aborted pass
+	if strings.HasPrefix(s.Cmd[2], "find /data") { // leftovers of an aborted pass
 		n.cleaned = append(n.cleaned, vol)
 		n.clients[s.Name] = s
 		return s.Name, nil
@@ -179,7 +183,7 @@ func (n *cnode) Wait(_ context.Context, id string) (int, error) {
 	n.w.mu.Lock()
 	s := n.clients[id]
 	n.w.mu.Unlock()
-	if s.Cmd[2] == cleanScript {
+	if strings.HasPrefix(s.Cmd[2], "find /data") {
 		return 0, nil
 	}
 	mt := rsyncURL.FindStringSubmatch(s.Cmd[2])
@@ -206,7 +210,15 @@ func (n *cnode) Wait(_ context.Context, id string) (int, error) {
 	return 0, nil
 }
 
-func (n *cnode) StopRemove(context.Context, string) error { return nil }
+func (n *cnode) StopRemove(_ context.Context, name string) error {
+	n.w.mu.Lock()
+	n.removed = append(n.removed, name)
+	n.w.mu.Unlock()
+	if n.failRemove != nil {
+		return n.failRemove(name)
+	}
+	return nil
+}
 
 // cenv is the env's side: starting a node writes what the tiles there would.
 type cenv struct {
@@ -586,6 +598,64 @@ func TestDeadTargetDuringCopyBackStartsNothingThenStartOldCopy(t *testing.T) {
 	}
 }
 
+// The old side never opens its volume while a receiver of the copy may still
+// write into it: the daemon on that node is removed first, and a failure stops the start.
+func TestBackStartRemovesTheReceiversFirst(t *testing.T) {
+	r := newBackRig(t)
+	r.env.onStart = func(node string) error {
+		if node == "b" {
+			r.w.nodes["b"].vols["vol1"]["new.txt"] = "b only"
+			r.w.nodes["b"].dead = true
+			return errors.New("tile 3 did not start")
+		}
+		return nil
+	}
+	m := r.begin(t, true)
+	_, _ = r.f.Run(context.Background(), m.ID, nil)
+	back, _ := r.moves.Get(context.Background(), BackID(m.ID))
+	if _, err := r.f.StartOldCopy(context.Background(), back.ID); err != nil {
+		t.Fatal(err)
+	}
+	daemon := helperName(back.ID, 0, "d")
+	r.w.nodes["a"].failRemove = func(name string) error {
+		if name == daemon {
+			return errors.New("docker is down")
+		}
+		return nil
+	}
+	if _, err := r.f.Run(context.Background(), back.ID, nil); err == nil || !strings.Contains(err.Error(), "docker is down") {
+		t.Fatalf("err = %v, want the failed removal", err)
+	}
+	if slices.Contains(r.env.calls(), "start a") {
+		t.Fatalf("the old side started beside a receiver: %v", r.env.calls())
+	}
+	r.w.nodes["a"].failRemove = nil
+	_, _ = r.f.Run(context.Background(), back.ID, nil)
+	if !slices.Contains(r.env.calls(), "start a") || !slices.Contains(r.w.nodes["a"].removed, daemon) {
+		t.Fatalf("calls %v removed %v", r.env.calls(), r.w.nodes["a"].removed)
+	}
+}
+
+// Two presses that land together make one move row, not two.
+func TestBeginMakesOneRowForTwoPresses(t *testing.T) {
+	r := newBackRig(t)
+	var wg sync.WaitGroup
+	var made atomic.Int32
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := r.f.Begin(context.Background(), Request{EnvID: "e1", From: "a", To: "b", Live: true}); err == nil {
+				made.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if made.Load() != 1 {
+		t.Fatalf("%d rows made, want 1", made.Load())
+	}
+}
+
 func TestStartOldCopyRefusesWhatIsNotAHeldCopyBack(t *testing.T) {
 	r := newBackRig(t)
 	m := r.begin(t, true)
@@ -786,6 +856,16 @@ func TestBackPassReplacesFilesOnlyAtTheEndAndCleansLeftovers(t *testing.T) {
 	for _, s := range r.w.nodes["a"].clients { // the forward passes run from a
 		if strings.Contains(s.Cmd[2], "--delay-updates") {
 			t.Errorf("a forward pass is delayed too: %s", s.Cmd[2])
+		}
+	}
+	// the pass keeps its temp files in a folder of its own: the app's own .~tmp~ is never touched
+	tmp := ".stkr-" + BackID(m.ID) + "~"
+	if !strings.Contains(back, "--partial-dir="+tmp) {
+		t.Errorf("copy back client %q lacks --partial-dir=%s", back, tmp)
+	}
+	for _, s := range r.w.nodes["a"].clients {
+		if strings.HasPrefix(s.Cmd[2], "find /data") && (!strings.Contains(s.Cmd[2], "'"+tmp+"'") || strings.Contains(s.Cmd[2], ".~tmp~")) {
+			t.Errorf("clean script %q must remove only %s", s.Cmd[2], tmp)
 		}
 	}
 	// the old side's volume is cleared before the pass and again before it starts

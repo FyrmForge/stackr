@@ -524,7 +524,7 @@ func placement(h *v1.H) []Route {
 		{http.MethodPut, env + "/pin", "env.pin-set", "placement.write", h.SetEnvPin()},
 		{http.MethodPost, env + "/move/retry", "env.move-retry", "placement.write", h.RetryEnvMove().Describe("Takes a move that did not finish up again; a move that rolled back moves again to where the pins say.")},
 		{http.MethodGet, env + "/move/copy-back", "env.copy-back", "placement.write", h.EnvCopyBack().Describe("Says whether a failed move is copying the env's data back, and since when changes on the new placement are lost if the old copy starts.")},
-		{http.MethodPost, env + "/move/old-copy", "env.move-old-copy", "placement.write", h.StartOldCopy().Describe("Starts the env from the old placement's data when the copy back cannot finish; confirm is the env slug. Changes made on the new placement since are lost.")},
+		{http.MethodPost, env + "/move/old-copy", "env.move-old-copy", "placement.write", h.StartOldCopy().Describe("Starts the env from the old placement's data when the copy back cannot finish; confirm is the env slug and back_id the copy back from GET move/copy-back. Changes made on the new placement since are lost.")},
 	}
 	for _, s := range []struct {
 		base, name string

@@ -356,6 +356,15 @@ func TestPinEnv(t *testing.T) {
 	if code, out, errw = cli(t, append([]string{"-y"}, args...)...); code != 1 || !strings.Contains(out, "FAIL  tags") || len(writes(r)) != 0 {
 		t.Errorf("failed check = %d %q %q, writes %v", code, out, errw, writes(r))
 	}
+	// an empty env: the plan says it asks nothing, so no question and no confirm
+	idle := strings.Replace(strings.Replace(plan, `],"ok":true}`, `],"ok":true,"asks":false}`, 1), `"downtime":"about 20 s"`, `"downtime":"none, nothing runs on it"`, 1)
+	r = fake(t, map[string]string{"/pin-plan": idle, "/pin": `{"scope":"acme/shop/prod","placement":"eu-prod"}`})
+	if code, out, errw = cli(t, args...); code != 0 || strings.Contains(out+errw, "stops") {
+		t.Errorf("idle = %d %q %q", code, out, errw)
+	}
+	if w := writes(r); len(w) != 1 || w[0] != `PUT /api/v1/orgs/acme/stacks/shop/envs/prod/pin {"placement":"eu-prod"}` {
+		t.Errorf("idle writes = %v", w)
+	}
 	// no move: a plain set
 	r = fake(t, map[string]string{"/pin-plan": `{"envs":[],"checks":[],"ok":true}`, "/pin": `{"scope":"acme/shop/prod","placement":"eu-prod"}`})
 	if code, out, errw = cli(t, args...); code != 0 || !strings.Contains(out, "acme/shop/prod: envs go to eu-prod") {

@@ -691,11 +691,12 @@ func (a *app) move(c *cobra.Command, p, release string, dry, withMove bool, verb
 		body["ticked"] = remove
 	}
 	if withMove && len(moves) > 0 {
-		var paths []string
+		var paths, refs []string
 		for _, m := range moves {
 			paths = append(paths, cell(asMap(m)["path"]))
+			refs = append(refs, cell(asMap(m)["path"])+"@"+cell(asMap(m)["mark"]))
 		}
-		body["move"] = paths
+		body["move"] = refs
 		question += " It moves " + strings.Join(paths, ", ") + " first; each stops while it moves."
 	}
 	if err := a.confirm(question); err != nil {

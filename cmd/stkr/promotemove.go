@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -37,6 +39,10 @@ func (a *app) followMoves(p, release string) error {
 	said := map[string]string{}
 	for {
 		v, err := a.call(GET, p+"/promote-move/"+release, nil)
+		var he *apiErr
+		if errors.As(err, &he) && he.Status == http.StatusNotFound {
+			return nil // a newer promote of the env, or no move job: the promote job is followed by its id
+		}
 		if err != nil {
 			return err
 		}
@@ -61,7 +67,16 @@ func (a *app) followMoves(p, release string) error {
 				}
 			}
 			if f, _ := m["failed"].(string); f != "" { // cell() reads a missing one as "(none)"
-				return fmt.Errorf("%s did not move, so nothing was promoted: %s.%s Run the same command again to retry", f, strings.TrimRight(cell(m["reason"]), ". "), also)
+				way := "Run the same command again to retry"
+				for _, x := range asList(m["envs"]) {
+					// a copy back that stopped, a move that did not finish or leftovers
+					// that stay are not retried by promoting again
+					if e := asMap(x); cell(e["path"]) == f && (cell(e["state"]) == "stopped" || cell(e["state"]) == "stuck" || cell(e["state"]) == "cleaning") {
+						stack, env, _ := strings.Cut(f, "/")
+						way = fmt.Sprintf("Try again with: stkr move --stack %s --env %s --retry", stack, env)
+					}
+				}
+				return fmt.Errorf("%s did not move, so nothing was promoted: %s.%s %s", f, strings.TrimRight(cell(m["reason"]), ". "), also, way)
 			}
 			if m["moves_stopped"] == true {
 				return fmt.Errorf("nothing was promoted, a move was cut off.%s Run the same command again", also)
@@ -102,7 +117,7 @@ func (a *app) moveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.orgJob(c, POST, p+"/move/old-copy", map[string]string{"confirm": word}, "move")
+			return a.orgJob(c, POST, p+"/move/old-copy", map[string]string{"confirm": word, "back_id": cell(m["back_id"])}, "move")
 		})))
 	c.Example = "  stkr move --stack shop --env prod --retry\n  stkr move --stack shop --env prod --start-old-copy"
 	c.Flags().BoolVar(&retry, "retry", false, "take the move up again")

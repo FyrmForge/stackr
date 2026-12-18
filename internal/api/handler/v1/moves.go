@@ -17,16 +17,18 @@ func (h *H) RetryEnvMove() Endpoint {
 	})
 }
 
-// StartOldCopyIn confirms with the env's slug.
+// StartOldCopyIn confirms with the env's slug and the id of the copy back the
+// caller saw (EnvCopyBack's back_id).
 type StartOldCopyIn struct {
 	Confirm string `json:"confirm"`
+	BackID  string `json:"back_id"`
 }
 
 // StartOldCopy (owner) starts the env from the old node's data when a copy back
 // cannot finish; what the new node wrote since is lost.
 func (h *H) StartOldCopy() Endpoint {
 	return Job(func(c *echo.Context, in StartOldCopyIn) (service.Job, error) {
-		return h.Orch.StartOldCopy(rc(c), middleware.Principal(c), envID(c), in.Confirm)
+		return h.Orch.StartOldCopy(rc(c), middleware.Principal(c), envID(c), in.Confirm, in.BackID)
 	})
 }
 
@@ -34,6 +36,7 @@ func (h *H) StartOldCopy() Endpoint {
 // node's changes are lost if the old copy starts. Reasons are in placement words.
 type CopyBackOut struct {
 	Held    bool      `json:"held"`
+	BackID  string    `json:"back_id,omitempty"`
 	Phase   string    `json:"phase,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
 	Problem string    `json:"problem,omitempty"`
@@ -50,7 +53,7 @@ func (h *H) EnvCopyBack() Endpoint {
 			return CopyBackOut{}, err
 		}
 		return CopyBackOut{
-			Held: true, Phase: cb.Phase, Reason: h.Orch.PlacementWording(rc(c), cb.Reason),
+			Held: true, BackID: cb.MoveID, Phase: cb.Phase, Reason: h.Orch.PlacementWording(rc(c), cb.Reason),
 			Problem: h.Orch.PlacementWording(rc(c), cb.Problem), Since: cb.Since, Partial: cb.Partial, Running: cb.Running,
 		}, nil
 	})

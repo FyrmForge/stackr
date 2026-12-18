@@ -466,6 +466,9 @@ type MoveFact struct {
 	// Busy is why the env cannot take the pin now: a move of it did not
 	// finish. A blocker, never a move to confirm.
 	Busy string
+	// Mark ties a confirm to this move: the env, both nodes and both
+	// placements. A confirm that carries another mark is for another move.
+	Mark string
 	// Env, Volumes, Tiles and Bytes (-1 unknown) say what a move of a filled
 	// env takes along.
 	Env            string

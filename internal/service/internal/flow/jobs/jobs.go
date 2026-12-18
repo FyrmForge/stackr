@@ -36,6 +36,7 @@ type Run struct {
 	Log io.Writer
 	a   *active
 	r   *Runner
+	err error // what the handler returned
 }
 
 // Swap marks the start of the swap phase: from here on a newer job waits
@@ -161,6 +162,9 @@ var (
 	// ErrCancelled is the cancel cause when a user stops the job (a panel
 	// shutdown has another cause).
 	ErrCancelled = errors.New("cancelled")
+	// ErrShutdown is the cancel cause of Close. A job Resume takes back is
+	// left running, so the next Start resumes it as it does after a crash.
+	ErrShutdown = errors.New("stackrd is shutting down")
 	// ErrSkipped from a handler records the job as skipped, not failed, with
 	// the error as the reason (a scheduled run whose node dropped before it
 	// was marked offline).
@@ -373,7 +377,7 @@ func (r *Runner) Close() {
 	r.stop()
 	r.mu.Lock()
 	for _, a := range r.running {
-		a.cancel(errors.New("stackrd is shutting down"))
+		a.cancel(ErrShutdown)
 	}
 	r.mu.Unlock()
 	// A handler stuck past the grace must not keep the process (and db.Close)
@@ -546,6 +550,13 @@ func (r *Runner) run(parent context.Context, j store.Job, a *active) {
 	rn := &Run{Job: j, a: a, r: r}
 	start := time.Now()
 	state, reason, param := r.call(ctx, rn)
+	// only a handler cut by the shutdown itself, never one that failed for a real reason
+	if errors.Is(context.Cause(parent), ErrShutdown) && (errors.Is(rn.err, context.Canceled) || errors.Is(rn.err, ErrShutdown)) && r.opt.Resume != nil && r.opt.Resume(j) {
+		r.mu.Lock()
+		delete(r.running, j.ID)
+		r.mu.Unlock()
+		return
+	}
 
 	// The run's context is dead exactly when there is something to record.
 	fresh := context.Background()
@@ -612,6 +623,7 @@ func (r *Runner) call(ctx context.Context, rn *Run) (state, reason, param string
 	}()
 	rn.Log = onceLog{r: r, id: j.ID, w: f}
 	err = h(context.WithValue(ctx, idleKey{}, rn), rn)
+	rn.err = err
 
 	switch cause := context.Cause(ctx); {
 	case err == nil:

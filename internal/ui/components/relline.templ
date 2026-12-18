@@ -65,18 +65,18 @@ templ ReleaseModalSlot() {
 // ReleaseLine is the row, with its warning and failure lines. A row with an
 // Open address opens the release modal in the slot; the rest are plain.
 templ ReleaseLine(v ReleaseLineView) {
-	<div class="flex min-w-0 items-center">
+	<div class="flex min-w-0 flex-wrap items-center">
 		if v.Open != "" {
-			<button type="button" hx-get={ v.Open } hx-target="#rel-modal" hx-swap="outerHTML" class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
+			<button type="button" hx-get={ v.Open } hx-target="#rel-modal" hx-swap="outerHTML" class="flex min-h-11 min-w-0 flex-[1_1_14rem] items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
 				@relLineBody(v)
 			</button>
 		} else if v.Link.Ask != "" {
 			// a plan: the row opens its review in the drawer, in place
-			<a href={ templ.SafeURL(v.Link.Href) } hx-get={ v.Link.Ask } hx-target="#drawer-body" data-full aria-label={ v.Link.Label } class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
+			<a href={ templ.SafeURL(v.Link.Href) } hx-get={ v.Link.Ask } hx-target="#drawer-body" data-full aria-label={ v.Link.Label } class="flex min-h-11 min-w-0 flex-[1_1_14rem] items-center gap-3 px-3 py-2 text-left text-sm hover:bg-rw-inset">
 				@relLineBody(v)
 			</a>
 		} else {
-			<div class="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-sm">
+			<div class="flex min-h-11 min-w-0 flex-[1_1_14rem] items-center gap-3 px-3 py-2 text-sm">
 				@relLineBody(v)
 			</div>
 		}
@@ -84,7 +84,7 @@ templ ReleaseLine(v ReleaseLineView) {
 			<span class="shrink-0 pr-3 text-sm">@relLink(v.Link, "link whitespace-nowrap")</span>
 		}
 		if len(v.Moves) > 0 {
-			<span class="flex shrink-0 flex-wrap items-center justify-end gap-2 pr-3">
+			<span class="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 px-3 pb-2">
 				for _, m := range v.Moves {
 					<button type="button" class="btn btn-ghost btn-sm shrink-0" hx-get={ m.Ask } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML">{ m.Label }</button>
 				}
@@ -123,7 +123,7 @@ templ relLineBody(v ReleaseLineView) {
 			}
 		</span>
 	</span>
-	<span class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+	<span class="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
 		for _, e := range v.Runs {
 			@EnvChip(e.Name, e.Color)
 		}

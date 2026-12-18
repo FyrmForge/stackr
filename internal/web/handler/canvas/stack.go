@@ -62,6 +62,7 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 	v := stackui.SettingsView{
 		Open:          c.FormValue("open"),
 		Refresh:       f.Base + "?tab=settings",
+		Stream:        placementStream(urlOf(cd.s), ro),
 		Name:          st.Name,
 		Slug:          st.Slug,
 		Where:         cd.s.Org.Slug + " / " + st.Slug,

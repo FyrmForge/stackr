@@ -1508,3 +1508,17 @@ func TestThawReadsRecordsOnlyWhenACountReachesZero(t *testing.T) {
 	must(t, err)
 	must(t, thaw3())
 }
+
+// A move unpauses a backup's pause through the leaf: the pause record goes
+// with it, so a boot never unpauses a container the move stopped.
+func TestReleaseUnpausesAndDropsTheRecord(t *testing.T) {
+	l, fake, _, count := freezeFixture(t, "mine")
+	g := &ledger{}
+	l.Ledger = g
+	fake.Edit(func() { fake.Containers[0].State = "paused" })
+	_, _ = g.Mark(ctx, "", "mine")
+	must(t, l.Release(ctx, "mine"))
+	if count("Unpause") != 1 || g.has("mine") {
+		t.Fatalf("unpause calls %d, record kept %v", count("Unpause"), g.has("mine"))
+	}
+}

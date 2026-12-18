@@ -315,6 +315,28 @@ func (o *Orchestrator) pmChecks(ctx context.Context, envIDs []string, from, to s
 	} else if detail != "" {
 		add("standby", false, detail)
 	}
+
+	// version: a node on another build may order its firewall differently; a
+	// move that copies nothing (no volumes, or no source) never opens it
+	var older []string
+	for _, e := range []struct {
+		id string
+		n  *store.Node
+		f  *worker.Facts
+	}{{to, &toNode, toFacts}, {from, nil, fromFacts}} {
+		n := e.n
+		if n == nil && !noSource {
+			if fn, err := o.store.Nodes.Get(ctx, e.id); err == nil {
+				n = &fn
+			}
+		}
+		if len(vols) > 0 && !noSource && n != nil && o.workerBehind(*n, e.f) {
+			older = append(older, fmt.Sprintf("%s runs stackr %s, the panel runs %s. Put both on the same version first.", nm.label(e.id), e.f.Version, o.cfg.Version))
+		}
+	}
+	if len(older) > 0 { // listed only when it fails
+		add("version", false, strings.Join(older, " "))
+	}
 	return out, nil
 }
 
@@ -545,6 +567,9 @@ func MovesIdle(ps []PlacementMovePlan) bool { return pmIdle(ps) }
 func pmAsks(ps []PlacementMovePlan) bool {
 	return !pmIdle(ps) || slices.ContainsFunc(ps, func(p PlacementMovePlan) bool { return !p.DNS.Empty() })
 }
+
+// Asks says this move needs a confirm (pmAsks).
+func (p PlacementMovePlan) Asks() bool { return pmAsks([]PlacementMovePlan{p}) }
 
 func pmOK(cs []planfile.Check) bool {
 	return !slices.ContainsFunc(cs, func(c planfile.Check) bool { return !c.OK })
@@ -1059,7 +1084,13 @@ func (o *Orchestrator) placementMoveSettleLocked(ctx context.Context, pmID strin
 		}
 		// an env held by a copy back is named on the target but is going home
 		_, held, err := o.heldCopyBack(ctx, e.ID)
-		return e.NodeID != pm.ToNode || held || err != nil
+		if e.NodeID != pm.ToNode || held || err != nil {
+			return true
+		}
+		// Start names the target before any tile starts: a move that has not
+		// ended may still fall back to the old node; cleaning is leftovers only
+		ms, err := o.store.Moves.ListByEnv(ctx, e.ID)
+		return err != nil || slices.ContainsFunc(ms, func(m EnvMove) bool { return !moveEnded(m) && m.Phase != move.Cleaning })
 	})
 	switch {
 	case !pending:
@@ -1338,7 +1369,7 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 		_, err := o.rehomeEnvBy(ctx, by, e.ID, promote.PlacementWrite{Refs: []string{placement}})
 		return Job{}, err
 	}
-	if confirm != e.Slug {
+	if confirm != e.Slug && e.NodeID != "" { // an env waiting for a node moves nothing
 		return Job{}, errs.Invalidf("confirm", "type %s to confirm the move", e.Slug)
 	}
 	if !plan.OK {

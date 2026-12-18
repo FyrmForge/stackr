@@ -13,6 +13,10 @@ type SettingsAcc struct {
 	// alone (placement, variables, resources) the row heads, summary and
 	// changed dot, are redrawn from it. "" = no row saves alone.
 	Refresh string
+	// Stream is an SSE stream that flips when a row head changes by itself (the
+	// Placement head follows a move): it draws the heads again from Refresh,
+	// whatever else on the page is drawn or not.
+	Stream string
 }
 
 // heads is the hx-select-oob list of every row's <summary>.
@@ -47,6 +51,9 @@ templ SettingsAccordion(v SettingsAcc) {
 		<p class="text-xs text-rw-faint mb-2 empty:mb-0" role="status" aria-live="polite" data-find-status></p>
 		if v.Refresh != "" {
 			<span hidden data-acc-refresh hx-get={ v.Refresh } hx-trigger="refresh, sse:placement from:body" hx-swap="none" hx-select-oob={ v.heads() }></span>
+		}
+		if v.Refresh != "" && v.Stream != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-retry="sse:placement" hx-get={ v.Refresh } hx-trigger="sse:placement" hx-swap="none" hx-select-oob={ v.heads() }></span>
 		}
 		<div class="space-y-2">
 			for _, r := range v.Rows {

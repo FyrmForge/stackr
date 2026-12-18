@@ -412,3 +412,41 @@ func TestMoveSourceTarAndRsyncEnsureTheSourceVolume(t *testing.T) {
 		t.Errorf("source calls %v: the volume is not ensured before the rsync client", methods(live.src))
 	}
 }
+
+// The rollback writes its mark before it touches the target or the old side.
+func TestRollbackMarksBeforeItTouchesAnything(t *testing.T) {
+	r := newRig(t)
+	var at []string
+	r.f.Rolling = func(context.Context, string) error { at = append(at, "mark "+strings.Join(r.env.log, ",")); return nil }
+	r.env.err = map[string]error{"start b": errors.New("no room")}
+	m := r.begin(t, false)
+	if _, err := r.f.Run(context.Background(), m.ID, nil); err == nil {
+		t.Fatal("run succeeded")
+	}
+	if len(at) != 1 || at[0] != "mark stop,start b" {
+		t.Fatalf("mark came %v, want once, after the failed start and before remove a / start a", at)
+	}
+	r2 := newRig(t)
+	r2.f.Rolling = func(context.Context, string) error { return errors.New("db down") }
+	r2.env.err = map[string]error{"start b": errors.New("no room")}
+	m2 := r2.begin(t, false)
+	_, _ = r2.f.Run(context.Background(), m2.ID, nil)
+	if slices.Contains(r2.env.log, "start a") {
+		t.Fatalf("the old side started without the mark: %v", r2.env.log)
+	}
+}
+
+// A step that fails with a plain error once the run was cancelled still
+// carries the cancel cause, so the runner can tell a cut from a failure.
+func TestCancelledStepErrorCarriesTheCause(t *testing.T) {
+	r := newRig(t)
+	cut := errors.New("shutting down")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	r.env.guard = func() { cancel(cut) }
+	r.env.err = map[string]error{"stop": errors.New("docker said no")}
+	m := r.begin(t, false)
+	_, err := r.f.Run(ctx, m.ID, nil)
+	if err == nil || !errors.Is(err, cut) {
+		t.Fatalf("err = %v, want it to carry the cancel cause", err)
+	}
+}

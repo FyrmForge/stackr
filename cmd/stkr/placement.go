@@ -105,8 +105,10 @@ func (a *app) pin() *cobra.Command {
 			}
 			if len(plans) > 0 {
 				var paths []string
+				asks := false
 				for _, pl := range plans {
 					pm := asMap(pl)
+					asks = asks || pm["asks"] != false // a server that does not say asks as before
 					if !a.json {
 						a.sayPlan(pm)
 					}
@@ -120,16 +122,18 @@ func (a *app) pin() *cobra.Command {
 						return err
 					}
 				}
-				to := name
-				if to == "" {
-					to = cell(asMap(plans[0])["to"]) + " (inherited)"
+				if asks { // a plan that stops nothing needs no question
+					to := name
+					if to == "" {
+						to = cell(asMap(plans[0])["to"]) + " (inherited)"
+					}
+					q := fmt.Sprintf("Pin %s to %s? That moves %s (%s); each stops while it moves.",
+						scopeName(p), to, plural(len(paths), "env", "envs"), strings.Join(paths, ", "))
+					if err := a.confirm(q); err != nil {
+						return err
+					}
+					body["confirm"] = last(p)
 				}
-				q := fmt.Sprintf("Pin %s to %s? That moves %s (%s); each stops while it moves.",
-					scopeName(p), to, plural(len(paths), "env", "envs"), strings.Join(paths, ", "))
-				if err := a.confirm(q); err != nil {
-					return err
-				}
-				body["confirm"] = last(p)
 			}
 			v, err := a.call(PUT, p+"/pin", body)
 			if err != nil {
