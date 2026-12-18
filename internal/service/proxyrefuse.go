@@ -268,6 +268,15 @@ func semiPattern(r any) string {
 		return ""
 	}
 	mm, _ := ms[0].(map[string]any)
+	// a copy always excludes the plain paths: a raw regexp that only has the same text is none
+	nots, _ := mm["not"].([]any)
+	if !slices.ContainsFunc(nots, func(n any) bool {
+		nm, _ := n.(map[string]any)
+		re, _ := nm["path_regexp"].(map[string]any)
+		return re["pattern"] == domain.NoSyntax
+	}) {
+		return ""
+	}
 	re, _ := mm["path_regexp"].(map[string]any)
 	p, _ := re["pattern"].(string)
 	return p

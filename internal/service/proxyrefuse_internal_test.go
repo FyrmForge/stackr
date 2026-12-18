@@ -346,3 +346,24 @@ func TestRefusedUngatedRowHoldsItsPathOnly(t *testing.T) {
 		t.Errorf("the row is not held at /api: %s", pushed[0])
 	}
 }
+
+// A raw row whose regexp happens to be the text of a ; and \ copy is still a
+// raw route, not a copy: it gets the plain hold of its row.
+func TestRefusedRawRowWithTheCopyPatternGetsThePlainHold(t *testing.T) {
+	r := newRefuseRig()
+	pat, _ := json.Marshal(`(?is)^(?:.*[/\\])?;*admin(?:;[^/\\]*)?(?:[/\\].*)?$`)
+	raw := domRow("raw", "bad.example.com", `{"match":[{"host":["bad.example.com"],"path_regexp":{"pattern":`+string(pat)+`}}],"handle":[{"handler":"static_response","body":"RAWBAD"}]}`)
+	raw.Path = "/admin"
+	r.build(t, domRow("root", "bad.example.com", ""), raw)
+	var pushed []json.RawMessage
+	push := r.o.repairPush(refuseWhen(t, "handlers", func(m map[string]any) bool {
+		b, _ := json.Marshal(m)
+		return strings.Contains(string(b), "RAWBAD")
+	}, &pushed))
+	if err := push(context.Background(), "ctl", r.cfg); err != nil || len(pushed) != 1 {
+		t.Fatalf("%d pushed: %v", len(pushed), err)
+	}
+	if !strings.Contains(string(pushed[0]), `"/admin/*"`) {
+		t.Errorf("the raw row has no plain hold of /admin: %s", pushed[0])
+	}
+}

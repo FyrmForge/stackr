@@ -982,6 +982,9 @@ func syntaxPath(path string) string {
 
 const noSyntax = `(?s)^[^;\\]*$`
 
+// NoSyntax is the pattern every ; and \ copy of a row carries in its "not".
+const NoSyntax = noSyntax
+
 // semi is the route r of a row with a path matched by syntaxPath instead of
 // the path matcher: the same handlers, so the same gates.
 func semi(path string, r any) (any, bool) {
