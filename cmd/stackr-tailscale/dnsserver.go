@@ -125,16 +125,13 @@ func (h *DNSHandler) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 		m.Rcode = dns.RcodeServerFailure
 	case (hosts[name] || (st.panel != "" && name == st.panel)) && q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA && !addressMeaning(q.Qtype):
 		// the split entry sends every type of the name here: only the addresses are ours, the rest (MX, TXT, CAA...) is the public answer
-		if resp := h.forward(r); resp != nil && carriesAlias(resp, name) {
-			// the public name is an alias: a resolver that keeps the CNAME would send its A query public too
-			m.Authoritative = true
-		} else if resp != nil {
+		if resp := h.forward(r); resp != nil {
+			flattenHeld(resp, q.Name, name)
 			resp.Id = r.Id
 			_ = w.WriteMsg(resp)
 			return
-		} else {
-			m.Rcode = dns.RcodeServerFailure
 		}
+		m.Rcode = dns.RcodeServerFailure
 	case hosts[name] || (st.panel != "" && name == st.panel):
 		m.Authoritative = true
 		hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 30}
@@ -182,16 +179,38 @@ func addressMeaning(t uint16) bool {
 	return false
 }
 
-// carriesAlias says resp holds a CNAME or DNAME owned by name, in any section.
-func carriesAlias(resp *dns.Msg, name string) bool {
-	for _, sec := range [][]dns.RR{resp.Answer, resp.Ns, resp.Extra} {
-		for _, rr := range sec {
-			if t := rr.Header().Rrtype; (t == dns.TypeCNAME || t == dns.TypeDNAME) && normHost(rr.Header().Name) == name {
-				return true
+// flattenHeld makes a forwarded public answer safe for a held name: a resolver that keeps the public
+// CNAME would send the name's A query public too, and one that keeps an NXDOMAIN would drop the name
+// altogether. CNAME and DNAME records are removed, what sits at the names they led to (the real MX,
+// TXT, CAA data) is kept and re-owned by the held name, and an NXDOMAIN is an empty NOERROR.
+func flattenHeld(resp *dns.Msg, qname, name string) {
+	if resp.Rcode == dns.RcodeNameError {
+		resp.Rcode, resp.Answer, resp.Ns, resp.Extra = dns.RcodeSuccess, nil, nil, nil
+		return
+	}
+	chain := map[string]bool{name: true}
+	for grew := true; grew; {
+		grew = false
+		for _, rr := range resp.Answer {
+			if c, ok := rr.(*dns.CNAME); ok && chain[normHost(c.Hdr.Name)] && !chain[normHost(c.Target)] {
+				chain[normHost(c.Target)], grew = true, true
 			}
 		}
 	}
-	return false
+	keep := func(sec []dns.RR, reown bool) []dns.RR {
+		var out []dns.RR
+		for _, rr := range sec {
+			if t := rr.Header().Rrtype; t == dns.TypeCNAME || t == dns.TypeDNAME {
+				continue
+			}
+			if reown && chain[normHost(rr.Header().Name)] {
+				rr.Header().Name = qname
+			}
+			out = append(out, rr)
+		}
+		return out
+	}
+	resp.Answer, resp.Ns, resp.Extra = keep(resp.Answer, true), keep(resp.Ns, false), keep(resp.Extra, false)
 }
 
 func (h *DNSHandler) forward(r *dns.Msg) *dns.Msg {
