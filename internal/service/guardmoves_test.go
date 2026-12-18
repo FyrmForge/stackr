@@ -121,3 +121,27 @@ func TestOrgFileTierRenameAndPinNamesTheMove(t *testing.T) {
 	r.applied(t, p.ID)
 	r.movedTo(t, tl.Env, pl.ID)
 }
+
+// A tier renamed onto an env's slug and un-pinned in one commit moves the env
+// twice (onto the old pin with the rename, off it with the pin step), though
+// the end state is where it started. The pin row counts the second move.
+func TestOrgFileTierRenameThenUnpinNamesTheSecondMove(t *testing.T) {
+	r, tl, pl := movesRig(t)
+	ctx := context.Background()
+	st, err := r.env.Orch.CreateTier(ctx, r.org, "stage")
+	must(t, err)
+	st.PlacementID = &pl.ID
+	must(t, r.env.Store.Tiers.Update(ctx, st))
+	r.orgFile(t, "version: 1\norg: acme\ntiers:\n  dev: {locked: true}\nmoved:\n  - from: tier.stage\n    to: tier.dev\n")
+	r.bind(t, false)
+	p := r.plans(t)[0]
+	i := strings.Index(p.Plan, `"kind":"tier-pin"`)
+	if i < 0 || !strings.Contains(p.Plan[i:], `"moves":"`) {
+		t.Fatalf("the pin row does not name the move back: %s", p.Plan)
+	}
+	if _, err := r.env.Orch.ApproveOrgPlan(ctx, p.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.applied(t, p.ID)
+	_ = tl
+}

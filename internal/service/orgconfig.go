@@ -877,7 +877,7 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 					if err != nil {
 						return nil, err
 					}
-					return o.planPinOf(ctx, by, og, scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true, Rename: w.Slug}, name)
+					return o.planPinOf(ctx, by, og, scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true, Rename: w.Slug, After: &scopeChange{Kind: scopeTier, ID: t.ID, Rename: w.Slug}}, name)
 				}
 			} else if _, ok := have[w.Slug]; !ok {
 				plan = func(ctx context.Context, by *Principal, orgID, slug, name string) ([]PlacementMovePlan, error) {

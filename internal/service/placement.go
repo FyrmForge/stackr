@@ -580,6 +580,9 @@ type scopeChange struct {
 	// NewTier is a tier the change would create (a plan only): it joins the
 	// snapshot, so a pin on it shows the moves it would cause.
 	NewTier *store.Tier
+	// After is a change that has gone in before this one (a tier's rename, then
+	// its pin, in one org file): the moves counted are those from its end state.
+	After *scopeChange
 }
 
 // envMove is an env whose resolved placement changes, from Old to New.
@@ -751,7 +754,7 @@ func (o *Orchestrator) pinDelta(ctx context.Context, og store.Org, ch scopeChang
 			if slices.Contains(except, e.Slug) {
 				continue
 			}
-			was, now := s.pick(envLikeOf(e), nil), s.pick(envLikeOf(e), &ch)
+			was, now := s.pick(envLikeOf(e), ch.After), s.pick(envLikeOf(e), &ch)
 			if was == now {
 				continue
 			}
@@ -761,6 +764,9 @@ func (o *Orchestrator) pinDelta(ctx context.Context, og store.Org, ch scopeChang
 			}
 			if m.New, err = o.snapPlace(ctx, s, now); err != nil {
 				return nil, nil, err
+			}
+			if ch.After != nil { // the env stands where the earlier change leaves it
+				m.Env.PlacementID, m.Env.NodeID = m.Old.ID, m.Old.NodeID
 			}
 			out = append(out, m)
 		}
