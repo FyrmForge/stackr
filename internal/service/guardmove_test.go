@@ -129,3 +129,24 @@ func TestRenameAskedOfTheProviderDoesNotHoldTheIngressLock(t *testing.T) {
 	_, err = z.env.Orch.UpdateDomain(ctx, ds[0].ID, service.DomainSpec{Host: "third.acme.dev", Path: "/", Port: 80})
 	must(t, err)
 }
+
+// Who else holds a host is read under the ingress lock, after the provider
+// answered: an org that takes the name while the provider is asked wins, and
+// the edit that was already past its first check is refused.
+func TestHostOwnershipIsCheckedAgainUnderTheLock(t *testing.T) {
+	t.Parallel()
+	z := newZoneRig(t)
+	ctx := context.Background()
+	ds, err := z.env.Store.Domains.ListByTile(ctx, z.tile.ID)
+	must(t, err)
+	theirs := z.env.Tile(t, z.other)
+	z.env.DNS.AfterNextGet(func() {
+		must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "theirs", TileID: theirs.ID, Host: "third.acme.dev", Path: "/login", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	})
+	if _, err = z.env.Orch.UpdateDomain(ctx, ds[0].ID, service.DomainSpec{Host: "third.acme.dev", Path: "/", Port: 80}); err == nil {
+		t.Fatal("the edit took a host another org took while the provider was asked")
+	}
+	if got, _ := z.env.Store.Domains.Get(ctx, ds[0].ID); got.Host != "shop.acme.dev" {
+		t.Errorf("row is on %s", got.Host)
+	}
+}

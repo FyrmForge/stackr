@@ -300,6 +300,14 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 	if !strings.EqualFold(d.Host, was.Host) {
 		return d, errs.Conflictf("%s changed while it was checked; try again", was.Host)
 	}
+	if !sameHost { // who owns a name is read under the lock too: two orgs cannot both pass it
+		if err := o.checkSquat(ctx, t, s.Host); err != nil {
+			return d, err
+		}
+		if err := o.checkNotCustom(ctx, s.Host); err != nil {
+			return d, err
+		}
+	}
 	if s.Port == 0 {
 		s.Port = d.ContainerPort
 	}
