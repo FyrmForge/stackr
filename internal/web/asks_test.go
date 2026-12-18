@@ -83,8 +83,11 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 				return s.As(t, r.session, "GET", "/-/setup/server/ui/domains", nil).Body.String()
 			},
 			action: func(rig) string { return "/-/setup/server/domains" },
-			typed:  func(v url.Values) { v.Set("root_domain", "elsewhere.org"); v.Set("confirm_root", "1") },
-			plain:  true,
+			typed: func(v url.Values) {
+				v.Set("root_domain", "elsewhere.org")
+				v.Set("confirm_root", "example.dev>elsewhere.org")
+			},
+			plain: true,
 		},
 		{
 			name:  "setup guide domains move",
@@ -261,4 +264,30 @@ func tierJoin(t *testing.T, s *webtest.Site) rig {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// A yes for one root move is no yes for another: after the root moved on, the guide asks again and saves nothing.
+func TestSetupRootMoveYesIsBoundToTheMove(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	openRowIn(t, s, "", "acme.example.dev")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.Orch.SetSettings(ctx, map[string]string{"root_domain": "example.dev"}))
+	_, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Auto: true})
+	must(err)
+	admin := s.Env.Session(t, s.Env.User(t, "root@acme.test", true))
+	// the yes was shown for example.dev to elsewhere.org; another admin moved the root to third.org meanwhile
+	must(s.Orch.SetSettings(ctx, map[string]string{"root_domain": "third.org"}, ""))
+	rec := s.As(t, admin, "POST", "/-/setup/server/domains", url.Values{"root_domain": {"elsewhere.org"}, "confirm_root": {"example.dev>elsewhere.org"}})
+	if !strings.Contains(rec.Body.String(), "Move the root domain to elsewhere.org?") {
+		t.Fatalf("no new ask: %d", rec.Code)
+	}
+	if got, _ := s.Orch.Setting(ctx, "root_domain"); got != "third.org" {
+		t.Fatalf("root = %q", got)
+	}
 }

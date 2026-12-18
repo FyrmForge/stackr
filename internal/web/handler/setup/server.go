@@ -607,10 +607,9 @@ func (h *handler) serverDomains(c *echo.Context) error {
 	for _, k := range []string{"root_domain", "panel_domain", "acme_email"} {
 		vals[k] = strings.TrimSpace(c.FormValue(k))
 	}
-	if c.FormValue("confirm_root") == "" {
-		if m := h.orch.RootMoveOf(c.Request().Context(), vals["root_domain"]); m != nil && vals["root_domain"] != "" {
-			return h.askRootMove(c, m)
-		}
+	// the yes names the move it was shown (from>to): after another admin moved the root it asks again
+	if m := h.orch.RootMoveOf(c.Request().Context(), vals["root_domain"]); m != nil && vals["root_domain"] != "" && c.FormValue("confirm_root") != m.Old+">"+m.To {
+		return h.askRootMove(c, m)
 	}
 	if err := h.orch.SetSettings(c.Request().Context(), vals, strings.TrimSpace(c.FormValue("confirm"))); err != nil {
 		return h.refillStep(c, err, "domains")
@@ -634,10 +633,11 @@ func (h *handler) askRootMove(c *echo.Context, m *service.RootMove) error {
 		}
 		lines = append(lines, mv[0]+" to "+mv[1])
 	}
-	vals := map[string]string{"confirm_root": "1"}
+	vals := map[string]string{}
 	for k := range form {
 		vals[k] = form.Get(k)
 	}
+	vals["confirm_root"] = m.Old + ">" + m.To
 	b, _ := json.Marshal(vals)
 	ask := &comp.AskView{Title: "Move the root domain to " + m.To + "?", Lines: lines, Act: "Move root domain", Action: c.Request().URL.Path, Vals: string(b)}
 	return refillWith(c, pages.Refill{Action: c.Request().URL.Path, Form: form, Ask: ask}, func() error { return h.showServerStep(c, "domains") })
