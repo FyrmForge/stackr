@@ -199,12 +199,8 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 	if err != nil {
 		return e, nil, nil, err
 	}
-	if jobs, err = o.runMoves(ctx, by, pp); err == nil {
-		err = o.followPin(ctx, pp)
-	}
-	if err != nil {
-		return e, warn, jobs, err
-	}
+	// the rows are in: their redirects and the proxy follow first, so a failed
+	// node move below leaves no redirect on the old host
 	for _, m := range moves {
 		if err := o.repointRedirects(ctx, m.row.Host, m.host); err != nil {
 			return e, warn, jobs, err
@@ -214,6 +210,12 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		if err := o.sync.Sync(ctx); err != nil {
 			return e, warn, jobs, err
 		}
+	}
+	if jobs, err = o.runMoves(ctx, by, pp); err == nil {
+		err = o.followPin(ctx, pp)
+	}
+	if err != nil {
+		return e, warn, jobs, err
 	}
 	ts, err := o.tiles.List(ctx, id)
 	if err != nil {
