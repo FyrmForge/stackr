@@ -29,6 +29,7 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 		typed  func(v url.Values)
 		code   string // the field the yes carries its code in; "" = confirm
 		plain  bool   // a form with no save bar: nothing to mark as still to save
+		title  string // the dialog title, when not the default
 	}
 	get := func(path string) func(*testing.T, *webtest.Site, rig) string {
 		return func(t *testing.T, s *webtest.Site, _ rig) string { return s.Do(t, "GET", path, nil).Body.String() }
@@ -86,7 +87,8 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 			plain:  true,
 		},
 		{
-			name: "setup guide domains move",
+			name:  "setup guide domains move",
+			title: "Move the root domain to ",
 			setup: func(t *testing.T, s *webtest.Site) rig {
 				// hosts move and nothing opens: the settings page asks, so does the guide
 				ctx := context.Background()
@@ -133,6 +135,9 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 				t.Fatalf("first post = %d\n%s", rec.Code, rec.Body)
 			}
 			body := rec.Body.String()
+			if f.title != "" && !strings.Contains(body, f.title) {
+				t.Errorf("the dialog is not titled %q", f.title)
+			}
 			yes := webtest.YesOf(t, body)
 			field := cmp.Or(f.code, "confirm")
 			code := yes.Form.Get(field)
@@ -157,7 +162,7 @@ func TestAskedFormsKeepWhatWasTyped(t *testing.T) {
 				post := func(session string, y webtest.Post) *httptest.ResponseRecorder {
 					return s.As(t, session, "POST", y.Path, y.Form)
 				}
-				if done := post(r.session, yes); strings.Contains(done.Body.String(), "Review the change") {
+				if done := post(r.session, yes); strings.Contains(done.Body.String(), "Review the change") || strings.Contains(done.Body.String(), "Move the root domain") {
 					t.Errorf("the yes asked again: %d", done.Code)
 				}
 			}

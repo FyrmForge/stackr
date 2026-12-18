@@ -402,7 +402,7 @@ func ServerDomains(v ServerDomainsView) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if a := askOf(ctx, v.Base+"/domains"); a != nil {
-				templ_7745c5c3_Err = c.Ask(c.AskView{Lines: a.Lines, Act: a.Act, Code: a.Code, Vals: a.Vals, Action: a.Action, Target: "#" + ShellID}).Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = c.Ask(c.AskView{Title: a.Title, Lines: a.Lines, Act: a.Act, Code: a.Code, Vals: a.Vals, Action: a.Action, Target: "#" + ShellID}).Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

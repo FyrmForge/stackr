@@ -639,7 +639,7 @@ func (h *handler) askRootMove(c *echo.Context, m *service.RootMove) error {
 		vals[k] = form.Get(k)
 	}
 	b, _ := json.Marshal(vals)
-	ask := &comp.AskView{Lines: lines, Act: "Move root domain", Action: c.Request().URL.Path, Vals: string(b)}
+	ask := &comp.AskView{Title: "Move the root domain to " + m.To + "?", Lines: lines, Act: "Move root domain", Action: c.Request().URL.Path, Vals: string(b)}
 	return refillWith(c, pages.Refill{Action: c.Request().URL.Path, Form: form, Ask: ask}, func() error { return h.showServerStep(c, "domains") })
 }
 

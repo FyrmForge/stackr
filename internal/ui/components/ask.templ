@@ -1,6 +1,9 @@
 package components
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 // AskView is a change that waits for its one yes: the list (one line per
 // site and env, private to public first), one button that names the act, and
@@ -8,6 +11,8 @@ import "strings"
 // Action and Target are the form's own hx-post and hx-target: the yes posts
 // the form it sits in, with the code added.
 type AskView struct {
+	// Title: "" = "Review the change".
+	Title  string
 	Lines  []string
 	Act    string
 	Code   string
@@ -39,7 +44,7 @@ templ Ask(v AskView) {
 // ConfirmView is the dialog Ask draws, for a place that holds a ConfirmView.
 func (v AskView) ConfirmView() ConfirmView {
 	return ConfirmView{
-		Title:   "Review the change",
+		Title:   cmp.Or(v.Title, "Review the change"),
 		Body:    askLines(v.Lines),
 		Action:  v.Action,
 		Target:  v.Target,

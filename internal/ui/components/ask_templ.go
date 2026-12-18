@@ -9,7 +9,10 @@ package components
 import "github.com/a-h/templ"
 import templruntime "github.com/a-h/templ/runtime"
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 // AskView is a change that waits for its one yes: the list (one line per
 // site and env, private to public first), one button that names the act, and
@@ -17,6 +20,8 @@ import "strings"
 // Action and Target are the form's own hx-post and hx-target: the yes posts
 // the form it sits in, with the code added.
 type AskView struct {
+	// Title: "" = "Review the change".
+	Title  string
 	Lines  []string
 	Act    string
 	Code   string
@@ -69,7 +74,7 @@ func Ask(v AskView) templ.Component {
 // ConfirmView is the dialog Ask draws, for a place that holds a ConfirmView.
 func (v AskView) ConfirmView() ConfirmView {
 	return ConfirmView{
-		Title:   "Review the change",
+		Title:   cmp.Or(v.Title, "Review the change"),
 		Body:    askLines(v.Lines),
 		Action:  v.Action,
 		Target:  v.Target,
@@ -114,7 +119,7 @@ func askLines(lines []string) templ.Component {
 			var templ_7745c5c3_Var3 string
 			templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(l)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/components/ask.templ`, Line: 61, Col: 10}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/components/ask.templ`, Line: 66, Col: 10}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 			if templ_7745c5c3_Err != nil {
