@@ -318,24 +318,10 @@ func (o *Orchestrator) pmChecks(ctx context.Context, envIDs []string, from, to s
 
 	// version: a node on another build may order its firewall differently; a
 	// move that copies nothing (no volumes, or no source) never opens it
-	var older []string
-	for _, e := range []struct {
-		id string
-		n  *store.Node
-		f  *worker.Facts
-	}{{to, &toNode, toFacts}, {from, nil, fromFacts}} {
-		n := e.n
-		if n == nil && !noSource {
-			if fn, err := o.store.Nodes.Get(ctx, e.id); err == nil {
-				n = &fn
-			}
+	if len(vols) > 0 && !noSource {
+		if msg := o.versionMismatch(ctx, []string{to, from}, nm, false); msg != "" { // listed only when it fails
+			add("version", false, msg)
 		}
-		if len(vols) > 0 && !noSource && n != nil && o.workerBehind(*n, e.f) {
-			older = append(older, fmt.Sprintf("%s runs stackr %s, the panel runs %s. Put both on the same version first.", nm.label(e.id), e.f.Version, o.cfg.Version))
-		}
-	}
-	if len(older) > 0 { // listed only when it fails
-		add("version", false, strings.Join(older, " "))
 	}
 	return out, nil
 }
@@ -1409,6 +1395,82 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 		return Job{}, err
 	}
 	was := e.PlacementID // a rollback puts it back
+	return o.enqueueMoveWas(ctx, m, by.User.ID, by.KeyID, &was)
+}
+
+// errMovesChanged is a confirmed move that is no longer the one the plan showed.
+func errMovesChanged() error {
+	return errs.Conflictf("What moves has changed. Look at the plan again.")
+}
+
+// confirmedMove is a live move of a filled env that passed every gate.
+type confirmedMove struct {
+	e    store.Environment
+	p    store.Placement
+	plan PlacementMovePlan
+}
+
+// gateConfirmedMove reads the rows of one listed move again and asks every
+// gate a live move asks, writing nothing. The env, both nodes and both
+// placements must still make the mark the plan showed.
+func (o *Orchestrator) gateConfirmedMove(ctx context.Context, pm promote.PlanMove) (confirmedMove, error) {
+	e, err := o.store.Environments.Get(ctx, pm.EnvID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return confirmedMove{}, errMovesChanged()
+	}
+	if err != nil {
+		return confirmedMove{}, err
+	}
+	p, err := o.store.Placements.Get(ctx, pm.ToID)
+	if errors.Is(err, errs.ErrNotFound) {
+		return confirmedMove{}, errMovesChanged()
+	}
+	if err != nil {
+		return confirmedMove{}, err
+	}
+	plan, err := o.PlanEnvPin(ctx, e.ID, p.Name)
+	if errors.Is(err, errs.ErrNotFound) {
+		return confirmedMove{}, errMovesChanged()
+	}
+	if err != nil {
+		return confirmedMove{}, err
+	}
+	if pm.Mark == "" || e.NodeID == "" || plan.Restore || len(plan.Envs) == 0 || plan.To != p.Name ||
+		moveMark(e.ID, e.NodeID, p.NodeID, plan.From, p.Name) != pm.Mark || o.envEmpty(ctx, e.ID) {
+		return confirmedMove{}, errMovesChanged()
+	}
+	if !plan.OK {
+		return confirmedMove{}, errs.Conflictf("the checks failed: %s", pmFailedChecks(plan.Checks))
+	}
+	if err := o.moveAccessGate(ctx, e.ID); err != nil { // before anything stops
+		return confirmedMove{}, err
+	}
+	if err := o.erroringDiskGate(ctx, p.NodeID); err != nil {
+		return confirmedMove{}, err
+	}
+	return confirmedMove{e: e, p: p, plan: plan}, nil
+}
+
+// queueConfirmedMove queues the move gateConfirmedMove passed: the env, its
+// node and the target are the ones confirmed, never a second plan by name.
+func (o *Orchestrator) queueConfirmedMove(ctx context.Context, by *Principal, c confirmedMove) (Job, error) {
+	if cur, err := o.store.Environments.Get(ctx, c.e.ID); err != nil {
+		return Job{}, err
+	} else if cur.NodeID != c.e.NodeID || cur.PlacementID != c.e.PlacementID {
+		return Job{}, errMovesChanged()
+	}
+	if err := o.keepManaged(ctx, c.plan.DNS); err != nil {
+		return Job{}, err
+	}
+	o.pmAudit(ctx, by, auditPlacementMove, "env", c.e.ID, fmt.Sprintf("pin %s: %s -> %s", c.plan.Placement, c.plan.From, c.plan.To))
+	m, err := o.moveFlow().Begin(ctx, move.Request{EnvID: c.e.ID, From: c.e.NodeID, To: c.p.NodeID, Live: true})
+	if err != nil {
+		return Job{}, err
+	}
+	if err := o.store.Environments.SetPlacement(ctx, c.e.ID, c.p.ID); err != nil {
+		return Job{}, err
+	}
+	was := c.e.PlacementID // a rollback puts it back
 	return o.enqueueMoveWas(ctx, m, by.User.ID, by.KeyID, &was)
 }
 

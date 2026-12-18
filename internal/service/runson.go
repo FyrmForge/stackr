@@ -153,7 +153,7 @@ func (o *Orchestrator) restorePlacementAfterRollback(ctx context.Context, p move
 		case fid:
 			fwd = &rows[i]
 		case fid + "-back":
-			if !moveEnded(r) {
+			if !moveEnded(r) && r.Phase != move.Cleaning {
 				return // the copy back is still to run
 			}
 		}

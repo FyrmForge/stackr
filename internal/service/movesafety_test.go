@@ -16,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
+	"github.com/FyrmForge/stackr/internal/worker"
 )
 
 func testAdmin() *Principal {
@@ -263,9 +264,12 @@ func TestStartOldCopyNeedsTheSlugAndAHeldCopyBack(t *testing.T) {
 		t.Fatalf("phase moved without a confirm: %s", got.Phase)
 	}
 	// a confirm of another copy back (an older screen) changes nothing
-	for _, id := range []string{"", "other-back"} {
+	for id, want := range map[string]string{
+		"":           "Update stkr: this panel needs the newer stkr to start the old copy.",
+		"other-back": "This is not the copy back you saw. Look again.",
+	} {
 		_, err := n.orch.StartOldCopy(ctx, testAdmin(), n.dev.ID, n.dev.Slug, id)
-		if !isConflict(err) || !strings.Contains(err.Error(), "This is not the copy back you saw. Look again.") {
+		if !isConflict(err) || !strings.Contains(err.Error(), want) {
 			t.Fatalf("back id %q: %v", id, err)
 		}
 	}
@@ -343,7 +347,8 @@ func TestWroteCountsOnlyDataTilesThatRanOnTheTarget(t *testing.T) {
 func TestMoveRefusesAMissingSourceVolumeWithoutMakingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newTwoNodes(t)
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "v1.0.0" }))
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Version: "v1.0.0"}) // a job copying data asks the worker's build
 	v, _, err := n.orch.volumes.Declare(ctx, volume.Scope{Kind: "env", ID: n.dev.ID}, "data", nil)
 	must(t, err)
 	n.wFake.Volumes = []docker.VolumeInfo{{Name: v.Name, SizeBytes: 10}} // an older copy on the target

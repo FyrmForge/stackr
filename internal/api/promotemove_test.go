@@ -15,7 +15,7 @@ func TestPromoteMoveBodyRoutes(t *testing.T) {
 	const env = "/orgs/acme/stacks/shop/envs/dev"
 	before, _ := w.env.Orch.Jobs(context.Background(), 50)
 	for _, verb := range []string{"rollback", "promote"} {
-		code, body := w.do(t, w.owner, "POST", env+"/"+verb+"/"+rel, `{"move":["shop/prod"]}`)
+		code, body := w.do(t, w.owner, "POST", env+"/"+verb+"/"+rel, `{"move":["shop/prod@000000000000"]}`)
 		if code != 409 || !strings.Contains(body, "What moves has changed") {
 			t.Errorf("owner %s with a move the plan lacks = %d %s", verb, code, body)
 		}

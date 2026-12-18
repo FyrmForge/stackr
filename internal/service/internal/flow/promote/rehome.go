@@ -14,6 +14,7 @@ import (
 type PlanMove struct {
 	Path     string `json:"path"` // "shop/prod"
 	Mark     string `json:"mark"` // what the confirm names with the path ("shop/prod@mark")
+	ToID     string `json:"-"`    // the target placement row the confirmed move goes to
 	EnvID    string `json:"env_id"`
 	From     string `json:"from"`
 	To       string `json:"to"`
@@ -35,7 +36,7 @@ func (p *Plan) planMoves(moves map[string]planfile.MoveFact) {
 			continue
 		}
 		p.Moves = append(p.Moves, PlanMove{
-			Path: path, Mark: m.Mark, EnvID: m.Env, From: m.From, To: m.To, Downtime: m.Downtime,
+			Path: path, Mark: m.Mark, ToID: m.ToID, EnvID: m.Env, From: m.From, To: m.To, Downtime: m.Downtime,
 			Volumes: m.Volumes, Bytes: m.Bytes, Tiles: m.Tiles, Warnings: m.Warnings,
 		})
 		s := fmt.Sprintf("%s moves to %s", path, m.To)

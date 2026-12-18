@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -311,4 +312,44 @@ func (o *Orchestrator) rollingBack(ctx context.Context, moveID string) bool {
 
 func (o *Orchestrator) dropRolling(ctx context.Context, moveID string) {
 	_ = o.store.Settings.Delete(ctx, rollingKeyPrefix+moveID)
+}
+
+// cleanupKeyPrefix notes leftovers of a deleted env on a node that did not
+// answer: key prefix + node id + "." + env id, the value what teardown needs.
+const cleanupKeyPrefix = "move.cleanup."
+
+type pendingCleanup struct {
+	Network string       `json:"network"`
+	Tiles   []store.Tile `json:"tiles"`
+}
+
+func (o *Orchestrator) keepCleanup(ctx context.Context, env store.Environment, ts []store.Tile, nodeID string) error {
+	b, err := json.Marshal(pendingCleanup{Network: env.Network, Tiles: ts})
+	if err != nil {
+		return err
+	}
+	return o.store.Settings.Set(ctx, cleanupKeyPrefix+nodeID+"."+env.ID, string(b))
+}
+
+// runPendingCleanups removes what deletes left on the node while it was away.
+// A row stays when the removal fails again.
+func (o *Orchestrator) runPendingCleanups(ctx context.Context, nodeID string) {
+	rows, err := o.store.Settings.ListPrefix(ctx, cleanupKeyPrefix+nodeID+".")
+	if err != nil {
+		slog.Warn("moves: pending cleanups not read", "node", nodeID, "err", err)
+		return
+	}
+	for key, v := range rows {
+		var p pendingCleanup
+		if json.Unmarshal([]byte(v), &p) != nil {
+			_ = o.store.Settings.Delete(ctx, key)
+			continue
+		}
+		env := store.Environment{Network: p.Network}
+		if err := o.teardownOn(ctx, env, p.Tiles, nodeID); err != nil {
+			slog.Warn("moves: pending cleanup failed", "key", key, "err", err)
+			continue
+		}
+		_ = o.store.Settings.Delete(ctx, key)
+	}
 }

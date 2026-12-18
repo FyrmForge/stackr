@@ -56,7 +56,7 @@ type moveJob struct {
 // moveFlow is the flow wired to this orchestrator; it holds no state of its
 // own (the rows are the state), so it is cheap to build per call.
 func (o *Orchestrator) moveFlow() *move.Flow {
-	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady, Open: o.openRsync, Remember: o.rememberSince, Landed: o.keepLanded, Rolling: o.markRolling}
+	return &move.Flow{Moves: o.store.Moves, Nodes: moveNodes{o}, Env: moveEnv{o}, EnsureRsync: o.helperReady, Open: o.openRsync, Remember: o.rememberSince, Landed: o.keepLanded, Rolling: o.markRolling, Legacy: o.legacyBack, NodeName: func(ctx context.Context, id string) string { return o.nodeNamer(ctx)(id) }}
 }
 
 // rsyncDockerfile is the live-move helper. The controller builds it once
@@ -419,6 +419,13 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 		return err
 	}
 	o.dropRolling(ctx, m.ID) // a run that goes on is no cut rollback any more
+	if verr := o.moveVersionGate(ctx, m); verr != nil {
+		if move.IsBack(m) {
+			return verr // the copy back stays where it is: Try again once both run one build
+		}
+		m, err = f.Rollback(ctx, m, verr, r.Log)
+		return o.moveTail(ctx, p, m, err)
+	}
 	if !move.IsBack(m) && m.Phase == move.Queued {
 		// a second press queued behind one that moved the env: nothing is on this node to copy
 		if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil && e.NodeID != m.FromNode {
@@ -495,17 +502,29 @@ func (o *Orchestrator) moveTail(ctx context.Context, p moveJob, m EnvMove, err e
 	// not skip the audit, the settle or the placement restore.
 	ctx = context.WithoutCancel(ctx)
 	// A copy back that is not done holds the env: the move has not finished.
-	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(p.MoveID, "-back"))); berr == nil && !moveEnded(b) {
+	// (one at cleaning has put the old side back: only leftovers remain)
+	if b, berr := o.store.Moves.Get(ctx, move.BackID(strings.TrimSuffix(p.MoveID, "-back"))); berr == nil && !moveEnded(b) && b.Phase != move.Cleaning {
 		return err
+	}
+	// A copy back at cleaning has put the old side back: the original's tail
+	// runs now (placement put back, repoint settled); the back row stays for
+	// its leftovers, and its notes with it.
+	keepNotes := false
+	if move.IsBack(m) && m.Phase == move.Cleaning {
+		if orig, oerr := o.store.Moves.Get(ctx, strings.TrimSuffix(m.ID, "-back")); oerr == nil && orig.Phase == move.RolledBack {
+			m, keepNotes = orig, true
+		}
 	}
 	if m.Phase == move.Done || m.Phase == move.RolledBack {
 		cause := ""
 		if err != nil {
 			cause = err.Error()
 		}
-		o.auditMove(ctx, securitylog.MoveFinish, p, m, cause)
-		o.forgetRan(ctx, m.ID)
-		o.forgetBack(ctx, m.ID)
+		if !keepNotes {
+			o.auditMove(ctx, securitylog.MoveFinish, p, m, cause)
+			o.forgetRan(ctx, m.ID)
+			o.forgetBack(ctx, m.ID)
+		}
 	}
 	if err == nil && m.Phase == move.Done {
 		err = o.relinkMoved(ctx, m.EnvID, m.FromNode, m.ToNode)
@@ -673,6 +692,9 @@ func (n nodeDocker) Run(ctx context.Context, spec docker.ContainerSpec) (string,
 	return n.d.Run(n.c(ctx), spec)
 }
 func (n nodeDocker) Wait(ctx context.Context, id string) (int, error) { return n.d.Wait(n.c(ctx), id) }
+func (n nodeDocker) List(ctx context.Context, labels map[string]string) ([]docker.Container, error) {
+	return n.d.List(n.c(ctx), labels)
+}
 func (n nodeDocker) StopRemove(ctx context.Context, id string) error {
 	return n.d.StopRemove(n.c(ctx), id)
 }
@@ -707,7 +729,12 @@ func (e moveEnv) Stop(ctx context.Context, envID string) error {
 		if err != nil {
 			return err
 		}
-		for _, c := range cs {
+		// a function an on_deploy run left behind writes the volume too
+		runs, err := e.o.tiles.Role(ctx, t, "run")
+		if err != nil {
+			return err
+		}
+		for _, c := range append(cs, runs...) {
 			switch c.State {
 			case "exited", "created", "dead": // anything else may write
 				continue
@@ -835,7 +862,8 @@ func (o *Orchestrator) teardownOn(ctx context.Context, env store.Environment, ts
 
 // removeMoveLeftovers clears, before the env's tiles go, every other node an
 // unfinished move row of the env names: the delete drops the row that would
-// have cleaned them later. A node that does not answer fails the removal.
+// have cleaned them later. A node that does not answer keeps a note instead
+// (keepCleanup), which its online hook works off.
 func (o *Orchestrator) removeMoveLeftovers(ctx context.Context, env store.Environment, ts []store.Tile) error {
 	ms, err := o.store.Moves.ListByEnv(ctx, env.ID)
 	if err != nil {
@@ -852,7 +880,12 @@ func (o *Orchestrator) removeMoveLeftovers(ctx context.Context, env store.Enviro
 			}
 			done[n] = true
 			if err := o.teardownOn(ctx, env, ts, n); err != nil {
-				return err
+				// a node that does not answer must not hold the delete: its
+				// leftover is noted and removed when the node is back
+				if kerr := o.keepCleanup(ctx, env, ts, n); kerr != nil {
+					return errors.Join(err, kerr)
+				}
+				slog.Warn("move: leftover kept for the node's return", "env", env.Slug, "node", n, "err", err)
 			}
 		}
 	}

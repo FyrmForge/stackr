@@ -111,3 +111,18 @@ func TestMoveStopsAPausedContainer(t *testing.T) {
 		t.Fatalf("an exited container was stopped: %v", calls)
 	}
 }
+
+// A run role container (an inline function an on_deploy left running) is
+// stopped before the copy like a replica: it writes the volume too.
+func TestMoveStopsARunRoleContainer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	n.ctlFake.Containers = []docker.Container{
+		{ID: "r1", Name: "r1", State: "running", Image: "nginx:1", Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "run"}},
+	}
+	must(t, moveEnv{n.orch}.Stop(ctx, n.dev.ID))
+	if calls := callNames(n.ctlFake); !slices.Contains(calls, "Stop(r1)") {
+		t.Fatalf("calls = %v, want Stop(r1)", calls)
+	}
+}

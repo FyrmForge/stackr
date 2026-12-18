@@ -499,6 +499,9 @@ func (o *Orchestrator) runGateTile(ctx context.Context, tileID string) error {
 	if err := o.copyBackGate(ctx, t.EnvironmentID); err != nil { // before the failed-over primary's own disk check
 		return err
 	}
+	if err := o.movingGate(ctx, t.EnvironmentID); err != nil {
+		return err
+	}
 	// an operated primary that failed over runs on its member's node, on the
 	// member's own volume: that is the disk to ask, not the env's
 	inst, err := o.operated.GetByTile(ctx, t.ID)
@@ -553,6 +556,9 @@ func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
 		return err
 	}
 	if err := o.copyBackGate(ctx, envID); err != nil {
+		return err
+	}
+	if err := o.movingGate(ctx, envID); err != nil {
 		return err
 	}
 	if e.NodeID == "" {

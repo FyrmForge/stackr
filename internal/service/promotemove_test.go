@@ -700,7 +700,10 @@ func TestPromoteMovingRefusesStaleMark(t *testing.T) {
 	if !strings.HasPrefix(ref, "shop/prod@") || len(ref) <= len("shop/prod@") {
 		t.Fatalf("ref = %q", ref)
 	}
-	for _, bad := range []string{"shop/prod", "shop/prod@", "shop/prod@0123456789ab"} {
+	if _, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{"shop/prod"}); err == nil || !strings.Contains(err.Error(), "Update stkr: this panel needs the newer stkr to confirm moves.") {
+		t.Errorf("bare path: %v", err)
+	}
+	for _, bad := range []string{"shop/prod@", "shop/prod@0123456789ab"} {
 		_, err := r.orch.PromoteMoving(ctx, adminP(), r.prod.ID, r.rel, nil, []string{bad})
 		if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "What moves has changed") {
 			t.Errorf("%q: %v", bad, err)
@@ -818,4 +821,37 @@ func TestGracefulRestartResumesAMoveAndAFailedJobEndsIt(t *testing.T) {
 	}
 	ms, _ := r.st.Moves.ListByEnv(ctx, r.prod.ID)
 	t.Fatalf("the resumed move did not finish: %+v", ms)
+}
+
+// A confirmed move is queued from the plan entry that matched: when the target
+// placement is repointed to another node, or the env left its node, after the
+// plan was read, the gate refuses and nothing is queued.
+func TestConfirmedMoveGateRefusesWhatChanged(t *testing.T) {
+	t.Parallel()
+	r := newPinMoveRig(t, "", ", pin: w1pl")
+	ctx := context.Background()
+	r.volume(t, r.prod, false)
+	pp, err := r.orch.PlanPromote(ctx, adminP(), r.prod.ID, r.rel)
+	must(t, err)
+	if len(pp.Plan.Moves) != 1 {
+		t.Fatalf("moves = %+v", pp.Plan.Moves)
+	}
+	pm := pp.Plan.Moves[0]
+	if _, err := r.orch.gateConfirmedMove(ctx, pm); err != nil {
+		t.Fatalf("the plan's own move: %v", err)
+	}
+	must(t, r.st.Placements.SetNode(ctx, r.w1pl.ID, r.ctl.ID)) // eu-prod repointed after the plan
+	_, err = r.orch.gateConfirmedMove(ctx, pm)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "What moves has changed") {
+		t.Errorf("repointed target: %v", err)
+	}
+	must(t, r.st.Placements.SetNode(ctx, r.w1pl.ID, "w1"))
+	must(t, r.st.Environments.SetPlacement(ctx, r.prod.ID, r.w1pl.ID)) // the env's own placement changed: same nodes, another mark
+	_, err = r.orch.gateConfirmedMove(ctx, pm)
+	if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "What moves has changed") {
+		t.Errorf("changed placement: %v", err)
+	}
+	if n := moveJobs(t, r.twoNodes); n != 0 {
+		t.Errorf("%d moves queued", n)
+	}
 }

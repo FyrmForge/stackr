@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -70,6 +71,9 @@ type Docker interface {
 	Run(ctx context.Context, spec docker.ContainerSpec) (string, error)
 	Wait(ctx context.Context, id string) (int, error)
 	StopRemove(ctx context.Context, id string) error
+	// List is the node's containers with the labels (helpers are found by
+	// the move they carry, never rebuilt from the current volume list).
+	List(ctx context.Context, labels map[string]string) ([]docker.Container, error)
 	// Kept reports whether the node has the data of the volume name, asking
 	// and making nothing: its Docker object, or the disk folder EnsureVolume
 	// would bind it to.
@@ -122,6 +126,12 @@ type Flow struct {
 	// that cuts it off must end the move on the old node, never run it
 	// forward (the rollback rewrites the phase); nil = skip.
 	Rolling func(ctx context.Context, moveID string) error
+	// Legacy says a copy back row was made by a build that did not give its
+	// passes their own partial folder (Remember is what marks the others);
+	// nil = never.
+	Legacy func(ctx context.Context, backID string) bool
+	// NodeName words a node for a refusal; nil = its id.
+	NodeName func(ctx context.Context, nodeID string) string
 }
 
 type moveKey struct{}
@@ -178,7 +188,18 @@ func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 		return store.EnvMove{}, err
 	}
 	for _, m := range have {
-		if !ended(m.Phase) {
+		switch {
+		case ended(m.Phase):
+		case m.Phase == Cleaning:
+			// only leftovers remain on its old node: any other move may go on
+			if r.To == m.FromNode {
+				name := m.FromNode
+				if f.NodeName != nil {
+					name = f.NodeName(ctx, name)
+				}
+				return store.EnvMove{}, errs.Conflictf("Leftovers on %s are not removed yet. Try again in Runs on first.", name)
+			}
+		default:
 			return store.EnvMove{}, errs.Conflictf("A move of this env has not finished. Open Runs on and use Try again.")
 		}
 	}
@@ -273,9 +294,12 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 	defer stop()
 	logf(log, "move %s: rolling back: %v\n", m.ID, cause)
 	var rerr error
-	if m.Phase == Starting {
+	// Never the phase alone: a job queued before the cut may have started the
+	// target since. Past the stop the target is asked and cleared; at starting
+	// an unreadable target counts as written.
+	if m.Phase == Starting || reachedStop(m) {
 		// Writes made on the target exist only there. Cannot tell = they were.
-		if ran, since, err := f.Env.Wrote(WithMove(ctx, m.ID), m.EnvID, m.ToNode); err != nil || ran {
+		if ran, since, err := f.Env.Wrote(WithMove(ctx, m.ID), m.EnvID, m.ToNode); ran || err != nil && m.Phase == Starting {
 			return f.copyBack(run, m, cause, since, log)
 		}
 	}
@@ -284,7 +308,7 @@ func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log i
 			return m, errors.Join(cause, fmt.Errorf("rollback mark: %w", err))
 		}
 	}
-	if m.Phase == Starting {
+	if reachedStop(m) {
 		// ponytail: best effort, a partial target start is cleared by the next move's Start
 		_ = f.Env.Remove(ctx, m.EnvID, m.ToNode)
 	}
@@ -623,6 +647,26 @@ func (f *Flow) sync(ctx context.Context, m *store.EnvMove, check bool, log io.Wr
 	return nil
 }
 
+// LabelMove is the label a helper carries with its move (or copy back) id.
+const LabelMove = "stackr.move"
+
+func helperLabels(moveID string) map[string]string {
+	return map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move", LabelMove: moveID}
+}
+
+// helpersOf are the node's rsync helpers of the move: by the label they carry,
+// and for those an older build made, by the name stkr-rsync-<id>-<n>-<role>.
+func helpersOf(ctx context.Context, d Docker, moveID string) ([]docker.Container, error) {
+	cs, err := d.List(ctx, map[string]string{docker.LabelSystem: "move"})
+	if err != nil {
+		return nil, err
+	}
+	old := regexp.MustCompile("^stkr-rsync-" + regexp.QuoteMeta(moveID) + `-\d+-[dcx]$`)
+	return slices.DeleteFunc(cs, func(c docker.Container) bool {
+		return c.Labels[LabelMove] != moveID && !old.MatchString(strings.TrimPrefix(c.Name, "/"))
+	}), nil
+}
+
 func helperName(moveID string, i int, role string) string {
 	return fmt.Sprintf("stkr-rsync-%s-%d-%s", moveID, i, role)
 }
@@ -698,7 +742,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Cmd:     []string{"sh", "-c", daemonScript},
 		Env:     []string{"RSYNC_ALLOW=" + srcAddr},
 		Sysctls: helperSysctls,
-		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
+		Labels:  helperLabels(moveID),
 		Volumes: []string{v.Name + ":/data"},
 		Ports:   map[string]string{fmt.Sprint(port): "873"},
 	})
@@ -718,7 +762,7 @@ func pass(ctx context.Context, src, dst Docker, moveID string, i int, v store.Vo
 		Name:    client,
 		Image:   RsyncImage,
 		Cmd:     []string{"sh", "-c", fmt.Sprintf(clientScript, flags, dstAddr, port)},
-		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
+		Labels:  helperLabels(moveID),
 		Volumes: []string{v.Name + ":/data:ro"},
 		Sysctls: helperSysctls,
 	})
@@ -759,34 +803,38 @@ func (f *Flow) dropHelpers(ctx context.Context, m store.EnvMove) {
 	if err != nil {
 		return
 	}
-	vols, err := f.Env.Volumes(ctx, m.EnvID)
-	if err != nil {
-		return
-	}
-	for i := range vols {
-		_ = dst.StopRemove(ctx, helperName(m.ID, i, "d"))
-		_ = src.StopRemove(ctx, helperName(m.ID, i, "c"))
+	for _, d := range []Docker{dst, src} {
+		if cs, err := helpersOf(ctx, d, m.ID); err == nil {
+			for _, c := range cs {
+				_ = d.StopRemove(ctx, c.ID)
+			}
+		}
 	}
 }
 
 // stopReceivers removes the rsync helpers of a copy back before the old side
-// starts: the daemon that receives on the node it starts on (a failure stops
-// the start: it may still be renaming files into the volume), the client on
-// the far node best effort. A helper that is gone is fine.
+// starts: those on the node it starts on (a failure stops the start: a
+// receiver may still be renaming files into the volume; so does a node that
+// cannot list them), those on the far node best effort. A helper that is gone
+// is fine.
 func (f *Flow) stopReceivers(ctx context.Context, m store.EnvMove) error {
 	src, dst, err := f.docks(m)
 	if err != nil {
 		return err
 	}
-	vols, err := f.Env.Volumes(ctx, m.EnvID)
+	cs, err := helpersOf(ctx, dst, m.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("the copy's receivers could not be listed: %w", err)
 	}
-	for i := range vols {
-		if err := dst.StopRemove(ctx, helperName(m.ID, i, "d")); err != nil && !errors.Is(err, docker.ErrNotFound) {
-			return fmt.Errorf("the copy's receiver for %s could not be removed: %w", vols[i].Slug, err)
+	for _, c := range cs {
+		if err := dst.StopRemove(ctx, c.ID); err != nil && !errors.Is(err, docker.ErrNotFound) {
+			return fmt.Errorf("the copy's receiver %s could not be removed: %w", strings.TrimPrefix(c.Name, "/"), err)
 		}
-		_ = src.StopRemove(ctx, helperName(m.ID, i, "c"))
+	}
+	if cs, err := helpersOf(ctx, src, m.ID); err == nil {
+		for _, c := range cs {
+			_ = src.StopRemove(ctx, c.ID)
+		}
 	}
 	return nil
 }
@@ -811,8 +859,14 @@ func logf(log io.Writer, format string, a ...any) {
 
 // cleanScript removes what an aborted --delay-updates pass of the move leaves
 // in a volume: its own temp folders, nothing else.
-func cleanScript(moveID string) string {
-	return fmt.Sprintf("find /data -type d -name '%s' -prune -exec rm -rf {} +", partialDir(moveID))
+// A copy back an older build started used rsync's own ".~tmp~" folders (legacy):
+// the one directly at the volume root goes too, never one deeper (an app's).
+func cleanScript(moveID string, legacy bool) string {
+	s := fmt.Sprintf("find /data -type d -name '%s' -prune -exec rm -rf {} +", partialDir(moveID))
+	if legacy {
+		s += "; rm -rf '/data/.~tmp~'"
+	}
+	return s
 }
 
 // cleanTemp clears the old side's volumes of an aborted pass's leftovers
@@ -848,8 +902,8 @@ func (f *Flow) cleanVolume(ctx context.Context, d Docker, moveID string, i int, 
 	id, err := d.Run(ctx, docker.ContainerSpec{
 		Name:    name,
 		Image:   RsyncImage,
-		Cmd:     []string{"sh", "-c", cleanScript(moveID)},
-		Labels:  map[string]string{docker.LabelManaged: "true", docker.LabelSystem: "move"},
+		Cmd:     []string{"sh", "-c", cleanScript(moveID, f.Legacy != nil && f.Legacy(ctx, moveID))},
+		Labels:  helperLabels(moveID),
 		Volumes: []string{v.Name + ":/data"},
 	})
 	if err != nil {

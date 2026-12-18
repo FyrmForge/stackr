@@ -469,6 +469,9 @@ type MoveFact struct {
 	// Mark ties a confirm to this move: the env, both nodes and both
 	// placements. A confirm that carries another mark is for another move.
 	Mark string
+	// ToID is the target placement's id: a confirmed move goes to that row,
+	// never to whatever a name means later.
+	ToID string
 	// Env, Volumes, Tiles and Bytes (-1 unknown) say what a move of a filled
 	// env takes along.
 	Env            string

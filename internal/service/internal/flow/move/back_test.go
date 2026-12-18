@@ -39,8 +39,9 @@ type cnode struct {
 	dead    bool
 	daemons map[int]string // published port -> volume
 	clients map[string]docker.ContainerSpec
-	cleaned []string // volumes whose leftovers were cleared
-	removed []string // containers StopRemove was asked for
+	cleaned []string           // volumes whose leftovers were cleared
+	removed []string           // containers StopRemove was asked for
+	helpers []docker.Container // rsync helpers List shows
 	// failRemove, when set, answers a StopRemove of that name
 	failRemove func(name string) error
 	// rsync, when set, runs instead of the mirror: it may copy part of it and
@@ -208,6 +209,25 @@ func (n *cnode) Wait(_ context.Context, id string) (int, error) {
 	to.vols[dst] = maps.Clone(n.vols[src]) // --delete: a mirror
 	n.w.mu.Unlock()
 	return 0, nil
+}
+
+func (n *cnode) List(_ context.Context, labels map[string]string) ([]docker.Container, error) {
+	if err := n.up(); err != nil {
+		return nil, err
+	}
+	n.w.mu.Lock()
+	defer n.w.mu.Unlock()
+	var out []docker.Container
+	for _, c := range n.helpers {
+		ok := true
+		for k, v := range labels {
+			ok = ok && c.Labels[k] == v
+		}
+		if ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 func (n *cnode) StopRemove(_ context.Context, name string) error {
@@ -617,6 +637,14 @@ func TestBackStartRemovesTheReceiversFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon := helperName(back.ID, 0, "d")
+	// a receiver of a volume no longer listed (index 1, made by an older
+	// build: no label), and one with the label
+	stale := helperName(back.ID, 1, "d")
+	r.w.nodes["a"].helpers = []docker.Container{
+		{ID: daemon, Name: "/" + daemon, Labels: map[string]string{docker.LabelSystem: "move", LabelMove: back.ID}},
+		{ID: stale, Name: "/" + stale, Labels: map[string]string{docker.LabelSystem: "move"}},
+		{ID: "other", Name: "/stkr-rsync-zz-0-d", Labels: map[string]string{docker.LabelSystem: "move"}},
+	}
 	r.w.nodes["a"].failRemove = func(name string) error {
 		if name == daemon {
 			return errors.New("docker is down")
@@ -631,6 +659,9 @@ func TestBackStartRemovesTheReceiversFirst(t *testing.T) {
 	}
 	r.w.nodes["a"].failRemove = nil
 	_, _ = r.f.Run(context.Background(), back.ID, nil)
+	if slices.Contains(r.w.nodes["a"].removed, "other") || !slices.Contains(r.w.nodes["a"].removed, stale) {
+		t.Fatalf("removed %v: want the stale receiver, never another move's", r.w.nodes["a"].removed)
+	}
 	if !slices.Contains(r.env.calls(), "start a") || !slices.Contains(r.w.nodes["a"].removed, daemon) {
 		t.Fatalf("calls %v removed %v", r.env.calls(), r.w.nodes["a"].removed)
 	}
@@ -965,5 +996,52 @@ func TestCancelAfterTheCopyBackStillStartsTheOldSide(t *testing.T) {
 	}
 	if want := []string{"stop", "start b", "stop", "start a", "remove b"}; !slices.Equal(r.env.calls(), want) {
 		t.Fatalf("env calls = %v, want %v", r.env.calls(), want)
+	}
+}
+
+// A copy back an older build started (no partial folder mark) also clears the
+// ".~tmp~" folder of rsync directly at the volume root, never one deeper; a
+// row of this build never does.
+func TestBackCleansTheLegacyRootTempOnlyForOlderRows(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		r := newBackRig(t)
+		r.env.onStart = tileThreeFails(r)
+		r.f.Legacy = func(context.Context, string) bool { return legacy }
+		m := r.begin(t, true)
+		if _, err := r.f.Run(context.Background(), m.ID, nil); err == nil {
+			t.Fatal("no error")
+		}
+		var clean string
+		for _, s := range r.w.nodes["a"].clients {
+			if strings.HasPrefix(s.Cmd[2], "find /data") {
+				clean = s.Cmd[2]
+			}
+		}
+		if clean == "" {
+			t.Fatal("no clean ran on the old node")
+		}
+		if got := strings.Contains(clean, "rm -rf '/data/.~tmp~'"); got != legacy {
+			t.Fatalf("legacy=%t clean script %q", legacy, clean)
+		}
+		if strings.Contains(clean, "find /data -type d -name '.~tmp~'") {
+			t.Fatalf("a deeper .~tmp~ is searched for: %q", clean)
+		}
+	}
+}
+
+// A copy back left at cleaning only holds its old node's leftovers: a move to
+// any other node may begin, one to the leftover node waits.
+func TestBeginAllowsAMoveWhileLeftoversSitOnAnotherNode(t *testing.T) {
+	r := newBackRig(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := r.moves.Create(ctx, store.EnvMove{ID: "x-back", EnvID: "e1", FromNode: "b", ToNode: "a", Live: true, Phase: Cleaning, StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.f.Begin(ctx, Request{EnvID: "e1", From: "a", To: "b", Live: true}); err == nil || !strings.Contains(err.Error(), "Leftovers on b are not removed yet. Try again in Runs on first.") {
+		t.Fatalf("a move to the leftover node = %v", err)
+	}
+	if _, err := r.f.Begin(ctx, Request{EnvID: "e1", From: "a", To: "c", Live: true}); err != nil && (strings.Contains(err.Error(), "has not finished") || strings.Contains(err.Error(), "Leftovers")) {
+		t.Fatalf("a move elsewhere was held: %v", err)
 	}
 }

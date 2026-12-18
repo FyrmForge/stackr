@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -43,7 +45,20 @@ const (
 // rememberSince keeps when changes on the target started, for the screen that
 // offers the way out while the target does not answer.
 func (o *Orchestrator) rememberSince(ctx context.Context, backID string, at time.Time) error {
+	// the row's own partial folder: only a row without this mark is an older build's
+	if err := o.store.Settings.Set(ctx, partialKeyPrefix+backID, "1"); err != nil {
+		return err
+	}
 	return o.store.Settings.Set(ctx, sinceKeyPrefix+backID, at.UTC().Format(time.RFC3339Nano))
+}
+
+// partialKeyPrefix marks a copy back row made by a build whose passes use their
+// own partial folder (see Flow.Legacy).
+const partialKeyPrefix = "move.partial."
+
+func (o *Orchestrator) legacyBack(ctx context.Context, backID string) bool {
+	_, ok, err := o.store.Settings.Get(ctx, partialKeyPrefix+backID)
+	return err == nil && !ok
 }
 
 // markDataStart records, durably and before it can happen, that a container
@@ -322,7 +337,7 @@ func (o *Orchestrator) queueParkedCancel(ctx context.Context, p moveJob, at time
 // the volumes already back, and the stopped mark.
 func (o *Orchestrator) forgetBack(ctx context.Context, moveID string) {
 	id := move.BackID(strings.TrimSuffix(moveID, "-back"))
-	for _, k := range []string{sinceKeyPrefix, landedKeyPrefix, stoppedKeyPrefix} {
+	for _, k := range []string{sinceKeyPrefix, landedKeyPrefix, stoppedKeyPrefix, partialKeyPrefix, oldCopyKeyPrefix} {
 		if err := o.store.Settings.Delete(ctx, k+id); err != nil {
 			slog.Warn("move: copy back note not removed", "move", id, "err", err)
 		}
@@ -467,6 +482,25 @@ func (o *Orchestrator) copyBackGate(ctx context.Context, envID string) error {
 	return nil
 }
 
+// movingGate is the run-time check of every job that would start or deploy
+// containers of the env: a job queued before a move (or before a boot's
+// rollback) must not start them on the node the move is leaving or reaching.
+// Only the move's own job starts containers while its row is unfinished, and
+// it never asks this gate. Leftovers (cleaning) are no reason to wait.
+func (o *Orchestrator) movingGate(ctx context.Context, envID string) error {
+	ms, err := o.store.Moves.ListByEnv(ctx, envID)
+	if err != nil {
+		return err
+	}
+	// a copy back is copyBackGate's, and once it starts the old side it may run
+	// before the stop (queued, syncing) the env still runs whole on its node
+	stopped := []string{move.Stopping, move.Copying, move.Final, move.Starting}
+	if slices.ContainsFunc(ms, func(m EnvMove) bool { return !move.IsBack(m) && slices.Contains(stopped, m.Phase) }) {
+		return errs.Conflictf("This environment is moving. Try again when the move is done.")
+	}
+	return nil
+}
+
 // volumeCopyBackGate is copyBackGate for a write into a volume: an env volume
 // of a held env is refused (a restore or a wipe would destroy the newer data
 // the copy back is about to carry home). Reading backups goes on.
@@ -571,6 +605,9 @@ func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, c
 	if confirm != e.Slug {
 		return Job{}, errs.Invalidf("confirm", "Type %s to confirm.", e.Slug)
 	}
+	if backID == "" { // an older stkr sends none
+		return Job{}, errs.Conflictf("Update stkr: this panel needs the newer stkr to start the old copy.")
+	}
 	if backID != b.ID { // the data the screen showed is not the data this would discard
 		return Job{}, errs.Conflictf("This is not the copy back you saw. Look again.")
 	}
@@ -597,6 +634,7 @@ func (o *Orchestrator) StartOldCopy(ctx context.Context, by *Principal, envID, c
 // while its old node was down) the moment that node is back, so what it
 // restarted at boot does not run next to the env's real copy.
 func (o *Orchestrator) resumeCleaning(ctx context.Context, nodeID string) {
+	o.runPendingCleanups(ctx, nodeID)
 	ms, err := o.store.Moves.ListUnfinished(ctx)
 	if err != nil {
 		slog.Warn("moves: cleaning not resumed", "node", nodeID, "err", err)
@@ -669,4 +707,46 @@ func (o *Orchestrator) pmHostWarnings(ctx context.Context, envIDs []string, to s
 		}
 	}
 	return out, nil
+}
+
+// versionMismatch says which of the nodes runs another stackr than the panel
+// (a worker's firewall rules may be ordered the other way), "" when none. The
+// plan asks leniently (nothing known is nothing wrong); a job that is about
+// to copy asks strictly: a worker with no version facts counts as a mismatch.
+func (o *Orchestrator) versionMismatch(ctx context.Context, ids []string, nm pmNames, strict bool) string {
+	var out []string
+	for _, id := range ids {
+		n, err := o.store.Nodes.Get(ctx, id)
+		if err != nil || n.Role != node.Worker {
+			continue
+		}
+		f := o.reportedFacts(ctx, n)
+		switch {
+		case f == nil && strict:
+			out = append(out, fmt.Sprintf("%s runs stackr (version unknown), the panel runs %s. Put both on the same version first.", nm.label(id), o.cfg.Version))
+		case f != nil && o.workerBehind(n, f):
+			v := cmp.Or(f.Version, "(version unknown)")
+			out = append(out, fmt.Sprintf("%s runs stackr %s, the panel runs %s. Put both on the same version first.", nm.label(id), v, o.cfg.Version))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// moveVersionGate is the plan's version check again where the copy runs (a
+// resume, a Try again, a copy back's Try again): the build may have changed
+// since the plan. nil when the move copies nothing now.
+func (o *Orchestrator) moveVersionGate(ctx context.Context, m EnvMove) error {
+	copies := !move.IsBack(m) && slices.Contains([]string{move.Queued, move.Syncing, move.Stopping, move.Copying, move.Final}, m.Phase) ||
+		move.IsBack(m) && slices.Contains([]string{move.Stopping, move.Copying, move.Final}, m.Phase)
+	if !copies {
+		return nil
+	}
+	vols, err := o.pmVolumes(ctx, m.EnvID)
+	if err != nil || len(vols) == 0 {
+		return err
+	}
+	if msg := o.versionMismatch(ctx, []string{m.ToNode, m.FromNode}, o.pmNodeNames(ctx), true); msg != "" {
+		return errs.Conflictf("%s", msg)
+	}
+	return nil
 }

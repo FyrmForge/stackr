@@ -55,6 +55,7 @@ type env struct {
 	guard func()
 	// wrote is what Wrote answers: a volume-holding container ran on the target.
 	wrote bool
+	asked int
 }
 
 func (e *env) rec(s string) error {
@@ -74,6 +75,7 @@ func (e *env) Stop(_ context.Context, _ string) error {
 func (e *env) Start(_ context.Context, _, node string) error  { return e.rec("start " + node) }
 func (e *env) Remove(_ context.Context, _, node string) error { return e.rec("remove " + node) }
 func (e *env) Wrote(context.Context, string, string) (bool, time.Time, error) {
+	e.asked++
 	return e.wrote, time.Time{}, nil
 }
 
@@ -168,7 +170,7 @@ func TestColdCopyFailureRollsBack(t *testing.T) {
 	if got.Phase != RolledBack || got.Error == "" {
 		t.Fatalf("move = %+v", got)
 	}
-	if want := []string{"stop", "start a"}; !slices.Equal(r.env.log, want) {
+	if want := []string{"stop", "remove b", "start a"}; !slices.Equal(r.env.log, want) {
 		t.Fatalf("env calls = %v, want %v", r.env.log, want)
 	}
 }
@@ -367,7 +369,7 @@ func TestLiveFinalFailureRestartsSource(t *testing.T) {
 	if got.Phase != RolledBack {
 		t.Fatalf("move = %+v", got)
 	}
-	if want := []string{"stop", "start a"}; !slices.Equal(r.env.log, want) {
+	if want := []string{"stop", "remove b", "start a"}; !slices.Equal(r.env.log, want) {
 		t.Fatalf("env calls = %v, want %v", r.env.log, want)
 	}
 }
@@ -448,5 +450,23 @@ func TestCancelledStepErrorCarriesTheCause(t *testing.T) {
 	_, err := r.f.Run(ctx, m.ID, nil)
 	if err == nil || !errors.Is(err, cut) {
 		t.Fatalf("err = %v, want it to carry the cancel cause", err)
+	}
+}
+
+// A rollback past the stop never trusts the phase alone: something may have
+// started the target since, so it asks first, and tears the target down
+// before the old side starts.
+func TestRollbackPastTheStopAsksTheTarget(t *testing.T) {
+	r := newRig(t)
+	r.src.Err = map[string]error{"TarVolume": errors.New("disk gone")}
+	m := r.begin(t, false)
+	if _, err := r.f.Run(context.Background(), m.ID, nil); err == nil {
+		t.Fatal("run succeeded")
+	}
+	if r.env.asked != 1 {
+		t.Fatalf("Wrote asked %d times, want 1", r.env.asked)
+	}
+	if i, j := slices.Index(r.env.log, "remove b"), slices.Index(r.env.log, "start a"); i < 0 || j < i {
+		t.Fatalf("env calls = %v, want remove b before start a", r.env.log)
 	}
 }

@@ -190,7 +190,7 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		l := pl.Envs[0]
 		out[path] = planfile.MoveFact{
 			From: pl.From, To: placement, Checks: pl.Checks, Downtime: l.Downtime,
-			Env: e.ID, Mark: moveMark(e.ID, e.NodeID, target.NodeID, pl.From, placement), Volumes: l.Volumes, Tiles: l.Tiles, Bytes: l.Bytes, Warnings: pl.Warnings,
+			Env: e.ID, ToID: target.ID, Mark: moveMark(e.ID, e.NodeID, target.NodeID, pl.From, placement), Volumes: l.Volumes, Tiles: l.Tiles, Bytes: l.Bytes, Warnings: pl.Warnings,
 		}
 	}
 	return out, nil

@@ -53,6 +53,9 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 	if err != nil {
 		return Job{}, err
 	}
+	if slices.ContainsFunc(moves, func(m string) bool { return !strings.Contains(m, "@") }) { // an older stkr sends bare paths
+		return Job{}, errs.Conflictf("Update stkr: this panel needs the newer stkr to confirm moves.")
+	}
 	var want []string
 	for _, m := range pp.Plan.Moves {
 		want = append(want, MoveRef(m))
@@ -73,12 +76,13 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 		return Job{}, err
 	}
 	envs := []string{envID}
+	var gated []confirmedMove // every gate of every move, before the first is queued
 	for _, m := range pp.Plan.Moves {
-		if !o.envEmpty(ctx, m.EnvID) { // nothing may stop before every env is known to start again
-			if err := o.moveAccessGate(ctx, m.EnvID); err != nil {
-				return Job{}, err
-			}
+		c, err := o.gateConfirmedMove(ctx, m)
+		if err != nil {
+			return Job{}, err
 		}
+		gated = append(gated, c)
 		envs = append(envs, m.EnvID)
 	}
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(envs))) {
@@ -87,28 +91,25 @@ func (o *Orchestrator) PromoteMoving(ctx context.Context, by *Principal, envID, 
 		}
 	}
 	var pms []promoteMove
-	var keys []string
-	for _, m := range pp.Plan.Moves {
-		me, err := o.store.Environments.Get(ctx, m.EnvID)
-		if err != nil {
-			return Job{}, err
-		}
-		j, err := o.MoveEnvToPlacement(ctx, by, m.EnvID, m.To, me.Slug)
-		if err != nil {
-			if len(pms) > 0 {
-				return Job{}, errs.Conflictf("%s could not start moving, so nothing was promoted. %s already moves: %v", m.Path, pms[0].Path, err)
+	var keys, queued []string
+	for i, c := range gated {
+		m := pp.Plan.Moves[i]
+		j, err := o.queueConfirmedMove(ctx, by, c)
+		if err == nil {
+			var mj moveJob
+			if err = json.Unmarshal([]byte(j.Payload), &mj); err == nil {
+				pms = append(pms, promoteMove{ID: mj.MoveID, Path: m.Path, To: m.To})
+				keys = append(keys, movingKey(m.EnvID))
+				queued = append(queued, j.ID)
+				continue
 			}
-			return Job{}, err
 		}
-		if j.Kind != string(kindMoveEnv) { // recorded with no move: nothing to wait for
-			continue
+		for _, id := range queued { // not started: nothing was promoted, so none moves
+			if cerr := o.CancelJob(ctx, id); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
 		}
-		var mj moveJob
-		if err := json.Unmarshal([]byte(j.Payload), &mj); err != nil {
-			return Job{}, err
-		}
-		pms = append(pms, promoteMove{ID: mj.MoveID, Path: m.Path, To: m.To})
-		keys = append(keys, movingKey(m.EnvID))
+		return Job{}, err
 	}
 	pj.Moves = pms
 	pjob, err := o.enqueuePromoteJob(ctx, pj, keys...)

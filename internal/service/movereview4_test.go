@@ -600,3 +600,142 @@ func TestRollingBackMoveJobIsNotResumed(t *testing.T) {
 		t.Fatal("the boot rule did not end the cut rollback")
 	}
 }
+
+// A deploy queued before a move row (or before a boot's rollback) refuses at
+// its turn instead of starting containers on the node the move is leaving.
+func TestRunGatesRefuseWhileAMoveRowIsUnfinished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	if err := n.orch.runGateEnv(ctx, n.dev.ID); err != nil {
+		t.Fatalf("no move: %v", err)
+	}
+	m := n.seedMove(t, "m-run", n.dev.ID, move.Queued, true)
+	if err := n.orch.runGateEnv(ctx, n.dev.ID); err != nil {
+		t.Fatalf("a move that has not stopped the env holds a deploy: %v", err)
+	}
+	m.Phase = move.Final
+	must(t, n.st.Moves.Update(ctx, m))
+	for name, err := range map[string]error{"env": n.orch.runGateEnv(ctx, n.dev.ID), "tile": n.orch.runGateTile(ctx, n.devT.ID)} {
+		if _, ok := errs.IsConflict(err); !ok || !strings.Contains(err.Error(), "This environment is moving. Try again when the move is done.") {
+			t.Fatalf("%s gate = %v", name, err)
+		}
+	}
+	m.Phase = move.Cleaning // leftovers only
+	must(t, n.st.Moves.Update(ctx, m))
+	if err := n.orch.runGateEnv(ctx, n.dev.ID); err != nil {
+		t.Fatalf("cleaning: %v", err)
+	}
+}
+
+// The version check is asked again where the copy runs: a move that was
+// planned on one build and resumed on another, and a worker that reports no
+// version at all, end rolled back with the plan's sentence; a copy back stays.
+func TestMoveJobRepeatsTheVersionCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newTwoNodes(t, withSetup(func(o *Orchestrator) { o.cfg.Version = "v9.9.9" }))
+	n.fillVolume(t, n.dev)
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64", Version: "v9.8.0"})
+	m := EnvMove{ID: "m-v", EnvID: n.dev.ID, FromNode: n.ctl.ID, ToNode: "w1", Live: true, Phase: move.Syncing, StartedAt: time.Now().UTC()}
+	must(t, n.st.Moves.Create(ctx, m))
+	err := n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: m.ID, EnvID: n.dev.ID})
+	got, _ := n.st.Moves.Get(ctx, m.ID)
+	if got.Phase != move.RolledBack || !strings.Contains(got.Error, "runs stackr v9.8.0, the panel runs v9.9.9. Put both on the same version first.") {
+		t.Fatalf("row = %s %q (err %v)", got.Phase, got.Error, err)
+	}
+	b := EnvMove{ID: "m-v-back", EnvID: n.dev.ID, FromNode: "w1", ToNode: n.ctl.ID, Live: true, Phase: move.Copying, StartedAt: time.Now().UTC()}
+	must(t, n.st.Moves.Create(ctx, b))
+	n.orch.mesh.Report(ctx, "w1", worker.Facts{Arch: "arm64"}) // no version at all
+	err = n.orch.runMove(ctx, &jobs.Run{Log: io.Discard}, moveJob{MoveID: b.ID, EnvID: n.dev.ID})
+	gb, _ := n.st.Moves.Get(ctx, b.ID)
+	if err == nil || !strings.Contains(err.Error(), "Put both on the same version first.") || gb.Phase != move.Copying {
+		t.Fatalf("copy back: err %v phase %s", err, gb.Phase)
+	}
+}
+
+// Only a copy back row without the partial folder mark is an older build's.
+func TestLegacyCopyBackIsOneWithoutThePartialMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	if !n.orch.legacyBack(ctx, "old-back") {
+		t.Fatal("a row with no mark is an older build's")
+	}
+	must(t, n.orch.rememberSince(ctx, "new-back", time.Now()))
+	if n.orch.legacyBack(ctx, "new-back") {
+		t.Fatal("a row this build made is not legacy")
+	}
+}
+
+// A delete does not fail on a leftover on a node that does not answer: it is
+// noted, and the node's return removes it.
+func TestDeleteKeepsAnOfflineLeftoverForTheNodeReturn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	n.seedMove(t, "m1-back", n.dev.ID, move.Cleaning, true)
+	back, _ := n.st.Moves.Get(ctx, "m1-back")
+	back.FromNode, back.ToNode = "w1", n.ctl.ID
+	must(t, n.st.Moves.Update(ctx, back))
+	n.wFake.Containers = []docker.Container{{
+		ID: "left1", Name: "left1", State: "running", Image: "nginx:1",
+		Labels: map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: "replica"},
+	}}
+	n.wFake.Err = map[string]error{"List": errors.New("node down")}
+	e, err := n.orch.envs.Get(ctx, n.dev.ID)
+	must(t, err)
+	ts, err := n.orch.tiles.List(ctx, n.dev.ID)
+	must(t, err)
+	if err := n.orch.removeMoveLeftovers(ctx, e, ts); err != nil {
+		t.Fatalf("a delete failed on an offline leftover: %v", err)
+	}
+	rows, _ := n.st.Settings.ListPrefix(ctx, cleanupKeyPrefix+"w1.")
+	if len(rows) != 1 {
+		t.Fatalf("pending cleanups = %v", rows)
+	}
+	n.wFake.Err = nil // the node is back
+	n.orch.runPendingCleanups(ctx, "w1")
+	if rows, _ = n.st.Settings.ListPrefix(ctx, cleanupKeyPrefix+"w1."); len(rows) != 0 {
+		t.Fatalf("pending cleanups after the return = %v", rows)
+	}
+	if !sawCall(n.wFake, "StopRemove(left1)") && !sawCall(n.wFake, "Stop(left1)") {
+		t.Fatalf("the leftover was not removed: %v", callNames(n.wFake))
+	}
+}
+
+// A copy back stuck at cleaning (the old side runs) does not hold the tail:
+// the env's placement goes back and the row stays for its leftovers.
+func TestCleaningCopyBackDoesNotHoldTheTail(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	pw := n.placement(t, "pw", "w1")
+	must(t, n.st.Environments.SetPlacement(ctx, n.dev.ID, pw.ID)) // the move put it here
+	orig := n.seedMove(t, "m1", n.dev.ID, move.RolledBack, true)
+	orig.Error = "tile 3 did not start"
+	must(t, n.st.Moves.Update(ctx, orig))
+	b := n.seedMove(t, "m1-back", n.dev.ID, move.Cleaning, true)
+	b.FromNode, b.ToNode = "w1", n.ctl.ID
+	must(t, n.st.Moves.Update(ctx, b))
+	was := n.eu.ID
+	_ = n.orch.moveTail(ctx, moveJob{MoveID: "m1", EnvID: n.dev.ID, Was: &was}, b, errors.New("node w1 does not answer"))
+	if e, _ := n.orch.envs.Get(ctx, n.dev.ID); e.PlacementID != n.eu.ID {
+		t.Fatalf("placement = %q, want it put back", e.PlacementID)
+	}
+	if got, _ := n.st.Moves.Get(ctx, b.ID); got.Phase != move.Cleaning {
+		t.Fatalf("the back row ended: %s", got.Phase)
+	}
+}
+
+// The note a Start the old copy leaves goes with the other per-move notes.
+func TestForgetBackDropsTheOldCopyNote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	n := newPMFix(t)
+	must(t, n.st.Settings.Set(ctx, oldCopyKeyPrefix+"m9-back", "1"))
+	n.orch.forgetBack(ctx, "m9")
+	if _, ok, _ := n.st.Settings.Get(ctx, oldCopyKeyPrefix+"m9-back"); ok {
+		t.Fatal("the oldcopy note stayed")
+	}
+}
