@@ -192,12 +192,14 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 	// path_regexp) its held copy, the first of the others the plain held route,
 	// any further one nothing to match, nothing to do
 	var plain, semi any = map[string]any{}, map[string]any{}
+	semiRe := "" // the pattern of the row's own ; and \ copies: a raw row's regexp is not one
 	if !done[row.ID] {
 		b, _ := json.Marshal(domain.HeldRoute(row.Host, row.Path))
 		_ = json.Unmarshal(b, &plain)
 		if sm, ok := domain.HeldSemiRoute(row.Host, row.Path); ok {
 			b, _ = json.Marshal(sm)
 			_ = json.Unmarshal(b, &semi)
+			semiRe = semiPattern(semi)
 		}
 	}
 	done[row.ID] = true
@@ -209,7 +211,7 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 				continue
 			}
 			switch {
-			case isSemi(routes[j]):
+			case semiRe != "" && semiPattern(routes[j]) == semiRe:
 				routes[j] = semi
 			case !gotPlain:
 				routes[j], gotPlain = plain, true
@@ -225,17 +227,18 @@ func (o *Orchestrator) holdRefused(cfg json.RawMessage, err error, done map[stri
 	return out, row, true
 }
 
-// isSemi says route r matches its path by regular expression: a ; and \
-// copy of a row (see domain.withSemis).
-func isSemi(r any) bool {
+// semiPattern is the path_regexp pattern of a route that matches by one
+// (a ; and \ copy of a row, see domain.withSemis), else "".
+func semiPattern(r any) string {
 	m, _ := r.(map[string]any)
 	ms, _ := m["match"].([]any)
 	if len(ms) != 1 {
-		return false
+		return ""
 	}
 	mm, _ := ms[0].(map[string]any)
-	_, ok := mm["path_regexp"]
-	return ok
+	re, _ := mm["path_regexp"].(map[string]any)
+	p, _ := re["pattern"].(string)
+	return p
 }
 
 func routesIn(all map[string]any, server string) []any {

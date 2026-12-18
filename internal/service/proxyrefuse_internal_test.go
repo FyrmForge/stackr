@@ -270,3 +270,46 @@ func TestRefusedRowGoesWholeNotRoute(t *testing.T) {
 		})
 	}
 }
+
+// A raw row that matches its path by one path_regexp of its own is not a ; and
+// \ copy: the repair gives it the plain hold of the row, not only the hold of
+// the ; and \ spellings.
+func TestRefusedRawRegexpRowGetsTheMainHold(t *testing.T) {
+	r := newRefuseRig()
+	raw := domRow("raw", "bad.example.com", `{"match":[{"host":["bad.example.com"],"path_regexp":{"pattern":"^/admin"}}],"handle":[{"handler":"static_response","body":"RAWBAD"}]}`)
+	raw.Path = "/admin"
+	root := domRow("root", "bad.example.com", "")
+	root.Path = "/open"
+	r.build(t, root, raw)
+	var pushed []json.RawMessage
+	push := r.o.repairPush(refuseWhen(t, "handlers", func(m map[string]any) bool {
+		b, _ := json.Marshal(m)
+		return strings.Contains(string(b), "RAWBAD")
+	}, &pushed))
+	if err := push(context.Background(), "ctl", r.cfg); err != nil || len(pushed) != 1 {
+		t.Fatalf("%d pushed: %v", len(pushed), err)
+	}
+	var cfg struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Routes []map[string]any `json:"routes"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(pushed[0], &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range cfg.Apps.HTTP.Servers {
+		plain := false
+		for _, rt := range s.Routes {
+			b, _ := json.Marshal(rt)
+			j := string(b)
+			plain = plain || strings.Contains(j, `"/admin"`) && strings.Contains(j, "503") && !strings.Contains(j, "path_regexp")
+		}
+		if !plain {
+			t.Errorf("%s: the refused raw row has no plain hold of /admin", name)
+		}
+	}
+}
