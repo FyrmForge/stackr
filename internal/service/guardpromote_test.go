@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
@@ -146,5 +148,38 @@ func TestStackFileHostChangeOpeningAPrivateSiteIsNamed(t *testing.T) {
 	beside := plan("c3", [2]string{"app.example.org", "/app"}, [2]string{"new.example.org", "/other"})
 	if len(beside.Opens) != 0 {
 		t.Errorf("a new site beside the old one: opens = %v, want none", beside.Opens)
+	}
+}
+
+// A stack file host written with a trailing dot is the same host: it cannot
+// take a path on a host another org holds.
+func TestStackFileHostWithATrailingDotIsNotAnotherOrgsToTake(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	w.fake.RunID = "c1"
+	w.fake.Details = map[string]docker.Detail{"c1": {Running: true, Health: "healthy", Networks: map[string]string{"n": "10.0.0.5"}}}
+	w.fake.Digests = map[string]string{"nginx:1": "sha256:n1"}
+	w.promoteTile(t, "mon", "    mon:\n      image: nginx:1\n      port: 80\n")
+	og := uuid.NewString()
+	must(t, w.st.Orgs.Create(ctx, store.Org{ID: og, Name: "beta", Slug: "beta", EnvColors: "{}", Settings: "{}", CreatedAt: time.Now()}))
+	st, err := w.orch.CreateStack(ctx, og, "theirs", "")
+	must(t, err)
+	en, err := w.orch.CreateEnv(ctx, st.ID, "dev", EnvSpec{Type: "static", FromKind: "branch", FromBranch: "main"})
+	must(t, err)
+	ot, err := w.orch.CreateTile(ctx, Tile{StackID: st.ID, EnvironmentID: en.ID, Name: "web", Kind: "image", ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	must(t, w.st.Domains.Create(ctx, store.Domain{ID: "theirs", TileID: ot.ID, Host: "docs.example.org", Path: "/", HTTPS: true, ProxyJSON: "{}", CreatedAt: time.Now()}))
+	mine, err := w.st.Stacks.Get(ctx, w.stack)
+	must(t, err)
+	w.setPromoteConfig(func(context.Context, store.Stack, string, io.Writer) ([]byte, promote.Fetcher, error) {
+		return []byte("version: 1\nstack: shop\nladder: [dev]\nhead: main\nbase:\n  tiles:\n    mon:\n      image: nginx:1\n      port: 80\n      domains:\n        - host: docs.example.org.\n          path: /login\n"), nil, nil
+	})
+	rel, err := w.orch.releases.Create(ctx, w.stack, "test", []release.Pin{{Slug: release.ConfigSlug, Repo: mine.ConfigRepo, CommitSHA: "c9"}})
+	must(t, err)
+	pp, err := w.orch.PlanPromote(ctx, nil, w.env, rel.ID)
+	must(t, err)
+	if !pp.Plan.Blocked() || !strings.Contains(strings.Join(pp.Plan.Blockers, "\n"), "another organization") {
+		t.Errorf("blockers = %v, want the other org's host named", pp.Plan.Blockers)
 	}
 }

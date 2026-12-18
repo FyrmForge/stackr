@@ -608,7 +608,7 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 	if err != nil {
 		return err
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = canonHost(host) // the form the leaf stores: no trailing dot
 	if err := domainres.CheckOrgSquat(host, st.OrgID, orgs); err != nil {
 		return err
 	}
@@ -637,7 +637,7 @@ func hostsOverlap(a, b string) bool {
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
 func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = canonHost(host)
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
