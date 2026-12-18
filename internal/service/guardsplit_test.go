@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 )
 
 // planWithRows is the plan of a stack file whose rows are newRows, over stored rows oldRows (host, path, ingress).
-func planWithRows(t *testing.T, oldRows [][3]string, newRows [][2]string) *Plan {
+func planWithRows(t *testing.T, oldRows [][3]string, newRows [][2]string, bare ...string) *Plan {
 	w := newWorld(t)
 	ctx := context.Background()
 	w.fake.RunID = "c1"
@@ -31,7 +32,7 @@ func planWithRows(t *testing.T, oldRows [][3]string, newRows [][2]string) *Plan 
 		for _, r := range newRows {
 			y += "        - host: " + r[0] + "\n          path: " + r[1] + "\n"
 			for _, o := range oldRows {
-				if o[0] == r[0] && o[2] != "" {
+				if o[0] == r[0] && o[2] != "" && !slices.Contains(bare, r[1]) {
 					y += "          tile_ingress: " + o[2] + "\n"
 					break
 				}
@@ -68,8 +69,9 @@ func TestStackFileMovingOnePathOffAPrivateHostNamesTheNewHost(t *testing.T) {
 	t.Parallel()
 	p := planWithRows(t,
 		[][3]string{{"app.example.org", "/app", "tailscale"}, {"app.example.org", "/other", "tailscale"}},
-		[][2]string{{"n1.example.org", "/app"}, {"app.example.org", "/other"}})
-	if got := strings.Join(p.Opens, ","); got != "n1.example.org" {
-		t.Errorf("opens = %q, want n1.example.org (blockers %v)", got, p.Blockers)
+		[][2]string{{"n1.example.org", "/app"}, {"app.example.org", "/other"}}, "/other")
+	// (the staying path names no pick here, as no Tailscale is connected in this world: it is named too)
+	if len(p.Blockers) > 0 || !slices.Contains(p.Opens, "n1.example.org") {
+		t.Errorf("opens = %v, blockers %v, want n1.example.org named", p.Opens, p.Blockers)
 	}
 }
