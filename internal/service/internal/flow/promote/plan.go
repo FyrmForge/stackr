@@ -842,6 +842,7 @@ func claimHost(p *Plan, w *work, rr *params.Resolver, name string, dc DomainConf
 			p.block("tile %s: domain %s: %v", name, dc.Host, err)
 			return "", nil, false
 		}
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".") // the form every check and the leaf see
 		if domainres.CheckOrgSquat(host, w.st.OrgID, w.orgs) != nil {
 			p.block("tile %s: host %q starts with another organization's slug", name, host)
 			return "", nil, false
