@@ -443,6 +443,10 @@ func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hos
 				return nil, err
 			}
 			if host != d.Host {
+				// every refusal the move would meet comes now, before the rename commits
+				if err := o.checkAutoMove(ctx, t, d, host); err != nil {
+					return nil, err
+				}
 				rows = append(rows, hostRow{ID: d.ID, Host: host, Explicit: d.TileIngress})
 			}
 		}
@@ -473,13 +477,7 @@ func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, a
 			if host == d.Host {
 				continue
 			}
-			if err := o.checkRouteHost(ctx, host); err != nil {
-				return held, err
-			}
-			if err := o.checkNotCustom(ctx, host); err != nil {
-				return held, err
-			}
-			if err := o.checkMovedRecords(ctx, t, host, d.Records, false); err != nil {
+			if err := o.checkAutoMove(ctx, t, d, host); err != nil {
 				return held, err
 			}
 			s, err := specOf(d)
@@ -741,4 +739,29 @@ func confirmedBy(cn *ConfirmNeeded, approved map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// checkAutoMove is every refusal a generated row meets on its way to host:
+// the route name, a custom name, records that do not follow, and an address
+// that another row already holds.
+func (o *Orchestrator) checkAutoMove(ctx context.Context, t Tile, d store.Domain, host string) error {
+	if err := o.checkRouteHost(ctx, host); err != nil {
+		return err
+	}
+	if err := o.checkNotCustom(ctx, host); err != nil {
+		return err
+	}
+	if err := o.checkMovedRecords(ctx, t, host, d.Records, false); err != nil {
+		return err
+	}
+	all, err := o.domains.List(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(all, func(x store.Domain) bool {
+		return x.ID != d.ID && strings.EqualFold(x.Host, host) && domain.PathKey(x.Path) == domain.PathKey(d.Path)
+	}) {
+		return errs.Conflictf("%s%s is already used; the rename would leave %s%s where it was", host, d.Path, d.Host, d.Path)
+	}
+	return nil
 }

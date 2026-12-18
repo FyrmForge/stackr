@@ -133,6 +133,11 @@ func (o *Orchestrator) RenameEnvMove(ctx context.Context, by *Principal, id, nam
 		for _, f := range flips {
 			approved[canonHost(f.Host)] = true
 		}
+	} else if sl := slug.Make(strings.TrimSpace(name)); sl != "" && sl != cur.Slug {
+		// no ask for this type, but the generated hosts must be free before the slug commits
+		if _, err := o.autoHostRows(ctx, id, sl); err != nil {
+			return cur, nil, nil, err
+		}
 	}
 	// [old] and [new] refs from other envs, and its own view if it joins or
 	// leaves a tier

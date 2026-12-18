@@ -88,3 +88,33 @@ func TestAutoHostMoveOntoADirectHostIsHeldBack(t *testing.T) {
 		t.Error("the held row's address is no longer private")
 	}
 }
+
+// A rename whose generated host lands on an address another row holds is
+// refused before the slug commits: nothing of the env changes, so the old
+// name is not left behind under a new default.
+func TestEnvRenameOntoATakenAutoHostIsRefusedBeforeItCommits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	z := newZoneRig(t)
+	st, err := z.env.Store.Stacks.Get(ctx, z.tile.Stack)
+	must(t, err)
+	_, err = z.env.Orch.CreateDomainResource(ctx, "org", st.OrgID, "sub.acme.dev", true, "")
+	must(t, err)
+	auto, err := z.env.Orch.AttachDomain(ctx, z.tile.ID, service.DomainSpec{Auto: true})
+	must(t, err)
+	en, err := z.env.Store.Environments.Get(ctx, z.tile.Env)
+	must(t, err)
+	next := strings.Replace(auto.Host, "."+en.Slug+".", ".qb.", 1)
+	if next == auto.Host {
+		t.Fatalf("setup: %s has no env label", auto.Host)
+	}
+	row, err := z.env.Store.Domains.Get(ctx, auto.ID)
+	must(t, err)
+	must(t, z.env.Store.Domains.Create(ctx, store.Domain{ID: "taker", TileID: z.tile.ID, Host: next, Path: row.Path, HTTPS: true, ProxyJSON: "{}", TileIngress: "tailscale", CreatedAt: time.Now()}))
+	if _, _, _, err = z.env.Orch.RenameEnvMove(ctx, nil, z.tile.Env, "qb", ""); err == nil {
+		t.Fatal("the rename onto a taken address went in")
+	}
+	if now, _ := z.env.Store.Environments.Get(ctx, z.tile.Env); now.Slug != en.Slug {
+		t.Errorf("the refused rename committed: env is %s", now.Slug)
+	}
+}
