@@ -110,3 +110,24 @@ func TestStopWithABuildThatLeftARowOutIsDone(t *testing.T) {
 		t.Fatalf("job = %s %q, want done", got.State, got.Error)
 	}
 }
+
+// A build that produced nothing (its read of a setting failed) pushed nothing:
+// the stop is not done while Caddy may still hold the old config.
+func TestStopWithABuildThatFailedOutrightFails(t *testing.T) {
+	t.Parallel()
+	w, _, mon, ctx := dnsRig(t, withSetup(func(o *Orchestrator) {
+		o.sync.BuildAll = func(context.Context) (map[string]json.RawMessage, error) {
+			return nil, errors.New("read sites_through: boom")
+		}
+	}))
+	w.fake.Containers = append(w.fake.Containers, docker.Container{
+		ID: "c-mon", Name: "c-mon", State: "running",
+		Labels: map[string]string{tile.LabelTile: mon.ID, tile.LabelRole: "replica"},
+	})
+	w.fake.StopExits = map[string]bool{"c-mon": true}
+	j, err := w.orch.StopTile(ctx, mon.ID)
+	must(t, err)
+	if got := w.wait(t, j.ID); got.State != job.Failed || !strings.Contains(got.Error, "push failed") {
+		t.Fatalf("job = %s %q, want failed with the push", got.State, got.Error)
+	}
+}

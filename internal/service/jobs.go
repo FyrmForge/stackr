@@ -935,7 +935,7 @@ func (o *Orchestrator) pushAfter(ctx context.Context, r *jobs.Run, did string) e
 	switch {
 	case err == nil:
 		return nil
-	case !errors.As(err, &pe):
+	case !errors.As(err, &pe) && !errors.Is(err, domain.ErrNothingBuilt):
 		_, _ = fmt.Fprintf(r.Log, "the container is %s; the proxy config went out, but not every row built: %v\n", did, err)
 		return nil
 	}

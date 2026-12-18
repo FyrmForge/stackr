@@ -122,6 +122,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) {
 	if s.BuildAll == nil || s.PushNode == nil {
 		cfg, err := s.Build(ctx)
+		if cfg == nil && err != nil {
+			err = errors.Join(err, ErrNothingBuilt)
+		}
 		if cfg != nil {
 			if perr := s.Push(ctx, cfg); perr != nil {
 				return false, perr
@@ -130,6 +133,9 @@ func (s *Syncer) once(ctx context.Context, run uint64) (pushed bool, err error) 
 		return true, err
 	}
 	cfgs, err := s.BuildAll(ctx)
+	if len(cfgs) == 0 && err != nil {
+		err = errors.Join(err, ErrNothingBuilt)
+	}
 	s.keep(cfgs)
 	errs, pushed := []error{err}, true
 	for node, cfg := range cfgs {
@@ -362,6 +368,10 @@ func (s *Syncer) Close() {
 	}
 	s.wg.Wait()
 }
+
+// ErrNothingBuilt is in the error of a run whose build failed outright: no
+// config was made, so nothing was pushed.
+var ErrNothingBuilt = errors.New("no proxy config could be built")
 
 // NodePushError is a hard push failure to one node.
 type NodePushError struct {
