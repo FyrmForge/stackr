@@ -109,6 +109,19 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	}
 	unlock := o.lockIngress()
 	defer unlock()
+	// who holds the name is read again under the lock: the provider was asked
+	// without it, and another org may have taken the host meanwhile
+	if s.Auto {
+		err = o.checkRouteHost(ctx, s.Host)
+	} else {
+		err = o.checkSquat(ctx, t, s.Host)
+	}
+	if err == nil {
+		err = o.checkNotCustom(ctx, s.Host)
+	}
+	if err != nil {
+		return Domain{}, err
+	}
 	if err := o.guardTileRow(ctx, t, "", s.Host, s.TileIngress, s.Confirm); err != nil {
 		return Domain{}, err
 	}
