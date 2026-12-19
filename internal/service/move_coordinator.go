@@ -83,28 +83,29 @@ type plannedBackupMove struct {
 }
 
 type backupMoveOperation struct {
-	Plan             plannedBackupMove
-	ActorID, KeyID   string
-	JobID, Step      string
-	VolumeID         string
-	State            string
-	Jobs             []string
-	Backups          map[string]string
-	Restored         map[string]bool
-	SourceTouched    bool
-	TargetMayWrite   bool
-	SourceContainers []string
-	Removed          []string
-	SourceImages     []string
-	TargetVerified   string
-	TargetRevision   string
-	TargetStorage    map[string]string
-	RestoreStorage   map[string]string
-	Cleanup          []backupMoveCleanupItem
-	Recovery         BackupMoveRecoveryAction
-	PreserveSource   bool
-	Cancelled        bool
-	Promote          *backupMovePromotion
+	Plan               plannedBackupMove
+	ActorID, KeyID     string
+	JobID, Step        string
+	VolumeID           string
+	State              string
+	Jobs               []string
+	Backups            map[string]string
+	Restored           map[string]bool
+	SourceTouched      bool
+	TargetMayWrite     bool
+	SourceContainers   []string
+	Removed            []string
+	SourceImages       []string
+	TargetVerified     string
+	TargetRevision     string
+	TargetStorage      map[string]string
+	RestoreStorage     map[string]string
+	Cleanup            []backupMoveCleanupItem
+	Recovery           BackupMoveRecoveryAction
+	PreserveSource     bool
+	Cancelled          bool
+	ArchivesReleasedAt *time.Time `json:",omitempty"`
+	Promote            *backupMovePromotion
 	// Clear these flags durably before sending a write whose outcome may
 	// become unknown. A queued attempt can be rechecked without replaying it.
 	RestoreReady bool

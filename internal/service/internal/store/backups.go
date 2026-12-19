@@ -117,7 +117,8 @@ type BackupRun struct {
 	// ImageKey is the object key of the saved instance image a base backup
 	// needs ("" = none: any other run, or a base of an instance that is not
 	// recipe-built).
-	ImageKey string `db:"image_key" json:"image_key"`
+	ImageKey       string     `db:"image_key" json:"image_key"`
+	MoveReleasedAt *time.Time `db:"move_released_at" json:"move_released_at,omitempty"`
 	// Dest is the destination's name ("local" for the install's disk),
 	// filled by the leaf's run lists, never stored.
 	Dest string `db:"-" json:"dest"`
@@ -133,12 +134,17 @@ type BackupRunStore interface {
 	// ListByPrefix lists the runs whose object key sits under prefix.
 	ListByPrefix(ctx context.Context, prefix string) ([]BackupRun, error)
 	Update(ctx context.Context, b BackupRun) error
+	SetMoveReleasedAt(ctx context.Context, id string, at time.Time) error
 	Delete(ctx context.Context, id string) error
 }
 
 var backupRunsT = newTable[BackupRun]("backup_runs", nil)
 
 type backupRuns struct{ crud[BackupRun] }
+
+func (s backupRuns) SetMoveReleasedAt(ctx context.Context, id string, at time.Time) error {
+	return affected(s.q.ExecContext(ctx, "UPDATE backup_runs SET move_released_at = ? WHERE id = ? AND move_released_at IS NULL", at, id))
+}
 
 func (s backupRuns) ListByVolume(ctx context.Context, volumeID string) ([]BackupRun, error) {
 	return s.many(ctx, "volume_id = ?", volumeID)

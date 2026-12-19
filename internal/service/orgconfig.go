@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/org"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -66,7 +67,16 @@ func (o *Orchestrator) SetOrgConfigRepo(
 			return og, err // another org's connector is not there
 		}
 	}
-	if og, err = o.orgs.SetConfigRepo(ctx, og, connectorID, o.repoURL(ctx, repo), branch, path, auto); err != nil {
+	repo = o.repoURL(ctx, repo)
+	binding := ""
+	if repo != "" {
+		binding = cmp.Or(connectorID, og.ConfigConnectorID)
+	}
+	if err := o.connectorBindingWrite(ctx, binding, func(tx store.Tx) error {
+		var err error
+		og, err = org.New(tx.Orgs, tx.OrgMembers, tx.Invites).SetConfigRepo(ctx, og, connectorID, repo, branch, path, auto)
+		return err
+	}); err != nil {
 		return og, err
 	}
 	if og.ConfigRepo == "" {
@@ -313,7 +323,7 @@ func (o *Orchestrator) orgLive(ctx context.Context, og store.Org) (orgconfig.Liv
 	if live.Routes, err = o.routes.List(ctx); err != nil {
 		return live, err
 	}
-	if live.Connectors, err = o.conns.ListConnected(ctx, og.ID); err != nil {
+	if live.Connectors, err = o.conns.ListForBinding(ctx, og.ID); err != nil {
 		return live, err
 	}
 	if live.Shares, err = o.volumes.Shares(ctx, og.ID); err != nil {

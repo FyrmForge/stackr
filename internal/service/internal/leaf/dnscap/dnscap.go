@@ -257,6 +257,12 @@ func (l *Leaf) Domains(ctx context.Context, id string, p Provider, viewer *strin
 	return ds, nil
 }
 
+// SavedDomains is the managed inventory of an account that cannot be opened.
+func (l *Leaf) SavedDomains(ctx context.Context, id string) ([]Domain, error) {
+	rows, err := l.rows.ListByConnector(ctx, id)
+	return merge(nil, rows), err
+}
+
 // Managed is how many domains connector id manages, from stackr's own
 // rows: no provider call.
 func (l *Leaf) Managed(ctx context.Context, id string) (int, error) {

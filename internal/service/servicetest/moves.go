@@ -12,6 +12,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -106,4 +107,43 @@ func (e *Env) StoppedTile(id string) {
 			ID: id, State: "exited", Labels: map[string]string{tile.LabelTile: id, tile.LabelRole: "replica"},
 		})
 	})
+}
+
+// CompletedMoveArchive records a cleaned move and its backup for presentation tests.
+func (e *Env) CompletedMoveArchive(t *testing.T, orgID, envID string) (moveID, runID string) {
+	t.Helper()
+	ctx := t.Context()
+	volumeID := e.Volume(t, "env", envID, uuid.NewString())
+	dests, err := e.Store.BackupDests.ListByOrg(ctx, nil)
+	must(t, err)
+	var dest string
+	for _, d := range dests {
+		if d.Kind == backup.Local {
+			dest = d.ID
+			break
+		}
+	}
+	if dest == "" {
+		t.Fatal("missing local backup destination")
+	}
+	now := time.Now().UTC()
+	moveID, runID = uuid.NewString(), uuid.NewString()
+	run := store.BackupRun{ID: runID, VolumeID: &volumeID, DestID: dest, Trigger: backup.MoveTrigger(moveID),
+		Kind: backup.KindVolume, Status: backup.Done, CreatedAt: now.Add(-time.Second), FinishedAt: &now,
+		ObjectKey: backup.MovePrefix(orgID, volumeID, moveID) + "/test-archive.tar.gz.age", SizeBytes: 100}
+	must(t, e.Store.BackupRuns.Create(ctx, run))
+	op := map[string]any{
+		"Plan": map[string]any{"EnvID": envID, "OrgID": orgID, "Destination": dest,
+			"Volumes": []store.Volume{{ID: volumeID, Slug: "uploads"}}},
+		"Step": "clean-source", "State": "succeeded", "JobID": "clean-job", "TargetVerified": "start-job",
+		"SourceTouched": true, "TargetMayWrite": true, "Restored": map[string]bool{volumeID: true},
+		"Backups": map[string]string{volumeID: runID}, "RestoreStorage": map[string]string{volumeID: "restored"},
+		"TargetStorage": map[string]string{volumeID: "verified"},
+		"Cleanup":       []map[string]string{{"ID": volumeID, "kind": "volume", "name": "uploads", "status": "removed"}},
+	}
+	data, err := json.Marshal(op)
+	must(t, err)
+	must(t, e.Store.Moves.Create(ctx, store.EnvMove{ID: moveID, EnvID: envID, Format: store.EnvMoveBackup,
+		Phase: "done", StartedAt: now.Add(-time.Minute), FinishedAt: &now, Operation: string(data)}))
+	return moveID, runID
 }

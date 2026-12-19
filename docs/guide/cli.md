@@ -922,6 +922,23 @@ stkr env move-recover [move-id] [flags]
       --stack string           the stack (default: the linked one)
 ```
 
+### `stkr env move-release-archives`
+
+Review and release protection for the recovery archives of a completed move
+
+```
+stkr env move-release-archives <move-id> [flags]
+```
+
+Release protection for the reviewed recovery archives of a completed move. This action does not delete them or schedule deletion. Later destination cleanup can delete them, and changing the destination or its archive key can make them inaccessible.
+
+```
+      --env string          the environment (default: the linked one)
+      --plan[=true|false]   review the exact archives without changing protection
+      --review string       the exact review token from --plan, required with --yes
+      --stack string        the stack (default: the linked one)
+```
+
 ### `stkr env move-status`
 
 Show an environment's backup move

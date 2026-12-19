@@ -182,14 +182,15 @@ func TestConnectorLifecycleRemovalProtectsManagedDNS(t *testing.T) {
 	must(t, w.st.DNSDomains.Create(ctx, store.DNSDomain{
 		ID: "managed", ConnectorID: "account", Name: "example.org", CreatedAt: time.Now(),
 	}))
-	var conflict errs.Conflict
-	if _, err := removeLifecycleForTest(ctx, w, in.ID); !errors.As(err, &conflict) {
-		t.Fatalf("removal with managed DNS: %v", err)
-	}
-	if _, err := w.st.Connectors.Get(ctx, "account"); err != nil {
-		t.Fatalf("account deleted despite refusal: %v", err)
+	started, err := removeLifecycleForTest(ctx, w, in.ID)
+	must(t, err)
+	waitConnectorLifecycle(t, w, started.ID, connectorlifecycle.Done)
+	account, err := w.st.Connectors.Get(ctx, "account")
+	must(t, err)
+	if account.RemovalState != store.ConnectorRemoved || account.Settings != "" {
+		t.Fatal("managed DNS did not retain the credential-free account identity")
 	}
 	if _, err := w.st.DNSDomains.Get(ctx, "managed"); err != nil {
-		t.Fatalf("managed DNS deleted despite refusal: %v", err)
+		t.Fatalf("managed DNS was deleted: %v", err)
 	}
 }

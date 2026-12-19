@@ -159,10 +159,8 @@ func (o *Orchestrator) executeConnectorForceRemoval(ctx context.Context, in stor
 	if reachable, err := o.nodeAskable(ctx, in.NodeID); err != nil || !reachable {
 		return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "The connector node is unavailable. Local cleanup is still required."}
 	}
-	if o.IsTailscaleInstall(ctx, in.ID) {
-		if err := o.detachProxyPrivate(ctx, in.ID); err != nil {
-			return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "Could not confirm private serving was closed."}
-		}
+	if err := o.closeConnectorRoutes(ctx, in); err != nil {
+		return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "Could not confirm connector serving was closed."}
 	}
 	if err := o.stopConnectorServing(ctx, in.ID, in.NodeID); err != nil {
 		return connectorStepResult{Status: connectorlifecycle.Unknown, Reason: "Could not confirm that connector processes stopped. Local cleanup is still required."}
@@ -190,7 +188,7 @@ func (o *Orchestrator) finishConnectorForceRemoval(ctx context.Context, run stor
 		}); err != nil {
 			return err
 		}
-		if err := deleteConnectorRemovalAccounts(ctx, tx, run); err != nil {
+		if err := finishConnectorRemovalAccounts(ctx, tx, run); err != nil {
 			return err
 		}
 		if err := finishTSRemoval(ctx, tx, run.InstallID); err != nil {

@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -15,7 +16,15 @@ func MoveTrigger(moveID string) string { return "move:" + moveID }
 // MovePinned reserves move backups for recovery. They stay pinned until a
 // separate cleanup decision allows their release.
 func MovePinned(r store.BackupRun) bool {
-	return r.Kind == KindVolume && strings.HasPrefix(r.Trigger, "move:")
+	return r.Kind == KindVolume && strings.HasPrefix(r.Trigger, "move:") && r.MoveReleasedAt == nil
+}
+
+// ReleaseMoveArchive records the end of one archive's move protection.
+func (l *Leaf) ReleaseMoveArchive(ctx context.Context, run store.BackupRun, at time.Time) error {
+	if !MovePinned(run) || run.Status != Done || run.FinishedAt == nil || run.ObjectKey == "" {
+		return errs.Conflictf("The archive can no longer be released.")
+	}
+	return l.runs.SetMoveReleasedAt(ctx, run.ID, at)
 }
 
 func MovePrefix(orgID, volumeID, moveID string) string {

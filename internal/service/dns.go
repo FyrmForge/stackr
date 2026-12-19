@@ -126,6 +126,9 @@ func (o *Orchestrator) dnsAccountLoose(ctx context.Context, orgID *string, id st
 	if !connector.Has(c, CapDNS) {
 		return c, nil, errs.ErrNotFound
 	}
+	if c.RemovalState == store.ConnectorRemoving {
+		return c, nil, connector.Available(c)
+	}
 	p, err := o.dnsOf(c)
 	c.Settings = ""
 	if err != nil {
@@ -139,6 +142,9 @@ func (o *Orchestrator) dnsAccountLoose(ctx context.Context, orgID *string, id st
 // managed, or DNS elsewhere.
 func (o *Orchestrator) DNSDomains(ctx context.Context, orgID *string, id string) ([]DNSDomain, error) {
 	c, p, err := o.dnsAccount(ctx, orgID, id)
+	if c.RemovalState != "" && connector.Has(c, CapDNS) {
+		return o.dns.SavedDomains(ctx, id)
+	}
 	if err != nil {
 		return nil, err
 	}

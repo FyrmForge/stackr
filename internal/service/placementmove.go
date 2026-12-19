@@ -58,6 +58,7 @@ type PlacementMovePlan struct {
 	Envs                []MoveEnvLine
 	Checks              []planfile.Check
 	OK                  bool
+	needsBackupMove     bool
 	// DNS is the hosts the move sends to another ingress node (not looked up;
 	// see CheckDNS).
 	DNS DNSMove
@@ -561,6 +562,10 @@ func pmMovers(es []store.Environment, nodeID string) []store.Environment {
 	return slices.DeleteFunc(slices.Clone(es), func(e store.Environment) bool { return e.NodeID == nodeID })
 }
 
+func hasAssignedMover(movers []store.Environment) bool {
+	return slices.ContainsFunc(movers, func(e store.Environment) bool { return e.NodeID != "" })
+}
+
 // PlanPlacementMove is the checks and envs of repointing a placement (admin).
 func (o *Orchestrator) PlanPlacementMove(ctx context.Context, placement, toNode string) (PlacementMovePlan, error) {
 	p, err := o.store.Placements.GetByName(ctx, placement)
@@ -588,6 +593,24 @@ func (o *Orchestrator) PlanPlacementMove(ctx context.Context, placement, toNode 
 		plan.From = nm.label(p.NodeID)
 	}
 	movers := pmMovers(es, to.ID)
+	plan.needsBackupMove = p.NodeID != "" && !forgotten && hasAssignedMover(movers)
+	if forgotten {
+		// A partial repoint may have left an environment on a different
+		// source. Only environments on forgotten nodes can be restored.
+		for _, e := range movers {
+			if e.NodeID == p.NodeID {
+				continue
+			}
+			review, err := o.pinNeedsBackupReview(ctx, e.NodeID)
+			if err != nil {
+				return plan, err
+			}
+			if review {
+				plan.needsBackupMove = true
+				break
+			}
+		}
+	}
 	restoreNode := ""
 	if forgotten {
 		restoreNode = p.NodeID
@@ -675,6 +698,9 @@ func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placeme
 	} else if err != nil && !errors.Is(err, errs.ErrNotFound) {
 		return Job{}, err
 	}
+	if plan.needsBackupMove {
+		return Job{}, errs.Conflictf("Review each environment's backup move before repointing this placement.")
+	}
 	if plan.Restore {
 		return o.restorePlacement(ctx, by, p.ID, to.ID, acks)
 	}
@@ -682,10 +708,8 @@ func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placeme
 	if err != nil {
 		return Job{}, err
 	}
-	for _, e := range pmMovers(envs, to.ID) {
-		if e.NodeID != "" {
-			return Job{}, errs.Conflictf("Review each environment's backup move before repointing this placement.")
-		}
+	if hasAssignedMover(pmMovers(envs, to.ID)) {
+		return Job{}, errs.Conflictf("Review each environment's backup move before repointing this placement.")
 	}
 	pm, err := o.pmBegin(ctx, by, p, to.ID, false)
 	if err != nil {

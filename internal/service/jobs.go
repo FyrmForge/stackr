@@ -1219,7 +1219,12 @@ func (o *Orchestrator) CancelJob(ctx context.Context, id string) error {
 	if j.Kind == string(kindMoveEnv) && j.Lane == job.System {
 		return errs.Conflictf("Cancel this job from the environment move status.")
 	}
-	return o.jobs.Cancel(ctx, id)
+	if err := o.jobs.Cancel(ctx, id); err != nil {
+		return err
+	}
+	// Cancellation before dispatch has no worker to run the completion hook.
+	o.connectorLifecycleEnded(j)
+	return nil
 }
 
 // lockLog is the log a promote or env sync writes to: each "deploying <slug>"

@@ -161,7 +161,8 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		if len(pl.Envs) == 0 { // same node: the env is re-homed, nothing moves
 			continue
 		}
-		out[path] = planfile.MoveFact{From: pl.From, To: placement, Checks: pl.Checks, Downtime: pl.Envs[0].Downtime}
+		out[path] = planfile.MoveFact{From: pl.From, To: placement, Checks: pl.Checks, Downtime: pl.Envs[0].Downtime,
+			BackupReview: e.NodeID != "" && !pl.Restore}
 	}
 	return out, nil
 }
@@ -307,7 +308,15 @@ func (o *Orchestrator) orgPinMoves(ctx context.Context, live *orgconfig.Live, f 
 		return nil
 	}
 	live.Moves, err = o.pinMoves(ctx, live.Placements, f.Pin, envs)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, path := range slices.Sorted(maps.Keys(live.Moves)) {
+		if live.Moves[path].BackupReview {
+			live.FileErrors = append(live.FileErrors, fmt.Sprintf("pin %s: review and move %s separately on its Placement tab or with stkr env move before applying this file", f.Pin, path))
+		}
+	}
+	return nil
 }
 
 // orgFileNeeds adds to live.EnvNeeds what the stack files of the stacks the

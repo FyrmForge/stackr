@@ -48,6 +48,8 @@ type MoveStatus struct {
 	Recovering     bool
 	SourceRetained bool
 	Promotion      *MovePromotionStatus
+	Archive        *MoveArchiveStatus
+	ArchiveHistory []MoveArchiveStatus
 }
 
 type MovePromotionStatus struct {
@@ -90,7 +92,7 @@ func (o *Orchestrator) EnvMoveStatus(ctx context.Context, envID string) (*MoveSt
 		return nil, err
 	}
 	m := slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) })
-	return o.envMoveStatus(ctx, m)
+	return o.envMoveStatusWithArchiveHistory(ctx, m, ms)
 }
 
 // BackupEnvMoveStatus scopes progress to the requested environment and
@@ -115,7 +117,15 @@ func (o *Orchestrator) BackupEnvMoveStatus(ctx context.Context, envID, moveID st
 		return nil, nil
 	}
 	m := slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) })
-	return o.envMoveStatus(ctx, m)
+	return o.envMoveStatusWithArchiveHistory(ctx, m, ms)
+}
+
+func (o *Orchestrator) envMoveStatusWithArchiveHistory(ctx context.Context, m EnvMove, rows []EnvMove) (*MoveStatus, error) {
+	status, err := o.envMoveStatus(ctx, m)
+	if err == nil {
+		status.ArchiveHistory = moveBackupArchiveHistory(rows)
+	}
+	return status, err
 }
 
 func (o *Orchestrator) backupPlacementName(ctx context.Context, id string) string {
@@ -146,6 +156,7 @@ func (o *Orchestrator) envMoveStatus(ctx context.Context, m EnvMove) (*MoveStatu
 		s.backupProgress(state)
 		s.backupPromotionProgress(state)
 		s.backupRecoveryStatus(ctx, o, state)
+		s.Archive = moveArchiveStatus(m, state)
 		s.Cancelled = state.Cancelled
 		if !s.Cancelled && m.FinishedAt != nil && m.Phase == move.RolledBack && !state.SourceTouched {
 			// Read cancellations written before the operation recorded the

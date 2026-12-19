@@ -289,7 +289,7 @@ func lifecycleActions(base string, s LifecycleStatus) templ.Component {
 			}
 		}
 		if s.CanForceRemove {
-			templ_7745c5c3_Err = lifecycleAction(base+"/lifecycle/force-remove", "Force removal", "This removes the local runtime and stored data. Any unfinished provider cleanup is left for you to complete.", s, true).Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = lifecycleAction(base+"/lifecycle/force-remove", "Force removal", "This removes the local runtime and erases saved credentials. Dependent settings are kept. Complete any unfinished provider cleanup separately.", s, true).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -675,14 +675,14 @@ func RemovalReview(v RemovalReviewView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 45, "\"><p class=\"text-sm\">Cleanup disables this connector. When cleanup finishes, stackr removes the runtime and stored data.</p><p class=\"text-sm\">Accounts to remove: ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 45, "\"><p class=\"text-sm\">Cleanup disables this connector. When cleanup finishes, stackr removes the runtime and erases the saved credentials.</p><p class=\"text-sm\">Accounts affected: ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var34 string
 			templ_7745c5c3_Var34, templ_7745c5c3_Err = templ.JoinStringErrs(strconv.Itoa(v.Accounts))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/xinstall/lifecycle.templ`, Line: 131, Col: 69}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/drawer/xinstall/lifecycle.templ`, Line: 131, Col: 68}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var34))
 			if templ_7745c5c3_Err != nil {

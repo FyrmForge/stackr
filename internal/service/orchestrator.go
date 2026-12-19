@@ -863,7 +863,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		func() *connectorlifecycle.Leaf { return connectorlifecycle.New(st.ConnectorLifecycleRuns) })
 	orch.registerInstalledKinds(context.Background())
 	orch.nodePool = nodes
-	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
+	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(connectorDNSWrites{st.DNSDomains, st.Tx}, st.DNSRecords) })
 	orch.operated = build("leaf/operated",
 		func() *operated.Leaf { return operated.New(st.OperatedInstances, st.Provisions, st.Bindings) })
 	orch.members = build("leaf/opmember", func() *opmember.Leaf { return opmember.New(st.OperatedMembers) })

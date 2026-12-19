@@ -556,6 +556,45 @@ func (o *Orchestrator) ConfigConnectors(ctx context.Context, orgID string) ([]Co
 	return slices.DeleteFunc(cs, func(c Connector) bool { return strings.ToLower(c.Host) != host }), nil
 }
 
+// OrgBindingConnectors includes an unavailable connection only when the org
+// already names it. The form cannot default to a different connector.
+func (o *Orchestrator) OrgBindingConnectors(ctx context.Context, orgID string) ([]Connector, error) {
+	og, err := o.orgs.Get(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := o.ConfigConnectors(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	return o.includeSavedConnector(ctx, orgID, og.ConfigConnectorID, cs)
+}
+
+func (o *Orchestrator) includeSavedConnector(ctx context.Context, orgID, id string, cs []Connector) ([]Connector, error) {
+	if id == "" || slices.ContainsFunc(cs, func(c Connector) bool { return c.ID == id }) {
+		return cs, nil
+	}
+	saved, err := o.conns.ListForBinding(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range saved {
+		if c.ID == id && c.RemovalState != "" {
+			return append(cs, c), nil
+		}
+	}
+	return cs, nil
+}
+
+// ConnectorBindingLabel labels the saved option even after provider access ends.
+func ConnectorBindingLabel(c Connector) string {
+	label := c.Name + " (" + c.Host + ")"
+	if c.RemovalState != "" {
+		return label + " · unavailable"
+	}
+	return label
+}
+
 // SetOrgConnector picks the connector the org's repositories clone through
 // ("" = none): its own or a server one shared with it. It needs no config repo.
 func (o *Orchestrator) SetOrgConnector(ctx context.Context, orgID, connectorID string) (Org, error) {
@@ -576,7 +615,12 @@ func (o *Orchestrator) SetOrgConnector(ctx context.Context, orgID, connectorID s
 	if connectorID != "" {
 		o.clearProblem(ctx, "alert.config.connector."+og.ID) // the upgrade's "no connector" problem
 	}
-	return o.orgs.SetConnector(ctx, og, connectorID)
+	err = o.connectorBindingWrite(ctx, connectorID, func(tx store.Tx) error {
+		var err error
+		og, err = org.New(tx.Orgs, tx.OrgMembers, tx.Invites).SetConnector(ctx, og, connectorID)
+		return err
+	})
+	return og, err
 }
 
 // OrgRepos is every repo the org's connected git connections can read, for
@@ -631,5 +675,12 @@ func (o *Orchestrator) RenameConnector(ctx context.Context, orgID, id, name stri
 }
 
 func (o *Orchestrator) DeleteConnector(ctx context.Context, orgID, id string) error {
+	c, err := o.conns.Get(ctx, orgID, id)
+	if err != nil {
+		return err
+	}
+	if c.RemovalState == store.ConnectorRemoved {
+		return o.deleteRemovedConnector(ctx, id)
+	}
 	return o.conns.Delete(ctx, orgID, id)
 }

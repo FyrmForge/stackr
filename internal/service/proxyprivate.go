@@ -166,6 +166,10 @@ func (o *Orchestrator) detachProxy(ctx context.Context, installID string, withDe
 	if err := o.privateConfigGone(ctx, withDefault); err != nil {
 		return err
 	}
+	return o.disconnectProxyPrivate(ctx, installID)
+}
+
+func (o *Orchestrator) disconnectProxyPrivate(ctx context.Context, installID string) error {
 	cctx, err := o.withController(ctx)
 	if err != nil {
 		return err
@@ -205,11 +209,20 @@ func (o *Orchestrator) privateConfigGone(ctx context.Context, withDefault bool) 
 		return err
 	}
 	need := slices.DeleteFunc(cand, func(n string) bool { return !slices.Contains(inBuild, n) })
+	return o.proxyConfigApplied(ctx, need)
+}
+
+// proxyConfigApplied waits for a generation built after the caller saved its
+// route policy. A soft lane getting the work is not the same as applying it.
+func (o *Orchestrator) proxyConfigApplied(ctx context.Context, need []string) error {
+	if o.sync == nil {
+		return nil
+	}
 	base := o.sync.Runs()
 	serr := o.sync.Sync(ctx)
 	behind := func() string {
 		if o.sync.BuildAll == nil { // one config for one proxy: a finished run is applied
-			if o.sync.Runs() > base {
+			if serr == nil && o.sync.Runs() > base {
 				return ""
 			}
 			return "the proxy"

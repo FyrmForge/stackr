@@ -1,6 +1,7 @@
 package orgconfig
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -570,6 +571,11 @@ func (p *Plan) needConnector(s string, b Binding, live Live) {
 // connectorOf is the connector a clone of b uses (connector.Pick's rule);
 // "" when there is none.
 func connectorOf(b Binding, live Live) string {
+	// Keep comparing the saved reference while its account is unavailable.
+	id := cmp.Or(b.ConnectorID, connector.OrgDefault(live.Org))
+	if slices.ContainsFunc(live.Connectors, func(c store.Connector) bool { return c.ID == id && c.RemovalState != "" }) {
+		return id
+	}
 	c, err := connector.Pick(live.Connectors, connector.Host(b.Repo), b.ConnectorID, connector.OrgDefault(live.Org))
 	if err != nil {
 		return ""

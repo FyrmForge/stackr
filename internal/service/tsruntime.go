@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -959,6 +960,12 @@ func (o *Orchestrator) RetryTailscaleCleanup(_ context.Context, by *Principal) (
 func (o *Orchestrator) removeConnector(ctx context.Context, orgID *string, id string, force bool) (string, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
 	if err != nil {
+		return "", err
+	}
+	if c.RemovalState == store.ConnectorRemoved {
+		return "", o.deleteRemovedConnector(ctx, id)
+	}
+	if err := connector.Available(c); err != nil {
 		return "", err
 	}
 	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)
