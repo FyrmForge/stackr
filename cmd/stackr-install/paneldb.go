@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
 
@@ -20,7 +19,7 @@ var panelAnswers = func(ctx context.Context, in installspec.Input, name string) 
 	if running, err := read(ctx, "docker", "inspect", "-f", "{{.State.Running}}", name); err != nil || running != "true" {
 		return false
 	}
-	return waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health") == nil
+	return waitHealthy(ctx, in) == nil
 }
 
 // panelDB runs before anything on the box is touched, before a key is made:

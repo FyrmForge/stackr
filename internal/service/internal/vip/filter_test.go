@@ -506,7 +506,7 @@ func TestFilterLifecyclePublicInternet(t *testing.T) {
 	reply := slices.Index(lines, "-A STACKR-FWD -i br-+ -o br-+ -s 10.213.8.6/32 -d 10.213.8.2/32 -p tcp --sport 8443 -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT")
 	listenerDrop := slices.Index(lines, "-A STACKR-FWD -d 10.213.8.6/32 -j DROP")
 	publicOnly := slices.Index(lines, "-A STACKR-FWD -s 10.213.8.0/29 -g STACKR-CONN-PUBLIC")
-	if request < 0 || !(request < reply && reply < listenerDrop && listenerDrop < publicOnly) {
+	if request < 0 || request >= reply || reply >= listenerDrop || listenerDrop >= publicOnly {
 		t.Fatalf("private traffic and egress rules are out of order:\n%s", got)
 	}
 	for _, rule := range []string{

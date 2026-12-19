@@ -11,8 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +19,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/paneldb"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 )
@@ -579,43 +578,24 @@ func setEnv(env []string, key, val string) []string {
 	return append(out, key+"="+val)
 }
 
-// probe asks the new panel's /api/health over HTTP until it answers 200 or
-// the deadline passes: the panel has no HEALTHCHECK, so the container gate
-// alone passes a panel that runs but serves nothing. The address is the
-// spec's HOST and PORT; a spec with no PORT (a test's) is not probed.
+// probe gates the swap on the actual panel health handler. A spec with
+// no PORT (a test's) is not probed.
 func (l *Leaf) probe(ctx context.Context, spec docker.ContainerSpec) error {
-	var host, port string
-	for _, e := range spec.Env {
-		if v, ok := strings.CutPrefix(e, "HOST="); ok {
-			host = v
-		}
-		if v, ok := strings.CutPrefix(e, "PORT="); ok {
-			port = v
-		}
-	}
+	port := specEnv(spec, "PORT")
 	if port == "" {
 		return nil
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	url := "http://" + net.JoinHostPort(host, port) + "/api/health"
+	dataDir := specEnv(spec, "DATA_DIR")
+	address := panelmaint.DirectAddress(specEnv(spec, "HOST"), port)
 	ctx, cancel := context.WithTimeout(ctx, l.Deadline)
 	defer cancel()
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return err
-		}
-		if res, err := http.DefaultClient.Do(req); err == nil {
-			_ = res.Body.Close()
-			if res.StatusCode == http.StatusOK {
-				return nil
-			}
+		if panelmaint.Healthy(ctx, dataDir, address) {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the panel did not answer %s with 200 before the deadline", url)
+			return fmt.Errorf("the panel health check at %s did not answer with 200 before the deadline", address)
 		case <-time.After(l.Poll):
 		}
 	}

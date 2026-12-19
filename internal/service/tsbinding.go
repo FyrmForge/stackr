@@ -100,11 +100,6 @@ func (o *Orchestrator) updateRemovingTSBinding(ctx context.Context, installID, c
 // finishes it, so a crash or a stop that fails after the drop does not leave the install behind.
 const tsUninstallKey = "tailscale.uninstalling"
 
-func (o *Orchestrator) tsUninstallMarked(ctx context.Context, id string) bool {
-	v, ok, _ := o.store.Settings.Get(ctx, tsUninstallKey)
-	return ok && v == id
-}
-
 func (o *Orchestrator) warnTS(what string, err error) {
 	if err != nil {
 		slog.Warn("tailscale: "+what, "err", err)

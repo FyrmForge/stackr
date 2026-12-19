@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +29,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/cliconfig"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
@@ -265,7 +265,7 @@ Flags:
 		return err
 	}
 	if restarted && panelID != "" {
-		if err := waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health"); err != nil {
+		if err := waitHealthy(ctx, in); err != nil {
 			return err
 		}
 	}
@@ -483,7 +483,7 @@ func (r runner) createAdmin(ctx context.Context, in installspec.Input, image, em
 		r.say("  would create the admin", email)
 		return "", nil
 	}
-	if err := waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health"); err != nil {
+	if err := waitHealthy(ctx, in); err != nil {
 		return "", err
 	}
 	panel, err := read(ctx, "docker", "ps", "-q", "--filter", "label="+installspec.LabelRole+"=panel")
@@ -532,20 +532,17 @@ func outLine(out, prefix string) string {
 }
 
 // waitHealthy polls the panel's health route; a first boot migrates first.
-func waitHealthy(ctx context.Context, url string) error {
+func waitHealthy(ctx context.Context, in installspec.Input) error {
+	address := panelmaint.DirectAddress(in.Bind, installspec.PanelPort)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	for {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if res, err := http.DefaultClient.Do(req); err == nil {
-			_ = res.Body.Close()
-			if res.StatusCode == http.StatusOK {
-				return nil
-			}
+		if panelmaint.Healthy(ctx, in.DataDir, address) {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the panel did not come up at %s within 90s; see docker logs %s", url, installspec.PanelName)
+			return fmt.Errorf("the panel did not come up within 90s; see docker logs %s", installspec.PanelName)
 		case <-time.After(time.Second):
 		}
 	}
@@ -951,7 +948,7 @@ func (r runner) rebindPanel(ctx context.Context, in installspec.Input, id, ver s
 	return runSteps(ctx, []step{
 		{"panel swap", func(ctx context.Context) error { return r.swapPanelAs(ctx, name, in, ver) }},
 		{"health", func(ctx context.Context) error {
-			return waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health")
+			return waitHealthy(ctx, in)
 		}},
 	})
 }

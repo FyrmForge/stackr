@@ -121,8 +121,8 @@ func TestConnectorAPIStorageWriteCannotCrossUpgrade(t *testing.T) {
 	in := r.install(t, "ext1", nil)
 	ctx := service.WithConnectorNetwork(service.WithConnectorNode(context.Background(), r.nodeID), in.ID)
 	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
 	gate := &connectorBodyGate{Reader: reader, reading: make(chan struct{})}
 	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/v1/storage?key=state", gate)
 	req.Header.Set("Authorization", "Bearer "+in.Token)

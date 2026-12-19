@@ -169,11 +169,12 @@ func (o *Orchestrator) queueConnectorLifecycle(ctx context.Context, run store.Co
 				}
 			}
 			var err error
-			if start.queue != nil {
+			switch {
+			case start.queue != nil:
 				queued, err = start.queue(ctx, tx, run, j)
-			} else if step.ID == connectorlifecycle.RollbackStepID {
+			case step.ID == connectorlifecycle.RollbackStepID:
 				queued, err = leaf.QueueRollback(ctx, run.ID, run.Generation, j.ID)
-			} else {
+			default:
 				queued, err = leaf.Queue(ctx, run.ID, run.Generation, step.ID, j.ID)
 			}
 			if err != nil || j.ActorID == "" {

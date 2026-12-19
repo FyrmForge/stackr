@@ -597,6 +597,13 @@ func CleanHost(s string) string {
 
 const hostChars = "abcdefghijklmnopqrstuvwxyz0123456789-"
 
+// ValidPanelHostname reports whether a value already names one canonical
+// host the panel can serve and the console can confirm.
+func ValidPanelHostname(host string) bool {
+	clean, err := CheckRoot(host)
+	return err == nil && clean == host && !strings.HasPrefix(clean, "*.")
+}
+
 // CheckRoot accepts a domain name Let's Encrypt can issue for, cleaned. A
 // leading "*." is allowed. One grammar for the installer and the panel's
 // own domain form.

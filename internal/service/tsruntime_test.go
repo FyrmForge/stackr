@@ -211,8 +211,6 @@ func TestTSMoveFence(t *testing.T) {
 	}
 }
 
-func errorsIsNotFound(err error) bool { return err != nil && err.Error() == errs.ErrNotFound.Error() }
-
 func TestTSLegacyInstallRemovalRequiresReview(t *testing.T) {
 	t.Parallel()
 	w := newTSWorld(t)

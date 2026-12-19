@@ -185,11 +185,12 @@ type Runner struct {
 	logDir   string
 	opt      Options
 
-	mu      sync.Mutex
-	running map[string]*active
-	wake    chan struct{}
-	stop    context.CancelFunc
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	running      map[string]*active
+	reservations []*reservation
+	wake         chan struct{}
+	stop         context.CancelFunc
+	wg           sync.WaitGroup
 
 	// parked is the param each waiting job's log last named, so a job
 	// re-run every poll says what it waits on once, not every poll.
@@ -459,6 +460,9 @@ func (r *Runner) pass(ctx context.Context) error {
 	var busy [][]string
 	for _, a := range r.running {
 		busy = append(busy, a.lock)
+	}
+	for _, reservation := range r.reservations {
+		busy = append(busy, reservation.claims)
 	}
 	for _, j := range queued {
 		if BlockedBy(j, pauses) != "" {

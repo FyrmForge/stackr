@@ -99,6 +99,12 @@ func (o *Orchestrator) jobDispatchRevision(ctx context.Context, tx *store.Tx, j 
 	if err := facts.data.Encode([]string{"dispatch-review-1", j.ID, j.Kind, j.Payload, j.ActorID, j.ActorKeyID}); err != nil {
 		return "", err
 	}
+	if jobs.Kind(j.Kind) == kindWorkerRollout {
+		if err := o.reviewWorkerRollout(&facts); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(mac.Sum(nil)), nil
+	}
 	if err := facts.read(); err != nil {
 		return "", err
 	}

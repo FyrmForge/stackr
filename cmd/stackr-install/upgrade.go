@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 )
 
 // A re-run with another version moves the panel the way its own Admin,
@@ -108,7 +108,7 @@ func (r runner) upgradeSteps(in installspec.Input, oldID, ver string, proxyUp bo
 			if r.dry {
 				return nil
 			}
-			return waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health")
+			return waitHealthy(ctx, in)
 		}},
 		{"workers", func(ctx context.Context) error {
 			id, _ := panelVersion(ctx)
@@ -155,12 +155,13 @@ func (r runner) swapPanelAs(ctx context.Context, name string, in installspec.Inp
 }
 
 // panelCLI runs the stackr CLI inside panel id with this box's login,
-// straight at the panel's port so DNS and the proxy are not needed. The
-// output is shown while the command runs.
+// through its maintenance socket. Older CLI builds ignore the socket and
+// use the direct bind address they already support. The output is shown live.
 func (r runner) panelCLI(ctx context.Context, id string, in installspec.Input, args ...string) error {
 	a := append([]string{"exec",
 		"-e", "STACKR_CONFIG=" + filepath.Join(in.DataDir, "cli.json"),
-		"-e", "STACKR_SERVER=http://" + net.JoinHostPort(in.Bind, installspec.PanelPort),
+		"-e", "STACKR_SERVER=http://" + panelmaint.DirectAddress(in.Bind, installspec.PanelPort),
+		"-e", panelmaint.SocketEnv + "=" + panelmaint.SocketPath(in.DataDir),
 		id, "/stackr"}, args...)
 	if r.dry {
 		r.say("  would run: docker", quote(a))

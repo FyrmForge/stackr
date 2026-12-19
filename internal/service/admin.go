@@ -360,9 +360,11 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, 
 	if len(bad) > 0 {
 		return errors.Join(bad...)
 	}
-	if raw, ok := vals["root_domain"]; ok && vals["panel_domain"] != "" {
-		if err := o.checkPanelAgainstRename(ctx, raw, vals["panel_domain"]); err != nil {
-			return err
+	if root, rename := vals["root_domain"]; rename {
+		if panel, ok := vals["panel_domain"]; ok {
+			if err := o.checkPanelAgainstRename(ctx, root, o.panelDomainAfter(panel)); err != nil {
+				return err
+			}
 		}
 	}
 	_, custom := vals["proxy_custom"]
@@ -473,10 +475,18 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 			return err
 		}
 		vals[key] = host
-		if err := o.checkPanelRoutes(ctx, host); err != nil {
+		effective := o.panelDomainAfter(host)
+		private, err := o.panelTailnetOnly(ctx)
+		if err != nil {
 			return err
 		}
-		if err := o.checkPanelResolves(ctx, host); err != nil {
+		if private && !installspec.ValidPanelHostname(effective) {
+			return errs.Invalidf(key, "Tailnet-only panel access needs a panel hostname.")
+		}
+		if err := o.checkPanelRoutes(ctx, effective); err != nil {
+			return err
+		}
+		if err := o.checkPanelResolves(ctx, effective); err != nil {
 			return err
 		}
 	}
@@ -508,6 +518,12 @@ func (o *Orchestrator) checkThrough(ctx context.Context, vals map[string]string,
 		return errs.Invalidf(key, "Sites are set to be reached through the proxy, so trusted proxies cannot be empty.")
 	}
 	return nil
+}
+
+// panelDomainAfter is the effective panel hostname after saving a cleaned
+// field. Clearing its row restores the installer value.
+func (o *Orchestrator) panelDomainAfter(host string) string {
+	return cmp.Or(host, o.cfg.PanelDomain)
 }
 
 // cleanPanelDomain is the host a panel_domain value stores: the form the
