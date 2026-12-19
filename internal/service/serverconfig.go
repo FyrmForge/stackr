@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -77,6 +80,12 @@ func (o *Orchestrator) ServerConfigBinding(ctx context.Context) (ServerBinding, 
 	return b, err
 }
 
+// ServerBindingConnectors offers active accounts and the saved account.
+func (o *Orchestrator) ServerBindingConnectors(ctx context.Context, saved string) ([]ServerConnector, error) {
+	cs, err := o.ServerConnectors(ctx)
+	return slices.DeleteFunc(cs, func(c ServerConnector) bool { return c.RemovalState != "" && c.ID != saved }), err
+}
+
 // BindServerConfig binds the server to its stackr-server.yml and plans it at
 // once, as SetOrgConfigRepo does for an org. An empty repo unbinds: the
 // settings clear and the plans nobody approved are rejected. The connector is
@@ -96,12 +105,21 @@ func (o *Orchestrator) BindServerConfig(
 	} else if _, err := o.conns.Server(ctx, connectorID); err != nil {
 		return ServerBinding{}, err // an org's connector, or none, is not there
 	}
-	err := o.SetSettings(ctx, map[string]string{
+	values := map[string]string{
 		"server_config_connector": connectorID,
 		"server_config_repo":      repo,
 		"server_config_branch":    branch,
 		"server_config_path":      path,
 		"server_config_auto":      strconv.FormatBool(auto),
+	}
+	err := o.connectorBindingWrite(ctx, connectorID, func(tx store.Tx) error {
+		flat := settings.New(tx.Settings, nil)
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if err := flat.Set(ctx, key, values[key]); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return ServerBinding{}, err

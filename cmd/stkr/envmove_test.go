@@ -117,3 +117,31 @@ func TestEnvMoveRepairCLI(t *testing.T) {
 		t.Fatalf("confirmed repair = %d %q %q, writes %v", code, out, errw, w)
 	}
 }
+
+func TestEnvMoveBackupRetentionCLI(t *testing.T) {
+	const status = `{"move_id":"protected","phase":"done","archive_history":[
+		{"move_id":"protected"},{"move_id":"scheduled","delete_after":"2026-12-26T08:00:00Z"},
+		{"move_id":"deleted","delete_after":"2026-12-25T08:00:00Z","deleted_at":"2026-12-25T09:00:00Z"},
+		{"move_id":"legacy","released_at":"2026-12-19T08:00:00Z"}]}`
+	r := fake(t, map[string]string{"/backup-move": status})
+	args := []string{"env", "move-status", "--stack", "shop", "--env", "prod"}
+	code, out, errw := cli(t, args...)
+	for _, want := range []string{
+		"Move protected: recovery backups protected",
+		"Move scheduled: verified temporary backups eligible for automatic deletion after 2026-12-26T08:00:00Z",
+		"Move deleted: verified temporary backups deleted at 2026-12-25T09:00:00Z",
+		"Move legacy: legacy archive protection released at 2026-12-19T08:00:00Z",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("missing %q: code %d out %q err %q", want, code, out, errw)
+		}
+	}
+	code, out, errw = cli(t, append(args, "--json")...)
+	if code != 0 || !strings.Contains(out, `"delete_after": "2026-12-26T08:00:00Z"`) ||
+		!strings.Contains(out, `"deleted_at": "2026-12-25T09:00:00Z"`) {
+		t.Fatalf("JSON retention: code %d out %q err %q", code, out, errw)
+	}
+	if got := writes(r); len(got) != 0 {
+		t.Fatalf("status made writes: %v", got)
+	}
+}

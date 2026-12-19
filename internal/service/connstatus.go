@@ -67,7 +67,7 @@ func refusalOf(err error) string {
 
 // check asks c's provider now and keeps the answer on the row.
 func (o *Orchestrator) check(ctx context.Context, c store.Connector) store.Connector {
-	if c.Pending {
+	if c.Pending || c.RemovalState != "" {
 		return c
 	}
 	k, conn, err := o.open(c)

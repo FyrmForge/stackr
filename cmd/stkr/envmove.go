@@ -107,7 +107,7 @@ func envBackupMovePath(path, id string) string {
 }
 
 func (a *app) envMoveStatus() *cobra.Command {
-	return leaf("move-status [move-id]", "env.backup-move-status", "Show an environment's backup move", upTo(1),
+	return leaf("move-status [move-id]", "env.backup-move-status", "Show an environment move and its backup retention", upTo(1),
 		a.at(atEnv, func(_ *cobra.Command, p string, args []string) error {
 			v, err := a.call(GET, envBackupMovePath(p+"/backup-move", optionalArg(args)), nil)
 			if err != nil {
@@ -278,6 +278,24 @@ func (a *app) sayEnvMoveStatus(m map[string]any) {
 	}
 	if reason, _ := m["recovery_reason"].(string); reason != "" {
 		a.say("%s", reason)
+	}
+	archives := asList(m["archive_history"])
+	if archive := asMap(m["archive"]); len(archives) == 0 && len(archive) != 0 {
+		archives = append(archives, archive)
+	}
+	for _, row := range archives {
+		status := asMap(row)
+		id := cell(status["move_id"])
+		switch {
+		case status["deleted_at"] != nil:
+			a.say("Move %s: verified temporary backups deleted at %s", id, cell(status["deleted_at"]))
+		case status["delete_after"] != nil:
+			a.say("Move %s: verified temporary backups eligible for automatic deletion after %s", id, cell(status["delete_after"]))
+		case status["released_at"] != nil:
+			a.say("Move %s: legacy archive protection released at %s", id, cell(status["released_at"]))
+		default:
+			a.say("Move %s: recovery backups protected", id)
+		}
 	}
 	if m["source_retained"] == true {
 		a.say("The remaining source data and backups were kept.")

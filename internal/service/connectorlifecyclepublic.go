@@ -101,6 +101,7 @@ type ConnectorRemovalPlan struct {
 	Warnings       []string                     `json:"warnings,omitempty"`
 	Steps          []ConnectorLifecycleStepView `json:"steps"`
 	tailscale      bool
+	dependencies   []connectorRemovalDependency
 }
 
 type ConnectorRemovalIn struct {
@@ -176,7 +177,8 @@ func (o *Orchestrator) connectorRemovalPlan(ctx context.Context, in store.Connec
 	if err != nil {
 		return plan, run, prior, err
 	}
-	if err := checkConnectorRemovalDependencies(ctx, o.store.Tables, rows); err != nil {
+	dependencies, err := connectorRemovalDependencies(ctx, o.store.Tables, rows)
+	if err != nil {
 		return plan, run, prior, err
 	}
 	remove := lifecycleStageView(connectorlifecycle.Remove, m.Lifecycle.Remove)
@@ -189,6 +191,14 @@ func (o *Orchestrator) connectorRemovalPlan(ctx context.Context, in store.Connec
 		cutsOffPanel, err = o.panelTailnetOnly(ctx)
 		if err != nil {
 			return plan, run, prior, err
+		}
+	}
+	if len(dependencies) != 0 {
+		remove.Warnings = append(remove.Warnings, "Managed DNS domains, configuration bindings, and shares will be kept. They cannot use a removed connection. Private access stays closed if it depended on this connector.")
+		for _, dep := range dependencies {
+			if dep.Kind == "zone" {
+				remove.Warnings = append(remove.Warnings, "DNS management stops for "+dep.Review[0]+".")
+			}
 		}
 	}
 	if cutsOffPanel {
@@ -218,10 +228,10 @@ func (o *Orchestrator) connectorRemovalPlan(ctx context.Context, in store.Connec
 	steps = append(steps, ConnectorLifecycleStepView{ID: connectorRemoveRuntime, Name: "Remove local runtime", RetrySafe: true})
 	revision := connectorRemovalRevision(in, rows)
 	mac := hmac.New(sha256.New, []byte(in.Token))
-	_ = json.NewEncoder(mac).Encode([]any{in.ID, in.Image, in.Digest, in.Manifest, revision, prior.ID, prior.Generation, cutsOffPanel})
+	_ = json.NewEncoder(mac).Encode([]any{in.ID, in.Image, in.Digest, in.Manifest, revision, prior.ID, prior.Generation, cutsOffPanel, dependencies})
 	plan = ConnectorRemovalPlan{
 		InstallID: in.ID, Digest: in.Digest, Revision: hex.EncodeToString(mac.Sum(nil)), Accounts: len(rows), CutsOffPanel: cutsOffPanel,
-		Permissions: permissions, PublicInternet: remove.PublicInternet, Warnings: remove.Warnings, Steps: steps, tailscale: tailscale,
+		Permissions: permissions, PublicInternet: remove.PublicInternet, Warnings: remove.Warnings, Steps: steps, tailscale: tailscale, dependencies: dependencies,
 	}
 	run = store.ConnectorLifecycleRun{
 		InstallID: in.ID, Stage: connectorlifecycle.Remove, Image: in.Image, ImageDigest: in.Digest,

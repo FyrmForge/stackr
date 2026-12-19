@@ -289,6 +289,7 @@ func TestXInstallRemove(t *testing.T) {
 func TestXInstallLifecycleRemovalReviewAndRecovery(t *testing.T) {
 	r := newXRig(t)
 	ctx := context.Background()
+	account := r.env.SharedConnection(t, r.srvInst, r.org)
 	in, err := r.env.Store.ConnectorInstalls.Get(ctx, r.srvInst)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +319,7 @@ lifecycle:
 	body := r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
 	has(t, body, "Review removal", r.srvPath("/remove-plan"))
 	body = r.admin.do(t, "GET", r.srvPath("/remove-plan"), nil, true).Body.String()
-	has(t, body, "This clears provider data.", "Clear provider data", "Stop serving", "Remove local runtime", "Start removal")
+	has(t, body, "This clears provider data.", "will be kept", "Accounts affected: 1", "Clear provider data", "Stop serving", "Remove local runtime", "Start removal")
 	lacks(t, body, "command-must-stay-private")
 	hidden := func(body, field string) string {
 		t.Helper()
@@ -328,7 +329,10 @@ lifecycle:
 		}
 		return html.UnescapeString(match[1])
 	}
-	r.env.Docker.Edit(func() { r.env.Docker.ExitCode = 2 })
+	r.env.Docker.Edit(func() {
+		r.env.Docker.ExitCode = 2
+		r.env.Docker.WaitFor = 2 * time.Second
+	})
 	rec = r.admin.do(t, "POST", r.srvPath("/lifecycle/remove"), url.Values{"revision": {"stale"}}, true)
 	if rec.Code != http.StatusUnprocessableEntity || rec.Header().Get("HX-Retarget") != "#connector-modal" {
 		t.Fatalf("stale removal review = %d\n%s", rec.Code, rec.Body)
@@ -337,7 +341,14 @@ lifecycle:
 	if rec.Code != http.StatusOK {
 		t.Fatalf("start removal = %d\n%s", rec.Code, rec.Body)
 	}
-	has(t, rec.Body.String(), `id="tab-status"`, `sse-swap="status"`)
+	has(t, rec.Body.String(), `id="tab-status"`, `sse-swap="status"`,
+		`sse-swap="gone" hx-target="#drawer-view" hx-swap="outerHTML"`)
+	progress := r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
+	if got := strings.Count(progress, `</span>removing</span>`); got != 2 {
+		t.Fatalf("removal drawer status chips = %d, want 2", got)
+	}
+	has(t, progress, "Removing.")
+	has(t, r.admin.do(t, "GET", "/", nil, false).Body.String(), ">Removing<")
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
 		if strings.Contains(body, "Force removal") {
@@ -376,8 +387,18 @@ lifecycle:
 	case <-time.After(5 * time.Second):
 		t.Fatal("removal did not end the open status stream")
 	}
-	has(t, events.Body.String(), "event: status", "Clear provider data", "Force removal", "This connector was removed.", "event: end")
+	has(t, events.Body.String(), "event: status", "Clear provider data", "Force removal", "event: end")
+	_, terminal, found := strings.Cut(events.Body.String(), "event: gone\n")
+	if !found {
+		t.Fatal("missing terminal drawer event")
+	}
+	has(t, terminal, `id="drawer-view"`, "This connector was removed.", "Go to Connectors")
+	lacks(t, terminal, ">removing<", "Force removal", "Review removal", "tab-strip", "<select", "sse-connect=", "hx-post=")
 	lacks(t, events.Body.String(), recovery.Get("evidence"))
+	c, err := r.env.Store.Connectors.Get(ctx, account)
+	if err != nil || c.RemovalState != "removed" || c.Settings != "" {
+		t.Fatal("forced removal did not keep the credential-free connected identity")
+	}
 }
 
 func TestXInstallLifecycleOutcomeFollowsLatestRun(t *testing.T) {
@@ -421,6 +442,9 @@ lifecycle:
 	r.env.SeedUpgradeRun(t, in.ID, "new-run", "running", "3.0.0", "4.1.0", "", nil)
 	body = r.admin.do(t, "GET", r.srvPath(""), nil, true).Body.String()
 	has(t, body, "Updating.")
+	if got := strings.Count(body, `</span>updating</span>`); got != 2 {
+		t.Fatalf("update drawer status chips = %d, want 2", got)
+	}
 	lacks(t, body, "Upgrade rolled back")
 	time.Sleep(100 * time.Millisecond)
 	run, err := r.env.Store.ConnectorLifecycleRuns.Get(ctx, "new-run")

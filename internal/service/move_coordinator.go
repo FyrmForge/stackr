@@ -83,28 +83,31 @@ type plannedBackupMove struct {
 }
 
 type backupMoveOperation struct {
-	Plan             plannedBackupMove
-	ActorID, KeyID   string
-	JobID, Step      string
-	VolumeID         string
-	State            string
-	Jobs             []string
-	Backups          map[string]string
-	Restored         map[string]bool
-	SourceTouched    bool
-	TargetMayWrite   bool
-	SourceContainers []string
-	Removed          []string
-	SourceImages     []string
-	TargetVerified   string
-	TargetRevision   string
-	TargetStorage    map[string]string
-	RestoreStorage   map[string]string
-	Cleanup          []backupMoveCleanupItem
-	Recovery         BackupMoveRecoveryAction
-	PreserveSource   bool
-	Cancelled        bool
-	Promote          *backupMovePromotion
+	Plan                     plannedBackupMove
+	ActorID, KeyID           string
+	JobID, Step              string
+	VolumeID                 string
+	State                    string
+	Jobs                     []string
+	Backups                  map[string]string
+	Restored                 map[string]bool
+	SourceTouched            bool
+	TargetMayWrite           bool
+	SourceContainers         []string
+	Removed                  []string
+	SourceImages             []string
+	TargetVerified           string
+	TargetRevision           string
+	TargetStorage            map[string]string
+	RestoreStorage           map[string]string
+	Cleanup                  []backupMoveCleanupItem
+	Recovery                 BackupMoveRecoveryAction
+	PreserveSource           bool
+	Cancelled                bool
+	ArchivesReleasedAt       *time.Time `json:",omitempty"`
+	ArchiveExpiryDeleteAfter *time.Time `json:"archive_expiry_delete_after,omitempty"`
+	ArchiveExpiryDeletedAt   *time.Time `json:"archive_expiry_deleted_at,omitempty"`
+	Promote                  *backupMovePromotion
 	// Clear these flags durably before sending a write whose outcome may
 	// become unknown. A queued attempt can be rechecked without replaying it.
 	RestoreReady bool
@@ -456,6 +459,11 @@ func (o *Orchestrator) completeBackupMove(moveID, currentJob, phase string, canc
 		}
 		if err := tx.Moves.Update(ctx, m); err != nil {
 			return err
+		}
+		if !retainSource {
+			if err := o.scheduleVerifiedMoveArchives(ctx, tx, m, state); err != nil {
+				return err
+			}
 		}
 		actor, key := store.ActorFrom(ctx)
 		if actor == "" {

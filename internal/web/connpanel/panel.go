@@ -653,7 +653,7 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		if slices.Contains(k.Capabilities, service.CapDNS) {
 			r.Summary = managed(n[k.ID])
 		}
-		if slices.Contains(k.Capabilities, service.CapGit) {
+		if k.RemovalState == "" && slices.Contains(k.Capabilities, service.CapGit) {
 			if err := p.gitRow(c, k, shares, &r); err != nil {
 				return nil, err
 			}
@@ -662,6 +662,8 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		switch {
 		case r.Drawer != "":
 			r.Actions = []connectors.Action{{Label: "Manage", URL: r.Drawer, Drawer: true, Push: r.Push}}
+		case k.RemovalState != "" && !slices.Contains(k.Capabilities, service.CapDNS):
+			r.Actions = []connectors.Action{{Label: "Settings", URL: settings + "?tab=connection"}}
 		case k.Pending:
 			r.Actions = []connectors.Action{{Label: "Continue", URL: p.Base(c) + "/" + k.ID + "/resume"}}
 		case slices.Contains(k.Capabilities, service.CapDNS):
@@ -692,7 +694,7 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 				Button: "Remove", Title: "Remove this setup?", Warning: "stackr forgets it. Nothing at the provider changes.",
 				Action: p.Base(c) + "/" + k.ID + "/cancel",
 			}
-		} else if p.Delete != nil {
+		} else if p.Delete != nil && service.ConnectorCanForget(k) {
 			r.Remove = p.Delete(c, k)
 		}
 		out = append(out, r)

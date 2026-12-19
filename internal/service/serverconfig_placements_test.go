@@ -203,8 +203,8 @@ func TestServerFilePlacementRemoval(t *testing.T) {
 	}
 }
 
-// A repoint the move checks pass is a placement-move change; one that moves
-// envs is risky, so its approve needs the confirm.
+// A repoint without movers is a placement-move change. A live-source move
+// must be reviewed separately before any changes from the file are applied.
 func TestServerFileRepointPlan(t *testing.T) {
 	ctx := context.Background()
 	r := newFileRig(t)
@@ -212,15 +212,16 @@ func TestServerFileRepointPlan(t *testing.T) {
 	secondWorker(t, r.env.Store, "h4")
 	seedPlacement(t, r.env.Store, "eu-prod", h3, true)
 
-	pl, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nplacements:\n  eu-prod: {node: h4}\n"))
+	const file = "version: 1\nsettings:\n  orphan_retention_days: 3\nplacements:\n  eu-prod: {node: h4}\n"
+	old, err := r.env.Orch.PlanServerFile(ctx, []byte(file))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := planOf(t, pl); p.Blocked() || !hasKind(p, "placement-move", "eu-prod") {
+	if p := planOf(t, old); p.Blocked() || !hasKind(p, "placement-move", "eu-prod") {
 		t.Fatalf("plan = %+v, want an unblocked placement-move", p)
 	}
 
-	// with an env on it the move is an impact line: no approve without the confirm
+	// A healthy-source environment cannot move on the authority of a file.
 	tl := r.env.Tile(t, r.env.Org(t, "acme"))
 	pid, _ := r.env.Store.Placements.GetByName(ctx, "eu-prod")
 	if err := r.env.Store.Environments.SetPlacement(ctx, tl.Env, pid.ID); err != nil {
@@ -229,21 +230,38 @@ func TestServerFileRepointPlan(t *testing.T) {
 	if err := r.env.Store.Environments.SetNode(ctx, tl.Env, h3); err != nil {
 		t.Fatal(err)
 	}
-	if pl, err = r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nplacements:\n  eu-prod: {node: h4}\n")); err != nil {
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, old.ID, service.ApproveOpts{Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "stale server plan refused", func() bool {
+		finished, err := r.env.Orch.ServerPlan(ctx, old.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if finished.Status != "error" {
+			return false
+		}
+		if !strings.Contains(finished.Error, "backup move review") {
+			t.Fatalf("apply refused for wrong reason: %s", finished.Error)
+		}
+		return true
+	})
+	if v, err := r.env.Orch.Setting(ctx, "orphan_retention_days"); err != nil || v == "3" {
+		t.Fatalf("blocked apply wrote an unrelated setting: %q, %v", v, err)
+	}
+	pl, err := r.env.Orch.PlanServerFile(ctx, []byte(file))
+	if err != nil {
 		t.Fatal(err)
 	}
 	p := planOf(t, pl)
-	impact := ""
-	for _, c := range p.Changes {
-		if c.Kind == "placement-move" {
-			impact = c.Impact
-		}
+	if !p.Blocked() || !strings.Contains(strings.Join(p.Blockers, " "), "backup move review") {
+		t.Fatalf("plan = %+v, want a backup move review blocker", p)
 	}
-	if p.Blocked() || !strings.Contains(impact, "moves 1 env (acme/shop/dev) to h4") {
-		t.Fatalf("plan = %+v, want the move as an impact line", p)
+	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); !isConflict(err) {
+		t.Errorf("approve with confirm = %v, want a conflict", err)
 	}
-	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{}); !isConflict(err) {
-		t.Errorf("approve without the confirm = %v, want a conflict", err)
+	if row, err := r.env.Store.Placements.Get(ctx, pid.ID); err != nil || row.NodeID != h3 {
+		t.Fatalf("blocked plan changed the placement: %+v, %v", row, err)
 	}
 }
 
@@ -305,4 +323,29 @@ func mustOrgID(t *testing.T, r fileRig, slug string) string {
 		t.Fatal(err)
 	}
 	return og.ID
+}
+
+func TestServerFileRepointBlocksLiveMemberOfForgottenPlacement(t *testing.T) {
+	ctx := t.Context()
+	r := newFileRig(t)
+	actual := r.env.Worker(t, "active-source", "ca")
+	secondWorker(t, r.env.Store, "target")
+	if err := r.env.Store.ForgottenNodes.Create(ctx, store.ForgottenNode{ID: "gone", Name: "forgotten", ForgottenAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	id := seedPlacement(t, r.env.Store, "old", "gone", true)
+	env := r.env.Tile(t, r.env.Org(t, "acme"))
+	if err := r.env.Store.Environments.SetPlacement(ctx, env.Env, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env.Store.Environments.SetNode(ctx, env.Env, actual); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.env.Orch.PlanServerFile(ctx, []byte("version: 1\nplacements:\n  old: {node: target}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := planOf(t, plan); !strings.Contains(strings.Join(got.Blockers, " "), "backup move review") {
+		t.Fatalf("forgotten placement hid a living source: %+v", got)
+	}
 }

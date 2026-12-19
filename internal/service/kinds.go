@@ -639,6 +639,9 @@ func (o *Orchestrator) removeConnectorPlain(ctx context.Context, orgID *string, 
 
 // open is connection c's kind and its settings decoded.
 func (o *Orchestrator) open(c store.Connector) (connectors.Kind, connectors.Conn, error) {
+	if err := connector.Available(c); err != nil {
+		return nil, nil, err
+	}
 	k, err := o.kind(c.Kind)
 	if err != nil {
 		return nil, nil, err

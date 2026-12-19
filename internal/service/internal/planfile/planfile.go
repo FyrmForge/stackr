@@ -461,10 +461,11 @@ type PlacementFact struct {
 
 // MoveFact is the move a pin change would cause for one existing env.
 type MoveFact struct {
-	From, To string // placement names
-	Checks   []Check
-	Downtime string
-	Empty    bool // a first placement, with no runtime or data to move
+	From, To     string // placement names
+	Checks       []Check
+	Downtime     string
+	Empty        bool // a first placement, with no runtime or data to move
+	BackupReview bool // a live-source move that needs separate archive review
 }
 
 // Fits is why a node with tags does not fit n; nil = it fits. This is the

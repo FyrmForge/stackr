@@ -118,11 +118,15 @@ CLI: `stkr server connectors update <install> <image>`
 
 ## Remove
 
-In Settings, use Remove at the bottom. It is refused while a connection of that kind exists: "Remove its N connections first." Remove the connections, then remove the connector.
+For a contract 1 connector, remove its connections first. In its Settings tab, use **Remove** to stop the container and delete its network and installation data.
 
-Removing stops the container and deletes its network and its stored data.
+For a contract 2 connector, use **Review removal** in Settings. Review the provider cleanup steps, requested permissions, and any warning about affected domains or configuration before you start. If the panel depends on the connector for tailnet-only access, removal cuts off that access and keeps the panel closed to public traffic.
 
-CLI: `stkr server connectors uninstall <install>`
+While removal runs, the accounts stop serving. Managed zones, saved DNS records, configuration bindings, and shares stay attached to the original connection. Stackr erases saved account credentials after local cleanup. You can clear the saved bindings and managed zones, then remove the old connection identity. Choose any replacement explicitly.
+
+If cleanup stops, inspect the attempt before retrying. Confirm a result only after checking the provider. Force removal closes local serving and erases local credentials. You take responsibility for any unfinished provider cleanup, including provider-issued credentials that still need revocation.
+
+For a contract 2 CLI review, run `stkr server connectors uninstall <install> --plan`. Run `stkr server connectors uninstall <install>` to review and confirm the removal. For a contract 1 install, use the same command without `--plan`.
 
 ## Trust
 

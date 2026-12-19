@@ -28,8 +28,8 @@ type Problem struct {
 	Since   time.Time
 }
 
-// StatusView is the Status tab. Word is running, starting, stopped or
-// warning; Sentence is the service's plain line about the container.
+// StatusView is the Status tab. Word describes the runtime or lifecycle;
+// Sentence is the service's plain line about the container.
 type StatusView struct {
 	Base          string
 	Word          string
@@ -275,6 +275,13 @@ templ headscaleRecords(t TSView) {
 	</div>
 }
 
+// LiveBody replaces the whole drawer at the end of the stream. No live
+// status, controls or tabs from the old install survive the final swap.
+templ LiveBody(body templ.Component) {
+	<span hidden sse-swap="gone" hx-target={ "#" + Root } hx-swap="outerHTML"></span>
+	@body
+}
+
 // Status is the tab; live says the drawer holds a stream to swap the region.
 templ Status(s StatusView, live bool) {
 	<div class="space-y-5" id="tab-status">
@@ -291,7 +298,7 @@ templ Status(s StatusView, live bool) {
 
 // Logs is the log pane on the install's container.
 templ Logs(pane c.LogPaneView) {
-	<div class="space-y-3" id="tab-logs" sse-swap="gone">
+	<div class="space-y-3" id="tab-logs">
 		@c.LogPane(pane)
 	</div>
 }
@@ -299,7 +306,7 @@ templ Logs(pane c.LogPaneView) {
 // Settings is flat sections with dividers: limits and node, version, what
 // it may do, where it may connect, and last the remove action.
 templ Settings(v SettingsView) {
-	<div id="tab-settings" class="divide-y divide-rw-border" sse-swap="gone">
+	<div id="tab-settings" class="divide-y divide-rw-border">
 		<section class="py-5 first:pt-0 last:pb-0">
 			@limits(v)
 		</section>

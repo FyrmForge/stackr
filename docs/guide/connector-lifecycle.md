@@ -1,8 +1,8 @@
 # Write connector lifecycle commands
 
-Contract 2 is available to stackr's internal lifecycle backend. The public panel, API, CLI and developer mode still use [manifest contract 1](connector-authors.md). Use contract 1 for a connector people can install today.
+Stackr supports contract 2 for image-based installs in the panel, API, and CLI. [Developer mode](connector-authors.md) uses manifest contract 1.
 
-Lifecycle commands handle installation and removal. The active command runs the connector's normal HTTP service. The internal backend supports local upgrade commands and local rollback. Public lifecycle controls are still planned.
+Lifecycle commands handle installation, local upgrade, and removal. The active command serves the connector's normal HTTP API. See [Install a connector](connector-installs.md#remove) to review a removal, inspect its progress, and recover after a stopped attempt.
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,11 @@ flowchart LR
     Remove --> Delete["Remove runtime, install and storage"]
 ```
 
-The top-level `jobs` list still names capabilities such as `dns`. The `lifecycle` block describes commands the installation runs. Removing one connection account and removing its connector installation are separate actions. The internal removal flow freezes the installation's accounts and removes them with the installation after cleanup. Unbind configuration and unmanage DNS domains first. Those dependencies block removal so their configuration stays intact.
+The top-level `jobs` list still names capabilities such as `dns`. The `lifecycle` block describes commands the installation runs. Removing one connection account and removing its connector installation are separate actions.
+
+The removal review warns about saved dependencies. Once approved, Stackr disables the installation's accounts and closes their routes before running provider cleanup. Managed DNS zones, records, configuration bindings, and shares stay saved with the original connection identity. Private sites and a tailnet-only panel stay closed to public traffic. Stackr keeps the selected DNS zone even if a broader zone also matches. An existing Git binding stays tied to its saved connection.
+
+After local teardown, Stackr deletes the runtime and installation data and erases saved account credentials. A connection with dependencies remains visible by name. Choose a replacement explicitly. To delete the old identity, clear its managed zones and configuration bindings first.
 
 ## Manifest
 
@@ -93,7 +97,7 @@ Declare `account_settings` in `lifecycle.remove.permissions` if your cleanup nee
 
 The response contains an `accounts` array ordered by connection ID. Each connected account appears with its `id` and its saved `settings` object. Pending setup state stays private to stackr. A partial installation with no connected accounts returns an empty array. When `next_after` is present, pass it as the `after` query parameter to read the next page. Use the account ID and provider state to verify ownership before cleanup.
 
-All removal attempts for the same operation use the same frozen accounts. The token changes with each attempt. Keep settings in memory and out of logs, arguments and step results. stackr retains the accounts after failure and deletes them only after local teardown and successful completion or confirmed force removal.
+All removal attempts for the same operation use the same frozen accounts. Each attempt receives its own token, which expires when the attempt ends. Keep settings in memory and out of logs, arguments, and step results. Stackr keeps the saved credentials while cleanup is incomplete and erases them after successful local teardown, including confirmed force removal. Provider credentials are still governed by the provider. A force removal can leave provider cleanup unfinished.
 
 ### Example finite commands
 
@@ -158,10 +162,10 @@ flowchart TD
 
 If a command fails or has an unknown outcome, inspect that attempt and any provider state it could have changed. For example, a timed-out removal may already have deleted the remote resource. A retry-safe delete should check ownership when the resource exists and succeed when the same resource is already absent. The backend can retry a declared retry-safe step when an operator requests it. It can also retry a job cancelled before the command ran. Earlier completed steps stay complete.
 
-An interrupted run keeps the installation and its storage so the outcome can be checked. Unsafe steps stay paused. The public operator controls for confirming an unsafe result or forcing removal are still planned. While removal is incomplete, normal capabilities remain disabled.
+An interrupted run keeps the installation and its storage so the outcome can be checked. Unsafe steps stay paused. In the panel or CLI, an authorized operator can record a verified result or confirm force removal after reviewing what remains. While removal is incomplete, normal capabilities stay disabled. Force removal still requires confirmed local shutdown. The operator takes responsibility for unfinished provider cleanup.
 
 ## Upgrade declarations
 
-The parser accepts an optional `upgrade` stage with the same ordered step fields. The backend currently accepts local migration commands. An upgrade declaration that requests `public_internet` in the migration stage also needs `reversible: true` or `reversible: false` for review, but the backend refuses to run those migration commands until it supports recovery of external effects.
+The optional `upgrade` stage has the same ordered step fields. Stackr accepts local migration commands. An upgrade declaration that requests `public_internet` in the migration stage also needs `reversible: true` or `reversible: false` for review, but the backend refuses to run those migration commands until it supports recovery of external effects.
 
-The internal upgrade keeps the prior image and settings, snapshots local state and checks readiness before committing the new version. The new active command can request its own public internet grant. If that command reaches public services and readiness cannot be confirmed, the upgrade stays paused for review. A declaration alone provides no proof that provider state was restored. Keep using the public contract 1 update path until the lifecycle upgrade flow is available.
+The upgrade keeps the prior image and settings, snapshots local state, and checks readiness before committing the new version. The new active command can request its own public internet grant. If that command reaches public services and readiness cannot be confirmed, the upgrade stays paused for review. A declaration alone provides no proof that provider state was restored.

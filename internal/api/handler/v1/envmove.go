@@ -62,6 +62,8 @@ type EnvBackupMoveOut struct {
 	Error          string                           `json:"error,omitempty"`
 	Steps          []MoveStepOut                    `json:"steps"`
 	Cleanup        []service.MoveCleanupStatus      `json:"cleanup"`
+	Archive        *service.MoveArchiveStatus       `json:"archive,omitempty"`
+	ArchiveHistory []service.MoveArchiveStatus      `json:"archive_history,omitempty"`
 }
 
 func (h *H) PlanBackupEnvMove() Endpoint {
@@ -98,9 +100,10 @@ func (h *H) BackupEnvMoveStatus() Endpoint {
 		if canRecover {
 			out.RecoveryAction = s.RecoveryAction
 			out.RecoveryReason = s.RecoveryReason
+			out.Archive, out.ArchiveHistory = s.Archive, s.ArchiveHistory
 		}
 		return out, nil
-	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names.")
+	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup retention. For new moves, verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.")
 }
 
 func (h *H) PlanBackupMoveRepair() Endpoint {

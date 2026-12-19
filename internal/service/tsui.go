@@ -16,6 +16,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // tsui.go is what the Tailscale connector screen and its API read and do:
@@ -501,9 +502,14 @@ func (o *Orchestrator) ConnectorRemoveWords(ctx context.Context, c Connector) (t
 	return "Remove " + c.Name + "?", ConnectorWarning(c)
 }
 
+// ConnectorCanForget indicates whether to offer the account's removal form.
+func ConnectorCanForget(c Connector) bool { return c.RemovalState != store.ConnectorRemoving }
+
 // ConnectorWarning is what removing connection c does, by its capabilities.
 func ConnectorWarning(c Connector) string {
 	switch {
+	case c.RemovalState == store.ConnectorRemoved:
+		return "Clear its managed DNS domains and configuration bindings first. Stackr then forgets this connection and its shares."
 	case slices.Contains(c.Capabilities, CapDNS):
 		return "stackr deletes the DNS records it made and stops managing its domains. Refused while a tile uses one."
 	case slices.Contains(c.Capabilities, CapGit):

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -118,6 +119,38 @@ func TestPromoteParity(t *testing.T) {
 		})
 		if j.State != "failed" || !strings.Contains(j.Error, want) {
 			t.Errorf("%s = %s %q, want failed with %q", verb, j.State, j.Error, want)
+		}
+	}
+}
+
+func TestMoveBackupRetentionStatusRequiresServerAdmin(t *testing.T) {
+	w := newWorld(t)
+	moveID, runID := w.env.CompletedMoveArchive(t, w.acme, w.tile.Env)
+	run, err := w.env.Store.BackupRuns.Get(t.Context(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := run.ObjectKey[:strings.LastIndex(run.ObjectKey, "/")]
+	due := time.Now().UTC().Truncate(time.Second).Add(7 * 24 * time.Hour)
+	if err := w.env.Store.BackupRuns.ScheduleMoveExpiry(t.Context(), runID, w.tile.Env, w.acme+"/"+w.tile.Stack, prefix, "synthetic-location", due); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/orgs/acme/stacks/shop/envs/dev/backup-move"
+	for _, endpoint := range []string{path, path + "?move_id=" + moveID} {
+		got, body := w.do(t, w.admin, http.MethodGet, endpoint, "")
+		if got != http.StatusOK || !strings.Contains(body, `"archive":`) ||
+			!strings.Contains(body, `"delete_after":"`+due.Format(time.RFC3339)+`"`) || strings.Contains(body, `"deleted_at"`) ||
+			strings.Contains(body, `"archive_history"`) != (endpoint == path) {
+			t.Fatalf("admin retention %s = %d %s", endpoint, got, body)
+		}
+		if got, body := w.do(t, w.owner, http.MethodGet, endpoint, ""); got != http.StatusOK ||
+			strings.Contains(body, `"archive_history"`) || strings.Contains(body, `"archive":`) {
+			t.Fatalf("owner retention %s = %d %s", endpoint, got, body)
+		}
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if got, body := w.do(t, w.admin, method, path+"/archive-release", "{}"); got != http.StatusNotFound {
+			t.Fatalf("removed archive action %s = %d %s", method, got, body)
 		}
 	}
 }

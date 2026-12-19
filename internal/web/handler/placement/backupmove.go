@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -170,6 +171,10 @@ func (h *handler) showProgress(c *echo.Context, status int, refusal string) erro
 	if id == "" && c.Request().Method == http.MethodPost {
 		id = c.FormValue("move_id")
 	}
+	return h.showMoveProgress(c, status, refusal, id)
+}
+
+func (h *handler) showMoveProgress(c *echo.Context, status int, refusal, id string) error {
 	ms, err := h.moveStatus(c.Request().Context(), middleware.ScopeOf(c).Env.ID, id)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -249,6 +254,14 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	canRecover := authz.Can(viewer.Access, "env.move.recover", r) == nil
 	if canRecover {
 		v.RecoveryReason = ms.RecoveryReason
+		for _, row := range ms.ArchiveHistory {
+			v.Archives = append(v.Archives, moveArchiveLine(row))
+		}
+		if ms.Archive != nil && !slices.ContainsFunc(ms.ArchiveHistory, func(row service.MoveArchiveStatus) bool {
+			return row.MoveID == ms.Archive.MoveID
+		}) {
+			v.Archives = append([]ui.MoveArchiveLine{moveArchiveLine(*ms.Archive)}, v.Archives...)
+		}
 	}
 	if ms.RecoveryAction == service.BackupMoveRepair && canRecover {
 		v.Repair = moveRepairURL(c, ms.Move.ID)
@@ -276,6 +289,19 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	}
 	for _, item := range ms.Cleanup {
 		v.Cleanup = append(v.Cleanup, ui.MoveCleanupLine{Kind: item.Kind, Name: item.Name, Status: item.Status})
+	}
+	return v
+}
+
+func moveArchiveLine(row service.MoveArchiveStatus) ui.MoveArchiveLine {
+	v := ui.MoveArchiveLine{Started: row.StartedAt, Status: "Protected for recovery"}
+	switch {
+	case row.DeletedAt != nil:
+		v.Status, v.StatusTime = "Verified move backups deleted", *row.DeletedAt
+	case row.DeleteAfter != nil:
+		v.Status, v.StatusTime = "Verified move backups eligible for deletion after", *row.DeleteAfter
+	case row.ReleasedAt != nil:
+		v.Status, v.StatusTime = "Legacy archive protection released", *row.ReleasedAt
 	}
 	return v
 }

@@ -117,7 +117,14 @@ type BackupRun struct {
 	// ImageKey is the object key of the saved instance image a base backup
 	// needs ("" = none: any other run, or a base of an instance that is not
 	// recipe-built).
-	ImageKey string `db:"image_key" json:"image_key"`
+	ImageKey           string     `db:"image_key" json:"image_key"`
+	MoveReleasedAt     *time.Time `db:"move_released_at" json:"move_released_at,omitempty"`
+	MoveExpiryEnv      string     `db:"move_expiry_env" json:"-"`
+	MoveExpiryScope    string     `db:"move_expiry_scope" json:"-"`
+	MoveExpiryPrefix   string     `db:"move_expiry_prefix" json:"-"`
+	MoveExpiryLocation string     `db:"move_expiry_location" json:"-"`
+	MoveDeleteAfter    *time.Time `db:"move_delete_after" json:"-"`
+	MoveDeletedAt      *time.Time `db:"move_deleted_at" json:"-"`
 	// Dest is the destination's name ("local" for the install's disk),
 	// filled by the leaf's run lists, never stored.
 	Dest string `db:"-" json:"dest"`
@@ -133,12 +140,43 @@ type BackupRunStore interface {
 	// ListByPrefix lists the runs whose object key sits under prefix.
 	ListByPrefix(ctx context.Context, prefix string) ([]BackupRun, error)
 	Update(ctx context.Context, b BackupRun) error
+	ScheduleMoveExpiry(ctx context.Context, id, envID, scope, prefix, location string, at time.Time) error
+	ListPendingMoveExpiry(ctx context.Context) ([]BackupRun, error)
+	ExpediteMoveExpiry(ctx context.Context, envID string, at time.Time) error
+	SetMoveArchiveExpiring(ctx context.Context, id string) error
+	SetMoveArchiveDeleted(ctx context.Context, id string, at time.Time) error
 	Delete(ctx context.Context, id string) error
 }
 
 var backupRunsT = newTable[BackupRun]("backup_runs", nil)
 
 type backupRuns struct{ crud[BackupRun] }
+
+func (s backupRuns) ScheduleMoveExpiry(ctx context.Context, id, envID, scope, prefix, location string, at time.Time) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE backup_runs
+		SET move_expiry_env = ?, move_expiry_scope = ?, move_expiry_prefix = ?, move_expiry_location = ?, move_delete_after = ?
+		WHERE id = ? AND move_delete_after IS NULL`, envID, scope, prefix, location, at, id))
+}
+
+func (s backupRuns) ListPendingMoveExpiry(ctx context.Context) ([]BackupRun, error) {
+	return s.many(ctx, "move_delete_after IS NOT NULL AND move_deleted_at IS NULL")
+}
+
+func (s backupRuns) ExpediteMoveExpiry(ctx context.Context, envID string, at time.Time) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE backup_runs SET move_delete_after = ?
+		WHERE move_expiry_env = ? AND move_delete_after > ? AND move_deleted_at IS NULL`, at, envID, at)
+	return mapErr(err)
+}
+
+func (s backupRuns) SetMoveArchiveExpiring(ctx context.Context, id string) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE backup_runs SET status = 'expiring'
+		WHERE id = ? AND move_delete_after IS NOT NULL AND move_deleted_at IS NULL AND status = 'done'`, id))
+}
+
+func (s backupRuns) SetMoveArchiveDeleted(ctx context.Context, id string, at time.Time) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE backup_runs SET move_deleted_at = ?, status = 'expired', object_key = ''
+		WHERE id = ? AND move_delete_after IS NOT NULL AND move_deleted_at IS NULL AND status = 'expiring'`, at, id))
+}
 
 func (s backupRuns) ListByVolume(ctx context.Context, volumeID string) ([]BackupRun, error) {
 	return s.many(ctx, "volume_id = ?", volumeID)

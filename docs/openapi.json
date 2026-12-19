@@ -755,6 +755,17 @@
           "master_gen": {
             "type": "integer"
           },
+          "move_released_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "object_key": {
             "type": "string"
           },
@@ -3466,6 +3477,22 @@
           "active": {
             "type": "boolean"
           },
+          "archive": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoveArchiveStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "archive_history": {
+            "items": {
+              "$ref": "#/components/schemas/MoveArchiveStatus"
+            },
+            "type": "array"
+          },
           "can_cancel": {
             "type": "boolean"
           },
@@ -5780,6 +5807,55 @@
           "size_bytes",
           "finishes",
           "reason"
+        ],
+        "type": "object"
+      },
+      "MoveArchiveStatus": {
+        "properties": {
+          "delete_after": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "released_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "started_at"
         ],
         "type": "object"
       },
@@ -25886,7 +25962,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move": {
       "get": {
-        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names.",
+        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup retention. For new moves, verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.",
         "operationId": "env.backup-move-status",
         "parameters": [
           {

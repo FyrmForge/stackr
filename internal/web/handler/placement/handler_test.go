@@ -509,3 +509,84 @@ func (r *moveStreamRecorder) Flush() {
 	default:
 	}
 }
+
+func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
+	b := newBrowser(t, "admin")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	org, err := b.env.Store.Orgs.GetBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := b.env.Tile(t, org.ID)
+	if err := b.env.Orch.FinishServerSetup(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, runID := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	const base = "/acme/shop/dev/-/placement"
+	const protected = "Protected for recovery"
+	const scheduled = "Verified move backups eligible for deletion after"
+	const deleted = "Verified move backups deleted"
+	const statusURL = base + "/move/status"
+
+	sse := httptest.NewRequestWithContext(ctx, http.MethodGet, base+"/move/events?view=progress", nil)
+	sse.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+	live := &moveStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan string, 8)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.h.ServeHTTP(live, sse)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitFrame := func(contains string) string {
+		t.Helper()
+		for {
+			select {
+			case frame := <-live.frames:
+				if strings.Contains(frame, contains) {
+					return frame
+				}
+			case <-ctx.Done():
+				t.Fatalf("backup retention %q did not reach the other tab", contains)
+			}
+		}
+	}
+	if got := strings.Count(waitFrame(protected), protected); got != 2 {
+		t.Fatalf("initial stream shows %d protected moves, want 2", got)
+	}
+
+	run, err := b.env.Store.BackupRuns.Get(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := run.ObjectKey[:strings.LastIndex(run.ObjectKey, "/")]
+	due := time.Now().UTC().Truncate(time.Second).Add(7 * 24 * time.Hour)
+	if err := b.env.Store.BackupRuns.ScheduleMoveExpiry(ctx, runID, seeded.Env, org.ID+"/"+seeded.Stack, prefix, "synthetic-location", due); err != nil {
+		t.Fatal(err)
+	}
+	if frame := waitFrame(scheduled); !strings.Contains(frame, scheduled+" <local-time") ||
+		!strings.Contains(frame, due.Format(time.RFC3339)) {
+		t.Fatalf("scheduled status did not separate the label and due date: %s", frame)
+	}
+
+	if err := b.env.Store.BackupRuns.SetMoveArchiveExpiring(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	removedAt := due.Add(time.Hour)
+	if err := b.env.Store.BackupRuns.SetMoveArchiveDeleted(ctx, runID, removedAt); err != nil {
+		t.Fatal(err)
+	}
+	if frame := waitFrame(deleted); !strings.Contains(frame, deleted+" <local-time") ||
+		!strings.Contains(frame, removedAt.Format(time.RFC3339)) {
+		t.Fatalf("deleted status did not separate the label and deletion time: %s", frame)
+	}
+	if rec := b.do(t, http.MethodGet, statusURL, nil); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), deleted) || !strings.Contains(rec.Body.String(), protected) ||
+		strings.Contains(rec.Body.String(), "/archive-release") || strings.Contains(rec.Body.String(), scheduled) {
+		t.Fatalf("reloaded status lost retention history or exposed the old action: %d %s", rec.Code, rec.Body)
+	}
+}

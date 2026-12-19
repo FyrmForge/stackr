@@ -32,7 +32,7 @@ func tabs(k service.Connector) [][2]string {
 	if slices.Contains(k.Capabilities, service.CapDNS) {
 		out = append(out, [2]string{"domains", "Domains"}, [2]string{"records", "Records"})
 	}
-	if slices.Contains(k.Capabilities, service.CapGit) {
+	if k.RemovalState == "" && slices.Contains(k.Capabilities, service.CapGit) {
 		out = append(out, [2]string{"git", "Repos"})
 	}
 	return append(out, [2]string{"used", "Used by"})
@@ -74,7 +74,7 @@ func (p Panel) settingsView(c *echo.Context, k service.Connector, tab string, bo
 	for _, t := range tabs(k) {
 		v.Tabs = append(v.Tabs, connectors.TabLink{Label: t[1], URL: url + t[0], On: t[0] == tab})
 	}
-	if p.Delete != nil {
+	if p.Delete != nil && service.ConnectorCanForget(k) {
 		v.Delete = p.Delete(c, k)
 	}
 	return v
@@ -156,6 +156,10 @@ func (p Panel) tab(c *echo.Context, k service.Connector, tab string) (templ.Comp
 func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]string) (connectors.ConnectionView, error) {
 	base := p.Base(c) + "/" + k.ID
 	v := connectors.ConnectionView{ID: k.ID, Name: k.Name, Kind: p.label(k), Rename: base + "/rename"}
+	if k.RemovalState != "" {
+		v.Rename, v.Status, v.Tone = "", k.CheckError, "warn"
+		return v, nil
+	}
 	if k.Pending {
 		v.Pending = "Not finished at " + v.Kind + " yet. It goes away after an hour."
 		v.Rename = ""
