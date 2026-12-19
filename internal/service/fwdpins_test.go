@@ -205,7 +205,7 @@ func TestFwdRecoverRetriesRefusedHosts(t *testing.T) {
 			w.fwdDomain(t, ctx, mon, "mon.acme.dev", "http://auth.lan:9091/verify")
 			dns.set("auth.lan", c.first)
 			must(t, w.orch.SyncProxy(ctx))
-			if _, ok := w.orch.domApply.leftWhy(mon.ID); !ok {
+			if len(w.orch.domApply.leftHeld(mon.ID)) == 0 {
 				t.Fatal("the tile is not left out")
 			}
 			runs := w.orch.sync.Runs()
@@ -224,7 +224,7 @@ func TestFwdRecoverRetriesRefusedHosts(t *testing.T) {
 			if got := w.orch.sync.Runs(); got != runs+1 {
 				t.Fatalf("the public answer pushed %d times, want 1", got-runs)
 			}
-			if _, ok := w.orch.domApply.leftWhy(mon.ID); ok {
+			if len(w.orch.domApply.leftHeld(mon.ID)) != 0 {
 				t.Fatal("the tile is still left out")
 			}
 		})

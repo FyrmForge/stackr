@@ -165,26 +165,28 @@ templ Footer(id string, f FooterView) {
 			default:
 				if !f.Since.IsZero() {
 					@progress(f)
+				} else if f.ClosedLine() {
+					@line("warn", heldWord(f.Held))
 				} else if f.Want > 1 && f.Up > 0 && f.Up < f.Want {
-					@line("warn", "degraded · "+itoa(f.Up)+"/"+itoa(f.Want))
+					@line("warn", "degraded · "+itoa(f.Up)+"/"+itoa(f.Want)+heldSuffix(f.Held))
 				} else if f.Want > 1 && f.Status == "running" {
-					@line("success", "running · "+itoa(f.Up)+"/"+itoa(f.Want))
+					@line(heldTone(f.Held), "running · "+itoa(f.Up)+"/"+itoa(f.Want)+heldSuffix(f.Held))
 				} else if f.Wait > 0 {
-					@statusDot(f.Status, f.Waiting)
+					@statusDot(f.Status, f.Waiting, f.Held)
 				} else {
 					@Status(f.Status, f.Waiting)
 				}
 				if f.Wait > 0 {
 					<span class="node-wait flex items-center gap-1.5 text-xs min-w-0"><span class="text-rw-accentHi truncate" title={ "Release " + itoa(f.Wait) + " waiting" }>{ "Release " + itoa(f.Wait) + " waiting" }</span></span>
 				}
-				if f.NewVersion && f.Wait == 0 {
+				if f.NewVersion && f.Wait == 0 && f.Held == 0 {
 					<span class="shrink-0 rounded-md border border-rw-warn/40 bg-rw-warn/10 px-1.5 py-0.5 text-[10px] text-rw-warn" title="a newer image is in the registry. Deploy to update">New version</span>
 				}
-				if f.ExtUpdates > 0 {
+				if f.ExtUpdates > 0 && f.Held == 0 {
 					<span class="shrink-0 rounded-md border border-rw-warn/40 bg-rw-warn/10 px-1.5 py-0.5 text-[10px] text-rw-warn" title="newer extension builds are available">Extension updates</span>
 				}
 				// the chip yields to "Release N waiting": the card has room for one
-				if (f.Domain != "" || f.Domains > 0) && f.Wait == 0 && !f.NewVersion {
+				if (f.Domain != "" || f.Domains > 0) && f.Wait == 0 && !f.NewVersion && f.Held == 0 {
 					@exposure(f)
 				}
 		}
@@ -200,8 +202,11 @@ templ Status(status, waiting string) {
 // statusDot is Status as its dot alone, for a card that also says "Release N
 // waiting": the card is 220px and the word would truncate that. The word stays
 // in the title and for screen readers.
-templ statusDot(status, waiting string) {
+templ statusDot(status, waiting string, held int) {
 	{{ tone, text := word(status, waiting) }}
+	if status == "running" && held > 0 {
+		{{ tone, text = "warn", heldWord(held) }}
+	}
 	<span class="node-status flex shrink-0 items-center" title={ text }>
 		if status == "waiting" || status == "queued" {
 			<span class={ "h-1.5 w-1.5 rounded-full shrink-0 border", toneBorder(tone) } aria-hidden="true"></span>

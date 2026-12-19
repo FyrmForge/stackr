@@ -191,9 +191,6 @@ func TestTiers(t *testing.T) {
 	}
 
 	// w.env is "dev": in the tier
-	if err := w.orch.DeleteTier(ctx, w.org, "dev"); !isConflict(err) || !strings.Contains(err.Error(), "shop/dev") {
-		t.Errorf("delete = %v, want a conflict naming shop/dev", err)
-	}
 	if _, err := w.orch.SetEnvLock(ctx, w.env, false); !isConflict(err) || !strings.Contains(err.Error(), "dev's lock is the org's tier lock") {
 		t.Errorf("env lock on a tiered env = %v", err)
 	}
@@ -234,6 +231,28 @@ func TestTiers(t *testing.T) {
 		if _, err := w.orch.DeleteParam(ctx, s, "db", "pass"); err != nil {
 			t.Errorf("%s delete: %v", s.Kind, err)
 		}
+	}
+}
+
+// Deleting a tier an env is in lets the env leave: it keeps its name, and
+// the tier's lock becomes its own.
+func TestDeleteTierEnvLeaves(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := context.Background()
+	_, err := w.orch.CreateTier(ctx, w.org, "dev") // w.env is "dev"; a new tier is locked
+	must(t, err)
+	must(t, w.orch.DeleteTier(ctx, w.org, "dev"))
+	if ts, _ := w.orch.Tiers(ctx, w.org); len(ts) != 0 {
+		t.Fatalf("tiers = %+v", ts)
+	}
+	e, err := w.st.Environments.Get(ctx, w.env)
+	must(t, err)
+	if e.Slug != "dev" || !e.Locked {
+		t.Errorf("env after = slug %q locked %v, want dev locked", e.Slug, e.Locked)
+	}
+	if e, err = w.orch.SetEnvLock(ctx, w.env, false); err != nil || e.Locked {
+		t.Errorf("off-tier lock = %+v, %v", e, err)
 	}
 }
 

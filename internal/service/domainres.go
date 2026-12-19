@@ -93,11 +93,12 @@ func (o *Orchestrator) PatchDomainResource(
 	host *string,
 	includeEnvOnDefault *bool,
 	acmeEmail *string,
+	confirm ...string,
 ) (DomainResource, error) {
 	var r DomainResource
 	var err error
 	if host != nil {
-		r, err = o.RenameDomainResource(ctx, id, *host)
+		r, err = o.RenameDomainResource(ctx, id, *host, confirm...)
 	} else {
 		r, err = o.domainres.Get(ctx, id)
 	}
@@ -336,14 +337,17 @@ func (o *Orchestrator) planRename(ctx context.Context, r DomainResource, host st
 			continue
 		}
 		for i, m := range p.rows {
-			if d.Host != p.rowTo[i] || d.Path != m.Path {
+			if !strings.EqualFold(d.Host, p.rowTo[i]) || domain.PathKey(d.Path) != domain.PathKey(m.Path) {
 				continue
 			}
 			// Only a redirect on the renamer's own moved tiles is theirs to take
 			// back; another tile's, another org's included, still holds its host.
 			own := slices.ContainsFunc(p.rows, func(r Domain) bool { return r.TileID == d.TileID })
 			if !generatedRedirect(d) || !own {
-				return p, errs.Conflictf("%s%s is already attached to a tile.", d.Host, d.Path)
+				if !o.sameOrgTiles(ctx, m.TileID, d.TileID) {
+					return p, errs.Conflictf("%s%s is already used by another organization.", p.rowTo[i], m.Path)
+				}
+				return p, errs.Conflictf("%s%s already exists on %s (upper and lower case count as the same).", d.Host, d.Path, "tile "+o.tileNameOf(ctx, d.TileID))
 			}
 			p.reclaim = append(p.reclaim, d)
 		}
@@ -395,7 +399,7 @@ func (o *Orchestrator) applyRename(ctx context.Context, p renamePlan, orgs []sto
 	}
 	err := o.store.Tx(ctx, func(tx store.Tx) error {
 		res := domainres.New(tx.DomainResources)
-		doms := domain.New(tx.Domains, o.docker, ProxyContainer)
+		doms := o.txDomains(tx)
 		for i, c := range p.res {
 			if _, err := res.Rename(ctx, c, p.to[i], ownerOf(c), orgs); err != nil {
 				return err
@@ -492,7 +496,9 @@ func (o *Orchestrator) republishOperated(ctx context.Context, rows []Domain) err
 // org level only: a stack's domains are its stack file's. The instance row
 // takes the undeclared org rows under it along, and root_domain follows.
 // Everything is checked before the first write.
-func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string) (DomainResource, error) {
+func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string, confirm ...string) (DomainResource, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	r, err := o.domainres.Get(ctx, id)
 	if err != nil {
 		return r, err
@@ -501,11 +507,15 @@ func (o *Orchestrator) RenameDomainResource(ctx context.Context, id, host string
 	if err != nil {
 		return r, err
 	}
+	if _, err := o.guard(ctx, renameChange(p), pinChange{}, strings.Join(confirm, "")); err != nil {
+		return r, err
+	}
 	orgs, err := o.orgs.ListAll(ctx)
 	if err != nil {
 		return r, err
 	}
 	err = o.applyRename(ctx, p, orgs)
+	unlock()
 	if err == nil && r.Level == domainres.Instance {
 		err = o.followRoot(ctx, r.Host, p.to[0])
 	}
@@ -603,7 +613,7 @@ func (o *Orchestrator) rootRow(ctx context.Context, oldBare, bare string) (Domai
 // setRootDomain writes a checked root_domain value, stored cleaned (SetSettings
 // pushes once): the instance row whose host is the old root is renamed, or,
 // with no instance row at all, the new root seeds one.
-func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
+func (o *Orchestrator) setRootDomain(ctx context.Context, raw, confirm string) error {
 	old, err := o.settings.Get(ctx, "root_domain")
 	if err != nil {
 		return err
@@ -621,16 +631,7 @@ func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
 			return err
 		}
 		if ok {
-			p, err := o.planRename(ctx, inst, bare)
-			if err != nil {
-				return err
-			}
-			orgs, err := o.orgs.ListAll(ctx)
-			if err != nil {
-				return err
-			}
-			if err := o.applyRename(ctx, p, orgs); err != nil {
-				_ = o.sync.Sync(ctx)
+			if err := o.renameRoot(ctx, inst, bare, confirm); err != nil {
 				return err
 			}
 		} else if err := o.domainres.SeedInstance(ctx, clean); err != nil {
@@ -638,4 +639,88 @@ func (o *Orchestrator) setRootDomain(ctx context.Context, raw string) error {
 		}
 	}
 	return o.settings.Set(ctx, "root_domain", clean)
+}
+
+// renameChange is the hosts' view of a resource rename: every row it rewrites
+// takes its new name and keeps its own pick.
+func renameChange(p renamePlan) hostChange {
+	c := hostChange{}
+	for i, d := range p.rows {
+		c.Rows = append(c.Rows, hostRow{ID: d.ID, Host: p.rowTo[i], Explicit: d.TileIngress})
+	}
+	return c
+}
+
+// renameRoot renames the instance resource inst to bare under the ingress
+// lock, after the guard named every address it opens.
+func (o *Orchestrator) renameRoot(ctx context.Context, inst DomainResource, bare, confirm string) error {
+	unlock := o.lockIngress()
+	defer unlock()
+	if from, ok := ctx.Value(rootFromKey{}).(string); ok && from != inst.Host {
+		return errs.Conflictf("The root domain is %s now, not %s. Look at the move again.", inst.Host, from)
+	}
+	p, err := o.planRename(ctx, inst, bare)
+	if err != nil {
+		return err
+	}
+	if _, err := o.guard(ctx, renameChange(p), pinChange{}, confirm); err != nil {
+		return err
+	}
+	orgs, err := o.orgs.ListAll(ctx)
+	if err != nil {
+		return err
+	}
+	if err := o.applyRename(ctx, p, orgs); err != nil {
+		_ = o.sync.Sync(ctx)
+		return err
+	}
+	return nil
+}
+
+// tileNameOf is the name of a tile for a message; the id when it is gone.
+func (o *Orchestrator) tileNameOf(ctx context.Context, id string) string {
+	if t, err := o.tiles.Get(ctx, id); err == nil && t.Name != "" {
+		return t.Name
+	}
+	return id
+}
+
+// sameOrgTiles is whether two tiles are in one org; an unreadable one counts
+// as another's.
+func (o *Orchestrator) sameOrgTiles(ctx context.Context, a, b string) bool {
+	if a == b {
+		return true
+	}
+	var orgs [2]string
+	for i, id := range []string{a, b} {
+		t, err := o.tiles.Get(ctx, id)
+		if err != nil {
+			return false
+		}
+		if orgs[i], err = o.tileOrg(ctx, t); err != nil {
+			return false
+		}
+	}
+	return orgs[0] == orgs[1]
+}
+
+// txDomains is the domain leaf on tx, for a write that lands with others in
+// one transaction. Nothing in it reads through o: the pool is one connection.
+func (o *Orchestrator) txDomains(tx store.Tx) *domain.Leaf {
+	return domain.New(tx.Domains, o.docker, ProxyContainer).WithOrgOf(func(ctx context.Context, tileID string) (string, error) {
+		t, err := tx.Tiles.Get(ctx, tileID)
+		if err != nil {
+			return "", err
+		}
+		st, err := tx.Stacks.Get(ctx, t.StackID)
+		return st.OrgID, err
+	})
+}
+
+type rootFromKey struct{}
+
+// WithRootFrom says which root domain a person saw when they confirmed a move
+// of it: the move is refused if the root is another by the time it is made.
+func WithRootFrom(ctx context.Context, from string) context.Context {
+	return context.WithValue(ctx, rootFromKey{}, from)
 }

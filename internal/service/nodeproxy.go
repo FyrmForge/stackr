@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -76,10 +77,12 @@ func (o *Orchestrator) proxyWatch(ctx context.Context, now time.Time) {
 // to has applied what it was handed when this was called. Best effort: it
 // returns early on ctx and never fails, a lane that stays behind is the
 // node's problem to report.
-func (o *Orchestrator) waitProxyLanded(ctx context.Context, max time.Duration) {
+func (o *Orchestrator) waitProxyLanded(ctx context.Context, max time.Duration, only ...string) {
 	want := map[string]uint64{}
 	for _, s := range o.sync.Nodes() {
-		want[s.Node] = s.Wanted
+		if len(only) == 0 || slices.Contains(only, s.Node) {
+			want[s.Node] = s.Wanted
+		}
 	}
 	end := time.NewTimer(max)
 	defer end.Stop()

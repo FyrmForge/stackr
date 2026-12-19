@@ -112,7 +112,12 @@ func (o *Orchestrator) startConnectorRemoval(ctx context.Context, by *Principal,
 	// set. Concurrent account writes either precede the freeze or fail it.
 	entry, registered := o.kinds.Entry(kind)
 	o.RemoveConnectorKind(kind)
-	queued, err := o.queueConnectorLifecycle(ctx, run, run.Steps[0], "", connectorLifecycleStart{replace: prior})
+	queued, err := o.queueConnectorLifecycle(ctx, run, run.Steps[0], "", connectorLifecycleStart{replace: prior, prepare: func(ctx context.Context, tx store.Tx) error {
+		if plan.tailscale {
+			return prepareTSRemoval(ctx, tx, in.ID, plan.CutsOffPanel)
+		}
+		return nil
+	}})
 	if err != nil && registered {
 		if restoreErr := o.AddConnectorKind(entry.Kind, entry.Owner); restoreErr != nil {
 			return store.ConnectorLifecycleRun{}, errors.Join(err, restoreErr)
@@ -294,6 +299,11 @@ func (o *Orchestrator) executeConnectorLifecycle(ctx context.Context, run store.
 	}
 	switch step {
 	case connectorStopServing:
+		if o.IsTailscaleInstall(ctx, in.ID) {
+			if err := o.detachProxyPrivate(ctx, in.ID); err != nil {
+				return fail("Could not confirm private serving was closed.")
+			}
+		}
 		err = o.stopConnectorServing(ctx, in.ID, in.NodeID)
 	case connectorRemoveRuntime:
 		err = o.RemoveConnectorRuntime(ctx, in.ID, in.NodeID)
@@ -438,6 +448,9 @@ func (o *Orchestrator) finishConnectorRemoval(ctx context.Context, run store.Con
 			return err
 		}
 		if err := deleteConnectorRemovalAccounts(ctx, tx, run); err != nil {
+			return err
+		}
+		if err := finishTSRemoval(ctx, tx, run.InstallID); err != nil {
 			return err
 		}
 		return extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV).Delete(ctx, run.InstallID)

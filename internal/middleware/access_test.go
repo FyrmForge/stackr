@@ -14,6 +14,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/api"
 	"github.com/FyrmForge/stackr/internal/middleware"
+	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web"
 )
@@ -225,5 +226,18 @@ func TestHTTPErrorDockerUnreachable(t *testing.T) {
 	var he *echo.HTTPError
 	if !errors.As(err, &he) || he.Code != http.StatusServiceUnavailable {
 		t.Fatalf("HTTPError = %v; want a 503", err)
+	}
+}
+
+// A change that waits for a confirm answers 409, never 500.
+func TestHTTPErrorConfirmNeeded(t *testing.T) {
+	for _, err := range []error{
+		&service.ConfirmNeeded{Flips: []service.IngressFlip{{Host: "a.acme.dev"}}, Code: "abcd1234"},
+		&service.MoveNeeded{},
+	} {
+		var he *echo.HTTPError
+		if got := middleware.HTTPError(fmt.Errorf("x: %w", err)); !errors.As(got, &he) || he.Code != http.StatusConflict {
+			t.Errorf("%T = %v, want 409", err, got)
+		}
 	}
 }

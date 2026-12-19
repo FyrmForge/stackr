@@ -229,6 +229,14 @@ func (o *Orchestrator) ConnectorStatus(ctx context.Context, orgID *string, id st
 	return c, nil
 }
 
+// ConnectorKnown is connection id as stored, with no check made: errs.ErrNotFound
+// when it is gone.
+func (o *Orchestrator) ConnectorKnown(ctx context.Context, orgID *string, id string) (Connector, error) {
+	c, err := o.conns.Of(ctx, orgID, id)
+	c.Settings = ""
+	return c, err
+}
+
 // CheckConnector asks connection id's provider now (Check now).
 func (o *Orchestrator) CheckConnector(ctx context.Context, orgID *string, id string) (Connector, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
@@ -238,6 +246,24 @@ func (o *Orchestrator) CheckConnector(ctx context.Context, orgID *string, id str
 	c = o.check(ctx, c)
 	c.Settings = ""
 	return c, nil
+}
+
+// tsRecheck asks again the bound connection's failed check once its connector
+// reports good, off the request path. A check stamps CheckedAt, so a provider
+// that still refuses is asked at most once a minute.
+func (o *Orchestrator) tsRecheck(ctx context.Context, b tsBinding) {
+	if b.ConnectorID == "" || b.State != tsActive {
+		return
+	}
+	c, err := o.store.Connectors.Get(ctx, b.ConnectorID)
+	if err != nil || c.CheckError == "" || c.CheckedAt != nil && time.Since(*c.CheckedAt) < time.Minute {
+		return
+	}
+	o.detach(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, connAPIRefresh)
+		defer cancel()
+		o.recheckFailing(ctx, b.InstallID)
+	})
 }
 
 // credFields is k's fields an update asks for: its setup's, or for a kind
@@ -290,6 +316,26 @@ func (o *Orchestrator) ConnectorCredentials(ctx context.Context, orgID *string, 
 // then against the provider: a refusal keeps the old ones. A name that was
 // the connection's own follows the new account.
 func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id string, values map[string]string) (Connector, error) {
+	// a Tailscale connection told to join again is held as joining from here, until the new device reports
+	if installID, was, ok := o.tsRejoinWanted(ctx, orgID, id, values); ok {
+		if !o.ts.startRejoin(installID, was) {
+			if o.ts.updating(installID) {
+				return Connector{}, errs.Conflictf("Tailscale is updating. Join again after that.")
+			}
+			return Connector{}, errs.Conflictf("Tailscale is already joining.")
+		}
+		// the join finishes whatever the client does: a reload must not orphan the new device
+		ctx = context.WithoutCancel(ctx)
+		c, err := o.updateConnector(ctx, orgID, id, values)
+		if err != nil {
+			o.ts.dropRejoin(installID)
+		}
+		return c, err
+	}
+	return o.updateConnector(ctx, orgID, id, values)
+}
+
+func (o *Orchestrator) updateConnector(ctx context.Context, orgID *string, id string, values map[string]string) (Connector, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
 	if err != nil {
 		return c, err
@@ -318,17 +364,26 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 		kp.Keep(conn)
 	}
 	cur, vals := v.Values(), map[string]string{}
-	var check []connectors.Field
 	for _, f := range fs {
 		if vals[f.Name] = values[f.Name]; f.Secret && vals[f.Name] == "" {
 			vals[f.Name] = cur[f.Name]
 		}
+	}
+	var check []connectors.Field
+	shown := connectors.Prune(fs, vals)
+	connectors.Normalize(shown, vals)
+	for _, f := range shown {
 		if !keeps || !f.Secret || vals[f.Name] != "" {
 			check = append(check, f)
 		}
 	}
 	if err := connectors.CheckFields(check, vals); err != nil {
 		return Connector{}, err
+	}
+	if o.IsTailscaleConnection(ctx, id) {
+		if err := o.checkPrivateRecordMode(ctx, vals["mode"]); err != nil {
+			return Connector{}, err
+		}
 	}
 	if err := next.Setup(vals); err != nil {
 		return Connector{}, err

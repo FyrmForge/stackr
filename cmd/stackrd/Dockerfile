@@ -6,7 +6,8 @@ RUN go mod download
 COPY . .
 
 ARG VERSION=dev
-RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -tags release -ldflags "-X main.version=${VERSION}" -o /stackrd ./cmd/stackrd
+ARG TAILSCALE_DIGEST=
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -tags release -ldflags "-X main.version=${VERSION} -X github.com/FyrmForge/stackr/internal/installspec.TailscaleDigest=${TAILSCALE_DIGEST}" -o /stackrd ./cmd/stackrd
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /stackr ./cmd/stkr
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /stackr-install ./cmd/stackr-install
 

@@ -288,29 +288,31 @@ func (o *Orchestrator) fwdRecover(ctx context.Context) {
 	}
 }
 
-// deadAuthHosts are the auth hosts of the tiles the last build left out, each
+// deadAuthHosts are the auth hosts of the rows the last build held, each
 // with whether it needs every address public to come back (false: it did not
 // resolve, any answer will do).
 func (a *domainApply) deadAuthHosts() map[string]bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := map[string]bool{}
-	for _, l := range a.left {
-		var lk *domain.FwdLookupError
-		var ap *domain.FwdApprovalError
-		var bl *domain.FwdBlockedError
-		var pr *domain.FwdPRError
-		switch {
-		case errors.As(l.err, &lk):
-			if _, ok := out[lk.Host]; !ok {
-				out[lk.Host] = false
+	for _, hs := range a.left {
+		for _, h := range hs {
+			var lk *domain.FwdLookupError
+			var ap *domain.FwdApprovalError
+			var bl *domain.FwdBlockedError
+			var pr *domain.FwdPRError
+			switch {
+			case errors.As(h.Err, &lk):
+				if _, ok := out[lk.Host]; !ok {
+					out[lk.Host] = false
+				}
+			case errors.As(h.Err, &ap):
+				out[ap.Host] = true
+			case errors.As(h.Err, &bl):
+				out[bl.Host] = true
+			case errors.As(h.Err, &pr):
+				out[pr.Host] = true
 			}
-		case errors.As(l.err, &ap):
-			out[ap.Host] = true
-		case errors.As(l.err, &bl):
-			out[bl.Host] = true
-		case errors.As(l.err, &pr):
-			out[pr.Host] = true
 		}
 	}
 	return out

@@ -1,6 +1,7 @@
 package connpanel
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -167,6 +168,10 @@ func (p Panel) manage(c *echo.Context) error {
 	if form.Get("scope") == "all" {
 		orgs = nil
 	}
+	// the service reads no org as every org (the API's rule); a form that says "only" with none ticked means nobody
+	if form.Get("scope") == "only" && len(orgs) == 0 && p.Org(c) == nil {
+		return p.done(c, "", errs.Invalidf("org", "Tick at least one org."))
+	}
 	ctx := c.Request().Context()
 	if p.Orch.ProofNeeded(ctx, p.Org(c), c.Param("connector"), form.Get("domain")) {
 		// the check takes up to a minute, the request's clock is 30 seconds
@@ -175,7 +180,7 @@ func (p Panel) manage(c *echo.Context) error {
 		c.SetRequest(c.Request().WithContext(rest))
 		ctx = work
 	}
-	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form))
+	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form), form.Get("confirm"))
 	return p.done(c, "Saved.", err)
 }
 
@@ -192,7 +197,7 @@ func (p Panel) rescope(c *echo.Context) error {
 		f := form.Get("from")
 		from = &f
 	}
-	_, err = p.Orch.RescopeDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), from, adoptOf(form))
+	_, err = p.Orch.RescopeDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), from, adoptOf(form), form.Get("confirm"))
 	return p.answer(c, "Scope changed.", err)
 }
 
@@ -267,7 +272,7 @@ func Records(rs service.CustomRecords, key, add, remove, target string) ui.Recor
 // POST <dns>/:connector/tile-ingress (domain, ingress): the domain's default
 // tile ingress ("direct" = none).
 func (p Panel) tileIngress(c *echo.Context) error {
-	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"))
+	_, err := p.Orch.SetDNSDomainTileIngress(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("domain"), c.FormValue("ingress"), c.FormValue("confirm"))
 	return p.answer(c, "Saved.", err)
 }
 
@@ -281,8 +286,9 @@ func ingressOf(c *echo.Context, d service.DNSDomain, action string, refused bool
 	v := &ui.IngressView{Action: action, Label: "Direct", Picked: d.TileIngress}
 	if refused && c.FormValue("domain") == d.Name {
 		v.Open = true
-		if in := c.FormValue("ingress"); in != "direct" {
-			v.Picked = in
+		v.Picked = c.FormValue("ingress")
+		if v.Picked == "direct" { // the editor names direct ""
+			v.Picked = ""
 		}
 	}
 	for _, i := range d.Ingresses {
@@ -345,6 +351,7 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 	}
 	base := p.DNSBase(c) + "/" + id
 	v := ui.DomainsView{ID: id, Provider: label, Shared: org == nil, Note: note, Plan: plan}
+	var shareErr string
 	status := http.StatusOK
 	if plan != nil && plan.UnderError != "" || recs != nil && recs.Error != "" {
 		status = http.StatusUnprocessableEntity
@@ -355,7 +362,13 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 			return middleware.HTTPError(actErr)
 		}
 		v.Error, v.Note, status = msg, "", http.StatusUnprocessableEntity
+		if bad, ok := errs.IsInvalid(actErr); ok && bad.Field == "org" { // under the share boxes of its domain
+			shareErr, v.Error = msg, ""
+		}
 		v.InUse = InUse(actErr)
+		if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
+			v.Ask = render.AskOf(c, cn)
+		}
 	}
 	ds, err := p.Orch.DNSDomains(ctx, org, id)
 	if err != nil {
@@ -405,6 +418,9 @@ func (p Panel) list(c *echo.Context, note string, actErr error, plan *ui.PlanVie
 			if recs != nil && recs.Key == d.Name {
 				r.Open = recs
 			}
+		}
+		if shareErr != "" && c.FormValue("domain") == d.Name {
+			r.ShareOnly, r.ShareError = true, shareErr
 		}
 		for _, og := range orgs {
 			r.Orgs = append(r.Orgs, ui.Org{ID: og.ID, Name: og.Name, On: !d.ShareAll && slices.Contains(d.OrgIDs, og.ID)})

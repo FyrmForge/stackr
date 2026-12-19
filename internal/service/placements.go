@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -402,6 +403,22 @@ func (o *Orchestrator) SetPlacementOpen(ctx context.Context, by *Principal, name
 	if all {
 		ids = nil
 	}
+	if !all { // an org that loses the placement may not still pin a tier or env to it
+		var kept error
+		err := o.pinWalk(ctx, func(orgID, kind, pl, what string) {
+			if pl != p.ID || kept != nil || slices.Contains(ids, orgID) || kind != scopeTier && kind != ScopeEnv {
+				return
+			}
+			if had, err := o.placementOpenTo(ctx, p.ID, orgID); err != nil {
+				kept = err
+			} else if had {
+				kept = errs.Conflictf("%s is still used by %s.", p.Name, what)
+			}
+		})
+		if err = cmp.Or(kept, err); err != nil {
+			return err
+		}
+	}
 	return o.store.Tx(ctx, func(tx store.Tx) error {
 		if err := tx.Placements.SetOpen(ctx, p.ID, all); err != nil {
 			return err
@@ -513,23 +530,12 @@ func (o *Orchestrator) placementUse(ctx context.Context, p store.Placement) (str
 	if len(es) > 0 {
 		return fmt.Sprintf("%d envs", len(es)), nil
 	}
-	ogs, err := o.orgs.ListAll(ctx)
+	uses, err := o.pinUses(ctx)
 	if err != nil {
 		return "", err
 	}
-	for _, og := range ogs {
-		if og.PlacementID != nil && *og.PlacementID == p.ID {
-			return "the pin of org " + og.Slug, nil
-		}
-		sts, err := o.store.Stacks.ListByOrg(ctx, og.ID)
-		if err != nil {
-			return "", err
-		}
-		for _, st := range sts {
-			if st.PlacementID != nil && *st.PlacementID == p.ID {
-				return "the pin of stack " + og.Slug + "/" + st.Slug, nil
-			}
-		}
+	if u := uses[p.ID]; len(u) > 0 {
+		return u[0], nil
 	}
 	picks, err := o.store.IngressPicks.ListByPlacement(ctx, p.ID)
 	if err != nil {
@@ -638,4 +644,51 @@ func (o *Orchestrator) auditPlacement(ctx context.Context, tx store.Tx, by *Prin
 		Action: action, ActorID: by.User.ID, KeyID: by.KeyID,
 		TargetKind: kind, TargetID: id, Detail: detail,
 	})
+}
+
+// pinWalk calls fn for every org, stack, tier and env pin: the org it sits in,
+// the placement id it names and how it reads, in that order per org.
+func (o *Orchestrator) pinWalk(ctx context.Context, fn func(orgID, kind, placement, what string)) error {
+	add := func(orgID, kind string, pin *string, what string) {
+		if pin != nil {
+			fn(orgID, kind, *pin, what)
+		}
+	}
+	ogs, err := o.orgs.ListAll(ctx)
+	if err != nil {
+		return err
+	}
+	for _, og := range ogs {
+		add(og.ID, ScopeOrg, og.PlacementID, "the pin of org "+og.Slug)
+		ts, err := o.tiers.List(ctx, og.ID)
+		if err != nil {
+			return err
+		}
+		for _, t := range ts {
+			add(og.ID, scopeTier, t.PlacementID, "the pin of tier "+og.Slug+"/"+t.Slug)
+		}
+		sts, err := o.store.Stacks.ListByOrg(ctx, og.ID)
+		if err != nil {
+			return err
+		}
+		for _, st := range sts {
+			add(og.ID, ScopeStack, st.PlacementID, "the pin of stack "+og.Slug+"/"+st.Slug)
+			es, err := o.store.Environments.ListByStack(ctx, st.ID)
+			if err != nil {
+				return err
+			}
+			for _, e := range es {
+				add(og.ID, ScopeEnv, e.PinPlacementID, "the pin of env "+og.Slug+"/"+st.Slug+"/"+e.Slug)
+			}
+		}
+	}
+	return nil
+}
+
+// pinUses words every org, stack, tier and env pin by the placement id it
+// names, in that order per org.
+func (o *Orchestrator) pinUses(ctx context.Context) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := o.pinWalk(ctx, func(_, _, pl, what string) { out[pl] = append(out[pl], what) })
+	return out, err
 }

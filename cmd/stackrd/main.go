@@ -31,6 +31,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	appmw "github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/paneldb"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
@@ -128,6 +129,13 @@ func main() {
 		}
 		return
 	}
+	if flag.Arg(0) == "panel-recovery" {
+		if err := recoverPanelAccess(flag.Args()[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "stackrd panel-recovery:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if flag.Arg(0) == "migrate-force" {
 		// The operator's way past a failed migration; see docs/guide/troubleshooting.md.
 		if err := migrateForce(flag.Args()[1:], os.Stdout); err != nil {
@@ -164,7 +172,7 @@ func main() {
 	}
 
 	if flag.NArg() > 0 { // only the subcommands above take an argument
-		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi] | proxy | worker | create-admin | admin-key | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
+		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi] | proxy | worker | create-admin | admin-key | panel-recovery | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
 		os.Exit(2)
 	}
 
@@ -191,6 +199,7 @@ func run(log *slog.Logger, generate bool) error {
 	}
 
 	// Server.
+	tcpReady := make(chan struct{})
 	srv, err := server.New(
 		server.WithHost(envHost),
 		server.WithPort(envPort),
@@ -208,7 +217,13 @@ func run(log *slog.Logger, generate bool) error {
 		// open event streams end on shutdown instead of holding it to its
 		// timeout. hamr's default ReadHeaderTimeout 10s / IdleTimeout 120s
 		// are what stackr set by hand before.
-		server.WithHTTPServer(func(s *http.Server) { s.RegisterOnShutdown(stream.Stop) }),
+		server.WithHTTPServer(func(s *http.Server) {
+			s.RegisterOnShutdown(stream.Stop)
+			s.BaseContext = func(net.Listener) context.Context {
+				close(tcpReady)
+				return context.Background()
+			}
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
@@ -283,6 +298,7 @@ func run(log *slog.Logger, generate bool) error {
 		MeshWGPort:      config.GetEnvOrDefaultInt("STACKR_MESH_WG_PORT", 0),
 		ControllerName:  config.GetEnvOrDefault("STACKR_NODE_NAME", ""),
 		HostRoot:        config.GetEnvOrDefault("STACKR_HOST_ROOT", ""),
+		TailscaleImage:  config.GetEnvOrDefault("STACKR_TAILSCALE_IMAGE", installspec.TailscaleRef(version)),
 
 		PanelDomain:    config.GetEnvOrDefault("PANEL_DOMAIN", ""),
 		RootDomain:     config.GetEnvOrDefault("ROOT_DOMAIN", ""),
@@ -319,7 +335,7 @@ func run(log *slog.Logger, generate bool) error {
 	access := appmw.NewAccess(orch)
 
 	// registry.<panel host> goes to the registry front, everything else to the panel
-	srv.Echo().Pre(orch.RegistryMiddleware())
+	srv.Echo().Pre(orch.RegistryMiddleware(), orch.PanelIngressMiddleware())
 
 	api.RegisterRoutes(srv, &api.Deps{
 		Orch:         orch,
@@ -338,6 +354,14 @@ func run(log *slog.Logger, generate bool) error {
 		GitHubWeb:     cfg.KindOptions["github"]["url"],
 		GitHubAvatars: cfg.GitHubAvatars,
 	})
+
+	if spec != nil {
+		maintenance, err := panelmaint.Listen(envDataDir, tcpReady, srv.Echo())
+		if err != nil {
+			return fmt.Errorf("start local panel maintenance: %w", err)
+		}
+		defer func() { _ = maintenance.Close() }()
+	}
 
 	log.Info("starting server", "port", envPort, "devMode", envDevMode)
 	return srv.Start()

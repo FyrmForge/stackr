@@ -109,3 +109,16 @@ func TestChangeSameVersionNewImage(t *testing.T) {
 		t.Errorf("got:\n%s", b.String())
 	}
 }
+
+// The ask to reach stackr's private listener shows under where it may connect.
+func TestReviewShowsStackrProxyAsk(t *testing.T) {
+	v := reviewOf()
+	if strings.Contains(html(t, v), "private listener") {
+		t.Error("shown without the ask")
+	}
+	v.StackrProxy, v.Hosts = true, nil
+	b := html(t, v)
+	if !strings.Contains(b, "stackr's private listener") || strings.Contains(b, "It names no hosts.") {
+		t.Errorf("ask not shown:\n%s", b)
+	}
+}

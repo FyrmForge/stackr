@@ -87,10 +87,11 @@ func (s dnsRecords) ListHandedBack(ctx context.Context) ([]DNSRecord, error) {
 // domains.records (Name relative to the host, "" the host itself) or
 // dns_domains.records (Name relative to the domain, "@" the apex).
 type CustomRecord struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Value       string `json:"value"`
+	PrivateOnly bool   `json:"private_only,omitempty"`
 }
 
 // CustomRecords is a JSON list column.

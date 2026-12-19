@@ -20,6 +20,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
@@ -101,6 +102,9 @@ type promoteJob struct {
 	MayPlace bool `json:"may_place,omitempty"`
 	// Admin: a server admin approved it, so standbys may use any node.
 	Admin bool `json:"admin,omitempty"`
+	// Opens is the code of the private sites the person confirmed becoming
+	// public (Plan.OpensCode); a push's or an image watch's promote has none.
+	Opens string `json:"opens,omitempty"`
 	// CleanOnly: queued from a list with no plan read, so the job refuses
 	// unless its final plan has no problems (PlanProblems).
 	CleanOnly bool `json:"clean_only,omitempty"`
@@ -212,22 +216,14 @@ func LeftOutNote(j Job) string {
 	return strings.Join(p.LeftOut, " ")
 }
 
-// leftOutLines names each domain of tileIDs the proxy left out and why. The
+// leftOutLines names each domain of tileIDs the proxy holds and why. The
 // containers run, so the job still ends done: this is what keeps it from
 // claiming those sites work.
-func (o *Orchestrator) leftOutLines(ctx context.Context, tileIDs []string) []string {
+func (o *Orchestrator) leftOutLines(tileIDs []string) []string {
 	var out []string
 	for _, id := range tileIDs {
-		why, ok := o.domApply.leftWhy(id)
-		if !ok {
-			continue
-		}
-		ds, err := o.Domains(ctx, id)
-		if err != nil {
-			continue
-		}
-		for _, d := range ds {
-			out = append(out, d.Host+" is not served. "+why)
+		for _, h := range o.domApply.leftHeld(id) {
+			out = append(out, h.Addr+" is not served. "+h.Why)
 		}
 	}
 	return out
@@ -236,7 +232,7 @@ func (o *Orchestrator) leftOutLines(ctx context.Context, tileIDs []string) []str
 // noteLeftOut writes the left-out lines of tileIDs to the job's log and its
 // payload; no lines clears an earlier run's (a parked job runs again).
 func (o *Orchestrator) noteLeftOut(ctx context.Context, r *jobs.Run, tileIDs []string) {
-	lines := o.leftOutLines(ctx, tileIDs)
+	lines := o.leftOutLines(tileIDs)
 	for _, l := range lines {
 		_, _ = fmt.Fprintln(r.Log, "warning: "+l)
 	}
@@ -330,7 +326,6 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 			return err
 		}),
 		kindPromote: payload(func(ctx context.Context, r *jobs.Run, p promoteJob) error {
-			r.Job.Payload = withLeftOut(r.Job.Payload, nil)
 			ctx, err := o.withEnvIDNode(ctx, p.EnvID)
 			if err != nil {
 				return err
@@ -423,7 +418,10 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				if err := o.runGateTile(ctx, t.ID); err != nil {
 					return err
 				}
-				return o.container.Restart(ctx, t, r.Log)
+				if err := o.container.Restart(ctx, t, r.Log); err != nil {
+					return err
+				}
+				return o.pushAfter(ctx, r, "restarted")
 			})
 		}),
 		kindStop: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -433,7 +431,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				}
 				o.clearProblem(ctx, downAlertKey(t.ID)) // stopped on purpose is not down
 				o.setPrimaryState(ctx, t.ID, opmember.Stopped)
-				return nil
+				return o.pushAfter(ctx, r, "stopped")
 			})
 		}),
 		kindStart: payload(func(ctx context.Context, r *jobs.Run, p tileJob) error {
@@ -448,7 +446,7 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 					return err
 				}
 				o.setPrimaryState(ctx, t.ID, opmember.Running)
-				return nil
+				return o.pushAfter(ctx, r, "started")
 			})
 		}),
 		kindBackup: payload(func(ctx context.Context, r *jobs.Run, p backupJob) error {
@@ -587,9 +585,10 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 }
 
 func (o *Orchestrator) applyPromotion(ctx context.Context, r *jobs.Run, p promoteJob, guard func(*promote.Plan) error) (*promote.Plan, error) {
+	r.Job.Payload = withLeftOut(r.Job.Payload, nil)
 	o.ensureMesh(ctx)
 	pre, _ := o.tiles.List(ctx, p.EnvID)
-	plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin),
+	plan, err := o.promote.ApplyGuarded(promote.WithOpens(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.Opens),
 		p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
 	err = o.friendlyUpgrade(ctx, p.EnvID, err)
 	if plan != nil {
@@ -934,6 +933,26 @@ func (o *Orchestrator) removeTiles(ctx context.Context, e store.Environment, ts 
 	return err
 }
 
+// pushAfter pushes the proxy config once a replica verb is done (the routes
+// follow the replicas that run: one built while the app was stopped says
+// "no running replica"). A push that failed fails the job like a deploy's
+// does, and the log says it is the push, not the container. A build that only
+// left a row out (a held address, a pass-through route over a private host)
+// is not the verb's: the config went out, and the log says what was left.
+func (o *Orchestrator) pushAfter(ctx context.Context, r *jobs.Run, did string) error {
+	err := o.sync.Sync(ctx)
+	var pe *domain.NodePushError
+	switch {
+	case err == nil:
+		return nil
+	case !errors.As(err, &pe) && !errors.Is(err, domain.ErrNothingBuilt):
+		_, _ = fmt.Fprintf(r.Log, "the container is %s; the proxy config went out, but not every row built: %v\n", did, err)
+		return nil
+	}
+	_, _ = fmt.Fprintf(r.Log, "the container is %s, but the proxy push failed: %v\n", did, err)
+	return fmt.Errorf("the container is %s, but the proxy push failed: %w", did, err)
+}
+
 func (o *Orchestrator) runDelete(ctx context.Context, r *jobs.Run, p tileJob) error {
 	t, err := o.tiles.Get(ctx, p.TileID)
 	if err != nil {
@@ -1030,6 +1049,13 @@ func (o *Orchestrator) rejoinProxy(ctx context.Context) error {
 	if err := o.domains.ReopenIngress(ctx); err != nil {
 		slog.Warn("proxy: ingress rejoin failed", "err", err)
 	}
+	// A recreated proxy is on no connector network: the private address is
+	// back before the first push, or the push would carry no listener.
+	if t, active, ok, err := o.privateTargetOf(ctx); err == nil && ok && active && !t.HostNet {
+		if err := o.confirmPrivateAddr(ctx, t); err != nil {
+			slog.Warn("proxy: private address not rejoined", "err", err)
+		}
+	}
 	return o.sync.Sync(ctx)
 }
 
@@ -1122,6 +1148,15 @@ func jobLine(j Job) string {
 // PollJob returns the job and its log from offset on, for a follow view.
 func (o *Orchestrator) PollJob(ctx context.Context, id string, offset int64) (Job, JobLog, error) {
 	return o.jobRows.Poll(ctx, id, offset)
+}
+
+// PollJobEvents also reports a durable pause blocking a worker rollout.
+func (o *Orchestrator) PollJobEvents(ctx context.Context, id string, offset int64) (Job, JobLog, error) {
+	j, log, err := o.PollJob(ctx, id, offset)
+	if err == nil && j.Kind == string(kindWorkerRollout) && j.State == job.Queued {
+		j.Waits, err = o.jobs.PauseBlocker(ctx, id)
+	}
+	return j, log, err
 }
 
 // Jobs lists jobs in the given states (none = every state), newest first,

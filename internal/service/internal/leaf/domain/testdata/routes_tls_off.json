@@ -34,7 +34,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -58,7 +59,8 @@
               "match": [
                 {
                   "host": [
-                    "nas.example.com"
+                    "nas.example.com",
+                    "nas.example.com."
                   ]
                 }
               ],
@@ -78,7 +80,8 @@
               "match": [
                 {
                   "host": [
-                    "pve.example.com"
+                    "pve.example.com",
+                    "pve.example.com."
                   ]
                 }
               ],

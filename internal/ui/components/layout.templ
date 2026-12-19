@@ -31,6 +31,7 @@ templ Layout(s Shell, body templ.Component) {
 			<script src={ StaticURL("js/vendor/idiomorph.min.js") }></script>
 			<script src={ StaticURL("js/vendor/sse.min.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/confirm-dialog.js") }></script>
+			<script type="module" src={ StaticURL("js/elements/fill-from.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/flash-toast.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/graph-canvas.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/graph-node.js") }></script>
@@ -42,6 +43,7 @@ templ Layout(s Shell, body templ.Component) {
 			<script type="module" src={ StaticURL("js/elements/save-bar.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/settings-find.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/settings-read.js") }></script>
+			<script type="module" src={ StaticURL("js/elements/show-when.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/side-drawer.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/tab-strip.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/waiting-select.js") }></script>
@@ -269,7 +271,7 @@ templ Banners(s Shell) {
 	<div id="banners">
 		if s.BannersURL != "" {
 			// the poll also swaps the top bar's waiting count, out of band
-			<span hidden data-live-tab data-poll-guard="region rows fields dirty" hx-get={ s.BannersURL } hx-trigger="every 3s" hx-select="#banners" hx-select-oob="#rail-you" hx-target="#banners" hx-swap="outerHTML"></span>
+			<span hidden data-live-tab data-poll-guard="region rows fields dirty outside" hx-get={ s.BannersURL } hx-trigger="every 3s" hx-select="#banners" hx-select-oob="#rail-you" hx-target="#banners" hx-swap="outerHTML"></span>
 		}
 		if s.PollBanners && s.User != "" {
 			@WaitingBadge(s.WaitingYou, true)

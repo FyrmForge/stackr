@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"strconv"
@@ -114,7 +115,7 @@ func ping(c *echo.Context) error {
 
 // Poll follows something read by offset: poll returns what to send, the
 // next offset and whether it has ended. An "update" event goes out whenever
-// the offset moves, and once more at the end ("end"). Each update carries
+// the offset or a payload's PollState changes, and once more at the end ("end"). Each update carries
 // its offset as the SSE id; a client back with Last-Event-ID resumes there.
 func Poll(c *echo.Context, poll func(ctx context.Context, offset int64) (v any, next int64, end bool, err error)) error {
 	return pollAs(c, "update", true, poll)
@@ -152,11 +153,16 @@ func pollAs(
 	start(c)
 	offset := int64(-1)
 	lastWrite := time.Now()
+	lastState := ""
 	for {
+		state := ""
+		if value, ok := v.(interface{ PollState() string }); ok {
+			state = value.PollState()
+		}
 		switch {
 		case end:
 			return event(c, "end", v)
-		case next != offset:
+		case next != offset || state != lastState:
 			id := ""
 			if resumable {
 				id = strconv.FormatInt(next, 10)
@@ -164,7 +170,7 @@ func pollAs(
 			if err := eventID(c, name, id, v); err != nil {
 				return nil
 			}
-			offset, lastWrite = next, time.Now()
+			offset, lastState, lastWrite = next, state, time.Now()
 		case time.Since(lastWrite) > Heartbeat:
 			if ping(c) != nil {
 				return nil
@@ -309,3 +315,37 @@ func Watch(c *echo.Context, poll func(ctx context.Context) ([]Msg, error)) error
 // flush pushes buffered bytes to the client; echo v5's c.Response() is a plain
 // http.ResponseWriter, so the controller finds the Flusher through the wrappers.
 func flush(c *echo.Context) { _ = http.NewResponseController(c.Response()).Flush() }
+
+// Mark is the short name of a state's text: what a page gives its stream
+// (?was=) for the state it drew. A hash, so the state itself never rides in a URL.
+func Mark(state string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(state))
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// Flips polls read at most every `every` and sends one name event each time
+// the state's Mark moves. The first read is compared with was, the mark of
+// what the page drew, so a change between draw and connect is not lost; with
+// no was (""), the first read is the base and nothing is sent for it. A failed
+// read keeps the last state and is tried again at the next poll.
+func Flips(name string, every time.Duration, was string, read func(ctx context.Context) (string, error)) func(context.Context) ([]Msg, error) {
+	var last time.Time
+	return func(ctx context.Context) ([]Msg, error) {
+		if time.Since(last) < every {
+			return nil, nil
+		}
+		last = time.Now()
+		s, err := read(ctx)
+		if err != nil {
+			return nil, nil
+		}
+		now := Mark(s)
+		moved := was != "" && now != was
+		was = now
+		if !moved {
+			return nil, nil
+		}
+		return []Msg{{Name: name, Body: HTML("changed")}}, nil
+	}
+}

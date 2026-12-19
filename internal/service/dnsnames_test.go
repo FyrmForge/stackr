@@ -40,7 +40,6 @@ func scopedRig(t *testing.T) (*servicetest.Env, string, string) {
 	return env, acme, srv.Connector.ID
 }
 
-
 // Under a scope, only names at or under it get records: the panel's, a
 // node's and a tile's there. A tile host elsewhere on the domain is not
 // managed, and the records outside the scope are never touched.

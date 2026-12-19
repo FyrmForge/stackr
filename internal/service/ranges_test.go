@@ -396,7 +396,7 @@ func TestProxyBuildSurvivesAConnectionWithNoKind(t *testing.T) {
 	if slices.Contains(g["shop.gone.dev"], "192.0.2.0/24") {
 		t.Errorf("the host of the broken connection got the connector's ranges: %v", g)
 	}
-	if !strings.Contains(j, `"value":"through"},{"handler":"static_response","status_code":403}],"match":[{"host":["shop.gone.dev"]}]`) {
+	if !strings.Contains(j, `"value":"through"},{"handler":"static_response","status_code":403}],"match":[{"host":["shop.gone.dev","shop.gone.dev."]}]`) {
 		t.Errorf("the locked host of the broken connection is not closed")
 	}
 	if !strings.Contains(j, "192.0.2.0/24") {

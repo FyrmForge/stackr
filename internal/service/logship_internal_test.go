@@ -218,10 +218,14 @@ func TestParseAccess(t *testing.T) {
 	if f["http.ua"] != "curl/8" || f["http.ip"] != "" {
 		t.Errorf("header ua: %v", f)
 	}
-	// A firewall 403 carries its reason; any other line has none.
+	// A firewall 403 or a closed host's 404 carries its reason; any other line has none.
 	_, f, _ = parseAccess(`{"logger":"http.log.access","request":{"host":"a.b"},"status":403,"blocked_by":"visitors"}`)
 	if f["http.blocked_by"] != "visitors" {
 		t.Errorf("blocked_by: %v", f)
+	}
+	_, f, _ = parseAccess(`{"logger":"http.log.access","request":{"host":"a.b"},"status":404,"blocked_by":"private"}`)
+	if f["http.blocked_by"] != "private" {
+		t.Errorf("closed host blocked_by: %v", f)
 	}
 	if _, f, _ = parseAccess(caddyLine); f["http.blocked_by"] != "" {
 		t.Errorf("a normal line has blocked_by: %v", f)

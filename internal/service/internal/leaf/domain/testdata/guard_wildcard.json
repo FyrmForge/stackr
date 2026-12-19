@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -50,7 +51,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ],
                   "not": [
                     {
@@ -102,7 +104,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ]
                 }
               ],
@@ -149,7 +152,11 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "*.example.com.",
+              "app.example.com."
+            ]
           },
           "listen": [
             ":443"
@@ -169,7 +176,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -190,7 +198,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ],
                   "not": [
                     {
@@ -241,7 +250,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ]
                 }
               ],

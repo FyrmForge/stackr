@@ -40,7 +40,7 @@ func TestAdminDNSConnectors(t *testing.T) {
 	// an empty submit names every field, and opens on the first one's step
 	rec = s.As(t, root, "POST", "/-/admin/connectors/new/namecheap", url.Values{})
 	if body := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(body, "Check these fields: Namecheap username, API key, Calls come from.") ||
+		!strings.Contains(body, "Check these fields: <a href=\"#user\" data-focus=\"user\" class=\"underline\">Namecheap username</a>, <a href=\"#key\"") ||
 		!strings.Contains(body, "Enter the Namecheap username") || !strings.Contains(body, "Enter the API key") ||
 		!strings.Contains(body, "Namecheap needs this server&#39;s public IPv4 address") ||
 		!strings.Contains(body, `<section data-step hidden>`) || strings.Count(body, `<section data-step>`) != 1 ||
@@ -51,8 +51,14 @@ func TestAdminDNSConnectors(t *testing.T) {
 	bad := url.Values{"user": {"jo"}, "key": {servicetest.BadKey}, "client_ip": {"203.0.113.7"}}
 	rec = s.As(t, root, "POST", "/-/admin/connectors/new/namecheap", bad)
 	if body := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "refused the API key") ||
-		!strings.Contains(body, `value="jo"`) || !strings.Contains(body, `value="203.0.113.7"`) || strings.Contains(body, servicetest.BadKey) {
+		!strings.Contains(body, `value="jo"`) || !strings.Contains(body, `value="203.0.113.7"`) ||
+		strings.Contains(body, servicetest.BadKey) || !strings.Contains(body, "Type it again.") || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("bad key = %d\n%s", rec.Code, body)
+	}
+
+	// a fresh GET never carries a secret value
+	if strings.Contains(s.As(t, root, "GET", "/-/admin/connectors/new/namecheap", nil).Body.String(), servicetest.BadKey) {
+		t.Error("a GET shows a secret")
 	}
 
 	// connected: the dialog's last step, its domains

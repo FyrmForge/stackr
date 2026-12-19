@@ -933,6 +933,8 @@ func TestValidateHealth(t *testing.T) {
 		{"status 99", func(r *store.Tile) { r.HealthHTTPStatus = 99 }, "health.http.status"},
 		{"status 600", func(r *store.Tile) { r.HealthHTTPStatus = 600 }, "health.http.status"},
 		{"status 700", func(r *store.Tile) { r.HealthHTTPStatus = 700 }, "health.http.status"},
+		{"path with a bad escape", func(r *store.Tile) { r.HealthHTTPPath = "/%zz" }, "health.http.path"},
+		{"path with a good escape", func(r *store.Tile) { r.HealthHTTPPath = "/a%20b" }, ""},
 		{"http timing without path", func(r *store.Tile) { r.HealthHTTPPath = ""; r.HealthHTTPRetries = 2 }, "health.http.path"},
 		{"http status without path", func(r *store.Tile) { r.HealthHTTPPath = ""; r.HealthHTTPStatus = 200 }, "health.http.path"},
 		{"exec timing without cmd", func(r *store.Tile) { r.HealthExecStartPeriodS = 5 }, "health.exec.cmd"},

@@ -46,14 +46,15 @@ func (o *Orchestrator) startConnectorUpgradeLifecycle(ctx context.Context, by *P
 	if err != nil {
 		return store.ConnectorLifecycleRun{}, err
 	}
-	if err := o.connectorServingAvailable(ctx, id, true); err != nil {
+	legacy := !extmanifest.DeclaresLifecycle([]byte(in.Manifest))
+	if err := o.connectorServingAvailable(ctx, id, !legacy); err != nil {
 		return store.ConnectorLifecycleRun{}, err
 	}
 	old, err := extmanifest.ParseWithLifecycle([]byte(in.Manifest), o.builtinKind)
 	if err != nil {
 		return store.ConnectorLifecycleRun{}, err
 	}
-	if old.Lifecycle == nil || old.Version == "" {
+	if old.Version == "" || legacy && (!declaresTailscale(old) || !o.IsTailscaleInstall(ctx, id)) {
 		return store.ConnectorLifecycleRun{}, errs.Conflictf("Only an active, versioned lifecycle connector can be upgraded this way.")
 	}
 	plan, m, err := o.planConnectorImage(ctx, in.OrgID, id, req.Image, req.Digest, req.User, req.Password, true)
@@ -120,6 +121,11 @@ func (o *Orchestrator) startConnectorUpgradeLifecycle(ctx context.Context, by *P
 			}
 			if err := captureConnectorUpgradeSnapshot(ctx, tx, run); err != nil {
 				return err
+			}
+			if legacy {
+				if err := migrateTSLifecycle(ctx, tx, id); err != nil {
+					return err
+				}
 			}
 			row.Image, row.Digest, row.Manifest, row.Port, row.Label = local, req.Digest, m.Raw, m.Run.Port, m.Label
 			row.Source = sourceOf(plan.Image, req.Digest, req.Source, req.Image)
@@ -248,7 +254,7 @@ func (o *Orchestrator) finishConnectorUpgrade(ctx context.Context, run store.Con
 	if err != nil {
 		return err
 	}
-	if m.Lifecycle == nil {
+	if m.Lifecycle == nil && (!rolledBack || !declaresTailscale(m)) {
 		return jobs.ErrPauseChanged
 	}
 	if err := o.jobs.ResolveWith(ctx, run.ID, jobID, func(ctx context.Context, tx store.Tx) error {
@@ -270,7 +276,13 @@ func (o *Orchestrator) finishConnectorUpgrade(ctx context.Context, run store.Con
 	}); err != nil {
 		return err
 	}
-	return o.addInstallKind(in, m)
+	if err := o.addInstallKind(in, m); err != nil {
+		return err
+	}
+	if declaresTailscale(m) {
+		return o.attachProxyPrivate(ctx)
+	}
+	return nil
 }
 
 func (o *Orchestrator) connectorUpgradeImagePins(ctx context.Context, used map[string]bool) error {

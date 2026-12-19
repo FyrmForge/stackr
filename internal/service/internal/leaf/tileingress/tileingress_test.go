@@ -15,23 +15,50 @@ func TestPick(t *testing.T) {
 	for _, c := range []struct {
 		name, explicit, host string
 		z                    Zone
+		tier                 Tier
 		offered              []connectors.Ingress
 		want                 Picked
 	}{
-		{"apex default", "", "vulpe.dev", z, proxy, Picked{"proxy", "From vulpe.dev."}},
-		{"depth 1 default", "", "blog.vulpe.dev", z, proxy, Picked{"proxy", "From vulpe.dev."}},
-		{"depth 2 too deep", "", "app.media.vulpe.dev", z, proxy, Picked{Direct, TooDeep}},
-		{"no limit", "", "a.b.c.vulpe.dev", z, anyDepth, Picked{"proxy", "From vulpe.dev."}},
-		{"explicit wins", "direct", "blog.vulpe.dev", z, proxy, Picked{Direct, ""}},
-		{"explicit proxy, no default", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{"proxy", ""}},
-		{"explicit too deep", "proxy", "app.media.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{Direct, TooDeep}},
-		{"explicit at the limit", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{"proxy", ""}},
-		{"no default", "", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, proxy, Picked{Direct, ""}},
-		{"default not offered", "", "blog.vulpe.dev", z, nil, Picked{Direct, ""}},
-		{"case and dot", "", "Blog.Vulpe.Dev.", z, proxy, Picked{"proxy", "From vulpe.dev."}},
+		{"apex default", "", "vulpe.dev", z, Tier{}, proxy, Picked{Name: "proxy", Why: "From vulpe.dev."}},
+		{"depth 1 default", "", "blog.vulpe.dev", z, Tier{}, proxy, Picked{Name: "proxy", Why: "From vulpe.dev."}},
+		{"depth 2 too deep", "", "app.media.vulpe.dev", z, Tier{}, proxy, Picked{Name: Direct, Why: TooDeep}},
+		{"no limit", "", "a.b.c.vulpe.dev", z, Tier{}, anyDepth, Picked{Name: "proxy", Why: "From vulpe.dev."}},
+		{"explicit wins", "direct", "blog.vulpe.dev", z, Tier{}, proxy, Picked{Name: Direct, Why: ""}},
+		{"explicit proxy, no default", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, Tier{}, proxy, Picked{Name: "proxy", Why: ""}},
+		{"explicit too deep", "proxy", "app.media.vulpe.dev", Zone{Name: "vulpe.dev"}, Tier{}, proxy, Picked{Name: Direct, Why: TooDeep}},
+		{"explicit at the limit", "proxy", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, Tier{}, proxy, Picked{Name: "proxy", Why: ""}},
+		{"no default", "", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, Tier{}, proxy, Picked{Name: Direct, Why: ""}},
+		{"default not offered", "", "blog.vulpe.dev", z, Tier{}, nil, Picked{Name: Direct, Why: ""}},
+		{"case and dot", "", "Blog.Vulpe.Dev.", z, Tier{}, proxy, Picked{Name: "proxy", Why: "From vulpe.dev."}},
+		{"tier default beats zone", "", "blog.vulpe.dev", z, Tier{"tier", "tier prod", "proxy"}, proxy, Picked{Name: "proxy", Why: "From tier prod."}},
+		{"tier direct beats zone", "", "blog.vulpe.dev", z, Tier{"tier", "tier prod", "direct"}, proxy, Picked{Name: Direct, Why: ""}},
+		{"explicit beats tier", "direct", "blog.vulpe.dev", z, Tier{"tier", "tier prod", "proxy"}, proxy, Picked{Name: Direct, Why: ""}},
+		{"tier default too deep", "", "app.media.vulpe.dev", z, Tier{"pr", "PR default", "proxy"}, proxy, Picked{Name: Direct, Why: TooDeep}},
+		{"tier default not offered", "", "blog.vulpe.dev", z, Tier{"pr", "PR default", "proxy"}, nil, Picked{Name: Direct, Why: ""}},
+		{"pr default reason", "", "blog.vulpe.dev", Zone{Name: "vulpe.dev"}, Tier{"pr", "PR default", "proxy"}, proxy, Picked{Name: "proxy", Why: "From PR default."}},
 	} {
-		if got := Pick(c.explicit, c.host, c.z, c.offered); got != c.want {
+		if got := Pick(c.explicit, c.host, c.z, c.tier, c.offered); got.Name != c.want.Name || got.Why != c.want.Why {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPickSource(t *testing.T) {
+	z := Zone{Name: "vulpe.dev", Default: "proxy"}
+	tier := Tier{SrcTier, "tier prod", "proxy"}
+	for _, c := range []struct {
+		name, explicit, want string
+		z                    Zone
+		tier                 Tier
+	}{
+		{"host", "direct", SrcHost, z, tier},
+		{"tier", "", SrcTier, z, tier},
+		{"pr", "", SrcPR, z, Tier{SrcPR, "PR default", "proxy"}},
+		{"zone", "", SrcZone, z, Tier{}},
+		{"nothing", "", SrcDefault, Zone{Name: "vulpe.dev"}, Tier{}},
+	} {
+		if got := Pick(c.explicit, "blog.vulpe.dev", c.z, c.tier, proxy).Source; got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

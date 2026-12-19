@@ -54,8 +54,10 @@ type EnvBackupMoveOut struct {
 	CanCancel      bool                             `json:"can_cancel"`
 	Step           string                           `json:"step"`
 	Recovering     bool                             `json:"recovering"`
+	Repairing      bool                             `json:"repairing"`
 	SourceRetained bool                             `json:"source_retained"`
 	RecoveryAction service.BackupMoveRecoveryAction `json:"recovery_action,omitempty"`
+	RecoveryReason string                           `json:"recovery_reason,omitempty"`
 	Promotion      *service.MovePromotionStatus     `json:"promotion,omitempty"`
 	Error          string                           `json:"error,omitempty"`
 	Steps          []MoveStepOut                    `json:"steps"`
@@ -95,9 +97,17 @@ func (h *H) BackupEnvMoveStatus() Endpoint {
 		out := envBackupMoveOut(s, viewer.Admin)
 		if canRecover {
 			out.RecoveryAction = s.RecoveryAction
+			out.RecoveryReason = s.RecoveryReason
 		}
 		return out, nil
 	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names.")
+}
+
+func (h *H) PlanBackupMoveRepair() Endpoint {
+	return Get(func(c *echo.Context) (service.BackupMoveRepairPlan, error) {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return h.Orch.PlanBackupMoveRepair(rc(c), middleware.Principal(c), envID(c), c.QueryParam("move_id"))
+	}).Q("move_id").Describe("Reviews the exact missing replicas of the approved release on the destination. Only a server administrator can review this repair.")
 }
 
 func (h *H) CancelBackupEnvMove() Endpoint {
@@ -110,7 +120,7 @@ func (h *H) RecoverBackupEnvMove() Endpoint {
 	return JSON(http.StatusAccepted, func(c *echo.Context, in service.BackupMoveRecovery) (EnvMoveStartOut, error) {
 		j, err := h.Orch.RecoverBackupEnvMove(rc(c), middleware.Principal(c), envID(c), in)
 		return EnvMoveStartOut{MoveID: j.OperationID, JobID: j.ID}, err
-	}).Idempotent().Describe("Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. Recovery keeps the remaining source data.")
+	}).Idempotent().Describe("Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.")
 }
 
 func envBackupMoveOut(s *service.MoveStatus, admin bool) EnvBackupMoveOut {
@@ -119,7 +129,7 @@ func envBackupMoveOut(s *service.MoveStatus, admin bool) EnvBackupMoveOut {
 		FromPlacement: s.FromPlacement, ToPlacement: s.ToPlacement,
 		Active: s.Active, NeedsAttention: s.NeedsAttention, SourceTouched: s.SourceTouched,
 		TargetMayWrite: s.TargetMayWrite, CanCancel: s.CanCancel,
-		Step: s.MoveStep, Recovering: s.Recovering, SourceRetained: s.SourceRetained, Promotion: s.Promotion,
+		Step: s.MoveStep, Recovering: s.Recovering, Repairing: s.Repairing, SourceRetained: s.SourceRetained, Promotion: s.Promotion,
 		Error: s.FailureReason, Steps: make([]MoveStepOut, 0, len(s.Steps)),
 		Cleanup: append([]service.MoveCleanupStatus{}, s.Cleanup...),
 	}

@@ -4,14 +4,12 @@ import (
 	"context"
 	"strings"
 
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // grantWidened is the admin's own write of a loosening: what the tiles ask
-// for beyond host access (hostgrant.Direct or hostgrant.InternetOpen lines,
-// by kind) and the stack's grant lacks is approved in the admin's name in the
+// for beyond host access (hostgrant.InternetOpen lines) and the stack's grant lacks is approved in the admin's name in the
 // same call. A caller that is not a live server admin grants nothing; the
 // stack file is the way to ask.
 func (o *Orchestrator) grantWidened(ctx context.Context, kind string, ts ...Tile) error {
@@ -51,27 +49,4 @@ func (o *Orchestrator) grantWidened(ctx context.Context, kind string, ts ...Tile
 		}
 	}
 	return nil
-}
-
-// grantDomainsDirect grants, in the admin's name, every domain row that says
-// direct: the server just turned sites_through to proxy, and rows set to
-// direct by hand have no line yet.
-func (o *Orchestrator) grantDomainsDirect(ctx context.Context) error {
-	ds, err := o.domains.List(ctx)
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	var ts []Tile
-	for _, d := range ds {
-		if x, err := domain.ExtrasOf(d); err != nil || x.Through != domain.ThroughDirect || seen[d.TileID] {
-			continue
-		}
-		t, err := o.tiles.Get(ctx, d.TileID)
-		if err != nil {
-			continue
-		}
-		seen[d.TileID], ts = true, append(ts, t)
-	}
-	return o.grantWidened(ctx, hostgrant.Direct, ts...)
 }

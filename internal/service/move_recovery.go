@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
@@ -19,6 +21,7 @@ type BackupMoveRecoveryAction string
 const (
 	BackupMoveResume     BackupMoveRecoveryAction = "resume"
 	BackupMoveKeepTarget BackupMoveRecoveryAction = "keep-target"
+	BackupMoveRepair     BackupMoveRecoveryAction = "repair-promotion"
 )
 
 type BackupMoveRecovery struct {
@@ -27,6 +30,7 @@ type BackupMoveRecovery struct {
 	Step      string                   `json:"step"`
 	Action    BackupMoveRecoveryAction `json:"action"`
 	Confirmed bool                     `json:"confirmed"`
+	Review    string                   `json:"review,omitempty"`
 }
 
 // RecoverBackupEnvMove queues a check against one stopped attempt. An
@@ -45,11 +49,24 @@ func (o *Orchestrator) RecoverBackupEnvMove(ctx context.Context, by *Principal, 
 	if m.FinishedAt != nil || state.JobID != in.JobID || state.Step != in.Step {
 		return Job{}, jobs.ErrPauseChanged
 	}
-	if in.Action == "" || state.recoveryAction() != in.Action {
+	action, reason := o.availableBackupMoveRecovery(ctx, m, state)
+	if in.Action == "" || action != in.Action {
+		if reason != "" {
+			return Job{}, errs.Conflictf("%s", reason)
+		}
 		return Job{}, errs.Conflictf("This move has no safe recovery action for the current step.")
 	}
 	if !in.Confirmed {
 		return Job{}, errs.Invalidf("confirmed", "Inspect both nodes and the last job before confirming recovery.")
+	}
+	if in.Action == BackupMoveRepair {
+		review, err := o.planBackupMoveRepair(ctx, m, state, by)
+		if err != nil {
+			return Job{}, err
+		}
+		if in.Review == "" || !hmac.Equal([]byte(in.Review), []byte(review.Review)) {
+			return Job{}, errs.Conflictf("The repair review changed. Inspect the current replica slots and review again.")
+		}
 	}
 	return o.enqueueBackupMoveStep(ctx, m, state, state.Step, state.VolumeID, in.Action, by)
 }
@@ -59,6 +76,15 @@ func (s backupMoveOperation) recoveryAction() BackupMoveRecoveryAction {
 		return ""
 	}
 	if s.TargetMayWrite {
+		if a := s.Promote; s.Step == backupMovePromote && a != nil && a.Applied == nil && a.Candidate == nil && a.Repair != nil {
+			if a.Repair.repaired() {
+				return BackupMoveKeepTarget
+			}
+			if _, ok := a.Repair.missing(); ok {
+				return BackupMoveRepair
+			}
+			return ""
+		}
 		return BackupMoveKeepTarget
 	}
 	switch s.Step {
@@ -74,6 +100,33 @@ func (s backupMoveOperation) recoveryAction() BackupMoveRecoveryAction {
 		}
 	}
 	return ""
+}
+
+func (o *Orchestrator) availableBackupMoveRecovery(ctx context.Context, m EnvMove, state backupMoveOperation) (BackupMoveRecoveryAction, string) {
+	action := state.recoveryAction()
+	a := state.Promote
+	if state.State != moveNeedsAttention || state.Step != backupMovePromote || a == nil || a.Candidate != nil || a.Applied != nil {
+		return action, ""
+	}
+	if a.Repair != nil {
+		if action == BackupMoveRepair || action == BackupMoveKeepTarget {
+			check, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if _, err := o.verifyPromotionRepair(check, m, state, false); err != nil {
+				return "", "The target or reviewed replica evidence changed. The move remains paused. Inspect both nodes before taking further action."
+			}
+			return action, ""
+		}
+		return "", "A rollout attempt may have started a replica. The move remains paused. Inspect both nodes before taking further action."
+	}
+	// Older or unsupported operations can keep a verifiable old release if
+	// promotion never changed it. A partially written release needs proof.
+	env, err := o.store.Environments.Get(ctx, state.Plan.EnvID)
+	revision, revErr := o.backupMoveConfigRevision(ctx, nil, state.Plan, state.ActorID, state.KeyID)
+	if err != nil || revErr != nil || !sameMoveRelease(env.ReleaseID, state.Plan.Release) || revision != state.TargetRevision {
+		return "", "The release changed without a safe replica repair record. The move remains paused. Inspect both nodes before taking further action."
+	}
+	return action, ""
 }
 
 func moveRestoredVolumeMatches(moveID string, v store.Volume, info docker.VolumeInfo) bool {
@@ -128,13 +181,36 @@ func (o *Orchestrator) verifyBackupMoveResume(ctx context.Context, m EnvMove, st
 // Keep-target verifies both sides after the cutover and leaves every source
 // object that is still present alone, even if a prior cleanup was interrupted.
 func (o *Orchestrator) verifyBackupMoveKeepTarget(ctx context.Context, m EnvMove, state *backupMoveOperation) error {
-	p := state.Plan
 	if !state.TargetMayWrite {
 		return jobs.ErrPauseChanged
+	}
+	if a := state.Promote; state.Step == backupMovePromote && a != nil && a.Applied == nil && a.Candidate != nil {
+		verified := state.withPromotionCandidate()
+		if err := o.verifyMoveTarget(ctx, m, &verified, o.verifyBackupMoveWorkloads); err != nil {
+			return err
+		}
+		if err := o.verifyBackupMoveSourceAndArchives(ctx, m, &verified); err != nil {
+			return err
+		}
+		if err := o.refreshRecoveredPromotionRoutes(ctx, verified.targetPlan()); err != nil {
+			return err
+		}
+		if err := o.verifyMoveTarget(ctx, m, &verified, o.verifyBackupMoveWorkloads); err != nil {
+			return err
+		}
+		return o.recordMovePromotionVerified(ctx, m.ID, state.JobID)
+	}
+	if a := state.Promote; state.Step == backupMovePromote && a != nil && a.Applied == nil && a.Repair != nil && a.Repair.repaired() {
+		return o.verifyRepairedPromotion(ctx, m, *state)
 	}
 	if err := o.verifyMoveCurrentTarget(ctx, m, state); err != nil {
 		return err
 	}
+	return o.verifyBackupMoveSourceAndArchives(ctx, m, state)
+}
+
+func (o *Orchestrator) verifyBackupMoveSourceAndArchives(ctx context.Context, m EnvMove, state *backupMoveOperation) error {
+	p := state.Plan
 	if err := move.CheckBackupSet(p.Volumes, state.Backups); err != nil {
 		return err
 	}
@@ -146,6 +222,11 @@ func (o *Orchestrator) verifyBackupMoveKeepTarget(ctx context.Context, m EnvMove
 			return err
 		}
 	}
+	return o.verifyBackupMoveSource(ctx, state)
+}
+
+func (o *Orchestrator) verifyBackupMoveSource(ctx context.Context, state *backupMoveOperation) error {
+	p := state.Plan
 	tiles, volumes, err := o.moveSourceApprovalInventory(ctx, state)
 	if err != nil {
 		return err
@@ -172,6 +253,14 @@ func (o *Orchestrator) verifyBackupMoveKeepTarget(ctx context.Context, m EnvMove
 	}
 	if err := move.CheckSourceStopped(tiles, remaining, source); err != nil {
 		return err
+	}
+	if a := state.Promote; a != nil && a.Applied != nil {
+		for _, c := range source.Containers {
+			id := c.Labels[tile.LabelTile]
+			if !slices.Contains(p.Tiles, id) && slices.Contains(a.Applied.Tiles, id) {
+				return errs.Conflictf("A tile introduced on the target has an unfamiliar container on the source.")
+			}
+		}
 	}
 	return o.verifyMoveSourceContainers(ctx, state, source)
 }
@@ -228,12 +317,14 @@ func (o *Orchestrator) verifyBackupMoveRetained(ctx context.Context, tx store.Tx
 
 func (s *MoveStatus) backupRecoveryStatus(ctx context.Context, o *Orchestrator, state backupMoveOperation) {
 	s.Recovering = s.Active && state.Recovery != "" && !s.NeedsAttention
+	s.Repairing = s.Recovering && state.Recovery == BackupMoveRepair
 	s.SourceRetained = !s.Active && s.Move.Phase == move.Done && state.PreserveSource
 	s.MoveStep = state.Step
 	if !s.NeedsAttention {
 		return
 	}
-	action := state.recoveryAction()
+	action, reason := o.availableBackupMoveRecovery(ctx, s.Move, state)
+	s.RecoveryReason = reason
 	if action == "" {
 		return
 	}

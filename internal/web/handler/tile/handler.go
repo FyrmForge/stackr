@@ -110,13 +110,18 @@ type typed struct {
 	replace *ui.ReplaceOffer  // the Settings tab asks "Replace it"
 	noIP    *ui.NoIPRefusal   // the ingress node has no public IP
 	kept    map[string]string // a refused add's form, drawn again
+	ask     *comp.AskView     // the add waits for its yes (flips an address)
 	access  *accessStage      // a domain's open "Who can reach it" editor
 	ports   *accessStage      // the open "Allowed sources" editor
 	ingress *ingressStage     // a domain's open "Tile ingress" editor
 }
 
 // ingressStage is a refused "Tile ingress" save: the editor stays open with why.
-type ingressStage struct{ id, err string }
+type ingressStage struct {
+	id, err string
+	picked  string // the radio the person chose, not the stored one
+	ask     *comp.AskView
+}
 
 // accessStage is what the editor of one domain holds: the form as it stands
 // (an address added or removed, or a refused save), drawn over the stored row.
@@ -144,6 +149,7 @@ func (h *handler) view(c *echo.Context, tab string) (ui.View, head, error) {
 		Terminal: canShell(c, s),
 		ReadOnly: !can(c, "tile.write"),
 		Status:   st.Word,
+		Held:     h.orch.HeldCount(t.ID),
 		Stopped:  st.Word == "stopped",
 		Paused:   t.Paused,
 		Rebuild:  service.Rebuildable(*t),
@@ -185,7 +191,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 	var body templ.Component
 	switch v.Tab {
 	case "status":
-		sv, err := h.statusOf(ctx, render.EnvURL(c), v.Base, *t, hd.status)
+		sv, err := h.statusOf(ctx, c, render.EnvURL(c), v.Base, *t, hd.status)
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
@@ -230,7 +236,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 		if ty != nil {
 			ty.ports.drawPorts(sv.Ports)
 			if sv.Domains != nil {
-				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept = ty.replace, ty.noIP, ty.kept
+				sv.Domains.Replace, sv.Domains.NoIP, sv.Domains.Kept, sv.Domains.Ask = ty.replace, ty.noIP, ty.kept, ty.ask
 				ty.access.draw(sv.Domains.Rows)
 				ty.ingress.draw(sv.Domains.Rows)
 			}
@@ -259,7 +265,7 @@ func (h *handler) show(c *echo.Context, status int, v ui.View, hd head, ty *type
 // statusOf is the Status tab's data: the status and last job, the URLs, the
 // ports and the elevated access, read fresh. The tab and its stream both
 // draw from it.
-func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile, st service.TileStatus) (ui.StatusView, error) {
+func (h *handler) statusOf(ctx context.Context, c *echo.Context, env, base string, t service.Tile, st service.TileStatus) (ui.StatusView, error) {
 	ds, err := h.orch.Domains(ctx, t.ID)
 	if err != nil {
 		return ui.StatusView{}, err
@@ -270,6 +276,18 @@ func (h *handler) statusOf(ctx context.Context, env, base string, t service.Tile
 		return sv, err
 	}
 	sv.Access = access.ForTile(g.Lines, g.Pending, t.Slug)
+	closed, err := h.closedOf(c, t)
+	if err != nil {
+		return sv, err
+	}
+	moves, err := h.orch.HostMoves(ctx)
+	if err != nil {
+		return sv, err
+	}
+	for i := range sv.URLs {
+		sv.URLs[i].Closed = closed[sv.URLs[i].Host+sv.URLs[i].Path]
+		sv.URLs[i].Move = moves[strings.TrimSuffix(strings.ToLower(sv.URLs[i].Host), ".")].Text
+	}
 	if sv.Job != nil {
 		sv.Job.Refresh = base + "?tab=status"
 	}
@@ -421,6 +439,33 @@ func isAdmin(c *echo.Context) bool {
 	return p != nil && p.Access.Admin
 }
 
+// closedOf is what the viewer sees of the tile's closed addresses, by address:
+// the proxy's own sentence, or once a request for this very address waits, who
+// has to act. The service says which state each address is in and what is
+// offered; a server admin who may write the tile gets the way (Review, or the
+// drawer's Deploy).
+func (h *handler) closedOf(c *echo.Context, t service.Tile) (map[string]*ui.Closed, error) {
+	held, err := h.orch.HeldAddresses(c.Request().Context(), t)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*ui.Closed{}
+	admin := isAdmin(c) && can(c, "tile.write")
+	for _, a := range held {
+		x := &ui.Closed{Text: a.Why}
+		switch {
+		case a.Offer == "review" && admin:
+			x.Text, x.Review = a.Target+" needs your approval.", "/-/admin/host-access"
+		case a.Offer == "review":
+			x.Text = a.Target + " needs a server admin's approval. It was asked for."
+		case a.Offer == "deploy" && admin:
+			x.Deploy = base(c) + "/deploy"
+		}
+		out[a.Addr] = x
+	}
+	return out, nil
+}
+
 // domainRowsOf is the domain rows as the list draws them: what the Settings
 // tab and the drawer's stream (the "domains" event, read every LiveEvery per
 // open Settings tab) both read. All local reads (the rows, their gates,
@@ -442,6 +487,10 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 		ids[i] = rows[i].ID
 	}
 	gates := h.orch.DomainGates(ctx, t.EnvironmentID, ids)
+	closed, err := h.closedOf(c, t)
+	if err != nil {
+		return nil, err
+	}
 	access := h.orch.DomainAccessOf(ctx, t.EnvironmentID, ds)
 	ingress, err := h.orch.TileIngressOf(ctx, t.EnvironmentID, ds)
 	if err != nil {
@@ -457,6 +506,7 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 		rows[i].Gate, rows[i].Locked = gates[rows[i].ID].User, gates[rows[i].ID].Locked
 		if a, ok := access[rows[i].ID]; ok && rows[i].Raw == "" {
 			rows[i].Access = accessView(a)
+			rows[i].Access.TailnetOnly = rows[i].Ingress != nil && rows[i].Ingress.Picked == "tailscale"
 			if can(c, "domain.write") && can(c, "tile.write") {
 				rows[i].Access.Edit = base(c) + "/domains/" + rows[i].ID + "/access?open=network"
 			}
@@ -467,7 +517,13 @@ func (h *handler) domainRowsOf(c *echo.Context, t service.Tile) ([]ui.DomainRow,
 			rc = base(c) + "/domains/" + rows[i].ID + "/recheck?open=network"
 		}
 		rows[i].Cert = render.Cert(cs, ok, rc)
-		rows[i].Applying, rows[i].ApplyErr = views[i].Status == service.DomainApplying, views[i].Reason
+		rows[i].Applying, rows[i].ApplyErr, rows[i].Move = views[i].Status == service.DomainApplying, views[i].Reason, views[i].Move
+		if x := closed[rows[i].Host+rows[i].Path]; x != nil {
+			rows[i].Closed = x
+			if views[i].Held { // its why is the closed line; a failed push is a separate line and stays
+				rows[i].ApplyErr = ""
+			}
+		}
 		if rows[i].ApplyErr != "" && rows[i].Locked == service.GateUnreadable {
 			rows[i].Locked = "" // the failed line already says it
 		}
@@ -629,6 +685,7 @@ func (h *handler) AttachDomain(c *echo.Context) error {
 		Path:       c.FormValue("path"),
 		RedirectTo: strings.TrimSpace(c.FormValue("redirect_to")),
 		HTTPS:      &https,
+		Confirm:    c.FormValue("confirm"),
 	}
 	if u := strings.TrimSpace(c.FormValue("forward_auth")); u != "" {
 		s.Extras.ForwardAuth = &service.ForwardAuth{URL: u}
@@ -672,8 +729,13 @@ func (h *handler) AttachDomain(c *echo.Context) error {
 	if np := new(service.NoPublicIP); errors.As(err, &np) {
 		return h.refuseNoIP(c, np)
 	}
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		return h.offerAsk(c, cn)
+	}
 	if _, ok := render.Refused(err); err != nil && ok {
-		return h.refuseDomain(c, err)
+		// each reason under the field it is about (the gate user is the one
+		// the service calls by its settings key)
+		return h.refuseDomain(c, render.AsFields(err, map[string]string{"proxy.basic_auth.user": "gate_user"}))
 	}
 	return h.after(c, "settings", "Attached "+s.Host+".", err)
 }
@@ -734,6 +796,23 @@ func (h *handler) offerReplace(c *echo.Context, host string, adopt bool) error {
 		return middleware.HTTPError(err)
 	}
 	return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{replace: &ui.ReplaceOffer{Host: host, Vals: string(b), Form: form, Adopt: adopt}})
+}
+
+// offerAsk answers an add that flips an address: the form kept, the ask open;
+// its yes posts the form again with the code.
+func (h *handler) offerAsk(c *echo.Context, cn *service.ConfirmNeeded) error {
+	form := domainForm(c)
+	vals := maps.Clone(form)
+	vals["confirm"] = cn.Code
+	b, err := json.Marshal(vals)
+	if err != nil {
+		return err
+	}
+	v, hd, err := h.view(c, "settings")
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{kept: form, ask: &comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Vals: string(b)}})
 }
 
 // domainForm is the add domain form as posted, for drawing it again.
@@ -837,13 +916,18 @@ func (h *handler) SetDomainTileIngress(c *echo.Context) error {
 	if !slices.ContainsFunc(ds, func(d service.Domain) bool { return d.ID == c.Param("domain") }) {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
-	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"))
+	_, err = h.orch.SetDomainTileIngress(ctx, c.Param("domain"), c.FormValue("ingress"), c.FormValue("confirm"))
 	if msg, ok := render.Refused(err); err != nil && ok {
+		var cn *service.ConfirmNeeded
+		var ask *comp.AskView
+		if errors.As(err, &cn) {
+			ask = &comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code}
+		}
 		v, hd, err := h.view(c, "settings")
 		if err != nil {
 			return middleware.HTTPError(err)
 		}
-		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg}})
+		return h.show(c, http.StatusUnprocessableEntity, v, hd, &typed{ingress: &ingressStage{id: c.Param("domain"), err: msg, picked: c.FormValue("ingress"), ask: ask}})
 	}
 	return h.after(c, "settings", "Saved.", err)
 }

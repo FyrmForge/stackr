@@ -138,7 +138,7 @@ func (o *Orchestrator) waitingOnYou(ctx context.Context, p *Principal, plans boo
 	}
 	// groups in the order the page draws them, whatever order they fill in
 	defer func() {
-		order := []string{"Plans to approve", "Releases to promote", "Values to set", "Access to approve", "Backup destinations to approve", "Server file plans"}
+		order := []string{"Plans to approve", "Releases to promote", "Values to set", "Access to approve", "Backup destinations to approve", "Server file plans", "Connector setup", "Connector updates"}
 		rank := func(t string) int { return slices.Index(order, t) }
 		slices.SortStableFunc(w.Groups, func(a, b WaitGroup) int { return rank(a.Title) - rank(b.Title) })
 	}()
@@ -206,11 +206,25 @@ func (o *Orchestrator) waitingOnYou(ctx context.Context, p *Principal, plans boo
 		gs, _ := o.DestGrants(ctx)
 		for _, g := range gs {
 			if g.Pending {
-				add("Backup destinations to approve", WaitItem{Title: g.Name + " at " + g.Addr, Sub: "Asked by " + g.Org, Href: "/-/admin/access", Act: "Review"})
+				add("Backup destinations to approve", WaitItem{Title: g.Name + " at " + g.Addr, Sub: "Asked by " + g.Org, Href: "/-/admin/host-access", Act: "Review"})
 			}
 		}
 		if ps, err := o.serverPlans.Latest(ctx, 1); err == nil && len(ps) == 1 && ps[0].Status == orgplan.Pending && ps[0].DecidedAt == nil {
 			add("Server file plans", WaitItem{Title: "Server file", Sub: ps[0].Summary + ", pushed " + ago(time.Since(ps[0].CreatedAt)), Href: "/-/admin/config", Act: "Review"})
+		}
+	}
+	if p.Access.Admin {
+		// the same open problem the banner and the badges count
+		if o.tsRecordsDue(ctx) {
+			add("Connector setup", WaitItem{Title: "Headscale DNS records to apply", Sub: "Put the records file in place, then click Applied.", Href: o.TailscaleDialogHref(ctx), Act: "Open"})
+		}
+		if st, _ := o.TailscaleUpdateState(ctx); st.Updating {
+			add("Connector updates", WaitItem{Title: "Tailscale connector updating", Href: "/-/admin/connectors", Act: "View"})
+		} else if st.Available {
+			add("Connector updates", WaitItem{Title: "Tailscale connector update available", Href: "/-/admin/connectors", Act: "Review"})
+		}
+		if b, ok, _ := o.tsBindingOf(ctx); ok && o.ts.joinOf(b.InstallID).Running {
+			add("Connector updates", WaitItem{Title: "Tailscale joining your tailnet", Href: "/-/admin/connectors", Act: "View"})
 		}
 	}
 	return w, nil
@@ -425,7 +439,7 @@ func (o *Orchestrator) waitingParked(ctx context.Context, p *Principal, w *Waiti
 			continue
 		}
 		if p.Access.Admin {
-			add("Access to approve", WaitItem{Title: st.Name, Sub: plural(n, "tile") + waits(n) + " for access", Href: "/-/admin/access", Act: "Review"})
+			add("Access to approve", WaitItem{Title: st.Name, Sub: plural(n, "tile") + waits(n) + " for access", Href: "/-/admin/host-access", Act: "Review"})
 		} else if authz.Can(p.Access, "env.write", authz.Resource{OrgID: st.OrgID, StackID: st.ID}) == nil {
 			w.Others = append(w.Others, WaitItem{Title: st.Name + ", access", Sub: plural(n, "tile") + waits(n) + " for a server admin"})
 		}

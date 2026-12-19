@@ -175,6 +175,7 @@ func routes(h *v1.H) []Route {
 		{GET, org + "/tiers", "tier.list", "org.read", h.Tiers()},
 		{POST, org + "/tiers", "tier.create", "tier.write", h.CreateTier()},
 		{PUT, org + "/tiers/order", "tier.order", "tier.write", h.ReorderTiers()},
+		{PUT, org + "/tiers/pr", "tier.pr", "tier.write", h.SetPRIngress()},
 		{PATCH, org + "/tiers/:tier", "tier.update", "tier.write", h.UpdateTier()},
 		{DELETE, org + "/tiers/:tier", "tier.delete", "tier.write", h.DeleteTier()},
 
@@ -458,8 +459,8 @@ func routes(h *v1.H) []Route {
 		// the Domains page: every managed domain and the records stackr wrote
 		// installed connectors: the server's (admin)
 		{GET, "/admin/connector-installs", "admin.xconn-list", "connector.admin", h.ConnectorInstalls(v1.ServerLevel)},
-		{POST, "/admin/connector-installs/plan", "admin.xconn-plan", "connector.admin", h.PlanConnectorInstall(v1.ServerLevel)},
-		{POST, "/admin/connector-installs", "admin.xconn-install", "connector.admin", h.InstallConnector(v1.ServerLevel)},
+		{POST, "/admin/connector-installs/plan", "admin.xconn-plan", "connector.admin", h.ServerPlanConnectorInstall()},
+		{POST, "/admin/connector-installs", "admin.xconn-install", "connector.admin", h.ServerInstallConnector()},
 		{GET, "/admin/connector-installs/nodes", "admin.xconn-nodes", "connector.admin", h.ConnectorNodes(v1.ServerLevel)},
 		{GET, "/admin/connector-installs/:install", "admin.xconn-show", "connector.admin", h.ConnectorInstall(v1.ServerLevel)},
 		{POST, "/admin/connector-installs/:install/update-plan", "admin.xconn-update-plan", "connector.admin", h.PlanConnectorUpdate(v1.ServerLevel)},
@@ -473,6 +474,9 @@ func routes(h *v1.H) []Route {
 		{POST, "/admin/connector-installs/:install/lifecycle/confirm-step", "admin.xconn-lifecycle-confirm-step", "connector.admin", h.ConfirmConnectorLifecycleStep(v1.ServerLevel)},
 		{POST, "/admin/connector-installs/:install/lifecycle/resume", "admin.xconn-lifecycle-resume", "connector.admin", h.ResumeConnectorLifecycle(v1.ServerLevel)},
 		{POST, "/admin/connector-installs/:install/lifecycle/force-remove", "admin.xconn-lifecycle-force-remove", "connector.admin", h.ForceConnectorRemoval(v1.ServerLevel)},
+		{GET, "/admin/tailscale", "admin.tailscale", "connector.admin", h.TailscaleStatus()},
+		{POST, "/admin/tailscale/headscale-applied", "admin.tailscale-applied", "connector.admin", h.ApplyHeadscaleRecords()},
+		{POST, "/admin/tailscale/uninstall", "admin.tailscale-uninstall", "connector.admin", h.UninstallTailscale()},
 
 		{GET, "/admin/managed-domains", "admin.dns-managed-list", "admin.read", h.ManagedDomains(v1.ServerLevel)},
 		{GET, "/admin/managed-domains/:zone", "admin.dns-managed-get", "admin.read", h.ManagedDomain(v1.ServerLevel)},
@@ -535,6 +539,7 @@ func placement(h *v1.H) []Route {
 		{http.MethodPost, env + "/backup-move", "env.backup-move-start", "placement.write", h.StartBackupEnvMove()},
 		{http.MethodGet, env + "/backup-move", "env.backup-move-status", "org.read", h.BackupEnvMoveStatus()},
 		{http.MethodPost, env + "/backup-move/cancel", "env.backup-move-cancel", "placement.write", h.CancelBackupEnvMove()},
+		{http.MethodGet, env + "/backup-move/repair-plan", "env.backup-move-repair-plan", "env.move.recover", h.PlanBackupMoveRepair()},
 		{http.MethodPost, env + "/backup-move/recover", "env.backup-move-recover", "env.move.recover", h.RecoverBackupEnvMove()},
 	}
 	for _, s := range []struct {

@@ -6,7 +6,7 @@ const EnvironmentRunsID = "placement-runs"
 
 type EnvironmentRunView struct {
 	Placement, ProgressURL string
-	Progress                       ProgressView
+	Progress               ProgressView
 }
 
 templ environmentRuns(v View, r EnvironmentRunView) {
@@ -16,6 +16,8 @@ templ environmentRuns(v View, r EnvironmentRunView) {
 			<p class="text-sm font-medium" role="status">
 				if r.Progress.State == "needs_attention" {
 					Move needs attention.
+				} else if r.Progress.Repairing {
+					Repairing the approved release.
 				} else if r.Progress.Recovering {
 					Checking move recovery.
 				} else if r.Progress.To != "" {
@@ -64,6 +66,64 @@ templ environmentRuns(v View, r EnvironmentRunView) {
 		if r.ProgressURL != "" {
 			<a href={ templ.SafeURL(r.ProgressURL) } class="link inline-flex min-h-11 items-center text-sm sm:min-h-0">Move progress</a>
 		}
+	</div>
+}
+
+const moveRepairID = "placement-move-repair"
+
+type MoveRepairTile struct{ Tile, Replicas string }
+
+type MoveRepairView struct {
+	Action, Target, Release, Values, Refusal, ReviewURL, ProgressURL string
+	Tiles                                                            []MoveRepairTile
+}
+
+templ moveRepairControl(reviewURL string) {
+	<div id={ moveRepairID }>
+		@moveRepairButton(reviewURL)
+	</div>
+}
+
+templ moveRepairButton(reviewURL string) {
+	<button type="button" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0 group" hx-get={ reviewURL } hx-target={ "#" + moveRepairID } hx-swap="outerHTML" hx-disabled-elt="this">
+		<span class="group-[.htmx-request]:hidden">Review release repair</span>
+		<span class="hidden group-[.htmx-request]:inline" role="status">Reviewing…</span>
+	</button>
+}
+
+templ MoveRepairReview(v MoveRepairView) {
+	<div id={ moveRepairID }>
+		if v.Refusal != "" {
+			@c.FormError(v.Refusal)
+			<button type="button" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0" hx-get={ v.ProgressURL } hx-target={ target() } hx-swap="outerHTML">Back to move</button>
+		} else {
+			@moveRepairButton(v.ReviewURL)
+			@c.Confirm(c.ConfirmView{
+				Open:        true,
+				Primary:     true,
+				TouchTarget: true,
+				Title:       "Repair release " + v.Release + "?",
+				Button:      "Start repair",
+				Action:      v.Action,
+				Target:      target(),
+				Vals:        v.Values,
+				Busy:        "Starting repair…",
+				Body:        moveRepairDetails(v),
+			})
+		}
+	</div>
+}
+
+templ moveRepairDetails(v MoveRepairView) {
+	<div class="space-y-3">
+		<p class="text-sm">Start these missing replicas on <strong>{ v.Target }</strong> using release { v.Release }.</p>
+		<ul class="divide-y divide-rw-border text-sm" aria-label="Missing replicas">
+			for _, tile := range v.Tiles {
+				<li class="flex flex-wrap justify-between gap-x-3 py-2"><span>{ tile.Tile }</span><span>Replicas { tile.Replicas }</span></li>
+			}
+		</ul>
+		<p class="text-sm">Inspect both nodes and the release job before starting the repair.</p>
+		<p class="text-sm text-rw-muted">Deployment jobs stay paused during verification. Stackr keeps the source copy and backups.</p>
 	</div>
 }
 

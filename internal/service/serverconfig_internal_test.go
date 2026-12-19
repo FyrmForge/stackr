@@ -72,3 +72,19 @@ func TestNewRisk(t *testing.T) {
 		t.Errorf("a confirmed risky row: %v", err)
 	}
 }
+
+// A confirmed risky row whose impact grew since the approver saw it (a site
+// joined the list) is refused: the apply never opens what nobody was shown.
+func TestNewRiskImpactGrew(t *testing.T) {
+	t.Parallel()
+	row := func(impact string) planfile.Plan {
+		return planfile.Plan{Changes: []planfile.Change{{Kind: "tier-ingress", Tile: "prod", Impact: impact}}}
+	}
+	b, _ := json.Marshal(row("a.acme.dev becomes public"))
+	if err := newRisk(string(b), true, row("a.acme.dev becomes public")); err != nil {
+		t.Errorf("the same list: %v", err)
+	}
+	if err := newRisk(string(b), true, row("a.acme.dev becomes public, b.acme.dev becomes public")); err == nil {
+		t.Error("a grown list applied")
+	}
+}

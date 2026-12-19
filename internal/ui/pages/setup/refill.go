@@ -5,6 +5,8 @@ import (
 	"net/url"
 
 	"github.com/a-h/templ"
+
+	"github.com/FyrmForge/stackr/internal/ui/components"
 )
 
 // Refill is a refused save coming back on its step, in both wizards: what
@@ -16,6 +18,8 @@ type Refill struct {
 	Form   url.Values
 	Field  string
 	Msg    string
+	// Ask is a change that needs a yes: the form stays as typed and the dialog opens over it.
+	Ask *components.AskView
 }
 
 type refillKey struct{}
@@ -69,6 +73,14 @@ func fieldMsg(ctx context.Context, name string) string {
 
 // formMsg is the refusal over the form posting to action: one that names no
 // field the form posted.
+// askOf is the dialog a refused save of the form posting to action opens, nil when there is none.
+func askOf(ctx context.Context, action string) *components.AskView {
+	if r := refillOf(ctx); r.Action == action {
+		return r.Ask
+	}
+	return nil
+}
+
 func formMsg(ctx context.Context, action string) string {
 	r := refillOf(ctx)
 	if r.Action != action || (r.Field != "" && r.Form.Has(r.Field)) {

@@ -1144,7 +1144,7 @@ func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) 
 	}
 	var p store.Placement
 	if placement == "" {
-		p, err = o.effectivePlacement(ctx, e.StackID)
+		p, err = o.resolveWith(ctx, envLikeOf(e), &scopeChange{Kind: ScopeEnv, ID: e.ID, SetPin: true})
 	} else {
 		p, err = o.store.Placements.GetByName(ctx, placement)
 	}

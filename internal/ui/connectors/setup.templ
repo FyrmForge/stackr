@@ -2,7 +2,6 @@ package connectors
 
 import (
 	"strconv"
-	"strings"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
@@ -26,7 +25,14 @@ type SetupView struct {
 	AltLabel string
 	AltHint  string
 	Hidden   map[string]string
+	Details  *ReviewView // the Tailscale connector's Details section, under the last step
+	Joining  bool        // the connection is being joined now (held by the server): no form, no second Connect
+	// JoiningLive is the stream that says the join may have ended, and the GET that draws the dialog again.
+	JoiningLive Live
 }
+
+// Live is a server-sent stream and what to fetch when it says something changed.
+type Live struct{ Stream, Reload string }
 
 // Step is one form screen. Field values: never a secret's.
 type Step struct {
@@ -36,6 +42,72 @@ type Step struct {
 	Note         string
 	LinkLabel    string // a page at the provider, opened in a new tab; "" = none
 	LinkURL      string
+	Guides       []Guide
+	Busy         string // the last step's button while the form is sent; "" = Connecting...
+	BusyNote     string // a sentence next to it while the form is sent; "" = none
+}
+
+// Guide is a numbered how-to, then code blocks each with a Copy button.
+// Control and Equals set: shown only while that field holds that value,
+// and drawn right after that field; Hidden is its state when drawn.
+type Guide struct {
+	Title, Control, Equals string
+	Steps, Code            []Line
+	Hidden, Closed         bool
+}
+
+// Line is a guide line: Parts drawn in order, and Plain, the same with every
+// placeholder filled, which a Copy button copies.
+type Line struct {
+	Parts []Part
+	Plain string
+}
+
+// Part is plain Text, or with Field set the value of that field (Fallback
+// while it is empty or fails Pattern): <fill-from> keeps it current as the
+// admin types.
+type Part struct {
+	Text, Field, Fallback, Pattern, Value string
+	Lower, Bold                           bool
+}
+
+templ part(p Part) {
+	if p.Field == "" {
+		{ p.Text }
+	} else {
+		<fill-from field={ p.Field } fallback={ p.Fallback } pattern={ p.Pattern } lower?={ p.Lower }>{ p.Value }</fill-from>
+	}
+}
+
+templ line(l Line) {
+	for _, p := range l.Parts {
+		if p.Bold {
+			<strong>
+				@part(p)
+			</strong>
+		} else {
+			@part(p)
+		}
+	}
+}
+
+// guidesAfter is the guides drawn right after field name; "" is the ones
+// that depend on no field, drawn first.
+func guidesAfter(gs []Guide, name string) []Guide {
+	var out []Guide
+	for _, g := range gs {
+		if g.Control == name {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func busyText(s string) string {
+	if s == "" {
+		return "Connecting..."
+	}
+	return s
 }
 
 // Field is a step's input; Multiline: a text area (a pasted key), never
@@ -46,9 +118,16 @@ type Field struct {
 	c.FieldView
 	Multiline bool
 	Switch    bool     // a labelled checkbox posting true or false; Value "true" = on
-	Choices   []string // a select of these; Value is the picked one
+	Choices   []string // a select of these (radios when Radio); Value is the picked one
+	Labels    map[string]string // what a choice is called, by value; none = the value
+	Radio     bool
 	Stored    bool
+	Retype    bool // a secret typed in a refused form: it comes back empty
 	Fixed     bool
+	// Control and Equals set: the field shows only while that field holds
+	// that value; Hidden is its state when drawn.
+	Control, Equals string
+	Hidden          bool
 }
 
 // DoneView is the screen after connecting, at step Step: a capability's
@@ -86,28 +165,43 @@ func (v SetupView) start() int {
 	return 1
 }
 
-// Missing names every field a submit refused, for the line over the
-// steps: the fields sit on different steps.
-func (v SetupView) Missing() string {
-	var out []string
+// missingSep follows the i-th of n refused fields in the summary line.
+func missingSep(i, n int) string {
+	if i == n-1 {
+		return "."
+	}
+	return ", "
+}
+
+// Missing is every field a submit refused, for the line over the steps:
+// the fields sit on different steps.
+func (v SetupView) Missing() []Field {
+	var out []Field
 	for _, s := range v.Steps {
 		for _, f := range s.Fields {
 			if v.Errors[f.Name] != "" {
-				out = append(out, f.Label)
+				out = append(out, f)
 			}
 		}
 	}
-	if len(out) == 0 {
-		return ""
-	}
-	return "Check these fields: " + strings.Join(out, ", ") + "."
+	return out
 }
 
 templ stepLine(n, total int, title string) {
-	<p class="text-xs text-rw-faint">Step { strconv.Itoa(n) } of { strconv.Itoa(total) }: { title }</p>
+	if total > 1 {
+		<p class="text-xs text-rw-faint">Step { strconv.Itoa(n) } of { strconv.Itoa(total) }: { title }</p>
+	}
 }
 
 const storedDots = "••••••••••••"
+
+// dots is the stored-secret placeholder; none when the admin is asked to type it again.
+func (f Field) dots() string {
+	if f.Retype {
+		return ""
+	}
+	return storedDots
+}
 
 // field is one input: a text area for a multiline one.
 templ field(f Field) {
@@ -115,14 +209,18 @@ templ field(f Field) {
 		<div>
 			<label for={ f.Name } class="label">{ f.Label }</label>
 			if f.Multiline {
-				<textarea id={ f.Name } name={ f.Name } rows="5" autocomplete="off" placeholder={ storedDots } class="input font-mono text-xs" { c.Invalid(f.Name, f.Error)... }></textarea>
+				<textarea id={ f.Name } name={ f.Name } rows="5" autocomplete="off" placeholder={ f.dots() } class="input font-mono text-xs" { c.Invalid(f.Name, f.Error)... }></textarea>
 			} else {
 				<password-toggle class="relative block">
-					<input id={ f.Name } name={ f.Name } type="password" autocomplete="new-password" placeholder={ storedDots } class="input pr-14 peer" { c.Invalid(f.Name, f.Error)... }/>
+					<input id={ f.Name } name={ f.Name } type="password" autocomplete="new-password" placeholder={ f.dots() } class="input pr-14 peer" { c.Invalid(f.Name, f.Error)... }/>
 					<button type="button" data-toggle aria-pressed="false" class="absolute inset-y-0 right-0 hidden px-3 text-xs text-rw-faint hover:text-rw-text peer-[:not(:placeholder-shown)]:block">Show</button>
 				</password-toggle>
 			}
-			<p class="mt-1.5 text-xs text-rw-faint">Stored. Type a new key to replace it.</p>
+			if f.Retype {
+				<p class="mt-1.5 text-xs text-rw-faint">Type it again.</p>
+			} else {
+				<p class="mt-1.5 text-xs text-rw-faint">Stored. Type a new secret to replace it.</p>
+			}
 			@c.FieldError(f.Name, f.Error)
 		</div>
 	} else if f.Fixed {
@@ -153,6 +251,19 @@ templ field(f Field) {
 			}
 			@c.FieldError(f.Name, f.Error)
 		</div>
+	} else if len(f.Choices) > 0 && f.Radio {
+		<fieldset>
+			<legend class="label">{ f.Label }</legend>
+			<div class="flex flex-wrap gap-x-5 gap-y-1">
+				for _, o := range f.Choices {
+					<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name={ f.Name } value={ o } checked?={ o == f.Value } class="accent-rw-accent" { c.Invalid(f.Name, f.Error)... }/> <span>{ f.choiceLabel(o) }</span></label>
+				}
+			</div>
+			if f.Help != "" {
+				<p class="mt-1.5 text-xs text-rw-faint">{ f.Help }</p>
+			}
+			@c.FieldError(f.Name, f.Error)
+		</fieldset>
 	} else if len(f.Choices) > 0 {
 		<div>
 			<label for={ f.Name } class="label">{ f.Label }</label>
@@ -163,7 +274,7 @@ templ field(f Field) {
 					<option value="" selected?={ f.Value == "" }></option>
 				}
 				for _, o := range f.Choices {
-					<option value={ o } selected?={ o == f.Value }>{ o }</option>
+					<option value={ o } selected?={ o == f.Value }>{ f.choiceLabel(o) }</option>
 				}
 			</select>
 			if f.Help != "" {
@@ -174,7 +285,7 @@ templ field(f Field) {
 	} else if f.Multiline {
 		<div>
 			<label for={ f.Name } class="label">{ f.Label }</label>
-			<textarea id={ f.Name } name={ f.Name } rows="5" autocomplete="off" class="input font-mono text-xs" required?={ f.Required } { c.Invalid(f.Name, f.Error)... }>{ f.Value }</textarea>
+			<textarea id={ f.Name } name={ f.Name } rows="5" autocomplete="off" class="input font-mono text-xs" required?={ f.Required } autofocus?={ f.Autofocus } { c.Invalid(f.Name, f.Error)... }>{ f.Value }</textarea>
 			if f.Help != "" {
 				<p class="mt-1.5 text-xs text-rw-faint">{ f.Help }</p>
 			}
@@ -183,6 +294,45 @@ templ field(f Field) {
 	} else {
 		@c.Field(f.FieldView)
 	}
+}
+
+func (f Field) choiceLabel(v string) string {
+	if l := f.Labels[v]; l != "" {
+		return l
+	}
+	return v
+}
+
+// whenField is a field, wrapped in <show-when> when it depends on another.
+templ whenField(f Field) {
+	if f.Control != "" {
+		<show-when field={ f.Control } equals={ f.Equals } hidden?={ f.Hidden } class="space-y-4 [&:not([hidden])]:block">
+			@field(f)
+		</show-when>
+	} else {
+		@field(f)
+	}
+}
+
+// guide is a collapsible numbered how-to, open, with no box of its own: the
+// dialog is the card. Its code blocks come after the steps.
+templ guide(g Guide) {
+	<show-when field={ g.Control } equals={ g.Equals } hidden?={ g.Hidden } class="[&:not([hidden])]:block">
+		<details open?={ !g.Closed }>
+			<summary class="cursor-pointer text-sm font-medium text-rw-text">{ g.Title }</summary>
+			<ol class={ "mt-2 space-y-1 pl-5 text-sm text-rw-muted", templ.KV("list-decimal", len(g.Steps) > 1), templ.KV("list-none pl-0", len(g.Steps) == 1) }>
+				for _, li := range g.Steps {
+					<li>@line(li)</li>
+				}
+			</ol>
+			for _, code := range g.Code {
+				<div data-code class="mt-2 flex items-start gap-2">
+					<pre class="min-w-0 flex-1 whitespace-pre-wrap break-words rounded bg-rw-inset px-3 py-2 font-mono text-xs text-rw-text">@line(code)</pre>
+					<button type="button" data-copy={ code.Plain } class="btn btn-ghost btn-sm">Copy</button>
+				</div>
+			}
+		</details>
+	</show-when>
 }
 
 // Setup is a kind's screens.
@@ -202,14 +352,30 @@ templ Setup(v SetupView) {
 			</div>
 		} else if v.Out != nil {
 			@out(v.Total, *v.Out)
+		} else if v.Joining {
+			if v.JoiningLive.Stream != "" {
+				<span hidden hx-ext="sse" sse-connect={ v.JoiningLive.Stream } hx-get={ v.JoiningLive.Reload } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
+			}
+			<div class="modal-body" role="status">
+				<p class="flex items-center text-sm text-rw-muted">Joining your tailnet. This can take a minute. The list shows the result.</p>
+			</div>
+			<div class="modal-foot">
+				<button type="button" class="btn btn-ghost btn-sm" data-cancel>Close</button>
+			</div>
 		} else {
-			<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="break-words">
+			<form hx-post={ v.Post } hx-target={ "#" + BodyID } hx-swap="outerHTML" novalidate class="group break-words">
 				for k, val := range v.Hidden {
 					<input type="hidden" name={ k } value={ val }/>
 				}
-				if v.Missing() != "" || v.Errors["general"] != "" {
+				if len(v.Missing()) > 1 || v.Errors["general"] != "" {
 					<div class="px-5 pt-4 space-y-2">
-						@c.FormError(v.Missing())
+						if len(v.Missing()) > 1 {
+							<div class="banner banner-danger" role="alert" tabindex="-1" autofocus>{ "Check these fields:" }
+								for i, f := range v.Missing() {
+									<a href={ templ.SafeURL("#" + f.Name) } data-focus={ f.Name } class="underline">{ f.Label }</a>{ missingSep(i, len(v.Missing())) }
+								}
+							</div>
+						}
 						@c.FormError(v.Errors["general"])
 					</div>
 				}
@@ -228,11 +394,20 @@ templ Setup(v SetupView) {
 										}
 									</ol>
 								}
+								for _, g := range guidesAfter(s.Guides, "") {
+									@guide(g)
+								}
 								for _, f := range s.Fields {
-									@field(f)
+									@whenField(f)
+									for _, g := range guidesAfter(s.Guides, f.Name) {
+										@guide(g)
+									}
 								}
 								if s.Note != "" {
 									<p class="text-xs text-rw-faint">{ s.Note }</p>
+								}
+								if v.Details != nil && i+1 == len(v.Steps) {
+									@tsDetails(*v.Details)
 								}
 								if s.LinkURL != "" {
 									<a href={ templ.SafeURL(s.LinkURL) } target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">{ s.LinkLabel }</a>
@@ -254,7 +429,10 @@ templ Setup(v SetupView) {
 								if i+1 < len(v.Steps) {
 									<button type="button" class="btn btn-primary btn-sm" data-next>Next</button>
 								} else {
-									<button type="submit" class="btn btn-primary btn-sm">{ v.Connect }</button>
+									if s.BusyNote != "" && len(v.Errors) == 0 {
+										<p role="status" class="hidden group-[.htmx-request]:flex min-w-0 text-xs text-rw-muted">{ s.BusyNote }</p>
+									}
+									<button type="submit" class="btn btn-primary btn-sm" data-busy={ busyText(s.Busy) }><span>{ v.Connect }</span></button>
 								}
 							</div>
 						</section>

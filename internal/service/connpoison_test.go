@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors/adapter"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
@@ -260,4 +261,90 @@ func TestManagedElsewhereIsNotAnOracle(t *testing.T) {
 		t.Errorf("the refusal tells why: %v", err)
 	}
 	_ = acme
+}
+
+// The core checks the manifest's form shape in one round: every missing
+// field and every pattern, before the connector is asked anything; an
+// edit only field on the add form is dropped.
+func TestAddConnectorChecksFormShapeInOneRound(t *testing.T) {
+	env, acme, _ := dnsRig(t)
+	ctx := context.Background()
+	asked := 0
+	var again string
+	call := func(_ context.Context, _, path string, body []byte) (int, []byte, error) {
+		asked++
+		var req struct {
+			Values map[string]string `json:"values"`
+		}
+		_ = json.Unmarshal(body, &req)
+		again = req.Values["again"]
+		return 200, []byte(`{"settings":{"a":"b"},"name":"mine"}`), nil
+	}
+	m := &extmanifest.Manifest{Contract: 1, Name: "shape", Label: "Shape", Jobs: []string{"tile_ingress"},
+		Setup: []extmanifest.Step{{Title: "Join", Fields: []extmanifest.Field{
+			{Name: "id", Label: "OAuth client ID", Type: extmanifest.TypeText, Required: true},
+			{Name: "secret", Label: "OAuth client secret", Type: extmanifest.TypeSecret, Required: true},
+			{Name: "tag", Label: "Device tag", Type: extmanifest.TypeText, Pattern: "^tag:[a-z0-9-]+$", Message: "Starts with tag:, like tag:stackr."},
+			{Name: "again", Label: "Join again", Type: extmanifest.TypeSwitch, EditOnly: true},
+		}}}}
+	if err := env.Orch.AddConnectorKind(adapter.NewKind("shape", m, call), service.ConnectorOwner{Scope: connectors.OrgScope, Org: acme}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-shape", Values: map[string]string{"id": "  ", "tag": "web"}})
+	got := map[string]string{}
+	for _, inv := range errs.Invalids(err) {
+		got[inv.Field] = inv.Msg
+	}
+	if len(got) != 3 || got["id"] != "Enter the OAuth client ID." || got["secret"] != "Enter the OAuth client secret." || got["tag"] != "Starts with tag:, like tag:stackr." {
+		t.Fatalf("errors = %v (%v)", got, err)
+	}
+	if asked != 0 {
+		t.Fatalf("the connector was asked %d times before the shape was right", asked)
+	}
+	if _, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-shape", Values: map[string]string{"id": "i", "secret": "s", "again": "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	if again != "" {
+		t.Fatalf("an edit only field reached the connector on add: %q", again)
+	}
+}
+
+// The tag is lower cased before it is checked and before it is sent, and a
+// client ID that is really the secret is refused in the same round.
+func TestAddConnectorLowercasesAndRefusesTheSecretAsID(t *testing.T) {
+	env, acme, _ := dnsRig(t)
+	ctx := context.Background()
+	var sent string
+	call := func(_ context.Context, _, _ string, body []byte) (int, []byte, error) {
+		var req struct {
+			Values map[string]string `json:"values"`
+		}
+		_ = json.Unmarshal(body, &req)
+		if t, ok := req.Values["tag"]; ok {
+			sent = t
+		}
+		return 200, []byte(`{"settings":{"a":"b"},"name":"mine"}`), nil
+	}
+	m := &extmanifest.Manifest{Contract: 1, Name: "lower", Label: "Lower", Jobs: []string{"tile_ingress"},
+		Setup: []extmanifest.Step{{Title: "Join", Fields: []extmanifest.Field{
+			{Name: "id", Label: "OAuth client ID", Type: extmanifest.TypeText, Required: true, NotPattern: "(?i)^tskey-", NotMessage: "This is the secret. Paste the client ID."},
+			{Name: "tag", Label: "Device tag", Type: extmanifest.TypeText, Lowercase: true, Pattern: "^tag:[a-z][a-z0-9-]{0,62}$", Message: "Enter a tag that starts with tag:, like tag:stackr."},
+		}}}}
+	if err := env.Orch.AddConnectorKind(adapter.NewKind("lower", m, call), service.ConnectorOwner{Scope: connectors.OrgScope, Org: acme}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-lower", Values: map[string]string{"id": "tskey-client-abc", "tag": "stackr"}})
+	got := map[string]string{}
+	for _, inv := range errs.Invalids(err) {
+		got[inv.Field] = inv.Msg
+	}
+	if len(got) != 2 || got["id"] != "This is the secret. Paste the client ID." || got["tag"] == "" {
+		t.Fatalf("errors = %v", got)
+	}
+	if _, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: &acme, Kind: "x-lower", Values: map[string]string{"id": "k7", "tag": " TAG:Web "}}); err != nil {
+		t.Fatal(err)
+	}
+	if sent != "tag:web" {
+		t.Fatalf("the connector got %q", sent)
+	}
 }

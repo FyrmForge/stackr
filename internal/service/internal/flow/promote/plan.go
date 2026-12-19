@@ -3,6 +3,8 @@ package promote
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +46,11 @@ type Plan struct {
 	Changes  []Change `json:"changes"`
 	Blockers []string `json:"blockers,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Opens are the private sites this promote turns public, OpensCode what
+	// confirms exactly them: a promote that opens any runs only with that
+	// code (WithOpens), and never from a push or an image watch.
+	Opens     []string `json:"opens,omitempty"`
+	OpensCode string   `json:"opens_code,omitempty"`
 	// Unsettled: the env does not run this release in full (its pointer is
 	// another release, or a rollout of it stopped), so a plan with no rows
 	// still has work: promote moves the pointer or finishes the rollout.
@@ -57,7 +64,8 @@ type Plan struct {
 	Deployed []string `json:"-"`
 	// SingleMove is the env pin whose separate approval can unblock this
 	// plan. The ordinary promote still refuses every blocker.
-	SingleMove *PlacementWrite `json:"-"`
+	SingleMove  *PlacementWrite `json:"-"`
+	moveBlocker int
 	// RetainedVolumeChange flags a transfer that would require a separate
 	// review of a volume being orphaned or re-adopted.
 	RetainedVolumeChange bool `json:"-"`
@@ -66,7 +74,7 @@ type Plan struct {
 }
 
 func (p *Plan) OnlySingleMove() bool {
-	return p.SingleMove != nil && len(p.Blockers) == 1
+	return p.SingleMove != nil && len(p.Blockers) == 1 && p.moveBlocker == 0
 }
 
 type fixedReleaseKey struct{}
@@ -239,16 +247,17 @@ type work struct {
 	params    []params.Entry
 	// paramScope (set by planParams) is where params land: the env's own scope.
 	paramScope  params.Scope
-	prParams    []params.Entry // a static env's promote also writes the file's pr block to the stack pr scope
-	drops       []paramDrop    // names the file no longer sets
-	ticked      []string       // secret removal keys the caller ticked
+	prParams    []params.Entry  // a static env's promote also writes the file's pr block to the stack pr scope
+	drops       []paramDrop     // names the file no longer sets
+	ticked      []string        // secret removal keys the caller ticked
+	opens       map[string]bool // private sites the plan opens to the public
 	declare     map[string]VolumeConf
 	orphan      []store.Volume
 	creates     []store.Tile
 	updates     [][2]store.Tile // old, new
 	deletes     []store.Tile
 	domains     map[string]domainWork          // by tile slug
-	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the widening ask
+	wants       map[string][]deploy.DomainWant // the file's domains by tile slug, for the forward auth ask
 	hostIngress map[string]string              // the tile_ingress the file names per host, as planned so far
 	fileIngress map[string]string              // the same over the whole file, read before any tile is planned
 	hosts       []string                       // the file's literal hostnames, for the records checks
@@ -394,6 +403,8 @@ func (f *Flow) plan(ctx context.Context, envID, releaseID string, log io.Writer)
 			return nil, nil, err
 		}
 	}
+	p.Opens = slices.Sorted(maps.Keys(w.opens))
+	p.OpensCode = opensCode(p.Opens)
 	return p, w, nil
 }
 
@@ -590,8 +601,7 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 	}
 	var nodeName string
 	var onDisk bool
-	// The move review names the destination separately. Using the current
-	// source in create details would change those rows after cutover.
+	// The review already names the destination. The source would make these details change after cutover.
 	if fixed, _ := ctx.Value(fixedReleaseKey{}).(bool); f.NodeOf != nil && !fixed {
 		nodeName, onDisk = f.NodeOf(ctx, e.ID)
 	}
@@ -900,6 +910,7 @@ func claimHost(p *Plan, w *work, rr *params.Resolver, name string, dc DomainConf
 			p.block("tile %s: domain %s: %v", name, dc.Host, err)
 			return "", nil, false
 		}
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".") // the form every check and the leaf see
 		if domainres.CheckOrgSquat(host, w.st.OrgID, w.orgs) != nil {
 			p.block("tile %s: host %q starts with another organization's slug", name, host)
 			return "", nil, false
@@ -976,6 +987,13 @@ func (f *Flow) planDomains(
 	}
 	dw := domainWork{update: map[string]domain.Spec{}}
 	want := map[string]bool{}
+	type added struct { // a new row, to be paired with the row its path left
+		change int
+		host   string
+		path   string
+		sp     domain.Spec
+	}
+	var adds []added
 	for _, dc := range tc.Domains {
 		host, resID, ok := claimHost(p, w, rr, name, dc)
 		if !ok {
@@ -994,7 +1012,10 @@ func (f *Flow) planDomains(
 		if w.wants == nil {
 			w.wants = map[string][]deploy.DomainWant{}
 		}
-		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path), Through: sp.Extras.Through}
+		if _, err := domain.CleanPath(dc.Path); err != nil {
+			p.block("tile %s: %s: %v", name, host, err)
+		}
+		dwant := deploy.DomainWant{Host: host, Path: normPath(dc.Path)}
 		if sp.Extras.ForwardAuth != nil {
 			dwant.FwdURL = sp.Extras.ForwardAuth.URL
 			if _, _, err := domain.FwdHost(dwant.FwdURL); err != nil {
@@ -1002,10 +1023,10 @@ func (f *Flow) planDomains(
 			}
 		}
 		w.wants[name] = append(w.wants[name], dwant)
-		key := strings.ToLower(host) + normPath(dc.Path)
+		key := domKey(host, dc.Path)
 		want[key] = true
 		for _, o := range all {
-			if o.Host+o.Path == key && o.TileID != old.ID {
+			if domKey(o.Host, o.Path) == key && o.TileID != old.ID {
 				p.block("tile %s: %s is already routed to another tile", name, key)
 			}
 		}
@@ -1039,6 +1060,20 @@ func (f *Flow) planDomains(
 				return err
 			}
 		}
+		if f.CheckHostRow != nil {
+			explicit := sp.TileIngress
+			if explicit == "" && ok && row.TileIngress != "" {
+				explicit = ClearsPick
+			}
+			err := f.CheckHostRow(ctx, w.st.OrgID, host, explicit, w.e.Slug, w.e.Type == environment.Ephemeral)
+			_, conflict := errs.IsConflict(err)
+			switch {
+			case conflict:
+				p.block("tile %s: domain %s: %v", name, host, err)
+			case err != nil:
+				return err
+			}
+		}
 		if sp.TileIngress != "" && f.CheckIngressLock != nil && (!ok || row.TileIngress != sp.TileIngress) {
 			err := f.CheckIngressLock(ctx, w.st.OrgID, host, sp.TileIngress)
 			_, conflict := errs.IsConflict(err)
@@ -1046,6 +1081,18 @@ func (f *Flow) planDomains(
 			case conflict:
 				p.block("tile %s: domain %s: %v", name, host, err)
 			case err != nil:
+				return err
+			}
+		}
+		rowID := ""
+		if ok {
+			rowID = row.ID
+		}
+		// a row the file leaves as it is flips nothing; only the others are worked out
+		flipNote := ""
+		if !ok || sigOf(sp) != sigRow(row) {
+			var err error
+			if flipNote, err = f.planFlips(ctx, p, w, name, host, rowID, sp); err != nil {
 				return err
 			}
 		}
@@ -1064,10 +1111,11 @@ func (f *Flow) planDomains(
 		}
 		switch {
 		case !ok:
-			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes})
+			adds = append(adds, added{len(p.Changes), host, domain.PathKey(dc.Path), sp})
+			p.add(Change{Kind: "domain", Tile: name, New: key, Note: notes, Impact: flipNote})
 			dw.add = append(dw.add, sp)
 		case sigOf(sp) != sigRow(row):
-			public, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
+			public, why, err := f.isPublic(ctx, w.st.OrgID, host, row, sp)
 			if err != nil {
 				return err
 			}
@@ -1083,7 +1131,10 @@ func (f *Flow) planDomains(
 				Details: det,
 			}
 			if public {
-				c.Impact = publicImpact
+				c.Impact = why
+			}
+			if flipNote != "" {
+				c.Impact = flipNote
 			}
 			p.add(c)
 			dw.update[row.ID] = sp
@@ -1095,9 +1146,31 @@ func (f *Flow) planDomains(
 		if row.Auto && row.RedirectTo != "" {
 			continue
 		}
-		if !want[row.Host+row.Path] {
+		if !want[domKey(row.Host, row.Path)] {
 			p.add(Change{Kind: "domain", Tile: name, Old: row.Host + row.Path})
 			dw.remove = append(dw.remove, row)
+		}
+	}
+	// A host the file changes is one row out and one in, but the site is the
+	// same: where one row left a path and one came for it, the new row takes
+	// the old one's place for the flip check (a private name that leaves for
+	// a public one opens the site).
+	for _, a := range adds {
+		var left []store.Domain
+		for _, r := range dw.remove {
+			if domain.PathKey(r.Path) == a.path {
+				left = append(left, r)
+			}
+		}
+		// a split or a merge: every new host takes the place of every row that left the path
+		for _, l := range left {
+			note, err := f.planFlips(ctx, p, w, name, a.host, l.ID, a.sp)
+			if err != nil {
+				return err
+			}
+			if c := &p.Changes[a.change]; note != "" && !strings.Contains(c.Impact, note) {
+				c.Impact = strings.Trim(c.Impact+", "+note, ", ")
+			}
 		}
 	}
 	if len(dw.add)+len(dw.update)+len(dw.remove) > 0 {
@@ -1121,7 +1194,7 @@ func (f *Flow) planRecords(ctx context.Context, p *Plan, w *work, name string, d
 		return "", nil
 	}
 	hosts := slices.DeleteFunc(slices.Clone(w.hosts), func(h string) bool { return strings.EqualFold(h, host) })
-	out, notes, err := f.CheckDNS(ctx, w.st.OrgID, host, recs, row.Records, dc.DNS == "managed", hosts)
+	out, notes, err := f.CheckDNS(WithIngressEnv(ctx, IngressEnv{Slug: w.e.Slug, PR: w.e.Type == environment.Ephemeral}), w.st.OrgID, host, sp.TileIngress, recs, row.Records, dc.DNS == "managed", hosts)
 	_, invalid := errs.IsInvalid(err)
 	_, conflict := errs.IsConflict(err)
 	if invalid || conflict {
@@ -2400,19 +2473,24 @@ func sigRecords(rs []store.CustomRecord) string {
 }
 
 func findDomain(ds []store.Domain, key string) (store.Domain, bool) {
-	i := slices.IndexFunc(ds, func(d store.Domain) bool { return d.Host+d.Path == key })
+	i := slices.IndexFunc(ds, func(d store.Domain) bool { return domKey(d.Host, d.Path) == key })
 	if i < 0 {
 		return store.Domain{}, false
 	}
 	return ds[i], true
 }
 
+// normPath is a file's path as a row stores it; one that cannot be cleaned
+// stays as written (the plan blocks it).
 func normPath(p string) string {
-	if p = strings.TrimSpace(p); p == "/" {
-		return ""
+	if c, err := domain.CleanPath(p); err == nil {
+		return c
 	}
-	return p
+	return strings.TrimSpace(p)
 }
+
+// domKey is the address of a row as Caddy compares it, no case, path cleaned.
+func domKey(host, path string) string { return strings.ToLower(host) + domain.PathKey(path) }
 
 func defaultsJSON(d Defaults) string { return jsonOf(d) }
 
@@ -2467,3 +2545,69 @@ func or[T comparable](a, b T) T {
 }
 
 func short(sha string) string { return sha[:min(7, len(sha))] }
+
+// planFlips is what a row of the file does to who can reach its host. A
+// private address it would open to the public is an impact line the approver
+// confirms (Plan.Opens); a flip from a PR env is refused, nobody there is
+// asked. A private one is the impact line too.
+func (f *Flow) planFlips(ctx context.Context, p *Plan, w *work, name, host, rowID string, sp domain.Spec) (string, error) {
+	if f.RowFlips == nil {
+		return "", nil
+	}
+	pr := w.e.Type == environment.Ephemeral
+	flips, err := f.RowFlips(ctx, w.st.OrgID, w.e.Slug, pr, rowID, host, sp.TileIngress)
+	if _, conflict := errs.IsConflict(err); conflict {
+		p.block("tile %s: domain %s: %v", name, host, err)
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, fl := range flips {
+		switch {
+		case pr:
+			p.block("tile %s: domain %s: a PR env cannot change who can reach %s", name, host, fl.Host)
+		case !fl.ToPrivate:
+			if w.opens == nil {
+				w.opens = map[string]bool{}
+			}
+			w.opens[fl.Host] = true
+			lines = append(lines, opensImpact+": "+fl.Host)
+		default:
+			lines = append(lines, fl.Host+" becomes private")
+		}
+	}
+	return strings.Join(lines, ", "), nil
+}
+
+type opensKey struct{}
+
+// WithOpens carries the code a person confirmed the opening of private sites
+// with; Apply runs a plan that opens any only under exactly its code.
+func WithOpens(ctx context.Context, code string) context.Context {
+	return context.WithValue(ctx, opensKey{}, code)
+}
+
+func opensCode(hosts []string) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	h := sha256.Sum256([]byte(strings.Join(hosts, "\n")))
+	return hex.EncodeToString(h[:4])
+}
+
+// checkOpens refuses a plan that opens private sites unless its code was
+// confirmed.
+func checkOpens(ctx context.Context, p *Plan) error {
+	if len(p.Opens) == 0 {
+		return nil
+	}
+	have, _ := ctx.Value(opensKey{}).(string)
+	switch {
+	case have == "":
+		return errs.Conflictf("%s would become public. Only a person who confirms it can promote this; a push or an image watch never does.", strings.Join(p.Opens, ", "))
+	case have != p.OpensCode:
+		return errs.Conflictf("The sites that become public changed since the plan (%s). Plan again.", strings.Join(p.Opens, ", "))
+	}
+	return nil
+}

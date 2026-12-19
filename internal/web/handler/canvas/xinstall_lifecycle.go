@@ -35,7 +35,7 @@ func (h *handler) xRemovalReview(c *echo.Context, x xinst, status int, msg strin
 	}
 	v := xui.RemovalReviewView{
 		Action: x.base + "/lifecycle/remove", Revision: plan.Revision, Error: msg,
-		Accounts: plan.Accounts, Warnings: plan.Warnings, Steps: connpanel.LifecycleSteps(plan.Steps),
+		Accounts: plan.Accounts, CutsOffPanel: plan.CutsOffPanel, Warnings: plan.Warnings, Steps: connpanel.LifecycleSteps(plan.Steps),
 	}
 	for _, p := range plan.Permissions {
 		v.Permissions = append(v.Permissions, connectors.Perm{Name: p.Name, Words: p.Words, Reason: p.Reason, Dangerous: p.Dangerous})

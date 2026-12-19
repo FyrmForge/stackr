@@ -117,7 +117,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(PUT, path, body)
+			v, err := a.callAsk(PUT, path, body)
 			if err != nil {
 				return err
 			}
@@ -172,7 +172,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(POST, path, body)
+			v, err := a.callAsk(POST, path, body)
 			if err != nil {
 				return err
 			}
@@ -230,7 +230,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 			if err != nil {
 				return err
 			}
-			v, err := a.call(PUT, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1])+"/tile-ingress",
+			v, err := a.callAsk(PUT, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1])+"/tile-ingress",
 				map[string]any{"tile_ingress": args[2]})
 			if err != nil {
 				return err

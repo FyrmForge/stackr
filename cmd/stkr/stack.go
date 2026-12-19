@@ -26,7 +26,7 @@ var (
 	operatedCols = []string{"engine", "allow", "env_pairs", "tile_id", "id"}
 	sliceCols    = []string{"slug", "kind", "provision_from", "default_access", "on_remove", "url", "id"}
 	releaseCols  = []string{"number", "commit", "message", "source", "runs_in", "state", "created_at", "id"}
-	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "id"}
+	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "move", "id"}
 	paramCols    = []string{"collection", "name", "kind", "value", "scope_kind"}
 	volumeCols   = []string{"slug", "name", "scope_kind", "orphaned_at", "id"}
 	schedCols    = []string{"id", "method", "cron", "timezone", "keep", "mode", "dest_id"}
@@ -232,7 +232,7 @@ func (a *app) patch(use, op, short string, lv level, key string) *cobra.Command 
 func (a *app) rename(use, op, short string, lv level) *cobra.Command {
 	n := strings.Count(use, " ")
 	return leaf(use, op, short, exact(n), a.at(lv, func(_ *cobra.Command, p string, args []string) error {
-		v, err := a.call(PATCH, p, map[string]string{"name": args[n-1]})
+		v, err := a.callAsk(PATCH, p, map[string]any{"name": args[n-1]})
 		if err == nil {
 			m, _ := v.(map[string]any)
 			err = a.relink(p, cell(m["slug"]))
@@ -693,6 +693,19 @@ func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question
 			}
 		}
 		body = map[string]any{"ticked": remove}
+	}
+	if code, _ := pl["opens_code"].(string); code != "" {
+		// the person sees what opens before the yes; the code ties the yes to exactly that list
+		a.say("%s", "These private sites become public:")
+		for _, h := range asList(pl["opens"]) {
+			a.say("  %s", cell(h))
+		}
+		m, _ := body.(map[string]any)
+		if m == nil {
+			m = map[string]any{}
+		}
+		m["confirm"] = code
+		body = m
 	}
 	if err := a.confirm(question); err != nil {
 		return err
@@ -1283,7 +1296,7 @@ func (a *app) domains() *cobra.Command {
 			body["host"] = args[0]
 		}
 		guardFlags(c, body)
-		v, err := a.call(POST, p+"/domains"+waitQuery(noWait), body)
+		v, err := a.callAsk(POST, p+"/domains"+waitQuery(noWait), body)
 		if err != nil {
 			return err
 		}
@@ -1334,7 +1347,7 @@ func (a *app) domains() *cobra.Command {
 			body[k] = v
 		}
 		guardFlags(c, body)
-		v, err := a.call(PUT, p+"/domains/"+cell(cur["id"]), body)
+		v, err := a.callAsk(PUT, p+"/domains/"+cell(cur["id"]), body)
 		if err != nil {
 			return err
 		}

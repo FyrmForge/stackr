@@ -20,7 +20,7 @@ func TestFileRecords(t *testing.T) {
 		managed bool
 		recs    []store.CustomRecord
 	}
-	w.f.CheckDNS = func(_ context.Context, _, host string, recs, have []store.CustomRecord, managed bool, _ []string) ([]store.CustomRecord, []string, error) {
+	w.f.CheckDNS = func(_ context.Context, _, host, _ string, recs, have []store.CustomRecord, managed bool, _ []string) ([]store.CustomRecord, []string, error) {
 		seen.managed, seen.recs = managed, recs
 		if host == "shop.example.org" {
 			return nil, nil, errs.Conflictf("shop.example.org is not in a managed domain: stackr does not manage example.org")

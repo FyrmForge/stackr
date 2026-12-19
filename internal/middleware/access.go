@@ -258,6 +258,7 @@ var byVerb = map[string]bool{
 	"record":     true, // a custom DNS record's id inside the domain or zone the route names
 	"install":    true, // an installed connector's id; the verb takes the route's level and refuses an install of another
 	"standby":    true, // a standby member id; the service checks it belongs to the route's instance tile
+	"field":      true, // a form field's name, for the blur check; nothing org-owned
 }
 
 // KnownParam reports whether a route param is org-checked or verb-scoped;
@@ -347,6 +348,8 @@ func HTTPError(err error) error {
 	case service.DockerUnreachable(err):
 		return echo.NewHTTPError(http.StatusServiceUnavailable,
 			"Docker is not reachable on this server. Try again once it is back.")
+	case errors.As(err, new(*service.ConfirmNeeded)), errors.As(err, new(*service.MoveNeeded)):
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case errors.As(err, new(*service.RecordTaken)):
 		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	case errors.As(err, new(SetupPending)):

@@ -19,9 +19,23 @@ const TooDeep = "Name is too deep for the certificate."
 // ingress ("" = direct).
 type Zone struct{ Name, Default string }
 
-// Picked is the ingress that applies and why, when it is not the address's
-// own choice.
-type Picked struct{ Name, Why string }
+// Tier is the default ingress of the tier an address's env is in, or of
+// the org's PR envs. Source is SrcTier or SrcPR, Label names it for the
+// reason ("tier prod", "PR default"); Default "" = none set.
+type Tier struct{ Source, Label, Default string }
+
+// Where a pick came from.
+const (
+	SrcHost    = "host"    // the address's own pick
+	SrcTier    = "tier"    // its tier's default
+	SrcPR      = "pr"      // the org's PR default
+	SrcZone    = "zone"    // its managed domain's default
+	SrcDefault = "default" // nothing set: direct
+)
+
+// Picked is the ingress that applies, why when it is not the address's own
+// choice, and where it came from.
+type Picked struct{ Name, Why, Source string }
 
 // depth is the labels host has below the zone: the zone itself is 0.
 func depth(host, zone string) int {
@@ -49,26 +63,38 @@ func tooDeep(o connectors.Ingress, host string, z Zone) bool {
 }
 
 // Pick is the ingress host uses: the one it names when the name is not too
-// deep for it, else the zone's default when the name is not too deep for it,
-// else direct.
-func Pick(explicit, host string, z Zone, offered []connectors.Ingress) Picked {
+// deep for it, else its tier's (or the PR) default, else the zone's default
+// (each when the name is not too deep for it), else direct.
+func Pick(explicit, host string, z Zone, t Tier, offered []connectors.Ingress) Picked {
 	if explicit != "" {
 		if o, ok := find(offered, explicit); ok && tooDeep(o, host, z) {
-			return Picked{Name: Direct, Why: TooDeep} // a rename can leave a host too deep
+			return Picked{Name: Direct, Why: TooDeep, Source: SrcHost} // a rename can leave a host too deep
 		}
-		return Picked{Name: explicit}
+		return Picked{Name: explicit, Source: SrcHost}
 	}
-	if z.Default == "" || z.Default == Direct {
-		return Picked{Name: Direct}
+	if t.Default != "" {
+		return fromDefault(t.Default, "From "+t.Label+".", t.Source, host, z, offered)
 	}
-	o, ok := find(offered, z.Default)
+	return fromDefault(z.Default, "From "+z.Name+".", SrcZone, host, z, offered)
+}
+
+// fromDefault is the pick of a default: direct when it is none, direct, not
+// offered or too deep.
+func fromDefault(def, why, src, host string, z Zone, offered []connectors.Ingress) Picked {
+	if def == "" {
+		return Picked{Name: Direct, Source: SrcDefault}
+	}
+	if def == Direct {
+		return Picked{Name: Direct, Source: src}
+	}
+	o, ok := find(offered, def)
 	if !ok {
-		return Picked{Name: Direct}
+		return Picked{Name: Direct, Source: src}
 	}
 	if tooDeep(o, host, z) {
-		return Picked{Name: Direct, Why: TooDeep}
+		return Picked{Name: Direct, Why: TooDeep, Source: src}
 	}
-	return Picked{Name: z.Default, Why: "From " + z.Name + "."}
+	return Picked{Name: def, Why: why, Source: src}
 }
 
 // Check refuses a name that is not on offer, and an explicit ingress the

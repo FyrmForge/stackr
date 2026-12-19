@@ -59,16 +59,12 @@ func (f *Flow) checkHostAccess(ctx context.Context, p *Plan, w *work) error {
 		if err != nil {
 			return err
 		}
-		through, err := f.D.Settings.Get(ctx, "sites_through")
-		if err != nil {
-			return err
-		}
 		for _, r := range rows {
 			ask, err := f.D.FwdAuthSet(ctx, r, w.wants[r.Slug], have)
 			if err != nil {
 				return err
 			}
-			want = want.Union(deploy.WidenSet(r, w.wants[r.Slug], through, lv...)).Union(ask)
+			want = want.Union(deploy.WidenSet(r, lv...)).Union(ask)
 		}
 	}
 	if m := want.Missing(have); len(m) > 0 {

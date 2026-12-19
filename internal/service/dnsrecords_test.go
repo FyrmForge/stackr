@@ -18,9 +18,9 @@ import (
 // recordsRig is dnsRig with acme.dev managed through a server connector
 // for every org, the controller's records pointing at 198.51.100.1, and
 // acme's shop/dev/api tile.
-func recordsRig(t *testing.T) (*servicetest.Env, string, string, servicetest.Tile) {
+func recordsRig(t *testing.T, opts ...service.Option) (*servicetest.Env, string, string, servicetest.Tile) {
 	t.Helper()
-	env, acme, other := dnsRig(t)
+	env, acme, other := dnsRig(t, opts...)
 	ctx := context.Background()
 	setIP(t, env, "198.51.100.1")
 	srv, err := env.Orch.AddConnector(ctx, service.ConnectorAdd{OrgID: nil, Kind: "namecheap", Values: account()})
@@ -377,7 +377,7 @@ func TestDNSFlipBackKeepsWantedRecord(t *testing.T) {
 		env.DNS.FailAfter(1, errProviderDown) // the put lands, the delete fails
 		_ = env.Orch.SyncProxy(ctx)
 		env.Orch.WaitDNS()
-		}
+	}
 	env.DNS.Fail(nil)
 	resync(t, env)
 	resync(t, env)

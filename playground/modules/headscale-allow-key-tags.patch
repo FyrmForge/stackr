@@ -1,0 +1,80 @@
+diff --git a/hscontrol/auth_test.go b/hscontrol/auth_test.go
+index 7967eee..af04817 100644
+--- a/hscontrol/auth_test.go
++++ b/hscontrol/auth_test.go
+@@ -1004,6 +1004,46 @@ func TestAuthenticationFlows(t *testing.T) {
+ 			wantError:  true, // RequestTags rejected for PreAuthKey registrations
+ 		},
+ 
++		// TEST: Tagged PreAuthKey accepts RequestTags the key already carries (playground patch)
++		// EXPECTED: Registration succeeds; the same tag set is on the node
++		{
++			name: "tagged_preauth_key_accepts_request_tags_on_the_key",
++			setupFunc: func(t *testing.T, app *Headscale) (string, error) {
++				t.Helper()
++
++				user := app.state.CreateUserForTest("tagged-pak-samecase-user")
++
++				pak, err := app.state.CreatePreAuthKey(user.TypedID(), true, false, nil, []string{"tag:authorized"})
++				if err != nil {
++					return "", err
++				}
++
++				return pak.Key, nil
++			},
++			request: func(authKey string) tailcfg.RegisterRequest {
++				return tailcfg.RegisterRequest{
++					Auth: &tailcfg.RegisterResponseAuth{
++						AuthKey: authKey,
++					},
++					NodeKey: nodeKey1.Public(),
++					Hostinfo: &tailcfg.Hostinfo{
++						Hostname:    "tagged-pak-samecase-node",
++						RequestTags: []string{"tag:authorized"},
++					},
++					Expiry: time.Now().Add(24 * time.Hour),
++				}
++			},
++			machineKey: machineKey1.Public,
++			wantAuth:   true,
++			validate: func(t *testing.T, resp *tailcfg.RegisterResponse, app *Headscale) {
++				t.Helper()
++
++				node, found := app.state.GetNodeByNodeKey(nodeKey1.Public())
++				require.True(t, found)
++				assert.Equal(t, []string{"tag:authorized"}, node.Tags().AsSlice())
++			},
++		},
++
+ 		// === RE-AUTHENTICATION SCENARIOS ===
+ 		// TEST: Existing node re-authenticates with new pre-auth key
+ 		// WHAT: Tests that existing node can re-authenticate using new pre-auth key
+diff --git a/hscontrol/state/state.go b/hscontrol/state/state.go
+index 48d3276..62273aa 100644
+--- a/hscontrol/state/state.go
++++ b/hscontrol/state/state.go
+@@ -1332,7 +1332,10 @@ func (s *State) createAndSaveNewNode(params newNodeParams) (types.NodeView, erro
+ 
+ 	// Reject advertise-tags for PreAuthKey registrations early, before any resource allocation.
+ 	// PreAuthKey nodes get their tags from the key itself, not from client requests.
+-	if params.PreAuthKey != nil && params.Hostinfo != nil && len(params.Hostinfo.RequestTags) > 0 {
++	// Playground patch: tags the key already carries may be requested (a tsnet node with
++	// AdvertiseTags does, and Tailscale accepts it); any other tag is still refused.
++	if params.PreAuthKey != nil && params.Hostinfo != nil &&
++		slices.ContainsFunc(params.Hostinfo.RequestTags, func(t string) bool { return !slices.Contains(params.PreAuthKey.Tags, t) }) {
+ 		return types.NodeView{}, fmt.Errorf("%w %v are invalid or not permitted", ErrRequestedTagsInvalidOrNotPermitted, params.Hostinfo.RequestTags)
+ 	}
+ 
+diff --git a/hscontrol/types/version.go b/hscontrol/types/version.go
+index 6676c92..1e583bb 100644
+--- a/hscontrol/types/version.go
++++ b/hscontrol/types/version.go
+@@ -44,7 +44,7 @@ var buildInfo = sync.OnceValues(func() (*debug.BuildInfo, bool) {
+ 
+ var GetVersionInfo = sync.OnceValue(func() *VersionInfo {
+ 	info := &VersionInfo{
+-		Version:   "dev",
++		Version:   "0.28.0",
+ 		Commit:    "unknown",
+ 		BuildTime: "unknown",
+ 		Go: GoInfo{
