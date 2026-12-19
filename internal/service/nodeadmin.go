@@ -13,6 +13,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -366,6 +367,17 @@ func (o *Orchestrator) dropNode(ctx context.Context, by *Principal, n store.Node
 		}
 	}
 	err := o.store.Tx(ctx, func(tx store.Tx) error {
+		if forget {
+			pauses, err := tx.JobPauses.List(ctx)
+			if err != nil {
+				return err
+			}
+			for _, hold := range pauses {
+				if job.Overlaps(job.ClaimSet(job.Node(n.ID)), []string{hold.Resource}) {
+					return jobs.ErrPaused
+				}
+			}
+		}
 		now := time.Now().UTC()
 		if _, err := tx.NodeCerts.RevokeNode(ctx, n.ID, now); err != nil {
 			return err

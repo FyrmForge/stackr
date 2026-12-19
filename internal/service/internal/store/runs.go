@@ -30,12 +30,17 @@ type RunStore interface {
 	ListByTile(ctx context.Context, tileID string) ([]Run, error)
 	ListByStatus(ctx context.Context, status string) ([]Run, error)
 	Update(ctx context.Context, r Run) error
+	SetJob(ctx context.Context, id, jobID string) error
 	Delete(ctx context.Context, id string) error
 }
 
 var runsT = newTable[Run]("runs", nil)
 
 type runs struct{ crud[Run] }
+
+func (s runs) SetJob(ctx context.Context, id, jobID string) error {
+	return affected(s.q.ExecContext(ctx, `UPDATE runs SET job_id = ? WHERE id = ?`, jobID, id))
+}
 
 func (s runs) ListByTile(ctx context.Context, tileID string) ([]Run, error) {
 	return s.many(ctx, "tile_id = ?", tileID)

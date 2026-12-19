@@ -2,9 +2,11 @@ package canvas_test
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -283,6 +285,163 @@ func TestXInstallRemove(t *testing.T) {
 	}
 }
 
+func TestXInstallLifecycleRemovalReviewAndRecovery(t *testing.T) {
+	r := newXRig(t)
+	ctx := context.Background()
+	in, err := r.env.Store.ConnectorInstalls.Get(ctx, r.srvInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := strings.Replace(in.Manifest, "contract: 1", "contract: 2", 1)
+	i, j := strings.Index(m, "network:\n"), strings.Index(m, "run:\n")
+	in.Manifest = m[:i] + m[j:] + `
+lifecycle:
+  active:
+    command: [connector, serve]
+    permissions: []
+  remove:
+    permissions: []
+    warnings: [This clears provider data.]
+    steps:
+      - id: cleanup
+        name: Clear provider data
+        command: [connector, command-must-stay-private]
+`
+	if err := r.env.Store.ConnectorInstalls.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.owner.do(t, "GET", r.srvPath("/remove-plan"), nil, true)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("owner's server removal review = %d", rec.Code)
+	}
+	body := r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
+	has(t, body, "Review removal", r.srvPath("/remove-plan"))
+	body = r.admin.do(t, "GET", r.srvPath("/remove-plan"), nil, true).Body.String()
+	has(t, body, "This clears provider data.", "Clear provider data", "Stop serving", "Remove local runtime", "Start removal")
+	lacks(t, body, "command-must-stay-private")
+	hidden := func(body, field string) string {
+		t.Helper()
+		match := regexp.MustCompile(`name="` + field + `" value="([^"]+)"`).FindStringSubmatch(body)
+		if len(match) < 2 {
+			t.Fatalf("missing %q field in %s", field, body)
+		}
+		return html.UnescapeString(match[1])
+	}
+	r.env.Docker.Edit(func() { r.env.Docker.ExitCode = 2 })
+	rec = r.admin.do(t, "POST", r.srvPath("/lifecycle/remove"), url.Values{"revision": {"stale"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity || rec.Header().Get("HX-Retarget") != "#connector-modal" {
+		t.Fatalf("stale removal review = %d\n%s", rec.Code, rec.Body)
+	}
+	rec = r.admin.do(t, "POST", r.srvPath("/lifecycle/remove"), url.Values{"revision": {hidden(body, "revision")}}, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start removal = %d\n%s", rec.Code, rec.Body)
+	}
+	has(t, rec.Body.String(), `id="tab-status"`, `sse-swap="status"`)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
+		if strings.Contains(body, "Force removal") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("removal did not pause\n%s", body)
+		}
+	}
+	has(t, body, `id="tab-status"`, "Needs attention", "Clear provider data", "Confirm step completed", "Force removal")
+	lacks(t, body, "Retry step", "command-must-stay-private")
+	reload := r.admin.do(t, "GET", "/?drawer=xinstall:"+r.srvInst+"&tab=settings", nil, false)
+	has(t, reload.Body.String(), `hx-get="`+r.srvPath("?tab=settings")+`" hx-trigger="load"`)
+	body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
+	has(t, body, `id="tab-status"`, "Clear provider data", "Force removal")
+	recovery := url.Values{"run_id": {hidden(body, "run_id")}, "job_id": {hidden(body, "job_id")}, "generation": {hidden(body, "generation")}}
+	rec = r.admin.do(t, "POST", r.srvPath("/lifecycle/force-remove"), recovery, true)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("force without evidence = %d\n%s", rec.Code, rec.Body)
+	}
+	defer canvas.XLiveEvery(20 * time.Millisecond)()
+	was := stream.PollEvery
+	stream.PollEvery = 20 * time.Millisecond
+	defer func() { stream.PollEvery = was }()
+	events, done, cancel := r.admin.open(r.srvPath("/live?tab=status&lifecycle=1"))
+	defer cancel()
+	time.Sleep(100 * time.Millisecond)
+	recovery.Set("evidence", "Accepted unfinished provider cleanup.")
+	rec = r.admin.do(t, "POST", r.srvPath("/lifecycle/force-remove"), recovery, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("force removal = %d\n%s", rec.Code, rec.Body)
+	}
+	lacks(t, rec.Body.String(), recovery.Get("evidence"))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("removal did not end the open status stream")
+	}
+	has(t, events.Body.String(), "event: status", "Clear provider data", "Force removal", "This connector was removed.", "event: end")
+	lacks(t, events.Body.String(), recovery.Get("evidence"))
+}
+
+func TestXInstallLifecycleOutcomeFollowsLatestRun(t *testing.T) {
+	r := newXRig(t)
+	ctx := context.Background()
+	in, err := r.env.Store.ConnectorInstalls.Get(ctx, r.srvInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := strings.Replace(in.Manifest, "contract: 1", "contract: 2", 1)
+	i, j := strings.Index(m, "network:\n"), strings.Index(m, "run:\n")
+	in.Manifest = m[:i] + m[j:] + `
+lifecycle:
+  active:
+    command: [connector, serve]
+    permissions: []
+`
+	if err := r.env.Store.ConnectorInstalls.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	finished := time.Now().UTC()
+	const private = "raw migration diagnostic must stay private"
+	r.env.SeedUpgradeRun(t, in.ID, "old-run", "abandoned", "3.0.0", "4.0.0", private, &finished)
+	// A browser reload opens the drawer URL through the shell's load fragment.
+	reload := r.admin.do(t, "GET", "/?drawer=xinstall:"+r.srvInst, nil, false)
+	has(t, reload.Body.String(), `hx-get="`+r.srvPath("")+`"`)
+	body := r.admin.do(t, "GET", r.srvPath(""), nil, true).Body.String()
+	has(t, body, "Upgrade rolled back", "The previous connector version and local state were restored.", "3.0.0 → 4.0.0")
+	lacks(t, body, private, "Retry step")
+	if rec := r.owner.do(t, "GET", r.srvPath(""), nil, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("owner can read server outcome: status %d", rec.Code)
+	}
+
+	defer canvas.XLiveEvery(20 * time.Millisecond)()
+	was := stream.PollEvery
+	stream.PollEvery = 20 * time.Millisecond
+	defer func() { stream.PollEvery = was }()
+	events, done, cancel := r.admin.open(r.srvPath("/live?tab=status"))
+	defer cancel()
+	time.Sleep(100 * time.Millisecond)
+	r.env.SeedUpgradeRun(t, in.ID, "new-run", "running", "3.0.0", "4.1.0", "", nil)
+	body = r.admin.do(t, "GET", r.srvPath(""), nil, true).Body.String()
+	has(t, body, "Updating.")
+	lacks(t, body, "Upgrade rolled back")
+	time.Sleep(100 * time.Millisecond)
+	run, err := r.env.Store.ConnectorLifecycleRuns.Get(ctx, "new-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status = "done"
+	finished = time.Now().UTC()
+	run.FinishedAt, run.UpdatedAt = &finished, finished
+	if changed, err := r.env.Store.ConnectorLifecycleRuns.UpdateProgress(ctx, run, run.Generation); !changed || err != nil {
+		t.Fatalf("mark the upgrade done: changed=%v err=%v", changed, err)
+	}
+	body = r.admin.do(t, "GET", r.srvPath(""), nil, true).Body.String()
+	has(t, body, "The upgrade completed.", "3.0.0 → 4.1.0")
+	lacks(t, body, "Upgrade rolled back", "Updating.")
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	has(t, events.Body.String(), "Upgrade rolled back", "Updating.", "The upgrade completed.")
+	lacks(t, events.Body.String(), private)
+}
+
 // Every route answers only the right viewer: the org owner (or an admin) for
 // an org install, an admin for a server one; anyone else, 404 for a server
 // install and no drawer for an org one; a state change by none of them
@@ -432,15 +591,15 @@ func (r xrig) dropOwners(t *testing.T) {
 	}
 }
 
-func (r xrig) open(path string) (*httptest.ResponseRecorder, chan struct{}, func()) {
+func (b browser) open(path string) (*httptest.ResponseRecorder, chan struct{}, func()) {
 	req := httptest.NewRequest("GET", path, nil)
 	ctx, cancel := context.WithCancel(req.Context())
 	req = req.WithContext(ctx)
 	req.Header.Set("HX-Request", "true")
-	req.AddCookie(&http.Cookie{Name: r.owner.env.Orch.Sessions().CookieName(), Value: r.owner.session})
+	req.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
-	go func() { r.owner.h.ServeHTTP(rec, req); close(done) }()
+	go func() { b.h.ServeHTTP(rec, req); close(done) }()
 	return rec, done, cancel
 }
 
@@ -452,7 +611,7 @@ func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
 	was := stream.PollEvery
 	stream.PollEvery = 20 * time.Millisecond
 	defer func() { stream.PollEvery = was }()
-	rec, done, cancel := r.open(r.orgPath("/live?tab=status"))
+	rec, done, cancel := r.owner.open(r.orgPath("/live?tab=status"))
 	defer cancel()
 	time.Sleep(150 * time.Millisecond)
 	r.dropOwners(t)
@@ -471,7 +630,7 @@ func TestXInstallLogStreamEndsWhenAccessGoes(t *testing.T) {
 	wasHB := stream.Heartbeat
 	stream.Heartbeat = 50 * time.Millisecond
 	defer func() { stream.Heartbeat = wasHB }()
-	rec, done, cancel := r.open(r.orgPath("/logs/stream"))
+	rec, done, cancel := r.owner.open(r.orgPath("/logs/stream"))
 	defer cancel()
 	time.Sleep(200 * time.Millisecond)
 	select {
@@ -497,9 +656,9 @@ func TestXInstallStreamsEndWhenTheSessionEnds(t *testing.T) {
 	stream.PollEvery, stream.Heartbeat = 20*time.Millisecond, 50*time.Millisecond
 	defer func() { stream.PollEvery, stream.Heartbeat = was, wasHB }()
 	r.env.Docker.Edit(func() { r.env.Docker.StreamHold = true })
-	_, live, cancelLive := r.open(r.orgPath("/live?tab=status"))
+	_, live, cancelLive := r.owner.open(r.orgPath("/live?tab=status"))
 	defer cancelLive()
-	_, logs, cancelLogs := r.open(r.orgPath("/logs/stream"))
+	_, logs, cancelLogs := r.owner.open(r.orgPath("/logs/stream"))
 	defer cancelLogs()
 	time.Sleep(200 * time.Millisecond)
 	for _, d := range []chan struct{}{live, logs} {

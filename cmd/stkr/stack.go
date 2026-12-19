@@ -497,6 +497,10 @@ func (a *app) envs() *cobra.Command {
 		a.envLs(),
 		a.envLost(),
 		a.envRestore(),
+		a.envMove(),
+		a.envMoveStatus(),
+		a.envMoveCancel(),
+		a.envMoveRecover(),
 		a.get("ladder", "env.ladder", "List environments in promote order", atStack, "/ladder", envCols...),
 		a.get("get", "env.get", "Show the environment", atEnv, "", envCols...),
 		leaf("traffic", "env.traffic", "Show tile-to-tile traffic at the last 5 s sample", upTo(0),
@@ -608,16 +612,29 @@ func (a *app) changes(pl map[string]any, lists ...string) {
 }
 
 func (a *app) promote() *cobra.Command {
-	var dry bool
+	var dry, moveEnv, keepDNS bool
+	var destination, review string
 	var remove []string
-	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run",
+	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run,promote.move-plan,promote.move-run,env.backup-move-status",
 		"Promote a release (number or id) into --env: prints the plan, then asks", exact(1),
 		a.at(atEnv, func(c *cobra.Command, p string, args []string) error {
+			if moveEnv {
+				return a.moveAndPromote(c, p, args[0], promoteMoveOptions{
+					planOnly: dry, keepDNS: keepDNS, destination: destination, review: review, remove: remove,
+				})
+			}
+			if keepDNS || destination != "" || review != "" {
+				return usage("--keep-dns, --backup-destination and --move-review require --move")
+			}
 			return a.move(c, p, args[0], dry, "promote",
 				fmt.Sprintf("Promote release %s to %s?", args[0], last(p)), remove)
 		})))
-	c.Example = "  stkr promote 7 --stack shop --env prod\n  stkr promote 7 --stack shop --env prod --dry-run"
+	c.Example = "  stkr promote 7 --stack shop --env prod\n  stkr promote 7 --stack shop --env prod --dry-run\n  stkr promote 7 --stack shop --env prod --move --dry-run"
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
+	c.Flags().BoolVar(&moveEnv, "move", false, "review and confirm the environment move required by this release")
+	c.Flags().BoolVar(&keepDNS, "keep-dns", false, "leave managed DNS records as they are during the move")
+	c.Flags().StringVar(&destination, "backup-destination", "", "destination ID for the move backups")
+	c.Flags().StringVar(&review, "move-review", "", "require the fingerprint from an earlier combined review")
 	c.Flags().StringArrayVar(&remove, "remove", nil, "tick a removal row to apply it (repeatable; the plan lists the keys)")
 	return scoped(c, false)
 }

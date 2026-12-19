@@ -146,6 +146,24 @@ func ensureCanary(ctx context.Context, st *store.Store) error {
 	return st.Settings.SetSealed(ctx, store.CanaryKey, store.CanaryValue)
 }
 
+// prepareConnectorKV runs after the canary authenticates the master key.
+// For a panel restore, authenticate the restored values before serving.
+func prepareConnectorKV(ctx context.Context, st *store.Store, dataDir string) error {
+	if err := st.SealConnectorKV(ctx); err != nil {
+		return fmt.Errorf("sealing connector storage: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, installspec.RestoredMarker)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := st.VerifyConnectorKV(ctx); err != nil {
+		return fmt.Errorf("checking restored connector storage: %w", err)
+	}
+	return nil
+}
+
 // MasterKeyStatus is what Server settings, Keys shows about the master key.
 type MasterKeyStatus struct {
 	Gen     int

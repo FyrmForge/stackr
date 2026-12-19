@@ -23,6 +23,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 		return "xconn." + name
 	}
 	var user, upUser, node string
+	var installPublic, updatePublic []string
 	var memory int
 	var cpu float64
 	login := func(user string) (string, string, error) {
@@ -51,6 +52,10 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			}
 			plan := asMap(v)
 			a.sayReview(plan)
+			approved, err := connectorApprovals(plan, installPublic)
+			if err != nil {
+				return err
+			}
 			if err := a.confirm("Install " + cell(plan["label"]) + " " + cell(plan["version"]) + "?"); err != nil {
 				return err
 			}
@@ -58,10 +63,6 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 				if node, err = a.installNode(plan, node); err != nil {
 					return err
 				}
-			}
-			approved := []string{}
-			for _, p := range asList(plan["permissions"]) {
-				approved = append(approved, cell(asMap(p)["name"]))
 			}
 			body := map[string]any{
 				"image": args[0], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
@@ -75,17 +76,20 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			if cpu > 0 {
 				body["cpu"] = cpu
 			}
-			a.say("Installing. This waits up to a minute for it to answer.")
+			if len(asList(plan["lifecycle"])) == 0 {
+				a.say("Installing. This waits up to a minute for it to answer.")
+			}
 			v, err = a.call(POST, b, body)
 			if err != nil {
 				return err
 			}
-			return a.show(v, installCols...)
+			return a.showConnectorInstall(v)
 		})
 	install.Flags().StringVar(&user, "user", "", userHelp)
 	install.Flags().StringVar(&node, "node", "", "the node it runs on, by name or id (default: the controller)")
 	install.Flags().IntVar(&memory, "memory", 0, "memory limit in MB (default: what the connector asks for)")
 	install.Flags().Float64Var(&cpu, "cpu", 0, "CPU limit in cores (default: what the connector asks for)")
+	install.Flags().StringSliceVar(&installPublic, "approve-public-internet", nil, connectorPublicHelp)
 
 	ls := leaf("installs", op("list"), "List the installed connectors", exact(0),
 		func(c *cobra.Command, _ []string) error {
@@ -128,6 +132,10 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 				pm := asMap(p)
 				a.say("  warning: %s", cell(pm["message"]))
 			}
+			a.sayConnectorLifecycle(asMap(m["lifecycle"]))
+			if outcome := asMap(m["last_lifecycle"]); outcome != nil {
+				a.say("%s", plainText(cell(outcome["message"])))
+			}
 			return nil
 		})
 
@@ -150,23 +158,31 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 			plan := asMap(v)
 			a.sayReview(plan)
 			a.sayChange(asMap(plan["change"]))
-			if err := a.confirm("Update to " + cell(plan["version"]) + "? The token is replaced and it restarts."); err != nil {
-				return err
-			}
-			approved := []string{}
-			for _, p := range asList(plan["permissions"]) {
-				approved = append(approved, cell(asMap(p)["name"]))
-			}
-			a.say("Updating. This waits up to a minute for it to answer.")
-			v, err = a.call(POST, b+"/"+id+"/update", map[string]any{
-				"image": args[1], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
-			})
+			approved, err := connectorApprovals(plan, updatePublic)
 			if err != nil {
 				return err
 			}
-			return a.show(v, installCols...)
+			if err := a.confirm("Update to " + cell(plan["version"]) + "? The token is replaced and it restarts."); err != nil {
+				return err
+			}
+			body := map[string]any{
+				"image": args[1], "digest": plan["digest"], "approved": approved, "user": u, "password": pass,
+			}
+			if rev, _ := plan["settings_revision"].(string); rev != "" {
+				body["settings_revision"] = rev
+			} else if len(asList(plan["lifecycle"])) != 0 {
+				return fmt.Errorf("the update plan did not include a settings revision")
+			} else {
+				a.say("Updating. This waits up to a minute for it to answer.")
+			}
+			v, err = a.call(POST, b+"/"+id+"/update", body)
+			if err != nil {
+				return err
+			}
+			return a.showConnectorInstall(v)
 		})
 	update.Flags().StringVar(&upUser, "user", "", userHelp)
+	update.Flags().StringSliceVar(&updatePublic, "approve-public-internet", nil, connectorPublicHelp)
 
 	move := leaf("move <install> <node>", op("nodes")+","+op("move"), "Run an installed connector on another node (name or id)", exact(2),
 		func(c *cobra.Command, args []string) error {
@@ -210,19 +226,7 @@ func (a *app) installVerbs(server bool, base func(c *cobra.Command) (string, err
 	limits.Flags().IntVar(&mem, "memory", 0, "memory limit in MB")
 	limits.Flags().Float64Var(&cores, "cpu", 0, "CPU limit in cores")
 
-	uninstall := leaf("uninstall <install>", op("remove"), "Remove an installed connector (its connections must be removed first)", exact(1),
-		func(c *cobra.Command, args []string) error {
-			b, err := base(c)
-			if err != nil {
-				return err
-			}
-			if err := a.confirm("Uninstall connector " + args[0] + "? It stops and its stored data is deleted."); err != nil {
-				return err
-			}
-			_, err = a.call(DELETE, b+"/"+url.PathEscape(args[0]), nil)
-			return err
-		})
-	return []*cobra.Command{install, ls, inspect, update, move, limits, uninstall}
+	return append([]*cobra.Command{install, ls, inspect, update, move, limits}, a.connectorLifecycleVerbs(base, op)...)
 }
 
 // installNode is the id of the node a person named by name or id, from the
@@ -291,6 +295,14 @@ func (a *app) sayReview(p map[string]any) {
 	}
 	if len(ok) > 0 {
 		a.say("  nodes: %s", strings.Join(ok, ", "))
+	}
+	for _, item := range asList(p["lifecycle"]) {
+		stage := asMap(item)
+		if stage["declared"] != true {
+			continue
+		}
+		a.say("  lifecycle stage %s", plainText(cell(stage["stage"])))
+		a.sayConnectorSteps(stage)
 	}
 }
 

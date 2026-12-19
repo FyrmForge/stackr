@@ -466,6 +466,58 @@ func TestRenderConnectorAPI(t *testing.T) {
 	}
 }
 
+func TestFilterLifecycleStorage(t *testing.T) {
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.8.0/29")}
+	b.Connectors = []ConnNet{{
+		Subnet: b.Own[0], Gateway: netip.MustParseAddr("10.213.8.1"), StorageOnly: true,
+	}}
+	b.ConnectorPort = 7411
+	got := Render(nil, nil, b)
+	fwd := "-A STACKR-FWD -s 10.213.8.0/29 -j DROP\n" +
+		"-A STACKR-FWD -d 10.213.8.0/29 -j DROP\n" +
+		"-A STACKR-FWD -m conntrack ! --ctstate NEW -j RETURN\n"
+	in := "-A STACKR-IN -i br-+ -s 10.213.8.0/29 -d 10.213.8.1/32 -p tcp --dport 7411 -j ACCEPT\n" +
+		"-A STACKR-IN -i br-+ -s 10.213.8.0/29 -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN\n" +
+		"-A STACKR-IN -s 10.213.8.0/29 -j DROP\n" +
+		"-A STACKR-IN -m conntrack ! --ctstate NEW -j RETURN\n"
+	if !strings.Contains(got, fwd) || !strings.Contains(got, in) {
+		t.Fatalf("storage network could escape into generic rules:\n%s", got)
+	}
+}
+
+func TestFilterLifecyclePublicInternet(t *testing.T) {
+	b := testBase
+	b.Own = []netip.Prefix{netip.MustParsePrefix("10.213.8.0/29")}
+	b.Connectors = []ConnNet{{
+		Subnet: b.Own[0], Gateway: netip.MustParseAddr("10.213.8.1"), PublicInternet: true,
+	}}
+	b.ConnectorLANs = []netip.Prefix{netip.MustParsePrefix("45.55.18.0/24")}
+	b.ConnectorPort = 7411
+	b.HostProxy = true
+	b.WGIface = "wg-test"
+	got := Render(nil, nil, b)
+	for _, rule := range []string{
+		"-A STACKR-FWD -s 10.213.8.0/29 -g STACKR-CONN-PUBLIC",
+		"-A STACKR-FWD -d 10.213.8.0/29 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN",
+		"-A STACKR-FWD -d 10.213.8.0/29 -j DROP",
+		"-A STACKR-CONN-PUBLIC -m conntrack --ctstate DNAT -j DROP",
+		"-A STACKR-CONN-PUBLIC -o wg-test -j DROP",
+		"-A STACKR-CONN-PUBLIC -d 10.208.0.0/12 -j DROP",
+		"-A STACKR-CONN-PUBLIC -d 169.254.0.0/16 -j DROP",
+		"-A STACKR-CONN-PUBLIC -d 192.168.0.0/16 -j DROP",
+		"-A STACKR-CONN-PUBLIC -d 45.55.18.0/24 -j DROP",
+		"-A STACKR-CONN-PUBLIC -j RETURN",
+		"-A STACKR-IN -i br-+ -s 10.213.8.0/29 -d 10.213.8.1/32 -p tcp --dport 7411 -j ACCEPT\n" +
+			"-A STACKR-IN -i br-+ -s 10.213.8.0/29 -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN\n" +
+			"-A STACKR-IN -s 10.213.8.0/29 -j DROP",
+	} {
+		if !strings.Contains(got, rule+"\n") {
+			t.Errorf("missing rule %q", rule)
+		}
+	}
+}
+
 func TestRenderClosedRules(t *testing.T) {
 	b := testBase
 	b.Closed = []netip.Prefix{netip.MustParsePrefix("10.213.2.192/26")}

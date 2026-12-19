@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -100,6 +102,67 @@ func (r *apiRig) doNet(in store.ConnectorInstall, method, path string, body []by
 
 func (r *apiRig) call(in store.ConnectorInstall, method, path string, body string) *httptest.ResponseRecorder {
 	return r.do(in, method, path, []byte(body), r.nodeID)
+}
+
+type connectorBodyGate struct {
+	io.Reader
+	reading chan struct{}
+	once    sync.Once
+}
+
+func (r *connectorBodyGate) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.reading) })
+	return r.Reader.Read(p)
+}
+
+func TestConnectorAPIStorageWriteCannotCrossUpgrade(t *testing.T) {
+	t.Parallel()
+	r := newAPIRig(t)
+	in := r.install(t, "ext1", nil)
+	ctx := service.WithConnectorNetwork(service.WithConnectorNode(context.Background(), r.nodeID), in.ID)
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	gate := &connectorBodyGate{Reader: reader, reading: make(chan struct{})}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/v1/storage?key=state", gate)
+	req.Header.Set("Authorization", "Bearer "+in.Token)
+	reply := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.h.ServeHTTP(reply, req)
+	}()
+	select {
+	case <-gate.reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not start reading its body")
+	}
+	lifecycle := connectorlifecycle.New(r.env.Store.ConnectorLifecycleRuns)
+	run, err := lifecycle.Create(ctx, store.ConnectorLifecycleRun{
+		InstallID: in.ID, Stage: connectorlifecycle.Upgrade, Image: "image:new", ImageDigest: "sha256:new",
+		Manifest: "new manifest", SourceVersion: "1", TargetVersion: "2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lifecycle.Complete(ctx, run.ID, run.Generation, connectorlifecycle.Abandoned, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(writer, "stale value"); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("storage write did not finish")
+	}
+	if reply.Code != http.StatusConflict {
+		t.Fatalf("storage write crossed the upgrade: %d %s", reply.Code, reply.Body)
+	}
+	if w := r.call(in, http.MethodPut, "/v1/storage?key=state", "fresh value"); w.Code != http.StatusOK {
+		t.Fatalf("fresh storage write after upgrade: %d %s", w.Code, w.Body)
+	}
 }
 
 func errOf(t *testing.T, w *httptest.ResponseRecorder) string {

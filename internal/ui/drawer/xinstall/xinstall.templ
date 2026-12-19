@@ -31,12 +31,15 @@ type Problem struct {
 // StatusView is the Status tab. Word is running, starting, stopped or
 // warning; Sentence is the service's plain line about the container.
 type StatusView struct {
-	Word     string
-	Sentence string
-	Node     string
-	Since    time.Time // the container's start; zero = not running
-	Restarts int       // restarts since it started
-	Problems []Problem
+	Base          string
+	Word          string
+	Sentence      string
+	Node          string
+	Since         time.Time // the container's start; zero = not running
+	Restarts      int       // restarts since it started
+	Problems      []Problem
+	Lifecycle     *LifecycleStatus
+	LastLifecycle *LifecycleOutcome
 }
 
 // NodeChoice is a node an install may move to; Why is set when it cannot
@@ -55,24 +58,25 @@ type Host struct{ Host, Reason string }
 // SettingsView is the Settings tab. Base is the drawer's path. Remove is
 // nil while the install still has connections (Connections says how many).
 type SettingsView struct {
-	Base        string
-	Label       string
-	Node        string
-	NodeID      string
-	Nodes       []NodeChoice
-	Memory      string // MB, as text
-	CPU         string // cores, as text
-	LimitsNote  string
-	Version     string
-	Image       string
-	Source      string // what the admin installed from; "" on older installs
-	Digest      string
-	UpdateURL   string
-	Perms       []Perm
-	Hosts       []Host
-	Connections int
-	ListURL     string // the connectors list of its level
-	Remove      *c.ConfirmView
+	Base         string
+	Label        string
+	Node         string
+	NodeID       string
+	Nodes        []NodeChoice
+	Memory       string // MB, as text
+	CPU          string // cores, as text
+	LimitsNote   string
+	Version      string
+	Image        string
+	Source       string // what the admin installed from; "" on older installs
+	Digest       string
+	UpdateURL    string
+	Perms        []Perm
+	Hosts        []Host
+	Connections  int
+	ListURL      string // the connectors list of its level
+	Remove       *c.ConfirmView
+	RemoveReview string
 }
 
 // pen is the pencil that opens an editor.
@@ -98,23 +102,33 @@ templ LiveStatus(s StatusView) {
 			</div>
 		</div>
 		<div class="panel p-4">
-			<div class="label">Running since</div>
-			if s.Since.IsZero() {
-				<span class="text-sm text-rw-faint">{ s.Sentence }</span>
+			if s.Lifecycle != nil {
+				@lifecycleProgress(*s.Lifecycle)
 			} else {
-				<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
-				<div class="text-xs text-rw-faint mt-1.5">
-					if s.Restarts == 0 {
-						Not restarted since it started.
-					} else if s.Restarts == 1 {
-						Restarted once.
-					} else {
-						Restarted { strconv.Itoa(s.Restarts) } times.
-					}
-				</div>
+				<div class="label">Running since</div>
+				if s.Since.IsZero() {
+					<span class="text-sm text-rw-faint">{ s.Sentence }</span>
+				} else {
+					<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
+					<div class="text-xs text-rw-faint mt-1.5">
+						if s.Restarts == 0 {
+							Not restarted since it started.
+						} else if s.Restarts == 1 {
+							Restarted once.
+						} else {
+							Restarted { strconv.Itoa(s.Restarts) } times.
+						}
+					</div>
+				}
 			}
 		</div>
 	</div>
+	if s.Lifecycle != nil {
+		@lifecycleActions(s.Base, *s.Lifecycle)
+	}
+	if s.LastLifecycle != nil {
+		@lifecycleOutcome(*s.LastLifecycle)
+	}
 	<div>
 		<div class="label">Warnings</div>
 		if len(s.Problems) == 0 {
@@ -147,12 +161,13 @@ templ Status(s StatusView, live bool) {
 		} else {
 			@LiveStatus(s)
 		}
+		<div id={ ModalID }></div>
 	</div>
 }
 
 // Logs is the log pane on the install's container.
 templ Logs(pane c.LogPaneView) {
-	<div class="space-y-3" id="tab-logs">
+	<div class="space-y-3" id="tab-logs" sse-swap="gone">
 		@c.LogPane(pane)
 	</div>
 }
@@ -160,7 +175,7 @@ templ Logs(pane c.LogPaneView) {
 // Settings is flat sections with dividers: limits and node, version, what
 // it may do, where it may connect, and last the remove action.
 templ Settings(v SettingsView) {
-	<div id="tab-settings" class="divide-y divide-rw-border">
+	<div id="tab-settings" class="divide-y divide-rw-border" sse-swap="gone">
 		<section class="py-5 first:pt-0 last:pb-0">
 			@limits(v)
 		</section>
@@ -170,9 +185,11 @@ templ Settings(v SettingsView) {
 		<section class="py-5 first:pt-0 last:pb-0">
 			@perms(v)
 		</section>
-		<section class="py-5 first:pt-0 last:pb-0">
-			@hosts(v)
-		</section>
+		if v.RemoveReview == "" {
+			<section class="py-5 first:pt-0 last:pb-0">
+				@hosts(v)
+			</section>
+		}
 		<section class="py-5 first:pt-0 last:pb-0">
 			@remove(v)
 		</section>
@@ -339,7 +356,9 @@ templ hosts(v SettingsView) {
 
 templ remove(v SettingsView) {
 	@c.DangerZone(removeWarning(v), v.Label, "") {
-		if v.Remove != nil {
+		if v.RemoveReview != "" {
+			@reviewRemovalButton(v.RemoveReview)
+		} else if v.Remove != nil {
 			@c.Confirm(*v.Remove)
 		} else if v.ListURL != "" {
 			<a href={ templ.SafeURL(v.ListURL) } class="link text-sm">Go to Connectors</a>
@@ -348,6 +367,9 @@ templ remove(v SettingsView) {
 }
 
 func removeWarning(v SettingsView) string {
+	if v.RemoveReview != "" {
+		return "Review the cleanup steps and permissions before removing this installation."
+	}
 	if v.Remove == nil {
 		return "Remove its " + plural(v.Connections) + " first."
 	}
@@ -362,6 +384,9 @@ func plural(n int) string {
 }
 
 // Gone is the Status region of an install that was removed meanwhile.
-templ Gone() {
-	<p class="banner" role="status">This connector was removed.</p>
+templ Gone(list string) {
+	<div class="banner" role="status">
+		<p>This connector was removed.</p>
+		<a href={ templ.SafeURL(list) } class="link">Go to Connectors</a>
+	</div>
 }

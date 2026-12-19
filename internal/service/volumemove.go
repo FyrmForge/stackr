@@ -100,7 +100,7 @@ func (o *Orchestrator) MoveVolumeToDisk(ctx context.Context, by *Principal, volu
 // group): it judges vs, the volumes of one group on nodeID, refuses what
 // cannot move and queues one volume-to-disk job whose lock set is the volume
 // keys, the tiles mounting them, the env config lock and the node's todisk
-// key. Never nodeLock: deploys of other envs on the node keep working.
+// key. Unrelated tiles can keep deploying during the copy.
 func (o *Orchestrator) enqueueVolumeMove(ctx context.Context, by *Principal, nodeID string, vs []Volume) (Job, error) {
 	if _, err := o.diskNodeUp(ctx, nodeID); err != nil {
 		return Job{}, err

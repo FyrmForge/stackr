@@ -108,7 +108,7 @@ func (x *xfake) read(_ context.Context, ref, user, pass, arch string, builtin fu
 	if o, ok := x.byArch[arch+"|"+d]; ok {
 		b = o
 	}
-	return extmanifest.Parse(b, builtin)
+	return extmanifest.ParseWithLifecycle(b, builtin)
 }
 
 // xsetup points a connWorld at the fake registry, the fake daemon and the

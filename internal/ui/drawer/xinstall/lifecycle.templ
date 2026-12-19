@@ -1,0 +1,154 @@
+package xinstall
+
+import (
+	"strconv"
+	"time"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+	"github.com/FyrmForge/stackr/internal/ui/connectors"
+)
+
+type LifecycleStatus struct {
+	Stage, Status, Step, Outcome, Error                        string
+	RunID, JobID                                               string
+	Attempt                                                    int
+	Generation                                                 int64
+	CanRetry, CanConfirm, CanResume, CanForceRemove, CanRemove bool
+}
+
+type RemovalReviewView struct {
+	Action, Revision, Error string
+	Accounts                int
+	Warnings                []string
+	Steps                   []connectors.LifecycleStep
+	Permissions             []connectors.Perm
+}
+
+type LifecycleOutcome struct {
+	Message, From, To string
+	RolledBack        bool
+	FinishedAt        time.Time
+}
+
+templ lifecycleOutcome(out LifecycleOutcome) {
+	<div class="panel space-y-1 px-4 py-3" role="status">
+		if out.RolledBack {
+			<p class="text-sm font-medium text-rw-warn">Upgrade rolled back</p>
+		}
+		<p class="text-sm">{ out.Message }</p>
+		<p class="text-xs text-rw-muted">
+			if out.From != "" && out.To != "" {
+				{ out.From } → { out.To } ·
+			}
+			@c.Time(out.FinishedAt, "02-01 15:04")
+		</p>
+	</div>
+}
+
+templ lifecycleProgress(s LifecycleStatus) {
+	<div role="status" class="space-y-1">
+		<div class="label capitalize">{ s.Stage }</div>
+		<p class="text-sm">{ s.Status }</p>
+		if s.Step != "" {
+			<p class="text-sm font-medium">{ s.Step }</p>
+			<p class="text-xs text-rw-muted">Attempt { strconv.Itoa(s.Attempt) } · { s.Outcome }</p>
+		}
+		if s.Error != "" {
+			<p class="text-sm text-rw-danger break-words">{ s.Error }</p>
+		}
+	</div>
+}
+
+templ lifecycleActions(base string, s LifecycleStatus) {
+	<div class="space-y-3">
+		if s.CanRetry {
+			@lifecycleAction(base+"/lifecycle/retry", "Retry step", "", s, false)
+		}
+		if s.CanConfirm {
+			@lifecycleAction(base+"/lifecycle/confirm-step", "Confirm step completed", "Verify the step's outcome before proceeding. Describe what you verified.", s, false)
+		}
+		if s.CanResume {
+			@lifecycleAction(base+"/lifecycle/resume", "Resume runtime check", "Verify the effects of the last attempt before running another readiness check.", s, false)
+		}
+		if s.CanRemove {
+			@reviewRemovalButton(base + "/remove-plan")
+		}
+		if s.CanForceRemove {
+			@lifecycleAction(base+"/lifecycle/force-remove", "Force removal", "This removes the local runtime and stored data. Any unfinished provider cleanup is left for you to complete.", s, true)
+		}
+	</div>
+}
+
+templ lifecycleAction(action, button, explanation string, s LifecycleStatus, danger bool) {
+	if explanation == "" {
+		@lifecycleForm(action, button, "", s, danger)
+	} else {
+		<details class="panel px-4 py-3">
+			<summary class={ "cursor-pointer text-sm font-medium", templ.KV("text-rw-danger", danger) }>{ button }</summary>
+			<div class="pt-3">
+				@lifecycleForm(action, button, explanation, s, danger)
+			</div>
+		</details>
+	}
+}
+
+templ lifecycleForm(action, button, explanation string, s LifecycleStatus, danger bool) {
+	<form hx-post={ action } hx-target={ "#" + Root } hx-swap="outerHTML" hx-disabled-elt="find button" class="group space-y-2">
+		<input type="hidden" name="run_id" value={ s.RunID }/>
+		<input type="hidden" name="job_id" value={ s.JobID }/>
+		<input type="hidden" name="generation" value={ strconv.FormatInt(s.Generation, 10) }/>
+		if explanation != "" {
+			<p class="text-sm text-rw-muted">{ explanation }</p>
+			<label class="block space-y-1 text-sm">
+				<span>Recovery note (exclude credentials)</span>
+				<textarea class="input" name="evidence" required maxlength="512" rows="2"></textarea>
+			</label>
+		}
+		<button type="submit" class={ "btn btn-sm", templ.KV("btn-danger", danger), templ.KV("btn-ghost", !danger) }>
+			<span class="group-[.htmx-request]:hidden">{ button }</span>
+			<span class="hidden group-[.htmx-request]:inline" role="status">Submitting…</span>
+		</button>
+	</form>
+}
+
+templ reviewRemovalButton(url string) {
+	<button type="button" class="btn btn-danger btn-sm group" hx-get={ url } hx-target={ "#" + ModalID } hx-disabled-elt="this">
+		<span class="group-[.htmx-request]:hidden">Review removal</span>
+		<span class="hidden group-[.htmx-request]:inline" role="status">Reviewing…</span>
+	</button>
+}
+
+templ RemovalReview(v RemovalReviewView) {
+	<form hx-post={ v.Action } hx-target={ "#" + Root } hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="group">
+		<div class="modal-body space-y-4">
+			if v.Error != "" {
+				@c.FormError(v.Error)
+			}
+			if v.Revision != "" {
+				<input type="hidden" name="revision" value={ v.Revision }/>
+				<p class="text-sm">Cleanup disables this connector. When cleanup finishes, stackr removes the runtime and stored data.</p>
+				<p class="text-sm">Accounts to remove: { strconv.Itoa(v.Accounts) }</p>
+				@connectors.LifecycleWarnings(v.Warnings)
+				@connectors.LifecycleSteps(v.Steps)
+				for _, p := range v.Permissions {
+					<div class="space-y-1 border-t border-rw-border pt-2">
+						<p class="text-sm">{ p.Words }</p>
+						if p.Reason != "" {
+							<p class="text-xs text-rw-muted">{ p.Reason }</p>
+						}
+						@connectors.ApprovePermission(p)
+					</div>
+				}
+			}
+		</div>
+		<div class="modal-foot">
+			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Close</button>
+			if v.Revision != "" {
+				<button type="submit" class="btn btn-danger btn-sm">
+					<span class="group-[.htmx-request]:hidden">Start removal</span>
+					<span class="hidden group-[.htmx-request]:inline" role="status">Starting removal…</span>
+				</button>
+			}
+		</div>
+	</form>
+}

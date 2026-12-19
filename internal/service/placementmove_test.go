@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
@@ -156,9 +157,7 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 	})
 }
 
-// A repoint moves its envs as jobs and the placement takes the new node when
-// the last one lands.
-func TestMovePlacementHappyPath(t *testing.T) {
+func TestMovePlacementRequiresReviewedEnvironmentMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
@@ -168,34 +167,18 @@ func TestMovePlacementHappyPath(t *testing.T) {
 	if _, err := n.orch.MovePlacement(ctx, nil, "eu", "w1", "eu", false); err == nil {
 		t.Fatal("moved with no principal")
 	}
-	j, err := n.orch.MovePlacement(ctx, n.admin, "eu", "w1", "eu", false)
-	must(t, err)
-	if j.ID == "" {
-		t.Fatal("no job came back")
+	if j, err := n.orch.MovePlacement(ctx, n.admin, "eu", "w1", "eu", false); !pmConflict(err) || j.ID != "" {
+		t.Fatalf("unreviewed placement change = %+v, %v", j, err)
 	}
-	if j = n.wait(t, j); j.State != job.Done {
-		t.Fatalf("move job = %s %q", j.State, j.Error)
-	}
-	e, err := n.orch.envs.Get(ctx, n.dev.ID)
+	e, err := n.st.Environments.Get(ctx, n.dev.ID)
 	must(t, err)
 	p, err := n.st.Placements.GetByName(ctx, "eu")
 	must(t, err)
-	if e.NodeID != "w1" || p.NodeID != "w1" {
-		t.Fatalf("env on %q, placement on %q; want w1", e.NodeID, p.NodeID)
+	if e.NodeID != n.ctl.ID || p.NodeID != n.ctl.ID {
+		t.Fatalf("unreviewed move changed the placement: env=%q placement=%q", e.NodeID, p.NodeID)
 	}
-	st, err := n.orch.PlacementMove(ctx, "eu")
-	must(t, err)
-	if st == nil || st.State != "done" || st.Done != 1 || st.All != 1 || len(st.Envs) != 1 || st.Envs[0].Path != "acme/shop/dev" || st.To != "w1" {
-		t.Fatalf("status = %+v", st)
-	}
-	if ms, _ := n.st.Moves.ListByEnv(ctx, n.dev.ID); len(ms) != 1 || ms[0].PlacementMoveID == nil {
-		t.Errorf("env moves = %+v", ms)
-	}
-	if _, err := n.orch.MovePlacement(ctx, n.admin, "eu", "w1", "eu", false); !pmConflict(err) {
-		t.Errorf("moving onto the node it is on = %v", err)
-	}
-	if evs := auditActions(t, n.orch, auditPlacementMove); len(evs) != 1 {
-		t.Errorf("placement.move events = %+v", evs)
+	if st, err := n.orch.PlacementMove(ctx, "eu"); st != nil || err != nil {
+		t.Fatalf("unreviewed move created a record: %+v, %v", st, err)
 	}
 }
 
@@ -223,46 +206,36 @@ func TestMovePlacementNoEnvsRepointsAtOnce(t *testing.T) {
 	}
 }
 
-// One env failing leaves the placement on the old node; Retry finishes it.
-func TestMovePlacementFailureAndRetry(t *testing.T) {
+// A legacy move already admitted before the new protocol can settle,
+// including a rollback. A fresh attempt needs a new backup review.
+func TestLegacyPlacementMoveFailureNeedsNewReview(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
 	n.wFake.Err = map[string]error{"Run": context.DeadlineExceeded}
-	j, err := n.orch.MovePlacement(ctx, n.admin, "eu", "w1", "eu", false)
+	pm, err := n.orch.pmBegin(ctx, n.admin, n.eu, "w1", false)
+	must(t, err)
+	m, err := n.orch.moveFlow().Begin(ctx, move.Request{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1"})
+	must(t, err)
+	m.PlacementMoveID = &pm.ID
+	must(t, n.st.Moves.Update(ctx, m))
+	j, err := n.orch.enqueueMove(ctx, m, n.admin.User.ID, n.admin.KeyID)
 	must(t, err)
 	if j = n.wait(t, j); j.State != job.Failed {
-		t.Fatalf("move job = %s", j.State)
+		t.Fatalf("legacy move job = %s", j.State)
 	}
 	p, _ := n.st.Placements.GetByName(ctx, "eu")
-	e, _ := n.orch.envs.Get(ctx, n.dev.ID)
+	e, _ := n.st.Environments.Get(ctx, n.dev.ID)
 	if p.NodeID != n.ctl.ID || e.NodeID != n.ctl.ID {
 		t.Fatalf("placement on %q, env on %q; want the controller", p.NodeID, e.NodeID)
 	}
 	st, err := n.orch.PlacementMove(ctx, "eu")
 	must(t, err)
-	if st.State != "failed" || st.Error == "" || st.Done != 0 {
+	if st == nil || st.State != "failed" || st.Error == "" || st.Done != 0 {
 		t.Fatalf("status = %+v", st)
 	}
-	if _, err := n.orch.RetryPlacementMove(ctx, n.admin, "nope"); err == nil {
-		t.Error("retried a placement that does not exist")
-	}
-
-	n.wFake.Err = nil
-	j, err = n.orch.RetryPlacementMove(ctx, n.admin, "eu")
-	must(t, err)
-	if j = n.wait(t, j); j.State != job.Done {
-		t.Fatalf("retry job = %s %q", j.State, j.Error)
-	}
-	p, _ = n.st.Placements.GetByName(ctx, "eu")
-	if p.NodeID != "w1" {
-		t.Errorf("placement on %q after retry", p.NodeID)
-	}
-	if st, _ = n.orch.PlacementMove(ctx, "eu"); st.State != "done" || st.Done != 1 {
-		t.Errorf("status = %+v", st)
-	}
 	if _, err := n.orch.RetryPlacementMove(ctx, n.admin, "eu"); !pmConflict(err) {
-		t.Errorf("retry of a finished move = %v", err)
+		t.Fatalf("legacy retry without backup review = %v", err)
 	}
 }
 
@@ -451,7 +424,8 @@ func TestEnvPinMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
-	pw := n.placement(t, "pw", "w1")
+	stopPlacementTile(n.ctlFake, n.devT.ID)
+	n.placement(t, "pw", "w1")
 
 	same, err := n.orch.PlanEnvPin(ctx, n.dev.ID, "eu")
 	must(t, err)
@@ -474,18 +448,16 @@ func TestEnvPinMove(t *testing.T) {
 	if _, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "nope"); !pmInvalid(err) {
 		t.Fatalf("wrong confirm = %v", err)
 	}
-	j, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "dev")
-	must(t, err)
-	if j = n.wait(t, j); j.State != job.Done {
-		t.Fatalf("move job = %s %q", j.State, j.Error)
+	if j, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw", "dev"); !pmConflict(err) || j.ID != "" {
+		t.Fatalf("env moved without a backup review: %+v, %v", j, err)
 	}
 	e, _ := n.orch.envs.Get(ctx, n.dev.ID)
-	if e.NodeID != "w1" || e.PlacementID != pw.ID {
-		t.Fatalf("env on %q in %q; want w1 in pw", e.NodeID, e.PlacementID)
+	if e.NodeID != n.ctl.ID || e.PlacementID != n.eu.ID {
+		t.Fatalf("unreviewed move changed the environment: %+v", e)
 	}
 
 	// no node change: recorded without a confirm
-	other := n.placement(t, "pw2", "w1")
+	other := n.placement(t, "pw2", n.ctl.ID)
 	if j, err := n.orch.MoveEnvToPlacement(ctx, n.admin, n.dev.ID, "pw2", ""); err != nil || j.ID != "" {
 		t.Fatalf("same-node pin = %+v, %v", j, err)
 	}
@@ -508,27 +480,28 @@ func TestMoveChecksNamesNodes(t *testing.T) {
 	}
 }
 
-// An org file pin that moves an env: the approved apply moves it, acting as
-// the file (no principal of its own), and the org ends pinned.
-func TestFilePinMovesEnv(t *testing.T) {
+// Applying a file cannot start a move that lacks a reviewed backup plan.
+func TestFilePinRequiresReviewedBackupMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newPMFix(t)
-	pw := n.placement(t, "pw", "w1")
+	stopPlacementTile(n.ctlFake, n.devT.ID)
+	n.placement(t, "pw", "w1")
 	st, err := n.st.Stacks.Get(ctx, n.stack)
 	must(t, err)
-	must(t, n.orch.setPin(ctx, ScopeOrg, st.OrgID, "pw", nil))
+	if err := n.orch.setPin(ctx, ScopeOrg, st.OrgID, "pw", nil); !pmConflict(err) {
+		t.Fatalf("file started an unreviewed move: %v", err)
+	}
 	js, err := n.st.Jobs.ListTouching(ctx, []string{n.devT.ID}, string(kindMoveEnv), 10)
 	must(t, err)
-	if len(js) != 1 {
-		t.Fatalf("move jobs = %d, want 1", len(js))
+	if len(js) != 0 {
+		t.Fatalf("file queued %d move jobs without a backup review", len(js))
 	}
-	if j := n.wait(t, js[0]); j.State != job.Done {
-		t.Fatalf("move job = %s %q", j.State, j.Error)
-	}
-	e, _ := n.orch.envs.Get(ctx, n.dev.ID)
-	og, _ := n.st.Orgs.Get(ctx, st.OrgID)
-	if e.NodeID != "w1" || e.PlacementID != pw.ID || og.PlacementID == nil || *og.PlacementID != pw.ID {
-		t.Fatalf("env on %q in %q, org pin %v; want w1 in pw, pinned", e.NodeID, e.PlacementID, og.PlacementID)
+	e, err := n.st.Environments.Get(ctx, n.dev.ID)
+	must(t, err)
+	og, err := n.st.Orgs.Get(ctx, st.OrgID)
+	must(t, err)
+	if e.NodeID != n.ctl.ID || e.PlacementID != n.eu.ID || og.PlacementID != nil {
+		t.Fatalf("unreviewed file changed the pin: env %+v org pin %v", e, og.PlacementID)
 	}
 }

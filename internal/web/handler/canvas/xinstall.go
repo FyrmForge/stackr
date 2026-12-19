@@ -103,18 +103,26 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 // frame is the shell the tile drawer uses: title, status word, the tab strip
 // and the stream that keeps the header and the Status tab current.
 func (x xinst) frame(tab string) comp.DrawerView {
+	if x.v.Lifecycle != nil {
+		tab = "status"
+	}
 	f := comp.DrawerView{
-		Node:     "xinstall:" + x.id,
-		Title:    x.v.Label,
-		Icon:     "connector",
-		Kind:     x.v.Version,
-		Base:     x.base,
-		Tabs:     xui.Tabs,
-		Tab:      tab,
-		Status:   x.v.Word(),
-		Stream:   x.base + "/live?tab=" + tab,
-		Actions:  comp.LiveHead(x.base, tab, templ.NopComponent),
-		Location: "on " + x.v.NodeName,
+		Node:      "xinstall:" + x.id,
+		Title:     x.v.Label,
+		Icon:      "connector",
+		Kind:      x.v.Version,
+		Base:      x.base,
+		Tabs:      xui.Tabs,
+		Tab:       tab,
+		Status:    x.v.Word(),
+		Stream:    x.base + "/live?tab=" + tab,
+		StreamEnd: "end",
+		Actions:   comp.LiveHead(x.base, tab, templ.NopComponent),
+		Location:  "on " + x.v.NodeName,
+	}
+	if x.v.Lifecycle != nil {
+		f.Tabs = xui.Tabs[:1]
+		f.Stream += "&lifecycle=1"
 	}
 	if !contains(xui.Tabs, tab) {
 		f.Tab = xui.Tabs[0]
@@ -134,7 +142,21 @@ func contains(s []string, v string) bool {
 }
 
 func (x xinst) status() xui.StatusView {
-	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName}
+	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName, Base: x.base}
+	if run := x.v.Lifecycle; run != nil {
+		s.Lifecycle = &xui.LifecycleStatus{
+			Stage: run.Stage, Status: run.StatusText, Step: run.StepName, Outcome: run.AttemptStatus,
+			Attempt: run.Attempt, Error: run.Error, RunID: run.RunID, JobID: run.JobID, Generation: run.Generation,
+			CanRetry: run.CanRetry, CanConfirm: run.CanConfirm, CanResume: run.CanResume,
+			CanForceRemove: run.CanForceRemove, CanRemove: run.CanRemove,
+		}
+	}
+	if result := x.v.LastLifecycle; result != nil {
+		s.LastLifecycle = &xui.LifecycleOutcome{
+			Message: result.Message, From: result.SourceVersion, To: result.TargetVersion,
+			RolledBack: result.Status == "rolled_back", FinishedAt: result.FinishedAt,
+		}
+	}
 	if x.v.Running && x.v.Since != nil {
 		s.Since = *x.v.Since
 		s.Restarts = x.v.Restarts
@@ -176,7 +198,9 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 	for _, p := range x.v.Hosts {
 		v.Hosts = append(v.Hosts, xui.Host{Host: p.Host, Reason: p.Reason})
 	}
-	if x.v.Connections == 0 {
+	if x.v.Contract == 2 {
+		v.RemoveReview = x.base + "/remove-plan"
+	} else if x.v.Connections == 0 {
 		v.Remove = &comp.ConfirmView{
 			Button:  "Remove connector",
 			Title:   "Remove " + x.v.Label + "?",
@@ -377,6 +401,7 @@ func (h *handler) xLive(c *echo.Context) error {
 		return middleware.HTTPError(err)
 	}
 	withStatus := c.QueryParam("tab") == "status"
+	openedWithLifecycle := c.QueryParam("lifecycle") == "1"
 	var last time.Time
 	var word, sent string
 	var over bool
@@ -392,8 +417,8 @@ func (h *handler) xLive(c *echo.Context) error {
 		switch {
 		case lostAccess(err):
 			over = true
-			body, rerr := render.Event(ctx, xui.Gone())
-			return []stream.Msg{{Name: "status", Body: body}}, rerr
+			body, rerr := render.Event(ctx, xui.Gone(x.list))
+			return []stream.Msg{{Name: "status", Body: body}, {Name: "gone", Body: body}, {Name: "end", Body: ""}}, rerr
 		case err != nil:
 			if ctx.Err() != nil {
 				return nil, err
@@ -404,7 +429,10 @@ func (h *handler) xLive(c *echo.Context) error {
 		var out []stream.Msg
 		w := cur.Word() + "/" + cur.NodeID + "/" + strconv.Itoa(cur.MemoryMB) + "/" + strconv.FormatFloat(cur.CPU, 'f', -1, 64) +
 			"/" + cur.Digest + "/" + cur.Version + "/" + strconv.Itoa(cur.Connections)
-		if word != "" && w != word {
+		if cur.Lifecycle != nil {
+			w += "/lifecycle"
+		}
+		if (word != "" && w != word) || (word == "" && openedWithLifecycle != (cur.Lifecycle != nil)) {
 			out = append(out, stream.Msg{Name: "word", Body: stream.HTML(w)})
 		}
 		word = w
@@ -436,5 +464,11 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)
 		site.POST(l.path+"/remove", h.xRemove, l.gate)
+		site.GET(l.path+"/remove-plan", h.xRemovePlan, l.gate)
+		site.POST(l.path+"/lifecycle/remove", h.xRemoveStart, l.gate)
+		site.POST(l.path+"/lifecycle/retry", h.xRetryLifecycle, l.gate)
+		site.POST(l.path+"/lifecycle/confirm-step", h.xRecoverLifecycle(h.orch.ConfirmConnectorLifecycleStep), l.gate)
+		site.POST(l.path+"/lifecycle/resume", h.xRecoverLifecycle(h.orch.ResumeConnectorLifecycle), l.gate)
+		site.POST(l.path+"/lifecycle/force-remove", h.xRecoverLifecycle(h.orch.ForceConnectorRemoval), l.gate)
 	}
 }

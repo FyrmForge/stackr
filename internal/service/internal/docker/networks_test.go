@@ -201,6 +201,19 @@ func TestEnsureNetwork(t *testing.T) {
 	}
 }
 
+func TestEnsureNetworkInternalRefusesExistingRoutedBridge(t *testing.T) {
+	ctx := WithIPv4Bridge(context.Background(), true)
+	created := func(int) (int, string) { return http.StatusCreated, "" }
+	routed, sent := fakeDaemon(t, []network.Summary{{Name: "storage", Driver: "bridge"}}, created)
+	if err := routed.EnsureNetwork(ctx, "storage", netip.Prefix{}, nil); !errors.Is(err, ErrNetworkIsolation) || len(*sent) != 0 {
+		t.Fatalf("routed bridge reused: err=%v creates=%v", err, *sent)
+	}
+	internal, sent := fakeDaemon(t, []network.Summary{{Name: "storage", Driver: "bridge", Internal: true}}, created)
+	if err := internal.EnsureNetwork(ctx, "storage", netip.Prefix{}, nil); err != nil || len(*sent) != 0 {
+		t.Fatalf("internal bridge rejected: err=%v creates=%v", err, *sent)
+	}
+}
+
 func TestEnsureNetworkReplacesStrayBuilderNet(t *testing.T) {
 	var seq []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -24,15 +24,21 @@ type EnvMove struct {
 	Error      string     `db:"error" json:"error"`
 	// PlacementMoveID is the placement repoint this move is part of; nil = a move of its own.
 	PlacementMoveID *string `db:"placement_move_id" json:"placement_move_id"`
+	Format          int     `db:"format" json:"-"`
+	Operation       string  `db:"operation" json:"-"`
 }
+
+const (
+	EnvMoveLegacy = 1
+	EnvMoveBackup = 2
+)
 
 type MoveStore interface {
 	Create(ctx context.Context, m EnvMove) error
 	Get(ctx context.Context, id string) (EnvMove, error)
 	// ListByEnv lists an env's moves, any order.
 	ListByEnv(ctx context.Context, envID string) ([]EnvMove, error)
-	// ListUnfinished lists the moves whose phase is neither done nor
-	// rolled_back: the ones to resume after a restart.
+	// ListUnfinished includes paused moves that still need an operator.
 	ListUnfinished(ctx context.Context) ([]EnvMove, error)
 	Update(ctx context.Context, m EnvMove) error
 	Delete(ctx context.Context, id string) error
@@ -41,6 +47,26 @@ type MoveStore interface {
 var movesT = newTable[EnvMove]("env_moves", nil)
 
 type moves struct{ crud[EnvMove] }
+
+func (s moves) Create(ctx context.Context, m EnvMove) error {
+	if m.Format == 0 {
+		m.Format = EnvMoveLegacy
+	}
+	if m.Operation == "" {
+		m.Operation = "{}"
+	}
+	return s.crud.Create(ctx, m)
+}
+
+func (s moves) Update(ctx context.Context, m EnvMove) error {
+	if m.Format == 0 {
+		m.Format = EnvMoveLegacy
+	}
+	if m.Operation == "" {
+		m.Operation = "{}"
+	}
+	return s.crud.Update(ctx, m)
+}
 
 // NewMoves is the table on a plain handle (box may be nil: no secret
 // columns), for the move flow's tests until Tables carries it.

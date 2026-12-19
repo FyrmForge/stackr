@@ -36,6 +36,7 @@ func TestMovePlanListsHandManagedHostsAndRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
+	stopPlacementTile(n.ctlFake, n.devT.ID)
 	adm := adminP()
 	publicIPs(t, n, "198.51.100.1", "198.51.100.2")
 	addPlacement(t, n, "w1", "w1", true)
@@ -51,7 +52,7 @@ func TestMovePlanListsHandManagedHostsAndRecords(t *testing.T) {
 		t.Errorf("records = %v", got)
 	}
 	// the pin move of the whole stack lists the same host
-	_, plans, err := n.orch.pinPlans(ctx, ScopeStack, n.stack, mustPlacement(t, n, "w1"), nil)
+	_, plans, _, err := n.orch.pinPlans(ctx, ScopeStack, n.stack, mustPlacement(t, n, "w1"), nil)
 	must(t, err)
 	var hosts []string
 	for _, p := range plans {
@@ -83,6 +84,7 @@ func TestMovePlanListsManagedHostsAndUntickHolds(t *testing.T) {
 	ctx := context.Background()
 	f := &zoneFake{}
 	n := newTwoNodes(t, WithDNS(func(string, DNSCreds) (DNSProvider, error) { return f, nil }))
+	stopPlacementTile(n.ctlFake, n.devT.ID)
 	adm := adminP()
 	publicIPs(t, n, "198.51.100.1", "198.51.100.2")
 	c, err := n.orch.AddConnector(ctx, ConnectorAdd{Kind: "namecheap", Values: map[string]string{"user": "u", "key": "k", "client_ip": "203.0.113.7"}})

@@ -120,6 +120,7 @@ func TestOpenPinAndPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
+	stopPlacementTile(n.ctlFake, n.devT.ID)
 	adm := adminP()
 	og, err := n.st.Orgs.GetBySlug(ctx, "acme")
 	must(t, err)

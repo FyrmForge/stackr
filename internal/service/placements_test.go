@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -349,24 +348,29 @@ func TestEnvCreateOnPlacement(t *testing.T) {
 	}
 }
 
-// An env with no tiles and no volumes moves without a typed confirm: nothing
-// stops and no data moves.
+// The pin is applied before the first deploy. A stopped container still requires review.
 func TestPinEmptyEnvNeedsNoConfirm(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	n := newTwoNodes(t)
 	adm := adminP()
-	n.placeW1(t, true)
-	addPlacement(t, n, "w1-twin", "w1", true)
-	empty, err := n.orch.CreateEnv(ctx, n.stack, "empty", EnvSpec{Type: environment.Static, FromKind: environment.FromBranch, FromBranch: "main"})
+	target := addPlacement(t, n, "first-worker", "w1", true)
+	plan, err := n.orch.PlanEnvPin(ctx, n.dev.ID, target.Name)
 	must(t, err)
-	js, err := n.orch.PinScope(ctx, adm, ScopeEnv, empty.ID, "w1-twin", "")
-	if err != nil || len(js) != 1 {
-		t.Fatalf("empty env pin = %v, %v; want its move queued without a confirm", js, err)
+	if !plan.OK || len(plan.Envs) != 0 {
+		t.Fatalf("first placement plan = %+v", plan)
 	}
-	// dev has a tile: its pin still asks
-	if _, err := n.orch.PinScope(ctx, adm, ScopeEnv, n.dev.ID, "w1-twin", ""); !errors.As(err, new(*MoveNeeded)) {
-		t.Errorf("env with a tile = %v, want the move to confirm", err)
+	jobs, err := n.orch.PinScope(ctx, adm, ScopeEnv, n.dev.ID, target.Name, "")
+	must(t, err)
+	e, err := n.st.Environments.Get(ctx, n.dev.ID)
+	must(t, err)
+	if len(jobs) != 0 || e.NodeID != "w1" || e.PlacementID != target.ID {
+		t.Fatalf("first placement has jobs %v, node %q, placement %q", jobs, e.NodeID, e.PlacementID)
+	}
+
+	stopPlacementTile(n.wFake, n.devT.ID)
+	if _, err := n.orch.PinScope(ctx, adm, ScopeEnv, n.dev.ID, DefaultPlacement, "dev"); !errors.As(err, new(*BackupEnvMoveNeeded)) {
+		t.Errorf("a stopped env must have a backup move review, got %v", err)
 	}
 }
 
@@ -379,6 +383,8 @@ func TestSetPinFollowsAndRefusesMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
+	stopPlacementTile(n.ctlFake, n.devT.ID)
+	stopPlacementTile(n.wFake, n.edgeT.ID)
 	adm := adminP()
 	w1 := n.placeW1(t, true)
 	twin := addPlacement(t, n, "w1-twin", "w1", true)
@@ -399,24 +405,31 @@ func TestSetPinFollowsAndRefusesMoves(t *testing.T) {
 	if _, err := n.orch.PinScope(ctx, adm, ScopeStack, n.stack, "w1-twin", "wrong"); !errors.As(err, &need) {
 		t.Errorf("wrong confirm = %v", err)
 	}
-	// the stack's slug confirms: dev's move is queued, edge (on w1) just follows
+	// A slug confirms the pin name. Moving dev also needs a backup review.
 	js, err := n.orch.PinScope(ctx, adm, ScopeStack, n.stack, "w1-twin", "shop")
+	if !isConflict(err) || len(js) != 0 {
+		t.Fatalf("unreviewed stack pin queued work: %+v, %v", js, err)
+	}
+	if st, _ := n.st.Stacks.Get(ctx, n.stack); st.PlacementID != nil {
+		t.Fatal("an unreviewed stack pin was written")
+	}
+	// Leaving dev in place allows the same-node relabel for edge.
+	js, err = n.orch.PinScope(ctx, adm, ScopeStack, n.stack, "w1-twin", "shop", "dev")
 	must(t, err)
-	if len(js) != 1 {
-		t.Fatalf("confirmed stack pin queued %d moves, want 1", len(js))
+	if len(js) != 0 {
+		t.Fatalf("same-node stack pin queued %d moves", len(js))
 	}
 	edge, _ := n.st.Environments.Get(ctx, n.edge.ID)
 	dev, _ := n.st.Environments.Get(ctx, n.dev.ID)
 	if edge.PlacementID != twin.ID || edge.NodeID != "w1" {
 		t.Errorf("edge in %q on %q", edge.PlacementID, edge.NodeID)
 	}
-	if dev.PlacementID != twin.ID {
-		t.Errorf("dev in %q, want w1-twin once its move started", dev.PlacementID)
+	if dev.NodeID != n.ctl.ID {
+		t.Errorf("excepted dev moved to %q", dev.NodeID)
 	}
 	if st, _ := n.st.Stacks.Get(ctx, n.stack); st.PlacementID == nil || *st.PlacementID != twin.ID {
 		t.Error("the confirmed stack pin was not written")
 	}
-	n.wait(t, js[0])
 
 	// clearing the pin hands edge (on w1) to default on the controller: that
 	// moves it too, so it waits for the confirm and nothing is written
@@ -433,7 +446,8 @@ func TestSetPinFollowsAndRefusesMoves(t *testing.T) {
 
 	// env pin onto the other node: refused, nothing written
 	err = n.orch.SetPin(ctx, adm, ScopeEnv, n.edge.ID, DefaultPlacement)
-	if !errors.As(err, &need) || len(need.Plans) != 1 {
+	var backupMove *BackupEnvMoveNeeded
+	if !errors.As(err, &backupMove) || backupMove.Placement != DefaultPlacement {
 		t.Fatalf("env pin that moves = %v", err)
 	}
 	if got, _ := n.st.Environments.Get(ctx, n.edge.ID); got.PlacementID != twin.ID || got.NodeID != "w1" {

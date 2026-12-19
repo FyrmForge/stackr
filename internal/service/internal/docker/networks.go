@@ -36,7 +36,22 @@ var (
 	// ErrSubnetTaken is Docker refusing a subnet as an overlap: something
 	// else holds it that the caller's list did not show.
 	ErrSubnetTaken = errors.New("docker: subnet is taken")
+	// ErrNetworkIsolation means a named bridge exists with different isolation.
+	ErrNetworkIsolation = errors.New("docker: network with this name has different isolation")
 )
+
+type ipv4BridgeKey struct{}
+
+// WithIPv4Bridge requires a bridge with IPv6 disabled and the given mode.
+func WithIPv4Bridge(ctx context.Context, internal bool) context.Context {
+	return context.WithValue(ctx, ipv4BridgeKey{}, internal)
+}
+
+// IPv4Bridge gives the internal flag of a bridge constrained to IPv4.
+func IPv4Bridge(ctx context.Context) (internal, constrained bool) {
+	internal, constrained = ctx.Value(ipv4BridgeKey{}).(bool)
+	return
+}
 
 // EnsureNetwork creates a plain bridge network carrying labels on the given
 // subnet, which the caller reserved. One that already exists is fine (its
@@ -46,12 +61,24 @@ var (
 // subnet's first usable address as the gateway; without one a daemon takes the first address of the
 // IPRange, which is not the subnet's first address.
 func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
+	internal, constrained := IPv4Bridge(ctx)
 	// Every network, not a name filter: the filter is a SUBSTRING match.
 	nets, err := d.cli.NetworkList(ctx, network.ListOptions{})
 	if err != nil {
 		return err
 	}
 	if i := slices.IndexFunc(nets, func(n network.Summary) bool { return n.Name == name }); i >= 0 {
+		if constrained {
+			n := nets[i]
+			if n.Internal != internal || n.EnableIPv6 || n.Driver != "bridge" {
+				return ErrNetworkIsolation
+			}
+			for key, val := range labels {
+				if n.Labels[key] != val {
+					return ErrNetworkIsolation
+				}
+			}
+		}
 		if name != BuilderNetwork || inPool(nets[i]) {
 			return nil
 		}
@@ -69,14 +96,26 @@ func (d *Client) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	if FirstGateway(ctx) {
 		cfg.Gateway = subnet.Masked().Addr().Next().String()
 	}
-	_, err = d.cli.NetworkCreate(ctx, name, network.CreateOptions{
-		Driver: "bridge",
-		Labels: all,
-		IPAM:   &network.IPAM{Config: []network.IPAMConfig{cfg}},
-	})
+	options := network.CreateOptions{
+		Driver:   "bridge",
+		Labels:   all,
+		Internal: internal,
+		IPAM:     &network.IPAM{Config: []network.IPAMConfig{cfg}},
+	}
+	if constrained {
+		enabled := true
+		disabled := false
+		options.EnableIPv4 = &enabled
+		options.EnableIPv6 = &disabled
+	}
+	_, err = d.cli.NetworkCreate(ctx, name, options)
 	// A concurrent create of the same name reports "already exists"; both
 	// callers wanted it.
 	if err != nil && (cerrdefs.IsConflict(err) || strings.Contains(err.Error(), "already exists")) {
+		if constrained {
+			// Rechecking at the isolation boundary is the caller's responsibility.
+			return ErrNetworkIsolation
+		}
 		return nil
 	}
 	if err != nil && isOverlap(err) {

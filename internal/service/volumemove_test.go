@@ -341,29 +341,46 @@ func TestMoveRefusedWhenTheMountingTilesChangedAfterTheLocksWereTaken(t *testing
 	}
 }
 
-// Other tiles on the node keep deploying while a move is in the middle of
-// its copy: the move never takes the node's lock.
+// An unrelated tile in the same environment can deploy during the copy.
+// A deploy for the volume's mounting tile waits.
 func TestMoveDoesNotBlockOtherTilesOnTheNode(t *testing.T) {
 	ctx := context.Background()
 	r := newMoveRig(t)
 	release := r.blockCopy()
+	defer release()
+	copyStarted := make(chan struct{})
+	r.wFake.Edit(func() {
+		untar := r.wFake.OnUntar
+		r.wFake.OnUntar = func(name string) {
+			close(copyStarted)
+			untar(name)
+		}
+		r.wFake.RunID = "n-edge"
+		r.wFake.Details["n-edge"] = docker.Detail{Running: true, Networks: map[string]string{r.edge.Network: "10.0.0.3"}}
+	})
 	j, err := r.orch.MoveVolumeToDisk(ctx, adminP(), r.v.ID)
 	must(t, err)
-	for range 300 { // wait for the copy to start
-		if sawCall(r.wFake, "EnsureTool") {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-copyStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the volume copy did not start")
 	}
-	r.wFake.RunID = "n-edge"
-	r.wFake.Details["n-edge"] = docker.Detail{Running: true, Networks: map[string]string{r.edge.Network: "10.0.0.3"}}
+	dependent, err := r.orch.Deploy(ctx, r.tl.ID)
+	must(t, err)
 	dj, err := r.orch.Deploy(ctx, r.edgeT.ID)
 	if dj = r.run(t, dj, err); dj.State != job.Done {
 		t.Fatalf("deploy of another tile: %s %q", dj.State, dj.Error)
 	}
+	dependent, err = r.orch.GetJob(ctx, dependent.ID)
+	must(t, err)
+	if dependent.State != job.Queued || dependent.StartedAt != nil {
+		t.Errorf("deploy of a mounting tile = %s, want queued before it starts", dependent.State)
+	}
+	must(t, r.orch.jobs.Cancel(ctx, dependent.ID))
 	if got, _ := r.orch.GetJob(ctx, j.ID); got.State != job.Running {
 		t.Errorf("the move is %s, want still copying", got.State)
 	}
+	r.wFake.Edit(func() { r.wFake.RunID = "n-db" })
 	release()
 	if j = r.wait(t, j); j.State != job.Done {
 		t.Errorf("move: %s %q", j.State, j.Error)

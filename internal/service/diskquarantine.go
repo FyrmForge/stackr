@@ -542,6 +542,9 @@ func gatedSwap(swap func() error, gate func() error) func() error {
 }
 
 func (o *Orchestrator) runGateEnv(ctx context.Context, envID string) error {
+	if err := o.guardBackupMove(ctx, envID); err != nil {
+		return err
+	}
 	e, err := o.store.Environments.Get(ctx, envID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil

@@ -122,3 +122,17 @@ func (e *Env) InstallProblem(t *testing.T, id, name, message string, since time.
 	must(t, err)
 	must(t, e.Store.Settings.Set(context.Background(), "problem.xconn."+id+"."+name, string(b)))
 }
+
+// SeedUpgradeRun records an upgrade's view state without starting jobs.
+func (e *Env) SeedUpgradeRun(t *testing.T, installID, id, status, source, target, detail string, finishedAt *time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	in, err := e.Store.ConnectorInstalls.Get(ctx, installID)
+	must(t, err)
+	now := time.Now().UTC()
+	must(t, e.Store.ConnectorLifecycleRuns.Create(ctx, store.ConnectorLifecycleRun{
+		ID: id, InstallID: installID, Stage: "upgrade", Status: status, Version: 1, Generation: 1,
+		Image: in.Image, ImageDigest: in.Digest, Manifest: in.Manifest, SourceVersion: source, TargetVersion: target,
+		Error: detail, CreatedAt: now, UpdatedAt: now, FinishedAt: finishedAt,
+	}))
+}

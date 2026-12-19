@@ -11,16 +11,20 @@ import (
 
 // Job is a row of jobs.
 type Job struct {
-	ID           string     `db:"id" json:"id"`
-	Kind         string     `db:"kind" json:"kind"`
-	State        string     `db:"state" json:"state"`
-	ReleaseID    *string    `db:"release_id" json:"release_id"`
-	LockSet      StringList `db:"lock_set" json:"lock_set"`
-	Payload      string     `db:"payload" json:"payload"`
-	WaitingParam *string    `db:"waiting_param" json:"waiting_param"`
-	LogPath      string     `db:"log_path" json:"-"`
-	Error        string     `db:"error" json:"error"`
-	CreatedAt    time.Time  `db:"created_at" json:"created_at"`
+	ID             string     `db:"id" json:"id"`
+	Kind           string     `db:"kind" json:"kind"`
+	State          string     `db:"state" json:"state"`
+	ReleaseID      *string    `db:"release_id" json:"release_id"`
+	LockSet        StringList `db:"lock_set" json:"lock_set"`
+	Claims         StringList `db:"claims" json:"-"`
+	Lane           string     `db:"lane" json:"-"`
+	OperationID    string     `db:"operation_id" json:"-"`
+	DispatchReview string     `db:"dispatch_review" json:"-"`
+	Payload        string     `db:"payload" json:"payload"`
+	WaitingParam   *string    `db:"waiting_param" json:"waiting_param"`
+	LogPath        string     `db:"log_path" json:"-"`
+	Error          string     `db:"error" json:"error"`
+	CreatedAt      time.Time  `db:"created_at" json:"created_at"`
 	// ActorID is the user who asked for the job, "" when the system did.
 	ActorID string `db:"actor_id" json:"actor_id"`
 	// ActorKeyID is the API key behind ActorID, "" for a session or the system.
@@ -90,9 +94,10 @@ type JobStore interface {
 	RequeueIfWaiting(ctx context.Context, id string) error
 	// ParkIfRunning sets a running job waiting on param with payload; a row
 	// in any other state (cancelled meanwhile) is left as it is.
-	ParkIfRunning(ctx context.Context, id, param, payload string) error
+	ParkIfRunning(ctx context.Context, id, param, payload, dispatchReview string) error
 	Delete(ctx context.Context, id string) error
-	// ListFinishedBefore is the jobs that finished before t, oldest first, at most limit.
+	// ListFinishedBefore lists prune candidates that finished before t, oldest first.
+	// Jobs that still own a pause are needed for retry or resolution.
 	ListFinishedBefore(ctx context.Context, t time.Time, limit int) ([]Job, error)
 	// ListFinishedAfter is the jobs that finished after t, newest first.
 	ListFinishedAfter(ctx context.Context, t time.Time) ([]Job, error)
@@ -101,6 +106,25 @@ type JobStore interface {
 var jobsT = newTable[Job]("jobs", nil)
 
 type jobs struct{ crud[Job] }
+
+const (
+	JobLaneNormal = "normal"
+	JobLaneSystem = "system"
+)
+
+func (s jobs) Create(ctx context.Context, j Job) error {
+	if j.Lane == "" {
+		j.Lane = JobLaneNormal
+	}
+	return s.crud.Create(ctx, j)
+}
+
+func (s jobs) Update(ctx context.Context, j Job) error {
+	if j.Lane == "" {
+		j.Lane = JobLaneNormal
+	}
+	return s.crud.Update(ctx, j)
+}
 
 func (s jobs) ListByState(ctx context.Context, states ...string) ([]Job, error) {
 	return s.ListRecent(ctx, 0, states...)
@@ -123,7 +147,9 @@ func (s jobs) ListRecent(ctx context.Context, limit int, states ...string) ([]Jo
 }
 
 func (s jobs) ListFinishedBefore(ctx context.Context, t time.Time, limit int) ([]Job, error) {
-	return s.many(ctx, "finished_at IS NOT NULL AND finished_at < ? ORDER BY finished_at LIMIT ?", t, limit)
+	return s.many(ctx, `finished_at IS NOT NULL AND finished_at < ?
+		AND NOT EXISTS (SELECT 1 FROM job_pauses WHERE job_id = jobs.id)
+		ORDER BY finished_at LIMIT ?`, t, limit)
 }
 
 func (s jobs) ListFinishedAfter(ctx context.Context, t time.Time) ([]Job, error) {
@@ -136,10 +162,10 @@ func (s jobs) RequeueIfWaiting(ctx context.Context, id string) error {
 	return err
 }
 
-func (s jobs) ParkIfRunning(ctx context.Context, id, param, payload string) error {
+func (s jobs) ParkIfRunning(ctx context.Context, id, param, payload, dispatchReview string) error {
 	_, err := s.q.ExecContext(ctx,
-		`UPDATE jobs SET state = 'waiting', waiting_param = ?, payload = ? WHERE id = ? AND state = 'running'`,
-		param, payload, id)
+		`UPDATE jobs SET state = 'waiting', waiting_param = ?, payload = ?, dispatch_review = ? WHERE id = ? AND state = 'running'`,
+		param, payload, dispatchReview, id)
 	return err
 }
 

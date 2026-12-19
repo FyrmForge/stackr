@@ -47,17 +47,18 @@ type View struct {
 	Note  string // what an action did
 
 	// Runs on (not for a tile)
-	RunsOn  bool
-	Nodes   []Option        // the placements open to the org
-	Pin     string          // picked placement; "" = inherit (org, stack)
-	PinFrom string          // "From stack: eu-prod."
-	Moving  string          // env: link to the progress tab while a move runs
-	Offers  []Offer         // org: what it may use
-	Move    templ.Component // env: the pin change dialog, when the pin moves it
+	RunsOn    bool
+	Nodes     []Option // the placements open to the org
+	Pin       string   // picked placement; "" = inherit (org, stack)
+	Selection string   // the requested placement after a refusal
+	PinFrom   string   // "From stack: eu-prod."
+	EnvRun    *EnvironmentRunView
+	Offers    []Offer         // org: what it may use
+	Move      templ.Component // env: the pin change dialog, when the pin moves it
 
 	Why string // a viewer who cannot change it: why, over the disabled controls
 
-	Live string // the tab's own GET: Moving (env) and Offers (org) poll it; "" = static
+	Live string // the tab's own GET for the org's offered placements
 
 	// Ingress
 	NoIngress   bool // a cron or function: no inbound traffic, no Ingress section
@@ -124,42 +125,11 @@ templ Placement(v View) {
 
 templ runsOn(v View) {
 	@part(v, "Runs on") {
-		if v.Live != "" && v.Scope == "env" {
-			<div id="placement-moving">
-				@c.LiveTab(v.Live, "placement-moving")
-				if v.Moving != "" {
-					<p class="banner" role="status"><a href={ templ.SafeURL(v.Moving) } class="link">Moving: see progress</a></p>
-				}
-			</div>
-		} else if v.Moving != "" {
-			<p class="banner" role="status"><a href={ templ.SafeURL(v.Moving) } class="link">Moving: see progress</a></p>
+		if v.EnvRun != nil {
+			@environmentRuns(v, *v.EnvRun)
+		} else {
+			@pinPicker(v)
 		}
-		<div data-field data-changed?={ v.pinSet() }>
-		<form if v.editable() { hx-post={ v.Base + "/pin" } } hx-target={ target() } hx-swap="outerHTML" class="flex flex-wrap items-center gap-2">
-			<label for="runs-on" class="sr-only">Runs on</label>
-			<select id="runs-on" name="placement" class="input w-auto max-w-full" disabled?={ !v.editable() }>
-				if v.Scope != "env" {
-					<option value="" selected?={ v.Pin == "" }>Inherit</option>
-				}
-				for _, n := range v.Nodes {
-					<option value={ n.ID } selected?={ n.ID == v.Pin }>{ n.Name + n.Hint }</option>
-				}
-			</select>
-			if v.editable() {
-				<button type="submit" class="btn btn-primary btn-sm">Save</button>
-			}
-		</form>
-		<p class="mt-2 text-xs text-rw-faint" data-hint>
-			if v.Scope == "env" {
-				Changing it moves this env.
-			} else {
-				New envs below this start here. A change that moves a running env asks first.
-			}
-			if v.PinFrom != "" {
-				{ " " + inherited(v.PinFrom) }
-			}
-		</p>
-		</div>
 		if v.Move != nil {
 			@v.Move
 		}
@@ -174,6 +144,57 @@ templ runsOn(v View) {
 			@offers(v.Offers)
 		}
 	}
+}
+
+templ pinPicker(v View) {
+	<div data-field data-changed?={ v.pinSet() }>
+		<form
+			if v.editable() {
+				hx-post={ v.Base + "/pin" }
+			}
+			hx-target={ target() }
+			hx-swap="outerHTML"
+			hx-disabled-elt="find button[type=submit]"
+			class="group flex flex-wrap items-center gap-2"
+		>
+			<label for="runs-on" class="sr-only">Runs on</label>
+			<select id="runs-on" name="placement" class="input w-auto max-w-full" disabled?={ !v.editable() }>
+				if v.Scope != "env" {
+					<option value="" selected?={ v.Pin == "" }>Inherit</option>
+				}
+				for _, n := range v.Nodes {
+					<option value={ n.ID } selected?={ n.ID == selectedPin(v) }>{ n.Name + n.Hint }</option>
+				}
+			</select>
+			if v.editable() {
+				<button type="submit" class="btn btn-primary btn-sm">
+					if v.Scope == "env" {
+						<span class="group-[.htmx-request]:hidden">Continue</span>
+						<span class="hidden group-[.htmx-request]:inline" role="status">Checking…</span>
+					} else {
+						Save
+					}
+				</button>
+			}
+		</form>
+		<p class="mt-2 text-xs text-rw-faint" data-hint>
+			if v.Scope == "env" {
+				Changing it moves this env.
+			} else {
+				New envs below this start here. A change that moves a running env asks first.
+			}
+			if v.PinFrom != "" {
+				{ " " + inherited(v.PinFrom) }
+			}
+		</p>
+	</div>
+}
+
+func selectedPin(v View) string {
+	if v.Selection != "" {
+		return v.Selection
+	}
+	return v.Pin
 }
 
 templ offers(rows []Offer) {
@@ -292,8 +313,9 @@ type DNSHost struct {
 type DNSView struct {
 	Hand, Managed          []DNSHost
 	Held                   []DNSHost // hosts left as they are, whichever kind
-	Connectors             string // "Cloudflare", "Cloudflare, Namecheap"
+	Connectors             string    // "Cloudflare", "Cloudflare, Namecheap"
 	CheckAction, CheckVals string
+	FixedManaged           bool // the review itself binds the DNS choice
 }
 
 func (v DNSView) Empty() bool { return len(v.Hand) == 0 && len(v.Managed) == 0 && len(v.Held) == 0 }
@@ -356,7 +378,7 @@ templ DNS(v DNSView) {
 				<button type="button" class="btn btn-ghost btn-sm" hx-post={ v.CheckAction } hx-vals={ v.CheckVals } hx-target="#dns-check" hx-swap="outerHTML">Check again</button>
 			}
 		</div>
-		if len(v.Managed) > 0 {
+		if len(v.Managed) > 0 && !v.FixedManaged {
 			<label class="flex items-center gap-2 text-sm text-rw-text">
 				<input type="checkbox" name="repoint" value="yes" checked/>
 				{ "Let " + v.Connectors + " repoint these" }
@@ -608,45 +630,59 @@ templ moveBody(v MoveView) {
 // waiting.
 type StepView struct{ Label, State, Detail string }
 
-// ProgressView is the move progress tab. Refresh, while set, polls it.
+// ProgressView is the move progress tab and the job state in Runs on.
 type ProgressView struct {
-	Env, From, To string
-	Started       time.Time
-	State         string // running | done | rolled_back
-	Error         string
-	Steps         []StepView
-	Refresh       string
+	Env, From, To                                     string
+	Started                                           time.Time
+	State                                             string
+	Error                                             string
+	Refusal                                           string
+	Steps                                             []StepView
+	Cleanup                                           []MoveCleanupLine
+	Stream, JobURL                                    string
+	CurrentStep                                       string
+	Active, BackupMove, SourceTouched, TargetMayWrite bool
+	Cancel, MoveID, JobID                             string
+	Recover, MoveStep, RecoveryAction, RecoveryLabel  string
+	Recovering, SourceRetained                       bool
+	Cancelled                                         bool
+	Promotion                                         bool
+	PromotionStatus, PromotionJobURL, CancelLabel      string
 }
 
 templ Progress(v ProgressView) {
-	<div
-		id={ Root }
-		class="space-y-4"
-		if v.Refresh != "" {
-			hx-get={ v.Refresh }
-			hx-trigger="every 2s"
-			hx-swap="outerHTML"
+	<div id={ Root } class="space-y-4" hx-ext="sse" sse-connect={ v.Stream }>
+		if v.Refusal != "" {
+			@c.FormError(v.Refusal)
 		}
-	>
-		<div>
-			if v.To != "" {
-				<h3 class="text-base font-semibold text-rw-text">Move to { v.To }</h3>
-			} else {
-				<h3 class="text-base font-semibold text-rw-text">Move</h3>
-			}
-			<p class="text-xs text-rw-faint" data-hint>
-				if v.From != "" {
-					from { v.From } ·
-				}
-				{ "started " }
-				@c.Time(v.Started, "15:04")
-			</p>
+		<div class="space-y-4" sse-swap="move">
+			@ProgressBody(v)
 		</div>
-		<ol class="space-y-2">
-			for i, s := range v.Steps {
-				<li class="panel px-4 py-3 flex flex-wrap items-center gap-3 text-sm">
-					<span class="w-5 text-rw-faint">{ strconv.Itoa(i+1) }</span>
-					<span class="flex-1 min-w-0 truncate text-rw-text">{ s.Label }</span>
+	</div>
+}
+
+templ ProgressBody(v ProgressView) {
+	<div>
+		if v.Promotion {
+			<h3 class="text-base font-semibold text-rw-text">Move and promote to { v.To }</h3>
+		} else if v.To != "" {
+			<h3 class="text-base font-semibold text-rw-text">Move to { v.To }</h3>
+		} else {
+			<h3 class="text-base font-semibold text-rw-text">Move</h3>
+		}
+		<p class="text-xs text-rw-faint" data-hint>
+			if v.From != "" {
+				from { v.From } ·
+			}
+			{ "started " }
+			@c.Time(v.Started, "15:04")
+		</p>
+	</div>
+	if !v.Cancelled {
+		<ol class="divide-y divide-rw-border">
+			for _, s := range v.Steps {
+				<li class="py-3 flex flex-wrap items-center gap-3 text-sm">
+					<span class="flex-1 min-w-0 text-rw-text">{ s.Label }</span>
 					if s.Detail != "" {
 						<span class="text-xs text-rw-faint">{ s.Detail }</span>
 					}
@@ -654,20 +690,84 @@ templ Progress(v ProgressView) {
 				</li>
 			}
 		</ol>
-		switch v.State {
-			case "running":
-				<p class="text-xs text-rw-faint" data-hint>If it fails, { v.Env } starts again where it was.</p>
-			case "rolled_back":
+	}
+	@moveLog(v.JobURL)
+	if v.PromotionStatus != "" {
+		<div class="text-sm text-rw-muted">
+			<p role="status">{ v.PromotionStatus }</p>
+			if v.PromotionJobURL != "" {
+				<a href={ templ.SafeURL(v.PromotionJobURL) } class="link inline-flex min-h-11 items-center sm:min-h-0">Release job log</a>
+			}
+		</div>
+	}
+	if v.Recovering {
+		<p class="text-sm text-rw-muted" role="status">Checking recovery on both nodes. The environment remains paused.</p>
+	}
+	switch v.State {
+		case "queued":
+			<p class="text-sm text-rw-muted" role="status">Waiting to start.</p>
+		case "needs_attention":
+			<div class="banner banner-danger space-y-1" role="alert">
+				<p>Move needs attention. { v.Error }</p>
+				if v.TargetMayWrite {
+					<p>The destination may contain newer data. The source copy stays stopped.</p>
+				} else if v.SourceTouched {
+					<p>Inspect the source before restarting it. The destination has not been allowed to write.</p>
+				} else {
+					<p>The source is unchanged.</p>
+				}
+			</div>
+		case "rolled_back":
+			if v.Cancelled {
+				<p class="banner" role="status">Move cancelled. The source is unchanged.</p>
+			} else if v.BackupMove {
+				<p class="banner banner-danger" role="alert">{ v.Error }</p>
+			} else {
 				<p class="banner banner-danger" role="alert">
 					Rolled back: { v.Env } runs where it did.
 					if v.Error != "" {
 						{ " " + v.Error }
 					}
 				</p>
-			case "done":
-				<p class="banner" role="status">Done: { v.Env } moved.</p>
-		}
-	</div>
+			}
+		case "done":
+			<p class="banner" role="status">
+				{ v.Env } moved.
+				if v.SourceRetained {
+					The remaining source data and backups were kept.
+				}
+			</p>
+	}
+	if len(v.Cleanup) > 0 {
+		@moveCleanup(v.Cleanup, v.State == "needs_attention")
+	}
+	if v.Cancel != "" {
+		<form hx-post={ v.Cancel } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group">
+			<input type="hidden" name="move_id" value={ v.MoveID }/>
+			<input type="hidden" name="job_id" value={ v.JobID }/>
+			<button type="submit" class="btn btn-ghost btn-sm">
+				<span class="group-[.htmx-request]:hidden">{ v.CancelLabel }</span>
+				<span class="hidden group-[.htmx-request]:inline" role="status">Cancelling…</span>
+			</button>
+		</form>
+	}
+	if v.Recover != "" {
+		<form hx-post={ v.Recover } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group space-y-2">
+			<input type="hidden" name="move_id" value={ v.MoveID }/>
+			<input type="hidden" name="job_id" value={ v.JobID }/>
+			<input type="hidden" name="step" value={ v.MoveStep }/>
+			<input type="hidden" name="action" value={ v.RecoveryAction }/>
+			<label class="flex items-center gap-2 text-sm">
+				<input type="checkbox" name="confirmed" value="true" required/>
+				I have inspected both nodes and the last move job.
+			</label>
+			<p class="text-sm text-rw-muted">Recovery keeps the remaining source data and backups.</p>
+			<button type="submit" class="btn btn-ghost btn-sm">
+				<span class="group-[.htmx-request]:hidden">{ v.RecoveryLabel }</span>
+				<span class="hidden group-[.htmx-request]:inline" role="status">Checking recovery…</span>
+			</button>
+		</form>
+	}
 }
 
 func stepTone(s string) string {
@@ -676,6 +776,8 @@ func stepTone(s string) string {
 		return "ok"
 	case "running":
 		return "busy"
+	case "failed":
+		return "warn"
 	}
 	return ""
 }

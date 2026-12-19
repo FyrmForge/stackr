@@ -38,10 +38,12 @@ import (
 type EnvMove = store.EnvMove
 
 type moveJob struct {
-	MoveID string `json:"move_id"`
-	EnvID  string `json:"env_id"`
-	By     string `json:"by,omitempty"`
-	KeyID  string `json:"key_id,omitempty"`
+	MoveID  string `json:"move_id"`
+	EnvID   string `json:"env_id"`
+	OrgID   string `json:"org_id,omitempty"`
+	StackID string `json:"stack_id,omitempty"`
+	By      string `json:"by,omitempty"`
+	KeyID   string `json:"key_id,omitempty"`
 }
 
 // moveFlow is the flow wired to this orchestrator; it holds no state of its
@@ -189,6 +191,9 @@ func (o *Orchestrator) pushLocal(ctx context.Context, ref string) (imgcopy.Resul
 
 // enqueueMove locks the env and every tile it has, like a promote.
 func (o *Orchestrator) enqueueMove(ctx context.Context, m EnvMove, by, keyID string) (Job, error) {
+	if m.Format == store.EnvMoveBackup {
+		return Job{}, jobs.ErrPauseChanged
+	}
 	ts, err := o.tiles.List(ctx, m.EnvID)
 	if err != nil {
 		return Job{}, err
@@ -210,13 +215,16 @@ func moveLocks(m EnvMove, ts []Tile) []string {
 	return lock
 }
 
-// resumeMoves queues a job for every move a restart cut off.
+// resumeMoves preserves the old recovery path for pre-backup move rows.
 func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 	ms, err := o.moveFlow().Unfinished(ctx)
 	if err != nil {
 		return err
 	}
 	for _, m := range ms {
+		if m.Format != store.EnvMoveLegacy {
+			continue
+		}
 		if _, err := o.enqueueMove(ctx, m, "", ""); err != nil {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
@@ -235,6 +243,9 @@ func (o *Orchestrator) runMove(ctx context.Context, r *jobs.Run, p moveJob) erro
 	m, err := o.store.Moves.Get(ctx, p.MoveID)
 	if err != nil {
 		return err
+	}
+	if m.Format == store.EnvMoveBackup {
+		return o.runBackupMoveStep(ctx, r, m)
 	}
 	if m.Phase == move.Queued {
 		o.auditMove(ctx, securitylog.MoveStart, p, m, "")

@@ -63,7 +63,7 @@ const (
 	kindSeed           jobs.Kind = "seed"
 	kindDiskAdopt      jobs.Kind = "disk-adopt"
 	kindDiskForget     jobs.Kind = "disk-forget"
-	kindVolumeToDisk   jobs.Kind = "volume-to-disk" // a single move, and each group of Move all
+	kindVolumeToDisk   jobs.Kind = job.VolumeToDisk // a single move, and each group of Move all
 )
 
 type runJob struct {
@@ -343,22 +343,11 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 				return err
 			}
 			ctx = startguard.With(ctx, func() error { return o.runGateEnv(ctx, p.EnvID) })
-			o.ensureMesh(ctx)
-			pre, _ := o.tiles.List(ctx, p.EnvID)
 			var guard func(*promote.Plan) error
 			if p.CleanOnly {
 				guard = o.cleanGuard(ctx, p.EnvID, p.ReleaseID)
 			}
-			plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin), p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
-			err = o.friendlyUpgrade(ctx, p.EnvID, err)
-			if plan != nil {
-				err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
-				o.noteLeftOut(ctx, r, plan.Deployed)
-			}
-			var st *promote.Stopped
-			if errors.As(err, &st) {
-				r.Job.Payload = withStopped(r.Job.Payload, st)
-			}
+			_, err = o.applyPromotion(ctx, r, p, guard)
 			return o.parkOnApproval(ctx, r, err)
 		}),
 		kindEnvSync: payload(func(ctx context.Context, r *jobs.Run, p envSyncJob) error {
@@ -590,7 +579,28 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 		kindVolumeToDisk:   controllerJob(o, ownedJob(payload(o.runVolumeToDisk))),
 		kindObserveMove:    controllerJob(o, payload(o.runObserveMove)),
 		kindWorkerRollout:  controllerJob(o, o.runWorkerRollout),
+
+		kindConnectorRemoval: payload(o.runConnectorLifecycle),
+		kindConnectorInstall: payload(o.runConnectorLifecycle),
+		kindConnectorUpgrade: payload(o.runConnectorLifecycle),
 	}
+}
+
+func (o *Orchestrator) applyPromotion(ctx context.Context, r *jobs.Run, p promoteJob, guard func(*promote.Plan) error) (*promote.Plan, error) {
+	o.ensureMesh(ctx)
+	pre, _ := o.tiles.List(ctx, p.EnvID)
+	plan, err := o.promote.ApplyGuarded(context.WithValue(withMayPlace(ctx, p.MayPlace), placeAdminKey{}, p.Admin),
+		p.EnvID, p.ReleaseID, p.Ticked, guard, lockLog{ctx, o, r, p.EnvID}, gatedSwap(r.Swap, func() error { return o.runGateEnv(ctx, p.EnvID) }))
+	err = o.friendlyUpgrade(ctx, p.EnvID, err)
+	if plan != nil {
+		err = errors.Join(err, o.dropRuns(plan.Removed), o.dropRemoved(ctx, pre, plan.Removed), o.retainStayed(ctx, pre, plan.Removed), o.afterDeploy(ctx, plan.Deployed, true))
+		o.noteLeftOut(ctx, r, plan.Deployed)
+	}
+	var st *promote.Stopped
+	if errors.As(err, &st) {
+		r.Job.Payload = withStopped(r.Job.Payload, st)
+	}
+	return plan, err
 }
 
 // controllerJob runs h on the controller: its Docker calls are the panel's
@@ -1036,16 +1046,20 @@ func (o *Orchestrator) GetJob(ctx context.Context, id string) (Job, error) {
 // annotate fills the jobs lists' Line and Waits, which are never stored.
 func (o *Orchestrator) annotate(ctx context.Context, js []Job) ([]Job, error) {
 	var live []Job
+	var pauses []store.JobPause
 	if slices.ContainsFunc(js, func(j Job) bool { return j.State == job.Queued }) {
 		var err error
-		if live, err = o.jobRows.List(ctx, job.Queued, job.Running); err != nil {
+		if live, pauses, err = o.jobs.QueueView(ctx); err != nil {
 			return js, err
 		}
 	}
 	held := o.UpgradeHeld()
 	for i := range js {
 		js[i].Scope = o.jobScope(ctx, js[i])
-		js[i].Waits = job.Waits(js[i], live, held)
+		js[i].Waits = jobs.BlockedBy(js[i], pauses)
+		if js[i].Waits == "" {
+			js[i].Waits = job.Waits(js[i], live, held)
+		}
 		if js[i].Waits == "" {
 			js[i].Waits = o.parkedWaits(js[i])
 		}
@@ -1163,6 +1177,13 @@ func (o *Orchestrator) TileJobs(ctx context.Context, tileIDs []string, limit int
 // CancelJob stops a queued, waiting or building job. Mid-swap is a
 // Conflict, and so is an already finished job.
 func (o *Orchestrator) CancelJob(ctx context.Context, id string) error {
+	j, err := o.jobs.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.Kind == string(kindMoveEnv) && j.Lane == job.System {
+		return errs.Conflictf("Cancel this job from the environment move status.")
+	}
 	return o.jobs.Cancel(ctx, id)
 }
 

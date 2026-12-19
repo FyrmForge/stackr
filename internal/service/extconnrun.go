@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/mesh"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -74,6 +75,8 @@ type xconnRun struct {
 	swept map[string]bool
 	// api is the controller's own listener set (nil before it starts).
 	api *worker.APISet
+	// A candidate token may use storage only during its named activation.
+	activating sync.Map
 	// dial calls a container on the controller's node; nil = worker.CallConnector.
 	dial func(ctx context.Context, ip string, port int, method, path string, body []byte) (int, string, []byte, error)
 	// node is a worker's connector client; nil = its extras client.
@@ -299,6 +302,9 @@ func (o *Orchestrator) connectorNet(ctx context.Context, in store.ConnectorInsta
 	cctx := docker.WithFirstGateway(nctx)
 	name := worker.ConnectorNetwork(in.ID)
 	labels := map[string]string{worker.LabelConnector: in.ID}
+	if internal, scoped := docker.IPv4Bridge(cctx); scoped {
+		labels[connectorBridgeLabel(!internal)] = "true"
+	}
 	if p, err := netip.ParsePrefix(in.Subnet); err == nil && mesh.Supernet.Contains(p.Addr()) {
 		err := o.docker.EnsureNetwork(cctx, name, p, labels)
 		if !errors.Is(err, docker.ErrSubnetTaken) {
@@ -412,6 +418,15 @@ func (o *Orchestrator) connectorGatewayRight(ctx context.Context, in store.Conne
 // ensureConnector makes one install's container match its row. It returns
 // the container's id.
 func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorInstall) (string, error) {
+	stage, err := o.connectorActiveStage(in)
+	if err != nil {
+		return "", err
+	}
+	if !connectorActivating(ctx, in.ID) {
+		if err := o.connectorServingAvailable(ctx, in.ID, stage != nil); err != nil {
+			return "", err
+		}
+	}
 	// A node only ever loads an image from the cluster registry.
 	if !strings.HasPrefix(in.Image, docker.ClusterPrefix) {
 		return "", errs.Conflictf("The image of %s is not in the cluster registry.", in.Label)
@@ -432,15 +447,30 @@ func (o *Orchestrator) ensureConnector(ctx context.Context, in store.ConnectorIn
 	if err := o.checkLimits(ctx, n, in.CPULimit, in.MemoryMB, "cpu", "memory"); err != nil {
 		return "", err
 	}
-	if in, err = o.connectorNet(ctx, in); err != nil {
-		return "", err
-	}
-	gw, err := extconn.Gateway(in.Subnet)
-	if err != nil {
-		return "", err
-	}
-	spec := connectorSpec(in, gw)
 	nctx := WithNode(ctx, n.ID)
+	var spec docker.ContainerSpec
+	if stage == nil {
+		if in, err = o.connectorNet(ctx, in); err != nil {
+			return "", err
+		}
+		gw, err := extconn.Gateway(in.Subnet)
+		if err != nil {
+			return "", err
+		}
+		spec = connectorSpec(in, gw)
+	} else {
+		public := slices.Contains(stage.Permissions, extmanifest.LifecyclePublicInternet)
+		if public {
+			if err := o.requireConnectorPublicInternet(ctx, in.ID, "active"); err != nil {
+				return "", err
+			}
+		}
+		row, gw, err := o.connectorLifecycleBridge(nctx, in, public)
+		if err != nil {
+			return "", err
+		}
+		in, spec = row, lifecycleActiveSpec(row, gw, stage)
+	}
 	cs, err := o.connectorContainers(ctx, in.ID, n.ID)
 	if err != nil {
 		return "", err
@@ -588,6 +618,9 @@ func (o *Orchestrator) CallInstall(ctx context.Context, installID, method, path 
 	}
 	in, err := o.extconn.Get(ctx, installID)
 	if err != nil {
+		return 0, nil, err
+	}
+	if err := o.connectorActiveCall(ctx, in, method, path); err != nil {
 		return 0, nil, err
 	}
 	if _, ok := ctx.Deadline(); !ok {
@@ -819,6 +852,7 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 	defer o.xconn.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, connectorRunBudget)
 	defer cancel()
+	o.reconcileConnectorLifecycle(ctx)
 	rows, err := o.extconn.ListAll(ctx)
 	if err != nil {
 		slog.Warn("connectors: installs not read", "err", err)
@@ -848,7 +882,9 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 		}
 		in = fresh
 		_, err := o.ensureConnector(ctx, in)
-		o.connectorWarn(ctx, in, err)
+		if !errors.Is(err, errConnectorLifecycleActive) {
+			o.connectorWarn(ctx, in, err)
+		}
 		unlock()
 	}
 	o.sweep(ctx, "xconn.", func(rest string) bool {

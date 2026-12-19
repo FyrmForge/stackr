@@ -157,7 +157,7 @@ func (o *Orchestrator) BranchSlice(ctx context.Context, by *Principal, sliceID s
 	if err := o.gateTile(ctx, inst.ID, true); err != nil {
 		return Tile{}, Job{}, err
 	}
-	br, err := o.tiles.Create(ctx, row)
+	br, err := o.createTileIn(ctx, st, row)
 	if err != nil {
 		return Tile{}, Job{}, err
 	}
