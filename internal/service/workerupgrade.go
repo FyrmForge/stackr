@@ -149,6 +149,10 @@ func (o *Orchestrator) rolloutActive(ctx context.Context) bool {
 	return err == nil && slices.ContainsFunc(js, func(j store.Job) bool { return j.Kind == string(kindWorkerRollout) })
 }
 
+type workerRolloutJob struct {
+	Version string `json:"version"`
+}
+
 // rolloutEnqueue makes the check and the enqueue one step: a double click
 // or two workers reconnecting together cannot both pass rolloutActive.
 // ponytail: one controller process, so a process lock is enough.
@@ -160,15 +164,27 @@ func (o *Orchestrator) enqueueRollout(ctx context.Context) (Job, error) {
 	if o.rolloutActive(ctx) {
 		return Job{}, errs.Conflictf("A worker rollout is already running.")
 	}
-	return o.enqueue(ctx, kindWorkerRollout, struct{}{}, job.All)
+	return o.queueWorkerRollout(ctx)
+}
+
+func (o *Orchestrator) queueWorkerRollout(ctx context.Context) (Job, error) {
+	return o.enqueue(ctx, kindWorkerRollout, workerRolloutJob{Version: o.cfg.Version}, job.All)
+}
+
+func rolloutApproval(ctx context.Context, settings store.SettingStore) (target, stopped string, err error) {
+	target, _, err = settings.Get(ctx, keyRolloutTarget)
+	if err != nil {
+		return "", "", err
+	}
+	stopped, _, err = settings.Get(ctx, keyRolloutStopped)
+	return target, stopped, err
 }
 
 // rolloutWanted: the admin's target is this build and the rollout has not
 // stopped on a failure (Retry clears that).
 func (o *Orchestrator) rolloutWanted(ctx context.Context) bool {
-	target, _, _ := o.store.Settings.Get(ctx, keyRolloutTarget)
-	stopped, _, _ := o.store.Settings.Get(ctx, keyRolloutStopped)
-	return target != "" && sameVersion(target, o.cfg.Version) && stopped == ""
+	target, stopped, err := rolloutApproval(ctx, o.store.Settings)
+	return err == nil && target != "" && sameVersion(target, o.cfg.Version) && stopped == ""
 }
 
 // rolloutAfterBoot queues the rollout the admin asked for before the panel
@@ -201,6 +217,8 @@ func (o *Orchestrator) UpdateWorkers(ctx context.Context, by *Principal) (Job, e
 	if err := nodeAdmin(by); err != nil {
 		return Job{}, err
 	}
+	rolloutEnqueue.Lock()
+	defer rolloutEnqueue.Unlock()
 	if o.rolloutActive(ctx) {
 		return Job{}, errs.Conflictf("A worker rollout is already running.")
 	}
@@ -210,7 +228,7 @@ func (o *Orchestrator) UpdateWorkers(ctx context.Context, by *Principal) (Job, e
 	if err := o.setRolloutTarget(ctx, o.cfg.Version); err != nil {
 		return Job{}, err
 	}
-	return o.enqueueRollout(ctx)
+	return o.queueWorkerRollout(ctx)
 }
 
 // ---- the Update tab's view ----
@@ -273,11 +291,57 @@ func (o *Orchestrator) WorkerRollout(ctx context.Context) (Rollout, error) {
 }
 
 func (o *Orchestrator) workerNodes(ctx context.Context) ([]store.Node, error) {
-	ns, err := o.store.Nodes.List(ctx)
+	return rolloutWorkers(ctx, o.store.Nodes)
+}
+
+func rolloutWorkers(ctx context.Context, nodes store.NodeStore) ([]store.Node, error) {
+	ns, err := nodes.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(ns, func(n store.Node) bool { return n.Role != node.Worker }), nil
+}
+
+// reviewWorkerRollout reads only local evidence during the scheduler's
+// transaction. Volatile heartbeat counters and disk usage cannot change the
+// approval. An online worker without a report cannot be reviewed.
+func (o *Orchestrator) reviewWorkerRollout(f *dispatchFacts) error {
+	var p workerRolloutJob
+	if json.Unmarshal([]byte(f.job.Payload), &p) != nil || p.Version == "" || p.Version != o.cfg.Version {
+		return errs.ErrRefused
+	}
+	target, stopped, err := rolloutApproval(f.ctx, f.Settings)
+	if err != nil {
+		return err
+	}
+	if target == "" || !sameVersion(target, p.Version) || stopped != "" {
+		return errs.ErrRefused
+	}
+	if err := f.data.Encode(target); err != nil {
+		return err
+	}
+	workers, err := rolloutWorkers(f.ctx, f.Nodes)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(workers, func(a, b store.Node) int { return strings.Compare(a.ID, b.ID) })
+	for _, n := range workers {
+		var version, arch string
+		if n.Status == node.StatusOnline {
+			if o.mesh == nil {
+				return errs.ErrRefused
+			}
+			report, ok := o.mesh.factsOf(n.ID)
+			if !ok {
+				return errs.ErrRefused
+			}
+			version, arch = strings.TrimPrefix(report.Version, "v"), report.Arch
+		}
+		if err := f.data.Encode([]any{n.ID, n.Name, n.Status, n.CreatedAt, version, arch}); err != nil {
+			return err
+		}
+	}
+	return f.actor()
 }
 
 // ---- the job ----
@@ -372,6 +436,17 @@ func (o *Orchestrator) newRollout(log io.Writer) rollout {
 
 // runWorkerRollout is the job body of kindWorkerRollout (registered in jobs.go).
 func (o *Orchestrator) runWorkerRollout(ctx context.Context, r *jobs.Run) error {
+	var p workerRolloutJob
+	if r.Job.Payload != "" {
+		if err := json.Unmarshal([]byte(r.Job.Payload), &p); err != nil {
+			return err
+		}
+	}
+	// Older jobs did not pin a build. Paused rows without a build lack a
+	// review, but an ordinary legacy row retains its original behavior.
+	if p.Version != "" && (p.Version != o.cfg.Version || !o.rolloutWanted(ctx)) {
+		return errs.Refusedf("The approved worker rollout target changed. Queue it again.")
+	}
 	if o.cfg.FakeHost != "" {
 		_, _ = fmt.Fprintln(r.Log, "fake workers are not upgraded")
 		return nil

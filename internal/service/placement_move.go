@@ -233,9 +233,10 @@ func (s *MoveStatus) backupProgress(state backupMoveOperation) {
 			step.State = "skipped"
 		case i == current && s.Active && state.Recovery == BackupMoveKeepTarget:
 			step.Label = "Verify and keep the destination"
-			if state.State == moveNeedsAttention {
+			switch state.State {
+			case moveNeedsAttention:
 				step.State, step.Detail = "failed", s.Move.Error
-			} else if state.State == moveStepRunning {
+			case moveStepRunning:
 				step.State = "running"
 			}
 		case s.Move.Phase == move.Done || i < current || (i == current && state.State == moveStepSucceeded):

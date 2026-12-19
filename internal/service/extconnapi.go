@@ -199,7 +199,8 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var scoped context.Context
 	accountCall := r.Method == http.MethodGet && r.URL.Path == connectorRemovalAccountsPath
 	if isStep {
-		if !(grant.storage && isConnectorStorageCall(r.URL.Path)) && !(grant.accounts != nil && accountCall) {
+		allowed := (grant.storage && isConnectorStorageCall(r.URL.Path)) || (grant.accounts != nil && accountCall)
+		if !allowed {
 			apiErr(w, http.StatusForbidden, "This step grant does not allow this call.")
 			return
 		}

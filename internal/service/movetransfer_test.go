@@ -65,8 +65,8 @@ func (d *moveStorageDocker) RemoveImage(ctx context.Context, ref string) error {
 	if err := d.Fake.RemoveImage(ctx, ref); err != nil {
 		return err
 	}
-	d.Fake.Locked(func() {
-		d.Fake.Images = slices.DeleteFunc(d.Fake.Images, func(im docker.Image) bool { return im.ID == ref })
+	d.Locked(func() {
+		d.Images = slices.DeleteFunc(d.Images, func(im docker.Image) bool { return im.ID == ref })
 	})
 	return nil
 }

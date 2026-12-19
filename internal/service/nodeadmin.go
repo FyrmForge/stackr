@@ -451,10 +451,34 @@ func (o *Orchestrator) ForgetNode(ctx context.Context, by *Principal, id, confir
 	if err := o.exitGuard(ctx, n); err != nil {
 		return Job{}, err
 	}
-	if o.nodeUp(ctx, n.ID) == nil {
-		return o.enqueue(ctx, kindForgetNode, nodeJob{NodeID: n.ID, By: by.User.ID, KeyID: by.KeyID}, "node:"+n.ID)
+	queue := func() (Job, error) {
+		return o.enqueue(ctx, kindForgetNode, nodeJob{NodeID: id, By: by.User.ID, KeyID: by.KeyID}, "node:"+id)
 	}
-	return Job{}, o.dropNode(ctx, by, n, auditNodeForget, true)
+	if n.Status == node.StatusOnline {
+		return queue()
+	}
+	cameOnline := false
+	err = o.jobs.WithReservedResources(ctx, job.ClaimSet(job.Node(id)), func() error {
+		current, err := o.workerNode(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.Name != confirm {
+			return errs.Invalidf("confirm", "type %s to confirm", current.Name)
+		}
+		if err := o.exitGuard(ctx, current); err != nil {
+			return err
+		}
+		if current.Status == node.StatusOnline {
+			cameOnline = true
+			return nil
+		}
+		return o.dropNode(ctx, by, current, auditNodeForget, true)
+	})
+	if err == nil && cameOnline {
+		return queue()
+	}
+	return Job{}, err
 }
 
 const kindForgetNode jobs.Kind = "forget-node"
@@ -464,23 +488,31 @@ const kindForgetNode jobs.Kind = "forget-node"
 // node is gone for good either way, and its installer clears what is left
 // when the box joins again.
 func (o *Orchestrator) runForgetNode(ctx context.Context, r *jobs.Run, p nodeJob) error {
-	n, err := o.workerNode(ctx, p.NodeID)
-	if err != nil {
-		return err
-	}
-	if err := o.exitGuard(ctx, n); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(r.Log, "cleaning %s\n", n.Name)
-	if err := hostUninstall(o, ctx, n.ID, r.Log); err != nil {
-		_, _ = fmt.Fprintf(r.Log, "could not clean %s: %v; forgetting it anyway\n", n.Name, err)
-	}
-	by := &Principal{User: User{ID: p.By}, KeyID: p.KeyID}
-	if err := o.dropNode(ctx, by, n, auditNodeForget, true); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(r.Log, "%s forgotten\n", n.Name)
-	return nil
+	return o.jobs.WithReservedResources(ctx, job.ClaimSet(job.Node(p.NodeID)), func() error {
+		n, err := o.workerNode(ctx, p.NodeID)
+		if err != nil {
+			return err
+		}
+		if err := o.exitGuard(ctx, n); err != nil {
+			return err
+		}
+		if err := r.Swap(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(r.Log, "cleaning %s\n", n.Name)
+		if err := hostUninstall(o, ctx, n.ID, r.Log); err != nil {
+			_, _ = fmt.Fprintf(r.Log, "could not clean %s: %v; forgetting it anyway\n", n.Name, err)
+		}
+		by := &Principal{User: User{ID: p.By}, KeyID: p.KeyID}
+		if err := o.dropNode(ctx, by, n, auditNodeForget, true); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(r.Log, "%s forgotten\n", n.Name)
+		return nil
+	})
 }
 
 // LostEnv is an env whose node was forgotten.

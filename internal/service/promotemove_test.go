@@ -34,7 +34,13 @@ func seedMovePromoteImage(t *testing.T, n *pmFix, releaseID string) string {
 func movePromoteFixture(t *testing.T, extra string) (*pmFix, PromoteMoveReview, store.Volume, store.ReleaseTile) {
 	t.Helper()
 	ctx := t.Context()
-	n, req := backupMoveFixture(t, false)
+	cfg := "version: 1\nstack: shop\nladder: [dev, edge]\nhead: main\nvolumes: {data: {}}\n" +
+		"environments:\n  dev: {pin: backup-move-target, color: sky}\n  edge: {from: promote}\n" + extra
+	n, req := backupMoveFixture(t, false, withSetup(func(o *Orchestrator) {
+		o.promote.Config = func(_ context.Context, _ store.Stack, _ string, _ io.Writer) ([]byte, promote.Fetcher, error) {
+			return []byte(cfg), nil, nil
+		}
+	}))
 	v, _, err := n.orch.volumes.Declare(ctx, volume.Scope{Kind: "env", ID: req.EnvID}, "data", nil)
 	must(t, err)
 	backupMoveTestStorage(t, n, v)
@@ -42,11 +48,6 @@ func movePromoteFixture(t *testing.T, extra string) (*pmFix, PromoteMoveReview, 
 	must(t, n.st.Releases.Create(ctx, rel))
 	configPin := store.ReleaseTile{ID: "reviewed-config", ReleaseID: rel.ID, Slug: release.ConfigSlug, Repo: "acme/shop", CommitSHA: strings.Repeat("a", 40)}
 	must(t, n.st.ReleaseTiles.Create(ctx, configPin))
-	cfg := "version: 1\nstack: shop\nladder: [dev, edge]\nhead: main\nvolumes: {data: {}}\n" +
-		"environments:\n  dev: {pin: " + req.Placement + ", color: sky}\n  edge: {from: promote}\n" + extra
-	n.orch.promote.Config = func(_ context.Context, _ store.Stack, _ string, _ io.Writer) ([]byte, promote.Fetcher, error) {
-		return []byte(cfg), nil, nil
-	}
 	return n, PromoteMoveReview{EnvID: req.EnvID, ReleaseID: rel.ID}, v, configPin
 }
 
