@@ -158,7 +158,7 @@ func (o *Orchestrator) ManageDNSDomain(ctx context.Context, orgID *string, id, d
 // at our nodes. Anything else in adopt is ignored. under is the name stackr
 // manages at and under ("" = the whole domain); a managed domain keeps the
 // one it was managed with.
-func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef) (out DNSDomain, err error) {
+func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef, confirm ...string) (out DNSDomain, err error) {
 	domain, under, err = plainNames(domain, under)
 	if err != nil {
 		return DNSDomain{}, err
@@ -207,6 +207,22 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 			return DNSDomain{}, err
 		}
 	}
+	unlock := func() {}
+	defer func() { unlock() }()
+	if exists {
+		unlock = o.lockIngress()
+		// who may use a managed domain changes: hosts of an org that may not
+		// anymore fall out of its default
+		row := rows[slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain })]
+		row.ShareAll, row.OrgIDs = len(orgIDs) == 0 && c.OrgID == nil, store.StringList(orgIDs)
+		ch := hostChange{ZoneEdit: map[string]store.DNSDomain{row.ID: row}}
+		if c.OrgID != nil {
+			ch.OrgID = *c.OrgID
+		}
+		if _, err := o.guard(ctx, ch, pinChange{}, strings.Join(confirm, "")); err != nil {
+			return DNSDomain{}, err
+		}
+	}
 	res, made, err := o.managedResource(ctx, c.OrgID, cmp.Or(scope, domain))
 	if err != nil {
 		return DNSDomain{}, err
@@ -220,6 +236,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		recheck = func(ctx context.Context) error { return o.dnsOverlap(ctx, c.OrgID, domain, cmp.Or(scope, domain)) }
 	}
 	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs, recheck)
+	unlock()
 	if err != nil {
 		return d, err
 	}

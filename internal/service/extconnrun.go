@@ -891,6 +891,9 @@ func (o *Orchestrator) reconcileConnectors(ctx context.Context) {
 		id, kind, _ := strings.Cut(rest, ".")
 		return kind != "run" || live[id]
 	})
+	o.tsProblems(ctx)
+	o.detach(ctx, o.tsFollowWatch)
+	o.ts.stopStuckRejoins(time.Now())
 }
 
 // connectorWarn opens or clears the install's run warning: its container is

@@ -40,6 +40,35 @@ func TestCancelledMoveProgressShowsOneNeutralResult(t *testing.T) {
 	}
 }
 
+func TestReleaseRepairProgressAndReview(t *testing.T) {
+	progress := ui.ProgressView{State: "needs_attention", Repair: "/move/repair-review?move_id=m1"}
+	body := render(t, ui.ProgressBody(progress))
+	if !strings.Contains(body, `hx-get="/move/repair-review?move_id=m1"`) || !strings.Contains(body, "Review release repair") || !strings.Contains(body, "min-h-11") {
+		t.Fatalf("eligible repair lacks a review action: %s", body)
+	}
+	progress.Repair, progress.RecoveryReason = "", "The move has no saved repair review."
+	body = render(t, ui.ProgressBody(progress))
+	if strings.Contains(body, "Review release repair") || !strings.Contains(body, progress.RecoveryReason) {
+		t.Fatalf("ineligible repair is not explained: %s", body)
+	}
+	progress.RecoveryReason, progress.State, progress.Repairing = "", "starting", true
+	body = render(t, ui.ProgressBody(progress))
+	if strings.Contains(body, "Review release repair") || !strings.Contains(body, "Repairing the approved release. Deployment jobs remain paused.") {
+		t.Fatalf("running repair is not shown: %s", body)
+	}
+	view := ui.MoveRepairView{
+		Action: "/move/recover", Target: "far", Release: "17", ReviewURL: "/move/repair-review?move_id=m1",
+		Values: `{"review":"reviewed","confirmed":"true"}`,
+		Tiles:  []ui.MoveRepairTile{{Tile: "web", Replicas: "1, 3"}},
+	}
+	body = render(t, ui.MoveRepairReview(view))
+	for _, want := range []string{"Repair release 17?", "far", "web", "Replicas 1, 3", "keeps the source copy and backups", `hx-post="/move/recover"`, "reviewed"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("repair review lacks %q", want)
+		}
+	}
+}
+
 // The pin change dialog asks to confirm only when every check passed; a
 // failing check lists itself and offers no Confirm.
 func TestMoveDialog(t *testing.T) {

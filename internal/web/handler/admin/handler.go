@@ -7,11 +7,14 @@ package admin
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
@@ -51,6 +54,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET("/-/jobs/:job", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
+	g.GET(b+"/domains/live", h.domainsLive, a.Require("admin.read"))
+	g.GET(b+"/connectors/live", h.connectorsLive, a.Require("admin.read"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
 	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
@@ -364,6 +369,7 @@ func problemSection(p service.Problem) string {
 		return "nodes"
 	}
 	if s, ok := strings.CutPrefix(p.Link, ui.Base+"/"); ok {
+		s, _, _ = strings.Cut(s, "?") // a link may open a dialog: ?settings=<connection>
 		return s
 	}
 	return ""
@@ -438,7 +444,7 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if f := refill(c, ui.Base+"/caddy"); f != nil {
 			val = f.Get("proxy_custom")
 		}
-		return ui.Domains(ui.DomainsView{Settings: s, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		return ui.Domains(ui.DomainsView{Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -745,7 +751,7 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "panel_tailscale"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
@@ -793,8 +799,15 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 	if c.Request().Method == http.MethodGet {
 		find = c.QueryParam("find")
 	}
+	tsBound := true
+	if form == "domains" {
+		var berr error
+		if tsBound, berr = h.orch.TailscaleBound(c.Request().Context()); berr != nil && err == nil {
+			err = berr
+		}
+	}
 	for _, s := range ss {
-		if !slices.Contains(v.Keys, s.Key) {
+		if !slices.Contains(v.Keys, s.Key) || s.Key == "panel_tailscale" && !tsBound {
 			continue
 		}
 		r := comp.SettingRowView{
@@ -829,6 +842,14 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 				r.Sub.Text = "Never checked by itself."
 			}
 		}
+		if s.Key == "panel_tailscale" {
+			r.Type = "string"
+			r.Options = []comp.Option{{Value: "true", Label: "Tailnet only"}, {Value: "false", Label: "Public"}}
+			// a failed plan read only hides the note, the settings still render
+			if line, _ := h.orch.TailscalePanelLine(c.Request().Context()); line != "" {
+				r.Sub = &comp.RowSub{Text: line}
+			}
+		}
 		if vs, ok := posted[s.Key]; ok && !s.Secret && !s.ReadOnly {
 			r.Value = vs[0]
 		}
@@ -861,21 +882,38 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			vals[k] = vs[0]
 		}
 	}
-	if form == "domains" && f.Get("confirm_root") == "" {
-		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals); q != nil {
+	if form == "domains" {
+		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals, f.Get("confirm_root")); q != nil {
 			c.Set(refusedKey, true) // draw the form again as typed
 			v, err := h.settings(c, form, nil)
 			if err != nil {
 				return middleware.HTTPError(err)
 			}
 			v.Confirm = q
-			return respond.HTML(c, http.StatusOK, comp.SettingsForm(v))
+			return formAnswer(c, http.StatusOK, form, v)
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
-	wrote, actErr := h.orch.SetServerSettings(ctx, vals)
+	if from, _, ok := strings.Cut(f.Get("confirm_root"), ">"); ok && from != "" {
+		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
+	}
+	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
+	}
+	if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
+		// the root domain move opens private sites: the form draws again as typed, with the one yes
+		c.Set(refusedKey, true)
+		v, err := h.settings(c, form, nil)
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		vals["confirm"], vals["confirm_root"] = cn.Code, "1"
+		b, _ := json.Marshal(vals)
+		ask := comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: ui.Base + "/settings/" + form, Target: "#admin-domains", Vals: string(b)}
+		cv := ask.ConfirmView()
+		v.Confirm = &cv
+		return formAnswer(c, http.StatusOK, form, v)
 	}
 	v, err := h.settings(c, form, actErr)
 	if err != nil {
@@ -902,7 +940,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			c.Response().Header().Set("HX-Replace-Url", ui.Base+"/"+form)
 		}
 	}
-	return respond.HTML(c, status, comp.SettingsForm(v))
+	return formAnswer(c, status, form, v)
 }
 
 // workersView is the Update section's worker rows, with Update workers while any
@@ -925,4 +963,32 @@ func (h *handler) workersView(c *echo.Context) (*ui.WorkersView, error) {
 		}
 	}
 	return w, nil
+}
+
+// heldOf is the panel switch's line as the form draws it.
+func heldOf(v comp.SettingsFormView) string {
+	for _, r := range v.Rows {
+		if r.Key == "panel_tailscale" && r.Sub != nil {
+			return r.Sub.Text
+		}
+	}
+	return ""
+}
+
+// formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
+func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+	if form != "domains" {
+		return respond.HTML(c, status, comp.SettingsForm(v))
+	}
+	return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.DomainsLive(stream.Mark(heldOf(v)), true)))
+}
+
+// domainsEvery is how often the Domains tab's stream re-reads the plan.
+var domainsEvery = 2 * time.Second
+
+// GET <base>/domains/live?was=<mark>: sends "tsheld" when the panel's tailnet
+// DNS line (the connector's probe landed or went stale, the setting or the
+// binding changed) moves from the page's mark, so the open Domains tab draws again.
+func (h *handler) domainsLive(c *echo.Context) error {
+	return stream.Watch(c, stream.Flips("tsheld", domainsEvery, c.QueryParam("was"), h.orch.TailscalePanelLine))
 }

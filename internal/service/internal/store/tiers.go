@@ -8,12 +8,16 @@ import (
 // Tier is a row of tiers: one rung of an org's env ladder. A stack env whose
 // slug equals Slug is in the tier and takes its Locked.
 type Tier struct {
-	ID        string    `db:"id" json:"id"`
-	OrgID     string    `db:"org_id" json:"org_id"`
-	Slug      string    `db:"slug" json:"slug"`
-	Position  int       `db:"position" json:"position"`
-	Locked    bool      `db:"locked" json:"locked"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	ID       string `db:"id" json:"id"`
+	OrgID    string `db:"org_id" json:"org_id"`
+	Slug     string `db:"slug" json:"slug"`
+	Position int    `db:"position" json:"position"`
+	Locked   bool   `db:"locked" json:"locked"`
+	// TileIngress is the ingress new addresses of the tier start on; "" = none set.
+	TileIngress string `db:"tile_ingress" json:"tile_ingress"`
+	// PlacementID pins the tier's envs to a placement; nil = no pin.
+	PlacementID *string   `db:"placement_id" json:"placement_id"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
 }
 
 type TierStore interface {

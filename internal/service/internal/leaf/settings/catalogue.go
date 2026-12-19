@@ -232,6 +232,14 @@ var Catalogue = []Knob{
 		Desc:    "direct or proxy: whether sites answer only connections from the trusted proxies",
 	},
 	{
+		Key:     "panel_tailscale",
+		Label:   "Panel access",
+		Type:    TBool,
+		Default: "false",
+		Scopes:  Flat,
+		Desc:    PanelTailscaleHint,
+	},
+	{
 		Key:    "proxy_custom",
 		Label:  "Custom Caddy config",
 		Type:   TStr,
@@ -496,3 +504,7 @@ func lookup(key string) (Knob, bool) {
 	}
 	return Catalogue[i], true
 }
+
+// PanelTailscaleHint is the line at the panel over Tailscale switch, in the
+// connector dialog and the settings row.
+const PanelTailscaleHint = "Tailnet only closes public access. If the connector is unavailable, panel access requires recovery over SSH."

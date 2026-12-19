@@ -16,9 +16,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/FyrmForge/hamr/pkg/email"
 
@@ -86,12 +88,18 @@ type Conn interface {
 // Note), or with Out set the redirect out to the provider and back through
 // the core callback route (the Conn is a Redirector).
 type Step struct {
-	Title  string   `json:"title"`           // the stepper's word
-	Intro  string   `json:"intro,omitempty"` // a line on top
-	List   []string `json:"list,omitempty"`  // numbered instructions
-	Fields []Field  `json:"fields,omitempty"`
-	Note   string   `json:"note,omitempty"` // a line under the fields
-	Out    bool     `json:"out,omitempty"`
+	Title string `json:"title"`           // the stepper's word
+	Intro string `json:"intro,omitempty"` // a line on top
+	// Busy is the submit button's text while the form is sent; "" = the panel's.
+	Busy string `json:"busy,omitempty"`
+	// BusyNote is a sentence shown while the form is sent; "" = none.
+	BusyNote string   `json:"busy_note,omitempty"`
+	List     []string `json:"list,omitempty"` // numbered instructions
+	Fields   []Field  `json:"fields,omitempty"`
+	Note     string   `json:"note,omitempty"` // a line under the fields
+	Out      bool     `json:"out,omitempty"`
+	// Guides are numbered how-tos, each for one value of a choice field.
+	Guides []Guide `json:"guides,omitempty"`
 	// LinkLabel and LinkURL: a page at the provider the step needs, opened
 	// in a new tab. "" = none.
 	LinkLabel string `json:"link_label,omitempty"`
@@ -123,6 +131,92 @@ type Field struct {
 	Highest *float64 `json:"highest,omitempty"`
 	// Choices are the values a choice field may take.
 	Choices []string `json:"choices,omitempty"`
+	// ChoiceLabels names a choice by its value; a choice with none is
+	// named by its value.
+	ChoiceLabels map[string]string `json:"choice_labels,omitempty"`
+	// Pattern is a regular expression a typed text value must match, and
+	// Message what is said when it does not. "" = any.
+	Pattern string `json:"pattern,omitempty"`
+	Message string `json:"message,omitempty"`
+	// NotPattern is what a value must not match; NotMessage is said when it does.
+	NotPattern string `json:"not_pattern,omitempty"`
+	NotMessage string `json:"not_message,omitempty"`
+	// Lower: the value is trimmed and lower cased before it is checked and sent.
+	Lower bool `json:"lower,omitempty"`
+	// EditOnly: the field is on a saved connection's form, never on add.
+	EditOnly bool `json:"edit_only,omitempty"`
+	// When shows the field only while another field of the step holds a
+	// value; nil = always. A hidden field's value is dropped on submit.
+	When *When `json:"when,omitempty"`
+}
+
+// When is true while the choice field Field holds Equals.
+type When struct {
+	Field  string `json:"field"`
+	Equals string `json:"equals"`
+}
+
+// On is true when w holds for vals; a nil When always does.
+func (w *When) On(vals map[string]string) bool { return w == nil || vals[w.Field] == w.Equals }
+
+// Guide is a titled numbered list, then code blocks, shown while When holds.
+// A line may hold {field|fallback}, see Fill.
+type Guide struct {
+	Title  string   `json:"title"`
+	Steps  []string `json:"steps"`
+	Code   []string `json:"code,omitempty"`
+	When   *When    `json:"when,omitempty"`
+	Closed bool     `json:"closed,omitempty"`
+}
+
+var placeholder = regexp.MustCompile(`\{([a-z][a-z0-9_]*)\|([^{}]*)\}`)
+
+// Seg is a piece of a guide line: plain Text, or with Field set the
+// placeholder {Field|Fallback}.
+type Seg struct{ Text, Field, Fallback string }
+
+// Segments cuts a guide line into its text and its placeholders, in order.
+func Segments(line string) []Seg {
+	var out []Seg
+	at := 0
+	for _, m := range placeholder.FindAllStringSubmatchIndex(line, -1) {
+		if m[0] > at {
+			out = append(out, Seg{Text: line[at:m[0]]})
+		}
+		out = append(out, Seg{Field: line[m[2]:m[3]], Fallback: line[m[4]:m[5]]})
+		at = m[1]
+	}
+	if at < len(line) {
+		out = append(out, Seg{Text: line[at:]})
+	}
+	return out
+}
+
+// Fill is line with each {field|fallback} made the trimmed value of that
+// field in vals, or the fallback while it is empty.
+func Fill(line string, vals map[string]string) string {
+	return placeholder.ReplaceAllStringFunc(line, func(m string) string {
+		p := placeholder.FindStringSubmatch(m)
+		if v := strings.TrimSpace(vals[p[1]]); v != "" {
+			return v
+		}
+		return p[2]
+	})
+}
+
+// Prune empties the value of every field whose When is false, in order (a
+// field hidden by a hidden field is hidden too), and returns the fields
+// left showing. vals is changed in place.
+func Prune(fs []Field, vals map[string]string) []Field {
+	var shown []Field
+	for _, f := range fs {
+		if f.When.On(vals) {
+			shown = append(shown, f)
+		} else if _, ok := vals[f.Name]; ok {
+			vals[f.Name] = ""
+		}
+	}
+	return shown
 }
 
 // Field types.
@@ -135,18 +229,42 @@ const (
 	FieldChoice    = "choice"
 )
 
+// Refused is whether v matches NotPattern: a secret pasted into the wrong box,
+// which no screen may send back.
+func (f Field) Refused(v string) bool {
+	if f.NotPattern == "" {
+		return false
+	}
+	ok, err := regexp.MatchString(f.NotPattern, strings.TrimSpace(v))
+	return err == nil && ok
+}
+
 // Check is the refusal text for value v of a typed field, "" when it is
-// fine. An untyped field is never refused here. An empty optional value
-// passes; an empty switch is off.
+// fine. An untyped field is never refused here. A value of only spaces is
+// empty. An empty optional value passes; an empty switch is off.
 func (f Field) Check(v string) string {
 	if f.Type == "" {
 		return ""
+	}
+	v = strings.TrimSpace(v)
+	if f.Lower {
+		v = strings.ToLower(v)
 	}
 	if v == "" {
 		if f.Optional || f.Type == FieldSwitch {
 			return ""
 		}
-		return "Required."
+		return "Enter the " + inText(f.Label) + "."
+	}
+	if f.Pattern != "" && (f.Type == FieldText || f.Type == FieldMultiline) {
+		if ok, err := regexp.MatchString(f.Pattern, v); err == nil && !ok {
+			return f.Message
+		}
+	}
+	if f.NotPattern != "" && (f.Type == FieldText || f.Type == FieldMultiline) {
+		if ok, err := regexp.MatchString(f.NotPattern, v); err == nil && ok {
+			return f.NotMessage
+		}
 	}
 	switch f.Type {
 	case FieldNumber:
@@ -169,6 +287,35 @@ func (f Field) Check(v string) string {
 		}
 	}
 	return ""
+}
+
+// brands are words a label keeps the capital of in the middle of a sentence.
+var brands = []string{"Headscale", "Tailscale", "Cloudflare", "Namecheap", "GitHub", "GitLab", "Docker"}
+
+// inText is a label as it reads mid sentence: its first letter lower case,
+// unless the first word is a brand or holds two capitals (OAuth, ID, SMTP).
+func inText(label string) string {
+	first, _, _ := strings.Cut(label, " ")
+	caps := 0
+	for _, r := range first {
+		if unicode.IsUpper(r) {
+			caps++
+		}
+	}
+	if label == "" || caps > 1 || slices.Contains(brands, first) {
+		return label
+	}
+	return strings.ToLower(label[:1]) + label[1:]
+}
+
+// Normalize trims and lower cases the value of each Lower field in vals, in
+// place, so what is checked and sent is the same.
+func Normalize(fs []Field, vals map[string]string) {
+	for _, f := range fs {
+		if v, ok := vals[f.Name]; ok && f.Lower {
+			vals[f.Name] = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
 }
 
 // CheckFields is every refusal of vals against fs, one errs.Invalid per
@@ -270,6 +417,9 @@ type Ingress struct {
 	Hint          string // one line under the choice
 	NeedsPublicIP bool
 	MaxDepth      int
+	// Private: no public address record is written for a host on this
+	// ingress (the manifest's public_records: false).
+	Private bool
 }
 
 // TileIngress is a DNS connection that offers ingresses besides direct.

@@ -458,6 +458,7 @@ func (f *Flow) prepare(
 	t store.Tile,
 	ref string,
 	log io.Writer,
+	repairInputs ...io.Writer,
 ) (resolved, store.Environment, string, error) {
 	if t.Kind == tile.Slice {
 		return resolved{}, store.Environment{}, "", errs.Invalidf("kind", "a slice has no containers")
@@ -493,7 +494,7 @@ func (f *Flow) prepare(
 		return resolved{}, e, "", err
 	}
 
-	r, err := f.resolve(ctx, t, e, st, o, def, log)
+	r, err := f.resolve(ctx, t, e, st, o, def, log, repairInputs)
 	if err != nil {
 		return r, e, "", err
 	}
@@ -826,6 +827,7 @@ func (f *Flow) resolve(
 	o store.Org,
 	def mflow.Container,
 	log io.Writer,
+	repairInputs []io.Writer,
 ) (resolved, error) {
 	snap, err := f.snapshot(ctx, t, e, st)
 	if err != nil {
@@ -957,10 +959,15 @@ func (f *Flow) resolve(
 		levels = append(levels, s)
 	}
 	r.cpu, r.memMB = settings.Resolve(levels...).EffectiveLimits(t.CPULimit, t.MemLimitMB)
-	if n, err := f.Settings.Int(ctx, "pids_limit"); err == nil {
-		r.pids = int64(n)
-	} else {
+	pids, err := f.Settings.Int(ctx, "pids_limit")
+	if err != nil {
 		return r, err
+	}
+	r.pids = int64(pids)
+	if len(repairInputs) != 0 {
+		if err := encodeRepairInputs(repairInputs[0], t, e, snap, def0, pids); err != nil {
+			return r, err
+		}
 	}
 
 	r.extraHosts = rr.Hosts()

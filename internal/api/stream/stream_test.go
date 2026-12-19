@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,5 +49,36 @@ func TestPollResumesFromLastEventID(t *testing.T) {
 	})
 	if got != 7 {
 		t.Fatalf("polled from %d, want 7", got)
+	}
+}
+
+type pollStateValue string
+
+func (s pollStateValue) PollState() string { return string(s) }
+
+func TestPollEmitsStateChangeAtSameOffset(t *testing.T) {
+	old := PollEvery
+	PollEvery = time.Millisecond
+	t.Cleanup(func() { PollEvery = old })
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), rec)
+	states := []pollStateValue{"", "", "move paused", "move paused", ""}
+	calls := 0
+	err := Poll(c, func(_ context.Context, offset int64) (any, int64, bool, error) {
+		if offset != 0 {
+			t.Errorf("poll offset = %d, want 0", offset)
+		}
+		if calls == len(states) {
+			return "done", 4, true, nil
+		}
+		state := states[calls]
+		calls++
+		return state, 0, false, nil
+	})
+	want := "id: 0\nevent: update\ndata: \"\"\n\n" +
+		"id: 0\nevent: update\ndata: \"move paused\"\n\n" +
+		"id: 0\nevent: update\ndata: \"\"\n\n"
+	if err != nil || !strings.HasPrefix(rec.Body.String(), want) || !strings.Contains(rec.Body.String(), "event: end") {
+		t.Fatalf("stream = %q, err = %v", rec.Body.String(), err)
 	}
 }

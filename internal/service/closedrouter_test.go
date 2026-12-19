@@ -131,3 +131,22 @@ func TestStartRefusesAStaleOpenContainer(t *testing.T) {
 		})
 	}
 }
+
+func TestStartWithoutRemovalRetainsAStaleOpenRepairReplica(t *testing.T) {
+	t.Parallel()
+	ctx := WithNode(t.Context(), "n")
+	f := dockerfake.New()
+	r := closedRouter(f)
+	f.Containers = []docker.Container{{ID: "repair", State: "created",
+		Labels: map[string]string{tile.LabelTile: "t1", tile.LabelRole: "replica"}}}
+	f.Details = map[string]docker.Detail{"repair": {Networks: map[string]string{"net": ""},
+		Pinned: map[string]string{"net": "10.208.3.5"}}}
+	if err := r.StartWithoutRemoval(ctx, "repair"); !pmConflict(err) {
+		t.Fatalf("accepted a repair replica with an open address: %v", err)
+	}
+	for _, c := range f.Calls() {
+		if c.Method == "Start" || c.Method == "StopRemove" || c.Method == "RemoveStopped" {
+			t.Fatalf("repair start changed the stale-open container: %+v", c)
+		}
+	}
+}

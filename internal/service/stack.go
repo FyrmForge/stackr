@@ -56,7 +56,8 @@ func (o *Orchestrator) RenameStack(ctx context.Context, id, name string) (Stack,
 	if err != nil {
 		return st, warn, err
 	}
-	return st, warn, o.refreshAutoHosts(ctx, ts)
+	held, err := o.refreshAutoHosts(ctx, ts)
+	return st, append(warn, held...), err
 }
 
 // DeleteStack refuses while the stack has environments.

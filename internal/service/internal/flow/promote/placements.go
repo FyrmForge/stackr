@@ -147,6 +147,7 @@ func (f *Flow) planScope(
 		if c.Kind == "pin" && c.Impact != "" {
 			if scope == "env" && len(in.Moves) == 1 {
 				p.SingleMove = &PlacementWrite{Scope: scope, ScopeID: scopeID, Field: c.Kind, Refs: []string{c.New}}
+				p.moveBlocker = len(p.Blockers)
 			}
 			p.block("pin %s %s; confirm that move on the Placement tab or with %s, then promote again", c.New, c.Impact, cmd)
 		}

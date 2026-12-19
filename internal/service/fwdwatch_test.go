@@ -70,7 +70,7 @@ func TestLeftOutTrackedWhenBuildAlsoFails(t *testing.T) {
 	}
 }
 
-// A left-out tile does not stop the others, every one of its rows reads
+// A held row does not stop the others, not even its own tile's: only it reads
 // failed, and a removed tile leaves no trace.
 func TestLeftOutRowsAndRemovedTile(t *testing.T) {
 	t.Parallel()
@@ -83,8 +83,8 @@ func TestLeftOutRowsAndRemovedTile(t *testing.T) {
 	_, err = w.orch.AttachDomain(ctx, web.ID, DomainSpec{Host: "web.acme.dev"})
 	must(t, err)
 	for _, v := range w.view(t, mon) {
-		if v.Status != DomainFailed {
-			t.Errorf("%s reads %s", v.Host, v.Status)
+		if want := map[string]string{"mon.acme.dev": DomainFailed, "other.acme.dev": DomainOK}[v.Host]; v.Status != want {
+			t.Errorf("%s reads %s, want %s", v.Host, v.Status, want)
 		}
 	}
 	if v := w.view(t, web); v[0].Status != DomainOK || !strings.Contains(w.proxyHosts2(t), "web.acme.dev") {
@@ -102,7 +102,7 @@ func TestLeftOutRowsAndRemovedTile(t *testing.T) {
 	if _, err := w.orch.proxyConfigs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := w.orch.domApply.leftWhy(mon.ID); ok || w.routeProblem(mon) {
+	if len(w.orch.domApply.leftHeld(mon.ID)) != 0 || w.routeProblem(mon) {
 		t.Fatal("a removed tile stayed in the record")
 	}
 }
@@ -131,9 +131,8 @@ func TestBrokenProxyJSONLeavesOnlyItsTile(t *testing.T) {
 	must(t, err)
 	row.ProxyJSON = "{broken"
 	must(t, w.st.Domains.Update(ctx, row))
-	cfg := w.proxyHosts2(t)
-	if strings.Contains(cfg, "mon.acme.dev") || !strings.Contains(cfg, "web.acme.dev") {
-		t.Fatalf("config = %s", cfg)
+	if w.answers(t, "mon.acme.dev") != "503" || w.answers(t, "web.acme.dev") != "app" {
+		t.Fatalf("config = %s", w.proxyHosts2(t))
 	}
 	v := w.view(t, mon)[0]
 	if v.Status != DomainFailed || v.Reason != "The proxy settings of mon.acme.dev cannot be read." {
@@ -264,7 +263,7 @@ func TestFwdWatchRecoversDeadHostOnce(t *testing.T) {
 	w.fwdDomain(t, ctx, mon, "mon.acme.dev", "http://auth.lan:9091/verify")
 	dns.set("auth.lan")
 	must(t, w.orch.SyncProxy(ctx))
-	if _, ok := w.orch.domApply.leftWhy(mon.ID); !ok {
+	if len(w.orch.domApply.leftHeld(mon.ID)) == 0 {
 		t.Fatal("the tile is not left out")
 	}
 	runs := w.orch.sync.Runs()
@@ -278,7 +277,7 @@ func TestFwdWatchRecoversDeadHostOnce(t *testing.T) {
 	if got := w.orch.sync.Runs(); got != runs+1 {
 		t.Fatalf("the recovery pushed %d times, want 1", got-runs)
 	}
-	if _, ok := w.orch.domApply.leftWhy(mon.ID); ok || w.routeProblem(mon) {
+	if len(w.orch.domApply.leftHeld(mon.ID)) != 0 || w.routeProblem(mon) {
 		t.Fatal("the tile is still left out after the push")
 	}
 	w.orch.fwdWatch(ctx, true)
@@ -324,9 +323,8 @@ func TestPromoteNotesLeftOutDomain(t *testing.T) {
 	}
 }
 
-// One bad domain leaves its whole tile out, but only its own row carries the
-// reason as its own: the others name the domain that caused it, even on the
-// same host.
+// One bad domain is held alone: its own row fails with the reason, the tile's
+// other rows (even on the same host) stay ok.
 func TestLeftOutReasonNamesTheBadDomain(t *testing.T) {
 	t.Parallel()
 	w, _, mon, ctx := dnsRig(t)
@@ -343,12 +341,11 @@ func TestLeftOutReasonNamesTheBadDomain(t *testing.T) {
 	w.proxyHosts2(t)
 	own := "The proxy settings of mon.acme.dev/admin cannot be read."
 	for _, v := range w.view(t, mon) {
-		want := "Not served because of mon.acme.dev/admin. " + own
-		if v.ID == bad.ID {
-			want = own
+		if v.ID == bad.ID && (v.Status != DomainFailed || v.Reason != own) {
+			t.Errorf("held row: %s %q, want failed %q", v.Status, v.Reason, own)
 		}
-		if v.Status != DomainFailed || v.Reason != want {
-			t.Errorf("%s%s: %s %q, want %q", v.Host, v.Path, v.Status, v.Reason, want)
+		if v.ID != bad.ID && (v.Status != DomainOK || v.Reason != "") {
+			t.Errorf("%s%s: %s %q, want ok", v.Host, v.Path, v.Status, v.Reason)
 		}
 	}
 	p, _, _ := w.st.Settings.Get(ctx, problemKey(routeAlertKey(mon.ID)))

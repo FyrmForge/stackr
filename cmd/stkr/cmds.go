@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/FyrmForge/stackr/internal/cliconfig"
@@ -36,15 +37,16 @@ var (
 // skipped are the API operations with no CLI verb, and why. The coverage
 // test holds every other route to a command.
 var skipped = map[string]string{
-	"join.request":    "the new machine's installer posts it (stackr-install join)",
-	"join.status":     "the new machine's installer polls it (stackr-install join)",
-	"node.recover":    "a worker whose controller went quiet calls it itself (stackrd worker)",
-	"node.cert_renew": "a worker renews its own certificate (stackrd worker)",
-	"key.cli_code":    "the panel's CLI authorize page calls it; stkr login waits for its code",
-	"invite.get":      "an invite link is opened in a browser",
-	"invite.accept":   "an invite link is accepted in a browser",
-	"env.events":      "the env canvas's live stream; stkr env traffic reads the same lanes",
-	"org.finish":      "stkr org create names and finishes an org in one call; the panel's wizard calls it",
+	"admin.tailscale-uninstall": "legacy compatibility refusal; use the reviewed connector lifecycle removal",
+	"join.request":              "the new machine's installer posts it (stackr-install join)",
+	"join.status":               "the new machine's installer polls it (stackr-install join)",
+	"node.recover":              "a worker whose controller went quiet calls it itself (stackrd worker)",
+	"node.cert_renew":           "a worker renews its own certificate (stackrd worker)",
+	"key.cli_code":              "the panel's CLI authorize page calls it; stkr login waits for its code",
+	"invite.get":                "an invite link is opened in a browser",
+	"invite.accept":             "an invite link is accepted in a browser",
+	"env.events":                "the env canvas's live stream; stkr env traffic reads the same lanes",
+	"org.finish":                "stkr org create names and finishes an org in one call; the panel's wizard calls it",
 }
 
 func (a *app) commands() []*cobra.Command {
@@ -987,7 +989,7 @@ func (a *app) domainResources() *cobra.Command {
 			if err := a.confirm("Rename domain resource " + args[0] + " to " + args[1] + "? Every hostname under it moves and the old one redirects. Point DNS at the new name first."); err != nil {
 				return err
 			}
-			v, err := a.call(PATCH, base()+"/"+url.PathEscape(id), map[string]any{"host": args[1]})
+			v, err := a.callAsk(PATCH, base()+"/"+url.PathEscape(id), map[string]any{"host": args[1]})
 			if err != nil {
 				return err
 			}
@@ -1387,14 +1389,12 @@ func (a *app) admin() *cobra.Command {
 				return a.show(v)
 			}),
 		upgrade,
-		adminJob(
+		waits(leaf(
 			"upgrade-workers",
 			"admin.upgrade-workers",
 			"Upgrade every worker to this server's version, one at a time",
-			"/admin/upgrade/workers",
-			"worker upgrade",
-			"",
-		),
+			exact(0), a.upgradeWorkers,
+		)),
 		list(
 			"panel-backups",
 			"admin.panel-backups",
@@ -1430,7 +1430,7 @@ func (a *app) admin() *cobra.Command {
 					m, _ := v.(map[string]any)
 					return a.show(m["value"])
 				}
-				_, err := a.call(PUT, "/admin/settings/"+args[0], map[string]string{"value": args[1]})
+				_, err := a.callAsk(PUT, "/admin/settings/"+args[0], map[string]any{"value": args[1]})
 				return err
 			},
 		),
@@ -1544,6 +1544,32 @@ var (
 	versionPoll    = 2 * time.Second
 	versionPollCap = 3 * time.Minute
 )
+
+// upgradeWorkers follows the rollout the panel queued at boot if one is
+// already active. The API still refuses to queue a duplicate.
+func (a *app) upgradeWorkers(c *cobra.Command, _ []string) error {
+	noWait, _ := c.Flags().GetBool("no-wait")
+	j, err := a.call(POST, "/admin/upgrade/workers", nil)
+	if noWait {
+		if err != nil {
+			return err
+		}
+		return a.show(j, "id", "kind", "state")
+	}
+	if err != nil {
+		var conflict *apiErr
+		if !errors.As(err, &conflict) || conflict.Status != http.StatusConflict {
+			return err
+		}
+		id, ok := strings.CutPrefix(conflict.location, "/api/v1/admin/jobs/")
+		parsed, parseErr := uuid.Parse(id)
+		if !ok || parseErr != nil || parsed.String() != id {
+			return err
+		}
+		j = map[string]any{"id": id}
+	}
+	return a.followJob("/admin", j, "worker upgrade", true)
+}
 
 // awaitVersion polls GET /admin/version until it reports tag. The panel is
 // down while it restarts, so a failed call is just another wait.

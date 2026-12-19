@@ -148,7 +148,7 @@ func (h *handler) JobEvents(c *echo.Context) error {
 // POST …/-/rollback/:release answers with the job's live status for
 // the caller's target.
 func (h *handler) Rollback(c *echo.Context) error {
-	j, err := h.orch.Rollback(c.Request().Context(), middleware.Principal(c), scope(c).Env.ID, c.Param("release"))
+	j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), scope(c).Env.ID, c.Param("release"), nil, c.FormValue("confirm")) // a rollback is a promote: the code of the sites it opens rides along
 	if err != nil {
 		return middleware.HTTPError(err)
 	}

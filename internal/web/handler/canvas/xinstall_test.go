@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -192,7 +193,7 @@ func TestXInstallSettingsTab(t *testing.T) {
 
 	// at server level the Update link points at the admin panel
 	body = r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
-	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">3</span><wbr>")
+	has(t, body, `hx-get="/-/admin/connectors/installs/`+r.srvInst+`/update?modal=1"`, "3.0.0", `data-copy="ghcr.io/`)
 	lacks(t, body, "localhost:5000")
 
 	// an open editor shows its label once: the row's own is hidden while it is open
@@ -678,4 +679,96 @@ func TestXInstallStreamsEndWhenTheSessionEnds(t *testing.T) {
 			t.Fatalf("the %s stream stayed open after the logout", name)
 		}
 	}
+}
+
+func (r xrig) bind(t *testing.T, id, extra string) {
+	t.Helper()
+	b := `{"install_id":"` + id + `","connector_id":"","state":"active"` + extra + `}`
+	if err := r.env.Store.Settings.Set(context.Background(), "tailscale.binding", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the bound install shows the Tailscale panel and the uninstall note;
+// force appears only after a failed cleanup.
+func TestXInstallTailscale(t *testing.T) {
+	r := newXRig(t)
+	status := func() string { return r.admin.do(t, "GET", r.srvPath("?tab=status"), nil, true).Body.String() }
+	settings := func() string { return r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String() }
+	lacks(t, status(), "Access rules", "Key expiry")
+	lacks(t, settings(), "Uninstall Tailscale")
+
+	r.bind(t, r.srvInst, "")
+	has(t, status(), "Waiting for the connector", "Key expiry is off by default for tagged devices.", "DNS write covers the whole tailnet.")
+	lacks(t, status(), "Records file")
+	body := settings()
+	has(t, body, "Upgrade Tailscale to review and remove it with lifecycle cleanup.")
+	lacks(t, body, "Force uninstall")
+
+	r.bind(t, r.srvInst, `,"cleanup_error":"the API said no"`)
+	lacks(t, settings(), "Force uninstall")
+
+	// the ack of a list the connector has no address for is refused in words
+	rec := r.admin.do(t, "POST", r.srvPath("/headscale-applied"), url.Values{"hash": {"x"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("applied without a connection = %d\n%s", rec.Code, rec.Body)
+	}
+	// a signed-in non-admin is stopped by the route's gate, before any handler or service runs
+	for name, b := range map[string]browser{"owner": r.owner, "member": r.member, "plain": r.plain} {
+		if rec := b.do(t, "POST", r.srvPath("/headscale-applied"), url.Values{"hash": {"x"}}, true); rec.Code != http.StatusForbidden {
+			t.Errorf("%s applied on the server install = %d, want 403 from the gate", name, rec.Code)
+		}
+	}
+	// an install that is not the bound one has no such route; neither has an org's
+	if rec := r.owner.do(t, "POST", r.orgPath("/headscale-applied"), url.Values{"hash": {"x"}}, true); rec.Code != http.StatusNotFound {
+		t.Errorf("org install applied = %d", rec.Code)
+	}
+	other := r.env.Install(t, servicetest.InstallSpec{Label: "Another"})
+	if rec := r.admin.do(t, "POST", "/-/xconnectors/"+other+"/headscale-applied", url.Values{"hash": {"x"}}, true); rec.Code != http.StatusNotFound {
+		t.Errorf("unbound install applied = %d", rec.Code)
+	}
+
+	// A cached legacy form cannot bypass lifecycle review.
+	rec = r.admin.do(t, "POST", r.srvPath("/remove"), url.Values{"force": {"1"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("legacy uninstall = %d %s", rec.Code, rec.Body)
+	}
+	has(t, rec.Body.String(), "lifecycle removal review")
+	if _, err := r.env.Store.ConnectorInstalls.Get(context.Background(), r.srvInst); err != nil {
+		t.Fatalf("the install was removed: %v", err)
+	}
+}
+
+func TestXInstallTailscaleLifecycleRemovalWarnsOfPanelLoss(t *testing.T) {
+	r := newXRig(t)
+	r.srvInst = r.env.Install(t, servicetest.InstallSpec{
+		Label: "Tailscale", Perms: []string{"lifecycle.remove.storage", "lifecycle.remove.public_internet", "lifecycle.remove.account_settings"},
+	})
+	ctx := t.Context()
+	raw, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := r.env.Store.ConnectorInstalls.Get(ctx, r.srvInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Manifest = string(raw)
+	if err := r.env.Store.ConnectorInstalls.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	r.bind(t, r.srvInst, "")
+	review := func() string {
+		t.Helper()
+		rec := r.admin.do(t, "GET", r.srvPath("/remove-plan"), nil, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("removal review = %d %s", rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	lacks(t, review(), service.PanelRemovalWarning, "Remove anyway")
+	if err := r.env.Store.Settings.Set(ctx, "panel_tailscale", "true"); err != nil {
+		t.Fatal(err)
+	}
+	has(t, review(), service.PanelRemovalWarning, "Remove anyway", "Cancel")
 }

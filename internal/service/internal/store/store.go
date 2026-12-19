@@ -97,6 +97,7 @@ type Tables struct {
 	ConnectorUpgradeSnapshots ConnectorUpgradeSnapshotStore
 	ConnectorGrants           ConnectorGrantStore
 	ConnectorKV               ConnectorKVStore
+	IngressCutovers           IngressCutoverStore
 }
 
 func bind(q querier, box *secrets.Box) Tables {
@@ -167,6 +168,7 @@ func bind(q querier, box *secrets.Box) Tables {
 		ConnectorUpgradeSnapshots: connectorUpgradeSnapshots{q, box},
 		ConnectorGrants:           connectorGrants{q},
 		ConnectorKV:               connectorKV{q, box},
+		IngressCutovers:           ingressCutovers{q},
 	}
 }
 

@@ -23,7 +23,7 @@ func TestTypedSetupFields(t *testing.T) {
 	for _, want := range []string{
 		`type="number"`, `min="1"`, `max="10"`,
 		`type="checkbox" id="debug" name="debug" value="true"`, `<input type="hidden" name="debug" value="false">`,
-		`<select id="mode" name="mode"`, `<option value="" selected disabled>Choose</option>`, `<option value="live"`,
+		`<input type="radio" name="mode" value="live" checked`, `<input type="radio" name="mode" value="revoked" class`,
 		`&lt;img src=x onerror=alert(1)&gt;`, `&lt;b&gt;x&lt;/b&gt;`,
 	} {
 		if !strings.Contains(body, want) {
@@ -32,6 +32,14 @@ func TestTypedSetupFields(t *testing.T) {
 	}
 	if strings.Contains(body, "<img src=x") || strings.Contains(body, "<b>x</b>") {
 		t.Errorf("a hostile label or hint is raw HTML\n%s", body)
+	}
+
+	// the blur check says what the submit says, through the real route
+	if r := s.As(t, root, "POST", base+"/validate/count", url.Values{"count": {"11"}}); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), "Must be at most 10.") {
+		t.Errorf("blur check of a bad value = %d\n%s", r.Code, r.Body)
+	}
+	if r := s.As(t, root, "POST", base+"/validate/count", url.Values{"count": {"3"}}); r.Code != http.StatusOK {
+		t.Errorf("blur check of a good value = %d\n%s", r.Code, r.Body)
 	}
 
 	rec := s.As(t, root, "POST", base, url.Values{"name": {"a"}, "count": {"11"}, "debug": {"false"}, "mode": {"other"}})

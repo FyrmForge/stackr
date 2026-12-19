@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,6 +11,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 )
 
 // A re-run with another version moves the panel the way its own Admin,
@@ -88,7 +86,7 @@ func (r runner) upgradeSteps(in installspec.Input, oldID, ver string, proxyUp bo
 	image := installspec.Image(ver)
 	return []step{
 		{"pre-upgrade archive", func(ctx context.Context) error {
-			if _, err := r.panelCLI(ctx, oldID, in, "admin", "panel-backup", "--dest", "local"); err != nil {
+			if err := r.panelCLI(ctx, oldID, in, "admin", "panel-backup", "--dest", "local"); err != nil {
 				return fmt.Errorf("%w; nothing was changed (the CLI on this box must be logged in: %s)", err, docsCLILogin)
 			}
 			return nil
@@ -110,18 +108,14 @@ func (r runner) upgradeSteps(in installspec.Input, oldID, ver string, proxyUp bo
 			if r.dry {
 				return nil
 			}
-			return waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health")
+			return waitHealthy(ctx, in)
 		}},
 		{"workers", func(ctx context.Context) error {
 			id, _ := panelVersion(ctx)
 			if id == "" && !r.dry {
 				return errors.New("the new panel is not running")
 			}
-			out, err := r.panelCLI(ctx, id, in, "admin", "upgrade-workers")
-			if err != nil && strings.Contains(out, "already running") {
-				return nil // the new panel queued it itself
-			}
-			return err
+			return r.panelCLI(ctx, id, in, "admin", "upgrade-workers")
 		}},
 	}
 }
@@ -161,22 +155,20 @@ func (r runner) swapPanelAs(ctx context.Context, name string, in installspec.Inp
 }
 
 // panelCLI runs the stackr CLI inside panel id with this box's login,
-// straight at the panel's port so DNS and the proxy are not needed. The
-// output is shown and returned.
-func (r runner) panelCLI(ctx context.Context, id string, in installspec.Input, args ...string) (string, error) {
+// through its maintenance socket. Older CLI builds ignore the socket and
+// use the direct bind address they already support. The output is shown live.
+func (r runner) panelCLI(ctx context.Context, id string, in installspec.Input, args ...string) error {
 	a := append([]string{"exec",
 		"-e", "STACKR_CONFIG=" + filepath.Join(in.DataDir, "cli.json"),
-		"-e", "STACKR_SERVER=http://" + net.JoinHostPort(in.Bind, installspec.PanelPort),
+		"-e", "STACKR_SERVER=http://" + panelmaint.DirectAddress(in.Bind, installspec.PanelPort),
+		"-e", panelmaint.SocketEnv + "=" + panelmaint.SocketPath(in.DataDir),
 		id, "/stackr"}, args...)
 	if r.dry {
 		r.say("  would run: docker", quote(a))
-		return "", nil
+		return nil
 	}
 	r.say("  stackr", strings.Join(args, " "))
-	var buf bytes.Buffer
 	cmd := exec.CommandContext(ctx, "docker", a...)
-	cmd.Stdout = io.MultiWriter(r.out, &buf)
-	cmd.Stderr = cmd.Stdout
-	err := cmd.Run()
-	return buf.String(), err
+	cmd.Stdout, cmd.Stderr = r.out, r.out
+	return cmd.Run()
 }

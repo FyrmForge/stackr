@@ -145,12 +145,25 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 	goneZone := map[string]bool{}
 	noIP := map[string]*NoPublicIP{}
 	held := o.DNSHeld(ctx)
+	plan, err := o.ingressPlan(ctx) // public records follow the plan as the cutover steps leave it
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range ds {
 		if strings.HasPrefix(d.Host, "*.") {
 			continue
 		}
 		z, ok := dnscap.ZoneOf(d.Host, zones)
 		if !ok {
+			continue
+		}
+		pol, known := plan.Hosts[canonHost(d.Host)]
+		switch {
+		case !known: // its ingress could not be resolved: judged below, and never written
+		case !pol.PublicRecords: // private or closed: stackr writes none, and the ones it made are removed (adopted and foreign ones stay)
+			continue
+		case pol.Private: // a move to private, closed-host answer not acknowledged yet: what stackr has stays, nothing new is made
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
 		if slices.Contains(held, d.Host) { // unticked in a move: the record stays as it is
@@ -208,6 +221,10 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
 			continue
 		}
+		if !known { // the plan could not resolve it: its records stay as they are
+			out = append(out, dnscap.Want{Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), Hold: true})
+			continue
+		}
 		w := dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(d.Host, z.Name), DomainID: d.ID, Options: pk.options()}
 		out = append(out, addrWants(w, v4, v6)...)
 	}
@@ -215,7 +232,7 @@ func (o *Orchestrator) dnsWants(ctx context.Context) ([]dnscap.Want, error) {
 	if err != nil {
 		return nil, err
 	}
-	custom, err := o.customWants(ctx, zones)
+	custom, err := o.customWants(ctx, zones, plan, ds)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +296,14 @@ func (o *Orchestrator) nameWants(ctx context.Context, zones []store.DNSDomain) (
 // reconcileDNS brings the managed domains' records to the tile domains.
 // replace names the hosts whose foreign records may be taken over.
 func (o *Orchestrator) reconcileDNS(ctx context.Context, replace map[string]bool) error {
+	err := o.reconcileDNSOnce(ctx, replace)
+	if !inCutoverPass(ctx) { // a records sync is also a look at the hosts in a move
+		o.cutoverKick(ctx)
+	}
+	return err
+}
+
+func (o *Orchestrator) reconcileDNSOnce(ctx context.Context, replace map[string]bool) error {
 	ctx = o.withPanelFacts(ctx, false)             // asked here, not inside the records lock
 	if err := o.panelMu.LockCtx(ctx); err != nil { // a panel check never sees a write half done
 		return err
@@ -299,9 +324,23 @@ func (o *Orchestrator) reconcileDNS(ctx context.Context, replace map[string]bool
 // managedZone is the managed domain host sits in, for a tile of orgID. ok
 // false: none. A domain the org may not use refuses a literal host.
 func (o *Orchestrator) managedZone(ctx context.Context, orgID, host string) (store.DNSDomain, bool, error) {
+	return o.managedZoneWith(ctx, orgID, host, hostChange{})
+}
+
+// managedZoneWith is managedZone with the zone edits (and removals) of c laid
+// over the stored rows: the zone a host would sit in after the change.
+func (o *Orchestrator) managedZoneWith(ctx context.Context, orgID, host string, c hostChange) (store.DNSDomain, bool, error) {
 	zones, err := o.dns.All(ctx)
 	if err != nil {
 		return store.DNSDomain{}, false, err
+	}
+	if len(c.ZoneEdit) > 0 || len(c.ZoneGone) > 0 {
+		zones = slices.DeleteFunc(slices.Clone(zones), func(z store.DNSDomain) bool { return c.ZoneGone[z.ID] })
+		for i, z := range zones {
+			if e, ok := c.ZoneEdit[z.ID]; ok {
+				zones[i] = e
+			}
+		}
 	}
 	z, ok := dnscap.ZoneOf(host, zones)
 	if !ok {
@@ -607,11 +646,18 @@ func (o *Orchestrator) zoneWants(ctx context.Context, z store.DNSDomain) (hosts 
 	if err != nil {
 		return nil, nil, err
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	hosts = map[string]bool{}
 	for _, d := range ds {
 		name := dnscap.Name(d.Host, z.Name)
 		if name == "" || !dnscap.InScope(z, name) || strings.HasPrefix(d.Host, "*.") {
 			continue
+		}
+		if pol, known := plan.Hosts[canonHost(d.Host)]; known && pol.Private {
+			continue // private or closed: no record to adopt or write
 		}
 		t, err := o.tiles.Get(ctx, d.TileID)
 		if err != nil {

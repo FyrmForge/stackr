@@ -836,7 +836,7 @@ func TestParseTiersAndParams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Tiers; !reflect.DeepEqual(got, orgconfig.Tiers{{"dev", false}, {"staging", true}, {"prod", true}}) {
+	if got := f.Tiers; !reflect.DeepEqual(got, orgconfig.Tiers{{Slug: "dev"}, {Slug: "staging", Locked: true}, {Slug: "prod", Locked: true}}) {
 		t.Errorf("tiers = %+v", got)
 	}
 	if f.Params.Tiered["smtp"]["dev|staging"]["host"].Value != "h" {
@@ -876,7 +876,7 @@ func TestParseTiersAndParams(t *testing.T) {
 		"all, tiered":   {tiers + "params:\n  a:\n    all:\n      x: y\n", "all is for an org with no tiers"},
 		"all as tier":   {"tiers:\n  all: {}\n", "not a tier slug"},
 		"conflict":      {tiers + "params:\n  a:\n    dev|prod:\n      x: y\n    prod:\n      x: z\n", `by both "dev|prod" and "prod"`},
-		"pr tier":       {"tiers:\n  pr: {locked: true}\n", "pr and order are reserved"},
+		"pr tier":       {"tiers:\n  pr: {locked: true}\n", "tiers.pr takes only tile_ingress"},
 		"order tier":    {"tiers:\n  order: {}\n", "pr and order are reserved"},
 		"tier twice":    {"tiers:\n  dev: {}\n  dev: {}\n", "declared twice"},
 		"bad slug":      {"tiers:\n  Dev: {}\n", "not a tier slug"},

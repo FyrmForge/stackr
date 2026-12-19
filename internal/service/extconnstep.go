@@ -172,6 +172,16 @@ func (o *Orchestrator) runConnectorLifecycleStep(ctx context.Context, in store.C
 			return connectorStepResult{"succeeded", ""}
 		case 3:
 			return connectorStepResult{"skipped", "The connector reported that this step did not apply."}
+		case 4:
+			if stage == "remove" && declaresTailscale(m) {
+				return failed("Reconcile the device or Headscale records manually, then confirm the step.")
+			}
+			return failed("The connector reported that manual provider work is needed.")
+		case 5:
+			if stage == "remove" && declaresTailscale(m) {
+				return unknown("Could not verify ownership of the saved Tailscale records or device. Reconcile them before continuing.")
+			}
+			return failed("The connector could not verify the objects it was asked to remove.")
 		default:
 			return failed(fmt.Sprintf("The lifecycle command failed with exit code %d.", code))
 		}

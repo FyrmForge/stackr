@@ -725,6 +725,7 @@ func (o *Orchestrator) watchNodeClients() {
 				}
 			})
 			o.domApply.pruneDone(ctx, o)
+			o.settleFreed(ctx)
 			o.detach(ctx, o.autoUpgradeCheck)
 			o.detach(ctx, o.reconcileConnectors)
 			// Off this goroutine: a push can run for minutes (domain.Timeout)

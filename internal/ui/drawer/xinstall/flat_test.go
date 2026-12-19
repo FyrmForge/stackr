@@ -26,3 +26,28 @@ func TestSettingsSectionsAreFlat(t *testing.T) {
 		t.Fatal("no remove button")
 	}
 }
+
+// The Headscale records file shows with its Applied button until it is
+// acked; the panel keeps no bordered box inside another.
+func TestTailscalePanel(t *testing.T) {
+	render := func(applied bool) string {
+		var b strings.Builder
+		s := StatusView{Word: "running", TS: &TSView{Mode: "headscale", Phase: "joined", Joined: true, TailnetIP: "100.64.0.1",
+			Snippet: "rules", ApplyURL: "/x/headscale-applied",
+			Records: &TSRecords{File: "[]", Hash: "abc", Check: "tailscale dns query a.example", Applied: applied}}}
+		_ = LiveStatus(s).Render(t.Context(), &b)
+		return b.String()
+	}
+	body := render(false)
+	for _, w := range []string{"Headscale", `value="abc"`, ">Applied</button>", "tailscale dns query a.example", "Waiting for you"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("lacks %q", w)
+		}
+	}
+	if strings.Contains(body, "DNS write covers the whole tailnet.") {
+		t.Error("the Tailscale only warning shows in Headscale mode")
+	}
+	if body = render(true); strings.Contains(body, ">Applied</button>") || !strings.Contains(body, "Applied") {
+		t.Errorf("applied state:\n%s", body)
+	}
+}

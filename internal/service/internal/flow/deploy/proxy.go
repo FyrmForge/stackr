@@ -26,35 +26,37 @@ import (
 // tile's params for basic-auth refs), plus the admin-made external routes ext,
 // turned into one whole Caddy config.
 func (f *Flow) ProxyConfig(ctx context.Context, in domain.Install, ext []domain.Route) (json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx, in.SitesThrough)
+	routes, err := f.tileRoutes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return domain.Build(in, routes, ext, nil)
+	return domain.Build(domain.CloseUnsealed(in, routes), routes, ext, nil)
 }
 
 // Placement answers where a tile is served and runs: its resolved ingress
 // node id, the node its containers run on, and its VIP on the env network
-// (used as the upstream when the two differ).
-type Placement func(tileID string) (ingressNode, node, vip string)
+// (used as the upstream when the two differ). privateVIP is the same VIP as
+// the default ingress node needs it, for the tile's rows on the private
+// listener.
+type Placement func(tileID string) (ingressNode, node, vip, privateVIP string)
 
 // ProxyConfigs is ProxyConfig per ingress node: one config for each node in
 // the result, keyed by node id. Configs that built are returned with the
 // error naming the ones that did not.
 func (f *Flow) ProxyConfigs(ctx context.Context, in domain.Install, ext []domain.NodeRoute, place Placement) (map[string]json.RawMessage, error) {
-	routes, err := f.tileRoutes(ctx, in.SitesThrough)
+	routes, err := f.tileRoutes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if place != nil {
 		for i := range routes {
-			routes[i].IngressNode, routes[i].Node, routes[i].VIP = place(routes[i].TileID)
+			routes[i].IngressNode, routes[i].Node, routes[i].VIP, routes[i].PrivateVIP = place(routes[i].TileID)
 		}
 	}
-	return domain.BuildAll(in, routes, ext, nil)
+	return domain.BuildAll(domain.CloseUnsealed(in, routes), routes, ext, nil)
 }
 
-func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.TileRoute, error) {
+func (f *Flow) tileRoutes(ctx context.Context) ([]domain.TileRoute, error) {
 	ds, err := f.Domains.List(ctx)
 	if err != nil {
 		return nil, err
@@ -92,12 +94,6 @@ func (f *Flow) tileRoutes(ctx context.Context, sitesThrough string) ([]domain.Ti
 			return nil, err
 		}
 		r.Domains = byTile[id]
-		if sitesThrough == domain.ThroughProxy {
-			r.HeldProxy, err = f.heldProxy(ctx, id, r.Domains)
-			if err != nil {
-				return nil, err
-			}
-		}
 		r.Fwd = f.fwdResolve(ctx, plans[id], live)
 		routes = append(routes, r)
 	}
@@ -274,36 +270,6 @@ func (f *Flow) fwdResolve(ctx context.Context, p fwdPlan, live map[string]bool) 
 		out[w.url] = tg
 	}
 	return out
-}
-
-// heldProxy is the rows of tile id that say direct while the server sends
-// sites through the proxy and the stack's grant lacks their line (a PR env
-// holds no grants): the proxy build serves them as proxy until it is approved.
-func (f *Flow) heldProxy(ctx context.Context, id string, ds []store.Domain) (map[string]bool, error) {
-	t, err := f.Tiles.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	e, err := f.Envs.Get(ctx, t.EnvironmentID)
-	if err != nil {
-		return nil, err
-	}
-	var g hostgrant.Set
-	if f.HostGrants != nil && e.Type != environment.Ephemeral {
-		if g, err = f.HostGrants.Of(ctx, t.StackID); err != nil {
-			return nil, err
-		}
-	}
-	var held map[string]bool
-	for _, d := range ds {
-		if x, err := domain.ExtrasOf(d); err == nil && x.Through == domain.ThroughDirect && !g.Has(DirectLine(t.Slug, d.Host, d.Path)) {
-			if held == nil {
-				held = map[string]bool{}
-			}
-			held[d.ID] = true
-		}
-	}
-	return held, nil
 }
 
 func (f *Flow) tileRoute(ctx context.Context, id string, server settings.Settings) (domain.TileRoute, error) {

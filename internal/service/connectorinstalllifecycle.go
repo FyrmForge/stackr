@@ -36,6 +36,11 @@ func (o *Orchestrator) queueConnectorInstallLifecycle(ctx context.Context, by *P
 		if _, err := installs.Create(ctx, row); err != nil {
 			return err
 		}
+		if declaresTailscale(m) {
+			if err := bindTSLifecycle(ctx, tx, row.ID); err != nil {
+				return err
+			}
+		}
 		return installs.SetGrants(ctx, row.ID, grantsOf(row.ID, m))
 	}})
 }

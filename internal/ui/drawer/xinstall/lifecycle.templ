@@ -19,6 +19,7 @@ type LifecycleStatus struct {
 type RemovalReviewView struct {
 	Action, Revision, Error string
 	Accounts                int
+	CutsOffPanel bool
 	Warnings                []string
 	Steps                   []connectors.LifecycleStep
 	Permissions             []connectors.Perm
@@ -142,10 +143,16 @@ templ RemovalReview(v RemovalReviewView) {
 			}
 		</div>
 		<div class="modal-foot">
-			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Close</button>
+			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>
 			if v.Revision != "" {
 				<button type="submit" class="btn btn-danger btn-sm">
-					<span class="group-[.htmx-request]:hidden">Start removal</span>
+					<span class="group-[.htmx-request]:hidden">
+						if v.CutsOffPanel {
+							Remove anyway
+						} else {
+							Start removal
+						}
+					</span>
 					<span class="hidden group-[.htmx-request]:inline" role="status">Starting removal…</span>
 				</button>
 			}

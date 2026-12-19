@@ -166,10 +166,10 @@ func TestRouteImpliesForwardAuth(t *testing.T) {
 			tile.Fwd[fwdURL] = *c.tgt
 		}
 		raw, err := domain.Build(off, []domain.TileRoute{tile}, nil, expand)
-		inConfig := strings.Contains(string(raw), "a.vulpe.dev")
-		hasAuth := strings.Contains(string(raw), "handle_response")
-		if inConfig != c.want || inConfig && !hasAuth {
-			t.Errorf("%s: host in config %v, forward auth %v, want served %v", c.name, inConfig, hasAuth, c.want)
+		// Served is the real route with its login; otherwise the host answers 503, never the app.
+		got := answer(t, routesOf(t, raw, "http"), req{"a.vulpe.dev", "/", "GET"})
+		if c.want && !strings.HasPrefix(got, "login>") || !c.want && got != "503" {
+			t.Errorf("%s: answers %s, want served %v", c.name, got, c.want)
 		}
 		if (err == nil) == !c.want {
 			t.Errorf("%s: err = %v", c.name, err)
@@ -267,7 +267,7 @@ func TestFwdAsk(t *testing.T) {
 	}
 }
 
-// OnTile hears of every tile, good and bad; the bad ones are no build error.
+// OnTile hears of every tile, good and bad; the bad ones are no build error and their rows answer 503.
 func TestOnTileJudgesEveryTile(t *testing.T) {
 	off := install
 	off.TLSOff = true
@@ -299,8 +299,11 @@ func TestOnTileJudgesEveryTile(t *testing.T) {
 			t.Errorf("raw parser text in %q", s)
 		}
 	}
-	if strings.Contains(string(raw), "bad.vulpe.dev") || strings.Contains(string(raw), "c.vulpe.dev") || !strings.Contains(string(raw), "a.vulpe.dev") {
-		t.Errorf("config: %s", raw)
+	rs := routesOf(t, raw, "http")
+	for h, want := range map[string]string{"bad.vulpe.dev": "503", "c.vulpe.dev": "503", "a.vulpe.dev": "login>app:a-1:8080"} {
+		if got := answer(t, rs, req{h, "/", "GET"}); got != want {
+			t.Errorf("%s answers %s, want %s", h, got, want)
+		}
 	}
 	// No hook: the build reports the bad tile.
 	off.OnTile = nil

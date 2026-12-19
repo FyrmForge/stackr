@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/hamr/pkg/respond"
+	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -35,6 +36,8 @@ func (p Panel) InstallKind(c *echo.Context) connectors.Kind {
 // gate. The state changing ones are POSTs, behind the panel's cross site
 // guard like their neighbours.
 func (p Panel) MountInstall(g *echo.Group, prefix string, gate echo.MiddlewareFunc) {
+	g.GET(prefix+"/tailscale", p.tailscaleInstalled, gate)
+	g.POST(prefix+"/tailscale", p.tailscalePick, gate)
 	g.GET(prefix+"/install", p.installForm, gate)
 	g.POST(prefix+"/install", p.installPlan, gate)
 	g.POST(prefix+"/install/apply", p.installApply, gate)
@@ -88,7 +91,7 @@ type posted struct{ node, memory, cpu string }
 func (p Panel) reviewView(c *echo.Context, pl service.ConnectorPlan, typed, user string, needLogin bool, cur *service.ConnectorInstallView, got posted, msg string) connectors.ReviewView {
 	v := connectors.ReviewView{
 		Post: p.installURL(c) + "/apply", Total: installSteps, Error: msg,
-		Label: pl.Label, Hint: pl.Hint, Version: pl.Version, SeesLogins: pl.SeesProviderLogins,
+		Label: pl.Label, Hint: pl.Hint, Version: pl.Version, SeesLogins: pl.SeesProviderLogins, StackrProxy: pl.StackrProxy,
 		Image: pl.Image, Source: typed, Digest: pl.Digest, LimitsNote: pl.LimitsNote,
 		SettingsRevision: pl.SettingsRevision, Lifecycle: lifecycleStages(pl.Lifecycle),
 		Memory: strconv.Itoa(pl.MemoryMB), CPU: strconv.FormatFloat(pl.CPU, 'f', -1, 64),
@@ -205,10 +208,144 @@ func changeView(ch service.ConnectorChange) *connectors.ChangeView {
 	return v
 }
 
+// tailscaleSetup is the setup form of the Tailscale connector install id, in
+// the open add dialog: no way back, the install is done. pick set: the
+// install was made by the pick; closing the dialog keeps it as "Setup not
+// finished" and Remove is the way out.
+func (p Panel) tailscaleSetup(c *echo.Context, id string, pick bool) error {
+	k, err := p.Orch.ConnectorKindFor(nil, service.ConnectorKindName(id))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	v := p.view(c, k, false, nil, nil)
+	v.Back = ""
+	if pick {
+		p.pickView(c, &v)
+	}
+	return respond.HTML(c, http.StatusOK, templ.Join(connectors.Setup(v), connectors.ModalTitle(tsAddTitle)))
+}
+
+// tsAddTitle is the add dialog's title all through the Tailscale flow, from the pick on.
+const tsAddTitle = "Add a Tailscale connector"
+
+// pickView marks v as the setup of a silent install made by the pick.
+func (p Panel) pickView(c *echo.Context, v *connectors.SetupView) {
+	v.Hidden["pick"] = "1"
+}
+
+// tsDetails is the Details section of the Tailscale connector's form: what
+// the install may do in words, and its node, memory and CPU as they are.
+func (p Panel) tsDetails(c *echo.Context, installID string) *connectors.ReviewView {
+	by := middleware.Principal(c)
+	in, err := p.Orch.ConnectorInstallOf(c.Request().Context(), by, nil, installID)
+	if err != nil {
+		return nil
+	}
+	v := &connectors.ReviewView{
+		NodeName: in.NodeName, Memory: strconv.Itoa(in.MemoryMB), CPU: strconv.FormatFloat(in.CPU, 'f', -1, 64),
+	}
+	for _, x := range in.Permissions {
+		v.Perms = append(v.Perms, permOf(x))
+	}
+	// connecting moves it to the default ingress node: that is where it runs
+	if def, err := p.Orch.DefaultIngress(c.Request().Context()); err == nil && def != in.NodeID {
+		if nodes, err := p.Orch.ConnectorNodes(c.Request().Context(), by, nil, installID); err == nil {
+			for _, n := range nodes {
+				if n.ID == def {
+					v.NodeName = n.Name
+				}
+			}
+		}
+	}
+	return v
+}
+
+// GET <base>/tailscale: the form of a Tailscale connector that is installed
+// and not connected; nothing is installed by a GET.
+func (p Panel) tailscaleInstalled(c *echo.Context) error {
+	if p.Org(c) != nil || p.Orch.TailscaleInstallRef() == "" {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	live := p.joinLive(c) // before the join is read: one that ends in between still sends
+	t, err := p.Orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !t.Installed || t.Removing {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	if t.Connected && !t.Waiting { // the join ended while a dialog showed it
+		return respond.HTML(c, http.StatusOK, connectors.Setup(connectors.SetupView{Total: 1, Done: &connectors.DoneView{Step: 1, Title: "Connected"}}))
+	}
+	k, err := p.Orch.ConnectorKindFor(nil, service.ConnectorKindName(t.InstallID))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	var fail map[string]string
+	if t.JoinError != "" { // the form comes back with the reason
+		fail = map[string]string{"general": t.JoinError}
+	}
+	v := p.view(c, k, false, nil, fail)
+	v.Back = ""
+	if t.Joining || t.Waiting {
+		v.Joining = true
+		v.JoiningLive = live
+	}
+	return respond.HTML(c, http.StatusOK, connectors.Setup(v))
+}
+
+// POST <base>/tailscale opens the bundled image's review or existing setup.
+func (p Panel) tailscalePick(c *echo.Context) error {
+	ctx, by := applyCtx(c), middleware.Principal(c)
+	ref := p.Orch.TailscaleInstallRef()
+	if p.Org(c) != nil || ref == "" {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	status, err := p.Orch.TailscaleStatus(ctx, by)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if !status.Installed {
+		plan, err := p.Orch.PlanConnectorInstall(ctx, by, service.ConnectorPlanIn{Image: ref, SupportsLifecycle: true})
+		if err != nil {
+			return p.tailscalePickFailed(c, err)
+		}
+		if plan.Contract >= 2 {
+			v := p.reviewView(c, plan, ref, "", false, nil, posted{}, "")
+			v.Back = p.Back(c)
+			return respond.HTML(c, http.StatusOK, templ.Join(connectors.InstallReview(v), connectors.ModalTitle(tsAddTitle)))
+		}
+	}
+	id, fresh, err := p.Orch.InstallTailscale(ctx, by)
+	if err != nil {
+		return p.tailscalePickFailed(c, err)
+	}
+	view, err := p.Orch.ConnectorInstallOf(ctx, by, nil, id)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if view.Lifecycle != nil {
+		return lifecycleDrawer(c, id)
+	}
+	return p.tailscaleSetup(c, id, fresh)
+}
+
+func (p Panel) tailscalePickFailed(c *echo.Context, err error) error {
+	msg, ok := refusal(err)
+	if !ok {
+		msg = "Could not install the connector."
+	}
+	return respond.HTML(c, http.StatusUnprocessableEntity, templ.Join(connectors.InstallFailed(msg, p.Base(c)+"/tailscale", p.Back(c)), connectors.ModalTitle(tsAddTitle)))
+}
+
 // GET <base>/install (?image=, ?reg_user= kept from a step back): step 1,
-// into the open dialog.
+// into the open dialog, or with ?open=1 as a dialog of its own.
 func (p Panel) installForm(c *echo.Context) error {
 	v := p.imageView(c, false, c.QueryParam("image"), c.QueryParam("reg_user"), "")
+	if c.QueryParam("open") != "" {
+		v.Back = ""
+		return respond.HTML(c, http.StatusOK, connectors.Modal("Install a connector", p.Refresh(c), connectors.InstallImage(v)))
+	}
 	return respond.HTML(c, http.StatusOK, connectors.InstallImage(v))
 }
 
@@ -283,6 +420,10 @@ func (p Panel) installApply(c *echo.Context) error {
 	var view service.ConnectorInstallView
 	if err == nil {
 		view, err = p.Orch.InstallConnector(ctx, middleware.Principal(c), in)
+		if err == nil && view.Lifecycle == nil && p.Org(c) == nil && p.Orch.IsTailscaleInstall(ctx, view.ID) {
+			// one dialog: the install is done, the connector's setup follows
+			return p.tailscaleSetup(c, view.ID, false)
+		}
 	}
 	if err != nil {
 		return p.installRefused(ctx, c, in, got, err)

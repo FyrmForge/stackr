@@ -211,7 +211,12 @@ func (o *Orchestrator) SetDefaultIngress(ctx context.Context, by *Principal, ref
 	if confirm != n.Name {
 		return DefaultsOut{}, errs.Invalidf("confirm", "type %s to confirm", n.Name)
 	}
-	return o.setDefault(ctx, by, ref, node.TagIngress, settingDefaultIngress, auditDefaultIngress)
+	d, err := o.setDefault(ctx, by, ref, node.TagIngress, settingDefaultIngress, auditDefaultIngress)
+	if err != nil {
+		return d, err
+	}
+	// the private listener is on the default ingress node: the connector follows
+	return d, o.tsFollowDefault(ctx, by)
 }
 
 // ---- DNS of a move ----

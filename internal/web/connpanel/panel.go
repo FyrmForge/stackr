@@ -9,6 +9,7 @@ package connpanel
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,7 +47,19 @@ type Panel struct {
 	Return  func(c *echo.Context) string
 	Delete  func(c *echo.Context, conn service.Connector) comp.ConfirmView
 	Drawer  func(c *echo.Context, conn service.Connector) string
-	Only    string // the capability the level lists ("" = every connector)
+	Live    func(c *echo.Context) string // the list's stream, ?was= the state it is in now (nil = Refresh + "/live", no mark)
+	Only    string                       // the capability the level lists ("" = every connector)
+}
+
+// joinLive is what a Joining dialog watches: the list's stream and the GET that
+// draws the dialog again. Taken before the join is read, so a join that ends
+// in between still sends.
+func (p Panel) joinLive(c *echo.Context) connectors.Live {
+	stream := p.Refresh(c) + "/live"
+	if p.Live != nil {
+		stream = p.Live(c)
+	}
+	return connectors.Live{Stream: stream, Reload: p.Base(c) + "/tailscale"}
 }
 
 // Mount adds the kind screens under prefix (the level's base pattern),
@@ -76,13 +89,14 @@ func (p Panel) Mount(g *echo.Group, prefix string, gate echo.MiddlewareFunc, add
 	}
 	g.GET(prefix+"/new/:kind", p.form, kg)
 	g.POST(prefix+"/new/:kind", p.add, kg)
-	g.GET(prefix+"/:connector/resume", p.resume, gate)
+	g.POST(prefix+"/new/:kind/validate/:field", p.validate, kg)
+	g.GET(prefix+"/:connector/resume", p.resume, gate, p.Alive)
 	g.POST(prefix+"/:connector/cancel", p.cancel, gate)
-	g.GET(prefix+"/:connector/settings", p.Settings, gate)
-	g.POST(prefix+"/:connector/check", p.check, gate)
-	g.POST(prefix+"/:connector/test-mail", p.testMail, gate)
-	g.POST(prefix+"/:connector/rename", p.rename, gate)
-	g.POST(prefix+"/:connector/credentials", p.update, gate)
+	g.GET(prefix+"/:connector/settings", p.Settings, gate, p.Alive)
+	g.POST(prefix+"/:connector/check", p.check, gate, p.Alive)
+	g.POST(prefix+"/:connector/test-mail", p.testMail, gate, p.Alive)
+	g.POST(prefix+"/:connector/rename", p.rename, gate, p.Alive)
+	g.POST(prefix+"/:connector/credentials", p.update, gate, p.Alive)
 	p.mountGit(g, prefix, gate, repos)
 }
 
@@ -182,12 +196,21 @@ func formValue(form url.Values, f service.ConnectorField) string {
 // prefill); a secret is never filled. vals set without errs is a saved
 // connection's form: its secrets are stored, shown as dots. A field with a
 // fact to prefill and a value is read-only until the admin asks to type it.
-func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs map[string]string) []connectors.Field {
+// validate, set, is the add form's blur check of a field: its URL, then the
+// field name.
+func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs map[string]string, validate string) []connectors.Field {
 	var out []connectors.Field
+	eff := choiceDefaults(fs, vals)
+	retype, _ := c.Get(retypeKey).(map[string]bool)
+	focused := false
 	for _, f := range fs {
 		fv := comp.FieldView{
 			Name: f.Name, Label: f.Label, Help: f.Help, Required: !f.Optional,
 			Error: comp.GetError(errs, f.Name), Autocomplete: "off",
+		}
+		// after a refused submit the first field with an error takes focus, so it is in view
+		if fv.Error != "" && !focused {
+			fv.Autofocus, focused = true, true
 		}
 		cf := connectors.Field{Multiline: f.Multiline}
 		switch f.Type {
@@ -197,23 +220,136 @@ func (p Panel) fieldsOf(c *echo.Context, fs []service.ConnectorField, vals, errs
 		case service.FieldSwitch:
 			cf.Switch = true
 		case service.FieldChoice:
-			cf.Choices = f.Choices
+			cf.Choices, cf.Labels = f.Choices, f.ChoiceLabels
+			cf.Radio = len(f.Choices) <= maxRadios
 		}
 		switch {
-		case f.Secret && !f.Multiline:
-			fv.Type = "password"
 		case f.Secret:
+			// never sent back: after a failed save the admin types it again
+			if !f.Multiline {
+				fv.Type = "password"
+			}
+			cf.Retype = errs != nil && vals[f.Name] != "" || retype[f.Name]
 		case vals == nil:
 			fv.Value = p.Orch.ConnectorPrefill(c.Request().Context(), f)
+		case f.Refused(vals[f.Name]):
+			// refused as a secret in the wrong box: never sent back, whatever the type
 		default:
 			fv.Value = vals[f.Name]
 		}
+		if f.Type == service.FieldChoice {
+			fv.Value = eff[f.Name]
+		}
+		fv.ValidateURL = blurURL(f, validate)
+		fv.Optional = f.Type != "" && f.Optional && f.Type != service.FieldSwitch
 		if f.Secret && vals != nil && errs == nil {
 			cf.Stored, fv.Required = true, false
 		}
+		if cf.Retype && !cf.Stored {
+			fv.Help = strings.TrimSpace(fv.Help + " Type it again.")
+		}
 		cf.Fixed = f.Prefill != "" && fv.Value != "" && fv.Error == ""
+		if f.When != nil {
+			cf.Control, cf.Equals, cf.Hidden = f.When.Field, f.When.Equals, !f.When.On(eff)
+		}
 		cf.FieldView = fv
 		out = append(out, cf)
+	}
+	return out
+}
+
+// blurURL is where field f is checked as the admin leaves it; "" for none. A
+// secret is never sent there: it is checked when the form is submitted.
+func blurURL(f service.ConnectorField, validate string) string {
+	if validate == "" || f.Type == "" || f.Secret || f.Multiline || f.Type == service.FieldSwitch || f.Type == service.FieldChoice {
+		return ""
+	}
+	return validate + f.Name
+}
+
+// maxRadios is the most choices a choice field shows as radios; more are a select.
+const maxRadios = 3
+
+// choiceDefaults is vals with each required choice field that holds nothing
+// set to its first choice, which its radios and select show picked. Never
+// nil.
+func choiceDefaults(fs []service.ConnectorField, vals map[string]string) map[string]string {
+	eff := maps.Clone(vals)
+	if eff == nil {
+		eff = map[string]string{}
+	}
+	for _, f := range fs {
+		if f.Type == service.FieldChoice && !f.Optional && eff[f.Name] == "" && len(f.Choices) > 0 {
+			eff[f.Name] = f.Choices[0]
+		}
+	}
+	return eff
+}
+
+// addFields is the fields the add form shows: not the edit only ones.
+func addFields(fs []service.ConnectorField) []service.ConnectorField {
+	return slices.DeleteFunc(slices.Clone(fs), func(f service.ConnectorField) bool { return f.EditOnly })
+}
+
+// guidesOf is a step's how-tos; one with a condition shows while it holds.
+// A {field|fallback} in a line is that field's value while it passes its own
+// check, else the fallback.
+func guidesOf(gs []service.ConnectorGuide, fs []service.ConnectorField, vals map[string]string) []connectors.Guide {
+	eff := choiceDefaults(fs, vals)
+	// a value that fails its own check is not put in a how-to: the fallback shows
+	fill := maps.Clone(eff)
+	for _, f := range fs {
+		if f.Lower {
+			fill[f.Name] = strings.ToLower(strings.TrimSpace(fill[f.Name]))
+		}
+		if f.Check(fill[f.Name]) != "" {
+			delete(fill, f.Name)
+		}
+	}
+	// **text** is bold in a step; the markers never reach Plain or the page
+	line := func(l string, md bool) connectors.Line {
+		out := connectors.Line{Plain: service.FillGuide(l, fill)}
+		if md {
+			out.Plain = service.FillGuide(strings.ReplaceAll(l, "**", ""), fill)
+		}
+		bold := false
+		for _, sg := range service.GuideSegments(l) {
+			if sg.Field == "" && md {
+				for i, piece := range strings.Split(sg.Text, "**") {
+					if i > 0 {
+						bold = !bold
+					}
+					if piece != "" {
+						out.Parts = append(out.Parts, connectors.Part{Text: piece, Bold: bold})
+					}
+				}
+				continue
+			}
+			pt := connectors.Part{Text: sg.Text, Bold: bold}
+			if sg.Field != "" {
+				pt.Field, pt.Fallback = sg.Field, sg.Fallback
+				pt.Value = service.FillGuide("{"+sg.Field+"|"+sg.Fallback+"}", fill)
+				if i := slices.IndexFunc(fs, func(f service.ConnectorField) bool { return f.Name == sg.Field }); i >= 0 {
+					pt.Pattern, pt.Lower = fs[i].Pattern, fs[i].Lower
+				}
+			}
+			out.Parts = append(out.Parts, pt)
+		}
+		return out
+	}
+	var out []connectors.Guide
+	for _, g := range gs {
+		v := connectors.Guide{Title: g.Title, Closed: g.Closed}
+		for _, l := range g.Steps {
+			v.Steps = append(v.Steps, line(l, true))
+		}
+		for _, l := range g.Code {
+			v.Code = append(v.Code, line(l, false))
+		}
+		if g.When != nil {
+			v.Control, v.Equals, v.Hidden = g.When.Field, g.When.Equals, !g.When.On(eff)
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -248,10 +384,21 @@ func (p Panel) view(c *echo.Context, k service.ConnectorKind, alt bool, vals, er
 	case k.Alt != nil:
 		v.Alt, v.AltLabel, v.AltHint = post+back+"&alt=1", k.Alt.Label, k.Alt.Hint
 	}
+	if p.Org(c) == nil && !alt {
+		live := p.joinLive(c)
+		if t, err := p.Orch.TailscaleStatus(c.Request().Context(), middleware.Principal(c)); err == nil && t.Installed && k.Name == service.ConnectorKindName(t.InstallID) {
+			v.Details = p.tsDetails(c, t.InstallID)
+			if v.Joining = t.Joining; v.Joining {
+				v.JoiningLive = live
+			}
+		}
+	}
 	for _, s := range formSteps(k, alt) {
+		fs := addFields(s.Fields)
 		v.Steps = append(v.Steps, connectors.Step{
-			Title: s.Title, Intro: s.Intro, List: s.List, Note: s.Note, LinkLabel: s.LinkLabel, LinkURL: s.LinkURL,
-			Fields: p.fieldsOf(c, s.Fields, vals, errs),
+			Title: s.Title, Intro: s.Intro, List: s.List, Note: s.Note, LinkLabel: s.LinkLabel, LinkURL: s.LinkURL, Busy: s.Busy, BusyNote: s.BusyNote,
+			Fields: p.fieldsOf(c, fs, vals, errs, post+"/validate/"),
+			Guides: guidesOf(s.Guides, fs, vals),
 		})
 	}
 	return v
@@ -328,17 +475,30 @@ func (p Panel) add(c *echo.Context) error {
 			vals[f.Name] = formValue(form, f)
 		}
 	}
-	ctx := c.Request().Context()
-	a, err := p.Orch.AddConnector(ctx, service.ConnectorAdd{
+	// the save must outlive a reload or a closed dialog after the join
+	ctx := applyCtx(c)
+	add := service.ConnectorAdd{
 		OrgID: p.Org(c), Kind: k.Name, Alt: alt, Values: vals,
 		User: middleware.Principal(c).User.ID, Return: p.ret(c),
-	})
+	}
+	var a service.ConnectorAdded
+	if p.Org(c) == nil {
+		add.MemoryMB, add.CPU, err = limitsIn(form)
+	}
 	if err == nil {
+		a, err = p.Orch.AddConnector(ctx, add)
+	}
+	if err == nil {
+		live := p.joinLive(c) // the list as the save leaves it, before the join is read
 		v := connectors.SetupView{Total: total(k, alt)}
 		id := a.Connector.ID
 		switch {
 		case a.Out != nil:
 			v.Out = p.outView(c, k, id, *a.Out)
+		case p.Org(c) == nil && p.Orch.TailscaleBusyChip(ctx, id) != "":
+			// saved, but the device is not up: the dialog says what the row says until it is
+			v.Joining = true
+			v.JoiningLive = live
 		case hasDNS(k):
 			v.Done = &connectors.DoneView{Step: v.Total, Title: dnsui.Title, Body: dnsui.Connected(id, p.DNSBase(c)+"/"+id+"/domains", k.Label)}
 		case slices.Contains(k.Caps, service.CapGit):
@@ -363,7 +523,61 @@ func (p Panel) add(c *echo.Context) error {
 		}
 		errs["general"] = msg
 	}
-	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.Setup(p.view(c, k, alt, vals, errs)))
+	v := p.view(c, k, alt, vals, errs)
+	if form.Get("pick") != "" {
+		p.pickView(c, &v)
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return respond.HTML(c, http.StatusUnprocessableEntity, connectors.Setup(v))
+}
+
+// limitsIn is the memory and CPU the Tailscale form's Details section
+// posted; 0 is a blank box. A number that does not parse is a refusal.
+func limitsIn(form url.Values) (mem int, cpu float64, err error) {
+	if m := strings.TrimSpace(form.Get("memory")); m != "" {
+		if mem, err = strconv.Atoi(m); err != nil {
+			return 0, 0, errs.Invalidf("memory_mb", "Give the memory in MB, at least 16.")
+		}
+	}
+	if x := strings.TrimSpace(form.Get("cpu")); x != "" {
+		if cpu, err = strconv.ParseFloat(x, 64); err != nil {
+			return 0, 0, errs.Invalidf("cpu", "Give the CPU in cores, at least 0.05.")
+		}
+	}
+	return mem, cpu, nil
+}
+
+// POST <base>/new/<kind>/validate/<field> (the field's value): the blur
+// check of one field of the add form, by the kind's own shape rules: the
+// same ones the submit applies.
+func (p Panel) validate(c *echo.Context) error {
+	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	form, err := c.FormValues()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "bad form")
+	}
+	name := c.Param("field")
+	msg, ok := checkField(k, name, form)
+	if !ok {
+		return c.NoContent(http.StatusOK)
+	}
+	return comp.OOBValidator(c, name, msg)
+}
+
+// checkField is the refusal text for the posted value of the add form's
+// field name; false when the form has no such field.
+func checkField(k service.ConnectorKind, name string, form url.Values) (string, bool) {
+	for _, s := range formSteps(k, false) {
+		for _, f := range s.Fields {
+			if f.Name == name && !f.EditOnly {
+				return f.Check(formValue(form, f)), true
+			}
+		}
+	}
+	return "", false
 }
 
 // fields is every field error in err, which may join several; one on a
@@ -423,6 +637,19 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		}
 		// the kind is the title: its name does not say it again
 		r.Name = strings.TrimPrefix(k.Name, r.Kind+" · ")
+		if sub := p.Orch.TailscaleRowSub(ctx, k.ID); sub != "" {
+			r.Name = sub
+		}
+		if org == nil && p.Orch.IsTailscaleConnection(ctx, k.ID) {
+			// the title is the connection's own name, the kind a small label
+			if k.Name != r.Kind {
+				r.KindLabel = r.Kind
+			}
+			r.Kind = k.Name
+			if p.Orch.TailscaleJoiningAgain(ctx, k.ID) {
+				r.Name, r.Idle, r.Busy = "", "Joining again", "Joining again. This can take a minute."
+			}
+		}
 		if slices.Contains(k.Capabilities, service.CapDNS) {
 			r.Summary = managed(n[k.ID])
 		}
@@ -444,7 +671,22 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 		default:
 			r.Actions = []connectors.Action{{Label: "Settings", URL: settings}}
 		}
-		if k.Pending {
+		if org == nil && p.Orch.TailscaleRowSub(ctx, k.ID) != "" {
+			st, _ := p.Orch.TailscaleUpdateState(ctx)
+			r.Updating, r.UpdateErr = st.Updating, st.Err
+			if st.Available && !st.Updating && !st.Blocked {
+				r.UpdateURL = p.Base(c) + "/" + k.ID + "/tailscale/update"
+			}
+		}
+		if org == nil && r.Idle == "" {
+			r.Idle = p.Orch.TailscaleBusyChip(ctx, k.ID)
+		}
+		if install := p.Orch.TailscaleConnectionInstallID(ctx, k.ID); org == nil && install != "" {
+			r.Actions = append(r.Actions, connectors.Action{
+				Label: "Installation", URL: "/-/xconnectors/" + install + "?tab=settings", Drawer: true,
+				Push: "/?" + url.Values{"drawer": {"xinstall:" + install}, "tab": {"settings"}}.Encode(),
+			})
+		} else if k.Pending {
 			r.Name, r.Summary = "", ""
 			r.Remove = comp.ConfirmView{
 				Button: "Remove", Title: "Remove this setup?", Warning: "stackr forgets it. Nothing at the provider changes.",
@@ -459,12 +701,4 @@ func (p Panel) Rows(c *echo.Context) ([]connectors.Row, error) {
 }
 
 // Warning is what removing connection k does, by its capabilities.
-func Warning(k service.Connector) string {
-	switch {
-	case slices.Contains(k.Capabilities, service.CapDNS):
-		return "stackr deletes the DNS records it made and stops managing its domains. Refused while a tile uses one."
-	case slices.Contains(k.Capabilities, service.CapGit):
-		return "Organizations and stacks bound to it must be unbound first. It stays installed at the provider; uninstall it there too."
-	}
-	return "stackr forgets the account. Nothing changes at the provider."
-}
+func Warning(k service.Connector) string { return service.ConnectorWarning(k) }

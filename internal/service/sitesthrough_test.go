@@ -2,11 +2,10 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
 
 // sites_through=proxy and trusted_proxies are checked together, on the values
@@ -28,36 +27,34 @@ func TestSitesThroughNeedsTrustedProxies(t *testing.T) {
 	must(t, w.orch.SetSettings(ctx, map[string]string{"sites_through": "direct", "trusted_proxies": ""}))
 }
 
-// While the server says proxy, direct on a site is for a server admin only;
-// a row already direct may be saved again.
-func TestDirectNeedsAdminUnderProxy(t *testing.T) {
+// A row that says direct is direct under the proxy setting: no through guard,
+// for a member and in a PR env too.
+func TestDirectIsDirectUnderProxy(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.users(t)
 	ctx := context.Background()
 	must(t, w.orch.SetSettings(ctx, map[string]string{"sites_through": "proxy", "trusted_proxies": "10.0.0.0/8"}))
 	api := w.tile(t, "api", false)
-	direct := DomainSpec{Host: "a.example.com", Port: 80, Extras: DomainExtras{Through: "direct"}}
-
-	if _, err := w.orch.AttachDomain(asUser("mem", ""), api.ID, direct); !errors.Is(err, errs.ErrRefused) {
+	pr := w.newEnv(t, "pr-1", "ephemeral")
+	prTile, err := w.orch.CreateTile(ctx, Tile{StackID: w.stack, EnvironmentID: pr, Name: "web", Kind: tile.Image, ImageRef: "nginx:1", ContainerPort: 80})
+	must(t, err)
+	direct := DomainExtras{Through: "direct"}
+	if _, err := w.orch.AttachDomain(asUser("mem", ""), api.ID, DomainSpec{Host: "a.example.com", Port: 80, Extras: direct}); err != nil {
 		t.Fatalf("member attached a direct site: %v", err)
 	}
-	d, err := w.orch.AttachDomain(asUser("adm", ""), api.ID, direct)
-	must(t, err)
-	// a member may save the already direct row, and may tighten it
-	if _, err := w.orch.UpdateDomain(asUser("mem", ""), d.ID, direct); err != nil {
-		t.Errorf("member re-saved a direct row: %v", err)
+	if _, err := w.orch.AttachDomain(ctx, prTile.ID, DomainSpec{Host: "pr.example.com", Port: 80, Extras: direct}); err != nil {
+		t.Fatalf("PR env direct site: %v", err)
 	}
-	if _, err := w.orch.UpdateDomain(asUser("mem", ""), d.ID, DomainSpec{Host: "a.example.com", Port: 80, Extras: DomainExtras{Through: "proxy"}}); err != nil {
-		t.Errorf("member tightened a site: %v", err)
+	must(t, w.orch.SyncProxy(ctx))
+	if strings.Contains(w.lastPush(), "remote_ip") {
+		t.Fatalf("a direct row is guarded: %s", w.lastPush())
 	}
-	// ... but not loosen it again
-	if _, err := w.orch.UpdateDomain(asUser("mem", ""), d.ID, direct); !errors.Is(err, errs.ErrRefused) {
-		t.Errorf("member loosened a site: %v", err)
+	if _, err := w.orch.AttachDomain(ctx, api.ID, DomainSpec{Host: "b.example.com", Port: 80}); err != nil {
+		t.Fatal(err)
 	}
-	// the server default direct leaves everyone free
-	must(t, w.orch.SetSettings(ctx, map[string]string{"sites_through": "direct"}))
-	if _, err := w.orch.UpdateDomain(asUser("mem", ""), d.ID, direct); err != nil {
-		t.Errorf("direct under a direct server: %v", err)
+	must(t, w.orch.SyncProxy(ctx))
+	if !strings.Contains(w.lastPush(), "remote_ip") {
+		t.Fatal("a row with no through is not guarded under proxy")
 	}
 }

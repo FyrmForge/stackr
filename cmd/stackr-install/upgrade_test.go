@@ -127,3 +127,20 @@ exit 0
 		t.Fatalf("proxy not re-run from img:old after the failed swap:\n%s", b)
 	}
 }
+
+func TestUpgradeWorkersReportsBlockedRollout(t *testing.T) {
+	fakeDockerBin(t, `case "$*" in
+"ps "*) echo panel;;
+"inspect "*) echo image;;
+*"admin upgrade-workers")
+	echo "worker upgrade job rollout-id is queued behind a pause" >&2
+	exit 1;;
+esac`)
+	var out bytes.Buffer
+	steps := (runner{out: &out}).upgradeSteps(installspec.Input{}, "old", "0.8.2", true)
+	err := runSteps(context.Background(), steps[len(steps)-1:])
+	if err == nil || !strings.Contains(err.Error(), "workers") ||
+		!strings.Contains(out.String(), "worker upgrade job rollout-id is queued behind a pause") {
+		t.Fatalf("err = %v, out = %q", err, &out)
+	}
+}

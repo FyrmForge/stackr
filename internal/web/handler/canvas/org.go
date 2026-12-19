@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -166,6 +167,156 @@ func (h *handler) orgTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Co
 	return orgui.Settings(v), nil
 }
 
+const tierPlanKey = "tierplan"
+
+// pendingPlan is a tier save waiting for its confirm. verb is the route it
+// posts again to under the tiers base ("defaults", "delete" or "pr/ingress").
+type pendingPlan struct {
+	slug string
+	verb string
+	mn   *service.MoveNeeded
+	cn   *service.ConfirmNeeded
+	vals url.Values
+}
+
+// stashPlan turns a save that needs a confirm into the plan the tab shows
+// (no error); any other result passes through.
+func stashPlan(c *echo.Context, slug, verb string, err error, vals url.Values) error {
+	p := &pendingPlan{slug: slug, verb: verb, vals: vals}
+	if !errors.As(err, &p.mn) && !errors.As(err, &p.cn) {
+		return err
+	}
+	c.Set(tierPlanKey, p)
+	return nil
+}
+
+// planNote is the line a save answers with: none while it waits for a
+// confirm, the plan itself is what the tab then says.
+func planNote(c *echo.Context, note string) string {
+	if c.Get(tierPlanKey) != nil {
+		return ""
+	}
+	return note
+}
+
+// Query names a pending plan rides in, so a reload shows it again.
+const (
+	planQ       = "tierplan"
+	planIngress = "tp_ingress"
+	planPin     = "tp_pin"
+	planLocked  = "tp_locked"
+)
+
+// keepPlan puts the plan just stashed in the page URL (the answer replaces
+// it), where tiersView finds it again on a reload; with none stashed it takes
+// an old one out. Only the defaults and PR saves have a plan that can be
+// worked out again.
+func keepPlan(c *echo.Context) {
+	p, _ := c.Get(tierPlanKey).(*pendingPlan)
+	u, err := url.Parse(c.Request().Header.Get("HX-Current-URL"))
+	if err != nil || u.Path == "" {
+		return
+	}
+	q := u.Query()
+	switch {
+	case p != nil && p.verb != "delete" && p.verb != "rename":
+		q.Set("tab", "general")
+		q.Set("open", "tiers")
+		q.Set(planQ, p.slug)
+		q.Set(planIngress, p.vals.Get("ingress"))
+		q.Set(planPin, p.vals.Get("pin"))
+		q.Set(planLocked, p.vals.Get("locked"))
+	case q.Has(planQ):
+		for _, k := range []string{planQ, planIngress, planPin, planLocked} {
+			q.Del(k)
+		}
+	default:
+		return
+	}
+	u.RawQuery = q.Encode()
+	c.Response().Header().Set("HX-Replace-Url", u.RequestURI())
+}
+
+// typed is the form the plan came from, as the person left it: drawn open
+// and unsaved while the plan waits, so Cancel loses nothing. Delete has no form.
+func (p *pendingPlan) typed() *orgui.TierTyped {
+	if p.verb == "delete" {
+		return nil
+	}
+	return &orgui.TierTyped{
+		Ingress: p.vals.Get("ingress"), Pin: p.vals.Get("pin"), Name: p.vals.Get("name"),
+		Locked: p.vals.Get("locked") != "",
+	}
+}
+
+func (p *pendingPlan) view(action string) *orgui.TierPlan {
+	v := &orgui.TierPlan{Action: action, Word: p.slug}
+	for k, vs := range p.vals {
+		v.Vals = append(v.Vals, orgui.Opt{Value: k, Label: vs[0]})
+	}
+	slices.SortFunc(v.Vals, func(a, b orgui.Opt) int { return cmp.Compare(a.Value, b.Value) })
+	moves := func(ps []service.PlacementMovePlan) {
+		for _, pl := range ps {
+			for _, e := range pl.Envs { // one line per env, by name
+				v.Moves = append(v.Moves, e.Path+": "+pl.From+" to "+pl.To)
+			}
+			if len(pl.Envs) == 0 {
+				v.Moves = append(v.Moves, pl.Placement+": "+pl.From+" to "+pl.To)
+			}
+			for _, k := range pl.Checks {
+				if !k.OK {
+					v.Failed = append(v.Failed, k.Name+": "+k.Detail)
+				}
+			}
+		}
+	}
+	if p.mn != nil {
+		moves(p.mn.Plans)
+	}
+	if p.cn != nil {
+		moves(p.cn.Moves)
+		v.Code, v.Lines, v.Act = p.cn.Code, p.cn.Lines(), p.cn.Act()
+		for _, f := range p.cn.Flips { // private to public first
+			if f.ToPrivate {
+				v.Flips = append(v.Flips, f.Host+" becomes private")
+			} else {
+				v.Flips = append(v.Flips, f.Host+" becomes public")
+			}
+		}
+	}
+	return v
+}
+
+// replan works out the plan a reload's URL names: what the save would answer
+// now, nothing written. Nil when the change no longer waits for a confirm.
+func (h *handler) replan(c *echo.Context, orgID string) *pendingPlan {
+	slug := c.QueryParam(planQ)
+	if slug == "" {
+		return nil
+	}
+	vals := url.Values{"ingress": {c.QueryParam(planIngress)}}
+	ctx := c.Request().Context()
+	var err error
+	if slug == "pr" {
+		err = h.orch.PlanPRIngress(ctx, orgID, c.QueryParam(planIngress))
+	} else {
+		vals.Set("pin", c.QueryParam(planPin))
+		if l := c.QueryParam(planLocked); l != "" {
+			vals.Set("locked", l)
+		}
+		err = h.orch.PlanTierDefaults(ctx, middleware.Principal(c), orgID, slug, c.QueryParam(planIngress), c.QueryParam(planPin))
+	}
+	verb := "defaults"
+	if slug == "pr" {
+		verb = "pr/ingress"
+	}
+	p := &pendingPlan{slug: slug, verb: verb, vals: vals}
+	if !errors.As(err, &p.mn) && !errors.As(err, &p.cn) {
+		return nil
+	}
+	return p
+}
+
 // tiersView is the ladder; an owner (tier.write) also gets the verbs' base.
 // ponytail: stack counts walk every stack's envs; a count verb replaces it.
 func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersView, error) {
@@ -179,7 +330,7 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 	if err != nil {
 		return v, err
 	}
-	in := map[string]int{}
+	in := map[string][]string{} // env slug: "stack/env" of each stack env named so
 	for _, st := range sts {
 		es, err := h.orch.Envs(ctx, st.ID)
 		if err != nil {
@@ -187,13 +338,49 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 		}
 		for _, e := range es {
 			if e.Type == "static" {
-				in[e.Slug]++
+				in[e.Slug] = append(in[e.Slug], st.Slug+"/"+e.Slug)
 			}
 		}
 	}
 	owner := can(c, cd.s, "tier.write")
 	if owner {
 		v.Base = base + "/tiers"
+	}
+	pg, err := h.orch.TiersPageOf(ctx, og.ID)
+	if err != nil {
+		return v, err
+	}
+	v.PRPublic, v.CanPin = pg.PRPublicWhileTiersPrivate, owner
+	for _, p := range pg.Places {
+		l := p.Name
+		if p.Why != "" {
+			l += " (" + p.Why + ")"
+		}
+		v.Places = append(v.Places, orgui.Opt{Value: p.Name, Label: l})
+	}
+	plan, _ := c.Get(tierPlanKey).(*pendingPlan)
+	if plan == nil && owner {
+		plan = h.replan(c, og.ID)
+	}
+	choices := func(set string) ([]orgui.Opt, string) {
+		out := make([]orgui.Opt, 0, len(pg.Choices)+1)
+		label := "not set"
+		for _, ch := range pg.Choices {
+			out = append(out, orgui.Opt{Value: ch.Name, Label: ch.Label})
+			if ch.Name == set {
+				label = ch.Label
+			}
+		}
+		if set != "" && label == "not set" { // no longer offered: still what is stored
+			out, label = append(out, orgui.Opt{Value: set, Label: set + " (unavailable)"}), set+" (unavailable)"
+		}
+		return out, label
+	}
+	v.PR.Set = pg.PRIngress
+	v.PR.Choices, v.PR.Ingress = choices(pg.PRIngress)
+	if plan != nil && plan.slug == "pr" {
+		v.PR.Plan = plan.view(v.Base + "/pr/ingress")
+		v.PR.Typed = plan.typed()
 	}
 	slugs := make([]string, len(ts))
 	for i, t := range ts {
@@ -208,12 +395,17 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 		return o
 	}
 	for i, t := range ts {
-		r := orgui.TierRow{Slug: t.Slug, Stacks: in[t.Slug], Locked: t.Locked, Up: swap(i, i-1), Down: swap(i, i+1)}
+		r := orgui.TierRow{Slug: t.Slug, Stacks: len(in[t.Slug]), Locked: t.Locked, Up: swap(i, i-1), Down: swap(i, i+1), Pin: pg.Tiers[i].Pin, Set: t.TileIngress}
+		r.Choices, r.Ingress = choices(t.TileIngress)
+		if plan != nil && plan.slug == t.Slug {
+			r.Plan = plan.view(v.Base + "/" + t.Slug + "/" + plan.verb)
+			r.Typed = plan.typed()
+		}
 		if owner {
 			r.Delete = comp.ConfirmView{
 				Button:  "Delete",
 				Title:   "Delete tier " + t.Slug + "?",
-				Warning: "Refused while a stack env is still named " + t.Slug + ". Its tier params go with it.",
+				Warning: deleteTierWarning(in[t.Slug]),
 				Action:  v.Base + "/" + t.Slug + "/delete",
 				Target:  "#" + comp.DrawerRoot,
 				Quiet:   true,
@@ -222,6 +414,48 @@ func (h *handler) tiersView(c *echo.Context, cd card, base string) (orgui.TiersV
 		v.Rows = append(v.Rows, r)
 	}
 	return v, nil
+}
+
+// tierAdded is the note of a new tier: it starts locked, and the stack envs
+// named like it have joined.
+func (h *handler) tierAdded(c *echo.Context, og *service.Org, slug string) string {
+	note := "Tier " + slug + " added, locked."
+	sts, err := h.orch.Stacks(c.Request().Context(), og.ID)
+	if err != nil {
+		return note
+	}
+	var joined []string
+	for _, st := range sts {
+		es, err := h.orch.Envs(c.Request().Context(), st.ID)
+		if err != nil {
+			return note
+		}
+		for _, e := range es {
+			if e.Type == "static" && e.Slug == slug {
+				joined = append(joined, st.Slug+"/"+e.Slug)
+			}
+		}
+	}
+	switch len(joined) {
+	case 0:
+	case 1:
+		note += " Env " + joined[0] + " joins it."
+	default:
+		note += " Envs " + strings.Join(joined, ", ") + " join it."
+	}
+	return note
+}
+
+// deleteTierWarning names the envs that leave a tier being deleted.
+func deleteTierWarning(envs []string) string {
+	const params = " The tier's params go with it."
+	switch len(envs) {
+	case 0:
+		return "No env is in it." + params
+	case 1:
+		return "Env " + envs[0] + " leaves the tier." + params
+	}
+	return "Envs " + strings.Join(envs, ", ") + " leave the tier." + params
 }
 
 // orgDests is the org's own destinations and the install's shared ones,
@@ -495,7 +729,7 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 		return "Domain resource removed.", h.orch.DeleteDomainResource(c.Request().Context(), c.Param("resource"))
 	}), res)
 	site.POST(o+"/domains/:resource/rename", h.orgAction("domains", func(c *echo.Context, _ *service.Org) (string, error) {
-		r, err := h.orch.RenameDomainResource(c.Request().Context(), c.Param("resource"), c.FormValue("host"))
+		r, err := h.orch.RenameDomainResource(c.Request().Context(), c.Param("resource"), c.FormValue("host"), c.FormValue("confirm"))
 		return "Domain renamed to " + r.Host + ". Old names redirect until removed.", err
 	}), res)
 	shr := a.Require("share.write")
@@ -531,22 +765,44 @@ func (h *handler) mountOrg(site *echo.Group, a *middleware.Access) {
 	tw := a.Require("tier.write")
 	site.POST(o+"/tiers", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		t, err := h.orch.CreateTier(c.Request().Context(), og.ID, c.FormValue("slug"))
-		return "Tier " + t.Slug + " added.", err
+		if err != nil {
+			return "", err
+		}
+		return h.tierAdded(c, og, t.Slug), nil
 	}), tw)
 	site.POST(o+"/tiers/order", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
 		form, _ := c.FormValues()
 		return "Saved.", h.orch.ReorderTiers(c.Request().Context(), og.ID, form["slugs"])
 	}), tw)
 	site.POST(o+"/tiers/:tier/rename", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
-		_, err := h.orch.RenameTier(c.Request().Context(), og.ID, c.Param("tier"), c.FormValue("name"))
-		return "Tier renamed.", err
+		slug := c.Param("tier")
+		_, _, err := h.orch.RenameTierMove(c.Request().Context(), middleware.Principal(c), og.ID, slug, c.FormValue("name"), c.FormValue("confirm"))
+		err = stashPlan(c, slug, "rename", err, url.Values{"name": {c.FormValue("name")}})
+		return planNote(c, "Tier renamed."), err
 	}), tw)
 	site.POST(o+"/tiers/:tier/delete", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
-		return "Tier deleted.", h.orch.DeleteTier(c.Request().Context(), og.ID, c.Param("tier"))
+		slug := c.Param("tier")
+		_, err := h.orch.DeleteTierMove(c.Request().Context(), middleware.Principal(c), og.ID, slug, c.FormValue("confirm"))
+		err = stashPlan(c, slug, "delete", err, url.Values{})
+		return planNote(c, "Tier deleted."), err
 	}), tw)
-	site.POST(o+"/tiers/:tier/lock", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
-		_, err := h.orch.SetTierLock(c.Request().Context(), og.ID, c.Param("tier"), c.FormValue("locked") != "")
-		return "Saved.", err
+	site.POST(o+"/tiers/:tier/defaults", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
+		ctx, slug, f := c.Request().Context(), c.Param("tier"), c.FormValue
+		ingress, pin, locked := f("ingress"), f("pin"), f("locked") != ""
+		_, _, err := h.orch.PatchTier(ctx, middleware.Principal(c), og.ID, slug, service.TierEdit{TileIngress: &ingress, Pin: &pin, Locked: &locked, Confirm: f("confirm")})
+		vals := url.Values{"ingress": {ingress}, "pin": {pin}}
+		if locked {
+			vals.Set("locked", f("locked"))
+		}
+		err = stashPlan(c, slug, "defaults", err, vals)
+		keepPlan(c)
+		return planNote(c, "Saved."), err
+	}), tw)
+	site.POST(o+"/tiers/pr/ingress", h.orgAction("general/tiers", func(c *echo.Context, og *service.Org) (string, error) {
+		err := h.orch.SetPRIngress(c.Request().Context(), og.ID, c.FormValue("ingress"), c.FormValue("confirm"))
+		err = stashPlan(c, "pr", "pr/ingress", err, url.Values{"ingress": {c.FormValue("ingress")}})
+		keepPlan(c)
+		return planNote(c, "Saved."), err
 	}), tw)
 	h.mountOrgConfig(site, a)
 	h.mountDNS(site, a)

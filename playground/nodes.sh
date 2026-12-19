@@ -15,6 +15,11 @@
 #   nodes.sh hosts                                 /etc/hosts lines for the laptop
 #   nodes.sh connector-example                     load /root/connector-example.tar into the connector registry
 #                                                  (vm.sh connector-example builds and sends it, then runs this)
+#   nodes.sh connector-tailscale                   load /root/connector-tailscale.tar into the connector registry, print the digest ref
+#   nodes.sh ts-client                             tailscale in ext (userspace, SOCKS5 on :1055) logged into the playground Headscale
+#   nodes.sh ts-curl HOST [CURL ARGS]              https://HOST/ from the laptop (ext) over the tailnet
+#   nodes.sh ts-dns HOST                           the tailnet's answer for HOST (empty when none)
+#   nodes.sh ts-filter                             who can reach the private listener on ctrl (connector, default bridge, tile network)
 #   nodes.sh pr REPO N ACTION HEAD [BASE]          send a pull_request event from the fake GitHub
 #   nodes.sh status                                one ok|FAIL line per check; exit 1 on any FAIL
 #
@@ -129,8 +134,9 @@ pebble_root() {
 }
 
 # stkr runs inside the panel container, whose own store lacks Pebble's root: give Go the dev-ca dir.
+# STK_SERVER=http://172.17.0.1:8080 talks to the panel directly: the way in when the public name goes to a node that cannot serve it.
 stk() {
-	x ctrl sh -c 'exec docker exec -i -e SSL_CERT_DIR=/etc/ssl/certs:/var/lib/stackr/dev-ca -e STACKR_CONFIG=/var/lib/stackr/cli.json "$(docker ps -q --filter label=stackr.role=panel | head -n1)" /stackr "$@"' stk "$@"
+	x ctrl sh -c 'srv=$1; shift; exec docker exec -i ${srv:+-e STACKR_SERVER=$srv} -e SSL_CERT_DIR=/etc/ssl/certs:/var/lib/stackr/dev-ca -e STACKR_CONFIG=/var/lib/stackr/cli.json "$(docker ps -q --filter label=stackr.role=panel | head -n1)" /stackr "$@"' stk "${STK_SERVER:-}" "$@"
 }
 
 # One file per root, so older roots keep working. A node that holds the current
@@ -248,6 +254,11 @@ GITHUB_URL=https://github.$DOMAIN:8443
 GITHUB_CA=/var/lib/stackr/proxy/pebble-api-root.pem
 EXTRA_CA_DIR=$CADIR
 ENV
+	# the panel's own split DNS calls go to the fake Tailscale API, as the connector's do (vm.sh)
+	[[ -n ${PLAYGROUND_REAL_TAILNET:-} ]] || x ctrl sh -c 'echo TAILSCALE_API=http://203.0.113.1:8082 >>/var/lib/stackr/dev.env'
+	# keep Tailscale offered across upgrades once connector-tailscale pushed it
+	[[ -s $TSREF ]] && x ctrl sh -c "echo TAILSCALE_IMAGE=$(cat $TSREF) >>/var/lib/stackr/dev.env"
+	return 0
 }
 
 # capability tags a node asks for when it joins; they apply to new joins only
@@ -334,6 +345,81 @@ connector_example() {
 		podman push -q --tls-verify=false $CONNREG/example-connector:$t
 		echo "pushed $CONNREG/example-connector:$t"
 	done
+}
+
+# The dev Tailscale connector into the registry. Prints the digest-pinned ref (also kept in $TSREF).
+TSREF=/var/lib/playground/tailscale-image.ref
+connector_tailscale() {
+	local tar=/root/connector-tailscale.tar d=/tmp/ts-digest
+	[[ -f $tar ]] || die "$tar missing; run on the laptop: playground/vm.sh connector-tailscale"
+	command -v podman >/dev/null || die "no podman or registry; enable mocks.connectorRegistry, then vm.sh sync"
+	podman load -q -i $tar >/dev/null
+	podman push -q --tls-verify=false --digestfile $d $CONNREG/stackr-tailscale:dev
+	echo "$CONNREG/stackr-tailscale@$(cat $d)" | tee $TSREF
+	# offer Install Tailscale in the panel (needs a panel restart to be read)
+	x ctrl sh -c "grep -v '^TAILSCALE_IMAGE=' /var/lib/stackr/dev.env >/tmp/dev.env; echo TAILSCALE_IMAGE=$(cat $TSREF) >>/tmp/dev.env; cat /tmp/dev.env >/var/lib/stackr/dev.env" || true
+}
+
+# tailscale in ext as the "laptop": userspace networking with a SOCKS5 proxy, a reusable tagged key from the fake API.
+# 1.106.5 is the connector's tailscale.com version: a 1.90.9 client reaches the tsnet connector over WireGuard
+# only one way (handshake initiations are refused), so keep the two within a few releases.
+ts_client() {
+	local t key
+	x ext sh -c 'test -x /opt/tailscale/tailscale' || x ext sh -c '
+		set -e; mkdir -p /opt/tailscale; cd /tmp
+		curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.106.5_amd64.tgz | tar xz
+		cp tailscale_*/tailscale tailscale_*/tailscaled /opt/tailscale/'
+	x ext sh -c '/opt/tailscale/tailscale --socket=/tmp/ts.sock status >/dev/null 2>&1' && { x ext sh -c '/opt/tailscale/tailscale --socket=/tmp/ts.sock status | head -3'; return; }
+	# headscale.stackr.test is signed by the Pebble API CA; tailscaled reads the store once at start
+	x ext test -f /usr/local/share/ca-certificates/pebble-api-root.crt || {
+		incus file push -q $PEBBLE/api-root.pem ext/usr/local/share/ca-certificates/pebble-api-root.crt
+		x ext update-ca-certificates >/dev/null
+	}
+	t=$(curl -fsS -X POST -d client_id=a -d client_secret=b http://203.0.113.1:8082/api/v2/oauth/token | jq -r .access_token)
+	key=$(curl -fsS -X POST -H "Authorization: Bearer $t" http://203.0.113.1:8082/api/v2/tailnet/-/keys \
+		-d '{"capabilities":{"devices":{"create":{"reusable":true,"tags":["tag:laptop"]}}},"expirySeconds":86400}' | jq -r .key)
+	printf %s "$key" | x ext sh -c 'cat >/tmp/ts.key'
+	x ext sh -c '(setsid nohup /opt/tailscale/tailscaled --tun=userspace-networking --socks5-server=localhost:1055 --state=/tmp/ts.state --socket=/tmp/ts.sock >/tmp/tsd.log 2>&1 &) ; sleep 3
+		/opt/tailscale/tailscale --socket=/tmp/ts.sock up --login-server=https://headscale.stackr.test --auth-key="$(cat /tmp/ts.key)" --hostname=laptop --accept-dns=true --timeout=60s; rm -f /tmp/ts.key
+		/opt/tailscale/tailscale --socket=/tmp/ts.sock status | head -5'
+}
+
+# ts-dns NAME: the A record the tailnet's resolver gives the laptop (split DNS to the connector), "" when none.
+ts_dns() { x ext /opt/tailscale/tailscale --socket=/tmp/ts.sock dns query "$1" 2>&1 | awk '$4 == "TypeA" {print $5}'; }
+
+# ts-curl HOST [curl args]: https://HOST/ from the laptop over the tailnet. tailscaled's SOCKS5 server resolves
+# names through the global resolver only (no split DNS), so the name is resolved with the tailnet's resolver first.
+ts_curl() {
+	local h=$1 ip
+	shift
+	ip=$(ts_dns "$h")
+	[[ -n $ip ]] || { echo "no tailnet answer for $h" >&2; return 6; }
+	x ext curl -sk --max-time 20 --socks5 127.0.0.1:1055 --resolve "$h:443:$ip" "$@" "https://$h/"
+}
+
+# ts-filter: who can reach the private listener (the proxy at the connector network's .254, port 8443) on ctrl.
+# Needs the Tailscale connector installed on ctrl with a private host. Expected: the connector connects but a
+# header-less TLS request is not served; the default bridge and a tile network cannot connect. A container
+# attached to the connector's own network can (that network is the trust boundary, the PROXY header is not).
+ts_filter() {
+	local c net t
+	c=$(x ctrl docker ps --format '{{.Names}}' | grep -m1 '^stackr-xconn-') || die "no connector container on ctrl"
+	net=$c
+	t=$(x ctrl docker inspect stackr-proxy --format "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}") || die "the proxy is not on $net (no private host, or not re-pushed yet)"
+	x ctrl sh -s -- "$c" "$t" <<'SH'
+c=$1 t=$2
+img=$(docker inspect -f '{{.Image}}' "$c")
+tile=$(docker network ls --format '{{.Name}}' | grep -m1 '^stackr-ingress-')
+echo "connector -> $t:8443"
+docker exec "$c" sh -c "nc -z -w3 $t 8443 && echo '  tcp connect: ok' || echo '  tcp connect: FAILED'
+  wget -q --no-check-certificate -T4 -O- https://$t:8443/ >/dev/null 2>&1 && echo '  header-less TLS: SERVED (bad)' || echo '  header-less TLS: refused'"
+echo "default bridge -> $t:8443"
+docker run --rm --network bridge --entrypoint sh "$img" -c "nc -z -w3 $t 8443 && echo '  REACHED (bad)' || echo '  not reachable'"
+if [ -n "$tile" ]; then
+  echo "tile network $tile -> $t:8443"
+  docker run --rm --network "$tile" --entrypoint sh "$img" -c "nc -z -w3 $t 8443 && echo '  REACHED (bad)' || echo '  not reachable'"
+fi
+SH
 }
 
 # ---- disks ----
@@ -518,6 +604,11 @@ reset) shift; reset "$@" ;;
 clean) clean ;;
 trust) trust ;;
 connector-example) connector_example ;;
+connector-tailscale) connector_tailscale ;;
+ts-client) ts_client ;;
+ts-curl) shift; ts_curl "$@" ;;
+ts-dns) shift; ts_dns "$@" ;;
+ts-filter) ts_filter ;;
 disk) shift; disk "$@" ;;
 dns) shift; dns "$@" ;;
 hosts) hosts ;;
@@ -526,5 +617,5 @@ stk) shift; stk "$@" ;;
 x) shift; x "$@" ;;
 logs) shift; logs "$@" ;;
 status) status ;;
-*) sed -n '3,18p' "$0"; exit 1 ;;
+*) sed -n '3,23p' "$0"; exit 1 ;;
 esac

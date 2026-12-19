@@ -71,7 +71,8 @@ func TestACMEHostsServed(t *testing.T) {
 	}{
 		{"acme.dev", "_acme-challenge.app", true},
 		{"acme.dev", "_acme-challenge.other", false},
-		{"acme.dev", "_acme-challenge", false},
+		{"acme.dev", "_acme-challenge", true}, // *.acme.dev for app.acme.dev
+		{"other.dev", "_acme-challenge", false},
 		{"wild.dev", "_acme-challenge", true},
 		{"wild.dev", "_acme-challenge.sub", false},
 	} {

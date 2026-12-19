@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "a.shop.example.com"
+                    "a.shop.example.com",
+                    "a.shop.example.com."
                   ]
                 }
               ],
@@ -50,7 +51,8 @@
               "match": [
                 {
                   "host": [
-                    "example.com"
+                    "example.com",
+                    "example.com."
                   ]
                 }
               ],
@@ -71,7 +73,8 @@
               "match": [
                 {
                   "host": [
-                    "other.io"
+                    "other.io",
+                    "other.io."
                   ]
                 }
               ],
@@ -92,7 +95,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ]
                 }
               ],
@@ -110,7 +114,13 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "*.example.com.",
+              "a.shop.example.com.",
+              "example.com.",
+              "other.io."
+            ]
           },
           "listen": [
             ":443"
@@ -130,7 +140,8 @@
               "match": [
                 {
                   "host": [
-                    "a.shop.example.com"
+                    "a.shop.example.com",
+                    "a.shop.example.com."
                   ]
                 }
               ],
@@ -150,7 +161,8 @@
               "match": [
                 {
                   "host": [
-                    "example.com"
+                    "example.com",
+                    "example.com."
                   ]
                 }
               ],
@@ -170,7 +182,8 @@
               "match": [
                 {
                   "host": [
-                    "other.io"
+                    "other.io",
+                    "other.io."
                   ]
                 }
               ],
@@ -190,7 +203,8 @@
               "match": [
                 {
                   "host": [
-                    "*.example.com"
+                    "*.example.com",
+                    "*.example.com."
                   ]
                 }
               ],

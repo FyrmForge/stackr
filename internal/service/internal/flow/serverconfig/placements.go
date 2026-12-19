@@ -259,6 +259,7 @@ func (d *differ) placementNode(name string, fp Placement, cur PlacementLive, joi
 			verb = "restores from backups"
 		}
 		c.Impact = fmt.Sprintf("%s %s (%s) to %s; each stops while it moves", verb, plural(len(envs), "env"), envList(envs), fp.Node)
+		c.Moves = planfile.Lines(envs)
 	}
 	d.add(c)
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"syscall"
@@ -33,10 +35,16 @@ func runProxy() error {
 	return caddy.Stop()
 }
 
-// startProxy loads the autosaved config, or a bare admin listener when there
-// is none or it no longer loads (stackrd's next push brings the routes).
+// startProxy loads the autosaved config. The private (Tailscale) server binds
+// on the connector network's address, which a recreated proxy does not have
+// until stackrd's next push joins it, so a load that fails is retried without
+// that server: the public sites come up (a private address still gets its 404
+// from the others) and the private ones stay closed. Only when that fails too,
+// or there is no autosave, it comes up with a bare admin listener. The reduced
+// and the bare config are loaded with persist off, so they never replace the
+// good autosave; stackrd's next push (a normal config) persists again.
 func startProxy(admin string) error {
-	bare := fmt.Appendf(nil, `{"admin":{"listen":%q}}`, admin)
+	bare := fmt.Appendf(nil, `{"admin":{"listen":%q,"config":{"persist":false}}}`, admin)
 	cfg, err := os.ReadFile(caddy.ConfigAutosavePath)
 	if err == nil {
 		// An autosave from before the admin socket still names the old
@@ -49,10 +57,42 @@ func startProxy(admin string) error {
 					return nil
 				}
 			}
+			if red, ok := withoutPrivate(m, admin); ok {
+				slog.Warn("proxy: autosave did not load, left out the private server until the next push", "err", err)
+				err2 := caddy.Load(red, true)
+				if err2 == nil {
+					return nil
+				}
+				err = errors.Join(err, err2)
+			}
 		}
 	}
+	slog.Warn("proxy: autosave not usable, starting with no routes until the next push", "err", err)
 	if err2 := caddy.Load(bare, true); err2 != nil {
 		return errors.Join(err, err2)
 	}
 	return nil
+}
+
+// withoutPrivate is the autosave m with the private server removed and
+// autosaving off, ok false when it has none.
+func withoutPrivate(m map[string]json.RawMessage, admin string) ([]byte, bool) {
+	var apps map[string]json.RawMessage
+	var httpApp map[string]json.RawMessage
+	var servers map[string]json.RawMessage
+	if json.Unmarshal(m["apps"], &apps) != nil || json.Unmarshal(apps["http"], &httpApp) != nil ||
+		json.Unmarshal(httpApp["servers"], &servers) != nil {
+		return nil, false
+	}
+	if _, ok := servers["private"]; !ok {
+		return nil, false
+	}
+	delete(servers, "private")
+	out := maps.Clone(m)
+	httpApp["servers"], _ = json.Marshal(servers)
+	apps["http"], _ = json.Marshal(httpApp)
+	out["apps"], _ = json.Marshal(apps)
+	out["admin"], _ = json.Marshal(map[string]any{"listen": admin, "config": map[string]bool{"persist": false}})
+	b, err := json.Marshal(out)
+	return b, err == nil
 }

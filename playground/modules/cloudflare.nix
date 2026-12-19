@@ -38,7 +38,7 @@ lib.mkIf config.playground.mocks.cloudflare.enable {
     serviceConfig = {
       ExecStart = lib.concatStringsSep " " [
         "${fake}/bin/fake-cloudflare"
-        "-listen 203.0.113.1:8081 -state ${dir}"
+        "-listen 203.0.113.1:8081 -state ${dir} -zones cf.test,tsdemo.test"
         "-edge 203.0.113.2:443 -cert ${dir}/edge.pem -key ${dir}/edge-key.pem"
         "-roots-url https://acme.stackr.test:15000/roots/0 -roots-ca ${pebble}/api-root.pem"
       ];
