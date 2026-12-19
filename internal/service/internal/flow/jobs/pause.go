@@ -74,6 +74,9 @@ func (r *Runner) WithUnpaused(ctx context.Context, claims []string, change func(
 // Dispatch and direct writes use the same lock until change returns.
 func (r *Runner) WithIdleResources(ctx context.Context, claims []string, change func() error) error {
 	return r.WithUnpaused(ctx, claims, func() error {
+		if r.reserved(claims) {
+			return errs.Conflictf("Work is running on this placement. Wait for it, then try again.")
+		}
 		self, _ := ctx.Value(idleKey{}).(*Run)
 		for id, active := range r.running {
 			if (self == nil || id != self.Job.ID) && job.Overlaps(claims, active.lock) {
@@ -82,6 +85,35 @@ func (r *Runner) WithIdleResources(ctx context.Context, claims []string, change 
 		}
 		return change()
 	})
+}
+
+type reservation struct{ claims []string }
+
+// reserved checks external changes that hold their scope without holding mu.
+// Call with mu held.
+func (r *Runner) reserved(claims []string) bool {
+	return slices.ContainsFunc(r.reservations, func(held *reservation) bool {
+		return job.Overlaps(claims, held.claims)
+	})
+}
+
+// WithReservedResources holds an idle, unpaused scope across external work.
+// Other jobs and pauses can still proceed on disjoint resources.
+func (r *Runner) WithReservedResources(ctx context.Context, claims []string, change func() error) error {
+	held := &reservation{claims: slices.Clone(claims)}
+	if err := r.WithIdleResources(ctx, claims, func() error {
+		r.reservations = append(r.reservations, held)
+		return nil
+	}); err != nil {
+		return err
+	}
+	defer func() {
+		r.mu.Lock()
+		r.reservations = slices.DeleteFunc(r.reservations, func(other *reservation) bool { return held == other })
+		r.mu.Unlock()
+		r.poke()
+	}()
+	return change()
 }
 
 // QueueView uses the scheduler's eligibility rule so a paused job doesn't
@@ -245,6 +277,9 @@ func (r *Runner) enqueueStep(ctx context.Context, previousOperationID, previousJ
 		return store.Job{}, errUnresolvedScope
 	}
 	j.Claims = job.LockSet(append(slices.Clone(j.Claims), step.Resources...)...)
+	if r.reserved(job.Keys(j)) {
+		return store.Job{}, errs.Conflictf("Work is running on this placement. Wait for it, then try again.")
+	}
 	err := r.opt.Tx(ctx, func(tx store.Tx) error {
 		pauses := jobpause.New(tx.JobPauses)
 		all, err := pauses.List(ctx)

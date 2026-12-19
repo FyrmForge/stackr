@@ -14,9 +14,12 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 )
 
 // version is set at build time via ldflags. A go install build is not
@@ -139,6 +142,14 @@ Environment (each beats the config file; nothing here is written to disk):
 	root.PersistentFlags().BoolVarP(&a.yes, "yes", "y", false, "skip confirmation prompts (never overrides a server refusal)")
 	root.PersistentFlags().StringVar(&a.profile, "profile", "", "the saved login to use (stkr profile ls); login makes it")
 	root.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
+		if socket := os.Getenv(panelmaint.SocketEnv); socket != "" {
+			if c.Parent() == nil || c.Parent().Name() != "admin" ||
+				(c.Name() != "panel-backup" && c.Name() != "upgrade-workers") {
+				return usage("the maintenance socket supports only panel-backup and upgrade-workers")
+			}
+			a.client = panelmaint.Client(socket, 5*time.Minute)
+			a.localMaintenance = true
+		}
 		name, login := a.profile, c.Name() == "login"
 		if c.Parent() != nil && c.Parent().Name() == "profile" { // they list and pick profiles
 			return nil

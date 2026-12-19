@@ -21,11 +21,10 @@ const (
 	pwTok    = "tok-TOKENvalue-1234567890abcdefghij"
 )
 
-// fakeTS is Tailscale's API: the token call and split DNS, with every PATCH recorded.
+// fakeTS is Tailscale's API: the token call and split DNS.
 type fakeTS struct {
 	mu      sync.Mutex
 	split   map[string][]string
-	patches []string
 	failGet bool
 	failPat bool
 	echo    bool // errors carry the client id, secret and token
@@ -64,7 +63,6 @@ func (f *fakeTS) handler() http.Handler {
 				bad(http.StatusForbidden)
 				return
 			}
-			f.patches = append(f.patches, string(b))
 			var in map[string][]string
 			_ = json.Unmarshal(b, &in)
 			for k, v := range in {
@@ -146,14 +144,6 @@ func (p *pauseWorld) status(at time.Time, probed []string, probedAt time.Time) {
 	}
 	p.orch.ts.set(p.in.ID, s)
 }
-
-func (p *pauseWorld) patches() []string {
-	p.api.mu.Lock()
-	defer p.api.mu.Unlock()
-	return append([]string(nil), p.api.patches...)
-}
-
-func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestForceHeadscaleUnchanged(t *testing.T) {
 	t.Parallel()
@@ -297,20 +287,6 @@ func TestFirstJoinHoldBlocksUpdate(t *testing.T) {
 	if w.orch.ts.joinHeld(id) {
 		t.Fatal("the hold survived the removal")
 	}
-}
-
-// tsHoldWorld has the stored panel answer true (a good probe, now) and this process started long ago.
-func tsHoldWorld(t *testing.T) (*pauseWorld, context.Context) {
-	t.Helper()
-	p := newPauseWorld(t, "tailscale")
-	ctx := context.Background()
-	now := time.Now()
-	p.orch.ts.setBorn(now.Add(-time.Hour))
-	p.orch.ts.set(p.in.ID, tsRun{Phase: "joined", ListenerOK: true, At: now, Probed: map[string]bool{pwHost: true}, ProbedAt: now})
-	if !p.orch.tsProbed(ctx, pwHost) {
-		t.Fatal("a good probe was not taken")
-	}
-	return p, ctx
 }
 
 // A connector that posts nothing for tsSilence shows "Not answering" on its row chip and in the

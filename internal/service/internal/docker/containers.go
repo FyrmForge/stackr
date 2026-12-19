@@ -107,11 +107,12 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	}
 	hostCfg.ReadonlyRootfs, hostCfg.Tmpfs = spec.ReadOnlyRoot, spec.Tmpfs
 	var netCfg *network.NetworkingConfig
-	if spec.DisableNetwork {
+	switch {
+	case spec.DisableNetwork:
 		hostCfg.NetworkMode = network.NetworkNone
-	} else if spec.HostNetwork {
+	case spec.HostNetwork:
 		hostCfg.NetworkMode = network.NetworkHost
-	} else {
+	default:
 		cfg.ExposedPorts, hostCfg.PortBindings = portBindings(spec.Ports, spec.AnyIP)
 		netCfg = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
 		for _, n := range spec.Networks {

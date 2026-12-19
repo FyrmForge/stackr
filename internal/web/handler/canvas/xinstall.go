@@ -224,11 +224,12 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 	if x.v.StackrProxy {
 		v.Hosts = append(v.Hosts, xui.Host{Host: "stackr's private listener", Reason: "It serves the private sites of every org."})
 	}
-	if x.v.Contract == 2 {
+	switch {
+	case x.v.Contract == 2:
 		v.RemoveReview = x.base + "/remove-plan"
-	} else if x.org == nil && h.orch.IsTailscaleInstall(ctx, x.id) {
+	case x.org == nil && h.orch.IsTailscaleInstall(ctx, x.id):
 		h.tsRemove(ctx, x, &v)
-	} else if x.v.Connections == 0 {
+	case x.v.Connections == 0:
 		v.Remove = &comp.ConfirmView{
 			Button:  "Remove connector",
 			Title:   "Remove " + x.v.Label + "?",

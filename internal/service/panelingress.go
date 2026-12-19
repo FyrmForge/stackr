@@ -6,6 +6,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 )
 
@@ -18,6 +19,9 @@ func (o *Orchestrator) PanelIngressMiddleware() echo.MiddlewareFunc {
 			r := c.Request()
 			tokens := r.Header.Values(domain.PanelIngressHeader)
 			r.Header.Del(domain.PanelIngressHeader)
+			if panelmaint.Local(r.Context()) {
+				return next(c)
+			}
 			on, err := o.panelTailnetOnly(r.Context())
 			if err != nil {
 				return c.NoContent(http.StatusNotFound)

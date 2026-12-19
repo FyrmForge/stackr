@@ -212,8 +212,8 @@ type promotionVerificationDocker struct {
 func (d *promotionVerificationDocker) ListVolumes(ctx context.Context, labels map[string]string) ([]docker.VolumeInfo, error) {
 	if labels["stackr.move"] != "" && d.fail.Load() {
 		var promoted bool
-		d.Fake.Locked(func() {
-			promoted = slices.ContainsFunc(d.Fake.Containers, func(c docker.Container) bool { return c.Labels[tile.LabelRole] == "replica" })
+		d.Locked(func() {
+			promoted = slices.ContainsFunc(d.Containers, func(c docker.Container) bool { return c.Labels[tile.LabelRole] == "replica" })
 		})
 		if promoted {
 			return nil, errors.New("cannot read target volume inventory")
@@ -332,7 +332,7 @@ func (d *repairFixtureDocker) Start(ctx context.Context, id string) error {
 	}
 	if d.failSecond.Load() && d.starts.Add(1) == 2 {
 		// The worker accepted the start. Only the panel's reply is lost.
-		d.Fake.Locked(func() { d.Fake.StopExits = map[string]bool{id: true} })
+		d.Locked(func() { d.StopExits = map[string]bool{id: true} })
 		return errors.New("second replica start response was lost")
 	}
 	return nil
@@ -341,8 +341,8 @@ func (d *repairFixtureDocker) Start(ctx context.Context, id string) error {
 func (d *repairFixtureDocker) ListVolumes(ctx context.Context, labels map[string]string) ([]docker.VolumeInfo, error) {
 	if labels["stackr.move"] != "" && d.failAfterReplicas.Load() {
 		var running int
-		d.Fake.Locked(func() {
-			for _, c := range d.Fake.Containers {
+		d.Locked(func() {
+			for _, c := range d.Containers {
 				if c.Labels[tile.LabelRole] == "replica" && c.State == "running" {
 					running++
 				}

@@ -80,24 +80,24 @@ func TestUpgradeWorkersFollowsUntilCompletionOrDurablePause(t *testing.T) {
 					if tc.existing {
 						w.Header().Set("Location", jobPath)
 						w.WriteHeader(http.StatusConflict)
-						fmt.Fprint(w, `{"error":"rollout conflict","code":"conflict"}`)
+						_, _ = fmt.Fprint(w, `{"error":"rollout conflict","code":"conflict"}`)
 					} else {
-						fmt.Fprintf(w, `{"id":%q,"state":"queued"}`, testRolloutID)
+						_, _ = fmt.Fprintf(w, `{"id":%q,"state":"queued"}`, testRolloutID)
 					}
 				case "GET /api/v1/admin/jobs":
 					// A replacement is already active. The earlier rollout's
 					// identity comes from the 409 and must never be rediscovered.
 					t.Error("CLI listed jobs instead of following the conflict's Location")
-					fmt.Fprint(w, `[{"id":"59e81c87-969d-4eac-940b-8dd80491d8dd","kind":"worker-rollout","state":"queued"}]`)
+					_, _ = fmt.Fprint(w, `[{"id":"59e81c87-969d-4eac-940b-8dd80491d8dd","kind":"worker-rollout","state":"queued"}]`)
 				case "GET " + jobPath + "/events":
 					w.Header().Set("Content-Type", "text/event-stream")
 					if tc.wait != "" {
-						fmt.Fprintf(w, "id: 0\nevent: update\ndata: {\"job\":{\"id\":%q,\"state\":\"queued\"}}\n\n", testRolloutID)
-						fmt.Fprintf(w, "id: 0\nevent: update\ndata: {\"job\":{\"id\":%q,\"state\":\"queued\",\"waits\":%q}}\n\n", testRolloutID, tc.wait)
+						_, _ = fmt.Fprintf(w, "id: 0\nevent: update\ndata: {\"job\":{\"id\":%q,\"state\":\"queued\"}}\n\n", testRolloutID)
+						_, _ = fmt.Fprintf(w, "id: 0\nevent: update\ndata: {\"job\":{\"id\":%q,\"state\":\"queued\",\"waits\":%q}}\n\n", testRolloutID, tc.wait)
 						w.(http.Flusher).Flush()
 						<-r.Context().Done()
 					} else {
-						fmt.Fprintf(w, "event: end\ndata: {\"job\":{\"id\":%q,\"state\":\"done\"}}\n\n", testRolloutID)
+						_, _ = fmt.Fprintf(w, "event: end\ndata: {\"job\":{\"id\":%q,\"state\":\"done\"}}\n\n", testRolloutID)
 					}
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -151,7 +151,7 @@ func TestUpgradeWorkersRejectsUnsafeConflictReferences(t *testing.T) {
 				}
 				w.Header().Set("Location", tc.location)
 				w.WriteHeader(http.StatusConflict)
-				fmt.Fprint(w, `{"error":"rollout conflict","code":"conflict"}`)
+				_, _ = fmt.Fprint(w, `{"error":"rollout conflict","code":"conflict"}`)
 			}))
 			defer srv.Close()
 			useServer(t, srv.URL)
@@ -174,7 +174,7 @@ func TestUpgradeWorkersNoWaitPrintsQueuedJob(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"id":"rollout-id","kind":"worker-rollout","state":"queued"}`)
+		_, _ = fmt.Fprint(w, `{"id":"rollout-id","kind":"worker-rollout","state":"queued"}`)
 	}))
 	defer srv.Close()
 	useServer(t, srv.URL)

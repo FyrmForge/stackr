@@ -27,9 +27,10 @@ type Live struct {
 	// Settings is the effective value of every Flat knob that is not
 	// ConfigOnly (row, then boot value, then catalogue default), by key.
 	// panel_backup_dest holds the destination's id.
-	Settings map[string]string
-	Defaults settings.Settings // the server rung of the cascade
-	Tiles    int               // tiles a cascade change redeploys
+	Settings        map[string]string
+	BootPanelDomain string            // effective panel domain when its setting is cleared
+	Defaults        settings.Settings // the server rung of the cascade
+	Tiles           int               // tiles a cascade change redeploys
 
 	Params map[string]params.Value // server scope, secrets decrypted, keyed collection.name
 
@@ -180,11 +181,13 @@ func (l Live) eff(key string) string {
 }
 
 // final is a knob's value after the file applies: the file's when it names
-// the key, else what is live. ponytail: a reset ("") to a value the boot env
-// supplies reads as the default here and re-plans until the row is gone.
+// the key, else what is live.
 func (d *differ) final(key string) string {
 	if v, ok := d.f.setting(key); ok {
 		if v == "" {
+			if key == "panel_domain" {
+				return d.live.BootPanelDomain
+			}
 			return settings.Default(key)
 		}
 		return v
@@ -529,6 +532,13 @@ func (d *differ) settings() {
 		if want == "" {
 			cmp = settings.Default(key)
 		}
+		if key == "panel_domain" {
+			cmp = d.panelDomain
+			if (d.live.eff("panel_tailscale") == "true" || d.final("panel_tailscale") == "true") && !installspec.ValidPanelHostname(cmp) {
+				d.block("settings.panel_domain: Tailnet-only panel access needs a panel hostname.")
+				continue
+			}
+		}
 		if norm(key, have) == norm(key, cmp) {
 			continue
 		}
@@ -538,15 +548,18 @@ func (d *differ) settings() {
 			continue
 		case key == "root_domain" && rootHost(want) != rootHost(have):
 			d.renameTarget("settings.root_domain", rootHost(want))
-		case key == "panel_domain" && want != "" && slices.Contains(d.live.Taken, want):
-			d.block("settings.panel_domain: %s is already a tile domain or domain resource; the panel would shadow it", want)
+		case key == "panel_domain" && cmp != "" && slices.Contains(d.live.Taken, cmp):
+			d.block("settings.panel_domain: %s is already a tile domain or domain resource; the panel would shadow it", cmp)
 		}
 		c := Change{Kind: "settings", Field: key, Old: show(have), New: show(want), Impact: d.settingImpact(key, have, want)}
 		c.Opens, d.opens = planfile.Lines(d.opens), nil
 		if RefOnly(key) { // the path is often a token: never in a plan row
 			c.Old, c.New = settings.MaskURL(have), ref
 		}
-		if want == "" {
+		if key == "panel_domain" && want == "" && cmp != "" {
+			c.New = show(cmp)
+			c.Note = "back to the installer hostname"
+		} else if want == "" {
 			c.Note = "back to the default"
 		}
 		d.add(c)
@@ -565,7 +578,10 @@ func (d *differ) settingImpact(key, have, want string) string {
 	switch key {
 	case "panel_domain":
 		if want == "" {
-			return "the panel falls back to the installer's host; point DNS at this box"
+			if d.live.BootPanelDomain == "" {
+				return "the panel stops serving its configured hostname"
+			}
+			return "the panel falls back to " + d.live.BootPanelDomain + "; point DNS at this box"
 		}
 		s := "panel moves to " + want
 		if have != "" {

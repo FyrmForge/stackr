@@ -162,7 +162,8 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 		return rec, store.DNSDomain{}, "", errs.Invalidf("name", "The full name is longer than 253 characters.")
 	}
 	z := own.Zone
-	if own.Private {
+	switch {
+	case own.Private:
 		if slices.Contains(strings.Split(name, "."), "_acme-challenge") {
 			return rec, z, "", errs.Invalidf("name", "Certificate verification records are managed separately.")
 		}
@@ -174,11 +175,13 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 		} else if mode == "headscale" {
 			return rec, z, "", errs.Conflictf("Headscale private names do not support custom records yet.")
 		}
-	} else if own.App {
+
+	case own.App:
 		if z, err = o.recordZone(ctx, own.Org, host); err != nil {
 			return rec, z, "", err
 		}
-	} else if !dnscap.InScope(z, dnscap.Name(host, z.Name)) {
+
+	case !dnscap.InScope(z, dnscap.Name(host, z.Name)):
 		return rec, z, "", errs.Conflictf("%s is outside the part of %s stackr manages (only under %s); add the record at your DNS host", host, z.Name, z.Scope)
 	}
 	ds, err := o.domains.List(ctx)

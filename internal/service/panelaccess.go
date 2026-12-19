@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 )
 
@@ -72,7 +73,7 @@ func (o *Orchestrator) checkPanelAccess(ctx context.Context, vals map[string]str
 	if private && !o.TailscaleConnected(ctx) {
 		return errs.Invalidf(key, "Connect Tailscale first.")
 	}
-	if !panelProbeHost(host) || o.cfg.TLSOff {
+	if !installspec.ValidPanelHostname(host) || o.cfg.TLSOff {
 		return errs.Invalidf(key, "Panel access needs a panel hostname with HTTPS enabled.")
 	}
 	if private {
@@ -88,7 +89,7 @@ func (o *Orchestrator) checkPanelAccess(ctx context.Context, vals map[string]str
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := checkPublicPanelTLS(ctx, host, resolveHost, verifyPanelTLS); err != nil {
-		return errs.Invalidf(key, "The public panel name did not pass its HTTPS check. Check public DNS and the certificate.")
+		return errs.Invalidf(key, "The public panel name did not pass its HTTPS check. Check the certificate and make sure the controller resolves the name through public DNS.")
 	}
 	return nil
 }

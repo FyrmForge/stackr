@@ -18,6 +18,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/clusterca"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/mesh"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -156,7 +157,7 @@ func (o *Orchestrator) RegistryMiddleware() echo.MiddlewareFunc {
 	h := o.RegistryHandler()
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
-			if r := c.Request(); o.isRegistryHost(r) {
+			if r := c.Request(); !panelmaint.Local(r.Context()) && o.isRegistryHost(r) {
 				h.ServeHTTP(c.Response(), r)
 				return nil
 			}

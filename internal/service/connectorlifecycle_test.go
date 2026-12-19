@@ -20,7 +20,12 @@ import (
 
 func lifecycleManifestBase(base []byte) string {
 	s := strings.Replace(string(base), "contract: 1", "contract: 2", 1)
-	return s[:strings.Index(s, "network:\n")] + s[strings.Index(s, "run:\n"):]
+	beforeNetwork, networkAndRun, hasNetwork := strings.Cut(s, "network:\n")
+	_, run, hasRun := strings.Cut(networkAndRun, "run:\n")
+	if !hasNetwork || !hasRun {
+		panic("expected network section followed by run section in connector fixture")
+	}
+	return beforeNetwork + "run:\n" + run
 }
 
 func removalInstall(t *testing.T, w *connWorld, org *string, remove string) store.ConnectorInstall {

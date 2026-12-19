@@ -26,27 +26,29 @@ import (
 	"golang.org/x/term"
 
 	"github.com/FyrmForge/stackr/internal/cliconfig"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 )
 
 // app is the runtime every command reads: where to talk, how to print,
 // whether it may ask.
 type app struct {
-	json, yes bool
-	utc       bool // --utc: times in UTC, not this machine's zone
-	tty       bool // stdin and stdout are a terminal: prompts and borders
-	in        *bufio.Reader
-	out, errw io.Writer
-	cfgPath   string
-	cfg       config // the selected profile is current here
-	base      config // the file as loaded: its current profile, whatever --profile picked
-	profile   string // --profile
-	client    *http.Client
-	ctx       context.Context
-	orgSlug   string // --org on a placement command: beats STACKR_ORG and the config
-	noEnv     bool   // login: its own arguments, not STACKR_*, say where and as whom
-	ver       string // this build's version, for the server-differs warning
-	warnOnce  sync.Once
-	planShown bool // a plan was printed as a table: a job's own "plan:" log lines repeat it
+	json, yes        bool
+	utc              bool // --utc: times in UTC, not this machine's zone
+	tty              bool // stdin and stdout are a terminal: prompts and borders
+	in               *bufio.Reader
+	out, errw        io.Writer
+	cfgPath          string
+	cfg              config // the selected profile is current here
+	base             config // the file as loaded: its current profile, whatever --profile picked
+	profile          string // --profile
+	client           *http.Client
+	localMaintenance bool
+	ctx              context.Context
+	orgSlug          string // --org on a placement command: beats STACKR_ORG and the config
+	noEnv            bool   // login: its own arguments, not STACKR_*, say where and as whom
+	ver              string // this build's version, for the server-differs warning
+	warnOnce         sync.Once
+	planShown        bool // a plan was printed as a table: a job's own "plan:" log lines repeat it
 }
 
 type (
@@ -74,7 +76,12 @@ func (a *app) env(name, cfg string) string {
 	return cfg
 }
 
-func (a *app) server() string { return a.env("SERVER", a.cfg.Server) }
+func (a *app) server() string {
+	if a.localMaintenance {
+		return panelmaint.Origin
+	}
+	return a.env("SERVER", a.cfg.Server)
+}
 
 func (a *app) load() error {
 	b, err := os.ReadFile(a.cfgPath)

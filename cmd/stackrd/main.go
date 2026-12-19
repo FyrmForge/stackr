@@ -31,6 +31,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/installspec"
 	appmw "github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/paneldb"
+	"github.com/FyrmForge/stackr/internal/panelmaint"
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/ui/components"
@@ -198,6 +199,7 @@ func run(log *slog.Logger, generate bool) error {
 	}
 
 	// Server.
+	tcpReady := make(chan struct{})
 	srv, err := server.New(
 		server.WithHost(envHost),
 		server.WithPort(envPort),
@@ -215,7 +217,13 @@ func run(log *slog.Logger, generate bool) error {
 		// open event streams end on shutdown instead of holding it to its
 		// timeout. hamr's default ReadHeaderTimeout 10s / IdleTimeout 120s
 		// are what stackr set by hand before.
-		server.WithHTTPServer(func(s *http.Server) { s.RegisterOnShutdown(stream.Stop) }),
+		server.WithHTTPServer(func(s *http.Server) {
+			s.RegisterOnShutdown(stream.Stop)
+			s.BaseContext = func(net.Listener) context.Context {
+				close(tcpReady)
+				return context.Background()
+			}
+		}),
 	)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
@@ -346,6 +354,14 @@ func run(log *slog.Logger, generate bool) error {
 		GitHubWeb:     cfg.KindOptions["github"]["url"],
 		GitHubAvatars: cfg.GitHubAvatars,
 	})
+
+	if spec != nil {
+		maintenance, err := panelmaint.Listen(envDataDir, tcpReady, srv.Echo())
+		if err != nil {
+			return fmt.Errorf("start local panel maintenance: %w", err)
+		}
+		defer func() { _ = maintenance.Close() }()
+	}
 
 	log.Info("starting server", "port", envPort, "devMode", envDevMode)
 	return srv.Start()
