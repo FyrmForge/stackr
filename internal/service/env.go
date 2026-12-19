@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/authz"
@@ -353,6 +354,9 @@ func (o *Orchestrator) DeleteEnv(ctx context.Context, id string) error {
 		return o.envs.Delete(ctx, e, len(ts))
 	}); err != nil {
 		return err
+	}
+	if err := o.expediteMoveArchiveExpiry(ctx, id); err != nil {
+		slog.Warn("could not queue temporary move archive cleanup", "environment", id, "error", err)
 	}
 	o.cancelWaitingFor(ctx, "env:"+id)
 	o.kickMesh()

@@ -1360,25 +1360,6 @@
         ],
         "type": "object"
       },
-      "ConfirmMoveArchiveRelease": {
-        "properties": {
-          "confirmed": {
-            "type": "boolean"
-          },
-          "move_id": {
-            "type": "string"
-          },
-          "review": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "move_id",
-          "review",
-          "confirmed"
-        ],
-        "type": "object"
-      },
       "Connector": {
         "properties": {
           "capabilities": {
@@ -5829,51 +5810,29 @@
         ],
         "type": "object"
       },
-      "MoveArchiveRelease": {
-        "properties": {
-          "destination": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "volume": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "run_id",
-          "volume",
-          "destination"
-        ],
-        "type": "object"
-      },
-      "MoveArchiveReleasePlan": {
-        "properties": {
-          "archives": {
-            "items": {
-              "$ref": "#/components/schemas/MoveArchiveRelease"
-            },
-            "type": "array"
-          },
-          "move_id": {
-            "type": "string"
-          },
-          "review": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "move_id",
-          "archives",
-          "review"
-        ],
-        "type": "object"
-      },
       "MoveArchiveStatus": {
         "properties": {
-          "can_review": {
-            "type": "boolean"
+          "delete_after": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "move_id": {
             "type": "string"
@@ -5896,8 +5855,7 @@
         },
         "required": [
           "move_id",
-          "started_at",
-          "can_review"
+          "started_at"
         ],
         "type": "object"
       },
@@ -26004,7 +25962,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move": {
       "get": {
-        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names.",
+        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup retention. For new moves, verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.",
         "operationId": "env.backup-move-status",
         "parameters": [
           {
@@ -26134,124 +26092,6 @@
           }
         },
         "x-verb": "placement.write"
-      }
-    },
-    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/archive-release": {
-      "get": {
-        "description": "Reviews the exact recovery archives of one verified move whose source cleanup is complete.",
-        "operationId": "env.backup-move-archive-review",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "org",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "stack",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "env",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "move_id",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MoveArchiveReleasePlan"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "error"
-          }
-        },
-        "x-verb": "env.move.recover"
-      },
-      "post": {
-        "description": "Releases protection for only the reviewed archives. It does not delete them or schedule deletion. Later destination cleanup can delete them, and changing the destination or its archive key can make them inaccessible.",
-        "operationId": "env.backup-move-archive-release",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "org",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "stack",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "env",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfirmMoveArchiveRelease"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "error"
-          }
-        },
-        "x-verb": "env.move.recover"
       }
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/cancel": {

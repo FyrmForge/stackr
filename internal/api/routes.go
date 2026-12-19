@@ -541,8 +541,6 @@ func placement(h *v1.H) []Route {
 		{http.MethodPost, env + "/backup-move/cancel", "env.backup-move-cancel", "placement.write", h.CancelBackupEnvMove()},
 		{http.MethodGet, env + "/backup-move/repair-plan", "env.backup-move-repair-plan", "env.move.recover", h.PlanBackupMoveRepair()},
 		{http.MethodPost, env + "/backup-move/recover", "env.backup-move-recover", "env.move.recover", h.RecoverBackupEnvMove()},
-		{http.MethodGet, env + "/backup-move/archive-release", "env.backup-move-archive-review", "env.move.recover", h.PlanMoveArchiveRelease()},
-		{http.MethodPost, env + "/backup-move/archive-release", "env.backup-move-archive-release", "env.move.recover", h.ReleaseMoveArchives()},
 	}
 	for _, s := range []struct {
 		base, name string

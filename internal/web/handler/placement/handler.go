@@ -67,8 +67,6 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(e+"/move/cancel", h.CancelBackupMove, a.Require(write))
 	g.GET(e+"/move/repair-review", h.ReviewBackupMoveRepair, a.Require("env.move.recover"))
 	g.POST(e+"/move/recover", h.RecoverBackupMove, a.Require("env.move.recover"))
-	g.GET(e+"/move/archive-release", h.ReviewMoveArchiveRelease, a.Require("env.move.recover"))
-	g.POST(e+"/move/archive-release", h.ReleaseMoveArchives, a.Require("env.move.recover"))
 	g.GET(e+"/move/status", h.Status, a.Require("org.read"))
 	g.GET(e+"/move/events", h.MoveEvents, a.Require("org.read"))
 }
@@ -213,7 +211,7 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 			return v, err
 		}
 		v.EnvRun = &ui.EnvironmentRunView{
-			Placement: pv.PinName, Progress: moveProgress(c, ms, middleware.Principal(c), ""),
+			Placement: pv.PinName, Progress: moveProgress(c, ms, middleware.Principal(c)),
 		}
 		if ms != nil {
 			v.EnvRun.ProgressURL = envURL(s) + "?drawer=env:" + s.Env.ID + "&tab=moving"

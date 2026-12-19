@@ -510,7 +510,7 @@ func (r *moveStreamRecorder) Flush() {
 	}
 }
 
-func TestMoveArchiveReleaseHistoryAndSSE(t *testing.T) {
+func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
 	b := newBrowser(t, "admin")
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -522,22 +522,15 @@ func TestMoveArchiveReleaseHistoryAndSSE(t *testing.T) {
 	if err := b.env.Orch.FinishServerSetup(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	move, runID := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
-	newer, _ := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	_, runID := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
 	const base = "/acme/shop/dev/-/placement"
-	toReview := base + "/move/archive-release?move_id=" + move
-	if rec := b.do(t, "GET", base+"/move/status", nil); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), toReview) || !strings.Contains(rec.Body.String(), newer) ||
-		!strings.Contains(rec.Body.String(), `hx-sync="#move-archive-release-review:replace"`) {
-		t.Fatalf("latest progress omitted archive history: %d %s", rec.Code, rec.Body)
-	}
-	review := b.do(t, "GET", toReview, nil)
-	token := regexp.MustCompile(`name="review" value="([^"]+)"`).FindStringSubmatch(review.Body.String())
-	if review.Code != http.StatusOK || len(token) != 2 || !strings.Contains(review.Body.String(), runID) ||
-		!strings.Contains(review.Body.String(), "Review archives for move <code class=\"break-all\">"+move) {
-		t.Fatalf("review did not show the exact archive: %d %s", review.Code, review.Body)
-	}
-	sse := httptest.NewRequestWithContext(ctx, "GET", base+"/move/events?view=progress", nil)
+	const protected = "Protected for recovery"
+	const scheduled = "Verified move backups eligible for deletion after"
+	const deleted = "Verified move backups deleted"
+	const statusURL = base + "/move/status"
+
+	sse := httptest.NewRequestWithContext(ctx, http.MethodGet, base+"/move/events?view=progress", nil)
 	sse.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
 	live := &moveStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan string, 8)}
 	done := make(chan struct{})
@@ -549,37 +542,51 @@ func TestMoveArchiveReleaseHistoryAndSSE(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	waitFrame := func(contains string) {
+	waitFrame := func(contains string) string {
 		t.Helper()
 		for {
 			select {
 			case frame := <-live.frames:
 				if strings.Contains(frame, contains) {
-					return
+					return frame
 				}
 			case <-ctx.Done():
-				t.Fatalf("archive status %q did not reach the other tab", contains)
+				t.Fatalf("backup retention %q did not reach the other tab", contains)
 			}
 		}
 	}
-	waitFrame(toReview)
-	newerReview := base + "/move/archive-release?move_id=" + newer
-	latestEvents := `sse-connect="` + base + "/move/events?move_id=&amp;view=progress" + `"`
-	form := url.Values{"move_id": {move}, "review": {"stale"}, "confirmed": {"true"}}
-	if rec := b.do(t, "POST", base+"/move/archive-release", form); rec.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(rec.Body.String(), newerReview) || !strings.Contains(rec.Body.String(), toReview) ||
-		!strings.Contains(rec.Body.String(), latestEvents) {
-		t.Fatalf("refusal lost history or the originating stream: %d %s", rec.Code, rec.Body)
+	if got := strings.Count(waitFrame(protected), protected); got != 2 {
+		t.Fatalf("initial stream shows %d protected moves, want 2", got)
 	}
-	form.Set("review", token[1])
-	if rec := b.do(t, "POST", base+"/move/archive-release", form); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), "Protection released") || !strings.Contains(rec.Body.String(), newerReview) ||
-		!strings.Contains(rec.Body.String(), latestEvents) || strings.Contains(rec.Body.String(), toReview) {
-		t.Fatalf("release lost history or the originating stream: %d %s", rec.Code, rec.Body)
+
+	run, err := b.env.Store.BackupRuns.Get(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	waitFrame("Protection released")
-	if rec := b.do(t, "GET", base+"/move/status", nil); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), "Protection released") || strings.Contains(rec.Body.String(), toReview) {
-		t.Fatalf("reloaded status did not preserve the result: %d %s", rec.Code, rec.Body)
+	prefix := run.ObjectKey[:strings.LastIndex(run.ObjectKey, "/")]
+	due := time.Now().UTC().Truncate(time.Second).Add(7 * 24 * time.Hour)
+	if err := b.env.Store.BackupRuns.ScheduleMoveExpiry(ctx, runID, seeded.Env, org.ID+"/"+seeded.Stack, prefix, "synthetic-location", due); err != nil {
+		t.Fatal(err)
+	}
+	if frame := waitFrame(scheduled); !strings.Contains(frame, scheduled+" <local-time") ||
+		!strings.Contains(frame, due.Format(time.RFC3339)) {
+		t.Fatalf("scheduled status did not separate the label and due date: %s", frame)
+	}
+
+	if err := b.env.Store.BackupRuns.SetMoveArchiveExpiring(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	removedAt := due.Add(time.Hour)
+	if err := b.env.Store.BackupRuns.SetMoveArchiveDeleted(ctx, runID, removedAt); err != nil {
+		t.Fatal(err)
+	}
+	if frame := waitFrame(deleted); !strings.Contains(frame, deleted+" <local-time") ||
+		!strings.Contains(frame, removedAt.Format(time.RFC3339)) {
+		t.Fatalf("deleted status did not separate the label and deletion time: %s", frame)
+	}
+	if rec := b.do(t, http.MethodGet, statusURL, nil); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), deleted) || !strings.Contains(rec.Body.String(), protected) ||
+		strings.Contains(rec.Body.String(), "/archive-release") || strings.Contains(rec.Body.String(), scheduled) {
+		t.Fatalf("reloaded status lost retention history or exposed the old action: %d %s", rec.Code, rec.Body)
 	}
 }

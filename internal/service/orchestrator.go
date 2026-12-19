@@ -1183,6 +1183,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return schedule.New(schedule.Drivers{
 			Schedules: orch.backups.AllSchedules,
 			Backup:    orch.scheduleBackup,
+			MoveArchiveExpiry: func(ctx context.Context) error {
+				return orch.queueMoveArchiveExpiry(ctx, "")
+			},
 			Orphans: func(ctx context.Context) error {
 				_, err := orch.enqueue(ctx, kindOrphans, nil, "orphans")
 				return err

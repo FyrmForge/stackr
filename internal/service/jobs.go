@@ -37,34 +37,35 @@ type (
 
 // Job kinds: every container op is one of these, run by flow/jobs.
 const (
-	kindDeploy         jobs.Kind = "deploy"
-	kindPromote        jobs.Kind = "promote"
-	kindEnvSync        jobs.Kind = "env-sync"
-	kindPush           jobs.Kind = "push"
-	kindPR             jobs.Kind = "pr"
-	kindDelete         jobs.Kind = "delete"
-	kindRestart        jobs.Kind = "restart"
-	kindStop           jobs.Kind = "stop"
-	kindStart          jobs.Kind = "start"
-	kindBackup         jobs.Kind = "backup"
-	kindRestore        jobs.Kind = "restore"
-	kindOrphans        jobs.Kind = "orphans"
-	kindPanelBackup    jobs.Kind = "panel-backup"
-	kindUpgrade        jobs.Kind = "upgrade"
-	kindImageWatch     jobs.Kind = "imagewatch"
-	kindRun            jobs.Kind = "run"
-	kindOrgPlan        jobs.Kind = "org-plan"
-	kindOrgApply       jobs.Kind = "org-apply"
-	kindServerPlan     jobs.Kind = "server-plan"
-	kindServerApply    jobs.Kind = "server-apply"
-	kindCleanup        jobs.Kind = "cleanup"
-	kindRegistryClean  jobs.Kind = "registry-clean"
-	kindMoveEnv        jobs.Kind = "move-env"
-	kindShareReconcile jobs.Kind = "share-reconcile"
-	kindSeed           jobs.Kind = "seed"
-	kindDiskAdopt      jobs.Kind = "disk-adopt"
-	kindDiskForget     jobs.Kind = "disk-forget"
-	kindVolumeToDisk   jobs.Kind = job.VolumeToDisk // a single move, and each group of Move all
+	kindDeploy            jobs.Kind = "deploy"
+	kindPromote           jobs.Kind = "promote"
+	kindEnvSync           jobs.Kind = "env-sync"
+	kindPush              jobs.Kind = "push"
+	kindPR                jobs.Kind = "pr"
+	kindDelete            jobs.Kind = "delete"
+	kindRestart           jobs.Kind = "restart"
+	kindStop              jobs.Kind = "stop"
+	kindStart             jobs.Kind = "start"
+	kindBackup            jobs.Kind = "backup"
+	kindRestore           jobs.Kind = "restore"
+	kindMoveArchiveExpiry jobs.Kind = "move-archive-expiry"
+	kindOrphans           jobs.Kind = "orphans"
+	kindPanelBackup       jobs.Kind = "panel-backup"
+	kindUpgrade           jobs.Kind = "upgrade"
+	kindImageWatch        jobs.Kind = "imagewatch"
+	kindRun               jobs.Kind = "run"
+	kindOrgPlan           jobs.Kind = "org-plan"
+	kindOrgApply          jobs.Kind = "org-apply"
+	kindServerPlan        jobs.Kind = "server-plan"
+	kindServerApply       jobs.Kind = "server-apply"
+	kindCleanup           jobs.Kind = "cleanup"
+	kindRegistryClean     jobs.Kind = "registry-clean"
+	kindMoveEnv           jobs.Kind = "move-env"
+	kindShareReconcile    jobs.Kind = "share-reconcile"
+	kindSeed              jobs.Kind = "seed"
+	kindDiskAdopt         jobs.Kind = "disk-adopt"
+	kindDiskForget        jobs.Kind = "disk-forget"
+	kindVolumeToDisk      jobs.Kind = job.VolumeToDisk // a single move, and each group of Move all
 )
 
 type runJob struct {
@@ -477,12 +478,13 @@ func (o *Orchestrator) handlers() map[jobs.Kind]jobs.Handler {
 		kindBucketRestore: payload(o.runBucketRestore),
 		kindBucketSync:    payload(o.runBucketSync),
 
-		kindRestoreInstance: payload(o.runRestoreInstance),
-		kindPromoteRestore:  payload(o.runPromoteRestore),
-		kindPGUpgrade:       payload(o.runPGUpgrade),
-		kindFailover:        payload(o.runFailoverJob),
-		kindPGRollback:      payload(o.runPGRollback),
-		kindPGExt:           payload(o.runPGExt),
+		kindRestoreInstance:   payload(o.runRestoreInstance),
+		kindPromoteRestore:    payload(o.runPromoteRestore),
+		kindPGUpgrade:         payload(o.runPGUpgrade),
+		kindFailover:          payload(o.runFailoverJob),
+		kindPGRollback:        payload(o.runPGRollback),
+		kindPGExt:             payload(o.runPGExt),
+		kindMoveArchiveExpiry: payload(o.runMoveArchiveExpiry),
 		kindOrphans: func(ctx context.Context, r *jobs.Run) error {
 			ctx, err := o.withController(ctx)
 			if err != nil {
