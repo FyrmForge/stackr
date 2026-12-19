@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
@@ -101,6 +102,27 @@ func (o *Orchestrator) jobDispatchRevision(ctx context.Context, tx *store.Tx, j 
 	}
 	if jobs.Kind(j.Kind) == kindWorkerRollout {
 		if err := o.reviewWorkerRollout(&facts); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(mac.Sum(nil)), nil
+	}
+	if jobs.Kind(j.Kind) == kindMoveArchiveExpiry {
+		var expiry moveArchiveExpiryJob
+		if err := json.Unmarshal([]byte(j.Payload), &expiry); err != nil || expiry.RunID == "" {
+			return "", errs.ErrNotFound
+		}
+		run, err := tables.BackupRuns.Get(ctx, expiry.RunID)
+		if err != nil {
+			return "", err
+		}
+		if run.MoveDeleteAfter == nil || run.MoveDeletedAt != nil ||
+			!backup.IsExactMoveArchive(run, run.MoveExpiryPrefix) {
+			return "", errs.ErrRefused
+		}
+		// The explicit deletion of the environment may advance the deadline
+		// while this job waits. Its exact archive and scope must not change.
+		if err := facts.data.Encode([]string{run.ID, run.DestID, run.Trigger, run.ObjectKey,
+			run.MoveExpiryEnv, run.MoveExpiryScope, run.MoveExpiryPrefix, run.MoveExpiryLocation}); err != nil {
 			return "", err
 		}
 		return hex.EncodeToString(mac.Sum(nil)), nil

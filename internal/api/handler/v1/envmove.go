@@ -103,7 +103,7 @@ func (h *H) BackupEnvMoveStatus() Endpoint {
 			out.Archive, out.ArchiveHistory = s.Archive, s.ArchiveHistory
 		}
 		return out, nil
-	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names.")
+	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup retention. For new moves, verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.")
 }
 
 func (h *H) PlanBackupMoveRepair() Endpoint {
@@ -124,19 +124,6 @@ func (h *H) RecoverBackupEnvMove() Endpoint {
 		j, err := h.Orch.RecoverBackupEnvMove(rc(c), middleware.Principal(c), envID(c), in)
 		return EnvMoveStartOut{MoveID: j.OperationID, JobID: j.ID}, err
 	}).Idempotent().Describe("Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.")
-}
-
-func (h *H) PlanMoveArchiveRelease() Endpoint {
-	return Get(func(c *echo.Context) (service.MoveArchiveReleasePlan, error) {
-		c.Response().Header().Set("Cache-Control", "no-store")
-		return h.Orch.PlanMoveArchiveRelease(rc(c), middleware.Principal(c), envID(c), c.QueryParam("move_id"))
-	}).Q("move_id").Describe("Reviews the exact recovery archives of one verified move whose source cleanup is complete.")
-}
-
-func (h *H) ReleaseMoveArchives() Endpoint {
-	return Done(func(c *echo.Context, in service.ConfirmMoveArchiveRelease) error {
-		return h.Orch.ReleaseMoveArchives(rc(c), middleware.Principal(c), envID(c), in)
-	}).Describe("Releases protection for only the reviewed archives. It does not delete them or schedule deletion. Later destination cleanup can delete them, and changing the destination or its archive key can make them inaccessible.")
 }
 
 func envBackupMoveOut(s *service.MoveStatus, admin bool) EnvBackupMoveOut {

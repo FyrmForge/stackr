@@ -123,7 +123,7 @@ func (o *Orchestrator) BackupEnvMoveStatus(ctx context.Context, envID, moveID st
 func (o *Orchestrator) envMoveStatusWithArchiveHistory(ctx context.Context, m EnvMove, rows []EnvMove) (*MoveStatus, error) {
 	status, err := o.envMoveStatus(ctx, m)
 	if err == nil {
-		status.ArchiveHistory = moveBackupArchiveHistory(rows)
+		status.ArchiveHistory = o.moveBackupArchiveHistory(ctx, rows)
 	}
 	return status, err
 }
@@ -156,7 +156,7 @@ func (o *Orchestrator) envMoveStatus(ctx context.Context, m EnvMove) (*MoveStatu
 		s.backupProgress(state)
 		s.backupPromotionProgress(state)
 		s.backupRecoveryStatus(ctx, o, state)
-		s.Archive = moveArchiveStatus(m, state)
+		s.Archive = o.moveArchiveStatus(ctx, m, state)
 		s.Cancelled = state.Cancelled
 		if !s.Cancelled && m.FinishedAt != nil && m.Phase == move.RolledBack && !state.SourceTouched {
 			// Read cancellations written before the operation recorded the

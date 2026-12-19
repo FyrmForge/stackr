@@ -1209,6 +1209,13 @@ func (f *Flow) ProbeDest(ctx context.Context, d store.BackupDest) error {
 	return destErr(ctx, d, err)
 }
 
+// RemoveMoveArchiveObject removes one verified archive from its recorded destination.
+func (f *Flow) RemoveMoveArchiveObject(ctx context.Context, id string, now time.Time) (bool, error) {
+	return f.Backups.RemoveMoveArchiveObject(ctx, id, now, func(d store.BackupDest, key string) error {
+		return open(d).Delete(ctx, key)
+	})
+}
+
 // open is the destination's object store; local and S3 share every path.
 func open(d store.BackupDest) s3.Destination {
 	if d.Kind == bk.Local {

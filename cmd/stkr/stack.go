@@ -501,7 +501,6 @@ func (a *app) envs() *cobra.Command {
 		a.envMoveStatus(),
 		a.envMoveCancel(),
 		a.envMoveRecover(),
-		a.envMoveReleaseArchives(),
 		a.get("ladder", "env.ladder", "List environments in promote order", atStack, "/ladder", envCols...),
 		a.get("get", "env.get", "Show the environment", atEnv, "", envCols...),
 		leaf("traffic", "env.traffic", "Show tile-to-tile traffic at the last 5 s sample", upTo(0),
