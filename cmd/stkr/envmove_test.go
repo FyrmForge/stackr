@@ -117,3 +117,35 @@ func TestEnvMoveRepairCLI(t *testing.T) {
 		t.Fatalf("confirmed repair = %d %q %q, writes %v", code, out, errw, w)
 	}
 }
+
+func TestEnvMoveReleaseArchivesCLI(t *testing.T) {
+	const path = "/api/v1/orgs/acme/stacks/shop/envs/prod/backup-move/archive-release"
+	const plan = `{"move_id":"m1","archives":[{"run_id":"b1","volume":"uploads","destination":"Off box"}],"review":"reviewed"}`
+	args := []string{"env", "move-release-archives", "m1", "--stack", "shop", "--env", "prod"}
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		code   int
+		text   string
+		writes bool
+	}{
+		{name: "plan", flags: []string{"--plan"}, text: "Review token: reviewed"},
+		{name: "unconfirmed", code: 3, text: "Release protection for the listed archives"},
+		{name: "yes needs review", flags: []string{"--yes"}, code: 2, text: "--yes requires"},
+		{name: "stale review", flags: []string{"--yes", "--review", "old"}, code: 1, text: "archive review changed"},
+		{name: "reviewed", flags: []string{"--yes", "--review", "reviewed"}, text: "released", writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fake(t, map[string]string{"/archive-release": plan})
+			code, out, errw := cli(t, append(args, tc.flags...)...)
+			got := writes(r)
+			if code != tc.code || !strings.Contains(out+errw, tc.text) {
+				t.Fatalf("code %d out %q err %q", code, out, errw)
+			}
+			if !tc.writes && len(got) != 0 || tc.writes && (len(got) != 1 ||
+				got[0] != `POST `+path+` {"confirmed":true,"move_id":"m1","review":"reviewed"}`) {
+				t.Fatalf("writes = %v", got)
+			}
+		})
+	}
+}

@@ -121,3 +121,16 @@ func TestPromoteParity(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveArchiveReleaseRoutesRequireServerAdmin(t *testing.T) {
+	w := newWorld(t)
+	const path = "/orgs/acme/stacks/shop/envs/dev/backup-move/archive-release"
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if got, body := w.do(t, w.owner, method, path, "{}"); got != http.StatusForbidden {
+			t.Fatalf("owner %s = %d %s", method, got, body)
+		}
+	}
+	if got, body := w.do(t, w.admin, http.MethodGet, path+"?move_id=unknown", ""); got != http.StatusNotFound {
+		t.Fatalf("admin review = %d %s", got, body)
+	}
+}

@@ -649,6 +649,7 @@ type ProgressView struct {
 	Cancelled                                         bool
 	Promotion                                         bool
 	PromotionStatus, PromotionJobURL, CancelLabel      string
+	Archives                                           []MoveArchiveLine
 }
 
 templ Progress(v ProgressView) {
@@ -747,6 +748,9 @@ templ ProgressBody(v ProgressView) {
 	if len(v.Cleanup) > 0 {
 		@moveCleanup(v.Cleanup, v.State == "needs_attention")
 	}
+	if len(v.Archives) > 0 {
+		@moveArchiveHistory(v.Archives)
+	}
 	if v.Cancel != "" {
 		<form hx-post={ v.Cancel } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group">
 			<input type="hidden" name="move_id" value={ v.MoveID }/>
@@ -774,6 +778,79 @@ templ ProgressBody(v ProgressView) {
 			<button type="submit" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0">
 				<span class="group-[.htmx-request]:hidden">{ v.RecoveryLabel }</span>
 				<span class="hidden group-[.htmx-request]:inline" role="status">Checking recovery…</span>
+			</button>
+		</form>
+	}
+}
+
+type MoveArchiveLine struct {
+	MoveID, Protection, ReviewURL string
+	Started                       time.Time
+}
+
+type ArchiveReleaseLine struct {
+	RunID, Volume, Destination string
+}
+
+type ArchiveReleaseView struct {
+	Action, MoveID, Review, Refusal, ViewMoveID string
+	Archives                        []ArchiveReleaseLine
+}
+
+const archiveReleaseTarget = "#move-archive-release-review"
+
+templ moveArchiveHistory(rows []MoveArchiveLine) {
+	<section class="space-y-3" aria-label="Move recovery archives">
+		<h4 class="text-sm font-semibold text-rw-text">Move recovery archives</h4>
+		<ul class="divide-y divide-rw-border">
+			for _, row := range rows {
+				<li class="flex flex-wrap items-center gap-2 py-2 text-sm">
+					<div class="flex-1">
+						@c.Time(row.Started, "Jan 2, 2006 15:04")
+						<span class="text-rw-muted">{ row.Protection }</span>
+					</div>
+					if row.ReviewURL != "" {
+						<button type="button" class="btn btn-ghost btn-sm group min-h-11 sm:min-h-0"
+							hx-get={ row.ReviewURL } hx-target={ archiveReleaseTarget } hx-swap="innerHTML" hx-disabled-elt="this"
+							hx-sync="#move-archive-release-review:replace"
+							aria-label={ "Review archives for move " + row.MoveID }>
+							<span class="group-[.htmx-request]:hidden">Review archives</span>
+							<span class="hidden group-[.htmx-request]:inline" role="status">Loading review…</span>
+						</button>
+					}
+				</li>
+			}
+		</ul>
+		<div id="move-archive-release-review"></div>
+	</section>
+}
+
+templ ArchiveReleaseReview(v ArchiveReleaseView) {
+	if v.Refusal != "" {
+		@c.FormError(v.Refusal)
+	} else {
+		<form hx-post={ v.Action } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group space-y-3">
+			<input type="hidden" name="move_id" value={ v.MoveID }/>
+			<input type="hidden" name="review" value={ v.Review }/>
+			<input type="hidden" name="view_move_id" value={ v.ViewMoveID }/>
+			<h5 class="text-sm font-semibold text-rw-text">Review archives for move <code class="break-all">{ v.MoveID }</code></h5>
+			<ul class="space-y-2 text-sm">
+				for _, row := range v.Archives {
+					<li>
+						<span class="font-medium">{ row.Volume }</span>
+						<span class="text-rw-muted">{ row.Destination }</span>
+						<code class="block break-all text-xs">{ row.RunID }</code>
+					</li>
+				}
+			</ul>
+			<p class="text-sm text-rw-muted">Releasing protection does not delete these archives or schedule them for deletion. Later destination cleanup can delete them. Changing the destination or its archive key can make them inaccessible.</p>
+			<label class="flex items-center gap-2 text-sm">
+				<input type="checkbox" name="confirmed" value="true" required/>
+				I no longer need these exact archives protected for move recovery.
+			</label>
+			<button type="submit" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0">
+				<span class="group-[.htmx-request]:hidden">Release archive protection</span>
+				<span class="hidden group-[.htmx-request]:inline" role="status">Releasing protection…</span>
 			</button>
 		</form>
 	}

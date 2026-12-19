@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -161,6 +162,41 @@ func (h *handler) ReviewBackupMoveRepair(c *echo.Context) error {
 	return respond.HTML(c, http.StatusOK, ui.MoveRepairReview(v))
 }
 
+// GET <base>/move/archive-release reviews the exact recovery archives.
+func (h *handler) ReviewMoveArchiveRelease(c *echo.Context) error {
+	c.Response().Header().Set("Cache-Control", "no-store")
+	s := middleware.ScopeOf(c)
+	plan, err := h.orch.PlanMoveArchiveRelease(c.Request().Context(), middleware.Principal(c), s.Env.ID, c.QueryParam("move_id"))
+	if err != nil {
+		if msg, ok := render.Refusal(err); ok {
+			return respond.HTML(c, http.StatusUnprocessableEntity, ui.ArchiveReleaseReview(ui.ArchiveReleaseView{Refusal: msg}))
+		}
+		return middleware.HTTPError(err)
+	}
+	v := ui.ArchiveReleaseView{Action: base(c) + "/move/archive-release", MoveID: plan.MoveID,
+		Review: plan.Review, ViewMoveID: c.QueryParam("view_move_id")}
+	for _, row := range plan.Archives {
+		v.Archives = append(v.Archives, ui.ArchiveReleaseLine{RunID: row.RunID, Volume: row.Volume, Destination: row.Destination})
+	}
+	return respond.HTML(c, http.StatusOK, ui.ArchiveReleaseReview(v))
+}
+
+// POST <base>/move/archive-release releases archive protection after confirmation.
+func (h *handler) ReleaseMoveArchives(c *echo.Context) error {
+	s := middleware.ScopeOf(c)
+	in := service.ConfirmMoveArchiveRelease{
+		MoveID: c.FormValue("move_id"), Review: c.FormValue("review"), Confirmed: c.FormValue("confirmed") == "true",
+	}
+	viewMoveID := c.FormValue("view_move_id")
+	if err := h.orch.ReleaseMoveArchives(c.Request().Context(), middleware.Principal(c), s.Env.ID, in); err != nil {
+		if msg, ok := render.Refusal(err); ok {
+			return h.showMoveProgress(c, http.StatusUnprocessableEntity, msg, viewMoveID)
+		}
+		return middleware.HTTPError(err)
+	}
+	return h.showMoveProgress(c, http.StatusOK, "", viewMoveID)
+}
+
 func moveRepairURL(c *echo.Context, moveID string) string {
 	return base(c) + "/move/repair-review?" + url.Values{"move_id": {moveID}}.Encode()
 }
@@ -170,6 +206,10 @@ func (h *handler) showProgress(c *echo.Context, status int, refusal string) erro
 	if id == "" && c.Request().Method == http.MethodPost {
 		id = c.FormValue("move_id")
 	}
+	return h.showMoveProgress(c, status, refusal, id)
+}
+
+func (h *handler) showMoveProgress(c *echo.Context, status int, refusal, id string) error {
 	ms, err := h.moveStatus(c.Request().Context(), middleware.ScopeOf(c).Env.ID, id)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -177,7 +217,7 @@ func (h *handler) showProgress(c *echo.Context, status int, refusal string) erro
 	if ms == nil {
 		return middleware.HTTPError(errs.ErrNotFound)
 	}
-	v := moveProgress(c, ms, middleware.Principal(c))
+	v := moveProgress(c, ms, middleware.Principal(c), id)
 	v.Stream, v.Refusal = base(c)+"/move/events?"+url.Values{"view": {"progress"}, "move_id": {id}}.Encode(), refusal
 	return respond.HTML(c, status, ui.Progress(v))
 }
@@ -189,7 +229,7 @@ func (h *handler) moveStatus(ctx context.Context, envID, moveID string) (*servic
 	return h.orch.EnvMoveStatus(ctx, envID)
 }
 
-func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Principal) ui.ProgressView {
+func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Principal, viewMoveID string) ui.ProgressView {
 	if ms == nil {
 		return ui.ProgressView{}
 	}
@@ -249,6 +289,14 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	canRecover := authz.Can(viewer.Access, "env.move.recover", r) == nil
 	if canRecover {
 		v.RecoveryReason = ms.RecoveryReason
+		for _, row := range ms.ArchiveHistory {
+			v.Archives = append(v.Archives, moveArchiveLine(c, row, viewMoveID))
+		}
+		if ms.Archive != nil && !slices.ContainsFunc(ms.ArchiveHistory, func(row service.MoveArchiveStatus) bool {
+			return row.MoveID == ms.Archive.MoveID
+		}) {
+			v.Archives = append([]ui.MoveArchiveLine{moveArchiveLine(c, *ms.Archive, viewMoveID)}, v.Archives...)
+		}
 	}
 	if ms.RecoveryAction == service.BackupMoveRepair && canRecover {
 		v.Repair = moveRepairURL(c, ms.Move.ID)
@@ -276,6 +324,21 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	}
 	for _, item := range ms.Cleanup {
 		v.Cleanup = append(v.Cleanup, ui.MoveCleanupLine{Kind: item.Kind, Name: item.Name, Status: item.Status})
+	}
+	return v
+}
+
+func moveArchiveLine(c *echo.Context, row service.MoveArchiveStatus, viewMoveID string) ui.MoveArchiveLine {
+	v := ui.MoveArchiveLine{MoveID: row.MoveID, Started: row.StartedAt, Protection: "Protected"}
+	if row.ReleasedAt != nil {
+		v.Protection = "Protection released"
+	}
+	if row.CanReview {
+		query := url.Values{"move_id": {row.MoveID}}
+		if viewMoveID != "" {
+			query.Set("view_move_id", viewMoveID)
+		}
+		v.ReviewURL = base(c) + "/move/archive-release?" + query.Encode()
 	}
 	return v
 }
@@ -330,7 +393,7 @@ func (h *handler) MoveEvents(c *echo.Context) error {
 		if ms == nil {
 			return nil, stream.ErrEnd
 		}
-		v := moveProgress(c, ms, viewer)
+		v := moveProgress(c, ms, viewer, moveID)
 		body, err := render.Event(ctx, ui.ProgressBody(v))
 		if body == previous || err != nil {
 			return nil, err

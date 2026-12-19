@@ -25,7 +25,10 @@ func TestInstallCardWords(t *testing.T) {
 	if KindLabel("xinstall") != "connector" {
 		t.Error("no connector chip")
 	}
-	for st, want := range map[string]string{"starting": "Starting", "stopped": "Stopped", "warning": "Has a warning", "running": "Online"} {
+	for st, want := range map[string]string{
+		"starting": "Starting", "stopped": "Stopped", "warning": "Has a warning", "running": "Online",
+		"installing": "Installing", "updating": "Updating", "removing": "Removing",
+	} {
 		if _, got := word(st, ""); got != want {
 			t.Errorf("word(%q) = %q, want %q", st, got, want)
 		}

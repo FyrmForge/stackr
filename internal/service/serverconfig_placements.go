@@ -129,6 +129,11 @@ func (o *Orchestrator) repointsLive(ctx context.Context, f *serverconfig.File, l
 			continue
 		}
 		live.Moves[key] = plan.Checks
+		if plan.needsBackupMove {
+			live.Moves[key] = append(live.Moves[key], planfile.Check{
+				Name: "backup move review", Detail: "Review each environment's backup move on its Placement tab or with stkr env move before repointing this placement.",
+			})
+		}
 		for _, e := range plan.Envs {
 			live.MoveEnvs[key] = append(live.MoveEnvs[key], e.Path)
 		}

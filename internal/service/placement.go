@@ -953,9 +953,15 @@ func (o *Orchestrator) planPinOf(ctx context.Context, by *Principal, og store.Or
 	if err := o.pinFits(ctx, s, ch, moves, nil); err != nil {
 		return nil, err
 	}
-	_, plans, first, err := o.pinPlans(ctx, moves)
+	moving, plans, first, err := o.pinPlans(ctx, moves)
 	if err != nil {
 		return nil, err
+	}
+	if ch.Kind == scopeTier {
+		// Tier pin previews are used by the org file before it writes any rows.
+		if err := o.requireReviewedPinMoves(ctx, moving); err != nil {
+			return nil, err
+		}
 	}
 	for _, move := range first {
 		plans = append(plans, PlacementMovePlan{
@@ -1002,19 +1008,33 @@ func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeCha
 			}
 		}
 	}
-	for _, m := range pp.moving {
-		if m.Env.NodeID == "" {
-			continue
-		}
-		forgotten, err := o.pmForgotten(ctx, m.Env.NodeID)
+	return pp, o.requireReviewedPinMoves(ctx, pp.moving)
+}
+
+func (o *Orchestrator) pinNeedsBackupReview(ctx context.Context, sourceNode string) (bool, error) {
+	if sourceNode == "" {
+		return false, nil
+	}
+	forgotten, err := o.pmForgotten(ctx, sourceNode)
+	return !forgotten, err
+}
+
+func (o *Orchestrator) requireReviewedPinMoves(ctx context.Context, moving []envMove) error {
+	var paths []string
+	for _, m := range moving {
+		review, err := o.pinNeedsBackupReview(ctx, m.Env.NodeID)
 		if err != nil {
-			return pp, err
+			return err
 		}
-		if !forgotten {
-			return pp, errs.Conflictf("Review each environment's backup move before changing its placement.")
+		if review {
+			paths = append(paths, m.Path)
 		}
 	}
-	return pp, nil
+	if len(paths) != 0 {
+		slices.Sort(paths)
+		return errs.Conflictf("Review each environment's backup move on its Placement tab or with stkr env move before changing placement: %s.", strings.Join(paths, ", "))
+	}
+	return nil
 }
 
 // runMoves queues the moves a planChange found, one job per env.

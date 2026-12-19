@@ -247,6 +247,57 @@ func (a *app) sayMoveRepair(repair map[string]any) {
 	a.say("Review %s", cell(repair["review"]))
 }
 
+func (a *app) envMoveReleaseArchives() *cobra.Command {
+	var dry bool
+	var review string
+	c := leaf("move-release-archives <move-id>", "env.backup-move-archive-review,env.backup-move-archive-release",
+		"Review and release protection for the recovery archives of a completed move", exact(1),
+		a.at(atEnv, func(_ *cobra.Command, p string, args []string) error {
+			if a.yes && !dry && review == "" {
+				return usage("--yes requires the exact --review token from --plan")
+			}
+			path := p + "/backup-move/archive-release"
+			v, err := a.call(GET, envBackupMovePath(path, args[0]), nil)
+			if err != nil {
+				return err
+			}
+			plan := asMap(v)
+			current := str(plan["review"])
+			if str(plan["move_id"]) != args[0] || current == "" {
+				return fmt.Errorf("the panel did not return an archive review for move %s", args[0])
+			}
+			if dry && a.json {
+				return a.show(plan)
+			}
+			if !a.json {
+				if err := a.show(plan["archives"], "volume", "destination", "run_id"); err != nil {
+					return err
+				}
+				if dry {
+					a.say("Review token: %s", current)
+				}
+			}
+			if dry {
+				return nil
+			}
+			if review != "" && review != current {
+				return errors.New("the archive review changed; run with --plan again")
+			}
+			if err := a.confirm("Release protection for the listed archives? Later destination cleanup can delete them."); err != nil {
+				return err
+			}
+			_, err = a.call(POST, path, map[string]any{"move_id": args[0], "review": current, "confirmed": true})
+			if err != nil {
+				return err
+			}
+			return a.show(map[string]any{"move_id": args[0], "archive_protection": "released"}, "move_id", "archive_protection")
+		}))
+	c.Long = "Release protection for the reviewed recovery archives of a completed move. This action does not delete them or schedule deletion. Later destination cleanup can delete them, and changing the destination or its archive key can make them inaccessible."
+	c.Flags().BoolVar(&dry, "plan", false, "review the exact archives without changing protection")
+	c.Flags().StringVar(&review, "review", "", "the exact review token from --plan, required with --yes")
+	return c
+}
+
 func optionalArg(args []string) string {
 	if len(args) == 0 {
 		return ""
@@ -278,6 +329,21 @@ func (a *app) sayEnvMoveStatus(m map[string]any) {
 	}
 	if reason, _ := m["recovery_reason"].(string); reason != "" {
 		a.say("%s", reason)
+	}
+	for _, row := range asList(m["archive_history"]) {
+		status := asMap(row)
+		protection := "protected"
+		if status["released_at"] != nil {
+			protection = "released"
+		}
+		a.say("Move %s archive protection: %s", cell(status["move_id"]), protection)
+	}
+	if archive := asMap(m["archive"]); len(archive) != 0 && len(asList(m["archive_history"])) == 0 {
+		if archive["released_at"] != nil {
+			a.say("Protection released for the reviewed move archives.")
+		} else {
+			a.say("Move recovery archives are protected.")
+		}
 	}
 	if m["source_retained"] == true {
 		a.say("The remaining source data and backups were kept.")

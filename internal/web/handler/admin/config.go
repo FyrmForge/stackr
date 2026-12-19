@@ -63,7 +63,7 @@ func (h *handler) configTab(c *echo.Context, job *comp.JobStatusView) (templ.Com
 	if err != nil {
 		return nil, err
 	}
-	cs, err := h.orch.ServerConnectors(ctx)
+	cs, err := h.orch.ServerBindingConnectors(ctx, bd.ConnectorID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ func (h *handler) configTab(c *echo.Context, job *comp.JobStatusView) (templ.Com
 		job.Refresh = ui.Href("config")
 	}
 	for _, k := range cs {
-		v.Connectors = append(v.Connectors, ui.ConnectorOption{Value: k.ID, Label: k.Name + " (" + k.Host + ")"})
+		v.Connectors = append(v.Connectors, ui.ConnectorOption{Value: k.ID, Label: service.ConnectorBindingLabel(k.Connector)})
 	}
 	if bd.Repo != "" {
 		v.Unbind = comp.ConfirmView{

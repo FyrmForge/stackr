@@ -32,7 +32,8 @@ type HostPolicy struct {
 	Want        string // "direct" | a connector ingress name | "tailscale"
 	Source      string // "host" | "tier" | "pr" | "zone" | "default"
 	Private     bool   // Want's entry says public_records:false
-	Blocked     string // private but not servable: reason; fail closed
+	Blocked     string // reason the address cannot be served
+	Unavailable bool   // its managed connection is being removed or removed
 	ConnectorID string // connection carrying Want ("" for direct)
 	// Consumer flags (here: straight from Want; the cutover state refines them):
 	PublicRoute   bool // false = public listeners answer an exact host as an unknown one (404)
@@ -55,8 +56,8 @@ func canonHost(h string) string {
 
 // policyOf fills the consumer flags of p from its Want.
 func policyOf(p HostPolicy) HostPolicy {
-	p.PublicRoute = !p.Private
-	p.PublicRecords = !p.Private
+	p.PublicRoute = !p.Private && !p.Unavailable
+	p.PublicRecords = p.PublicRoute
 	p.PrivateRoute = p.Private && p.Blocked == ""
 	p.SplitDNS = p.PrivateRoute
 	return p
@@ -87,7 +88,7 @@ func (o *Orchestrator) rawHostPlan(ctx context.Context) (HostPlan, error) {
 	}
 	plan := HostPlan{Complete: len(failed) == 0, Unknown: failed, Hosts: make(map[string]HostPolicy, len(wants))}
 	for h, w := range wants {
-		plan.Hosts[h] = policyOf(HostPolicy{Host: h, Want: w.Want, Source: w.Source, ConnectorID: w.ConnectorID, Private: w.Private, Blocked: w.Blocked})
+		plan.Hosts[h] = policyOf(HostPolicy{Host: h, Want: w.Want, Source: w.Source, ConnectorID: w.ConnectorID, Private: w.Private, Blocked: w.Blocked, Unavailable: w.Unavailable})
 	}
 	if on, err := o.panelTailnetOnly(ctx); err != nil {
 		return HostPlan{}, err
@@ -188,7 +189,7 @@ func generation(p HostPlan) string {
 // hostWant is what one host resolves to.
 type hostWant struct {
 	Want, Source, ConnectorID string
-	Private                   bool
+	Private, Unavailable      bool
 	Blocked                   string
 }
 
@@ -360,7 +361,7 @@ func (o *Orchestrator) hostWants(ctx context.Context, c hostChange) (map[string]
 			// Rows of one host that resolve differently (old data, or tiers that
 			// disagree) are never settled by row order: a private answer wins,
 			// else the first row (lowest id) stands.
-			if have, ok := out[host]; !ok || (w.Private && !have.Private) {
+			if have, ok := out[host]; !ok || (w.Unavailable && !have.Unavailable) || (w.Private && !have.Private && !have.Unavailable) {
 				out[host] = w
 			}
 		case errors.Is(err, errs.ErrNotFound), errors.Is(err, errBrokenConn):
@@ -389,6 +390,15 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	}
 	z, ok, err := o.managedZoneWith(ctx, f.org, d.Host, c)
 	if _, conflict := errs.IsConflict(err); conflict || (err == nil && !ok) {
+		if conflict && z.ConnectorID != "" {
+			v, err := o.zoneIngress(ctx, z, m)
+			if err != nil {
+				return hostWant{}, err
+			}
+			if v.conn.RemovalState != "" {
+				return hostWant{Want: unavailableIngress, Unavailable: true, ConnectorID: z.ConnectorID}, nil
+			}
+		}
 		// No managed domain to ask: direct, unless the tailscale name is
 		// wanted, which has no public fallback.
 		src, name := tileingress.SrcDefault, normIngress(explicit)
@@ -419,6 +429,10 @@ func (o *Orchestrator) wantOf(ctx context.Context, d store.Domain, explicit stri
 	}, m)
 	if err != nil {
 		return hostWant{}, err
+	}
+	if pk.conn.RemovalState != "" {
+		return hostWant{Want: pk.Name, Source: pk.Source, Private: pk.private, Blocked: pk.blocked,
+			ConnectorID: z.ConnectorID, Unavailable: true}, nil
 	}
 	if pk.kindGone { // a connection that cannot be opened is not "direct"
 		return hostWant{}, errBrokenConn

@@ -123,6 +123,9 @@ func (o *Orchestrator) saveLivePrivate(ctx context.Context, live map[string]bool
 // direction, or no row while the wanted mode is not the live one, starts the
 // wanted direction afresh. ok is false when nothing is in flight.
 func cutoverOf(p HostPolicy, f cutoverFacts) (r store.IngressCutover, ok bool) {
+	if p.Unavailable {
+		return r, false
+	}
 	dir := cutToPublic
 	if p.Private {
 		dir = cutToPrivate

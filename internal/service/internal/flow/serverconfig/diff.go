@@ -1124,16 +1124,27 @@ func (d *differ) connectorName(id string) string {
 func (d *differ) orgs() {
 	for _, fo := range d.f.Orgs {
 		item := "orgs." + fo.Slug
+		cur, exists := d.orgLive(fo.Slug)
+		var unavailable bool
 		if fo.Connector != "" {
 			c, ok := d.connectorLive(fo.Connector)
 			switch {
 			case !ok:
 				d.block("%s: no server connector named %s", item, fo.Connector)
+			case c.Connector.RemovalState != "":
+				unavailable = true
 			case !d.shared(c, fo.Slug):
 				d.block("%s: connector %s is not shared with it; share it under connectors:", item, fo.Connector)
 			}
+		} else if c, ok := d.connectorLive(d.connectorName(cur.ConfigConnectorID)); ok {
+			unavailable = c.Connector.RemovalState != ""
 		}
-		cur, exists := d.orgLive(fo.Slug)
+		if unavailable && fo.Repo != "" && (!exists ||
+			(fo.Connector != "" && fo.Connector != d.connectorName(cur.ConfigConnectorID)) ||
+			fo.Repo != cur.ConfigRepo || fo.Branch != cur.ConfigBranch || pathOf(fo.Path) != pathOf(cur.ConfigPath) || fo.Auto != cur.ConfigAuto) {
+			d.block("%s: this connection is unavailable; choose another connector to change the binding", item)
+			continue
+		}
 		if !exists {
 			d.createOrg(fo)
 			continue

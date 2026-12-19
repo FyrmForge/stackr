@@ -26,7 +26,7 @@ import (
 func (h *handler) configTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, og := c.Request().Context(), cd.s.Org
 	// the picker: the org's own connectors and the server ones shared with it
-	cs, err := h.orch.ConfigConnectors(ctx, og.ID)
+	cs, err := h.orch.OrgBindingConnectors(ctx, og.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (h *handler) configTab(c *echo.Context, cd card, f *comp.DrawerView) (templ
 		Auto:      og.ConfigAuto,
 	}
 	for _, k := range cs {
-		label := k.Name + " (" + k.Host + ")"
+		label := service.ConnectorBindingLabel(k)
 		if k.OrgID == nil {
 			label += ", server"
 		}

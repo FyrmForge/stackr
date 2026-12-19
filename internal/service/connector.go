@@ -129,6 +129,12 @@ func (o *Orchestrator) DeleteServerConnector(ctx context.Context, id string) err
 	if err != nil {
 		return err
 	}
+	if c.RemovalState == store.ConnectorRemoved {
+		return o.deleteRemovedConnector(ctx, id)
+	}
+	if err := connector.Available(c); err != nil {
+		return err
+	}
 	if b, bound, err := o.tsBindingOf(ctx); err != nil {
 		return err
 	} else if bound && b.ConnectorID == id {

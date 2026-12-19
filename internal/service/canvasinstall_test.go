@@ -198,3 +198,41 @@ func TestCanvasInstallPlacement(t *testing.T) {
 		t.Errorf("dropped card = %+v", na)
 	}
 }
+
+func TestCanvasInstallLifecycleWords(t *testing.T) {
+	t.Parallel()
+	env := servicetest.New(t)
+	ctx := t.Context()
+	org := env.Org(t, "acme")
+	for _, tc := range []struct{ stage, status, word string }{
+		{"install", "queued", "installing"},
+		{"upgrade", "running", "updating"},
+		{"remove", "ready", "removing"},
+		{"remove", "attention", "warning"},
+	} {
+		id := env.Install(t, servicetest.InstallSpec{Org: &org, Label: tc.word})
+		in, err := env.Store.ConnectorInstalls.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		if err := env.Store.ConnectorLifecycleRuns.Create(ctx, store.ConnectorLifecycleRun{
+			ID: id, InstallID: id, Stage: tc.stage, Status: tc.status, Version: 1, Generation: 1,
+			Image: in.Image, ImageDigest: in.Digest, Manifest: in.Manifest, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		view := service.ConnectorInstallView{Lifecycle: &service.ConnectorLifecycleView{Stage: tc.stage, Status: tc.status}}
+		if got := view.Word(); got != tc.word {
+			t.Errorf("drawer word for %s/%s = %q, want %q", tc.stage, tc.status, got, tc.word)
+		}
+		graph, err := env.Orch.Canvas(ctx, service.CanvasScope{Kind: service.CanvasOrg, ID: org}, service.ShowAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		card, found := installCard(graph, id)
+		if !found || card.Status != tc.word {
+			t.Errorf("canvas word for %s/%s = %q (found %t), want %q", tc.stage, tc.status, card.Status, found, tc.word)
+		}
+	}
+}

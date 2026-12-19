@@ -509,3 +509,77 @@ func (r *moveStreamRecorder) Flush() {
 	default:
 	}
 }
+
+func TestMoveArchiveReleaseHistoryAndSSE(t *testing.T) {
+	b := newBrowser(t, "admin")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	org, err := b.env.Store.Orgs.GetBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := b.env.Tile(t, org.ID)
+	if err := b.env.Orch.FinishServerSetup(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	move, runID := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	newer, _ := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
+	const base = "/acme/shop/dev/-/placement"
+	toReview := base + "/move/archive-release?move_id=" + move
+	if rec := b.do(t, "GET", base+"/move/status", nil); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), toReview) || !strings.Contains(rec.Body.String(), newer) ||
+		!strings.Contains(rec.Body.String(), `hx-sync="#move-archive-release-review:replace"`) {
+		t.Fatalf("latest progress omitted archive history: %d %s", rec.Code, rec.Body)
+	}
+	review := b.do(t, "GET", toReview, nil)
+	token := regexp.MustCompile(`name="review" value="([^"]+)"`).FindStringSubmatch(review.Body.String())
+	if review.Code != http.StatusOK || len(token) != 2 || !strings.Contains(review.Body.String(), runID) ||
+		!strings.Contains(review.Body.String(), "Review archives for move <code class=\"break-all\">"+move) {
+		t.Fatalf("review did not show the exact archive: %d %s", review.Code, review.Body)
+	}
+	sse := httptest.NewRequestWithContext(ctx, "GET", base+"/move/events?view=progress", nil)
+	sse.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+	live := &moveStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan string, 8)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.h.ServeHTTP(live, sse)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitFrame := func(contains string) {
+		t.Helper()
+		for {
+			select {
+			case frame := <-live.frames:
+				if strings.Contains(frame, contains) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("archive status %q did not reach the other tab", contains)
+			}
+		}
+	}
+	waitFrame(toReview)
+	newerReview := base + "/move/archive-release?move_id=" + newer
+	latestEvents := `sse-connect="` + base + "/move/events?move_id=&amp;view=progress" + `"`
+	form := url.Values{"move_id": {move}, "review": {"stale"}, "confirmed": {"true"}}
+	if rec := b.do(t, "POST", base+"/move/archive-release", form); rec.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(rec.Body.String(), newerReview) || !strings.Contains(rec.Body.String(), toReview) ||
+		!strings.Contains(rec.Body.String(), latestEvents) {
+		t.Fatalf("refusal lost history or the originating stream: %d %s", rec.Code, rec.Body)
+	}
+	form.Set("review", token[1])
+	if rec := b.do(t, "POST", base+"/move/archive-release", form); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), "Protection released") || !strings.Contains(rec.Body.String(), newerReview) ||
+		!strings.Contains(rec.Body.String(), latestEvents) || strings.Contains(rec.Body.String(), toReview) {
+		t.Fatalf("release lost history or the originating stream: %d %s", rec.Code, rec.Body)
+	}
+	waitFrame("Protection released")
+	if rec := b.do(t, "GET", base+"/move/status", nil); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), "Protection released") || strings.Contains(rec.Body.String(), toReview) {
+		t.Fatalf("reloaded status did not preserve the result: %d %s", rec.Code, rec.Body)
+	}
+}

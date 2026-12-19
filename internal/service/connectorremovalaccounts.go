@@ -1,11 +1,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -83,9 +85,6 @@ func checkedConnectorRemovalAccounts(ctx context.Context, tables store.Tables, i
 	if !hmac.Equal([]byte(run.SettingsRevision), []byte(connectorRemovalRevision(in, rows))) {
 		return nil, errs.Conflictf("The connector's runtime or account settings changed after removal was requested.")
 	}
-	if err := checkConnectorRemovalDependencies(ctx, tables, rows); err != nil {
-		return nil, err
-	}
 	return rows, nil
 }
 
@@ -98,7 +97,7 @@ func checkConnectorRemovalAccounts(ctx context.Context, tx store.Tx, run store.C
 	return err
 }
 
-func deleteConnectorRemovalAccounts(ctx context.Context, tx store.Tx, run store.ConnectorLifecycleRun) error {
+func finishConnectorRemovalAccounts(ctx context.Context, tx store.Tx, run store.ConnectorLifecycleRun) error {
 	in, err := tx.ConnectorInstalls.Get(ctx, run.InstallID)
 	if err != nil {
 		return err
@@ -107,57 +106,150 @@ func deleteConnectorRemovalAccounts(ctx context.Context, tx store.Tx, run store.
 	if err != nil {
 		return err
 	}
+	deps, err := connectorRemovalDependencies(ctx, tx.Tables, rows)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
-		if err := tx.Connectors.Delete(ctx, row.ID); err != nil {
+		if !slices.ContainsFunc(deps, func(d connectorRemovalDependency) bool { return d.Account == row.ID }) {
+			if err := tx.Connectors.Delete(ctx, row.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tx.Connectors.SetSettings(ctx, row.ID, ""); err != nil {
+			return err
+		}
+		if err := tx.Connectors.SetRemovalState(ctx, row.ID, store.ConnectorRemoved); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Preserve dependent configuration. Managed zones currently cascade with
-// account deletion, and bindings name the account directly.
-func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables, rows []store.ConnectorSettings) error {
+type connectorRemovalDependency struct {
+	Account, Kind, ID string
+	Review            []string
+}
+
+// Compare references, including the scope of each one, rather than counting
+// them. Replacing a reviewed binding with a different one invalidates approval.
+func connectorRemovalDependencies(ctx context.Context, tables store.Tables, rows []store.ConnectorSettings) ([]connectorRemovalDependency, error) {
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
+	var out []connectorRemovalDependency
 	ids := make(map[string]bool, len(rows))
+	add := func(id, kind, ref string, review ...string) {
+		out = append(out, connectorRemovalDependency{id, kind, ref, review})
+	}
 	for _, row := range rows {
 		ids[row.ID] = true
+		c, err := tables.Connectors.Get(ctx, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		orgs, err := tables.Connectors.ShareOrgs(ctx, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		if c.ShareAll || len(orgs) != 0 {
+			add(row.ID, "shares", row.ID, append([]string{strconv.FormatBool(c.ShareAll)}, orgs...)...)
+		}
 		zones, err := tables.DNSDomains.ListByConnector(ctx, row.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if len(zones) != 0 {
-			return errs.Conflictf("Unmanage this connector's DNS domains before removing the installation.")
+		for _, z := range zones {
+			review := []string{z.Name, z.Scope, z.TileIngress, strconv.FormatBool(z.ShareAll)}
+			add(row.ID, "zone", z.ID, append(review, slices.Sorted(slices.Values(z.OrgIDs))...)...)
 		}
 	}
 	serverID, _, err := tables.Settings.Get(ctx, "server_config_connector")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ids[serverID] {
-		return errs.Conflictf("Unbind the server configuration before removing this connector.")
+		var binding []string
+		for _, key := range []string{"server_config_repo", "server_config_branch", "server_config_path", "server_config_auto"} {
+			v, _, err := tables.Settings.Get(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			binding = append(binding, v)
+		}
+		add(serverID, "server config", "server", binding...)
 	}
 	orgs, err := tables.Orgs.List(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, org := range orgs {
 		if ids[org.ConfigConnectorID] {
-			return errs.Conflictf("Unbind organization configurations before removing this connector.")
+			add(org.ConfigConnectorID, "organization config", org.ID, org.ConfigRepo, org.ConfigBranch, org.ConfigPath, strconv.FormatBool(org.ConfigAuto))
 		}
 		stacks, err := tables.Stacks.ListByOrg(ctx, org.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, stack := range stacks {
 			if ids[stack.ConfigConnectorID] {
-				return errs.Conflictf("Unbind stack configurations before removing this connector.")
+				add(stack.ConfigConnectorID, "stack config", stack.ID, stack.ConfigRepo, stack.ConfigBranch, stack.ConfigPath)
 			}
 		}
 	}
+	slices.SortFunc(out, func(a, b connectorRemovalDependency) int {
+		return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+func prepareConnectorRemovalAccounts(ctx context.Context, tx store.Tx, run store.ConnectorLifecycleRun, reviewed []connectorRemovalDependency) error {
+	in, err := tx.ConnectorInstalls.Get(ctx, run.InstallID)
+	if err != nil {
+		return err
+	}
+	rows, err := checkedConnectorRemovalAccounts(ctx, tx.Tables, in, run)
+	if err != nil {
+		return err
+	}
+	deps, err := connectorRemovalDependencies(ctx, tx.Tables, rows)
+	if err != nil {
+		return err
+	}
+	if !slices.EqualFunc(reviewed, deps, func(a, b connectorRemovalDependency) bool {
+		return a.Account == b.Account && a.Kind == b.Kind && a.ID == b.ID && slices.Equal(a.Review, b.Review)
+	}) {
+		return errs.Conflictf("The connector's saved dependencies changed. Review the removal again.")
+	}
+	for _, row := range rows {
+		if err := tx.Connectors.SetRemovalState(ctx, row.ID, store.ConnectorRemoving); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// Explicit account removal can release a retained identity after its zone
+// and config references have been cleared. Its remaining shares are metadata.
+func (o *Orchestrator) deleteRemovedConnector(ctx context.Context, id string) error {
+	return o.store.Tx(ctx, func(tx store.Tx) error {
+		c, err := tx.Connectors.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c.RemovalState != store.ConnectorRemoved {
+			return errs.Conflictf("This connection's removal state changed.")
+		}
+		deps, err := connectorRemovalDependencies(ctx, tx.Tables, []store.ConnectorSettings{{ID: id}})
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(deps, func(d connectorRemovalDependency) bool { return d.Kind != "shares" }) {
+			return errs.Conflictf("Clear this removed connection's saved DNS domains and configuration bindings before removing its identity.")
+		}
+		return tx.Connectors.Delete(ctx, id)
+	})
 }
 
 func (o *Orchestrator) removalAccountsForStep(ctx context.Context, in store.ConnectorInstall) ([]connectorRemovalAccount, error) {

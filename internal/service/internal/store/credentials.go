@@ -34,20 +34,27 @@ func (s credentials) ListByOrg(ctx context.Context, orgID string) ([]Credential,
 	return s.many(ctx, "org_id = ?", orgID)
 }
 
+// Connector removal states. An empty state represents an active or pending account.
+const (
+	ConnectorRemoving = "removing"
+	ConnectorRemoved  = "removed"
+)
+
 // Connector is a row of connectors: one connection of a kind, an org's or
 // the server's (OrgID nil), which the admin shares with named orgs
 // (connector_shares) or all of them (ShareAll). Settings is the kind's
 // sealed blob. Host is the host a git connection serves (its Git source
 // says); any other kind holds its kind there.
 type Connector struct {
-	ID        string    `db:"id" json:"id"`
-	OrgID     *string   `db:"org_id" json:"org_id"`
-	Kind      string    `db:"kind" json:"kind"`
-	Name      string    `db:"name" json:"name"`
-	Host      string    `db:"host" json:"host"`
-	Settings  string    `db:"settings" json:"-"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
-	ShareAll  bool      `db:"share_all" json:"share_all"`
+	ID           string    `db:"id" json:"id"`
+	OrgID        *string   `db:"org_id" json:"org_id"`
+	Kind         string    `db:"kind" json:"kind"`
+	Name         string    `db:"name" json:"name"`
+	Host         string    `db:"host" json:"host"`
+	Settings     string    `db:"settings" json:"-"`
+	RemovalState string    `db:"removal_state" json:"-"`
+	CreatedAt    time.Time `db:"created_at" json:"created_at"`
+	ShareAll     bool      `db:"share_all" json:"share_all"`
 	// Capabilities is what the connector does: "git", "dns".
 	Capabilities StringList `db:"capabilities" json:"capabilities"`
 	// CheckedAt is when the core last asked the provider (nil = never),
@@ -95,6 +102,7 @@ type ConnectorStore interface {
 	SetApp(ctx context.Context, id, name, settings string) error
 	// SetSettings rewrites the settings blob only.
 	SetSettings(ctx context.Context, id, settings string) error
+	SetRemovalState(ctx context.Context, id, state string) error
 	// SetCheck records a check of the provider: when, and its refusal.
 	SetCheck(ctx context.Context, id string, at time.Time, refusal string) error
 	Update(ctx context.Context, c Connector) error
@@ -206,6 +214,10 @@ func (s connectors) SetSettings(ctx context.Context, id, settings string) error 
 	}
 	res, err := s.q.ExecContext(ctx, "UPDATE connectors SET settings = ? WHERE id = ?", row.Settings, id)
 	return affected(res, err)
+}
+
+func (s connectors) SetRemovalState(ctx context.Context, id, state string) error {
+	return affected(s.q.ExecContext(ctx, "UPDATE connectors SET removal_state = ? WHERE id = ?", state, id))
 }
 
 func (s connectors) SetCheck(ctx context.Context, id string, at time.Time, refusal string) error {
