@@ -12,6 +12,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/slug"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -227,11 +228,17 @@ func (o *Orchestrator) DeleteEnv(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	ts, err := o.tiles.List(ctx, id)
+	stack, err := o.store.Stacks.Get(ctx, e.StackID)
 	if err != nil {
 		return err
 	}
-	if err := o.envs.Delete(ctx, e, len(ts)); err != nil {
+	if err := o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(stack.OrgID, stack.ID, id)), func() error {
+		ts, err := o.tiles.List(ctx, id)
+		if err != nil {
+			return err
+		}
+		return o.envs.Delete(ctx, e, len(ts))
+	}); err != nil {
 		return err
 	}
 	o.cancelWaitingFor(ctx, "env:"+id)

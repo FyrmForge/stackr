@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,6 +47,7 @@ type Leaf struct {
 	dests     store.BackupDestStore
 	schedules store.BackupScheduleStore
 	runs      store.BackupRunStore
+	moveMu    sync.Mutex // a move reserves its archive location when the run is created
 }
 
 func New(dests store.BackupDestStore, schedules store.BackupScheduleStore, runs store.BackupRunStore) *Leaf {
@@ -142,14 +144,42 @@ func (l *Leaf) Update(ctx context.Context, d store.BackupDest, s Dest, probe Pro
 	if err := l.fill(ctx, &d, s, probe, nil); err != nil {
 		return d, err
 	}
+	l.moveMu.Lock()
+	defer l.moveMu.Unlock()
+	current, err := l.dests.Get(ctx, d.ID)
+	if err != nil {
+		return d, err
+	}
+	if !sameArchiveLocation(current, d) {
+		runs, err := l.runs.ListByDest(ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
+		if slices.ContainsFunc(runs, MovePinned) {
+			return d, errs.Conflictf("%s holds backups reserved for environment move recovery", current.Name)
+		}
+	}
 	return d, l.dests.Update(ctx, d)
 }
 
 // Approve records that userID approved host:port addr for d's private
 // endpoint; d.Endpoint moving off addr makes it pending again.
 func (l *Leaf) Approve(ctx context.Context, d *store.BackupDest, addr, userID string) error {
-	d.ApprovedEndpoint, d.ApprovedBy = addr, userID
-	return l.dests.Update(ctx, *d)
+	l.moveMu.Lock()
+	defer l.moveMu.Unlock()
+	current, err := l.dests.Get(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	if current.Endpoint != d.Endpoint {
+		return errs.Conflictf("The destination endpoint changed before approval")
+	}
+	current.ApprovedEndpoint, current.ApprovedBy = addr, userID
+	if err := l.dests.Update(ctx, current); err != nil {
+		return err
+	}
+	*d = current
+	return nil
 }
 
 // Delete refuses the local destination and one a schedule or the panel's own
@@ -164,6 +194,8 @@ func (l *Leaf) Delete(ctx context.Context, d store.BackupDest, usedByPanel bool)
 	if usedByPanel {
 		return errs.Conflictf("the panel backup still uses %s", d.Name)
 	}
+	l.moveMu.Lock()
+	defer l.moveMu.Unlock()
 	all, err := l.schedules.List(ctx)
 	if err != nil {
 		return err
@@ -765,7 +797,15 @@ func (l *Leaf) Prune(ctx context.Context, obj Objects, prefix string, keep int, 
 	if err != nil || len(keys) <= keep {
 		return nil
 	}
-	rows, _ := l.runs.ListByPrefix(ctx, prefix+"/")
+	rows, err := l.runs.ListByPrefix(ctx, prefix+"/")
+	if err != nil {
+		return nil // the retention of those objects is unknown
+	}
+	for _, r := range rows {
+		if MovePinned(r) {
+			protect = append(protect, r.ObjectKey)
+		}
+	}
 	if r, ok := newestDone(rows); ok {
 		protect = append(protect, r.ObjectKey)
 	}

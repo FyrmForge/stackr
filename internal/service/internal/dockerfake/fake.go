@@ -336,6 +336,22 @@ func (f *Fake) StopRemove(_ context.Context, id string) error {
 	return err
 }
 
+func (f *Fake) RemoveStopped(_ context.Context, id string) error {
+	if err := f.rec("RemoveStopped", id); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id = f.resolve(id)
+	for _, c := range f.Containers {
+		if c.ID == id && !f.removed[id] && c.State != "created" && c.State != "exited" && c.State != "dead" {
+			return errors.New("container is not stopped")
+		}
+	}
+	f.removed = mark(f.removed, id)
+	return nil
+}
+
 // resolve maps a name to the id of the live container that has it, as the
 // daemon does, else to the id of what Run, Create or a helper made under it
 // (removed ones included); anything else comes back as given. Callers hold f.mu.
@@ -493,6 +509,11 @@ func (f *Fake) Inspect(_ context.Context, id string) (docker.Detail, error) {
 // there, never asks for a subnet (unless StrictNets); Subnets keeps the ones callers offered.
 func (f *Fake) EnsureNetwork(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
 	f.mu.Lock()
+	if _, scoped := docker.IPv4Bridge(ctx); scoped && f.Gateway[name].IsValid() && !subset(labels, f.NetLabels[name]) {
+		f.mu.Unlock()
+		_ = f.rec("EnsureNetwork", name)
+		return docker.ErrNetworkIsolation
+	}
 	if f.StrictNets {
 		err := f.strictNet(name, subnet)
 		if err == nil {

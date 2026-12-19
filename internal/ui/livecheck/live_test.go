@@ -24,7 +24,7 @@ func TestLiveRegionsPoll(t *testing.T) {
 		c    templ.Component
 		want string
 	}{
-		"placement moving": {placement.Placement(placement.View{Scope: "env", RunsOn: true, Live: "/p"}), `hx-select="#placement-moving"`},
+		"placement moving": {envui.Settings(envui.SettingsView{PlacementStream: "/p", Refresh: "/settings"}), `hx-trigger="sse:placement"`},
 		"placement offers": {placement.Placement(placement.View{Scope: "org", RunsOn: true, Live: "/p"}), `hx-select="#placement-offers"`},
 		"org members":      {orgui.Members(orgui.MembersView{Base: "/o"}), `hx-select="#org-members"`},
 		"org keys":         {orgui.Keys(orgui.KeysView{Base: "/o"}), `hx-select="#org-keys"`},

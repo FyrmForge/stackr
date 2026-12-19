@@ -449,6 +449,23 @@ func (d *Docker) StopRemove(ctx context.Context, id string) error {
 	return d.save()
 }
 
+func (d *Docker) RemoveStopped(ctx context.Context, id string) error {
+	if err := d.chaos.hit(ctx, "containers", "RemoveStopped"); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.find(id)
+	if c == nil {
+		return notFound("container", id)
+	}
+	if c.running() || c.Name == installspec.ProxyName {
+		return conflict("the container cannot be removed while running")
+	}
+	delete(d.st.Containers, c.ID)
+	return d.save()
+}
+
 func (d *Docker) Rename(ctx context.Context, id, name string) error {
 	if err := d.chaos.hit(ctx, "containers", "Rename"); err != nil {
 		return err
@@ -509,6 +526,9 @@ func (d *Docker) List(ctx context.Context, labels map[string]string) ([]docker.C
 		row := docker.Container{
 			ID: c.ID, Name: c.Name, Image: c.Image, State: c.State, Health: c.health(),
 			Labels: maps.Clone(c.Labels), HostNetwork: c.HostNetwork,
+		}
+		for name := range c.Nets {
+			row.NetworkNames = append(row.NetworkNames, name)
 		}
 		if c.running() {
 			row.Nets = maps.Clone(c.Nets)
@@ -622,7 +642,14 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string, subnet netip.Pr
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.st.Networks[name]; ok {
+	if existing, ok := d.st.Networks[name]; ok {
+		if _, scoped := docker.IPv4Bridge(ctx); scoped {
+			for key, val := range labels {
+				if existing.Labels[key] != val {
+					return docker.ErrNetworkIsolation
+				}
+			}
+		}
 		return nil
 	}
 	if !subnet.IsValid() {

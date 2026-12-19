@@ -29,6 +29,11 @@ const (
 	Skipped    = "skipped"    // a schedule fired while its node was offline; it never ran
 )
 
+const (
+	Normal = store.JobLaneNormal
+	System = store.JobLaneSystem
+)
+
 // Live is "still going to happen". A parked job is live.
 func Live(state string) bool {
 	switch state {
@@ -48,8 +53,7 @@ func Cancellable(state string) bool {
 	return state == Queued || state == Waiting
 }
 
-// LockSet is the one function that turns the tiles a job touches into its
-// lock: sorted, deduplicated. A priority lane later changes only this.
+// LockSet sorts and deduplicates the exact keys of the work a job does.
 func LockSet(tileIDs ...string) []string {
 	s := slices.Clone(tileIDs)
 	slices.Sort(s)
@@ -65,13 +69,9 @@ const All = "*"
 // apart from the panel upgrade.
 const WorkerRollout = "worker-rollout"
 
-// Overlaps reports whether two lock sets share a tile, or either holds All.
-func Overlaps(a, b []string) bool {
-	if slices.Contains(a, All) || slices.Contains(b, All) {
-		return true
-	}
-	return slices.ContainsFunc(a, func(t string) bool { return slices.Contains(b, t) })
-}
+// VolumeToDisk uses its environment lock for config and claims its volume
+// and mounting tiles separately.
+const VolumeToDisk = "volume-to-disk"
 
 // Ahead is the live jobs queued job j waits behind, in the runner's order:
 // every running job and every older queued one whose lock overlaps j's.
@@ -79,7 +79,7 @@ func Overlaps(a, b []string) bool {
 func Ahead(j store.Job, live []store.Job) []store.Job {
 	var out []store.Job
 	for _, o := range live {
-		if o.ID == j.ID || !Overlaps(j.LockSet, o.LockSet) {
+		if o.ID == j.ID || !JobsOverlap(j, o) {
 			continue
 		}
 		if o.State == Running || (o.State == Queued && o.CreatedAt.Before(j.CreatedAt)) {
@@ -121,13 +121,13 @@ func Waits(j store.Job, live []store.Job, held bool) string {
 	switch {
 	case held: // every kind, a worker rollout too
 		return "Waits for the panel upgrade"
-	case slices.Contains(j.LockSet, All):
+	case slices.Contains(Keys(j), All):
 		if n := RunningAhead(j, live); n > 0 {
 			return "Waits for " + RunningJobs(n)
 		}
 		return ""
 	}
-	if i := slices.IndexFunc(ahead, func(o store.Job) bool { return slices.Contains(o.LockSet, All) }); i >= 0 {
+	if i := slices.IndexFunc(ahead, func(o store.Job) bool { return slices.Contains(Keys(o), All) }); i >= 0 {
 		if ahead[i].Kind == WorkerRollout {
 			return "Waits for the worker upgrade"
 		}
@@ -136,15 +136,38 @@ func Waits(j store.Job, live []store.Job, held bool) string {
 	return ""
 }
 
-// Supersedes is the Railway rule's other half, next to the lock key: a newer
-// job replaces an older one only when it is the same kind and redoes every
-// tile of it (DECIDE 16). Anything else queues behind.
+// Supersedes reports whether a newer job of the same kind and lane redoes
+// every exact resource of the older one (DECIDE 16). System steps never
+// supersede one another.
 func Supersedes(newer, older store.Job) bool {
-	if newer.Kind != older.Kind {
+	lane := func(j store.Job) string {
+		if j.Lane == "" {
+			return Normal
+		}
+		return j.Lane
+	}
+	if newer.Kind != older.Kind || lane(newer) != lane(older) || lane(newer) == System {
 		return false
 	}
-	for _, t := range older.LockSet {
-		if !slices.Contains(newer.LockSet, t) {
+	newKeys := slices.Concat(newer.LockSet, newer.Claims)
+	newPaths := claimPaths(newer.Claims)
+	for _, key := range older.LockSet {
+		if !slices.Contains(newKeys, key) &&
+			!slices.ContainsFunc(newPaths, func(path []string) bool { return legacyKey(path[0]) == key }) {
+			return false
+		}
+	}
+	for _, key := range older.Claims {
+		if slices.Contains(newKeys, key) {
+			continue
+		}
+		path := decodeClaim(key)
+		if len(path) == 0 {
+			return false
+		}
+		id := path[0]
+		if !slices.Contains(newer.LockSet, legacyKey(id)) &&
+			!slices.ContainsFunc(newPaths, func(path []string) bool { return path[0] == id }) {
 			return false
 		}
 	}
@@ -182,12 +205,20 @@ func (l *Leaf) Create(
 	releaseID *string,
 	logDir string,
 ) (store.Job, error) {
+	j := NewQueued(ctx, kind, lock, payload, releaseID, logDir)
+	return j, l.Insert(ctx, j)
+}
+
+// NewQueued builds a job row without persisting it so a caller can write
+// the row and its queue metadata together.
+func NewQueued(ctx context.Context, kind string, lock []string, payload string, releaseID *string, logDir string) store.Job {
 	id := uuid.NewString()
 	actor, key := store.ActorFrom(ctx)
-	j := store.Job{
+	return store.Job{
 		ID:         id,
 		Kind:       kind,
 		State:      Queued,
+		Lane:       Normal,
 		ReleaseID:  releaseID,
 		LockSet:    LockSet(lock...),
 		Payload:    payload,
@@ -196,8 +227,10 @@ func (l *Leaf) Create(
 		ActorID:    actor,
 		ActorKeyID: key,
 	}
-	return j, l.jobs.Create(ctx, j)
 }
+
+// Insert persists a prepared job row.
+func (l *Leaf) Insert(ctx context.Context, j store.Job) error { return l.jobs.Create(ctx, j) }
 
 // Start marks a job running.
 func (l *Leaf) Start(ctx context.Context, j store.Job) (store.Job, error) {
@@ -206,11 +239,17 @@ func (l *Leaf) Start(ctx context.Context, j store.Job) (store.Job, error) {
 	j.StartedAt = &now
 	j.WaitingParam = nil
 	j.Error = ""
+	j.DispatchReview = ""
 	return j, l.jobs.Update(ctx, j)
 }
 
 // SetLock writes j's row, for a lock set that grew while it ran.
 func (l *Leaf) SetLock(ctx context.Context, j store.Job) error { return l.jobs.Update(ctx, j) }
+
+// SaveDispatchReview remembers the pre-pause revision of a waiting job.
+func (l *Leaf) SaveDispatchReview(ctx context.Context, j store.Job) error {
+	return l.jobs.Update(ctx, j)
+}
 
 // Finish writes a terminal state, with the reason when there is one.
 func (l *Leaf) Finish(ctx context.Context, j store.Job, state, reason string) error {
@@ -222,7 +261,7 @@ func (l *Leaf) Finish(ctx context.Context, j store.Job, state, reason string) er
 // Park sets a running job waiting on a param, with j's payload. A row no
 // longer running (cancelled while the handler returned) stays as it is.
 func (l *Leaf) Park(ctx context.Context, j store.Job, param string) error {
-	return l.jobs.ParkIfRunning(ctx, j.ID, param, j.Payload)
+	return l.jobs.ParkIfRunning(ctx, j.ID, param, j.Payload, j.DispatchReview)
 }
 
 // Requeue puts a waiting job back in line, at its original age, in one

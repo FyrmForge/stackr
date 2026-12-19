@@ -3,11 +3,44 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
+
+func TestMoveAndPromoteRoutesRequirePlacementAuthorityAndACombinedPlan(t *testing.T) {
+	w := newWorld(t)
+	release := w.env.Release(t, w.tile.Stack, 9)
+	viewer := w.env.User(t, "viewer@x", false)
+	w.env.Member(t, w.acme, viewer, "viewer")
+	viewerKey := w.env.APIKey(t, viewer, w.acme)
+	const envPath = "/orgs/acme/stacks/shop/envs/dev"
+	path := envPath + "/promote/" + release
+	for _, call := range []struct{ method, path, body string }{
+		{"GET", path + "/move-plan", ""},
+		{"POST", path + "/move", `{"review":"unreviewed","keep_dns":true}`},
+	} {
+		if code, data := w.do(t, viewerKey, call.method, call.path, call.body); code != http.StatusForbidden {
+			t.Errorf("viewer %s %s = %d %s", call.method, call.path, code, data)
+		}
+		if code, data := w.do(t, w.owner, call.method, call.path, call.body); code != http.StatusConflict || !strings.Contains(data, "one move") {
+			t.Errorf("owner review without a move %s %s = %d %s", call.method, call.path, code, data)
+		}
+	}
+	move, _ := w.env.RunningMovePromotion(t, w.tile.Env, release, w.env.Worker(t, "move-worker", "issuer"), 9)
+	code, body := w.do(t, w.owner, "GET", envPath+"/backup-move?move_id="+move, "")
+	var status struct {
+		MoveID    string                       `json:"move_id"`
+		Promotion *service.MovePromotionStatus `json:"promotion"`
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &status) != nil || status.MoveID != move ||
+		status.Promotion == nil || status.Promotion.ReleaseID != release || status.Promotion.Number != 9 ||
+		status.Promotion.JobID != "promotion-job" || status.Promotion.State != "running" {
+		t.Fatalf("combined API progress = %d %s", code, body)
+	}
+}
 
 // B2, B20: the dry run names what blocks a promote in one field, and the
 // real promote and a rollback both refuse with exactly that text: one verb,

@@ -70,6 +70,7 @@ var verbLevels = map[Verb]Level{
 	"admin.read":         LevelAdmin,
 	"serverdefaults.set": LevelAdmin,
 	"node.manage":        LevelAdmin,
+	"env.move.recover":   LevelAdmin,
 	"container.admin":    LevelAdmin,
 	"proxy.admin":        LevelAdmin,
 	"user.admin":         LevelAdmin,

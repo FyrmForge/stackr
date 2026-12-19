@@ -1,0 +1,47 @@
+package connectors
+
+type LifecycleStep struct {
+	Name, Description string
+	Warnings          []string
+	RetrySafe         bool
+}
+
+type LifecycleStage struct {
+	Name     string
+	Warnings []string
+	Steps    []LifecycleStep
+}
+
+templ LifecycleWarnings(warnings []string) {
+	for _, warning := range warnings {
+		@warnLine() {
+			{ warning }
+		}
+	}
+}
+
+templ LifecycleSteps(steps []LifecycleStep) {
+	if len(steps) > 0 {
+		<ol class="list-decimal space-y-2 pl-5">
+			for _, step := range steps {
+				<li class="space-y-1 text-sm">
+					{ step.Name }
+					if step.Description != "" {
+						<p class="text-xs text-rw-muted">{ step.Description }</p>
+					}
+					if step.RetrySafe {
+						<p class="text-xs text-rw-muted">Safe to retry on failure.</p>
+					}
+					@LifecycleWarnings(step.Warnings)
+				</li>
+			}
+		</ol>
+	}
+}
+
+templ ApprovePermission(p Perm) {
+	<label class="flex items-start gap-2 text-sm text-rw-text">
+		<input type="checkbox" name="approved" value={ p.Name } class="mt-0.5 accent-rw-accent"/>
+		<span>Approve { p.Name }</span>
+	</label>
+}

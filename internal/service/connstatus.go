@@ -297,6 +297,10 @@ func (o *Orchestrator) UpdateConnector(ctx context.Context, orgID *string, id st
 	if c.Pending {
 		return Connector{}, errs.Conflictf("This connector is still being set up.")
 	}
+	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)
+	if err != nil {
+		return Connector{}, err
+	}
 	k, conn, err := o.open(c)
 	if err != nil {
 		return Connector{}, err

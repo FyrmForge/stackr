@@ -15,6 +15,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
+	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
@@ -24,6 +25,81 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/vip"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
+
+func TestRebuildVIPsExcludesOnlyRecordedStoppedMoveSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	n := newTwoNodes(t)
+	const sourceVIP, targetVIP = "10.208.5.10", "10.209.1.10"
+	labels := func(role string) map[string]string {
+		return map[string]string{tile.LabelTile: n.devT.ID, tile.LabelRole: role}
+	}
+	n.ctlFake.Locked(func() {
+		n.ctlFake.Containers = []docker.Container{
+			{ID: "source-pause", State: "running", Labels: labels("pause"), Nets: map[string]string{n.dev.Network: sourceVIP}},
+			{ID: "source-replica", State: "running", Labels: labels("replica"), Nets: map[string]string{n.dev.Network: "10.208.5.11"}},
+		}
+	})
+	must(t, n.orch.rebuildVIPs(ctx))
+	if scripts := *n.ctlRS; !strings.Contains(scripts[len(scripts)-1], "-d "+sourceVIP+"/32") {
+		t.Fatal("the source VIP was never routed")
+	}
+	m := EnvMove{ID: uuid.NewString(), EnvID: n.dev.ID, FromNode: n.ctl.ID, ToNode: "w1",
+		Format: store.EnvMoveBackup, Phase: move.Starting, StartedAt: time.Now()}
+	state := backupMoveOperation{Plan: plannedBackupMove{EnvID: n.dev.ID, From: n.ctl.ID, To: "w1", Tiles: []string{n.devT.ID}},
+		SourceTouched: true, SourceContainers: []string{"source-pause", "source-replica"}}
+	must(t, setBackupMoveState(&m, state))
+	must(t, n.st.Moves.Create(ctx, m))
+	n.ctlFake.Locked(func() {
+		for i := range n.ctlFake.Containers {
+			n.ctlFake.Containers[i].State = "exited"
+			n.ctlFake.Containers[i].Nets = nil
+		}
+	})
+	requireFailure := func() {
+		t.Helper()
+		if err := n.orch.rebuildVIPs(ctx); err == nil || !strings.Contains(err.Error(), "could not read") {
+			t.Fatalf("unverified pause unexpectedly skipped: %v", err)
+		}
+	}
+	requireFailure()
+
+	must(t, n.st.Environments.SetNode(ctx, n.dev.ID, "w1"))
+	requireFailure() // the move's own placement commit is required
+	state.TargetMayWrite = true
+	must(t, setBackupMoveState(&m, state))
+	must(t, n.st.Moves.Update(ctx, m))
+	n.wFake.Locked(func() {
+		n.wFake.Containers = []docker.Container{
+			{ID: "target-pause", State: "running", Labels: labels("pause"), Nets: map[string]string{n.dev.Network: targetVIP}},
+			{ID: "target-replica", State: "running", Labels: labels("replica"), Nets: map[string]string{n.dev.Network: "10.209.1.11"}},
+		}
+	})
+	n.ctlFake.Locked(func() { n.ctlFake.Containers[0].ID = "replaced-pause" })
+	requireFailure() // a different pause was never owned by the move
+	n.ctlFake.Locked(func() {
+		n.ctlFake.Containers[0].ID = "source-pause"
+		n.ctlFake.Containers[1].State = "running"
+	})
+	requireFailure() // the old replica is still active
+	n.ctlFake.Locked(func() { n.ctlFake.Containers[1].State = "exited" })
+
+	must(t, n.orch.rebuildVIPs(ctx))
+	must(t, n.orch.filterBuildNode(docker.WithNode(ctx, n.ctl.ID)))
+	if scripts := *n.ctlRS; strings.Contains(scripts[len(scripts)-1], "-d "+sourceVIP+"/32") {
+		t.Fatal("the obsolete VIP still routes after the rebuild")
+	}
+	if scripts := *n.wRS; !strings.Contains(scripts[len(scripts)-1], "-d "+targetVIP+"/32") {
+		t.Fatal("the destination VIP did not receive its route")
+	}
+
+	now := time.Now()
+	m.Phase, m.FinishedAt = move.Done, &now
+	must(t, n.st.Moves.Update(ctx, m))
+	must(t, n.orch.rebuildVIPs(ctx)) // explicit recovery can retain the source
+	n.wFake.Locked(func() { n.wFake.Containers[0].Nets = nil })
+	requireFailure() // a broken pause on the current node is still an error
+}
 
 // A panel restart gives a fresh vip.Table; without the boot rebuild the first
 // route redeclares STACKR-VIP and drops every other tile's jump.

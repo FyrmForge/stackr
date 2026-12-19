@@ -22,8 +22,9 @@ type (
 // except a plan blocked only on host access: that queues and parks on an
 // admin's approval.
 type PromotePlan struct {
-	Plan      *Plan `json:"plan"`
-	CanDeploy bool  `json:"can_deploy"`
+	Plan          *Plan `json:"plan"`
+	CanDeploy     bool  `json:"can_deploy"`
+	CanReviewMove bool  `json:"can_review_move,omitempty"`
 	// Access is the "<tile> <perm>" lines of the elevated access the plan
 	// waits on, when that is its only blocker; nil = none.
 	Access []string `json:"access,omitempty"`
@@ -55,7 +56,7 @@ func (o *Orchestrator) PlanPromote(ctx context.Context, by *Principal, envID, re
 	if err != nil {
 		return PromotePlan{}, err
 	}
-	out := PromotePlan{Plan: p, CanDeploy: !p.Blocked() || p.OnlyHostAccess()}
+	out := PromotePlan{Plan: p, CanDeploy: !p.Blocked() || p.OnlyHostAccess(), CanReviewMove: ok && p.OnlySingleMove()}
 	if p.OnlyHostAccess() {
 		if s, ok := hostgrant.Parse(p.Blockers[0]); ok {
 			out.Access = s.Lines

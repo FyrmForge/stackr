@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN dispatch_review TEXT NOT NULL DEFAULT '';

@@ -61,6 +61,8 @@ type ContainerSpec struct {
 	// HostNetwork runs in the host's network namespace; Networks and Ports
 	// are ignored (the proxy and stackrd itself).
 	HostNetwork bool
+	// DisableNetwork gives the container only its own loopback device.
+	DisableNetwork bool `json:",omitempty"`
 	// PidHost runs in the host's PID namespace (the host helper).
 	PidHost    bool
 	CapAdd     []string // e.g. NET_ADMIN
@@ -92,6 +94,7 @@ type ContainerSpec struct {
 	// extract: dropped the 5s interval default (docker's is 30s, the deploy
 	// gate waits on the first check), belongs in flow/deploy spec build.
 	HealthCmd          string
+	DisableHealthcheck bool `json:",omitempty"`
 	HealthIntervalS    int
 	HealthTimeoutS     int
 	HealthRetries      int
@@ -146,6 +149,8 @@ type Container struct {
 	IPs    []string          `json:"ips"`
 	// Nets is the address per network name, running containers only.
 	Nets map[string]string `json:"-"`
+	// NetworkNames includes attachments without an address, such as stopped containers.
+	NetworkNames []string `json:"-"`
 	// HostNetwork: the container runs in the host's network namespace.
 	HostNetwork bool `json:"-"`
 	// Published: the running container has a host port published (the list
@@ -160,6 +165,7 @@ type Detail struct {
 	Running                         bool
 	Health                          string
 	RestartCount                    int
+	RestartPolicy                   string
 	ExitCode                        int  // the last exit's, once it stopped
 	OOMKilled                       bool // the kernel killed it for memory
 	// HealthInterval, HealthStartPeriod and HealthRetries are the container's
@@ -182,6 +188,7 @@ type Detail struct {
 type VolumeInfo struct {
 	Name, Driver, Created, Mountpoint string
 	Labels                            map[string]string
+	Options                           map[string]string
 	SizeBytes                         int64    // -1 = unknown
 	UsedBy                            []string // running containers mounting it
 	HeldBy                            []string // stopped containers mounting it
@@ -189,10 +196,11 @@ type VolumeInfo struct {
 
 // Image is one local image.
 type Image struct {
-	ID     string
-	Tags   []string // repo:tag
-	Labels map[string]string
-	Size   int64
+	ID      string
+	Tags    []string // repo:tag
+	Digests []string // repo@digest
+	Labels  map[string]string
+	Size    int64
 }
 
 // ErrNotFound: the container, network, volume or image does not exist.

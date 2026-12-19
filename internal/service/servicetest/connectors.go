@@ -63,7 +63,7 @@ func (e *Env) Connectors(t *testing.T) *Connectors {
 			if !ok {
 				return nil, lregistry.ErrNotFound
 			}
-			return extmanifest.Parse(b, builtin)
+			return extmanifest.ParseWithLifecycle(b, builtin)
 		},
 		Copy: func(_ context.Context, src, _ string, auth authn.Authenticator, _ http.RoundTripper, p []string) (imgcopy.Result, error) {
 			x.mu.Lock()

@@ -33,8 +33,65 @@ type ReviewView struct {
 	Danger  bool
 	Action  string // POST of the button; "" = the viewer cannot promote
 	Include string // hx-include of the removal ticks, "" = none
+	Values  string // the immutable confirmation returned by the service
+	Busy    string
+	Move    *ReviewMove
 	// Live is this view's own GET, polled while a block can clear by itself.
 	Live string
+}
+
+type ReviewMove struct {
+	From, To, Destination string
+	Volumes, ManualDNS, ManagedDNS []string
+	DNSChoice, DNSReview string
+	Progress, Stream, Refresh string
+	Result string
+}
+
+templ ReleaseMoveProgress(back, title string, progress templ.Component) {
+	<div id="tab-releases" class="space-y-4">
+		<a href={ templ.SafeURL(back) } hx-get={ back } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML" class="link text-sm">Releases</a>
+		<h2 class="text-base font-semibold text-rw-text">{ title }</h2>
+		@progress
+	</div>
+}
+
+templ reviewMove(v ReviewMove) {
+	if v.Stream != "" {
+		<div hidden hx-ext="sse" sse-connect={ v.Stream }>
+			<span hx-get={ v.Refresh } hx-trigger="sse:promotion" hx-target={ "#" + DrawerRoot } hx-swap="outerHTML"></span>
+		</div>
+	}
+	if v.Progress != "" {
+		<p class="text-sm">
+			{ v.Result } <a href={ templ.SafeURL(v.Progress) } class="link">Move progress</a>
+		</p>
+	}
+	if v.To != "" {
+		<section class="panel space-y-2 p-4 text-sm" aria-label="Environment move">
+			<h3 class="font-medium">Move from { v.From } to { v.To }</h3>
+			<p>The environment is unavailable during the move. Stackr verifies the release on the destination before removing the source copy.</p>
+			if len(v.Volumes) > 0 {
+				<p>Backup destination <strong>{ v.Destination }</strong></p>
+				<ul class="list-disc pl-5" aria-label="Volumes to back up">
+					for _, volume := range v.Volumes {
+						<li>{ volume }</li>
+					}
+				</ul>
+			} else {
+				<p>There are no volumes to transfer.</p>
+			}
+			if len(v.ManualDNS) > 0 {
+				<p>Manual DNS updates for { strings.Join(v.ManualDNS, ", ") }.</p>
+			}
+			if len(v.ManagedDNS) > 0 {
+				<p>{ v.DNSChoice } { strings.Join(v.ManagedDNS, ", ") }.</p>
+			}
+			if v.DNSReview != "" {
+				<a href={ templ.SafeURL(v.DNSReview) } hx-get={ v.DNSReview } hx-target={ "#" + DrawerRoot } hx-swap="outerHTML" class="link">Change the managed DNS choice</a>
+			}
+		</section>
+	}
 }
 
 // ReviewSkip is the line "Release 3 (b653b0c) is newer config and is not in
@@ -103,6 +160,9 @@ func (v ReviewView) reviewNote() string {
 		}
 		return "Fix what blocks it first."
 	case v.Danger || v.Access != nil || len(v.Notes) > 0 || v.Skip != nil:
+		return ""
+	}
+	if v.Busy != "" {
 		return ""
 	}
 	return "Nothing is deployed until you press it."
@@ -315,6 +375,9 @@ templ Review(v ReviewView) {
 			What changes:
 			{ " " + strconv.Itoa(add) + " to add, " + strconv.Itoa(change) + " to change, " + strconv.Itoa(remove) + " to remove" }
 		</p>
+		if v.Move != nil {
+			@reviewMove(*v.Move)
+		}
 		if v.Running != nil {
 			<div class="banner banner-danger" role="status">
 				<p class="font-medium">Cannot promote yet</p>
@@ -394,17 +457,30 @@ templ Review(v ReviewView) {
 		<div class="flex flex-wrap items-center gap-3">
 			<button
 				type="button"
-				class={ "btn", templ.KV("btn-danger", v.Danger), templ.KV("btn-primary", !v.Danger) }
+				class={ "btn", templ.KV("btn-danger", v.Danger), templ.KV("btn-primary", !v.Danger), templ.KV("group", v.Busy != "") }
 				disabled?={ v.blocked() }
 				if !v.blocked() {
 					hx-post={ v.Action }
 					hx-target={ "#" + DrawerRoot }
 					hx-swap="outerHTML"
 				}
+				if !v.blocked() && v.Values != "" {
+					hx-vals={ v.Values }
+				}
+				if v.Busy != "" {
+					hx-disabled-elt="this"
+				}
 				if !v.blocked() && v.Include != "" {
 					hx-include={ v.Include }
 				}
-			>{ v.Button }</button>
+			>
+				if v.Busy != "" {
+					<span class="group-[.htmx-request]:hidden">{ v.Button }</span>
+					<span class="hidden group-[.htmx-request]:inline" role="status">{ v.Busy }</span>
+				} else {
+					{ v.Button }
+				}
+			</button>
 			if n := v.reviewNote(); n != "" {
 				<span class="text-sm text-rw-muted">{ n }</span>
 			}

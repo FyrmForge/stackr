@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/move"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -22,11 +25,60 @@ type MoveStep struct {
 
 // MoveStatus is the newest move of an env, as the progress view shows it.
 type MoveStatus struct {
-	Move     EnvMove
-	Path     string // org/stack/env
-	From, To string // node names
-	Active   bool
-	Steps    []MoveStep
+	Move           EnvMove
+	Path           string // org/stack/env
+	From, To       string // node names
+	Active         bool
+	Steps          []MoveStep
+	JobID          string
+	NeedsAttention bool
+	TargetMayWrite bool
+	SourceTouched  bool
+	BackupMove     bool
+	CanCancel      bool
+	Cancelled      bool
+	FromPlacement  string
+	ToPlacement    string
+	FailureReason  string
+	Cleanup        []MoveCleanupStatus
+	MoveStep       string
+	RecoveryAction BackupMoveRecoveryAction
+	Recovering     bool
+	SourceRetained bool
+	Promotion      *MovePromotionStatus
+}
+
+type MovePromotionStatus struct {
+	ReleaseID string `json:"release_id"`
+	Number    int    `json:"release_number,omitempty"`
+	JobID     string `json:"job_id,omitempty"`
+	State     string `json:"state"`
+}
+
+// ReleaseMoveStatus finds the newest combined operation for this release in
+// the environment, even if a different move was subsequently reviewed.
+func (o *Orchestrator) ReleaseMoveStatus(ctx context.Context, envID, releaseID string) (*MoveStatus, error) {
+	rows, err := o.store.Moves.ListByEnv(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	var newest EnvMove
+	for _, m := range rows {
+		if m.Format != store.EnvMoveBackup || !m.StartedAt.After(newest.StartedAt) {
+			continue
+		}
+		state, err := decodeBackupMove(m)
+		if err != nil {
+			return nil, err
+		}
+		if state.Promote != nil && state.Promote.ReleaseID == releaseID {
+			newest = m
+		}
+	}
+	if newest.ID == "" {
+		return nil, nil
+	}
+	return o.envMoveStatus(ctx, newest)
 }
 
 // EnvMoveStatus is the env's newest move, nil when it never moved.
@@ -36,12 +88,86 @@ func (o *Orchestrator) EnvMoveStatus(ctx context.Context, envID string) (*MoveSt
 		return nil, err
 	}
 	m := slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) })
+	return o.envMoveStatus(ctx, m)
+}
+
+// BackupEnvMoveStatus scopes progress to the requested environment and
+// operation. An empty operation ID selects the latest reviewed backup move.
+func (o *Orchestrator) BackupEnvMoveStatus(ctx context.Context, envID, moveID string) (*MoveStatus, error) {
+	if moveID != "" {
+		m, err := o.store.Moves.Get(ctx, moveID)
+		if err != nil {
+			return nil, err
+		}
+		if m.EnvID != envID || m.Format != store.EnvMoveBackup {
+			return nil, errs.ErrNotFound
+		}
+		return o.envMoveStatus(ctx, m)
+	}
+	ms, err := o.store.Moves.ListByEnv(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	ms = slices.DeleteFunc(ms, func(m store.EnvMove) bool { return m.Format != store.EnvMoveBackup })
+	if len(ms) == 0 {
+		return nil, nil
+	}
+	m := slices.MaxFunc(ms, func(a, b store.EnvMove) int { return a.StartedAt.Compare(b.StartedAt) })
+	return o.envMoveStatus(ctx, m)
+}
+
+func (o *Orchestrator) backupPlacementName(ctx context.Context, id string) string {
+	if id != "" {
+		if placement, err := o.store.Placements.Get(ctx, id); err == nil {
+			return placement.Name
+		}
+	}
+	return "Default placement"
+}
+
+func (o *Orchestrator) envMoveStatus(ctx context.Context, m EnvMove) (*MoveStatus, error) {
 	name := o.nodeNamer(ctx)
 	s := &MoveStatus{Move: m, From: name(m.FromNode), To: name(m.ToNode)}
-	if e, err := o.store.Environments.Get(ctx, envID); err == nil {
+	if e, err := o.store.Environments.Get(ctx, m.EnvID); err == nil {
 		s.Path, _ = o.pmEnvPath(ctx, e)
 	}
 	s.Active = m.Phase != move.Done && m.Phase != move.RolledBack
+	if m.Format == store.EnvMoveBackup {
+		var state backupMoveOperation
+		if err := json.Unmarshal([]byte(m.Operation), &state); err != nil {
+			return nil, err
+		}
+		if m.Error != "" {
+			s.FailureReason = safeBackupMoveFailure(state)
+			s.Move.Error = s.FailureReason
+		}
+		s.backupProgress(state)
+		s.backupPromotionProgress(state)
+		s.backupRecoveryStatus(ctx, o, state)
+		s.Cancelled = state.Cancelled
+		if !s.Cancelled && m.FinishedAt != nil && m.Phase == move.RolledBack && !state.SourceTouched {
+			// Read cancellations written before the operation recorded the
+			// operator's decision separately from an untouched failure.
+			current, err := o.jobs.Get(ctx, state.JobID)
+			s.Cancelled = err == nil && current.State == job.Cancelled
+		}
+		s.BackupMove, s.SourceTouched = true, state.SourceTouched
+		s.FromPlacement, s.ToPlacement = state.Plan.FromName, state.Plan.ToName
+		if s.FromPlacement == "" {
+			s.FromPlacement = o.backupPlacementName(ctx, state.Plan.FromPlacement)
+		}
+		if s.ToPlacement == "" {
+			s.ToPlacement = o.backupPlacementName(ctx, state.Plan.Placement)
+		}
+		for _, item := range state.Cleanup {
+			s.Cleanup = append(s.Cleanup, item.MoveCleanupStatus)
+		}
+		if s.Active && !state.SourceTouched && state.Step == backupMoveStop {
+			current, err := o.jobs.Get(ctx, state.JobID)
+			s.CanCancel = err == nil && (current.State == job.Queued || job.Terminal(current.State))
+		}
+		return s, nil
+	}
 	type stepDef struct{ phase, label string }
 	defs := []stepDef{{move.Stopping, "Stop"}, {move.Copying, "Copy"}, {move.Starting, "Start on " + s.To}, {move.Cleaning, "Remove old containers"}}
 	if m.Live {
@@ -62,6 +188,93 @@ func (o *Orchestrator) EnvMoveStatus(ctx context.Context, envID string) (*MoveSt
 		s.Steps = append(s.Steps, st)
 	}
 	return s, nil
+}
+
+func safeBackupMoveFailure(state backupMoveOperation) string {
+	if !state.SourceTouched {
+		return "The move stopped before changing the source. Review the plan before trying again."
+	}
+	if state.Step == backupMoveClean {
+		return "Source cleanup stopped. Check the recorded cleanup results before doing more work."
+	}
+	if state.Step == backupMovePromote {
+		return "The environment moved, but Stackr could not verify the approved release. The source and target copies are held for inspection."
+	}
+	if state.TargetMayWrite {
+		return "The destination may have accepted writes. Both copies need inspection."
+	}
+	if state.Step == backupMoveRestore && !state.RestoreReady && !state.Restored[state.VolumeID] {
+		return "The restore may have written to the destination. Stackr has kept the source, destination and backups for manual inspection."
+	}
+	if state.Step == backupMoveStart && !state.StartReady {
+		return "Stackr could not confirm the destination start. Inspect both nodes and the last job."
+	}
+	return "The move stopped before switching to the destination. The source data is still on the original node."
+}
+
+func (s *MoveStatus) backupProgress(state backupMoveOperation) {
+	s.JobID, s.TargetMayWrite = state.JobID, state.TargetMayWrite
+	s.NeedsAttention = s.Active && state.State == moveNeedsAttention
+	stages := []struct{ id, label string }{
+		{backupMoveStop, "Stop the source"}, {backupMoveArchive, "Back up source volumes"},
+		{backupMoveRestore, "Restore on the destination"}, {backupMoveStart, "Start and verify the destination"},
+	}
+	if state.Promote != nil {
+		stages = append(stages, struct{ id, label string }{backupMovePromote, "Promote the approved release"})
+	}
+	stages = append(stages, struct{ id, label string }{backupMoveClean, "Clean up the source"})
+	current := slices.IndexFunc(stages, func(stage struct{ id, label string }) bool { return stage.id == state.Step })
+	for i, stage := range stages {
+		step := MoveStep{Label: stage.label, State: "waiting"}
+		switch {
+		case stage.id == backupMoveClean && s.Move.Phase == move.Done && state.PreserveSource:
+			step.State, step.Detail = "retained", "No additional source cleanup"
+		case stage.id == backupMovePromote && s.Move.Phase == move.Done && state.Promote.Applied == nil:
+			step.State = "skipped"
+		case i == current && s.Active && state.Recovery == BackupMoveKeepTarget:
+			step.Label = "Verify and keep the destination"
+			switch state.State {
+			case moveNeedsAttention:
+				step.State, step.Detail = "failed", s.Move.Error
+			case moveStepRunning:
+				step.State = "running"
+			}
+		case s.Move.Phase == move.Done || i < current || (i == current && state.State == moveStepSucceeded):
+			step.State = "done"
+		case i == current && state.State == moveNeedsAttention:
+			step.State, step.Detail = "failed", s.Move.Error
+		case i == current && state.State == moveStepRunning:
+			step.State = "running"
+		}
+		if i == current && state.VolumeID != "" && step.Detail == "" {
+			for _, v := range state.Plan.Volumes {
+				if v.ID == state.VolumeID {
+					step.Detail = v.Slug
+					break
+				}
+			}
+		}
+		s.Steps = append(s.Steps, step)
+	}
+}
+
+func (s *MoveStatus) backupPromotionProgress(state backupMoveOperation) {
+	a := state.Promote
+	if a == nil {
+		return
+	}
+	status := "waiting"
+	switch {
+	case a.Applied != nil:
+		status = "applied"
+	case !s.Active:
+		status = "not_applied"
+	case state.Step == backupMovePromote && state.State == moveNeedsAttention:
+		status = "needs_attention"
+	case state.Step == backupMovePromote && state.State == moveStepRunning:
+		status = "running"
+	}
+	s.Promotion = &MovePromotionStatus{ReleaseID: a.ReleaseID, Number: a.ReleaseNumber, JobID: a.JobID, State: status}
 }
 
 // HumanDuration reads like the panel's other spans: "0.4 s", "42 s",

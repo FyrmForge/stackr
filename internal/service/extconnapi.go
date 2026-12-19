@@ -15,6 +15,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -104,6 +105,8 @@ type failures struct {
 type connAPI struct {
 	o  *Orchestrator
 	mu sync.Mutex
+	// stepGrants maps temporary bearer hashes to live scoped step grants.
+	stepGrants sync.Map
 	// buckets are the call allowance per install id, fails the bad tokens per
 	// remote address, logged when a refusal was last written.
 	buckets map[string]*bucket
@@ -168,7 +171,14 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	in, err := a.o.extconn.ByToken(ctx, token)
+	grant, isStep := a.connectorStepGrant(token)
+	var in store.ConnectorInstall
+	var err error
+	if isStep {
+		in, err = a.o.extconn.Get(ctx, grant.installID)
+	} else {
+		in, err = a.o.extconn.ByToken(ctx, token)
+	}
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
 		badTry("", "bad token")
@@ -186,6 +196,33 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		badTry(in.ID, "wrong network")
 		return
 	}
+	var scoped context.Context
+	accountCall := r.Method == http.MethodGet && r.URL.Path == connectorRemovalAccountsPath
+	if isStep {
+		allowed := (grant.storage && isConnectorStorageCall(r.URL.Path)) || (grant.accounts != nil && accountCall)
+		if !allowed {
+			apiErr(w, http.StatusForbidden, "This step grant does not allow this call.")
+			return
+		}
+		scoped = grant.ctx
+	} else {
+		scoped, err = a.o.connectorActiveAPI(ctx, in, r.URL.Path)
+		if err != nil {
+			if errors.Is(err, errConnectorLifecycleActive) || errors.Is(err, errs.ErrRefused) {
+				apiErr(w, http.StatusForbidden, "This connector's normal API is paused.")
+			} else {
+				apiErr(w, http.StatusInternalServerError, "Something went wrong.")
+			}
+			return
+		}
+	}
+	if scoped != nil {
+		stepCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(scoped, cancel)
+		defer cancel()
+		defer stop()
+		r = r.WithContext(stepCtx)
+	}
 	if locked {
 		// the new container of an update gets the old one's address: a good
 		// token clears what the old token's failures put there
@@ -195,6 +232,14 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
 		w.Header().Set("Retry-After", "1")
 		apiErr(w, http.StatusTooManyRequests, "Too many calls. Try again shortly.")
+		return
+	}
+	if accountCall {
+		if !isStep || grant.ctx.Err() != nil {
+			apiErr(w, http.StatusForbidden, "Account settings are available only to an approved removal step.")
+			return
+		}
+		writeConnectorRemovalAccounts(w, r, grant.accounts)
 		return
 	}
 	c, ok := connCalls[r.Method+" "+r.URL.Path]
@@ -214,6 +259,17 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, http.StatusForbidden, "not allowed: needs "+c.perm)
 			return
 		}
+	}
+	if r.URL.Path == "/v1/storage" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		auth := connectorStorageWrite{grant: scoped}
+		if scoped == nil {
+			auth.history, err = a.o.store.ConnectorLifecycleRuns.Count(ctx, in.ID)
+			if err != nil {
+				apiFail(w, err)
+				return
+			}
+		}
+		r = r.WithContext(context.WithValue(r.Context(), connectorStorageWriteKey{}, auth))
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, connAPIBody)
 	c.fn(a, w, r, in)
@@ -367,6 +423,10 @@ func apiFail(w http.ResponseWriter, err error) {
 	inv, isInv := errs.IsInvalid(err)
 	tl, isBig := errs.IsTooLarge(err)
 	switch {
+	case errors.Is(err, errConnectorWriteChanged):
+		apiErr(w, http.StatusConflict, errConnectorWriteChanged.Error())
+	case errors.Is(err, errConnectorLifecycleActive):
+		apiErr(w, http.StatusForbidden, "This connector's normal API is paused.")
 	case isInv:
 		apiErr(w, http.StatusBadRequest, inv.Msg)
 	case isBig:
@@ -415,7 +475,9 @@ func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.Connect
 		return
 	}
 	if err == nil {
-		err = a.o.extconn.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
+		err = a.writeStorage(r.Context(), in, func(leaf *extconn.Leaf) error {
+			return leaf.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
+		})
 	}
 	if err != nil {
 		apiFail(w, err)
@@ -425,7 +487,10 @@ func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.Connect
 }
 
 func (a *connAPI) kvDelete(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
-	if err := a.o.extconn.KVDelete(r.Context(), in.ID, r.URL.Query().Get("key")); err != nil && !errors.Is(err, errs.ErrNotFound) {
+	err := a.writeStorage(r.Context(), in, func(leaf *extconn.Leaf) error {
+		return leaf.KVDelete(r.Context(), in.ID, r.URL.Query().Get("key"))
+	})
+	if err != nil && !errors.Is(err, errs.ErrNotFound) {
 		apiFail(w, err)
 		return
 	}

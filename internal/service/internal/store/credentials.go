@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/FyrmForge/stackr/internal/service/errs"
 )
 
 // Credential is a row of credentials: registry pull creds for one org.
@@ -61,12 +63,17 @@ type Connector struct {
 type ConnectorStore interface {
 	Create(ctx context.Context, c Connector) error
 	Get(ctx context.Context, id string) (Connector, error)
+	Kind(ctx context.Context, id string) (string, error)
 	GetByHost(ctx context.Context, orgID, host string) (Connector, error)
 	ListByOrg(ctx context.Context, orgID string) ([]Connector, error)
 	// ListAll is every connector, org and server.
 	ListAll(ctx context.Context) ([]Connector, error)
 	// CountByKind is how many connectors have kind, without reading their settings.
 	CountByKind(ctx context.Context, kind string) (int, error)
+	SettingsByKind(ctx context.Context, kind string) ([]ConnectorSettings, error)
+	// RestoreSettingsByKind restores settings only while the saved and live
+	// connection IDs for this kind match exactly.
+	RestoreSettingsByKind(ctx context.Context, kind string, saved []ConnectorSettings) error
 	// ListServer is the server connectors (no org), by name.
 	ListServer(ctx context.Context) ([]Connector, error)
 	// ListSharedWith is the server connectors an org may read: shared with
@@ -97,6 +104,67 @@ type ConnectorStore interface {
 var connectorsT = newTable("connectors", func(c *Connector) []*string { return []*string{&c.Settings} })
 
 type connectors struct{ crud[Connector] }
+
+func (s connectors) Kind(ctx context.Context, id string) (string, error) {
+	var kind string
+	err := s.q.GetContext(ctx, &kind, `SELECT kind FROM connectors WHERE id = ?`, id)
+	return kind, mapErr(err)
+}
+
+// ConnectorSettings is one connection's settings for a lifecycle operation.
+type ConnectorSettings struct {
+	ID       string  `json:"id"`
+	Kind     string  `json:"kind"`
+	Settings string  `json:"settings"`
+	OrgID    *string `json:"-"`
+}
+
+func (s connectors) SettingsByKind(ctx context.Context, kind string) ([]ConnectorSettings, error) {
+	var rows []Connector
+	if err := s.q.SelectContext(ctx, &rows, `SELECT id, org_id, settings FROM connectors WHERE kind = ?`, kind); err != nil {
+		return nil, mapErr(err)
+	}
+	settings := make([]ConnectorSettings, 0, len(rows))
+	for _, row := range rows {
+		if err := s.open(&row); err != nil {
+			return nil, err
+		}
+		settings = append(settings, ConnectorSettings{ID: row.ID, Kind: kind, Settings: row.Settings, OrgID: row.OrgID})
+	}
+	return settings, nil
+}
+
+func (s connectors) RestoreSettingsByKind(ctx context.Context, kind string, saved []ConnectorSettings) error {
+	return inTx(ctx, s.q, func(q querier) error {
+		var ids []string
+		if err := q.SelectContext(ctx, &ids, `SELECT id FROM connectors WHERE kind = ?`, kind); err != nil {
+			return mapErr(err)
+		}
+		changed := errs.Conflictf("The connector's connections changed since the upgrade snapshot.")
+		byID := make(map[string]string, len(saved))
+		for _, entry := range saved {
+			if entry.Kind != kind {
+				return changed
+			}
+			byID[entry.ID] = entry.Settings
+		}
+		if len(ids) != len(saved) || len(byID) != len(saved) {
+			return changed
+		}
+		for _, id := range ids {
+			if _, ok := byID[id]; !ok {
+				return changed
+			}
+		}
+		tx := connectors{crud[Connector]{q, s.box, connectorsT}}
+		for _, id := range ids {
+			if err := tx.SetSettings(ctx, id, byID[id]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 func (s connectors) GetByHost(ctx context.Context, orgID, host string) (Connector, error) {
 	return s.one(ctx, "org_id = ? AND host = ?", orgID, host)

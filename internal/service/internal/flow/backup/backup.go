@@ -107,7 +107,9 @@ type Spec struct {
 	Held bool
 	// GroupID ties the run to a node backup group. A group run may name a
 	// volume with no row (empty ID); its archive is named by the Docker volume.
-	GroupID string
+	GroupID   string
+	moveID    string
+	beforeTar func(context.Context) error
 }
 
 // Backup claims the volume, writes one archive and prunes the schedule's
@@ -129,7 +131,13 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	if sp.GroupID != "" {
 		groupID = &sp.GroupID
 	}
-	r, err := f.Backups.StartIn(ctx, bk.KindVolume, volumeID, sp.ScheduleID, sp.Dest.ID, sp.Trigger, groupID)
+	var r store.BackupRun
+	var err error
+	if sp.moveID != "" {
+		r, err = f.Backups.StartMove(ctx, s.Volume.ID, sp.moveID, sp.Dest)
+	} else {
+		r, err = f.Backups.StartIn(ctx, bk.KindVolume, volumeID, sp.ScheduleID, sp.Dest.ID, sp.Trigger, groupID)
+	}
 	if err != nil {
 		return r, err
 	}
@@ -165,7 +173,7 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		}
 	}
 	if err == nil {
-		key, size, err = f.write(ctx, s, sp, walStart, log, &stuck)
+		key, size, err = f.write(ctx, s, sp, r.ID, walStart, log, &stuck)
 	}
 	if err == nil && s.Base && len(s.WalStop) > 0 {
 		var stop string
@@ -202,6 +210,9 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	}
 	// Never on the pre-restore run: it is the newest under the prefix, and
 	// pruning to keep could delete the very archive about to be restored.
+	if sp.moveID != "" {
+		return f.stuckResult(ctx, r.ID, s, stuck)
+	}
 	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r.ID) {
 		logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
 	} else if sp.Trigger != bk.PreRestore {
@@ -274,12 +285,12 @@ func (f *Flow) pruneHeld(ctx context.Context, prefix, runID string) bool {
 // write produces the archive and uploads it: streamed for a live copy or a
 // dump, spooled first otherwise (see the package comment).
 // stuck gets the error of an unpause that failed: the archive is still good.
-func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, log io.Writer, stuck *error) (string, int64, error) {
+func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart string, log io.Writer, stuck *error) (string, int64, error) {
 	name, ext := s.Volume.Slug, ".tar.gz.age"
 	if sp.GroupID != "" {
 		name = s.Volume.Name // unique on the node; slugs repeat across envs
 	}
-	stream := s.dumps() || sp.Mode == bk.Live
+	stream := s.dumps() || sp.Mode == bk.Live || sp.moveID != ""
 	if s.dumps() {
 		ext = ".sql.gz.age"
 		if s.Base {
@@ -293,6 +304,9 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 	if s.Base && walStart != "" {
 		name = walStart + "-" + name // the archive says where its WAL starts, run rows or not
 	}
+	if sp.moveID != "" {
+		name += "-" + runID // two attempts in a second must keep distinct archives
+	}
 	key := bk.ObjectKey(sp.Prefix, name+ext, time.Now())
 	produce := func(ctx context.Context, w io.Writer) error {
 		enc, err := encrypt(w, sp.Dest.ArchiveKey, keyWorkFactor)
@@ -302,7 +316,7 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, walStart string, l
 		if s.dumps() {
 			err = f.dump(ctx, s, enc, log)
 		} else {
-			err = f.tar(ctx, s, sp.Mode, sp.Held, enc, log, stuck)
+			err = f.tar(ctx, s, sp, enc, log, stuck)
 		}
 		if err == nil {
 			err = enc.Close()
@@ -420,17 +434,22 @@ func (f *Flow) dump(ctx context.Context, s Subject, w io.Writer, log io.Writer) 
 }
 
 // tar freezes the holders by mode and tars the volume (the helper gzips).
-func (f *Flow) tar(ctx context.Context, s Subject, mode string, held bool, w io.Writer, log io.Writer, stuck *error) error {
+func (f *Flow) tar(ctx context.Context, s Subject, sp Spec, w io.Writer, log io.Writer, stuck *error) error {
 	// Before the freeze: a pull inside the pause window is downtime.
 	if err := f.Volumes.EnsureTool(ctx, s.Volume); err != nil {
 		return err
 	}
+	if sp.beforeTar != nil {
+		if err := sp.beforeTar(ctx); err != nil {
+			return err
+		}
+	}
 	switch {
-	case held:
+	case sp.Held:
 		logf(log, "copying %s (its tiles are stopped)\n", cmp.Or(s.Volume.Slug, s.Volume.Name))
-	case mode == bk.Live:
+	case sp.Mode == bk.Live:
 		logf(log, "copying %s live (a torn copy is possible)\n", s.Volume.Slug)
-	case mode == bk.Stop:
+	case sp.Mode == bk.Stop:
 		logf(log, "stopping holders of %s\n", s.Volume.Slug)
 		resume, err := f.Tiles.Quiesce(ctx, s.Holders)
 		if err != nil {
@@ -449,7 +468,7 @@ func (f *Flow) tar(ctx context.Context, s Subject, mode string, held bool, w io.
 			}
 		}()
 	}
-	return f.Volumes.Tar(ctx, s.Volume, w, mode == bk.Live)
+	return f.Volumes.Tar(ctx, s.Volume, w, sp.Mode == bk.Live)
 }
 
 // Restore is the input of a restore job: a run and where it lands. The
@@ -832,6 +851,9 @@ func (f *Flow) Purge(ctx context.Context, d store.BackupDest, force bool) error 
 	rs, err := f.Backups.RunsOn(ctx, d.ID)
 	if err != nil {
 		return err
+	}
+	if slices.ContainsFunc(rs, bk.MovePinned) {
+		return errs.Conflictf("%s holds backups reserved for environment move recovery", d.Name)
 	}
 	if force {
 		for _, r := range rs {

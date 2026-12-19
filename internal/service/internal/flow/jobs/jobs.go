@@ -21,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/selfmetrics"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/jobpause"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -59,21 +60,24 @@ func (r *Run) Swap() error {
 // runner's active lock, so a queued job on a new tile waits for this one.
 // All under Runner.mu, which pass also holds when it starts a job.
 func (r *Run) Lock(ctx context.Context, ids ...string) error {
-	grown := false
-	for _, id := range ids {
-		if !slices.Contains(r.Job.LockSet, id) {
-			r.Job.LockSet = append(r.Job.LockSet, id)
-			grown = true
-		}
-	}
-	if !grown || r.r == nil {
+	if r.r == nil {
+		r.Job.LockSet = job.LockSet(slices.Concat(r.Job.LockSet, ids)...)
 		return nil
 	}
-	slices.Sort(r.Job.LockSet)
 	r.r.mu.Lock()
 	defer r.r.mu.Unlock()
-	r.a.lock = slices.Clone(r.Job.LockSet)
-	return r.r.jobs.SetLock(context.WithoutCancel(ctx), r.Job)
+	lock := job.LockSet(slices.Concat(r.Job.LockSet, ids)...)
+	if slices.Equal(lock, r.Job.LockSet) {
+		return nil
+	}
+	grown := r.Job
+	grown.LockSet = lock
+	if err := r.r.jobs.SetLock(context.WithoutCancel(ctx), grown); err != nil {
+		return err
+	}
+	r.Job = grown
+	r.a.lock = slices.Clone(job.Keys(grown))
+	return nil
 }
 
 type idleKey struct{}
@@ -107,6 +111,7 @@ var (
 	// ErrCancelled is the cancel cause when a user stops the job (a panel
 	// shutdown has another cause).
 	ErrCancelled = errors.New("cancelled")
+	errShutdown  = errors.New("stackrd is shutting down")
 	// ErrSkipped from a handler records the job as skipped, not failed, with
 	// the error as the reason (a scheduled run whose node dropped before it
 	// was marked offline).
@@ -158,6 +163,20 @@ type Options struct {
 	// while queued or waiting still lets go of what it holds. Called with
 	// the runner's lock held; it must not call back into the Runner. nil = nothing.
 	Ended func(j store.Job)
+	// AfterRun observes a terminal job after its row is durable and its
+	// locks are released. It may enqueue the operation's next step.
+	AfterRun func(j store.Job)
+	// Pauses reads durable holds. Tx commits their changes with system steps.
+	Pauses *jobpause.Leaf
+	Tx     func(context.Context, func(store.Tx) error) error
+	// Claims resolves stable resource IDs from the existing exact lock keys.
+	Claims func(context.Context, []string) ([]string, error)
+	// Review reads the local facts needed to resume a job after a pause.
+	// A nil transaction is used when a job enters an existing pause.
+	Review func(context.Context, *store.Tx, store.Job) (string, error)
+	// ReviewCancelled closes related state in the same transaction as a
+	// stale job is cancelled.
+	ReviewCancelled func(context.Context, store.Tx, store.Job, string) error
 }
 
 type Runner struct {
@@ -166,11 +185,12 @@ type Runner struct {
 	logDir   string
 	opt      Options
 
-	mu      sync.Mutex
-	running map[string]*active
-	wake    chan struct{}
-	stop    context.CancelFunc
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	running      map[string]*active
+	reservations []*reservation
+	wake         chan struct{}
+	stop         context.CancelFunc
+	wg           sync.WaitGroup
 
 	// parked is the param each waiting job's log last named, so a job
 	// re-run every poll says what it waits on once, not every poll.
@@ -276,6 +296,11 @@ func New(jobs *job.Leaf, handlers map[Kind]Handler, dataDir string, opt Options)
 // at boot: the process that owned those rows is gone, so each is failed
 // with what to do next (a crashed job is never resumed blind).
 func (r *Runner) Start(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.Pauses(ctx); err != nil {
+		return fmt.Errorf("read job pauses: %w", err)
+	}
 	if err := os.MkdirAll(r.logDir, 0o750); err != nil {
 		return err
 	}
@@ -284,6 +309,13 @@ func (r *Runner) Start(ctx context.Context) error {
 		return err
 	}
 	for _, j := range stale {
+		if j.Lane == job.System {
+			if err := r.finishStep(ctx, j, job.Failed, interruptedStep, interruptedStep); err != nil {
+				return err
+			}
+			r.ended(j)
+			continue
+		}
 		state, reason := job.Failed, "stackrd restarted while this job ran; run it again"
 		if r.opt.Survived != nil && r.opt.Survived(j) {
 			state, reason = job.Done, ""
@@ -292,6 +324,12 @@ func (r *Runner) Start(ctx context.Context) error {
 			return err
 		}
 		r.ended(j)
+	}
+	if err := r.prepareWaiting(ctx); err != nil {
+		return err
+	}
+	if err := r.reviewPreviouslyPaused(ctx); err != nil {
+		return err
 	}
 	loop, stop := context.WithCancel(context.Background())
 	r.stop = stop
@@ -311,7 +349,7 @@ func (r *Runner) Close() {
 	r.stop()
 	r.mu.Lock()
 	for _, a := range r.running {
-		a.cancel(errors.New("stackrd is shutting down"))
+		a.cancel(errShutdown)
 	}
 	r.mu.Unlock()
 	// A handler stuck past the grace must not keep the process (and db.Close)
@@ -397,8 +435,8 @@ func (r *Runner) unpark(ctx context.Context) {
 
 // pass starts every job that may start now: the oldest queued job whose
 // lock set is free, repeatedly, until the workers are full (unpooled kinds
-// ignore the workers). A queued job that cannot start still holds its tiles
-// against newer ones, so each tile sees its jobs in order.
+// ignore the workers). Older eligible jobs keep their place against newer
+// jobs with overlapping locks.
 func (r *Runner) pass(ctx context.Context) error {
 	n, err := r.opt.Workers(ctx)
 	if err != nil {
@@ -413,27 +451,51 @@ func (r *Runner) pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pauses, err := r.Pauses(ctx)
+	if err != nil {
+		return err
+	}
 	// One entry per job, not one flat list: job.All overlaps a job with an
 	// empty lock set too.
 	var busy [][]string
 	for _, a := range r.running {
 		busy = append(busy, a.lock)
 	}
+	for _, reservation := range r.reservations {
+		busy = append(busy, reservation.claims)
+	}
 	for _, j := range queued {
+		if BlockedBy(j, pauses) != "" {
+			continue
+		}
 		pooled := !r.opt.Unpooled[Kind(j.Kind)]
 		full := pooled && r.busyWorkers() >= n
-		blocked := slices.ContainsFunc(busy, func(b []string) bool { return job.Overlaps(j.LockSet, b) })
-		busy = append(busy, j.LockSet)
+		keys := job.Keys(j)
+		blocked := slices.ContainsFunc(busy, func(b []string) bool { return job.Overlaps(keys, b) })
 		if blocked || full {
+			busy = append(busy, keys)
 			continue
 		}
 		// Asked only when a job would start, so an idle queue costs Hold nothing.
 		if r.opt.Hold != nil && r.opt.Hold() {
 			return nil
 		}
-		if err := r.start(j); err != nil {
-			return err
+		j, err = r.admit(ctx, j)
+		if err != nil {
+			// A temporary read error holds this job's place. Disjoint jobs
+			// can keep running.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			slog.Warn("job dispatch could not commit", "job", j.ID, "err", err)
+			busy = append(busy, keys)
+			continue
 		}
+		if j.State != job.Running {
+			continue
+		}
+		busy = append(busy, keys)
+		r.start(j)
 	}
 	return nil
 }
@@ -450,13 +512,9 @@ func (r *Runner) busyWorkers() int {
 }
 
 // start runs j on its own goroutine. Called with mu held.
-func (r *Runner) start(j store.Job) error {
-	j, err := r.jobs.Start(context.Background(), j)
-	if err != nil {
-		return err
-	}
+func (r *Runner) start(j store.Job) {
 	cctx, cancel := context.WithCancelCause(context.Background())
-	a := &active{lock: j.LockSet, cancel: cancel, unpooled: r.opt.Unpooled[Kind(j.Kind)]}
+	a := &active{lock: slices.Clone(job.Keys(j)), cancel: cancel, unpooled: r.opt.Unpooled[Kind(j.Kind)]}
 	r.running[j.ID] = a
 	r.wg.Add(1)
 	go func() {
@@ -465,7 +523,6 @@ func (r *Runner) start(j store.Job) error {
 		r.run(cctx, j, a)
 		r.poke()
 	}()
-	return nil
 }
 
 func (r *Runner) capFor(k Kind) time.Duration {
@@ -484,6 +541,9 @@ func (r *Runner) run(parent context.Context, j store.Job, a *active) {
 	rn := &Run{Job: j, a: a, r: r}
 	start := time.Now()
 	state, reason, param := r.call(ctx, rn)
+	if j.Lane == job.System && state != job.Done && errors.Is(context.Cause(parent), errShutdown) {
+		state, reason = job.Failed, "stackrd shut down while this step ran; outcome unknown"
+	}
 
 	// The run's context is dead exactly when there is something to record.
 	fresh := context.Background()
@@ -493,6 +553,13 @@ func (r *Runner) run(parent context.Context, j store.Job, a *active) {
 	// The row's write and the job leaving running are one step under the
 	// lock Cancel and Enqueue hold: a Cancel that reads the row finished or
 	// parked never finds the job still running and claims it stopped it.
+	if r.opt.AfterRun != nil {
+		defer func() {
+			if job.Terminal(j.State) {
+				r.opt.AfterRun(j)
+			}
+		}()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.running, j.ID)
@@ -506,7 +573,7 @@ func (r *Runner) run(parent context.Context, j store.Job, a *active) {
 			state = job.Cancelled
 		default:
 			// rn.Job, not j: a handler may have rewritten its payload.
-			err = r.jobs.Park(fresh, rn.Job, param)
+			err = r.parkJob(fresh, rn.Job, param)
 		}
 	}
 	if state != job.Waiting {
@@ -517,11 +584,12 @@ func (r *Runner) run(parent context.Context, j store.Job, a *active) {
 		delete(r.phase, j.ID)
 		delete(r.tilePhase, j.ID)
 		// rn.Job, not j: a handler may have rewritten its payload.
-		j.Payload, j.LockSet = rn.Job.Payload, rn.Job.LockSet
-		err = r.jobs.Finish(fresh, j, state, reason)
+		j.Payload, j.LockSet, j.Claims = rn.Job.Payload, rn.Job.LockSet, rn.Job.Claims
+		err = r.finish(fresh, j, state, reason)
 		selfmetrics.Job(j.Kind, state, time.Since(start))
 		if err == nil {
 			r.ended(rn.Job)
+			j.State, j.Error = state, reason
 		}
 	}
 	if err != nil {
@@ -625,19 +693,38 @@ func (r *Runner) EnqueueExclusive(
 		return store.Job{}, err
 	}
 	for _, o := range older {
-		if o.Kind == string(kind) && slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(o.LockSet, k) }) {
+		if o.Lane != job.System && o.Kind == string(kind) &&
+			slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(o.LockSet, k) }) {
 			return store.Job{}, busy
 		}
 	}
-	j, err := r.jobs.Create(ctx, string(kind), lock, payload, releaseID, r.logDir)
+	j := job.NewQueued(ctx, string(kind), lock, payload, releaseID, r.logDir)
+	if err := r.prepare(ctx, &j); err != nil {
+		return store.Job{}, err
+	}
+	pauses, err := r.Pauses(ctx)
 	if err != nil {
 		return store.Job{}, err
 	}
+	paused := BlockedBy(j, pauses) != ""
+	if paused && r.opt.Review != nil {
+		review, err := r.captureDispatchReview(ctx, nil, j)
+		if err != nil {
+			return store.Job{}, err
+		}
+		j.DispatchReview = review
+	}
+	if err := r.jobs.Insert(ctx, j); err != nil {
+		return store.Job{}, err
+	}
 	for _, o := range older {
-		if !job.Overlaps(j.LockSet, o.LockSet) || !job.Supersedes(j, o) {
+		if paused && BlockedBy(o, pauses) == "" {
 			continue
 		}
-		if r.opt.Exact[kind] && (o.State == job.Running || !slices.Equal(j.LockSet, o.LockSet)) {
+		if !job.JobsOverlap(j, o) || !job.Supersedes(j, o) {
+			continue
+		}
+		if r.opt.Exact[kind] && (o.State == job.Running || !job.Supersedes(o, j)) {
 			continue
 		}
 		if a, ok := r.running[o.ID]; ok {
@@ -695,7 +782,7 @@ func (r *Runner) Cancel(ctx context.Context, id string) error {
 	if !job.Cancellable(j.State) {
 		return ErrFinished
 	}
-	if err := r.jobs.Finish(ctx, j, job.Cancelled, ""); err != nil {
+	if err := r.finish(ctx, j, job.Cancelled, ""); err != nil {
 		return err
 	}
 	r.ended(j)

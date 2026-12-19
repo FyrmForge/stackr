@@ -64,17 +64,19 @@ type ReviewView struct {
 	Hosts                []Host
 	SeesLogins           bool
 
-	Image, Digest string // what is posted: the pinned reference and the digest reviewed
-	Source        string // the reference as typed, shown and posted to be kept
-	Nodes         []NodeChoice
-	NodeName      string
-	Memory, CPU   string
-	LimitsNote    string
-	Editable      bool // node, memory and CPU have a pencil (an install; an update keeps its limits)
+	Image, Digest    string // what is posted: the pinned reference and the digest reviewed
+	SettingsRevision string
+	Source           string // the reference as typed, shown and posted to be kept
+	Nodes            []NodeChoice
+	NodeName         string
+	Memory, CPU      string
+	LimitsNote       string
+	Editable         bool // node, memory and CPU have a pencil (an install; an update keeps its limits)
 
 	LoginUser  string // the install needs the registry login again
 	NeedLogin  bool
 	Change     *ChangeView
+	Lifecycle  []LifecycleStage
 	Button     string // "Install", "Update" or "Approve and update"
 	Busy       string // the line shown while it runs
 	BusyButton string // "Installing"
@@ -118,8 +120,9 @@ templ warnIcon() {
 templ warnLine() {
 	<div class="flex items-start gap-2 text-sm">
 		<span class="mt-0.5 shrink-0 text-rw-warn">@warnIcon()</span>
-		<span class="flex-1 min-w-0 text-rw-text">{ children... }
-</span>
+		<span class="flex-1 min-w-0 text-rw-text">
+			{ children... }
+		</span>
 	</div>
 }
 
@@ -214,8 +217,13 @@ templ Review(v ReviewView) {
 	<input type="hidden" name="image" value={ v.Image }/>
 	<input type="hidden" name="digest" value={ v.Digest }/>
 	<input type="hidden" name="source" value={ v.Source }/>
-	for _, p := range v.Perms {
-		<input type="hidden" name="approved" value={ p.Name }/>
+	if v.SettingsRevision != "" {
+		<input type="hidden" name="settings_revision" value={ v.SettingsRevision }/>
+	}
+	if len(v.Lifecycle) == 0 {
+		for _, p := range v.Perms {
+			<input type="hidden" name="approved" value={ p.Name }/>
+		}
 	}
 	<div class="space-y-4">
 		if v.Change != nil {
@@ -257,26 +265,42 @@ templ Review(v ReviewView) {
 					for _, p := range v.Perms {
 						<li class="space-y-0.5 py-2">
 							@perm(p)
+							if len(v.Lifecycle) > 0 {
+								@ApprovePermission(p)
+							}
 						</li>
 					}
 				</ul>
 			}
 		</div>
-		<div class="space-y-2 border-t border-rw-border pt-4">
-			<p class="text-sm font-semibold text-rw-text">Where it may connect</p>
-			for _, h := range v.Hosts {
-				<div class="space-y-0.5">
-					<div class="text-sm text-rw-text font-mono break-all">{ h.Host }</div>
-					if h.Reason != "" {
-						<p class="text-xs text-rw-faint">{ h.Reason }</p>
-					}
-				</div>
-			}
-			if len(v.Hosts) == 0 {
-				<p class="text-sm text-rw-text">It names no hosts.</p>
-			}
-			<p class="text-xs text-rw-faint">stackr does not block other hosts yet.</p>
-		</div>
+		if len(v.Lifecycle) > 0 {
+			<div class="space-y-3 border-t border-rw-border pt-4">
+				<p class="text-sm font-semibold text-rw-text">Lifecycle</p>
+				for _, stage := range v.Lifecycle {
+					<div class="space-y-1">
+						<p class="text-sm font-medium capitalize">{ stage.Name }</p>
+						@LifecycleWarnings(stage.Warnings)
+						@LifecycleSteps(stage.Steps)
+					</div>
+				}
+			</div>
+		} else {
+			<div class="space-y-2 border-t border-rw-border pt-4">
+				<p class="text-sm font-semibold text-rw-text">Where it may connect</p>
+				for _, h := range v.Hosts {
+					<div class="space-y-0.5">
+						<div class="text-sm text-rw-text font-mono break-all">{ h.Host }</div>
+						if h.Reason != "" {
+							<p class="text-xs text-rw-faint">{ h.Reason }</p>
+						}
+					</div>
+				}
+				if len(v.Hosts) == 0 {
+					<p class="text-sm text-rw-text">It names no hosts.</p>
+				}
+				<p class="text-xs text-rw-faint">stackr does not block other hosts yet.</p>
+			</div>
+		}
 		if v.SeesLogins {
 			<div class="border-t border-rw-border pt-4">
 				@warnLine() {
@@ -353,8 +377,9 @@ templ fact(label string) {
 	<div>
 		<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1 text-sm sm:grid-cols-[14rem_minmax(0,1fr)_auto]">
 			<span class="col-span-2 settings-label sm:col-span-1">{ label }</span>
-			<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">{ children... }
-</div>
+			<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
+				{ children... }
+			</div>
 			<span></span>
 		</div>
 	</div>

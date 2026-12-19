@@ -166,8 +166,8 @@ func (a *app) pin() *cobra.Command {
 			return nil
 		}))
 	c.Long = "Pin an org, stack or env to a placement; stkr placements lists the ones open to the org.\n" +
-		"Pinning changes where existing envs run: each one on another node moves, after its plan is shown and --yes."
-	c.Example = "  stkr pin eu-prod --org acme\n  stkr pin eu-prod --stack shop\n  stkr pin eu-db --stack shop --env prod --yes\n  stkr pin --clear --stack shop"
+		"An empty environment can take its first placement without a move. Use stkr env move for an environment that already ran or holds data."
+	c.Example = "  stkr pin eu-prod --org acme\n  stkr pin eu-prod --stack shop\n  stkr pin --clear --stack shop"
 	c.Flags().BoolVar(&clear, "clear", false, "remove the pin")
 	scopeFlags(c, false)
 	return c

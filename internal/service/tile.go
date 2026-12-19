@@ -172,7 +172,23 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 			return Tile{}, err
 		}
 	}
-	return o.tiles.Create(ctx, t)
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return Tile{}, err
+	}
+	st, err := o.stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return Tile{}, err
+	}
+	return o.createTileIn(ctx, st, t)
+}
+
+func (o *Orchestrator) createTileIn(ctx context.Context, st store.Stack, t Tile) (out Tile, err error) {
+	err = o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(st.OrgID, st.ID, t.EnvironmentID)), func() error {
+		out, err = o.tiles.Create(ctx, t)
+		return err
+	})
+	return out, err
 }
 
 // checkTileConnector refuses a git tile whose host has no connected

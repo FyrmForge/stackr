@@ -255,6 +255,17 @@ func (f *Flow) applyParams(ctx context.Context, w *work) error {
 func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() error) error {
 	d, e := f.D, w.e
 	var err error
+	if w.firstPin != "" {
+		if w.place.FirstPin == nil {
+			return errs.Conflictf("The first placement cannot be applied before deployment.")
+		}
+		if ctx, err = w.place.FirstPin(ctx, e.ID, w.firstPin, w.firstNeeds); err != nil {
+			return err
+		}
+		if e, err = d.Envs.Get(ctx, e.ID); err != nil {
+			return err
+		}
+	}
 	if w.envEdit != nil {
 		if w.envEdit.Color != e.Color {
 			if e, err = d.Envs.SetColor(ctx, e, w.envEdit.Color); err != nil {

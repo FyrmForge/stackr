@@ -55,8 +55,34 @@ type Plan struct {
 	// Deployed is the ids of the tiles Apply rolled out, in order (the
 	// orchestrator queues on_deploy runs from it). Empty on a dry run.
 	Deployed []string `json:"-"`
+	// SingleMove is the env pin whose separate approval can unblock this
+	// plan. The ordinary promote still refuses every blocker.
+	SingleMove *PlacementWrite `json:"-"`
+	// RetainedVolumeChange flags a transfer that would require a separate
+	// review of a volume being orphaned or re-adopted.
+	RetainedVolumeChange bool `json:"-"`
 	// Removed is the ids of the tiles Apply took out (their run logs go).
 	Removed []string `json:"-"`
+}
+
+func (p *Plan) OnlySingleMove() bool {
+	return p.SingleMove != nil && len(p.Blockers) == 1
+}
+
+type fixedReleaseKey struct{}
+
+// WithFixedRelease requires the approved release's image pins and prevents
+// rollout from deriving a different release from mutable tags.
+func WithFixedRelease(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fixedReleaseKey{}, true)
+}
+
+type movedStoppedReplicasKey struct{}
+
+// WithMovedStoppedReplicas keeps the no-change release path from starting an
+// app just because its old stopped container is retained on the source.
+func WithMovedStoppedReplicas(ctx context.Context, ids []string) context.Context {
+	return context.WithValue(ctx, movedStoppedReplicasKey{}, ids)
 }
 
 // PlacementLive is the placement facts of one stack plan, gathered by the
@@ -76,6 +102,9 @@ type PlacementLive struct {
 	// Set writes one planned change through the service's verbs; a pin that
 	// moves envs also moves them. Nil = changes are not applied.
 	Set func(ctx context.Context, w PlacementWrite) error
+	// FirstPin applies the current empty env's pin before rollout and binds
+	// the rollout context to the selected node.
+	FirstPin func(ctx context.Context, envID, placement string, need planfile.Needs) (context.Context, error)
 	// MayPlace says whoever approves this plan may change pin, ingress and
 	// exits (an org owner). False: a plan that changes one is blocked with
 	// NeedsOwner, so it waits for an owner to promote it.
@@ -233,6 +262,8 @@ type work struct {
 	sync        bool
 	rules       bool           // port sources moved: the nodes' firewall rules are rebuilt
 	place       *PlacementLive // the placement facts, when the file names a pin, ingress or exits
+	firstPin    string         // a pin to apply before provisioning the empty env
+	firstNeeds  planfile.Needs // requirements from the file before its rows exist
 	placing     []placeStep    // the pin, ingress and exits changes apply hands to place.Set
 	deployed    []string       // tile ids rolled out, filled by apply
 	removed     []string       // tile ids actually removed, filled by apply
@@ -358,7 +389,42 @@ func (f *Flow) plan(ctx context.Context, envID, releaseID string, log io.Writer)
 	if err := f.planImages(ctx, p, w, pins); err != nil {
 		return nil, nil, err
 	}
+	if fixed, _ := ctx.Value(fixedReleaseKey{}).(bool); fixed {
+		if err := f.pinFixedRollout(ctx, p, w, pins); err != nil {
+			return nil, nil, err
+		}
+	}
 	return p, w, nil
+}
+
+func (f *Flow) pinFixedRollout(ctx context.Context, p *Plan, w *work, pins map[string]release.Pin) error {
+	live, err := f.D.Tiles.List(ctx, w.e.ID)
+	if err != nil {
+		return err
+	}
+	desired := make(map[string]store.Tile, len(live)+len(w.creates))
+	for _, t := range slices.Concat(live, w.creates) {
+		desired[t.Slug] = t
+	}
+	for _, rows := range w.updates {
+		desired[rows[1].Slug] = rows[1]
+	}
+	for _, t := range w.deletes {
+		delete(desired, t.Slug)
+	}
+	for _, slug := range slices.Sorted(maps.Keys(w.redeploy)) {
+		t, ok := desired[slug]
+		if !ok || !tile.Pulls(t) {
+			continue
+		}
+		pin := pins[slug]
+		if (pin.Digest == "" && pin.ImageID == nil) || w.unpin[slug] && pin.Repo != t.ImageRef {
+			p.block("tile %s needs a matching pinned image before moving and promoting release #%d", slug, w.rel.Number)
+			continue
+		}
+		delete(w.unpin, slug)
+	}
+	return nil
 }
 
 // ladderRule is the one rule for what may land in a `from: promote` env,
@@ -524,7 +590,9 @@ func (f *Flow) planConfig(ctx context.Context, p *Plan, w *work, r *Resolved) er
 	}
 	var nodeName string
 	var onDisk bool
-	if f.NodeOf != nil {
+	// The move review names the destination separately. Using the current
+	// source in create details would change those rows after cutover.
+	if fixed, _ := ctx.Value(fixedReleaseKey{}).(bool); f.NodeOf != nil && !fixed {
 		nodeName, onDisk = f.NodeOf(ctx, e.ID)
 	}
 	volWord := func(spec string) string {
@@ -1988,6 +2056,7 @@ func (f *Flow) planVolumes(ctx context.Context, p *Plan, w *work) error {
 			p.add(Change{Kind: "volume", New: n})
 			changed = true
 		case v.OrphanedAt != nil:
+			p.RetainedVolumeChange = true
 			p.add(Change{Kind: "volume", New: n, Note: "re-adopts the orphaned volume and its data"})
 			changed = true
 		default:
@@ -2013,6 +2082,7 @@ func (f *Flow) planVolumes(ctx context.Context, p *Plan, w *work) error {
 	}
 	for _, n := range slices.Sorted(maps.Keys(byslug)) {
 		if _, ok := w.re.Volumes[n]; !ok && byslug[n].OrphanedAt == nil {
+			p.RetainedVolumeChange = true
 			p.add(Change{Kind: "orphan", Old: n, Note: "the volume and its data stay; retention deletes it later"})
 			w.orphan = append(w.orphan, byslug[n])
 		}
@@ -2077,6 +2147,10 @@ func (f *Flow) planImages(ctx context.Context, p *Plan, w *work, pins map[string
 			return err
 		}
 		if len(cs) == 0 {
+			stopped, _ := ctx.Value(movedStoppedReplicasKey{}).([]string)
+			if slices.Contains(stopped, t.ID) {
+				continue
+			}
 			p.add(Change{Kind: "image", Tile: t.Slug, Note: "not deployed yet"})
 			w.redeploy[t.Slug] = true
 			continue

@@ -45,6 +45,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/canvas"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
@@ -55,6 +56,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/jobpause"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
@@ -343,6 +345,8 @@ type Orchestrator struct {
 	extapi     *connAPI
 	extapiOnce sync.Once
 
+	connectorLifecycle *connectorlifecycle.Leaf
+
 	// The state of running the installed connectors' containers, and the
 	// block allocator (one instance: it remembers what it handed out).
 	xconn    xconnRun
@@ -621,6 +625,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := prepareConnectorKV(ctx, st, cfg.DataDir); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	nodes := build("leaf/node", func() *node.Leaf { return node.New(st.Nodes) })
 	// The controller row is made once; "the head" is that row, never this process.
 	ctl, created, err := nodes.Bootstrap(ctx, cfg.ControllerName)
@@ -813,10 +821,14 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	}
 	seams := o.panelSeam
 	orch.panelSeam.Store(&seams)
-	orch.conns = build("leaf/connector", func() *connector.Leaf { return connector.NewWith(st.Connectors, orch.kinds) })
+	orch.conns = build("leaf/connector", func() *connector.Leaf {
+		return connector.NewWith(connectorAccountWrites{st.Connectors, st.Tx}, orch.kinds)
+	})
 	orch.extconn = build("leaf/extconn", func() *extconn.Leaf {
 		return extconn.New(st.ConnectorInstalls, st.ConnectorGrants, st.ConnectorKV)
 	})
+	orch.connectorLifecycle = build("leaf/connectorlifecycle",
+		func() *connectorlifecycle.Leaf { return connectorlifecycle.New(st.ConnectorLifecycleRuns) })
 	orch.registerInstalledKinds(context.Background())
 	orch.nodePool = nodes
 	orch.dns = build("leaf/dnscap", func() *dnscap.Leaf { return dnscap.New(st.DNSDomains, st.DNSRecords) })
@@ -1089,6 +1101,15 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		// param park once its own value resolves (no git, plan or log line
 		// in between).
 		return jobs.New(orch.jobRows, orch.handlers(), cfg.DataDir, jobs.Options{
+			Pauses:          build("leaf/jobpause", func() *jobpause.Leaf { return jobpause.New(st.JobPauses) }),
+			Tx:              st.Tx,
+			Claims:          orch.jobClaims,
+			Review:          orch.jobDispatchRevision,
+			ReviewCancelled: orch.cancelReviewedJobRun,
+			AfterRun: func(j store.Job) {
+				orch.connectorLifecycleEnded(j)
+				orch.backupMoveEnded(j)
+			},
 			ParamSet: func(ctx context.Context, j store.Job) (bool, error) {
 				ask, approval := hostgrant.Parse(*j.WaitingParam)
 				if !approval {
@@ -1228,10 +1249,15 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		orch.systemPublished = make(chan struct{})
 	}
 	orch.pinConnectors(ctx) // before the queue starts, so no clone runs unpinned
+	if err := orch.fenceBackupMovesAtBoot(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("fence interrupted environment moves: %w", err)
+	}
 	if err := orch.jobs.Start(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("start job runner: %w", err)
 	}
+	orch.reconcileConnectorLifecycle(ctx)
 	if orch.sharesWanted.Load() { // a worker came back during the first node probe
 		orch.reconcileShares(ctx)
 	}

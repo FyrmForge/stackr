@@ -62,7 +62,9 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	if len(spec.Entrypoint) > 0 {
 		cfg.Entrypoint = spec.Entrypoint
 	}
-	if spec.HealthCmd != "" {
+	if spec.DisableHealthcheck {
+		cfg.Healthcheck = &container.HealthConfig{Test: []string{"NONE"}}
+	} else if spec.HealthCmd != "" {
 		cfg.Healthcheck = &container.HealthConfig{
 			Test:        healthTest(spec.HealthCmd),
 			Interval:    time.Duration(spec.HealthIntervalS) * time.Second,
@@ -105,9 +107,12 @@ func (d *Client) Create(ctx context.Context, spec ContainerSpec) (string, error)
 	}
 	hostCfg.ReadonlyRootfs, hostCfg.Tmpfs = spec.ReadOnlyRoot, spec.Tmpfs
 	var netCfg *network.NetworkingConfig
-	if spec.HostNetwork {
+	switch {
+	case spec.DisableNetwork:
+		hostCfg.NetworkMode = network.NetworkNone
+	case spec.HostNetwork:
 		hostCfg.NetworkMode = network.NetworkHost
-	} else {
+	default:
 		cfg.ExposedPorts, hostCfg.PortBindings = portBindings(spec.Ports, spec.AnyIP)
 		netCfg = &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
 		for _, n := range spec.Networks {
@@ -268,8 +273,23 @@ func (d *Client) UpdateRestart(ctx context.Context, id, policy string) error {
 // anonymous volumes an image's VOLUME lines gave it (named stackr-vol-*
 // volumes are not anonymous and stay).
 func (d *Client) StopRemove(ctx context.Context, id string) error {
-	_ = d.cli.ContainerStop(ctx, id, container.StopOptions{})
+	if force, _ := ctx.Value(forceRemovalKey{}).(bool); !force {
+		_ = d.cli.ContainerStop(ctx, id, container.StopOptions{})
+	}
 	return wrap(d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}))
+}
+
+// RemoveStopped lets Docker refuse a running container and leaves its volumes.
+func (d *Client) RemoveStopped(ctx context.Context, id string) error {
+	return wrap(d.cli.ContainerRemove(ctx, id, container.RemoveOptions{}))
+}
+
+type forceRemovalKey struct{}
+
+// WithForceRemoval skips the graceful stop before StopRemove removes a
+// container. This lets the caller bound work independently of image stop settings.
+func WithForceRemoval(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forceRemovalKey{}, true)
 }
 
 // Rename gives a container another name (its id and networks stay).
@@ -325,6 +345,7 @@ func (d *Client) List(ctx context.Context, labels map[string]string) ([]Containe
 		}
 		if c.NetworkSettings != nil {
 			for name, n := range c.NetworkSettings.Networks {
+				row.NetworkNames = append(row.NetworkNames, name)
 				if n != nil && n.IPAddress != "" {
 					row.IPs = append(row.IPs, n.IPAddress)
 					if row.Nets == nil {
@@ -374,6 +395,12 @@ func (d *Client) Inspect(ctx context.Context, id string) (Detail, error) {
 		Name:         strings.TrimPrefix(info.Name, "/"),
 		RestartCount: info.RestartCount,
 		Networks:     map[string]string{},
+	}
+	if host := info.HostConfig; host != nil {
+		det.RestartPolicy = string(host.RestartPolicy.Name)
+		if det.RestartPolicy == "" {
+			det.RestartPolicy = "no"
+		}
 	}
 	if info.Config != nil {
 		det.Image, det.Env = info.Config.Image, info.Config.Env

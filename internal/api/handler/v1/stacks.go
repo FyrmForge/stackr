@@ -218,6 +218,32 @@ func (h *H) Promote() Endpoint {
 	})
 }
 
+func (h *H) PlanPromoteMove() Endpoint {
+	return Get(func(c *echo.Context) (service.PromoteMovePlan, error) {
+		return h.Orch.PlanPromoteMove(rc(c), middleware.Principal(c), service.PromoteMoveReview{
+			EnvID: envID(c), ReleaseID: c.Param("release"),
+			DestinationID: c.QueryParam("destination_id"), KeepDNS: c.QueryParam("keep_dns") == "true",
+		})
+	}).Q("destination_id", "keep_dns").Describe("Reviews one environment's placement move and pinned release. The same confirmation covers its volumes, backup destination, DNS choice and release changes.")
+}
+
+type PromoteMoveIn struct {
+	DestinationID string   `json:"destination_id,omitempty"`
+	KeepDNS       bool     `json:"keep_dns,omitempty"`
+	Review        string   `json:"review"`
+	Ticked        []string `json:"ticked,omitempty"`
+}
+
+func (h *H) StartPromoteMove() Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in PromoteMoveIn) (EnvMoveStartOut, error) {
+		j, err := h.Orch.StartPromoteMove(rc(c), middleware.Principal(c), service.PromoteMoveReview{
+			EnvID: envID(c), ReleaseID: c.Param("release"), DestinationID: in.DestinationID,
+			KeepDNS: in.KeepDNS, Review: in.Review, Ticked: in.Ticked,
+		})
+		return EnvMoveStartOut{MoveID: j.OperationID, JobID: j.ID}, err
+	}).Idempotent().Describe("Starts one reviewed move and promote. Follow move_id through the environment's backup-move status, including the release job and its result.")
+}
+
 func (h *H) Rollback() Endpoint {
 	return Job(func(c *echo.Context, _ None) (service.Job, error) {
 		return h.Orch.Rollback(rc(c), middleware.Principal(c), envID(c), c.Param("release"))

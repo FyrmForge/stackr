@@ -90,6 +90,7 @@ func (p Panel) reviewView(c *echo.Context, pl service.ConnectorPlan, typed, user
 		Post: p.installURL(c) + "/apply", Total: installSteps, Error: msg,
 		Label: pl.Label, Hint: pl.Hint, Version: pl.Version, SeesLogins: pl.SeesProviderLogins,
 		Image: pl.Image, Source: typed, Digest: pl.Digest, LimitsNote: pl.LimitsNote,
+		SettingsRevision: pl.SettingsRevision, Lifecycle: lifecycleStages(pl.Lifecycle),
 		Memory: strconv.Itoa(pl.MemoryMB), CPU: strconv.FormatFloat(pl.CPU, 'f', -1, 64),
 		Editable: cur == nil, NeedLogin: needLogin, LoginUser: user,
 		Button: "Install", Busy: "Installing. This can take a minute.", BusyButton: "Installing",
@@ -113,7 +114,13 @@ func (p Panel) reviewView(c *echo.Context, pl service.ConnectorPlan, typed, user
 				v.Button = "Approve and update"
 			}
 		}
+		if len(v.Lifecycle) > 0 {
+			v.Button, v.Busy, v.BusyButton = "Approve and start upgrade", "Submitting the reviewed upgrade.", "Starting upgrade"
+		}
 		return v
+	}
+	if len(v.Lifecycle) > 0 {
+		v.Button, v.Busy, v.BusyButton = "Approve and start install", "Submitting the reviewed installation.", "Starting install"
 	}
 	if p.Back != nil {
 		q := url.Values{"image": {typed}}
@@ -150,6 +157,34 @@ func permOf(x service.ConnectorPermission) connectors.Perm {
 	return connectors.Perm{Name: x.Name, Words: x.Words, Reason: x.Reason, Dangerous: x.Dangerous}
 }
 
+func lifecycleStages(stages []service.ConnectorLifecycleStageView) []connectors.LifecycleStage {
+	var out []connectors.LifecycleStage
+	for _, stage := range stages {
+		if stage.Declared {
+			out = append(out, connectors.LifecycleStage{
+				Name: stage.Stage, Warnings: stage.Warnings, Steps: LifecycleSteps(stage.Steps),
+			})
+		}
+	}
+	return out
+}
+
+func LifecycleSteps(steps []service.ConnectorLifecycleStepView) []connectors.LifecycleStep {
+	out := make([]connectors.LifecycleStep, 0, len(steps))
+	for _, step := range steps {
+		out = append(out, connectors.LifecycleStep{Name: step.Name, Description: step.Description, Warnings: step.Warnings, RetrySafe: step.RetrySafe})
+	}
+	return out
+}
+
+func lifecycleDrawer(c *echo.Context, id string) error {
+	page := "/"
+	if org := middleware.ScopeOf(c).Org; org != nil {
+		page += org.Slug
+	}
+	return respond.Redirect(c, page+"?"+url.Values{"drawer": {"xinstall:" + id}}.Encode())
+}
+
 func changeView(ch service.ConnectorChange) *connectors.ChangeView {
 	v := &connectors.ChangeView{From: ch.VersionFrom, To: ch.VersionTo}
 	for _, x := range ch.PermissionsAdded {
@@ -183,7 +218,7 @@ func (p Panel) installPlan(c *echo.Context) error {
 	image := strings.TrimSpace(c.FormValue("image"))
 	user, pass := login(c)
 	pl, err := p.Orch.PlanConnectorInstall(c.Request().Context(), middleware.Principal(c), service.ConnectorPlanIn{
-		OrgID: p.Org(c), Image: image, User: user, Password: pass,
+		OrgID: p.Org(c), Image: image, User: user, Password: pass, SupportsLifecycle: true,
 	})
 	if err != nil {
 		msg, ok := refusal(err)
@@ -206,7 +241,8 @@ func installIn(c *echo.Context, org *string) (service.ConnectorInstallIn, posted
 	user, pass := login(c)
 	got := posted{node: form.Get("node"), memory: strings.TrimSpace(form.Get("memory")), cpu: strings.TrimSpace(form.Get("cpu"))}
 	in := service.ConnectorInstallIn{
-		OrgID: org, Image: strings.TrimSpace(form.Get("image")), Digest: strings.TrimSpace(form.Get("digest")),
+		SupportsLifecycle: true,
+		OrgID:             org, Image: strings.TrimSpace(form.Get("image")), Digest: strings.TrimSpace(form.Get("digest")),
 		Source: strings.TrimSpace(form.Get("source")), NodeID: got.node, Approved: form["approved"], User: user, Password: pass,
 	}
 	if got.memory != "" {
@@ -244,11 +280,15 @@ func applyCtx(c *echo.Context) context.Context {
 func (p Panel) installApply(c *echo.Context) error {
 	ctx := applyCtx(c)
 	in, got, err := installIn(c, p.Org(c))
+	var view service.ConnectorInstallView
 	if err == nil {
-		_, err = p.Orch.InstallConnector(ctx, middleware.Principal(c), in)
+		view, err = p.Orch.InstallConnector(ctx, middleware.Principal(c), in)
 	}
 	if err != nil {
 		return p.installRefused(ctx, c, in, got, err)
+	}
+	if view.Lifecycle != nil || view.LastLifecycle != nil {
+		return lifecycleDrawer(c, view.ID)
 	}
 	done := connectors.InstalledView{Total: installSteps, Title: "Install", Message: "Installed. Add a connection to use it."}
 	if p.Back != nil {
@@ -265,7 +305,7 @@ func (p Panel) installRefused(ctx context.Context, c *echo.Context, in service.C
 		return middleware.HTTPError(err)
 	}
 	pl, perr := p.Orch.PlanConnectorInstall(ctx, middleware.Principal(c), service.ConnectorPlanIn{
-		OrgID: in.OrgID, Image: in.Image, User: in.User, Password: in.Password,
+		OrgID: in.OrgID, Image: in.Image, User: in.User, Password: in.Password, SupportsLifecycle: true,
 	})
 	if perr != nil {
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, false, cmp.Or(in.Source, in.Image), in.User, msg)))
@@ -303,7 +343,7 @@ func (p Panel) updatePlan(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	pl, err := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: image, User: user, Password: pass})
+	pl, err := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: image, User: user, Password: pass, SupportsLifecycle: true})
 	if err != nil {
 		msg, ok := refusal(err)
 		if !ok {
@@ -327,6 +367,7 @@ func (p Panel) updateApply(c *echo.Context) error {
 	}
 	user, pass := login(c)
 	req := service.ConnectorUpdateIn{
+		SupportsLifecycle: true, SettingsRevision: form.Get("settings_revision"),
 		Image: strings.TrimSpace(form.Get("image")), Digest: strings.TrimSpace(form.Get("digest")),
 		Source: strings.TrimSpace(form.Get("source")), Approved: form["approved"], User: user, Password: pass,
 	}
@@ -340,12 +381,15 @@ func (p Panel) updateApply(c *echo.Context) error {
 		if cerr != nil {
 			return middleware.HTTPError(cerr)
 		}
-		pl, perr := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: req.Image, User: user, Password: pass})
+		pl, perr := p.Orch.PlanConnectorUpdate(ctx, by, org, id, service.ConnectorPlanIn{OrgID: org, Image: req.Image, User: user, Password: pass, SupportsLifecycle: true})
 		if perr != nil {
 			return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallImage(p.imageView(c, true, cmp.Or(req.Source, req.Image), user, msg)))
 		}
 		v := p.reviewView(c, pl, cmp.Or(req.Source, req.Image), user, user != "" || pass != "", &cur, posted{}, msg)
 		return respond.HTML(c, http.StatusUnprocessableEntity, connectors.InstallReview(v))
+	}
+	if view.Lifecycle != nil || view.LastLifecycle != nil {
+		return lifecycleDrawer(c, view.ID)
 	}
 	done := connectors.InstalledView{Total: installSteps, Title: "Update", Message: "Updated to " + view.Version + "."}
 	return respond.HTML(c, http.StatusOK, connectors.InstallDone(done))

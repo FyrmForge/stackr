@@ -124,6 +124,7 @@ func (d *Client) volumeInfos(ctx context.Context, vols []*volume.Volume) ([]Volu
 			Created:    v.CreatedAt,
 			Mountpoint: v.Mountpoint,
 			Labels:     v.Labels,
+			Options:    v.Options,
 			SizeBytes:  -1,
 		}
 		if s, ok := size[v.Name]; ok {
