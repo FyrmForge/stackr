@@ -229,10 +229,10 @@ func TestBackupMoveRestoresItsArchiveBeforeSwitchingNode(t *testing.T) {
 	}
 }
 
-func backupMoveFixture(t *testing.T, withTile bool) (*pmFix, BackupEnvMoveReview) {
+func backupMoveFixture(t *testing.T, withTile bool, opts ...Option) (*pmFix, BackupEnvMoveReview) {
 	t.Helper()
 	ctx := context.Background()
-	n := newPMFix(t)
+	n := newPMFix(t, opts...)
 	// The review binds the persisted actor as well as the placement.
 	if _, err := n.st.Users.Get(ctx, n.admin.User.ID); errors.Is(err, errs.ErrNotFound) {
 		now := time.Now()

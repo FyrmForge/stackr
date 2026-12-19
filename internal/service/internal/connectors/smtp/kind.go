@@ -52,7 +52,7 @@ func (Kind) Steps() []connectors.Step {
 		Fields: []connectors.Field{
 			{Name: "host", Label: "Host"},
 			{Name: "port", Label: "Port", Type: connectors.FieldNumber, Lowest: &lowPort, Highest: &highPort},
-			{Name: "tls", Label: "Encryption", Type: connectors.FieldChoice, Choices: []string{ModeSTARTTLS, ModeTLS}, Help: "STARTTLS is usually port 587, TLS port 465."},
+			{Name: "tls", Label: "Encryption", Type: connectors.FieldChoice, Choices: []string{ModeSTARTTLS, ModeTLS}, ChoiceLabels: map[string]string{ModeSTARTTLS: "STARTTLS", ModeTLS: "TLS"}, Help: "STARTTLS is usually port 587, TLS port 465."},
 			{Name: "username", Label: "Username", Optional: true},
 			{Name: "password", Label: "Password", Secret: true, Optional: true},
 			{Name: "from_name", Label: "From name", Optional: true},

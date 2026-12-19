@@ -20,7 +20,7 @@ The check has a limit. It proves that whoever asks can publish a TXT record unde
 2. Step 1, Image. Type the image name, such as `ghcr.io/acme/connector:1`. Use a tag.
 3. For a private image, open "+ Add registry login" and fill in User name and Password. Click "Read it".
 4. Step 2, Review. Read it, then click Install. If you gave a login, type the password again here. stackr does not store it.
-5. Step 3 says "Installed. Add a connection to use it."
+5. Step 3 says "Installed. Add a connector to use it."
 
 CLI: `stkr server connectors install <image>`. It shows the review and asks you to confirm.
 
@@ -40,10 +40,10 @@ The review has these parts.
 | Can see your servers' names and tags | `nodes.read` | Read your servers' names and tags. |
 | Can raise and clear its own warnings | `warnings.write` | Show its own warnings in the panel. |
 
-- Where it may connect: the hosts it says it calls. stackr shows them and does not block other hosts yet.
+- Where it may connect: the hosts it says it calls. stackr shows them and does not stop it reaching other hosts yet.
 - What will run: the image, its digest, the node, the memory and the CPU. Click the pencil next to Node, Memory or CPU to change it. Memory is at least 16 MB. CPU is at least 0.05 cores. The node list greys out a node that cannot run it and says why.
 
-A server level connector also shows "It will see the provider logins of every org it is shared with."
+A server level connector also shows "It can see the provider logins of every org it is shared with."
 
 stackr pins the image by its digest. A tag that moves later does not change what runs. The registry must be reachable on a public address.
 
@@ -60,7 +60,7 @@ Its kind is now in the Add connector picker, at the level you installed it. Pick
 ## Where it runs and what it can reach
 
 - One container, on the node you picked.
-- Its own private network. It cannot reach other tiles, the panel or private addresses. It can reach the internet.
+- Its own private network. It cannot reach other tiles, the panel or private addresses. It can reach the internet. The one exception is a server level connector with the `stackr_proxy` ask (the Tailscale connector): it may also reach stackr's private listener, nothing else.
 - Limits on memory, CPU and processes (256).
 - All Linux capabilities dropped, and the no-new-privileges option on.
 - A read only file system. Only `/tmp` is writable, 64 MB, and it is lost on restart.

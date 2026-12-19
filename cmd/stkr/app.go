@@ -135,6 +135,44 @@ type apiErr struct {
 	Msg    string `json:"error"`
 	Status int    `json:"status"`
 	Field  string `json:"field,omitempty"` // the request key a 400 names
+	// Code, Flips and Moves are a 409 that lists what a change flips between
+	// public and private and which envs it moves: send it again with
+	// "confirm" set to Code (see callAsk).
+	Code  string    `json:"code,omitempty"`
+	Flips []askFlip `json:"flips,omitempty"`
+	Moves []askMove `json:"moves,omitempty"`
+
+	location string
+}
+
+type askFlip struct {
+	Host      string `json:"host"`
+	ToPrivate bool   `json:"to_private"`
+}
+
+type askMove struct {
+	Placement string `json:"placement"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+}
+
+// lines is the list of a 409 ask, the addresses that become public first.
+func (e *apiErr) lines() []string {
+	var out []string
+	for _, f := range e.Flips {
+		if !f.ToPrivate {
+			out = append(out, f.Host+" becomes public")
+		}
+	}
+	for _, f := range e.Flips {
+		if f.ToPrivate {
+			out = append(out, f.Host+" becomes private")
+		}
+	}
+	for _, m := range e.Moves {
+		out = append(out, m.Placement+" moves from "+m.From+" to "+m.To)
+	}
+	return out
 }
 
 func (e *apiErr) Error() string { return e.Msg }
@@ -329,7 +367,7 @@ func (a *app) request(method, path string, body any) (*http.Response, error) {
 	a.warnVersion(res)
 	if res.StatusCode >= 300 {
 		defer func() { _ = res.Body.Close() }()
-		e := &apiErr{Status: res.StatusCode}
+		e := &apiErr{Status: res.StatusCode, location: res.Header.Get("Location")}
 		if b, _ := io.ReadAll(res.Body); json.Unmarshal(b, e) != nil || e.Msg == "" {
 			e.Msg = http.StatusText(res.StatusCode)
 		}
@@ -350,6 +388,40 @@ func (a *app) warnVersion(res *http.Response) {
 	if m := versionWarning(a.ver, res.Header.Get("Stackr-Version")); m != "" {
 		a.warnOnce.Do(func() { _, _ = fmt.Fprintln(a.errw, m) })
 	}
+}
+
+// callAsk is call for a change that may flip addresses or move envs. A 409
+// with a list and a code (a plain refusal has a code too, but no list) prints
+// the list and asks y/N (--yes goes on after printing it); the call is then
+// sent again with confirm set to that code. A list that changed in between is
+// printed and the call stops.
+func (a *app) callAsk(method, path string, body map[string]any) (any, error) {
+	v, err := a.call(method, path, body)
+	var ask *apiErr
+	if !errors.As(err, &ask) || ask.Status != http.StatusConflict || ask.Code == "" || len(ask.lines()) == 0 {
+		return v, err
+	}
+	a.say("%s", "This change:")
+	for _, l := range ask.lines() {
+		a.say("  %s", l)
+	}
+	if err := a.confirm("Go ahead?"); err != nil {
+		return nil, err
+	}
+	b := map[string]any{}
+	for k, x := range body {
+		b[k] = x
+	}
+	b["confirm"] = ask.Code
+	v, err = a.call(method, path, b)
+	var again *apiErr
+	if errors.As(err, &again) && again.Code != ask.Code && len(again.lines()) > 0 {
+		a.say("%s", "The list changed meanwhile. Nothing was done:")
+		for _, l := range again.lines() {
+			a.say("  %s", l)
+		}
+	}
+	return v, err
 }
 
 // call is request plus a decoded JSON answer (nil on 204).

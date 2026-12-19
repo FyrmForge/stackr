@@ -219,7 +219,7 @@ templ View(f ViewFrame, body templ.Component) {
 		<div class="settings-side">
 		@findBox()
 		<tab-strip class="block">
-		<nav data-row class="settings-nav scrollbar-none" aria-label="Server settings">
+		<nav id="admin-nav" data-row class="settings-nav scrollbar-none" aria-label="Server settings">
 			for _, g := range Groups {
 				if g.Title != "" {
 					<p class="px-3 pt-6 pb-1.5 text-xs font-bold uppercase tracking-wider text-rw-text hidden md:block">{ g.Title }</p>

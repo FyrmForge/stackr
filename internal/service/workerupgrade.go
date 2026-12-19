@@ -145,9 +145,28 @@ func (o *Orchestrator) setRolloutTarget(ctx context.Context, version string) err
 // must not be enqueued over it: a newer job with the same lock cancels the
 // running one, which would strand a node mid-swap.
 func (o *Orchestrator) rolloutActive(ctx context.Context) bool {
-	js, err := o.store.Jobs.ListByState(ctx, "queued", "running", "waiting")
-	return err == nil && slices.ContainsFunc(js, func(j store.Job) bool { return j.Kind == string(kindWorkerRollout) })
+	j, err := o.activeRollout(ctx)
+	return err == nil && j.ID != ""
 }
+
+func (o *Orchestrator) activeRollout(ctx context.Context) (Job, error) {
+	js, err := o.store.Jobs.ListByState(ctx, job.Queued, job.Running, job.Waiting)
+	if err != nil {
+		return Job{}, err
+	}
+	if i := slices.IndexFunc(js, func(j store.Job) bool { return j.Kind == string(kindWorkerRollout) }); i >= 0 {
+		return js[i], nil
+	}
+	return Job{}, nil
+}
+
+// WorkerRolloutActiveError identifies the rollout that prevented a new one.
+type WorkerRolloutActiveError struct {
+	JobID string
+}
+
+func (e *WorkerRolloutActiveError) Error() string { return "A worker rollout is already running." }
+func (e *WorkerRolloutActiveError) Unwrap() error { return errs.Conflict{Msg: e.Error()} }
 
 // rolloutEnqueue makes the check and the enqueue one step: a double click
 // or two workers reconnecting together cannot both pass rolloutActive.
@@ -157,8 +176,10 @@ var rolloutEnqueue sync.Mutex
 func (o *Orchestrator) enqueueRollout(ctx context.Context) (Job, error) {
 	rolloutEnqueue.Lock()
 	defer rolloutEnqueue.Unlock()
-	if o.rolloutActive(ctx) {
-		return Job{}, errs.Conflictf("A worker rollout is already running.")
+	if j, err := o.activeRollout(ctx); err != nil {
+		return Job{}, err
+	} else if j.ID != "" {
+		return Job{}, &WorkerRolloutActiveError{JobID: j.ID}
 	}
 	return o.enqueue(ctx, kindWorkerRollout, struct{}{}, job.All)
 }
@@ -201,8 +222,10 @@ func (o *Orchestrator) UpdateWorkers(ctx context.Context, by *Principal) (Job, e
 	if err := nodeAdmin(by); err != nil {
 		return Job{}, err
 	}
-	if o.rolloutActive(ctx) {
-		return Job{}, errs.Conflictf("A worker rollout is already running.")
+	if j, err := o.activeRollout(ctx); err != nil {
+		return Job{}, err
+	} else if j.ID != "" {
+		return Job{}, &WorkerRolloutActiveError{JobID: j.ID}
 	}
 	if err := o.store.Settings.Delete(ctx, keyRolloutStopped); err != nil {
 		return Job{}, err

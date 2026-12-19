@@ -254,15 +254,15 @@ func TestInstallReview(t *testing.T) {
 		body, form := r.review(t)
 		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Draws its own setup steps in the panel",
 			"What it may do", "Can see your addresses and which server serves each", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
-			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not block other hosts yet.",
-			"What will run", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">1</span><wbr>", "sha256:aaaaaa…aaaa", `title="`+servicetest.Digest("a")+`"`,
+			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not stop it reaching other hosts yet.",
+			"What will run", `title="ghcr.io/acme/dns:1"`, `data-copy="ghcr.io/acme/dns:1"`, "sha256:aaaaaaaaaaaa…", `title="`+servicetest.Digest("a")+`"`,
 			"data-undo", `aria-label="Undo Node"`, "64 MB", ">0.25<",
 			`aria-label="Edit Node"`, `aria-label="Edit Memory"`, `aria-label="Edit CPU"`,
 			`type="radio" name="node"`, `name="memory"`, `name="cpu"`,
 			">Back</button>", ">Cancel</button>", ">Install</button>", "Installing. This can take a minute.", "group-[.htmx-request]:hidden")
 		if r.srv {
 			need(t, body, "Manages DNS records")
-			need(t, body, "It will see the provider logins of every org it is shared with.")
+			need(t, body, "It can see the provider logins of every org it is shared with.")
 		} else {
 			lack(t, body, "provider logins")
 		}

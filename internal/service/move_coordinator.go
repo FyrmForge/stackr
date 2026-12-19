@@ -212,7 +212,7 @@ func (o *Orchestrator) enqueueBackupMoveStep(ctx context.Context, m EnvMove, sta
 		actor, key = by.User.ID, by.KeyID
 	}
 	var releaseID *string
-	if step == backupMovePromote && state.Promote != nil && recovery == "" {
+	if step == backupMovePromote && state.Promote != nil && (recovery == "" || recovery == BackupMoveRepair) {
 		releaseID = &state.Promote.ReleaseID
 	}
 	ctx = store.WithActor(ctx, actor, key)
@@ -376,7 +376,7 @@ func (o *Orchestrator) advanceBackupMove(ctx context.Context, j store.Job) error
 		}
 		return o.markBackupMoveAttention(ctx, m.ID, j.ID)
 	}
-	if v.Recovery == BackupMoveKeepTarget || v.PreserveSource &&
+	if v.Recovery == BackupMoveKeepTarget || v.Recovery == BackupMoveRepair || v.PreserveSource &&
 		(v.Step == backupMoveStart && v.Promote == nil || v.Step == backupMovePromote) {
 		return o.finishBackupMove(ctx, m, j.ID, move.Done)
 	}
@@ -421,7 +421,7 @@ func (o *Orchestrator) completeBackupMove(moveID, currentJob, phase string, canc
 		if err != nil {
 			return err
 		}
-		retainSource := state.Recovery == BackupMoveKeepTarget || state.PreserveSource &&
+		retainSource := state.Recovery == BackupMoveKeepTarget || state.Recovery == BackupMoveRepair || state.PreserveSource &&
 			(state.Step == backupMoveStart && state.Promote == nil || state.Step == backupMovePromote && state.Promote != nil && state.Promote.Applied != nil)
 		if m.FinishedAt != nil || state.JobID != currentJob ||
 			(phase == move.Done && (state.State != moveStepSucceeded || (!retainSource && state.Step != backupMoveClean))) ||

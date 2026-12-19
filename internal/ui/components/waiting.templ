@@ -178,7 +178,7 @@ templ waitReleaseRow(row WaitRowView, r WaitReleaseView, promote string) {
 		</div>
 		<div class="flex shrink-0 items-center gap-1 max-sm:pb-1 max-sm:pl-14">
 			if row.Href != "" {
-				<a href={ templ.SafeURL(row.Href) } hx-get={ row.Href } hx-target="#main" hx-push-url="true" class="btn btn-ghost btn-sm shrink-0">{ row.Act }</a>
+				<a href={ templ.SafeURL(row.Href) } class="btn btn-ghost btn-sm shrink-0">{ row.Act }</a>
 			}
 			if r.Pickable() {
 				<button type="button" class="btn btn-primary btn-sm mr-2 shrink-0" hx-post={ promote } hx-vals={ templ.JSONString(map[string]string{"pair": r.Pair}) } hx-target="#waiting" hx-select="#waiting" hx-swap="outerHTML">Promote</button>
@@ -193,6 +193,8 @@ func (r WaitReleaseView) lineNoOpen() ReleaseLineView {
 	return l
 }
 
+// waitRow links plainly: a drawer or dialog named in the address opens on a
+// full load only, never on an htmx swap of #main.
 templ waitRow(r WaitRowView) {
 	<div class="flex items-center gap-3">
 		<div class="min-w-0 flex-1">
@@ -200,7 +202,7 @@ templ waitRow(r WaitRowView) {
 			<p class="mt-0.5 text-xs text-rw-muted truncate">{ r.Sub }</p>
 		</div>
 		if r.Href != "" {
-			<a href={ templ.SafeURL(r.Href) } hx-get={ r.Href } hx-target="#main" hx-push-url="true" class={ "btn btn-sm shrink-0", templ.KV("btn-primary", r.Act == "Set"), templ.KV("btn-ghost", r.Act != "Set") }>{ r.Act }</a>
+			<a href={ templ.SafeURL(r.Href) } class={ "btn btn-sm shrink-0", templ.KV("btn-primary", r.Act == "Set"), templ.KV("btn-ghost", r.Act != "Set") }>{ r.Act }</a>
 		}
 	</div>
 }

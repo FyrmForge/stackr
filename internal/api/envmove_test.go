@@ -109,6 +109,12 @@ func TestReviewedEnvMoveAPI(t *testing.T) {
 	if code, body := w.do(t, w.owner, "GET", stack+"/envs/dev/backup-move"+q, ""); code != 404 {
 		t.Fatalf("status escaped its environment = %d %s", code, body)
 	}
+	if code, body := w.do(t, w.owner, "GET", path+"/repair-plan"+q, ""); code != 403 {
+		t.Fatalf("owner could review a release repair = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.admin, "GET", stack+"/envs/dev/backup-move/repair-plan"+q, ""); code != 404 {
+		t.Fatalf("repair review escaped its environment = %d %s", code, body)
+	}
 	wrongJob, err := json.Marshal(v1.EnvMoveCancelIn{MoveID: queued.MoveID, JobID: "stale-job"})
 	if err != nil {
 		t.Fatal(err)

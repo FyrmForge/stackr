@@ -457,7 +457,7 @@ templ Review(v ReviewView) {
 		<div class="flex flex-wrap items-center gap-3">
 			<button
 				type="button"
-				class={ "btn", templ.KV("btn-danger", v.Danger), templ.KV("btn-primary", !v.Danger), templ.KV("group", v.Busy != "") }
+				class={ "btn", templ.KV("btn-danger", v.Danger), templ.KV("btn-primary", !v.Danger), templ.KV("group min-h-11 sm:min-h-0", v.Busy != "") }
 				disabled?={ v.blocked() }
 				if !v.blocked() {
 					hx-post={ v.Action }

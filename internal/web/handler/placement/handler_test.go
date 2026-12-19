@@ -471,6 +471,9 @@ func TestMovePromotionProgressReloadAndSSE(t *testing.T) {
 	}
 	secondTab := openStream(render.ReleaseMoveEvents(base, release, ""))
 	move, finish := b.env.RunningMovePromotion(t, env.Env, release, target, 17)
+	if rec := b.do(t, http.MethodGet, base+"/move/repair-review?"+url.Values{"move_id": {move}}.Encode(), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("owner could review release repair: %d %s", rec.Code, rec.Body)
+	}
 	waitFor(secondTab, "event: promotion")
 	review := b.do(t, "GET", page+"/-/drawer?tab=releases&plan="+release, nil)
 	fragment := render.MoveStatusURL(base, move)

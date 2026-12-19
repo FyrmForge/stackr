@@ -61,7 +61,7 @@ func TestForwardAuthPrivateHostParksAndIsolates(t *testing.T) {
 	ctx := context.Background()
 
 	cfg := w.proxyHosts(t)
-	if strings.Contains(cfg, "mon.acme.dev") || !strings.Contains(cfg, "web.acme.dev") {
+	if w.answers(t, "mon.acme.dev") != "503" || w.answers(t, "web.acme.dev") != "app" {
 		t.Fatalf("unapproved route served or the other tile lost: %s", cfg)
 	}
 	if !w.orch.hasProblem(ctx, routeAlertKey(mon.ID)) || w.orch.hasProblem(ctx, routeAlertKey(web.ID)) {
@@ -107,7 +107,7 @@ func TestForwardAuthPrivateHostParksAndIsolates(t *testing.T) {
 func TestForwardAuthLiveTileApprovedByAdminDeploy(t *testing.T) {
 	t.Parallel()
 	w, mon, _ := fwdRig(t)
-	if strings.Contains(w.proxyHosts(t), "mon.acme.dev") {
+	if w.answers(t, "mon.acme.dev") != "503" {
 		t.Fatal("route served before approval")
 	}
 	j, err := w.orch.Deploy(WithActor(context.Background(), "adm", ""), mon.ID)
@@ -118,7 +118,7 @@ func TestForwardAuthLiveTileApprovedByAdminDeploy(t *testing.T) {
 	if g, _ := w.orch.HostGrant(context.Background(), w.stack); !slices.Equal(g.Lines, []string{fwdLine}) || g.ApprovedBy != "adm" {
 		t.Fatalf("grant = %+v", g)
 	}
-	if !strings.Contains(w.proxyHosts(t), "mon.acme.dev") {
+	if w.answers(t, "mon.acme.dev") != "login" {
 		t.Fatal("route not built after the admin's deploy")
 	}
 }
@@ -158,11 +158,11 @@ func (d *fwdDNS) n(host string) int {
 
 // dnsRig is widenRig with a fake resolver, and a ctx that carries it for the
 // calls the test makes itself (a domain attach checks its URL under that ctx).
-func dnsRig(t *testing.T) (*world, *fwdDNS, Tile, context.Context) {
+func dnsRig(t *testing.T, opts ...Option) (*world, *fwdDNS, Tile, context.Context) {
 	t.Helper()
 	dns := &fwdDNS{}
 	dns.set("auth.lan")
-	w := newWorld(t, withSetup(func(o *Orchestrator) { o.deploy.FwdLookup = dns.lookup }))
+	w := newWorld(t, append([]Option{withSetup(func(o *Orchestrator) { o.deploy.FwdLookup = dns.lookup })}, opts...)...)
 	ctx := domain.WithFwdLookup(context.Background(), dns.lookup)
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
@@ -263,11 +263,11 @@ func TestForwardAuthRevokeDropsRoute(t *testing.T) {
 	dns.set("auth.lan", "192.168.1.103")
 	w.fwdDomain(t, ctx, mon, "mon.acme.dev", "http://auth.lan:9091/verify")
 	w.deployApprove(t, mon, "mon fwdauth:auth.lan@192.168.1.103:9091")
-	if !strings.Contains(w.proxyHosts(t), "mon.acme.dev") {
+	if w.answers(t, "mon.acme.dev") != "login" {
 		t.Fatal("route missing after approval")
 	}
 	must(t, w.orch.RevokeHostGrant(ctx, w.stack, "mon", "adm"))
-	if strings.Contains(w.proxyHosts(t), "mon.acme.dev") {
+	if w.answers(t, "mon.acme.dev") != "503" {
 		t.Fatal("route still served after the revoke")
 	}
 }
@@ -319,8 +319,8 @@ func TestForwardAuthOneLookupPerBuild(t *testing.T) {
 	}
 }
 
-// A PR env never gets LAN access: its private forward auth route is left out
-// and the problem says why.
+// A PR env never gets LAN access: its private forward auth route is held
+// (503) and the problem says why.
 func TestForwardAuthPREnvLeftOut(t *testing.T) {
 	t.Parallel()
 	w, dns, _, ctx := dnsRig(t)
@@ -329,7 +329,7 @@ func TestForwardAuthPREnvLeftOut(t *testing.T) {
 	tl, err := w.orch.CreateTile(ctx, Tile{StackID: w.stack, EnvironmentID: pr, Name: "mon", Kind: tile.Image, ImageRef: "nginx:1", ContainerPort: 80})
 	must(t, err)
 	w.fwdDomain(t, ctx, tl, "pr.acme.dev", "http://auth.lan:9091/verify")
-	if strings.Contains(w.proxyHosts(t), "pr.acme.dev") {
+	if w.answers(t, "pr.acme.dev") != "503" {
 		t.Fatal("a PR env served a private forward auth host")
 	}
 	ps, err := w.orch.Problems(ctx)
@@ -431,10 +431,10 @@ func TestForwardAuthRenameDropsRouteWhenLineStays(t *testing.T) {
 		t.Fatalf("the other env's line was cut: %v", w.fwdLines(t))
 	}
 	// the record is written by a proxy build: no build after the rename, no reason
-	if why, ok := w.orch.domApply.leftWhy(mon.ID); !ok || !strings.Contains(why, "needs a server admin's approval") {
-		t.Fatalf("the renamed tile is still served: %q %v", why, ok)
+	if hs := w.orch.domApply.leftHeld(mon.ID); len(hs) != 1 || !strings.Contains(hs[0].Why, "needs a server admin's approval") {
+		t.Fatalf("the renamed tile is still served: %+v", hs)
 	}
-	if _, ok := w.orch.domApply.leftWhy(live.ID); ok {
+	if len(w.orch.domApply.leftHeld(live.ID)) != 0 {
 		t.Fatal("the other env's tile was left out")
 	}
 }

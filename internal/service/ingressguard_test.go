@@ -73,7 +73,7 @@ func TestIngressRangesDoNotReachOtherHosts(t *testing.T) {
 		mm, _ := ms[0].(map[string]any)
 		hs, _ := mm["host"].([]any)
 		ri, _ := mm["remote_ip"].(map[string]any)
-		if len(hs) != 1 || ri == nil {
+		if len(hs) == 0 || ri == nil { // the host and its absolute form
 			return
 		}
 		h := hs[0].(string)

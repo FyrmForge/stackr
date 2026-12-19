@@ -320,11 +320,11 @@ var scheduleKnobs = map[string]bool{
 
 // SetSetting writes one flat knob; see SetSettings. The server file's binding
 // (server_config_*) is bind's: it checks the connector, this would not.
-func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string) error {
+func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string, confirm ...string) error {
 	if slices.ContainsFunc(settings.Catalogue, func(k Knob) bool { return k.Key == key && k.ConfigOnly }) {
 		return errs.Invalidf(key, "%s is set by binding the server file (PUT /admin/config-repo)", key)
 	}
-	return o.SetSettings(ctx, map[string]string{key: raw})
+	return o.SetSettings(ctx, map[string]string{key: raw}, confirm...)
 }
 
 // SetSettings writes flat knobs as one save: every value is checked before
@@ -335,12 +335,17 @@ func (o *Orchestrator) SetSetting(ctx context.Context, key, raw string) error {
 // save's value. The write order is fixed: root_domain (it renames the hosts
 // the panel is checked against), panel_domain, the rest, proxy_custom last (so
 // a failed write before it leaves nothing for the take-back).
-func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) error {
+func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string, confirm ...string) error {
 	// ponytail: one process-wide save lock, in the repo lock map; per-key locks if saves ever contend.
 	m, _ := o.repoLocks.LoadOrStore("settings", &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	defer mu.Unlock()
+	// Serialize enabling tailnet-only access with connector install changes,
+	// including the removal transaction's final access-mode check.
+	if vals["panel_tailscale"] == "true" {
+		defer o.xinst.lock(nil)()
+	}
 	vals = maps.Clone(vals)
 	// every refused field at once, in key order; anything else stops the save
 	var bad []error
@@ -381,7 +386,7 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) 
 		raw := vals[key]
 		write := func() error { return o.settings.Set(ctx, key, raw) }
 		if key == "root_domain" {
-			write = func() error { return o.setRootDomain(ctx, raw) } // renames the instance domain resource
+			write = func() error { return o.setRootDomain(ctx, raw, strings.Join(confirm, "")) } // renames the instance domain resource
 		}
 		if err := write(); err != nil {
 			return err
@@ -396,11 +401,6 @@ func (o *Orchestrator) SetSettings(ctx context.Context, vals map[string]string) 
 			o.observe.on.Store(k.on)
 		}
 		o.startSyncObserve() // a first pull takes a while; the tab shows how it went
-	}
-	if vals["sites_through"] == domain.ThroughProxy {
-		if err := o.grantDomainsDirect(ctx); err != nil { // rows set direct by hand keep working
-			return err
-		}
 	}
 	err := o.sync.Sync(ctx)
 	if a, ok := vals["panel_address"]; ok && a != addrWas {
@@ -459,6 +459,11 @@ func (o *Orchestrator) checkSetting(ctx context.Context, vals map[string]string,
 	}
 	if key == "trusted_proxies" || key == "sites_through" {
 		if err := o.checkThrough(ctx, vals, key); err != nil {
+			return err
+		}
+	}
+	if key == "panel_tailscale" {
+		if err := o.checkPanelAccess(ctx, vals); err != nil {
 			return err
 		}
 	}
@@ -888,4 +893,20 @@ func (o *Orchestrator) UpgradeWaits(ctx context.Context) (string, error) {
 // splitList reads a comma, space or newline separated setting.
 func splitList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' })
+}
+
+// TailscaleBound is whether a Tailscale install is bound; the panel_tailscale
+// setting is only offered then (or while it is on, so it can be turned off).
+func (o *Orchestrator) TailscaleBound(ctx context.Context) (bool, error) {
+	if _, bound, err := o.tsBindingOf(ctx); err != nil || bound {
+		return bound, err
+	}
+	on, err := o.settings.Get(ctx, "panel_tailscale")
+	return on == "true", err
+}
+
+// panelTailnetOnly reads the admin's choice independently of connector state.
+func (o *Orchestrator) panelTailnetOnly(ctx context.Context) (bool, error) {
+	on, err := o.settings.Get(ctx, "panel_tailscale")
+	return on == "true", err
 }

@@ -71,7 +71,7 @@ func (o *Orchestrator) parkOnApproval(ctx context.Context, r *jobs.Run, err erro
 			// approves a widening the admin did not look at: the ask stays pending.
 			ok = !slices.ContainsFunc(ask.Lines, func(l string) bool {
 				_, p := hostgrant.Split(l)
-				return p == hostgrant.InternetOpen || strings.HasPrefix(p, hostgrant.Direct) || strings.HasPrefix(p, hostgrant.FwdAuth)
+				return p == hostgrant.InternetOpen || strings.HasPrefix(p, hostgrant.FwdAuth)
 			})
 		}
 		if ok && o.adminActor(ctx, r.Job.ActorID, r.Job.ActorKeyID) {

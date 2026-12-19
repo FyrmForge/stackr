@@ -39,7 +39,10 @@ type Live struct {
 
 	Domains     []store.DomainResource // every resource on the server; the file owns the instance ones
 	DomainHosts map[string]int         // resource id -> tile domains named under it
-	Taken       []string               // every host the tile domains and domain resources hold
+	// RenameFlips names the addresses an instance resource rename from from
+	// to to would turn public or private ("" when none, or not worked out).
+	RenameFlips func(from, to string) (impact string, opens []string)
+	Taken       []string // every host the tile domains and domain resources hold
 
 	Connectors []ConnectorLive // server connectors (org_id NULL)
 	Orgs       []store.Org     // every org
@@ -70,6 +73,9 @@ type Live struct {
 type IngressLive struct {
 	Have  string
 	Check func(name string) error
+	// Flips names the addresses the default would flip between public and
+	// private under name ("" when none, or not worked out).
+	Flips func(name string) (impact string, opens []string, err error)
 }
 
 // RecipeLive is one Postgres recipe. Conf is its definition (Share and Enabled
@@ -138,6 +144,7 @@ func Diff(f *File, live Live) Plan {
 }
 
 type differ struct {
+	opens    []string // the hosts the last renameImpact said a rename makes public
 	p        Plan
 	f        *File
 	live     Live
@@ -535,6 +542,7 @@ func (d *differ) settings() {
 			d.block("settings.panel_domain: %s is already a tile domain or domain resource; the panel would shadow it", want)
 		}
 		c := Change{Kind: "settings", Field: key, Old: show(have), New: show(want), Impact: d.settingImpact(key, have, want)}
+		c.Opens, d.opens = planfile.Lines(d.opens), nil
 		if RefOnly(key) { // the path is often a token: never in a plan row
 			c.Old, c.New = settings.MaskURL(have), ref
 		}
@@ -584,6 +592,11 @@ func (d *differ) settingImpact(key, have, want string) string {
 			return "sites answer 403 to direct visits, except those set to direct"
 		}
 		return "sites answer direct visits again, except those set to proxy"
+	case "panel_tailscale":
+		if want == "true" {
+			return "closes public panel access and serves the panel on the tailnet only"
+		}
+		return "opens public panel access and stops serving the panel on the private listener"
 	case "trusted_proxies":
 		return "X-Forwarded-For is trusted from these addresses; a wrong list lets clients spoof their IP"
 	case "acme_email":
@@ -602,6 +615,12 @@ func (d *differ) renameImpact(what, from, to string, hosts int) string {
 		what, from, to, plural(hosts, "host"), plural(hosts, "certificate"))
 	if hosts > 50 && domain.ManagedOf(to, d.live.Managed) == "" {
 		s += ". Let's Encrypt allows about 50 certificates a week per domain"
+	}
+	if d.live.RenameFlips != nil {
+		if f, opens := d.live.RenameFlips(from, to); f != "" {
+			s += "; " + f
+			d.opens = opens
+		}
 	}
 	return s
 }
@@ -829,6 +848,7 @@ func (d *differ) domains() {
 					New:    fd.Host,
 					Impact: d.renameImpact("instance domain", old, fd.Host, d.live.DomainHosts[row.ID]),
 				}
+				c.Opens, d.opens = planfile.Lines(d.opens), nil
 				if old == liveRoot && fileRoot == "" {
 					c.Note = "also sets root_domain"
 				}
@@ -924,6 +944,17 @@ func (d *differ) tileIngress(host, was, want string) {
 	c := Change{Kind: "domain-update", Tile: host, Field: "tile_ingress", Old: orDirect(live.Have), New: orDirect(want)}
 	if want == "" && live.Have != "" {
 		c.Impact = "the node's address becomes public"
+	}
+	if live.Flips != nil {
+		impact, opens, err := live.Flips(want)
+		c.Opens = planfile.Lines(opens)
+		if err != nil {
+			d.block("domains: %s: %v", host, err)
+			return
+		}
+		if impact != "" {
+			c.Impact = impact
+		}
 	}
 	d.add(c)
 }

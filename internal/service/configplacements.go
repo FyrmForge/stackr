@@ -178,6 +178,39 @@ func (o *Orchestrator) movable(ctx context.Context, st store.Stack, skip ...stri
 	return out, err
 }
 
+// pinCovered are the static envs, by path, that a pin set at an org or stack
+// would decide: the ones no env pin, stack pin or tier pin (by slug) answers
+// first. The resolver itself says so, so preview, fit, DNS and apply agree.
+func (o *Orchestrator) pinCovered(ctx context.Context, orgID, kind, id string, skip ...string) (map[string]store.Environment, error) {
+	og, err := o.orgs.Get(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	sts, err := o.store.Stacks.ListByOrg(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := o.loadSnap(ctx, og, sts)
+	if err != nil {
+		return nil, err
+	}
+	mark := "covered"
+	ch := scopeChange{Kind: kind, ID: id, Pin: &mark, SetPin: true}
+	out := map[string]store.Environment{}
+	for _, st := range sts {
+		es, err := o.envs.List(ctx, st.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range es {
+			if e.Type != environment.Ephemeral && !slices.Contains(skip, e.Slug) && s.pick(envLikeOf(e), &ch) == mark {
+				out[envPath(st, e)] = e
+			}
+		}
+	}
+	return out, nil
+}
+
 // orgPlacements fills what the org plan checks its pin, ingress and exits
 // against; orgMoves adds what depends on the file.
 func (o *Orchestrator) orgPlacements(ctx context.Context, live *orgconfig.Live) error {
@@ -257,16 +290,9 @@ func (o *Orchestrator) orgPinMoves(ctx context.Context, live *orgconfig.Live, f 
 	if f.Pin == "" {
 		return nil
 	}
-	envs := map[string]store.Environment{}
-	for _, sl := range live.Stacks {
-		if sl.Stack.PlacementID != nil {
-			continue
-		}
-		es, err := o.movable(ctx, sl.Stack)
-		if err != nil {
-			return err
-		}
-		maps.Copy(envs, es)
+	envs, err := o.pinCovered(ctx, live.Org.ID, ScopeOrg, live.Org.ID)
+	if err != nil {
+		return err
 	}
 	live.EnvNeeds = map[string]planfile.Needs{}
 	for path, e := range envs {
@@ -280,7 +306,6 @@ func (o *Orchestrator) orgPinMoves(ctx context.Context, live *orgconfig.Live, f 
 	if f.Pin == live.Current.Pin {
 		return nil
 	}
-	var err error
 	live.Moves, err = o.pinMoves(ctx, live.Placements, f.Pin, envs)
 	return err
 }
@@ -383,19 +408,16 @@ func (o *Orchestrator) stackPlacements(ctx context.Context, envID string) (promo
 	if live.Stack, err = o.placingOf(ctx, ScopeStack, st.ID, st.PlacementID, names); err != nil {
 		return live, err
 	}
-	if live.Env, err = o.placingOf(ctx, ScopeEnv, e.ID, &e.PlacementID, names); err != nil {
+	if live.Env, err = o.placingOf(ctx, ScopeEnv, e.ID, e.PinPlacementID, names); err != nil {
 		return live, err
 	}
-	if e.PlacementID == "" {
-		live.Env.Pin = ""
+	snap, err := o.loadSnap(ctx, og, []store.Stack{st})
+	if err != nil {
+		return live, err
 	}
-	live.Inherit = DefaultPlacement
-	switch {
-	case live.Stack.Pin != "":
-		live.Inherit = live.Stack.Pin
-	case og.PlacementID != nil:
-		live.Inherit = names[*og.PlacementID]
-	}
+	noPin := envLikeOf(e)
+	noPin.PinPlacementID = nil
+	live.Inherit = names[snap.pick(noPin, nil)]
 	all, err := o.movable(ctx, st)
 	if err != nil {
 		return live, err
@@ -415,7 +437,7 @@ func (o *Orchestrator) stackPlacements(ctx context.Context, envID string) (promo
 		envs := map[string]store.Environment{envPath(st, e): e}
 		if scope == ScopeStack {
 			var err error
-			if envs, err = o.movable(ctx, st, except...); err != nil {
+			if envs, err = o.pinCovered(ctx, og.ID, ScopeStack, st.ID, except...); err != nil {
 				return nil, err
 			}
 		}
@@ -598,31 +620,32 @@ func (o *Orchestrator) configDNS(ctx context.Context, ws []promote.PlacementWrit
 // ephemeral envs, the stacks with a pin of their own (org scope) and the
 // envs the file pins itself (Except).
 func (o *Orchestrator) writeEnvs(ctx context.Context, w promote.PlacementWrite) ([]store.Environment, error) {
-	pin := w.Field == "pin"
-	stackEnvs := func(st store.Stack) ([]store.Environment, error) {
-		if pin {
-			m, err := o.movable(ctx, st, w.Except...)
-			return slices.Collect(maps.Values(m)), err
-		}
-		return o.store.Environments.ListByStack(ctx, st.ID)
-	}
-	switch w.Scope {
-	case ScopeEnv:
+	if w.Scope == ScopeEnv {
 		e, err := o.store.Environments.Get(ctx, w.ScopeID)
 		return []store.Environment{e}, err
-	case ScopeStack:
-		return stackEnvs(store.Stack{ID: w.ScopeID})
 	}
-	sts, err := o.store.Stacks.ListByOrg(ctx, w.ScopeID)
-	if err != nil {
-		return nil, err
+	orgID := w.ScopeID
+	if w.Scope == ScopeStack {
+		st, err := o.stacks.Get(ctx, w.ScopeID)
+		if err != nil {
+			return nil, err
+		}
+		orgID = st.OrgID
+	}
+	if w.Field == "pin" {
+		m, err := o.pinCovered(ctx, orgID, w.Scope, w.ScopeID, w.Except...)
+		return slices.Collect(maps.Values(m)), err
+	}
+	sts := []store.Stack{{ID: w.ScopeID}}
+	if w.Scope != ScopeStack {
+		var err error
+		if sts, err = o.store.Stacks.ListByOrg(ctx, w.ScopeID); err != nil {
+			return nil, err
+		}
 	}
 	var out []store.Environment
 	for _, st := range sts {
-		if pin && st.PlacementID != nil {
-			continue
-		}
-		es, err := stackEnvs(st)
+		es, err := o.store.Environments.ListByStack(ctx, st.ID)
 		if err != nil {
 			return nil, err
 		}

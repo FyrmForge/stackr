@@ -207,7 +207,7 @@ func TestWrapperPassesStackrEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(w, "org", "ls")
-	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "STACKR_KEY=s3cret", "STACKR_CONFIG=/elsewhere", "OTHER=1"}
+	cmd.Env = []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"), "STACKR_KEY=s3cret", "STACKR_CONFIG=/elsewhere", "OTHER=1"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)

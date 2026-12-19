@@ -123,11 +123,12 @@ func (o *Orchestrator) viaOf(ctx context.Context, connectorID string) string {
 // customOwner is whose record checkCustom checks: an app hostname (App,
 // Host its host) or a managed domain (Zone).
 type customOwner struct {
-	App   bool
-	Host  string
-	Org   string          // the app's org
-	Zone  store.DNSDomain // the domain's row
-	Hosts []string        // other app hostnames a stack file is adding
+	App     bool
+	Host    string
+	Org     string          // the app's org
+	Zone    store.DNSDomain // the domain's row
+	Hosts   []string        // other app hostnames a stack file is adding
+	Private bool
 }
 
 // checkCustom is every check a custom record takes before it is saved
@@ -143,7 +144,7 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 	if err != nil {
 		return store.CustomRecord{}, store.DNSDomain{}, "", err
 	}
-	rec := store.CustomRecord{Name: name, Type: typ, Value: value}
+	rec := store.CustomRecord{Name: name, Type: typ, Value: value, PrivateOnly: own.Private}
 	owner := own.Host
 	if !own.App {
 		owner = own.Zone.Name
@@ -153,7 +154,19 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 		return rec, store.DNSDomain{}, "", errs.Invalidf("name", "The full name is longer than 253 characters.")
 	}
 	z := own.Zone
-	if own.App {
+	if own.Private {
+		if slices.Contains(strings.Split(name, "."), "_acme-challenge") {
+			return rec, z, "", errs.Invalidf("name", "Certificate verification records are managed separately.")
+		}
+		if strings.Contains(host, "*") {
+			return rec, z, "", errs.Invalidf("name", "Private custom records need an exact name.")
+		}
+		if mode, err := o.privateRecordMode(ctx); err != nil {
+			return rec, z, "", err
+		} else if mode == "headscale" {
+			return rec, z, "", errs.Conflictf("Headscale private names do not support custom records yet.")
+		}
+	} else if own.App {
 		if z, err = o.recordZone(ctx, own.Org, host); err != nil {
 			return rec, z, "", err
 		}
@@ -179,6 +192,14 @@ func (o *Orchestrator) checkCustom(ctx context.Context, own customOwner, in Cust
 	}
 	if p := o.panelDomain(ctx); !alongside(typ) && p != "" && strings.EqualFold(p, host) {
 		return rec, z, "", errs.Conflictf("%s is the panel's own address; only TXT and MX can sit on it", host)
+	}
+	if own.Private {
+		for _, d := range ds {
+			if err := checkPrivateRecordClash(d.Host, d.Records, host, rec); err != nil {
+				return rec, z, "", err
+			}
+		}
+		return rec, z, privateRecordNote, nil
 	}
 	if !live {
 		return rec, z, "", nil
@@ -226,7 +247,7 @@ func (o *Orchestrator) checkNotCustom(ctx context.Context, host string) error {
 // refused as an add is. Renames pass false (the row is committed by then;
 // a dropped MX reads not live). Any other clash there is the records
 // sync's to report.
-func (o *Orchestrator) checkMovedRecords(ctx context.Context, t Tile, host string, rs []store.CustomRecord, live bool) error {
+func (o *Orchestrator) checkMovedRecords(ctx context.Context, t Tile, host, ingress string, rs []store.CustomRecord, live bool) error {
 	if len(rs) == 0 {
 		return nil
 	}
@@ -234,13 +255,17 @@ func (o *Orchestrator) checkMovedRecords(ctx context.Context, t Tile, host strin
 	if err != nil {
 		return err
 	}
+	dnsIngress, err := o.EffectiveIngress(ctx, org, host, ingress)
+	if err != nil {
+		return err
+	}
 	var mx []store.DNSDomain // the zones an MX lands in
 	for _, r := range rs {
-		_, z, _, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: org}, CustomRecordIn{r.Name, r.Type, r.Value}, false)
+		_, z, _, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: org, Private: r.PrivateOnly || dnsIngress == tailscaleIngress}, CustomRecordIn{r.Name, r.Type, r.Value}, false)
 		if err != nil {
 			return err
 		}
-		if live && r.Type == "MX" && !slices.ContainsFunc(mx, func(x store.DNSDomain) bool { return x.Name == z.Name }) {
+		if live && z.Name != "" && r.Type == "MX" && !slices.ContainsFunc(mx, func(x store.DNSDomain) bool { return x.Name == z.Name }) {
 			mx = append(mx, z)
 		}
 	}
@@ -259,14 +284,14 @@ func (o *Orchestrator) checkMovedRecords(ctx context.Context, t Tile, host strin
 // customWants is the custom records stackr should have now: each tile
 // domain's in the managed domain the record's name sits in (one its org
 // may use), and each managed domain's own inside its scope.
-func (o *Orchestrator) customWants(ctx context.Context, zones []store.DNSDomain) ([]dnscap.Want, error) {
-	ds, err := o.domains.List(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (o *Orchestrator) customWants(ctx context.Context, zones []store.DNSDomain, plan HostPlan, ds []Domain) ([]dnscap.Want, error) {
 	orgOf := map[string]string{}
+	privateOwners := map[string]bool{}
 	var out []dnscap.Want
 	for _, d := range ds {
+		if privateRecordName(plan, d.Host) {
+			privateOwners[d.ID] = true
+		}
 		if len(d.Records) == 0 || strings.HasPrefix(d.Host, "*.") {
 			continue
 		}
@@ -287,21 +312,76 @@ func (o *Orchestrator) customWants(ctx context.Context, zones []store.DNSDomain)
 			if !ok || !dnscap.MayUse(z, org) {
 				continue
 			}
-			out = append(out, dnscap.Want{
-				DNSDomainID: z.ID, Zone: z.Name, Name: dnscap.Name(host, z.Name),
-				Type: r.Type, Value: r.Value, DomainID: d.ID, Kind: store.RecordCustom,
-			})
+			w := dnscap.Want{Zone: z.Name, Name: dnscap.Name(host, z.Name), Kind: store.RecordCustom}
+			p, known := plan.Hosts[canonHost(d.Host)]
+			if r.PrivateOnly || !known || p.Private || privateRecordName(plan, host) {
+				// Existing public records need an ownership audit and explicit migration.
+				w.Hold = true
+			} else {
+				w.DNSDomainID, w.DomainID, w.Kind = z.ID, d.ID, store.RecordCustom
+				w.Type, w.Value = r.Type, r.Value
+			}
+			out = append(out, w)
 		}
 	}
 	for _, z := range zones {
 		for _, r := range z.Records {
-			name := dnscap.Name(dnscap.CustomFQDN(r.Name, z.Name), z.Name)
-			if dnscap.InScope(z, name) {
-				out = append(out, dnscap.Want{DNSDomainID: z.ID, Zone: z.Name, Name: name, Type: r.Type, Value: r.Value, Kind: store.RecordCustom})
+			host := dnscap.CustomFQDN(r.Name, z.Name)
+			name := dnscap.Name(host, z.Name)
+			if !dnscap.InScope(z, name) {
+				continue
+			}
+			w := dnscap.Want{Zone: z.Name, Name: name, Kind: store.RecordCustom}
+			if privateRecordName(plan, host) {
+				w.Hold = true
+			} else {
+				w.DNSDomainID, w.Kind, w.Type, w.Value = z.ID, store.RecordCustom, r.Type, r.Value
+			}
+			out = append(out, w)
+		}
+	}
+	// A deletion from the private inventory does not authorize a public
+	// provider write against legacy rows. Keep those rows for ownership review.
+	if len(privateOwners) > 0 || plan.Panel != nil {
+		old, err := o.dns.Records(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range old {
+			if r.Kind == store.RecordCustom && (privateOwners[deref(r.DomainID)] || privateRecordName(plan, zoneHost(r.Name, r.Zone))) {
+				out = append(out, dnscap.Want{Zone: r.Zone, Name: r.Name, Kind: store.RecordCustom, Hold: true})
 			}
 		}
 	}
 	return out, nil
+}
+
+const privateRecordNote = "Served inside the tailnet. Public DNS verification cannot read this record."
+
+func checkPrivateRecordClash(owner string, rs []store.CustomRecord, name string, rec store.CustomRecord) error {
+	for _, other := range rs {
+		if dnscap.CustomFQDN(other.Name, owner) == name &&
+			(rec.Type == "CNAME" || other.Type == "CNAME") &&
+			(other.Type != rec.Type || other.Value != rec.Value) {
+			return errs.Conflictf("%s has another declared record. A CNAME needs the name to itself.", name)
+		}
+	}
+	return nil
+}
+
+func privateRecordName(plan HostPlan, host string) bool {
+	host = canonHost(host)
+	_, unknown := plan.Unknown[host]
+	return unknown || plan.Hosts[host].Private || plan.Panel != nil && plan.Panel.Host == host
+}
+
+func (o *Orchestrator) privateRecordMode(ctx context.Context) (string, error) {
+	b, bound, err := o.tsBindingOf(ctx)
+	if err != nil || !bound {
+		return "", err
+	}
+	mode, _ := o.tsConnSettings(ctx, b)
+	return mode, nil
 }
 
 // customOut is rs as read back, owner's (a host or a zone), with what the
@@ -361,6 +441,18 @@ func (o *Orchestrator) TileDomainRecords(ctx context.Context, tileID, id string)
 		return CustomRecords{}, err
 	}
 	out := CustomRecords{}
+	plan, err := o.rawHostPlan(ctx)
+	if err != nil {
+		return out, err
+	}
+	if privateRecordName(plan, d.Host) {
+		out.Source = privateRecordNote
+		for _, r := range d.Records {
+			out.Records = append(out.Records, CustomRecord{ID: r.ID, Name: r.Name, Type: r.Type, Value: r.Value,
+				Host: dnscap.CustomFQDN(r.Name, d.Host), Note: privateRecordNote})
+		}
+		return out, nil
+	}
 	if !strings.HasPrefix(d.Host, "*.") {
 		if z, err := o.recordZone(ctx, org, d.Host); err == nil {
 			out.Source = o.recordSource(ctx, z)
@@ -375,6 +467,8 @@ func (o *Orchestrator) TileDomainRecords(ctx context.Context, tileID, id string)
 // write comes back Written false, the reason in its Note, and the records
 // sync tries again (addedOut).
 func (o *Orchestrator) AddTileDomainRecord(ctx context.Context, tileID, id string, in CustomRecordIn) (CustomRecord, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	d, _, org, err := o.tileDomain(ctx, tileID, id)
 	if err != nil {
 		return CustomRecord{}, err
@@ -382,7 +476,39 @@ func (o *Orchestrator) AddTileDomainRecord(ctx context.Context, tileID, id strin
 	if strings.HasPrefix(d.Host, "*.") {
 		return CustomRecord{}, errs.Invalidf("name", "A wildcard host takes no custom records.")
 	}
-	rec, z, note, err := o.checkCustom(ctx, customOwner{App: true, Host: d.Host, Org: org}, in, true)
+	plan, err := o.rawHostPlan(ctx)
+	if err != nil {
+		return CustomRecord{}, err
+	}
+	pol, known := plan.Hosts[canonHost(d.Host)]
+	if !known {
+		return CustomRecord{}, errs.Conflictf("The hostname's ingress could not be determined.")
+	}
+	if !pol.Private {
+		unlock() // the public provider can block while it reads the zone
+	}
+	rec, z, note, err := o.checkCustom(ctx, customOwner{App: true, Host: d.Host, Org: org, Private: pol.Private}, in, true)
+	if err == nil && !pol.Private {
+		release := o.lockIngress()
+		defer release()
+		unlock = release
+		current, readErr := o.rawHostPlan(ctx)
+		if readErr != nil {
+			return CustomRecord{}, readErr
+		}
+		if p, ok := current.Hosts[canonHost(d.Host)]; !ok || p.Private {
+			return CustomRecord{}, errs.Conflictf("The hostname's ingress changed. Review the DNS record again.")
+		}
+		fresh, readErr := o.domains.Get(ctx, id)
+		if readErr != nil {
+			return CustomRecord{}, readErr
+		}
+		if fresh.Host != d.Host {
+			return CustomRecord{}, errs.Conflictf("The hostname changed. Review the DNS record again.")
+		}
+		d = fresh
+	}
+
 	if err != nil {
 		return CustomRecord{}, err
 	}
@@ -397,6 +523,11 @@ func (o *Orchestrator) AddTileDomainRecord(ctx context.Context, tileID, id strin
 	s.Records = append(slices.Clone(d.Records), rec)
 	if _, err := o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
 		return CustomRecord{}, err
+	}
+	unlock()
+	if pol.Private {
+		return CustomRecord{ID: rec.ID, Name: rec.Name, Type: rec.Type, Value: rec.Value,
+			Host: dnscap.CustomFQDN(rec.Name, d.Host), Note: privateRecordNote}, nil
 	}
 	return o.addedOut(ctx, rec, d.Host, &d.ID, note, dnsErrFor(o.reconcileDNS(ctx, nil), z.Name, d.Host))
 }
@@ -514,6 +645,17 @@ func (o *Orchestrator) AddDNSDomainRecord(ctx context.Context, orgID *string, id
 		return CustomRecord{}, err
 	}
 	defer unlock()
+	plan, err := o.rawHostPlan(ctx)
+	if err != nil {
+		return CustomRecord{}, err
+	}
+	name, err := dnscap.CustomName(in.Name)
+	if err != nil {
+		return CustomRecord{}, err
+	}
+	if privateRecordName(plan, dnscap.CustomFQDN(name, z.Name)) {
+		return CustomRecord{}, errs.Conflictf("Use the private application's records for this hostname.")
+	}
 	rec, _, note, err := o.checkCustom(ctx, customOwner{Zone: z}, in, true)
 	if err != nil {
 		return CustomRecord{}, err
@@ -553,6 +695,10 @@ func (o *Orchestrator) RemoveDNSDomainRecord(ctx context.Context, orgID *string,
 // other hostnames the file adds. It returns the records as stored and a
 // note per new one.
 func (o *Orchestrator) CheckFileRecords(ctx context.Context, orgID, host string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error) {
+	return o.checkFileRecordsForIngress(ctx, orgID, host, "", recs, have, managed, hosts)
+}
+
+func (o *Orchestrator) checkFileRecordsForIngress(ctx context.Context, orgID, host, ingress string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error) {
 	if err := o.checkNotCustom(ctx, host); err != nil {
 		return nil, nil, err
 	}
@@ -562,25 +708,48 @@ func (o *Orchestrator) CheckFileRecords(ctx context.Context, orgID, host string,
 	if len(recs) > 0 && strings.HasPrefix(host, "*.") {
 		return nil, nil, errs.Invalidf("records", "a wildcard host takes no records")
 	}
-	z, err := o.recordZone(ctx, orgID, dnscap.Normal(host))
+	ingress, err := o.EffectiveIngress(ctx, orgID, host, ingress)
 	if err != nil {
 		return nil, nil, err
 	}
-	var out []store.CustomRecord
-	notes := []string{o.recordSource(ctx, z)}
-	for _, in := range recs {
-		rec, _, _, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: orgID, Hosts: hosts}, CustomRecordIn{in.Name, in.Type, in.Value}, false)
+	plan, err := o.rawHostPlan(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	private := ingress == tailscaleIngress || privateRecordName(plan, host)
+	var notes []string
+	if private {
+		if len(recs) > 0 {
+			notes = append(notes, privateRecordNote)
+		}
+	} else {
+		z, err := o.recordZone(ctx, orgID, dnscap.Normal(host))
 		if err != nil {
 			return nil, nil, err
+		}
+		notes = append(notes, o.recordSource(ctx, z))
+	}
+	var out []store.CustomRecord
+	for _, in := range recs {
+		rec, _, _, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: orgID, Hosts: hosts, Private: private}, CustomRecordIn{in.Name, in.Type, in.Value}, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		if private {
+			if err := checkPrivateRecordClash(host, out, dnscap.CustomFQDN(rec.Name, host), rec); err != nil {
+				return nil, nil, err
+			}
 		}
 		if hasRecord(out, rec) {
 			return nil, nil, errs.Invalidf("records", "%s %s is declared twice", rec.Type, dnscap.CustomFQDN(rec.Name, host))
 		}
 		if i := slices.IndexFunc(have, func(x store.CustomRecord) bool { return hasRecord([]store.CustomRecord{x}, rec) }); i >= 0 {
-			out = append(out, have[i])
+			old := have[i]
+			old.PrivateOnly = old.PrivateOnly || private
+			out = append(out, old)
 			continue
 		}
-		_, _, note, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: orgID, Hosts: hosts}, CustomRecordIn{in.Name, in.Type, in.Value}, true)
+		_, _, note, err := o.checkCustom(ctx, customOwner{App: true, Host: dnscap.Normal(host), Org: orgID, Hosts: hosts, Private: private}, CustomRecordIn{in.Name, in.Type, in.Value}, true)
 		if err != nil {
 			return nil, nil, err
 		}

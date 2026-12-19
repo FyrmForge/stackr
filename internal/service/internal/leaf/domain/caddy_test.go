@@ -363,21 +363,27 @@ func TestBrokenTileLeftOut(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "t-bad") {
 		t.Errorf("err = %v", err)
 	}
-	if !bytes.Contains(cfg, []byte("good.io")) || bytes.Contains(cfg, []byte("bad.io")) {
-		t.Errorf("cfg = %s", cfg)
+	// The bad row is held (503), never served; the good tile stays up.
+	rs := routesOf(t, cfg, "https")
+	if got := answer(t, rs, req{"bad.io", "/", "GET"}); got != "503" {
+		t.Errorf("bad.io answers %s", got)
+	}
+	if got := answer(t, rs, req{"good.io", "/", "GET"}); got != "app:web-r1:8080" {
+		t.Errorf("good.io answers %s", got)
 	}
 	if _, err := domain.Build(domain.Install{}, nil, nil, nil); err == nil {
 		t.Error("a config without the admin listener built")
 	}
 }
 
-// A raw_caddy row that is not JSON leaves its tile out; the others stay.
+// A raw_caddy row that is not JSON is held; the others stay.
 func TestBadRawCaddyLeftOut(t *testing.T) {
 	bad := row("bad.io", domain.Extras{})
 	bad.RawCaddy = "{not json"
 	tiles := append(one(row("good.io", domain.Extras{})), domain.TileRoute{TileID: "t-bad", Domains: []store.Domain{bad}})
 	cfg, err := domain.Build(install, tiles, nil, expand)
-	if err == nil || !bytes.Contains(cfg, []byte("good.io")) || bytes.Contains(cfg, []byte("bad.io")) {
+	rs := routesOf(t, cfg, "https")
+	if err == nil || answer(t, rs, req{"good.io", "/", "GET"}) != "app:web-r1:8080" || answer(t, rs, req{"bad.io", "/", "GET"}) != "503" {
 		t.Errorf("err = %v cfg = %s", err, cfg)
 	}
 }

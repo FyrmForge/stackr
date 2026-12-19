@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
@@ -287,6 +288,7 @@ func TestRolloutPullFailure(t *testing.T) {
 func TestUpdateWorkers(t *testing.T) {
 	t.Parallel()
 	n := newTwoNodes(t, withCfgVersion("v9.9.9"))
+	n.orch.upgrading.Store(true)
 	ctx := context.Background()
 	must(t, n.orch.store.Settings.Set(ctx, keyRolloutStopped, "w1 failed to update, rolled back"))
 	j, err := n.orch.UpdateWorkers(ctx, adminP())
@@ -300,8 +302,16 @@ func TestUpdateWorkers(t *testing.T) {
 	if v, _, _ := n.orch.store.Settings.Get(ctx, keyRolloutTarget); v != "v9.9.9" {
 		t.Fatalf("target = %q", v)
 	}
-	if _, err := n.orch.UpdateWorkers(ctx, adminP()); err == nil {
-		t.Fatal("a second rollout was queued over a pending one")
+	_, updateErr := n.orch.UpdateWorkers(ctx, adminP())
+	_, enqueueErr := n.orch.enqueueRollout(ctx)
+	for _, err := range []error{updateErr, enqueueErr} {
+		var active *WorkerRolloutActiveError
+		if !errors.As(err, &active) || active.JobID != j.ID {
+			t.Fatalf("duplicate rollout error = %v, want rollout %s", err, j.ID)
+		}
+		if _, ok := errs.IsConflict(err); !ok {
+			t.Fatalf("duplicate rollout lost its conflict type: %v", err)
+		}
 	}
 }
 
@@ -885,4 +895,35 @@ func TestRolloutBlockedByThePublish(t *testing.T) {
 	if s := stopped(); strings.Contains(s, "later") {
 		t.Fatalf("an existing stop was overwritten: %q", s)
 	}
+}
+
+func TestWorkerRolloutEventsDistinguishDurablePause(t *testing.T) {
+	t.Parallel()
+	n := newTwoNodes(t)
+	ctx := context.Background()
+	n.orch.upgrading.Store(true)
+	rollout, err := n.orch.UpdateWorkers(ctx, adminP())
+	must(t, err)
+	assertWait := func(id, want string) {
+		t.Helper()
+		j, log, err := n.orch.PollJobEvents(ctx, id, 0)
+		if err != nil || j.State != job.Queued || j.Waits != want || log.Next != 0 || log.End {
+			t.Fatalf("event job %q: state=%q waits=%q next=%d end=%t err=%v", id, j.State, j.Waits, log.Next, log.End, err)
+		}
+	}
+	held, err := n.orch.GetJob(ctx, rollout.ID)
+	must(t, err)
+	if held.Waits == "" {
+		t.Fatal("job view did not report the ordinary upgrade hold")
+	}
+	assertWait(rollout.ID, "")
+	movePause := store.JobPause{
+		Resource: job.ClaimSet(job.Node("w1"))[0], OperationID: "old-move",
+		Phase: "restore", Reason: "The target restore could not be verified",
+	}
+	must(t, n.st.JobPauses.Acquire(ctx, []store.JobPause{movePause}))
+	assertWait(rollout.ID, movePause.Reason)
+	other, err := n.orch.enqueue(ctx, kindImageWatch, struct{}{}, job.All)
+	must(t, err)
+	assertWait(other.ID, "")
 }

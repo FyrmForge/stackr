@@ -128,6 +128,13 @@ func main() {
 		}
 		return
 	}
+	if flag.Arg(0) == "panel-recovery" {
+		if err := recoverPanelAccess(flag.Args()[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "stackrd panel-recovery:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if flag.Arg(0) == "migrate-force" {
 		// The operator's way past a failed migration; see docs/guide/troubleshooting.md.
 		if err := migrateForce(flag.Args()[1:], os.Stdout); err != nil {
@@ -164,7 +171,7 @@ func main() {
 	}
 
 	if flag.NArg() > 0 { // only the subcommands above take an argument
-		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi] | proxy | worker | create-admin | admin-key | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
+		fmt.Fprintf(os.Stderr, "stackrd: unknown command %q\nusage: stackrd [-generate | -version | -dump-openapi] | proxy | worker | create-admin | admin-key | panel-recovery | upgrade-swap | worker-swap | host-run\n", flag.Arg(0))
 		os.Exit(2)
 	}
 
@@ -283,6 +290,7 @@ func run(log *slog.Logger, generate bool) error {
 		MeshWGPort:      config.GetEnvOrDefaultInt("STACKR_MESH_WG_PORT", 0),
 		ControllerName:  config.GetEnvOrDefault("STACKR_NODE_NAME", ""),
 		HostRoot:        config.GetEnvOrDefault("STACKR_HOST_ROOT", ""),
+		TailscaleImage:  config.GetEnvOrDefault("STACKR_TAILSCALE_IMAGE", installspec.TailscaleRef(version)),
 
 		PanelDomain:    config.GetEnvOrDefault("PANEL_DOMAIN", ""),
 		RootDomain:     config.GetEnvOrDefault("ROOT_DOMAIN", ""),
@@ -319,7 +327,7 @@ func run(log *slog.Logger, generate bool) error {
 	access := appmw.NewAccess(orch)
 
 	// registry.<panel host> goes to the registry front, everything else to the panel
-	srv.Echo().Pre(orch.RegistryMiddleware())
+	srv.Echo().Pre(orch.RegistryMiddleware(), orch.PanelIngressMiddleware())
 
 	api.RegisterRoutes(srv, &api.Deps{
 		Orch:         orch,

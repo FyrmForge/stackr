@@ -18,6 +18,7 @@ type (
 	// stays. A host moves the resource (its auto hosts follow, each old
 	// host redirects); the level never moves.
 	DomainResourcePatch struct {
+		Confirm             string  `json:"confirm,omitempty"`
 		Host                *string `json:"host,omitempty"`
 		IncludeEnvOnDefault *bool   `json:"include_env_on_default,omitempty"`
 		ACMEEmail           *string `json:"acme_email,omitempty"`
@@ -46,9 +47,9 @@ func (h *H) CreateStackDomainResource() Endpoint {
 // UpdateDomainResource serves the org route and the admin one: the org
 // route's middleware already refused another org's id.
 func (h *H) UpdateDomainResource() Endpoint {
-	return JSON(200, func(c *echo.Context, in DomainResourcePatch) (service.DomainResource, error) {
-		return h.Orch.PatchDomainResource(rc(c), c.Param("resource"), in.Host, in.IncludeEnvOnDefault, in.ACMEEmail)
-	})
+	return h.asks(JSON(200, func(c *echo.Context, in DomainResourcePatch) (service.DomainResource, error) {
+		return h.Orch.PatchDomainResource(rc(c), c.Param("resource"), in.Host, in.IncludeEnvOnDefault, in.ACMEEmail, in.Confirm)
+	}))
 }
 
 func (h *H) DeleteDomainResource() Endpoint {

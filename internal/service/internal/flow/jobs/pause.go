@@ -40,6 +40,21 @@ func (r *Runner) Pauses(ctx context.Context) ([]store.JobPause, error) {
 	return r.opt.Pauses.List(ctx)
 }
 
+// PauseBlocker reports the pause preventing a queued job from starting.
+func (r *Runner) PauseBlocker(ctx context.Context, id string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j, err := r.jobs.Get(ctx, id)
+	if err != nil || j.State != job.Queued {
+		return "", err
+	}
+	pauses, err := r.Pauses(ctx)
+	if err != nil || len(pauses) == 0 {
+		return "", err
+	}
+	return BlockedBy(j, pauses), nil
+}
+
 // WithUnpaused serializes a direct resource change with pause creation. The
 // change must be a short write that does not call back into the Runner.
 func (r *Runner) WithUnpaused(ctx context.Context, claims []string, change func() error) error {

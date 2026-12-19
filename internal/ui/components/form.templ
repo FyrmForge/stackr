@@ -19,6 +19,7 @@ type FieldView struct {
 	Autocomplete string // autocomplete token (username, current-password, new-password, name); "" = none
 	Min, Max, Step string // number and date inputs; "" = none
 	Required    bool
+	Optional    bool // the label says (optional)
 	Disabled    bool
 	Autofocus   bool
 	Why         string
@@ -52,6 +53,9 @@ templ Field(f FieldView) {
 	<div data-field data-changed?={ f.Changed } if f.Key != "" { data-find-key={ f.Key } }>
 		<label for={ f.Name } class="label">
 			{ f.Label }
+			if f.Optional {
+				<span class="font-normal text-rw-faint">(optional)</span>
+			}
 			@FieldMarks(f.Changed, f.From)
 		</label>
 		if f.Type == "password" {

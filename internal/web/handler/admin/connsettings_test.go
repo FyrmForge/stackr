@@ -55,7 +55,7 @@ func TestConnectorSettingsTabs(t *testing.T) {
 		return b
 	}
 	conn := tab("connection")
-	for _, w := range []string{"Namecheap · jo", "Working, checked", "Check now", `name="user" type="text" value="jo"`, `name="key" type="password" autocomplete="new-password" placeholder="••••••••••••"`, "Stored. Type a new key to replace it.", "Update credentials",
+	for _, w := range []string{"Namecheap · jo", "Working, checked", "Check now", `name="user" type="text" value="jo"`, `name="key" type="password" autocomplete="new-password" placeholder="••••••••••••"`, "Stored. Type a new secret to replace it.", "Update credentials",
 		"Calls come from", `data-copy="203.0.113.7"`, "Enter by hand"} {
 		if !strings.Contains(conn, w) {
 			t.Errorf("Connection lacks %s\n%s", w, conn)
@@ -84,6 +84,12 @@ func TestConnectorSettingsTabs(t *testing.T) {
 	if o := s.DNS.LastOpened(); o["key"] != panelKey {
 		t.Error("the empty key was not kept")
 	}
+	// a saved new secret is never sent back: the field is as after a fresh load
+	const typed = "typed-new-secret-77"
+	upd = s.As(t, root, "POST", base+"/credentials", url.Values{"user": {"ann"}, "key": {typed}, "client_ip": {"203.0.113.7"}})
+	if b := upd.Body.String(); upd.Code != http.StatusOK || strings.Contains(b, typed) || !strings.Contains(b, `name="key" type="password" autocomplete="new-password" placeholder="••••••••••••"`) {
+		t.Fatalf("saved update = %d\n%s", upd.Code, b)
+	}
 	upd = s.As(t, root, "POST", base+"/credentials", url.Values{"user": {"bob"}, "key": {servicetest.BadKey}, "client_ip": {"203.0.113.7"}})
 	if b := upd.Body.String(); upd.Code != http.StatusUnprocessableEntity || strings.Contains(b, servicetest.BadKey) || !strings.Contains(b, `value="bob"`) {
 		t.Fatalf("refused update = %d\n%s", upd.Code, b)
@@ -94,5 +100,29 @@ func TestConnectorSettingsTabs(t *testing.T) {
 	// stop managing while the tile uses it: refused, the tile linked
 	if b := s.As(t, root, "POST", "/-/admin/dns/"+id+"/unmanage", url.Values{"domain": {"acme.dev"}}).Body.String(); !strings.Contains(b, `href="`+path+`"`) {
 		t.Errorf("unmanage in use:\n%s", b)
+	}
+}
+
+// A dialog left open in another tab after its connector is gone: every action answers a short
+// note and the list without the row, not a bare 404.
+func TestGoneConnectorDialogAnswers(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	root := s.Session(t, s.User(t, "root@x.test", true))
+	a, err := s.Orch.AddConnector(ctx, service.ConnectorAdd{Kind: "namecheap", Values: map[string]string{"user": "jo", "key": panelKey, "client_ip": "203.0.113.7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/-/admin/connectors/" + a.Connector.ID
+	if rec := s.As(t, root, "POST", base+"/delete", url.Values{}); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range []struct{ method, path string }{
+		{"POST", base + "/delete"}, {"POST", base + "/rename"}, {"POST", base + "/credentials"}, {"POST", base + "/check"}, {"GET", base + "/settings"},
+	} {
+		rec := s.As(t, root, c.method, c.path, url.Values{"name": {"x"}})
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "This connector is already removed.") || rec.Header().Get("HX-Retarget") != "#connector-modal" {
+			t.Errorf("%s %s = %d %q", c.method, c.path, rec.Code, rec.Body.String())
+		}
 	}
 }

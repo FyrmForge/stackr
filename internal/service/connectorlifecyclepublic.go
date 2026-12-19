@@ -95,10 +95,12 @@ type ConnectorRemovalPlan struct {
 	Digest         string                       `json:"digest"`
 	Revision       string                       `json:"revision"`
 	Accounts       int                          `json:"accounts"`
+	CutsOffPanel   bool                         `json:"cuts_off_panel,omitempty"`
 	PublicInternet bool                         `json:"public_internet"`
 	Permissions    []ConnectorPermission        `json:"permissions"`
 	Warnings       []string                     `json:"warnings,omitempty"`
 	Steps          []ConnectorLifecycleStepView `json:"steps"`
+	tailscale      bool
 }
 
 type ConnectorRemovalIn struct {
@@ -178,6 +180,20 @@ func (o *Orchestrator) connectorRemovalPlan(ctx context.Context, in store.Connec
 		return plan, run, prior, err
 	}
 	remove := lifecycleStageView(connectorlifecycle.Remove, m.Lifecycle.Remove)
+	tailscale := declaresTailscale(m)
+	var cutsOffPanel bool
+	if tailscale {
+		if _, err := reviewedTSBinding(ctx, o.store.Tables, in.ID); err != nil {
+			return plan, run, prior, err
+		}
+		cutsOffPanel, err = o.panelTailnetOnly(ctx)
+		if err != nil {
+			return plan, run, prior, err
+		}
+	}
+	if cutsOffPanel {
+		remove.Warnings = append(remove.Warnings, PanelRemovalWarning)
+	}
 	if prior.ID != "" && !remove.Declared {
 		remove.Warnings = append(remove.Warnings, "The incomplete installation may have created external resources. This removal has no provider cleanup steps.")
 	}
@@ -202,10 +218,10 @@ func (o *Orchestrator) connectorRemovalPlan(ctx context.Context, in store.Connec
 	steps = append(steps, ConnectorLifecycleStepView{ID: connectorRemoveRuntime, Name: "Remove local runtime", RetrySafe: true})
 	revision := connectorRemovalRevision(in, rows)
 	mac := hmac.New(sha256.New, []byte(in.Token))
-	_ = json.NewEncoder(mac).Encode([]any{in.ID, in.Image, in.Digest, in.Manifest, revision, prior.ID, prior.Generation})
+	_ = json.NewEncoder(mac).Encode([]any{in.ID, in.Image, in.Digest, in.Manifest, revision, prior.ID, prior.Generation, cutsOffPanel})
 	plan = ConnectorRemovalPlan{
-		InstallID: in.ID, Digest: in.Digest, Revision: hex.EncodeToString(mac.Sum(nil)), Accounts: len(rows),
-		Permissions: permissions, PublicInternet: remove.PublicInternet, Warnings: remove.Warnings, Steps: steps,
+		InstallID: in.ID, Digest: in.Digest, Revision: hex.EncodeToString(mac.Sum(nil)), Accounts: len(rows), CutsOffPanel: cutsOffPanel,
+		Permissions: permissions, PublicInternet: remove.PublicInternet, Warnings: remove.Warnings, Steps: steps, tailscale: tailscale,
 	}
 	run = store.ConnectorLifecycleRun{
 		InstallID: in.ID, Stage: connectorlifecycle.Remove, Image: in.Image, ImageDigest: in.Digest,

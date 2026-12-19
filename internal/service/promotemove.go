@@ -15,6 +15,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/startguard"
@@ -44,12 +45,16 @@ type backupMovePromotion struct {
 	ReviewDigest, ChangesDigest    string
 	SourceRevision, TargetRevision string
 	Ticked                         []string
+	Candidate                      *backupPromotedTarget
+	CandidateRevision              string
 	Applied                        *backupPromotedTarget
+	Repair                         *promotionRepairEvidence
 }
 
 type backupPromotedTarget struct {
 	Tiles, Running []string
 	Images         map[string]string
+	Replicas       []string
 }
 
 func (o *Orchestrator) PlanPromoteMove(ctx context.Context, by *Principal, req PromoteMoveReview) (PromoteMovePlan, error) {
@@ -117,6 +122,9 @@ func (o *Orchestrator) singleMoveReleasePlan(ctx context.Context, by *Principal,
 	p := out.Plan
 	if p.RetainedVolumeChange {
 		return nil, errs.Conflictf("Review changes to retained volumes separately before moving and promoting.")
+	}
+	if len(p.Opens) != 0 {
+		return nil, errs.Conflictf("Review opening private addresses separately before moving and promoting.")
 	}
 	if !p.OnlySingleMove() || p.SingleMove.ScopeID != envID {
 		return nil, errs.Conflictf("The release must require just one move of this environment and have no other blockers.")
@@ -235,6 +243,7 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 	ctx = withRanFirst(ctx, r.Job.CreatedAt)
 	ctx = promote.WithFixedRelease(ctx)
 	ctx = promote.WithMovedStoppedReplicas(ctx, p.StoppedReplicas)
+	ctx = promote.WithRolloutJournal(ctx, o.movePromotionJournal(m, state))
 	if err := o.runGateEnv(ctx, p.EnvID); err != nil {
 		return err
 	}
@@ -244,9 +253,20 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 	gate := func() error { return o.runGateEnv(ctx, p.EnvID) }
 	ctx = startguard.With(ctx, gate)
 	guard := func(plan *promote.Plan) error {
-		if plan.Blocked() || plan.RetainedVolumeChange || o.movePromoteChanges(plan.Changes, true) != a.ChangesDigest ||
-			slices.ContainsFunc(plan.Changes, func(c Change) bool { return c.Kind == "pin" || c.Kind == "ingress" || c.Kind == "exits" }) {
+		if plan.Blocked() || plan.RetainedVolumeChange || len(plan.Opens) != 0 || o.movePromoteChanges(plan.Changes, true) != a.ChangesDigest {
 			return errs.Conflictf("The approved release plan changed after the move.")
+		}
+		for _, change := range plan.Changes {
+			// The reviewed environment pin can still need to be written after
+			// the transfer puts the environment on its destination.
+			switch change.Kind {
+			case "pin":
+				if change.Field != "env" || change.New != p.ToName || change.Impact != "" {
+					return errs.Conflictf("The approved environment pin changed after the move.")
+				}
+			case "ingress", "exits":
+				return errs.Conflictf("Review other placement changes separately before moving and promoting.")
+			}
 		}
 		return o.checkMovePromoteRevision(ctx, nil, *state, true)
 	}
@@ -261,10 +281,6 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 	if err != nil {
 		return err
 	}
-	if err := o.rebuildVIPs(ctx); err != nil {
-		return err
-	}
-	o.waitProxyLanded(ctx, 15*time.Second)
 	fresh, err := o.store.Tiles.ListByEnv(ctx, p.EnvID)
 	if err != nil {
 		return err
@@ -301,25 +317,157 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 		}
 		target.Running = append(target.Running, t.ID)
 	}
-	if err := o.verifyBackupMoveTarget(ctx, target, fresh); err != nil {
+	replicas, err := o.movePromotionReplicas(ctx, target.To, target.Tiles)
+	if err != nil {
 		return err
 	}
-	if len(o.leftOutLines(ctx, target.Running)) != 0 {
-		return errs.Conflictf("The promoted release has routes the destination could not verify.")
-	}
-	if err := o.verifyMoveTargetStorage(ctx, m, state); err != nil {
-		return err
-	}
-	return o.mutateBackupMove(ctx, m.ID, state.JobID, func(ctx context.Context, tx store.Tx, _ *EnvMove, current *backupMoveOperation) error {
-		if current.State != moveStepRunning || current.Step != backupMovePromote {
+	candidate := &backupPromotedTarget{Tiles: target.Tiles, Running: target.Running, Images: target.Images, Replicas: replicas}
+	// Record the completed apply before any later verification can fail.
+	if err := o.mutateBackupMove(ctx, m.ID, state.JobID, func(ctx context.Context, tx store.Tx, _ *EnvMove, current *backupMoveOperation) error {
+		if current.State != moveStepRunning || current.Step != backupMovePromote || current.Promote.JobID != r.Job.ID {
 			return jobs.ErrPauseChanged
 		}
 		currentRevision, err := o.backupMoveConfigRevision(ctx, &tx, target, current.ActorID, current.KeyID)
 		if err != nil || currentRevision != revision {
-			return errors.Join(err, errs.Conflictf("The target configuration changed during release verification."))
+			return errors.Join(err, errs.Conflictf("The target configuration changed while recording the completed release."))
 		}
-		current.Promote.Applied = &backupPromotedTarget{Tiles: target.Tiles, Running: target.Running, Images: target.Images}
-		current.TargetRevision = revision
+		current.Promote.Candidate, current.Promote.CandidateRevision = candidate, revision
+		return nil
+	}); err != nil {
+		return err
+	}
+	a.Candidate, a.CandidateRevision = candidate, revision
+	if err := o.rebuildVIPs(ctx); err != nil {
+		return err
+	}
+	o.waitProxyLanded(ctx, 15*time.Second)
+	verified := state.withPromotionCandidate()
+	if err := o.verifyMoveCurrentTarget(ctx, m, &verified); err != nil {
+		return err
+	}
+	return o.recordMovePromotionVerified(ctx, m.ID, state.JobID)
+}
+
+// refreshRecoveredPromotionRoutes gets current proxy evidence after a restart
+// or a failed verification. The cache of held routes is not a completion ack.
+func (o *Orchestrator) refreshRecoveredPromotionRoutes(ctx context.Context, p plannedBackupMove) error {
+	n, err := o.store.Nodes.Get(ctx, p.To)
+	if err != nil {
+		return err
+	}
+	if err := o.rebuildNodeVIPs(docker.WithNode(ctx, n.ID), n); err != nil {
+		return err
+	}
+	base := o.sync.Runs()
+	priorRefusals := o.refused.snapshot()
+	if err := o.sync.Sync(ctx); err != nil {
+		return errors.Join(errs.Conflictf("Could not refresh proxy configuration for the recovered release."), err)
+	}
+	var required, routeRows []string
+	private, err := o.privateFacts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range p.Running {
+		rows, err := o.domains.ListByTile(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		nodes, ok := o.servingNodes(ctx, id)
+		if !ok {
+			return errs.Conflictf("Could not identify the proxy for a recovered release route.")
+		}
+		var privateRoute bool
+		for _, row := range rows {
+			routeRows = append(routeRows, row.ID)
+			host := canonHost(row.Host)
+			if !slices.Contains(private.Closed, host) {
+				continue
+			}
+			if !slices.Contains(private.Private, host) {
+				return errs.Conflictf("A private route for the recovered release is still closed.")
+			}
+			privateRoute = true
+		}
+		if privateRoute {
+			// The private listener and public closures must both be
+			// current. The closure is carried on every ingress node.
+			nodes, err = o.proxyNodes(ctx, nodes)
+			if err != nil {
+				return err
+			}
+		}
+		required = append(required, nodes...)
+	}
+	if len(required) > 0 {
+		o.waitProxyLanded(ctx, 15*time.Second, required...)
+		if o.sync.BuildAll != nil {
+			states := o.sync.Nodes()
+			for _, id := range job.LockSet(required...) {
+				if !slices.ContainsFunc(states, func(n domain.NodeState) bool {
+					return n.Node == id && n.Applied > base && n.Applied >= n.Wanted
+				}) {
+					return errs.Conflictf("The proxy has not confirmed a route for the recovered release.")
+				}
+			}
+		}
+	}
+	// A repaired proxy push can acknowledge a config that serves a 503 for a
+	// refused row before the next build can update the held-route cache.
+	refusals := o.refused.snapshot()
+	for _, id := range routeRows {
+		if refusals[id] != "" && refusals[id] != priorRefusals[id] {
+			return errs.Conflictf("The proxy refused a route for the recovered release.")
+		}
+	}
+	for _, id := range p.Running {
+		if o.HeldCount(id) != 0 {
+			return errs.Conflictf("The recovered release still has a held route.")
+		}
+	}
+	return ctx.Err()
+}
+
+func (o *Orchestrator) movePromotionReplicas(ctx context.Context, node string, tiles []string) ([]string, error) {
+	ctx = docker.WithNode(ctx, node)
+	ids := []string{}
+	for _, tileID := range tiles {
+		replicas, err := o.docker.List(ctx, map[string]string{tile.LabelTile: tileID, tile.LabelRole: "replica"})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range replicas {
+			ids = append(ids, c.ID)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// withPromotionCandidate projects what must be verified without marking the
+// release applied in the durable move record.
+func (s backupMoveOperation) withPromotionCandidate() backupMoveOperation {
+	promotion := *s.Promote
+	promotion.Applied = promotion.Candidate
+	s.Promote, s.TargetRevision = &promotion, promotion.CandidateRevision
+	return s
+}
+
+func (o *Orchestrator) recordMovePromotionVerified(ctx context.Context, moveID, jobID string) error {
+	return o.mutateBackupMove(ctx, moveID, jobID, func(ctx context.Context, tx store.Tx, _ *EnvMove, current *backupMoveOperation) error {
+		if current.State != moveStepRunning || current.Step != backupMovePromote || current.Promote == nil ||
+			current.Promote.Applied != nil || current.Promote.Candidate == nil {
+			return jobs.ErrPauseChanged
+		}
+		verified := current.withPromotionCandidate()
+		if err := o.verifyBackupMoveRetained(ctx, tx, verified); err != nil {
+			return err
+		}
+		current.Promote.Applied, current.TargetRevision = verified.Promote.Applied, verified.TargetRevision
+		current.Promote.Candidate, current.Promote.CandidateRevision = nil, ""
 		return nil
 	})
 }

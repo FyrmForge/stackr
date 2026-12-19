@@ -47,11 +47,11 @@ func (n *pmFix) placement(t *testing.T, name, nodeID string) store.Placement {
 
 // newPMFix is two nodes, placement eu on the controller holding dev, w1 with
 // the storage tag, and a mesh that knows both nodes' facts.
-func newPMFix(t *testing.T) *pmFix {
+func newPMFix(t *testing.T, opts ...Option) *pmFix {
 	t.Helper()
 	ctx := context.Background()
 	var m *meshSvc
-	n := &pmFix{twoNodes: newTwoNodes(t, withSetup(func(o *Orchestrator) {
+	n := &pmFix{twoNodes: newTwoNodes(t, append([]Option{withSetup(func(o *Orchestrator) {
 		m = newMeshSvc(o.store, func(string) (MeshNode, bool) { return nil, false })
 		ctlID, err := o.controllerID(context.Background())
 		must(t, err)
@@ -59,7 +59,7 @@ func newPMFix(t *testing.T) *pmFix {
 		m.facts[ctlID], m.facts["w1"] = facts, facts
 		o.mesh = m
 		o.runMesh = func() {} // a background sync would overwrite the seeded links
-	})), admin: pmAdmin()}
+	})}, opts...)...), admin: pmAdmin()}
 	n.m = m
 	w1, err := n.st.Nodes.Get(ctx, "w1")
 	must(t, err)

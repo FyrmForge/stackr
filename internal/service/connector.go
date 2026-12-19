@@ -129,6 +129,11 @@ func (o *Orchestrator) DeleteServerConnector(ctx context.Context, id string) err
 	if err != nil {
 		return err
 	}
+	if b, bound, err := o.tsBindingOf(ctx); err != nil {
+		return err
+	} else if bound && b.ConnectorID == id {
+		return tsRemovalReviewRequired()
+	}
 	if !connector.IsGit(c) {
 		return o.RemoveConnector(ctx, nil, id)
 	}

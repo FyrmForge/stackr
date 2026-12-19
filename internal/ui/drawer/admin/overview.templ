@@ -80,10 +80,21 @@ templ OverviewBody(v OverviewView) {
 type DomainsView struct {
 	Settings c.SettingsFormView
 	Caddy    CaddyView
+	// Was is the mark of the panel switch's line as drawn (stream.Mark), so the stream starts from
+	// what the page shows and a change between the draw and the connect still sends.
+	Was string
+}
+
+// DomainsLive is the Domains tab's stream. The answer to a save sends it again (oob) with the mark of
+// the line the answer drew: the live stream only sends when the line moves from what it last read, so
+// a line that came and went before its next read would stay on screen.
+templ DomainsLive(was string, oob bool) {
+	<span id="domains-live" hidden hx-ext="sse" sse-connect={ Href("domains/live") + "?was=" + was } data-poll-guard="rows fields dirty" data-poll-retry="sse:tsheld" hx-get={ Href("domains") } hx-trigger="sse:tsheld" hx-select="#tab-domains" hx-target="#tab-domains" hx-swap="morph" if oob { hx-swap-oob="true" }></span>
 }
 
 templ Domains(v DomainsView) {
 	<div id="tab-domains">
+		@DomainsLive(v.Was, false)
 		@c.Section("Panel and proxy", "instance", "") {
 			{{ v.Settings.Flush = true }}
 			@c.SettingsForm(v.Settings)

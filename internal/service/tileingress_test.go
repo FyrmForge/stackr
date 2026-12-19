@@ -16,9 +16,9 @@ var proxied = map[string]string{"proxied": "true"}
 
 // ingressRig is recordsRig with a provider that offers "proxy" (one label
 // below the zone), and the id of the connector that manages acme.dev.
-func ingressRig(t *testing.T) (*servicetest.Env, servicetest.Tile, string, string) {
+func ingressRig(t *testing.T, opts ...service.Option) (*servicetest.Env, servicetest.Tile, string, string) {
 	t.Helper()
-	env, acme, _, tl := recordsRig(t)
+	env, acme, _, tl := recordsRig(t, opts...)
 	env.DNS.OfferIngress(connectors.Ingress{Name: "proxy", Label: "Fake proxy", Hint: "Hidden behind the proxy.", MaxDepth: 1}, proxied)
 	cs, err := env.Orch.DNSConnectors(context.Background(), nil)
 	if err != nil || len(cs) != 1 {

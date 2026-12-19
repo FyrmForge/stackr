@@ -70,7 +70,7 @@ func (o *Orchestrator) ServerSettings(ctx context.Context) ([]ServerSetting, err
 // change redeploys every running tile (B34), so an untouched form must be a
 // no-op. It returns how many knobs it wrote. An empty secret keeps the stored one.
 // ponytail: a secret cannot be cleared from here; the API's PUT does it.
-func (o *Orchestrator) SetServerSettings(ctx context.Context, vals map[string]string) (int, error) {
+func (o *Orchestrator) SetServerSettings(ctx context.Context, vals map[string]string, confirm ...string) (int, error) {
 	cur, err := o.ServerSettings(ctx)
 	if err != nil {
 		return 0, err
@@ -89,7 +89,7 @@ func (o *Orchestrator) SetServerSettings(ctx context.Context, vals map[string]st
 	}
 	// the flat knobs as one save, so every refused one shows at once
 	if len(flat) > 0 {
-		if err := o.SetSettings(ctx, flat); err != nil {
+		if err := o.SetSettings(ctx, flat, confirm...); err != nil {
 			return 0, err
 		}
 	}

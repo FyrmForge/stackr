@@ -153,7 +153,9 @@ func (a *app) envMoveCancel() *cobra.Command {
 }
 
 func (a *app) envMoveRecover() *cobra.Command {
-	return waits(leaf("move-recover [move-id]", "env.backup-move-status,env.backup-move-recover", "Recover a paused environment move as a server administrator", upTo(1),
+	var planOnly bool
+	var review string
+	c := waits(leaf("move-recover [move-id]", "env.backup-move-status,env.backup-move-repair-plan,env.backup-move-recover", "Recover a paused environment move as a server administrator", upTo(1),
 		a.at(atEnv, func(c *cobra.Command, p string, args []string) error {
 			path := p + "/backup-move"
 			v, err := a.call(GET, envBackupMovePath(path, optionalArg(args)), nil)
@@ -162,7 +164,10 @@ func (a *app) envMoveRecover() *cobra.Command {
 			}
 			m := asMap(v)
 			action, _ := m["recovery_action"].(string)
-			if action != "resume" && action != "keep-target" {
+			if action != "resume" && action != "keep-target" && action != "repair-promotion" {
+				if reason, _ := m["recovery_reason"].(string); reason != "" {
+					return errors.New(reason)
+				}
 				return errors.New("the panel did not provide a recovery action for this move")
 			}
 			id, _ := m["move_id"].(string)
@@ -171,19 +176,47 @@ func (a *app) envMoveRecover() *cobra.Command {
 			if id == "" || jobID == "" || step == "" || (len(args) == 1 && id != args[0]) {
 				return errors.New("the panel did not return the expected move, job and step")
 			}
+			body := map[string]any{"move_id": id, "job_id": jobID, "step": step, "action": action, "confirmed": true}
+			label := "verify both nodes and continue the move"
+			switch action {
+			case "keep-target":
+				label = "verify and keep the destination"
+			case "repair-promotion":
+				if a.yes && review == "" && !planOnly {
+					return usage("release repair with --yes requires the fingerprint from --plan, supplied as --review")
+				}
+				p, err := a.call(GET, envBackupMovePath(path+"/repair-plan", id), nil)
+				if err != nil {
+					return err
+				}
+				repair := asMap(p)
+				fingerprint, _ := repair["review"].(string)
+				if repair["move_id"] != id || repair["job_id"] != jobID || repair["step"] != step || fingerprint == "" || len(asList(repair["slots"])) == 0 {
+					return errors.New("the repair plan changed; review the current move again")
+				}
+				if review != "" && review != fingerprint {
+					return errors.New("the repair plan changed since the supplied review")
+				}
+				if planOnly && a.json {
+					return a.show(p)
+				}
+				a.sayMoveRepair(repair)
+				if planOnly {
+					return nil
+				}
+				body["review"] = fingerprint
+				label = "start only the reviewed missing replicas and verify the release"
+			}
+			if action != "repair-promotion" && (planOnly || review != "") {
+				return usage("--plan and --review apply only to a release repair")
+			}
 			if !a.json {
 				a.sayEnvMoveStatus(m)
-			}
-			label := "verify both nodes and continue the move"
-			if action == "keep-target" {
-				label = "verify and keep the destination"
 			}
 			if err := a.confirm(fmt.Sprintf("Have you inspected both nodes and job %s and want Stackr to %s? Recovery keeps the remaining source data and backups.", jobID, label)); err != nil {
 				return err
 			}
-			out, err := a.call(POST, path+"/recover", map[string]any{
-				"move_id": id, "job_id": jobID, "step": step, "action": action, "confirmed": true,
-			})
+			out, err := a.call(POST, path+"/recover", body)
 			if err != nil {
 				return err
 			}
@@ -192,6 +225,26 @@ func (a *app) envMoveRecover() *cobra.Command {
 			}
 			return a.followEnvBackupMove(path, id, "")
 		})))
+	c.Flags().BoolVar(&planOnly, "plan", false, "show the release repair review without starting it")
+	c.Flags().StringVar(&review, "review", "", "fingerprint from --plan (required with --yes for a release repair)")
+	return c
+}
+
+func (a *app) sayMoveRepair(repair map[string]any) {
+	release := repair["release_number"]
+	if release == nil || cell(release) == "0" {
+		release = repair["release_id"]
+	}
+	a.say("Repair release %s on %s", cell(release), cell(repair["target"]))
+	for _, v := range asList(repair["slots"]) {
+		slot := asMap(v)
+		var ordinals []string
+		for _, ordinal := range asList(slot["ordinals"]) {
+			ordinals = append(ordinals, cell(ordinal))
+		}
+		a.say("  %s · replicas %s", cell(slot["tile"]), strings.Join(ordinals, ", "))
+	}
+	a.say("Review %s", cell(repair["review"]))
 }
 
 func optionalArg(args []string) string {
@@ -218,8 +271,13 @@ func (a *app) sayEnvMoveStatus(m map[string]any) {
 	if m["needs_attention"] == true {
 		a.say("The move needs attention. The environment remains paused.")
 	}
-	if m["recovering"] == true {
+	if m["repairing"] == true {
+		a.say("Repairing the approved release. Deployment jobs remain paused.")
+	} else if m["recovering"] == true {
 		a.say("Checking recovery on both nodes. The environment remains paused.")
+	}
+	if reason, _ := m["recovery_reason"].(string); reason != "" {
+		a.say("%s", reason)
 	}
 	if m["source_retained"] == true {
 		a.say("The remaining source data and backups were kept.")

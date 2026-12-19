@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "panel.example.com"
+                    "panel.example.com",
+                    "panel.example.com."
                   ]
                 }
               ],
@@ -50,7 +51,8 @@
               "match": [
                 {
                   "host": [
-                    "registry.panel.example.com"
+                    "registry.panel.example.com",
+                    "registry.panel.example.com."
                   ]
                 }
               ],
@@ -71,7 +73,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -97,7 +100,10 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "app.example.com."
+            ]
           },
           "listen": [
             ":443"
@@ -150,7 +156,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],

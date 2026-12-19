@@ -43,19 +43,25 @@ func TestKindSetupAndCallback(t *testing.T) {
 			t.Errorf("%s carries the secret:\n%s", what, b)
 		}
 	}
-	// a refusal on another field: the secret is not filled back in
+	// a refusal on another field: the typed secret never comes back, a hint asks for it again
 	rec := s.As(t, root, "POST", base+"/new/fake", url.Values{"token": {fakeToken}})
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Check these fields: Account.") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Enter the account") || strings.Contains(rec.Body.String(), "Check these fields") {
 		t.Fatalf("no account = %d\n%s", rec.Code, rec.Body)
 	}
-	noSecret("a refusal on account", rec.Body.String())
+	noSecret("the refusal on account", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "Type it again.") || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("a refusal on account has no hint or can be cached:\n%s", rec.Body)
+	}
 	// a refusal on the secret itself
 	rec = s.As(t, root, "POST", base+"/new/fake", url.Values{"account": {"acme"}, "token": {"bad-" + fakeToken}})
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Fake refused the token") ||
 		!strings.Contains(rec.Body.String(), `value="acme"`) {
 		t.Fatalf("bad token = %d\n%s", rec.Code, rec.Body)
 	}
-	noSecret("a refusal on the token", rec.Body.String())
+	noSecret("the refusal on the token", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "bad-"+fakeToken) || !strings.Contains(rec.Body.String(), "Type it again.") || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("a refusal on the token echoes it, has no hint or can be cached:\n%s", rec.Body)
+	}
 
 	rec = s.As(t, root, "POST", base+"/new/fake", url.Values{"account": {"acme"}, "token": {fakeToken}})
 	body = rec.Body.String()

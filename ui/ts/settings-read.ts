@@ -173,9 +173,16 @@ class SettingsRead extends HTMLElement {
     if (row && (e.target as Element).closest("[data-val]")) this.open(row);
   };
 
+  // A press on a button (Apply) blurs the field: closing its row at once moves
+  // the button from under the pointer and the click is lost, so the commit
+  // waits for the press to end. Whichever of up or cancel comes first drops the other.
   private onChange = (e: Event): void => {
     const row = (e.target as Element).closest<HTMLElement>("[data-row]");
-    if (row && (e.target as Element).closest("[data-editor]")) this.commit(row);
+    if (!row || !(e.target as Element).closest("[data-editor]")) return;
+    if (!document.querySelector("button:active")) return this.commit(row);
+    const stop = new AbortController();
+    const end = (): void => (stop.abort(), void setTimeout(() => this.commit(row), 0));
+    for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, end, { capture: true, signal: stop.signal });
   };
 
   connectedCallback(): void {
@@ -186,13 +193,6 @@ class SettingsRead extends HTMLElement {
     // a form that came back from a refused save holds edits: show them as held
     for (const r of this.rows()) this.paint(r);
     this.refresh();
-  }
-
-  disconnectedCallback(): void {
-    this.removeEventListener("click", this.onClick);
-    this.removeEventListener("dblclick", this.onDblClick);
-    this.removeEventListener("change", this.onChange);
-    this.removeEventListener("keydown", this.onKeyDown);
   }
 }
 

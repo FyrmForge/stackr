@@ -23,6 +23,8 @@ type Org struct {
 	ConfigAuto        bool       `db:"config_auto" json:"config_auto"`
 	// PlacementID pins the org's envs to a placement; nil = no pin.
 	PlacementID *string `db:"placement_id" json:"placement_id"`
+	// PRTileIngress is the ingress the org's PR envs start on; "" = none set.
+	PRTileIngress string `db:"pr_tile_ingress" json:"pr_tile_ingress"`
 }
 
 type OrgStore interface {

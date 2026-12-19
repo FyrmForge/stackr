@@ -139,7 +139,18 @@ func (r *DockerRouter) HostInfo(ctx context.Context) (docker.HostInfo, error) {
 
 func (r *DockerRouter) Start(ctx context.Context, id string) error {
 	return r.do(ctx, func(c Docker) error {
-		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+		if err := r.refuseOpenStart(ctx, c, id, true); err != nil {
+			return err
+		}
+		return c.Start(ctx, id)
+	})
+}
+
+// StartWithoutRemoval checks the same network policy as Start, retaining the
+// reviewed repair container if it cannot be started safely.
+func (r *DockerRouter) StartWithoutRemoval(ctx context.Context, id string) error {
+	return r.do(ctx, func(c Docker) error {
+		if err := r.refuseOpenStart(ctx, c, id, false); err != nil {
 			return err
 		}
 		return c.Start(ctx, id)
@@ -153,8 +164,9 @@ var ErrStaleOpen = errors.New("the container was made while its tile had interne
 
 // refuseOpenStart is the gate of a start of an existing container, which
 // Create does not see: a closed tile's container with an open address on a
-// layout 2 network is removed, never started. Unreadable = refused.
-func (r *DockerRouter) refuseOpenStart(ctx context.Context, c Docker, id string) error {
+// layout 2 network never starts. Normal starts may discard it; repair keeps
+// the container for inspection. Unreadable = refused.
+func (r *DockerRouter) refuseOpenStart(ctx context.Context, c Docker, id string, remove bool) error {
 	if r.Closed == nil {
 		return nil
 	}
@@ -191,6 +203,9 @@ func (r *DockerRouter) refuseOpenStart(ctx context.Context, c Docker, id string)
 			docker.ClosedRange(netip.PrefixFrom(a, docker.NetBits)).Contains(a) {
 			continue
 		}
+		if !remove {
+			return errs.Conflictf("The repair replica does not have an approved closed address.")
+		}
 		if err := c.StopRemove(ctx, id); err != nil {
 			return err
 		}
@@ -205,7 +220,7 @@ func (r *DockerRouter) Stop(ctx context.Context, id string) error {
 
 func (r *DockerRouter) Restart(ctx context.Context, id string) error {
 	return r.do(ctx, func(c Docker) error {
-		if err := r.refuseOpenStart(ctx, c, id); err != nil {
+		if err := r.refuseOpenStart(ctx, c, id, true); err != nil {
 			return err
 		}
 		return c.Restart(ctx, id)

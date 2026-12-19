@@ -2,6 +2,7 @@ package connpanel
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,6 +80,28 @@ func (p Panel) settingsView(c *echo.Context, k service.Connector, tab string, bo
 	return v
 }
 
+// OpenSettings is ?settings=<connection> on a connectors list: that
+// connection's settings dialog, open on arrival (a problem's link to the
+// Tailscale connection). nil without it or for a connection that is gone.
+func (p Panel) OpenSettings(c *echo.Context) (templ.Component, error) {
+	id := c.QueryParam("settings")
+	if id == "" {
+		return nil, nil
+	}
+	k, err := p.Orch.ConnectorStatus(c.Request().Context(), p.Org(c), id)
+	if errors.Is(err, errs.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	body, err := p.tab(c, k, "connection")
+	if err != nil {
+		return nil, err
+	}
+	return connectors.Modal(k.Name, p.Refresh(c), connectors.Settings(p.settingsView(c, k, "connection", body))), nil
+}
+
 // OpenDomain is ?conn=&domain=&act=&under= on a connectors list, as the
 // Domains page links it: connector conn's settings dialog on its Domains
 // tab with Change scope on the domain's scope (act=rescope, under its
@@ -121,6 +144,9 @@ func (p Panel) tab(c *echo.Context, k service.Connector, tab string) (templ.Comp
 		us, err := p.Orch.ConnectorUsages(c.Request().Context(), p.Org(c), k.ID)
 		return connectors.Used(Usages(us)), err
 	}
+	if p.Org(c) == nil && p.Orch.IsTailscaleConnection(c.Request().Context(), k.ID) {
+		p.Orch.TailscaleSeen(c.Request().Context(), k.ID) // opening it is the look the last "Saved." was for
+	}
 	v, err := p.connection(c, k, nil)
 	return connectors.Connection(v), err
 }
@@ -136,14 +162,18 @@ func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]
 		return v, nil
 	}
 	v.Check = base + "/check"
-	switch {
-	case k.CheckedAt == nil:
-		v.Status = "Not checked yet"
-	case k.CheckError != "":
-		v.Status, v.Tone = k.CheckError, "danger"
-	default:
-		v.Status, v.Tone = "Working, checked "+ago(*k.CheckedAt), "success"
+	if p.Org(c) == nil && p.Orch.IsTailscaleConnection(c.Request().Context(), k.ID) {
+		ts, err := p.tsView(c.Request().Context(), c, k.ID, "")
+		if err != nil {
+			return v, err
+		}
+		v.TS = &ts
 	}
+	chip := ""
+	if v.TS != nil && p.Org(c) == nil {
+		chip = p.Orch.TailscaleBusyChip(c.Request().Context(), k.ID)
+	}
+	v.Status, v.Tone = statusChip(k, chip)
 	if slices.Contains(k.Capabilities, service.CapSendMail) {
 		v.TestMail, v.TestTo = base+"/test-mail", middleware.Principal(c).User.Email
 		if to := c.FormValue("to"); to != "" {
@@ -170,9 +200,24 @@ func (p Panel) connection(c *echo.Context, k service.Connector, vals map[string]
 			vals = cur
 		}
 		v.Update = base + "/credentials"
-		v.Fields = p.fieldsOf(c, fs, vals, nil)
+		v.Fields = p.fieldsOf(c, fs, vals, nil, "")
 	}
 	return v, nil
+}
+
+// statusChip is the check's line and tone; a Tailscale connection's busy chip
+// (joining, updating, not answering) goes before it, so the chip is not green
+// while the device is not up.
+func statusChip(k service.Connector, busy string) (string, string) {
+	switch {
+	case busy != "":
+		return busy, "warn"
+	case k.CheckedAt == nil:
+		return "Not checked yet", ""
+	case k.CheckError != "":
+		return k.CheckError, "danger"
+	}
+	return "Working, checked " + ago(*k.CheckedAt), "success"
 }
 
 // ago words how long ago t was.
@@ -213,6 +258,8 @@ func (p Panel) answerConn(c *echo.Context, k service.Connector, note string, act
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	v.CredsOpen, _ = c.Get(credsOpenKey).(bool)
+	v.RenameAnswer, _ = c.Get(renameKey).(bool)
 	status := http.StatusOK
 	if actErr != nil {
 		msg, ok := render.Refusal(actErr)
@@ -220,10 +267,20 @@ func (p Panel) answerConn(c *echo.Context, k service.Connector, note string, act
 			return middleware.HTTPError(actErr)
 		}
 		v.Error, status = msg, http.StatusUnprocessableEntity
+		// the form here has no place under its fields: say each reason on top
+		if fe := render.FieldErrs(actErr); len(fe) > 0 {
+			names := slices.Sorted(maps.Keys(fe))
+			parts := make([]string, 0, len(names))
+			for _, n := range names {
+				parts = append(parts, fe[n])
+			}
+			v.Error = strings.Join(parts, " ")
+		}
 	} else {
 		v.Note = note
 	}
-	return respond.HTML(c, status, connectors.Connection(v))
+	// the dialog's title follows a rename or a new account name
+	return respond.HTML(c, status, templ.Join(connectors.Connection(v), connectors.ModalTitle(v.Name)))
 }
 
 // POST <base>/:connector/check: Check now.
@@ -248,14 +305,27 @@ func (p Panel) testMail(c *echo.Context) error {
 
 // POST <base>/:connector/rename (name).
 func (p Panel) rename(c *echo.Context) error {
+	c.Set(renameKey, true) // its answer sits in the Rename form, by the field
 	_, err := p.Orch.RenameConnectorAt(c.Request().Context(), p.Org(c), c.Param("connector"), c.FormValue("name"))
 	return p.answerConn(c, service.Connector{}, "Renamed.", err, nil)
 }
 
+// renameKey marks an answer to the Rename form: its note and error sit there.
+const renameKey = "conn_rename"
+
+// credsOpenKey marks an answer to the credentials form: its section stays open.
+const credsOpenKey = "conn_creds_open"
+
+// retypeKey holds the secret fields the admin typed in a refused credentials
+// form: they come back empty, with a hint to type them again.
+const retypeKey = "conn_retype"
+
 // POST <base>/:connector/credentials (the kind's fields): checked, then
 // saved; a refusal keeps the old ones and refills the form but a secret.
 func (p Panel) update(c *echo.Context) error {
-	ctx, org, id := c.Request().Context(), p.Org(c), c.Param("connector")
+	c.Set(credsOpenKey, true) // the form stays open after a save or a refusal
+	// a join with new credentials outlives a reload or a closed dialog
+	ctx, org, id := applyCtx(c), p.Org(c), c.Param("connector")
 	fs, _, err := p.Orch.ConnectorCredentials(ctx, org, id)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -270,14 +340,21 @@ func (p Panel) update(c *echo.Context) error {
 	}
 	k, err := p.Orch.UpdateConnector(ctx, org, id, vals)
 	if err != nil {
+		retype := map[string]bool{}
 		for _, f := range fs {
 			if f.Secret {
+				retype[f.Name] = vals[f.Name] != ""
 				delete(vals, f.Name)
 			}
 		}
+		c.Set(retypeKey, retype)
 		return p.answerConn(c, service.Connector{}, "", err, vals)
 	}
-	return p.answerConn(c, k, "Saved and checked.", nil, nil)
+	note := "Saved and checked."
+	if p.Org(c) == nil && p.Orch.TailscaleJoiningAgain(ctx, id) {
+		note = "" // the new device is not up yet: the lines say joining again, and "Saved." comes with the device
+	}
+	return p.answerConn(c, k, note, nil, nil)
 }
 
 // Usages is us as rows, each path linked to its drawer.

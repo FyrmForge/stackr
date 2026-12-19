@@ -988,3 +988,47 @@ func TestTrustedUnreachableIsRememberedBriefly(t *testing.T) {
 		t.Errorf("an answered failure was not remembered for the long time: %d calls", calls.Load())
 	}
 }
+
+// An ingress only kind (no dns job) offers its ingress, and a private entry
+// says so and never asks the connector for proxy ranges.
+func TestIngressWithoutDNS(t *testing.T) {
+	no := false
+	m := manifest("tile_ingress")
+	m.TileIngress = []extmanifest.TileIngress{{Name: "tailscale", Label: "Tailscale", PublicRecords: &no}}
+	k := adapter.NewKind("t", m, canned(500, "{}"))
+	c := k.New()
+	if _, ok := connectors.DNSOf(c); ok {
+		t.Error("DNSOf says yes without the dns job")
+	}
+	ti, ok := connectors.TileIngressOf(c)
+	if !ok {
+		t.Fatal("TileIngressOf says no without the dns job")
+	}
+	if got := ti.Ingresses(); len(got) != 1 || !got[0].Private || got[0].Name != "tailscale" {
+		t.Errorf("ingresses = %+v", got)
+	}
+	if ps, err := ti.Trusted(context.Background(), "tailscale"); ps != nil || err != nil {
+		t.Errorf("trusted = %v %v, want none and no call", ps, err)
+	}
+	if got := connectors.Caps(k); len(got) != 1 || got[0] != connectors.CapTileIngress {
+		t.Errorf("caps = %v", got)
+	}
+}
+
+// The manifest's form keys reach the form field and the step.
+func TestKindCarriesFormShape(t *testing.T) {
+	m := manifest("dns")
+	m.Setup = []extmanifest.Step{{Title: "Join", Busy: "Joining...",
+		Guides: []extmanifest.Guide{{Title: "G", Steps: []string{"One."}, Code: []string{"x {tag|tag:a}"}}},
+		Fields: []extmanifest.Field{
+			{Name: "mode", Label: "Mode", Type: extmanifest.TypeChoice, Required: true, Choices: []string{"a", "b"}, ChoiceLabels: map[string]string{"a": "Alpha"}},
+			{Name: "tag", Label: "Tag", Type: extmanifest.TypeText, Pattern: "^tag:", Message: "Starts with tag:."},
+			{Name: "again", Label: "Again", Type: extmanifest.TypeSwitch, EditOnly: true},
+		}}}
+	st := adapter.NewKind("p", m, canned(200, "{}")).Steps()[0]
+	f := st.Fields
+	if st.Busy != "Joining..." || st.Guides[0].Code[0] != "x {tag|tag:a}" || f[0].ChoiceLabels["a"] != "Alpha" ||
+		f[1].Pattern != "^tag:" || f[1].Message != "Starts with tag:." || !f[2].EditOnly || f[1].EditOnly {
+		t.Fatalf("step = %+v", st)
+	}
+}

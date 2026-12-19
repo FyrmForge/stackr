@@ -83,3 +83,37 @@ func TestEnvMoveRecoverCLI(t *testing.T) {
 		t.Fatalf("confirmed recovery = %d %q %q, writes %v", code, out, errw, w)
 	}
 }
+
+func TestEnvMoveRepairCLI(t *testing.T) {
+	const path = "/api/v1/orgs/acme/stacks/shop/envs/prod/backup-move"
+	const state = `{"move_id":"m1","job_id":"j4","phase":"starting","step":"promote-release","recovery_action":"repair-promotion","active":true,"needs_attention":true}`
+	const review = `{"move_id":"m1","job_id":"j4","step":"promote-release","release_id":"rel-17","release_number":17,"target":"far","review":"reviewed","slots":[{"tile":"web","replicas":2,"ordinals":[1,3]}]}`
+	const start = `POST ` + path + `/recover {"action":"repair-promotion","confirmed":true,"job_id":"j4","move_id":"m1","review":"reviewed","step":"promote-release"}`
+	args := []string{"env", "move-recover", "m1", "--stack", "shop", "--env", "prod", "--no-wait"}
+	answers := map[string]string{"/backup-move": state, "/backup-move/repair-plan": review, "/backup-move/recover": `{"move_id":"m1","job_id":"j5"}`}
+	r := fake(t, answers)
+	code, out, errw := cli(t, append(args, "--plan", "--yes")...)
+	if code != 0 || !strings.Contains(out, "Repair release 17 on far") || !strings.Contains(out, "web · replicas 1, 3") || len(writes(r)) != 0 {
+		t.Fatalf("review only = %d %q %q, requests %v", code, out, errw, r.reqs)
+	}
+	r = fake(t, answers)
+	code, _, errw = cli(t, args...)
+	if code != 3 || !strings.Contains(errw, "start only the reviewed missing replicas") || len(writes(r)) != 0 {
+		t.Fatalf("unconfirmed repair = %d %q, requests %v", code, errw, r.reqs)
+	}
+	r = fake(t, answers)
+	code, _, errw = cli(t, append(args, "--yes")...)
+	if code != 2 || !strings.Contains(errw, "--yes requires the fingerprint from --plan") || len(r.reqs) != 1 || len(writes(r)) != 0 {
+		t.Fatalf("--yes without prior review = %d %q, requests %v", code, errw, r.reqs)
+	}
+	r = fake(t, answers)
+	code, _, errw = cli(t, append(args, "--review", "old", "--yes")...)
+	if code != 1 || !strings.Contains(errw, "repair plan changed") || len(writes(r)) != 0 {
+		t.Fatalf("stale repair = %d %q, requests %v", code, errw, r.reqs)
+	}
+	r = fake(t, answers)
+	code, out, errw = cli(t, append(args, "--review", "reviewed", "--yes")...)
+	if w := writes(r); code != 0 || !strings.Contains(out, "j5") || len(w) != 1 || w[0] != start {
+		t.Fatalf("confirmed repair = %d %q %q, writes %v", code, out, errw, w)
+	}
+}

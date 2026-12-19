@@ -71,7 +71,7 @@ The `server_config_*` knobs are the binding itself. Set them with `stkr server b
 | Key | Holds |
 |---|---|
 | `org` | The org's name. A different name renames it. |
-| `tiers` | Slug to `{locked: bool}`, bottom first. |
+| `tiers` | Slug to `{locked, tile_ingress, pin}`, bottom first, plus an optional `pr: {tile_ingress}`. See Tier defaults below. |
 | `params` | Org params by env key (a tier slug, `all` with no tiers, `pr`), then collection and name. |
 | `defaults` | The org rung of the cascade, as in the server file. |
 | `env_colors` | Env slug to colour. |
@@ -93,6 +93,47 @@ domains:
 An entry claims the host for the org. Its tiles get names under it, like `web.shop.apps.example.com`. It writes no DNS by itself. If the host sits in a managed domain the org may use (Managed DNS in the org settings), stackr writes the records for the tiles on the next proxy push. Otherwise point the name at the server yourself. Like any key that holds a list, a host you drop from the list becomes a removal row.
 
 On a managed domain, `tile_ingress` sets the default ingress for new addresses: `direct`, or a name the domain's connection offers. See [Cloudflare](cloudflare.md#tile-ingress).
+
+### Tier defaults
+
+In the panel, open the org's settings, Tiers: each tier has a tile ingress and a placement, and PR envs have a tile ingress row. The Tiers page says so when PR envs stay public while every tier is private. In a file:
+
+```yaml
+tiers:
+  dev:
+  prod:
+    locked: true
+    tile_ingress: tailscale
+    pin: eu-prod
+  pr:
+    tile_ingress: direct
+```
+
+- `tile_ingress` is the ingress the tier's addresses use unless an address names its own. It is `direct`, or the name of an ingress the managed domain's connection offers, such as `proxy` for the Cloudflare proxy or `tailscale`. Left out, there is no tier default.
+- `pin` is the placement the tier's envs run on. Only an org owner sets it. See [Placements](placements.md#tier-pins).
+- `pr` is not a tier. It has no lock and no pin, only `tile_ingress`, which is the default for the org's PR envs. PR envs still run where their base env runs.
+- The file owns the values. A tier or `pr` entry that leaves `tile_ingress` out clears it.
+
+An address picks its ingress in this order:
+
+1. Its own value.
+2. Its tier's default, or the `pr` default for a PR env.
+3. The managed domain's default.
+4. `direct`.
+
+A host has one ingress. If two rows of one host, in different tiers, would get different tier defaults and neither names its own, the change is refused and names the host. Give one row its own ingress first.
+
+A change that would move addresses between public and private shows them in the plan, and needs your confirmation. This covers a tier default, a tier create, delete or rename, and an env rename.
+
+From the CLI:
+
+```bash
+stkr tier set prod --tile-ingress tailscale --pin eu-prod --yes
+stkr tier set pr --tile-ingress direct
+stkr tier set prod --tile-ingress ""
+```
+
+An empty value clears it. `stkr tier ls` shows both columns. See [Tailscale](tailscale.md).
 
 ## Start in the panel, move to files later
 
@@ -350,9 +391,9 @@ tiles:
 - `build_internet: none` stops downloads in `RUN` steps. `ADD <url>` is still fetched by the builder, and the buildx builder container is stackr's own and stays open.
 - A tile on `network: host` cannot use `none`.
 
-### Approval
+### Direct needs no approval
 
-A rule that is looser than the server or org rule needs a server admin: `proxy.through: direct` under `sites_through: proxy`. The stack file is the way to ask. Plan and apply it as usual and the deploy parks on the missing line until an admin approves it in the panel, or the admin applies the server file, which grants the domains already set to direct. The panel and the API refuse these settings from anyone who is not a server admin. An admin saving them is approved in the same save.
+A domain that says `proxy.through: direct` is served direct, whatever `sites_through` says, in PR envs too. Nobody approves it and a deploy never parks on it. Anyone who may edit the site may set it. `sites_through: proxy` stays as the default for domains set to `server`. It is still refused while `trusted_proxies` is empty, because every site would answer 403. Approvals for internet access and host mounts are unchanged.
 
 ### Release note
 

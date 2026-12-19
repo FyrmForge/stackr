@@ -28,13 +28,18 @@ import (
 // (route:<host>, dest:<name>, domain:<host>, share:<slug>,
 // connector-share:<conn>/<org>, org-binding:<slug>).
 type Change struct {
-	Kind     string `json:"kind"`
-	Tile     string `json:"tile,omitempty"`
-	Field    string `json:"field,omitempty"`
-	Old      string `json:"old,omitempty"`
-	New      string `json:"new,omitempty"`
-	Note     string `json:"note,omitempty"`
-	Impact   string `json:"impact,omitempty"`
+	Kind   string `json:"kind"`
+	Tile   string `json:"tile,omitempty"`
+	Field  string `json:"field,omitempty"`
+	Old    string `json:"old,omitempty"`
+	New    string `json:"new,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Impact string `json:"impact,omitempty"`
+	// Opens are the hosts the change makes public and Moves the envs it moves,
+	// one per line: the data a file apply holds its steps to. A plan stored
+	// without them may open and move nothing.
+	Opens    string `json:"opens,omitempty"`
+	Moves    string `json:"moves,omitempty"`
 	Optional bool   `json:"optional,omitempty"`
 	Key      string `json:"key,omitempty"`
 	// Details are what a create row will make, one "Label: value" per line,
@@ -475,4 +480,11 @@ func Fits(tags []string, n Needs) []string {
 		}
 	}
 	return out
+}
+
+// Lines is names as the one-per-line form of Change.Opens and Change.Moves.
+func Lines(names []string) string {
+	names = slices.Clone(names)
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), "\n")
 }

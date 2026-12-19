@@ -115,7 +115,7 @@ func (h *handler) RecoverBackupMove(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	in := service.BackupMoveRecovery{
 		MoveID: c.FormValue("move_id"), JobID: c.FormValue("job_id"), Step: c.FormValue("step"),
-		Action: service.BackupMoveRecoveryAction(c.FormValue("action")), Confirmed: c.FormValue("confirmed") == "true",
+		Action: service.BackupMoveRecoveryAction(c.FormValue("action")), Confirmed: c.FormValue("confirmed") == "true", Review: c.FormValue("review"),
 	}
 	if _, err := h.orch.RecoverBackupEnvMove(c.Request().Context(), middleware.Principal(c), s.Env.ID, in); err != nil {
 		if msg, ok := render.Refusal(err); ok {
@@ -124,6 +124,45 @@ func (h *handler) RecoverBackupMove(c *echo.Context) error {
 		return middleware.HTTPError(err)
 	}
 	return h.showProgress(c, http.StatusOK, "")
+}
+
+// GET <base>/move/repair-review reviews the missing replicas of the approved release.
+func (h *handler) ReviewBackupMoveRepair(c *echo.Context) error {
+	c.Response().Header().Set("Cache-Control", "no-store")
+	moveID := c.QueryParam("move_id")
+	plan, err := h.orch.PlanBackupMoveRepair(c.Request().Context(), middleware.Principal(c), middleware.ScopeOf(c).Env.ID, moveID)
+	if err != nil {
+		if msg, ok := render.Refusal(err); ok {
+			return respond.HTML(c, http.StatusUnprocessableEntity, ui.MoveRepairReview(ui.MoveRepairView{
+				Refusal: msg, ProgressURL: render.MoveStatusURL(base(c), moveID),
+			}))
+		}
+		return middleware.HTTPError(err)
+	}
+	release := plan.ReleaseID
+	if plan.ReleaseNumber > 0 {
+		release = strconv.Itoa(plan.ReleaseNumber)
+	}
+	v := ui.MoveRepairView{
+		Action: base(c) + "/move/recover", Target: plan.Target, Release: release,
+		ReviewURL: moveRepairURL(c, plan.MoveID),
+		Values: confirmVals(map[string]string{
+			"move_id": plan.MoveID, "job_id": plan.JobID, "step": plan.Step, "review": plan.Review,
+			"action": string(service.BackupMoveRepair), "confirmed": "true",
+		}, ui.DNSView{}),
+	}
+	for _, slot := range plan.Slots {
+		var ordinals []string
+		for _, ordinal := range slot.Ordinals {
+			ordinals = append(ordinals, strconv.Itoa(ordinal))
+		}
+		v.Tiles = append(v.Tiles, ui.MoveRepairTile{Tile: slot.Tile, Replicas: strings.Join(ordinals, ", ")})
+	}
+	return respond.HTML(c, http.StatusOK, ui.MoveRepairReview(v))
+}
+
+func moveRepairURL(c *echo.Context, moveID string) string {
+	return base(c) + "/move/repair-review?" + url.Values{"move_id": {moveID}}.Encode()
 }
 
 func (h *handler) showProgress(c *echo.Context, status int, refusal string) error {
@@ -160,7 +199,7 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 		Env: s.Env.Name, Started: ms.Move.StartedAt,
 		State: ms.Move.Phase, Error: ms.Move.Error, Active: ms.Active, BackupMove: ms.BackupMove,
 		From: ms.FromPlacement, To: ms.ToPlacement, TargetMayWrite: ms.TargetMayWrite, SourceTouched: ms.SourceTouched,
-		Recovering: ms.Recovering, SourceRetained: ms.SourceRetained,
+		Recovering: ms.Recovering, Repairing: ms.Repairing, SourceRetained: ms.SourceRetained,
 		Cancelled: ms.Cancelled,
 	}
 	if ms.BackupMove {
@@ -207,7 +246,13 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 			v.CancelLabel = "Cancel move and promote"
 		}
 	}
-	if ms.RecoveryAction != "" && authz.Can(viewer.Access, "env.move.recover", r) == nil {
+	canRecover := authz.Can(viewer.Access, "env.move.recover", r) == nil
+	if canRecover {
+		v.RecoveryReason = ms.RecoveryReason
+	}
+	if ms.RecoveryAction == service.BackupMoveRepair && canRecover {
+		v.Repair = moveRepairURL(c, ms.Move.ID)
+	} else if ms.RecoveryAction != "" && canRecover {
 		v.Recover = base(c) + "/move/recover"
 		v.MoveID, v.JobID, v.MoveStep = ms.Move.ID, ms.JobID, ms.MoveStep
 		v.RecoveryAction = string(ms.RecoveryAction)

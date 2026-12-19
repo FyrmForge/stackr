@@ -115,3 +115,22 @@ test("a blur-triggered request is dropped while a button of its target is presse
   handlers["pointerup"].forEach((f) => f({}));
   return new Promise((r) => setTimeout(r, 5)).then(() => assert.equal(run("change"), 0, "released: the blur redraws again"));
 });
+
+test("a dialog outside the polled box does not hold a poll that says outside", () => {
+  const box = { querySelector: () => null, matches: () => false, querySelectorAll: () => [], contains: () => false };
+  const mk = (guard: string) => ({ getAttribute: (n: string) => (n === "data-poll-guard" ? guard : null), closest: () => null, parentElement: box });
+  const doc = g.document as { querySelector: () => unknown; querySelectorAll: () => unknown[] };
+  doc.querySelector = () => ({});
+  doc.querySelectorAll = () => [{}];
+  const run = (guard: string) => {
+    let prevented = false;
+    handlers["htmx:beforeRequest"].forEach((f) => f({ detail: { elt: mk(guard), xhr: {} }, preventDefault: () => (prevented = true) }));
+    return prevented;
+  };
+  assert.equal(run("region"), true, "any open dialog holds a plain guard");
+  assert.equal(run("region outside"), false, "a dialog outside the box does not");
+  box.contains = () => true;
+  assert.equal(run("region outside"), true, "one inside it does");
+  doc.querySelector = () => null;
+  doc.querySelectorAll = () => [];
+});

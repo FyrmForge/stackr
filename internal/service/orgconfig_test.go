@@ -28,10 +28,10 @@ type orgRig struct {
 	conn string
 }
 
-func newOrgRig(t *testing.T) orgRig {
+func newOrgRig(t *testing.T, opts ...service.Option) orgRig {
 	t.Helper()
 	g := servicetest.NewGit(t)
-	env := servicetest.NewWith(t, []service.Option{g.Option()})
+	env := servicetest.NewWith(t, append([]service.Option{g.Option()}, opts...))
 	org := env.Org(t, "acme")
 	return orgRig{
 		env:  env,

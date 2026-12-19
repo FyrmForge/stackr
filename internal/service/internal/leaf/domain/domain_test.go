@@ -3,6 +3,7 @@ package domain_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +298,28 @@ func TestProxyOn(t *testing.T) {
 	}
 	if got := fake.Calls()[n].String(); got != "EnsureNetwork("+domain.Ingress(web)+")" {
 		t.Errorf("first call %s, want the network opened", got)
+	}
+}
+
+// A raw Caddy route is decoded as Caddy does: a key it does not know or one of
+// the wrong type fails the whole config of the node, so it is refused at save.
+func TestRawCaddyRowsAreStrict(t *testing.T) {
+	l, _, web, _ := setup(t)
+	for i, c := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`{"match":[{"host":["x.example.com"]}],"handle":[{"handler":"static_response"}],"terminal":true}`, true},
+		{`{"group":"g","handle":[{"handler":"static_response"}]}`, true},
+		{`{"match":[{"host":["x.example.com"]}],"handle":[{"handler":"static_response"}],"terminl":true}`, false},
+		{`{"handle":[{"handler":"static_response"}],"terminal":"yes"}`, false},
+		{`{"handle":[{"handler":"static_response"}],"group":5}`, false},
+		{`{"handle":[{"handler":"static_response"}]} }`, false},
+		{`{"handle":[{"handler":"static_response"}]}{"handle":[]}`, false},
+	} {
+		_, err := l.Attach(ctx, web, domain.Spec{Host: fmt.Sprintf("raw%d.example.com", i), Port: 80, RawCaddy: c.raw}, false, nil)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok = %v", c.raw, err, c.ok)
+		}
 	}
 }

@@ -174,7 +174,7 @@ func (o *Orchestrator) isRegistryHost(r *http.Request) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return strings.EqualFold(host, RegistryHostPrefix+installspec.CleanHost(panel))
+	return canonHost(host) == RegistryHostPrefix+installspec.CleanHost(panel)
 }
 
 // registryAudit writes the token row and the security event in one
