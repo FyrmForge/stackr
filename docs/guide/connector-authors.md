@@ -4,6 +4,8 @@ A connector is a small program that stackr runs for you. It talks to a provider 
 
 This page is for the person who writes the connector. For installing one, see [Install a connector](connector-installs.md).
 
+The public install flow uses manifest contract 1. The [connector lifecycle author guide](connector-lifecycle.md) covers the contract 2 backend and its current limits.
+
 A worked example is in the repo at `internal/service/internal/connectors/example/`. It is a DNS provider that keeps its zones in memory. Read it for the shape of the calls. Its Go helper package cannot be imported from outside stackr, so do not try to depend on it. The contract is the HTTP wire below.
 
 ## What a connector can do today

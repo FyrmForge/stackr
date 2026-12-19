@@ -11,6 +11,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/orgconfig"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
@@ -147,6 +148,10 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 	for _, path := range slices.Sorted(maps.Keys(envs)) {
 		e := envs[path]
 		if e.PlacementID == target.ID {
+			continue
+		}
+		if e.NodeID != target.NodeID && o.firstPlacementEmpty(ctx, e) {
+			out[path] = planfile.MoveFact{To: placement, Empty: true}
 			continue
 		}
 		pl, err := o.PlanEnvPin(ctx, e.ID, placement)
@@ -414,12 +419,57 @@ func (o *Orchestrator) stackPlacements(ctx context.Context, envID string) (promo
 				return nil, err
 			}
 		}
-		return o.pinMoves(ctx, live.Placements, placement, envs)
+		moves, err := o.pinMoves(ctx, live.Placements, placement, envs)
+		if scope == ScopeEnv {
+			for path, fact := range moves {
+				// A single-env promote uses the backup destination, so it
+				// needs independent access to each node, not a direct link.
+				fact.Checks = slices.DeleteFunc(fact.Checks, func(c planfile.Check) bool { return c.Name == "mesh link" })
+				moves[path] = fact
+			}
+		}
+		return moves, err
 	}
 	live.Set = func(ctx context.Context, w promote.PlacementWrite) error { return o.setPlacing(ctx, w) }
+	live.FirstPin = o.firstPromotePin
 	live.DNS = o.configDNS
 	live.MayPlace, _ = ctx.Value(mayPlaceKey{}).(bool)
 	return live, nil
+}
+
+func (o *Orchestrator) firstPromotePin(ctx context.Context, envID, placement string, need planfile.Needs) (context.Context, error) {
+	e, err := o.envs.Get(ctx, envID)
+	if err != nil {
+		return ctx, err
+	}
+	st, err := o.stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return ctx, err
+	}
+	by := &Principal{User: User{ID: "configfile"}}
+	p, err := o.offers(ctx, by, st.OrgID, placement)
+	if err != nil {
+		return ctx, err
+	}
+	if p.NodeID == "" {
+		return ctx, errs.Conflictf("Placement %s no longer has a node.", p.Name)
+	}
+	if why, err := o.unfit(ctx, p, need); err != nil {
+		return ctx, err
+	} else if why != "" {
+		return ctx, errs.Conflictf("Placement %s does not fit this environment: %s.", p.Name, why)
+	}
+	if e.NodeID != p.NodeID {
+		if err := o.writeFirstPlacements(ctx, []store.Environment{e}, p, func(tx store.Tx) error {
+			return o.auditPlacement(ctx, tx, by, "placement.pin", ScopeEnv, envID, "placement "+p.Name)
+		}); err != nil {
+			return ctx, err
+		}
+	}
+	ctx = docker.WithNode(ctx, p.NodeID)
+	o.ensureMesh(ctx)
+	o.kickMesh()
+	return ctx, nil
 }
 
 // setPlacing applies one planned stack-file change.

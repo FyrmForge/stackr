@@ -27,8 +27,10 @@ const (
 	LabelKey = "dev.stackr.connector.manifest"
 	// MaxSize is the most bytes of manifest stackr parses.
 	MaxSize = 64 << 10
-	// Contract is the wire contract this stackr serves.
+	// Contract is the connector contract for the legacy runtime.
 	Contract = 1
+	// LifecycleContract requires a runtime that implements lifecycle stages.
+	LifecycleContract = 2
 	// DefaultPort is run.port when the manifest leaves it out.
 	DefaultPort = 8080
 )
@@ -58,6 +60,7 @@ type Manifest struct {
 	Permissions []PermissionAsk `yaml:"permissions"`
 	Network     []NetworkAsk    `yaml:"network"`
 	Run         Run             `yaml:"run"`
+	Lifecycle   *Lifecycle      `yaml:"lifecycle,omitempty"`
 	// Raw is the text Parse read, kept to store and parse again.
 	Raw string `yaml:"-"`
 }
@@ -136,7 +139,7 @@ func refuse(key, format string, a ...any) error {
 	return &Refusal{Key: key, Msg: key + ": " + fmt.Sprintf(format, a...)}
 }
 
-var topKeys = []string{"contract", "name", "label", "hint", "version", "setup", "jobs", "tile_ingress", "permissions", "network", "run"}
+var topKeys = []string{"contract", "name", "label", "hint", "version", "setup", "jobs", "tile_ingress", "permissions", "network", "run", "lifecycle"}
 
 var (
 	nameRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
@@ -159,10 +162,21 @@ func NormalLabel(s string) string {
 // NormalLabel, belongs to a kind that is part of stackr, which a connector may
 // not take.
 func Parse(data []byte, builtin func(name string) bool) (*Manifest, error) {
+	return parse(data, builtin, false)
+}
+
+// ParseWithLifecycle accepts both legacy manifests and the lifecycle contract.
+// Callers must be able to enforce the lifecycle declared by contract 2.
+func ParseWithLifecycle(data []byte, builtin func(name string) bool) (*Manifest, error) {
+	return parse(data, builtin, true)
+}
+
+func parse(data []byte, builtin func(string) bool, supportsLifecycle bool) (*Manifest, error) {
 	if len(data) > MaxSize {
 		return nil, refuse("manifest", "the manifest is larger than %d KB", MaxSize>>10)
 	}
-	if err := checkTopKeys(data); err != nil {
+	hasLifecycle, err := checkTopKeys(data)
+	if err != nil {
 		return nil, err
 	}
 	var m Manifest
@@ -174,6 +188,9 @@ func Parse(data []byte, builtin func(name string) bool) (*Manifest, error) {
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, refuse("manifest", "the manifest holds more than one YAML document")
 	}
+	if err := checkContract(&m, hasLifecycle, supportsLifecycle); err != nil {
+		return nil, err
+	}
 	if err := check(&m, builtin); err != nil {
 		return nil, err
 	}
@@ -181,32 +198,36 @@ func Parse(data []byte, builtin func(name string) bool) (*Manifest, error) {
 	return &m, nil
 }
 
-// checkTopKeys names the first top level key that is not known or is given twice.
-func checkTopKeys(data []byte) error {
+// checkTopKeys reports whether lifecycle is declared, including a null value.
+func checkTopKeys(data []byte) (bool, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return yamlErr(err)
+		return false, yamlErr(err)
 	}
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		return refuse("manifest", "the manifest must be a YAML mapping of keys such as contract and name")
+		return false, refuse("manifest", "the manifest must be a YAML mapping of keys such as contract and name")
 	}
 	seen := map[string]bool{}
 	c := doc.Content[0].Content
 	for i := 0; i+1 < len(c); i += 2 {
 		k := c[i].Value
 		if !contains(topKeys, k) {
-			return refuse(show(k), "this key is not known to this version of stackr, remove it or use a newer stackr")
+			return false, refuse(show(k), "this key is not known to this version of stackr, remove it or use a newer stackr")
 		}
 		if seen[k] {
-			return refuse(k, "this key is given twice")
+			return false, refuse(k, "this key is given twice")
 		}
 		seen[k] = true
 	}
-	return nil
+	return seen["lifecycle"], nil
 }
 
 // yamlErr turns a parser error into a sentence that never echoes manifest text.
 func yamlErr(err error) error {
+	var refusal *Refusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
 	s := err.Error()
 	if m := notFound.FindStringSubmatch(s); m != nil {
 		return refuse(show(m[2]), "this key is not known to this version of stackr (line %s), remove it or use a newer stackr", m[1])
@@ -264,10 +285,25 @@ func text(key, v string, max int, required bool) error {
 	return nil
 }
 
-func check(m *Manifest, builtin func(string) bool) error {
-	if m.Contract != Contract {
+func checkContract(m *Manifest, hasLifecycle, supportsLifecycle bool) error {
+	switch {
+	case m.Contract == Contract:
+		if hasLifecycle {
+			return refuse("lifecycle", "this declaration requires contract: %d", LifecycleContract)
+		}
+	case m.Contract == LifecycleContract && supportsLifecycle:
+		if m.Lifecycle == nil {
+			return refuse("lifecycle", "this declaration is required by contract: %d", LifecycleContract)
+		}
+	case supportsLifecycle:
+		return refuse("contract", "use contract: %d or contract: %d", Contract, LifecycleContract)
+	default:
 		return refuse("contract", "this stackr serves contract %d only, so the manifest must say contract: %d", Contract, Contract)
 	}
+	return nil
+}
+
+func check(m *Manifest, builtin func(string) bool) error {
 	if !nameRe.MatchString(m.Name) {
 		return refuse("name", "use 1 to 32 lower case letters, digits and dashes, not starting or ending with a dash")
 	}
@@ -297,6 +333,14 @@ func check(m *Manifest, builtin func(string) bool) error {
 	}
 	if err := checkNetwork(m.Network); err != nil {
 		return err
+	}
+	if m.Lifecycle != nil {
+		if len(m.Network) != 0 {
+			return refuse("network", "host lists are supported only by contract 1; contract 2 public internet access requires explicit stage approval")
+		}
+		if err := checkLifecycle(m.Lifecycle); err != nil {
+			return err
+		}
 	}
 	return checkRun(&m.Run)
 }
@@ -519,6 +563,15 @@ func checkRun(r *Run) error {
 // pulled and nothing runs. user and pass are the registry login, "" for a
 // public image; they are never put in an error.
 func Read(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*Manifest, error) {
+	return read(ctx, ref, user, pass, arch, builtin, false)
+}
+
+// ReadWithLifecycle reads a pinned image manifest for a lifecycle-aware runtime.
+func ReadWithLifecycle(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool) (*Manifest, error) {
+	return read(ctx, ref, user, pass, arch, builtin, true)
+}
+
+func read(ctx context.Context, ref, user, pass, arch string, builtin func(string) bool, supportsLifecycle bool) (*Manifest, error) {
 	if !digestRe.MatchString(ref) {
 		return nil, refuse("image", "the image must be given by digest, such as name@sha256:...")
 	}
@@ -543,5 +596,5 @@ func Read(ctx context.Context, ref, user, pass, arch string, builtin func(string
 	if v == "" {
 		return nil, refuse("image", "the image has no %s label, so it is not a connector", LabelKey)
 	}
-	return Parse([]byte(v), builtin)
+	return parse([]byte(v), builtin, supportsLifecycle)
 }

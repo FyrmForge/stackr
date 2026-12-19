@@ -3,6 +3,7 @@ package canvas
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	neturl "net/url"
 	"slices"
@@ -29,8 +30,16 @@ import (
 func (h *handler) envTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Component, error) {
 	ctx, e, write := c.Request().Context(), cd.s.Env, can(c, cd.s, "env.write")
 	// a move that ran or runs shows its progress as the last tab
-	if ms, err := h.orch.EnvMoveStatus(ctx, e.ID); err == nil && ms != nil && (ms.Active || f.Tab == "moving") {
-		f.Tabs = append(slices.Clone(f.Tabs), "moving")
+	ms, _ := h.orch.EnvMoveStatus(ctx, e.ID)
+	if ms != nil && (ms.Active || f.Tab == "moving") {
+		if !slices.Contains(f.Tabs, "moving") {
+			f.Tabs = append(slices.Clone(f.Tabs), "moving")
+		}
+		f.Labels = maps.Clone(f.Labels)
+		if f.Labels == nil {
+			f.Labels = make(map[string]string)
+		}
+		f.Labels["moving"] = "Move progress"
 	}
 	// the Logs tab needs the kept history, and the verb that reads it
 	if !h.orch.LogsOn() || !can(c, cd.s, "tile.read") {
@@ -41,7 +50,7 @@ func (h *handler) envTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Co
 	}
 	switch f.Tab {
 	case "moving":
-		return placementui.Load(urlOf(cd.s) + "/-/placement/move/status"), nil
+		return placementui.Load(render.MoveStatusURL(urlOf(cd.s)+"/-/placement", c.QueryParam("move_id"))), nil
 	case "logs":
 		v, err := render.LogHistory(c, h.orch, cd.s)
 		if err != nil {
@@ -57,7 +66,7 @@ func (h *handler) envTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.Co
 	case "sync":
 		return h.syncTab(c, cd, f)
 	}
-	return h.envSettings(c, cd, f, write)
+	return h.envSettings(c, cd, f, write, ms)
 }
 
 // envSettings is the Settings tab: one accordion row per group, each closed
@@ -80,7 +89,7 @@ func canvasLink(c *echo.Context, canvas string) string {
 	return canvas
 }
 
-func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, write bool) (templ.Component, error) {
+func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, write bool, ms *service.MoveStatus) (templ.Component, error) {
 	ctx, e := c.Request().Context(), cd.s.Env
 	ts, err := h.orch.Tiles(ctx, e.ID)
 	if err != nil {
@@ -107,22 +116,24 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 	if err != nil {
 		return nil, err
 	}
+	placementURL := urlOf(cd.s) + "/-/placement"
 	v := envui.SettingsView{
-		Name:      e.Name,
-		Tiles:     len(ts),
-		Canvas:    canvasLink(c, urlOf(cd.s)),
-		Path:      cd.s.Org.Slug + " / " + cd.s.Stack.Slug + " / " + e.Slug,
-		From:      e.FromKind,
-		Branch:    e.FromBranch,
-		Auto:      e.Auto,
-		Below:     below(es, e.ID),
-		Color:     e.Color,
-		Cascade:   cascade,
-		Volumes:   h.volumesView(c, urlOf(cd.s), vols, f.Base, write),
-		Vars:      varsLoad(cd.s),
-		Placement: placementui.Load(urlOf(cd.s) + "/-/placement"),
-		Open:      c.FormValue("open"),
-		Refresh:   f.Base + "?tab=settings",
+		Name:            e.Name,
+		Tiles:           len(ts),
+		Canvas:          canvasLink(c, urlOf(cd.s)),
+		Path:            cd.s.Org.Slug + " / " + cd.s.Stack.Slug + " / " + e.Slug,
+		From:            e.FromKind,
+		Branch:          e.FromBranch,
+		Auto:            e.Auto,
+		Below:           below(es, e.ID),
+		Color:           e.Color,
+		Cascade:         cascade,
+		Volumes:         h.volumesView(c, urlOf(cd.s), vols, f.Base, write),
+		Vars:            varsLoad(cd.s),
+		Placement:       placementui.Load(placementURL),
+		PlacementStream: render.PlacementMoveEvents(placementURL, e.PlacementID, ms),
+		Open:            c.FormValue("open"),
+		Refresh:         f.Base + "?tab=settings",
 	}
 	if v.Lock, err = h.lockView(c, cd, f.Base); err != nil {
 		return nil, err
@@ -143,6 +154,16 @@ func (h *handler) envSettings(c *echo.Context, cd card, f *comp.DrawerView, writ
 		VariablesChanged: set > 0,
 		Placement:        envui.PlacementSummary(pv.PinName, pv.IngressName, exitOf(pv.Rungs)),
 		PlacementChanged: placementui.Changed(service.ScopeEnv, pv.Pin, pv.Ingress, pv.Inherited, len(pv.Rungs)),
+	}
+	if ms != nil && ms.Active {
+		switch {
+		case ms.NeedsAttention:
+			v.Sums.Placement = "Move needs attention"
+		case ms.ToPlacement != "":
+			v.Sums.Placement = "Moving to " + ms.ToPlacement
+		default:
+			v.Sums.Placement = "Moving"
+		}
 	}
 	if write {
 		v.Base = f.Base
@@ -363,6 +384,7 @@ func (h *handler) mountEnv(site *echo.Group, a *middleware.Access) {
 		c.Set(jobKey, queued{job: j, page: urlOf(cd.s)})
 		return "Queued: the job below follows it.", nil
 	}), write)
+	site.POST(e+"/promote/:release/move", h.envAction("releases", h.startMoveAndPromote), a.Require("placement.write"))
 	site.POST(e+"/promote/:release/secret", h.envAction("releases", func(c *echo.Context, cd card) (string, error) {
 		return "Saved.", h.fillPromoteGap(c, cd.s.Env.ID, c.Param("release"))
 	}), write)

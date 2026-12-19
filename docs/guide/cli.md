@@ -868,6 +868,71 @@ stkr env ls [flags]
       --stack string   the stack (default: the linked one)
 ```
 
+### `stkr env move`
+
+Review and move an environment through verified backups
+
+```
+stkr env move <placement> [flags]
+```
+
+```
+      --destination string      backup destination ID (default: the panel's local backup store)
+      --env string              the environment (default: the linked one)
+      --keep-dns[=true|false]   leave managed DNS records as they are
+      --no-wait[=true|false]    print the job and return; it runs server-side
+      --plan[=true|false]       review without starting the move
+      --review string           require the fingerprint from an earlier review
+      --stack string            the stack (default: the linked one)
+```
+
+Example:
+
+```
+  stkr env move eu-prod --stack shop --env prod --plan
+  stkr env move eu-prod --stack shop --env prod --yes
+```
+
+### `stkr env move-cancel`
+
+Cancel an environment move before it touches the source
+
+```
+stkr env move-cancel [move-id] [flags]
+```
+
+```
+      --env string     the environment (default: the linked one)
+      --stack string   the stack (default: the linked one)
+```
+
+### `stkr env move-recover`
+
+Recover a paused environment move as a server administrator
+
+```
+stkr env move-recover [move-id] [flags]
+```
+
+```
+      --env string             the environment (default: the linked one)
+      --no-wait[=true|false]   print the job and return; it runs server-side
+      --stack string           the stack (default: the linked one)
+```
+
+### `stkr env move-status`
+
+Show an environment's backup move
+
+```
+stkr env move-status [move-id] [flags]
+```
+
+```
+      --env string     the environment (default: the linked one)
+      --stack string   the stack (default: the linked one)
+```
+
 ### `stkr env network-upgrade`
 
 One-time network upgrade so a tile can run without internet; restarts the env's tiles
@@ -2345,6 +2410,22 @@ stkr org config-repo [flags]
 
 Git connectors, the org's DNS connectors and the connectors it installed
 
+#### `stkr org connectors confirm-step`
+
+Record a verified connector lifecycle step as complete
+
+```
+stkr org connectors confirm-step <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --org string        the org (default: the logged-in one)
+      --run string        reviewed lifecycle run ID from connectors inspect
+```
+
 #### `stkr org connectors domains`
 
 List the account's domains: managed, not managed, or DNS elsewhere
@@ -2355,6 +2436,22 @@ stkr org connectors domains <connector> [flags]
 
 ```
       --org string   the org (default: the logged-in one)
+```
+
+#### `stkr org connectors force-remove`
+
+Remove the local connector and abandon unfinished provider cleanup
+
+```
+stkr org connectors force-remove <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --org string        the org (default: the logged-in one)
+      --run string        reviewed lifecycle run ID from connectors inspect
 ```
 
 #### `stkr org connectors inspect`
@@ -2378,11 +2475,12 @@ stkr org connectors install <image> [flags]
 ```
 
 ```
-      --cpu float     CPU limit in cores (default: what the connector asks for)
-      --memory int    memory limit in MB (default: what the connector asks for)
-      --node string   the node it runs on, by name or id (default: the controller)
-      --org string    the org (default: the logged-in one)
-      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --cpu float                         CPU limit in cores (default: what the connector asks for)
+      --memory int                        memory limit in MB (default: what the connector asks for)
+      --node string                       the node it runs on, by name or id (default: the controller)
+      --org string                        the org (default: the logged-in one)
+      --user string                       registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 #### `stkr org connectors installs`
@@ -2527,6 +2625,36 @@ stkr org connectors rescope <connector> <domain> [flags]
       --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
+#### `stkr org connectors resume`
+
+Run another readiness check after verifying external effects
+
+```
+stkr org connectors resume <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --org string        the org (default: the logged-in one)
+      --run string        reviewed lifecycle run ID from connectors inspect
+```
+
+#### `stkr org connectors retry`
+
+Retry the reviewed connector lifecycle step
+
+```
+stkr org connectors retry <install> [flags]
+```
+
+```
+      --generation int   reviewed lifecycle generation from connectors inspect
+      --org string       the org (default: the logged-in one)
+      --run string       reviewed lifecycle run ID from connectors inspect
+```
+
 #### `stkr org connectors rm`
 
 Remove a connector; --dns a DNS one (owner)
@@ -2567,14 +2695,17 @@ stkr org connectors tile-ingress <connector> <domain> <name> [flags]
 
 #### `stkr org connectors uninstall`
 
-Remove an installed connector (its connections must be removed first)
+Remove an installed connector, with a review for lifecycle connectors
 
 ```
 stkr org connectors uninstall <install> [flags]
 ```
 
 ```
-      --org string   the org (default: the logged-in one)
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --org string                        the org (default: the logged-in one)
+      --plan[=true|false]                 show the lifecycle removal review without starting it
+      --review string                     require the revision from an earlier removal review
 ```
 
 #### `stkr org connectors unmanage`
@@ -2598,8 +2729,9 @@ stkr org connectors update <install> <image> [flags]
 ```
 
 ```
-      --org string    the org (default: the logged-in one)
-      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --org string                        the org (default: the logged-in one)
+      --user string                       registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 ### `stkr org create`
@@ -2996,7 +3128,7 @@ stkr pin [placement] [flags]
 ```
 
 Pin an org, stack or env to a placement; stkr placements lists the ones open to the org.
-Pinning changes where existing envs run: each one on another node moves, after its plan is shown and --yes.
+An empty environment can take its first placement without a move. Use stkr env move for an environment that already ran or holds data.
 
 ```
       --clear[=true|false]     remove the pin
@@ -3011,7 +3143,6 @@ Example:
 ```
   stkr pin eu-prod --org acme
   stkr pin eu-prod --stack shop
-  stkr pin eu-db --stack shop --env prod --yes
   stkr pin --clear --stack shop
 ```
 
@@ -3063,11 +3194,15 @@ stkr promote <release> [flags]
 ```
 
 ```
-      --dry-run[=true|false]   print the plan and change nothing
-      --env string             the environment (default: the linked one)
-      --no-wait[=true|false]   print the job and return; it runs server-side
-      --remove stringArray     tick a removal row to apply it (repeatable; the plan lists the keys)
-      --stack string           the stack (default: the linked one)
+      --backup-destination string   destination ID for the move backups
+      --dry-run[=true|false]        print the plan and change nothing
+      --env string                  the environment (default: the linked one)
+      --keep-dns[=true|false]       leave managed DNS records as they are during the move
+      --move[=true|false]           review and confirm the environment move required by this release
+      --move-review string          require the fingerprint from an earlier combined review
+      --no-wait[=true|false]        print the job and return; it runs server-side
+      --remove stringArray          tick a removal row to apply it (repeatable; the plan lists the keys)
+      --stack string                the stack (default: the linked one)
 ```
 
 Example:
@@ -3075,6 +3210,7 @@ Example:
 ```
   stkr promote 7 --stack shop --env prod
   stkr promote 7 --stack shop --env prod --dry-run
+  stkr promote 7 --stack shop --env prod --move --dry-run
 ```
 
 ## `stkr registry`
@@ -3248,12 +3384,42 @@ stkr server bind [flags]
 
 Git and DNS connectors the server owns, and the connectors it installed (admin)
 
+#### `stkr server connectors confirm-step`
+
+Record a verified connector lifecycle step as complete
+
+```
+stkr server connectors confirm-step <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --run string        reviewed lifecycle run ID from connectors inspect
+```
+
 #### `stkr server connectors domains`
 
 List the account's domains: managed, not managed, or DNS elsewhere
 
 ```
 stkr server connectors domains <connector>
+```
+
+#### `stkr server connectors force-remove`
+
+Remove the local connector and abandon unfinished provider cleanup
+
+```
+stkr server connectors force-remove <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --run string        reviewed lifecycle run ID from connectors inspect
 ```
 
 #### `stkr server connectors inspect`
@@ -3273,10 +3439,11 @@ stkr server connectors install <image> [flags]
 ```
 
 ```
-      --cpu float     CPU limit in cores (default: what the connector asks for)
-      --memory int    memory limit in MB (default: what the connector asks for)
-      --node string   the node it runs on, by name or id (default: the controller)
-      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --cpu float                         CPU limit in cores (default: what the connector asks for)
+      --memory int                        memory limit in MB (default: what the connector asks for)
+      --node string                       the node it runs on, by name or id (default: the controller)
+      --user string                       registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 #### `stkr server connectors installs`
@@ -3399,6 +3566,34 @@ stkr server connectors rescope <connector> <domain> [flags]
       --under string         manage only this name and below it, e.g. stackr (default: the whole domain)
 ```
 
+#### `stkr server connectors resume`
+
+Run another readiness check after verifying external effects
+
+```
+stkr server connectors resume <install> [flags]
+```
+
+```
+      --evidence string   short description of what you verified or accepted (exclude credentials)
+      --generation int    reviewed lifecycle generation from connectors inspect
+      --job string        reviewed lifecycle job ID from connectors inspect
+      --run string        reviewed lifecycle run ID from connectors inspect
+```
+
+#### `stkr server connectors retry`
+
+Retry the reviewed connector lifecycle step
+
+```
+stkr server connectors retry <install> [flags]
+```
+
+```
+      --generation int   reviewed lifecycle generation from connectors inspect
+      --run string       reviewed lifecycle run ID from connectors inspect
+```
+
 #### `stkr server connectors rm`
 
 Remove a server connector
@@ -3442,10 +3637,16 @@ stkr server connectors tile-ingress <connector> <domain> <name>
 
 #### `stkr server connectors uninstall`
 
-Remove an installed connector (its connections must be removed first)
+Remove an installed connector, with a review for lifecycle connectors
 
 ```
-stkr server connectors uninstall <install>
+stkr server connectors uninstall <install> [flags]
+```
+
+```
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --plan[=true|false]                 show the lifecycle removal review without starting it
+      --review string                     require the revision from an earlier removal review
 ```
 
 #### `stkr server connectors unmanage`
@@ -3465,7 +3666,8 @@ stkr server connectors update <install> <image> [flags]
 ```
 
 ```
-      --user string   registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
+      --approve-public-internet strings   explicitly approve unrestricted public internet for the named lifecycle stages (comma-separated)
+      --user string                       registry user, for a private image (the password: STACKR_REGISTRY_PASSWORD or a prompt)
 ```
 
 ### `stkr server domains`

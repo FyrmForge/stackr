@@ -574,8 +574,8 @@ func (o *Orchestrator) effectivePlacement(ctx context.Context, stackID string) (
 
 // SetPin pins an org, stack or env to a placement by name ("" = no pin,
 // inherit; an env then falls back to what its stack, org or default gives).
-// A pin that changes the node an existing env runs on moves it (D4): SetPin
-// refuses that with *MoveNeeded, one plan per env, and PinScope confirms it.
+// A never-deployed empty env takes its placement directly. Changing the
+// node of an occupied env requires a reviewed move.
 func (o *Orchestrator) SetPin(ctx context.Context, by *Principal, kind, id, name string) error {
 	_, err := o.PinScope(ctx, by, kind, id, name, "")
 	return err
@@ -613,7 +613,7 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 		return nil, err
 	}
 	var jobs []Job
-	moving, plans, err := o.pinPlans(ctx, kind, id, target, except)
+	moving, plans, empty, err := o.pinPlans(ctx, kind, id, target, except)
 	if err != nil {
 		return nil, err
 	}
@@ -627,6 +627,18 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 			}
 		}
 		for _, e := range moving {
+			if e.NodeID == "" {
+				continue
+			}
+			forgotten, err := o.pmForgotten(ctx, e.NodeID)
+			if err != nil {
+				return nil, err
+			}
+			if !forgotten {
+				return nil, errs.Conflictf("Review each environment's backup move before changing this pin.")
+			}
+		}
+		for _, e := range moving {
 			j, err := o.MoveEnvToPlacement(ctx, by, e.ID, target.Name, e.Slug)
 			if err != nil {
 				return jobs, err
@@ -634,7 +646,7 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 			jobs = append(jobs, j)
 		}
 	}
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
+	err = o.writeFirstPlacements(ctx, empty, target, func(tx store.Tx) error {
 		var pin *string
 		if name != "" {
 			pin = &p.ID
@@ -659,7 +671,7 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 	if err != nil {
 		return jobs, err
 	}
-	if err := o.followPin(ctx, kind, id); err != nil {
+	if err := o.followPin(ctx, kind, id, except); err != nil {
 		return jobs, err
 	}
 	o.kickMesh()
@@ -722,35 +734,37 @@ func (o *Orchestrator) PlanPin(ctx context.Context, by *Principal, kind, id, nam
 	if err := o.pinFits(ctx, og, kind, id, p, nil); err != nil {
 		return nil, err
 	}
-	_, plans, err := o.pinPlans(ctx, kind, id, p, nil)
+	_, plans, _, err := o.pinPlans(ctx, kind, id, p, nil)
 	return plans, err
 }
 
-// pinPlans is the envs under an org or stack that pinning it to p moves to
-// another node, with each one's plan; an env waiting for a node (D6) takes
-// p's and deploys. Envs already on p or on p's node do not move; nor does
-// anything when p has no node.
-func (o *Orchestrator) pinPlans(ctx context.Context, kind, id string, p store.Placement, except []string) ([]store.Environment, []PlacementMovePlan, error) {
+// pinPlans finds the envs an org or stack pin would move, their plans, and
+// the empty envs that can take the target directly.
+func (o *Orchestrator) pinPlans(ctx context.Context, kind, id string, p store.Placement, except []string) ([]store.Environment, []PlacementMovePlan, []store.Environment, error) {
 	if p.NodeID == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	es, err := o.envsUnder(ctx, kind, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var moving []store.Environment
+	var moving, empty []store.Environment
 	var plans []PlacementMovePlan
 	for _, e := range es {
 		if e.PlacementID == p.ID || e.NodeID == p.NodeID || slices.Contains(except, e.Slug) {
 			continue
 		}
+		if o.firstPlacementEmpty(ctx, e) {
+			empty = append(empty, e)
+			continue
+		}
 		pl, err := o.PlanEnvPin(ctx, e.ID, p.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		moving, plans = append(moving, e), append(plans, pl)
 	}
-	return moving, plans, nil
+	return moving, plans, empty, nil
 }
 
 // pinFits refuses a pin whose node cannot hold the envs it would take over:
@@ -807,12 +821,15 @@ func (o *Orchestrator) pinFits(ctx context.Context, og store.Org, kind, id strin
 // followPin re-homes the envs under an org or stack whose effective
 // placement changed to one on their own node. Moving to another node is not
 // done here.
-func (o *Orchestrator) followPin(ctx context.Context, kind, id string) error {
+func (o *Orchestrator) followPin(ctx context.Context, kind, id string, except []string) error {
 	es, err := o.envsUnder(ctx, kind, id)
 	if err != nil {
 		return err
 	}
 	for _, e := range es {
+		if slices.Contains(except, e.Slug) {
+			continue
+		}
 		eff, err := o.effectivePlacement(ctx, e.StackID)
 		if err != nil {
 			return err
@@ -827,9 +844,8 @@ func (o *Orchestrator) followPin(ctx context.Context, kind, id string) error {
 }
 
 // pinEnv is PinScope on an env. inherit pins it to what its stack, org or
-// the default gives. A pin onto another node is refused with *MoveNeeded
-// unless confirm is the env's slug or nothing in it runs or holds data;
-// then the env moves.
+// the default gives. A first placement is direct. Moving an occupied env
+// between available nodes requires a reviewed backup move.
 func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, p store.Placement, inherit bool, confirm string) ([]Job, error) {
 	e, err := o.store.Environments.Get(ctx, envID)
 	if err != nil {
@@ -865,11 +881,26 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 	} else if why != "" {
 		return nil, errs.Invalidf("placement", "%s does not fit this env: %s", p.Name, why)
 	}
+	var empty []store.Environment
 	switch {
 	case e.NodeID == p.NodeID: // same node, or both waiting: only the belonging changes
 	case p.NodeID == "":
 		return nil, errs.Conflictf("%s has no node yet; %s would have nowhere to run.", p.Name, e.Slug)
+	case o.firstPlacementEmpty(ctx, e):
+		empty = append(empty, e)
 	default:
+		if e.NodeID != "" {
+			forgotten, err := o.pmForgotten(ctx, e.NodeID)
+			if err != nil {
+				return nil, err
+			}
+			if !forgotten {
+				if inherit {
+					return nil, errs.Conflictf("Choose an explicit placement to review this backup move.")
+				}
+				return nil, &BackupEnvMoveNeeded{Placement: p.Name}
+			}
+		}
 		plan, err := o.PlanEnvPin(ctx, envID, p.Name)
 		if err != nil {
 			return nil, err
@@ -883,9 +914,11 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 		}
 		return []Job{j}, nil
 	}
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
-		if err := tx.Environments.SetPlacement(ctx, envID, p.ID); err != nil {
-			return err
+	err = o.writeFirstPlacements(ctx, empty, p, func(tx store.Tx) error {
+		if len(empty) == 0 {
+			if err := tx.Environments.SetPlacement(ctx, envID, p.ID); err != nil {
+				return err
+			}
 		}
 		return o.auditPlacement(ctx, tx, by, "placement.pin", ScopeEnv, envID, "placement "+p.Name)
 	})

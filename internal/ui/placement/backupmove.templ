@@ -1,0 +1,138 @@
+package placement
+
+import c "github.com/FyrmForge/stackr/internal/ui/components"
+
+const EnvironmentRunsID = "placement-runs"
+
+type EnvironmentRunView struct {
+	Placement, ProgressURL string
+	Progress                       ProgressView
+}
+
+templ environmentRuns(v View, r EnvironmentRunView) {
+	<div id={ EnvironmentRunsID } class="space-y-2">
+		<span hidden data-poll-guard="region fields dirty hold" data-poll-retry="sse:placement" hx-get={ v.Live } hx-trigger="sse:placement" hx-select={ "#" + EnvironmentRunsID } hx-target={ "#" + EnvironmentRunsID } hx-swap="outerHTML"></span>
+		if r.Progress.Active {
+			<p class="text-sm font-medium" role="status">
+				if r.Progress.State == "needs_attention" {
+					Move needs attention.
+				} else if r.Progress.Recovering {
+					Checking move recovery.
+				} else if r.Progress.To != "" {
+					Moving to { r.Progress.To }.
+				} else {
+					Moving.
+				}
+			</p>
+			if r.Progress.CurrentStep != "" {
+				<p class="text-sm text-rw-muted">{ r.Progress.CurrentStep }</p>
+			}
+			if r.Progress.State == "needs_attention" && r.Progress.Error != "" {
+				<p class="text-sm text-rw-danger">{ r.Progress.Error }</p>
+			}
+			@moveLog(r.Progress.JobURL)
+		} else {
+			if r.Placement != "" {
+				<p class="text-sm font-medium">{ r.Placement }</p>
+			}
+			if v.editable() {
+				<details open?={ v.Selection != "" }>
+					<summary class="link cursor-pointer text-sm min-h-11 sm:min-h-0">Change</summary>
+					<div class="pt-2">
+						@pinPicker(v)
+					</div>
+				</details>
+			}
+			switch r.Progress.State {
+				case "done":
+					<p class="text-sm text-rw-muted">
+						Move completed.
+						if r.Progress.SourceRetained {
+							Remaining source data kept.
+						}
+					</p>
+				case "rolled_back":
+					if r.Progress.Cancelled {
+						<p class="text-sm text-rw-muted">Move cancelled. The source is unchanged.</p>
+					} else if r.Progress.BackupMove {
+						<p class="text-sm text-rw-muted">Move ended before changing the source.</p>
+					} else {
+						<p class="text-sm text-rw-muted">Move rolled back.</p>
+					}
+			}
+		}
+		if r.ProgressURL != "" {
+			<a href={ templ.SafeURL(r.ProgressURL) } class="link inline-flex min-h-11 items-center text-sm sm:min-h-0">Move progress</a>
+		}
+	</div>
+}
+
+templ moveLog(href string) {
+	if href != "" {
+		<a href={ templ.SafeURL(href) } class="link inline-flex min-h-11 items-center text-sm sm:min-h-0">Job log</a>
+	}
+}
+
+type MoveCleanupLine struct{ Kind, Name, Status string }
+
+templ moveCleanup(rows []MoveCleanupLine, open bool) {
+	<details class="border-t border-rw-border pt-2" open?={ open }>
+		<summary class="cursor-pointer py-2 text-sm font-medium">Source cleanup</summary>
+		<ul class="divide-y divide-rw-border">
+			for _, row := range rows {
+				<li class="flex flex-wrap justify-between gap-x-3 py-2 text-sm">
+					<span class="break-all">{ row.Name } <span class="text-rw-muted">({ row.Kind })</span></span>
+					<span class="capitalize">{ row.Status }</span>
+				</li>
+			}
+		</ul>
+	</details>
+}
+
+type BackupMoveReview struct {
+	Env, From, To, Destination, Action, Vals string
+	ChangeDNS, DNSVals, DNSChoice            string
+	Volumes                                  []string
+	DNS                                      DNSView
+}
+
+templ ReviewBackupMove(v BackupMoveReview) {
+	@c.Confirm(c.ConfirmView{
+		Open:   true,
+		Button: "Start move",
+		Title:  "Move " + v.Env + " to " + v.To + "?",
+		Action: v.Action,
+		Vals:   v.Vals,
+		Target: target(),
+		Busy:   "Starting move…",
+		Body:   backupMoveBody(v),
+	})
+}
+
+templ backupMoveBody(v BackupMoveReview) {
+	<div class="space-y-4">
+		<p class="text-sm">Moves from { v.From } to { v.To }. The environment is unavailable during the move.</p>
+		if len(v.Volumes) > 0 {
+			<div class="space-y-2">
+				<p class="text-sm">Backup destination <strong>{ v.Destination }</strong></p>
+				<ul class="list-disc pl-5 text-sm" aria-label="Volumes to back up">
+					for _, name := range v.Volumes {
+						<li>{ name }</li>
+					}
+				</ul>
+			</div>
+		} else {
+			<p class="text-sm">There are no volumes to transfer.</p>
+		}
+		<p class="text-sm text-rw-muted">Stackr keeps the backups and checks the destination before cleaning up the source.</p>
+		if !v.DNS.Empty() {
+			@DNS(v.DNS)
+		}
+		if v.ChangeDNS != "" {
+			<button type="button" class="btn btn-ghost btn-sm group" hx-post={ v.ChangeDNS } hx-vals={ v.DNSVals } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="this">
+				<span class="group-[.htmx-request]:hidden">{ v.DNSChoice }</span>
+				<span class="hidden group-[.htmx-request]:inline" role="status">Reviewing…</span>
+			</button>
+		}
+	</div>
+}

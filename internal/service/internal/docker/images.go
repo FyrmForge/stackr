@@ -287,7 +287,7 @@ func (d *Client) ListImages(ctx context.Context, labels map[string]string) ([]Im
 	}
 	out := make([]Image, 0, len(ims))
 	for _, im := range ims {
-		out = append(out, Image{ID: im.ID, Tags: im.RepoTags, Labels: im.Labels, Size: im.Size})
+		out = append(out, Image{ID: im.ID, Tags: im.RepoTags, Digests: im.RepoDigests, Labels: im.Labels, Size: im.Size})
 	}
 	return out, nil
 }

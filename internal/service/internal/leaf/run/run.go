@@ -45,8 +45,8 @@ const (
 type Leaf struct {
 	runs store.RunStore
 	dir  string // $DATA_DIR/runs
-	// mu makes each read-modify-write of a row atomic: the enqueuer's
-	// SetJob and the worker's Begin/Finish race on the same row.
+	// mu serializes read-modify-write changes to a run. SetJob shares the
+	// lock so a worker's full row update cannot lose the linked job ID.
 	// ponytail: one lock for every run; per-row if it ever shows up.
 	mu sync.Mutex
 }
@@ -73,12 +73,10 @@ func (l *Leaf) Start(ctx context.Context, tileID string, releaseID *string, trig
 func (l *Leaf) SetJob(ctx context.Context, id, jobID string) (store.Run, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	r, err := l.runs.Get(ctx, id)
-	if err != nil {
-		return r, err
+	if err := l.runs.SetJob(ctx, id, jobID); err != nil {
+		return store.Run{}, err
 	}
-	r.JobID = jobID
-	return r, l.runs.Update(ctx, r)
+	return l.runs.Get(ctx, id)
 }
 
 // Begin moves a queued run to running; a run closed meanwhile (stopped

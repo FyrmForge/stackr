@@ -1,6 +1,8 @@
 package v1
 
 import (
+	"net/http"
+
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/middleware"
@@ -21,6 +23,11 @@ type (
 	// ConnectorNodeIn is the node an install moves to.
 	ConnectorNodeIn struct {
 		NodeID string `json:"node_id"`
+	}
+	// ConnectorLifecycleRetryIn identifies the paused operation the caller reviewed.
+	ConnectorLifecycleRetryIn struct {
+		RunID      string `json:"run_id"`
+		Generation int64  `json:"generation"`
 	}
 )
 
@@ -49,6 +56,7 @@ func (h *H) ConnectorInstall(l Level) Endpoint {
 func (h *H) PlanConnectorInstall(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in service.ConnectorPlanIn) (service.ConnectorPlan, error) {
 		in.OrgID = l.org(c)
+		in.SupportsLifecycle = true
 		return h.Orch.PlanConnectorInstall(rc(c), middleware.Principal(c), in)
 	}).Describe("Stores nothing. The login, if any, is used for this read only.")
 }
@@ -56,20 +64,23 @@ func (h *H) PlanConnectorInstall(l Level) Endpoint {
 func (h *H) InstallConnector(l Level) Endpoint {
 	return JSON(201, func(c *echo.Context, in service.ConnectorInstallIn) (service.ConnectorInstallView, error) {
 		in.OrgID = l.org(c)
+		in.SupportsLifecycle = true
 		return h.Orch.InstallConnector(rc(c), middleware.Principal(c), in)
-	}).Idempotent().Describe("Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.")
+	}).Idempotent().Describe("Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress.")
 }
 
 func (h *H) PlanConnectorUpdate(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in service.ConnectorPlanIn) (service.ConnectorPlan, error) {
+		in.SupportsLifecycle = true
 		return h.Orch.PlanConnectorUpdate(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
 	}).Describe("Stores nothing. The plan lists what changes against the running version.")
 }
 
 func (h *H) UpdateConnectorVersion(l Level) Endpoint {
 	return JSON(200, func(c *echo.Context, in service.ConnectorUpdateIn) (service.ConnectorInstallView, error) {
+		in.SupportsLifecycle = true
 		return h.Orch.UpdateConnectorInstall(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
-	}).Idempotent().Describe("The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.")
+	}).Idempotent().Describe("Send the reviewed digest and approved permissions. A contract 2 upgrade also requires the reviewed settings revision and returns the lifecycle operation. Read the installation to follow progress and recovery options.")
 }
 
 func (h *H) SetConnectorLimits(l Level) Endpoint {
@@ -87,5 +98,41 @@ func (h *H) MoveConnector(l Level) Endpoint {
 func (h *H) RemoveConnectorInstall(l Level) Endpoint {
 	return Done(func(c *echo.Context, _ None) error {
 		return h.Orch.RemoveConnectorInstall(rc(c), middleware.Principal(c), l.org(c), c.Param("install"))
-	}).Describe("Refused while any connection of its kind exists.")
+	}).Describe("Removes a contract 1 install. Refused while any connection of its kind exists. For contract 2, use the removal plan and approved removal endpoints.")
+}
+
+func (h *H) PlanConnectorRemoval(l Level) Endpoint {
+	return JSON(http.StatusOK, func(c *echo.Context, _ None) (service.ConnectorRemovalPlan, error) {
+		return h.Orch.PlanConnectorRemoval(rc(c), middleware.Principal(c), l.org(c), c.Param("install"))
+	}).Describe("Reviews the installed connector's removal steps, warnings, and required permissions without changing it.")
+}
+
+func (h *H) StartConnectorRemoval(l Level) Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in service.ConnectorRemovalIn) (service.ConnectorLifecycleView, error) {
+		return h.Orch.StartConnectorRemoval(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
+	}).Idempotent().Describe("Starts contract 2 removal with the reviewed revision and approved permissions. Read the installation to follow progress while removal is in progress.")
+}
+
+func (h *H) RetryConnectorLifecycle(l Level) Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in ConnectorLifecycleRetryIn) (service.ConnectorLifecycleView, error) {
+		return h.Orch.RetryConnectorLifecycle(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in.RunID, in.Generation)
+	}).Idempotent().Describe("Retries the current attempt when the operation allows it. Use the run ID and generation from the installation's lifecycle status.")
+}
+
+func (h *H) ConfirmConnectorLifecycleStep(l Level) Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in service.ConnectorRecoveryIn) (service.ConnectorLifecycleView, error) {
+		return h.Orch.ConfirmConnectorLifecycleStep(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
+	}).Idempotent().Describe("Records a verified step as complete. Supply the reviewed run, generation and job, with a short redacted description of what you verified.")
+}
+
+func (h *H) ResumeConnectorLifecycle(l Level) Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in service.ConnectorRecoveryIn) (service.ConnectorLifecycleView, error) {
+		return h.Orch.ResumeConnectorLifecycle(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
+	}).Idempotent().Describe("Starts a fresh runtime readiness attempt after external effects have been verified. Supply the reviewed run, generation and job, with a short redacted description.")
+}
+
+func (h *H) ForceConnectorRemoval(l Level) Endpoint {
+	return JSON(http.StatusAccepted, func(c *echo.Context, in service.ConnectorRecoveryIn) (service.ConnectorLifecycleView, error) {
+		return h.Orch.ForceConnectorRemoval(rc(c), middleware.Principal(c), l.org(c), c.Param("install"), in)
+	}).Idempotent().Describe("Starts local teardown and abandons unfinished provider cleanup. Supply the reviewed run, generation and job, with a short redacted description confirming that you accept the remaining provider work.")
 }

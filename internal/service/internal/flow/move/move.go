@@ -126,7 +126,7 @@ func (f *Flow) Begin(ctx context.Context, r Request) (store.EnvMove, error) {
 	}
 	m := store.EnvMove{
 		ID: uuid.NewString(), EnvID: r.EnvID, FromNode: r.From, ToNode: r.To,
-		Live: r.Live, Phase: Queued, StartedAt: f.now(),
+		Live: r.Live, Phase: Queued, StartedAt: f.now(), Format: store.EnvMoveLegacy,
 	}
 	return m, f.Moves.Create(ctx, m)
 }
@@ -144,6 +144,9 @@ func (f *Flow) Run(ctx context.Context, id string, log io.Writer) (store.EnvMove
 	m, err := f.Moves.Get(ctx, id)
 	if err != nil {
 		return m, err
+	}
+	if m.Format == store.EnvMoveBackup {
+		return m, errs.Conflictf("A backup move must run through its recorded job steps.")
 	}
 	for !ended(m.Phase) {
 		before := m.Phase
@@ -166,6 +169,9 @@ func (f *Flow) Run(ctx context.Context, id string, log io.Writer) (store.EnvMove
 // the env runs on the source again, the row ends rolled_back with cause. A
 // move already past the target start cannot be rolled back.
 func (f *Flow) Rollback(ctx context.Context, m store.EnvMove, cause error, log io.Writer) (store.EnvMove, error) {
+	if m.Format == store.EnvMoveBackup {
+		return m, errs.Conflictf("A backup move cannot automatically restart its source.")
+	}
 	if m.Phase == Cleaning || ended(m.Phase) {
 		return m, errs.Conflictf("the move already started on the target")
 	}

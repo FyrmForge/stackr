@@ -350,7 +350,7 @@ func (s *Server) ConnectorForward(n APINet) http.Handler {
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		for _, h := range []string{"Content-Type", "Retry-After"} {
+		for _, h := range []string{"Content-Type", "Retry-After", "Cache-Control"} {
 			if v := resp.Header.Get(h); v != "" {
 				w.Header().Set(h, v)
 			}

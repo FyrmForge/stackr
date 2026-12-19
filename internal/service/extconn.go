@@ -170,6 +170,7 @@ type (
 // stored. Image is the reference pinned by Digest: what an install sends back
 // with the permissions the person approved.
 type ConnectorPlan struct {
+	Contract    int                   `json:"contract"`
 	Level       string                `json:"level"` // "org" or "server"
 	OrgID       *string               `json:"org_id"`
 	InstallID   string                `json:"install_id,omitempty"` // an update's
@@ -196,7 +197,9 @@ type ConnectorPlan struct {
 	// the provider logins of every org its connections are shared with.
 	SeesProviderLogins bool `json:"sees_provider_logins"`
 	// Change is set on an update plan.
-	Change *ConnectorChange `json:"change,omitempty"`
+	Change           *ConnectorChange              `json:"change,omitempty"`
+	SettingsRevision string                        `json:"settings_revision,omitempty"`
+	Lifecycle        []ConnectorLifecycleStageView `json:"lifecycle,omitempty"`
 }
 
 // ConnectorProblem is an open warning of an install.
@@ -211,6 +214,7 @@ type ConnectorProblem struct {
 // drawer. Running is the container's state, not a health probe; a failing
 // probe shows as a problem.
 type ConnectorInstallView struct {
+	Contract    int                   `json:"contract"`
 	ID          string                `json:"id"`
 	OrgID       *string               `json:"org_id"`
 	Level       string                `json:"level"`
@@ -239,44 +243,52 @@ type ConnectorInstallView struct {
 	Connections int                   `json:"connections"`
 	// ManifestOK is false when the stored manifest no longer parses: the
 	// kind is not offered until it is updated.
-	ManifestOK bool      `json:"manifest_ok"`
-	CreatedAt  time.Time `json:"created_at"`
+	ManifestOK bool                    `json:"manifest_ok"`
+	CreatedAt  time.Time               `json:"created_at"`
+	Lifecycle  *ConnectorLifecycleView `json:"lifecycle,omitempty"`
+	// LastLifecycle is available while the connector has no active run.
+	LastLifecycle *ConnectorLifecycleOutcome `json:"last_lifecycle,omitempty"`
 }
 
 // ConnectorPlanIn is what a plan reads. OrgID nil = a server level install.
 // The login is used for the read only and is never stored or shown.
 type ConnectorPlanIn struct {
-	OrgID    *string `json:"-"`
-	Image    string  `json:"image"`
-	User     string  `json:"user,omitempty"`
-	Password string  `json:"password,omitempty"`
+	// SupportsLifecycle is set by callers that display lifecycle review details.
+	SupportsLifecycle bool    `json:"-"`
+	OrgID             *string `json:"-"`
+	Image             string  `json:"image"`
+	User              string  `json:"user,omitempty"`
+	Password          string  `json:"password,omitempty"`
 }
 
 // ConnectorInstallIn is an install: the image reference, the digest the
 // person reviewed, where it runs, its limits (0 = the manifest's) and the
 // permissions approved. Nothing else comes from the client.
 type ConnectorInstallIn struct {
-	OrgID    *string  `json:"-"`
-	Image    string   `json:"image"`
-	Digest   string   `json:"digest"`
-	Source   string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
-	NodeID   string   `json:"node_id,omitempty"`
-	MemoryMB int      `json:"memory_mb,omitempty"`
-	CPU      float64  `json:"cpu,omitempty"`
-	Approved []string `json:"approved"`
-	User     string   `json:"user,omitempty"`
-	Password string   `json:"password,omitempty"`
+	SupportsLifecycle bool     `json:"-"`
+	OrgID             *string  `json:"-"`
+	Image             string   `json:"image"`
+	Digest            string   `json:"digest"`
+	Source            string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
+	NodeID            string   `json:"node_id,omitempty"`
+	MemoryMB          int      `json:"memory_mb,omitempty"`
+	CPU               float64  `json:"cpu,omitempty"`
+	Approved          []string `json:"approved"`
+	User              string   `json:"user,omitempty"`
+	Password          string   `json:"password,omitempty"`
 }
 
 // ConnectorUpdateIn is an update: the new reference, the digest reviewed and
 // the permissions approved. Limits and node stay as they are.
 type ConnectorUpdateIn struct {
-	Image    string   `json:"image"`
-	Digest   string   `json:"digest"`
-	Source   string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
-	Approved []string `json:"approved"`
-	User     string   `json:"user,omitempty"`
-	Password string   `json:"password,omitempty"`
+	SupportsLifecycle bool     `json:"-"`
+	Image             string   `json:"image"`
+	Digest            string   `json:"digest"`
+	Source            string   `json:"source,omitempty"` // the reference as typed, to show back; Image when empty
+	Approved          []string `json:"approved"`
+	User              string   `json:"user,omitempty"`
+	Password          string   `json:"password,omitempty"`
+	SettingsRevision  string   `json:"settings_revision,omitempty"`
 }
 
 func levelOf(org *string) string {
@@ -352,7 +364,7 @@ func pinRef(ref, digest string) string {
 // readImage resolves ref to a digest (reviewed, when the caller has one) and
 // reads and checks the manifest there. The login goes to the registry and
 // nowhere else.
-func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass string) (pinned, digest string, m *extmanifest.Manifest, err error) {
+func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass string, lifecycle bool) (pinned, digest string, m *extmanifest.Manifest, err error) {
 	ref = strings.TrimSpace(ref)
 	name, have, _ := strings.Cut(ref, "@")
 	if ref == "" || len(ref) > 300 || strings.ContainsAny(ref, " \t\r\n") || !lregistry.ValidRef(name) {
@@ -378,7 +390,7 @@ func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass 
 		return "", "", nil, errs.Invalidf("digest", "That is not an image digest.")
 	}
 	pinned = pinRef(name, digest)
-	m, err = o.readAt(ctx, pinned, user, pass, runtime.GOARCH)
+	m, err = o.readAt(ctx, pinned, user, pass, runtime.GOARCH, lifecycle)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -386,10 +398,13 @@ func (o *Orchestrator) readImage(ctx context.Context, ref, reviewed, user, pass 
 }
 
 // readAt reads and checks the manifest of the pinned image for one CPU type.
-func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch string) (*extmanifest.Manifest, error) {
+func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch string, lifecycle bool) (*extmanifest.Manifest, error) {
 	read := o.xinst.read
 	if read == nil {
 		read = extmanifest.Read
+		if lifecycle {
+			read = extmanifest.ReadWithLifecycle
+		}
 	}
 	m, err := read(ctx, pinned, user, pass, arch, o.builtinKind)
 	if err != nil {
@@ -398,6 +413,9 @@ func (o *Orchestrator) readAt(ctx context.Context, pinned, user, pass, arch stri
 			return nil, errs.Invalidf("image", "%s", ref.Msg)
 		}
 		return nil, imageErr(err)
+	}
+	if m.Lifecycle != nil && !lifecycle {
+		return nil, errs.Invalidf("image", "This installation requires the connector lifecycle contract.")
 	}
 	return m, nil
 }
@@ -409,7 +427,7 @@ func (o *Orchestrator) sameOnNode(ctx context.Context, nodeID, pinned, user, pas
 	if arch == "" || arch == runtime.GOARCH {
 		return nil
 	}
-	m, err := o.readAt(ctx, pinned, user, pass, arch)
+	m, err := o.readAt(ctx, pinned, user, pass, arch, shown.Lifecycle != nil)
 	if err != nil {
 		return err
 	}
@@ -434,6 +452,10 @@ func permissionsOf(m *extmanifest.Manifest) []ConnectorPermission {
 	for _, a := range m.Permissions {
 		p, _ := extmanifest.PermissionByName(a.Name)
 		out = append(out, ConnectorPermission{Name: a.Name, Words: p.Words, Reason: a.Reason, Dangerous: p.Dangerous, ServerOnly: p.ServerOnly})
+	}
+	out = append(out, connectorPublicPermissions(m)...)
+	if asksConnectorRemovalAccounts(m) {
+		out = append(out, connectorRemovalAccountPermission())
 	}
 	return out
 }
@@ -538,7 +560,11 @@ func (o *Orchestrator) ConnectorNodes(ctx context.Context, by *Principal, org *s
 // has not yet seen a digest. A permission only a server level install may
 // have is refused at org level here, so the review never offers it.
 func (o *Orchestrator) planOf(ctx context.Context, org *string, self, image, reviewed, user, pass string) (ConnectorPlan, *extmanifest.Manifest, error) {
-	pinned, digest, m, err := o.readImage(ctx, image, reviewed, user, pass)
+	return o.planConnectorImage(ctx, org, self, image, reviewed, user, pass, false)
+}
+
+func (o *Orchestrator) planConnectorImage(ctx context.Context, org *string, self, image, reviewed, user, pass string, lifecycle bool) (ConnectorPlan, *extmanifest.Manifest, error) {
+	pinned, digest, m, err := o.readImage(ctx, image, reviewed, user, pass, lifecycle)
 	if err != nil {
 		return ConnectorPlan{}, nil, err
 	}
@@ -564,6 +590,7 @@ func (o *Orchestrator) planOf(ctx context.Context, org *string, self, image, rev
 		return ConnectorPlan{}, nil, errs.Conflictf("%s is already installed here. Update it instead.", m.Label)
 	}
 	return ConnectorPlan{
+		Contract: m.Contract, Lifecycle: lifecyclePlanOf(m),
 		Level: levelOf(org), OrgID: org, Name: m.Name, Label: m.Label, Hint: m.Hint, Version: m.Version,
 		Jobs: jobsOf(m), Permissions: perms, Hosts: hostsOf(m),
 		Image: pinned, Digest: digest,
@@ -581,7 +608,7 @@ func (o *Orchestrator) PlanConnectorInstall(ctx context.Context, by *Principal, 
 	if err := o.orgExists(ctx, in.OrgID); err != nil {
 		return ConnectorPlan{}, err
 	}
-	p, _, err := o.planOf(ctx, in.OrgID, "", in.Image, "", in.User, in.Password)
+	p, _, err := o.planConnectorImage(ctx, in.OrgID, "", in.Image, "", in.User, in.Password, in.SupportsLifecycle)
 	if err != nil {
 		return p, err
 	}
@@ -600,22 +627,27 @@ func (o *Orchestrator) orgExists(ctx context.Context, org *string) error {
 // approvedCovers is nil when approved is exactly the permissions m asks: one
 // left out or one it never asked for is a changed review.
 func approvedCovers(m *extmanifest.Manifest, approved []string) error {
-	for _, a := range m.Permissions {
+	return approvedConnectorPermissions(m.Label, permissionsOf(m), approved)
+}
+
+func approvedConnectorPermissions(label string, asks []ConnectorPermission, approved []string) error {
+	for _, a := range asks {
 		if !slices.Contains(approved, a.Name) {
-			return errs.Invalidf("approved", "%s asks for %q, which was not approved.", m.Label, a.Name)
+			return errs.Invalidf("approved", "%s asks for %q, which was not approved.", label, a.Name)
 		}
 	}
 	for _, n := range approved {
-		if !slices.ContainsFunc(m.Permissions, func(a extmanifest.PermissionAsk) bool { return a.Name == n }) {
-			return errs.Invalidf("approved", "%s does not ask for %q. Review the install again.", m.Label, n)
+		if !slices.ContainsFunc(asks, func(a ConnectorPermission) bool { return a.Name == n }) {
+			return errs.Invalidf("approved", "%s does not ask for %q. Review the permissions again.", label, n)
 		}
 	}
 	return nil
 }
 
 func grantsOf(id string, m *extmanifest.Manifest) []store.ConnectorGrant {
-	out := make([]store.ConnectorGrant, 0, len(m.Permissions))
-	for _, a := range m.Permissions {
+	asks := permissionsOf(m)
+	out := make([]store.ConnectorGrant, 0, len(asks))
+	for _, a := range asks {
 		out = append(out, store.ConnectorGrant{InstallID: id, Permission: a.Name, Reason: a.Reason})
 	}
 	return out
@@ -756,8 +788,11 @@ func (o *Orchestrator) registerInstalledKinds(ctx context.Context) {
 		return
 	}
 	for _, in := range rows {
+		if err := o.connectorServingAvailable(ctx, in.ID, extmanifest.DeclaresLifecycle([]byte(in.Manifest))); err != nil {
+			continue
+		}
 		key := "alert.xconn." + in.ID + ".manifest"
-		m, err := extmanifest.Parse([]byte(in.Manifest), o.builtinKind)
+		m, err := extmanifest.ParseWithLifecycle([]byte(in.Manifest), o.builtinKind)
 		if err != nil {
 			slog.Warn("connectors: stored manifest refused", "install", in.ID, "name", in.Name, "err", err)
 			o.openProblem(ctx, key, SevWarning, fmt.Sprintf("%s has a manifest this stackr no longer accepts: %v Update it to a newer version.", in.Label, err))
@@ -815,10 +850,9 @@ func (o *Orchestrator) auditInstall(ctx context.Context, by *Principal, action s
 	}
 }
 
-// InstallConnector installs the plan the person reviewed: import the image,
-// store the install with its token and permissions, start it, wait until it
-// answers, then offer its kind. The manifest is read again at the digest and
-// must ask nothing that is not in Approved. Any failure undoes what was made.
+// InstallConnector reads the reviewed digest again and checks every required
+// approval. Lifecycle installations queue their first step. Legacy
+// installations wait for readiness and are undone if startup fails.
 func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in ConnectorInstallIn) (ConnectorInstallView, error) {
 	if err := o.connAuth(by, in.OrgID); err != nil {
 		return ConnectorInstallView{}, err
@@ -832,43 +866,21 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 	defer o.xinst.lock(in.OrgID)()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
-	pl, m, err := o.planOf(ctx, in.OrgID, "", in.Image, in.Digest, in.User, in.Password)
+	defer o.xinst.keep(in.Digest)()
+	row, m, n, err := o.prepareConnectorInstall(ctx, by, in)
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
-	if err := approvedCovers(m, in.Approved); err != nil {
-		return ConnectorInstallView{}, err
+	if m.Lifecycle != nil {
+		run, err := o.queueConnectorInstallLifecycle(ctx, by, row, m)
+		if err != nil {
+			return ConnectorInstallView{}, err
+		}
+		return o.connectorLifecycleInstallView(ctx, run)
 	}
-	mem, cpu := cmpOr(in.MemoryMB, m.Run.MemoryMB), cmpOrF(in.CPU, m.Run.CPU)
-	if err := checkInstallLimits(mem, cpu); err != nil {
-		return ConnectorInstallView{}, err
-	}
-	n, err := o.nodeFor(ctx, in.OrgID, in.NodeID, cpu, mem)
-	if err != nil {
-		return ConnectorInstallView{}, err
-	}
-	if err := o.sameOnNode(ctx, n.ID, pl.Image, in.User, in.Password, m); err != nil {
-		return ConnectorInstallView{}, err
-	}
-	actor := ""
-	if by != nil {
-		actor = by.User.ID
-	}
-	local, got, err := o.importInstall(ctx, in.OrgID, pl.Image, in.User, in.Password, actor)
-	if err != nil {
-		return ConnectorInstallView{}, stepFail(m.Label, "copying its image", err)
-	}
-	if got != in.Digest {
-		return ConnectorInstallView{}, errs.Conflictf("The image no longer matches the one that was reviewed. Review the install again.")
-	}
-
-	var row store.ConnectorInstall
 	err = o.extconnTx(ctx, func(l *extconn.Leaf) error {
 		var err error
-		row, err = l.Create(ctx, store.ConnectorInstall{
-			OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest, Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
-			NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
-		})
+		row, err = l.Create(ctx, row)
 		if err != nil {
 			return err
 		}
@@ -898,8 +910,47 @@ func (o *Orchestrator) InstallConnector(ctx context.Context, by *Principal, in C
 		return fail("adding its kind", err)
 	}
 	o.auditInstall(ctx, by, securitylog.ConnectorInstall, row,
-		fmt.Sprintf("level=%s image=%s digest=%s node=%s", levelOf(in.OrgID), local, in.Digest, n.Name))
+		fmt.Sprintf("level=%s image=%s digest=%s node=%s", levelOf(in.OrgID), row.Image, in.Digest, n.Name))
 	return o.installView(ctx, row), nil
+}
+
+func (o *Orchestrator) prepareConnectorInstall(ctx context.Context, by *Principal, in ConnectorInstallIn) (row store.ConnectorInstall, m *extmanifest.Manifest, n store.Node, err error) {
+	pl, m, err := o.planConnectorImage(ctx, in.OrgID, "", in.Image, in.Digest, in.User, in.Password, in.SupportsLifecycle)
+	if err != nil {
+		return row, m, n, err
+	}
+	if err := approvedCovers(m, in.Approved); err != nil {
+		return row, m, n, err
+	}
+	mem, cpu := cmpOr(in.MemoryMB, m.Run.MemoryMB), cmpOrF(in.CPU, m.Run.CPU)
+	if err := checkInstallLimits(mem, cpu); err != nil {
+		return row, m, n, err
+	}
+	n, err = o.nodeFor(ctx, in.OrgID, in.NodeID, cpu, mem)
+	if err != nil {
+		return row, m, n, err
+	}
+	if err := o.sameOnNode(ctx, n.ID, pl.Image, in.User, in.Password, m); err != nil {
+		return row, m, n, err
+	}
+	actor := ""
+	if by != nil {
+		actor = by.User.ID
+	}
+	local, got, err := o.importInstall(ctx, in.OrgID, pl.Image, in.User, in.Password, actor)
+	if err != nil {
+		return row, m, n, stepFail(m.Label, "copying its image", err)
+	}
+	if got != in.Digest {
+		return row, m, n, errs.Conflictf("The image no longer matches the one that was reviewed. Review the install again.")
+	}
+
+	row = store.ConnectorInstall{
+		OrgID: in.OrgID, Name: m.Name, Label: m.Label, Image: local, Digest: in.Digest,
+		Source: sourceOf(pl.Image, in.Digest, in.Source, in.Image), Manifest: m.Raw,
+		NodeID: n.ID, Port: m.Run.Port, MemoryMB: mem, CPULimit: cpu,
+	}
+	return row, m, n, nil
 }
 
 func cmpOr(a, b int) int {
@@ -968,7 +1019,7 @@ func changeOf(in store.ConnectorInstall, old, m *extmanifest.Manifest) *Connecto
 }
 
 func (o *Orchestrator) parseStored(in store.ConnectorInstall) (*extmanifest.Manifest, error) {
-	return extmanifest.Parse([]byte(in.Manifest), o.builtinKind)
+	return extmanifest.ParseWithLifecycle([]byte(in.Manifest), o.builtinKind)
 }
 
 // PlanConnectorUpdate reads the image an install would move to and answers
@@ -979,7 +1030,14 @@ func (o *Orchestrator) PlanConnectorUpdate(ctx context.Context, by *Principal, o
 	if err != nil {
 		return ConnectorPlan{}, err
 	}
-	p, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, "", req.User, req.Password)
+	isLifecycle := extmanifest.DeclaresLifecycle([]byte(in.Manifest))
+	if isLifecycle && !req.SupportsLifecycle {
+		return ConnectorPlan{}, errs.Conflictf("This connector requires a lifecycle upgrade.")
+	}
+	if err := o.connectorServingAvailable(ctx, id, isLifecycle); err != nil {
+		return ConnectorPlan{}, err
+	}
+	p, m, err := o.planConnectorImage(ctx, in.OrgID, in.ID, req.Image, "", req.User, req.Password, isLifecycle)
 	if err != nil {
 		return p, err
 	}
@@ -987,15 +1045,27 @@ func (o *Orchestrator) PlanConnectorUpdate(ctx context.Context, by *Principal, o
 		return p, errs.Conflictf("That image is %s, not %s.", m.Label, in.Label)
 	}
 	old, _ := o.parseStored(in)
+	if isLifecycle {
+		if err := connectorLocalUpgrade(m); err != nil {
+			return p, err
+		}
+		if old == nil || old.Version == "" || m.Version == "" || p.Digest == in.Digest {
+			return p, errs.Conflictf("Choose a different reviewed image of this lifecycle connector.")
+		}
+		settings, err := o.store.Connectors.SettingsByKind(ctx, connectorKindPrefix+id)
+		if err != nil {
+			return p, err
+		}
+		p.SettingsRevision = connectorUpgradeRevision(in, settings)
+	}
 	p.InstallID, p.Change = in.ID, changeOf(in, old, m)
 	p.Nodes, err = o.nodeOptions(ctx, in.OrgID, in.NodeID)
 	return p, err
 }
 
-// UpdateConnectorInstall moves an install to the new version. The new manifest
-// is read again at the digest and Approved must cover everything it asks;
-// until then the old version keeps running untouched. The token is replaced.
-// If the new version does not get healthy, the old one is put back.
+// UpdateConnectorInstall checks the reviewed target before replacing the
+// current runtime. A lifecycle upgrade queues the transition from the reviewed
+// settings revision. A legacy update waits for the target to become healthy.
 func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal, org *string, id string, req ConnectorUpdateIn) (ConnectorInstallView, error) {
 	in, err := o.installAuth(ctx, by, org, id)
 	if err != nil {
@@ -1004,11 +1074,27 @@ func (o *Orchestrator) UpdateConnectorInstall(ctx context.Context, by *Principal
 	if req.Digest == "" {
 		return ConnectorInstallView{}, errs.Invalidf("digest", "Send the digest of the plan you reviewed.")
 	}
+	if extmanifest.DeclaresLifecycle([]byte(in.Manifest)) {
+		if !req.SupportsLifecycle {
+			return ConnectorInstallView{}, errs.Conflictf("This connector requires a lifecycle upgrade.")
+		}
+		run, err := o.startConnectorUpgradeLifecycle(ctx, by, org, id, req)
+		if err != nil {
+			return ConnectorInstallView{}, err
+		}
+		return o.connectorLifecycleInstallView(ctx, run)
+	}
 	defer o.xinst.lock(org)()
+	if err := o.connectorLifecycleAvailable(ctx, id); err != nil {
+		return ConnectorInstallView{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
 		return ConnectorInstallView{}, err
+	}
+	if extmanifest.DeclaresLifecycle([]byte(in.Manifest)) {
+		return ConnectorInstallView{}, errs.Conflictf("This connector requires a lifecycle upgrade.")
 	}
 	defer o.xinst.keep(in.Digest)()
 	pl, m, err := o.planOf(ctx, in.OrgID, in.ID, req.Image, req.Digest, req.User, req.Password)
@@ -1146,11 +1232,17 @@ func (o *Orchestrator) RemoveConnectorInstall(ctx context.Context, by *Principal
 		return err
 	}
 	defer o.xinst.lock(org)()
+	if err := o.connectorLifecycleAvailable(ctx, id); err != nil {
+		return err
+	}
 	// a request cut half way would leave the kind gone and the install there
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil { // a move that finished while this waited
 		return err
+	}
+	if extmanifest.DeclaresLifecycle([]byte(in.Manifest)) {
+		return errs.Conflictf("This connector requires lifecycle removal.")
 	}
 	// The connections are counted under the level lock, then the kind goes and
 	// they are counted again: a connection saved in between finds its kind gone
@@ -1219,6 +1311,9 @@ func (o *Orchestrator) SetConnectorLimits(ctx context.Context, by *Principal, or
 		return ConnectorInstallView{}, err
 	}
 	defer o.xinst.lock(org)()
+	if err := o.connectorLifecycleAvailable(ctx, id); err != nil {
+		return ConnectorInstallView{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
@@ -1256,6 +1351,9 @@ func (o *Orchestrator) MoveConnector(ctx context.Context, by *Principal, org *st
 		return ConnectorInstallView{}, err
 	}
 	defer o.xinst.lock(org)()
+	if err := o.connectorLifecycleAvailable(ctx, id); err != nil {
+		return ConnectorInstallView{}, err
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installBudget)
 	defer cancel()
 	if in, err = o.extconn.Get(ctx, id); err != nil {
@@ -1350,10 +1448,21 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 	}
 	if m, err := o.parseStored(in); err == nil {
 		v.ManifestOK, v.Hint, v.Version, v.LimitsNote = true, m.Hint, m.Version, m.Run.LimitsNote
+		v.Contract = m.Contract
 		v.Jobs, v.Hosts = jobsOf(m), hostsOf(m)
 	}
 	if gs, err := o.extconn.Grants(ctx, in.ID); err == nil {
 		for _, g := range gs {
+			if g.Permission == connectorRemovalAccountApproval {
+				v.Permissions = append(v.Permissions, connectorRemovalAccountPermission())
+				continue
+			}
+			if name, ok := strings.CutPrefix(g.Permission, "lifecycle."); ok {
+				if stage, ok := strings.CutSuffix(name, ".public_internet"); ok {
+					v.Permissions = append(v.Permissions, connectorPublicPermission(stage))
+					continue
+				}
+			}
 			p, _ := extmanifest.PermissionByName(g.Permission)
 			v.Permissions = append(v.Permissions, ConnectorPermission{Name: g.Permission, Words: p.Words, Reason: g.Reason, Dangerous: p.Dangerous, ServerOnly: p.ServerOnly})
 		}
@@ -1361,7 +1470,24 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 	if n, err := o.store.Nodes.Get(ctx, in.NodeID); err == nil {
 		v.NodeName = n.Name
 	}
-	v.Running, v.Status, v.Since, v.Restarts = o.installState(ctx, in)
+	canInspect := true
+	if v.Contract == extmanifest.LifecycleContract {
+		run, err := o.connectorLifecycle.Latest(ctx, in.ID)
+		switch {
+		case err == nil:
+			if run.FinishedAt == nil {
+				lifecycle := o.connectorLifecycleView(ctx, run)
+				v.Lifecycle, v.Status = &lifecycle, lifecycle.StatusText
+			} else {
+				v.LastLifecycle = connectorLifecycleOutcome(run)
+			}
+		case !errors.Is(err, errs.ErrNotFound):
+			canInspect = false
+		}
+	}
+	if v.Lifecycle == nil && canInspect {
+		v.Running, v.Status, v.Since, v.Restarts = o.installState(ctx, in)
+	}
 	if rows, err := o.store.Settings.ListPrefix(ctx, "problem.xconn."+in.ID+"."); err == nil {
 		for k, val := range rows {
 			var r problemRow
@@ -1376,6 +1502,14 @@ func (o *Orchestrator) installView(ctx context.Context, in store.ConnectorInstal
 	}
 	v.Connections, _ = o.connectionsOf(ctx, v.Kind)
 	return v
+}
+
+func (o *Orchestrator) connectorLifecycleInstallView(ctx context.Context, run store.ConnectorLifecycleRun) (ConnectorInstallView, error) {
+	in, err := o.extconn.Get(ctx, run.InstallID)
+	if err != nil {
+		return ConnectorInstallView{}, err
+	}
+	return o.installView(ctx, in), nil
 }
 
 // installState is whether the container runs, in a few words, and since when.

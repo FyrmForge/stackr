@@ -19,6 +19,27 @@ func render(t *testing.T, c templ.Component) string {
 	return sb.String()
 }
 
+func TestCancelledMoveProgressShowsOneNeutralResult(t *testing.T) {
+	v := ui.ProgressView{
+		Env: "prod", To: "eu-db", BackupMove: true, State: "rolled_back", Cancelled: true,
+		Error: "The move stopped before changing the source. Review the plan before trying again.",
+		Steps: []ui.StepView{{Label: "Stop the source", State: "waiting"}},
+	}
+	for _, progress := range []templ.Component{ui.Progress(v), ui.ProgressBody(v)} {
+		body := render(t, progress)
+		if strings.Count(body, "Move cancelled. The source is unchanged.") != 1 ||
+			!strings.Contains(body, `class="banner" role="status"`) ||
+			strings.Contains(body, "banner-danger") || strings.Contains(body, v.Error) || strings.Contains(body, "waiting") {
+			t.Fatalf("cancellation was shown as a failure: %s", body)
+		}
+	}
+	v.Cancelled = false
+	body := render(t, ui.ProgressBody(v))
+	if strings.Count(body, v.Error) != 1 || !strings.Contains(body, `class="banner banner-danger" role="alert"`) {
+		t.Fatalf("a real failure was not shown: %s", body)
+	}
+}
+
 // The pin change dialog asks to confirm only when every check passed; a
 // failing check lists itself and offers no Confirm.
 func TestMoveDialog(t *testing.T) {

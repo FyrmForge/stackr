@@ -234,6 +234,10 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
+	ctx, err = o.connectorAccountWriteContext(ctx, in.Kind)
+	if err != nil {
+		return ConnectorAdded{}, err
+	}
 	steps := k.Steps()
 	if in.Alt {
 		a, ok := connectors.AlterOf(k)
@@ -291,7 +295,9 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	// The kind may have been removed (an install taken away) while the setup
 	// ran: its remove counted the connections first, so this one must not stay.
 	if _, ok := o.kinds.Get(k.Name()); !ok {
-		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		if removeErr := o.conns.Remove(context.WithoutCancel(ctx), c.OrgID, c.ID); errors.Is(removeErr, errConnectorLifecycleActive) {
+			return ConnectorAdded{}, removeErr
+		}
 		return ConnectorAdded{}, errs.ErrNotFound
 	}
 	if c, err = o.shareNew(ctx, c); err != nil {
@@ -433,6 +439,10 @@ func (o *Orchestrator) ConnectorBack(ctx context.Context, userID string, q url.V
 	if p.User != userID || time.Since(c.CreatedAt) > pendingTTL || subtle.ConstantTimeCompare([]byte(p.Nonce), []byte(nonce)) != 1 {
 		return "", refused
 	}
+	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)
+	if err != nil {
+		return "", err
+	}
 	k, err := o.kind(c.Kind)
 	if err != nil {
 		return "", err
@@ -535,6 +545,10 @@ func (o *Orchestrator) ConnectorAt(ctx context.Context, orgID *string, id string
 // names it.
 func (o *Orchestrator) RemoveConnector(ctx context.Context, orgID *string, id string) error {
 	c, err := o.conns.Of(ctx, orgID, id)
+	if err != nil {
+		return err
+	}
+	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
 
@@ -150,6 +151,47 @@ func TestOwnDrawerFreshLoad(t *testing.T) {
 			!strings.Contains(body, `<graph-canvas`) {
 			t.Errorf("%s&tab=%s = %d\n%s", c.path, c.tab, rec.Code, body)
 		}
+	}
+}
+
+func TestFinishedMoveProgressTabAppearsOnce(t *testing.T) {
+	const backupMoveFormat = 2
+	for _, tc := range []struct {
+		name, phase, operation, result string
+	}{
+		{"completed", "done", `{}`, "dev moved."},
+		{"cancelled", "rolled_back", `{"Cancelled":true}`, "Move cancelled. The source is unchanged."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBrowser(t, "owner")
+			env := b.env.Tile(t, b.org).Env
+			now := time.Now().UTC()
+			err := b.env.Store.Moves.Create(t.Context(), service.EnvMove{
+				ID: tc.name, EnvID: env, FromNode: "source", ToNode: "destination",
+				Phase: tc.phase, StartedAt: now, FinishedAt: &now, Format: backupMoveFormat, Operation: tc.operation,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rec := b.do(t, "GET", "/acme/shop/dev/-/drawer?tab=moving", nil, true)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("move drawer = %d\n%s", rec.Code, body)
+			}
+			for _, tab := range []string{`>Move progress</a>`, `<option value="moving" selected>Move progress</option>`} {
+				if count := strings.Count(body, tab); count != 1 {
+					t.Errorf("move drawer contains %d instances of %q, want 1", count, tab)
+				}
+			}
+			if count := strings.Count(body, `aria-current="page"`); count != 1 {
+				t.Errorf("move drawer contains %d current tabs, want 1", count)
+			}
+			progress := b.do(t, "GET", "/acme/shop/dev/-/placement/move/status", nil, true)
+			if progress.Code != http.StatusOK || !strings.Contains(progress.Body.String(), tc.result) {
+				t.Fatalf("move result = %d, want %q\n%s", progress.Code, tc.result, progress.Body)
+			}
+		})
 	}
 }
 

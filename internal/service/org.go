@@ -13,7 +13,9 @@ import (
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/image"
@@ -197,12 +199,28 @@ func (o *Orchestrator) FinishOrg(ctx context.Context, orgID string) (Org, error)
 
 // DeleteOrg refuses while it has stacks, and the last org (leaf/org).
 func (o *Orchestrator) DeleteOrg(ctx context.Context, orgID string) error {
+	defer o.xinst.lock(&orgID)()
 	og, err := o.orgs.Get(ctx, orgID)
 	if err != nil {
 		return err
 	}
 	sts, err := o.stacks.List(ctx, orgID)
 	if err != nil {
+		return err
+	}
+	installs, err := o.extconn.ListByOrg(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	for _, install := range installs {
+		if err := o.connectorLifecycleAvailable(ctx, install.ID); err != nil {
+			return err
+		}
+		if extmanifest.DeclaresLifecycle([]byte(install.Manifest)) {
+			return errs.Conflictf("Remove the org's lifecycle connectors first.")
+		}
+	}
+	if err := orgConnectionsAvailable(ctx, o.store.Connectors, o.connectorLifecycle, orgID); err != nil {
 		return err
 	}
 	// The slug is free once the org is gone: its images must not pass to the
@@ -213,7 +231,12 @@ func (o *Orchestrator) DeleteOrg(ctx context.Context, orgID string) error {
 			return err
 		}
 	}
-	if err := o.orgs.Delete(ctx, og, len(sts)); err != nil {
+	if err := o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := orgConnectionsAvailable(ctx, tx.Connectors, connectorlifecycle.New(tx.ConnectorLifecycleRuns), orgID); err != nil {
+			return err
+		}
+		return org.New(tx.Orgs, tx.OrgMembers, tx.Invites).Delete(ctx, og, len(sts))
+	}); err != nil {
 		return err
 	}
 	o.dropClone("orgconfig-" + og.ID)
@@ -225,6 +248,27 @@ func (o *Orchestrator) DeleteOrg(ctx context.Context, orgID string) error {
 		slog.Warn("org delete: remove builders", "org", og.ID, "err", err)
 	}
 	return o.noted(ctx, nil, securitylog.OrgDelete, "org", orgID, "slug="+og.Slug)
+}
+
+// An org may own an account of an install that belongs to the server. Its
+// settings must survive an upgrade of that install too.
+func orgConnectionsAvailable(ctx context.Context, conns store.ConnectorStore, lifecycle *connectorlifecycle.Leaf, orgID string) error {
+	rows, err := conns.ListByOrg(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		id, installed := strings.CutPrefix(row.Kind, connectorKindPrefix)
+		if !installed {
+			continue
+		}
+		if _, err := lifecycle.Active(ctx, id); err == nil {
+			return errConnectorLifecycleActive
+		} else if !errors.Is(err, errs.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // claims is every host with its org: tile domains, and org and stack domain
