@@ -62,10 +62,10 @@ installcli:
 installer:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/stackr-install ./cmd/stackr-install
 
-## release: stackrd and stackr-observe images + stackr-install for linux/amd64, e.g. make release RELEASE=v0.1.0
+## release: panel, observer and Tailscale images + stackr-install for linux/amd64
 ## A rig build (-dev.N) has no registry digest, so its installer pulls by tag.
-## The release workflow runs the two halves itself: release-images, push, then
-## release-installer DIGEST=sha256:... with the digest the registry answered.
+## The release workflow pushes the connector first, embeds its digest in the
+## panel, then pushes the panel and embeds its digest in the installer.
 ## Rig test builds are vX.Y.Z-dev.N after the latest tag (v0.6.0-dev.1): never
 ## a git tag, and a -dev build is never offered a self-upgrade.
 ## The image is tagged without the v (ghcr.io/fyrmforge/stackr:0.1.0), as
@@ -78,9 +78,10 @@ release-tailscale:
 	@[[ "$(RELEASE)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$$ ]] || { echo "usage: make release-tailscale RELEASE=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }
 	docker build --platform linux/amd64 -f cmd/stackr-tailscale/Dockerfile --build-arg MANIFEST="$$(sed "s/^version: .*/version: $(RELEASE:v%=%)/" cmd/stackr-tailscale/manifest.yml)" -t ghcr.io/fyrmforge/stackr-tailscale:$(RELEASE:v%=%) cmd/stackr-tailscale
 
-## release-images takes TAILSCALE_DIGEST (empty on a rig build): stackrd embeds it.
+## release-images embeds the pushed connector's TAILSCALE_DIGEST (optional on a rig build).
 release-images:
 	@[[ "$(RELEASE)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$$ ]] || { echo "usage: make release RELEASE=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }
+	@[[ "$(RELEASE)" == *-dev.* || "$(TAILSCALE_DIGEST)" =~ ^sha256:[0-9a-f]{64}$$ ]] || { echo "a release panel needs TAILSCALE_DIGEST=sha256:<64 hex>, the pushed connector image's digest" >&2; exit 1; }
 	$(MAKE) build
 	docker build --platform linux/amd64 --build-arg VERSION=$(RELEASE) --build-arg TAILSCALE_DIGEST=$(TAILSCALE_DIGEST) -f cmd/stackrd/Dockerfile -t ghcr.io/fyrmforge/stackr:$(RELEASE:v%=%) .
 	docker build --platform linux/amd64 -f cmd/stackr-observe/Dockerfile -t ghcr.io/fyrmforge/stackr-observe:$(RELEASE:v%=%) .
