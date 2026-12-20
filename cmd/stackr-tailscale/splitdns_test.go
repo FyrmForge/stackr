@@ -74,7 +74,7 @@ func TestSyncSplit(t *testing.T) {
 			t.Fatalf("b was deleted on an incomplete list: %v", api.dns)
 		}
 	})
-	t.Run("pending write is replayed after restart", func(t *testing.T) {
+	t.Run("pending absent write is retried after restart", func(t *testing.T) {
 		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{}}
 		api.patchFn = func() error { return errors.New("down") }
 		want := map[string][]string{"a.example.com": ips("100.1.1.1")}
@@ -84,29 +84,21 @@ func TestSyncSplit(t *testing.T) {
 		if box.m[keyPending] == nil {
 			t.Fatal("pending not kept")
 		}
-		// the write landed at Tailscale but the connector died before it noted it
+		// The entry is still absent, so a new PATCH can establish ownership.
 		api.patchFn = nil
-		api.dns["a.example.com"] = ips("100.1.1.1")
 		if _, err := SyncSplit(ctx, api, "t", box, want, nil); err != nil {
 			t.Fatal(err)
 		}
 		if box.m[keyPending] != nil || box.m[keyWritten] == nil {
 			t.Fatalf("box: %v", box.m)
 		}
-		// pending value later replaced by another want: still ours via written
+		// a confirmed write can be updated
 		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.9.9.9")}, nil)
 		if err != nil || !reflect.DeepEqual(api.dns["a.example.com"], ips("100.9.9.9")) {
 			t.Fatalf("%v %v", api.dns, err)
 		}
 	})
-	t.Run("pending set that did land is ours when removed", func(t *testing.T) {
-		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
-		_ = saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
-		_, err := SyncSplit(ctx, api, "t", box, map[string][]string{}, nil)
-		if err != nil || len(api.dns) != 0 {
-			t.Fatalf("%v %v", api.dns, err)
-		}
-	})
+
 }
 
 func TestSyncSplitEqualUnownedEntryIsForeign(t *testing.T) {
@@ -142,17 +134,16 @@ func (b *failDelBox) Delete(ctx context.Context, k string) error {
 	return b.memBox.Delete(ctx, k)
 }
 
-func TestSyncSplitRecoveredOwnershipPersistedBeforePendingCleared(t *testing.T) {
-	ctx := context.Background()
+func TestSyncSplitConfirmedOwnershipPersistedBeforePendingCleared(t *testing.T) {
+	ctx := t.Context()
 	mb := newMemBox()
 	box := &failDelBox{memBox: mb, key: keyPending}
-	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
-	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
+	api := &fakeSplit{dns: map[string][]string{}}
 	if _, err := SyncSplit(ctx, api, "t", box, map[string][]string{"a.example.com": ips("100.1.1.1")}, nil); err == nil {
 		t.Fatal("want the pending delete to fail")
 	}
 	if mb.m[keyWritten] == nil {
-		t.Fatal("pending still there but ownership was not saved")
+		t.Fatal("the confirmed write must survive a failed pending delete")
 	}
 }
 
@@ -168,37 +159,30 @@ func TestCleanupSplit(t *testing.T) {
 	}
 }
 
-// A sync that recovers an entry from pending and also writes must keep the recovered
-// ownership when the patch fails after pending was overwritten.
-func TestSyncSplitRecoveredOwnershipSurvivesPendingOverwrite(t *testing.T) {
-	ctx := context.Background()
-	mb := newMemBox()
-	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}, patchFn: func() error { return errors.New("api down") }}
-	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
-	want := map[string][]string{"a.example.com": ips("100.1.1.1"), "b.example.com": ips("100.1.1.2")}
-	if _, err := SyncSplit(ctx, api, "t", mb, want, nil); err == nil {
-		t.Fatal("want the patch to fail")
-	}
-	w, _, _ := loadJSON[map[string][]string](ctx, mb, keyWritten)
-	if _, ok := w["a.example.com"]; !ok {
-		t.Fatalf("recovered ownership lost: %v", w)
-	}
-}
-
-// A name owned only through pending that this sync deletes must stay owned
-// when the patch fails, or it is never cleaned up.
-func TestSyncSplitPendingNameDeletedStaysOwnedOnFailure(t *testing.T) {
-	ctx := context.Background()
-	mb := newMemBox()
-	api := &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}, patchFn: func() error { return errors.New("api down") }}
-	_ = saveJSON(ctx, mb, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}})
-	want := map[string][]string{"b.example.com": ips("100.1.1.2")}
-	if _, err := SyncSplit(ctx, api, "t", mb, want, nil); err == nil {
-		t.Fatal("want the patch to fail")
-	}
-	w, _, _ := loadJSON[map[string][]string](ctx, mb, keyWritten)
-	if _, ok := w["a.example.com"]; !ok {
-		t.Fatalf("ownership of a deleted pending name lost: %v", w)
+func TestSyncSplitPreservesUnverifiedIntentAcrossOtherWrites(t *testing.T) {
+	ctx := t.Context()
+	const uncertain = "uncertain.example.com"
+	const owned = "owned.example.com"
+	value := ips("100.1.1.1")
+	for _, failure := range []error{nil, errors.New("api down"), &APIError{Status: 403}} {
+		box := newMemBox()
+		api := &fakeSplit{dns: map[string][]string{uncertain: value}, patchFn: func() error { return failure }}
+		must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{uncertain: value}}))
+		want := map[string][]string{uncertain: ips("100.9.9.9"), owned: value}
+		res, err := SyncSplit(ctx, api, "t", box, want, nil)
+		if !errors.Is(err, failure) || !reflect.DeepEqual(res.Foreign, []string{uncertain}) {
+			t.Fatalf("sync = %+v, %v", res, err)
+		}
+		if !eqSet(api.dns[uncertain], value) {
+			t.Fatalf("the unverified entry changed: %v", api.dns)
+		}
+		w, _, err := loadJSON[map[string][]string](ctx, box, keyWritten)
+		must(t, err)
+		p, _, err := loadJSON[Pending](ctx, box, keyPending)
+		must(t, err)
+		if _, claimed := w[uncertain]; claimed || !eqSet(p.Set[uncertain], value) {
+			t.Fatalf("written=%v pending=%v", w, p)
+		}
 	}
 }
 
@@ -257,21 +241,51 @@ func TestSyncSplitHandEditedEntryIsForeignUntilRestored(t *testing.T) {
 	}
 }
 
-// A write that landed before a crash (the value is in pending) stays ours across a sync whose incomplete list does not name it.
-func TestSyncSplitIncompleteKeepsARecoveredPendingName(t *testing.T) {
-	ctx := context.Background()
-	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{"a.example.com": ips("100.1.1.1")}}
-	must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{"a.example.com": ips("100.1.1.1")}}))
-	_, err := SyncSplit(ctx, api, "t", box, map[string][]string{"b.example.com": ips("100.1.1.1")}, map[string]bool{"b.example.com": true})
+func TestSyncSplitIncompleteKeepsOnlyConfirmedOwnership(t *testing.T) {
+	ctx := t.Context()
+	const owned, uncertain = "a.example.com", "b.example.com"
+	value := ips("100.1.1.1")
+	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{owned: value, uncertain: value}}
+	must(t, saveJSON(ctx, box, keyWritten, map[string][]string{owned: value}))
+	must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{uncertain: value}}))
+	_, err := SyncSplit(ctx, api, "t", box, nil, map[string]bool{})
 	must(t, err)
-	written, _, _ := loadJSON[map[string][]string](ctx, box, keyWritten)
-	if _, ok := written["a.example.com"]; !ok {
-		t.Fatalf("ownership of a.example.com lost: %v", written)
+	written, _, err := loadJSON[map[string][]string](ctx, box, keyWritten)
+	must(t, err)
+	if !reflect.DeepEqual(written, map[string][]string{owned: value}) {
+		t.Fatalf("written = %v", written)
 	}
-	// healing: the complete list does not want it, so it goes
-	_, err = SyncSplit(ctx, api, "t", box, map[string][]string{"b.example.com": ips("100.1.1.1")}, nil)
+	_, err = SyncSplit(ctx, api, "t", box, nil, nil)
 	must(t, err)
-	if _, ok := api.dns["a.example.com"]; ok {
-		t.Fatalf("the entry stayed: %v", api.dns)
+	if _, found := api.dns[owned]; found || !eqSet(api.dns[uncertain], value) {
+		t.Fatalf("DNS after withdrawal = %v", api.dns)
+	}
+}
+
+func TestSyncSplitDoesNotRewriteAnUnchangedIntent(t *testing.T) {
+	ctx := t.Context()
+	const host = "a.example.com"
+	value := ips("100.1.1.1")
+	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{host: value}}
+	must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{host: value}}))
+	_, err := SyncSplit(ctx, api, "t", box, nil, nil)
+	must(t, err)
+	if box.puts[keyPending] != 1 || api.patches != 0 {
+		t.Fatalf("unchanged intent was rewritten: %v, patches=%d", box.puts, api.patches)
+	}
+}
+
+func TestCleanupSplitLeavesUnverifiedEntriesAndRemovesConfirmedEntries(t *testing.T) {
+	ctx := t.Context()
+	const owned, uncertain = "a.example.com", "b.example.com"
+	value := ips("100.1.1.1")
+	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{owned: value, uncertain: value}}
+	must(t, saveJSON(ctx, box, keyWritten, map[string][]string{owned: value}))
+	must(t, saveJSON(ctx, box, keyPending, Pending{Set: map[string][]string{owned: value, uncertain: value}}))
+	if err := CleanupSplit(ctx, api, "t", box); !errors.Is(err, errUnverifiedSplit) {
+		t.Fatalf("cleanup = %v", err)
+	}
+	if _, found := api.dns[owned]; found || !eqSet(api.dns[uncertain], value) || box.m[keyPending] == nil {
+		t.Fatalf("DNS after cleanup = %v, storage = %v", api.dns, box.m)
 	}
 }

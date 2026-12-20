@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"net/netip"
 	"testing"
 )
 
@@ -52,8 +55,8 @@ func TestLifecycleRetiresOnlyRecordedDeviceInItsOwnTailnet(t *testing.T) {
 	s := Settings{Mode: modeTailscale, OAuthClientID: "admin", OAuthSecret: "secret"}
 	raw, _ := json.Marshal(map[string]any{"settings": s})
 	accounts := []removalAccount{{ID: "reviewed", Settings: raw}}
-	r.saveDevice(ctx, keyDevCurrent, s, "owned", "owned")
-	r.saveDevice(ctx, keyDevPending, s, "shared", "shared")
+	must(t, r.saveDevice(ctx, keyDevCurrent, s, "owned", "owned"))
+	must(t, r.saveDevice(ctx, keyDevPending, s, "shared", "shared"))
 	if code := r.removeLifecycle(ctx, removeDevice, accounts); code != removeManual {
 		t.Fatalf("shared device exit = %d", code)
 	}
@@ -66,5 +69,43 @@ func TestLifecycleRetiresOnlyRecordedDeviceInItsOwnTailnet(t *testing.T) {
 	}
 	if fake.hasDev("owned") || !fake.hasDev("shared") {
 		t.Fatal("retirement removed the wrong device")
+	}
+}
+
+func TestLifecycleRetiresAnAdoptedDeviceWaitingForApproval(t *testing.T) {
+	ctx := t.Context()
+	fake := newSwitchTS(t, map[string]string{"admin": "own"}, map[string]map[string][]string{"own": {}})
+	fake.devs["old"], fake.devs["replacement"] = "own", "own"
+	box := &delStack{memBox: newMemBox()}
+	r := NewRuntime(box, NewTSAPI(), quietLog)
+	r.API.Base = fake.url
+	s := devSettings("admin")
+	must(t, r.saveDevice(ctx, keyDevCurrent, s, "old", "old"))
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) {
+		n := stubNode(t, s, "replacement", new(int))
+		n.Store = NewSealedStore(box, 0)
+		n.poll = func(context.Context) (string, []netip.Addr) { return "NeedsMachineAuth", nil }
+		n.ctrlFn = func(context.Context) (bool, bool) { return true, true }
+		return n, n.Store.WriteState("_machinekey", []byte("test"))
+	}
+	must(t, r.Enrol(ctx, s, "test"))
+	raw, err := json.Marshal(s)
+	must(t, err)
+	r.run(ctx, &Handoff{State: "run", Settings: raw, StateKey: base64.StdEncoding.EncodeToString(testKey)})
+	if r.pending != nil || box.last.Phase != "joining" || box.last.DeviceID != "replacement" {
+		t.Fatalf("replacement not waiting for approval after adoption: %+v", box.last)
+	}
+	if active, err := box.Get(ctx, activeKey); err != nil || len(active) == 0 {
+		t.Fatalf("replacement state was not selected: %v", err)
+	}
+
+	r = NewRuntime(box, r.API, quietLog)
+	raw, err = json.Marshal(map[string]any{"settings": s})
+	must(t, err)
+	if code := r.removeLifecycle(ctx, removeDevice, []removalAccount{{ID: "reviewed", Settings: raw}}); code != 0 {
+		t.Fatalf("retirement exit = %d", code)
+	}
+	if fake.hasDev("old") || fake.hasDev("replacement") {
+		t.Fatal("retirement left a recorded machine in the tailnet")
 	}
 }

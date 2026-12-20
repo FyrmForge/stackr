@@ -19,7 +19,7 @@ func devRec(t *testing.T, r *Runtime, key string) (deviceRec, bool) {
 	return rec, ok
 }
 
-// A device that joined is written down at once, and adoption clears the record.
+// Adoption keeps the device identity even if a later local status read fails.
 func TestEnrolWritesThePendingDevice(t *testing.T) {
 	r, _, s, _ := tsRuntime(t)
 	ctx := context.Background()
@@ -29,9 +29,25 @@ func TestEnrolWritesThePendingDevice(t *testing.T) {
 	if !ok || rec.ID != "nP" || rec.Client != ledgerID(s.OAuthClientID) || rec.Name != "d" {
 		t.Fatalf("record = %+v %v", rec, ok)
 	}
+	r.pending.selfFn = func(context.Context) (string, string) { return "", "" }
 	must(t, r.adopt(ctx, testKey, s))
 	if _, ok := devRec(t, r, keyDevPending); ok {
-		t.Fatal("the record outlived the adoption")
+		t.Fatal("the pending record outlived adoption")
+	}
+	adopted, err := r.St.Keys(ctx, keyDevAdopted)
+	must(t, err)
+	if len(adopted) != 1 {
+		t.Fatalf("adopted records = %v", adopted)
+	}
+	if rec, ok := devRec(t, r, adopted[0]); !ok || rec.ID != "nP" {
+		t.Fatalf("adopted record = %+v", rec)
+	}
+	r.reapDevices(ctx, s, "nP", "d", false)
+	if _, ok := devRec(t, r, adopted[0]); ok {
+		t.Fatal("the adopted record outlived the confirmed current record")
+	}
+	if rec, ok := devRec(t, r, keyDevCurrent); !ok || rec.ID != "nP" {
+		t.Fatalf("current record = %+v", rec)
 	}
 }
 
@@ -298,5 +314,19 @@ func TestEnrolNoteIsWrittenUnderTheLock(t *testing.T) {
 	<-done
 	if !strings.Contains(r.retired.note, "may still be in your tailnet") {
 		t.Fatalf("note = %q", r.retired.note)
+	}
+}
+
+func TestStrandedPendingNotePreservesAReplacementEnrolment(t *testing.T) {
+	ctx := t.Context()
+	r, _, s, _ := tsRuntime(t)
+	must(t, r.saveDevice(ctx, keyDevPending, Settings{Mode: modeHeadscale}, "stranded", "stranded"))
+	r.Joiner = func(context.Context, Settings, string) (*Node, error) {
+		return stubNode(t, s, "replacement", new(int)), nil
+	}
+	must(t, r.Enrol(ctx, s, "test"))
+	r.post(ctx, Status{Phase: "joining"})
+	if rec, found := devRec(t, r, keyDevPending); !found || rec.ID != "replacement" {
+		t.Fatalf("pending device after the stranded-device note = %+v", rec)
 	}
 }

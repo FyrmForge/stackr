@@ -34,11 +34,13 @@ type Runtime struct {
 	// NewNode builds a node over a state store; swapped in tests.
 	NewNode func(s Settings, st *SealedStore) *Node
 
-	mu        sync.Mutex
-	pending   *Node
-	pendAt    time.Time
-	node      *Node
-	loggedOut bool
+	mu               sync.Mutex
+	pending          *Node
+	pendAt           time.Time
+	pendID, pendName string
+	adoptingKey      string
+	node             *Node
+	loggedOut        bool
 	// the device's identity, read before logout (the node forgets it after) and kept for the retries
 	devID, devName string
 	devDeleted     bool
@@ -82,9 +84,9 @@ type Runtime struct {
 type retiredDevice struct {
 	name, mode         string
 	loggedOut, deleted bool
-	note               string   // what is left besides the device (see cleanOldSplit)
-	dropLedgers        []string // the note names our split DNS entries: forget these ledgers once it landed
-	dropDevices        []string // the note names a stranded device: forget these device records once it landed
+	note               string               // what is left besides the device (see cleanOldSplit)
+	dropLedgers        []string             // the note names our split DNS entries: forget these ledgers once it landed
+	dropDevices        map[string]deviceRec // these records were covered by the note
 }
 
 // controlGrace is how long the control server may be unreachable before it is a warning.
@@ -187,11 +189,12 @@ func (r *Runtime) Enrol(ctx context.Context, s Settings, authKey string) error {
 	// a device an earlier process left unadopted goes first (a fresh process has no pending node)
 	r.reapDevices(lctx, s, "", "", true)
 	old := r.pending
-	r.pending, r.pendAt = n, time.Now()
+	r.pending, r.pendAt, r.adoptingKey = n, time.Now(), ""
+	r.pendID, r.pendName = "", ""
 	// written as soon as the device is known: a restart before adoption still knows it
 	if n != nil {
-		id, name := n.Self(lctx)
-		r.saveDevice(lctx, keyDevPending, s, id, cmp.Or(name, s.DeviceName))
+		r.pendID, r.pendName = n.Self(lctx)
+		_ = r.saveDevice(lctx, keyDevPending, s, r.pendID, cmp.Or(r.pendName, s.DeviceName))
 	}
 	r.mu.Unlock()
 	if old != nil { // the note is the runtime's: written under the lock, the device calls are not
@@ -339,8 +342,10 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 		for _, id := range r.retired.dropLedgers {
 			dropLedger(ctx, r.St, id)
 		}
-		for _, k := range r.retired.dropDevices {
-			_ = r.St.Delete(ctx, k)
+		for key, expected := range r.retired.dropDevices {
+			if rec, found, err := loadJSON[deviceRec](ctx, r.St, key); err == nil && found && rec == expected {
+				_ = r.St.Delete(ctx, key)
+			}
 		}
 		r.retired = retiredDevice{}
 	}
@@ -513,7 +518,7 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node, ol
 	if err != nil || err2 != nil {
 		return splitMaybe(nil), nil
 	}
-	names := ownedNames(written, pend)
+	names := splitLedgerNames(written, pend)
 	if len(names) == 0 {
 		return "", nil
 	}
@@ -523,12 +528,18 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node, ol
 		r.Log.Warn("the replaced connection's split DNS lists were not forgotten, retried", "err", errText(err))
 		r.staleLedger = id
 		return "", nil
+	} else if errors.Is(err, errUnverifiedSplit) {
+		return splitMaybe(names), nil
 	} else if err != nil {
 		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
 		if r.cleanLedgerAsCurrent(ctx, cur.S, id, oldDevID) {
 			return "", nil
 		}
-		return "Split DNS entries " + nameList(names) + " could not be removed. Delete them in the Tailscale admin console, under DNS." + scopeHint, []string{id}
+		note := "Split DNS entries " + nameList(names) + " could not be removed. Check them in the Tailscale admin console, under DNS." + scopeHint
+		if len(pend.Set) != 0 {
+			return note, nil // an unresolved attempt still needs ownership review
+		}
+		return note, []string{id}
 	}
 	return "", nil
 }
@@ -539,10 +550,25 @@ func dropLedger(ctx context.Context, b Box, id string) bool {
 	return l.Delete(ctx, keyWritten) == nil && l.Delete(ctx, keyPending) == nil
 }
 
+// keepActiveLedger cancels local deletions queued before a client was reactivated.
+func (r *Runtime) keepActiveLedger(s Settings) {
+	if s.Mode != modeTailscale {
+		return
+	}
+	id := ledgerID(s.OAuthClientID)
+	if r.staleLedger == id {
+		r.staleLedger = ""
+	}
+	r.retired.dropLedgers = slices.DeleteFunc(r.retired.dropLedgers, func(queued string) bool {
+		return queued == id
+	})
+}
+
 // orphanSplit, once per process, tells of split DNS entries in the ledger of
 // another OAuth client than the current one: a connection was replaced and the
 // connector restarted before it could clean them (the old credentials are gone).
 func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
+	r.keepActiveLedger(cur)
 	if r.staleLedger != "" {
 		if dropLedger(ctx, r.St, r.staleLedger) {
 			r.staleLedger = ""
@@ -567,11 +593,14 @@ func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 		if err != nil || err2 != nil {
 			return
 		}
-		if n := ownedNames(written, pend); len(n) > 0 {
+		if n := splitLedgerNames(written, pend); len(n) > 0 {
 			if r.cleanLedgerAsCurrent(ctx, cur, id, r.deviceOfLedger(ctx, id)) {
 				continue // the old client is dead but its device is in this tailnet: the entries went
 			}
-			names, drop = append(names, n...), append(drop, id)
+			names = append(names, n...)
+			if len(pend.Set) == 0 {
+				drop = append(drop, id)
+			}
 		}
 	}
 	r.orphanDone = true
@@ -581,7 +610,7 @@ func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 	}
 }
 
-func ownedNames(written map[string][]string, pend Pending) []string {
+func splitLedgerNames(written map[string][]string, pend Pending) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range []map[string][]string{written, pend.Set} {
@@ -692,6 +721,16 @@ func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
 	if r.node != nil {
 		_ = r.node.Store.Flush(ctx)
 	}
+	// The active state pointer can switch before this process records a running
+	// device. Persist the candidate separately from the previous current device.
+	if r.adoptingKey == "" {
+		r.adoptingKey = keyDevAdopted + newGen()
+	}
+	id, name := r.pending.Self(ctx)
+	r.pendID, r.pendName = cmp.Or(id, r.pendID), cmp.Or(name, r.pendName)
+	if err := r.saveDevice(ctx, r.adoptingKey, s, r.pendID, cmp.Or(r.pendName, s.DeviceName)); err != nil {
+		return err
+	}
 	if err := r.pending.Store.Adopt(ctx, key, aadFor(s)); err != nil {
 		return err
 	}
@@ -699,6 +738,7 @@ func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
 	r.retire(ctx)                       // a replaced node still waiting for its turn goes off the tailnet first, not just closed
 	r.replace()
 	r.node, r.pending = r.pending, nil
+	r.adoptingKey, r.pendID, r.pendName = "", "", ""
 	r.forgetDevice()
 	return nil
 }
@@ -723,12 +763,16 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		warn[wState] = "stackr gave no usable state key"
 		return
 	}
+	r.keepActiveLedger(s)
 	st := Status{Phase: "joining", Cleanup: "none", Probed: []string{}}
 	if r.lastAt.IsZero() {
 		// the first report of this process goes out now, not after a slow rejoin
 		r.post(ctx, st)
 	}
-	defer func() { r.post(ctx, st) }()
+	defer func() {
+		r.keepActiveLedger(s)
+		r.post(ctx, st)
+	}()
 
 	// adopt a pending enrolment, else load the sealed state
 	if r.pending != nil && r.pending.S.identity() == s.identity() {
@@ -955,6 +999,7 @@ func (r *Runtime) setPanel(nd *Node, inv Inventory, probed []string) {
 }
 
 func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[string][]string, named map[string]bool, inv Inventory, warn map[string]string, st *Status) {
+	r.keepActiveLedger(s)
 	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
 	if err != nil {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
@@ -1001,36 +1046,43 @@ func (r *Runtime) joinWarn(warn map[string]string, err error, backend string) {
 
 // Device records: the connector writes down every device it joins, so a restart never
 // leaves one behind unknown. keyDevPending is a device that joined and waits for stackr
-// to adopt it (the state of a pending node is memory only), keyDevCurrent the adopted one.
+// to adopt it. Adopted devices keep separate records until the live device is
+// recorded as current and the replaced devices have been reconciled.
 const (
 	keyDevPending = "device/pending"
 	keyDevCurrent = "device/current"
+	keyDevAdopted = "device/adopted/"
 )
 
 type deviceRec struct {
-	Mode   string `json:"mode"`
-	Client string `json:"client,omitempty"` // ledgerID of the OAuth client, Tailscale only
-	ID     string `json:"id,omitempty"`
-	Name   string `json:"name"`
+	Mode    string `json:"mode"`
+	Client  string `json:"client,omitempty"` // ledgerID of the OAuth client, Tailscale only
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	Attempt string `json:"attempt,omitempty"` // distinguishes successive uses of the pending key
 }
 
-func (r *Runtime) saveDevice(ctx context.Context, key string, s Settings, id, name string) {
+func (r *Runtime) saveDevice(ctx context.Context, key string, s Settings, id, name string) error {
 	rec := deviceRec{Mode: s.Mode, ID: id, Name: name}
+	if key == keyDevPending {
+		rec.Attempt = newGen()
+	}
 	if s.Mode == modeTailscale {
 		rec.Client = ledgerID(s.OAuthClientID)
 	}
 	if key == keyDevCurrent {
 		if rec == r.devWritten {
-			return
+			return nil
 		}
 	}
 	if err := saveJSON(ctx, r.St, key, rec); err != nil {
 		r.Log.Warn("the device record was not kept", "err", errText(err))
-		return
+		return err
 	}
 	if key == keyDevCurrent {
 		r.devWritten = rec
 	}
+	return nil
 }
 
 // reapDevices settles the device records against the device that is live now
@@ -1042,19 +1094,33 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 	if curID == "" && !pendingOnly {
 		return // no known live device (a failed status read): nothing can be judged stranded
 	}
-	for _, key := range []string{keyDevPending, keyDevCurrent} {
-		if key == keyDevCurrent && pendingOnly {
+	keys := []string{keyDevPending}
+	if !pendingOnly {
+		adopted, err := r.St.Keys(ctx, keyDevAdopted)
+		if err != nil {
+			return
+		}
+		keys = append(keys, adopted...)
+		keys = append(keys, keyDevCurrent)
+	}
+	var liveRecords []string
+	for _, key := range keys {
+		if r.pending != nil && (key == keyDevPending || key == r.adoptingKey) {
 			continue
 		}
 		rec, ok, err := loadJSON[deviceRec](ctx, r.St, key)
-		if err != nil || !ok || (key == keyDevPending && r.pending != nil) {
+		if err != nil || !ok {
 			continue
 		}
 		live := (curID != "" && rec.ID == curID) || (rec.ID == "" && curName != "" && rec.Name == curName)
-		if live || (rec.ID != "" && rec.ID == r.retiredID) {
-			if key == keyDevPending || rec.ID == r.retiredID {
-				_ = r.St.Delete(ctx, key)
+		if live {
+			if key != keyDevCurrent {
+				liveRecords = append(liveRecords, key)
 			}
+			continue
+		}
+		if rec.ID != "" && rec.ID == r.retiredID {
+			_ = r.St.Delete(ctx, key)
 			continue
 		}
 		if r.removeStranded(ctx, s, rec) {
@@ -1073,13 +1139,20 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 		if !strings.Contains(r.retired.note, text) {
 			r.retired.note = strings.TrimSpace(r.retired.note + " " + text)
 		}
-		// the current record is overwritten by the live device just below: queueing it would delete the new one
-		if key != keyDevCurrent && !slices.Contains(r.retired.dropDevices, key) {
-			r.retired.dropDevices = append(r.retired.dropDevices, key)
+		if key != keyDevCurrent {
+			if r.retired.dropDevices == nil {
+				r.retired.dropDevices = map[string]deviceRec{}
+			}
+			r.retired.dropDevices[key] = rec
 		}
 	}
 	if curID != "" && !pendingOnly {
-		r.saveDevice(ctx, keyDevCurrent, s, curID, curName)
+		if err := r.saveDevice(ctx, keyDevCurrent, s, curID, curName); err != nil {
+			return
+		}
+		for _, key := range liveRecords {
+			_ = r.St.Delete(ctx, key)
+		}
 	}
 }
 
@@ -1148,7 +1221,8 @@ func (r *Runtime) cleanLedgerAsCurrent(ctx context.Context, s Settings, ledgerHa
 
 // deviceOfLedger is the id of the device a client's ledger belongs to, from the device records, "" when unknown.
 func (r *Runtime) deviceOfLedger(ctx context.Context, ledger string) string {
-	for _, k := range []string{keyDevCurrent, keyDevPending} {
+	adopted, _ := r.St.Keys(ctx, keyDevAdopted)
+	for _, k := range append([]string{keyDevCurrent, keyDevPending}, adopted...) {
 		if rec, ok, err := loadJSON[deviceRec](ctx, r.St, k); err == nil && ok && rec.Client == ledger && rec.ID != "" {
 			return rec.ID
 		}
