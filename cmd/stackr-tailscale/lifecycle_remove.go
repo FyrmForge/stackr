@@ -180,14 +180,12 @@ func cleanupVerifiedSplit(ctx context.Context, api SplitAPI, token string, box B
 	if err != nil {
 		return removeFailed
 	}
-	for host, wanted := range pending.Set {
-		if cur, exists := live[host]; exists && eqSet(cur, wanted) && !eqSet(cur, written[host]) {
-			return removeUnverified
-		}
+	if len(unresolvedSplit(live, written, pending)) != 0 {
+		return removeUnverified
 	}
 	var remove []string
-	for host, value := range written {
-		if cur, exists := live[host]; exists && len(cur) != 0 && eqSet(cur, value) {
+	for host, value := range live {
+		if ownsSplit(written, host, value) {
 			remove = append(remove, host)
 		}
 	}

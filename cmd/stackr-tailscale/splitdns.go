@@ -108,11 +108,36 @@ func saveJSON(ctx context.Context, box Box, key string, v any) error {
 	return box.Put(ctx, key, b)
 }
 
-// SyncSplit makes the names we own match want (name to resolvers) and nothing else.
-// known is nil when the inventory is complete; on an incomplete one it is the hosts the
-// list does name, and only those may be deleted (a host that is missing keeps its entry).
-// It never deletes on a failed read, replays a
-// pending write after a restart, and leaves foreign or drifted names alone.
+// ownsSplit reports whether the live value is backed by a confirmed write.
+func ownsSplit(written map[string][]string, name string, live []string) bool {
+	value, ok := written[name]
+	return ok && len(live) != 0 && eqSet(value, live)
+}
+
+// unresolvedSplit preserves evidence of matching writes with unknown outcomes.
+// A matching intent alone cannot distinguish our write from an operator's.
+func unresolvedSplit(live, written map[string][]string, pending Pending) map[string][]string {
+	unresolved := map[string][]string{}
+	for name, value := range pending.Set {
+		if cur, ok := live[name]; ok && eqSet(cur, value) && !ownsSplit(written, name, cur) {
+			unresolved[name] = value
+		}
+	}
+	return unresolved
+}
+
+func savePending(ctx context.Context, box Box, p Pending, existed bool) error {
+	if len(p.Set) != 0 || len(p.Del) != 0 {
+		return saveJSON(ctx, box, keyPending, p)
+	}
+	if existed {
+		return box.Delete(ctx, keyPending)
+	}
+	return nil
+}
+
+// SyncSplit makes the names we own match want (name to resolvers).
+// On an incomplete inventory, known names alone may be deleted.
 func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[string][]string, known map[string]bool) (SplitResult, error) {
 	var res SplitResult
 	read, err := api.GetSplit(ctx, tok)
@@ -127,106 +152,60 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 	if err != nil {
 		return res, err
 	}
-	if written == nil {
-		written = map[string][]string{}
-	}
-	// ours reports whether the current value is one we wrote or were about to write.
-	ours := func(name string, cur []string) bool {
-		if w, ok := written[name]; ok && eqSet(w, cur) {
-			return true
-		}
-		if w, ok := pend.Set[name]; ok && eqSet(w, cur) {
-			return true
-		}
-		return false
-	}
+	unresolved := unresolvedSplit(read, written, pend)
 	set := map[string][]string{}
 	var del []string
 	next := map[string][]string{}
-	for name, w := range want {
+	for name, value := range want {
 		cur, exists := read[name]
 		switch {
 		case !exists:
-			set[name] = w
-		case ours(name, cur) && eqSet(cur, w):
-			next[name] = w
-		case ours(name, cur):
-			set[name] = w
+			set[name] = value
+		case ownsSplit(written, name, cur) && eqSet(cur, value):
+			next[name] = value
+		case ownsSplit(written, name, cur):
+			set[name] = value
 		default:
-			// equal or different, an entry we never wrote is not ours to own
 			res.Foreign = append(res.Foreign, name)
 		}
 	}
-	owned := map[string]bool{}
-	for n := range written {
-		owned[n] = true
-	}
-	for n := range pend.Set {
-		owned[n] = true
-	}
-	for name := range owned {
+	for name, value := range written {
 		if _, wanted := want[name]; wanted {
 			continue
 		}
 		if known != nil && !known[name] {
-			continue // an incomplete list does not say this host is gone
+			next[name] = value
+			continue
 		}
-		if cur, exists := read[name]; exists && ours(name, cur) {
+		if cur, exists := read[name]; exists && ownsSplit(written, name, cur) {
 			del = append(del, name)
 		}
 	}
 	sort.Strings(res.Foreign)
 	sort.Strings(del)
-	// ownership first: entries recovered from pending must survive the pending overwrite below
-	if len(set) > 0 || len(del) > 0 {
-		keep := map[string][]string{}
-		maps.Copy(keep, written)
-		for n, w := range pend.Set { // a pending name this sync deletes or replaces stays owned if the PATCH fails
-			if cur, ok := read[n]; ok && eqSet(cur, w) {
-				keep[n] = w
-			}
-		}
-		maps.Copy(keep, next)
-		if err := saveIfChanged(ctx, box, written, keep); err != nil {
-			return res, err
-		}
-	}
-	for n, w := range set {
-		next[n] = w
-	}
-	if known != nil {
-		for n, w := range written { // a missing host keeps its entry and stays ours
-			if _, wanted := want[n]; !wanted && !known[n] {
-				next[n] = w
-			}
-		}
-		for n, w := range pend.Set { // a write that landed before a crash: still ours while the list does not name it
-			if _, wanted := want[n]; wanted || known[n] {
-				continue
-			}
-			if cur, ok := read[n]; ok && eqSet(cur, w) {
-				next[n] = w
-			}
-		}
-	}
 	if len(set) == 0 && len(del) == 0 {
-		// ownership first: a crash between the two must not lose a recovered entry
 		if err := saveIfChanged(ctx, box, written, next); err != nil {
 			return res, err
 		}
-		if hasPend {
-			return res, box.Delete(ctx, keyPending)
+		if len(pend.Del) == 0 && maps.EqualFunc(pend.Set, unresolved, eqSet) && len(unresolved) != 0 {
+			return res, nil
 		}
-		return res, nil
+		return res, savePending(ctx, box, Pending{Set: unresolved}, hasPend)
 	}
-	if err := saveJSON(ctx, box, keyPending, Pending{Set: set, Del: del}); err != nil {
+
+	intent := Pending{Set: maps.Clone(unresolved), Del: del}
+	for name, value := range set {
+		intent.Set[name] = value
+		next[name] = value
+	}
+	if err := savePending(ctx, box, intent, hasPend); err != nil {
 		return res, err
 	}
 	if err := api.PatchSplit(ctx, tok, set, del); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 {
-			// refused: nothing landed, so the pending names are not ours; a lost reply keeps them
-			_ = box.Delete(ctx, keyPending)
+			// A refusal leaves earlier ambiguous writes unresolved.
+			_ = savePending(ctx, box, Pending{Set: unresolved}, true)
 		}
 		return res, err
 	}
@@ -234,7 +213,7 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 	if err := saveJSON(ctx, box, keyWritten, next); err != nil {
 		return res, err
 	}
-	return res, box.Delete(ctx, keyPending)
+	return res, savePending(ctx, box, Pending{Set: unresolved}, true)
 }
 
 func saveIfChanged(ctx context.Context, box Box, old, next map[string][]string) error {
@@ -259,8 +238,10 @@ type bookErr struct{ err error }
 func (e *bookErr) Error() string { return e.err.Error() }
 func (e *bookErr) Unwrap() error { return e.err }
 
-// CleanupSplit removes every entry we own that still has the value we wrote.
-// A failure to forget the lists afterwards is a *bookErr.
+var errUnverifiedSplit = errors.New("split DNS entries with unconfirmed writes need review")
+
+// CleanupSplit removes entries that still match confirmed writes. Matching
+// unconfirmed writes stay in the ledger for operator review.
 func CleanupSplit(ctx context.Context, api SplitAPI, tok string, box Box) error {
 	read, err := api.GetSplit(ctx, tok)
 	if err != nil {
@@ -275,19 +256,19 @@ func CleanupSplit(ctx context.Context, api SplitAPI, tok string, box Box) error 
 		return err
 	}
 	var del []string
-	check := func(m map[string][]string) {
-		for n, w := range m {
-			if cur, ok := read[n]; ok && eqSet(cur, w) && !slices.Contains(del, n) {
-				del = append(del, n)
-			}
+	for name, cur := range read {
+		if ownsSplit(written, name, cur) {
+			del = append(del, name)
 		}
 	}
-	check(written)
-	check(pend.Set)
+	sort.Strings(del)
 	if len(del) > 0 {
 		if err := api.PatchSplit(ctx, tok, nil, del); err != nil {
 			return err
 		}
+	}
+	if len(unresolvedSplit(read, written, pend)) > 0 {
+		return errUnverifiedSplit
 	}
 	if err := box.Delete(ctx, keyWritten); err != nil {
 		return &bookErr{err}

@@ -511,3 +511,68 @@ func TestSwitchSharedDeviceIsNoProofOfOneTailnet(t *testing.T) {
 		t.Fatalf("B=%v dev=%v note=%q", f.nets["netB"], f.devs, st.RetiredNote)
 	}
 }
+
+func TestDelayedLedgerCleanupKeepsAReactivatedConnection(t *testing.T) {
+	const client = "A"
+	for _, delay := range []string{"bookkeeping", "status note"} {
+		t.Run(delay, func(t *testing.T) {
+			ctx := t.Context()
+			f := newSwitchTS(t, map[string]string{client: "netA"}, map[string]map[string][]string{"netA": ours()})
+			s := swSettings(modeTailscale, client)
+			r, box := switchRT(t, f, s, swSettings(modeHeadscale, ""), ours())
+			switch delay {
+			case "bookkeeping":
+				box.failDel = true
+			case "status note":
+				f.mu.Lock()
+				f.failNet["netA"] = true
+				f.mu.Unlock()
+			}
+			r.retire(ctx)
+			if delay == "bookkeeping" && r.staleLedger == "" || delay == "status note" && len(r.retired.dropLedgers) == 0 {
+				t.Fatal("expected delayed ledger cleanup")
+			}
+			box.failDel = false
+			l := ledger(box, client)
+			const host = "new.example.com"
+			want := map[string][]string{host: {swIP}}
+			api := &fakeSplit{dns: map[string][]string{}}
+			_, err := SyncSplit(ctx, api, "", l, want, nil)
+			must(t, err)
+			if !eqSet(api.dns[host], want[host]) {
+				t.Fatal("expected the reactivated connection to write an entry")
+			}
+
+			// The reactivated settings arrive while the node cannot start.
+			r.Warn = newWarner(box)
+			raw, err := json.Marshal(s)
+			must(t, err)
+			r.run(ctx, &Handoff{State: "run", Settings: raw, StateKey: base64.StdEncoding.EncodeToString(testKey)})
+			r.orphanSplit(ctx, s)
+			r.post(ctx, Status{Phase: "joined"})
+			_, err = SyncSplit(ctx, api, "", l, nil, nil)
+			must(t, err)
+			if _, found := api.dns[host]; found {
+				t.Fatal("the reactivated connection lost the ownership it needed for withdrawal")
+			}
+		})
+	}
+}
+
+func TestSwitchLeavesUnverifiedDNSForReview(t *testing.T) {
+	f := newSwitchTS(t, map[string]string{"A": "netA"}, map[string]map[string][]string{"netA": ours()})
+	r, box := switchRT(t, f, swSettings(modeTailscale, "A"), swSettings(modeHeadscale, ""), map[string][]string{swPanel: {swIP}})
+	ctx := t.Context()
+	l := ledger(box, "A")
+	must(t, saveJSON(ctx, l, keyPending, Pending{Set: map[string][]string{swSite: {swIP}}}))
+	st := r.retireAndPost(t)
+	if f.has("netA", swPanel) || !f.has("netA", swSite) {
+		t.Fatalf("cleanup removed the wrong entries: %v", f.nets)
+	}
+	if !strings.Contains(st.RetiredNote, swSite) || strings.Contains(st.RetiredNote, "Delete") {
+		t.Fatalf("unverified entry note = %q", st.RetiredNote)
+	}
+	if pending, err := l.Get(ctx, keyPending); err != nil || pending == nil {
+		t.Fatalf("uncertain ledger was lost: %v", err)
+	}
+}
