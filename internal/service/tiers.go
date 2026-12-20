@@ -272,12 +272,15 @@ func (o *Orchestrator) DeleteTierMove(ctx context.Context, by *Principal, orgID,
 
 // SetTierLock locks or unlocks the tier for every env in it.
 func (o *Orchestrator) SetTierLock(ctx context.Context, orgID, slug string, locked bool) (Tier, error) {
+	unlock := o.lockIngress()
+	defer unlock()
 	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
-	if err != nil {
+	if err != nil || t.Locked == locked {
 		return t, err
 	}
-	was := t.Locked
-	if t, err = o.tiers.SetLocked(ctx, t, locked); err != nil || was == locked {
+	t, err = o.tiers.SetLocked(ctx, t, locked)
+	unlock()
+	if err != nil {
 		return t, err
 	}
 	o.resyncAllows(ctx, ParamScope{Kind: "tier", ID: t.ID})

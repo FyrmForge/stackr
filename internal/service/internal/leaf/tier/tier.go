@@ -94,8 +94,7 @@ func (l *Leaf) check(ctx context.Context, t *store.Tier, sl string) error {
 
 // SetLocked writes the tier's lock.
 func (l *Leaf) SetLocked(ctx context.Context, t store.Tier, locked bool) (store.Tier, error) {
-	t.Locked = locked
-	return t, l.tiers.Update(ctx, t)
+	return l.tiers.SetLocked(ctx, t.ID, locked)
 }
 
 // Reorder sets the ladder to slugs, bottom first: exactly the org's tiers,
