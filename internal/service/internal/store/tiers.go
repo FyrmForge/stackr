@@ -27,6 +27,7 @@ type TierStore interface {
 	// ListByOrg is ordered by position, bottom first.
 	ListByOrg(ctx context.Context, orgID string) ([]Tier, error)
 	Update(ctx context.Context, t Tier) error
+	SetLocked(ctx context.Context, id string, locked bool) (Tier, error)
 	Delete(ctx context.Context, id string) error
 	// Reorder sets position to the index of each id in ids.
 	Reorder(ctx context.Context, ids []string) error
@@ -42,6 +43,12 @@ func (s tiers) GetBySlug(ctx context.Context, orgID, slug string) (Tier, error) 
 
 func (s tiers) ListByOrg(ctx context.Context, orgID string) ([]Tier, error) {
 	return s.many(ctx, "org_id = ? ORDER BY position, slug", orgID)
+}
+
+func (s tiers) SetLocked(ctx context.Context, id string, locked bool) (Tier, error) {
+	var row Tier
+	err := s.q.GetContext(ctx, &row, "UPDATE tiers SET locked = ? WHERE id = ? RETURNING "+s.t.cols, locked, id)
+	return row, mapErr(err)
 }
 
 func (s tiers) Reorder(ctx context.Context, ids []string) error {
