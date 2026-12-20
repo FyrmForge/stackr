@@ -511,6 +511,16 @@ On validation errors, return the **form component** (not the full page) with
 status 422. HTMX swaps the form in-place; for non-JS fallback the full page
 renders.
 
+## Live UI (hard rule)
+
+Applies to every change that touches the panel UI. No exceptions.
+
+- The panel never shows stale state. Anything that can change while the page is open updates by itself over the existing SSE streams. No polling, no "refresh to see it".
+- Every action that starts server work (deploy, update, connect, remove, retry, check) has an explicit in-progress state. It shows at once on click, is driven by the server-side job, and holds until the job ends. Then the new state shows, or an error with the action back.
+- The view model carries the running job. A re-render that arrives mid-job (SSE morph, reload, another tab) shows the in-progress state, never the state from before the click.
+- No timers or optimistic guesses stand in for job state.
+- Before calling UI work ready: click every new action in a running panel and watch it from click to end, including a reload in the middle.
+
 ## CSS
 
 Tailwind CSS — classes directly in templ components. Config in `ui/tailwind.config.js`.
