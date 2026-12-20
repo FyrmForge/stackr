@@ -60,6 +60,7 @@ func encodeRepairInputs(dst io.Writer, t store.Tile, e store.Environment, snapsh
 type ReplicaRepair struct {
 	Inputs      io.Writer
 	BeforeStart func() error
+	CheckInputs func() error
 	Created     func(ordinal int, id string) error
 }
 
@@ -102,6 +103,9 @@ func (f *Flow) AddMissingReplicas(ctx context.Context, t store.Tile, ref string,
 		if err := startguard.Check(ctx); err != nil {
 			return err
 		}
+		if err := repair.CheckInputs(); err != nil {
+			return err
+		}
 		s := spec(t, r)
 		s.Name = fmt.Sprintf("%s-%d", r.name, ordinal)
 		logf(log, "starting missing replica %s\n", s.Name)
@@ -109,10 +113,30 @@ func (f *Flow) AddMissingReplicas(ctx context.Context, t store.Tile, ref string,
 			if err := repair.Created(ordinal, id); err != nil {
 				return err
 			}
-			return startguard.Check(ctx)
+			if err := startguard.Check(ctx); err != nil {
+				return err
+			}
+			return repair.CheckInputs()
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// PublishRepairRoute assigns the tile's DNS alias and VIP to the verified
+// replicas. It can be repeated without starting another workload replica.
+func (f *Flow) PublishRepairRoute(ctx context.Context, t store.Tile, env store.Environment, replicas []string, log io.Writer) error {
+	if _, err := f.Images.Ensure(ctx, tile.PauseImage, "", log); err != nil {
+		return err
+	}
+	if f.VIPLock != nil {
+		l := f.VIPLock(ctx)
+		l.Lock()
+		defer l.Unlock()
+	}
+	if err := startguard.Check(ctx); err != nil {
+		return err
+	}
+	return f.Tiles.RouteRepair(ctx, t, env.Network, replicas)
 }

@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -95,6 +97,14 @@ func (o *Orchestrator) promotionRepairInputs(ctx context.Context, t store.Tile, 
 		return "", err
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (o *Orchestrator) checkRepairInputs(ctx context.Context, t store.Tile, env store.Environment, tr promotionRepairTile) error {
+	inputs, err := o.promotionRepairInputs(ctx, t, env)
+	if err != nil || inputs != tr.Inputs {
+		return errors.Join(errs.Conflictf("The resolved settings of a reviewed replica changed."), err)
+	}
+	return nil
 }
 
 func (o *Orchestrator) movePromotionJournal(m EnvMove, state *backupMoveOperation) promote.RolloutJournal {
@@ -402,9 +412,8 @@ func (o *Orchestrator) verifyPromotionRepair(ctx context.Context, m EnvMove, sta
 			if err != nil || !ok {
 				return target, errors.Join(errs.Conflictf("A replica is no longer eligible for add-only repair."), err)
 			}
-			inputs, err := o.promotionRepairInputs(ctx, fresh[i], env)
-			if err != nil || inputs != tr.Inputs {
-				return target, errors.Join(errs.Conflictf("The resolved settings of a reviewed replica changed."), err)
+			if err := o.checkRepairInputs(ctx, fresh[i], env, tr); err != nil {
+				return target, err
 			}
 		}
 		rows, err := o.docker.List(docker.WithNode(ctx, p.To), map[string]string{tile.LabelTile: tr.ID, tile.LabelRole: "replica"})
@@ -472,6 +481,17 @@ func (o *Orchestrator) runBackupMoveRepair(ctx context.Context, r *jobs.Run, m E
 				}
 				return o.markPromotionRepairStart(ctx, m.ID, r.Job.ID, tr.ID)
 			},
+			CheckInputs: func() error {
+				fresh, err := o.store.Tiles.Get(ctx, tr.ID)
+				if err != nil {
+					return err
+				}
+				env, err := o.store.Environments.Get(ctx, p.EnvID)
+				if err != nil {
+					return err
+				}
+				return o.checkRepairInputs(ctx, fresh, env, tr)
+			},
 			Created: func(ordinal int, id string) error {
 				return o.recordRepairReplicaCreated(ctx, m.ID, r.Job.ID, tr.ID, ordinal, id)
 			},
@@ -487,16 +507,37 @@ func (o *Orchestrator) runBackupMoveRepair(ctx context.Context, r *jobs.Run, m E
 	if err != nil {
 		return err
 	}
-	return o.verifyRepairedPromotion(ctx, m, current)
+	return o.verifyRepairedPromotion(ctx, m, current, r.Log)
 }
 
-func (o *Orchestrator) verifyRepairedPromotion(ctx context.Context, m EnvMove, current backupMoveOperation) error {
+func (o *Orchestrator) verifyRepairedPromotion(ctx context.Context, m EnvMove, current backupMoveOperation, log io.Writer) error {
 	if current.Promote == nil || current.Promote.Repair == nil || !current.Promote.Repair.repaired() {
 		return jobs.ErrPauseChanged
 	}
 	target, err := o.verifyPromotionRepair(ctx, m, current, true)
 	if err != nil {
 		return err
+	}
+	p := current.Plan
+	ctx = docker.WithNode(withBackupMove(ctx, m.ID), p.To)
+	ctx = startguard.With(ctx, func() error { return o.runGateEnv(ctx, p.EnvID) })
+	env, err := o.store.Environments.Get(ctx, p.EnvID)
+	if err != nil {
+		return err
+	}
+	// The replica journal is durable by now. A route failure leaves it
+	// available for keep-target recovery to retry without starting replicas.
+	for _, tr := range current.Promote.Repair.Tiles {
+		if len(tr.Created) == 0 {
+			continue
+		}
+		t, err := o.store.Tiles.Get(ctx, tr.ID)
+		if err != nil {
+			return err
+		}
+		if err := o.deploy.PublishRepairRoute(ctx, t, env, tr.Replicas, log); err != nil {
+			return fmt.Errorf("publish the repaired route for %s: %w", tr.Slug, err)
+		}
 	}
 	if err := o.mutateBackupMove(ctx, m.ID, current.JobID, func(ctx context.Context, tx store.Tx, _ *EnvMove, row *backupMoveOperation) error {
 		if row.State != moveStepRunning || row.Step != backupMovePromote || row.Recovery != BackupMoveRepair && row.Recovery != BackupMoveKeepTarget ||

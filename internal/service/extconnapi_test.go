@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
@@ -650,33 +651,42 @@ func TestConnectorAPIRefresh(t *testing.T) {
 // is a 429 with a plain message, and reads and other installs are not touched.
 func TestConnectorStorageWriteAllowance(t *testing.T) {
 	t.Parallel()
-	r := newAPIRig(t)
-	a := r.install(t, "ext1", nil)
-	b := r.install(t, "ext2", nil)
-	val := strings.Repeat("x", 1_000_000)
-	var refused *httptest.ResponseRecorder
-	ok := 0
-	for range 30 {
-		time.Sleep(110 * time.Millisecond) // under the call rate
-		w := r.call(a, "PUT", "/v1/storage?key=big", val)
-		if w.Code == http.StatusTooManyRequests {
-			refused = w
-			break
+	synctest.Test(t, func(t *testing.T) {
+		r := newAPIRig(t)
+		a := r.install(t, "ext1", nil)
+		b := r.install(t, "ext2", nil)
+		val := strings.Repeat("x", 1<<20)
+		const path = "/v1/storage?key=big"
+
+		// Pace the writes at the call limit. The byte bucket needs three
+		// seconds to refill one MiB, so all 20 writes spend its initial credit.
+		for i := range 20 {
+			if w := r.call(a, http.MethodPut, path, val); w.Code != http.StatusOK {
+				t.Fatalf("write %d: %d %s", i+1, w.Code, w.Body)
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if w.Code != 200 {
-			t.Fatalf("write %d: %d %s", ok, w.Code, w.Body)
+		w := r.call(a, http.MethodPut, path, val)
+		if w.Code != http.StatusTooManyRequests || errOf(t, w) != "Too much written. Try again shortly." {
+			t.Fatalf("write after 20 MiB: %d %s", w.Code, w.Body)
 		}
-		ok++
-	}
-	if refused == nil || ok < 15 || ok > 22 || errOf(t, refused) != "Too much written. Try again shortly." {
-		t.Fatalf("after %d writes: %v", ok, refused)
-	}
-	if w := r.call(a, "GET", "/v1/storage?key=big", ""); w.Code != 200 {
-		t.Errorf("a read after the allowance: %d", w.Code)
-	}
-	if w := r.call(b, "PUT", "/v1/storage?key=k", val); w.Code != 200 {
-		t.Errorf("another install: %d", w.Code)
-	}
+		if w := r.call(a, http.MethodGet, path, ""); w.Code != http.StatusOK {
+			t.Errorf("read after the allowance: %d", w.Code)
+		}
+		if w := r.call(b, http.MethodPut, path, val); w.Code != http.StatusOK {
+			t.Errorf("another install: %d", w.Code)
+		}
+
+		time.Sleep(999 * time.Millisecond)
+		w = r.call(a, http.MethodPut, path, val)
+		if w.Code != http.StatusTooManyRequests || errOf(t, w) != "Too much written. Try again shortly." {
+			t.Fatalf("write before refill: %d %s", w.Code, w.Body)
+		}
+		time.Sleep(2 * time.Millisecond)
+		if w := r.call(a, http.MethodPut, path, val); w.Code != http.StatusOK {
+			t.Errorf("write after refill: %d %s", w.Code, w.Body)
+		}
+	})
 }
 
 // An org's connector's warning and failed check read as the org's, never as

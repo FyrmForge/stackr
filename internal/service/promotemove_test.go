@@ -368,8 +368,6 @@ func movePromotionBeforeStartFailure(t *testing.T, opts ...Option) (*pmFix, Prom
 	ref := seedMovePromoteImage(t, n, req.ReleaseID)
 	readyMovePromotion(t, n, ref)
 	n.wFake.Locked(func() {
-		n.wFake.RunIDs = append(n.wFake.RunIDs, "second-web")
-		n.wFake.Details["second-web"] = docker.Detail{Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.5"}}
 		n.wFake.Err = map[string]error{
 			"LocalDigest(" + ref + ")": docker.ErrNotFound,
 			"Pull(" + ref + ")":        errors.New("pinned image is temporarily unavailable"),
@@ -388,7 +386,13 @@ func movePromotionBeforeStartFailure(t *testing.T, opts ...Option) (*pmFix, Prom
 	if !strings.Contains(m.Error, "temporarily unavailable") || state.Promote.Repair == nil {
 		t.Fatalf("no recorded pre-start failure: %+v, %s", state.Promote, m.Error)
 	}
-	n.wFake.Locked(func() { n.wFake.Err = nil })
+	n.wFake.Locked(func() {
+		n.wFake.Err = nil
+		n.wFake.RunIDs = []string{"repair-web-1", "repair-web-2", "repair-pause"}
+		n.wFake.Details["repair-web-1"] = docker.Detail{Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.4"}}
+		n.wFake.Details["repair-web-2"] = docker.Detail{Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.5"}}
+		n.wFake.Details["repair-pause"] = docker.Detail{Running: true, Networks: map[string]string{n.dev.Network: "10.209.0.6"}}
+	})
 	return n, req, v, m, state, target
 }
 
@@ -441,12 +445,47 @@ func TestMoveAndPromoteRepairsOnlyReviewedMissingReplicas(t *testing.T) {
 	if m.Phase != move.Done || after.Promote.Applied == nil || len(after.Promote.Applied.Replicas) != 2 || !after.PreserveSource {
 		t.Fatalf("repair did not verify two replicas and retain source: %+v %+v", m, after.Promote)
 	}
+	assertMoveRepairRoute(t, n, tr)
 	for _, node := range []string{n.ctl.ID, "w1"} {
 		_, err := n.orch.docker.InspectVolume(docker.WithNode(ctx, node), v.Name)
 		must(t, err)
 	}
 	must(t, n.orch.verifyMoveBackup(ctx, m.ID, v.ID, after.Backups[v.ID], after.Plan.Destination))
 	must(t, n.orch.guardBackupMove(ctx, req.EnvID))
+}
+
+func assertMoveRepairRoute(t *testing.T, n *pmFix, tr promotionRepairTile) {
+	t.Helper()
+	ctx := docker.WithNode(t.Context(), "w1")
+	pauses, err := n.orch.docker.List(ctx, map[string]string{tile.LabelTile: tr.ID, tile.LabelRole: "pause"})
+	must(t, err)
+	if len(pauses) != 1 || pauses[0].State != "running" || pauses[0].Nets[n.dev.Network] != "10.209.0.6" {
+		t.Fatalf("expected one running pause container on the target network: %+v", pauses)
+	}
+	var dnsAlias bool
+	n.wFake.Locked(func() {
+		dnsAlias = slices.ContainsFunc(n.wFake.Specs, func(s docker.ContainerSpec) bool {
+			return s.Labels[tile.LabelTile] == tr.ID && s.Labels[tile.LabelRole] == "pause" &&
+				slices.ContainsFunc(s.Networks, func(net docker.NetAttach) bool {
+					return net.Name == n.dev.Network && slices.Equal(net.Aliases, []string{tr.Slug})
+				})
+		})
+	})
+	if !dnsAlias {
+		t.Fatalf("the pause container did not claim the %s DNS alias", tr.Slug)
+	}
+	lock := n.orch.vipLock(ctx)
+	lock.Lock()
+	defer lock.Unlock()
+	scripts := *n.wRS
+	if len(scripts) == 0 {
+		t.Fatal("no worker routing rules were applied")
+	}
+	for _, rule := range []string{"-d 10.209.0.6/32", "--to-destination 10.209.0.4", "--to-destination 10.209.0.5"} {
+		if !strings.Contains(scripts[len(scripts)-1], rule) {
+			t.Errorf("worker VIP rules did not include %q", rule)
+		}
+	}
 }
 
 func TestMoveAndPromoteRepairNeverDeletesAStartedReplicaAfterLaterFailure(t *testing.T) {
