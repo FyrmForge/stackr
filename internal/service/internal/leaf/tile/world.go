@@ -432,6 +432,10 @@ func (l *Leaf) Addresses(ctx context.Context) (map[string]string, error) {
 // Pause ensures the tile's pause container on network and returns its IP,
 // which is the tile's VIP.
 func (l *Leaf) Pause(ctx context.Context, t store.Tile, network string) (string, error) {
+	return l.ensurePause(ctx, t, network, false)
+}
+
+func (l *Leaf) ensurePause(ctx context.Context, t store.Tile, network string, requireRunning bool) (string, error) {
 	ctx, err := l.at(ctx, t.EnvironmentID)
 	if err != nil {
 		return "", err
@@ -439,6 +443,9 @@ func (l *Leaf) Pause(ctx context.Context, t store.Tile, network string) (string,
 	cs, err := l.docker.List(ctx, map[string]string{LabelTile: t.ID, LabelRole: "pause"})
 	if err != nil {
 		return "", err
+	}
+	if requireRunning && len(cs) > 1 {
+		return "", errs.Conflictf("%s has more than one pause container.", t.Slug)
 	}
 	var id string
 	if len(cs) > 0 {
@@ -470,6 +477,9 @@ func (l *Leaf) Pause(ctx context.Context, t store.Tile, network string) (string,
 	if err != nil {
 		return "", err
 	}
+	if requireRunning && !d.Running {
+		return "", errs.Conflictf("%s's pause container is not running.", t.Slug)
+	}
 	if d.Networks[network] == "" {
 		return "", fmt.Errorf("%s: the pause container has no address on %s", t.Slug, network)
 	}
@@ -481,11 +491,23 @@ func (l *Leaf) Pause(ctx context.Context, t store.Tile, network string) (string,
 // ponytail: stackrd rebuilds every VIP on boot (service.rebuildVIPs) from these same
 // reads; that loop is the orchestrator's, not here.
 func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []string) error {
+	return l.route(ctx, t, network, lan, nil)
+}
+
+// RouteRepair publishes a VIP only if every reviewed replica is reachable.
+func (l *Leaf) RouteRepair(ctx context.Context, t store.Tile, network string, replicas []string) error {
+	if len(replicas) == 0 {
+		return errs.Conflictf("%s has no reviewed replicas to route.", t.Slug)
+	}
+	return l.route(ctx, t, network, nil, replicas)
+}
+
+func (l *Leaf) route(ctx context.Context, t store.Tile, network string, lan, required []string) error {
 	ctx, err := l.at(ctx, t.EnvironmentID)
 	if err != nil {
 		return err
 	}
-	ip, err := l.Pause(ctx, t, network)
+	ip, err := l.ensurePause(ctx, t, network, required != nil)
 	if err != nil {
 		return err
 	}
@@ -493,14 +515,22 @@ func (l *Leaf) Route(ctx context.Context, t store.Tile, network string, lan []st
 	if err != nil {
 		return err
 	}
+	if required != nil && len(cs) != len(required) {
+		return errs.Conflictf("%s's reviewed replica inventory changed before routing.", t.Slug)
+	}
 	var ips []string
 	for _, c := range cs {
+		if required != nil && !slices.Contains(required, c.ID) {
+			return errs.Conflictf("%s's reviewed replica inventory changed before routing.", t.Slug)
+		}
 		d, err := l.docker.Inspect(ctx, c.ID)
 		if err != nil {
 			return err
 		}
 		if d.Running && d.Networks[network] != "" {
 			ips = append(ips, d.Networks[network])
+		} else if required != nil {
+			return errs.Conflictf("%s has a reviewed replica without a running address on %s.", t.Slug, network)
 		}
 	}
 	if len(ips) == 0 {

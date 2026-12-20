@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -184,6 +185,9 @@ func (o *Orchestrator) verifyBackupMoveKeepTarget(ctx context.Context, m EnvMove
 	if !state.TargetMayWrite {
 		return jobs.ErrPauseChanged
 	}
+	if a := state.Promote; state.Step == backupMovePromote && a != nil && a.Applied == nil && a.Repair != nil && a.Repair.repaired() {
+		return o.verifyRepairedPromotion(ctx, m, *state, io.Discard)
+	}
 	if a := state.Promote; state.Step == backupMovePromote && a != nil && a.Applied == nil && a.Candidate != nil {
 		verified := state.withPromotionCandidate()
 		if err := o.verifyMoveTarget(ctx, m, &verified, o.verifyBackupMoveWorkloads); err != nil {
@@ -199,9 +203,6 @@ func (o *Orchestrator) verifyBackupMoveKeepTarget(ctx context.Context, m EnvMove
 			return err
 		}
 		return o.recordMovePromotionVerified(ctx, m.ID, state.JobID)
-	}
-	if a := state.Promote; state.Step == backupMovePromote && a != nil && a.Applied == nil && a.Repair != nil && a.Repair.repaired() {
-		return o.verifyRepairedPromotion(ctx, m, *state)
 	}
 	if err := o.verifyMoveCurrentTarget(ctx, m, state); err != nil {
 		return err
