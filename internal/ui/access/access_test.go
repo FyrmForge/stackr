@@ -76,15 +76,18 @@ func TestLANWarn(t *testing.T) {
 }
 
 func TestFirewallKinds(t *testing.T) {
-	d := Parse("web direct:ops.acme.dev/app")
-	if d.Kind != KindDirect || d.Label != LabelDirect || d.Detail != "ops.acme.dev/app" {
-		t.Errorf("direct = %+v", d)
-	}
 	i := Parse("web internet:open")
 	if i.Kind != KindInternet || i.Label != LabelInternet {
 		t.Errorf("internet = %+v", i)
 	}
-	if p, _ := Strongest([]string{"x port:1", "x internet:open", "x direct:a.dev"}, "x"); p.Kind != KindInternet {
+	if p, _ := Strongest([]string{"x port:1", "x internet:open"}, "x"); p.Kind != KindInternet {
 		t.Errorf("strongest = %+v", p)
+	}
+}
+
+func TestForwardAuthKind(t *testing.T) {
+	p := Parse("media fwdauth:auth.vulpe.dev@192.168.1.103:443")
+	if p.Kind != KindFwdAuth || p.Label != "Forward auth" || p.Detail != "any path on 192.168.1.103:443 (auth.vulpe.dev)" {
+		t.Errorf("fwdauth = %+v", p)
 	}
 }

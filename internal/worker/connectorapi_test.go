@@ -215,6 +215,7 @@ func TestConnectorForward(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Set-Cookie", "evil=1")
 		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"error":"slow"}`)
 	}))
@@ -243,7 +244,8 @@ func TestConnectorForward(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != 429 || string(b) != `{"error":"slow"}` || resp.Header.Get("Retry-After") != "1" || resp.Header.Get("Set-Cookie") != "" {
+	if resp.StatusCode != 429 || string(b) != `{"error":"slow"}` || resp.Header.Get("Retry-After") != "1" ||
+		resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Set-Cookie") != "" {
 		t.Errorf("answer %d %q %v", resp.StatusCode, b, resp.Header)
 	}
 	if got.Method != "PUT" || got.URL.Path != ConnectorAPIPrefix+"/v1/storage" || got.URL.RawQuery != "key=a" || gotBody != "value" {

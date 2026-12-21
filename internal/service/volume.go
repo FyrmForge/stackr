@@ -71,6 +71,12 @@ func (o *Orchestrator) deleteVolume(ctx context.Context, v Volume, backupFirst b
 		return Job{}, err
 	}
 	if !backupFirst {
+		if v.ScopeKind == "env" && v.OrphanedAt == nil {
+			locks := []string{"env:" + v.ScopeID, "volume:" + v.ID}
+			return Job{}, o.jobs.WithUnpaused(ctx, locks, func() error {
+				return o.deleteVolumeNow(ctx, v, by, gone)
+			})
+		}
 		return Job{}, o.deleteVolumeNow(ctx, v, by, gone)
 	}
 	if err := o.volumeNodeUp(ctx, v.ID); err != nil {

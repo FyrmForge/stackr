@@ -304,11 +304,10 @@ func TestPlanWidensParksWhole(t *testing.T) {
 	if p = plan("c3", head+tile+"      internet: none\nenvironments:\n  dev: {}\n  prd: {}\n"); p.Blocked() {
 		t.Fatalf("none asks: %q", p.Blockers)
 	}
-	// a direct domain under proxy asks, naming host and path
+	// a direct domain no longer asks: a row that says direct is direct
 	dom := tile + "      domains:\n        - host: ops.acme.dev\n          path: /hooks\n          proxy: {through: direct}\n"
-	p = plan("c4", head+dom+"environments:\n  dev: {}\n  prd: {}\n")
-	if len(p.Blockers) != 1 || p.Blockers[0] != "elevated access: web direct:ops.acme.dev/hooks" {
-		t.Fatalf("direct domain: %q", p.Blockers)
+	if p = plan("c4", head+dom+"environments:\n  dev: {}\n  prd: {}\n"); p.Blocked() {
+		t.Fatalf("direct domain parks: %q", p.Blockers)
 	}
 	// granted lines let the same file through
 	now := time.Now()

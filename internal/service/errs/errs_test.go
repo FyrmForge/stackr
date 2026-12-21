@@ -58,3 +58,28 @@ func TestInvalids(t *testing.T) {
 		t.Error("Invalids(nil) not empty")
 	}
 }
+
+// A forward auth ask reads as what it approves; the stored What is untouched.
+func TestNeedsApprovalShowsForwardAuth(t *testing.T) {
+	n := NeedsApproval{What: "elevated access: web fwdauth:auth.qa.test@172.30.133.12:80, web privileged"}
+	want := "waiting: elevated access: web: forward auth, any path on 172.30.133.12:80 (auth.qa.test), web privileged; a server admin approves it on the stack"
+	if n.Error() != want {
+		t.Errorf("text = %q", n.Error())
+	}
+	n.Granted = true
+	if got := n.Error(); got != "elevated access: web: forward auth, any path on 172.30.133.12:80 (auth.qa.test), web privileged; approved by you as a server admin, the job resumes" {
+		t.Errorf("granted text = %q", got)
+	}
+	if n.What != "elevated access: web fwdauth:auth.qa.test@172.30.133.12:80, web privileged" {
+		t.Error("What changed")
+	}
+}
+
+func TestAskShown(t *testing.T) {
+	if got := AskShown("elevated access: web fwdauth:auth.qa.test@172.30.133.12:80"); got != "elevated access: web: forward auth, any path on 172.30.133.12:80 (auth.qa.test)" {
+		t.Errorf("shown = %q", got)
+	}
+	if got := AskShown("param app.token"); got != "param app.token" {
+		t.Errorf("other text changed: %q", got)
+	}
+}

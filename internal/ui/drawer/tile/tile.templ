@@ -26,6 +26,36 @@ templ actions(v View) {
 	}
 }
 
+// heldRegion is the header chip under the drawer's stream: the "held" event
+// swaps it, on every tab but the terminal.
+templ heldRegion(v View) {
+	<span class="contents" sse-swap="held">
+		@LiveHeld(v)
+	</span>
+}
+
+// LiveHeld is the region the head stream sends as the event held.
+templ LiveHeld(v View) {
+	if v.Held > 0 {
+		<span class="shrink-0">@c.Chip(HeldText(v.Held), "warn")</span>
+	}
+}
+
+// closedLine is what a closed address says under it, and its way out.
+templ closedLine(x Closed, tone string) {
+	<span class={ "flex flex-wrap items-center gap-x-2 gap-y-1 text-xs", tone }>
+		if x.Text != "" {
+			<span>{ x.Text }</span>
+		}
+		if x.Review != "" {
+			<a href={ templ.SafeURL(x.Review) } class="link">Review</a>
+		}
+		if x.Deploy != "" {
+			<button type="button" class="link" hx-post={ x.Deploy } hx-target={ "#" + Root } hx-swap="outerHTML">Deploy to approve</button>
+		}
+	</span>
+}
+
 // LiveActions is the region the head stream sends as the event actions.
 templ LiveActions(v View) {
 	@actionButtons(v)
@@ -214,13 +244,22 @@ templ LiveURLs(v View, s StatusView) {
 		<ul class="space-y-1.5">
 			for _, d := range s.URLs {
 				<li class="flex flex-wrap items-center gap-2 text-sm">
-					<a href={ templ.SafeURL(scheme(d.HTTPS) + d.Host + d.Path) } target="_blank" rel="noopener" class="link font-mono text-xs">{ scheme(d.HTTPS) + d.Host + d.Path }</a>
-					if d.HTTPS {
-						<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-success">https</span>
+					if d.Closed != nil {
+						<span class="font-mono text-xs text-rw-warn">{ d.Host + d.Path }</span>
+						@c.Chip("closed", "warn")
+						@closedLine(*d.Closed, "basis-full text-rw-muted")
 					} else {
-						<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-warn">http only</span>
+						<a href={ templ.SafeURL(scheme(d.HTTPS) + d.Host + d.Path) } target="_blank" rel="noopener" class="link font-mono text-xs">{ scheme(d.HTTPS) + d.Host + d.Path }</a>
+						if d.HTTPS {
+							<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-success">https</span>
+						} else {
+							<span class="text-[10px] font-semibold uppercase tracking-wide text-rw-warn">http only</span>
+						}
+						<span class="text-rw-faint text-xs">→ :{ d.Port }</span>
 					}
-					<span class="text-rw-faint text-xs">→ :{ d.Port }</span>
+					if d.Move != "" {
+						<span class="basis-full text-xs text-rw-muted" data-move>{ d.Move }</span>
+					}
 				</li>
 			}
 		</ul>
@@ -824,6 +863,11 @@ templ generalFields(s SettingsView) {
 			<label class="label" for="set-name">Name</label>
 			<input type="text" id="set-name" name="name" value={ c.Kept(ctx, "name", s.Name) } required class="input" { c.Invalid("name", c.KeptErr(ctx, "name", ""))... }/>
 			<p class="mt-1.5 text-xs text-rw-faint" data-hint>A new name changes its URL.</p>
+			<div id="live-rename-cuts">
+				if s.RenameCuts {
+					<p class="mt-1.5 text-xs text-rw-faint" data-hint>Renaming takes this site offline until an admin approves it again.</p>
+				}
+			</div>
 			@c.FieldError("name", c.KeptErr(ctx, "name", ""))
 		</div>
 		<div data-field>
@@ -1343,7 +1387,7 @@ templ domains(v View, d DomainsView) {
 }
 
 templ addDomain(v View, d DomainsView) {
-	<details class="mb-4" open?={ d.Replace != nil || d.Kept != nil }>
+	<details class="mb-4" open?={ d.Replace != nil || d.Kept != nil || d.Ask != nil }>
 		<summary class="btn btn-ghost btn-sm cursor-pointer inline-flex items-center gap-1.5 select-none list-none">
 			<span class="text-rw-accentHi">+</span> Add domain
 		</summary>
@@ -1366,13 +1410,16 @@ templ addDomain(v View, d DomainsView) {
 				}
 				<input type="number" name="port" value={ cmp.Or(d.typed("port"), d.Port) } aria-label="Container port" placeholder="port" min="1" max="65535" class="input !w-24"/>
 			</div>
+			for _, k := range []string{"host", "port"} {
+				@c.FieldError(k, c.KeptErr(ctx, k, ""))
+			}
 			<p class="text-sm text-rw-muted">
 				<span data-preview class="font-mono text-rw-text">{ d.preview() }</span>
 				if len(d.Managed) > 0 {
 					<span class="block text-xs text-rw-faint group-has-[.dns-other:checked]/dom:hidden">Leave empty to use <b data-dom class="font-normal">{ d.Managed[0] }</b> itself.</span>
 				}
 			</p>
-			<details class="text-sm" open?={ d.typed("path") != "" || d.typed("redirect_to") != "" || d.typed("forward_auth") != "" || d.typed("gate_user") != "" }>
+			<details class="text-sm" open?={ d.typed("path") != "" || d.typed("redirect_to") != "" || d.typed("forward_auth") != "" || d.typed("gate_user") != "" || moreErr(ctx) }>
 				<summary class="cursor-pointer text-rw-muted select-none">More</summary>
 				<div class="flex flex-wrap gap-2 mt-2 items-center">
 					<input type="text" name="path" value={ d.typed("path") } aria-label="Path prefix" placeholder="/ (path prefix)" title="Route only requests under this path prefix to this tile" class="input !w-32"/>
@@ -1389,6 +1436,9 @@ templ addDomain(v View, d DomainsView) {
 						<input type="checkbox" name="https" value="1" checked?={ (d.Replace == nil && d.Kept == nil) || d.typed("https") != "" } class="accent-rw-accent"/> HTTPS
 					</label>
 				</div>
+				for _, k := range []string{"path", "redirect_to", "forward_auth", "gate_user", "gate_pw"} {
+					@c.FieldError(k, c.KeptErr(ctx, k, ""))
+				}
 			</details>
 			<button type="submit" class="btn btn-primary">Attach domain</button>
 		</form>
@@ -1405,6 +1455,9 @@ templ addDomain(v View, d DomainsView) {
 			</form>
 		}
 	</details>
+	if d.Ask != nil {
+		@c.Ask(d.ask(v.Base + "/domains?open=network"))
+	}
 	if d.Replace != nil && d.Replace.Adopt {
 		@c.Confirm(c.ConfirmView{
 			Open:    true,
@@ -1440,12 +1493,18 @@ templ addDomain(v View, d DomainsView) {
 
 templ domainList(v View, d DomainsView) {
 	<div id="live-domains">
-		// rows: an open "Who can reach it" editor holds the poll, so a redraw never closes it
+		// rows: the drawer's stream sends "domains" when the rendered rows change;
+		// an open editor holds the read and it is tried again after (data-poll-retry)
 		if v.Live != "" {
-			<span hidden data-poll-guard="region rows" hx-get={ v.Base + "?tab=settings" } hx-trigger="every 4s" hx-select="#live-domains" hx-target="#live-domains" hx-swap="morph"></span>
+			<span hidden data-poll-guard="region rows" data-poll-retry="sse:domains" hx-get={ v.Base + "?tab=settings" } hx-trigger="sse:domains" hx-select="#live-domains" hx-select-oob="#live-rename-cuts" hx-target="#live-domains" hx-swap="morph"></span>
 		}
 		@domainRowsList(v, d)
 	</div>
+}
+
+// LiveDomains is the rows the stream compares to know when to send "domains".
+templ LiveDomains(v View, d DomainsView) {
+	@domainRowsList(v, d)
 }
 
 templ domainRowsList(v View, d DomainsView) {
@@ -1457,7 +1516,11 @@ templ domainRowsList(v View, d DomainsView) {
 				<li class="py-3" data-field data-changed>
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<span class="text-sm text-rw-text min-w-0">
-							<a href={ templ.SafeURL(scheme(r.HTTPS) + r.Host) } target="_blank" rel="noopener" class="hover:underline hover:text-rw-accentHi transition-colors">{ scheme(r.HTTPS) + r.Host }</a>
+							if r.Closed != nil {
+								<span class="text-rw-warn">{ scheme(r.HTTPS) + r.Host }</span>
+							} else {
+								<a href={ templ.SafeURL(scheme(r.HTTPS) + r.Host) } target="_blank" rel="noopener" class="hover:underline hover:text-rw-accentHi transition-colors">{ scheme(r.HTTPS) + r.Host }</a>
+							}
 							if r.Path != "" && r.Path != "/" {
 								<span class="font-mono text-rw-faint">{ r.Path }</span>
 							}
@@ -1492,9 +1555,21 @@ templ domainRowsList(v View, d DomainsView) {
 						<p class="mt-1">@c.Chip("applying", "warn")</p>
 					}
 					if r.ApplyErr != "" {
-						<p class="mt-1 text-xs text-rw-danger">
+						<p class="mt-1 text-xs text-rw-danger flex flex-wrap items-center gap-x-2 gap-y-1">
 							@c.Chip("failed", "danger")
 							<span>{ r.ApplyErr }</span>
+						</p>
+					}
+					if r.Closed != nil {
+						<p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+							@c.Chip("closed", "warn")
+							@closedLine(*r.Closed, "text-rw-muted")
+						</p>
+					}
+					if r.Move != "" {
+						<p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" data-move>
+							@c.Chip("moving", "warn")
+							<span class="text-xs text-rw-muted">{ r.Move }</span>
 						</p>
 					}
 					if r.Locked != "" {
@@ -1503,7 +1578,7 @@ templ domainRowsList(v View, d DomainsView) {
 					if r.Access != nil && r.Access.Problem != "" {
 						<p class="mt-1 text-xs text-rw-danger">Nobody can reach it: { r.Access.Problem }.</p>
 					}
-					if r.HTTPS {
+					if r.HTTPS && (r.Ingress == nil || r.Ingress.Blocked == "") {
 						<div class="mt-1">@c.Cert(r.Cert)</div>
 					}
 					if r.Access != nil {
@@ -1551,12 +1626,9 @@ templ domainAccess(v View, id string, a DomainAccessView) {
 					<span id={ "lbl-through-" + id } class="settings-label">Reached through</span>
 					<div role="radiogroup" aria-labelledby={ "lbl-through-" + id } class="space-y-2 mt-2">
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="" checked?={ a.Through == "" } class="accent-rw-accent"/> { a.DefaultWord() }</label>
-						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="direct" checked?={ a.Through == "direct" } disabled?={ a.NoDirect } class="accent-rw-accent"/> Direct</label>
+						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="direct" checked?={ a.Through == "direct" } class="accent-rw-accent"/> Direct</label>
 						<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="through" value="proxy" checked?={ a.Through == "proxy" } class="accent-rw-accent"/> Trusted proxies</label>
 					</div>
-					if a.NoDirect {
-						<span class="settings-help">A server admin sets Direct.</span>
-					}
 				</div>
 				<div data-field>
 					<span id={ "lbl-mode-" + id } class="settings-label">Visitors allowed</span>
@@ -1641,14 +1713,19 @@ templ tileIngress(v View, id string, t TileIngressView) {
 			<summary class="list-none cursor-pointer [&::-webkit-details-marker]:hidden group-open/acc:hidden">
 				@ingressRead(t, true)
 			</summary>
-			<form id={ "tile-ingress-" + id } data-bar novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
+			<form id={ "tile-ingress-" + id } data-bar data-refused?={ t.Refused } novalidate hx-post={ t.Edit } hx-target={ "#" + Root } hx-swap="outerHTML">
+				if t.Ask != nil {
+					@c.Ask(t.ask())
+				}
 				<div data-field class="group/f space-y-1 py-1">
 					<fieldset class="m-0 min-w-0 border-0 p-0">
 						<legend class="settings-label p-0">Tile ingress <span class="hidden group-data-[edited]/f:inline" data-find-skip><span class="changed-dot" title="Changed"></span></span></legend>
 						<div class="space-y-2 mt-2">
 							for _, ch := range t.Choices {
-								<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } class="accent-rw-accent"/> { ch.Label }</label>
-								if ch.Hint != "" {
+								<label class="flex items-center gap-2 text-sm text-rw-text"><input type="radio" name="ingress" value={ ch.Name } checked?={ ch.Name == t.Picked } disabled?={ ch.Disabled } class="accent-rw-accent"/> { ch.Label }</label>
+								if ch.Disabled {
+									<p class="settings-help pl-6"><a href="/-/admin/connectors" class="link">Connect Tailscale first.</a></p>
+								} else if ch.Hint != "" {
 									<p class="settings-help pl-6">{ ch.Hint }</p>
 								}
 							}
@@ -1667,6 +1744,12 @@ templ ingressRead(t TileIngressView, pen bool) {
 		<span class="col-span-2 settings-label sm:col-span-1">Tile ingress</span>
 		<div class="min-w-0 text-rw-text [overflow-wrap:anywhere]">
 			<span>{ t.Label }</span>
+			if t.Private {
+				<span class="text-rw-faint"> · Private</span>
+			}
+			if t.Blocked != "" {
+				<p class="mt-0.5 text-xs text-rw-warn">{ t.Blocked }</p>
+			}
 			if t.Why != "" {
 				<p class="mt-0.5 text-xs text-rw-faint">{ t.Why }</p>
 			}

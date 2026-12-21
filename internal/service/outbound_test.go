@@ -138,11 +138,11 @@ func newOutRig(t *testing.T, ctlIfaces ...worker.Iface) *outRig {
 		ctlIfaces = []worker.Iface{pubIface("203.0.113.50/24")}
 	}
 	pub := func(prefix string, tunnel bool) worker.Facts {
-		return worker.Facts{Tunnel: tunnel, Interfaces: []worker.Iface{pubIface(prefix)}}
+		return worker.Facts{Tunnel: true, Outbound: tunnel, Interfaces: []worker.Iface{pubIface(prefix)}}
 	}
 	facts := map[string]worker.Facts{
 		"w1": pub("198.51.100.11/24", true),
-		"w2": {Tunnel: true, Interfaces: []worker.Iface{{Name: "eth0", Prefixes: []string{"192.168.1.5/24"}}}},
+		"w2": {Tunnel: true, Outbound: true, Interfaces: []worker.Iface{{Name: "eth0", Prefixes: []string{"192.168.1.5/24"}}}},
 		"w3": pub("198.51.100.13/24", false),
 		"w4": pub("198.51.100.14/24", true),
 	}
@@ -151,6 +151,7 @@ func newOutRig(t *testing.T, ctlIfaces ...worker.Iface) *outRig {
 		r.targets = append(r.targets, req.Method+" "+req.Host)
 		r.mu.Unlock()
 		w.Header().Set(worker.TunnelHeader, "1")
+		w.Header().Set(worker.OutboundHeader, "1")
 		if r.refuse.Load() {
 			w.WriteHeader(http.StatusForbidden)
 			return

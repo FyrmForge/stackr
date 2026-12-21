@@ -1,6 +1,7 @@
 package connpanel
 
 import (
+	"github.com/labstack/echo/v5"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func modeFields() []service.ConnectorField {
 
 func drawForm(t *testing.T, fs []service.ConnectorField, vals, errs map[string]string) string {
 	t.Helper()
-	v := ui.SetupView{Post: "/x", Total: 1, Connect: "Connect", Steps: []ui.Step{{Title: "Allow list", Fields: Panel{}.fieldsOf(nil, fs, vals, errs)}}}
+	v := ui.SetupView{Post: "/x", Total: 1, Connect: "Connect", Steps: []ui.Step{{Title: "Allow list", Fields: Panel{}.fieldsOf(echo.New().NewContext(nil, nil), fs, vals, errs, "")}}}
 	var b strings.Builder
 	if err := ui.Setup(v).Render(t.Context(), &b); err != nil {
 		t.Fatal(err)

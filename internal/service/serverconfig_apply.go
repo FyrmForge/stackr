@@ -29,11 +29,12 @@ import (
 // Docker call per tile.
 func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (serverconfig.Live, error) {
 	live := serverconfig.Live{
-		Settings:      map[string]string{},
-		DestSchedules: map[string]int{},
-		DomainHosts:   map[string]int{},
-		TLSOff:        o.cfg.TLSOff,
-		Managed:       o.managedDomains(ctx),
+		Settings:        map[string]string{},
+		BootPanelDomain: o.panelDomainAfter(""),
+		DestSchedules:   map[string]int{},
+		DomainHosts:     map[string]int{},
+		TLSOff:          o.cfg.TLSOff,
+		Managed:         o.managedDomains(ctx),
 	}
 	var err error
 	for _, k := range settings.Catalogue {
@@ -81,6 +82,21 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 		if d.ResourceID != nil {
 			live.DomainHosts[*d.ResourceID]++
 		}
+	}
+	live.RenameFlips = func(from, to string) (string, []string) {
+		i := slices.IndexFunc(live.Domains, func(r DomainResource) bool { return r.Level == domainres.Instance && r.Host == from })
+		if i < 0 {
+			return "", nil
+		}
+		p, err := o.planRename(ctx, live.Domains[i], to)
+		if err != nil {
+			return "", nil
+		}
+		flips, err := o.planFlips(ctx, renameChange(p))
+		if err != nil {
+			return "", nil
+		}
+		return impactText(flips, nil), openedHosts(flips)
 	}
 	ing, err := o.resourceIngress(ctx, live.Domains)
 	if err != nil {
@@ -316,6 +332,10 @@ func (o *Orchestrator) applyServerPlan(ctx context.Context, job serverApplyJob, 
 	if err := newRisk(pl.Plan, pl.Confirmed, plan.Plan); err != nil {
 		return err
 	}
+	if f := o.afterCompare.Load(); f != nil {
+		(*f)()
+	}
+	ctx = trustedApply(ctx, plan.Plan) // the approver saw exactly these changes
 	w := &serverWalk{o: o, ctx: ctx, f: f, live: live, plan: plan, approver: job.ApproverID, log: log, orgIDs: map[string]string{}}
 	for _, og := range live.Orgs {
 		w.orgIDs[og.Slug] = og.ID
@@ -334,10 +354,12 @@ func (o *Orchestrator) applyServerPlan(ctx context.Context, job serverApplyJob, 
 func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 	var was planfile.Plan
 	_ = json.Unmarshal([]byte(stored), &was) // an unreadable stored plan knows nothing: every row is new
-	shown, risky := map[string]bool{}, map[string]bool{}
+	shown, risky, impact := map[string]bool{}, map[string]bool{}, map[string]string{}
+	opens, moves := map[string]string{}, map[string]string{}
 	for _, c := range was.Changes {
 		k := c.Kind + "|" + c.Tile + "|" + c.Field
 		shown[k] = true
+		impact[k], opens[k], moves[k] = c.Impact, c.Opens, c.Moves
 		if confirmed && c.Impact != "" {
 			risky[k] = true
 		}
@@ -349,6 +371,9 @@ func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 			return fmt.Errorf("the server changed since the plan (%s %s); plan again", c.Kind, c.Tile)
 		case c.Impact != "" && !risky[k]:
 			return fmt.Errorf("the server changed since the approve (%s); plan again", c.Impact)
+		case c.Impact != impact[k] || c.Opens != opens[k] || c.Moves != moves[k]:
+			// the hosts and envs it touches grew or changed since the approver saw them
+			return fmt.Errorf("what %s %s touches changed since the plan (%s); plan again", c.Kind, c.Tile, cmp.Or(c.Impact, "the hosts and envs it opens or moves"))
 		}
 	}
 	return nil

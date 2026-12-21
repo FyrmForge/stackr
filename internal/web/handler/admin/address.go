@@ -264,33 +264,25 @@ func (h *handler) addressEvents(c *echo.Context) error {
 	})
 }
 
-// GET /-/admin/address/events?view=changes|notices&n=<sig>: the domains
-// page's Address changes, or the Overview's Notices, as they move.
+// GET /-/admin/address/events?n=<sig>: the domains page's Address changes as
+// they move. The Overview's notices ride its tab's stream (OverviewEvents).
 func (h *handler) addressRegionEvents(c *echo.Context) error {
-	by, view, drawn := middleware.Principal(c), c.QueryParam("view"), c.QueryParam("n")
+	by, drawn := middleware.Principal(c), c.QueryParam("n")
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
-		body, err := h.regionBody(ctx, by, view)
+		body, err := h.changesBody(ctx, by)
 		if err != nil {
 			return nil, err
 		}
 		if sig := sigOf(string(body)); sig != drawn {
 			drawn = sig
-			return []stream.Msg{{Name: view, Body: body}}, nil
+			return []stream.Msg{{Name: "changes", Body: body}}, nil
 		}
 		return nil, nil
 	})
 }
 
-// regionBody is a region's inner markup; view is "changes" or "notices".
-func (h *handler) regionBody(ctx context.Context, by *service.Principal, view string) (stream.HTML, error) {
-	if view == "notices" {
-		ps, err := h.orch.Problems(ctx)
-		if err != nil {
-			return "", err
-		}
-		_, notices := problemRows(ps)
-		return render.Event(ctx, ui.OverviewNoticesInner(ui.OverviewView{Notices: notices}))
-	}
+// changesBody is the Address changes' inner markup, what the stream sends.
+func (h *handler) changesBody(ctx context.Context, by *service.Principal) (stream.HTML, error) {
 	v, err := h.changesView(ctx, by, "")
 	if err != nil {
 		return "", err
@@ -306,21 +298,11 @@ func (h *handler) addressChanges(c *echo.Context) (ui.AddressChangesView, error)
 		return v, err
 	}
 	v.Gone, _ = c.Get(goneKey).(string)
-	if body, err := h.regionBody(ctx, by, "changes"); err == nil {
-		v.Events = ui.Base + "/address/events?view=changes&n=" + sigOf(string(body))
+	if body, err := h.changesBody(ctx, by); err == nil {
+		v.Events = ui.Base + "/address/events?n=" + sigOf(string(body))
 		v.Refetch = ui.Href("domains")
 	}
 	return v, nil
-}
-
-// noticesLive gives the Overview its notices' stream.
-func (h *handler) noticesLive(ctx context.Context, v *ui.OverviewView) {
-	body, err := render.Event(ctx, ui.OverviewNoticesInner(*v))
-	if err != nil {
-		return
-	}
-	v.NoticesEvents = ui.Base + "/address/events?view=notices&n=" + sigOf(string(body))
-	v.NoticesRefetch = ui.Href("overview")
 }
 
 var stateLabel = map[string]string{"moving": "Moving", "partly": "Partly moved", "failed": "Failed", "waits_you": "Waits for you", "done": "Done"}
@@ -373,25 +355,15 @@ func (h *handler) changesView(ctx context.Context, by *service.Principal, ask st
 	return v, nil
 }
 
-// problemRows splits the open problems into the red and amber ones and the
-// notices; a notice carries what the service says can be done about it.
-func problemRows(ps []service.Problem) (problems, notices []ui.ProblemRow) {
-	for _, p := range ps {
-		r := ui.ProblemRow{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Critical: p.Severity == service.SevCritical, Since: p.Since}
-		if it, ok := ui.Find(problemSection(p)); ok {
-			r.Area = it.Label
-		}
-		if !p.Info() {
-			problems = append(problems, r)
-			continue
-		}
-		switch p.Do {
-		case "dismiss":
-			r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/"+p.On+"/dismiss?from=overview", "Dismiss", "Dismissing"
-		case "keep":
-			r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/keep/"+p.On+"?from=overview", "Keep", "Keeping"
-		}
-		notices = append(notices, r)
+// notice is an info problem's line on the Overview, with what the service
+// says can be done about it.
+func notice(p service.Problem) ui.Notice {
+	r := ui.Notice{Message: p.Message, Href: p.Link, LinkText: p.LinkText, Swap: strings.HasPrefix(p.Link, ui.Base+"/"), Since: p.Since}
+	switch p.Do {
+	case "dismiss":
+		r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/"+p.On+"/dismiss?from=overview", "Dismiss", "Dismissing"
+	case "keep":
+		r.Action, r.ActionLabel, r.ActionBusy = ui.Base+"/address/keep/"+p.On+"?from=overview", "Keep", "Keeping"
 	}
-	return problems, notices
+	return r
 }

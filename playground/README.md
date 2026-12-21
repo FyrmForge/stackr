@@ -2,7 +2,7 @@
 
 One NixOS VM runs everything: Incus containers `ctrl`, `w1`, `ext`, plus Pebble
 (ACME), DNS for `*.stackr.test`, and optional mocks (S3, NFS/SMB, Namecheap,
-fake Cloudflare with an edge, fake GitHub, an image registry for the example connector). The NixOS config is in this folder; `nodes.sh` builds the
+fake Cloudflare with an edge, fake GitHub, an image registry for the example connector, Headscale and a fake Tailscale API). The NixOS config is in this folder; `nodes.sh` builds the
 stackr cluster inside it.
 
 ## 1. Make the VM
@@ -218,7 +218,7 @@ cannot manage it. Any API user and key work. Records land in
 
 With the Cloudflare mock on, add the Cloudflare connector as a server connector
 (Admin, Connectors). Any token works except an empty one and the token `bad`,
-which answers 401, so a refused token can be shown. The one zone is `cf.test`
+which answers 401, so a refused token can be shown. The zones are `cf.test` and `tsdemo.test`
 (SSL mode starts at Full (strict)). Records land in
 `/var/lib/playground/cloudflare/dnsmasq.conf`; check them with
 `dig @203.0.113.1 <name>.cf.test`.
@@ -295,6 +295,58 @@ that asks for more. The images are built from the example's own `manifest.yml`
 changing the example. Registry data is kept on reset and wiped by `reset --fakes`.
 An existing playground needs `vm.sh sync`, then `vm.sh deploy` (the panel
 trusts the API CA from the next deploy).
+
+## Tailscale
+
+`playground.mocks.tailscale.enable` runs Headscale 0.28 at `https://headscale.stackr.test`
+(203.0.113.3, certificate from the Pebble API CA) and a fake Tailscale API at
+`http://203.0.113.1:8082` (OAuth token, auth key minting, split DNS, device delete). Keys are real Headscale
+pre-auth keys (tags only; the Headscale is patched to let a node ask for the tags its key already has, as Tailscale does); a split DNS write is put into Headscale's config, which is restarted.
+Headscale's `extra_records_path` is `/var/lib/playground/tailscale/extra-records.json` and is
+read live. The base config sets a global resolver (203.0.113.1) because a userspace client has
+no OS resolver to fall back to. Any OAuth client ID and secret work; the secret `nodevices` gets a token without the devices scope (device delete answers 403), and device delete on an id Headscale does not know answers 404. The fake logs each request (method and path, and the domains of a split DNS write, never a token or key): `journalctl -u fake-tailscale`.
+
+Fixtures must not use `stackr.test` (a DNS catch-all answers every name there, so "no public
+record" would prove nothing). Both fake zones exist: `cf.test` and `tsdemo.test` (managed
+through the Cloudflare connector, see above). Use `app.tsdemo.test` style names.
+
+    playground/vm.sh connector-tailscale    # build the dev connector, push it to the VM registry
+    playground/vm.sh nodes ts-client        # tailscale in ext, logged into Headscale: the "laptop"
+
+`connector-tailscale` builds `cmd/stackr-tailscale` with the fake API, the Headscale control URL
+and the Pebble API CA baked in, and prints the digest-pinned ref (kept in
+`/var/lib/playground/tailscale-image.ref`). Install it with that ref, not the word `tailscale`
+(or put it in `dev.env` as `TAILSCALE_IMAGE=<ref>`, then Install Tailscale is offered in the panel):
+
+    nodes.sh stk server connectors install "$(cat /var/lib/playground/tailscale-image.ref)" -y
+
+The connection (OAuth client, tag, device name; or Headscale address and a pre-auth key made with
+`headscale preauthkeys create --tags tag:stackr`) is a form in Admin, Connectors, Add connector,
+"Tailscale installed". There is no CLI for it. The dev image has debug logging on (`docker logs` on the node).
+
+Checks from the laptop (ext):
+
+    nodes.sh ts-dns app.tsdemo.test     # the tailnet resolver's answer (the connector's tailnet address)
+    nodes.sh ts-curl app.tsdemo.test    # https://app.tsdemo.test/ over the tailnet; extra args go to curl
+    nodes.sh ts-filter                  # who can reach the private listener on ctrl
+
+`ts-curl` resolves with the tailnet's resolver first: tailscaled's SOCKS5 server resolves names
+through the global resolver only, so `--socks5-hostname` misses split DNS. The ext client is
+tailscale 1.106.5, the connector's `tailscale.com` version: a 1.90.9 client cannot reach the
+connector over WireGuard (the connector's handshake is the hybrid one).
+
+Public side of a private name: `dig +short @203.0.113.1 app.tsdemo.test` (no answer) and
+`curl -sk --resolve app.tsdemo.test:443:203.0.113.1 https://app.tsdemo.test/` from ext (404, the same as an unknown name; the access log says `blocked_by: private`).
+
+Headscale mode: the records file the panel shows goes into `extra-records.json`, then
+`stkr server connectors tailscale-applied <hash>`. Headscale nodes: on the VM,
+`headscale -c /var/lib/playground/tailscale/config.json nodes list`.
+
+Default ingress: ext is the only worker a default ingress can move to (w1 has no public path in
+the playground). The panel host on a worker ingress is not served (the proxy there cannot dial
+`stackr:8080`), so point the CLI at the panel directly while it is there:
+`STK_SERVER=http://172.17.0.1:8080 /etc/playground/nodes.sh stk ...` on the VM, and
+`nodes.sh dns panel.stackr.test ctrl` to keep the name on ctrl.
 
 ## DNS
 

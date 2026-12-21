@@ -18,6 +18,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/clusterca"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
@@ -70,15 +71,21 @@ type acmeNode struct{}
 // acmeHostsServed refuses a challenge from node nodeID for a name it does
 // not serve: the controller's own proxy may answer for any host, an ingress
 // worker only for hosts routed to it (a wildcard host is challenged at its
-// base name).
+// base name, and so is the wildcard certificate of a served host's parent).
 func (o *Orchestrator) acmeHostsServed(ctx context.Context, nodeID, zone string, rs []libdns.RR) error {
 	all, complete := o.certHostsOf(ctx, true)
 	if !complete {
 		return providerError{errors.New("hosts of the node could not be read")}
 	}
 	served := map[string]bool{}
+	var hosts []string
 	for _, h := range all[nodeID] {
 		served[strings.ToLower(h.Host)] = true
+		hosts = append(hosts, h.Host)
+	}
+	// the wildcard of a served host's parent is challenged at that parent
+	for _, w := range domain.WildcardSubjects([]string{zone}, hosts) {
+		served[strings.TrimPrefix(w.Subject, "*.")] = true
 	}
 	for _, r := range rs {
 		host := strings.ToLower(zone)

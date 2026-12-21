@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
@@ -61,7 +62,13 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	}
 	e := levels[2].path
 	g.POST(e+"/move", h.Move, a.Require(write))
+	g.POST(e+"/move/review", h.ReviewBackupMove, a.Require(write))
+	g.POST(e+"/move/start", h.StartBackupMove, a.Require(write))
+	g.POST(e+"/move/cancel", h.CancelBackupMove, a.Require(write))
+	g.GET(e+"/move/repair-review", h.ReviewBackupMoveRepair, a.Require("env.move.recover"))
+	g.POST(e+"/move/recover", h.RecoverBackupMove, a.Require("env.move.recover"))
 	g.GET(e+"/move/status", h.Status, a.Require("org.read"))
+	g.GET(e+"/move/events", h.MoveEvents, a.Require("org.read"))
 }
 
 // kind and id of the scope the middleware resolved.
@@ -101,11 +108,6 @@ func base(c *echo.Context) string {
 func can(c *echo.Context, v authz.Verb) bool {
 	p := middleware.Principal(c)
 	return p != nil && authz.Can(p.Access, v, authz.Resource{OrgID: middleware.ScopeOf(c).Org.ID}) == nil
-}
-
-func admin(c *echo.Context) bool {
-	p := middleware.Principal(c)
-	return p != nil && p.Access.Admin
 }
 
 // refused is the message of an error the viewer can act on.
@@ -208,8 +210,11 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 		if err != nil {
 			return v, err
 		}
-		if ms != nil && ms.Active {
-			v.Moving = envURL(s) + "?drawer=env:" + s.Env.ID + "&tab=moving"
+		v.EnvRun = &ui.EnvironmentRunView{
+			Placement: pv.PinName, Progress: moveProgress(c, ms, middleware.Principal(c)),
+		}
+		if ms != nil {
+			v.EnvRun.ProgressURL = envURL(s) + "?drawer=env:" + s.Env.ID + "&tab=moving"
 		}
 	}
 	return v, nil
@@ -386,6 +391,10 @@ func (h *handler) act(note string, do func(*echo.Context, string, string) error)
 	return func(c *echo.Context) error {
 		kind, id := scopeOf(c)
 		if err := do(c, kind, id); err != nil {
+			var backup *service.BackupEnvMoveNeeded
+			if errors.As(err, &backup) {
+				return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: id, Placement: backup.Placement})
+			}
 			var mv *service.MoveNeeded
 			if errors.As(err, &mv) {
 				return h.moved(c, kind, mv)
@@ -457,47 +466,33 @@ func (h *handler) moved(c *echo.Context, kind string, mv *service.MoveNeeded) er
 // the progress tab.
 func (h *handler) Move(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
-	_, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), service.ScopeEnv, s.Env.ID, c.FormValue("placement"), c.FormValue("confirm"))
+	jobs, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), service.ScopeEnv, s.Env.ID, c.FormValue("placement"), c.FormValue("confirm"))
 	if err != nil {
+		var backup *service.BackupEnvMoveNeeded
+		if errors.As(err, &backup) {
+			return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: s.Env.ID, Placement: backup.Placement})
+		}
 		msg, ok := refused(err)
 		if !ok {
 			return middleware.HTTPError(err)
 		}
 		return h.show(c, http.StatusUnprocessableEntity, "", msg)
 	}
+	if len(jobs) == 0 {
+		return h.show(c, http.StatusOK, "Placement saved.", "")
+	}
 	c.Response().Header().Set("HX-Redirect", envURL(s)+"?drawer=env:"+s.Env.ID+"&tab=moving")
 	return c.NoContent(http.StatusOK)
 }
 
-// Status is the progress tab; it polls itself while the move runs.
+// GET <base>/move/status opens the move progress tab.
 func (h *handler) Status(c *echo.Context) error {
+	if id := c.QueryParam("move_id"); id != "" && !htmx.IsHTMX(c.Request()) {
+		s := middleware.ScopeOf(c)
+		return respond.Redirect(c, render.MoveProgressURL(envURL(s), s.Env.ID, id))
+	}
 	if ok, err := render.ToShellTab(c, drawerNode(c), "moving", ""); ok {
 		return err
 	}
-	s := middleware.ScopeOf(c)
-	ms, err := h.orch.EnvMoveStatus(c.Request().Context(), s.Env.ID)
-	if err != nil {
-		return middleware.HTTPError(err)
-	}
-	if ms == nil {
-		return middleware.HTTPError(errs.ErrNotFound)
-	}
-	v := ui.ProgressView{
-		Env:     s.Env.Name,
-		Started: ms.Move.StartedAt,
-		State:   "running", Error: ms.Move.Error,
-	}
-	if admin(c) { // node names are an admin's
-		v.From, v.To = ms.From, ms.To
-	}
-	switch ms.Move.Phase {
-	case "done", "rolled_back":
-		v.State = ms.Move.Phase
-	default:
-		v.Refresh = base(c) + "/move/status"
-	}
-	for _, st := range ms.Steps {
-		v.Steps = append(v.Steps, ui.StepView{Label: st.Label, State: st.State, Detail: st.Detail})
-	}
-	return respond.HTML(c, http.StatusOK, ui.Progress(v))
+	return h.showProgress(c, http.StatusOK, "")
 }

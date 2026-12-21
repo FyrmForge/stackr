@@ -112,3 +112,38 @@ func TestLadder(t *testing.T) {
 		t.Errorf("get after delete: %v", err)
 	}
 }
+
+func TestSetLockedPreservesChangesAfterRead(t *testing.T) {
+	st := servicetest.Store(t)
+	l := tier.New(st.Tiers)
+	org := seedOrg(t, st)
+	stale, err := l.Create(ctx, org, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Placements.Create(ctx, store.Placement{ID: "edge", Name: "edge", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	current := stale
+	current.Slug, current.TileIngress, current.Position = "test", "tailscale", 1
+	current.PlacementID = new(string)
+	*current.PlacementID = "edge"
+	if err := st.Tiers.Update(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := l.SetLocked(ctx, stale, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := l.Get(ctx, stale.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []store.Tier{updated, stored} {
+		if got.Locked || got.Slug != current.Slug || got.TileIngress != current.TileIngress ||
+			got.Position != current.Position || got.PlacementID == nil || *got.PlacementID != *current.PlacementID {
+			t.Errorf("unlock returned or stored %+v, want the latest tier with its lock cleared", got)
+		}
+	}
+}

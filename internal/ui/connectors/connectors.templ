@@ -27,8 +27,11 @@ type ListView struct {
 	Rows               []Row
 	Synced             string          // the last DNS records sync's failure, "" = fine
 	Moved              []string        // one line per address change that moved this org's records
+	Leftovers          []string        // what the owner still deletes by hand after a Tailscale removal, one note each
+	DismissURL         string          // POST (note) that clears one of Leftovers
 	Foot               templ.Component // under the list, refreshed with it (the wizard's Continue)
 	Live               string          // a GET whose answer holds #connectors-list, polled; "" = static
+	Stream             string          // an SSE stream sending "connectors": Live is fetched on it instead of polled
 	Bare               bool            // the rows sit straight in the page: no card, title or top button (the wizard)
 	Empty              templ.Component // Bare, with no rows: the choices that start one (nil = an Add button)
 	Pick               *Pick           // the org's connector for its repositories (nil = not shown)
@@ -46,20 +49,27 @@ type Pick struct {
 // the Slot; Drawer instead opens a drawer, an org's git connector has its
 // own), Link a page at the provider, Remove apart on the right. Status is
 // its last check gone wrong ("" = fine). Pending: its provider never
-// answered, Continue resumes it.
+// answered, Continue resumes it. Idle: it is installed but not set up.
 type Row struct {
 	ID, Kind, Name, Summary string
+	KindLabel               string // the kind, small beside a title that is the connection's own name; "" = none
 	Check                   string // POST answering an install-status chip as the row loads
 	Answered                bool   // the last install answer is known (Repos, Failed): no load-time check
 	Repos                   int
 	Failed                  bool
 	Pending                 bool
+	Idle                    string // an installed connector with nothing set up yet: the warn chip's words ("" = none)
 	Status                  string
 	Detail                  string
 	Link, LinkLabel         string
 	Settings                string
 	Drawer, Push            string // GET into #drawer-body, and the URL it pushes
 	Actions                 []Action
+	Updating                bool          // the Tailscale update runs now: the server says so
+	UpdateURL, UpdateErr    string        // the Tailscale row with an update: POST that; UpdateErr is why an action on the row was refused or failed
+	Busy                    string        // a job on the row runs now (held by the server): the words next to the spinner, no actions
+	Retry                   string        // POST: retry a removal whose cleanup failed
+	Force                   c.ConfirmView // the removal without the cleanup, behind a confirm; Action "" = none
 	Remove                  c.ConfirmView // Action "" = none
 }
 
@@ -69,6 +79,12 @@ type Action struct {
 	Label, URL string
 	Drawer     bool
 	Push       string
+}
+
+// bar says the row has anything to draw under its title: with none, no empty line is left.
+func (r Row) bar() bool {
+	return r.Link != "" || len(r.Actions) > 0 || r.Settings != "" || r.Drawer != "" || r.UpdateURL != "" || r.Updating ||
+		r.Busy != "" || r.Retry != "" || r.Force.Action != "" || r.UpdateErr != "" || r.Remove.Action != ""
 }
 
 func addLabel(v ListView) string {
@@ -97,20 +113,23 @@ templ Slot(open templ.Component) {
 
 templ List(v ListView) {
 	<div id={ ListID }>
-		if v.Live != "" {
+		if v.Stream != "" {
+			<span hidden hx-ext="sse" sse-connect={ v.Stream } data-poll-guard="region rows fields dirty outside" data-poll-retry="sse:connectors" hx-get={ v.Live } hx-trigger="sse:connectors" hx-select={ "#" + ListID } hx-select-oob="#admin-nav" hx-target={ "#" + ListID } hx-swap="morph"></span>
+		} else if v.Live != "" {
 			@c.LiveTab(v.Live, ListID)
 		}
 		if v.Bare {
 			@bare(v)
 		} else {
 			if v.Add != "" {
-				<div class="flex justify-end mb-3">
+				<div class="flex justify-end gap-2 mb-3">
 					<button type="button" class="btn btn-primary btn-sm" hx-get={ v.Add } hx-target={ "#" + SlotID }>{ addLabel(v) }</button>
 				</div>
 			}
 			@c.Section(v.Title, v.Scope, v.Help) {
 				@synced(v.Synced)
 				@movedLines(v.Moved)
+				@leftover(v)
 				if v.Pick != nil {
 					@pick(*v.Pick)
 				}
@@ -158,6 +177,15 @@ templ pick(p Pick) {
 	</form>
 }
 
+templ leftover(v ListView) {
+	for _, n := range v.Leftovers {
+		<div class="banner mb-3 flex items-center gap-3" role="status">
+			<p class="flex-1">{ n }</p>
+			<button type="button" class="btn btn-ghost btn-sm" hx-post={ v.DismissURL } hx-vals={ templ.JSONString(map[string]string{"note": n}) } hx-target="closest .banner" hx-swap="delete">Dismiss</button>
+		</div>
+	}
+}
+
 templ synced(msg string) {
 	if msg != "" {
 		<div class="banner banner-danger mb-3 text-sm" role="alert">
@@ -185,11 +213,21 @@ templ rows(rs []Row) {
 	</ul>
 }
 
+// RowItem is one row, for the answer of its own update button.
+templ RowItem(r Row) {
+	@row(r)
+}
+
 templ row(r Row) {
 	<li class="py-4 text-sm space-y-2">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 			<div class="min-w-0">
-				<p class="font-medium text-rw-text">{ r.Kind }</p>
+				<p class="flex flex-wrap items-baseline gap-x-2 font-medium text-rw-text">
+					<span>{ r.Kind }</span>
+					if r.KindLabel != "" {
+						<span class="text-xs font-normal text-rw-faint">{ r.KindLabel }</span>
+					}
+				</p>
 				if r.Name != "" {
 					<p class="text-xs text-rw-muted break-all">{ r.Name }</p>
 				}
@@ -200,6 +238,8 @@ templ row(r Row) {
 				}
 				if r.Pending {
 					@c.Chip("Setup not finished", "warn")
+				} else if r.Idle != "" {
+					@c.Chip(r.Idle, "warn")
 				} else if r.Status != "" {
 					@c.Chip("not working", "danger")
 				} else if r.Check != "" && r.Answered {
@@ -209,11 +249,20 @@ templ row(r Row) {
 				} else {
 					@c.Chip("connected", "success")
 				}
+				if r.UpdateURL != "" {
+					<span class="[li:has(.htmx-request)_&]:hidden">
+						@c.Chip("Update available", "accent")
+					</span>
+				}
+				if r.Updating && r.Idle == "" {
+					@c.Chip("Updating", "accent")
+				}
 			</span>
 		</div>
 		if r.Detail != "" {
 			<p class="font-mono text-xs text-rw-faint break-all">{ r.Detail }</p>
 		}
+		if r.bar() {
 		<div class="flex flex-wrap items-center gap-2">
 			if r.Link != "" {
 				<a href={ templ.SafeURL(r.Link) } target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">{ r.LinkLabel }</a>
@@ -230,12 +279,37 @@ templ row(r Row) {
 			} else if len(r.Actions) == 0 && r.Drawer != "" {
 				<button type="button" class="btn btn-ghost btn-sm" hx-get={ r.Drawer } hx-target="#drawer-body" hx-push-url={ templ.SafeURL(r.Push) }>Manage</button>
 			}
+			if r.UpdateURL != "" {
+				<form hx-post={ r.UpdateURL } hx-vals='{"row":"1"}' hx-target="closest li" hx-swap="outerHTML" class="group inline-flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm group-[.htmx-request]:hidden">Update</button>
+					<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:inline-flex" role="status">Updating. This can take a few minutes.</span>
+				</form>
+			}
+			if r.Updating {
+				<span class="inline-flex items-center text-xs text-rw-muted" role="status">Updating. This can take a few minutes.</span>
+			}
+			if r.Busy != "" {
+				<span class="inline-flex items-center text-xs text-rw-muted" role="status">{ r.Busy }</span>
+			}
+			if r.Retry != "" {
+				<form hx-post={ r.Retry } hx-vals='{"row":"1"}' hx-target="closest li" hx-swap="outerHTML" class="group inline-flex items-center gap-2">
+					<button type="submit" class="btn btn-primary btn-sm group-[.htmx-request]:hidden">Retry</button>
+					<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:inline-flex" role="status">Retrying the cleanup. This can take a minute.</span>
+				</form>
+			}
+			if r.Force.Action != "" {
+				@c.Confirm(r.Force)
+			}
+			if r.UpdateErr != "" {
+				<p class="w-full text-sm text-rw-danger" role="alert">{ r.UpdateErr }</p>
+			}
 			if r.Remove.Action != "" {
 				<span class="ml-auto">
 					@c.Confirm(r.Remove)
 				</span>
 			}
 		</div>
+		}
 	</li>
 }
 
@@ -263,11 +337,32 @@ templ Modal(title, refresh string, body templ.Component) {
 	}
 }
 
+// Gone is the body of the dialog that answers a connection removed elsewhere; the
+// list behind is drawn again at once, without its row.
+templ Gone(refresh string) {
+	<div id={ BodyID } class="modal-body">
+		<p class="text-sm text-rw-muted">This connector is already removed.</p>
+		<span hidden hx-get={ refresh } hx-trigger="load" hx-select={ "#" + ListID } hx-target={ "#" + ListID } hx-swap="outerHTML"></span>
+	</div>
+}
+
 // Kind is one entry of the picker: Cloudflare or a custom connector is one
 // more.
 type Kind struct {
 	Name, Hint, URL string
 	Installed       bool // a connector someone installed, not one built into stackr
+	Disabled        bool // shown muted and not clickable
+	Post            bool // picking does something (installs): POST, not GET
+	Stream, Again   string // with Disabled: waits on a stream that sends "connectors", then GETs Again to draw the picker anew
+}
+
+// pickAttrs is the request a pick sends: a GET, or a POST for a kind whose
+// pick installs something.
+func pickAttrs(k Kind) templ.Attributes {
+	if k.Post {
+		return templ.Attributes{"hx-post": k.URL}
+	}
+	return templ.Attributes{"hx-get": k.URL}
 }
 
 // Picker is the add dialog's first screen: which kind.
@@ -278,18 +373,33 @@ templ Picker(kinds []Kind) {
 			<ul class="space-y-2">
 				for _, k := range kinds {
 					<li>
-						<button type="button" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors" hx-get={ k.URL } hx-target={ "#" + BodyID } hx-swap="outerHTML">
-							<span class="block text-rw-text font-medium">
-								{ k.Name }
-								if k.Installed {
-									@c.Chip("installed", "accent")
+						if k.Disabled {
+							<button type="button" disabled aria-disabled="true" class="w-full text-left rounded-lg border border-rw-border px-4 py-3 opacity-60 cursor-not-allowed">
+								<span class="block text-rw-muted font-medium">{ k.Name }</span>
+								<span class="block text-xs text-rw-faint">{ k.Hint }</span>
+							</button>
+						} else {
+							<button type="button" class="group w-full text-left rounded-lg border border-rw-border px-4 py-3 hover:border-rw-accent transition-colors" { pickAttrs(k)... } hx-target={ "#" + BodyID } hx-swap="outerHTML">
+								<span class="block text-rw-text font-medium">
+									{ k.Name }
+									if k.Installed {
+										@c.Chip("installed", "accent")
+									}
+								</span>
+								<span class="block text-xs text-rw-faint">{ k.Hint }</span>
+								if k.Post {
+									<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:flex" role="status">Installing. This can take a minute.</span>
 								}
-							</span>
-							<span class="block text-xs text-rw-faint">{ k.Hint }</span>
-						</button>
+							</button>
+						}
 					</li>
 				}
 			</ul>
+			for _, k := range kinds {
+				if k.Stream != "" {
+					<span hidden hx-ext="sse" sse-connect={ k.Stream } data-poll-retry="sse:connectors" hx-get={ k.Again } hx-trigger="sse:connectors" hx-target={ "#" + BodyID } hx-swap="outerHTML"></span>
+				}
+			}
 		</div>
 		<div class="modal-foot">
 			<button type="button" class="btn btn-ghost btn-sm" data-cancel>Cancel</button>

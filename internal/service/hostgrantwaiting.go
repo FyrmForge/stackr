@@ -82,7 +82,8 @@ func (o *Orchestrator) dropTileGrant(ctx context.Context, t Tile) error {
 }
 
 // retainGrant cuts the grant lines of t's slug down to what the live tiles of
-// that slug still ask for, host access and the widened lines alike. self says
+// that slug still ask for, host access and the widened lines alike (forward
+// auth lines stay while a domain still names their host and port). self says
 // whether t itself still counts (a domain removed or renamed on a tile that
 // stays) or is gone (dropTileGrant).
 func (o *Orchestrator) retainGrant(ctx context.Context, t Tile, self bool) error {
@@ -95,6 +96,10 @@ func (o *Orchestrator) retainGrant(ctx context.Context, t Tile, self bool) error
 		return err
 	}
 	envs, err := o.envs.List(ctx, e.StackID)
+	if err != nil {
+		return err
+	}
+	have, err := o.hostgrant.Of(ctx, e.StackID)
 	if err != nil {
 		return err
 	}
@@ -115,7 +120,13 @@ func (o *Orchestrator) retainGrant(ctx context.Context, t Tile, self bool) error
 			if err != nil {
 				return err
 			}
-			keep.Lines = append(keep.Lines, slices.Concat(deploy.HostSet(x).Lines, w.Lines)...)
+			ds, err := o.domains.ListByTile(ctx, x.ID)
+			if err != nil {
+				return err
+			}
+			// Forward auth lines are kept by host and port, with no lookup: DNS
+			// trouble must not cost an approval.
+			keep.Lines = append(keep.Lines, slices.Concat(deploy.HostSet(x).Lines, w.Lines, deploy.FwdAuthKept(have, t.Slug, deploy.DomainWants(ds)))...)
 		}
 	}
 	changed, err := o.hostgrant.Retain(ctx, e.StackID, t.Slug, keep.Lines)

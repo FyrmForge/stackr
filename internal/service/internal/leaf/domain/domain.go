@@ -9,18 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/allowlist"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
-	"github.com/FyrmForge/stackr/internal/service/internal/s3"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -45,9 +45,26 @@ type Leaf struct {
 	// orgNames: the replica names of every tile in a tile's org, the only
 	// private hosts a forward-auth URL may name; set by WithOrgNames.
 	orgNames func(ctx context.Context, tileID string) ([]string, error)
+	// approved: the IPs approved for a tile's forward auth to host and port;
+	// set by WithApproved. A host already approved needs no lookup to save.
+	approved func(ctx context.Context, tileID, host, port string) ([]netip.Addr, error)
 	// orgOf is the org of a tile; set by WithOrgOf. The tile ingress of one
 	// host is shared between its rows only inside one org.
 	orgOf func(ctx context.Context, tileID string) (string, error)
+	// tileName is the name of a tile, for the message that names the row an
+	// address clashes with; set by WithTileName.
+	tileName func(ctx context.Context, tileID string) string
+	// postClear judges the rows of a host after an edit cleared its explicit
+	// ingress (that value is written to every row of the host, so every row
+	// then falls back to its own tier's default); see SetPostClear.
+	postClear atomic.Pointer[func(ctx context.Context, rows []store.Domain) error]
+}
+
+// SetPostClear sets the check an edit that clears a host's explicit ingress
+// has to pass: it sees every row of the host as they will be saved and may
+// refuse the edit. Safe to call while edits run.
+func (l *Leaf) SetPostClear(f func(ctx context.Context, rows []store.Domain) error) {
+	l.postClear.Store(&f)
 }
 
 // WithOrgNames sets who names the tiles of a tile's org. Without it a
@@ -57,10 +74,37 @@ func (l *Leaf) WithOrgNames(f func(ctx context.Context, tileID string) ([]string
 	return l
 }
 
+// WithApproved sets how the approved addresses of a tile's forward auth host
+// and port are read. Without it nothing is approved.
+func (l *Leaf) WithApproved(f func(ctx context.Context, tileID, host, port string) ([]netip.Addr, error)) *Leaf {
+	l.approved = f
+	return l
+}
+
 // WithOrgOf sets how a tile's org is found, for the tile ingress shared by the
 // rows of one host. Without it every row of a host counts as one org.
 func (l *Leaf) WithOrgOf(f func(ctx context.Context, tileID string) (string, error)) *Leaf {
 	l.orgOf = f
+	return l
+}
+
+// sameOrg is whether two tiles are in one org; without orgOf every tile is,
+// and a tile whose org cannot be read counts as another's.
+func (l *Leaf) sameOrg(ctx context.Context, a, b string) bool {
+	if l.orgOf == nil || a == b {
+		return true
+	}
+	oa, err := l.orgOf(ctx, a)
+	if err != nil {
+		return false
+	}
+	ob, err := l.orgOf(ctx, b)
+	return err == nil && oa == ob
+}
+
+// WithTileName sets how a tile's name is found, for the clash message.
+func (l *Leaf) WithTileName(f func(ctx context.Context, tileID string) string) *Leaf {
+	l.tileName = f
 	return l
 }
 
@@ -118,6 +162,9 @@ type Spec struct {
 	// KeepTileIngress, on an update, says the caller named none and means to
 	// keep the saved one (the service reads it; fill ignores it).
 	KeepTileIngress bool
+	// Confirm is the code of the refusal that listed the addresses this row
+	// flips between public and private (the service reads it; fill ignores it).
+	Confirm string
 }
 
 // On is the one nil-vs-false rule for HTTPS (B31): unset means on.
@@ -238,6 +285,20 @@ func (l *Leaf) Update(ctx context.Context, d store.Domain, s Spec, dns01 bool) (
 	moved := d.Host != was.Host
 	if moved {
 		if err := l.joinHost(ctx, &d); err != nil {
+			return d, err
+		}
+	}
+	if f := l.postClear.Load(); f != nil && !moved && was.TileIngress != "" && d.TileIngress == "" {
+		sibs, err := l.siblings(ctx, d)
+		if err != nil {
+			return d, err
+		}
+		rows := []store.Domain{d}
+		for _, o := range sibs {
+			o.TileIngress = ""
+			rows = append(rows, o)
+		}
+		if err := (*f)(ctx, rows); err != nil {
 			return d, err
 		}
 	}
@@ -380,17 +441,26 @@ func (l *Leaf) CloseIngress(ctx context.Context, tileID string) error {
 }
 
 func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) error {
-	host := strings.ToLower(strings.TrimSpace(s.Host))
-	if !hostRe.MatchString(host) {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.Host)), ".") // the dotted form is never stored
+	if err := CheckHost(host); err != nil {
 		return errs.Invalidf("host", "%q is not a host name", s.Host)
 	}
-	path := strings.TrimSpace(s.Path)
-	if path == "/" {
-		path = ""
+	if err := checkHostLength(host); err != nil {
+		return err
 	}
-	if path != "" && (!strings.HasPrefix(path, "/") || strings.ContainsAny(path, " *{}")) {
-		return errs.Invalidf("path", "a path starts with / and has no spaces, * or braces")
+	path, err := CleanPath(s.Path)
+	if err == nil && strings.Contains(strings.TrimSpace(s.Path), " ") {
+		err = errs.Invalidf("path", "a path has no spaces, write %%20")
 	}
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		if p := strings.TrimSpace(s.Path); p != "" && p != "/" {
+			return errs.Invalidf("path", "that path is the whole host, leave the path empty")
+		}
+	}
+	path = strings.ReplaceAll(path, " ", "%20") // stored as the URL writes it; the build reads it back
 	https, force := On(s.HTTPS), On(s.ForceHTTPS)
 	if https && strings.HasPrefix(host, "*.") && !dns01 {
 		return errs.Invalidf("host", "a wildcard host needs a managed DNS domain for its certificate")
@@ -400,38 +470,38 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 		return errs.Invalidf("redirect_to", "%q is not a host name", s.RedirectTo)
 	}
 	if redirect == "" && (s.Port < 1 || s.Port > 65535) {
-		return errs.Invalidf("port", "the domain needs a container port")
-	}
-	var names []string
-	if fa := s.Extras.ForwardAuth; fa != nil && l.orgNames != nil {
-		// A public host needs no names; skip the replica listing.
-		if _, pub := publicAddr(fa.URL); !pub {
-			var err error
-			if names, err = l.orgNames(ctx, d.TileID); err != nil {
-				return err
-			}
-		}
+		return errs.Invalidf("port", "the container port must be 1 to 65535")
 	}
 	raw := strings.TrimSpace(s.RawCaddy)
-	if err := checkExtras(s.Extras, names, raw != ""); err != nil {
+	if err := checkExtras(s.Extras, raw != ""); err != nil {
 		return err
+	}
+	if fa := s.Extras.ForwardAuth; fa != nil {
+		if err := l.checkFwdTarget(ctx, *d, fa.URL); err != nil {
+			return err
+		}
 	}
 	s.Extras.Through = ThroughOf(s.Extras.Through)
 	if raw != "" {
-		var route map[string]any
-		if json.Unmarshal([]byte(raw), &route) != nil {
-			return errs.Invalidf("raw_caddy", "raw Caddy config must be one JSON route object")
+		if err := checkRaw(raw); err != nil {
+			return errs.Invalidf("raw_caddy", "%s", err.Error())
 		}
 	}
 	all, err := l.domains.List(ctx)
 	if err != nil {
 		return err
 	}
-	taken := slices.ContainsFunc(all, func(o store.Domain) bool {
-		return o.ID != d.ID && o.Host == host && o.Path == path
-	})
-	if taken {
-		return errs.Conflictf("%s%s is already attached to a tile", host, path)
+	if i := slices.IndexFunc(all, func(o store.Domain) bool {
+		return o.ID != d.ID && strings.EqualFold(o.Host, host) && PathKey(o.Path) == PathKey(path)
+	}); i >= 0 {
+		if !l.sameOrg(ctx, d.TileID, all[i].TileID) {
+			return errs.Conflictf("%s%s is already used by another organization", host, path) // nothing of theirs is named
+		}
+		on := "another tile"
+		if l.tileName != nil {
+			on = "tile " + l.tileName(ctx, all[i].TileID)
+		}
+		return errs.Conflictf("%s%s already exists on %s (upper and lower case count as the same)", all[i].Host, all[i].Path, on)
 	}
 	extras, _ := json.Marshal(s.Extras)
 	d.Host = host
@@ -449,11 +519,51 @@ func (l *Leaf) fill(ctx context.Context, d *store.Domain, s Spec, dns01 bool) er
 	return nil
 }
 
-func checkExtras(e Extras, orgNames []string, raw bool) error {
+// checkFwdTarget refuses a new forward auth URL that cannot be served: one
+// that does not resolve, or names a loopback or link-local address. A URL the
+// row already holds is not looked at again, so a row can be edited or promoted
+// while DNS is down. A private host is accepted; the deploy asks for approval.
+// One lookup, under the request's ctx; the org's tile names are listed only
+// when that lookup alone does not settle it.
+func (l *Leaf) checkFwdTarget(ctx context.Context, d store.Domain, rawURL string) error {
+	if old, err := ExtrasOf(d); err == nil && old.ForwardAuth != nil && old.ForwardAuth.URL == rawURL {
+		return nil
+	}
+	var approved []netip.Addr
+	if l.approved != nil {
+		if host, port, herr := FwdHost(rawURL); herr == nil {
+			var aerr error
+			if approved, aerr = l.approved(ctx, d.TileID, host, port); aerr != nil {
+				return aerr
+			}
+		}
+	}
+	err := ResolveFwd(ctx, rawURL, nil, approved).Err
+	var ap *FwdApprovalError
+	if err == nil || errors.As(err, &ap) {
+		return nil
+	}
+	var lk *FwdLookupError
+	if errors.As(err, &lk) && l.orgNames != nil {
+		names, nerr := l.orgNames(ctx, d.TileID)
+		if nerr != nil {
+			return nerr
+		}
+		if OrgHas(names, lk.Host) {
+			return nil
+		}
+	}
+	if _, ok := errs.IsInvalid(err); ok {
+		return err
+	}
+	return errs.Invalidf(fwdField, "%s", err.Error())
+}
+
+func checkExtras(e Extras, raw bool) error {
 	if err := CheckGuard(e, raw); err != nil {
 		return err
 	}
-	return checkRest(e, orgNames)
+	return checkRest(e)
 }
 
 // CheckGuard validates through and allow; raw says the row carries raw Caddy
@@ -476,9 +586,106 @@ func CheckGuard(e Extras, raw bool) error {
 	return nil
 }
 
-func checkRest(e Extras, orgNames []string) error {
+// CheckHost is whether h is a host name Caddy's host matcher will take: the
+// shape of a name, and its punycode labels (a bad one, xn--z.example.net, makes
+// Caddy refuse the whole config of the node).
+func CheckHost(h string) error {
+	if !hostRe.MatchString(h) {
+		return errors.New("not a host name")
+	}
+	return checkIDNA(h)
+}
+
+// checkHostLength is DNS's limit: 253 characters, 63 in a label.
+func checkHostLength(h string) error {
+	if len(h) > 253 {
+		return errs.Invalidf("host", "a host name has at most 253 characters")
+	}
+	for _, l := range strings.Split(h, ".") {
+		if len(l) > 63 {
+			return errs.Invalidf("host", "a part of a host name has at most 63 characters")
+		}
+	}
+	return nil
+}
+
+// checkIDNA is the one thing about a stored host that Caddy refuses to load.
+func checkIDNA(h string) error {
+	_, err := idna.ToASCII(h)
+	return err
+}
+
+// checkRaw is the shape Caddy needs of a raw route: one JSON object, a
+// "match" list of objects and a "handle" list of objects that each name a
+// handler. Whether the handler exists only Caddy can say.
+func checkRaw(raw string) error {
+	// Caddy decodes a route strictly: a key it does not know or one of the
+	// wrong type fails the whole config before any route is set up.
+	var r struct {
+		Group    string                       `json:"group"`
+		Match    []map[string]json.RawMessage `json:"match"`
+		Handle   []map[string]json.RawMessage `json:"handle"`
+		Terminal bool                         `json:"terminal"`
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if !json.Valid([]byte(raw)) || dec.Decode(&r) != nil { // Valid also refuses what follows the object
+		return errors.New("raw Caddy config must be one JSON route object with match and handle as lists of objects")
+	}
+	for _, h := range r.Handle {
+		var name string
+		if json.Unmarshal(h["handler"], &name) != nil || name == "" {
+			return errors.New("every handler of a raw Caddy route needs a \"handler\" name")
+		}
+	}
+	return nil
+}
+
+// maxSeconds bounds the timeouts of a row: Caddy refuses a duration it cannot
+// hold (99999999999s), and a day is no useful timeout to go beyond.
+const maxSeconds = 86400
+
+// checkLimits refuses the numbers of a row that Caddy would refuse to load.
+func checkLimits(e Extras) error {
+	if t := e.Timeouts; t != nil && (t.Dial > maxSeconds || t.Read > maxSeconds || t.Write > maxSeconds) {
+		return errs.Invalidf("proxy.timeouts", "must be %d seconds or less", maxSeconds)
+	}
+	if e.MaxBodyMB > maxBodyMB {
+		return errs.Invalidf("proxy.max_body_mb", "must be %d or less", maxBodyMB)
+	}
+	return nil
+}
+
+const maxBodyMB = 1 << 20
+
+// What Caddy itself cannot hold: a duration is nanoseconds in an int64, a body
+// limit is bytes in one. A stored row below these (the save limits above are
+// newer) serves as before.
+const (
+	caddySeconds = 1<<63/1000000000 - 1
+	caddyBodyMB  = 1<<43 - 1
+)
+
+// checkCaddyLimits holds only what Caddy refuses or overflows.
+func checkCaddyLimits(e Extras) error {
+	if t := e.Timeouts; t != nil && (t.Dial > caddySeconds || t.Read > caddySeconds || t.Write > caddySeconds) {
+		return errs.Invalidf("proxy.timeouts", "a timeout is too long for the proxy")
+	}
+	if e.MaxBodyMB > caddyBodyMB {
+		return errs.Invalidf("proxy.max_body_mb", "the body limit is too large for the proxy")
+	}
+	return nil
+}
+
+func checkRest(e Extras) error {
+	if err := checkLimits(e); err != nil {
+		return err
+	}
 	if e.BasicAuth != nil && e.BasicAuth.User == "" {
 		return errs.Invalidf("proxy.basic_auth.user", "basic auth needs a user")
+	}
+	if a := e.BasicAuth; a != nil && strings.Contains(a.User, ":") && !strings.Contains(a.User, "${{") {
+		return errs.Invalidf("proxy.basic_auth.user", "a user has no colon, a browser would cut it there")
 	}
 	if e.MaxBodyMB < 0 {
 		return errs.Invalidf("proxy.max_body_mb", "must not be negative")
@@ -486,7 +693,7 @@ func checkRest(e Extras, orgNames []string) error {
 	if t := e.Timeouts; t != nil && (t.Dial < 0 || t.Read < 0 || t.Write < 0) {
 		return errs.Invalidf("proxy.timeouts", "must not be negative")
 	}
-	if err := checkProxyStrings(e, orgNames); err != nil {
+	if err := checkProxyStrings(e); err != nil {
 		return err
 	}
 	for k := range e.Headers {
@@ -528,23 +735,12 @@ var headerTokenRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 // checkProxyStrings is every user string that lands in the Caddy JSON, the
 // ones Caddy would expand as placeholders or that name a header. checkExtras
 // runs it on write; domainRoute runs it again on build, so a row that got
-// into the store another way leaves its tile out instead of serving open.
-// orgNames are the replica names of the domain's own org: Caddy sits on every
-// tile's ingress network, so any other private host it dials is another org's
-// tile, the panel or the LAN.
-func checkProxyStrings(e Extras, orgNames []string) error {
+// into the store another way is held instead of served open.
+// Grammar only: where the forward auth host leads is the build's Fwd map.
+func checkProxyStrings(e Extras) error {
 	if fa := e.ForwardAuth; fa != nil {
-		u, err := url.Parse(fa.URL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return errs.Invalidf("proxy.forward_auth.url", "must be an http or https URL with a host")
-		}
-		if err := CheckBraces("proxy.forward_auth.url", fa.URL); err != nil {
+		if _, _, err := FwdHost(fa.URL); err != nil {
 			return err
-		}
-		// forwardAuth pins the address checked here into the dial, so a name
-		// that flips to a private one afterwards (DNS rebinding) is not followed.
-		if _, pub := publicAddr(fa.URL); !slices.Contains(orgNames, strings.ToLower(u.Hostname())) && !pub {
-			return errs.Invalidf("proxy.forward_auth.url", "must name a public host or a tile of the same org")
 		}
 		for _, n := range fa.CopyHeaders {
 			if !headerTokenRe.MatchString(n) {
@@ -559,6 +755,3 @@ func checkProxyStrings(e Extras, orgNames []string) error {
 	}
 	return nil
 }
-
-// publicAddr is the public-address check, a var so tests need no DNS.
-var publicAddr = s3.PublicAddr

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,7 +55,12 @@ func TestRefusals(t *testing.T) {
 		{"duplicate top key", "version: 1.0.0", "version: 1.0.0\nversion: 2", "version"},
 		{"unknown nested key", "  cpu: 0.25", "  cpu: 0.25\n  gpu: 1", `"gpu"`},
 		{"unknown job", "  - panel_ui", "  - mail", "jobs[2]"},
-		{"ingress needs dns", "  - dns\n", "", "needs the dns job"},
+		{"direct is reserved", "name: proxy", "name: direct", "tile_ingress[0].name"},
+		{"private needs depth 0", "    max_depth: 1\n", "    max_depth: 1\n    public_records: false\n", "max_depth"},
+		{"private needs stackr_proxy", "    max_depth: 1\n", "    max_depth: 0\n    public_records: false\n", "private listener"},
+		{"stackr_proxy and out", "  - out: api.example.com", "  - stackr_proxy: true\n    out: api.example.com", "network[0].stackr_proxy"},
+		{"stackr_proxy twice", "  - out: api.example.com\n    reason: To call the provider API.\n", "  - stackr_proxy: true\n    reason: One.\n  - stackr_proxy: true\n    reason: Two.\n", "network[1].stackr_proxy"},
+		{"stackr_proxy needs a reason", "  - out: api.example.com\n    reason: To call the provider API.\n", "  - stackr_proxy: true\n", "network[0].reason"},
 		{"no setup", "setup:", "setupx:", `"setupx"`},
 		{"field type", "type: switch", "type: color", "type"},
 		{"field name", "name: token", "name: Token", "name"},
@@ -97,7 +103,7 @@ func TestSizeCapAndKeyEcho(t *testing.T) {
 }
 
 func TestPermissionList(t *testing.T) {
-	if len(Permissions) != 3 {
+	if len(Permissions) != 4 {
 		t.Fatalf("permissions = %d", len(Permissions))
 	}
 	for _, p := range Permissions {
@@ -188,5 +194,153 @@ func TestManifestRefusesBuiltinLabel(t *testing.T) {
 		if !errors.As(err, &r) || r.Key != "label" {
 			t.Errorf("%q: %v", l, err)
 		}
+	}
+}
+
+// An ingress only manifest needs no dns job.
+func TestIngressOnlyNeedsNoDNS(t *testing.T) {
+	s := strings.Replace(fixture(t), "  - dns\n", "", 1)
+	if _, err := Parse([]byte(s), builtin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A private entry with its stackr_proxy ask is accepted, and only a server
+// level install may keep the ask.
+func TestPrivateIngressWithStackrProxy(t *testing.T) {
+	s := strings.Replace(fixture(t), "    max_depth: 1\n", "    max_depth: 0\n    public_records: false\n", 1)
+	s = strings.Replace(s, "  - out: api.example.com", "  - stackr_proxy: true\n    reason: To hand visitors to the private listener.\n  - out: api.example.com", 1)
+	if _, err := Parse([]byte(s), builtin); err == nil || !strings.Contains(err.Error(), "needs_public_ip") {
+		t.Fatalf("private + needs_public_ip = %v", err)
+	}
+	s = strings.Replace(s, "    needs_public_ip: true\n", "", 1)
+	m, err := Parse([]byte(s), builtin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.TileIngress[0].Private() || len(m.Network) != 2 || !m.Network[0].StackrProxy {
+		t.Fatalf("parsed wrong: %+v", m)
+	}
+	err = m.ServerOnly()
+	var r *Refusal
+	if !errors.As(err, &r) || r.Key != "network[0].stackr_proxy" {
+		t.Fatalf("server only = %v", err)
+	}
+	plain, _ := Parse([]byte(fixture(t)), builtin)
+	if plain.ServerOnly() != nil || plain.TileIngress[0].Private() {
+		t.Fatal("a plain manifest is not server only or private")
+	}
+}
+
+// The connector image's own manifest is a server level, ingress only, private
+// ingress manifest that reaches the private listener.
+func TestTailscaleManifestIsAccepted(t *testing.T) {
+	b, err := os.ReadFile("../../../../cmd/stackr-tailscale/manifest.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseWithLifecycle(b, builtin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(m.Jobs, "dns") || !slices.Contains(m.Jobs, "tile_ingress") || len(m.TileIngress) != 1 {
+		t.Fatalf("jobs = %v, ingress = %+v", m.Jobs, m.TileIngress)
+	}
+	if e := m.TileIngress[0]; e.Name != "tailscale" || !e.Private() || e.MaxDepth != 0 {
+		t.Fatalf("entry = %+v", e)
+	}
+	if !m.CanServePrivateIngress() || m.ServerOnly() == nil {
+		t.Fatal("the manifest does not grant private listener access at server level")
+	}
+}
+
+func TestWhen(t *testing.T) {
+	const us = "          - us\n"
+	add := func(field, equals string) string {
+		return us + "      - name: eu_id\n        label: EU id\n        type: text\n        when:\n          field: " + field + "\n          equals: " + equals + "\n" +
+			"    guides:\n      - title: How\n        steps:\n          - One.\n        when:\n          field: " + field + "\n          equals: " + equals + "\n"
+	}
+	try := func(field, equals string) error {
+		_, err := Parse([]byte(strings.Replace(fixture(t), us, add(field, equals), 1)), builtin)
+		return err
+	}
+	if err := try("region", "eu"); err != nil {
+		t.Fatalf("good when refused: %v", err)
+	}
+	for _, c := range []struct{ field, equals, want string }{
+		{"nope", "eu", "when.field"},
+		{"account", "eu", "not a choice field"},
+		{"region", "asia", "when.equals"},
+	} {
+		if err := try(c.field, c.equals); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("when %s=%s: err = %v, want %q", c.field, c.equals, err, c.want)
+		}
+	}
+	// a field may only look at one that comes before it
+	early := strings.Replace(fixture(t), "      - name: account\n", "      - name: account\n        when:\n          field: region\n          equals: eu\n", 1)
+	if _, err := Parse([]byte(early), builtin); err == nil || !strings.Contains(err.Error(), "when.field") {
+		t.Errorf("forward when: err = %v", err)
+	}
+}
+
+// pattern, message, choice_labels, edit_only, busy and guide code parse, and
+// a bad one is refused when the manifest loads, never later at a form.
+func TestFormShapeKeys(t *testing.T) {
+	base := fixture(t)
+	good := strings.Replace(base, "        label: Account name\n        type: text\n",
+		"        label: Account name\n        type: text\n        pattern: '^[a-z]+$'\n        message: Lowercase letters only.\n        edit_only: true\n", 1)
+	good = strings.Replace(good, "          - eu\n          - us\n", "          - eu\n          - us\n        choice_labels:\n          eu: Europe\n          us: United States\n", 1)
+	good = strings.Replace(good, "    hint: Make a token with read and edit rights on your zones.\n",
+		"    hint: Make a token with read and edit rights on your zones.\n    busy: Joining...\n    guides:\n      - title: Rules\n        steps:\n          - 'Use {account|acme}.'\n        code:\n          - |\n            {\"account\": \"{account|acme}\"}\n", 1)
+	m, err := Parse([]byte(good), builtin)
+	if err != nil {
+		t.Fatalf("good manifest refused: %v", err)
+	}
+	st := m.Setup[0]
+	acc, reg := st.Fields[1], st.Fields[4]
+	if acc.Pattern != "^[a-z]+$" || acc.Message != "Lowercase letters only." || !acc.EditOnly ||
+		reg.ChoiceLabels["us"] != "United States" || st.Busy != "Joining..." || len(st.Guides[0].Code) != 1 {
+		t.Fatalf("parsed wrong: %+v", st)
+	}
+	for _, c := range []struct{ name, from, to, want string }{
+		{"bad regexp", "pattern: '^[a-z]+$'", "pattern: '^[a-z'", "pattern"},
+		{"pattern without message", "        message: Lowercase letters only.\n", "", "pattern and message"},
+		{"label of a missing choice", "          eu: Europe", "          asia: Asia", "choice_labels"},
+		{"required and edit only", "        type: text\n        pattern", "        type: text\n        required: true\n        pattern", "edit_only"},
+		{"placeholder names a secret", "'Use {account|acme}.'", "'Use {token|x}.'", "not a secret"},
+		{"placeholder names nothing", "'Use {account|acme}.'", "'Use {nope|x}.'", "must name a field"},
+	} {
+		if !strings.Contains(good, c.from) {
+			t.Fatalf("%s: fixture lacks %q", c.name, c.from)
+		}
+		if _, err := Parse([]byte(strings.Replace(good, c.from, c.to, 1)), builtin); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+	// pattern on a non text field
+	if _, err := Parse([]byte(strings.Replace(base, "        type: switch\n", "        type: switch\n        pattern: x\n        message: x.\n", 1)), builtin); err == nil || !strings.Contains(err.Error(), "text fields only") {
+		t.Errorf("pattern on a switch: %v", err)
+	}
+}
+
+func TestNotPatternAndLowercaseKeys(t *testing.T) {
+	base := fixture(t)
+	add := func(extra string) string {
+		return strings.Replace(base, "        label: Account name\n        type: text\n", "        label: Account name\n        type: text\n"+extra, 1)
+	}
+	m, err := Parse([]byte(add("        lowercase: true\n        not_pattern: '(?i)^tskey-'\n        not_message: This is the secret.\n")), builtin)
+	if err != nil || !m.Setup[0].Fields[1].Lowercase || m.Setup[0].Fields[1].NotPattern != "(?i)^tskey-" {
+		t.Fatalf("good: %v", err)
+	}
+	for name, c := range map[string]struct{ extra, want string }{
+		"not_pattern alone": {"        not_pattern: x\n", "not_pattern and not_message"},
+		"bad regexp":        {"        not_pattern: '['\n        not_message: No.\n", "not_pattern"},
+	} {
+		if _, err := Parse([]byte(add(c.extra)), builtin); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Parse([]byte(strings.Replace(base, "        type: switch\n", "        type: switch\n        lowercase: true\n", 1)), builtin); err == nil {
+		t.Error("lowercase on a switch accepted")
 	}
 }

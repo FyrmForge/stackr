@@ -57,6 +57,22 @@ This is the way off a dev build, which the Update button cannot move.
 
 A box installed before the `stkr` rename keeps its `stackr` command, and the installer never removes it. Running the installer on the panel's box adds `stkr`. The Update button does not: run `sudo ln -s /usr/local/bin/stackr /usr/local/bin/stkr` once.
 
+## Upgrade notes
+
+### Addresses that said direct now answer direct
+
+The approval flow for `direct` is gone. An address whose row says direct is served direct, PR envs included. Before, with the server setting `sites_through` at `proxy`, such a row was held and answered only through the proxy until an admin approved it. On upgrade those held rows open.
+
+At the first start after the upgrade stackr raises a warning problem, "N addresses that said direct now answer direct visits", with the first five hosts and a count of the rest. It links to Admin, Domains. Look at the list. If a host should stay behind the proxy, set it to `proxy` in its drawer or its stack file. Press Dismiss on the problem when you have read it. It does not come back.
+
+Approvals parked on a direct ask are cleared. A job that waited only for that is queued again. A job that also waits for an internet or host-mount approval keeps those.
+
+`sites_through` itself stays. It is still a default, and still refused as `proxy` while `trusted_proxies` is empty.
+
+### Tier defaults and env pins
+
+Tiers gain `tile_ingress` and `pin`, and envs gain a stored pin. Every env stays where it is. An env that sits on a placement different from what its stack, org or `default` would give keeps it as its own pin. See [Placements](placements.md#which-pin-wins).
+
 ## Notes
 
 - A dev build cannot upgrade from the panel. Use the installer.

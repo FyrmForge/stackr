@@ -10,7 +10,7 @@ import (
 	appdb "github.com/FyrmForge/stackr/internal/db"
 )
 
-// 035 puts every node that exists at the upgrade Off (address_off = 1) and
+// 046 puts every node that exists at the upgrade Off (address_off = 1) and
 // leaves the rest of the row alone; a node made after it is 0 (Automatic).
 func TestNodeAddressOffMigration(t *testing.T) {
 	db, err := sqlite.ConnectContext(context.Background(), filepath.Join(t.TempDir(), "d.db"))

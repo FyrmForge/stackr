@@ -342,7 +342,32 @@ func (n *Account) set(ctx context.Context, zone string, rs []libdns.Record) ([]l
 // type and value), the put ones are added; other records of the same name
 // and type stay.
 func (n *Account) replace(ctx context.Context, zone string, del, put []libdns.Record) error {
-	return n.edit(ctx, zone, func(hs []host) ([]host, bool) {
+	return n.replaceChecked(ctx, zone, del, put, nil)
+}
+
+// ReplaceChecked compares the reviewed host against the same getHosts response
+// used to build setHosts. Unrelated changes elsewhere in the zone survive.
+func (n *Account) ReplaceChecked(ctx context.Context, zone string, del, put []libdns.Record, check func([]libdns.Record) bool) error {
+	err := n.replaceChecked(ctx, zone, del, put, check)
+	if _, ok := errs.IsConflict(err); ok {
+		return err
+	}
+	return n.plain(err)
+}
+
+func (n *Account) replaceChecked(ctx context.Context, zone string, del, put []libdns.Record, check func([]libdns.Record) bool) error {
+	stale := false
+	err := n.edit(ctx, zone, func(hs []host) ([]host, bool) {
+		if check != nil {
+			live := make([]libdns.Record, len(hs))
+			for i, h := range hs {
+				live[i] = h.record()
+			}
+			if !check(live) {
+				stale = true
+				return hs, false
+			}
+		}
 		hs = slices.DeleteFunc(hs, func(h host) bool {
 			return slices.ContainsFunc(del, func(r libdns.Record) bool { return toHost(r).same(h) })
 		})
@@ -353,6 +378,10 @@ func (n *Account) replace(ctx context.Context, zone string, del, put []libdns.Re
 		}
 		return hs, true
 	})
+	if stale {
+		return errs.Conflictf("DNS changed during the update. Review the records and retry.")
+	}
+	return err
 }
 
 // Delete removes the records matching rs by name, type and value; others

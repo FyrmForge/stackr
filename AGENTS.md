@@ -511,6 +511,14 @@ On validation errors, return the **form component** (not the full page) with
 status 422. HTMX swaps the form in-place; for non-JS fallback the full page
 renders.
 
+## Live UI (hard rule)
+
+- Keep changing panel data current through server-pushed updates. Never require a manual refresh. Do not add polling. Migrate existing polling separately.
+- Show progress immediately with HTMX request indicators. For synchronous actions, show the result or error when the request ends.
+- For background work, keep progress visible after the request ends. Carry the queued or running job in the view model so live updates, reloads and other tabs show its actual state until completion. Show the result or error and restore available actions.
+- Never use timers or optimistic guesses to infer job state.
+- Before calling UI work ready, exercise every new action in a running panel from click to completion. For background jobs, also reload mid-job and verify progress and completion in a second tab.
+
 ## CSS
 
 Tailwind CSS — classes directly in templ components. Config in `ui/tailwind.config.js`.

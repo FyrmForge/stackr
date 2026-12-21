@@ -244,8 +244,8 @@ func (o *Orchestrator) tileSource(ctx context.Context, tileID string) (tileSrc, 
 
 // movedTo is the change that repoints custom record r at host, if one
 // does: an A in zone z, a name inside the connector's scope, z still to do.
-func movedTo(cs []AddressChange, z store.DNSDomain, host string, r store.CustomRecord) (AddressChange, bool) {
-	if r.Type != "A" || !dnscap.InScope(z, dnscap.Name(host, z.Name)) {
+func movedTo(plan HostPlan, cs []AddressChange, z store.DNSDomain, host string, r store.CustomRecord) (AddressChange, bool) {
+	if r.PrivateOnly || privateRecordName(plan, host) || r.Type != "A" || !dnscap.InScope(z, dnscap.Name(host, z.Name)) {
 		return AddressChange{}, false
 	}
 	i := slices.IndexFunc(cs, func(c AddressChange) bool {
@@ -264,10 +264,14 @@ func (o *Orchestrator) typedLeft(ctx context.Context, z dnscap.ZoneMoved) bool {
 	if err != nil {
 		return false
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return true
+	}
 	cs := []AddressChange{{Old: z.Old, New: z.New, Zones: []string{z.Zone}}}
 	for _, row := range zones {
 		if row.Name == z.Zone && slices.ContainsFunc(row.Records, func(r store.CustomRecord) bool {
-			_, ok := movedTo(cs, row, dnscap.CustomFQDN(r.Name, row.Name), r)
+			_, ok := movedTo(plan, cs, row, dnscap.CustomFQDN(r.Name, row.Name), r)
 			return ok
 		}) {
 			return true
@@ -281,7 +285,7 @@ func (o *Orchestrator) typedLeft(ctx context.Context, z dnscap.ZoneMoved) bool {
 	for _, d := range ds {
 		for _, r := range d.Records {
 			if row, ok := dnscap.ZoneOf(dnscap.CustomFQDN(r.Name, d.Host), zones); ok && row.Name == z.Zone {
-				if _, file, ok, err := o.tileMove(ctx, cs, zones, d, r, srcs); ok && err == nil && file == "" {
+				if _, file, ok, err := o.tileMove(ctx, plan, cs, zones, d, r, srcs); ok && err == nil && file == "" {
 					return true
 				}
 			}
@@ -294,8 +298,8 @@ func (o *Orchestrator) typedLeft(ctx context.Context, z dnscap.ZoneMoved) bool {
 // that repoints it, and the stack file that declares it ("" = made in the
 // panel). ok is false for a wildcard host, a zone the tile's org may not
 // use (the sync writes no record there) and a record no change covers.
-func (o *Orchestrator) tileMove(ctx context.Context, cs []AddressChange, zones []store.DNSDomain, d store.Domain, r store.CustomRecord, srcs map[string]tileSrc) (c AddressChange, file string, ok bool, err error) {
-	if strings.HasPrefix(d.Host, "*.") {
+func (o *Orchestrator) tileMove(ctx context.Context, plan HostPlan, cs []AddressChange, zones []store.DNSDomain, d store.Domain, r store.CustomRecord, srcs map[string]tileSrc) (c AddressChange, file string, ok bool, err error) {
+	if strings.HasPrefix(d.Host, "*.") || holdCustomRecord(plan, d.Host, dnscap.CustomFQDN(r.Name, d.Host), r) {
 		return c, "", false, nil
 	}
 	src, seen := srcs[d.TileID]
@@ -310,7 +314,7 @@ func (o *Orchestrator) tileMove(ctx context.Context, cs []AddressChange, zones [
 	if !found || !dnscap.MayUse(z, src.org) {
 		return c, "", false, nil
 	}
-	c, ok = movedTo(cs, z, host, r)
+	c, ok = movedTo(plan, cs, z, host, r)
 	return c, src.file, ok, nil
 }
 
@@ -342,6 +346,11 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 			}
 		}
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		failAll("the ingress plan could not be read: " + err.Error())
+		return fails
+	}
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		failAll("the domains could not be read: " + err.Error())
@@ -351,7 +360,7 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 	for _, d := range ds {
 		var touched []string
 		for _, r := range d.Records {
-			c, _, ok, err := o.tileMove(ctx, cs, zones, d, r, srcs)
+			c, _, ok, err := o.tileMove(ctx, plan, cs, zones, d, r, srcs)
 			if err != nil {
 				failAll("the tiles could not be read: " + err.Error())
 				return fails
@@ -363,7 +372,7 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 		if len(touched) == 0 {
 			continue
 		}
-		if err := o.rewriteTileRow(ctx, cs, zones, d.ID, srcs, note); err != nil {
+		if err := o.rewriteTileRow(ctx, plan, cs, zones, d.ID, srcs, note); err != nil {
 			for _, z := range touched {
 				fails.failZone(z, fmt.Sprintf("%s could not be saved: %v", d.Host, err))
 			}
@@ -373,12 +382,12 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 	// (org or server) carries them.
 	for _, z := range zones {
 		if !slices.ContainsFunc(z.Records, func(r store.CustomRecord) bool {
-			_, ok := movedTo(cs, z, dnscap.CustomFQDN(r.Name, z.Name), r)
+			_, ok := movedTo(plan, cs, z, dnscap.CustomFQDN(r.Name, z.Name), r)
 			return ok
 		}) {
 			continue
 		}
-		if err := o.rewriteZoneRecords(ctx, cs, z.ID); err != nil {
+		if err := o.rewriteZoneRecords(ctx, plan, cs, z.ID); err != nil {
 			fails.failZone(z.Name, fmt.Sprintf("the records of %s could not be saved: %v", z.Name, err))
 		}
 	}
@@ -410,7 +419,7 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 // rewriteTileRow rewrites tile domain id's typed A records. It reads the
 // row again right before the write (dns01 is worked out first), so a user's
 // edit since the list is kept; a row that is gone is skipped.
-func (o *Orchestrator) rewriteTileRow(ctx context.Context, cs []AddressChange, zones []store.DNSDomain, id string, srcs map[string]tileSrc, note func(AddressChange, string)) error {
+func (o *Orchestrator) rewriteTileRow(ctx context.Context, plan HostPlan, cs []AddressChange, zones []store.DNSDomain, id string, srcs map[string]tileSrc, note func(AddressChange, string)) error {
 	list, err := o.domains.List(ctx)
 	if err != nil {
 		return err
@@ -430,7 +439,7 @@ func (o *Orchestrator) rewriteTileRow(ctx context.Context, cs []AddressChange, z
 	recs := slices.Clone(d.Records)
 	changed := false
 	for i, r := range recs {
-		c, file, ok, err := o.tileMove(ctx, cs, zones, d, r, srcs)
+		c, file, ok, err := o.tileMove(ctx, plan, cs, zones, d, r, srcs)
 		switch {
 		case err != nil:
 			return err
@@ -455,7 +464,7 @@ func (o *Orchestrator) rewriteTileRow(ctx context.Context, cs []AddressChange, z
 
 // rewriteZoneRecords reads managed domain id again under its row mutex, so
 // a write of its records never lands on a row another verb changed meanwhile.
-func (o *Orchestrator) rewriteZoneRecords(ctx context.Context, cs []AddressChange, id string) error {
+func (o *Orchestrator) rewriteZoneRecords(ctx context.Context, plan HostPlan, cs []AddressChange, id string) error {
 	unlock := o.rowLock(id)
 	defer unlock()
 	rows, err := o.dns.All(ctx)
@@ -470,7 +479,7 @@ func (o *Orchestrator) rewriteZoneRecords(ctx context.Context, cs []AddressChang
 	recs := slices.Clone(z.Records)
 	changed := false
 	for j, r := range recs {
-		if c, ok := movedTo(cs, z, dnscap.CustomFQDN(r.Name, z.Name), r); ok {
+		if c, ok := movedTo(plan, cs, z, dnscap.CustomFQDN(r.Name, z.Name), r); ok {
 			recs[j].Value, changed = c.New, true
 		}
 	}
@@ -589,7 +598,7 @@ func (o *Orchestrator) holdText(ctx context.Context, c AddressChange) string {
 		return fmt.Sprintf("The address changed from %s to %s. %s", c.Old, c.New, c.ProbeText())
 	}
 	if c.Hold != HoldShared {
-		return fmt.Sprintf("The address changed from %s to %s. Records made outside stackr wait for you.", c.Old, c.New)
+		return fmt.Sprintf("The address changed from %s to %s. Managed records wait for you.", c.Old, c.New)
 	}
 	who := "another node"
 	if n, err := o.store.Nodes.Get(ctx, c.HoldNode); err == nil {

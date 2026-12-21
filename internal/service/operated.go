@@ -10,6 +10,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
 	mflow "github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/opmember"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
@@ -73,7 +74,7 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 		}
 	}
 	var out, sl Tile
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
+	create := func(tx store.Tx) error {
 		tl := tile.New(tx.Tiles, o.docker, nil)
 		var err error
 		if out, err = tl.Create(ctx, t); err != nil {
@@ -113,6 +114,9 @@ func (o *Orchestrator) createOperated(ctx context.Context, t Tile, engine, slice
 			ProvisionFrom: &from,
 		})
 		return err
+	}
+	err = o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(st.OrgID, st.ID, e.ID)), func() error {
+		return o.store.Tx(ctx, create)
 	})
 	return out, sl, err
 }
@@ -274,7 +278,7 @@ func (o *Orchestrator) CreateSliceTile(
 	if defaultAccess != "" {
 		t.DefaultAccess = &defaultAccess
 	}
-	return o.tiles.Create(ctx, t)
+	return o.createTileIn(ctx, st, t)
 }
 
 // sliceTile is tile id when it is a slice tile.

@@ -32,7 +32,7 @@ type S3Admin interface {
 	GrantUser(ctx context.Context, user, bucket string, write bool) error
 	RemoveUser(ctx context.Context, user string) error
 	Protect(ctx context.Context, name string, p s3.Protect) error
-	Restore(ctx context.Context, name, prefix string, exact bool, at time.Time, progress func(s3.RestoreResult)) (s3.RestoreResult, error)
+	Restore(ctx context.Context, name, prefix string, exact bool, at time.Time, progress func(s3.RestoreResult), note func(string)) (s3.RestoreResult, error)
 	Sizes(ctx context.Context, name string) (current, old int64, err error)
 }
 

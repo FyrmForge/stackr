@@ -31,12 +31,40 @@ type Problem struct {
 // StatusView is the Status tab. Word is running, starting, stopped or
 // warning; Sentence is the service's plain line about the container.
 type StatusView struct {
-	Word     string
-	Sentence string
-	Node     string
-	Since    time.Time // the container's start; zero = not running
-	Restarts int       // restarts since it started
-	Problems []Problem
+	Base          string
+	Word          string
+	Sentence      string
+	Node          string
+	Since         time.Time // the container's start; zero = not running
+	Restarts      int       // restarts since it started
+	Problems      []Problem
+	Lifecycle     *LifecycleStatus
+	LastLifecycle *LifecycleOutcome
+	TS       *TSView // the bound Tailscale install; nil for any other
+}
+
+// TSView is the Tailscale panel of the Status tab. Records is set in
+// Headscale mode once the connector has a tailnet address.
+type TSView struct {
+	Mode       string // tailscale | headscale
+	Phase      string // "" before the first report
+	Joined     bool
+	TailnetIP  string
+	Listener   string
+	ListenerOK bool
+	DNSInSync  bool
+	LastReport time.Time
+	Snippet    string
+	Records    *TSRecords
+	ApplyURL   string
+}
+
+// TSRecords is the Headscale extra records file, its hash and its ack.
+type TSRecords struct {
+	File    string
+	Hash    string
+	Check   string
+	Applied bool
 }
 
 // NodeChoice is a node an install may move to; Why is set when it cannot
@@ -55,24 +83,31 @@ type Host struct{ Host, Reason string }
 // SettingsView is the Settings tab. Base is the drawer's path. Remove is
 // nil while the install still has connections (Connections says how many).
 type SettingsView struct {
-	Base        string
-	Label       string
-	Node        string
-	NodeID      string
-	Nodes       []NodeChoice
-	Memory      string // MB, as text
-	CPU         string // cores, as text
-	LimitsNote  string
-	Version     string
-	Image       string
-	Source      string // what the admin installed from; "" on older installs
-	Digest      string
-	UpdateURL   string
-	Perms       []Perm
-	Hosts       []Host
-	Connections int
-	ListURL     string // the connectors list of its level
-	Remove      *c.ConfirmView
+	Base         string
+	Label        string
+	Node         string
+	NodeID       string
+	Nodes        []NodeChoice
+	Memory       string // MB, as text
+	CPU          string // cores, as text
+	LimitsNote   string
+	Version      string
+	Image        string
+	Source       string // what the admin installed from; "" on older installs
+	Digest       string
+	UpdateURL    string
+	Perms        []Perm
+	Hosts        []Host
+	Connections  int
+	ListURL      string // the connectors list of its level
+	Remove       *c.ConfirmView
+	RemoveReview string
+	// RemoveNote replaces the remove warning (the Tailscale uninstall says what is left to do by hand).
+	RemoveNote string
+	// Force finishes a Tailscale uninstall whose cleanup failed; nil otherwise.
+	Force *c.ConfirmView
+	// CleanupError is why that cleanup failed.
+	CleanupError string
 }
 
 // pen is the pencil that opens an editor.
@@ -98,23 +133,36 @@ templ LiveStatus(s StatusView) {
 			</div>
 		</div>
 		<div class="panel p-4">
-			<div class="label">Running since</div>
-			if s.Since.IsZero() {
-				<span class="text-sm text-rw-faint">{ s.Sentence }</span>
+			if s.Lifecycle != nil {
+				@lifecycleProgress(*s.Lifecycle)
 			} else {
-				<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
-				<div class="text-xs text-rw-faint mt-1.5">
-					if s.Restarts == 0 {
-						Not restarted since it started.
-					} else if s.Restarts == 1 {
-						Restarted once.
-					} else {
-						Restarted { strconv.Itoa(s.Restarts) } times.
-					}
-				</div>
+				<div class="label">Running since</div>
+				if s.Since.IsZero() {
+					<span class="text-sm text-rw-faint">{ s.Sentence }</span>
+				} else {
+					<div class="text-sm text-rw-text">@c.Time(s.Since, "02-01 15:04")</div>
+					<div class="text-xs text-rw-faint mt-1.5">
+						if s.Restarts == 0 {
+							Not restarted since it started.
+						} else if s.Restarts == 1 {
+							Restarted once.
+						} else {
+							Restarted { strconv.Itoa(s.Restarts) } times.
+						}
+					</div>
+				}
 			}
 		</div>
 	</div>
+	if s.Lifecycle != nil {
+		@lifecycleActions(s.Base, *s.Lifecycle)
+	}
+	if s.LastLifecycle != nil {
+		@lifecycleOutcome(*s.LastLifecycle)
+	}
+	if s.TS != nil {
+		@tailscale(*s.TS)
+	}
 	<div>
 		<div class="label">Warnings</div>
 		if len(s.Problems) == 0 {
@@ -137,6 +185,96 @@ templ LiveStatus(s StatusView) {
 	</div>
 }
 
+templ tsYes(ok bool, yes, no string) {
+	if ok {
+		{ yes }
+	} else {
+		<span class="text-rw-faint">{ no }</span>
+	}
+}
+
+// tailscale is the connector's own state: joined, address, listener, DNS,
+// the access rules it needs and, in Headscale mode, the records file.
+templ tailscale(t TSView) {
+	<div class="space-y-3">
+		<div class="label">
+			if t.Mode == "headscale" {
+				Headscale
+			} else {
+				Tailscale
+			}
+		</div>
+		<div class="divide-y divide-rw-border [&>*]:py-2">
+			@row("Joined") {
+				if t.Phase == "" {
+					<span class="text-rw-faint">Waiting for the connector</span>
+				} else {
+					@tsYes(t.Joined, "Yes", t.Phase)
+				}
+			}
+			@row("Tailnet address") {
+				if t.TailnetIP == "" {
+					<span class="text-rw-faint">None yet</span>
+				} else {
+					<span class="font-mono text-xs">{ t.TailnetIP }</span>
+				}
+			}
+			@row("Private listener") {
+				if t.Listener != "" {
+					<span class="font-mono text-xs">{ t.Listener }</span>
+				}
+				@tsYes(t.ListenerOK, " answering", " not answering")
+			}
+			@row("DNS") {
+				if t.Mode == "headscale" {
+					@tsYes(t.Records != nil && t.Records.Applied, "Applied", "Waiting for you")
+				} else {
+					@tsYes(t.DNSInSync, "In sync", "Not synced yet")
+				}
+			}
+			@row("Last report") {
+				if t.LastReport.IsZero() {
+					<span class="text-rw-faint">None</span>
+				} else {
+					@c.Time(t.LastReport, "02-01 15:04")
+				}
+			}
+		</div>
+		if t.Snippet != "" {
+			<div class="space-y-1">
+				<div class="settings-label">Access rules</div>
+				<pre class="panel overflow-x-auto px-4 py-3 font-mono text-xs text-rw-text">{ t.Snippet }</pre>
+			</div>
+		}
+		if t.Records != nil {
+			@headscaleRecords(t)
+		}
+		<ul class="space-y-1 text-xs text-rw-faint">
+			if t.Mode != "headscale" {
+				<li>DNS write covers the whole tailnet.</li>
+			}
+			<li>Key expiry is off by default for tagged devices.</li>
+		</ul>
+	</div>
+}
+
+templ headscaleRecords(t TSView) {
+	<div class="space-y-1">
+		<div class="settings-label">Records file</div>
+		<p class="text-xs text-rw-faint">Put it at dns.extra_records_path. Headscale reloads it.</p>
+		<pre class="panel overflow-x-auto px-4 py-3 font-mono text-xs text-rw-text">{ t.Records.File }</pre>
+		if t.Records.Check != "" {
+			<p class="text-xs text-rw-faint">Check from a client: <span class="font-mono">{ t.Records.Check }</span></p>
+		}
+		if !t.Records.Applied && t.ApplyURL != "" {
+			<form novalidate hx-post={ t.ApplyURL } hx-target={ "#" + Root } hx-swap="outerHTML" class="pt-2">
+				<input type="hidden" name="hash" value={ t.Records.Hash }/>
+				<button type="submit" class="btn btn-primary btn-sm">Applied</button>
+			</form>
+		}
+	</div>
+}
+
 // Status is the tab; live says the drawer holds a stream to swap the region.
 templ Status(s StatusView, live bool) {
 	<div class="space-y-5" id="tab-status">
@@ -147,12 +285,13 @@ templ Status(s StatusView, live bool) {
 		} else {
 			@LiveStatus(s)
 		}
+		<div id={ ModalID }></div>
 	</div>
 }
 
 // Logs is the log pane on the install's container.
 templ Logs(pane c.LogPaneView) {
-	<div class="space-y-3" id="tab-logs">
+	<div class="space-y-3" id="tab-logs" sse-swap="gone">
 		@c.LogPane(pane)
 	</div>
 }
@@ -160,7 +299,7 @@ templ Logs(pane c.LogPaneView) {
 // Settings is flat sections with dividers: limits and node, version, what
 // it may do, where it may connect, and last the remove action.
 templ Settings(v SettingsView) {
-	<div id="tab-settings" class="divide-y divide-rw-border">
+	<div id="tab-settings" class="divide-y divide-rw-border" sse-swap="gone">
 		<section class="py-5 first:pt-0 last:pb-0">
 			@limits(v)
 		</section>
@@ -170,9 +309,11 @@ templ Settings(v SettingsView) {
 		<section class="py-5 first:pt-0 last:pb-0">
 			@perms(v)
 		</section>
-		<section class="py-5 first:pt-0 last:pb-0">
-			@hosts(v)
-		</section>
+		if v.RemoveReview == "" {
+			<section class="py-5 first:pt-0 last:pb-0">
+				@hosts(v)
+			</section>
+		}
 		<section class="py-5 first:pt-0 last:pb-0">
 			@remove(v)
 		</section>
@@ -283,11 +424,7 @@ templ version(v SettingsView) {
 			}
 		}
 		@row("Image") {
-			<span class="font-mono text-xs">
-				for _, part := range connectors.Breaks(cmp.Or(v.Source, v.Image)) {
-					<span class="whitespace-nowrap">{ part }</span><wbr/>
-				}
-			</span>
+			@connectors.RefLine(cmp.Or(v.Source, v.Image))
 		}
 		@row("Digest") {
 			<span class="font-mono text-xs" title={ v.Digest }>{ short(v.Digest) }</span>
@@ -338,9 +475,16 @@ templ hosts(v SettingsView) {
 }
 
 templ remove(v SettingsView) {
-	@c.DangerZone(removeWarning(v), v.Label, "") {
-		if v.Remove != nil {
+	@c.DangerZone(removeWarning(v), v.Label, v.CleanupError) {
+		if v.RemoveReview != "" {
+			@reviewRemovalButton(v.RemoveReview)
+		} else if v.Remove != nil {
 			@c.Confirm(*v.Remove)
+			if v.Force != nil {
+				<div class="mt-2">
+					@c.Confirm(*v.Force)
+				</div>
+			}
 		} else if v.ListURL != "" {
 			<a href={ templ.SafeURL(v.ListURL) } class="link text-sm">Go to Connectors</a>
 		}
@@ -348,6 +492,12 @@ templ remove(v SettingsView) {
 }
 
 func removeWarning(v SettingsView) string {
+	if v.RemoveReview != "" {
+		return "Review the cleanup steps and permissions before removing this installation."
+	}
+	if v.RemoveNote != "" {
+		return v.RemoveNote
+	}
 	if v.Remove == nil {
 		return "Remove its " + plural(v.Connections) + " first."
 	}
@@ -361,7 +511,17 @@ func plural(n int) string {
 	return strconv.Itoa(n) + " connections"
 }
 
+// Badge disappears with the install, even when the drawer stays open.
+templ Badge(word string) {
+	<span sse-swap="gone" hx-swap="delete">
+		@c.TileBadge(word)
+	</span>
+}
+
 // Gone is the Status region of an install that was removed meanwhile.
-templ Gone() {
-	<p class="banner" role="status">This connector was removed.</p>
+templ Gone(list string) {
+	<div class="banner" role="status">
+		<p>This connector was removed.</p>
+		<a href={ templ.SafeURL(list) } class="link">Go to Connectors</a>
+	</div>
 }

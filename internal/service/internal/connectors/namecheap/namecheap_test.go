@@ -44,7 +44,7 @@ func TestSplit(t *testing.T) {
 
 // hostsServer answers getHosts with the zone below and records the last
 // setHosts body.
-func hostsServer(t *testing.T, set *[]string) *httptest.Server {
+func hostsServer(t *testing.T, set *[]string, extra ...string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("SLD") != "shop" || r.FormValue("TLD") != "co.uk" {
 			t.Errorf("split %q %q", r.FormValue("SLD"), r.FormValue("TLD"))
@@ -55,7 +55,7 @@ func hostsServer(t *testing.T, set *[]string) *httptest.Server {
 				`<DomainDNSGetHostsResult Domain="shop.co.uk" EmailType="FWD" IsUsingOurDNS="true">` +
 				`<host HostId="1" Name="@" Type="A" Address="109.148.70.232" MXPref="10" TTL="1799" IsActive="true"/>` +
 				`<host HostId="2" Name="mail" Type="MX" Address="mx.example.net." MXPref="20" TTL="1800" IsActive="true"/>` +
-				`</DomainDNSGetHostsResult></CommandResponse></ApiResponse>`))
+				strings.Join(extra, "") + `</DomainDNSGetHostsResult></CommandResponse></ApiResponse>`))
 		case "namecheap.domains.dns.setHosts":
 			_ = r.ParseForm()
 			var kv []string
@@ -283,5 +283,37 @@ func TestKindEndpoint(t *testing.T) {
 	}
 	if got := (Kind{Endpoint: "http://x/xml.response"}).New().(*Account).url(); got != "http://x/xml.response" {
 		t.Errorf("dev url %q", got)
+	}
+}
+
+func TestNamecheapParking(t *testing.T) {
+	for _, typ := range []string{"URL", "URL301", "FRAME"} {
+		t.Run(typ, func(t *testing.T) {
+			var set []string
+			srv := hostsServer(t, &set, `<host Name="@" Type="`+typ+`" Address="https://www.example.com/Path?a=1&amp;b=2" TTL="600"/>`)
+			defer srv.Close()
+			n := account(srv.URL)
+			ctx := context.Background()
+			const zone = "shop.co.uk"
+			live, err := n.Get(ctx, zone)
+			if err != nil || len(live) != 3 || live[2].RR().Type != typ {
+				t.Fatalf("get: %v %v", live, err)
+			}
+			if err := n.ReplaceChecked(ctx, zone, live[2:], nil, func(fresh []libdns.Record) bool { return len(fresh) == 0 }); err == nil || len(set) != 0 {
+				t.Fatalf("stale review wrote: %v %v", set, err)
+			}
+			if err := n.Replace(ctx, zone, nil, []libdns.Record{libdns.RR{Name: "shop", Type: "TXT", Data: "keep"}}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(set, "Address3=https://www.example.com/Path?a=1&b=2") || !slices.Contains(set, "RecordType3="+typ) {
+				t.Fatal(set)
+			}
+			if err := n.Replace(ctx, zone, live[2:], nil); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(set, "RecordType3="+typ) || !slices.Contains(set, "EmailType=FWD") || !slices.Contains(set, "RecordType2=MX") || !slices.Contains(set, "RecordType1=A") {
+				t.Fatal(set)
+			}
+		})
 	}
 }

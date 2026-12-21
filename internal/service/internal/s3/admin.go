@@ -28,14 +28,16 @@ type Admin Bucket
 func (a Admin) c() *s3.Client { return Bucket(a).client() }
 
 // Ping lists buckets: any answer is "ready".
-func (a Admin) Ping(ctx context.Context) error {
-	_, err := a.c().ListBuckets(ctx, &s3.ListBucketsInput{})
+func (a Admin) Ping(ctx context.Context) (err error) {
+	defer unDial(&err)
+	_, err = a.c().ListBuckets(ctx, &s3.ListBucketsInput{})
 	return err
 }
 
 // CreateBucket is idempotent: a bucket that already exists is success.
-func (a Admin) CreateBucket(ctx context.Context, name string) error {
-	_, err := a.c().CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(name)})
+func (a Admin) CreateBucket(ctx context.Context, name string) (err error) {
+	defer unDial(&err)
+	_, err = a.c().CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(name)})
 	var owned *types.BucketAlreadyOwnedByYou
 	var exists *types.BucketAlreadyExists
 	if errors.As(err, &owned) || errors.As(err, &exists) {
@@ -49,7 +51,8 @@ func (a Admin) CreateBucket(ctx context.Context, name string) error {
 // the explicit destroy. Purging versions is the root key's job alone. It
 // lists the first page, deletes it and lists again from the start until
 // nothing is left, so no page marker ever points at a deleted entry.
-func (a Admin) DropBucket(ctx context.Context, name string) error {
+func (a Admin) DropBucket(ctx context.Context, name string) (err error) {
+	defer unDial(&err)
 	c := a.c()
 	var nb *types.NoSuchBucket
 	for {
@@ -84,7 +87,7 @@ func (a Admin) DropBucket(ctx context.Context, name string) error {
 			break
 		}
 	}
-	_, err := c.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)})
+	_, err = c.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)})
 	if errors.As(err, &nb) {
 		return nil
 	}
@@ -92,14 +95,15 @@ func (a Admin) DropBucket(ctx context.Context, name string) error {
 }
 
 // SetPublic sets or clears anonymous GetObject on the bucket.
-func (a Admin) SetPublic(ctx context.Context, name string, public bool) error {
+func (a Admin) SetPublic(ctx context.Context, name string, public bool) (err error) {
+	defer unDial(&err)
 	if !public {
 		_, err := a.c().DeleteBucketPolicy(ctx, &s3.DeleteBucketPolicyInput{Bucket: aws.String(name)})
 		return err
 	}
 	policy := fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*",`+
 		`"Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}`, name)
-	_, err := a.c().PutBucketPolicy(ctx, &s3.PutBucketPolicyInput{Bucket: aws.String(name), Policy: aws.String(policy)})
+	_, err = a.c().PutBucketPolicy(ctx, &s3.PutBucketPolicyInput{Bucket: aws.String(name), Policy: aws.String(policy)})
 	return err
 }
 
@@ -121,6 +125,12 @@ func (a Admin) admin(ctx context.Context, method, op string, q url.Values, body 
 	hash := hex.EncodeToString(sum[:])
 	creds := aws.Credentials{AccessKeyID: a.AccessKey, SecretAccessKey: a.SecretKey}
 	signer := v4.NewSigner(func(o *v4.SignerOptions) { o.DisableURIPathEscaping = true })
+	hc := adminHTTP
+	if a.HTTP != nil { // the shared transport, with the admin timeout
+		c := *a.HTTP
+		c.Timeout = adminHTTP.Timeout
+		hc = &c
+	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -141,11 +151,15 @@ func (a Admin) admin(ctx context.Context, method, op string, q url.Values, body 
 		if err := signer.SignHTTP(ctx, creds, req, hash, "s3", defaultRegion, time.Now()); err != nil {
 			return err
 		}
-		resp, err := adminHTTP.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			var d *DialError
+			if errors.As(err, &d) && !d.RetryableError() {
+				return err
 			}
 			continue
 		}
@@ -185,7 +199,8 @@ func gone(err error) bool {
 }
 
 // AddUser makes an IAM user with that key pair; an existing one is re-keyed.
-func (a Admin) AddUser(ctx context.Context, key, secret string) error {
+func (a Admin) AddUser(ctx context.Context, key, secret string) (err error) {
+	defer unDial(&err)
 	body, _ := json.Marshal(map[string]string{"secretKey": secret, "status": "enabled"})
 	return a.admin(ctx, http.MethodPut, "add-user", url.Values{"accessKey": {key}}, body)
 }
@@ -193,7 +208,8 @@ func (a Admin) AddUser(ctx context.Context, key, secret string) error {
 // GrantUser writes the user's one policy, named after it and scoped to the
 // bucket, and attaches it. Rewriting the policy in place is how a user's
 // access changes; RustFS enforces the new document at once.
-func (a Admin) GrantUser(ctx context.Context, user, bucket string, write bool) error {
+func (a Admin) GrantUser(ctx context.Context, user, bucket string, write bool) (err error) {
+	defer unDial(&err)
 	policy := grantPolicy(bucket, write)
 	if err := a.admin(ctx, http.MethodPut, "add-canned-policy", url.Values{"name": {user}}, []byte(policy)); err != nil {
 		return err
@@ -220,7 +236,8 @@ func grantPolicy(bucket string, write bool) string {
 }
 
 // RemoveUser drops the user and its policy; one already gone is success.
-func (a Admin) RemoveUser(ctx context.Context, user string) error {
+func (a Admin) RemoveUser(ctx context.Context, user string) (err error) {
+	defer unDial(&err)
 	if err := a.admin(ctx, http.MethodDelete, "remove-user", url.Values{"accessKey": {user}}, nil); err != nil && !gone(err) {
 		return err
 	}

@@ -29,7 +29,7 @@ var kindOptionKeys = map[string]struct{ kind, option string }{
 // comments and blank lines ignored. A missing file changes nothing. It is
 // the playground's way to point stackrd at a private ACME CA, a fake
 // Namecheap and a fake GitHub; production has no such file. Keys: ACME_CA,
-// ACME_CA_ROOT, GITHUB_AVATARS, EXTRA_CA_DIR, ADDRESS_LOOKUP, ADDRESS_EVERY, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
+// ACME_CA_ROOT, GITHUB_AVATARS, TAILSCALE_IMAGE, TAILSCALE_API, EXTRA_CA_DIR, ADDRESS_LOOKUP, ADDRESS_EVERY, the two DEV_CONNECTOR_ keys (developer mode) and the keys in kindOptionKeys.
 func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 	f, err := os.Open(filepath.Join(dataDir, "dev.env"))
 	if err != nil {
@@ -81,6 +81,10 @@ func devSettings(log *slog.Logger, dataDir string, cfg *service.Config) {
 				continue
 			}
 			cfg.AddressEvery = d
+		case "TAILSCALE_IMAGE": // the same as STACKR_TAILSCALE_IMAGE; a dev build has no released ref
+			cfg.TailscaleImage = v
+		case "TAILSCALE_API": // the Tailscale API the panel's own split DNS calls use
+			cfg.TailscaleAPI = v
 		case "ACME_CA":
 			cfg.ACMECA = v
 		case "ACME_CA_ROOT": // a file name in the proxy admin dir, same on every node

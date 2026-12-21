@@ -164,6 +164,9 @@ func (e *RecordClash) Error() string {
 	if e.Type == "CNAME" {
 		return fmt.Sprintf("%s already has other records (%s); a CNAME needs the name to itself", e.Host, strings.Join(e.With, ", "))
 	}
+	if slices.ContainsFunc(e.With, forwarding) {
+		return fmt.Sprintf("%s has a forwarding record (%s) that conflicts with %s", e.Host, strings.Join(e.With, ", "), e.Type)
+	}
 	return fmt.Sprintf("%s has a CNAME (%s); a name with a CNAME takes no other record", e.Host, strings.Join(e.With, ", "))
 }
 
@@ -177,7 +180,7 @@ func (e *RecordClash) As(target any) bool {
 }
 
 // clash is what keeps a custom record of typ off name in live: for a CNAME
-// every other record there, for anything else a CNAME there. nil = none.
+// every other record there, for addresses also forwarding, otherwise a CNAME.
 func clash(live []libdns.Record, zone, name, typ, value string) error {
 	var with []string
 	for _, r := range live {
@@ -185,7 +188,9 @@ func clash(live []libdns.Record, zone, name, typ, value string) error {
 		if !strings.EqualFold(x.Name, name) || (strings.EqualFold(x.Type, typ) && sameData(typ, x.Data, value)) {
 			continue
 		}
-		if typ == "CNAME" || strings.EqualFold(x.Type, "CNAME") {
+		if forwarding(x.Type) && (typ == "A" || typ == "AAAA" || typ == "CNAME") {
+			with = append(with, x.Type)
+		} else if typ == "CNAME" || strings.EqualFold(x.Type, "CNAME") {
 			with = append(with, x.Type+" "+x.Data)
 		}
 	}
@@ -231,6 +236,9 @@ func (l *Leaf) Fit(ctx context.Context, id string, p Provider, zone, name, typ, 
 	if name == "" {
 		name = "@"
 	}
+	if err := clash(live, zone, name, typ, value); err != nil {
+		return "", err
+	}
 	others := 0
 	for _, r := range live {
 		x := r.RR()
@@ -242,9 +250,7 @@ func (l *Leaf) Fit(ctx context.Context, id string, p Provider, zone, name, typ, 
 		}
 		others++
 	}
-	if err := clash(live, zone, name, typ, value); err != nil {
-		return "", err
-	}
+
 	switch others {
 	case 0:
 		return "", nil

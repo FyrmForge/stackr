@@ -193,6 +193,9 @@ func (o *Orchestrator) runNodeBackup(ctx context.Context, r *jobs.Run, p nodeJob
 		return err
 	}
 	sp := o.groupSpec(n, g, dest)
+	if err := o.backup.ProbeDest(ctx, dest); err != nil { // before any tile stops
+		return o.closeGroup(ctx, g, fmt.Errorf("destination check: %w", err))
+	}
 	es, err := o.store.Environments.ListByNode(ctx, n.ID)
 	if err != nil {
 		return o.closeGroup(ctx, g, err)

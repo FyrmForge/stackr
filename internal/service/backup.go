@@ -256,8 +256,16 @@ func (o *Orchestrator) BackupNow(ctx context.Context, volumeID, destID, method, 
 			Method:   method,
 			Mode:     mode,
 		},
-		"volume:"+volumeID,
+		backupLock(volumeID, "manual:"+destID+":"+method+":"+mode)...,
 	)
+}
+
+// backupLock is a volume backup job's lock set: the volume, so backups of it
+// run one after the other, and a key per origin (a schedule, or one manual
+// destination, method and mode), so only the same origin replaces a waiting
+// job. The auto retry takes the bare volume key and replaces nothing.
+func backupLock(volumeID, origin string) []string {
+	return []string{"volume:" + volumeID, "backup:" + origin}
 }
 
 // RestoreBackup queues a restore of a run of source into target (the same
@@ -386,19 +394,26 @@ func (o *Orchestrator) panelLock(scheduled bool) []string {
 }
 
 func (o *Orchestrator) runBackup(ctx context.Context, r *jobs.Run, p backupJob) error {
+	_, err := o.backupTo(ctx, r, p)
+	return err
+}
+
+// backupTo is runBackup that also says where the archive went: the
+// destination's id, "" for the local one.
+func (o *Orchestrator) backupTo(ctx context.Context, r *jobs.Run, p backupJob) (string, error) {
 	v, org, _, err := o.volumeFacts(ctx, p.VolumeID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	sp := fbackup.Spec{Trigger: "manual", Mode: p.Mode, Keep: panelFixedKeep}
 	destID, method := p.DestID, p.Method
 	if p.ScheduleID != "" {
 		if err := o.skipUnreachable(ctx, o.volumeNode(ctx, v.ID)); err != nil {
-			return err
+			return "", err
 		}
 		s, err := o.backups.GetSchedule(ctx, p.ScheduleID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		sp.ScheduleID = &s.ID
 		sp.Trigger = "schedule"
@@ -416,12 +431,12 @@ func (o *Orchestrator) runBackup(ctx context.Context, r *jobs.Run, p backupJob) 
 		sp.Dest, err = o.backups.For(ctx, org, destID)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	sp.Prefix = backup.Prefix(org, v.ID, p.ScheduleID)
 	sub, err := o.subject(ctx, v, method)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if sub.Base {
 		// A base lives with its WAL, under the archive's prefix and on its
@@ -429,10 +444,10 @@ func (o *Orchestrator) runBackup(ctx context.Context, r *jobs.Run, p backupJob) 
 		// never a count.
 		m, err := o.operated.Get(ctx, *v.InstanceID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if sp.Dest, err = o.pitrDest(ctx, org, v); err != nil {
-			return err
+			return "", err
 		}
 		sp.Prefix, sp.Keep, sp.PITRDays = backup.PITREpochRoot(org, v.ID, m.ArchiveEpoch)+"/"+backup.BaseDir, 0, m.PITRDays
 		if mflow.RecipeBuilt(m.ExtBuild) && sub.Engine.ImageRef != "" {
@@ -450,7 +465,10 @@ func (o *Orchestrator) runBackup(ctx context.Context, r *jobs.Run, p backupJob) 
 		}
 	}
 	_, err = o.backup.Backup(ctx, sub, sp, r.Log)
-	return err
+	if sp.Dest.Kind == "local" {
+		return "", err
+	}
+	return sp.Dest.ID, err
 }
 
 // imageTag is the tag part of an image ref (a digest ref gives its hash), made
@@ -594,11 +612,11 @@ func (o *Orchestrator) subject(ctx context.Context, v store.Volume, method strin
 			return s, nil
 		}
 		if method == "" {
-			ms, err := o.engines.Methods(ctx, it)
-			if err != nil || len(ms) == 0 {
+			m, err := o.firstMethod(ctx, it)
+			if err != nil || m == "" {
 				return s, err
 			}
-			method = ms[0]
+			method = m
 		}
 		if s.Dump, err = o.engines.Backup(ctx, it, method); err != nil {
 			return s, err
@@ -625,6 +643,33 @@ func (o *Orchestrator) subject(ctx context.Context, v store.Volume, method strin
 	var err error
 	s.Holders, err = o.mounters(ctx, v)
 	return s, err
+}
+
+// firstMethod is the engine's first backup method: what a schedule or a
+// manual run with no method picks.
+func (o *Orchestrator) firstMethod(ctx context.Context, it store.Tile) (string, error) {
+	ms, err := o.engines.Methods(ctx, it)
+	if err != nil || len(ms) == 0 {
+		return "", err
+	}
+	return ms[0], nil
+}
+
+// effectiveMethod is the method a run of v with method really uses: "" is
+// the engine's first, and a plain volume has only the tar of it.
+func (o *Orchestrator) effectiveMethod(ctx context.Context, v store.Volume, method string) string {
+	if v.InstanceID == nil {
+		return backup.KindVolume // whatever a schedule or a caller wrote there
+	}
+	if method != "" {
+		return method
+	}
+	if it, err := o.instanceTile(ctx, *v.InstanceID); err == nil {
+		if m, err := o.firstMethod(ctx, it); err == nil && m != "" {
+			return m
+		}
+	}
+	return ""
 }
 
 // dumpBeforeDrop backs up the instance a slice lives on, to the panel's

@@ -46,6 +46,7 @@ const (
 	ConnectorRemove      = "connector.remove"  // an installed connector was removed (detail: image, digest)
 	ConnectorLimits      = "connector.limits"  // an installed connector's limits changed (detail: memory, cpu)
 	GrantRevoke          = "grant.revoke"
+	GrantFwdCut          = "grant.fwd_cut" // the watch cut extra forward auth approvals of one host and port (system; detail: kept, cut)
 	SecretReveal         = "secrets.reveal"
 	SliceBranch          = "slice.branch"     // a slice was copied as of now (detail: source, target, instance)
 	InstanceRestore      = "instance.restore" // an instance was restored to a time into a new tile (detail: source, target, at)
@@ -73,6 +74,7 @@ const (
 	ConnectorWarnClear   = "connector.warn_clear"   // an outside connector cleared a banner warning (detail: name)
 	DNSProofPass         = "dns.proof_pass"         // a connector's zone was proven the org's before it was managed (detail: connector, org)
 	DNSProofFail         = "dns.proof_fail"         // the proof of a zone failed and nothing was managed (detail: connector, org, why)
+	ProblemDismiss       = "problem.dismiss"        // a banner problem or group was hidden (target: its key; detail: how many)
 	ConnectorRefresh     = "connector.refresh"      // an outside connector asked for its connections to be checked again
 )
 

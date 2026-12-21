@@ -573,19 +573,23 @@ func TestPlanAutomaticAddress(t *testing.T) {
 	_, err = o.SetNodePublicIP(ctx, r.admin, "w1", ipX)
 	must(t, err)
 	o.WaitDNS()
-	// stackr made blog, shop is foreign
-	must(t, o.store.DNSRecords.Create(ctx, store.DNSRecord{ID: "r1", Zone: "acme.dev", Name: "blog", Type: "A", Value: ipX, CreatedAt: time.Now()}))
+	// stackr made blog on this domain; shop and deep.stackr are foreign: the
+	// same address gives no right to them, so they are listed as left
+	zs, err := o.dns.All(ctx)
+	must(t, err)
+	must(t, o.store.DNSRecords.Create(ctx, store.DNSRecord{ID: "r1", Zone: "acme.dev", DNSDomainID: &zs[0].ID, Name: "blog", Type: "A", Value: ipX, CreatedAt: time.Now()}))
 	p, err = o.PlanAutomaticAddress(ctx, r.admin, "w1")
 	must(t, err)
-	if p.Typed != ipX || p.Found != "" || len(p.Zones) != 1 || p.Zones[0].Zone != "acme.dev" || len(p.Zones[0].Records) != 3 {
+	if p.Typed != ipX || p.Found != "" || len(p.Zones) != 1 || p.Zones[0].Zone != "acme.dev" ||
+		len(p.Zones[0].Records) != 1 || p.Zones[0].Records[0].Host != "blog.acme.dev" || p.Zones[0].Records[0].Foreign {
 		t.Fatalf("plan = %+v", p)
 	}
-	foreign := map[string]bool{}
-	for _, rec := range p.Zones[0].Records {
-		foreign[rec.Host] = rec.Foreign
+	left := map[string]bool{}
+	for _, rec := range p.Left {
+		left[rec.Host] = rec.Foreign
 	}
-	if foreign["blog.acme.dev"] || !foreign["shop.acme.dev"] {
-		t.Fatalf("foreign marks = %v", foreign)
+	if len(left) != 2 || !left["shop.acme.dev"] || !left["deep.stackr.acme.dev"] {
+		t.Fatalf("left = %+v", p.Left)
 	}
 	must(t, o.store.Nodes.SetFound(ctx, "w1", ipY, time.Now()))
 	if p, _ = o.PlanAutomaticAddress(ctx, r.admin, "w1"); p.Found != ipY {

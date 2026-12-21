@@ -178,9 +178,9 @@ func (o *Orchestrator) heldMailText(ctx context.Context, c AddressChange) string
 		if n, err := o.store.Nodes.Get(ctx, c.HoldNode); err == nil {
 			who = "node " + n.Name
 		}
-		return fmt.Sprintf("stackr found the new address %s in place of %s, but %s still uses one of them. Records made outside stackr wait until you press Move now.", c.New, c.Old, who)
+		return fmt.Sprintf("stackr found the new address %s in place of %s, but %s still uses one of them. Managed records wait until you press Move now.", c.New, c.Old, who)
 	}
-	return fmt.Sprintf("stackr found the new address %s in place of %s, but only one source says so. Records made outside stackr wait until you press Move now.", c.New, c.Old)
+	return fmt.Sprintf("stackr found the new address %s in place of %s, but only one source says so. Managed records wait until you press Move now.", c.New, c.Old)
 }
 
 // leftText is the paragraph about what a finished change did not move.
@@ -302,6 +302,7 @@ func (o *Orchestrator) KeepTypedAddress(ctx context.Context, by *Principal, ref 
 	if err != nil {
 		return err
 	}
+	defer o.dropSnapshot()
 	if err := securitylog.New(o.store.SecurityEvents).Append(ctx, securitylog.Event{
 		Action: auditAddrKeep, ActorID: by.User.ID, KeyID: by.KeyID, TargetKind: "node", TargetID: n.ID, Detail: n.PublicIP,
 	}); err != nil {
@@ -614,6 +615,14 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 	if err != nil {
 		return p, err
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return p, err
+	}
+	excluded := excludedAddressHosts(plan, o.DNSHeld(ctx))
+	if p.Files, err = o.planFiles(ctx, plan, zones, p.Typed, excluded); err != nil {
+		return p, err
+	}
 	for _, z := range zones {
 		recs, ok := o.planLive(ctx, z, p.Typed)
 		if !ok {
@@ -622,8 +631,8 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 		}
 		pz := AddressPlanZone{Zone: z.Name}
 		for _, r := range recs {
-			rec := AddressPlanRecord{Host: zoneHost(r.Name, z.Name), Type: "A", Foreign: !ownedRow(rows, z.Name, r)}
-			if dnscap.InScope(z, r.Name) {
+			rec := AddressPlanRecord{Host: zoneHost(r.Name, z.Name), Type: "A", Foreign: !ownedRow(rows, z, r)}
+			if !rec.Foreign && !excluded[canonHost(rec.Host)] && dnscap.InScope(z, r.Name) {
 				pz.Records = append(pz.Records, rec)
 			} else {
 				p.Left = append(p.Left, rec)
@@ -632,9 +641,6 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 		if len(pz.Records) > 0 {
 			p.Zones = append(p.Zones, pz)
 		}
-	}
-	if p.Files, err = o.planFiles(ctx, zones, p.Typed); err != nil {
-		return p, err
 	}
 	return p, nil
 }
@@ -657,16 +663,37 @@ func (o *Orchestrator) planLive(ctx context.Context, z store.DNSDomain, addr str
 	return slices.DeleteFunc(live, func(r libdns.RR) bool { return r.Type != "A" || !dnscap.SameValue("A", r.Data, addr) }), true
 }
 
-// ownedRow says stackr made record r (a row of its own matches it).
-func ownedRow(rows []store.DNSRecord, zone string, r libdns.RR) bool {
+// Exclude private hosts even when a previously adopted public record survives
+// a cutover. The preview and the write both use the current ingress decision.
+func excludedAddressHosts(plan HostPlan, held []string) map[string]bool {
+	out := map[string]bool{}
+	for h, p := range plan.Hosts {
+		if p.Private || !p.PublicRecords {
+			out[h] = true
+		}
+	}
+	for h := range plan.Unknown {
+		out[h] = true
+	}
+	if plan.Panel != nil {
+		out[plan.Panel.Host] = true
+	}
+	for _, h := range held {
+		out[canonHost(h)] = true
+	}
+	return out
+}
+
+// ownedRow includes explicit adoptions in the current managed zone.
+func ownedRow(rows []store.DNSRecord, z store.DNSDomain, r libdns.RR) bool {
 	return slices.ContainsFunc(rows, func(x store.DNSRecord) bool {
-		return x.Zone == zone && strings.EqualFold(x.Name, r.Name) && x.Type == "A" && dnscap.SameValue("A", x.Value, r.Data)
+		return x.Zone == z.Name && x.DNSDomainID != nil && *x.DNSDomainID == z.ID && strings.EqualFold(x.Name, r.Name) && x.Type == "A" && dnscap.SameValue("A", x.Value, r.Data)
 	})
 }
 
 // planFiles names the custom A records at addr that a stack file declares:
 // a move would be fought by the next apply of the file, so it leaves them.
-func (o *Orchestrator) planFiles(ctx context.Context, zones []store.DNSDomain, addr string) ([]string, error) {
+func (o *Orchestrator) planFiles(ctx context.Context, plan HostPlan, zones []store.DNSDomain, addr string, excluded map[string]bool) ([]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return nil, err
@@ -682,8 +709,8 @@ func (o *Orchestrator) planFiles(ctx context.Context, zones []store.DNSDomain, a
 			continue
 		}
 		src, err := o.tileSource(ctx, d.TileID)
-		if err != nil || src.file == "" {
-			continue
+		if err != nil {
+			return nil, err
 		}
 		for _, r := range d.Records {
 			host := dnscap.CustomFQDN(r.Name, d.Host)
@@ -691,7 +718,12 @@ func (o *Orchestrator) planFiles(ctx context.Context, zones []store.DNSDomain, a
 			if !ok || !dnscap.MayUse(z, src.org) {
 				continue
 			}
-			if _, ok := movedTo(probe, z, host, r); ok {
+			if holdCustomRecord(plan, d.Host, host, r) {
+				excluded[canonHost(host)] = true
+				continue
+			}
+			if _, ok := movedTo(plan, probe, z, host, r); ok && src.file != "" {
+				excluded[canonHost(host)] = true
 				out = append(out, fmt.Sprintf("%s A (%s)", host, src.file))
 			}
 		}

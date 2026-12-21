@@ -31,6 +31,7 @@ templ Layout(s Shell, body templ.Component) {
 			<script src={ StaticURL("js/vendor/idiomorph.min.js") }></script>
 			<script src={ StaticURL("js/vendor/sse.min.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/confirm-dialog.js") }></script>
+			<script type="module" src={ StaticURL("js/elements/fill-from.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/flash-toast.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/graph-canvas.js") }></script>
 			<script type="module" src={ StaticURL("js/elements/graph-node.js") }></script>
@@ -235,9 +236,12 @@ templ topBar(s Shell, oob bool) {
 				}
 			</div>
 		} else if l, ok := s.nav("/-/waiting"); ok {
-			<div class="flex items-center justify-end border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5">
+			<div class="flex items-center justify-end min-h-14 border-b border-rw-border bg-rw-surface px-4 sm:px-6 py-2.5">
 				@waitingLink(l, s.WaitingYou)
 			</div>
+		}
+		if s.Admin && s.User != "" {
+			@ProblemRegion(s)
 		}
 		@Banners(s)
 	</header>
@@ -267,13 +271,10 @@ templ Banners(s Shell) {
 	<div id="banners">
 		if s.BannersURL != "" {
 			// the poll also swaps the top bar's waiting count, out of band
-			<span hidden data-live-tab data-poll-guard="region rows fields dirty" hx-get={ s.BannersURL } hx-trigger="every 3s" hx-select="#banners" hx-select-oob="#rail-you" hx-target="#banners" hx-swap="outerHTML"></span>
+			<span hidden data-live-tab data-poll-guard="region rows fields dirty outside" hx-get={ s.BannersURL } hx-trigger="every 3s" hx-select="#banners" hx-select-oob="#rail-you" hx-target="#banners" hx-swap="outerHTML"></span>
 		}
 		if s.PollBanners && s.User != "" {
 			@WaitingBadge(s.WaitingYou, true)
-		}
-		if len(s.Problems) > 0 {
-			@problems(s)
 		}
 		if s.PollBanners && s.User != "" && len(s.Crumbs) >= 3 {
 			@StopChip(s.Stopped != nil, true)
@@ -309,42 +310,6 @@ templ Banners(s Shell) {
 				}
 			</div>
 		}
-	</div>
-}
-
-// problems is the admin's problem banner: the worst problems, one line
-// each with where to fix it, then "and N more". No dismiss: a problem goes
-// when it is fixed.
-templ problems(s Shell) {
-	<div id="problems" role="alert" class={ "border-b px-4 sm:px-6 py-2 text-sm", problemsTone(s.Problems) }>
-		<ul>
-			for _, p := range shownProblems(s.Problems) {
-				<li class="flex items-start gap-2 py-1">
-					<span class={ "mt-0.5 shrink-0", problemTone(p) }>
-						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
-							<path d="M12 9v4"></path>
-							<path d="M12 17h.01"></path>
-						</svg>
-					</span>
-					<span class="flex-1 min-w-0 break-words sm:truncate text-rw-text" title={ p.Message }>
-						{ p.Message }
-						if !p.Since.IsZero() {
-							<span class="text-rw-muted">
-								{ " Since " }
-								@When(p.Since)
-							</span>
-						}
-					</span>
-					<a href={ templ.SafeURL(p.Href) } class={ "shrink-0 underline hover:text-rw-text", problemTone(p) }>{ p.LinkText }</a>
-				</li>
-			}
-			if n := moreProblems(s.Problems); n > 0 {
-				<li class="py-1">
-					<a href={ templ.SafeURL(s.ProblemsMore) } class="text-rw-muted underline hover:text-rw-text">{ "and " + strconv.Itoa(n) + " more" }</a>
-				</li>
-			}
-		</ul>
 	</div>
 }
 

@@ -14,7 +14,6 @@ func TestAdminTabsAreLive(t *testing.T) {
 		c    templ.Component
 		want string
 	}{
-		"overview":   {Overview(OverviewView{}), `hx-select="#tab-overview"`},
 		"nodes":      {Nodes(NodesView{}), `hx-select="#tab-nodes"`},
 		"placements": {Placements(PlacementsView{}), `hx-select="#placements-list"`},
 		"backups":    {Backups(BackupsView{}), `hx-select="#tab-backups"`},
@@ -31,6 +30,13 @@ func TestAdminTabsAreLive(t *testing.T) {
 		}
 	}
 	var b strings.Builder
+	if err := Overview(OverviewView{Events: "/-/admin/overview/events"}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `data-stream="/-/admin/overview/events"`) || strings.Contains(b.String(), "every") {
+		t.Errorf("overview is not on its stream:\n%s", b.String())
+	}
+	b.Reset()
 	_ = Nodes(NodesView{Adder: &AddNodeView{}}).Render(context.Background(), &b)
 	if strings.Contains(b.String(), "every 3s") {
 		t.Error("nodes polls while the add form is open")

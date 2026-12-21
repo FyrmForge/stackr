@@ -59,12 +59,18 @@ func TestCustomValue(t *testing.T) {
 func TestClash(t *testing.T) {
 	live := []libdns.Record{
 		libdns.RR{Name: "shop", Type: "TXT", Data: "x"},
+		libdns.RR{Name: "park", Type: "URL301", Data: "https://example.com/path?token=secret"},
 		libdns.RR{Name: "cdn", Type: "CNAME", Data: "edge.example.net."},
 	}
 	for _, c := range []struct {
 		name, typ, value string
 		clash            bool
 	}{
+		{"park", "A", "192.0.2.1", true},
+		{"park", "AAAA", "::1", true},
+		{"park", "CNAME", "a.example.net", true},
+		{"park", "TXT", "keep", false},
+		{"park", "MX", "10 mx.example.net", false},
 		{"shop", "CNAME", "a.example.net", true},
 		{"shop", "TXT", "y", false},
 		{"cdn", "TXT", "y", true},

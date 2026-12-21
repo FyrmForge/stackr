@@ -15,6 +15,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -104,6 +105,8 @@ type failures struct {
 type connAPI struct {
 	o  *Orchestrator
 	mu sync.Mutex
+	// stepGrants maps temporary bearer hashes to live scoped step grants.
+	stepGrants sync.Map
 	// buckets are the call allowance per install id, fails the bad tokens per
 	// remote address, logged when a refusal was last written.
 	buckets map[string]*bucket
@@ -133,6 +136,8 @@ var connCalls = map[string]connCall{
 	"POST /v1/warnings/set":   {permWarnings, (*connAPI).warnSet},
 	"POST /v1/warnings/clear": {permWarnings, (*connAPI).warnClear},
 	"POST /v1/refresh":        {"", (*connAPI).refresh},
+	"GET /v1/handoff":         {"", (*connAPI).handoff},
+	"POST /v1/status":         {"", (*connAPI).status},
 }
 
 func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +173,14 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	in, err := a.o.extconn.ByToken(ctx, token)
+	grant, isStep := a.connectorStepGrant(token)
+	var in store.ConnectorInstall
+	var err error
+	if isStep {
+		in, err = a.o.extconn.Get(ctx, grant.installID)
+	} else {
+		in, err = a.o.extconn.ByToken(ctx, token)
+	}
 	switch {
 	case errors.Is(err, errs.ErrNotFound):
 		badTry("", "bad token")
@@ -186,15 +198,51 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		badTry(in.ID, "wrong network")
 		return
 	}
+	var scoped context.Context
+	accountCall := r.Method == http.MethodGet && r.URL.Path == connectorRemovalAccountsPath
+	if isStep {
+		allowed := (grant.storage && isConnectorStorageCall(r.URL.Path)) || (grant.accounts != nil && accountCall)
+		if !allowed {
+			apiErr(w, http.StatusForbidden, "This step grant does not allow this call.")
+			return
+		}
+		scoped = grant.ctx
+	} else {
+		scoped, err = a.o.connectorActiveAPI(ctx, in, r.URL.Path)
+		if err != nil {
+			if errors.Is(err, errConnectorLifecycleActive) || errors.Is(err, errs.ErrRefused) {
+				apiErr(w, http.StatusForbidden, "This connector's normal API is paused.")
+			} else {
+				apiErr(w, http.StatusInternalServerError, "Something went wrong.")
+			}
+			return
+		}
+	}
+	if scoped != nil {
+		stepCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(scoped, cancel)
+		defer cancel()
+		defer stop()
+		r = r.WithContext(stepCtx)
+	}
 	if locked {
 		// the new container of an update gets the old one's address: a good
 		// token clears what the old token's failures put there
 		a.unlock(lock)
 	}
+	a.o.ts.touch(in.ID, time.Now()) // the connector is alive: the panel's silence counts from here
 	if !a.allow(in.ID) {
 		a.refusedOnce(ctx, in.ID, src, "rate limit", connAPILogEvery)
 		w.Header().Set("Retry-After", "1")
 		apiErr(w, http.StatusTooManyRequests, "Too many calls. Try again shortly.")
+		return
+	}
+	if accountCall {
+		if !isStep || grant.ctx.Err() != nil {
+			apiErr(w, http.StatusForbidden, "Account settings are available only to an approved removal step.")
+			return
+		}
+		writeConnectorRemovalAccounts(w, r, grant.accounts)
 		return
 	}
 	c, ok := connCalls[r.Method+" "+r.URL.Path]
@@ -214,6 +262,17 @@ func (a *connAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, http.StatusForbidden, "not allowed: needs "+c.perm)
 			return
 		}
+	}
+	if r.URL.Path == "/v1/storage" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		auth := connectorStorageWrite{grant: scoped}
+		if scoped == nil {
+			auth.history, err = a.o.store.ConnectorLifecycleRuns.Count(ctx, in.ID)
+			if err != nil {
+				apiFail(w, err)
+				return
+			}
+		}
+		r = r.WithContext(context.WithValue(r.Context(), connectorStorageWriteKey{}, auth))
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, connAPIBody)
 	c.fn(a, w, r, in)
@@ -367,6 +426,10 @@ func apiFail(w http.ResponseWriter, err error) {
 	inv, isInv := errs.IsInvalid(err)
 	tl, isBig := errs.IsTooLarge(err)
 	switch {
+	case errors.Is(err, errConnectorWriteChanged):
+		apiErr(w, http.StatusConflict, errConnectorWriteChanged.Error())
+	case errors.Is(err, errConnectorLifecycleActive):
+		apiErr(w, http.StatusForbidden, "This connector's normal API is paused.")
 	case isInv:
 		apiErr(w, http.StatusBadRequest, inv.Msg)
 	case isBig:
@@ -415,7 +478,9 @@ func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.Connect
 		return
 	}
 	if err == nil {
-		err = a.o.extconn.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
+		err = a.writeStorage(r.Context(), in, func(leaf *extconn.Leaf) error {
+			return leaf.KVPut(r.Context(), in.ID, r.URL.Query().Get("key"), b)
+		})
 	}
 	if err != nil {
 		apiFail(w, err)
@@ -425,7 +490,10 @@ func (a *connAPI) kvPut(w http.ResponseWriter, r *http.Request, in store.Connect
 }
 
 func (a *connAPI) kvDelete(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
-	if err := a.o.extconn.KVDelete(r.Context(), in.ID, r.URL.Query().Get("key")); err != nil && !errors.Is(err, errs.ErrNotFound) {
+	err := a.writeStorage(r.Context(), in, func(leaf *extconn.Leaf) error {
+		return leaf.KVDelete(r.Context(), in.ID, r.URL.Query().Get("key"))
+	})
+	if err != nil && !errors.Is(err, errs.ErrNotFound) {
 		apiFail(w, err)
 		return
 	}
@@ -443,8 +511,8 @@ func (a *connAPI) kvKeys(w http.ResponseWriter, r *http.Request, in store.Connec
 
 // ---- addresses and nodes ----
 
-// ConnectorAddress is one address as the connector API shows it. Never more
-// than this: no setting, secret, user or key.
+// ConnectorAddress is one canonical host as the connector API shows it.
+// Never more than this: no setting, secret, user or key.
 type ConnectorAddress struct {
 	Host        string `json:"host"`
 	Org         string `json:"org"`
@@ -453,73 +521,136 @@ type ConnectorAddress struct {
 	Tile        string `json:"tile"`
 	Node        string `json:"node"`         // the node it is served from
 	NodeAddress string `json:"node_address"` // that node's public address, "" when none
-	TileIngress string `json:"tile_ingress"` // the ingress in effect, "direct" when none
+	TileIngress string `json:"tile_ingress"` // the ingress in effect
+	Private     bool   `json:"private"`
+	PrivateDNS  bool   `json:"private_dns"`
+}
+
+// ConnectorPanel is the panel host when panel over Tailscale is on.
+type ConnectorPanel struct {
+	Host       string `json:"host"`
+	PrivateDNS bool   `json:"private_dns"`
+}
+
+// ConnectorPanelProbe is a TLS readiness check. It carries no DNS intent.
+type ConnectorPanelProbe struct {
+	Host     string `json:"host"`
+	Path     string `json:"path"`
+	Listener string `json:"listener"`
+}
+
+// ConnectorInventory is the answer of GET /v1/addresses: a snapshot stamped
+// with the plan generation. Complete is false when any host could not be
+// resolved; such a host is left out, never reported as direct, and an
+// incomplete snapshot must never drive a cleanup.
+type ConnectorInventory struct {
+	Generation string `json:"generation"`
+	Complete   bool   `json:"complete"`
+	// Unknown is the hosts in scope whose ingress could not be resolved (a
+	// broken connection): never public, left out of Addresses. A connector
+	// keeps whatever it holds for them and acts on the rest.
+	Unknown                  []string                 `json:"unknown,omitempty"`
+	Addresses                []ConnectorAddress       `json:"addresses"`
+	Panel                    *ConnectorPanel          `json:"panel"`
+	PanelPreflight           *ConnectorPanelProbe     `json:"panel_preflight,omitempty"`
+	PrivateRecords           []ConnectorPrivateRecord `json:"private_records,omitempty"`
+	PrivateRecordsGeneration string                   `json:"private_records_generation,omitempty"`
 }
 
 func (a *connAPI) addresses(w http.ResponseWriter, r *http.Request, in store.ConnectorInstall) {
-	out, err := a.o.connectorAddresses(r.Context(), in.OrgID)
+	ctx := r.Context()
+	account, err := a.o.privateDNSAccount(ctx, in.ID)
 	if err != nil {
 		apiFail(w, err)
 		return
 	}
-	apiJSON(w, http.StatusOK, map[string]any{"addresses": out})
+	out, err := a.o.connectorAddressesFor(ctx, in.OrgID, account)
+	if err != nil {
+		apiFail(w, err)
+		return
+	}
+	if probe, installID, err := a.o.panelListenerProbe(ctx); err == nil && installID == in.ID {
+		out.PanelPreflight = probe
+	}
+
+	apiJSON(w, http.StatusOK, out)
 }
 
-// connectorAddresses is every address of orgID's tiles (nil = every org's).
-func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([]ConnectorAddress, error) {
+// connectorAddresses is every host of orgID's tiles (nil = every org's), one
+// per canonical host, with the ingress the one resolver (ingressPlan) gives it.
+func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) (ConnectorInventory, error) {
+	return o.connectorAddressesFor(ctx, orgID, "")
+}
+
+func (o *Orchestrator) connectorAddressesFor(ctx context.Context, orgID *string, account string) (ConnectorInventory, error) {
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return ConnectorInventory{}, err
+	}
 	ds, err := o.domains.List(ctx)
 	if err != nil {
-		return nil, err
+		return ConnectorInventory{}, err
 	}
-	type scope struct{ org, stack, env, tile string }
+	inventory, err := o.addressesOf(ctx, orgID, plan, ds)
+	if err != nil {
+		return ConnectorInventory{}, err
+	}
+	if account != "" && orgID == nil {
+		inventory.PrivateRecords, inventory.PrivateRecordsGeneration = privateDNSRecords(plan, ds, account)
+	}
+	return inventory, nil
+}
+
+// addressesOf builds the inventory from a plan and the domain rows read
+// after it. A host the plan has and the rows lost (it went in between) makes
+// the snapshot incomplete: the generation would claim a host the answer lacks.
+func (o *Orchestrator) addressesOf(ctx context.Context, orgID *string, plan HostPlan, ds []Domain) (ConnectorInventory, error) {
+	slices.SortFunc(ds, func(x, y Domain) int { return strings.Compare(x.ID, y.ID) })
+	// a broken connection of another org does not make this org's answer incomplete
+	complete := true
+	var unknown []string
+	for h, org := range plan.Unknown {
+		if orgID == nil || org == "" || org == *orgID {
+			complete = false
+			unknown = append(unknown, h)
+		}
+	}
+	slices.Sort(unknown)
+	listed := make(map[string]bool, len(ds))
+	for _, d := range ds {
+		listed[canonHost(d.Host)] = true
+	}
+	for h := range plan.Hosts {
+		if !listed[h] {
+			complete = false
+			break
+		}
+	}
 	type placed struct{ name, addr string }
-	scopes, nodes := map[string]*scope{}, map[string]placed{}
-	byEnv := map[string][]Domain{}
-	envOf := map[string]string{}
+	scopes, nodes := map[string]*addrScope{}, map[string]placed{}
 	var def string
+	seen := map[string]bool{}
+	out := []ConnectorAddress{}
 	for _, d := range ds {
-		if sc, ok := scopes[d.TileID]; ok {
-			if sc == nil { // another org's tile, seen before
-				continue
+		host := canonHost(d.Host)
+		if seen[host] {
+			continue
+		}
+		sc, ok := scopes[d.TileID]
+		if !ok {
+			sc = o.addrScopeOf(ctx, d.TileID, orgID)
+			if sc == nil && !o.otherOrgTile(ctx, d.TileID, orgID) {
+				complete = false // a tile, stack, org or env that could not be read
 			}
-			byEnv[envOf[d.TileID]] = append(byEnv[envOf[d.TileID]], d)
+			scopes[d.TileID] = sc
+		}
+		if sc == nil {
 			continue
 		}
-		t, err := o.store.Tiles.Get(ctx, d.TileID)
-		if err != nil {
-			continue
-		}
-		st, err := o.stacks.Get(ctx, t.StackID)
-		if err != nil {
-			continue
-		}
-		if orgID != nil && st.OrgID != *orgID {
-			scopes[d.TileID] = nil
-			continue
-		}
-		og, oerr := o.store.Orgs.Get(ctx, st.OrgID)
-		en, eerr := o.store.Environments.Get(ctx, t.EnvironmentID)
-		if oerr != nil || eerr != nil {
-			continue
-		}
-		scopes[d.TileID] = &scope{og.Name, st.Name, en.Name, t.Name}
-		envOf[d.TileID] = t.EnvironmentID
-		byEnv[t.EnvironmentID] = append(byEnv[t.EnvironmentID], d)
-	}
-	ingress := map[string]TileIngressView{}
-	for env, list := range byEnv {
-		if v, err := o.TileIngressOf(ctx, env, list); err == nil {
-			for id, iv := range v {
-				ingress[id] = iv
-			}
-		} else {
-			slog.Warn("connector api: ingress", "err", err)
-		}
-	}
-	var out []ConnectorAddress
-	for _, d := range ds {
-		s := scopes[d.TileID]
-		if s == nil {
+		seen[host] = true
+		pol, ok := plan.Hosts[host]
+		if !ok { // its ingress could not be resolved: left out, never guessed direct
+			complete = false
 			continue
 		}
 		nid, err := o.IngressFor(ctx, d.TileID)
@@ -530,13 +661,13 @@ func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([
 			nid = def
 		}
 		if err != nil {
-			return nil, err
+			return ConnectorInventory{}, err
 		}
 		p, ok := nodes[nid]
 		if !ok {
 			v4, v6, name, err := o.nodeAddrs(ctx, nid)
 			if err != nil && !errors.Is(err, errs.ErrNotFound) {
-				return nil, err
+				return ConnectorInventory{}, err
 			}
 			p = placed{name: name}
 			if v4.IsValid() {
@@ -546,15 +677,49 @@ func (o *Orchestrator) connectorAddresses(ctx context.Context, orgID *string) ([
 			}
 			nodes[nid] = p
 		}
-		ti := ingress[d.ID].Picked
-		if ti == "" {
-			ti = "direct"
-		}
-		out = append(out, ConnectorAddress{Host: d.Host, Org: s.org, Stack: s.stack, Environment: s.env, Tile: s.tile,
-			Node: p.name, NodeAddress: p.addr, TileIngress: ti})
+		out = append(out, ConnectorAddress{Host: host, Org: sc.org, Stack: sc.stack, Environment: sc.env, Tile: sc.tile,
+			Node: p.name, NodeAddress: p.addr, TileIngress: pol.Want, Private: pol.Private, PrivateDNS: pol.SplitDNS})
 	}
 	slices.SortFunc(out, func(x, y ConnectorAddress) int { return strings.Compare(x.Host, y.Host) })
-	return out, nil
+	inv := ConnectorInventory{Generation: plan.Generation, Complete: complete, Unknown: unknown, Addresses: out}
+	if plan.Panel != nil && orgID == nil {
+		inv.Panel = &ConnectorPanel{Host: plan.Panel.Host, PrivateDNS: plan.Panel.SplitDNS}
+	}
+	return inv, nil
+}
+
+type addrScope struct{ org, stack, env, tile string }
+
+// addrScopeOf is where tile tileID sits, nil when it is another org's (orgID set)
+// or cannot be read.
+func (o *Orchestrator) addrScopeOf(ctx context.Context, tileID string, orgID *string) *addrScope {
+	t, err := o.store.Tiles.Get(ctx, tileID)
+	if err != nil {
+		return nil
+	}
+	st, err := o.stacks.Get(ctx, t.StackID)
+	if err != nil || (orgID != nil && st.OrgID != *orgID) {
+		return nil
+	}
+	og, oerr := o.store.Orgs.Get(ctx, st.OrgID)
+	en, eerr := o.store.Environments.Get(ctx, t.EnvironmentID)
+	if oerr != nil || eerr != nil {
+		return nil
+	}
+	return &addrScope{og.Name, st.Name, en.Name, t.Name}
+}
+
+// otherOrgTile is true when the tile reads fine but is another org's.
+func (o *Orchestrator) otherOrgTile(ctx context.Context, tileID string, orgID *string) bool {
+	if orgID == nil {
+		return false
+	}
+	t, err := o.store.Tiles.Get(ctx, tileID)
+	if err != nil {
+		return false
+	}
+	st, err := o.stacks.Get(ctx, t.StackID)
+	return err == nil && st.OrgID != *orgID
 }
 
 // ConnectorNode is one node as the connector API shows it. An org level
@@ -676,9 +841,34 @@ func (a *connAPI) warnClear(w http.ResponseWriter, r *http.Request, in store.Con
 		apiFail(w, err)
 		return
 	}
-	a.o.clearProblem(r.Context(), warnKey(in.ID, b.Name))
+	key := warnKey(in.ID, b.Name)
+	had := a.o.hasProblem(r.Context(), key)
+	a.o.clearProblem(r.Context(), key)
+	if had { // the connector says it is well again: a failed check need not wait for the next pass
+		a.o.detach(r.Context(), func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(ctx, connAPIRefresh)
+			defer cancel()
+			a.o.recheckFailing(ctx, in.ID)
+		})
+	}
 	a.auditOnce(r.Context(), securitylog.ConnectorWarnClear, in.ID, remoteHost(r), b.Name, "", connAPILogEvery)
 	apiOK(w)
+}
+
+// recheckFailing asks again each connection of install id whose last check failed.
+func (o *Orchestrator) recheckFailing(ctx context.Context, installID string) {
+	cs, err := o.store.Connectors.ListAll(ctx)
+	if err != nil {
+		return
+	}
+	for _, c := range cs {
+		if c.Kind != connectorKindPrefix+installID || c.CheckError == "" || ctx.Err() != nil {
+			continue
+		}
+		if c, err := o.conns.Of(ctx, c.OrgID, c.ID); err == nil {
+			o.check(ctx, c)
+		}
+	}
 }
 
 func cmpLabel(in store.ConnectorInstall) string {

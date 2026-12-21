@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web/webtest"
@@ -134,6 +135,103 @@ func cloneForm(v url.Values) url.Values {
 	return out
 }
 
+func TestLifecycleInstallReviewAndStatusDrawer(t *testing.T) {
+	levels(t, func(t *testing.T, r *rig) {
+		m := strings.Replace(string(r.mf("1.0.0", "addresses.read")), "contract: 1", "contract: 2", 1)
+		i, j := strings.Index(m, "network:\n"), strings.Index(m, "run:\n")
+		r.x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), []byte(m[:i]+m[j:]+`
+lifecycle:
+  install:
+    permissions: []
+    warnings: [This prepares connector state.]
+    steps:
+      - id: prepare
+        name: Prepare state
+        command: [connector, command-must-stay-private]
+        retry_safe: true
+  active:
+    command: [connector, serve]
+    permissions: [private_listener]
+`))
+		body, form := r.review(t)
+		need(t, body, "Prepare state", "This prepares connector state.", "Approve and start install", `type="checkbox" name="approved" value="addresses.read"`)
+		lack(t, body, "command-must-stay-private", "stackr does not block other hosts yet.")
+		if rec := r.do("POST", r.base+"/install/apply", form); rec.Code != http.StatusUnprocessableEntity || r.installs(t) != 0 {
+			t.Fatalf("unapproved install = %d\n%s", rec.Code, rec.Body)
+		}
+		form.Add("approved", "addresses.read")
+		r.s.Docker.Edit(func() { r.s.Docker.ExitCode = 2 })
+		rec := r.do("POST", r.base+"/install/apply", form)
+		if rec.Code != http.StatusOK || r.installs(t) != 1 {
+			t.Fatalf("approved install = %d\n%s", rec.Code, rec.Body)
+		}
+		target, err := url.Parse(rec.Header().Get("HX-Redirect"))
+		if err != nil || !strings.HasPrefix(target.Query().Get("drawer"), "xinstall:") {
+			t.Fatalf("install must open its status drawer, got %q", rec.Header().Get("HX-Redirect"))
+		}
+		id := strings.TrimPrefix(target.Query().Get("drawer"), "xinstall:")
+		status := r.do("GET", strings.TrimSuffix(target.Path, "/")+"/-/xconnectors/"+id, nil)
+		if status.Code != http.StatusOK {
+			t.Fatalf("reload status drawer = %d\n%s", status.Code, status.Body)
+		}
+		need(t, status.Body.String(), "Prepare state", `sse-swap="status"`)
+		lack(t, status.Body.String(), "Installed. Add a connection to use it.")
+	})
+}
+
+func TestLifecycleUpgradeReviewBindsSettings(t *testing.T) {
+	levels(t, func(t *testing.T, r *rig) {
+		manifest := func(version, upgrade string) []byte {
+			m := strings.Replace(string(r.mf(version)), "contract: 1", "contract: 2", 1)
+			i, j := strings.Index(m, "network:\n"), strings.Index(m, "run:\n")
+			return []byte(m[:i] + m[j:] + `
+lifecycle:
+  active:
+    command: [connector, serve]
+    permissions: [private_listener]
+` + upgrade)
+		}
+		r.x.Release("ghcr.io/acme/dns:1", servicetest.Digest("a"), manifest("1.0.0", ""))
+		r.x.Release("ghcr.io/acme/dns:2", servicetest.Digest("b"), manifest("2.0.0", `  upgrade:
+    permissions: []
+    warnings: [Updates local state.]
+    steps:
+      - id: migrate
+        name: Migrate local state
+        command: [connector, migrate]
+`))
+		id := r.installed(t)
+		up := r.base + "/installs/" + id + "/update"
+		var rec *httptest.ResponseRecorder
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			rec = r.do("POST", up, url.Values{"image": {"ghcr.io/acme/dns:2"}})
+			if rec.Code == http.StatusOK {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("upgrade review = %d\n%s", rec.Code, rec.Body)
+			}
+		}
+		review := rec.Body.String()
+		need(t, review, "Approve and start upgrade", "Migrate local state", "Updates local state.")
+		form := shown(review)
+		if form.Get("settings_revision") == "" {
+			t.Fatal("missing reviewed settings revision")
+		}
+		stale := cloneForm(form)
+		stale.Set("settings_revision", "stale")
+		if denied := r.do("POST", up+"/apply", stale); denied.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("stale upgrade = %d\n%s", denied.Code, denied.Body)
+		}
+		rec = r.do("POST", up+"/apply", form)
+		target, err := url.Parse(rec.Header().Get("HX-Redirect"))
+		if err != nil || rec.Code != http.StatusOK || target.Query().Get("drawer") != "xinstall:"+id {
+			t.Fatalf("queued upgrade = %d, redirect %q\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+		}
+		lack(t, rec.Body.String(), "Updated to 2.0.0.")
+	})
+}
+
 // The picker ends with the install row, and step 1 asks for the image with
 // the registry login closed.
 func TestInstallPickerAndStepOne(t *testing.T) {
@@ -156,15 +254,15 @@ func TestInstallReview(t *testing.T) {
 		body, form := r.review(t)
 		need(t, body, "Who it is", ">Example DNS<", ">1.0.0<", "What it does", "Draws its own setup steps in the panel",
 			"What it may do", "Can see your addresses and which server serves each", `<span class="font-mono">addresses.read</span>`, "Because of addresses.read.",
-			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not block other hosts yet.",
-			"What will run", ">ghcr.io/</span><wbr>", ">dns:</span><wbr>", ">1</span><wbr>", "sha256:aaaaaa…aaaa", `title="`+servicetest.Digest("a")+`"`,
+			"Where it may connect", "api.example.com", "To call the provider API.", "stackr does not stop it reaching other hosts yet.",
+			"What will run", `title="ghcr.io/acme/dns:1"`, `data-copy="ghcr.io/acme/dns:1"`, "sha256:aaaaaaaaaaaa…", `title="`+servicetest.Digest("a")+`"`,
 			"data-undo", `aria-label="Undo Node"`, "64 MB", ">0.25<",
 			`aria-label="Edit Node"`, `aria-label="Edit Memory"`, `aria-label="Edit CPU"`,
 			`type="radio" name="node"`, `name="memory"`, `name="cpu"`,
 			">Back</button>", ">Cancel</button>", ">Install</button>", "Installing. This can take a minute.", "group-[.htmx-request]:hidden")
 		if r.srv {
 			need(t, body, "Manages DNS records")
-			need(t, body, "It will see the provider logins of every org it is shared with.")
+			need(t, body, "It can see the provider logins of every org it is shared with.")
 		} else {
 			lack(t, body, "provider logins")
 		}

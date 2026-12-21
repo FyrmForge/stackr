@@ -42,6 +42,11 @@ func Drawer(v View, body templ.Component) templ.Component {
 		EnvColor: v.EnvColor,
 		Actions:  actions(v),
 	}
+	if v.Live != "" && v.Tab != "terminal" {
+		d.Notice = heldRegion(v)
+	} else if v.Held > 0 {
+		d.Notice = LiveHeld(v)
+	}
 	if v.Live != "" && v.Tab != "terminal" { // the shell session of the Terminal tab is left alone
 		d.Stream = v.Live + "?tab=" + v.Tab
 	}
@@ -62,6 +67,7 @@ type View struct {
 	Error    string // a refused action's message
 	Note     string // what an action did ("Saved. A redeploy is queued.")
 	Status   string // a TileBadge word; "" = unknown
+	Held     int    // addresses of the tile the proxy holds closed: the header's chip
 	Stopped  bool   // offer Start, not Stop / Restart
 	Paused   bool   // cron: offer Resume
 	Rebuild  bool   // a git tile: offer Rebuild
@@ -129,6 +135,19 @@ type StatusView struct {
 	Access      []access.Perm // elevated access held or waiting, strongest first
 }
 
+// Closed is what a closed address says and what its viewer can do about it:
+// Text is the line under it; Review is a plain link to the admin's request
+// list, Deploy the drawer's own deploy action; both "" = nothing to do.
+type Closed struct{ Text, Review, Deploy string }
+
+// HeldText is the header chip: how many addresses are closed.
+func HeldText(n int) string {
+	if n == 1 {
+		return "1 address closed"
+	}
+	return strconv.Itoa(n) + " addresses closed"
+}
+
 // Tag is "old" or "new" while a deploy overlaps the tile's containers; "" = a replica.
 type ReplicaView struct{ ID, Name, State, Health, Tag string }
 
@@ -156,6 +175,7 @@ type DomainsView struct {
 	Managed []string          // the managed domains the tile may use: the add form's list
 	Replace *ReplaceOffer     // an add refused on a record stackr did not create
 	NoIP    *NoIPRefusal      // an add refused on an ingress node with no public IP
+	Ask     *c.AskView        // an add refused until it flips an address: one yes posts it again
 	Kept    map[string]string // a refused add's form, drawn again open; nil = none
 	Port    string            // the tile's container port: the add form's prefill
 	// GateRefs are the env's variable and secret names as `${{ params.c.n }}`
@@ -203,6 +223,11 @@ type DomainRow struct {
 	HTTPS, Auto          bool
 	Redirect             string
 	Raw                  string
+	// Closed is set when the proxy holds this address closed.
+	Closed *Closed
+	// Move is where the address stands in a move between public and private
+	// ("Going private, 2 of 4: ..."); "" = not moving.
+	Move string
 	// Gate is the basic-auth user ("" = none); Locked is why the address
 	// answers nobody ("" = not locked).
 	Gate, Locked string
@@ -230,14 +255,21 @@ type TileIngressView struct {
 	Picked  string // the name that applies
 	Label   string // Picked as text
 	Why     string // where the value comes from; "" = none to say
+	Private bool   // Picked has no public address record
+	Blocked string // Private but not servable: the reason; "" = it can be
 	Choices []IngressChoice
-	Edit    string // where the editor posts; "" = no pencil
-	Open    bool   // the editor is open after a refusal
-	Error   string // a refused save's reason
+	Edit    string     // where the editor posts; "" = no pencil
+	Open    bool       // the editor is open after a refusal
+	Error   string     // a refused save's reason
+	Ask     *c.AskView // a refusal that lists what the save flips: one yes, then the save goes through
+	Refused bool       // drawn again after a refusal: Picked is the typed pick, still to save
 }
 
 // IngressChoice is one radio of the editor.
-type IngressChoice struct{ Name, Label, Hint string }
+type IngressChoice struct {
+	Name, Label, Hint string
+	Disabled          bool // cannot be picked now: Tailscale with no connector
+}
 
 // DomainAccessView is a domain's "Who can reach it": its stored values and, while
 // the editor is open, what is staged in it.
@@ -246,11 +278,13 @@ type DomainAccessView struct {
 	Mode      string   // anyone or only
 	Addresses []string // as written; refs stay refs
 	Default   string   // what the server default resolves to: direct or proxy
-	NoDirect  bool     // the viewer may not pick Direct
 	Problem   string   // why the allow list cannot be resolved; "" = it can
 	Edit      string   // where the editor posts; "" = read only
 	Open      bool     // the editor is open (a staged add or remove, a refusal)
 	Error     string   // a refused save's reason
+	// TailnetOnly: the address's Tile ingress is Tailscale, so only the
+	// tailnet reaches it whatever the server default says.
+	TailnetOnly bool
 }
 
 // InternetView is a tile's "Internet access": its own value and, left empty,
@@ -308,6 +342,12 @@ func (a DomainAccessView) Read() string {
 	default:
 		who = strconv.Itoa(n) + " addresses"
 	}
+	if a.TailnetOnly {
+		if a.Mode != "only" {
+			return "Tailnet only"
+		}
+		return "Tailnet only, " + who
+	}
 	return throughWord(a.Through) + ", " + who
 }
 
@@ -324,7 +364,7 @@ func (a DomainAccessView) PortsRead() string {
 }
 
 // Quiet says the row holds nothing of its own: the server default, anyone.
-func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" }
+func (a DomainAccessView) Quiet() bool { return a.Through == "" && a.Mode != "only" && !a.TailnetOnly }
 
 // DefaultWord is what the server default resolves to, for its radio.
 func (a DomainAccessView) DefaultWord() string {
@@ -408,6 +448,9 @@ type ImageView struct {
 // access, ingress and exits) sits in its row.
 type SettingsView struct {
 	Name, Kind string
+	// RenameCuts: a new name loses a forward auth approval a domain of the tile
+	// uses, so its site is offline until an admin approves it again.
+	RenameCuts bool
 	Refs       string            // where the ${{ popup loads the references from
 	Vals       map[string]string // form key → stored value; a key the kind does not carry is absent
 	From       map[string]string // an empty limit: the rung it inherits from ("org")
@@ -981,4 +1024,29 @@ func PortRows(ports []string, perms []access.Perm) (rows []PortRow, rest []acces
 		rest = append(rest, p)
 	}
 	return rows, rest
+}
+
+// ask is the editor's Ask, aimed at the editor's own form.
+func (t TileIngressView) ask() c.AskView {
+	a := *t.Ask
+	a.Action, a.Target = t.Edit, "#"+Root
+	return a
+}
+
+// ask is the add form's Ask, aimed at the add form.
+func (d DomainsView) ask(action string) c.AskView {
+	a := *d.Ask
+	a.Action, a.Target = action, "#"+Root
+	return a
+}
+
+// moreErr is whether the refusal is about a field of the Add domain form's
+// folded More part: it opens, or nobody sees the reason.
+func moreErr(ctx context.Context) bool {
+	for _, k := range []string{"path", "redirect_to", "forward_auth", "gate_user", "gate_pw"} {
+		if c.KeptErr(ctx, k, "") != "" {
+			return true
+		}
+	}
+	return false
 }

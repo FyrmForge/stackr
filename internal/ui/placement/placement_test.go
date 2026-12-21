@@ -19,6 +19,56 @@ func render(t *testing.T, c templ.Component) string {
 	return sb.String()
 }
 
+func TestCancelledMoveProgressShowsOneNeutralResult(t *testing.T) {
+	v := ui.ProgressView{
+		Env: "prod", To: "eu-db", BackupMove: true, State: "rolled_back", Cancelled: true,
+		Error: "The move stopped before changing the source. Review the plan before trying again.",
+		Steps: []ui.StepView{{Label: "Stop the source", State: "waiting"}},
+	}
+	for _, progress := range []templ.Component{ui.Progress(v), ui.ProgressBody(v)} {
+		body := render(t, progress)
+		if strings.Count(body, "Move cancelled. The source is unchanged.") != 1 ||
+			!strings.Contains(body, `class="banner" role="status"`) ||
+			strings.Contains(body, "banner-danger") || strings.Contains(body, v.Error) || strings.Contains(body, "waiting") {
+			t.Fatalf("cancellation was shown as a failure: %s", body)
+		}
+	}
+	v.Cancelled = false
+	body := render(t, ui.ProgressBody(v))
+	if strings.Count(body, v.Error) != 1 || !strings.Contains(body, `class="banner banner-danger" role="alert"`) {
+		t.Fatalf("a real failure was not shown: %s", body)
+	}
+}
+
+func TestReleaseRepairProgressAndReview(t *testing.T) {
+	progress := ui.ProgressView{State: "needs_attention", Repair: "/move/repair-review?move_id=m1"}
+	body := render(t, ui.ProgressBody(progress))
+	if !strings.Contains(body, `hx-get="/move/repair-review?move_id=m1"`) || !strings.Contains(body, "Review release repair") || !strings.Contains(body, "min-h-11") {
+		t.Fatalf("eligible repair lacks a review action: %s", body)
+	}
+	progress.Repair, progress.RecoveryReason = "", "The move has no saved repair review."
+	body = render(t, ui.ProgressBody(progress))
+	if strings.Contains(body, "Review release repair") || !strings.Contains(body, progress.RecoveryReason) {
+		t.Fatalf("ineligible repair is not explained: %s", body)
+	}
+	progress.RecoveryReason, progress.State, progress.Repairing = "", "starting", true
+	body = render(t, ui.ProgressBody(progress))
+	if strings.Contains(body, "Review release repair") || !strings.Contains(body, "Repairing the approved release. Deployment jobs remain paused.") {
+		t.Fatalf("running repair is not shown: %s", body)
+	}
+	view := ui.MoveRepairView{
+		Action: "/move/recover", Target: "far", Release: "17", ReviewURL: "/move/repair-review?move_id=m1",
+		Values: `{"review":"reviewed","confirmed":"true"}`,
+		Tiles:  []ui.MoveRepairTile{{Tile: "web", Replicas: "1, 3"}},
+	}
+	body = render(t, ui.MoveRepairReview(view))
+	for _, want := range []string{"Repair release 17?", "far", "web", "Replicas 1, 3", "keeps the source copy and backups", `hx-post="/move/recover"`, "reviewed"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("repair review lacks %q", want)
+		}
+	}
+}
+
 // The pin change dialog asks to confirm only when every check passed; a
 // failing check lists itself and offers no Confirm.
 func TestMoveDialog(t *testing.T) {

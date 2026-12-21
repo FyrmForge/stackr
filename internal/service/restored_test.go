@@ -77,7 +77,8 @@ func TestBackupRunsInterrupted(t *testing.T) {
 	must(t, err)
 	_, err = w.orch.backups.Finish(ctx, shut, "k", 1, nil)
 	must(t, err)
-	must(t, w.orch.backups.Interrupted(ctx))
+	_, err = w.orch.backups.Interrupted(ctx)
+	must(t, err)
 	if r, _ := w.orch.backups.GetRun(ctx, open.ID); r.Status != backup.Failed || r.FinishedAt == nil {
 		t.Errorf("left-running run = %s", r.Status)
 	}

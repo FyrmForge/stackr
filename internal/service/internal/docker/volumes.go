@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types"
@@ -123,6 +124,7 @@ func (d *Client) volumeInfos(ctx context.Context, vols []*volume.Volume) ([]Volu
 			Created:    v.CreatedAt,
 			Mountpoint: v.Mountpoint,
 			Labels:     v.Labels,
+			Options:    v.Options,
 			SizeBytes:  -1,
 		}
 		if s, ok := size[v.Name]; ok {
@@ -170,15 +172,20 @@ func (d *Client) EnsureTool(ctx context.Context) error {
 // relative to the volume root. live = the caller chose not to stop the
 // writer, so "file changed as we read it" is tolerated; nothing else is.
 func (d *Client) TarVolume(ctx context.Context, vol string, w io.Writer, live bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	out, wait, err := d.volumeTool(ctx, vol, true, []string{"tar", "-czf", "-", "-C", "/data", "."}, nil)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(w, out); err != nil {
+		cancel()   // nobody reads on: end tar now, the app may be paused for it
 		_ = wait() // reap the container even on a failed copy
 		return fmt.Errorf("tar %s: %w", vol, err)
 	}
-	if err := wait(); err != nil && (!live || !isTarChanged(err)) {
+	if err := wait(); ctx.Err() != nil {
+		return fmt.Errorf("tar %s: %w", vol, context.Cause(ctx))
+	} else if err != nil && (!live || !isTarChanged(err)) {
 		return fmt.Errorf("tar %s: %w", vol, err)
 	}
 	return nil
@@ -276,9 +283,9 @@ func (d *Client) toolContainer(
 	if err != nil {
 		return nil, nil, err
 	}
-	remove := func() {
+	remove := sync.OnceFunc(func() { // a second call waits for the first
 		_ = d.cli.ContainerRemove(context.WithoutCancel(ctx), created, container.RemoveOptions{Force: true, RemoveVolumes: true})
-	}
+	})
 	att, err := d.cli.ContainerAttach(ctx, created, container.AttachOptions{
 		Stream: true,
 		Stdin:  stdin != nil,
@@ -303,6 +310,13 @@ func (d *Client) toolContainer(
 			_ = att.CloseWrite() // half-close: EOF on stdin, output stays up
 		}()
 	}
+	// A container that only reads dies with ctx: the hijacked stream ignores
+	// ctx, and a stopped backup would hold the app paused until tar is done. One
+	// fed on stdin runs on: a restore cut after its wipe leaves nothing.
+	stop := func() bool { return true }
+	if stdin == nil {
+		stop = context.AfterFunc(ctx, remove)
+	}
 	pr, pw := io.Pipe()
 	var stderr strings.Builder
 	copyDone := make(chan struct{})
@@ -317,6 +331,7 @@ func (d *Client) toolContainer(
 		<-copyDone
 		att.Close()
 		defer remove()
+		defer stop()
 		select {
 		case err := <-errC:
 			return err

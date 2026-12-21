@@ -162,9 +162,37 @@ table connector_kv
   col key TEXT notnull=1 default=- pk=2
   col value BLOB notnull=1 default=- pk=0
   col size INTEGER notnull=1 default=- pk=0
+  col encoding INTEGER notnull=1 default=0 pk=0
   fk install_id -> connector_installs(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (install_id,key)
-  sql CREATE TABLE connector_kv ( install_id TEXT NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE, key TEXT NOT NULL, value BLOB NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (install_id, key) )
+  index connector_kv_unsealed unique=0 origin=c partial=1 (install_id,key) where encoding = 0
+  sql CREATE TABLE connector_kv ( install_id TEXT NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE, key TEXT NOT NULL, value BLOB NOT NULL, size INTEGER NOT NULL, encoding INTEGER NOT NULL DEFAULT 0 CHECK (encoding IN (0, 1)), PRIMARY KEY (install_id, key) )
+table connector_lifecycle_runs
+  col id TEXT notnull=1 default=- pk=1
+  col install_id TEXT notnull=1 default=- pk=0
+  col version INTEGER notnull=1 default=- pk=0
+  col stage TEXT notnull=1 default=- pk=0
+  col image TEXT notnull=1 default=- pk=0
+  col image_digest TEXT notnull=1 default=- pk=0
+  col manifest TEXT notnull=1 default=- pk=0
+  col source_version TEXT notnull=1 default=- pk=0
+  col target_version TEXT notnull=1 default=- pk=0
+  col settings_revision TEXT notnull=1 default=- pk=0
+  col actor_id TEXT notnull=1 default=- pk=0
+  col actor_key_id TEXT notnull=1 default=- pk=0
+  col status TEXT notnull=1 default=- pk=0
+  col generation INTEGER notnull=1 default=- pk=0
+  col steps TEXT notnull=1 default=- pk=0
+  col attempts TEXT notnull=1 default=- pk=0
+  col error TEXT notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  col updated_at DATETIME notnull=1 default=- pk=0
+  col finished_at DATETIME notnull=0 default=- pk=0
+  index (auto) unique=1 origin=pk partial=0 (id)
+  index connector_lifecycle_install_identity unique=1 origin=c partial=0 (id,install_id)
+  index connector_lifecycle_one_open unique=1 origin=c partial=1 (install_id) where finished_at IS NULL
+  index connector_lifecycle_results unique=0 origin=c partial=0 (install_id,stage,status)
+  sql CREATE TABLE connector_lifecycle_runs ( id TEXT NOT NULL PRIMARY KEY, install_id TEXT NOT NULL, version INTEGER NOT NULL CHECK (version > 0), stage TEXT NOT NULL CHECK (stage IN ('install', 'upgrade', 'remove')), image TEXT NOT NULL, image_digest TEXT NOT NULL CHECK (image_digest <> ''), manifest TEXT NOT NULL, source_version TEXT NOT NULL, target_version TEXT NOT NULL, settings_revision TEXT NOT NULL, actor_id TEXT NOT NULL, actor_key_id TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'queued', 'running', 'ready', 'attention', 'done', 'abandoned')), generation INTEGER NOT NULL CHECK (generation > 0), steps TEXT NOT NULL CHECK (json_type(steps) = 'array'), attempts TEXT NOT NULL CHECK (json_type(attempts) = 'array'), error TEXT NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, finished_at DATETIME, CHECK ((status IN ('done', 'abandoned')) = (finished_at IS NOT NULL)) )
 table connector_shares
   col connector_id TEXT notnull=1 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=2
@@ -173,6 +201,16 @@ table connector_shares
   index (auto) unique=1 origin=pk partial=0 (connector_id,org_id)
   index connector_shares_org unique=0 origin=c partial=0 (org_id)
   sql CREATE TABLE connector_shares ( connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, PRIMARY KEY (connector_id, org_id) )
+table connector_upgrade_snapshots
+  col run_id TEXT notnull=1 default=- pk=1
+  col install_id TEXT notnull=1 default=- pk=0
+  col data BLOB notnull=1 default=- pk=0
+  col created_at DATETIME notnull=1 default=- pk=0
+  fk install_id -> connector_installs(id) on_update=NO ACTION on_delete=CASCADE
+  fk install_id -> connector_lifecycle_runs(install_id) on_update=NO ACTION on_delete=CASCADE
+  fk run_id -> connector_lifecycle_runs(id) on_update=NO ACTION on_delete=CASCADE
+  index (auto) unique=1 origin=pk partial=0 (run_id)
+  sql CREATE TABLE connector_upgrade_snapshots ( run_id TEXT NOT NULL PRIMARY KEY, install_id TEXT NOT NULL REFERENCES connector_installs (id) ON DELETE CASCADE, data BLOB NOT NULL, created_at DATETIME NOT NULL, FOREIGN KEY (run_id, install_id) REFERENCES connector_lifecycle_runs (id, install_id) ON DELETE CASCADE )
 table connectors
   col id TEXT notnull=0 default=- pk=1
   col org_id TEXT notnull=0 default=- pk=0
@@ -305,10 +343,13 @@ table env_moves
   col finished_at DATETIME notnull=0 default=- pk=0
   col error TEXT notnull=1 default=- pk=0
   col placement_move_id TEXT notnull=0 default=- pk=0
+  col format INTEGER notnull=1 default=1 pk=0
+  col operation TEXT notnull=1 default='{}' pk=0
   fk env_id -> environments(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index env_moves_env unique=0 origin=c partial=0 (env_id,started_at)
-  sql CREATE TABLE env_moves ( id TEXT PRIMARY KEY, env_id TEXT NOT NULL REFERENCES environments (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, live BOOLEAN NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('queued', 'syncing', 'stopping', 'copying', 'final', 'starting', 'cleaning', 'done', 'rolled_back')), bytes INTEGER NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL , placement_move_id TEXT)
+  index env_moves_one_backup_move unique=1 origin=c partial=1 (env_id) where format = 2 AND finished_at IS NULL
+  sql CREATE TABLE env_moves ( id TEXT PRIMARY KEY, env_id TEXT NOT NULL REFERENCES environments (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, live BOOLEAN NOT NULL, phase TEXT NOT NULL CHECK (phase IN ('queued', 'syncing', 'stopping', 'copying', 'final', 'starting', 'cleaning', 'done', 'rolled_back')), bytes INTEGER NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL , placement_move_id TEXT, format INTEGER NOT NULL DEFAULT 1 CHECK (format IN (1, 2)), operation TEXT NOT NULL DEFAULT '{}' CHECK (json_type(operation) = 'object'))
 table environments
   col id TEXT notnull=0 default=- pk=1
   col stack_id TEXT notnull=1 default=- pk=0
@@ -329,12 +370,14 @@ table environments
   col node_id TEXT notnull=1 default='' pk=0
   col subnet TEXT notnull=1 default='' pk=0
   col placement_id TEXT notnull=1 default='' pk=0
+  col pin_placement_id TEXT notnull=0 default=- pk=0
   fk base_env_id -> environments(id) on_update=NO ACTION on_delete=SET NULL
+  fk pin_placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   fk release_id -> releases(id) on_update=NO ACTION on_delete=SET NULL
   fk stack_id -> stacks(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (stack_id,slug)
-  sql CREATE TABLE environments ( id TEXT PRIMARY KEY, stack_id TEXT NOT NULL REFERENCES stacks (id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('static', 'ephemeral')), base_env_id TEXT REFERENCES environments (id) ON DELETE SET NULL, settings TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL, network TEXT NOT NULL, release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, from_kind TEXT NOT NULL CHECK (from_kind IN ('branch', 'promote')), from_branch TEXT NOT NULL, auto INTEGER NOT NULL, created_at DATETIME NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, node_id TEXT NOT NULL DEFAULT '', subnet TEXT NOT NULL DEFAULT '', placement_id TEXT NOT NULL DEFAULT '', UNIQUE (stack_id, slug) )
+  sql CREATE TABLE environments ( id TEXT PRIMARY KEY, stack_id TEXT NOT NULL REFERENCES stacks (id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('static', 'ephemeral')), base_env_id TEXT REFERENCES environments (id) ON DELETE SET NULL, settings TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL, network TEXT NOT NULL, release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, from_kind TEXT NOT NULL CHECK (from_kind IN ('branch', 'promote')), from_branch TEXT NOT NULL, auto INTEGER NOT NULL, created_at DATETIME NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, node_id TEXT NOT NULL DEFAULT '', subnet TEXT NOT NULL DEFAULT '', placement_id TEXT NOT NULL DEFAULT '', pin_placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, UNIQUE (stack_id, slug) )
 table exit_ladders
   col scope_kind TEXT notnull=1 default=- pk=1
   col scope_id TEXT notnull=1 default=- pk=2
@@ -385,6 +428,18 @@ table images
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (ref)
   sql CREATE TABLE images ( id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, digest TEXT NOT NULL, built_at DATETIME, last_digest TEXT NOT NULL, last_tag TEXT NOT NULL, last_error TEXT NOT NULL, checked_at DATETIME, created_at DATETIME NOT NULL , last_version TEXT NOT NULL DEFAULT '', version_err TEXT NOT NULL DEFAULT '')
+table ingress_cutovers
+  col host TEXT notnull=0 default=- pk=1
+  col direction TEXT notnull=1 default=- pk=0
+  col step TEXT notnull=1 default=- pk=0
+  col generation TEXT notnull=1 default='' pk=0
+  col acks TEXT notnull=1 default='[]' pk=0
+  col report TEXT notnull=1 default='' pk=0
+  col error TEXT notnull=1 default='' pk=0
+  col started_at DATETIME notnull=1 default=- pk=0
+  col updated_at DATETIME notnull=1 default=- pk=0
+  index (auto) unique=1 origin=pk partial=0 (host)
+  sql CREATE TABLE ingress_cutovers ( host TEXT PRIMARY KEY, direction TEXT NOT NULL CHECK (direction IN ('to_private', 'to_public')), step TEXT NOT NULL CHECK (step IN ('routes', 'records', 'split', 'retire', 'done')), generation TEXT NOT NULL DEFAULT '', acks TEXT NOT NULL DEFAULT '[]', report TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', started_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )
 table ingress_picks
   col scope_kind TEXT notnull=1 default=- pk=1
   col scope_id TEXT notnull=1 default=- pk=2
@@ -404,6 +459,14 @@ table invites
   fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   sql CREATE TABLE invites ( id TEXT PRIMARY KEY, -- doubles as the invite-link token org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, email TEXT NOT NULL, role TEXT NOT NULL, created_by TEXT NOT NULL, created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME )
+table job_pauses
+  col resource TEXT notnull=1 default=- pk=1
+  col operation_id TEXT notnull=1 default=- pk=0
+  col phase TEXT notnull=1 default=- pk=0
+  col reason TEXT notnull=1 default=- pk=0
+  col job_id TEXT notnull=1 default='' pk=0
+  index (auto) unique=1 origin=pk partial=0 (resource)
+  sql CREATE TABLE job_pauses ( resource TEXT NOT NULL PRIMARY KEY CHECK (resource <> ''), operation_id TEXT NOT NULL CHECK (operation_id <> ''), phase TEXT NOT NULL CHECK (phase <> ''), reason TEXT NOT NULL, job_id TEXT NOT NULL DEFAULT '' )
 table job_tiles
   col job_id TEXT notnull=1 default=- pk=1
   col tile_id TEXT notnull=1 default=- pk=2
@@ -426,11 +489,15 @@ table jobs
   col finished_at DATETIME notnull=0 default=- pk=0
   col actor_id TEXT notnull=1 default='' pk=0
   col actor_key_id TEXT notnull=1 default='' pk=0
+  col claims TEXT notnull=1 default='[]' pk=0
+  col lane TEXT notnull=1 default='normal' pk=0
+  col operation_id TEXT notnull=1 default='' pk=0
+  col dispatch_review TEXT notnull=1 default='' pk=0
   fk release_id -> releases(id) on_update=NO ACTION on_delete=SET NULL
   index (auto) unique=1 origin=pk partial=0 (id)
   index idx_jobs_finished unique=0 origin=c partial=0 (finished_at)
   index idx_jobs_state_created unique=0 origin=c partial=0 (state,created_at)
-  sql CREATE TABLE "jobs" ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'waiting', 'done', 'failed', 'superseded', 'cancelled', 'skipped')), release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, lock_set TEXT NOT NULL, payload TEXT NOT NULL, waiting_param TEXT, log_path TEXT NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, started_at DATETIME, finished_at DATETIME , actor_id TEXT NOT NULL DEFAULT '', actor_key_id TEXT NOT NULL DEFAULT '')
+  sql CREATE TABLE "jobs" ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'waiting', 'done', 'failed', 'superseded', 'cancelled', 'skipped')), release_id TEXT REFERENCES releases (id) ON DELETE SET NULL, lock_set TEXT NOT NULL, payload TEXT NOT NULL, waiting_param TEXT, log_path TEXT NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, started_at DATETIME, finished_at DATETIME , actor_id TEXT NOT NULL DEFAULT '', actor_key_id TEXT NOT NULL DEFAULT '', claims TEXT NOT NULL DEFAULT '[]', lane TEXT NOT NULL DEFAULT 'normal' CHECK (lane IN ('normal', 'system')), operation_id TEXT NOT NULL DEFAULT '', dispatch_review TEXT NOT NULL DEFAULT '')
 table join_tokens
   col id TEXT notnull=0 default=- pk=1
   col hash TEXT notnull=1 default=- pk=0
@@ -591,10 +658,11 @@ table orgs
   col config_path TEXT notnull=1 default=- pk=0
   col config_auto INTEGER notnull=1 default=0 pk=0
   col placement_id TEXT notnull=0 default=- pk=0
+  col pr_tile_ingress TEXT notnull=1 default='' pk=0
   fk placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (slug)
-  sql CREATE TABLE orgs ( id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, avatar_path TEXT NOT NULL, env_colors TEXT NOT NULL, settings TEXT NOT NULL, setup_done_at DATETIME, -- the setup wizard's branch: 'config' (the file names it) or 'ui' setup_mode TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, -- the org config file's binding, the same four stacks has; '' = unbound config_connector_id TEXT NOT NULL, config_repo TEXT NOT NULL, config_branch TEXT NOT NULL, config_path TEXT NOT NULL, config_auto INTEGER NOT NULL DEFAULT 0 , placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT)
+  sql CREATE TABLE orgs ( id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, avatar_path TEXT NOT NULL, env_colors TEXT NOT NULL, settings TEXT NOT NULL, setup_done_at DATETIME, -- the setup wizard's branch: 'config' (the file names it) or 'ui' setup_mode TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL, -- the org config file's binding, the same four stacks has; '' = unbound config_connector_id TEXT NOT NULL, config_repo TEXT NOT NULL, config_branch TEXT NOT NULL, config_path TEXT NOT NULL, config_auto INTEGER NOT NULL DEFAULT 0 , placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, pr_tile_ingress TEXT NOT NULL DEFAULT '')
 table params
   col id TEXT notnull=0 default=- pk=1
   col scope_kind TEXT notnull=1 default=- pk=0
@@ -862,10 +930,13 @@ table tiers
   col position INTEGER notnull=1 default=- pk=0
   col locked BOOLEAN notnull=1 default=1 pk=0
   col created_at DATETIME notnull=1 default=- pk=0
+  col tile_ingress TEXT notnull=1 default='' pk=0
+  col placement_id TEXT notnull=0 default=- pk=0
   fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
+  fk placement_id -> placements(id) on_update=NO ACTION on_delete=RESTRICT
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (org_id,slug)
-  sql CREATE TABLE tiers ( id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, slug TEXT NOT NULL, position INTEGER NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME NOT NULL, UNIQUE (org_id, slug) )
+  sql CREATE TABLE tiers ( id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE, slug TEXT NOT NULL, position INTEGER NOT NULL, locked BOOLEAN NOT NULL DEFAULT 1, created_at DATETIME NOT NULL, tile_ingress TEXT NOT NULL DEFAULT '', placement_id TEXT REFERENCES placements (id) ON DELETE RESTRICT, UNIQUE (org_id, slug) )
 table tile_outbound
   col tile_id TEXT notnull=0 default=- pk=1
   col last_seen DATETIME notnull=1 default=- pk=0

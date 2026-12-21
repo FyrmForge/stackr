@@ -145,7 +145,15 @@ func (f *Flow) planScope(
 	}
 	for _, c := range cs {
 		if c.Kind == "pin" && c.Impact != "" {
+			if scope == "env" && len(in.Moves) == 1 {
+				p.SingleMove = &PlacementWrite{Scope: scope, ScopeID: scopeID, Field: c.Kind, Refs: []string{c.New}}
+				p.moveBlocker = len(p.Blockers)
+			}
 			p.block("pin %s %s; confirm that move on the Placement tab or with %s, then promote again", c.New, c.Impact, cmd)
+		}
+		if c.Kind == "pin" && in.Moves[w.st.Slug+"/"+w.e.Slug].Empty {
+			w.firstPin = c.New
+			w.firstNeeds = need
 		}
 	}
 	if len(cs) > 0 && !w.place.MayPlace && !slices.Contains(p.Blockers, NeedsOwner) {

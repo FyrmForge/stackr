@@ -185,7 +185,7 @@ func TestAdminDomainsAddressChanges(t *testing.T) {
 
 	seedChanges(t, s, twoChanges(id)...)
 	body = s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()
-	addrHas(t, "changes", body, "Address changes", "Waits for you", "Done", "Move now", "also repoints records made outside stackr to 203.0.113.9",
+	addrHas(t, "changes", body, "Address changes", "Waits for you", "Done", "Move now", "repoints managed A records to 203.0.113.9",
 		"Show records", "blog.acme.dev", "made outside stackr", "Not moved, outside what stackr manages", "app.acme.dev A is in a stack file: edit the stack file.",
 		"Domains still to do: acme.dev", `/-/admin/address/c1/dismiss`, `/-/admin/address/c1/move`, `/-/admin/address/c2/dismiss`)
 	addrLacks(t, "changes", body, `/-/admin/address/c2/move`)
@@ -291,7 +291,7 @@ func TestAdminNodeAddressRefusalAndNote(t *testing.T) {
 	addrLacks(t, "idle", body, "Updating the DNS records.")
 }
 
-var evURL = regexp.MustCompile(`sse-connect="([^"]+)"`)
+var evURL = regexp.MustCompile(`sse-connect="([^"]+/address/events[^"]*)"`)
 
 func evOf(t *testing.T, body string) string {
 	t.Helper()
@@ -302,9 +302,10 @@ func evOf(t *testing.T, body string) string {
 	return html.UnescapeString(m[1])
 }
 
-// The three regions follow the server over their own streams: nothing is
-// sent while what they draw is what the page drew, and a moved fact
-// arrives as one event; a visitor who may not read the page gets no stream.
+// The node block and the Address changes follow the server over their own
+// streams: nothing is sent while what they draw is what the page drew, and a
+// moved fact arrives as one event; a visitor who may not read the page gets
+// no stream. The Overview's notices ride its tab's stream.
 func TestAdminAddressRegionsStream(t *testing.T) {
 	stream.PollEvery = 10 * time.Millisecond
 	synctest.Test(t, func(t *testing.T) {
@@ -316,7 +317,6 @@ func TestAdminAddressRegionsStream(t *testing.T) {
 		drawn := map[string]string{
 			"node":    evOf(t, s.As(t, root, "GET", "/-/admin/nodes/"+id+"?tab=network", nil).Body.String()),
 			"changes": evOf(t, s.As(t, root, "GET", "/-/admin/domains", nil).Body.String()),
-			"notices": evOf(t, s.As(t, root, "GET", "/-/admin/overview", nil).Body.String()),
 		}
 		user := s.Session(t, s.User(t, "u@x.test", false))
 		for k, u := range drawn {
@@ -335,7 +335,6 @@ func TestAdminAddressRegionsStream(t *testing.T) {
 		}{
 			"node":    {func() { setIP(t, s, id, "198.51.100.8") }, []string{"event: address", "Fixed, 198.51.100.8"}},
 			"changes": {func() { s.As(t, root, "POST", "/-/admin/address/c1/dismiss", url.Values{}) }, []string{"event: changes"}},
-			"notices": {func() { s.As(t, root, "POST", "/-/admin/address/c2/dismiss", url.Values{}) }, []string{"event: notices"}},
 		}
 		for k, m := range moves {
 			body := s.StreamAs(t, root, drawn[k], m.act)
@@ -344,6 +343,17 @@ func TestAdminAddressRegionsStream(t *testing.T) {
 					t.Errorf("%s stream lacks %q:\n%s", k, w, body)
 				}
 			}
+		}
+		// the notice is in what the Overview's stream sends at connect, and gone
+		// from what it sends once dismissed
+		if rec := s.As(t, user, "GET", "/-/admin/overview/events", nil); rec.Code != http.StatusForbidden {
+			t.Errorf("overview stream for a non-admin = %d", rec.Code)
+		}
+		body := s.StreamAs(t, root, "/-/admin/overview/events", func() {
+			s.As(t, root, "POST", "/-/admin/address/c2/dismiss", url.Values{})
+		})
+		if strings.Count(body, "event: overview") != 2 || strings.Count(body, "/address/c2/dismiss") != 1 {
+			t.Errorf("overview stream, want the notice once in two events:\n%s", body)
 		}
 	})
 }

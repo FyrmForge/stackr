@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -241,7 +242,7 @@ func TestAutoDomain(t *testing.T) {
 	setPort(t, s, 0)
 	rec = s.Do(t, "POST", drawer+"/domains", url.Values{"auto": {"1"}})
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Set a container port on the tile first.") ||
-		strings.Contains(rec.Body.String(), "the domain needs a container port") {
+		strings.Contains(rec.Body.String(), "the container port must be 1 to 65535") {
 		t.Errorf("auto with no port = %d\n%s", rec.Code, rec.Body)
 	}
 	setPort(t, s, 80)
@@ -660,22 +661,17 @@ func TestDomainAccess(t *testing.T) {
 	if x := stored(); x.Through != "" || x.Allow != nil {
 		t.Fatalf("stored = %+v", x)
 	}
-	// the owner is no server admin: Direct is out under a proxy default
+	// the owner is no server admin: Direct is still theirs to pick under a proxy default
 	if err := s.Orch.SetSettings(ctx, map[string]string{"sites_through": "proxy", "trusted_proxies": "10.0.0.0/8"}); err != nil {
 		t.Fatal(err)
 	}
 	body := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String()
-	if !strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
-		t.Errorf("no direct hint\n%s", body)
+	if strings.Contains(body, "A server admin sets Direct.") || !strings.Contains(body, "Server default (trusted proxies)") {
+		t.Errorf("direct hint\n%s", body)
 	}
 	rec = s.Do(t, "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}})
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Only a server admin can set a site to direct") || stored().Through != "" {
+	if rec.Code != 200 || stored().Through != "direct" {
 		t.Fatalf("direct by a non-admin = %d\n%s", rec.Code, rec.Body)
-	}
-	// a server admin may
-	adm := s.User(t, "root@acme.test", true)
-	if rec = s.As(t, s.Session(t, adm), "POST", at, url.Values{"through": {"direct"}, "visitors_mode": {"anyone"}}); rec.Code != 200 || stored().Through != "direct" {
-		t.Fatalf("direct by an admin = %d\n%s", rec.Code, rec.Body)
 	}
 }
 
@@ -846,5 +842,83 @@ func TestInternetAccessSection(t *testing.T) {
 	marker := "Inherit (Open)"
 	if b := s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String(); !strings.Contains(b, marker) {
 		t.Fatalf("no internet section\n%s", b)
+	}
+}
+
+// The name field says a rename takes the site offline only while the tile's
+// approval covers a forward auth host one of its domains uses.
+func TestRenameHintOnlyWhenItCutsTheSite(t *testing.T) {
+	s := webtest.New(t)
+	ctx := context.Background()
+	const hint = "Renaming takes this site offline until an admin approves it again."
+	form := func() string { return s.Do(t, "GET", drawer+"?tab=settings", nil).Body.String() }
+	if body := form(); strings.Contains(body, hint) || !strings.Contains(body, `<div id="live-rename-cuts">`) {
+		t.Fatal("a tile with no forward auth shows the hint, or the always present element is missing")
+	}
+	if _, err := s.Orch.AttachDomain(ctx, s.Tile.ID, service.DomainSpec{Host: "app.acme.dev", Extras: service.DomainExtras{ForwardAuth: &service.ForwardAuth{URL: "http://10.1.2.3:9091/verify"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Orch.Deploy(ctx, s.Tile.ID); err != nil {
+		t.Fatal(err)
+	}
+	var g service.HostGrant
+	for range 500 {
+		if g, _ = s.Orch.HostGrant(ctx, s.Tile.Stack); len(g.Pending) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(g.Pending) == 0 || strings.Contains(form(), hint) {
+		t.Fatalf("asked but not approved: pending %v, hint shown", g.Pending)
+	}
+	root := s.User(t, "root@x.test", true)
+	if _, err := s.Orch.ApproveHostGrant(ctx, s.Tile.Stack, root, g.Pending, nil); err != nil {
+		t.Fatal(err)
+	}
+	body := form()
+	at := strings.Index(body, hint)
+	name, form2 := strings.Index(body, `name="name"`), strings.Index(body, `hx-post="`+drawer+`/rename?open=general"`)
+	if !strings.Contains(body, `hx-select-oob="#live-rename-cuts"`) {
+		t.Fatal("the domains span does not pick the hint up")
+	}
+	if at < 0 || at < name || name < form2 || strings.Count(body, hint) != 1 {
+		t.Fatalf("hint at %d, name field at %d, form at %d\n%s", at, name, form2, body)
+	}
+}
+
+// A refused value in the Add domain form shows its reason under its own
+// field, not at the bottom of the form.
+func TestAddDomainRefusalUnderItsField(t *testing.T) {
+	s := webtest.New(t)
+	setPort(t, s, 80)
+	for _, c := range []struct {
+		form  url.Values
+		field string
+		text  string
+	}{
+		{url.Values{"host": {"a.example.com"}, "port": {"80"}, "path": {"/a*"}}, "path", "a path starts with /"},
+		{url.Values{"host": {"bad host"}, "port": {"80"}}, "host", "is not a host name"},
+		{url.Values{"host": {"a.example.com"}, "port": {"70000"}}, "port", "must be 1 to 65535"},
+		{url.Values{"host": {"a.example.com"}, "port": {"80"}, "gate_user": {"a:b"}}, "gate_pw", "Pick the gate password"},
+	} {
+		rec := s.Do(t, "POST", drawer+"/domains?open=network", c.form)
+		m := regexp.MustCompile(`id="error-` + c.field + `" data-has-error="true"[^>]*>([^<]*)`).FindStringSubmatch(rec.Body.String())
+		if rec.Code != 422 || m == nil || !strings.Contains(m[1], c.text) {
+			t.Errorf("%s: %d, the field says %q, want %q", c.field, rec.Code, m, c.text)
+		}
+	}
+}
+
+// An error under a field of the collapsed More part opens that part.
+func TestAddDomainMoreOpensOnItsError(t *testing.T) {
+	s := webtest.New(t)
+	setPort(t, s, 80)
+	rec := s.Do(t, "POST", drawer+"/domains?open=network", url.Values{"host": {"a.example.com"}, "port": {"80"}, "gate_pw": {"x"}})
+	body := rec.Body.String()
+	if rec.Code != 422 || !strings.Contains(body, `id="error-gate_user" data-has-error="true"`) {
+		t.Fatalf("no gate user error: %d", rec.Code)
+	}
+	if !regexp.MustCompile(`<details class="text-sm"[^>]* open`).MatchString(body) {
+		t.Error("the More part is closed over an error inside it")
 	}
 }

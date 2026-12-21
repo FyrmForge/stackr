@@ -130,6 +130,17 @@ type Problem struct {
 	Since    time.Time
 	Href     string
 	LinkText string
+
+	Key        string
+	Name       string    // a group member's label
+	Members    []Problem // a group's problems
+	NextTry    time.Time
+	Trying     bool
+	Waiting    bool
+	CanRetry   bool
+	CanDismiss bool
+	Area       string // Overview: the section it belongs to
+	Swap       bool   // Href is a page of Server settings: swap #main
 }
 
 // problemsShown is how many lines the banner draws before "and N more".

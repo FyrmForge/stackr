@@ -94,26 +94,15 @@ func (o *Orchestrator) placementsLive(ctx context.Context, f *serverconfig.File,
 	return o.repointsLive(ctx, f, live)
 }
 
-// placementPins counts the org and stack pins on each placement.
+// placementPins counts the org, stack, tier and env pins on each placement.
 func (o *Orchestrator) placementPins(ctx context.Context) (map[string]int, error) {
-	n := map[string]int{}
-	orgs, err := o.orgs.ListAll(ctx)
+	uses, err := o.pinUses(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, og := range orgs {
-		if og.PlacementID != nil {
-			n[*og.PlacementID]++
-		}
-		ss, err := o.store.Stacks.ListByOrg(ctx, og.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range ss {
-			if s.PlacementID != nil {
-				n[*s.PlacementID]++
-			}
-		}
+	n := make(map[string]int, len(uses))
+	for id, u := range uses {
+		n[id] = len(u)
 	}
 	return n, nil
 }

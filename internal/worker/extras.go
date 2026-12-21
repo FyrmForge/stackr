@@ -66,6 +66,10 @@ type Facts struct {
 	Ping map[string]PeerPing `json:"ping,omitempty"`
 	// Tunnel: this agent has the CONNECT route (TunnelHeader).
 	Tunnel bool `json:"tunnel,omitempty"`
+	// Outbound: the CONNECT route also takes provider API hosts
+	// (OutboundHeader). An agent with only the container tunnel says Tunnel
+	// without it.
+	Outbound bool `json:"outbound,omitempty"`
 	// ProbeAt: this agent connects a probe to Probe.Addr (an older agent
 	// ignores the field and would ask the host's old address).
 	ProbeAt bool `json:"probe_at,omitempty"`
@@ -330,7 +334,7 @@ func HostFacts() Facts {
 // of a recovery call.
 func (s *Server) Facts(ctx context.Context) Facts {
 	f := HostFacts()
-	f.Version, f.Interfaces, f.Tunnel, f.ProbeAt = s.cfg.Version, Interfaces(), true, true
+	f.Version, f.Interfaces, f.Tunnel, f.Outbound, f.ProbeAt = s.cfg.Version, Interfaces(), true, true, true
 	f.MemBytes, f.MemFree = hostMem(s.cfg.HostRoot)
 	f.OOMKills = oomKills(s.cfg.HostRoot)
 	if f2 := strings.Fields(readFile("/proc/uptime")); len(f2) > 0 {

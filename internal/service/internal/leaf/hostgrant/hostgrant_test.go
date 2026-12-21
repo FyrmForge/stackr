@@ -3,6 +3,7 @@ package hostgrant_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -131,5 +132,96 @@ func TestSharePinnedLines(t *testing.T) {
 	}
 	if got, _ := l.Of(ctx, "s"); len(got.Lines) != 1 || got.Has("a share:m@10.0.0.5") {
 		t.Errorf("drop left %v", got.Lines)
+	}
+}
+
+func TestParseFwd(t *testing.T) {
+	for _, c := range []struct {
+		perm string
+		want hostgrant.Fwd
+		ok   bool
+	}{
+		{"fwdauth:auth.lan@192.168.1.5:443", hostgrant.Fwd{Host: "auth.lan", Port: "443", IP: netip.MustParseAddr("192.168.1.5")}, true},
+		{"fwdauth:auth@[fd00::5]:9091", hostgrant.Fwd{Host: "auth", Port: "9091", IP: netip.MustParseAddr("fd00::5")}, true},
+		{"fwdauth:auth.lan@192.168.1.5", hostgrant.Fwd{}, false},
+		{"fwdauth:@192.168.1.5:80", hostgrant.Fwd{}, false},
+		{"fwdauth:auth.lan", hostgrant.Fwd{}, false},
+		{"share:a@10.0.0.5:80", hostgrant.Fwd{}, false},
+	} {
+		got, ok := hostgrant.ParseFwd(c.perm)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: %+v %v, want %+v %v", c.perm, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// Approving a forward auth line drops older lines of the same slug, host and
+// port only; other slugs, hosts and ports stay.
+func TestApproveSupersedesFwd(t *testing.T) {
+	st := servicetest.Store(t)
+	now := time.Now().UTC()
+	for _, err := range []error{
+		st.Orgs.Create(ctx, store.Org{ID: "o1", Name: "A", Slug: "a", EnvColors: "{}", Settings: "{}", CreatedAt: now}),
+		st.Stacks.Create(ctx, store.Stack{ID: "s", OrgID: "o1", Name: "S", Slug: "s", Settings: "{}", CreatedAt: now}),
+		st.Users.Create(ctx, store.User{ID: "u", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := hostgrant.New(st.HostGrants)
+	old := []string{"a fwdauth:auth@10.0.0.5:443", "a fwdauth:auth@10.0.0.5:8443", "a fwdauth:other@10.0.0.5:443", "b fwdauth:auth@10.0.0.5:443", "a host:/x:/x"}
+	if _, err := l.Approve(ctx, "s", "u", hostgrant.Set{Lines: old}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Approve(ctx, "s", "u", hostgrant.Set{Lines: []string{"a fwdauth:auth@10.0.0.6:443"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := l.Of(ctx, "s")
+	want := hostgrant.Set{Lines: []string{"a fwdauth:auth@10.0.0.6:443", "a fwdauth:auth@10.0.0.5:8443", "a fwdauth:other@10.0.0.5:443", "b fwdauth:auth@10.0.0.5:443", "a host:/x:/x"}}.Norm()
+	if !slices.Equal(got.Lines, want.Lines) {
+		t.Errorf("lines = %v, want %v", got.Lines, want.Lines)
+	}
+}
+
+// One ask never stores two addresses of one tile, host and port; KeepFwd cuts
+// the others on a fresh read and only when the kept line is there.
+func TestApproveKeepsOneFwdAndKeepFwdCuts(t *testing.T) {
+	st := servicetest.Store(t)
+	now := time.Now().UTC()
+	for _, err := range []error{
+		st.Orgs.Create(ctx, store.Org{ID: "o1", Name: "A", Slug: "a", EnvColors: "{}", Settings: "{}", CreatedAt: now}),
+		st.Stacks.Create(ctx, store.Stack{ID: "s", OrgID: "o1", Name: "S", Slug: "s", Settings: "{}", CreatedAt: now}),
+		st.Users.Create(ctx, store.User{ID: "u", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := hostgrant.New(st.HostGrants)
+	ask := hostgrant.Set{Lines: []string{"a fwdauth:auth@10.0.0.6:443", "a fwdauth:auth@10.0.0.5:443", "a fwdauth:auth@10.0.0.5:8443"}}
+	if _, err := l.Approve(ctx, "s", "u", ask); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := l.Of(ctx, "s")
+	if want := []string{"a fwdauth:auth@10.0.0.5:443", "a fwdauth:auth@10.0.0.5:8443"}; !slices.Equal(got.Lines, want) {
+		t.Fatalf("lines = %v, want %v", got.Lines, want)
+	}
+	// old data with two lines
+	row, _ := l.Row(ctx, "s")
+	row.Lines += "\na fwdauth:auth@10.0.0.6:443\nb fwdauth:auth@10.0.0.6:443"
+	if err := st.HostGrants.Update(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if cut, err := l.KeepFwd(ctx, "s", "a", "auth", "443", netip.MustParseAddr("10.0.0.9")); err != nil || len(cut) != 0 {
+		t.Fatalf("a kept line that is not there cut %v %v", cut, err)
+	}
+	cut, err := l.KeepFwd(ctx, "s", "a", "auth", "443", netip.MustParseAddr("10.0.0.6"))
+	if err != nil || !slices.Equal(cut, []string{"a fwdauth:auth@10.0.0.5:443"}) {
+		t.Fatalf("cut = %v %v", cut, err)
+	}
+	got, _ = l.Of(ctx, "s")
+	if want := []string{"a fwdauth:auth@10.0.0.5:8443", "a fwdauth:auth@10.0.0.6:443", "b fwdauth:auth@10.0.0.6:443"}; !slices.Equal(got.Lines, want) {
+		t.Fatalf("lines after the cut = %v, want %v", got.Lines, want)
 	}
 }

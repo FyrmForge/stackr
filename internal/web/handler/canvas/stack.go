@@ -78,7 +78,7 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 	if len(g.Pending) > 0 && can(c, cd.s, "hostgrant.approve") {
 		// The set shown rides along; the server refuses when the ask moved.
 		addrs, panel := h.orch.HostAddrs()
-		warn, werr := render.ControllerWarn(c.Request().Context(), h.orch, cd.s.Org.Slug, st.ID, st.Slug)
+		warn, werr := render.ControllerWarn(c.Request().Context(), h.orch, cd.s.Org.Slug, st.ID, st.Slug, g.Pending)
 		if werr != nil {
 			return nil, werr
 		}
@@ -253,7 +253,7 @@ func (h *handler) mountStack(site *echo.Group, a *middleware.Access) {
 		if e == nil {
 			return "", errs.ErrNotFound
 		}
-		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), e.ID, c.Param("release"), render.ApproveOpts(c).Ticked)
+		j, err := h.orch.PromoteTicked(c.Request().Context(), middleware.Principal(c), e.ID, c.Param("release"), render.ApproveOpts(c).Ticked, c.FormValue("confirm"))
 		if err != nil {
 			return "", err
 		}

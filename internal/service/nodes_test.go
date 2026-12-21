@@ -281,11 +281,11 @@ func newTwoNodes(t *testing.T, opts ...Option) *twoNodes {
 		}
 		o.vip = newNodeVIPs(map[string]tile.VIP{ctl.ID: table(n.ctlRS), "w1": table(n.wRS)})
 	})
-	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), proxy, rig}, opts...)...)
+	n.orch, err = New(cfg, append([]Option{WithDocker(router), WithVIP(vipStub{}), WithHostInterfaces(func() []worker.Iface { return nil }), proxy, rig}, opts...)...)
 	must(t, err)
 	t.Cleanup(func() { _ = n.orch.Close() })
 	n.orch.envs.WithPlacement(n.orch.envPins) // service.New wires this; saying it twice is harmless
-	*n.ctlRS, *n.wRS = nil, nil // New's own boot rebuild already applied an empty table
+	*n.ctlRS, *n.wRS = nil, nil               // New's own boot rebuild already applied an empty table
 	if !optionsOf(opts).holdPublished {
 		n.orch.markStackrPublished() // nor a publish for an ingress worker's proxy to wait on
 	}

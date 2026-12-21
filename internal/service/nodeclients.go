@@ -721,7 +721,15 @@ func (o *Orchestrator) watchNodeClients() {
 			o.retryDNS()
 			o.recheckPanelName(ctx)
 			o.proxyWatch(ctx, time.Now())
+			o.fwdw.tick(ctx, o)
+			o.detach(ctx, func(ctx context.Context) {
+				if o.retryMu.TryLock() { // one pass at a time; a busy one catches this tick's rows
+					defer o.retryMu.Unlock()
+					o.retryBackups(ctx, time.Now().UTC())
+				}
+			})
 			o.domApply.pruneDone(ctx, o)
+			o.settleFreed(ctx)
 			o.detach(ctx, o.autoUpgradeCheck)
 			o.detach(ctx, o.reconcileConnectors)
 			// Off this goroutine: a push can run for minutes (domain.Timeout)

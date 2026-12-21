@@ -16,6 +16,7 @@ package errs
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Sentinels carry no detail: neither answer may explain itself.
@@ -90,9 +91,31 @@ type NeedsApproval struct {
 
 func (e NeedsApproval) Error() string {
 	if e.Granted {
-		return e.What + "; approved by you as a server admin, the job resumes"
+		return e.shown() + "; approved by you as a server admin, the job resumes"
 	}
-	return "waiting: " + e.What + "; a server admin approves it on the stack"
+	return "waiting: " + e.shown() + "; a server admin approves it on the stack"
+}
+
+// shown is What as a person reads it (AskShown); What itself is the stored
+// ask and never changes.
+func (e NeedsApproval) shown() string { return AskShown(e.What) }
+
+// AskShown is an approval ask ("elevated access: web fwdauth:h@1.2.3.4:80, ...")
+// as a person reads it: a forward auth item says what it approves. Any other
+// text comes back as it is.
+func AskShown(what string) string {
+	pre, rest, ok := strings.Cut(what, ": ")
+	if !ok || !strings.Contains(rest, " fwdauth:") {
+		return what
+	}
+	items := strings.Split(rest, ", ")
+	for i, it := range items {
+		if slug, perm, ok := strings.Cut(it, " fwdauth:"); ok {
+			host, addr, _ := strings.Cut(perm, "@")
+			items[i] = slug + ": forward auth, any path on " + addr + " (" + host + ")"
+		}
+	}
+	return pre + ": " + strings.Join(items, ", ")
 }
 
 func Refusedf(format string, a ...any) error {

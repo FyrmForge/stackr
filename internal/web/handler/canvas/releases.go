@@ -151,6 +151,13 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 		return comp.Releases(v), nil
 	}
 	e, n, cur := es[ei], rs[ri].Number, runs(es[ei])
+	moveStatus, err := h.orch.ReleaseMoveStatus(ctx, e.ID, plan)
+	if err != nil {
+		return nil, err
+	}
+	if moveStatus != nil && moveStatus.Active {
+		return releaseMoveProgress(cd, f, e, n, moveStatus.Move.ID), nil
+	}
 	p, err := h.orch.PlanPromote(ctx, middleware.Principal(c), e.ID, plan)
 	if err != nil {
 		return nil, err
@@ -202,6 +209,9 @@ func (h *handler) releasesTab(c *echo.Context, cd card, f *comp.DrawerView) (tem
 		if cd.kind == "stack" {
 			rv.Action = f.Base + "/promote/" + e.Slug + "/" + plan
 		}
+	}
+	if err := h.reviewMoveAndPromote(c, cd, f, e, plan, p, moveStatus, &rv); err != nil {
+		return nil, err
 	}
 	if rv.Plan.Ticks && slices.ContainsFunc(rv.Plan.Changes, func(c comp.ChangeView) bool { return c.Optional }) {
 		rv.Include = "[name=ticked]" // htmx logs an error when the selector finds nothing

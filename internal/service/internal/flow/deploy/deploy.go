@@ -51,6 +51,13 @@ import (
 
 // Flow holds the leaves it sequences; it has no Docker handle of its own.
 type Flow struct {
+	// dialled is the approved address the last proxy build dialled for a tile
+	// name's forward auth host and port that holds two or more usable
+	// approvals (fwdDialKey), so a build while DNS is dead or names neither
+	// keeps the address in use and the watch names the same one. In memory: after
+	// a panel restart it is empty and the first address in order is dialled.
+	dialMu  sync.Mutex
+	dialled map[string]netip.Addr
 	// Deployed is told when a deploy of a tile (any job's) has recreated it
 	// successfully. nil means nobody listens.
 	Deployed func(tileID string)
@@ -95,6 +102,10 @@ type Flow struct {
 	// Closed says whether t runs without internet now (its effective value);
 	// nil = every tile is open.
 	Closed func(ctx context.Context, t store.Tile) (bool, error)
+	// FwdLookup resolves a forward auth host; nil = the system resolver. A test
+	// hands its own, so parallel ones need no shared global.
+	FwdLookup func(ctx context.Context, host string) []netip.Addr
+
 	// LookupHost resolves a share's server name; nil = the system resolver.
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 
@@ -447,6 +458,7 @@ func (f *Flow) prepare(
 	t store.Tile,
 	ref string,
 	log io.Writer,
+	repairInputs ...io.Writer,
 ) (resolved, store.Environment, string, error) {
 	if t.Kind == tile.Slice {
 		return resolved{}, store.Environment{}, "", errs.Invalidf("kind", "a slice has no containers")
@@ -482,7 +494,7 @@ func (f *Flow) prepare(
 		return resolved{}, e, "", err
 	}
 
-	r, err := f.resolve(ctx, t, e, st, o, def, log)
+	r, err := f.resolve(ctx, t, e, st, o, def, log, repairInputs)
 	if err != nil {
 		return r, e, "", err
 	}
@@ -815,13 +827,14 @@ func (f *Flow) resolve(
 	o store.Org,
 	def mflow.Container,
 	log io.Writer,
+	repairInputs []io.Writer,
 ) (resolved, error) {
 	snap, err := f.snapshot(ctx, t, e, st)
 	if err != nil {
 		return resolved{}, err
 	}
 	rr := params.NewResolver(snap)
-	r := resolved{name: "stackr-" + t.Slug + "-" + short(t.ID) + "-" + rnd()}
+	r := resolved{name: replicaPrefix(t) + rnd()}
 
 	// PR envs never hold grants (a fork PR runs unreviewed code): a tile
 	// asking for host access is not deployed there, and does not park.
@@ -946,10 +959,15 @@ func (f *Flow) resolve(
 		levels = append(levels, s)
 	}
 	r.cpu, r.memMB = settings.Resolve(levels...).EffectiveLimits(t.CPULimit, t.MemLimitMB)
-	if n, err := f.Settings.Int(ctx, "pids_limit"); err == nil {
-		r.pids = int64(n)
-	} else {
+	pids, err := f.Settings.Int(ctx, "pids_limit")
+	if err != nil {
 		return r, err
+	}
+	r.pids = int64(pids)
+	if len(repairInputs) != 0 {
+		if err := encodeRepairInputs(repairInputs[0], t, e, snap, def0, pids); err != nil {
+			return r, err
+		}
 	}
 
 	r.extraHosts = rr.Hosts()
@@ -1012,6 +1030,11 @@ func (f *Flow) depParked(ctx context.Context, t store.Tile, refDeps []string) er
 	}
 	return nil
 }
+
+// replicaPrefix starts every replica container name of t; the rest is 6 hex.
+// Forward auth reads it (domain.OrgHas) for a tile whose containers cannot be
+// listed, so change both together.
+func replicaPrefix(t store.Tile) string { return "stackr-" + t.Slug + "-" + short(t.ID) + "-" }
 
 func short(id string) string { return id[:min(8, len(id))] }
 

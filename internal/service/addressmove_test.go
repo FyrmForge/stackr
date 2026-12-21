@@ -13,6 +13,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"sync/atomic"
@@ -38,8 +39,9 @@ const (
 )
 
 // mvRig is acme.dev and shop.io managed through one server connector, the
-// controller's records pointing at mvX, a tile domain shop.acme.dev, and
-// somebody else's records pointing at mvX in both zones.
+// controller's records pointing at mvX, a tile domain shop.acme.dev, an
+// adopted www at mvX in both zones (selected, so it moves), and somebody
+// else's blog at mvX in both zones: never selected, so no move writes it.
 type mvRig struct {
 	env  *servicetest.Env
 	srv  string
@@ -65,13 +67,12 @@ func newMvRig(t *testing.T, opts ...service.Option) *mvRig {
 		libdns.RR{Name: "@", Type: "TXT", Data: "v=spf1 ip4:" + mvX + " -all"},
 		libdns.RR{Name: "@", Type: "MX", Data: "10 mail.example.net."},
 		libdns.RR{Name: "@", Type: "CAA", Data: `0 issue "ca.example"`})
-	env.DNS.Put("shop.io", a("blog", mvX))
+	env.DNS.Put("shop.io", a("blog", mvX), a("www", mvX))
 	adopt := []service.DNSRef{{Name: "www", Type: "A", Value: mvX}}
-	if _, err := env.Orch.ManageDNSDomainAdopting(ctx, nil, srv.Connector.ID, "acme.dev", "", nil, adopt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.Orch.ManageDNSDomain(ctx, nil, srv.Connector.ID, "shop.io", nil); err != nil {
-		t.Fatal(err)
+	for _, z := range []string{"acme.dev", "shop.io"} {
+		if _, err := env.Orch.ManageDNSDomainAdopting(ctx, nil, srv.Connector.ID, z, "", nil, adopt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tl := env.Tile(t, acme)
 	d, err := env.Orch.AttachDomain(ctx, tl.ID, service.DomainSpec{Host: "shop.acme.dev"})
@@ -133,14 +134,34 @@ func (r *mvRig) audits(t *testing.T) []store.SecurityEvent {
 	return es
 }
 
-// nowhere fails when any A record in the zone still has ip.
+// nowhere fails when any A record in the zone still has ip, and when the
+// foreign blog is anywhere but mvX: the same address gives no right to it.
 func nowhere(t *testing.T, env *servicetest.Env, ip string, zones ...string) {
 	t.Helper()
 	for _, z := range zones {
 		for _, r := range env.DNS.Zone(z) {
-			if r.Type == "A" && r.Data == ip {
+			switch {
+			case r.Type != "A":
+			case r.Name == "blog":
+				if r.Data != mvX {
+					t.Errorf("%s: the foreign blog was written: %s", z, r.Data)
+				}
+			case r.Data == ip:
 				t.Errorf("%s still has an A at %s: %s", z, ip, r.Name)
 			}
+		}
+		if !has(env.DNS.Zone(z), "blog", "A", mvX) {
+			t.Errorf("%s: the foreign blog is gone: %v", z, env.DNS.Zone(z))
+		}
+	}
+}
+
+// neverMoved fails when a zone of the change lists name as moved.
+func neverMoved(t *testing.T, c service.AddressChange, name string) {
+	t.Helper()
+	for _, d := range c.Done {
+		if slices.ContainsFunc(d.Moved, func(m dnscap.MovedRecord) bool { return m.Name == name }) {
+			t.Errorf("%s: %s is listed as moved: %+v", d.Zone, name, d.Moved)
 		}
 	}
 }
@@ -171,9 +192,10 @@ func noBadProblems(t *testing.T, env *servicetest.Env) {
 	}
 }
 
-// X to Y moves stackr's own records, the custom A records in both stores,
-// the adopted one and the foreign ones, in both zones; MX, TXT and CAA are
-// not touched; the change finishes once, with one audit entry.
+// X to Y moves stackr's own records, the custom A records in both stores
+// and the adopted ones, in both zones; the foreign blog and the held name
+// stay put; MX, TXT and CAA are not touched; the change finishes once, with
+// one audit entry.
 func TestAddressMoveEverything(t *testing.T) {
 	t.Parallel()
 	r := newMvRig(t)
@@ -187,13 +209,39 @@ func TestAddressMoveEverything(t *testing.T) {
 	if err := env.Store.Settings.Set(context.Background(), "dns_hold", "dev.acme.dev"); err != nil {
 		t.Fatal(err)
 	}
+	// the preview says the same: the foreign and the held names are left
+	admin := &service.Principal{User: service.User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
+	plan, err := env.Orch.PlanAutomaticAddress(context.Background(), admin, r.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[string]bool{}
+	for _, rec := range plan.Left {
+		left[rec.Host] = true
+	}
+	for _, h := range []string{"blog.acme.dev", "blog.shop.io", "dev.acme.dev"} {
+		if !left[h] {
+			t.Errorf("preview does not leave %s: %+v", h, plan.Left)
+		}
+	}
+	for _, pz := range plan.Zones {
+		for _, rec := range pz.Records {
+			if left[rec.Host] || rec.Foreign {
+				t.Errorf("preview moves %+v", rec)
+			}
+		}
+	}
 	r.change(t, mvX, mvY, true)
 
-	nowhere(t, env, mvX, "acme.dev", "shop.io")
 	z := env.DNS.Zone("acme.dev")
-	for _, n := range []string{"shop", "dev", "www", "blog", "api.shop", "apex"} {
-		if !has(z, n, "A", mvY) {
+	for _, n := range []string{"shop", "www", "api.shop", "apex"} {
+		if !has(z, n, "A", mvY) || has(z, n, "A", mvX) {
 			t.Errorf("acme.dev %s is not at Y: %v", n, z)
+		}
+	}
+	for _, n := range []string{"blog", "dev"} { // foreign, held
+		if !has(z, n, "A", mvX) || has(z, n, "A", mvY) {
+			t.Errorf("acme.dev %s moved: %v", n, z)
 		}
 	}
 	if !has(z, "keep", "A", "198.51.100.50") ||
@@ -201,7 +249,8 @@ func TestAddressMoveEverything(t *testing.T) {
 		!has(z, "@", "CAA", `0 issue "ca.example"`) || !has(z, "txt.shop", "TXT", "v="+mvX) {
 		t.Errorf("a record that is not an A at X changed: %v", z)
 	}
-	if !has(env.DNS.Zone("shop.io"), "blog", "A", mvY) {
+	nowhere(t, env, mvX, "shop.io")
+	if !has(env.DNS.Zone("shop.io"), "www", "A", mvY) {
 		t.Errorf("shop.io: %v", env.DNS.Zone("shop.io"))
 	}
 
@@ -225,8 +274,8 @@ func TestAddressMoveEverything(t *testing.T) {
 	}
 	rows, _ := env.Store.DNSRecords.List(context.Background())
 	for _, row := range rows {
-		if row.Type == "A" && row.Value != mvY {
-			t.Errorf("row %s %s still says %s", row.Zone, row.Name, row.Value)
+		if row.Type == "A" && (row.Value == mvY) == (row.Name == "dev") {
+			t.Errorf("row %s %s says %s", row.Zone, row.Name, row.Value)
 		}
 		if row.Name == "blog" {
 			t.Errorf("a foreign record got a row: %+v", row)
@@ -237,6 +286,8 @@ func TestAddressMoveEverything(t *testing.T) {
 	if len(cs) != 1 || cs[0].DoneAt == nil || len(cs[0].Zones) != 0 || len(cs[0].Done) != 2 || len(cs[0].Files) != 0 {
 		t.Fatalf("change = %+v", cs)
 	}
+	neverMoved(t, cs[0], "blog") // foreign
+	neverMoved(t, cs[0], "dev")  // held
 	if es := r.audits(t); len(es) != 1 || !strings.Contains(es[0].Detail, mvX+" to "+mvY) || strings.Contains(es[0].Detail, "blog") {
 		t.Fatalf("audit = %+v", es)
 	}
@@ -246,7 +297,8 @@ func TestAddressMoveEverything(t *testing.T) {
 		t.Errorf("audit twice: %v", got)
 	}
 	noBadProblems(t, env)
-	// the detached info notice of the finished change: 7 records moved
+	// the detached info notice of the finished change: shop, www, api.shop
+	// and apex in acme.dev, www in shop.io
 	var info []service.Problem
 	for i := 0; i < 2000 && len(info) == 0; i++ {
 		info = append(info, problemsOf(t, env, "address.changed.")...)
@@ -254,35 +306,40 @@ func TestAddressMoveEverything(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	if len(info) != 1 || !info[0].Info() || !strings.Contains(info[0].Message, "7 records moved") {
+	if len(info) != 1 || !info[0].Info() || !strings.Contains(info[0].Message, "5 records moved") {
 		t.Errorf("notice = %+v", info)
 	}
 }
 
-// A zone with a scope moves what is inside it and lists what is outside.
+// A zone with a scope moves the adopted record inside it and lists what is
+// outside, the www it handed back too.
 func TestAddressMoveScopedLeft(t *testing.T) {
 	t.Parallel()
 	r := newMvRig(t)
 	ctx := context.Background()
-	zs, _ := r.env.Store.DNSDomains.List(ctx)
-	for _, z := range zs {
-		if z.Name == "shop.io" {
-			z.Scope = "app.shop.io"
-			if err := r.env.Store.DNSDomains.Update(ctx, z); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	r.env.DNS.Put("shop.io", a("x.app", mvX))
+	adopt := []service.DNSRef{{Name: "x.app", Type: "A", Value: mvX}}
+	if _, err := r.env.Orch.RescopeDNSDomain(ctx, nil, r.srv, "shop.io", "app.shop.io", nil, adopt); err != nil {
+		t.Fatal(err)
+	}
+	r.env.Orch.WaitDNS()
 	r.change(t, mvX, mvY, true)
 	z := r.env.DNS.Zone("shop.io")
-	if !has(z, "x.app", "A", mvY) || !has(z, "blog", "A", mvX) {
+	if !has(z, "x.app", "A", mvY) || !has(z, "blog", "A", mvX) || !has(z, "www", "A", mvX) {
 		t.Fatalf("shop.io = %v", z)
 	}
 	cs := r.changes(t)
 	for _, d := range cs[0].Done {
-		if d.Zone == "shop.io" && (len(d.Left) != 1 || d.Left[0].Name != "blog") {
-			t.Errorf("Left = %+v", d.Left)
+		if d.Zone != "shop.io" {
+			continue
+		}
+		var left []string
+		for _, m := range d.Left {
+			left = append(left, m.Name)
+		}
+		slices.Sort(left)
+		if !slices.Equal(left, []string{"blog", "www"}) || len(d.Moved) != 1 || d.Moved[0].Name != "x.app" {
+			t.Errorf("Moved = %+v, Left = %+v", d.Moved, d.Left)
 		}
 	}
 }
@@ -310,7 +367,7 @@ func TestAddressMoveStackFileRecord(t *testing.T) {
 		}
 	}
 	z := r.env.DNS.Zone("acme.dev")
-	if !has(z, "api.shop", "A", mvX) || !has(z, "apex", "A", mvY) || !has(z, "blog", "A", mvY) {
+	if !has(z, "api.shop", "A", mvX) || !has(z, "apex", "A", mvY) || !has(z, "www", "A", mvY) || !has(z, "blog", "A", mvX) {
 		t.Errorf("zone = %v", z)
 	}
 	cs := r.changes(t)
@@ -376,7 +433,7 @@ func TestAddressMoveChainFailRestart(t *testing.T) {
 	if len(ps) != 1 || ps[0].Severity != service.SevCritical || !strings.Contains(ps[0].Message, "shop.io") || !strings.Contains(ps[0].Message, "provider says no") {
 		t.Fatalf("problem = %+v", ps)
 	}
-	if !has(r.env.DNS.Zone("acme.dev"), "blog", "A", mvY) || !has(r.env.DNS.Zone("shop.io"), "blog", "A", mvX) {
+	if !has(r.env.DNS.Zone("acme.dev"), "www", "A", mvY) || !has(r.env.DNS.Zone("shop.io"), "www", "A", mvX) {
 		t.Fatal("zones after the failure")
 	}
 
@@ -400,7 +457,7 @@ func TestAddressMoveChainFailRestart(t *testing.T) {
 	nowhere(t, env2, mvX, "acme.dev", "shop.io")
 	nowhere(t, env2, mvY, "acme.dev", "shop.io")
 	for _, z := range []string{"acme.dev", "shop.io"} {
-		if !has(env2.DNS.Zone(z), "blog", "A", mvZ) {
+		if !has(env2.DNS.Zone(z), "www", "A", mvZ) {
 			t.Errorf("%s = %v", z, env2.DNS.Zone(z))
 		}
 	}
@@ -433,14 +490,15 @@ func TestAddressMoveFailedZoneRetries(t *testing.T) {
 	r.env.DNS.FailZone("shop.io", nil)
 	r.env.Orch.RetryDNSForTest(false) // too young
 	r.env.Orch.WaitDNS()
-	if !has(r.env.DNS.Zone("shop.io"), "blog", "A", mvX) {
+	if !has(r.env.DNS.Zone("shop.io"), "www", "A", mvX) {
 		t.Fatal("retried before its time")
 	}
 	r.env.Orch.RetryDNSForTest(true)
 	r.env.Orch.WaitDNS()
-	if !has(r.env.DNS.Zone("shop.io"), "blog", "A", mvY) {
+	if !has(r.env.DNS.Zone("shop.io"), "www", "A", mvY) {
 		t.Fatalf("not retried: %v", r.env.DNS.Zone("shop.io"))
 	}
+	nowhere(t, r.env, mvX, "acme.dev", "shop.io")
 	if cs := r.changes(t); cs[0].DoneAt == nil {
 		t.Errorf("not finished: %+v", cs[0])
 	}
@@ -465,7 +523,7 @@ func TestAddressMoveUnmanagedZoneClears(t *testing.T) {
 	}
 	r.sync()
 	cs := r.changes(t)
-	if cs[0].DoneAt == nil || len(cs[0].Zones) != 0 || !has(r.env.DNS.Zone("acme.dev"), "blog", "A", mvY) {
+	if cs[0].DoneAt == nil || len(cs[0].Zones) != 0 || !has(r.env.DNS.Zone("acme.dev"), "www", "A", mvY) || !has(r.env.DNS.Zone("acme.dev"), "blog", "A", mvX) {
 		t.Fatalf("change = %+v", cs[0])
 	}
 }
@@ -487,7 +545,7 @@ func TestAddressMoveHeldOneSource(t *testing.T) {
 	}
 	r.env.Orch.RetryDNSForTest(false) // the tick shows the hold without a sync
 	ps := problemsOf(t, r.env, "address.hold.")
-	want := "The address changed from " + mvX + " to " + mvY + ". Records made outside stackr wait for you."
+	want := "The address changed from " + mvX + " to " + mvY + ". Managed records wait for you."
 	if len(ps) != 1 || ps[0].Severity != service.SevWarning || ps[0].Message != want {
 		t.Fatalf("problem = %+v", ps)
 	}
@@ -531,15 +589,15 @@ func TestAddressMoveSharedOld(t *testing.T) {
 	}
 }
 
-// A proxied record keeps its flag through the move.
+// A proxied adopted record keeps its flag through the move.
 func TestAddressMoveKeepsProxied(t *testing.T) {
 	t.Parallel()
 	r := newMvRig(t)
 	r.env.DNS.OfferProxy()
-	r.env.DNS.SetOptions("acme.dev", "blog", "A", mvX, map[string]string{"proxied": "true"})
+	r.env.DNS.SetOptions("acme.dev", "www", "A", mvX, map[string]string{"proxied": "true"})
 	r.change(t, mvX, mvY, true)
-	if !has(r.env.DNS.Zone("acme.dev"), "blog", "A", mvY) || r.env.DNS.OptionsOf("acme.dev", "blog", "A", mvY)["proxied"] != "true" {
-		t.Fatalf("zone = %v, options = %v", r.env.DNS.Zone("acme.dev"), r.env.DNS.OptionsOf("acme.dev", "blog", "A", mvY))
+	if !has(r.env.DNS.Zone("acme.dev"), "www", "A", mvY) || r.env.DNS.OptionsOf("acme.dev", "www", "A", mvY)["proxied"] != "true" {
+		t.Fatalf("zone = %v, options = %v", r.env.DNS.Zone("acme.dev"), r.env.DNS.OptionsOf("acme.dev", "www", "A", mvY))
 	}
 }
 
@@ -626,7 +684,7 @@ func TestAddressMoveLostRewriteHealsBeforeDone(t *testing.T) {
 		for _, m := range d.Moved {
 			names[m.Name] = true
 		}
-		if !names["blog"] || !names["www"] {
+		if names["blog"] || !names["www"] {
 			t.Errorf("Moved lost the first pass: %+v", d.Moved)
 		}
 	}
@@ -684,7 +742,7 @@ func TestAddressMoveFailingRowHoldsBackOnlyItsZone(t *testing.T) {
 	if len(cs) != 1 || !slices.Equal(cs[0].Zones, []string{"acme.dev"}) || cs[0].DoneAt != nil {
 		t.Fatalf("change = %+v", cs)
 	}
-	if !has(r.env.DNS.Zone("shop.io"), "blog", "A", mvY) || !has(r.env.DNS.Zone("acme.dev"), "blog", "A", mvX) {
+	if !has(r.env.DNS.Zone("shop.io"), "www", "A", mvY) || !has(r.env.DNS.Zone("acme.dev"), "www", "A", mvX) {
 		t.Errorf("zones: %v %v", r.env.DNS.Zone("acme.dev"), r.env.DNS.Zone("shop.io"))
 	}
 	ps := problemsOf(t, r.env, "address.move.")
@@ -783,6 +841,7 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 	}
 	r.env.Orch.WaitDNS()
 	admin := &service.Principal{User: service.User{ID: "u-admin"}, Access: authz.User{ID: "u-admin", Active: true, Admin: true}}
+	release := r.env.Orch.HoldDNSKicks() // the save's sync waits for the change below
 	if _, err := r.env.Orch.SetNodePublicIP(ctx, admin, r.node, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -803,11 +862,12 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 		}
 		return n
 	}
+	release()
 	r.env.Orch.WaitDNS() // the save kicks the sync; it carries the change
-	if cs := r.changes(t); len(cs) != 1 || cs[0].DoneAt == nil || count() != 4 {
+	if cs := r.changes(t); len(cs) != 1 || cs[0].DoneAt == nil || count() != 3 {
 		t.Fatalf("after the sync: %+v", cs)
 	}
-	// shop (ours), www (adopted), blog in acme.dev and blog in shop.io (foreign)
+	// shop (ours) and www (adopted) in acme.dev, www (adopted) in shop.io
 	nowhere(t, r.env, mvX, "acme.dev", "shop.io")
 	cs := r.changes(t)
 	if len(cs) != 1 || cs[0].DoneAt == nil {
@@ -817,10 +877,10 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 	for _, d := range cs[0].Done {
 		n += len(d.Moved)
 	}
-	if n != 4 {
-		t.Errorf("moved = %d, want 4: %+v", n, cs[0].Done)
+	if n != 3 {
+		t.Errorf("moved = %d, want 3: %+v", n, cs[0].Done)
 	}
-	if es := r.audits(t); len(es) != 1 || !strings.Contains(es[0].Detail, "4 records") {
+	if es := r.audits(t); len(es) != 1 || !strings.Contains(es[0].Detail, "3 records") {
 		t.Errorf("audit = %+v", es)
 	}
 	var info []service.Problem
@@ -830,8 +890,32 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	if len(info) != 1 || !strings.Contains(info[0].Message, "4 records moved") {
+	if len(info) != 1 || !strings.Contains(info[0].Message, "3 records moved") {
 		t.Errorf("notice = %+v", info)
 	}
 	noBadProblems(t, r.env)
+}
+
+func TestAddressMoveKeepsPrivateRecord(t *testing.T) {
+	t.Parallel()
+	r := newMvRig(t)
+	ctx := t.Context()
+	d, err := r.env.Store.Domains.Get(ctx, r.dom.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Records = append(d.Records, store.CustomRecord{Name: "private", Type: "A", Value: mvX, PrivateOnly: true})
+	if err := r.env.Store.Domains.Update(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	r.change(t, mvX, mvY, true)
+	got, err := r.env.Store.Domains.Get(ctx, d.ID)
+	if err != nil || !slices.Equal(got.Records, d.Records) || r.changes(t)[0].DoneAt == nil {
+		t.Fatalf("private record or move status: %+v %v", got.Records, err)
+	}
+	for _, rr := range r.env.DNS.Zone("acme.dev") {
+		if rr.Name == "private.shop" {
+			t.Fatalf("private name in public DNS: %+v", rr)
+		}
+	}
 }

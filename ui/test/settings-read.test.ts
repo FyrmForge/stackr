@@ -87,3 +87,30 @@ test("a held value reads with the unit of the row at rest", () => {
   assert.equal(r.said(text({ value: "0.5", dataset: { unit: "" } })), "0.5");
   assert.equal(r.said(text({ value: "7" })), "7");
 });
+
+test("a change made while a button is pressed is held until the press ends, once", async () => {
+  const r = new Read();
+  const row = {};
+  const done: unknown[] = [];
+  r.commit = (x: unknown) => done.push(x);
+  const e = { target: { closest: (s: string) => (s === "[data-row]" ? row : s === "[data-editor]" ? {} : null) } };
+  const heard: Record<string, () => void> = {};
+  let sig: AbortSignal | undefined;
+  let pressed: object | null = {};
+  let asked = "";
+  g.document = {
+    querySelector: (s: string) => ((asked = s), pressed),
+    addEventListener: (t: string, f: () => void, o: { signal: AbortSignal }) => ((heard[t] = f), (sig = o.signal)),
+  };
+  r.onChange(e);
+  assert.equal(asked, "button:active", "only a pressed button holds the commit, not a select or a checkbox");
+  assert.equal(done.length, 0);
+  heard.pointerup();
+  assert.equal(sig!.aborted, true, "the other listener is dropped");
+  assert.equal(done.length, 0, "not before the click that follows the release");
+  await new Promise((res) => setTimeout(res, 5));
+  assert.deepEqual(done, [row]);
+  pressed = null;
+  r.onChange(e);
+  assert.equal(done.length, 2, "with no button pressed a change commits at once");
+});

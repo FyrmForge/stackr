@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -50,7 +51,8 @@
               "match": [
                 {
                   "host": [
-                    "hole.example.com"
+                    "hole.example.com",
+                    "hole.example.com."
                   ]
                 }
               ],
@@ -70,7 +72,8 @@
               "match": [
                 {
                   "host": [
-                    "pve.example.com"
+                    "pve.example.com",
+                    "pve.example.com."
                   ]
                 }
               ],
@@ -90,7 +93,8 @@
               "match": [
                 {
                   "host": [
-                    "*.fyrm.io"
+                    "*.fyrm.io",
+                    "*.fyrm.io."
                   ]
                 }
               ],
@@ -108,7 +112,11 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "app.example.com.",
+              "hole.example.com."
+            ]
           },
           "listen": [
             ":443"
@@ -187,7 +195,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -207,7 +216,8 @@
               "match": [
                 {
                   "host": [
-                    "hole.example.com"
+                    "hole.example.com",
+                    "hole.example.com."
                   ]
                 }
               ],

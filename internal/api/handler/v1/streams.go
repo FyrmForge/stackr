@@ -28,7 +28,7 @@ func (h *H) JobEvents() Endpoint {
 	return Streamed(eventStream, func(c *echo.Context) error {
 		id := c.Param("job")
 		return stream.Poll(c, func(ctx context.Context, offset int64) (any, int64, bool, error) {
-			j, l, err := h.Orch.PollJob(ctx, id, max(offset, 0))
+			j, l, err := h.Orch.PollJobEvents(ctx, id, max(offset, 0))
 			return JobLogOut{j, string(l.Chunk), l.Next, l.End}, l.Next, l.End, err
 		})
 	})
@@ -201,12 +201,13 @@ func (h *H) forward(dial func(c *echo.Context, port int) (net.Conn, int, error))
 				}
 				var m struct{ Type string }
 				if json.Unmarshal(b, &m) == nil && m.Type == "eof" {
-					if t, ok := conn.(*net.TCPConn); ok {
+					if t, ok := conn.(interface{ CloseWrite() error }); ok {
 						_ = t.CloseWrite()
 					}
 					// keep reading: pongs are only processed inside Read
 					for {
 						if _, _, err := ws.Read(ctx); err != nil {
+							_ = conn.Close()
 							return
 						}
 					}

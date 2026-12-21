@@ -26,12 +26,17 @@ import (
 // resource generated names hang under when it moves ("" = it stays). From
 // is the scope it was planned from, which the confirm sends back.
 type DNSRescopePlan struct {
-	From     string     `json:"from"`
-	Scope    string     `json:"scope,omitempty"`
-	HandBack []DNSWrite `json:"hand_back"`
-	Writes   []DNSWrite `json:"writes"`
-	Adopt    []DNSAdopt `json:"adopt"`
-	Resource string     `json:"resource,omitempty"`
+	From      string        `json:"from"`
+	Scope     string        `json:"scope,omitempty"`
+	HandBack  []DNSWrite    `json:"hand_back"`
+	Writes    []DNSWrite    `json:"writes"`
+	Conflicts []DNSConflict `json:"conflicts"`
+	Adopt     []DNSAdopt    `json:"adopt"`
+	Resource  string        `json:"resource,omitempty"`
+	// Flips are the hosts that would turn public or private, Code what
+	// confirms exactly them (RescopeDNSDomain's confirm).
+	Flips []IngressFlip `json:"flips,omitempty"`
+	Code  string        `json:"code,omitempty"`
 }
 
 // rescopeRes is what a rescope does to the domain resource: rename the one
@@ -80,7 +85,7 @@ func (o *Orchestrator) PlanRescopeDNSDomain(ctx context.Context, orgID *string, 
 // while tile domains carry the name of a domain resource that would move.
 // from is the plan's From (nil = no plan): refused once the scope moved
 // on since. One rescope of a domain at a time.
-func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, domain, under string, from *string, adopt []DNSRef) (DNSDomain, error) {
+func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, domain, under string, from *string, adopt []DNSRef, confirm ...string) (DNSDomain, error) {
 	_, _, row, _, err := o.rescopeOf(ctx, orgID, id, domain, under)
 	if err != nil {
 		return DNSDomain{}, err
@@ -97,17 +102,25 @@ func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, 
 	if err != nil {
 		return DNSDomain{}, err
 	}
-	var take []DNSRef
+	unlock := o.lockIngress()
+	defer unlock()
+	if _, err := o.guard(ctx, rescopeChange(c, row, scope), pinChange{}, strings.Join(confirm, "")); err != nil {
+		return DNSDomain{}, err
+	}
+	var take, eligible []DNSRef
 	for _, a := range plan.Adopt {
+		eligible = append(eligible, a.DNSRef)
 		if slices.Contains(adopt, a.DNSRef) {
 			take = append(take, a.DNSRef)
 		}
 	}
-	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take, p)
+	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take, p, eligible...)
 	if err != nil {
 		return DNSDomain{}, err
 	}
-	if err := o.moveResource(ctx, c, row.Name, res); err != nil {
+	err = o.moveResource(ctx, c, row.Name, res)
+	unlock()
+	if err != nil {
 		return DNSDomain{}, err
 	}
 	o.dnsChanged(ctx)
@@ -199,7 +212,16 @@ func (o *Orchestrator) rescopePlan(ctx context.Context, c Connector, p dnscap.Pr
 	if err != nil {
 		return DNSRescopePlan{}, rescopeRes{}, err
 	}
-	plan := DNSRescopePlan{From: row.Scope, Scope: scope, HandBack: []DNSWrite{}, Writes: mp.Writes, Adopt: mp.Adopt}
+	plan := DNSRescopePlan{From: row.Scope, Scope: scope, HandBack: []DNSWrite{}, Writes: mp.Writes, Adopt: mp.Adopt, Conflicts: mp.Conflicts}
+	switch _, err := o.guard(ctx, rescopeChange(c, row, scope), pinChange{}, ""); {
+	case err == nil:
+	case errors.As(err, new(*ConfirmNeeded)):
+		var cn *ConfirmNeeded
+		errors.As(err, &cn)
+		plan.Flips, plan.Code = cn.Flips, cn.Code
+	default:
+		return DNSRescopePlan{}, rescopeRes{}, err
+	}
 	if res.rename != nil || res.drop != nil || res.make != nil {
 		plan.Resource = res.host
 	}
@@ -271,4 +293,16 @@ func (o *Orchestrator) rescopeResource(ctx context.Context, c Connector, row sto
 	}
 	res.rename = cur
 	return res, nil
+}
+
+// rescopeChange is the hosts' view of row moving to scope: the ones that fall
+// outside it are served direct.
+func rescopeChange(c Connector, row store.DNSDomain, scope string) hostChange {
+	to := row
+	to.Scope = scope
+	ch := hostChange{ZoneEdit: map[string]store.DNSDomain{row.ID: to}}
+	if c.OrgID != nil {
+		ch.OrgID = *c.OrgID
+	}
+	return ch
 }

@@ -108,7 +108,7 @@ func (x *xfake) read(_ context.Context, ref, user, pass, arch string, builtin fu
 	if o, ok := x.byArch[arch+"|"+d]; ok {
 		b = o
 	}
-	return extmanifest.Parse(b, builtin)
+	return extmanifest.ParseWithLifecycle(b, builtin)
 }
 
 // xsetup points a connWorld at the fake registry, the fake daemon and the
@@ -1212,5 +1212,51 @@ func TestConnectorUpdateHoldsTheOldDigest(t *testing.T) {
 	}
 	if left := w.orch.xinst.heldDigests(); len(left) != 0 {
 		t.Fatalf("held after the update: %v", left)
+	}
+}
+
+// whenKind has a mode choice, a field for each mode and a required one that
+// only shows in headscale mode; it keeps what its setup was given.
+type whenKind struct {
+	xKindT
+	got *map[string]string
+}
+
+func (whenKind) Steps() []connectors.Step {
+	hs := &connectors.When{Field: "mode", Equals: "headscale"}
+	return []connectors.Step{{Title: "Connect", Fields: []connectors.Field{
+		{Name: "mode", Label: "Mode", Type: connectors.FieldChoice, Choices: []string{"tailscale", "headscale"}},
+		{Name: "client", Label: "Client", Type: connectors.FieldText, Optional: true, When: &connectors.When{Field: "mode", Equals: "tailscale"}},
+		{Name: "address", Label: "Address", Type: connectors.FieldText, When: hs},
+	}}}
+}
+func (k whenKind) New() connectors.Conn { return whenConn{k.got} }
+
+type whenConn struct{ got *map[string]string }
+
+func (c whenConn) Setup(v map[string]string) error { *c.got = v; return nil }
+func (c whenConn) Name() string                    { return "x-" + (*c.got)["mode"] + (*c.got)["address"] }
+
+// A field whose condition is false is neither required nor kept.
+func TestAddConnectorDropsHiddenFields(t *testing.T) {
+	t.Parallel()
+	w := newConnWorld(t)
+	ctx := context.Background()
+	var got map[string]string
+	must(t, w.orch.AddConnectorKind(whenKind{xKindT{"x-when"}, &got}, ConnectorOwner{Scope: connectors.ServerScope}))
+	if _, err := w.orch.AddConnector(ctx, ConnectorAdd{Kind: "x-when", Values: map[string]string{"mode": "tailscale", "client": "id1", "address": "stale.example"}}); err != nil {
+		t.Fatalf("hidden required field was demanded: %v", err)
+	}
+	if got["address"] != "" || got["client"] != "id1" {
+		t.Fatalf("saved %v", got)
+	}
+	if _, err := w.orch.AddConnector(ctx, ConnectorAdd{Kind: "x-when", Values: map[string]string{"mode": "headscale", "client": "id1"}}); err == nil || !strings.Contains(err.Error(), "Enter the address.") {
+		t.Fatalf("shown required field not demanded: %v", err)
+	}
+	if _, err := w.orch.AddConnector(ctx, ConnectorAdd{Kind: "x-when", Values: map[string]string{"mode": "headscale", "client": "id1", "address": "hs.example.org"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got["client"] != "" || got["address"] != "hs.example.org" {
+		t.Fatalf("saved %v", got)
 	}
 }

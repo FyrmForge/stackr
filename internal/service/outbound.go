@@ -82,7 +82,7 @@ func (o *Orchestrator) throughPicks(ctx context.Context, saved string) []nodePic
 		ok := false
 		if n.Status == node.StatusOnline && o.mesh != nil && o.ownV4(n.ID) != "" {
 			f, has := o.mesh.factsOf(n.ID)
-			ok = has && f.Tunnel
+			ok = has && f.Outbound
 		}
 		if ok || n.ID == saved {
 			out = append(out, nodePick{ID: n.ID, Name: n.Name, Offline: !ok})
@@ -286,9 +286,9 @@ func (o *Orchestrator) ConnectorFormFor(ctx context.Context, org *string, name s
 	return out, nil
 }
 
-// defaultControls gives each choice field that another field's When points
+// DefaultControls gives each choice field that another field's When points
 // at its first choice while empty: an empty address mode is the first one.
-func defaultControls(fs []connectors.Field, vals map[string]string) {
+func DefaultControls(fs []connectors.Field, vals map[string]string) {
 	for _, f := range fs {
 		if f.When == nil || vals[f.When.Field] != "" {
 			continue

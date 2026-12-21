@@ -41,7 +41,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 	var shared bool
 	var under string
 	plan := leaf("plan <connector> <domain>", op("plan"),
-		"Show the records managing a domain would write, and the existing ones stackr may adopt", exact(2),
+		"Show DNS writes, conflicts and records stackr may adopt", exact(2),
 		func(c *cobra.Command, args []string) error {
 			b, err := base(c)
 			if err != nil {
@@ -62,11 +62,18 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				return a.show(v)
 			}
 			m := asMap(v)
-			if err := a.show(m["writes"], "host", "type", "value"); err != nil {
+			if err := a.showConflicts(m); err != nil {
 				return err
 			}
-			if err := a.show(m["adopt"], "host", "type", "serves"); err != nil {
-				return err
+			if len(asList(m["writes"])) > 0 || len(asList(m["conflicts"])) == 0 {
+				if err := a.show(m["writes"], "host", "type", "value"); err != nil {
+					return err
+				}
+			}
+			if len(asList(m["adopt"])) > 0 {
+				if err := a.show(m["adopt"], "host", "type", "serves"); err != nil {
+					return err
+				}
 			}
 			left := asList(m["left_alone"])
 			if len(left) == 0 {
@@ -110,6 +117,11 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 					return err
 				}
 				take := []map[string]any{}
+				if !a.json {
+					if err := a.showConflicts(asMap(p)); err != nil {
+						return err
+					}
+				}
 				for _, r := range asList(asMap(p)["adopt"]) {
 					if r := asMap(r); r["serves"] == true {
 						take = append(take, map[string]any{"name": r["name"], "type": r["type"], "value": r["value"]})
@@ -117,7 +129,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(PUT, path, body)
+			v, err := a.callAsk(PUT, path, body)
 			if err != nil {
 				return err
 			}
@@ -172,7 +184,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 				}
 				body["adopt"] = take
 			}
-			v, err := a.call(POST, path, body)
+			v, err := a.callAsk(POST, path, body)
 			if err != nil {
 				return err
 			}
@@ -230,7 +242,7 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 			if err != nil {
 				return err
 			}
-			v, err := a.call(PUT, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1])+"/tile-ingress",
+			v, err := a.callAsk(PUT, b+"/"+url.PathEscape(args[0])+"/domains/"+url.PathEscape(args[1])+"/tile-ingress",
 				map[string]any{"tile_ingress": args[2]})
 			if err != nil {
 				return err
@@ -241,6 +253,14 @@ func (a *app) dnsVerbs(server bool, base func(c *cobra.Command) (string, error))
 	return []*cobra.Command{domains, plan, manage, rescope, unmanage, takeover, tileIngress, a.dnsRecords(op, base)}
 }
 
+func (a *app) showConflicts(m map[string]any) error {
+	if rows := asList(m["conflicts"]); len(rows) > 0 {
+		a.say("DNS conflicts (left unchanged)")
+		return a.show(rows, "host", "type", "value", "serves")
+	}
+	return nil
+}
+
 // showRescope prints a rescope plan: the records handed back first, then
 // what stackr writes and may adopt, and where generated names go.
 func (a *app) showRescope(m map[string]any) error {
@@ -249,6 +269,9 @@ func (a *app) showRescope(m map[string]any) error {
 		if err := a.show(back, "host", "type", "value"); err != nil {
 			return err
 		}
+	}
+	if err := a.showConflicts(m); err != nil {
+		return err
 	}
 	if w := asList(m["writes"]); len(w) > 0 {
 		a.say("stackr writes:")

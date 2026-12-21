@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -70,9 +71,12 @@ func NewKind(id string, m *extmanifest.Manifest, call Caller) *Kind {
 		k.jobs[j] = true
 	}
 	for _, s := range m.Setup {
-		st := connectors.Step{Title: s.Title, Intro: s.Hint}
+		st := connectors.Step{Title: s.Title, Intro: s.Hint, Busy: s.Busy, BusyNote: s.BusyNote}
 		for _, f := range s.Fields {
 			st.Fields = append(st.Fields, field(f))
+		}
+		for _, g := range s.Guides {
+			st.Guides = append(st.Guides, connectors.Guide{Title: g.Title, Steps: slices.Clone(g.Steps), Code: slices.Clone(g.Code), When: when(g.When), Closed: g.Closed})
 		}
 		k.steps = append(k.steps, st)
 	}
@@ -90,7 +94,16 @@ func field(f extmanifest.Field) connectors.Field {
 		Secret:    f.Type == extmanifest.TypeSecret,
 		Multiline: f.Type == extmanifest.TypeMultiline,
 		Type:      f.Type, Lowest: f.Lowest, Highest: f.Highest, Choices: f.Choices,
+		ChoiceLabels: maps.Clone(f.ChoiceLabels), Pattern: f.Pattern, Message: f.Message, NotPattern: f.NotPattern, NotMessage: f.NotMessage, Lower: f.Lowercase, EditOnly: f.EditOnly,
+		When: when(f.When),
 	}
+}
+
+func when(w *extmanifest.When) *connectors.When {
+	if w == nil {
+		return nil
+	}
+	return &connectors.When{Field: w.Field, Equals: w.Equals}
 }
 
 func (k *Kind) Name() string             { return "x-" + k.id }
@@ -118,7 +131,7 @@ func (k *Kind) Has(c string) bool {
 	case connectors.CapDNS, connectors.CapReplace, connectors.CapFacts:
 		return k.jobs["dns"]
 	case connectors.CapTileIngress:
-		return k.jobs["tile_ingress"] && k.jobs["dns"]
+		return k.jobs["tile_ingress"]
 	case connectors.CapValues, connectors.CapValidate:
 		return true
 	}
@@ -365,7 +378,7 @@ func (c *Conn) DomainFacts(ctx context.Context, zone string) ([]connectors.Fact,
 func (c *Conn) Ingresses() []connectors.Ingress {
 	out := make([]connectors.Ingress, len(c.k.ingress))
 	for i, t := range c.k.ingress {
-		out[i] = connectors.Ingress{Name: t.Name, Label: t.Label, Hint: t.Hint, NeedsPublicIP: t.NeedsPublicIP, MaxDepth: t.MaxDepth}
+		out[i] = connectors.Ingress{Name: t.Name, Label: t.Label, Hint: t.Hint, NeedsPublicIP: t.NeedsPublicIP, MaxDepth: t.MaxDepth, Private: t.Private()}
 	}
 	return out
 }
@@ -475,7 +488,8 @@ func Carry(to, from connectors.Kind) {
 // ranges. A connector's own warning comes back with the ranges it did
 // give, as the contract allows.
 func (c *Conn) Trusted(ctx context.Context, ingress string) ([]netip.Prefix, error) {
-	if !slices.ContainsFunc(c.k.ingress, func(t extmanifest.TileIngress) bool { return t.Name == ingress }) {
+	i := slices.IndexFunc(c.k.ingress, func(t extmanifest.TileIngress) bool { return t.Name == ingress })
+	if i < 0 || c.k.ingress[i].Private() { // a private way in has no proxy ranges
 		return nil, nil
 	}
 	key := sha256.Sum256(append([]byte(ingress+"\x00"), c.snapshot()...))

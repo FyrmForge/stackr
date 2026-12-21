@@ -6,8 +6,10 @@ package render
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -73,9 +75,34 @@ func page(c *echo.Context, status int, s components.Shell, body, actions, drawer
 // Banners answers a page's header-banner poll: just #banners, read from the
 // same Shell the page was drawn with (the route sits under the page's scope).
 func Banners(c *echo.Context) error {
+	c.Set(problemsKey, nil) // the banners no longer draw problems: do not read them
 	s := Shell(c, "")
 	s.PollBanners = true
 	return respond.HTML(c, http.StatusOK, components.Banners(s))
+}
+
+// Problems is the banner's lines for service problems. A notice (info) is
+// left out: it never reddens the banner.
+func Problems(ps []service.Problem) []components.Problem {
+	var out []components.Problem
+	for _, p := range ps {
+		if p.Info() {
+			continue
+		}
+		out = append(out, Problem(p))
+	}
+	return out
+}
+
+// Problem is the banner's line for a service problem, members included.
+func Problem(p service.Problem) components.Problem {
+	out := components.Problem{Critical: p.Severity == service.SevCritical, Message: p.Message, Since: p.Since,
+		Href: p.Link, LinkText: p.LinkText, Key: p.Key, Name: p.Name, NextTry: p.NextTry, Trying: p.Trying,
+		Waiting: p.Waiting, CanRetry: p.CanRetry, CanDismiss: p.CanDismiss}
+	for _, m := range p.Members {
+		out.Members = append(out.Members, Problem(m))
+	}
+	return out
 }
 
 // Bare is a page with no rail and no top bar, the setup wizard's (v0's
@@ -114,13 +141,7 @@ func Shell(c *echo.Context, title string) components.Shell {
 			s.Upgrading = up()
 		}
 		if ps, ok := c.Get(problemsKey).(func() []service.Problem); ok && s.Admin {
-			for _, p := range ps() {
-				if p.Info() {
-					continue // a notice never reddens the banner
-				}
-				s.Problems = append(s.Problems, components.Problem{Critical: p.Severity == service.SevCritical,
-					Message: p.Message, Since: p.Since, Href: p.Link, LinkText: p.LinkText})
-			}
+			s.Problems = Problems(ps())
 			s.ProblemsMore = service.ProblemsHref
 		}
 	}
@@ -263,7 +284,7 @@ func LiveLines(c *echo.Context, orch *service.Orchestrator) []components.LiveLin
 		out = append(out, components.NewBuilding(s.Stack.Name, b.Sha, b.Started, b.Queued, jobs+b.JobID))
 	}
 	for _, p := range orch.ParkedOn(ctx, s.Stack.ID, envID) {
-		out = append(out, components.NewParkedOn(p.Param, p.Href))
+		out = append(out, components.NewParkedOn(errs.AskShown(p.Param), p.Href))
 	}
 	return out
 }
@@ -344,7 +365,7 @@ func Waiting(orch *service.Orchestrator) echo.MiddlewareFunc {
 					return n
 				})
 				c.Set(problemsKey, func() []service.Problem {
-					ps, _ := orch.Problems(c.Request().Context())
+					ps, _ := orch.ProblemsSnapshot(c.Request().Context())
 					return ps
 				})
 			}
@@ -542,6 +563,13 @@ func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 	}
 	form, _ := c.FormValues()
 	r := &components.Refused{Row: row, Msg: msg, Vals: form}
+	if cn := new(service.ConfirmNeeded); errors.As(err, &cn) {
+		// the form draws again and opens the ask: only its button confirms, a second Save asks again
+		r.Ask = AskOf(c, cn)
+		r.Ask.Drawer = row == ""
+		r.Vals = maps.Clone(form)
+		r.Vals.Del("confirm")
+	}
 	if bad, invalid := errs.IsInvalid(err); invalid && row != "" {
 		r.Field = bad.Field
 		r.More = FieldErrs(err)
@@ -551,6 +579,24 @@ func Refuse(c *echo.Context, row string, err error) (banner string, ok bool) {
 		return msg, true
 	}
 	return "", true
+}
+
+// AskOf is cn as the ask a form-less place draws (a list with its own
+// buttons): the yes posts the request's whole form again, to the request's
+// own path, with the code added.
+func AskOf(c *echo.Context, cn *service.ConfirmNeeded) *components.AskView {
+	form, _ := c.FormValues()
+	vals := map[string]any{}
+	for k, vs := range form {
+		if len(vs) == 1 {
+			vals[k] = vs[0]
+		} else {
+			vals[k] = vs
+		}
+	}
+	vals["confirm"] = cn.Code
+	b, _ := json.Marshal(vals)
+	return &components.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: c.Request().URL.Path, Vals: string(b)}
 }
 
 // EnvURL is the env page's path from the request's scope: /org/stack/env.
@@ -589,6 +635,7 @@ func JobView(page string, j service.Job) components.JobStatusView {
 		Kind:      jobKindLabel(j.Kind),
 		State:     j.State,
 		Error:     diskJobError(j),
+		Note:      service.LeftOutNote(j),
 		Href:      page + "/-/jobs/" + j.ID,
 		StreamURL: page + "/-/jobs/" + j.ID + "/events",
 		Live:      j.FinishedAt == nil,

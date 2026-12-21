@@ -1,11 +1,11 @@
 package domain
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 )
 
 // defaultCopyHeaders are what an auth provider hands back when the domain
@@ -16,7 +16,7 @@ var defaultCopyHeaders = []string{"Remote-User", "Remote-Groups", "Remote-Name",
 // tile: basic auth from the domain's extras, else the settings cascade's
 // protection, then forward auth (so the provider never sees the credentials
 // of a visitor who fails basic auth). Empty when the route is open.
-func authHandlers(e Extras, t TileRoute, expand Expand) []route {
+func authHandlers(e Extras, t TileRoute, expand Expand) ([]route, error) {
 	var hs []route
 	auth := e.BasicAuth
 	if auth == nil {
@@ -32,30 +32,39 @@ func authHandlers(e Extras, t TileRoute, expand Expand) []route {
 			}},
 		})
 	}
-	return append(hs, forwardAuth(e.ForwardAuth, t.OrgNames)...)
+	fa, err := forwardAuth(e.ForwardAuth, t.Fwd)
+	return append(hs, fa...), err
 }
 
 // forwardAuth is what the Caddyfile forward_auth directive expands to: a GET
 // with no body to the provider, then on 2xx the CopyHeaders ride on the
 // request and it continues; anything else is the provider's own answer. The
-// URL and names were checked by checkProxyStrings, which domainRoute runs
-// first so a bad one leaves the route out; a bad one here yields nothing
-// (open), so that check must stay.
+// URL is checked by FwdHost here too, and a failure leaves the route out
+// (never open).
 //
-// A public host is dialled at the address checked here, not by name, so Caddy's
-// own lookup cannot see a rebound one; the Host header and the TLS server name
-// stay the URL's. A same-org tile (orgNames) is dialled by its Docker name.
-func forwardAuth(fa *ForwardAuth, orgNames []string) []route {
+// The target of each URL comes from the caller (fwd), already judged: a
+// public or approved private host is dialled at its address, not by name, so
+// Caddy's own lookup cannot see a rebound one; the Host header and the TLS
+// server name stay the URL's. A zero target is a same-org tile, dialled by its
+// Docker name. A URL with an error or no entry fails closed.
+func forwardAuth(fa *ForwardAuth, fwd map[string]FwdTarget) ([]route, error) {
 	if fa == nil {
-		return nil
+		return nil, nil
+	}
+	hostname, port, err := FwdHost(fa.URL)
+	if err != nil {
+		return nil, err
+	}
+	target, ok := fwd[fa.URL]
+	if !ok {
+		return nil, errors.New("forward auth: the host was not resolved")
+	}
+	if target.Err != nil {
+		return nil, target.Err
 	}
 	u, err := url.Parse(fa.URL)
-	if err != nil || u.Host == "" {
-		return nil
-	}
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	if err != nil {
+		return nil, err
 	}
 	names := fa.CopyHeaders
 	if len(names) == 0 {
@@ -88,15 +97,10 @@ func forwardAuth(fa *ForwardAuth, orgNames []string) []route {
 	if path == "" {
 		path = "/"
 	}
-	dial, host := net.JoinHostPort(u.Hostname(), port), "{http.reverse_proxy.upstream.hostport}"
-	pinned := !slices.Contains(orgNames, strings.ToLower(u.Hostname()))
+	dial, host := net.JoinHostPort(hostname, port), "{http.reverse_proxy.upstream.hostport}"
+	pinned := target.IP.IsValid()
 	if pinned {
-		ip, ok := publicAddr(fa.URL)
-		if !ok {
-			// Went private since the check: refuse, never serve open.
-			return []route{{"handler": "static_response", "status_code": 503}}
-		}
-		dial, host = net.JoinHostPort(ip.String(), port), u.Host
+		dial, host = net.JoinHostPort(target.IP.String(), port), u.Host
 	}
 	rp := route{
 		"handler":   "reverse_proxy",
@@ -125,5 +129,5 @@ func forwardAuth(fa *ForwardAuth, orgNames []string) []route {
 		}
 		rp["transport"] = route{"protocol": "http", "tls": tls}
 	}
-	return []route{rp}
+	return []route{rp}, nil
 }

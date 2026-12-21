@@ -66,6 +66,8 @@ type Flow struct {
 	// ExtUpdates is how many extension packages of an operated instance have
 	// an update (the daily check); nil = none asked.
 	ExtUpdates func(ctx context.Context, m store.OperatedInstance) int
+	// Held is how many of a tile's addresses the proxy holds closed; nil = none.
+	Held func(tileID string) int
 	// RestartPending says a saved change waits for the tile's next restart;
 	// nil = none.
 	RestartPending func(tileID string) bool
@@ -212,6 +214,7 @@ type Node struct {
 	NewVersion     bool       // image watch saw a newer digest
 	RestartPending bool       // a saved change waits for the next restart
 	ExtUpdates     int        // operated postgres: packages with an update; 0 = none
+	Held           int        // addresses of the tile the proxy holds closed
 	Waiting        string     // the param a parked job waits for
 	Under          string     // building/queued over a running tile: the word beneath, "running"
 	Job            string     // the kind of that live job ("deploy", "start", "stop"): the card names it
@@ -256,7 +259,7 @@ func (f *Flow) note(ctx context.Context, n *Node, stackID string) {
 	}
 	if f.Parked != nil {
 		if param, href, ok := f.Parked(ctx, stackID, ""); ok {
-			n.Note, n.NoteSet = "Waiting for "+param, href
+			n.Note, n.NoteSet = "Waiting for "+errs.AskShown(param), href
 		}
 	}
 }
@@ -1195,11 +1198,11 @@ func (f *Flow) env(ctx context.Context, v *View, envID string, in In) error {
 	for _, t := range ts {
 		id := t.ID
 		for _, r := range refs(t) {
-			switch r.Kind {
-			case params.KindTile:
-				if to, ok := bySlug[r.Slug]; ok {
-					ref(id, to.ID)
-				}
+			if r.Kind != params.KindTile {
+				continue
+			}
+			if to, ok := bySlug[r.Slug]; ok {
+				ref(id, to.ID)
 			}
 		}
 		for _, a := range t.SliceAccess {
@@ -1505,6 +1508,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	n.Slug, n.Replicas = t.Slug, max(t.Replicas, 1)
 	n.Host = t.Privileged || strings.TrimSpace(t.Devices) != ""
 	n.RestartPending = f.RestartPending != nil && f.RestartPending(t.ID)
+	if f.Held != nil {
+		n.Held = f.Held(t.ID)
+	}
 	switch {
 	case t.Kind == tile.Cron:
 		n.Detail = t.Schedule
@@ -1575,7 +1581,7 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 		if err != nil {
 			return n, err
 		}
-		n.Status, n.LastRun, n.Waiting = st.word, st.lastRun, st.waiting
+		n.Status, n.LastRun, n.Waiting = st.word, st.lastRun, errs.AskShown(st.waiting)
 		n.Under, n.Since, n.Phase, n.Fail, n.Job = st.under, st.since, st.phase, st.fail, st.job
 		n.Running = 0
 		for _, c := range st.state.Replicas {

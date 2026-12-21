@@ -79,3 +79,29 @@ func TestBackupWatchSweepsNoneRows(t *testing.T) {
 		t.Errorf("kept volume schedules = %+v, %v", ss, err)
 	}
 }
+
+// A retry hours after a firing is a run of the schedule too; it must not hide
+// that the next firing was missed.
+func TestFiringMissed(t *testing.T) {
+	at := func(day, h, m int) time.Time { return time.Date(2026, 12, day, h, m, 0, 0, time.UTC) }
+	daily := store.BackupSchedule{Cron: "0 3 * * *", Timezone: "UTC"}
+	weekly := store.BackupSchedule{Cron: "0 3 * * 1", Timezone: "UTC"} // 14-12 is a Monday
+	for name, c := range map[string]struct {
+		s         store.BackupSchedule
+		last, now time.Time
+		want      bool
+	}{
+		"ran on time":                {daily, at(16, 3, 0), at(16, 9, 0), false},
+		"missed":                     {daily, at(15, 3, 0), at(16, 3, 5), true},
+		"missed after a late retry":  {daily, at(15, 7, 0), at(16, 3, 5), true},
+		"late retry, not due yet":    {daily, at(15, 7, 0), at(16, 2, 59), false},
+		"back up a minute later":     {daily, at(15, 3, 0), at(16, 3, 1), true},
+		"weekly, not due":            {weekly, at(14, 7, 0), at(20, 9, 0), false},
+		"weekly missed, late retry":  {weekly, at(14, 7, 0), at(21, 3, 5), true},
+		"a line that does not parse": {store.BackupSchedule{Cron: "x"}, at(1, 0, 0), at(16, 0, 0), false},
+	} {
+		if got := firingMissed(c.s, c.last, c.now); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}

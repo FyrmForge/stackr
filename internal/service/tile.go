@@ -172,7 +172,23 @@ func (o *Orchestrator) CreateTile(ctx context.Context, t Tile) (Tile, error) {
 			return Tile{}, err
 		}
 	}
-	return o.tiles.Create(ctx, t)
+	e, err := o.envs.Get(ctx, t.EnvironmentID)
+	if err != nil {
+		return Tile{}, err
+	}
+	st, err := o.stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return Tile{}, err
+	}
+	return o.createTileIn(ctx, st, t)
+}
+
+func (o *Orchestrator) createTileIn(ctx context.Context, st store.Stack, t Tile) (out Tile, err error) {
+	err = o.jobs.WithUnpaused(ctx, job.ClaimSet(job.Environment(st.OrgID, st.ID, t.EnvironmentID)), func() error {
+		out, err = o.tiles.Create(ctx, t)
+		return err
+	})
+	return out, err
 }
 
 // checkTileConnector refuses a git tile whose host has no connected
@@ -431,9 +447,20 @@ func (o *Orchestrator) RenameTile(ctx context.Context, id, name string) (Tile, [
 		if err := o.dropTileGrant(ctx, old); err != nil {
 			return t, warn, err
 		}
+		// The lines stay when another env's tile of the old slug holds them; the
+		// renamed one lost its forward auth approval all the same, so the proxy
+		// is told either way.
+		ds, err := o.domains.ListByTile(ctx, id)
+		if err != nil {
+			return t, warn, err
+		}
+		if slices.ContainsFunc(deploy.DomainWants(ds), func(w deploy.DomainWant) bool { return w.FwdURL != "" }) {
+			_ = o.grantTook(ctx) // logged; the next sync repairs a failed push
+		}
 		o.cancelWaitingTile(ctx, id)
 	}
-	return t, warn, o.refreshAutoHosts(ctx, []Tile{t})
+	held, err := o.refreshAutoHosts(ctx, []Tile{t})
+	return t, append(warn, held...), err
 }
 
 // DeleteTile queues the tile's removal: containers, ingress, slices, row.

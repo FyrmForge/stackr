@@ -1,7 +1,7 @@
 # Build from the repo root, with the manifest as the label's value:
 #   docker build -f internal/service/internal/connectors/example/Dockerfile \
 #     --build-arg MANIFEST="$(cat internal/service/internal/connectors/example/manifest.yml)" .
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 COPY go.mod go.sum* ./

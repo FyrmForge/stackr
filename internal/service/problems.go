@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 )
@@ -41,6 +45,14 @@ type Problem struct {
 	// notice, On is the change id) or "keep" (a typed address, On is the
 	// node id); "" = nothing.
 	Do, On string
+
+	Name       string    // member label inside a group; "" for a plain problem
+	Members    []Problem // a group's problems, sorted by Name
+	NextTry    time.Time // next automatic retry; zero when none is armed
+	Trying     bool      // a backup job of this problem is queued or running (from the jobs table)
+	Waiting    bool      // a retry is due now but not started: another job holds the volume, or the pass has not reached it
+	CanRetry   bool      // Retry does something for this problem
+	CanDismiss bool      // false for computed problems
 }
 
 // problemRow is a problem.<key> row's value. The link is built on read
@@ -49,28 +61,54 @@ type problemRow struct {
 	Severity string    `json:"severity"`
 	Message  string    `json:"message"`
 	Since    time.Time `json:"since"` // RFC3339
+
+	// Cause groups rows that fail for one reason ("backup|<dest id>|unreachable");
+	// "" is never grouped. CauseText is its words ("cannot reach s3.example.com").
+	Cause     string `json:"cause,omitempty"`
+	CauseText string `json:"cause_text,omitempty"`
+	// NextAt is the next automatic try (Due) or, when not Due, only the
+	// schedule's own next firing, for display. Tries counts attempts made.
+	NextAt    time.Time `json:"next_at,omitzero"`
+	Due       bool      `json:"due,omitempty"`
+	Tries     int       `json:"tries,omitempty"`
+	Dismissed bool      `json:"dismissed,omitempty"`
+	// DismissedAt is when it was dismissed; a stale row is hidden for one
+	// schedule interval from then.
+	DismissedAt time.Time `json:"dismissed_at,omitzero"`
 }
 
 func problemKey(alertKey string) string {
 	return problemPrefix + strings.TrimPrefix(alertKey, "alert.")
 }
 
-// problemSince is when the problem behind alertKey opened; now if it is not open.
-func (o *Orchestrator) problemSince(ctx context.Context, alertKey string) time.Time {
-	if v, ok, err := o.store.Settings.Get(ctx, problemKey(alertKey)); err == nil && ok {
-		var r problemRow
-		if json.Unmarshal([]byte(v), &r) == nil && !r.Since.IsZero() {
-			return r.Since
-		}
-	}
-	return time.Now().UTC()
+// openProblem opens (or rewords) the problem behind alertKey. An open one
+// keeps its since and every field it does not set (cause, next try,
+// dismissal); an unchanged one is not written again.
+func (o *Orchestrator) openProblem(ctx context.Context, alertKey, sev, msg string) {
+	o.updateProblem(ctx, alertKey, sev, msg, nil)
 }
 
-// openProblem opens (or rewords) the problem behind alertKey. An open one
-// keeps its since; an unchanged one is not written again.
-func (o *Orchestrator) openProblem(ctx context.Context, alertKey, sev, msg string) {
-	old, _, _ := o.store.Settings.Get(ctx, problemKey(alertKey))
-	b, _ := json.Marshal(problemRow{Severity: sev, Message: oneLine(msg), Since: o.problemSince(ctx, alertKey)})
+// updateProblem is openProblem that lets set edit the carried row first. A
+// dismissed problem stays dismissed unless its severity rises.
+func (o *Orchestrator) updateProblem(ctx context.Context, alertKey, sev, msg string, set func(*problemRow)) {
+	o.problemMu.Lock()
+	defer o.problemMu.Unlock()
+	old, had, _ := o.store.Settings.Get(ctx, problemKey(alertKey))
+	var r problemRow
+	if had {
+		_ = json.Unmarshal([]byte(old), &r)
+	}
+	if r.Since.IsZero() {
+		r.Since = time.Now().UTC()
+	}
+	if sevRank(sev) > sevRank(r.Severity) {
+		r.Dismissed, r.DismissedAt = false, time.Time{}
+	}
+	r.Severity, r.Message = sev, oneLine(msg)
+	if set != nil {
+		set(&r)
+	}
+	b, _ := json.Marshal(r)
 	if string(b) == old {
 		return
 	}
@@ -87,6 +125,8 @@ func (o *Orchestrator) hasProblem(ctx context.Context, alertKey string) bool {
 // clearProblem deletes the problem behind alertKey; a healthy check runs
 // it every time, so it only writes when there is one.
 func (o *Orchestrator) clearProblem(ctx context.Context, alertKey string) {
+	o.problemMu.Lock()
+	defer o.problemMu.Unlock()
 	if o.hasProblem(ctx, alertKey) {
 		_ = o.store.Settings.Delete(ctx, problemKey(alertKey))
 	}
@@ -144,6 +184,7 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 	if err != nil {
 		return nil, err
 	}
+	var stored []storedProblem
 	for k, v := range rows {
 		var r problemRow
 		if json.Unmarshal([]byte(v), &r) != nil {
@@ -153,11 +194,18 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 		p.Do, p.On = addressDo(p.Key)
 		var ok bool
 		if p.Link, p.LinkText, ok = o.problemLink(ctx, p.Key, nodes); ok {
-			out = append(out, p)
+			stored = append(stored, storedProblem{Problem: p, row: r})
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // a lookup that failed on a dead context is no proof the subject is gone
 		}
 		_ = o.store.Settings.Delete(ctx, k)
 		_ = o.store.Settings.Delete(ctx, "alert."+p.Key)
+	}
+	out = append(out, o.groupProblems(ctx, stored)...)
+	if err := ctx.Err(); err != nil {
+		return nil, err // reads that failed on it were swallowed above
 	}
 	slices.SortFunc(out, func(a, b Problem) int {
 		if c := cmp.Compare(sevRank(b.Severity), sevRank(a.Severity)); c != 0 {
@@ -198,6 +246,9 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			if errors.Is(err, errs.ErrNotFound) || (err == nil && v.OrphanedAt != nil) {
 				return "", "", false
 			}
+			if ss, err := o.backups.Schedules(ctx, vid); err == nil && len(ss) == 0 {
+				return "", "", false // the last schedule went: nothing is overdue
+			}
 			return o.volumeLink(ctx, v)
 		}
 		id, ok := strings.CutPrefix(rest, "schedule.")
@@ -231,7 +282,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID + "&tab=database", "Open database", true
 	case "node", "disk", "diskmissing", "diskfull", "clock", "mem", "oomkill", "proxy":
-		return onNode(rest)
+		return onNode(strings.TrimPrefix(rest, "private.")) // proxy.private.<node>: its Tailscale listener
 	case "certfail": // certfail.<node>.<host>
 		id, _, _ := strings.Cut(rest, ".")
 		return onNode(id)
@@ -251,7 +302,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
-		id, _, _ := strings.Cut(rest, ".")
+		id, name, _ := strings.Cut(rest, ".")
 		in, err := o.extconn.Get(ctx, id)
 		if err != nil {
 			return "", "", false
@@ -259,10 +310,28 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		if in.OrgID != nil {
 			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}
+		if name == "headscale_dns" { // the records file and its Applied button are in the connection's dialog
+			if href := o.TailscaleDialogHref(ctx); href != "" {
+				return href, "Open Tailscale", true
+			}
+		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
-	case "panel": // panel.address, panel.resolve, panel.reach
+	case "ingress": // ingress.blocked.<host>
+		// a host closed because Tailscale has no connection: connecting it fixes that
+		if b, bound, err := o.tsBindingOf(ctx); err == nil && (!bound || b.State == tsActive && b.ConnectorID == "") {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
+		return "/-/admin/domains", "Open domains", true
+	case "cutover": // cutover.<host>: public answers that survive a move to private
+		return "/-/admin/domains", "Open domains", true
+	case "upgrade": // upgrade.direct_open: one-off, dismissed by hand
+		return "/-/admin/domains", "Open domains", true
+	case "panel": // panel.address, panel.resolve, panel.reach, panel.tailscale
+		if rest == "tailscale" {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
 		return "/-/admin/domains", "Open domains", true
 	case "config": // config.invalid.server, config.drift.server, ....<org id>
 		if strings.HasSuffix(rest, ".server") {
@@ -277,7 +346,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		return o.addressLink(ctx, rest, nodes)
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
-	case "crash", "down", "allow", "oomapp": // allow.<tile id>: port sources that do not resolve
+	case "crash", "down", "allow", "oomapp", "route", "fwdaddr": // allow.<tile id>: port sources that do not resolve
 		t, err := o.store.Tiles.Get(ctx, rest)
 		if errors.Is(err, errs.ErrNotFound) {
 			return "", "", false
@@ -297,8 +366,8 @@ func (o *Orchestrator) scheduleLink(ctx context.Context, id string) (href, text 
 		return "", "", false
 	}
 	v, err := o.volumes.Get(ctx, s.VolumeID)
-	if errors.Is(err, errs.ErrNotFound) {
-		return "", "", false
+	if errors.Is(err, errs.ErrNotFound) || (err == nil && v.OrphanedAt != nil) {
+		return "", "", false // a volume dropped from its stack file has no problem
 	}
 	return o.volumeLink(ctx, v)
 }
@@ -341,6 +410,130 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 		env = " in " + e.Name
 	}
 	o.openProblem(ctx, downAlertKey(tileID), SevCritical, t.Name+env+" is down: its deploy failed.")
+}
+
+// routeAlertKey is the problem of a tile with a domain the proxy holds.
+func routeAlertKey(tileID string) string { return "alert.route." + tileID }
+
+// leftOutBuilt keeps the held record and the route problems to what a build
+// judged: a tile with held rows opens its problem, a tile that built clears
+// it. whole says the build finished, so a tile it did not judge is gone and
+// its problem goes too.
+func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]domain.Held, whole bool) {
+	verdict := make(map[string][]domain.Held, len(judged))
+	freed := o.freedBy(ctx, judged, whole)
+	for id, hs := range judged {
+		if len(hs) == 0 {
+			verdict[id] = nil
+			// the problem ends when the proxy has taken the change (HeldCount, pruneFreed)
+			if len(freed[id]) == 0 && len(o.domApply.freedOf(id)) == 0 {
+				o.clearProblem(ctx, routeAlertKey(id))
+			}
+			continue
+		}
+		hs = slices.SortedFunc(slices.Values(hs), func(a, b domain.Held) int { return cmp.Compare(a.Addr, b.Addr) })
+		for i := range hs {
+			hs[i].Why = whySentence(hs[i].Addr, hs[i].Why)
+		}
+		verdict[id] = hs
+		many := len(hs) > 1
+		if ds, derr := o.domains.ListByTile(ctx, id); derr == nil && len(ds) > 1 {
+			many = true // the tile has others: say which one
+		}
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+heldText(hs, many))
+	}
+	o.domApply.judged(verdict, whole, freed)
+	o.settleFreed(ctx) // rows the proxy has taken already end their problem now
+	if whole {
+		o.sweep(ctx, "route.", func(rest string) bool { return len(judged[rest]) > 0 || len(o.domApply.freedOf(rest)) > 0 })
+	}
+}
+
+// freedBy is, per tile, the rows verdict stops holding that the last verdict
+// held, with the run that frees them and the nodes that must apply it. A
+// finished build (whole) also frees the rows of a tile it did not judge: it
+// has no route for them any more. The build runs inside the Syncer's current
+// run, so Runs is that run's number.
+func (o *Orchestrator) freedBy(ctx context.Context, verdict map[string][]domain.Held, whole bool) map[string][]freedHeld {
+	out := map[string][]freedHeld{}
+	gen := o.sync.Runs()
+	ids := slices.Collect(maps.Keys(verdict))
+	if whole {
+		o.domApply.mu.Lock()
+		ids = slices.AppendSeq(ids, maps.Keys(o.domApply.left))
+		o.domApply.mu.Unlock()
+	}
+	for _, id := range ids {
+		hs := verdict[id]
+		var nodes []string
+		for _, old := range o.domApply.leftHeld(id) {
+			if slices.ContainsFunc(hs, func(h domain.Held) bool { return h.Addr == old.Addr }) || slices.ContainsFunc(out[id], func(f freedHeld) bool { return f.addr == old.Addr }) {
+				continue
+			}
+			if nodes == nil {
+				nodes, _ = o.servingNodes(ctx, id)
+			}
+			out[id] = append(out[id], freedHeld{addr: old.Addr, gen: gen, nodes: nodes})
+		}
+	}
+	return out
+}
+
+// tileLabel starts a tile problem's text: "web in dev: " as the down problem
+// names it, so three tiles never give three identical rows.
+func (o *Orchestrator) tileLabel(ctx context.Context, tileID string) string {
+	t, err := o.store.Tiles.Get(ctx, tileID)
+	if err != nil {
+		return ""
+	}
+	if e, err := o.store.Environments.Get(ctx, t.EnvironmentID); err == nil {
+		return t.Name + " in " + e.Name + ": "
+	}
+	return t.Name + ": "
+}
+
+// heldText is the problem of a tile's held rows: each one's reason, with its
+// address in front when the tile has several rows, unless the reason names it.
+func heldText(hs []domain.Held, many bool) string {
+	var text []string
+	for _, h := range hs {
+		switch {
+		case strings.HasPrefix(h.Why, h.Addr+": "):
+			text = append(text, h.Why) // names its address already: once is enough
+		case many:
+			text = append(text, "Domain "+h.Addr+": "+h.Why)
+		default:
+			text = append(text, h.Why)
+		}
+	}
+	return strings.Join(text, " ")
+}
+
+// whySentence is sentence for the reason a row is held, which may start with
+// the row's address: a host never gets a capital letter.
+func whySentence(addr, why string) string {
+	if strings.HasPrefix(why, addr+": ") {
+		if !strings.HasSuffix(why, ".") {
+			why += "."
+		}
+		return why
+	}
+	return sentence(why)
+}
+
+// sentence is s as one capitalised sentence with a full stop.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return s
+	}
+	if r, n := utf8.DecodeRuneInString(s); unicode.IsLower(r) {
+		s = string(unicode.ToUpper(r)) + s[n:]
+	}
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
 }
 
 const bootRulesAlertKey = "alert.bootrules"

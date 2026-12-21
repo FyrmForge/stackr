@@ -12,7 +12,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/tile"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -71,9 +70,6 @@ func (o *Orchestrator) AttachDomain(ctx context.Context, tileID string, s Domain
 func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s DomainSpec, replace bool) (Domain, error) {
 	s.RawCaddy = ""
 	s.ResourceID = nil
-	if err := o.checkLoosen(ctx, s.Extras, DomainExtras{}); err != nil {
-		return Domain{}, err
-	}
 	t, err := o.tiles.Get(ctx, tileID)
 	if err != nil {
 		return Domain{}, err
@@ -111,6 +107,24 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 	if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
 		return Domain{}, err
 	}
+	unlock := o.lockIngress()
+	defer unlock()
+	// who holds the name is read again under the lock: the provider was asked
+	// without it, and another org may have taken the host meanwhile
+	if s.Auto {
+		err = o.checkRouteHost(ctx, s.Host)
+	} else {
+		err = o.checkSquat(ctx, t, s.Host)
+	}
+	if err == nil {
+		err = o.checkNotCustom(ctx, s.Host)
+	}
+	if err != nil {
+		return Domain{}, err
+	}
+	if err := o.guardTileRow(ctx, t, "", s.Host, s.TileIngress, s.Confirm); err != nil {
+		return Domain{}, err
+	}
 	cs, err := o.tiles.Replicas(ctx, t)
 	if err != nil {
 		return Domain{}, err
@@ -125,10 +139,8 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 		ids = nil
 	}
 	d, err := o.domains.Attach(ctx, tileID, s, o.dns01(ctx, s.Host), ids)
+	unlock()
 	if err != nil {
-		return d, err
-	}
-	if err := o.grantWidened(ctx, hostgrant.Direct, t); err != nil { // a server admin's direct is approved with it
 		return d, err
 	}
 	// The row is saved: the records and the proxy push follow off the request,
@@ -144,7 +156,7 @@ func (o *Orchestrator) AttachDomainReplace(ctx context.Context, tileID string, s
 		err := o.syncWithDNS(ctx, zone, d.Host, replace)
 		if err == nil && d.HTTPS {
 			// probe now, so the row is not "not checked yet" until the next daily pass
-			o.detach(ctx, func(ctx context.Context) { _, _ = o.RecheckCert(ctx, tileID, d.Host) })
+			o.detach(ctx, func(ctx context.Context) { _, _ = o.recheckCert(ctx, tileID, d.Host) })
 		}
 		return err
 	})
@@ -251,27 +263,6 @@ func dnsErrFor(err error, zone, host string) error {
 	return errors.Join(out...)
 }
 
-// checkLoosen refuses "direct" on a site to anyone but a server admin while
-// the server sends sites through the proxy: it opens the site to visitors the
-// server rule keeps out. A row already direct may be saved again. The stack
-// file is the way to ask.
-func (o *Orchestrator) checkLoosen(ctx context.Context, now, was DomainExtras) error {
-	if now.Through != domain.ThroughDirect || was.Through == domain.ThroughDirect {
-		return nil
-	}
-	v, err := o.settings.Get(ctx, "sites_through")
-	if err != nil {
-		return err // an unreadable policy is not "direct"
-	}
-	if v != domain.ThroughProxy {
-		return nil
-	}
-	if user, key := store.ActorFrom(ctx); o.adminActor(ctx, user, key) {
-		return nil
-	}
-	return errs.Refusedf("The server sends sites through the proxy. Only a server admin can set a site to direct; ask in the stack file.")
-}
-
 // UpdateDomain replaces the domain's spec; the stored raw Caddy route stays
 // (only SetRawCaddy, an admin verb, writes it), and so do the resource that
 // named the host and its auto mark while the host stays. Only a new host
@@ -283,16 +274,15 @@ func (o *Orchestrator) UpdateDomain(ctx context.Context, id string, s DomainSpec
 // UpdateDomainReplace is UpdateDomain; replace takes over a record stackr
 // did not create on a new host's name.
 func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s DomainSpec, replace bool) (Domain, error) {
+	if strings.TrimSpace(s.Host) == "" { // before any question that would name it
+		return Domain{}, errs.Invalidf("host", "%q is not a host name", s.Host)
+	}
 	d, err := o.domains.Get(ctx, id)
 	if err != nil {
 		return d, err
 	}
 	t, err := o.tiles.Get(ctx, d.TileID)
 	if err != nil {
-		return d, err
-	}
-	was, _ := domain.ExtrasOf(d)
-	if err := o.checkLoosen(ctx, s.Extras, was); err != nil {
 		return d, err
 	}
 	sameHost := strings.EqualFold(strings.TrimSpace(s.Host), d.Host)
@@ -304,11 +294,30 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 		if err := o.checkNotCustom(ctx, s.Host); err != nil {
 			return d, err
 		}
-		if err := o.checkMovedRecords(ctx, t, s.Host, d.Records, true); err != nil {
+		if err := o.checkMovedRecords(ctx, t, s.Host, s.TileIngress, d.Records, true); err != nil {
 			return d, err
 		}
 		if zone, err = o.checkManagedHost(ctx, t, s.Host, false, replace); err != nil {
 
+			return d, err
+		}
+	}
+	// the provider was asked above, without the lock; the guard's check and
+	// the write below are one step under it, on the row as it stands now
+	unlock := o.lockIngress()
+	defer unlock()
+	was := d
+	if d, err = o.domains.Get(ctx, id); err != nil {
+		return d, err
+	}
+	if !strings.EqualFold(d.Host, was.Host) {
+		return d, errs.Conflictf("%s changed while it was checked; try again", was.Host)
+	}
+	if !sameHost { // who owns a name is read under the lock too: two orgs cannot both pass it
+		if err := o.checkSquat(ctx, t, s.Host); err != nil {
+			return d, err
+		}
+		if err := o.checkNotCustom(ctx, s.Host); err != nil {
 			return d, err
 		}
 	}
@@ -325,6 +334,8 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			_, invalid := errs.IsInvalid(err)
 			_, conflict := errs.IsConflict(err)
 			switch {
+			case (invalid || conflict) && s.TileIngress == tailscaleIngress:
+				return d, err // a private way in is never dropped to public
 			case invalid || conflict:
 				s.TileIngress = ""
 			case err != nil:
@@ -337,6 +348,9 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			return d, err
 		}
 		if err := o.checkIngressLockOf(ctx, t, s.Host, s.TileIngress); err != nil {
+			return d, err
+		}
+		if err := o.guardTileRow(ctx, t, d.ID, s.Host, s.TileIngress, s.Confirm); err != nil {
 			return d, err
 		}
 		if sameHost && zone == "" { // the same name, another ingress: its records change
@@ -363,11 +377,12 @@ func (o *Orchestrator) UpdateDomainReplace(ctx context.Context, id string, s Dom
 			a.Password = old.BasicAuth.Password
 		}
 	}
-	if d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host)); err != nil {
+	d, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+	unlock()
+	if err != nil {
 		return d, err
 	}
-	if err := errors.Join(o.retainGrant(ctx, t, true), // a moved host loses its line: the new one asks
-		o.grantWidened(ctx, hostgrant.Direct, t)); err != nil {
+	if err := o.retainGrant(ctx, t, true); err != nil { // a changed forward auth host loses its line: the new one asks
 		return d, err
 	}
 	return redact(d), o.noted(ctx, o.syncWithDNS(ctx, zone, d.Host, replace), securitylog.DomainUpdate, "domain", d.ID, "host="+d.Host)
@@ -422,12 +437,79 @@ func specOf(d Domain) (DomainSpec, error) {
 // a domain resource added or removed that changes the nearest one, leaves
 // the host until the stack's next promote. Under the org's own resource the
 // org slug is in the resource's host, which a rename does not move.
-func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
+func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) ([]string, error) {
+	return o.refreshAutoHostsGuarded(ctx, ts, nil)
+}
+
+// autoHostRows are the rows of env id's tiles that the generated names move
+// when the env is renamed to slug: the guard of the rename lays them over the
+// stored rows, so one yes names the new hosts and nothing asks afterwards.
+func (o *Orchestrator) autoHostRows(ctx context.Context, id, slug string) ([]hostRow, error) {
+	ms, err := o.autoMoves(ctx, id, slug)
+	rows := make([]hostRow, len(ms))
+	for i, m := range ms {
+		rows[i] = hostRow{ID: m.row.ID, Host: m.host, Explicit: m.row.TileIngress}
+	}
+	return rows, err
+}
+
+// autoMove is a generated row and the host the env's new slug gives it.
+type autoMove struct {
+	row   store.Domain
+	host  string
+	resID string
+}
+
+// autoMoves is the generated rows of env id that move when it takes slug,
+// every refusal their move would meet already checked.
+func (o *Orchestrator) autoMoves(ctx context.Context, id, slug string) ([]autoMove, error) {
+	ts, err := o.tiles.List(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []autoMove
+	for _, t := range ts {
+		ds, err := o.domains.ListByTile(ctx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range ds {
+			if !d.Auto || generatedRedirect(d) {
+				continue
+			}
+			host, res, err := o.autoHostAs(ctx, t, slug)
+			if err != nil {
+				return nil, err
+			}
+			if host == d.Host {
+				continue
+			}
+			// every refusal the move would meet comes now, before the rename commits
+			if err := o.checkAutoMove(ctx, t, d, host); err != nil {
+				return nil, err
+			}
+			for _, m := range out { // two generated rows cannot land on one address
+				if m.host == host && domain.PathKey(m.row.Path) == domain.PathKey(d.Path) {
+					return nil, errs.Conflictf("%s%s would be the new address of two rows", host, d.Path)
+				}
+			}
+			out = append(out, autoMove{row: d, host: host, resID: res.ID})
+		}
+	}
+	return out, nil
+}
+
+// refreshAutoHostsGuarded is refreshAutoHosts; approved is the hosts the
+// caller's guard already named and got a yes for (autoHostRows). A move that
+// would flip an address between public and private, or any not in approved
+// as it stands now, has nobody to ask (the rename is in): that row stays on
+// its old name and the returned lines say so.
+func (o *Orchestrator) refreshAutoHostsGuarded(ctx context.Context, ts []Tile, approved map[string]bool) (held []string, err error) {
 	moved := false
 	for _, t := range ts {
 		ds, err := o.domains.ListByTile(ctx, t.ID)
 		if err != nil {
-			return err
+			return held, err
 		}
 		for _, d := range ds {
 			if !d.Auto || generatedRedirect(d) {
@@ -435,48 +517,62 @@ func (o *Orchestrator) refreshAutoHosts(ctx context.Context, ts []Tile) error {
 			}
 			host, res, err := o.autoHost(ctx, t)
 			if err != nil {
-				return err
+				return held, err
 			}
 			if host == d.Host {
 				continue
 			}
-			if err := o.checkRouteHost(ctx, host); err != nil {
-				return err
-			}
-			if err := o.checkNotCustom(ctx, host); err != nil {
-				return err
-			}
-			if err := o.checkMovedRecords(ctx, t, host, d.Records, false); err != nil {
-				return err
+			if err := o.checkAutoMove(ctx, t, d, host); err != nil {
+				if moveRefused(err) {
+					held = append(held, d.Host+" stays on its old name: "+err.Error())
+					continue
+				}
+				return held, err
 			}
 			s, err := specOf(d)
 			if err != nil {
-				return err
+				return held, err
 			}
 			s.Host = host
 			s.ResourceID = &res.ID
+			// the row joins the rows of the host it moves to: its own ingress is written
+			// to them, or it takes theirs
+			unlock := o.lockIngress()
+			if err := o.guardTileRow(ctx, t, d.ID, host, s.TileIngress, ""); err != nil {
+				var cn *ConfirmNeeded
+				isAsk := errors.As(err, &cn)
+				if !isAsk || !confirmedBy(cn, approved) {
+					unlock()
+					if isAsk {
+						held = append(held, d.Host+" stays on its old name: "+host+" would change who can reach it. Move it by hand.")
+						continue
+					}
+					if moveRefused(err) {
+						held = append(held, d.Host+" stays on its old name: "+err.Error())
+						continue
+					}
+					return held, err
+				}
+			}
 			_, err = o.domains.Update(ctx, d, s, o.dns01(ctx, s.Host))
+			unlock()
 			if err != nil {
-				return err
-			}
-			// The admin chose this rename, not the user: the direct approval
-			// follows the host (same tile, same path; a user's edit asks again).
-			if _, err := o.hostgrant.Move(ctx, t.StackID, deploy.DirectLine(t.Slug, d.Host, d.Path), deploy.DirectLine(t.Slug, host, d.Path)); err != nil {
-				return err
-			}
-			if err := o.retainGrant(ctx, t, true); err != nil {
-				return err
+				if moveRefused(err) {
+					held = append(held, d.Host+" stays on its old name: "+err.Error())
+					continue
+				}
+				return held, err
 			}
 			if err := o.repointRedirects(ctx, d.Host, host); err != nil {
-				return err
+				return held, err
 			}
 			moved = true
 		}
 	}
 	if !moved {
-		return nil
+		return held, nil
 	}
-	return o.sync.Sync(ctx)
+	return held, o.sync.Sync(ctx)
 }
 
 // repointRedirects sends every generated redirect that pointed at from to
@@ -536,7 +632,7 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 	if err != nil {
 		return err
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = canonHost(host) // the form the leaf stores: no trailing dot
 	if err := domainres.CheckOrgSquat(host, st.OrgID, orgs); err != nil {
 		return err
 	}
@@ -553,8 +649,11 @@ func (o *Orchestrator) checkSquat(ctx context.Context, t Tile, host string) erro
 // a wildcard covering the other.
 func hostsOverlap(a, b string) bool {
 	under := func(w, h string) bool { // a wildcard covers one label
+		if !strings.HasPrefix(w, "*.") {
+			return false
+		}
 		l, ok := strings.CutSuffix(h, w[1:])
-		return strings.HasPrefix(w, "*.") && ok && l != "" && !strings.Contains(l, ".")
+		return ok && l != "" && !strings.Contains(l, ".")
 	}
 	return a == b || under(a, b) || under(b, a)
 }
@@ -562,7 +661,7 @@ func hostsOverlap(a, b string) bool {
 // checkOtherOrgHost refuses a host another org's tile already holds, on any
 // path, wildcards counted.
 func (o *Orchestrator) checkOtherOrgHost(ctx context.Context, tileID, orgID, host string) error {
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = canonHost(host)
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return err
@@ -606,6 +705,10 @@ type Route struct {
 // GateInfo is a domain's gate for the panel: the user as written and why the
 // address is locked ("" = not locked).
 type GateInfo = deploy.GateInfo
+
+// GateUnreadable is the lock reason of a row whose proxy settings cannot be
+// read: a row that also says why it is left out need not say it twice.
+const GateUnreadable = deploy.GateUnreadable
 
 // DomainGates is the gate of each domain id of env envID, in one pass: one
 // read of the domains and of the env's tiles, then Gates. A domain with no
@@ -679,4 +782,51 @@ type RefName = deploy.RefName
 // autocomplete and the unknown-ref check; see deploy.Flow.RefNames.
 func (o *Orchestrator) RefNames(ctx context.Context, envID, tileID string, forDomain bool) ([]RefName, error) {
 	return o.deploy.RefNames(ctx, envID, tileID, forDomain)
+}
+
+// confirmedBy says whether every address a refusal names was approved
+// before, and it moves no env.
+func confirmedBy(cn *ConfirmNeeded, approved map[string]bool) bool {
+	if len(cn.Moves) > 0 {
+		return false
+	}
+	for _, f := range cn.Flips {
+		if !approved[canonHost(f.Host)] {
+			return false
+		}
+	}
+	return true
+}
+
+// checkAutoMove is every refusal a generated row meets on its way to host:
+// the route name, a custom name, records that do not follow, and an address
+// that another row already holds.
+func (o *Orchestrator) checkAutoMove(ctx context.Context, t Tile, d store.Domain, host string) error {
+	if err := o.checkRouteHost(ctx, host); err != nil {
+		return err
+	}
+	if err := o.checkNotCustom(ctx, host); err != nil {
+		return err
+	}
+	if err := o.checkMovedRecords(ctx, t, host, d.TileIngress, d.Records, false); err != nil {
+		return err
+	}
+	all, err := o.domains.List(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(all, func(x store.Domain) bool {
+		return x.ID != d.ID && strings.EqualFold(x.Host, host) && domain.PathKey(x.Path) == domain.PathKey(d.Path)
+	}) {
+		return errs.Conflictf("%s%s is already used; the rename would leave %s%s where it was", host, d.Path, d.Host, d.Path)
+	}
+	return nil
+}
+
+// moveRefused says whether err is a refusal of this move (a name taken, a check
+// that could not be made) and not a failure of stackr itself.
+func moveRefused(err error) bool {
+	_, conflict := errs.IsConflict(err)
+	_, invalid := errs.IsInvalid(err)
+	return conflict || invalid || errors.Is(err, errs.ErrRefused) || errors.Is(err, errNoCheck)
 }

@@ -1,0 +1,85 @@
+package components
+
+import (
+	"cmp"
+	"strings"
+)
+
+// AskView is a change that waits for its one yes: the list (one line per
+// site and env, private to public first), one button that names the act, and
+// Cancel. Code rides back as the form's confirm; the server still checks it.
+// Action and Target are the form's own hx-post and hx-target: the yes posts
+// the form it sits in, with the code added.
+type AskView struct {
+	// Title: "" = "Review the change".
+	Title  string
+	Lines  []string
+	Act    string
+	Code   string
+	Action string
+	Target string
+	// Vals is the JSON the yes posts, for a yes outside the form (the add
+	// form's whole field set plus the code); "" = just the code, and the form
+	// the Ask sits in is posted with it.
+	Vals string
+	// Drawer: no form of its own to sit in; the drawer draws it under its
+	// banner (AskDrawer) and swaps the drawer.
+	Drawer bool
+}
+
+func (v AskView) vals() string {
+	if v.Vals != "" {
+		return v.Vals
+	}
+	return `{"confirm":"` + v.Code + `"}`
+}
+
+// Ask is the dialog a refused change opens. Put it inside the form it
+// confirms: the yes posts that form again with the code. Saving a second time
+// is not a yes.
+templ Ask(v AskView) {
+	@Confirm(v.ConfirmView())
+}
+
+// ConfirmView is the dialog Ask draws, for a place that holds a ConfirmView.
+func (v AskView) ConfirmView() ConfirmView {
+	return ConfirmView{
+		Title:   cmp.Or(v.Title, "Review the change"),
+		Body:    askLines(v.Lines),
+		Action:  v.Action,
+		Target:  v.Target,
+		Vals:    v.vals(),
+		Yes:     v.Act,
+		Open:    true,
+		Primary: true,
+	}
+}
+
+func askPath(action string) string {
+	p, _, _ := strings.Cut(action, "?")
+	return p
+}
+
+templ askLines(lines []string) {
+	<ul class="space-y-1 text-sm text-rw-text font-mono">
+		for _, l := range lines {
+			<li>{ l }</li>
+		}
+	</ul>
+}
+
+// AskRefused is Ask for the refusal of the request being drawn (Refused.Ask),
+// in the form that posts to action; nothing when it was not a confirm, or
+// was another form's.
+templ AskRefused(action, target string) {
+	if r := refusedOf(ctx); r != nil && r.Ask != nil && !r.Ask.Drawer && askPath(action) == r.Ask.Action {
+		@Ask(AskView{Lines: r.Ask.Lines, Act: r.Ask.Act, Code: r.Ask.Code, Vals: r.Ask.Vals, Action: action, Target: target})
+	}
+}
+
+// AskDrawer is the refusal's Ask when it has no form to sit in.
+templ AskDrawer() {
+	if r := refusedOf(ctx); r != nil && r.Ask != nil && r.Ask.Drawer {
+		@Ask(AskView{Lines: r.Ask.Lines, Act: r.Ask.Act, Code: r.Ask.Code, Vals: r.Ask.Vals, Action: r.Ask.Action, Target: orDrawer("")})
+	}
+}

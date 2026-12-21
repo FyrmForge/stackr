@@ -56,7 +56,8 @@ document.addEventListener('htmx:sendError', function(evt) {
 // would need 'unsafe-eval', so the check lives here. Token "dirty" waits
 // while any field under the parent differs from the value it arrived with
 // (half-typed, however focus left); "dirty-drawer" says the same of the whole
-// drawer. data-poll-retry names an event to fire again in 3s, for a refresh no
+// drawer. Token "outside" lets a dialog that is not inside the element's own
+// parent stay open (a list that refreshes behind its add dialog). data-poll-retry names an event to fire again in 3s, for a refresh no
 // timer repeats; one retry is pending per element.
 function pollDirty(root) {
     if (!root) return false;
@@ -75,11 +76,19 @@ function pollDirty(root) {
     });
 }
 window.pollDirty = pollDirty;
+function openDialog(g, box) {
+    if (g.indexOf('outside') < 0) return document.querySelector('dialog[open]');
+    return Array.prototype.some.call(document.querySelectorAll('dialog[open]'), function (d) { return box && box.contains(d); });
+}
+function focusedField(drawer, g) {
+    var f = drawer.querySelector('input:focus,textarea:focus,select:focus');
+    return f && !(g.indexOf('outside') >= 0 && f.closest('dialog'));
+}
 function pollBusy(el) {
     var g = el.getAttribute('data-poll-guard');
     var drawer = el.closest('#drawer-view'), box = el.parentElement;
-    return document.querySelector('dialog[open]') ||
-        (g.indexOf('fields') >= 0 && drawer && drawer.querySelector('input:focus,textarea:focus,select:focus')) ||
+    return openDialog(g, box) ||
+        (g.indexOf('fields') >= 0 && drawer && focusedField(drawer, g)) ||
         (g.indexOf('rows') >= 0 && box && box.querySelector('details[open]')) ||
         (g.indexOf('region') >= 0 && box && box.matches(':focus-within')) ||
         (g.indexOf('hold') >= 0 && box && box.querySelector('[data-hold]')) ||
@@ -169,6 +178,69 @@ document.addEventListener('htmx:sseOpen', function (evt) {
     el._sseOpened = true;
 });
 
+// A stream that dropped and opened again (a proxy reload, a lost network)
+// may have missed changes, and a state that went and came back sends nothing
+// on its own. So the first open after a drop fires the stream's refresh once,
+// through the poll guard: the event named by data-poll-retry on the element or
+// under it. Only a drop arms it, so a morph, a close or a replaced element
+// starts no cycle. A stream with sse-close (a job) resumes by Last-Event-ID
+// and is left alone; a canvas (#graph) fetches its page through graph-stale.
+document.addEventListener('htmx:sseError', function (evt) { evt.target._sseDropped = true; });
+document.addEventListener('htmx:sseOpen', function (evt) {
+    var el = evt.target;
+    if (!el._sseDropped) return;
+    el._sseDropped = false;
+    if (el.hasAttribute('sse-close')) return;
+    if (el.id === 'graph') { document.dispatchEvent(new Event('graph-stale')); return; }
+    var r = el.hasAttribute('data-poll-retry') ? el : el.querySelector('[data-poll-retry]');
+    if (r) htmx.trigger(r, r.getAttribute('data-poll-retry'));
+});
+
+// Live regions that hold one stream each ([data-stream]: the header's problem
+// banner, Overview's tab) are connected only while the tab is visible. A
+// browser allows 6 connections per host over HTTP/1.1, and a few background
+// tabs would use them all. Hidden: the stream is closed and sse-connect taken
+// off. Visible again: the attribute is back and htmx processes the element
+// anew, so the sse extension opens a fresh stream, which sends the current
+// state at connect. The extension's own reconnect after an error is left alone
+// while the tab is visible (a stream still connecting or open is never doubled).
+(function () {
+    // every stream the sse extension opens, by url: the one place that can close
+    // them all, whatever the extension or a morph did to the element since
+    var made = {};
+    var create = htmx.createEventSource || function (u) { return new EventSource(u, { withCredentials: true }); };
+    htmx.createEventSource = function (u) {
+        // one stream per region, by construction: a newer one replaces any older
+        if (document.querySelector('[data-stream="' + CSS.escape(u) + '"]')) liveSources(u).forEach(function (o) { o.close(); });
+        var e = create(u);
+        (made[u] = made[u] || []).push(e);
+        return e;
+    };
+    function liveSources(u) {
+        made[u] = (made[u] || []).filter(function (e) { return e.readyState !== 2; });
+        return made[u];
+    }
+    function connect(el) {
+        var u = el.getAttribute('data-stream');
+        if (liveSources(u).length) return; // open, or the extension is reconnecting it
+        el.setAttribute('sse-connect', u);
+        var d = el['htmx-internal-data'];
+        if (d) d.initHash = null; // same attributes as before: make htmx process it again
+        htmx.process(el);
+    }
+    function disconnect(el) {
+        liveSources(el.getAttribute('data-stream')).forEach(function (e) { e.close(); });
+        el.removeAttribute('sse-connect'); // a reconnect timer then finds nothing to open
+    }
+    function sync(root) {
+        var els = root.querySelectorAll ? Array.prototype.slice.call(root.querySelectorAll('[data-stream]')) : [];
+        if (root.matches && root.matches('[data-stream]')) els.push(root);
+        els.forEach(document.hidden ? disconnect : connect);
+    }
+    document.addEventListener('htmx:load', function (evt) { sync(evt.target); });
+    document.addEventListener('visibilitychange', function () { sync(document); });
+})();
+
 // A change-triggered request (a field's blur) that would swap away the button
 // being pressed is dropped when the target says data-press-wins: the redraw
 // lands between mousedown and mouseup and the click is lost. The button's own
@@ -211,6 +283,16 @@ document.addEventListener('change', function (evt) {
     form.querySelectorAll('input[name^="add_value."]').forEach(function (v) {
         v.type = el.checked ? 'password' : 'text';
     });
+});
+
+// A link with data-focus (the form's error summary) moves focus to the field it names.
+document.addEventListener('click', function (evt) {
+    var a = evt.target.closest('[data-focus]');
+    if (!a) return;
+    var el = document.getElementById(a.dataset.focus) || document.querySelector('[name="' + a.dataset.focus + '"]');
+    if (!el) return;
+    evt.preventDefault();
+    el.focus();
 });
 
 // Copy-to-clipboard buttons: any element with data-copy copies its value and
@@ -574,14 +656,66 @@ function remount(root) {
         if (i >= 0) c.querySelectorAll('*')[i].focus();
     });
 }
+// A <details data-keep-open> (a problem group) stays as the viewer left it
+// when an event lands: its open attribute is not morphed.
+function keepOpen(name, node, type) {
+    if (name === 'open' && node.matches && node.matches('details[data-keep-open]')) return false;
+    // main.js sets sse-connect on a [data-stream] element itself: the server's markup has none
+    if (name === 'sse-connect' && type === 'remove' && node.hasAttribute && node.hasAttribute('data-stream')) return false;
+}
+// Keyboard focus on a problem button ([data-act], components/problems.templ)
+// survives a morph. The button stays focused while it exists (idiomorph keeps
+// the node). When its row goes, focus moves to the same button of the next
+// row, else the previous one's, else the region itself; a row that stays but
+// lost that button hands focus to its other button.
+function problemFocusBefore(target) {
+    var a = document.activeElement;
+    if (!a || !a.matches || !a.matches('[data-act]') || !target.contains(a)) return null;
+    var row = a.closest('[data-row]'), scope = a.closest('#problem-region, #tab-overview');
+    if (!row || !scope) return null;
+    var rows = Array.prototype.map.call(scope.querySelectorAll('[data-row]'), function (r) { return r.id; });
+    var i = rows.indexOf(row.id);
+    return { kind: a.dataset.act, scope: scope.id, row: row.id, after: rows.slice(i + 1), before: rows.slice(0, i).reverse() };
+}
+function problemFocusAfter(m) {
+    var a = document.activeElement;
+    if (a && a !== document.body && a.isConnected) return;
+    function inRow(id, kind) {
+        var r = document.getElementById(id);
+        if (!r) return null;
+        var bs = Array.prototype.filter.call(r.querySelectorAll('[data-act]'), function (b) { return b.closest('[data-row]') === r && b.offsetParent !== null; });
+        return bs.filter(function (b) { return b.dataset.act === kind; })[0] || bs[0] || null;
+    }
+    var b = inRow(m.row, m.kind);
+    for (var i = 0; !b && i < m.after.length; i++) b = inRow(m.after[i], m.kind);
+    for (var j = 0; !b && j < m.before.length; j++) b = inRow(m.before[j], m.kind);
+    (b || document.getElementById(m.scope)).focus();
+}
+// A busy button is aria-disabled, not disabled: it keeps focus and sends nothing.
+document.addEventListener('htmx:beforeRequest', function (evt) {
+    var b = evt.detail.elt;
+    if (b.getAttribute && b.getAttribute('aria-disabled') === 'true' && b.hasAttribute('data-act')) evt.preventDefault();
+});
+// Enter held down repeats: only the first press acts, never the row that moved up under the focus.
+document.addEventListener('keydown', function (evt) {
+    if (evt.repeat && (evt.key === 'Enter' || evt.key === ' ') && evt.target.closest && evt.target.closest('[data-act]')) {
+        evt.preventDefault();
+        evt.stopPropagation();
+    }
+}, true);
 function morph(target, fragment, style) {
+    var held = problemFocusBefore(target);
     // only a live region (data-sse-guard) keeps what the viewer opened; any other swap is the server's answer
     var guarded = !!(target.closest && target.closest('[data-sse-guard]'));
     var nodes = Idiomorph.morph(target, fragment.children, {
         morphStyle: style,
-        // a details the viewer opened stays open in a live region
-        callbacks: { beforeAttributeUpdated: function (a, n, mode) { return !(guarded && a === 'open' && mode === 'remove' && n.tagName === 'DETAILS' && !n.hasAttribute('data-form')); } }
+        callbacks: { beforeAttributeUpdated: function (a, n, mode) {
+            if (keepOpen(a, n, mode) === false) return false;
+            // a details the viewer opened stays open in a live region
+            return !(guarded && a === 'open' && mode === 'remove' && n.tagName === 'DETAILS' && !n.hasAttribute('data-form'));
+        } }
     });
+    if (held) problemFocusAfter(held);
     Array.prototype.forEach.call(style === 'innerHTML' ? [target] : nodes, function (n) { if (n.querySelectorAll) remount(n); });
     return nodes;
 }

@@ -265,9 +265,14 @@ func TestTooOldWorkerIsRefused(t *testing.T) {
 	must(t, o.refreshNodeClients(ctx))
 
 	_, err := o.docker.HostInfo(WithNode(ctx, "w1"))
-	if !isConflict(err) || !strings.Contains(err.Error(), "w1 runs stackr v1, too old for this panel (v2)") ||
-		!strings.Contains(err.Error(), "upgrade it from the Update tab") {
+	var old *NodeOldError
+	if !isConflict(err) || !errors.As(err, &old) || strings.Contains(err.Error(), "w1") ||
+		!strings.Contains(old.Detail(), "w1 runs stackr v1, too old for this panel (v2)") ||
+		!strings.Contains(old.Detail(), "upgrade it from the Update tab") {
 		t.Fatalf("too old = %v", err)
+	}
+	if retry, ok := any(old).(interface{ RetryableError() bool }); !ok || retry.RetryableError() {
+		t.Error("the gate's refusal must be final")
 	}
 	if _, err := o.docker.HostInfo(allowOld(WithNode(ctx, "w1"))); err != nil {
 		t.Errorf("allowOld = %v", err)

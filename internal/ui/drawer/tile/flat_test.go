@@ -38,3 +38,19 @@ func TestTileSettingsAreFlat(t *testing.T) {
 	}
 	uitest.NoPanelInCard(t, b.String())
 }
+
+func TestTileIngressReadShowsPrivateBlockedAndSource(t *testing.T) {
+	var b strings.Builder
+	err := ingressRead(TileIngressView{
+		Picked: "tailscale", Label: "Tailscale", Private: true,
+		Blocked: "Tailscale is not connected.", Why: "From tier prod.",
+	}, false).Render(t.Context(), &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Tailscale", "Private", "Tailscale is not connected.", "From tier prod."} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q rendered", want)
+		}
+	}
+}

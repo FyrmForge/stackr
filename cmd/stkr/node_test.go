@@ -356,7 +356,7 @@ func TestPinEnv(t *testing.T) {
 	if code, out, errw = cli(t, append([]string{"-y"}, args...)...); code != 1 || !strings.Contains(out, "FAIL  tags") || len(writes(r)) != 0 {
 		t.Errorf("failed check = %d %q %q, writes %v", code, out, errw, writes(r))
 	}
-	// no move: a plain set
+	// First placement is a plain set without --yes or an approval payload.
 	r = fake(t, map[string]string{"/pin-plan": `{"envs":[],"checks":[],"ok":true}`, "/pin": `{"scope":"acme/shop/prod","placement":"eu-prod"}`})
 	if code, out, errw = cli(t, args...); code != 0 || !strings.Contains(out, "acme/shop/prod: envs go to eu-prod") {
 		t.Fatalf("plain = %d %q %q", code, out, errw)

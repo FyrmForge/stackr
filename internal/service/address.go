@@ -125,7 +125,7 @@ func (t *AddressTrust) merge(u AddressTrust) {
 // change moves nothing until the new address answers from outside.
 func lookupOnly(t AddressTrust) bool { return t.Lookup && len(t.Observers) == 0 && !t.Own }
 
-// trustedChange: foreign records may move on this evidence alone. Two other
+// trustedChange: managed records may move on this evidence alone. Two other
 // nodes saw the address, or one saw it and the outside lookup agrees, or it
 // is the controller's own interface, or the new address answered from
 // outside (the way out for a lookup that stands alone). One tunnel alone is
@@ -711,6 +711,7 @@ func (o *Orchestrator) DismissAddressChange(ctx context.Context, by *Principal, 
 	if err != nil {
 		return err
 	}
+	defer o.dropSnapshot()
 	o.auditAddress(ctx, by, auditAddrDrop, id)
 	for _, key := range []string{addrChangedAlert(id), addrMoveAlert + id, addrHoldAlert + id} {
 		o.clearProblem(ctx, key) // gone with the press, not at the next pass

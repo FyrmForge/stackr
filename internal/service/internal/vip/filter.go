@@ -38,6 +38,9 @@ const (
 	// through, so a port with no rule stays open.
 	PubChain = "STACKR-PUB"
 	NATChain = "STACKR-NAT"
+	// ConnectorPublicChain is the IPv4 forwarding policy for public-enabled
+	// lifecycle stages. It never enters ordinary tile LAN or DNS exceptions.
+	ConnectorPublicChain = "STACKR-CONN-PUBLIC"
 )
 
 // Ports the mesh interface accepts on the host: the exit links, one UDP port
@@ -89,6 +92,12 @@ type Base struct {
 	// may reach its own gateway on that port, no other source may.
 	Connectors    []ConnNet
 	ConnectorPort int
+	ConnectorLANs []netip.Prefix // node addresses and non-default routes, including publicly addressed LANs
+
+	// Private are the private listeners on this node: the one address and
+	// port the connector's network may reach on the proxy, and nothing else
+	// of the proxy there.
+	Private []PrivateListener
 
 	// Ports limit who may reach a published port of this node: one rule per
 	// (protocol, host port). A port with no rule is open to anyone.
@@ -97,11 +106,30 @@ type Base struct {
 	early map[string]Entry // set by Table: replica IP -> its lan lines and addresses to close, before it is routed
 }
 
+// PrivateListener is the proxy's private listener. Addr:Port is where it
+// binds and Subnet the connector network it is on. Source is the one address
+// that may reach it: the connector's container on that network (zero = not
+// known yet, so nothing is let in). HostNet is a
+// proxy on the host network (an ingress worker, Addr is the bridge's
+// gateway); otherwise it is a container on the bridge (the controller, Addr
+// is its address on it).
+type PrivateListener struct {
+	Subnet  netip.Prefix
+	Addr    netip.Addr
+	Source  netip.Addr
+	Port    int
+	HostNet bool
+}
+
 // ConnNet is one connector network: its subnet and the gateway address the
 // node's connector API listens on.
 type ConnNet struct {
 	Subnet  netip.Prefix
 	Gateway netip.Addr
+	// StorageOnly limits a lifecycle bridge to the host's connector API.
+	StorageOnly bool
+	// PublicInternet enables IPv4 forwarding through ConnectorPublicChain.
+	PublicInternet bool
 }
 
 // connNets are the connector networks sorted by subnet, none when the port is unset.
@@ -137,6 +165,12 @@ func (b Base) meshOn() bool { return b.WGIface != "" && b.Cluster.IsValid() && b
 
 // private are the ranges a tile cannot start connections to unless granted.
 var private = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"}
+
+var connectorNonPublic = []string{
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+	"172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+	"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+}
 
 // lanSpec is a parsed lan grant.
 type lanSpec struct {
@@ -193,9 +227,26 @@ func (b Base) check() error {
 	if b.ConnectorPort < 0 || b.ConnectorPort > 65535 {
 		return fmt.Errorf("vip: connector port %d out of range", b.ConnectorPort)
 	}
+	for _, p := range b.Private {
+		if !p.Subnet.Addr().Is4() || !p.Addr.Is4() || !p.Subnet.Contains(p.Addr) || p.Port < 1 || p.Port > 65535 ||
+			(p.Source.IsValid() && (!p.Source.Is4() || !p.Subnet.Contains(p.Source) || p.Source == p.Addr)) {
+			return fmt.Errorf("vip: private listener %s:%d on %s is not usable", p.Addr, p.Port, p.Subnet)
+		}
+	}
 	for _, c := range b.Connectors {
 		if !c.Subnet.Addr().Is4() || !c.Gateway.Is4() || !c.Subnet.Contains(c.Gateway) {
 			return fmt.Errorf("vip: connector network %s with gateway %s is not usable", c.Subnet, c.Gateway)
+		}
+		if c.StorageOnly && c.PublicInternet {
+			return fmt.Errorf("vip: connector network %s has conflicting modes", c.Subnet)
+		}
+		if (c.StorageOnly || c.PublicInternet) && b.ConnectorPort == 0 {
+			return fmt.Errorf("vip: connector network %s has no API port", c.Subnet)
+		}
+	}
+	for _, p := range b.ConnectorLANs {
+		if !p.Addr().Is4() || p.Bits() == 0 {
+			return fmt.Errorf("vip: connector LAN %s must name a non-default IPv4 route", p)
 		}
 	}
 	if b.Cluster.IsValid() && !b.Cluster.Addr().Is4() {
@@ -249,6 +300,22 @@ func (b Base) check() error {
 	return nil
 }
 
+// privateBridged and privateHost are the private listeners by variant,
+// sorted by subnet.
+func (b Base) privateBridged() []PrivateListener { return b.privateOf(false) }
+func (b Base) privateHost() []PrivateListener    { return b.privateOf(true) }
+
+func (b Base) privateOf(host bool) []PrivateListener {
+	var out []PrivateListener
+	for _, p := range b.Private {
+		if p.HostNet == host {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(x, y PrivateListener) int { return x.Subnet.Addr().Compare(y.Subnet.Addr()) })
+	return out
+}
+
 // clusterNets are the prefixes kept out of every grant: the supernet and the
 // transit net. None when the base carries no cluster.
 func (b Base) clusterNets() []string {
@@ -291,11 +358,60 @@ func renderFilter(next map[string]Entry, b Base) string {
 	w.WriteString("*filter\n:" + FwdChain + " - [0:0]\n:" + InChain + " - [0:0]\n:" + XNChain + " - [0:0]\n")
 	w.WriteString(":" + FwdOwnChain + " - [0:0]\n:" + InOwnChain + " - [0:0]\n")
 	w.WriteString(":" + PubChain + " - [0:0]\n") // always declared: restore --noflush leaves a chain it does not name, so the last port rule would stay
+	w.WriteString(":" + ConnectorPublicChain + " - [0:0]\n")
 	own := make([]string, len(b.Own))
 	for i, o := range b.Own {
 		own[i] = o.Masked().String()
 	}
 	f := func(format string, a ...any) { fmt.Fprintf(&w, "-A "+FwdChain+" "+format+"\n", a...) }
+	// The proxy's address on a connector bridge: its listener port from the
+	// connector's own address, nothing else, from nobody else. Above every
+	// own-network rule, so a connection never reaches Docker's accept, and
+	// the proxy's own 80 and 443 stay closed on that address. Traffic inside
+	// one bridge only passes here when br_netfilter is on; the proxy's public
+	// listeners abort the connector's block themselves for the case it is not.
+	for _, p := range b.privateBridged() {
+		if p.Source.IsValid() {
+			f("-i br-+ -s %s/32 -d %s/32 -p tcp --dport %d -j ACCEPT", p.Source, p.Addr, p.Port)
+			// The proxy shares the connector subnet. Its established TCP
+			// replies must pass before the connector's public-only egress rules.
+			f("-i br-+ -o br-+ -s %s/32 -d %s/32 -p tcp --sport %d -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT", p.Addr, p.Source, p.Port)
+		}
+		f("-d %s/32 -j DROP", p.Addr)
+	}
+	connectors := b.connNets()
+	public := false
+	for _, c := range connectors {
+		if c.StorageOnly {
+			f("-s %s -j DROP", c.Subnet.Masked())
+			f("-d %s -j DROP", c.Subnet.Masked())
+		} else if c.PublicInternet {
+			public = true
+			// Goto returns to the caller of FwdChain, so permitted public
+			// traffic still faces Docker and the host's remaining rules.
+			f("-s %s -g %s", c.Subnet.Masked(), ConnectorPublicChain)
+			f("-d %s -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN", c.Subnet.Masked())
+			f("-d %s -j DROP", c.Subnet.Masked())
+		}
+	}
+	if public {
+		conn := func(format string, a ...any) { fmt.Fprintf(&w, "-A "+ConnectorPublicChain+" "+format+"\n", a...) }
+		conn("-m conntrack --ctstate DNAT -j DROP")
+		conn("-m addrtype ! --dst-type UNICAST -j DROP")
+		if b.WGIface != "" {
+			conn("-o %s -j DROP", b.WGIface)
+		}
+		for _, p := range connectorNonPublic {
+			conn("-d %s -j DROP", p)
+		}
+		for _, p := range b.clusterNets() {
+			conn("-d %s -j DROP", p)
+		}
+		for _, p := range slices.Concat(b.Own, b.ConnectorLANs) {
+			conn("-d %s -j DROP", p.Masked())
+		}
+		conn("-j RETURN")
+	}
 	if b.meshOn() {
 		// Mesh to mesh: this node is a hop for a pair without a tunnel of
 		// its own. Only cluster addresses pass; the far node's own accepts
@@ -368,6 +484,25 @@ func renderFilter(next map[string]Entry, b Base) string {
 	}
 
 	in := func(format string, a ...any) { fmt.Fprintf(&w, "-A "+InChain+" "+format+"\n", a...) }
+	// A host networked proxy's private listener sits on the bridge's gateway:
+	// only that bridge's own sources reach the one port. Its 80 and 443 are
+	// not for the connector either, whatever address it asks for.
+	for _, p := range b.privateHost() {
+		if p.Source.IsValid() {
+			in("-i br-+ -s %s/32 -d %s/32 -p tcp --dport %d -j ACCEPT", p.Source, p.Addr, p.Port)
+		}
+		in("-d %s/32 -p tcp --dport %d -j DROP", p.Addr, p.Port)
+		in("-s %s -p tcp -m multiport --dports 80,443 -j DROP", p.Subnet.Masked())
+	}
+	for _, c := range connectors {
+		if c.StorageOnly || c.PublicInternet {
+			in("-i br-+ -s %s -d %s/32 -p tcp --dport %d -j ACCEPT", c.Subnet.Masked(), c.Gateway, b.ConnectorPort)
+			// The host initiates health and ordinary private listener calls.
+			// Only their replies may use the host's ephemeral ports.
+			in("-i br-+ -s %s -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN", c.Subnet.Masked())
+			in("-s %s -j DROP", c.Subnet.Masked())
+		}
+	}
 	in("-m conntrack ! --ctstate NEW -j RETURN")
 	in("-i lo -j RETURN")
 	if b.WGIface != "" {

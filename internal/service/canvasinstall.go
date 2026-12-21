@@ -8,6 +8,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/graph"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/canvas"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -116,6 +117,9 @@ func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstal
 
 // installWord is the card's word of a row: see wordOf.
 func (o *Orchestrator) installWord(ctx context.Context, in store.ConnectorInstall) string {
+	if run, err := o.connectorLifecycle.Active(ctx, in.ID); err == nil {
+		return lifecycleWord(run.Status)
+	}
 	n := 0
 	if rows, err := o.store.Settings.ListPrefix(ctx, "problem.xconn."+in.ID+"."); err == nil {
 		n = len(rows)
@@ -140,5 +144,15 @@ func wordOf(problems int, running bool, created time.Time) string {
 
 // Word is the install's one word: running, starting, stopped or warning.
 func (v ConnectorInstallView) Word() string {
+	if v.Lifecycle != nil {
+		return lifecycleWord(v.Lifecycle.Status)
+	}
 	return wordOf(len(v.Problems), v.Running, v.CreatedAt)
+}
+
+func lifecycleWord(status string) string {
+	if status == connectorlifecycle.Attention {
+		return "warning"
+	}
+	return "starting"
 }

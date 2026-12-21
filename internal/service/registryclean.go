@@ -220,12 +220,8 @@ func (o *Orchestrator) registryInUse(ctx context.Context) (map[string]bool, erro
 			}
 		}
 	}
-	installs, err := o.extconn.ListAll(ctx)
-	if err != nil {
+	if err := o.connectorUpgradeImagePins(ctx, used); err != nil {
 		return nil, err
-	}
-	for _, in := range installs { // an installed connector's image: its run loop recreates from it
-		used[in.Digest] = true
 	}
 	for _, d := range o.xinst.heldDigests() { // an update's old version, until it is done: its rollback needs it
 		used[d] = true

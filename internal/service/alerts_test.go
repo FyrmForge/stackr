@@ -324,8 +324,18 @@ func TestPanelBackupFailureOpensProblem(t *testing.T) {
 			t.Fatalf("a failed run (scheduled %v) opened no problem", tt.fail)
 		}
 		run(tt.clear, good)
-		if open() {
-			t.Errorf("a good run (scheduled %v) kept the problem", tt.clear)
+		if tt.clear && open() {
+			t.Errorf("a good scheduled run kept the problem")
+		}
+		if !tt.clear {
+			// a manual run to another destination says nothing about the problem
+			if !open() {
+				t.Errorf("a good manual run elsewhere cleared the problem")
+			}
+			run(true, good)
+			if open() {
+				t.Errorf("a good scheduled run kept the problem")
+			}
 		}
 	}
 }
@@ -350,7 +360,7 @@ func TestScheduledBackupFailureAlerts(t *testing.T) {
 		t.Errorf("scheduled: %v", got)
 	}
 	o.backupResult(ctx, "x", "", "volume x", fmt.Errorf("%w: node offline", jobs.ErrSkipped))
-	o.backupResult(ctx, "x", "", "volume x", context.Canceled)
+	o.backupResult(cancelledCtx(jobs.ErrCancelled), "x", "", "volume x", context.Canceled)
 	if got := h.events(t, o); len(got) != 0 {
 		t.Errorf("skipped: %v", got)
 	}

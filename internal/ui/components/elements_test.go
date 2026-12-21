@@ -14,6 +14,7 @@ import (
 // plan item, not a build decision.
 var elements = map[string]int{
 	"confirm-dialog":  150,
+	"fill-from":       150, // a guide line shows what a field holds while it passes the pattern, else a fallback
 	"flash-toast":     150,
 	"graph-canvas":    480, // the world layer, its dot grid, the label backings and touch pan over cards
 	"graph-node":      170, // touch: hold to pick up
@@ -25,7 +26,7 @@ var elements = map[string]int{
 	"settings-read":   200, // read mode: rows are facts behind a pencil, edits held (against the stored value) until Apply
 	"ref-hint":        150, // the popup over a field and the unknown-reference check
 	"save-bar":        225, // the posts in turn, redirecting renames last: each answer redraws the drawer, so the next form is found and refilled
-	"show-when":       150, // a field shown while another field holds a value; hidden controls are disabled
+	"show-when":       150, // a field or guide shown while another field holds a value; hidden controls are disabled
 	"side-drawer":     245, // dirty state: edited forms, filters and auto-saves skipped, recomputed on a child swap, a refused save keeps its form edited, a discard resets
 	"tab-strip":       150,
 	"term-pane":       150,
@@ -168,6 +169,32 @@ func TestElementWhitelist(t *testing.T) {
 			if !strings.Contains(src, name) {
 				t.Errorf("%s: contract name %q is missing", f, name)
 			}
+		}
+	}
+}
+
+// Every element in ui/ts is loaded by some page: a script nobody loads never
+// runs, whatever its own test says.
+func TestEveryElementIsLoaded(t *testing.T) {
+	files, _ := filepath.Glob("../../../ui/ts/*.ts")
+	var templs []string
+	if err := filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".templ") {
+			b, _ := os.ReadFile(p)
+			templs = append(templs, string(b))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(templs, "\n")
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".ts")
+		if name == "theme-toggle" { // nothing draws it yet
+			continue
+		}
+		if !strings.Contains(all, `"js/elements/`+name+`.js"`) {
+			t.Errorf("no templ loads js/elements/%s.js", name)
 		}
 	}
 }

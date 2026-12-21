@@ -213,6 +213,14 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 			skip(t.Slug, err)
 			continue
 		}
+		obsolete, err := o.obsoleteBackupMovePause(ctx, n.ID, e, p, rows)
+		if err != nil {
+			skip(t.Slug, err)
+			continue
+		}
+		if obsolete {
+			continue
+		}
 		o.reconcileVIP(ctx, n.ID, t, p.Nets[e.Network])
 		todo = append(todo, paused{t, e})
 	}
@@ -267,6 +275,39 @@ func (o *Orchestrator) rebuildNodeVIPs(ctx context.Context, n store.Node) error 
 	o.closedApplied.Store(n.ID, base.Closed)
 	o.dropRouted(n.ID, all, t)
 	return nil
+}
+
+// A backup move preserves its source containers for recovery. Once the
+// environment belongs to another node, the stopped pause that was recorded
+// in the move no longer declares a route here.
+func (o *Orchestrator) obsoleteBackupMovePause(ctx context.Context, nodeID string, env store.Environment, pause docker.Container, rows []docker.Container) (bool, error) {
+	if env.NodeID == "" || env.NodeID == nodeID || pause.Nets[env.Network] != "" || !moveContainerStopped(pause) {
+		return false, nil
+	}
+	tileID := pause.Labels[tile.LabelTile]
+	if slices.ContainsFunc(rows, func(c docker.Container) bool {
+		return c.Labels[tile.LabelTile] == tileID && !moveContainerStopped(c)
+	}) {
+		return false, nil
+	}
+	moves, err := o.store.Moves.ListByEnv(ctx, env.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range moves {
+		if m.Format != store.EnvMoveBackup || m.FromNode != nodeID {
+			continue
+		}
+		state, err := decodeBackupMove(m)
+		if err != nil {
+			return false, err
+		}
+		if state.SourceTouched && state.TargetMayWrite &&
+			slices.Contains(state.Plan.Tiles, tileID) && slices.Contains(state.SourceContainers, pause.ID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // stopOpenStrays removes the running containers of a tile with no internet that
@@ -400,9 +441,35 @@ func (o *Orchestrator) vipBase(ctx context.Context, n store.Node, rows []docker.
 	if err != nil {
 		return vip.Base{}, err
 	}
+	if len(conns) != 0 {
+		for _, public := range []bool{false, true} {
+			gateways, err := o.docker.Gateways(WithNode(ctx, n.ID), map[string]string{
+				docker.LabelManaged: "true", connectorBridgeLabel(public): "true",
+			})
+			if err != nil {
+				return vip.Base{}, err
+			}
+			for i := range conns {
+				if slices.Contains(gateways, conns[i].Gateway.String()) {
+					if public {
+						conns[i].PublicInternet = true
+					} else {
+						conns[i].StorageOnly = true
+					}
+				}
+			}
+		}
+	}
 	b := vip.Base{Range: rng, Own: own, Closed: closed, Connectors: conns, ConnectorPort: extconn.APIPort, Cluster: mesh.Supernet, PanelBind: o.cfg.PanelBind,
 		PanelPort: o.cfg.PanelPort, WGIface: mesh.Iface, WGController: mesh.ControllerTransit,
-		Ports: ports}
+		Ports: ports, Private: o.privateListeners(ctx, n)}
+	if slices.ContainsFunc(conns, func(c vip.ConnNet) bool { return c.PublicInternet }) {
+		f, ok, _ := o.clusterFacts(ctx, n)
+		if !ok || f == nil {
+			return vip.Base{}, errs.Refusedf("Could not verify the node's local networks for connector internet access.")
+		}
+		b.ConnectorLANs = connectorLANPrefixes(f.Interfaces)
+	}
 	id, err := o.controllerID(ctx)
 	if err == nil && n.ID != id {
 		// A worker: its own resolvers; the controller's Caddy, front proxy
@@ -535,6 +602,17 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 	if err != nil {
 		return nil
 	}
+	// A tile with a private row is also dialed by the default ingress node,
+	// whatever ingress its public rows pick.
+	_, privateHosts, perr := o.closedAndPrivate(ctx)
+	if perr != nil {
+		slog.Warn("vip: private hosts not read", "err", perr)
+	}
+	private := map[string]bool{}
+	for _, h := range privateHosts {
+		private[h] = true
+	}
+	def, _ := o.DefaultIngress(ctx)
 	var out []vip.Flow
 	for _, e := range envs {
 		ts, err := o.store.Tiles.ListByEnv(ctx, e.ID)
@@ -550,30 +628,50 @@ func (o *Orchestrator) ingressFlows(ctx context.Context, n store.Node) []vip.Flo
 			if err == nil && ing == "" {
 				ing, err = o.DefaultIngress(ctx)
 			}
-			if err != nil || ing == "" || ing == n.ID {
-				continue
-			}
-			in, err := o.store.Nodes.Get(ctx, ing)
 			if err != nil {
-				continue
-			}
-			src := transitOf(in)
-			if !src.IsValid() {
 				continue
 			}
 			v, ok := o.tileVIP(ctx, n.ID, t.ID)
 			if !ok {
 				continue
 			}
-			ports := map[int]bool{}
+			// accept: the nodes whose Caddy dials this tile, with the rows
+			// they serve (nil = every row).
+			accept := map[string][]store.Domain{ing: nil}
+			var priv []store.Domain
 			for _, d := range ds {
-				p := d.ContainerPort
-				if p == 0 {
-					p = t.ContainerPort
+				if private[canonHost(d.Host)] {
+					priv = append(priv, d)
 				}
-				if p > 0 && !ports[p] {
-					ports[p] = true
-					out = append(out, vip.Flow{Src: netip.PrefixFrom(src, 32), VIP: v, Port: p})
+			}
+			if _, has := accept[def]; len(priv) > 0 && def != "" && !has {
+				accept[def] = priv
+			}
+			for at, rows := range accept {
+				if at == "" || at == n.ID {
+					continue
+				}
+				in, err := o.store.Nodes.Get(ctx, at)
+				if err != nil {
+					continue
+				}
+				src := transitOf(in)
+				if !src.IsValid() {
+					continue
+				}
+				if rows == nil {
+					rows = ds
+				}
+				ports := map[int]bool{}
+				for _, d := range rows {
+					p := d.ContainerPort
+					if p == 0 {
+						p = t.ContainerPort
+					}
+					if p > 0 && !ports[p] {
+						ports[p] = true
+						out = append(out, vip.Flow{Src: netip.PrefixFrom(src, 32), VIP: v, Port: p})
+					}
 				}
 			}
 		}
@@ -903,4 +1001,19 @@ func (o *Orchestrator) connectorNetsOf(ctx context.Context, n store.Node) ([]vip
 		out = append(out, vip.ConnNet{Subnet: p.Masked(), Gateway: gw})
 	}
 	return out, nil
+}
+
+func connectorLANPrefixes(ifaces []worker.Iface) []netip.Prefix {
+	var out []netip.Prefix
+	for _, iface := range ifaces {
+		for _, raw := range slices.Concat(iface.Prefixes, iface.Routes) {
+			if p, err := netip.ParsePrefix(raw); err == nil && p.Addr().Is4() && p.Bits() != 0 {
+				out = append(out, p.Masked())
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Prefix) int {
+		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+	})
+	return slices.Compact(out)
 }

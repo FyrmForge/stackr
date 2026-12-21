@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,7 +35,26 @@ func row(host string, e domain.Extras) store.Domain {
 }
 
 func one(d store.Domain) []domain.TileRoute {
-	return []domain.TileRoute{{TileID: "t1", Upstreams: []string{"web-r2", "web-r1"}, Domains: []store.Domain{d}}}
+	return []domain.TileRoute{withFwd(domain.TileRoute{TileID: "t1", Upstreams: []string{"web-r2", "web-r1"}, Domains: []store.Domain{d}})}
+}
+
+// withFwd fills the tile's Fwd map the way a caller with working DNS would: an
+// IP literal is itself, every name is public 93.184.216.34.
+func withFwd(t domain.TileRoute) domain.TileRoute {
+	t.Fwd = map[string]domain.FwdTarget{}
+	for _, d := range t.Domains {
+		e, _ := domain.ExtrasOf(d)
+		if e.ForwardAuth == nil {
+			continue
+		}
+		host, _, _ := domain.FwdHost(e.ForwardAuth.URL)
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			ip = netip.MustParseAddr("93.184.216.34")
+		}
+		t.Fwd[e.ForwardAuth.URL] = domain.FwdTarget{IP: ip}
+	}
+	return t
 }
 
 func expand(s string) (string, error) {
@@ -343,11 +363,28 @@ func TestBrokenTileLeftOut(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "t-bad") {
 		t.Errorf("err = %v", err)
 	}
-	if !bytes.Contains(cfg, []byte("good.io")) || bytes.Contains(cfg, []byte("bad.io")) {
-		t.Errorf("cfg = %s", cfg)
+	// The bad row is held (503), never served; the good tile stays up.
+	rs := routesOf(t, cfg, "https")
+	if got := answer(t, rs, req{"bad.io", "/", "GET"}); got != "503" {
+		t.Errorf("bad.io answers %s", got)
+	}
+	if got := answer(t, rs, req{"good.io", "/", "GET"}); got != "app:web-r1:8080" {
+		t.Errorf("good.io answers %s", got)
 	}
 	if _, err := domain.Build(domain.Install{}, nil, nil, nil); err == nil {
 		t.Error("a config without the admin listener built")
+	}
+}
+
+// A raw_caddy row that is not JSON is held; the others stay.
+func TestBadRawCaddyLeftOut(t *testing.T) {
+	bad := row("bad.io", domain.Extras{})
+	bad.RawCaddy = "{not json"
+	tiles := append(one(row("good.io", domain.Extras{})), domain.TileRoute{TileID: "t-bad", Domains: []store.Domain{bad}})
+	cfg, err := domain.Build(install, tiles, nil, expand)
+	rs := routesOf(t, cfg, "https")
+	if err == nil || answer(t, rs, req{"good.io", "/", "GET"}) != "app:web-r1:8080" || answer(t, rs, req{"bad.io", "/", "GET"}) != "503" {
+		t.Errorf("err = %v cfg = %s", err, cfg)
 	}
 }
 
@@ -564,5 +601,27 @@ func TestGuardsInRealCaddy(t *testing.T) {
 	}
 	if got := status(other, domain.Extras{Through: "direct"}, ""); got != 200 {
 		t.Errorf("row direct: %d, want 200", got)
+	}
+}
+
+func TestIngressCertificateScope(t *testing.T) {
+	for _, tc := range []struct {
+		node, host    string
+		dns, automate bool
+	}{
+		{"worker", "app.example.com", false, false},
+		{"worker", "*.example.com", true, false},
+		{"controller", "app.example.com", true, true},
+	} {
+		in := install
+		in.Managed = []string{"example.com"}
+		in.ControllerID, in.DefaultIngress = "controller", tc.node
+		cfg, err := domain.BuildNode(tc.node, in, one(row(tc.host, domain.Extras{})), nil, nil)
+		must(t, err)
+		s := string(cfg)
+		if !strings.Contains(s, tc.host) || strings.Contains(s, `"dns":`) != tc.dns ||
+			strings.Contains(s, `"automate":["*.example.com"]`) != tc.automate {
+			t.Errorf("%s %s: unexpected certificate policy: %s", tc.node, tc.host, s)
+		}
 	}
 }

@@ -97,11 +97,32 @@ func TestPlacementsAPI(t *testing.T) {
 	}
 }
 
-// An org or stack pin that puts envs on another node shows one plan per env
-// and answers 409 with them until confirm is the scope's slug; then the moves
-// start, one job per env (D4).
+func TestFirstPlacementPinAPI(t *testing.T) {
+	w := newWorld(t)
+	worker := w.env.Worker(t, "placement-worker", "issuer")
+	if code, body := w.do(t, w.admin, "POST", "/admin/placements", `{"name":"first","node":"placement-worker","orgs":["acme"]}`); code != 201 {
+		t.Fatalf("create placement = %d %s", code, body)
+	}
+	const path = "/orgs/acme/stacks/shop/envs/dev"
+	if code, body := w.do(t, w.owner, "GET", path+"/pin-plan?to=first", ""); code != 200 || strings.Contains(body, `"envs":[{`) {
+		t.Fatalf("first placement asked for a move = %d %s", code, body)
+	}
+	if code, body := w.do(t, w.owner, "PUT", path+"/pin", `{"placement":"first"}`); code != 200 || strings.Contains(body, `"jobs"`) {
+		t.Fatalf("first placement = %d %s", code, body)
+	}
+	e, err := w.env.Store.Environments.Get(t.Context(), w.tile.Env)
+	if err != nil || e.NodeID != worker {
+		t.Fatalf("first placement node = %q, %v", e.NodeID, err)
+	}
+	if code, body := w.do(t, w.owner, "GET", path+"/backup-move", ""); code != 404 {
+		t.Fatalf("first placement recorded a move = %d %s", code, body)
+	}
+}
+
+// A stack pin over an occupied environment requires its own backup review.
 func TestScopePinMoves(t *testing.T) {
 	w := newWorld(t)
+	w.env.StoppedTile(w.tile.ID)
 	w.env.Worker(t, "w9", "iss")
 	if code, body := w.do(t, w.admin, "POST", "/admin/placements", `{"name":"far","node":"w9","orgs":["acme"]}`); code != 201 {
 		t.Fatalf("create = %d %s", code, body)
@@ -117,7 +138,7 @@ func TestScopePinMoves(t *testing.T) {
 		t.Errorf("wrong confirm = %d %s", code, body)
 	}
 	code, body = w.do(t, w.owner, "PUT", "/orgs/acme/stacks/shop/pin", `{"placement":"far","confirm":"shop"}`)
-	if code != 200 || !strings.Contains(body, `"placement":"far"`) || !strings.Contains(body, `"jobs":[{`) {
+	if code != 409 || !strings.Contains(body, "Review each environment") {
 		t.Fatalf("confirmed = %d %s", code, body)
 	}
 }

@@ -97,7 +97,7 @@ func proxyWith(t *testing.T, off domain.Install, e domain.Extras, protect *domai
 
 	d := row("app.example.com", e)
 	d.ContainerPort = app.Listener.Addr().(*net.TCPAddr).Port
-	tile := domain.TileRoute{TileID: "t1", Upstreams: []string{"127.0.0.1"}, Domains: []store.Domain{d}, Protect: protect}
+	tile := withFwd(domain.TileRoute{TileID: "t1", Upstreams: []string{"127.0.0.1"}, Domains: []store.Domain{d}, Protect: protect})
 	raw, err := domain.Build(off, []domain.TileRoute{tile}, nil, expand)
 	must(t, err)
 	var cfg map[string]any
@@ -290,7 +290,7 @@ func TestForwardAuthPinsPublicAddr(t *testing.T) {
 	} {
 		tr := one(row("a.io", domain.Extras{ForwardAuth: &domain.ForwardAuth{URL: c.url}}))
 		if c.names != "" {
-			tr[0].OrgNames = []string{c.names}
+			tr[0].Fwd[c.url] = domain.FwdTarget{}
 		}
 		raw, err := domain.Build(install, tr, nil, expand)
 		must(t, err)

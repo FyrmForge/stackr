@@ -89,16 +89,35 @@ jobs:
         if: steps.next.outputs.version != ''
         run: make install
 
-      - name: Build the images
-        if: steps.next.outputs.version != ''
-        run: make release-images RELEASE=v${{ steps.next.outputs.version }}
-
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: steps.next.outputs.version != ''
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the Tailscale connector
+        id: tailscale
+        if: steps.next.outputs.version != ''
+        shell: bash
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          make release-tailscale RELEASE="v${VERSION}"
+          image="ghcr.io/fyrmforge/stackr-tailscale:${VERSION}"
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          docker push "$image" | tee "$receipt"
+          digest=$(awk -v tag="${VERSION}:" '$1 == tag && $2 == "digest:" && $4 == "size:" && NF == 5 { print $3 }' "$receipt")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no verified digest for $image after the push"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Build the panel and observer images
+        if: steps.next.outputs.version != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+          TAILSCALE_DIGEST: ${{ steps.tailscale.outputs.digest }}
+        run: make release-images RELEASE="v${VERSION}"
 
       - name: Push version images
         if: steps.next.outputs.version != ''

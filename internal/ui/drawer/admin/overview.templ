@@ -3,7 +3,6 @@ package admin
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
@@ -11,75 +10,43 @@ import (
 
 // OverviewView is what needs the admin and how the server is set up.
 type OverviewView struct {
-	Problems []ProblemRow
-	Notices  []ProblemRow // info: nothing is wrong, no count anywhere
-	// NoticesEvents is the notices' stream, NoticesRefetch the page fetched
-	// once a held update may land.
-	NoticesEvents, NoticesRefetch string
-	Version                       string
-	Update                        string // "up to date", "v0.9.0 available", "" = never checked
-	Panel                         string // the panel domain; "" = not set
-	Nodes                         int
-	Webhook                       bool   // an alert webhook is set
-	Guide                         string // the setup guide's first step
+	Problems []c.Problem
+	Notices  []Notice // info: nothing is wrong, no count anywhere
+	Version  string
+	Update   string // "up to date", "v0.9.0 available", "" = never checked
+	Panel    string // the panel domain; "" = not set
+	Nodes    int
+	Webhook  bool   // an alert webhook is set
+	Guide    string // the setup guide's first step
+	Events   string // the stream that keeps it current
 }
 
-// ProblemRow is one open problem; Area is the section it belongs to.
-type ProblemRow struct {
-	Message, Area, Href, LinkText string
-	Critical                      bool
-	Since                         time.Time // zero = unknown
-	// Action is a POST that answers the notice (Dismiss, Keep); "" = none
+// Notice is one info line: where it leads (Swap = a section on this page) and
+// the POST that answers it (Dismiss, Keep); "" = none.
+type Notice struct {
+	Message, Href, LinkText         string
+	Swap                            bool
+	Since                           time.Time // zero = unknown
 	Action, ActionLabel, ActionBusy string
 }
 
-func problemTone(critical bool) string {
-	if critical {
-		return "text-rw-danger"
-	}
-	return "text-rw-warn"
-}
-
-// problemLink is a section on this page (swaps the section in) or a link
-// anywhere else, a ?drawer= over this page or an app's drawer over its
-// canvas, which only a full load opens.
-templ problemLink(r ProblemRow) {
-	if !strings.HasPrefix(r.Href, Base+"/") {
-		<a href={ templ.SafeURL(r.Href) } class="btn btn-sm btn-ghost shrink-0">{ r.LinkText }</a>
-	} else {
-		<a href={ templ.SafeURL(r.Href) } hx-get={ r.Href } hx-target="#main" hx-push-url="true" class="btn btn-sm btn-ghost shrink-0">{ r.LinkText }</a>
-	}
-}
-
+// Overview is kept current by its stream (no poll): the tab is the stream's
+// element and each event morphs its inside, so nothing reconnects or doubles.
 templ Overview(v OverviewView) {
-	<div id="tab-overview">
-		@c.LiveTab(Href("overview"), "tab-overview")
-		@c.Section("Open problems", "instance", "Each one clears by itself once it is fixed.") {
+	<div id="tab-overview" tabindex="-1" class="focus:outline-none" hx-ext="sse" data-stream={ v.Events } sse-swap="overview" hx-swap="morph:innerHTML">
+		@OverviewBody(v)
+	</div>
+}
+
+// OverviewBody is the tab's sections, what each stream event sends.
+templ OverviewBody(v OverviewView) {
+		@c.Section("Open problems", "instance", "Fix the cause, or retry or dismiss it here.") {
 			if len(v.Problems) == 0 {
 				<p class="text-sm text-rw-muted">Nothing needs you.</p>
 			} else {
 				<ul class="divide-y divide-rw-border">
 					for _, p := range v.Problems {
-						<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
-							<span class={ "mt-0.5 shrink-0 font-semibold", problemTone(p.Critical) } aria-hidden="true">!</span>
-							<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
-								{ p.Message }
-								if !p.Since.IsZero() {
-									<span class="text-rw-muted">
-										{ " Since " }
-										@c.When(p.Since)
-									</span>
-								}
-							</span>
-							<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
-								if p.Area != "" {
-									<span class="text-xs text-rw-faint shrink-0">{ p.Area }</span>
-								}
-								if p.Href != "" {
-									@problemLink(p)
-								}
-							</div>
-						</li>
+						@c.ProblemRow(c.ProblemsView{Target: target()}, p)
 					}
 				</ul>
 			}
@@ -118,29 +85,11 @@ templ Overview(v OverviewView) {
 		@c.Section("Setup guide", "instance", "Walks through domains, git, observability, backups and nodes again.") {
 			<a href={ templ.SafeURL(v.Guide) } class="btn btn-primary btn-sm">Open the setup guide</a>
 		}
-	</div>
 }
 
-// OverviewNotices is the notices region: always there, so its stream can
-// bring the first one in.
+// OverviewNotices is the notices, part of what the tab's stream sends:
+// nothing without one.
 templ OverviewNotices(v OverviewView) {
-	<div
-		id="overview-notices"
-		if v.NoticesEvents != "" {
-			hx-ext="sse"
-			sse-connect={ v.NoticesEvents }
-			sse-swap="notices"
-			hx-swap="morph:innerHTML"
-			data-sse-guard
-			data-sse-refetch={ v.NoticesRefetch }
-		}
-	>
-		@OverviewNoticesInner(v)
-	</div>
-}
-
-// OverviewNoticesInner is what the stream swaps in.
-templ OverviewNoticesInner(v OverviewView) {
 	if len(v.Notices) > 0 {
 		@c.Section("Notices", "instance", "For your information. Nothing is wrong.") {
 			<ul class="divide-y divide-rw-border">
@@ -157,8 +106,10 @@ templ OverviewNoticesInner(v OverviewView) {
 							}
 						</span>
 						<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
-							if p.Href != "" {
-								@problemLink(p)
+							if p.Href != "" && p.Swap {
+								<a href={ templ.SafeURL(p.Href) } hx-get={ p.Href } hx-target="#main" hx-push-url="true" class="btn btn-sm btn-ghost shrink-0">{ p.LinkText }</a>
+							} else if p.Href != "" {
+								<a href={ templ.SafeURL(p.Href) } class="btn btn-sm btn-ghost shrink-0">{ p.LinkText }</a>
 							}
 							if p.Action != "" {
 								@actBtn(p.ActionLabel, p.ActionBusy, "btn btn-sm btn-ghost shrink-0", templ.Attributes{"hx-post": p.Action, "hx-target": target(), "hx-swap": "outerHTML", "aria-label": p.ActionLabel + ": " + p.Message})
@@ -177,10 +128,21 @@ type DomainsView struct {
 	Address  AddressChangesView
 	Settings c.SettingsFormView
 	Caddy    CaddyView
+	// Was is the mark of the panel switch's line as drawn (stream.Mark), so the stream starts from
+	// what the page shows and a change between the draw and the connect still sends.
+	Was string
+}
+
+// DomainsLive is the Domains tab's stream. The answer to a save sends it again (oob) with the mark of
+// the line the answer drew: the live stream only sends when the line moves from what it last read, so
+// a line that came and went before its next read would stay on screen.
+templ DomainsLive(was string, oob bool) {
+	<span id="domains-live" hidden hx-ext="sse" sse-connect={ Href("domains/live") + "?was=" + was } data-poll-guard="rows fields dirty" data-poll-retry="sse:tsheld" hx-get={ Href("domains") } hx-trigger="sse:tsheld" hx-select="#tab-domains" hx-target="#tab-domains" hx-swap="morph" if oob { hx-swap-oob="true" }></span>
 }
 
 templ Domains(v DomainsView) {
 	<div id="tab-domains">
+		@DomainsLive(v.Was, false)
 		@AddressChanges(v.Address)
 		@c.Section("Panel and proxy", "instance", "") {
 			{{ v.Settings.Flush = true }}

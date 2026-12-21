@@ -41,8 +41,12 @@ func (o *Orchestrator) RewriteTileRowForTest(ctx context.Context, id, old, new, 
 	if err != nil {
 		return err
 	}
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return err
+	}
 	cs := []AddressChange{{Old: old, New: new, Zones: []string{zone}}}
-	return o.rewriteTileRow(ctx, cs, zones, id, map[string]tileSrc{}, func(AddressChange, string) {})
+	return o.rewriteTileRow(ctx, plan, cs, zones, id, map[string]tileSrc{}, func(AddressChange, string) {})
 }
 
 // HoldDNSKicks stops background records syncs from starting: kicks wait.

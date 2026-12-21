@@ -149,9 +149,9 @@ func TestListAddressChangesFacts(t *testing.T) {
 		move, abandons  bool
 		whySub, warnSub string
 	}{
-		"one": {"waits_you", true, true, "Only one source", "outside stackr"},
+		"one": {"waits_you", true, true, "Only one source", "This repoints managed A records to " + ipY + "."},
 		"sh":  {"waits_node", true, true, "w2 still uses", "w2 still uses one of the two addresses"},
-		"un":  {"waits_you", true, true, "did not answer", "outside stackr"},
+		"un":  {"waits_you", true, true, "did not answer", "managed A records"},
 		"mv":  {"moving", false, true, "Updating the DNS records.", ""},
 		"dn":  {"done", false, false, "", ""},
 	} {
@@ -201,7 +201,7 @@ func TestListAddressChangesFacts(t *testing.T) {
 	r.o.dnsKick.mu.Lock()
 	r.o.dnsKick.busy = false
 	r.o.dnsKick.mu.Unlock()
-	if w := by["un"].MoveWarn; w != "The new address "+ipY+" did not answer. Moves every record at "+ipX+" to "+ipY+", also the ones made outside stackr." {
+	if w := by["un"].MoveWarn; w != "The new address "+ipY+" did not answer. Moves managed A records at "+ipX+" to "+ipY+"." {
 		t.Errorf("unverified move warn = %q", w)
 	}
 }

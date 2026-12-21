@@ -6,16 +6,22 @@ package admin
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/FyrmForge/stackr/internal/api/stream"
 	"github.com/FyrmForge/stackr/internal/middleware"
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -48,6 +54,8 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.GET("/-/jobs/:job", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.GET("/-/jobs/:job/log", jobLog, a.LoginFirst(), a.Require("admin.read"))
 	g.POST(b+"/settings/:form", h.SaveSettings, a.Require("serverdefaults.set"))
+	g.GET(b+"/domains/live", h.domainsLive, a.Require("admin.read"))
+	g.GET(b+"/connectors/live", h.connectorsLive, a.Require("admin.read"))
 	h.mountParams(g, a)
 	h.mountAccess(g, a)
 	g.POST(b+"/users/:user/admin", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
@@ -59,6 +67,12 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(b+"/users/:user/enable", h.act("users", func(c *echo.Context) (string, *service.Job, error) {
 		return "User enabled.", nil, h.orch.EnableUser(c.Request().Context(), c.Param("user"))
 	}), a.Require("user.admin"))
+	g.GET(b+"/problems/events", h.ProblemEvents, a.Require("admin.read"))
+	g.GET(b+"/overview/events", h.OverviewEvents, a.Require("admin.read"))
+	g.POST(b+"/problems/retry", h.problem(h.orch.RetryProblem), a.Require("container.admin"))
+	g.POST(b+"/problems/dismiss", h.problem(func(ctx context.Context, key string) (string, error) {
+		return "Dismissed.", h.orch.DismissProblem(ctx, key)
+	}), a.Require("serverdefaults.set"))
 	g.POST(b+"/update/check", h.Check, a.Require("admin.read"))
 	g.POST(b+"/update/run", h.Upgrade, a.Require("container.admin"))
 	g.POST(b+"/update/workers", h.act("update", func(c *echo.Context) (string, *service.Job, error) {
@@ -221,6 +235,42 @@ func (h *handler) act(section string, do func(*echo.Context) (string, *service.J
 	}
 }
 
+// problem is Retry or Dismiss on the problem whose key came as a form value;
+// do returns the note to show, and a refusal (a gone key included) comes from
+// the service. From Overview the answer is its section (no note of its own)
+// and a toast out of band, for success and refusal alike. From the header
+// banner (banner=1), which sits on pages with no section, it is the banner's
+// content as it is now plus a toast out of band. The answer reads Problems
+// fresh, never the streams' snapshot.
+func (h *handler) problem(do func(context.Context, string) (string, error)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		ctx := c.Request().Context()
+		note, err := do(ctx, c.FormValue("key"))
+		f, status := comp.Flash{Message: note, Kind: "success"}, http.StatusOK
+		if err != nil {
+			msg, ok := render.Refused(err)
+			if !ok {
+				return middleware.HTTPError(err)
+			}
+			f, status = comp.Flash{Message: msg, Kind: "error"}, http.StatusUnprocessableEntity
+		}
+		if c.FormValue("banner") == "" {
+			// The section's own note sits at the end of a long list and the next
+			// stream event morphs it away: the toast says it instead.
+			frame, body, verr := h.view(c, "overview", extra{})
+			if verr != nil {
+				return middleware.HTTPError(verr)
+			}
+			return respond.HTML(c, status, templ.Join(ui.View(frame, body), comp.FlashOOB(f)))
+		}
+		ps, perr := h.orch.Problems(ctx)
+		if perr != nil {
+			return middleware.HTTPError(perr)
+		}
+		return respond.HTML(c, status, templ.Join(comp.ProblemAnswer(render.Problems(ps), service.ProblemsHref, f), ui.NavBadges(h.badgesOf(ctx, ps))))
+	}
+}
+
 // POST /-/admin/update/check reaches the release host; a failure is the section's text,
 // not an error page (a panel may have no way out).
 func (h *handler) Check(c *echo.Context) error {
@@ -297,13 +347,19 @@ func (h *handler) view(c *echo.Context, section string, x extra) (ui.ViewFrame, 
 	if err != nil {
 		return ui.ViewFrame{}, nil, err
 	}
-	f := ui.ViewFrame{Section: section, Badges: badges(ps)}
-	// the rail's waiting badge, on the section that answers it
-	if n, err := h.orch.HostGrantsWaiting(c.Request().Context()); err == nil && n > 0 {
-		f.Badges["host-access"] = ui.Badge{N: n}
-	}
+	f := ui.ViewFrame{Section: section, Badges: h.badgesOf(c.Request().Context(), ps)}
 	body, err := h.section(c, section, x, ps)
 	return f, body, err
+}
+
+// badgesOf is the side menu's counts: open problems per section, and the host
+// access requests waiting on their own section.
+func (h *handler) badgesOf(ctx context.Context, ps []service.Problem) map[string]ui.Badge {
+	bs := badges(ps)
+	if n, err := h.orch.HostGrantsWaiting(ctx); err == nil && n > 0 {
+		bs["host-access"] = ui.Badge{N: n}
+	}
+	return bs
 }
 
 // problemSection is the section a problem is fixed in: its link's, or Nodes
@@ -313,6 +369,7 @@ func problemSection(p service.Problem) string {
 		return "nodes"
 	}
 	if s, ok := strings.CutPrefix(p.Link, ui.Base+"/"); ok {
+		s, _, _ = strings.Cut(s, "?") // a link may open a dialog: ?settings=<connection>
 		return s
 	}
 	return ""
@@ -331,10 +388,11 @@ func badges(ps []service.Problem) map[string]ui.Badge {
 		if p.Info() {
 			continue // a notice is not something wrong
 		}
-		crit := p.Severity == service.SevCritical
-		add("overview", crit)
-		if s := problemSection(p); s != "" && s != "overview" {
-			add(s, crit)
+		add("overview", p.Severity == service.SevCritical)
+		for _, m := range append([]service.Problem{p}, p.Members...) { // a group counts where its members are fixed
+			if s := problemSection(m); s != "" && s != "overview" {
+				add(s, m.Severity == service.SevCritical)
+			}
 		}
 	}
 	return out
@@ -393,7 +451,7 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if err == nil {
 			err = aerr
 		}
-		return ui.Domains(ui.DomainsView{Address: ac, Settings: s, Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		return ui.Domains(ui.DomainsView{Address: ac, Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -435,10 +493,25 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 // overview is the open problems, the version and update state, the nodes,
 // whether alerts go anywhere, and the setup guide.
 func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Component, error) {
+	v, err := h.overviewView(c, ps)
+	return ui.Overview(v), err
+}
+
+func (h *handler) overviewView(c *echo.Context, ps []service.Problem) (ui.OverviewView, error) {
 	ctx := c.Request().Context()
-	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains"}
-	v.Problems, v.Notices = problemRows(ps)
-	h.noticesLive(ctx, &v)
+	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains", Events: ui.Base + "/overview/events"}
+	for _, p := range ps {
+		if p.Info() { // a notice: its own list, on the same stream
+			v.Notices = append(v.Notices, notice(p))
+			continue
+		}
+		r := render.Problem(p)
+		r.Swap = strings.HasPrefix(r.Href, ui.Base+"/")
+		if it, ok := ui.Find(problemSection(p)); ok {
+			r.Area = it.Label
+		}
+		v.Problems = append(v.Problems, r)
+	}
 	switch latest, newer, checked := h.orch.LastUpgradeCheck(ctx); {
 	case checked && newer:
 		v.Update = latest + " available"
@@ -447,16 +520,66 @@ func (h *handler) overview(c *echo.Context, ps []service.Problem) (templ.Compone
 	}
 	var err error
 	if v.Panel, err = h.orch.Setting(ctx, "panel_domain"); err != nil {
-		return nil, err
+		return v, err
 	}
 	ns, err := h.orch.Nodes(ctx)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	v.Nodes = len(ns) // an offline one is an open problem above
 	a, err := h.orch.AlertSettings(ctx)
 	v.Webhook = a.URL != ""
-	return ui.Overview(v), err
+	return v, err
+}
+
+// ProblemEvents (GET /-/admin/problems/events) keeps the header's problem
+// banner current: its content at connect, then whenever it changes.
+func (h *handler) ProblemEvents(c *echo.Context) error {
+	var seen []service.Problem
+	seenGrants, first := 0, true
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		ps, err := h.orch.ProblemsSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		grants, _ := h.orch.HostGrantsWaiting(ctx)
+		if !first && grants == seenGrants && reflect.DeepEqual(ps, seen) { // the snapshot is shared: unchanged is the same slice
+			return nil, nil
+		}
+		// the banner, and the side menu's badges out of band (a page without
+		// them ignores the swap), so both follow one event
+		body, err := render.Event(ctx, templ.Join(
+			comp.ProblemsInner(render.Problems(ps), service.ProblemsHref),
+			ui.NavBadges(h.badgesOf(ctx, ps)),
+		))
+		if err != nil {
+			return nil, err
+		}
+		seen, seenGrants, first = ps, grants, false
+		return []stream.Msg{{Name: "problems", Body: body}}, nil
+	})
+}
+
+// OverviewEvents (GET /-/admin/overview/events) keeps Overview's tab current
+// the same way: version, nodes, update, problems and notices, no poll.
+func (h *handler) OverviewEvents(c *echo.Context) error {
+	last := stream.HTML("\x00")
+	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
+		ps, err := h.orch.ProblemsSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		v, err := h.overviewView(c, ps)
+		if err != nil {
+			return nil, err
+		}
+		body, err := render.Event(ctx, ui.OverviewBody(v))
+		if err != nil || body == last {
+			return nil, err
+		}
+		last = body
+		return []stream.Msg{{Name: "overview", Body: body}}, nil
+	})
 }
 
 // updateTab is the running version, the upgrade and the worker rollout.
@@ -639,7 +762,7 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "address_lookup"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "address_lookup", "panel_tailscale"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},
@@ -687,8 +810,15 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 	if c.Request().Method == http.MethodGet {
 		find = c.QueryParam("find")
 	}
+	tsBound := true
+	if form == "domains" {
+		var berr error
+		if tsBound, berr = h.orch.TailscaleBound(c.Request().Context()); berr != nil && err == nil {
+			err = berr
+		}
+	}
 	for _, s := range ss {
-		if !slices.Contains(v.Keys, s.Key) {
+		if !slices.Contains(v.Keys, s.Key) || s.Key == "panel_tailscale" && !tsBound {
 			continue
 		}
 		r := comp.SettingRowView{
@@ -723,6 +853,14 @@ func (h *handler) settings(c *echo.Context, form string, refused error) (comp.Se
 				r.Sub.Text = "Never checked by itself."
 			}
 		}
+		if s.Key == "panel_tailscale" {
+			r.Type = "string"
+			r.Options = []comp.Option{{Value: "true", Label: "Tailnet only"}, {Value: "false", Label: "Public"}}
+			// a failed plan read only hides the note, the settings still render
+			if line, _ := h.orch.TailscalePanelLine(c.Request().Context()); line != "" {
+				r.Sub = &comp.RowSub{Text: line}
+			}
+		}
 		if vs, ok := posted[s.Key]; ok && !s.Secret && !s.ReadOnly {
 			r.Value = vs[0]
 		}
@@ -755,21 +893,38 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			vals[k] = vs[0]
 		}
 	}
-	if form == "domains" && f.Get("confirm_root") == "" {
-		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals); q != nil {
+	if form == "domains" {
+		if q := h.rootMoveConfirm(c.Request().Context(), ui.Base+"/settings/"+form, vals, f.Get("confirm_root")); q != nil {
 			c.Set(refusedKey, true) // draw the form again as typed
 			v, err := h.settings(c, form, nil)
 			if err != nil {
 				return middleware.HTTPError(err)
 			}
 			v.Confirm = q
-			return respond.HTML(c, http.StatusOK, comp.SettingsForm(v))
+			return formAnswer(c, http.StatusOK, form, v)
 		}
 	}
 	ctx, redeployed := service.CollectRedeploys(c.Request().Context())
-	wrote, actErr := h.orch.SetServerSettings(ctx, vals)
+	if from, _, ok := strings.Cut(f.Get("confirm_root"), ">"); ok && from != "" {
+		ctx = service.WithRootFrom(ctx, from) // the move the yes was for, not whatever the root is by now
+	}
+	wrote, actErr := h.orch.SetServerSettings(ctx, vals, f.Get("confirm"))
 	if _, ok := render.Refused(actErr); actErr != nil && !ok {
 		return middleware.HTTPError(actErr)
+	}
+	if cn := new(service.ConfirmNeeded); errors.As(actErr, &cn) {
+		// the root domain move opens private sites: the form draws again as typed, with the one yes
+		c.Set(refusedKey, true)
+		v, err := h.settings(c, form, nil)
+		if err != nil {
+			return middleware.HTTPError(err)
+		}
+		vals["confirm"], vals["confirm_root"] = cn.Code, "1"
+		b, _ := json.Marshal(vals)
+		ask := comp.AskView{Lines: cn.Lines(), Act: cn.Act(), Code: cn.Code, Action: ui.Base + "/settings/" + form, Target: "#admin-domains", Vals: string(b)}
+		cv := ask.ConfirmView()
+		v.Confirm = &cv
+		return formAnswer(c, http.StatusOK, form, v)
 	}
 	v, err := h.settings(c, form, actErr)
 	if err != nil {
@@ -796,7 +951,7 @@ func (h *handler) SaveSettings(c *echo.Context) error {
 			c.Response().Header().Set("HX-Replace-Url", ui.Base+"/"+form)
 		}
 	}
-	return respond.HTML(c, status, comp.SettingsForm(v))
+	return formAnswer(c, status, form, v)
 }
 
 // workersView is the Update section's worker rows, with Update workers while any
@@ -819,4 +974,32 @@ func (h *handler) workersView(c *echo.Context) (*ui.WorkersView, error) {
 		}
 	}
 	return w, nil
+}
+
+// heldOf is the panel switch's line as the form draws it.
+func heldOf(v comp.SettingsFormView) string {
+	for _, r := range v.Rows {
+		if r.Key == "panel_tailscale" && r.Sub != nil {
+			return r.Sub.Text
+		}
+	}
+	return ""
+}
+
+// formAnswer is the settings form again; the Domains form brings its stream with the line drawn.
+func formAnswer(c *echo.Context, status int, form string, v comp.SettingsFormView) error {
+	if form != "domains" {
+		return respond.HTML(c, status, comp.SettingsForm(v))
+	}
+	return respond.HTML(c, status, templ.Join(comp.SettingsForm(v), ui.DomainsLive(stream.Mark(heldOf(v)), true)))
+}
+
+// domainsEvery is how often the Domains tab's stream re-reads the plan.
+var domainsEvery = 2 * time.Second
+
+// GET <base>/domains/live?was=<mark>: sends "tsheld" when the panel's tailnet
+// DNS line (the connector's probe landed or went stale, the setting or the
+// binding changed) moves from the page's mark, so the open Domains tab draws again.
+func (h *handler) domainsLive(c *echo.Context) error {
+	return stream.Watch(c, stream.Flips("tsheld", domainsEvery, c.QueryParam("was"), h.orch.TailscalePanelLine))
 }

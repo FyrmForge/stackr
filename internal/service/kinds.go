@@ -35,10 +35,11 @@ import (
 // A kind's setup, as the panel's add dialog and the wizard draw it.
 type (
 	ConnectorStep  = connectors.Step
+	ConnectorGuide = connectors.Guide
+	ConnectorWhen  = connectors.When
 	ConnectorField = connectors.Field
 	ConnectorOut   = connectors.Out
 	ConnectorAlt   = connectors.Alt
-	ConnectorWhen  = connectors.When
 )
 
 // Capabilities, as a connection lists them.
@@ -50,6 +51,8 @@ const (
 
 // Field types of a typed setup field.
 const (
+	FieldText   = connectors.FieldText
+	FieldSecret = connectors.FieldSecret
 	FieldNumber = connectors.FieldNumber
 	FieldSwitch = connectors.FieldSwitch
 	FieldChoice = connectors.FieldChoice
@@ -124,7 +127,7 @@ func seen(e connectors.Entry, org *string) bool {
 
 // ConnectorKindsFor is the kinds the add dialog offers at a level: org is
 // the org's id, nil for the server level. A mail kind is not offered once
-// the server has its one. cp is the capability the caller wants ("" = all);
+// the server has its one, nor the Tailscale kind once it is connected. cp is the capability the caller wants ("" = all);
 // the lookup of the existing mail server runs only when mail kinds count.
 func (o *Orchestrator) ConnectorKindsFor(ctx context.Context, org *string, cp string) []ConnectorKind {
 	var out []ConnectorKind
@@ -133,7 +136,11 @@ func (o *Orchestrator) ConnectorKindsFor(ctx context.Context, org *string, cp st
 		cs, err := o.conns.ListOf(ctx, nil, CapSendMail, true)
 		mailHas = err == nil && len(cs) > 0
 	}
+	tsKind := o.tsConnectedKind(ctx)
 	for _, e := range o.kinds.Entries() {
+		if tsKind != "" && e.Kind.Name() == tsKind {
+			continue
+		}
 		if mailHas && slices.Contains(connectors.Caps(e.Kind), CapSendMail) {
 			continue
 		}
@@ -168,6 +175,15 @@ func (o *Orchestrator) kind(name string) (connectors.Kind, error) {
 	}
 	return k, nil
 }
+
+// FillGuide is a guide line with each {field|fallback} made that field's value in vals, or the fallback.
+func FillGuide(line string, vals map[string]string) string { return connectors.Fill(line, vals) }
+
+// GuideSeg is a piece of a guide line, see connectors.Segments.
+type GuideSeg = connectors.Seg
+
+// GuideSegments cuts a guide line into its text and its {field|fallback} placeholders.
+func GuideSegments(line string) []GuideSeg { return connectors.Segments(line) }
 
 // ConnectorOwner is who a registered kind belongs to.
 type ConnectorOwner = connectors.Owner
@@ -214,6 +230,11 @@ type ConnectorAdd struct {
 	Alt          bool
 	Values       map[string]string
 	User, Return string
+	// MemoryMB and CPU, when set, are the limits the Tailscale install runs
+	// with from its join on; they are put back if the add fails. Zero keeps
+	// the install's own. Any other kind ignores them.
+	MemoryMB int
+	CPU      float64
 }
 
 // ConnectorAdded is a saved connection and, for a DNS one, its account's
@@ -230,8 +251,12 @@ type ConnectorAdded struct {
 // An empty field that asks for a prefill takes it. A server git
 // connection is shared with every org from the start (the admin narrows
 // it after).
-func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (ConnectorAdded, error) {
+func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (res ConnectorAdded, rerr error) {
 	k, err := o.kindFor(in.OrgID, in.Kind)
+	if err != nil {
+		return ConnectorAdded{}, err
+	}
+	ctx, err = o.connectorAccountWriteContext(ctx, in.Kind)
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
@@ -245,7 +270,11 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	}
 	var raw []connectors.Field
 	for _, s := range steps {
-		raw = append(raw, s.Fields...)
+		for _, f := range s.Fields {
+			if !f.EditOnly {
+				raw = append(raw, f)
+			}
+		}
 	}
 	fs := o.formFields(ctx, in.OrgID, raw, nil)
 	vals := map[string]string{}
@@ -253,7 +282,7 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 		vals[f.Name] = in.Values[f.Name]
 	}
 	// hidden fields go before anything reads them: no prefill, no check
-	defaultControls(fs, vals)
+	DefaultControls(fs, vals)
 	shown := connectors.Prune(fs, vals)
 	for _, f := range shown {
 		if vals[f.Name] == "" {
@@ -266,8 +295,47 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	if err := settleNodes(raw, fs, vals); err != nil {
 		return ConnectorAdded{}, err
 	}
+	connectors.Normalize(shown, vals)
 	if err := connectors.CheckFields(shown, vals); err != nil {
 		return ConnectorAdded{}, err
+	}
+	tsID := ""
+	if b, bound, _ := o.tsBindingOf(ctx); bound && k.Name() == connectorKindPrefix+b.InstallID {
+		tsID = b.InstallID
+		// the one connection of the Tailscale install: guard, set up, save and bind as
+		// one, so two adds cannot both pass the guard and both join a device. The join is
+		// held on the server from here to the end, for every screen that draws meanwhile.
+		if !o.ts.startJoin(b.InstallID) {
+			return ConnectorAdded{}, errs.Conflictf("Tailscale is already joining.")
+		}
+		o.ts.addMu.Lock()
+		defer o.ts.addMu.Unlock()
+		defer func() {
+			o.ts.endJoin(b.InstallID, tsWhy(rerr, "Could not connect. Check the server log."))
+			if rerr == nil { // saved: the connector adopts the enrolment on its next poll, so no update until it reports
+				o.ts.holdJoin(b.InstallID)
+			}
+		}()
+	}
+	// before Setup: a connector that joins something at setup must not run
+	// for a connection that is refused anyway
+	if err := o.tsGuardAdd(ctx, k.Name()); err != nil {
+		return ConnectorAdded{}, err
+	}
+	if tsID != "" {
+		if err := o.checkPrivateRecordMode(ctx, vals["mode"]); err != nil {
+			return ConnectorAdded{}, err
+		}
+		// the limits it joins with; a refused add puts them back
+		undo, err := o.tsApplyLimits(ctx, tsID, in.MemoryMB, in.CPU)
+		if err != nil {
+			return ConnectorAdded{}, err
+		}
+		defer func() {
+			if rerr != nil {
+				undo()
+			}
+		}()
 	}
 	conn := k.New()
 	if err := o.prepareFor(ctx, k, conn, vals, in.OrgID == nil); err != nil {
@@ -299,6 +367,9 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	if err != nil {
 		return ConnectorAdded{}, err
 	}
+	if err := o.tsGuardAdd(ctx, k.Name()); err != nil {
+		return ConnectorAdded{}, err
+	}
 	c, err := o.conns.Add(ctx, in.OrgID, k.Name(), k.Label(), conn.Name(), hostOf(conn), connectors.Caps(k), string(b))
 	if err != nil {
 		return ConnectorAdded{}, err
@@ -306,8 +377,14 @@ func (o *Orchestrator) AddConnector(ctx context.Context, in ConnectorAdd) (Conne
 	// The kind may have been removed (an install taken away) while the setup
 	// ran: its remove counted the connections first, so this one must not stay.
 	if _, ok := o.kinds.Get(k.Name()); !ok {
-		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		if removeErr := o.conns.Remove(context.WithoutCancel(ctx), c.OrgID, c.ID); errors.Is(removeErr, errConnectorLifecycleActive) {
+			return ConnectorAdded{}, removeErr
+		}
 		return ConnectorAdded{}, errs.ErrNotFound
+	}
+	if err := o.tsBindAdded(ctx, k.Name(), c.ID); err != nil {
+		_ = o.store.Connectors.Delete(context.WithoutCancel(ctx), c.ID)
+		return ConnectorAdded{}, err
 	}
 	if c, err = o.shareNew(ctx, c); err != nil {
 		return ConnectorAdded{}, err
@@ -448,6 +525,10 @@ func (o *Orchestrator) ConnectorBack(ctx context.Context, userID string, q url.V
 	if p.User != userID || time.Since(c.CreatedAt) > pendingTTL || subtle.ConstantTimeCompare([]byte(p.Nonce), []byte(nonce)) != 1 {
 		return "", refused
 	}
+	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)
+	if err != nil {
+		return "", err
+	}
 	k, err := o.kind(c.Kind)
 	if err != nil {
 		return "", err
@@ -549,10 +630,12 @@ func (o *Orchestrator) ConnectorAt(ctx context.Context, orgID *string, id string
 // refused while a tile uses one; a server git one refused while a binding
 // names it.
 func (o *Orchestrator) RemoveConnector(ctx context.Context, orgID *string, id string) error {
-	c, err := o.conns.Of(ctx, orgID, id)
-	if err != nil {
-		return err
-	}
+	_, err := o.removeConnector(ctx, orgID, id, false)
+	return err
+}
+
+// removeConnectorPlain removes connection c, which is not the Tailscale one.
+func (o *Orchestrator) removeConnectorPlain(ctx context.Context, orgID *string, id string, c store.Connector) error {
 	if connector.Has(c, CapGit) && orgID == nil {
 		if err := o.unbound(ctx, id); err != nil {
 			return err

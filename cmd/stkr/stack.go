@@ -26,7 +26,7 @@ var (
 	operatedCols = []string{"engine", "allow", "env_pairs", "tile_id", "id"}
 	sliceCols    = []string{"slug", "kind", "provision_from", "default_access", "on_remove", "url", "id"}
 	releaseCols  = []string{"number", "commit", "message", "source", "runs_in", "state", "created_at", "id"}
-	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "id"}
+	domainCols   = []string{"host", "path", "container_port", "https", "force_https", "redirect_to", "move", "id"}
 	paramCols    = []string{"collection", "name", "kind", "value", "scope_kind"}
 	volumeCols   = []string{"slug", "name", "scope_kind", "orphaned_at", "id"}
 	schedCols    = []string{"id", "method", "cron", "timezone", "keep", "mode", "dest_id"}
@@ -232,7 +232,7 @@ func (a *app) patch(use, op, short string, lv level, key string) *cobra.Command 
 func (a *app) rename(use, op, short string, lv level) *cobra.Command {
 	n := strings.Count(use, " ")
 	return leaf(use, op, short, exact(n), a.at(lv, func(_ *cobra.Command, p string, args []string) error {
-		v, err := a.call(PATCH, p, map[string]string{"name": args[n-1]})
+		v, err := a.callAsk(PATCH, p, map[string]any{"name": args[n-1]})
 		if err == nil {
 			m, _ := v.(map[string]any)
 			err = a.relink(p, cell(m["slug"]))
@@ -497,6 +497,10 @@ func (a *app) envs() *cobra.Command {
 		a.envLs(),
 		a.envLost(),
 		a.envRestore(),
+		a.envMove(),
+		a.envMoveStatus(),
+		a.envMoveCancel(),
+		a.envMoveRecover(),
 		a.get("ladder", "env.ladder", "List environments in promote order", atStack, "/ladder", envCols...),
 		a.get("get", "env.get", "Show the environment", atEnv, "", envCols...),
 		leaf("traffic", "env.traffic", "Show tile-to-tile traffic at the last 5 s sample", upTo(0),
@@ -608,16 +612,29 @@ func (a *app) changes(pl map[string]any, lists ...string) {
 }
 
 func (a *app) promote() *cobra.Command {
-	var dry bool
+	var dry, moveEnv, keepDNS bool
+	var destination, review string
 	var remove []string
-	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run",
+	c := waits(leaf("promote <release>", "release.list,promote.plan,promote.run,promote.move-plan,promote.move-run,env.backup-move-status",
 		"Promote a release (number or id) into --env: prints the plan, then asks", exact(1),
 		a.at(atEnv, func(c *cobra.Command, p string, args []string) error {
+			if moveEnv {
+				return a.moveAndPromote(c, p, args[0], promoteMoveOptions{
+					planOnly: dry, keepDNS: keepDNS, destination: destination, review: review, remove: remove,
+				})
+			}
+			if keepDNS || destination != "" || review != "" {
+				return usage("--keep-dns, --backup-destination and --move-review require --move")
+			}
 			return a.move(c, p, args[0], dry, "promote",
 				fmt.Sprintf("Promote release %s to %s?", args[0], last(p)), remove)
 		})))
-	c.Example = "  stkr promote 7 --stack shop --env prod\n  stkr promote 7 --stack shop --env prod --dry-run"
+	c.Example = "  stkr promote 7 --stack shop --env prod\n  stkr promote 7 --stack shop --env prod --dry-run\n  stkr promote 7 --stack shop --env prod --move --dry-run"
 	c.Flags().BoolVar(&dry, "dry-run", false, "print the plan and change nothing")
+	c.Flags().BoolVar(&moveEnv, "move", false, "review and confirm the environment move required by this release")
+	c.Flags().BoolVar(&keepDNS, "keep-dns", false, "leave managed DNS records as they are during the move")
+	c.Flags().StringVar(&destination, "backup-destination", "", "destination ID for the move backups")
+	c.Flags().StringVar(&review, "move-review", "", "require the fingerprint from an earlier combined review")
 	c.Flags().StringArrayVar(&remove, "remove", nil, "tick a removal row to apply it (repeatable; the plan lists the keys)")
 	return scoped(c, false)
 }
@@ -676,6 +693,19 @@ func (a *app) move(c *cobra.Command, p, release string, dry bool, verb, question
 			}
 		}
 		body = map[string]any{"ticked": remove}
+	}
+	if code, _ := pl["opens_code"].(string); code != "" {
+		// the person sees what opens before the yes; the code ties the yes to exactly that list
+		a.say("%s", "These private sites become public:")
+		for _, h := range asList(pl["opens"]) {
+			a.say("  %s", cell(h))
+		}
+		m, _ := body.(map[string]any)
+		if m == nil {
+			m = map[string]any{}
+		}
+		m["confirm"] = code
+		body = m
 	}
 	if err := a.confirm(question); err != nil {
 		return err
@@ -1266,7 +1296,7 @@ func (a *app) domains() *cobra.Command {
 			body["host"] = args[0]
 		}
 		guardFlags(c, body)
-		v, err := a.call(POST, p+"/domains"+waitQuery(noWait), body)
+		v, err := a.callAsk(POST, p+"/domains"+waitQuery(noWait), body)
 		if err != nil {
 			return err
 		}
@@ -1317,7 +1347,7 @@ func (a *app) domains() *cobra.Command {
 			body[k] = v
 		}
 		guardFlags(c, body)
-		v, err := a.call(PUT, p+"/domains/"+cell(cur["id"]), body)
+		v, err := a.callAsk(PUT, p+"/domains/"+cell(cur["id"]), body)
 		if err != nil {
 			return err
 		}

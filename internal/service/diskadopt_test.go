@@ -622,18 +622,27 @@ func TestAdoptQueuedRestoresWaitOnTheAdoptLocksAndFailOnTheNotReadyRowAfterACras
 	if len(rs) != 1 || !slices.Contains(rs[0].LockSet, "volume:"+w.legacy.ID) || !slices.Contains(adopt.LockSet, "volume:"+w.legacy.ID) {
 		t.Fatalf("restore locks %v, adopt locks %v", rs, []string(adopt.LockSet))
 	}
+	// The adopt finishes before its queued restore and deploy. Let both
+	// finish before the simulated crash and the second restore.
+	w.wait(t, rs[0])
+	for _, deploy := range w.jobsOf(t, string(kindDeploy)) {
+		w.wait(t, deploy)
+	}
 	// crash before the last step: the row is adopting again, a restore that runs fails
 	r := w.get(t)
 	r.State, r.OpNodeID, r.OpFromNodeID, r.OpMountPath, r.OpEnvIDs = disk.StateAdopting, "w1", "old", "/disk", `["`+w.edge.ID+`"]`
 	must(t, w.st.NodeDisks.Update(ctx, r))
-	n := len(w.wFake.Created)
+	var n int
+	w.wFake.Locked(func() { n = len(w.wFake.Created) })
 	j, err := w.orch.queueRestore(ctx, "run1", w.legacy, w.legacy)
 	if j = w.run(t, j, err); j.State != job.Failed {
 		t.Errorf("restore on the not-ready row = %s %q", j.State, j.Error)
 	}
-	if len(w.wFake.Created) != n {
-		t.Errorf("volumes created: %+v", w.wFake.Created[n:])
-	}
+	w.wFake.Locked(func() {
+		if len(w.wFake.Created) != n {
+			t.Errorf("volumes created: %+v", w.wFake.Created[n:])
+		}
+	})
 }
 
 // DL: crash after step 2, the row says adopting and nothing else changed.

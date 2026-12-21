@@ -24,6 +24,8 @@ stackr posts to one webhook when something needs you:
 
 Each event fires once per crossing. It fires again only after the condition clears and comes back, except the daily `backup.failed` reminder. A panel restart does not send again.
 
+A failing backup also shows in the admin banner, with retries after 15 minutes, 1 hour, then every 4 hours until the next firing, merged with other backups that fail for the same reason, and a Dismiss that only hides it (see [Backups](backups.md)). Dismissing is recorded in the security log as `problem.dismiss`.
+
 A message is at most 300 characters. A longer one loses its middle, so the end of an error stays.
 
 ## Address problems

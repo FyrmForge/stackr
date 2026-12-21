@@ -173,9 +173,9 @@ func (o *Orchestrator) addressState(ctx context.Context, c AddressChange, holdNo
 	case c.DoneAt != nil || c.Dismissed:
 		return "done", "", "", false, ""
 	case c.Hold != "":
-		warn = "This also repoints records made outside stackr to " + c.New + "."
+		warn = "This repoints managed A records to " + c.New + "."
 		if c.Hold == HoldUnverified {
-			warn = c.probeWhy() + " Moves every record at " + c.Old + " to " + c.New + ", also the ones made outside stackr."
+			warn = c.probeWhy() + " Moves managed A records at " + c.Old + " to " + c.New + "."
 		}
 		if c.Hold == HoldShared {
 			warn = holdNode + " still uses one of the two addresses. " + warn

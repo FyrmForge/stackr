@@ -162,7 +162,7 @@ func (o *Orchestrator) ManageDNSDomain(ctx context.Context, orgID *string, id, d
 // at our nodes. Anything else in adopt is ignored. under is the name stackr
 // manages at and under ("" = the whole domain); a managed domain keeps the
 // one it was managed with.
-func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef) (out DNSDomain, err error) {
+func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef, confirm ...string) (out DNSDomain, err error) {
 	domain, under, err = plainNames(domain, under)
 	if err != nil {
 		return DNSDomain{}, err
@@ -211,6 +211,22 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 			return DNSDomain{}, err
 		}
 	}
+	unlock := func() {}
+	defer func() { unlock() }()
+	if exists {
+		unlock = o.lockIngress()
+		// who may use a managed domain changes: hosts of an org that may not
+		// anymore fall out of its default
+		row := rows[slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain })]
+		row.ShareAll, row.OrgIDs = len(orgIDs) == 0 && c.OrgID == nil, store.StringList(orgIDs)
+		ch := hostChange{ZoneEdit: map[string]store.DNSDomain{row.ID: row}}
+		if c.OrgID != nil {
+			ch.OrgID = *c.OrgID
+		}
+		if _, err := o.guard(ctx, ch, pinChange{}, strings.Join(confirm, "")); err != nil {
+			return DNSDomain{}, err
+		}
+	}
 	res, made, err := o.managedResource(ctx, c.OrgID, cmp.Or(scope, domain))
 	if err != nil {
 		return DNSDomain{}, err
@@ -224,6 +240,7 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		recheck = func(ctx context.Context) error { return o.dnsOverlap(ctx, c.OrgID, domain, cmp.Or(scope, domain)) }
 	}
 	d, created, err := o.dns.Manage(ctx, c.ID, c.OrgID, p, domain, under, orgIDs, recheck)
+	unlock()
 	if err != nil {
 		return d, err
 	}
@@ -241,13 +258,14 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 		if err != nil {
 			return d, err
 		}
-		var take []DNSRef
+		var take, eligible []DNSRef
 		for _, a := range plan.Adopt {
+			eligible = append(eligible, a.DNSRef)
 			if slices.Contains(adopt, a.DNSRef) {
 				take = append(take, a.DNSRef)
 			}
 		}
-		if err := o.dns.Adopt(ctx, c.ID, d.Name, take, p); err != nil {
+		if err := o.dns.Adopt(ctx, c.ID, d.Name, take, p, eligible...); err != nil {
 			return d, err
 		}
 	}
@@ -456,14 +474,21 @@ type DNSAdopt struct {
 	Serves bool   `json:"serves"`
 }
 
+// DNSConflict is an existing record that prevents an address write.
+type DNSConflict struct {
+	DNSWrite
+	Serves bool `json:"serves"`
+}
+
 // DNSManagePlan is what managing a domain does: the records stackr writes,
-// the existing ones it may adopt, and the ones outside the scope it never
+// those it may adopt, in-scope conflicts, and those outside the scope it never
 // touches. Scope is the name managed ("" = the whole domain).
 type DNSManagePlan struct {
-	Scope     string     `json:"scope,omitempty"`
-	Writes    []DNSWrite `json:"writes"`
-	Adopt     []DNSAdopt `json:"adopt"`
-	LeftAlone []DNSWrite `json:"left_alone"`
+	Scope     string        `json:"scope,omitempty"`
+	Writes    []DNSWrite    `json:"writes"`
+	Conflicts []DNSConflict `json:"conflicts"`
+	Adopt     []DNSAdopt    `json:"adopt"`
+	LeftAlone []DNSWrite    `json:"left_alone"`
 }
 
 // PlanManageDNSDomain is what ManageDNSDomain would write now and what it
@@ -542,14 +567,17 @@ func (o *Orchestrator) planZone(ctx context.Context, p dnscap.Provider, z store.
 	if err != nil {
 		return DNSManagePlan{}, err
 	}
-	plan := DNSManagePlan{Scope: scope, Writes: []DNSWrite{}, Adopt: []DNSAdopt{}, LeftAlone: []DNSWrite{}} // the API schema requires the arrays
+	plan := DNSManagePlan{Scope: scope, Writes: []DNSWrite{}, Adopt: []DNSAdopt{}, LeftAlone: []DNSWrite{}, Conflicts: []DNSConflict{}} // the API schema requires the arrays
 	for _, r := range all {
 		if !dnscap.InScope(z, r.Name) {
-			plan.LeftAlone = append(plan.LeftAlone, DNSWrite{Host: zoneHost(r.Name, zone), Type: r.Type, Value: r.Data})
+			plan.LeftAlone = append(plan.LeftAlone, DNSWrite{Host: zoneHost(r.Name, zone), Type: r.Type, Value: dnscap.DisplayValue(r)})
 		}
 	}
 	live = slices.DeleteFunc(live, func(r libdns.RR) bool { return !dnscap.InScope(z, r.Name) })
-	adoptable := dnscap.Adoptable(live, rows, zone, ips)
+	adoptable, conflicts := dnscap.Classify(live, rows, zone, ips)
+	for _, r := range conflicts {
+		plan.Conflicts = append(plan.Conflicts, DNSConflict{DNSWrite: DNSWrite{Host: zoneHost(r.Name, zone), Type: r.Type, Value: dnscap.DisplayValue(r)}, Serves: hosts[strings.ToLower(r.Name)]})
+	}
 	for _, a := range adoptable {
 		plan.Adopt = append(plan.Adopt, DNSAdopt{DNSRef: a, Host: zoneHost(a.Name, zone), Serves: hosts[strings.ToLower(a.Name)]})
 	}
@@ -607,20 +635,11 @@ func (o *Orchestrator) PlanAdoptDNSHost(ctx context.Context, orgID, host string)
 	}
 	name := dnscap.Name(host, z.Name)
 	var out []DNSAdopt
-	for _, r := range dnscap.Adoptable(live, rows, z.Name, ips) {
+	eligible, _ := dnscap.Classify(live, rows, z.Name, ips)
+	for _, r := range eligible {
 		if strings.EqualFold(r.Name, name) {
 			out = append(out, DNSAdopt{DNSRef: r, Host: dnscap.Normal(host), Serves: true})
 		}
-	}
-	elsewhere := slices.ContainsFunc(live, func(r libdns.RR) bool {
-		return strings.EqualFold(r.Name, name) &&
-			!slices.ContainsFunc(out, func(a DNSAdopt) bool { return a.Type == r.Type && a.Value == r.Data }) &&
-			!slices.ContainsFunc(rows, func(x store.DNSRecord) bool {
-				return x.Zone == z.Name && strings.EqualFold(x.Name, r.Name) && x.Type == r.Type && x.Value == r.Data
-			})
-	})
-	if elsewhere {
-		return nil, nil
 	}
 	return out, nil
 }

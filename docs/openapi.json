@@ -694,6 +694,48 @@
         ],
         "type": "object"
       },
+      "BackupEnvMovePlan": {
+        "properties": {
+          "destination_id": {
+            "type": "string"
+          },
+          "destination_label": {
+            "type": "string"
+          },
+          "dns": {
+            "$ref": "#/components/schemas/DNSMove"
+          },
+          "from_placement": {
+            "type": "string"
+          },
+          "keep_dns": {
+            "type": "boolean"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          },
+          "to_placement": {
+            "type": "string"
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "volumes",
+          "dns",
+          "from_placement",
+          "to_placement",
+          "placement"
+        ],
+        "type": "object"
+      },
       "BackupGroupView": {
         "properties": {
           "created_at": {
@@ -803,6 +845,100 @@
           "dest_id",
           "method",
           "mode"
+        ],
+        "type": "object"
+      },
+      "BackupMoveRecovery": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id",
+          "step",
+          "action",
+          "confirmed"
+        ],
+        "type": "object"
+      },
+      "BackupMoveRepairPlan": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "release_number": {
+            "type": "integer"
+          },
+          "review": {
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/BackupMoveRepairSlot"
+            },
+            "type": "array"
+          },
+          "step": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id",
+          "step",
+          "target",
+          "release_id",
+          "release_number",
+          "review",
+          "slots"
+        ],
+        "type": "object"
+      },
+      "BackupMoveRepairSlot": {
+        "properties": {
+          "ordinals": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "replicas": {
+            "type": "integer"
+          },
+          "tile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile",
+          "replicas",
+          "ordinals"
         ],
         "type": "object"
       },
@@ -1095,6 +1231,9 @@
           "kind": {
             "type": "string"
           },
+          "moves": {
+            "type": "string"
+          },
           "new": {
             "type": "string"
           },
@@ -1102,6 +1241,9 @@
             "type": "string"
           },
           "old": {
+            "type": "string"
+          },
+          "opens": {
             "type": "string"
           },
           "optional": {
@@ -1686,6 +1828,9 @@
           "connections": {
             "type": "integer"
           },
+          "contract": {
+            "type": "integer"
+          },
           "cpu": {
             "type": "number"
           },
@@ -1723,8 +1868,28 @@
           "label": {
             "type": "string"
           },
+          "last_lifecycle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectorLifecycleOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "level": {
             "type": "string"
+          },
+          "lifecycle": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectorLifecycleView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "limits_note": {
             "type": "string"
@@ -1789,6 +1954,9 @@
           "source": {
             "type": "string"
           },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -1797,6 +1965,7 @@
           }
         },
         "required": [
+          "contract",
           "id",
           "level",
           "kind",
@@ -1814,6 +1983,7 @@
           "jobs",
           "permissions",
           "hosts",
+          "stackr_proxy",
           "running",
           "status",
           "restarts",
@@ -1836,6 +2006,193 @@
         "required": [
           "name",
           "words"
+        ],
+        "type": "object"
+      },
+      "ConnectorLifecycleOutcome": {
+        "properties": {
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "source_version": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "rolled_back"
+            ],
+            "type": "string"
+          },
+          "target_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "stage",
+          "status",
+          "message",
+          "finished_at"
+        ],
+        "type": "object"
+      },
+      "ConnectorLifecycleRetryIn": {
+        "properties": {
+          "generation": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "ConnectorLifecycleStageView": {
+        "properties": {
+          "declared": {
+            "type": "boolean"
+          },
+          "public_internet": {
+            "type": "boolean"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorLifecycleStepView"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage",
+          "declared",
+          "public_internet"
+        ],
+        "type": "object"
+      },
+      "ConnectorLifecycleStepView": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "retry_safe": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "retry_safe"
+        ],
+        "type": "object"
+      },
+      "ConnectorLifecycleView": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "attempt_status": {
+            "type": "string"
+          },
+          "can_confirm": {
+            "type": "boolean"
+          },
+          "can_force_remove": {
+            "type": "boolean"
+          },
+          "can_remove": {
+            "type": "boolean"
+          },
+          "can_resume": {
+            "type": "boolean"
+          },
+          "can_retry": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "source_version": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_text": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "step_name": {
+            "type": "string"
+          },
+          "target_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "install_id",
+          "stage",
+          "status",
+          "status_text",
+          "generation",
+          "can_retry",
+          "can_confirm",
+          "can_resume",
+          "can_force_remove",
+          "can_remove"
         ],
         "type": "object"
       },
@@ -1941,6 +2298,9 @@
               }
             ]
           },
+          "contract": {
+            "type": "integer"
+          },
           "cpu": {
             "type": "number"
           },
@@ -1976,6 +2336,12 @@
           },
           "level": {
             "type": "string"
+          },
+          "lifecycle": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorLifecycleStageView"
+            },
+            "type": "array"
           },
           "limits_note": {
             "type": "string"
@@ -2014,11 +2380,18 @@
           "sees_provider_logins": {
             "type": "boolean"
           },
+          "settings_revision": {
+            "type": "string"
+          },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "version": {
             "type": "string"
           }
         },
         "required": [
+          "contract",
           "level",
           "name",
           "label",
@@ -2034,7 +2407,8 @@
           "cpu",
           "port",
           "nodes",
-          "sees_provider_logins"
+          "sees_provider_logins",
+          "stackr_proxy"
         ],
         "type": "object"
       },
@@ -2079,6 +2453,97 @@
         ],
         "type": "object"
       },
+      "ConnectorRecoveryIn": {
+        "properties": {
+          "evidence": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "job_id",
+          "generation",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "ConnectorRemovalIn": {
+        "properties": {
+          "approved": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "approved"
+        ],
+        "type": "object"
+      },
+      "ConnectorRemovalPlan": {
+        "properties": {
+          "accounts": {
+            "type": "integer"
+          },
+          "cuts_off_panel": {
+            "type": "boolean"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorPermission"
+            },
+            "type": "array"
+          },
+          "public_internet": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorLifecycleStepView"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "install_id",
+          "digest",
+          "revision",
+          "accounts",
+          "public_internet",
+          "permissions",
+          "steps"
+        ],
+        "type": "object"
+      },
       "ConnectorShareIn": {
         "properties": {
           "all": {
@@ -2112,6 +2577,9 @@
             "type": "string"
           },
           "password": {
+            "type": "string"
+          },
+          "settings_revision": {
             "type": "string"
           },
           "source": {
@@ -2336,6 +2804,29 @@
         ],
         "type": "object"
       },
+      "DNSConflict": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "serves": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "serves",
+          "host",
+          "type",
+          "value"
+        ],
+        "type": "object"
+      },
       "DNSDomainOut": {
         "properties": {
           "facts": {
@@ -2451,6 +2942,12 @@
             },
             "type": "array"
           },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/DNSConflict"
+            },
+            "type": "array"
+          },
           "left_alone": {
             "items": {
               "$ref": "#/components/schemas/DNSWrite"
@@ -2469,6 +2966,7 @@
         },
         "required": [
           "writes",
+          "conflicts",
           "adopt",
           "left_alone"
         ],
@@ -2522,6 +3020,21 @@
             },
             "type": "array"
           },
+          "code": {
+            "type": "string"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/DNSConflict"
+            },
+            "type": "array"
+          },
+          "flips": {
+            "items": {
+              "$ref": "#/components/schemas/IngressFlip"
+            },
+            "type": "array"
+          },
           "from": {
             "type": "string"
           },
@@ -2548,6 +3061,7 @@
           "from",
           "hand_back",
           "writes",
+          "conflicts",
           "adopt"
         ],
         "type": "object"
@@ -2965,6 +3479,9 @@
           "auto": {
             "type": "boolean"
           },
+          "confirm": {
+            "type": "string"
+          },
           "domain": {
             "type": "string"
           },
@@ -3116,6 +3633,9 @@
               }
             ]
           },
+          "confirm": {
+            "type": "string"
+          },
           "host": {
             "oneOf": [
               {
@@ -3161,6 +3681,9 @@
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "move": {
             "type": "string"
           },
           "path": {
@@ -3259,6 +3782,112 @@
         ],
         "type": "object"
       },
+      "EnvBackupMoveOut": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "cleanup": {
+            "items": {
+              "$ref": "#/components/schemas/MoveCleanupStatus"
+            },
+            "type": "array"
+          },
+          "error": {
+            "type": "string"
+          },
+          "from_node": {
+            "type": "string"
+          },
+          "from_placement": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "needs_attention": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "promotion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MovePromotionStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovering": {
+            "type": "boolean"
+          },
+          "recovery_action": {
+            "type": "string"
+          },
+          "recovery_reason": {
+            "type": "string"
+          },
+          "repairing": {
+            "type": "boolean"
+          },
+          "source_retained": {
+            "type": "boolean"
+          },
+          "source_touched": {
+            "type": "boolean"
+          },
+          "step": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/MoveStepOut"
+            },
+            "type": "array"
+          },
+          "target_may_write": {
+            "type": "boolean"
+          },
+          "to_node": {
+            "type": "string"
+          },
+          "to_placement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id",
+          "path",
+          "phase",
+          "from_placement",
+          "to_placement",
+          "active",
+          "needs_attention",
+          "source_touched",
+          "target_may_write",
+          "can_cancel",
+          "step",
+          "recovering",
+          "repairing",
+          "source_retained",
+          "steps",
+          "cleanup"
+        ],
+        "type": "object"
+      },
       "EnvIn": {
         "properties": {
           "auto": {
@@ -3304,6 +3933,74 @@
         ],
         "type": "object"
       },
+      "EnvMoveCancelIn": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "EnvMovePlanIn": {
+        "properties": {
+          "destination_id": {
+            "type": "string"
+          },
+          "keep_dns": {
+            "type": "boolean"
+          },
+          "placement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "placement"
+        ],
+        "type": "object"
+      },
+      "EnvMoveStartIn": {
+        "properties": {
+          "destination_id": {
+            "type": "string"
+          },
+          "keep_dns": {
+            "type": "boolean"
+          },
+          "placement": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "review",
+          "placement"
+        ],
+        "type": "object"
+      },
+      "EnvMoveStartOut": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id"
+        ],
+        "type": "object"
+      },
       "EnvOut": {
         "properties": {
           "auto": {
@@ -3346,6 +4043,16 @@
           },
           "node_id": {
             "type": "string"
+          },
+          "pin_placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "placement": {
             "type": "string"
@@ -3428,6 +4135,9 @@
                 "type": "null"
               }
             ]
+          },
+          "confirm": {
+            "type": "string"
           },
           "locked": {
             "oneOf": [
@@ -3733,6 +4443,9 @@
               }
             ]
           },
+          "outbound": {
+            "type": "boolean"
+          },
           "ping": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PeerPing"
@@ -4017,6 +4730,51 @@
         ],
         "type": "object"
       },
+      "HeadscaleAppliedIn": {
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash"
+        ],
+        "type": "object"
+      },
+      "HeadscaleRecords": {
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "check": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "none": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "file",
+          "hash",
+          "hosts",
+          "applied",
+          "none",
+          "check"
+        ],
+        "type": "object"
+      },
       "HostGrant": {
         "properties": {
           "approved_by": {
@@ -4220,6 +4978,29 @@
           "last_version",
           "version_err",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "IngressFlip": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "to_private": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "from",
+          "to",
+          "to_private"
         ],
         "type": "object"
       },
@@ -4952,6 +5733,9 @@
             },
             "type": "array"
           },
+          "confirm": {
+            "type": "string"
+          },
           "org_ids": {
             "items": {
               "type": "string"
@@ -5329,6 +6113,25 @@
         ],
         "type": "object"
       },
+      "MoveCleanupStatus": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
       "MoveEnvOut": {
         "properties": {
           "bytes": {
@@ -5489,6 +6292,27 @@
           "checks",
           "ok",
           "dns"
+        ],
+        "type": "object"
+      },
+      "MovePromotionStatus": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "release_number": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "release_id",
+          "state"
         ],
         "type": "object"
       },
@@ -6988,6 +7812,9 @@
               }
             ]
           },
+          "pr_tile_ingress": {
+            "type": "string"
+          },
           "settings": {
             "type": "string"
           },
@@ -7022,7 +7849,8 @@
           "config_repo",
           "config_branch",
           "config_path",
-          "config_auto"
+          "config_auto",
+          "pr_tile_ingress"
         ],
         "type": "object"
       },
@@ -8038,6 +8866,20 @@
         ],
         "type": "object"
       },
+      "PRIngressIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "PanelBackupIn": {
         "properties": {
           "dest": {
@@ -8581,6 +9423,9 @@
       },
       "PromoteIn": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "ticked": {
             "items": {
               "type": "string"
@@ -8593,6 +9438,69 @@
         ],
         "type": "object"
       },
+      "PromoteMoveIn": {
+        "properties": {
+          "destination_id": {
+            "type": "string"
+          },
+          "keep_dns": {
+            "type": "boolean"
+          },
+          "review": {
+            "type": "string"
+          },
+          "ticked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "review"
+        ],
+        "type": "object"
+      },
+      "PromoteMovePlan": {
+        "properties": {
+          "destination_id": {
+            "type": "string"
+          },
+          "keep_dns": {
+            "type": "boolean"
+          },
+          "move": {
+            "$ref": "#/components/schemas/BackupEnvMovePlan"
+          },
+          "release": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PromotePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          },
+          "ticked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "move",
+          "release_id"
+        ],
+        "type": "object"
+      },
       "PromotePlan": {
         "properties": {
           "access": {
@@ -8602,6 +9510,9 @@
             "type": "array"
           },
           "can_deploy": {
+            "type": "boolean"
+          },
+          "can_review_move": {
             "type": "boolean"
           },
           "plan": {
@@ -8981,6 +9892,9 @@
               "$ref": "#/components/schemas/Ref"
             },
             "type": "array"
+          },
+          "confirm": {
+            "type": "string"
           },
           "from": {
             "type": "string"
@@ -9698,6 +10612,20 @@
         },
         "type": "object"
       },
+      "SettingIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
       "Settings": {
         "properties": {
           "cpu_limit": {
@@ -10377,6 +11305,9 @@
           "name": {
             "type": "string"
           },
+          "private_only": {
+            "type": "boolean"
+          },
           "type": {
             "type": "string"
           },
@@ -10524,6 +11455,15 @@
               "$ref": "#/components/schemas/Gap"
             },
             "type": "array"
+          },
+          "opens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "opens_code": {
+            "type": "string"
           },
           "release": {
             "type": "integer"
@@ -10689,6 +11629,119 @@
         ],
         "type": "object"
       },
+      "TailscaleRemoveIn": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "install_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "install_id",
+          "force"
+        ],
+        "type": "object"
+      },
+      "TailscaleRemoveOut": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "TailscaleView": {
+        "properties": {
+          "cleanup_error": {
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "dns_in_sync": {
+            "type": "boolean"
+          },
+          "headscale": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeadscaleRecords"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "installable": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "join_error": {
+            "type": "string"
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "joining": {
+            "type": "boolean"
+          },
+          "last_report": {
+            "type": "string"
+          },
+          "listener": {
+            "type": "string"
+          },
+          "listener_ok": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "removing": {
+            "type": "boolean"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tailnet_ip": {
+            "type": "string"
+          },
+          "waiting": {
+            "type": "boolean"
+          },
+          "working": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "installable",
+          "installed",
+          "connected",
+          "joined",
+          "listener_ok",
+          "dns_in_sync",
+          "removing",
+          "joining",
+          "working",
+          "waiting"
+        ],
+        "type": "object"
+      },
       "TakeOverIn": {
         "properties": {
           "confirm": {
@@ -10711,7 +11764,15 @@
         ],
         "type": "object"
       },
-      "Tier": {
+      "TierDeleteIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TierOut": {
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -10720,35 +11781,72 @@
           "id": {
             "type": "string"
           },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            },
+            "type": "array"
+          },
           "locked": {
             "type": "boolean"
           },
           "org_id": {
             "type": "string"
           },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "position": {
             "type": "integer"
           },
           "slug": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
+          "pin",
           "id",
           "org_id",
           "slug",
           "position",
           "locked",
+          "tile_ingress",
           "created_at"
         ],
         "type": "object"
       },
       "TierPatch": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "locked": {
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pin": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -10764,8 +11862,68 @@
                 "type": "null"
               }
             ]
+          },
+          "tile_ingress": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
+        "type": "object"
+      },
+      "TierView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "id",
+          "org_id",
+          "slug",
+          "position",
+          "locked",
+          "tile_ingress",
+          "created_at"
+        ],
         "type": "object"
       },
       "TileIn": {
@@ -11225,6 +12383,9 @@
       },
       "TileIngressIn": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "tile_ingress": {
             "type": "string"
           }
@@ -13414,7 +14575,7 @@
         "x-verb": "connector.admin"
       },
       "post": {
-        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector.",
         "operationId": "admin.xconn-install",
         "parameters": [
           {
@@ -13504,7 +14665,7 @@
     },
     "/api/v1/admin/connector-installs/plan": {
       "post": {
-        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "description": "Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.",
         "operationId": "admin.xconn-plan",
         "parameters": [],
         "requestBody": {
@@ -13544,7 +14705,7 @@
     },
     "/api/v1/admin/connector-installs/{install}": {
       "delete": {
-        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Removes a contract 1 install. Refused while any connection of its kind exists. For contract 2, use the removal plan and approved removal endpoints.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "admin.xconn-remove",
         "parameters": [
           {
@@ -13595,6 +14756,238 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/lifecycle/confirm-step": {
+      "post": {
+        "description": "Records a verified step as complete. Supply the reviewed run, generation and job, with a short redacted description of what you verified.",
+        "operationId": "admin.xconn-lifecycle-confirm-step",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/lifecycle/force-remove": {
+      "post": {
+        "description": "Starts local teardown and abandons unfinished provider cleanup. Supply the reviewed run, generation and job, with a short redacted description confirming that you accept the remaining provider work.",
+        "operationId": "admin.xconn-lifecycle-force-remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/lifecycle/resume": {
+      "post": {
+        "description": "Starts a fresh runtime readiness attempt after external effects have been verified. Supply the reviewed run, generation and job, with a short redacted description.",
+        "operationId": "admin.xconn-lifecycle-resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/lifecycle/retry": {
+      "post": {
+        "description": "Retries the current attempt when the operation allows it. Use the run ID and generation from the installation's lifecycle status.",
+        "operationId": "admin.xconn-lifecycle-retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLifecycleRetryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
           },
           "default": {
             "content": {
@@ -13706,9 +15099,106 @@
         "x-verb": "connector.admin"
       }
     },
+    "/api/v1/admin/connector-installs/{install}/remove": {
+      "post": {
+        "description": "Starts contract 2 removal with the reviewed revision and approved permissions. Read the installation to follow progress while removal is in progress.",
+        "operationId": "admin.xconn-remove-start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRemovalIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/connector-installs/{install}/remove-plan": {
+      "post": {
+        "description": "Reviews the installed connector's removal steps, warnings, and required permissions without changing it.",
+        "operationId": "admin.xconn-remove-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorRemovalPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
     "/api/v1/admin/connector-installs/{install}/update": {
       "post": {
-        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "description": "Send the reviewed digest and approved permissions. A contract 2 upgrade also requires the reviewed settings revision and returns the lifecycle operation. Read the installation to follow progress and recovery options.",
         "operationId": "admin.xconn-update",
         "parameters": [
           {
@@ -18365,7 +19855,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ValueIn"
+                "$ref": "#/components/schemas/SettingIn"
               }
             }
           },
@@ -18387,6 +19877,108 @@
           }
         },
         "x-verb": "serverdefaults.set"
+      }
+    },
+    "/api/v1/admin/tailscale": {
+      "get": {
+        "operationId": "admin.tailscale",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/headscale-applied": {
+      "post": {
+        "description": "Send the hash shown with the records file. It is kept only while it is the current file's: a changed list answers 409.",
+        "operationId": "admin.tailscale-applied",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeadscaleAppliedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/uninstall": {
+      "post": {
+        "description": "Retired. Review and start removal using the connector installation lifecycle endpoints. Legacy Tailscale installations need an approved upgrade first.",
+        "operationId": "admin.tailscale-uninstall",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TailscaleRemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleRemoveOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
       }
     },
     "/api/v1/admin/upgrade": {
@@ -20074,7 +21666,7 @@
         "x-verb": "connector.manage"
       },
       "post": {
-        "description": "Copies the image into the cluster registry, starts it and waits up to a minute for it to answer. Send the digest of the plan that was reviewed and the permissions approved. A failure undoes everything.",
+        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress.",
         "operationId": "xconn.install",
         "parameters": [
           {
@@ -20229,7 +21821,7 @@
     },
     "/api/v1/orgs/{org}/connector-installs/{install}": {
       "delete": {
-        "description": "Refused while any connection of its kind exists.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
+        "description": "Removes a contract 1 install. Refused while any connection of its kind exists. For contract 2, use the removal plan and approved removal endpoints.\n\nRemoval rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
         "operationId": "xconn.remove",
         "parameters": [
           {
@@ -20296,6 +21888,270 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/lifecycle/confirm-step": {
+      "post": {
+        "description": "Records a verified step as complete. Supply the reviewed run, generation and job, with a short redacted description of what you verified.",
+        "operationId": "xconn.lifecycle-confirm-step",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/lifecycle/force-remove": {
+      "post": {
+        "description": "Starts local teardown and abandons unfinished provider cleanup. Supply the reviewed run, generation and job, with a short redacted description confirming that you accept the remaining provider work.",
+        "operationId": "xconn.lifecycle-force-remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/lifecycle/resume": {
+      "post": {
+        "description": "Starts a fresh runtime readiness attempt after external effects have been verified. Supply the reviewed run, generation and job, with a short redacted description.",
+        "operationId": "xconn.lifecycle-resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRecoveryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/lifecycle/retry": {
+      "post": {
+        "description": "Retries the current attempt when the operation allows it. Use the run ID and generation from the installation's lifecycle status.",
+        "operationId": "xconn.lifecycle-retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorLifecycleRetryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
           },
           "default": {
             "content": {
@@ -20423,9 +22279,122 @@
         "x-verb": "connector.manage"
       }
     },
+    "/api/v1/orgs/{org}/connector-installs/{install}/remove": {
+      "post": {
+        "description": "Starts contract 2 removal with the reviewed revision and approved permissions. Read the installation to follow progress while removal is in progress.",
+        "operationId": "xconn.remove-start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorRemovalIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorLifecycleView"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
+    "/api/v1/orgs/{org}/connector-installs/{install}/remove-plan": {
+      "post": {
+        "description": "Reviews the installed connector's removal steps, warnings, and required permissions without changing it.",
+        "operationId": "xconn.remove-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "install",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorRemovalPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.manage"
+      }
+    },
     "/api/v1/orgs/{org}/connector-installs/{install}/update": {
       "post": {
-        "description": "The approved list must cover everything the new version asks, or the old one keeps running untouched. If the new one does not get healthy, the old one is put back.",
+        "description": "Send the reviewed digest and approved permissions. A contract 2 upgrade also requires the reviewed settings revision and returns the lifecycle operation. Read the installation to follow progress and recovery options.",
         "operationId": "xconn.update",
         "parameters": [
           {
@@ -24509,6 +26478,408 @@
         "x-verb": "env.write"
       }
     },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move": {
+      "get": {
+        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names.",
+        "operationId": "env.backup-move-status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBackupMoveOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "org.read"
+      },
+      "post": {
+        "description": "Starts an environment move from its approved plan. If the plan changed, review it again. Follow the returned move ID for progress across jobs.",
+        "operationId": "env.backup-move-start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvMoveStartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvMoveStartOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/cancel": {
+      "post": {
+        "description": "Cancels a move whose source is still untouched. Send both IDs from the move's current status. A changed or unsafe move is refused.",
+        "operationId": "env.backup-move-cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvMoveCancelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/plan": {
+      "post": {
+        "description": "Reviews the target placement, backup destination, volumes and DNS for one environment. Send the returned placement, destination, DNS choice and review fingerprint to start this plan.",
+        "operationId": "env.backup-move-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvMovePlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupEnvMovePlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/recover": {
+      "post": {
+        "description": "Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.",
+        "operationId": "env.backup-move-recover",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupMoveRecovery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvMoveStartOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "env.move.recover"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/repair-plan": {
+      "get": {
+        "description": "Reviews the exact missing replicas of the approved release on the destination. Only a server administrator can review this repair.",
+        "operationId": "env.backup-move-repair-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupMoveRepairPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "env.move.recover"
+      }
+    },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/events": {
       "get": {
         "operationId": "env.events",
@@ -25987,6 +28358,165 @@
         "x-verb": "env.write"
       }
     },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/promote/{release}/move": {
+      "post": {
+        "description": "Starts one reviewed move and promote. Follow move_id through the environment's backup-move status, including the release job and its result.",
+        "operationId": "promote.move-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A retry with the same key, principal and body gets the first answer (kept 24 hours) instead of queuing a second job.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteMoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvMoveStartOut"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/promote/{release}/move-plan": {
+      "get": {
+        "description": "Reviews one environment's placement move and pinned release. The same confirmation covers its volumes, backup destination, DNS choice and release changes.",
+        "operationId": "promote.move-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "release",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "destination_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keep_dns",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromoteMovePlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "placement.write"
+      }
+    },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/rollback/{release}": {
       "post": {
         "operationId": "promote.rollback",
@@ -26033,6 +28563,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {
@@ -33366,7 +35906,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Tier"
+                    "$ref": "#/components/schemas/TierView"
                   },
                   "type": "array"
                 }
@@ -33414,7 +35954,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierView"
                 }
               }
             },
@@ -33475,6 +36015,54 @@
         "x-verb": "tier.write"
       }
     },
+    "/api/v1/orgs/{org}/tiers/pr": {
+      "put": {
+        "operationId": "tier.pr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PRIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRIngressIn"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tier.write"
+      }
+    },
     "/api/v1/orgs/{org}/tiers/{tier}": {
       "delete": {
         "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
@@ -33497,6 +36085,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TierDeleteIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "204": {
             "description": "No Content"
@@ -33549,7 +36147,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierOut"
                 }
               }
             },

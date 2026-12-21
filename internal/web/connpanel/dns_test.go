@@ -3,8 +3,13 @@ package connpanel
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/service"
 	ui "github.com/FyrmForge/stackr/internal/ui/dns"
@@ -45,5 +50,33 @@ func TestFactsOf(t *testing.T) {
 	out := b.String()
 	if strings.Contains(out, "<b>Flexible") || !strings.Contains(out, `rel="noopener noreferrer"`) || strings.Contains(out, "javascript:") {
 		t.Errorf("rendered:\n%s", out)
+	}
+}
+
+// A refused save of the default tile ingress draws the editor open on what
+// was picked, "direct" included, where the editor names direct "".
+func TestIngressOfKeepsThePickedDirect(t *testing.T) {
+	d := service.DNSDomain{Name: "acme.dev", TileIngress: "proxy"}
+	in := reflect.MakeSlice(reflect.TypeOf(d.Ingresses), 1, 1) // the offer's type is the service's own
+	in.Index(0).FieldByName("Name").SetString("proxy")
+	reflect.ValueOf(&d.Ingresses).Elem().Set(in)
+	for _, tc := range []struct{ posted, want string }{{"direct", ""}, {"proxy", "proxy"}} {
+		req := httptest.NewRequest("POST", "/x/tile-ingress", strings.NewReader(url.Values{"domain": {"acme.dev"}, "ingress": {tc.posted}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		c := echo.NewContext(req, httptest.NewRecorder())
+		v := ingressOf(c, d, "/x/tile-ingress", true)
+		if !v.Open || v.Picked != tc.want {
+			t.Errorf("posted %s: open %v, picked %q, want %q", tc.posted, v.Open, v.Picked, tc.want)
+		}
+	}
+}
+
+func TestDNSForwardingView(t *testing.T) {
+	var b strings.Builder
+	if err := ui.Domains(ui.DomainsView{ID: "c", Plan: &ui.PlanView{Domain: "acme.dev", Conflicts: []ui.PlanWrite{{Host: "acme.dev", Type: "URL", Value: "https://www.acme.dev/"}}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "DNS conflicts") || !strings.Contains(b.String(), "https://www.acme.dev/") {
+		t.Fatal(b.String())
 	}
 }

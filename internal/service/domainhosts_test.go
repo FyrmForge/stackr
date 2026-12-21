@@ -15,6 +15,7 @@ func TestHostsOverlap(t *testing.T) {
 		{"x.a.io", "y.a.io", false},
 		{"*.a.io", "x.y.a.io", false},
 		{"*.a.io", "*.b.io", false},
+		{"", "a.io", false},
 	} {
 		if got := hostsOverlap(c.a, c.b); got != c.want {
 			t.Errorf("hostsOverlap(%q, %q) = %v", c.a, c.b, got)

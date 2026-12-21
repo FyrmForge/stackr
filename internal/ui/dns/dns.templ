@@ -29,6 +29,14 @@ type DomainsView struct {
 	Rows     []DomainRow
 	Plan     *PlanView    // the confirm that comes before managing a domain; nil = none
 	Suggest  []Suggestion // the setup card: a domain the panel or the tiles sit on
+	Ask      *c.AskView   // a change that flips addresses or moves envs, waiting for its one yes
+}
+
+// ask is Ask aimed at this list.
+func (v DomainsView) ask() c.AskView {
+	a := *v.Ask
+	a.Target = "#" + listID(v.ID)
+	return a
 }
 
 // Suggestion offers managing Host (the panel address when Panel, else the
@@ -55,6 +63,7 @@ type PlanView struct {
 	Manage     string
 	Busy       string // said while the manage runs, "" = nothing to say
 	Writes     []PlanWrite
+	Conflicts  []PlanWrite
 	Adopt      []PlanAdopt
 	LeftAlone  []PlanWrite
 	// Rescope: the confirm changes a managed domain's scope. HandBack is
@@ -90,6 +99,8 @@ type DomainRow struct {
 	Open                       *RecordsView // the custom records, open under the row; nil = closed
 	All                        bool
 	Orgs                       []Org
+	ShareOnly                  bool         // "Only these orgs" was picked in a refused save: draw it so
+	ShareError                 string       // why the share was refused
 	Ingress                    *IngressView // the default tile ingress; nil = the connection offers none
 	Facts                      []FactRow
 }
@@ -100,8 +111,8 @@ type DomainRow struct {
 // and ingress, Cancel redraws the list with the editor shut.
 type IngressView struct {
 	Action, Cancel, Label, Picked string
-	Choices               []IngressChoice
-	Open                  bool
+	Choices                       []IngressChoice
+	Open                          bool
 }
 
 // IngressChoice is an ingress the connection offers.
@@ -130,7 +141,7 @@ func leftAlone(p PlanView) string {
 // share is a managed domain's "Available to": every org when none is
 // ticked, as the service reads an empty list.
 func share(v DomainsView, d DomainRow) connectors.ShareView {
-	sv := connectors.ShareView{ID: listID(v.ID) + "-" + d.Name, Action: d.Manage, Target: "#" + listID(v.ID), Hidden: map[string]string{"domain": d.Name}, All: true}
+	sv := connectors.ShareView{ID: listID(v.ID) + "-" + d.Name, Action: d.Manage, Target: "#" + listID(v.ID), Hidden: map[string]string{"domain": d.Name}, All: !d.ShareOnly, Error: d.ShareError}
 	for _, o := range d.Orgs {
 		sv.Orgs = append(sv.Orgs, connectors.ShareOrg{ID: o.ID, Name: o.Name, On: o.On})
 		if o.On {
@@ -230,6 +241,9 @@ templ Domains(v DomainsView) {
 		}
 		if v.Note != "" {
 			<p class="text-sm text-rw-success" role="status">{ v.Note }</p>
+		}
+		if v.Ask != nil {
+			@c.Ask(v.ask())
 		}
 		if len(v.Rows) == 0 && v.Error == "" {
 			<p class="text-sm text-rw-faint">No domains on this account.</p>
@@ -448,6 +462,17 @@ templ plan(v DomainsView, p PlanView) {
 			<p class="mb-1.5 text-xs font-medium text-rw-muted">stackr writes these now.</p>
 			<ul class="modal-list">
 				for _, w := range p.Writes {
+					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
+				}
+			</ul>
+		</div>
+	}
+	if len(p.Conflicts) > 0 {
+		<div>
+			<p class="mb-1.5 text-xs font-medium text-rw-text">DNS conflicts</p>
+			<p class="text-xs text-rw-muted">These records stay in place. Choose Replace when attaching a name to take it over.</p>
+			<ul class="modal-list">
+				for _, w := range p.Conflicts {
 					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
 				}
 			</ul>

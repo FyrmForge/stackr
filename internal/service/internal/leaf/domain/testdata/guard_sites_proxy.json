@@ -29,7 +29,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ],
                   "not": [
                     {
@@ -81,7 +82,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -102,7 +104,8 @@
               "match": [
                 {
                   "host": [
-                    "open.example.com"
+                    "open.example.com",
+                    "open.example.com."
                   ]
                 }
               ],
@@ -123,7 +126,8 @@
               "match": [
                 {
                   "host": [
-                    "same.example.com"
+                    "same.example.com",
+                    "same.example.com."
                   ],
                   "not": [
                     {
@@ -175,7 +179,8 @@
               "match": [
                 {
                   "host": [
-                    "same.example.com"
+                    "same.example.com",
+                    "same.example.com."
                   ]
                 }
               ],
@@ -222,7 +227,12 @@
         },
         "https": {
           "automatic_https": {
-            "disable_redirects": true
+            "disable_redirects": true,
+            "skip_certificates": [
+              "app.example.com.",
+              "open.example.com.",
+              "same.example.com."
+            ]
           },
           "listen": [
             ":443"
@@ -243,7 +253,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ],
                   "not": [
                     {
@@ -294,7 +305,8 @@
               "match": [
                 {
                   "host": [
-                    "app.example.com"
+                    "app.example.com",
+                    "app.example.com."
                   ]
                 }
               ],
@@ -314,7 +326,8 @@
               "match": [
                 {
                   "host": [
-                    "open.example.com"
+                    "open.example.com",
+                    "open.example.com."
                   ]
                 }
               ],
@@ -335,7 +348,8 @@
               "match": [
                 {
                   "host": [
-                    "same.example.com"
+                    "same.example.com",
+                    "same.example.com."
                   ],
                   "not": [
                     {
@@ -386,7 +400,8 @@
               "match": [
                 {
                   "host": [
-                    "same.example.com"
+                    "same.example.com",
+                    "same.example.com."
                   ]
                 }
               ],

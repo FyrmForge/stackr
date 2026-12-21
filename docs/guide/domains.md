@@ -48,7 +48,11 @@ stkr server connectors unmanage <connector> example.com
 stkr server connectors takeover <connector> example.com --confirm example.com
 ```
 
-`manage` takes over the existing records a tile already serves, as the panel ticks them. `--adopt=false` leaves them alone.
+The plan shows DNS conflicts even before a tile uses a name. Namecheap URL, URL301 and FRAME records can send visitors to a forwarding server. They block a tile address just like a parking CNAME. Managing a zone leaves these records alone. At attach, review the name before choosing Replace.
+
+By default, `manage` adopts eligible node addresses for served names. A conflicting record on the same name prevents adoption. Use `--adopt=false` to skip adoption.
+
+If a tile already has both an address and a redirect, check the address against the ingress IP. In Namecheap, remove only the unwanted forwarding record. Verify DNS and HTTPS afterward.
 
 To manage only part of a domain, give the name below it. stackr then writes only at and under `stackr.example.com` and never touches the rest. The plan lists the records it leaves alone. The domain list shows `managed under stackr.example.com`.
 
@@ -165,14 +169,27 @@ stkr org domains example.com
 
 Without a domain it lists the domains; with one it prints the domain and its records.
 
+## Private sites
+
+An address can skip public DNS and answer only over your tailnet. See [Tailscale](tailscale.md). Such a host gets no A or AAAA record from stackr.
+
 ## Certificates
 
-For a managed domain stackr gets wildcard certificates through DNS. A wildcard covers one level only, so stackr gets one per level in use:
+On a worker, an exact public hostname gets its own certificate. Make sure the public hostname reaches that worker for ACME validation. An explicit wildcard route on a managed domain still uses DNS validation through the controller.
+
+On the controller, stackr gets wildcard certificates through DNS for managed domains. A wildcard covers one level only, so stackr gets one per level in use:
 
 - Typed one-level names like `shop.example.com` share `*.example.com`.
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.
 
 The domain itself and anything else gets its own certificate. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
+
+## Paths and logins
+
+- A path is cleaned when you save it (`/admin/` becomes `/admin`) and compared without case. `/Admin` and `/admin` are one address, and a row with a login wins over an open one.
+- A row served over plain HTTP only keeps its login on port 443 as well, and there it comes before a `proxy_custom` route, unless it would sit before a stronger login of another row. A row with no login or a redirect stays off port 443.
+- A request that writes the path with `;` or `\` (`/admin;x=1`, `/\admin`) gets the same login as the row, since some apps read it as `/admin`.
+- A row Caddy cannot load (a bad host name, an unknown handler in raw Caddy config) is held and shows a problem; the other rows still apply.
 
 ## Node public address
 
@@ -212,23 +229,23 @@ On Hetzner, a floating IP must also be configured on the box's network interface
 
 ## When your address changes
 
-Home internet providers change your address now and then. When a node's Automatic address changes from X to Y, stackr moves every A record that pointed at X.
+Home internet providers change your address now and then. When a node's Automatic address changes from X to Y, stackr moves eligible managed A records that pointed at X.
 
 What moves, in the zones stackr manages:
 
 - Records stackr made, and your custom records.
-- Records made outside stackr, if they are inside the scope of the connector (IPv4 A records only).
+- External A records you ticked when managing the zone or changing its scope. Stackr checks the selection again on each attempt.
 - The panel address when it is set to an IP.
 
 What does not move:
 
 - MX, TXT, CAA, CNAME and AAAA records of yours.
-- Records outside the scope of a connector. The notice lists them as "not moved".
+- Unselected records, even if they point at X, and records outside the connector’s scope. **Move now** respects these limits too.
 - Records declared in a stack file. The notice names them: edit the file.
 - Zones stackr does not manage. Move those by hand.
 - Anything while another node still uses X, or Y already belongs to a node outside the move. stackr waits and says so.
 
-Records stackr made follow at once, and so do the others, when the new address is confirmed: two other nodes see it, or one node and the outside lookup. A change backed only by a node's own lookup moves nothing by itself, not even stackr's own records. That is for a later change. When a home line changes address the old one is dead and the sites are already down, so a wait for a click would fail exactly when the feature is needed. The first move away from a typed address, or from records held before Automatic, always needs the test or Move now, however many nodes see the new address (see Node public address above). stackr first tests the new address from outside, asking for the node's own host name and checking that the answer comes from one of the change's nodes. If it answers, the change goes. If not, the row says why: the new address did not answer, another server answers there, or stackr could not test it from here.
+Managed records follow when the new address is confirmed: two other nodes see it, or one node and the outside lookup. A change backed only by a node's own lookup moves nothing by itself, not even stackr's own records. That is for a later change. When a home line changes address the old one is dead and the sites are already down, so a wait for a click would fail exactly when the feature is needed. The first move away from a typed address, or from records held before Automatic, always needs the test or Move now, however many nodes see the new address (see Node public address above). stackr first tests the new address from outside, asking for the node's own host name and checking that the answer comes from one of the change's nodes. If it answers, the change goes. If not, the row says why: the new address did not answer, another server answers there, or stackr could not test it from here.
 
 With one server, stackr tests the new address through its own router. If your router does not allow that, a change that needs the test waits for Move now. Press it in Admin, Domains, or run `stkr server address move-now <id>`; it also works when another node still uses one of the addresses. The email for a waiting change has a Move now button that opens the same page. Dismiss a change to leave its records where they are.
 

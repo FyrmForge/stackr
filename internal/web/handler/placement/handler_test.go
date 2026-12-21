@@ -1,11 +1,18 @@
 package placement_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/hamr/pkg/server"
 
@@ -14,6 +21,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 	"github.com/FyrmForge/stackr/internal/service/servicetest"
 	"github.com/FyrmForge/stackr/internal/web"
+	"github.com/FyrmForge/stackr/internal/web/render"
 )
 
 type browser struct {
@@ -24,7 +32,11 @@ type browser struct {
 
 func newBrowser(t *testing.T, role string) browser {
 	t.Helper()
-	env := servicetest.New(t)
+	return browserFor(t, servicetest.New(t), role)
+}
+
+func browserFor(t *testing.T, env *servicetest.Env, role string) browser {
+	t.Helper()
 	srv, err := server.New(server.WithDevMode(true))
 	if err != nil {
 		t.Fatal(err)
@@ -101,13 +113,36 @@ func TestNoNodeNames(t *testing.T) {
 // A stack pin that puts an env on another node answers with the move dialog:
 // the env's line, its checks, and a confirm typed with the stack's slug that
 // posts back to the pin route.
+func TestFirstPlacementPinDoesNotOpenMoveDialog(t *testing.T) {
+	b := newBrowser(t, "owner")
+	org, err := b.env.Store.Orgs.GetBySlug(t.Context(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := b.env.Tile(t, org.ID).Env
+	worker := b.env.Worker(t, "first-worker", "issuer")
+	admin := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	if _, err := b.env.Orch.CreatePlacement(t.Context(), admin, service.PlacementSpec{Name: "first", Node: "first-worker", OpenToAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	rec := b.do(t, "POST", "/acme/shop/dev/-/placement/pin", url.Values{"placement": {"first"}})
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "Start move") || !strings.Contains(body, "first") {
+		t.Fatalf("first placement = %d %s", rec.Code, body)
+	}
+	e, err := b.env.Store.Environments.Get(t.Context(), env)
+	if err != nil || e.NodeID != worker {
+		t.Fatalf("first placement node = %q, %v", e.NodeID, err)
+	}
+}
+
 func TestStackPinMoveDialog(t *testing.T) {
 	b := newBrowser(t, "owner")
 	og, err := b.env.Store.Orgs.GetBySlug(t.Context(), "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.env.Tile(t, og.ID)
+	b.env.StoppedTile(b.env.Tile(t, og.ID).ID)
 	b.env.Worker(t, "w9", "iss")
 	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
 	if _, err := b.env.Orch.CreatePlacement(t.Context(), adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true}); err != nil {
@@ -138,9 +173,339 @@ func TestMemberCannotPin(t *testing.T) {
 	if !strings.Contains(body, "Runs on") || strings.Contains(body, "/placement/pin") {
 		t.Errorf("member got a write form\n%s", body)
 	}
-	for _, p := range []string{"/acme/-/placement/pin", "/acme/shop/-/placement/pin", "/acme/shop/dev/-/placement/pin", "/acme/shop/dev/-/placement/move", "/acme/shop/dev/-/placement/ingress"} {
+	for _, p := range []string{
+		"/acme/-/placement/pin", "/acme/shop/-/placement/pin", "/acme/shop/dev/-/placement/pin", "/acme/shop/dev/-/placement/move",
+		"/acme/shop/dev/-/placement/move/review", "/acme/shop/dev/-/placement/move/start", "/acme/shop/dev/-/placement/move/cancel",
+		"/acme/shop/dev/-/placement/ingress",
+	} {
 		if rec := m.do(t, "POST", p, url.Values{"placement": {"default"}}); rec.Code != http.StatusForbidden {
 			t.Errorf("member POST %s = %d, want 403", p, rec.Code)
 		}
+	}
+}
+
+func TestBackupEnvironmentMoveReview(t *testing.T) {
+	seed := servicetest.New(t)
+	router := service.NewRouter(nil)
+	ctx := t.Context()
+	nodes, err := seed.Store.Nodes.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range nodes {
+		router.Set(node.ID, seed.Docker)
+	}
+	if err := seed.Orch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env := servicetest.NewWith(t, []service.Option{service.WithDocker(router)}, func(cfg *service.Config) {
+		cfg.DBPath, cfg.DataDir = seed.Config.DBPath, seed.Config.DataDir
+	})
+	b := browserFor(t, env, "owner")
+	og, err := b.env.Store.Orgs.GetBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tile := b.env.Tile(t, og.ID)
+	if err := b.env.Orch.FinishServerSetup(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.env.Store.Tiles.Delete(ctx, tile.ID); err != nil {
+		t.Fatal(err)
+	}
+	router.Set(b.env.Worker(t, "internal-worker-id", "issuer"), b.env.Docker)
+	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	if _, err := b.env.Orch.CreatePlacement(ctx, adm, service.PlacementSpec{Name: "far", Node: "internal-worker-id", OpenToAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	const route = "/acme/shop/dev/-/placement"
+	rec := b.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}})
+	body := rec.Body.String()
+	for _, want := range []string{"Move dev to far?", "The environment is unavailable during the move.", "Start move", route + "/move/start"} {
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("review lacks %q (%d)\n%s", want, rec.Code, body)
+		}
+	}
+	if strings.Contains(body, "internal-worker-id") {
+		t.Fatal("review disclosed the destination node")
+	}
+	match := regexp.MustCompile(`hx-vals="([^"]*review[^"]*)"`).FindStringSubmatch(body)
+	var vals map[string]string
+	if len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &vals) != nil || vals["review"] == "" {
+		t.Fatal("review was missing its approval token")
+	}
+	form := url.Values{}
+	for key, value := range vals {
+		form.Set(key, value)
+	}
+	form.Set("keep_dns", "true")
+	rec = b.do(t, "POST", route+"/move/start", form)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Review it again") {
+		t.Fatalf("changed choice after review = %d\n%s", rec.Code, rec.Body)
+	}
+	form.Set("keep_dns", "false")
+	rec = b.do(t, "POST", route+"/move/start", form)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Redirect"), "tab=moving") {
+		t.Fatalf("start = %d %s\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	rec = b.do(t, "GET", route+"/move/status", nil)
+	body = rec.Body.String()
+	for _, want := range []string{"Move to far", "Back up source volumes", "Restore on the destination", `sse-swap="move"`, "Job log"} {
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("progress lacks %q (%d)\n%s", want, rec.Code, body)
+		}
+	}
+	if strings.Contains(body, "internal-worker-id") || strings.Contains(body, "every 2s") {
+		t.Fatal("progress used a node name or browser polling")
+	}
+	log := regexp.MustCompile(`href="([^"]+/jobs/[^"]+)"`).FindStringSubmatch(body)
+	if len(log) != 2 {
+		t.Fatal("progress did not link to its job log")
+	}
+	if res := b.do(t, "GET", html.UnescapeString(log[1]), nil); res.Code != http.StatusOK {
+		t.Fatalf("move job log = %d", res.Code)
+	}
+	// The same view is streamed from durable state for other open panels.
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(200*time.Millisecond, cancel)
+	defer timer.Stop()
+	req := httptest.NewRequestWithContext(sctx, "GET", route+"/move/events?view=progress", nil)
+	req.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+	stream := httptest.NewRecorder()
+	b.h.ServeHTTP(stream, req)
+	if !strings.Contains(stream.Body.String(), "event: move") || !strings.Contains(stream.Body.String(), "Move to far") {
+		t.Fatalf("move stream = %d\n%s", stream.Code, stream.Body)
+	}
+}
+
+func TestBackupEnvironmentMoveRecoveryReloadAndSSE(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	seed := servicetest.New(t)
+	dest := servicetest.New(t)
+	controller, err := seed.Store.Nodes.GetByRole(ctx, "controller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := service.NewRouter(nil)
+	router.Set(controller.ID, seed.Docker)
+	if err := seed.Orch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	env := servicetest.NewWith(t, []service.Option{service.WithDocker(router)}, func(cfg *service.Config) {
+		cfg.DBPath, cfg.DataDir = seed.Config.DBPath, seed.Config.DataDir
+	})
+	admin := browserFor(t, env, "admin")
+	org, err := env.Store.Orgs.GetBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded := env.Tile(t, org.ID)
+	if err := env.Orch.FinishServerSetup(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	releaseJob := sync.OnceFunc(func() { close(release) })
+	defer releaseJob()
+	router.Set(controller.ID, env.InterruptedMoveSource(t, seeded, func(jobCtx context.Context) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return errors.New("source inspection failed")
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-jobCtx.Done():
+			return jobCtx.Err()
+		}
+	}))
+	router.Set(env.Worker(t, "move-worker", "issuer"), dest.Docker)
+	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
+	if _, err := env.Orch.CreatePlacement(ctx, adm, service.PlacementSpec{Name: "far", Node: "move-worker", OpenToAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	const route = "/acme/shop/dev/-/placement"
+	plan := admin.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}})
+	match := regexp.MustCompile(`hx-vals="([^"]*review[^"]*)"`).FindStringSubmatch(plan.Body.String())
+	var vals map[string]string
+	if plan.Code != http.StatusOK || len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &vals) != nil {
+		t.Fatalf("review = %d %s", plan.Code, plan.Body)
+	}
+	form := url.Values{}
+	for key, value := range vals {
+		form.Set(key, value)
+	}
+	start := admin.do(t, "POST", route+"/move/start", form)
+	if start.Code != http.StatusOK || !strings.Contains(start.Header().Get("HX-Redirect"), "tab=moving") {
+		t.Fatalf("start = %d %s", start.Code, start.Body)
+	}
+	var status *service.MoveStatus
+	for {
+		status, err = env.Orch.BackupEnvMoveStatus(ctx, seeded.Env, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != nil && status.RecoveryAction == service.BackupMoveResume {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("move did not enter recovery: %+v", status)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	failed := admin.do(t, "GET", route+"/move/status", nil)
+	if failed.Code != http.StatusOK || !strings.Contains(failed.Body.String(), "Verify and continue the move") {
+		t.Fatalf("admin recovery controls = %d %s", failed.Code, failed.Body)
+	}
+	ownerID := env.User(t, "move-owner@acme.test", false)
+	env.Member(t, org.ID, ownerID, "owner")
+	owner := browser{env, admin.h, env.Session(t, ownerID)}
+	if noControl := owner.do(t, "GET", route+"/move/status", nil); strings.Contains(noControl.Body.String(), "Verify and continue the move") {
+		t.Fatal("owner saw server admin recovery")
+	}
+	recoverForm := url.Values{
+		"move_id": {status.Move.ID}, "job_id": {status.JobID}, "step": {status.MoveStep},
+		"action": {string(status.RecoveryAction)}, "confirmed": {"true"},
+	}
+	if got := owner.do(t, "POST", route+"/move/recover", recoverForm); got.Code != http.StatusForbidden {
+		t.Fatalf("owner recovery = %d %s", got.Code, got.Body)
+	}
+	startRecovery := admin.do(t, "POST", route+"/move/recover", recoverForm)
+	if startRecovery.Code != http.StatusOK || !strings.Contains(startRecovery.Body.String(), "Checking recovery on both nodes") {
+		t.Fatalf("recovery = %d %s", startRecovery.Code, startRecovery.Body)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("recovery did not inspect the source")
+	}
+	reload := admin.do(t, "GET", route+"/move/status", nil)
+	if reload.Code != http.StatusOK || !strings.Contains(reload.Body.String(), "Checking recovery on both nodes") ||
+		strings.Contains(reload.Body.String(), "Verify and continue the move") {
+		t.Fatalf("reloaded pending recovery = %d %s", reload.Code, reload.Body)
+	}
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	req := httptest.NewRequestWithContext(streamCtx, "GET", route+"/move/events?view=progress", nil)
+	req.AddCookie(&http.Cookie{Name: env.Orch.Sessions().CookieName(), Value: admin.session})
+	events := &moveStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan string, 8)}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		admin.h.ServeHTTP(events, req)
+	}()
+	for _, expected := range []string{
+		"Checking recovery on both nodes", "Move needs attention.",
+	} {
+		for received := false; !received; {
+			select {
+			case body := <-events.frames:
+				received = strings.Contains(body, "event: move") && strings.Contains(body, expected)
+			case <-ctx.Done():
+				latest, _ := env.Orch.BackupEnvMoveStatus(context.WithoutCancel(ctx), seeded.Env, status.Move.ID)
+				if latest != nil {
+					current, _ := env.Orch.GetJob(context.WithoutCancel(ctx), latest.JobID)
+					t.Fatalf("recovery SSE did not show %q: step %s phase %s job %s %s", expected, latest.MoveStep, latest.Move.Phase, current.State, current.Error)
+				}
+				t.Fatalf("recovery SSE did not show %q", expected)
+			}
+		}
+		releaseJob()
+	}
+	stopStream()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("recovery SSE did not close")
+	}
+}
+
+func TestMovePromotionProgressReloadAndSSE(t *testing.T) {
+	b := newBrowser(t, "owner")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	org, err := b.env.Store.Orgs.GetBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := b.env.Tile(t, org.ID)
+	if err := b.env.Orch.FinishServerSetup(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	release := b.env.Release(t, env.Stack, 17)
+	target := b.env.Worker(t, "move-worker", "issuer")
+	const page = "/acme/shop/dev"
+	const base = page + "/-/placement"
+	openStream := func(path string) <-chan string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+		req.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+		rec := &moveStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan string, 8)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			b.h.ServeHTTP(rec, req)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		return rec.frames
+	}
+	waitFor := func(frames <-chan string, expected string) {
+		t.Helper()
+		for {
+			select {
+			case frame := <-frames:
+				if strings.Contains(frame, expected) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("SSE never showed %q", expected)
+			}
+		}
+	}
+	secondTab := openStream(render.ReleaseMoveEvents(base, release, ""))
+	move, finish := b.env.RunningMovePromotion(t, env.Env, release, target, 17)
+	if rec := b.do(t, http.MethodGet, base+"/move/repair-review?"+url.Values{"move_id": {move}}.Encode(), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("owner could review release repair: %d %s", rec.Code, rec.Body)
+	}
+	waitFor(secondTab, "event: promotion")
+	review := b.do(t, "GET", page+"/-/drawer?tab=releases&plan="+release, nil)
+	fragment := render.MoveStatusURL(base, move)
+	if review.Code != http.StatusOK || !strings.Contains(review.Body.String(), fragment) || strings.Contains(review.Body.String(), "Starting move and promote") {
+		t.Fatalf("opened release review = %d %s", review.Code, review.Body)
+	}
+	req := httptest.NewRequestWithContext(ctx, "GET", render.MoveProgressURL(page, env.Env, move), nil)
+	req.AddCookie(&http.Cookie{Name: b.env.Orch.Sessions().CookieName(), Value: b.session})
+	reload := httptest.NewRecorder()
+	b.h.ServeHTTP(reload, req)
+	if reload.Code != http.StatusOK || !strings.Contains(reload.Body.String(), fragment) {
+		t.Fatalf("reloaded move = %d %s", reload.Code, reload.Body)
+	}
+	stream := openStream(base + "/move/events?view=progress&move_id=" + move)
+	waitFor(stream, "Promoting release 17.")
+	finish()
+	waitFor(stream, "Release 17 was promoted.")
+	final := b.do(t, "GET", fragment, nil)
+	if final.Code != http.StatusOK || !strings.Contains(final.Body.String(), "Release 17 was promoted.") {
+		t.Fatalf("reloaded result = %d %s", final.Code, final.Body)
+	}
+}
+
+type moveStreamRecorder struct {
+	*httptest.ResponseRecorder
+	frames chan string
+}
+
+func (r *moveStreamRecorder) Flush() {
+	r.ResponseRecorder.Flush()
+	select {
+	case r.frames <- r.Body.String():
+	default:
 	}
 }

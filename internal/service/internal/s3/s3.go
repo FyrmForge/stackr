@@ -29,14 +29,18 @@ type Destination interface {
 
 var ErrNotFound = errors.New("backup destination: no such object")
 
+// ProbeKey is the test object of a destination check. Under "stackr/" but
+// beside every run's own prefix, so no listing of a run's archives (the prune
+// among them) sees a leftover.
+const ProbeKey = "stackr/.stackr-probe"
+
 // Probe checks a destination by writing and deleting a small object. An
 // S3 refusal comes back as its code and message alone.
 func Probe(ctx context.Context, d Destination) error {
-	const key = ".stackr-probe"
-	if err := d.Put(ctx, key, bytes.NewReader([]byte("ok"))); err != nil {
+	if err := d.Put(ctx, ProbeKey, bytes.NewReader([]byte("ok"))); err != nil {
 		return short(err)
 	}
-	return short(d.Delete(ctx, key))
+	return short(d.Delete(ctx, ProbeKey))
 }
 
 func short(err error) error {

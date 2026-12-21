@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	hamrmw "github.com/FyrmForge/hamr/pkg/middleware"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
@@ -103,18 +104,26 @@ func (h *handler) xinst(c *echo.Context) (xinst, error) {
 // frame is the shell the tile drawer uses: title, status word, the tab strip
 // and the stream that keeps the header and the Status tab current.
 func (x xinst) frame(tab string) comp.DrawerView {
+	if x.v.Lifecycle != nil {
+		tab = "status"
+	}
 	f := comp.DrawerView{
-		Node:     "xinstall:" + x.id,
-		Title:    x.v.Label,
-		Icon:     "connector",
-		Kind:     x.v.Version,
-		Base:     x.base,
-		Tabs:     xui.Tabs,
-		Tab:      tab,
-		Status:   x.v.Word(),
-		Stream:   x.base + "/live?tab=" + tab,
-		Actions:  comp.LiveHead(x.base, tab, templ.NopComponent),
-		Location: "on " + x.v.NodeName,
+		Node:      "xinstall:" + x.id,
+		Title:     x.v.Label,
+		Icon:      "connector",
+		Kind:      x.v.Version,
+		Base:      x.base,
+		Tabs:      xui.Tabs,
+		Tab:       tab,
+		Notice:    xui.Badge(x.v.Word()),
+		Stream:    x.base + "/live?tab=" + tab,
+		StreamEnd: "end",
+		Actions:   comp.LiveHead(x.base, tab, templ.NopComponent),
+		Location:  "on " + x.v.NodeName,
+	}
+	if x.v.Lifecycle != nil {
+		f.Tabs = xui.Tabs[:1]
+		f.Stream += "&lifecycle=1"
 	}
 	if !contains(xui.Tabs, tab) {
 		f.Tab = xui.Tabs[0]
@@ -134,13 +143,49 @@ func contains(s []string, v string) bool {
 }
 
 func (x xinst) status() xui.StatusView {
-	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName}
+	s := xui.StatusView{Word: x.v.Word(), Sentence: x.v.Status, Node: x.v.NodeName, Base: x.base}
+	if run := x.v.Lifecycle; run != nil {
+		s.Lifecycle = &xui.LifecycleStatus{
+			Stage: run.Stage, Status: run.StatusText, Step: run.StepName, Outcome: run.AttemptStatus,
+			Attempt: run.Attempt, Error: run.Error, RunID: run.RunID, JobID: run.JobID, Generation: run.Generation,
+			CanRetry: run.CanRetry, CanConfirm: run.CanConfirm, CanResume: run.CanResume,
+			CanForceRemove: run.CanForceRemove, CanRemove: run.CanRemove,
+		}
+	}
+	if result := x.v.LastLifecycle; result != nil {
+		s.LastLifecycle = &xui.LifecycleOutcome{
+			Message: result.Message, From: result.SourceVersion, To: result.TargetVersion,
+			RolledBack: result.Status == "rolled_back", FinishedAt: result.FinishedAt,
+		}
+	}
 	if x.v.Running && x.v.Since != nil {
 		s.Since = *x.v.Since
 		s.Restarts = x.v.Restarts
 	}
 	for _, p := range x.v.Problems {
 		s.Problems = append(s.Problems, xui.Problem{Message: p.Message, Since: p.Since})
+	}
+	return s
+}
+
+// xstatus is status plus the Tailscale panel when this is the bound
+// Tailscale install (a server level one, so the viewer is an admin).
+func (h *handler) xstatus(ctx context.Context, x xinst) xui.StatusView {
+	s := x.status()
+	if x.org != nil || !h.orch.IsTailscaleInstall(ctx, x.id) {
+		return s
+	}
+	t, err := h.orch.TailscaleStatus(ctx, x.p)
+	if err != nil || !t.Installed {
+		return s
+	}
+	s.TS = &xui.TSView{Mode: t.Mode, Phase: t.Phase, Joined: t.Joined, TailnetIP: t.TailnetIP, Listener: t.Listener,
+		ListenerOK: t.ListenerOK, DNSInSync: t.DNSInSync, Snippet: t.Snippet, ApplyURL: x.base + "/headscale-applied"}
+	if at, err := time.Parse(time.RFC3339, t.LastReport); err == nil {
+		s.TS.LastReport = at
+	}
+	if r := t.Headscale; r != nil && !r.None {
+		s.TS.Records = &xui.TSRecords{File: r.File, Hash: r.Hash, Check: r.Check, Applied: r.Applied}
 	}
 	return s
 }
@@ -176,7 +221,15 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 	for _, p := range x.v.Hosts {
 		v.Hosts = append(v.Hosts, xui.Host{Host: p.Host, Reason: p.Reason})
 	}
-	if x.v.Connections == 0 {
+	if x.v.StackrProxy {
+		v.Hosts = append(v.Hosts, xui.Host{Host: "stackr's private listener", Reason: "It serves the private sites of every org."})
+	}
+	switch {
+	case x.v.Contract == 2:
+		v.RemoveReview = x.base + "/remove-plan"
+	case x.org == nil && h.orch.IsTailscaleInstall(ctx, x.id):
+		h.tsRemove(ctx, x, &v)
+	case x.v.Connections == 0:
 		v.Remove = &comp.ConfirmView{
 			Button:  "Remove connector",
 			Title:   "Remove " + x.v.Label + "?",
@@ -188,6 +241,12 @@ func (h *handler) xsettings(ctx context.Context, x xinst) xui.SettingsView {
 	return v
 }
 
+// tsRemove is the uninstall of the Tailscale install: it disconnects first,
+// and says what is left to remove by hand. Force shows only after a failed cleanup.
+func (h *handler) tsRemove(_ context.Context, _ xinst, v *xui.SettingsView) {
+	v.RemoveNote = "Upgrade Tailscale to review and remove it with lifecycle cleanup."
+}
+
 func (h *handler) xbody(c *echo.Context, x xinst, f comp.DrawerView) templ.Component {
 	switch f.Tab {
 	case "logs":
@@ -195,7 +254,7 @@ func (h *handler) xbody(c *echo.Context, x xinst, f comp.DrawerView) templ.Compo
 	case "settings":
 		return xui.Settings(h.xsettings(c.Request().Context(), x))
 	}
-	return xui.Status(x.status(), true)
+	return xui.Status(h.xstatus(c.Request().Context(), x), true)
 }
 
 // xshow draws the drawer on a tab; note and msg are what an action says.
@@ -287,7 +346,14 @@ func (h *handler) xRemove(c *echo.Context) error {
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
-	if err := h.orch.RemoveConnectorInstall(c.Request().Context(), x.p, x.org, x.id); err != nil {
+	ctx := c.Request().Context()
+	if x.org == nil && h.orch.IsTailscaleInstall(ctx, x.id) {
+		note, err := h.orch.UninstallTailscale(ctx, x.p, x.id, c.FormValue("force") == "1")
+		if err != nil {
+			return h.xdone(c, x, err)
+		}
+		hamrmw.SetFlash(c, note, hamrmw.FlashInfo)
+	} else if err := h.orch.RemoveConnectorInstall(ctx, x.p, x.org, x.id); err != nil {
 		return h.xdone(c, x, err)
 	}
 	to := "/"
@@ -296,6 +362,26 @@ func (h *handler) xRemove(c *echo.Context) error {
 	}
 	_, err = redirect(c, to)
 	return err
+}
+
+// POST <base>/headscale-applied (hash): the owner put the records file in place.
+func (h *handler) xApplied(c *echo.Context) error {
+	x, err := h.xinst(c)
+	if err != nil {
+		return middleware.HTTPError(err)
+	}
+	if x.org != nil || !h.orch.IsTailscaleInstall(c.Request().Context(), x.id) {
+		return middleware.HTTPError(errs.ErrNotFound)
+	}
+	err = h.orch.ApplyHeadscaleRecords(c.Request().Context(), x.p, strings.TrimSpace(c.FormValue("hash")))
+	if err != nil {
+		msg, ok := render.Refuse(c, "", err)
+		if !ok {
+			return middleware.HTTPError(err)
+		}
+		return h.xshow(c, http.StatusUnprocessableEntity, x, "status", "", msg)
+	}
+	return h.xshow(c, http.StatusOK, x, "status", "", "")
 }
 
 // GET <base>/logs/stream: ConnectorLogs takes no principal, so the route
@@ -377,6 +463,7 @@ func (h *handler) xLive(c *echo.Context) error {
 		return middleware.HTTPError(err)
 	}
 	withStatus := c.QueryParam("tab") == "status"
+	openedWithLifecycle := c.QueryParam("lifecycle") == "1"
 	var last time.Time
 	var word, sent string
 	var over bool
@@ -392,8 +479,8 @@ func (h *handler) xLive(c *echo.Context) error {
 		switch {
 		case lostAccess(err):
 			over = true
-			body, rerr := render.Event(ctx, xui.Gone())
-			return []stream.Msg{{Name: "status", Body: body}}, rerr
+			body, rerr := render.Event(ctx, xui.Gone(x.list))
+			return []stream.Msg{{Name: "status", Body: body}, {Name: "gone", Body: body}, {Name: "end", Body: ""}}, rerr
 		case err != nil:
 			if ctx.Err() != nil {
 				return nil, err
@@ -404,12 +491,15 @@ func (h *handler) xLive(c *echo.Context) error {
 		var out []stream.Msg
 		w := cur.Word() + "/" + cur.NodeID + "/" + strconv.Itoa(cur.MemoryMB) + "/" + strconv.FormatFloat(cur.CPU, 'f', -1, 64) +
 			"/" + cur.Digest + "/" + cur.Version + "/" + strconv.Itoa(cur.Connections)
-		if word != "" && w != word {
+		if cur.Lifecycle != nil {
+			w += "/lifecycle"
+		}
+		if (word != "" && w != word) || (word == "" && openedWithLifecycle != (cur.Lifecycle != nil)) {
 			out = append(out, stream.Msg{Name: "word", Body: stream.HTML(w)})
 		}
 		word = w
 		if withStatus {
-			body, err := render.Event(ctx, xui.LiveStatus(x.status()))
+			body, err := render.Event(ctx, xui.LiveStatus(h.xstatus(ctx, x)))
 			if err != nil {
 				return nil, err
 			}
@@ -424,11 +514,12 @@ func (h *handler) xLive(c *echo.Context) error {
 
 func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 	for _, l := range []struct {
-		path string
-		gate echo.MiddlewareFunc
+		path    string
+		gate    echo.MiddlewareFunc
+		applied echo.MiddlewareFunc // the Headscale acknowledgement's own gate
 	}{
-		{"/:org/-/xconnectors/:install", a.Require("connector.manage")},
-		{"/-/xconnectors/:install", a.Authed()}, // the admin check is in xinst: anyone else is not found
+		{"/:org/-/xconnectors/:install", a.Require("connector.manage"), a.Require("connector.manage")},
+		{"/-/xconnectors/:install", a.Authed(), a.Require("connector.admin")}, // the other routes check admin in xinst: anyone else is not found
 	} {
 		site.GET(l.path, h.xDrawer, l.gate)
 		site.GET(l.path+"/live", h.xLive, l.gate)
@@ -436,5 +527,12 @@ func (h *handler) mountInstall(site *echo.Group, a *middleware.Access) {
 		site.POST(l.path+"/limits", h.xLimits, l.gate)
 		site.POST(l.path+"/node", h.xNode, l.gate)
 		site.POST(l.path+"/remove", h.xRemove, l.gate)
+		site.GET(l.path+"/remove-plan", h.xRemovePlan, l.gate)
+		site.POST(l.path+"/lifecycle/remove", h.xRemoveStart, l.gate)
+		site.POST(l.path+"/lifecycle/retry", h.xRetryLifecycle, l.gate)
+		site.POST(l.path+"/lifecycle/confirm-step", h.xRecoverLifecycle(h.orch.ConfirmConnectorLifecycleStep), l.gate)
+		site.POST(l.path+"/lifecycle/resume", h.xRecoverLifecycle(h.orch.ResumeConnectorLifecycle), l.gate)
+		site.POST(l.path+"/lifecycle/force-remove", h.xRecoverLifecycle(h.orch.ForceConnectorRemoval), l.gate)
+		site.POST(l.path+"/headscale-applied", h.xApplied, l.applied)
 	}
 }

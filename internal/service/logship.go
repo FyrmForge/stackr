@@ -425,8 +425,9 @@ type caddyAccess struct {
 	// UserAgent is added by Caddy's log_append; request.headers is absent
 	// unless observe_access_headers is on.
 	UserAgent string `json:"user_agent"`
-	// BlockedBy is added by a domain guard's log_append: through or visitors
-	// for a 403 the firewall answered, absent for every other 403.
+	// BlockedBy is added by a log_append before the answer: through or
+	// visitors for a 403 a domain guard gave, private for the 404 of a
+	// closed (private) host, absent for every other answer.
 	BlockedBy string `json:"blocked_by"`
 	Request   struct {
 		RemoteIP string              `json:"remote_ip"`

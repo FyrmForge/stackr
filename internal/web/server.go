@@ -119,6 +119,7 @@ func RegisterRoutes(srv *server.Server, deps *Deps) {
 	})
 	site.Use(middleware.Logging())
 	site.Use(hamrmw.ErrorPages(components.ErrorPage))
+	site.Use(middleware.OldNodeDetail)
 	site.Use(hamrmw.SecureWithConfig(hamrmw.SecureConfig{
 		ContentSecurityPolicy: csp,
 	}))

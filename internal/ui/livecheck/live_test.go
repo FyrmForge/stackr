@@ -9,7 +9,6 @@ import (
 
 	"github.com/a-h/templ"
 
-	"github.com/FyrmForge/stackr/internal/ui/connectors"
 	"github.com/FyrmForge/stackr/internal/ui/dns"
 	envui "github.com/FyrmForge/stackr/internal/ui/drawer/env"
 	orgui "github.com/FyrmForge/stackr/internal/ui/drawer/org"
@@ -24,12 +23,11 @@ func TestLiveRegionsPoll(t *testing.T) {
 		c    templ.Component
 		want string
 	}{
-		"placement moving": {placement.Placement(placement.View{Scope: "env", RunsOn: true, Live: "/p"}), `hx-select="#placement-moving"`},
+		"placement moving": {envui.Settings(envui.SettingsView{PlacementStream: "/p", Refresh: "/settings"}), `hx-trigger="sse:placement"`},
 		"placement offers": {placement.Placement(placement.View{Scope: "org", RunsOn: true, Live: "/p"}), `hx-select="#placement-offers"`},
 		"org members":      {orgui.Members(orgui.MembersView{Base: "/o"}), `hx-select="#org-members"`},
 		"org keys":         {orgui.Keys(orgui.KeysView{Base: "/o"}), `hx-select="#org-keys"`},
 		"slice overview":   {sliceui.Overview(sliceui.View{Base: "/s"}), `hx-select="#tab-overview"`},
-		"connectors list":  {connectors.List(connectors.ListView{Live: "/c"}), `hx-select="#connectors-list"`},
 		"dns records":      {dns.Page(dns.PageView{Live: "/d"}), `hx-select="#dns-page"`},
 		"env sync":         {envui.Sync(envui.SyncView{Live: "/e"}), `hx-select="#tab-sync"`},
 		"volume history":   {volumeui.History(volumeui.BackupsView{ID: "v", Base: "/v"}), `every 3s`},

@@ -18,6 +18,7 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/deploy"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domainres"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/operated"
@@ -28,6 +29,17 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/volume"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
+
+// HostFlip is an address that moves between public and private.
+type HostFlip struct {
+	Host      string
+	ToPrivate bool
+}
+
+// ClearsPick is the explicit value CheckHostRow gets for a row whose file
+// names no tile_ingress while a stored row of the host has one: applying it
+// clears the pick on every row of the host.
+const ClearsPick = "\x00clears-pick"
 
 // Flow holds no Docker handle: containers change through D, which runs
 // inside the caller's job.
@@ -75,15 +87,26 @@ type Flow struct {
 	// other hostnames) and returns the records as stored, a note per new
 	// one, or the plan error. It also refuses a host a custom record holds.
 	// Nil takes the file's records unchecked.
-	CheckDNS func(ctx context.Context, orgID, host string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error)
+	CheckDNS func(ctx context.Context, orgID, host, ingress string, recs, have []store.CustomRecord, managed bool, hosts []string) ([]store.CustomRecord, []string, error)
 	// CheckTileIngress refuses a tile ingress name the host's managed domain
 	// does not offer (the error lists the ones it does), or one too deep for
 	// it. Nil takes the file's name unchecked.
 	CheckTileIngress func(ctx context.Context, orgID, host, name string) error
+	// CheckHostRow (explicit ClearsPick: the file clears the host's stored pick) refuses a host row whose tiers' ingress defaults disagree
+	// when it names no tile_ingress. Nil takes the row unchecked.
+	CheckHostRow func(ctx context.Context, orgID, host, explicit, envSlug string, pr bool) error
 	// EffectiveIngress is the ingress an address uses given the name it
 	// sets ("" = its managed domain's default): "direct" or the name. Nil
 	// judges by the names alone.
 	EffectiveIngress func(ctx context.Context, orgID, host, explicit string) (string, error)
+	// IngressLock takes the panel's ingress lock; the func it returns frees it.
+	IngressLock func() func()
+	// RowFlips is the addresses a row (rowID "" = a new one) of the env
+	// envSlug in orgID would flip between public and private. Nil sees none.
+	RowFlips func(ctx context.Context, orgID, envSlug string, pr bool, rowID, host, explicit string) ([]HostFlip, error)
+	// PrivateIngress says whether the ingress name keeps addresses off the
+	// public records. Nil counts none as private.
+	PrivateIngress func(ctx context.Context, orgID, name string) bool
 	// CheckIngressLock refuses a tile ingress name the server lock cannot
 	// open. Asked for a new row or a changed name only. Nil takes it unchecked.
 	CheckIngressLock func(ctx context.Context, orgID, host, name string) error
@@ -195,6 +218,9 @@ func (f *Flow) ApplyGuarded(ctx context.Context, envID, releaseID string, ticked
 		}
 		return p, errs.Conflictf("%s", strings.Join(p.Blockers, "; "))
 	}
+	if err := checkOpens(ctx, p); err != nil {
+		return p, err
+	}
 	if len(p.Changes) == 0 {
 		logf(log, "plan: nothing to change\n")
 	}
@@ -255,6 +281,17 @@ func (f *Flow) applyParams(ctx context.Context, w *work) error {
 func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() error) error {
 	d, e := f.D, w.e
 	var err error
+	if w.firstPin != "" {
+		if w.place.FirstPin == nil {
+			return errs.Conflictf("The first placement cannot be applied before deployment.")
+		}
+		if ctx, err = w.place.FirstPin(ctx, e.ID, w.firstPin, w.firstNeeds); err != nil {
+			return err
+		}
+		if e, err = d.Envs.Get(ctx, e.ID); err != nil {
+			return err
+		}
+	}
 	if w.envEdit != nil {
 		if w.envEdit.Color != e.Color {
 			if e, err = d.Envs.SetColor(ctx, e, w.envEdit.Color); err != nil {
@@ -347,7 +384,14 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			if err != nil {
 				return err
 			}
-			if _, err := d.Domains.Update(ctx, row, sp, dns01(sp.Host)); err != nil {
+			unlock := f.hold()
+			if err := f.noOpening(ctx, w, e, id, sp); err != nil {
+				unlock()
+				return err
+			}
+			_, err = d.Domains.Update(ctx, row, sp, dns01(sp.Host))
+			unlock()
+			if err != nil {
 				return err
 			}
 		}
@@ -362,7 +406,14 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 			}
 		}
 		for _, sp := range dw.add {
-			if _, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps); err != nil {
+			unlock := f.hold()
+			if err := f.noOpening(ctx, w, e, "", sp); err != nil {
+				unlock()
+				return err
+			}
+			_, err := d.Domains.Attach(ctx, t.ID, sp, dns01(sp.Host), reps)
+			unlock()
+			if err != nil {
 				return fmt.Errorf("%s: domain %s: %w", name, sp.Host, err)
 			}
 			// the replicas joined an ingress network after they started: the
@@ -385,12 +436,28 @@ func (f *Flow) apply(ctx context.Context, w *work, log io.Writer, swap func() er
 	if (w.rules || reroute) && f.Reroute != nil {
 		f.Reroute(ctx)
 	}
+	journal := rolloutJournalOf(ctx)
+	if journal.Before != nil {
+		for _, place := range w.placing {
+			if place.Scope != "env" || place.ScopeID != e.ID || place.Field != "pin" {
+				return errs.Conflictf("Review other placement changes separately before moving and promoting.")
+			}
+		}
+		// Move-and-promote already approved the environment's own pin on
+		// its current node. Land it before journaling finished metadata.
+		if err := f.applyPlacing(ctx, w, log); err != nil {
+			return err
+		}
+	}
 	if err := f.rollout(ctx, w, e, log, swap); err != nil {
 		return err
 	}
 	// a new instance's standbys follow its primary, which runs now
 	if err := f.applyNewStandbys(ctx, w, e); err != nil {
 		return err
+	}
+	if journal.Before != nil {
+		return nil
 	}
 	return f.applyPlacing(ctx, w, log)
 }
@@ -795,6 +862,18 @@ func (f *Flow) rollout(ctx context.Context, w *work, e store.Environment, log io
 	if err != nil {
 		return err
 	}
+	journal := rolloutJournalOf(ctx)
+	var track bool
+	if journal.Before != nil {
+		planned := make([]store.Tile, 0, len(run))
+		for _, slug := range run {
+			planned = append(planned, bySlug[slug])
+		}
+		track, err = journal.Before(ctx, planned)
+		if err != nil {
+			return err
+		}
+	}
 	var repin []release.Pin
 	for i, s := range run {
 		t := bySlug[s]
@@ -815,11 +894,28 @@ func (f *Flow) rollout(ctx context.Context, w *work, e store.Environment, log io
 			}
 		}
 		logf(log, "deploying %s\n", s)
-		digest, err := d.Run(ctx, t, ref, log, swap)
+		markSwap := swap
+		if track {
+			markSwap = func() error {
+				if err := journal.Starting(ctx, t); err != nil {
+					return err
+				}
+				if swap != nil {
+					return swap()
+				}
+				return nil
+			}
+		}
+		digest, err := d.Run(ctx, t, ref, log, markSwap)
 		if err != nil {
 			return partly(s, run[i+1:], err)
 		}
 		w.deployed = append(w.deployed, t.ID)
+		if track {
+			if err := journal.Finished(ctx, t); err != nil {
+				return err
+			}
+		}
 		if tile.Pulls(t) && !pinned && digest != "" {
 			repin = append(repin, release.Pin{Slug: s, Repo: t.ImageRef, Digest: digest})
 		}
@@ -866,3 +962,35 @@ func depsOf(ts []store.Tile) map[string]TileConf {
 }
 
 func logf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+// hold takes the panel's one ingress lock around a row's check and write, so
+// no other change lands between them; the returned func releases it.
+func (f *Flow) hold() func() {
+	if f.IngressLock == nil {
+		return func() {}
+	}
+	return f.IngressLock()
+}
+
+// noOpening refuses a row write that would open a private address to the
+// public unless the plan named it (and checkOpens had it confirmed): one
+// found now means the org changed since the plan (plan again).
+func (f *Flow) noOpening(ctx context.Context, w *work, e store.Environment, rowID string, sp domain.Spec) error {
+	if f.RowFlips == nil {
+		return nil
+	}
+	st, err := f.D.Stacks.Get(ctx, e.StackID)
+	if err != nil {
+		return err
+	}
+	flips, err := f.RowFlips(ctx, st.OrgID, e.Slug, e.Type == environment.Ephemeral, rowID, sp.Host, sp.TileIngress)
+	if err != nil {
+		return err
+	}
+	for _, fl := range flips {
+		if (!fl.ToPrivate && !w.opens[fl.Host]) || e.Type == environment.Ephemeral {
+			return errs.Conflictf("%s would become public; it changed since the plan. Plan again.", fl.Host)
+		}
+	}
+	return nil
+}

@@ -507,3 +507,53 @@ func TestWipeVolumeEmptyArchive(t *testing.T) {
 		t.Fatalf("volume object gone: %v", err)
 	}
 }
+
+// A tar that is stopped, or whose reader gives up, ends at once and leaves no
+// container: the app may be paused until it returns.
+func TestTarVolumeStops(t *testing.T) {
+	d, ctx := newClient(t)
+	vol := uniq("stkr-it-tarstop")
+	if err := d.CreateVolume(ctx, vol, "", nil, map[string]string{"stkr.test": vol}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.RemoveVolume(context.Background(), vol) })
+	_, wait, err := d.volumeTool(ctx, vol, false, []string{"sh", "-c", "dd if=/dev/urandom of=/data/big bs=1M count=1000 2>/dev/null"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	stopped, full := errors.New("stopped"), errors.New("disk full")
+	for name, want := range map[string]error{"cancelled": stopped, "reader failed": full} {
+		t.Run(name, func(t *testing.T) {
+			cctx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
+			var at time.Time
+			err := d.TarVolume(cctx, vol, writerFunc(func(p []byte) (int, error) {
+				if at.IsZero() {
+					at = time.Now()
+				}
+				if want == full {
+					return 0, full
+				}
+				cancel(stopped)
+				return len(p), nil
+			}), false)
+			if !errors.Is(err, want) {
+				t.Errorf("err = %v, want %v", err, want)
+			}
+			if took := time.Since(at); took > 5*time.Second {
+				t.Errorf("ended %v after the stop", took)
+			}
+			out, err := exec.Command("docker", "ps", "-aq", "--filter", "volume="+vol).Output()
+			if err != nil || len(bytes.TrimSpace(out)) > 0 {
+				t.Errorf("containers left: %s %v", out, err)
+			}
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

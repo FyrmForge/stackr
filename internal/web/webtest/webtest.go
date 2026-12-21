@@ -88,7 +88,7 @@ func (s *Site) Stream(t *testing.T, path string, act func()) string {
 	return s.StreamAs(t, s.session, path, act)
 }
 
-// StreamAs is Stream with another session.
+// StreamAs is Stream under another session ("" = a visitor).
 func (s *Site) StreamAs(t *testing.T, session, path string, act func()) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

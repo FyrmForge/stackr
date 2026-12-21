@@ -130,6 +130,7 @@ func PlacingPlan(in PlacingIn) (cs []Change, blockers, warnings []string) {
 				blockers = append(blockers, fails...)
 				if len(fails) == 0 {
 					c.Impact = moveImpact(w.Pin, in.Moves)
+					c.Moves = Lines(slices.Collect(maps.Keys(in.Moves)))
 				}
 			}
 			cs = append(cs, c)
@@ -176,10 +177,16 @@ func moveFails(pin string, moves map[string]MoveFact) []string {
 
 // moveImpact is the impact line of a pin that moves envs; "" when none move.
 func moveImpact(pin string, moves map[string]MoveFact) string {
-	if len(moves) == 0 {
+	var paths []string
+	for path, fact := range moves {
+		if !fact.Empty {
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
 		return ""
 	}
-	paths := slices.Sorted(maps.Keys(moves))
+	slices.Sort(paths)
 	list := strings.Join(paths[:min(3, len(paths))], ", ")
 	if len(paths) > 3 {
 		list += fmt.Sprintf(", +%d", len(paths)-3)

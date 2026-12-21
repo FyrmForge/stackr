@@ -628,14 +628,17 @@ func TestRoundTrip(t *testing.T) {
 		CreatedAt:  t0,
 	}, func(b *store.BackupRun) { b.Status, b.FinishedAt, b.VolumeID, b.ImageKey = "done", ptr(t1), nil, "" })
 	roundTrip(t, s.Jobs, store.Job{
-		ID:        "j1",
-		Kind:      "deploy",
-		State:     "queued",
-		ReleaseID: ptr("r1"),
-		LockSet:   store.StringList{"t1", "t2"},
-		Payload:   `{"x":1}`,
-		LogPath:   "/j1.log",
-		CreatedAt: t0,
+		ID:          "j1",
+		Kind:        "deploy",
+		State:       "queued",
+		ReleaseID:   ptr("r1"),
+		LockSet:     store.StringList{"t1", "t2"},
+		Claims:      store.StringList{"env:e1"},
+		Lane:        store.JobLaneSystem,
+		OperationID: "operation-1",
+		Payload:     `{"x":1}`,
+		LogPath:     "/j1.log",
+		CreatedAt:   t0,
 	}, func(j *store.Job) {
 		j.State = "waiting"
 		j.WaitingParam = ptr("db/password")

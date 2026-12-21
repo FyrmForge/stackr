@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -551,31 +552,231 @@ func (o *Orchestrator) ladderNames(ctx context.Context, kind, id string) ([]stri
 	return nil, nil
 }
 
-// effectivePlacement is the placement a new env of the stack belongs to: the
-// stack's pin, the org's, else default.
-func (o *Orchestrator) effectivePlacement(ctx context.Context, stackID string) (store.Placement, error) {
-	st, err := o.store.Stacks.Get(ctx, stackID)
+// scopeTier is a tier row as a pin scope: the tier whose slug envs carry.
+const scopeTier = "tier"
+
+// envLike is what the resolver needs of an env, a real one or a would-be one
+// (a stack file env that is not made yet).
+type envLike struct {
+	ID, StackID, Slug, Type   string
+	BaseEnvID, PinPlacementID *string
+}
+
+func envLikeOf(e store.Environment) envLike {
+	return envLike{e.ID, e.StackID, e.Slug, e.Type, e.BaseEnvID, e.PinPlacementID}
+}
+
+// scopeChange is a pin or a rename that is not stored yet: what the resolver
+// answers "after" with. Kind is org, stack, env or tier. Pin is the new pin
+// (nil clears it) and only counts with SetPin; Rename is a new slug (env,
+// tier).
+type scopeChange struct {
+	Kind, ID string
+	Pin      *string
+	SetPin   bool
+	Rename   string
+	// Delete drops the tier (Kind tier): its pin no longer covers its envs.
+	Delete bool
+	// NewTier is a tier the change would create (a plan only): it joins the
+	// snapshot, so a pin on it shows the moves it would cause.
+	NewTier *store.Tier
+	// After is a change that has gone in before this one (a tier's rename, then
+	// its pin, in one org file): the moves counted are those from its end state.
+	After *scopeChange
+}
+
+// envMove is an env whose resolved placement changes, from Old to New.
+type envMove struct {
+	Env      store.Environment
+	Path     string
+	Old, New store.Placement
+}
+
+// placeSnap is one org's pins, read once: the resolver and the bulk
+// calculation both run on it.
+type placeSnap struct {
+	org    store.Org
+	stacks []store.Stack
+	tiers  []store.Tier
+	def    store.Placement
+	envs   map[string]store.Environment // static envs by stack id + "/" + slug; set by pinDelta
+	places map[string]store.Placement
+}
+
+func pinID(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func (s *placeSnap) at(kind, id string, ch *scopeChange) bool {
+	return ch != nil && ch.Kind == kind && ch.ID == id && id != ""
+}
+
+// pick is the placement id an env resolves to under ch (nil = as stored):
+// env pin, stack pin, tier pin by slug, org pin, default. A PR env is not
+// handled here: it copies its base env (resolvePlacement).
+func (s *placeSnap) pick(e envLike, ch *scopeChange) string {
+	slug, pin := e.Slug, e.PinPlacementID
+	if s.at(ScopeEnv, e.ID, ch) {
+		if ch.Rename != "" {
+			slug = ch.Rename
+		}
+		if ch.SetPin {
+			pin = ch.Pin
+		}
+	}
+	if id := pinID(pin); id != "" {
+		return id
+	}
+	for _, st := range s.stacks {
+		if st.ID != e.StackID {
+			continue
+		}
+		pin = st.PlacementID
+		if s.at(ScopeStack, st.ID, ch) && ch.SetPin {
+			pin = ch.Pin
+		}
+		if id := pinID(pin); id != "" {
+			return id
+		}
+	}
+	for _, t := range s.tiers {
+		ts, pin := t.Slug, t.PlacementID
+		if s.at(scopeTier, t.ID, ch) {
+			if ch.Delete {
+				continue
+			}
+			if ch.Rename != "" {
+				ts = ch.Rename
+			}
+			if ch.SetPin {
+				pin = ch.Pin
+			}
+		}
+		if id := pinID(pin); ts == slug && id != "" {
+			return id
+		}
+	}
+	pin = s.org.PlacementID
+	if s.at(ScopeOrg, s.org.ID, ch) && ch.SetPin {
+		pin = ch.Pin
+	}
+	if id := pinID(pin); id != "" {
+		return id
+	}
+	return s.def.ID
+}
+
+// loadSnap reads the org's tiers and the default placement; stacks are the
+// ones the caller resolves envs of.
+func (o *Orchestrator) loadSnap(ctx context.Context, og store.Org, stacks []store.Stack) (*placeSnap, error) {
+	ts, err := o.tiers.List(ctx, og.ID)
+	if err != nil {
+		return nil, err
+	}
+	def, err := o.store.Placements.GetByName(ctx, DefaultPlacement)
+	if err != nil {
+		return nil, err
+	}
+	return &placeSnap{org: og, stacks: stacks, tiers: ts, def: def, places: map[string]store.Placement{def.ID: def}}, nil
+}
+
+func (o *Orchestrator) snapPlace(ctx context.Context, s *placeSnap, id string) (store.Placement, error) {
+	if p, ok := s.places[id]; ok {
+		return p, nil
+	}
+	p, err := o.store.Placements.Get(ctx, id)
+	if err == nil {
+		s.places[id] = p
+	}
+	return p, err
+}
+
+// resolvePlacement is the placement an env belongs to: a PR env copies its
+// base env (found by type, never by slug); any other takes its own pin, else
+// its stack's, its tier's (by slug), its org's, else default.
+func (o *Orchestrator) resolvePlacement(ctx context.Context, e envLike) (store.Placement, error) {
+	return o.resolveWith(ctx, e, nil)
+}
+
+func (o *Orchestrator) resolveWith(ctx context.Context, e envLike, ch *scopeChange) (store.Placement, error) {
+	if e.Type == environment.Ephemeral && e.BaseEnvID != nil {
+		b, err := o.store.Environments.Get(ctx, *e.BaseEnvID)
+		if err == nil && b.PlacementID != "" {
+			return o.store.Placements.Get(ctx, b.PlacementID)
+		} else if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return store.Placement{}, err
+		}
+	}
+	st, err := o.store.Stacks.Get(ctx, e.StackID)
 	if err != nil {
 		return store.Placement{}, err
 	}
-	pin := st.PlacementID
-	if pin == nil {
-		og, err := o.store.Orgs.Get(ctx, st.OrgID)
-		if err != nil {
-			return store.Placement{}, err
-		}
-		pin = og.PlacementID
+	og, err := o.store.Orgs.Get(ctx, st.OrgID)
+	if err != nil {
+		return store.Placement{}, err
 	}
-	if pin != nil {
-		return o.store.Placements.Get(ctx, *pin)
+	s, err := o.loadSnap(ctx, og, []store.Stack{st})
+	if err != nil {
+		return store.Placement{}, err
 	}
-	return o.store.Placements.GetByName(ctx, DefaultPlacement)
+	return o.snapPlace(ctx, s, s.pick(e, ch))
 }
 
-// SetPin pins an org, stack or env to a placement by name ("" = no pin,
-// inherit; an env then falls back to what its stack, org or default gives).
-// A pin that changes the node an existing env runs on moves it (D4): SetPin
-// refuses that with *MoveNeeded, one plan per env, and PinScope confirms it.
+// pinDelta is the one bulk calculation: every env of the org whose resolved
+// placement differs between now and after ch, with both. PR envs never
+// appear (they copy their base); except are env slugs left where they are.
+func (o *Orchestrator) pinDelta(ctx context.Context, og store.Org, ch scopeChange, except []string) ([]envMove, *placeSnap, error) {
+	sts, err := o.store.Stacks.ListByOrg(ctx, og.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := o.loadSnap(ctx, og, sts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ch.NewTier != nil {
+		s.tiers = append(s.tiers, *ch.NewTier)
+	}
+	s.envs = map[string]store.Environment{}
+	var out []envMove
+	for _, st := range sts {
+		es, err := o.store.Environments.ListByStack(ctx, st.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range es {
+			if e.Type == environment.Ephemeral {
+				continue
+			}
+			s.envs[st.ID+"/"+e.Slug] = e
+			if slices.Contains(except, e.Slug) {
+				continue
+			}
+			was, now := s.pick(envLikeOf(e), ch.After), s.pick(envLikeOf(e), &ch)
+			if was == now {
+				continue
+			}
+			m := envMove{Env: e, Path: envPath(st, e)}
+			if m.Old, err = o.snapPlace(ctx, s, was); err != nil {
+				return nil, nil, err
+			}
+			if m.New, err = o.snapPlace(ctx, s, now); err != nil {
+				return nil, nil, err
+			}
+			if ch.After != nil { // the env stands where the earlier change leaves it
+				m.Env.PlacementID, m.Env.NodeID = m.Old.ID, m.Old.NodeID
+			}
+			out = append(out, m)
+		}
+	}
+	return out, s, nil
+}
+
+// SetPin places an empty environment directly. An occupied environment
+// changing nodes requires a reviewed move. Clearing a pin restores inheritance.
 func (o *Orchestrator) SetPin(ctx context.Context, by *Principal, kind, id, name string) error {
 	_, err := o.PinScope(ctx, by, kind, id, name, "")
 	return err
@@ -604,47 +805,47 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 	if kind == ScopeEnv {
 		return o.pinEnv(ctx, by, id, p, name == "", confirm)
 	}
-	// the placement the envs end up on: the pin, or the one a cleared pin inherits
-	target, err := o.pinTarget(ctx, og, kind, p, name)
+	return o.pinScope(ctx, by, og, kind, id, p, name, confirm, except)
+}
+
+// SetTierPin pins the org's tier to a placement by name ("" clears it): its
+// envs follow, as PinScope does. The caller holds tier.write (middleware).
+// Moves that ask are refused with *ConfirmNeeded until confirm is its code.
+func (o *Orchestrator) SetTierPin(ctx context.Context, by *Principal, orgID, slug, name, confirm string) ([]Job, error) {
+	if by == nil {
+		return nil, errs.Refusedf("an org owner pins a tier")
+	}
+	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
 	if err != nil {
 		return nil, err
 	}
-	if err := o.pinFits(ctx, og, kind, id, target, except); err != nil {
-		return nil, err
+	_, jobs, err := o.setTierDefaults(ctx, by, orgID, slug, t.TileIngress, name, confirm)
+	return jobs, err
+}
+
+// pinScope sets or clears the pin of an org, stack or tier (name "" clears).
+func (o *Orchestrator) pinScope(ctx context.Context, by *Principal, og store.Org, kind, id string, p store.Placement, name, confirm string, except []string) ([]Job, error) {
+	ch := scopeChange{Kind: kind, ID: id, SetPin: true}
+	if name != "" {
+		ch.Pin = &p.ID
 	}
-	var jobs []Job
-	moving, plans, err := o.pinPlans(ctx, kind, id, target, except)
+	pp, err := o.planChange(ctx, og, ch, except, confirm == o.scopeSlug(ctx, kind, id))
 	if err != nil {
 		return nil, err
 	}
-	if len(plans) > 0 {
-		if confirm != o.scopeSlug(ctx, kind, id) && pmAsks(plans) {
-			return nil, &MoveNeeded{Plans: plans}
-		}
-		for _, pl := range plans {
-			if !pl.OK {
-				return nil, errs.Conflictf("%s cannot move: %s", pl.Placement, pmFailedChecks(pl.Checks))
-			}
-		}
-		for _, e := range moving {
-			j, err := o.MoveEnvToPlacement(ctx, by, e.ID, target.Name, e.Slug)
-			if err != nil {
-				return jobs, err
-			}
-			jobs = append(jobs, j)
-		}
+	jobs, err := o.runMoves(ctx, by, pp)
+	if err != nil {
+		return jobs, err
 	}
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
-		var pin *string
-		if name != "" {
-			pin = &p.ID
-		}
-		if kind == ScopeOrg {
+	err = o.writeFirstPlacementMoves(ctx, pp.first, func(tx store.Tx) error {
+		pin := ch.Pin
+		switch kind {
+		case ScopeOrg:
 			og.PlacementID = pin
 			if err := tx.Orgs.Update(ctx, og); err != nil {
 				return err
 			}
-		} else {
+		case ScopeStack:
 			st, err := tx.Stacks.Get(ctx, id)
 			if err != nil {
 				return err
@@ -653,34 +854,30 @@ func (o *Orchestrator) PinScope(ctx context.Context, by *Principal, kind, id, na
 			if err := tx.Stacks.Update(ctx, st); err != nil {
 				return err
 			}
+		default:
+			t, err := tx.Tiers.Get(ctx, id)
+			if err != nil {
+				return err
+			}
+			t.PlacementID = pin
+			if err := tx.Tiers.Update(ctx, t); err != nil {
+				return err
+			}
 		}
 		return o.auditPlacement(ctx, tx, by, "placement.pin", kind, id, "placement "+name)
 	})
 	if err != nil {
 		return jobs, err
 	}
-	if err := o.followPin(ctx, kind, id); err != nil {
+	if err := o.followPin(ctx, pp); err != nil {
 		return jobs, err
 	}
 	o.kickMesh()
 	return jobs, nil
 }
 
-// pinTarget is where pinning an org or stack to p (name "" = clearing it)
-// puts its envs: p, else what the cleared scope inherits (a stack the org's
-// pin, else default).
-func (o *Orchestrator) pinTarget(ctx context.Context, og store.Org, kind string, p store.Placement, name string) (store.Placement, error) {
-	if name != "" {
-		return p, nil
-	}
-	if kind == ScopeStack && og.PlacementID != nil {
-		return o.store.Placements.Get(ctx, *og.PlacementID)
-	}
-	return o.store.Placements.GetByName(ctx, DefaultPlacement)
-}
-
-// scopeSlug is the word that confirms a pin moving envs: the org's, stack's
-// or env's slug.
+// scopeSlug is the word that confirms a pin moving envs: the org's, stack's,
+// env's or tier's slug.
 func (o *Orchestrator) scopeSlug(ctx context.Context, kind, id string) string {
 	switch kind {
 	case ScopeOrg:
@@ -694,6 +891,10 @@ func (o *Orchestrator) scopeSlug(ctx context.Context, kind, id string) string {
 	case ScopeEnv:
 		if e, err := o.store.Environments.Get(ctx, id); err == nil {
 			return e.Slug
+		}
+	case scopeTier:
+		if t, err := o.tiers.Get(ctx, id); err == nil {
+			return t.Slug
 		}
 	}
 	return ""
@@ -710,115 +911,216 @@ func (o *Orchestrator) PlanPin(ctx context.Context, by *Principal, kind, id, nam
 	if err != nil {
 		return nil, err
 	}
-	var p store.Placement
+	return o.planPinOf(ctx, by, og, scopeChange{Kind: kind, ID: id, SetPin: true}, name)
+}
+
+// planNewTierPin is PlanTierPin for a tier the org file creates: no row yet,
+// so the tier joins the snapshot for the plan.
+func (o *Orchestrator) planNewTierPin(ctx context.Context, orgID, slug, name string) ([]PlacementMovePlan, error) {
+	og, err := o.store.Orgs.Get(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	t := store.Tier{ID: "new-tier-" + slug, OrgID: orgID, Slug: slug}
+	return o.planPinOf(ctx, nil, og, scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true, NewTier: &t}, name)
+}
+
+// PlanTierPin is PlanPin for a tier.
+func (o *Orchestrator) PlanTierPin(ctx context.Context, by *Principal, orgID, slug, name string) ([]PlacementMovePlan, error) {
+	t, err := o.tiers.GetBySlug(ctx, orgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	og, err := o.store.Orgs.Get(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	return o.planPinOf(ctx, by, og, scopeChange{Kind: scopeTier, ID: t.ID, SetPin: true}, name)
+}
+
+func (o *Orchestrator) planPinOf(ctx context.Context, by *Principal, og store.Org, ch scopeChange, name string) ([]PlacementMovePlan, error) {
 	if name != "" {
-		if p, err = o.offers(ctx, by, og.ID, name); err != nil {
+		p, err := o.offers(ctx, by, og.ID, name)
+		if err != nil {
 			return nil, err
 		}
+		ch.Pin = &p.ID
 	}
-	if p, err = o.pinTarget(ctx, og, kind, p, name); err != nil {
+	moves, s, err := o.pinDelta(ctx, og, ch, nil)
+	if err != nil {
 		return nil, err
 	}
-	if err := o.pinFits(ctx, og, kind, id, p, nil); err != nil {
+	if err := o.pinFits(ctx, s, ch, moves, nil); err != nil {
 		return nil, err
 	}
-	_, plans, err := o.pinPlans(ctx, kind, id, p, nil)
-	return plans, err
+	_, plans, first, err := o.pinPlans(ctx, moves)
+	if err != nil {
+		return nil, err
+	}
+	for _, move := range first {
+		plans = append(plans, PlacementMovePlan{
+			Placement: move.New.Name, From: move.Old.Name, To: move.New.Name, OK: true,
+			Envs: []MoveEnvLine{{Path: move.Path, Downtime: "none"}},
+		})
+	}
+	return plans, nil
 }
 
-// pinPlans is the envs under an org or stack that pinning it to p moves to
-// another node, with each one's plan; an env waiting for a node (D6) takes
-// p's and deploys. Envs already on p or on p's node do not move; nor does
-// anything when p has no node.
-func (o *Orchestrator) pinPlans(ctx context.Context, kind, id string, p store.Placement, except []string) ([]store.Environment, []PlacementMovePlan, error) {
-	if p.NodeID == "" {
-		return nil, nil, nil
-	}
-	es, err := o.envsUnder(ctx, kind, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	var moving []store.Environment
-	var plans []PlacementMovePlan
-	for _, e := range es {
-		if e.PlacementID == p.ID || e.NodeID == p.NodeID || slices.Contains(except, e.Slug) {
-			continue
-		}
-		pl, err := o.PlanEnvPin(ctx, e.ID, p.Name)
-		if err != nil {
-			return nil, nil, err
-		}
-		moving, plans = append(moving, e), append(plans, pl)
-	}
-	return moving, plans, nil
+// pinChange is a bulk change worked out: what moves and what the moves look
+// like.
+type pinChange struct {
+	moves  []envMove
+	moving []envMove // the ones that change node
+	plans  []PlacementMovePlan
+	first  []envMove
 }
 
-// pinFits refuses a pin whose node cannot hold the envs it would take over:
-// those under the scope that are not on the placement already, and the envs
-// the stack files declare that do not exist yet (a pin of their own aside).
-func (o *Orchestrator) pinFits(ctx context.Context, og store.Org, kind, id string, p store.Placement, except []string) error {
-	es, err := o.envsUnder(ctx, kind, id)
+// planChange computes ch's delta, refuses what does not fit or cannot move,
+// and asks for confirmation (confirmed = the caller typed the scope's slug)
+// when a move would touch running things. Nothing is written.
+func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeChange, except []string, confirmed bool) (pinChange, error) {
+	var pp pinChange
+	moves, s, err := o.pinDelta(ctx, og, ch, except)
 	if err != nil {
-		return err
+		return pp, err
 	}
-	var need Needs
-	for _, e := range es {
-		if e.PlacementID == p.ID || slices.Contains(except, e.Slug) {
-			continue
-		}
-		en, err := o.envNeeds(ctx, e.ID)
-		if err != nil {
-			return err
-		}
-		need.Storage = need.Storage || en.Storage
+	if err := o.pinFits(ctx, s, ch, moves, except); err != nil {
+		return pp, err
 	}
-	sts := []store.Stack{}
-	if kind == ScopeStack {
-		st, err := o.store.Stacks.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		sts = append(sts, st)
-	} else if sts, err = o.store.Stacks.ListByOrg(ctx, id); err != nil {
-		return err
+	pp.moves = moves
+	pp.moving, pp.plans, pp.first, err = o.pinPlans(ctx, moves)
+	if err != nil {
+		return pp, err
 	}
-	for _, st := range sts {
-		if kind == ScopeOrg && st.PlacementID != nil {
-			continue
+	if len(pp.plans) > 0 {
+		if !confirmed && pmAsks(pp.plans) {
+			return pp, &MoveNeeded{Plans: pp.plans}
 		}
-		fn, err := o.stackFileNeeds(ctx, og, st)
-		if err != nil {
-			return err
-		}
-		for slug, n := range fn {
-			if !slices.Contains(except, slug) {
-				need.Storage = need.Storage || n.Storage
+		for _, pl := range pp.plans {
+			if !pl.OK {
+				return pp, errs.Conflictf("%s cannot move: %s", pl.Placement, pmFailedChecks(pl.Checks))
 			}
 		}
 	}
-	if why, err := o.unfit(ctx, p, need); err != nil {
-		return err
-	} else if why != "" {
-		return errs.Invalidf("placement", "%s does not fit the envs here: %s", p.Name, why)
+	for _, m := range pp.moving {
+		if m.Env.NodeID == "" {
+			continue
+		}
+		forgotten, err := o.pmForgotten(ctx, m.Env.NodeID)
+		if err != nil {
+			return pp, err
+		}
+		if !forgotten {
+			return pp, errs.Conflictf("Review each environment's backup move before changing its placement.")
+		}
+	}
+	return pp, nil
+}
+
+// runMoves queues the moves a planChange found, one job per env.
+func (o *Orchestrator) runMoves(ctx context.Context, by *Principal, pp pinChange) ([]Job, error) {
+	var jobs []Job
+	for _, m := range pp.moving {
+		e, err := o.store.Environments.Get(ctx, m.Env.ID) // a rename may have changed the slug
+		if err != nil {
+			return jobs, err
+		}
+		j, err := o.MoveEnvToPlacement(ctx, by, e.ID, m.New.Name, e.Slug)
+		if err != nil {
+			return jobs, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}
+
+// pinPlans is the envs of a bulk change that go to another node, with each
+// one's plan; an env waiting for a node (D6) takes the new placement's and
+// deploys. Envs already on it or on its node do not move; nor does anything
+// when the new placement has no node.
+func (o *Orchestrator) pinPlans(ctx context.Context, moves []envMove) ([]envMove, []PlacementMovePlan, []envMove, error) {
+	var moving, empty []envMove
+	var plans []PlacementMovePlan
+	for _, m := range moves {
+		if m.New.NodeID == "" || m.Env.PlacementID == m.New.ID || m.Env.NodeID == m.New.NodeID {
+			continue
+		}
+		if o.firstPlacementEmpty(ctx, m.Env) {
+			empty = append(empty, m)
+			continue
+		}
+		pl, err := o.PlanEnvPin(ctx, m.Env.ID, m.New.Name)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		moving, plans = append(moving, m), append(plans, pl)
+	}
+	return moving, plans, empty, nil
+}
+
+// pinFits refuses a change whose new placements cannot hold the envs they
+// take over: the moved ones, and the envs the stack files declare that do
+// not exist yet. A pin being set is checked against its node even when no
+// env needs anything.
+func (o *Orchestrator) pinFits(ctx context.Context, s *placeSnap, ch scopeChange, moves []envMove, except []string) error {
+	need := map[string]Needs{}
+	if ch.SetPin && ch.Pin != nil {
+		need[*ch.Pin] = Needs{}
+	}
+	for _, m := range moves {
+		en, err := o.envNeeds(ctx, m.Env.ID)
+		if err != nil {
+			return err
+		}
+		n := need[m.New.ID]
+		n.Storage = n.Storage || en.Storage
+		need[m.New.ID] = n
+	}
+	for _, st := range s.stacks {
+		if ch.Kind == ScopeStack && ch.ID != st.ID || len(moves) == 0 && !ch.SetPin { // a rename that moves nothing reads no stack file
+			continue
+		}
+		fn, err := o.stackFileNeeds(ctx, s.org, st)
+		if err != nil {
+			return err
+		}
+		for slug, fnd := range fn {
+			if slices.Contains(except, slug) {
+				continue
+			}
+			el := envLike{StackID: st.ID, Slug: slug, Type: environment.Static}
+			if e, ok := s.envs[st.ID+"/"+slug]; ok {
+				el = envLikeOf(e)
+			}
+			was, now := s.pick(el, nil), s.pick(el, &ch)
+			if was == now {
+				continue
+			}
+			n := need[now]
+			n.Storage = n.Storage || fnd.Storage
+			need[now] = n
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(need)) {
+		p, err := o.snapPlace(ctx, s, id)
+		if err != nil {
+			return err
+		}
+		if why, err := o.unfit(ctx, p, need[id]); err != nil {
+			return err
+		} else if why != "" {
+			return errs.Invalidf("placement", "%s does not fit the envs here: %s", p.Name, why)
+		}
 	}
 	return nil
 }
 
-// followPin re-homes the envs under an org or stack whose effective
-// placement changed to one on their own node. Moving to another node is not
-// done here.
-func (o *Orchestrator) followPin(ctx context.Context, kind, id string) error {
-	es, err := o.envsUnder(ctx, kind, id)
-	if err != nil {
-		return err
-	}
-	for _, e := range es {
-		eff, err := o.effectivePlacement(ctx, e.StackID)
-		if err != nil {
-			return err
-		}
-		if eff.ID != e.PlacementID && eff.NodeID == e.NodeID {
-			if err := o.store.Environments.SetPlacement(ctx, e.ID, eff.ID); err != nil {
+// followPin re-homes the envs of a change whose new placement is on their
+// own node. Moving to another node is not done here.
+func (o *Orchestrator) followPin(ctx context.Context, pp pinChange) error {
+	for _, m := range pp.moves {
+		if m.New.ID != m.Env.PlacementID && m.New.NodeID == m.Env.NodeID {
+			if err := o.store.Environments.SetPlacement(ctx, m.Env.ID, m.New.ID); err != nil {
 				return err
 			}
 		}
@@ -826,22 +1128,47 @@ func (o *Orchestrator) followPin(ctx context.Context, kind, id string) error {
 	return nil
 }
 
-// pinEnv is PinScope on an env. inherit pins it to what its stack, org or
-// the default gives. A pin onto another node is refused with *MoveNeeded
-// unless confirm is the env's slug or nothing in it runs or holds data;
-// then the env moves.
+// setEnvPin records or clears the env's explicit pin, from a fresh read.
+func (o *Orchestrator) setEnvPin(ctx context.Context, tx store.Tx, envID string, pin *string) error {
+	e, err := tx.Environments.Get(ctx, envID)
+	if err != nil {
+		return err
+	}
+	e.PinPlacementID = pin
+	return tx.Environments.Update(ctx, e)
+}
+
+// pinEnv is PinScope on an env. inherit clears its pin: it falls back to
+// what its stack, tier, org or the default gives. The pin is recorded (or
+// cleared) whether or not the env has to move. A pin onto another node is
+// refused with *MoveNeeded unless confirm is the env's slug or nothing in it
+// runs or holds data; then the env moves.
 func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, p store.Placement, inherit bool, confirm string) ([]Job, error) {
 	e, err := o.store.Environments.Get(ctx, envID)
 	if err != nil {
 		return nil, err
 	}
+	var pin *string
 	if inherit {
-		if p, err = o.effectivePlacement(ctx, e.StackID); err != nil {
+		if p, err = o.resolveWith(ctx, envLikeOf(e), &scopeChange{Kind: ScopeEnv, ID: e.ID, SetPin: true}); err != nil {
 			return nil, err
 		}
+	} else {
+		pin = &p.ID
+	}
+	record := func(tx store.Tx) error {
+		if err := o.setEnvPin(ctx, tx, envID, pin); err != nil {
+			return err
+		}
+		if e.PlacementID != p.ID && e.NodeID == p.NodeID {
+			if err := tx.Environments.SetPlacement(ctx, envID, p.ID); err != nil {
+				return err
+			}
+		}
+		return o.auditPlacement(ctx, tx, by, "placement.pin", ScopeEnv, envID, "placement "+p.Name)
 	}
 	if e.PlacementID == p.ID {
-		return nil, nil
+		return nil, o.store.Tx(ctx, record)
 	}
 	need, err := o.envNeeds(ctx, envID)
 	if err != nil {
@@ -865,11 +1192,26 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 	} else if why != "" {
 		return nil, errs.Invalidf("placement", "%s does not fit this env: %s", p.Name, why)
 	}
+	var empty []store.Environment
 	switch {
 	case e.NodeID == p.NodeID: // same node, or both waiting: only the belonging changes
 	case p.NodeID == "":
 		return nil, errs.Conflictf("%s has no node yet; %s would have nowhere to run.", p.Name, e.Slug)
+	case o.firstPlacementEmpty(ctx, e):
+		empty = append(empty, e)
 	default:
+		if e.NodeID != "" {
+			forgotten, err := o.pmForgotten(ctx, e.NodeID)
+			if err != nil {
+				return nil, err
+			}
+			if !forgotten {
+				if inherit {
+					return nil, errs.Conflictf("Choose an explicit placement to review this backup move.")
+				}
+				return nil, &BackupEnvMoveNeeded{Placement: p.Name}
+			}
+		}
 		plan, err := o.PlanEnvPin(ctx, envID, p.Name)
 		if err != nil {
 			return nil, err
@@ -881,15 +1223,12 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 		if err != nil {
 			return nil, err
 		}
+		if err := o.store.Tx(ctx, func(tx store.Tx) error { return o.setEnvPin(ctx, tx, envID, pin) }); err != nil {
+			return []Job{j}, err
+		}
 		return []Job{j}, nil
 	}
-	err = o.store.Tx(ctx, func(tx store.Tx) error {
-		if err := tx.Environments.SetPlacement(ctx, envID, p.ID); err != nil {
-			return err
-		}
-		return o.auditPlacement(ctx, tx, by, "placement.pin", ScopeEnv, envID, "placement "+p.Name)
-	})
-	if err != nil {
+	if err := o.writeFirstPlacements(ctx, empty, p, record); err != nil {
 		return nil, err
 	}
 	o.kickMesh()

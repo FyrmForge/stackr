@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -30,6 +31,8 @@ type Bucket struct {
 	PublicOnly bool
 	// AllowAddr is the host:port of a PublicOnly bucket a server admin approved.
 	AllowAddr string
+	// HTTP, when set, carries every call (NewDialClient); PublicOnly wins.
+	HTTP *http.Client
 }
 
 // retryer keeps the SDK's pre-1.48 backoff (random up to 2s, then 4s over 3
@@ -59,6 +62,8 @@ func (b Bucket) client() *s3.Client {
 	}
 	if b.PublicOnly {
 		o.HTTPClient = publicClient(b.AllowAddr)
+	} else if b.HTTP != nil {
+		o.HTTPClient = b.HTTP
 	}
 	return s3.New(o)
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +21,12 @@ func dbAt(dir string) string {
 // TestMain migrates one empty database up front. Most tests boot an
 // orchestrator on a fresh data dir, and running every migration each time
 // was a large share of the suite's time.
+// It also takes real DNS away: a test that wants answers brings them with
+// swapResolver.
 func TestMain(m *testing.M) {
+	resolveImpl = func(_ context.Context, host string) ([]string, error) {
+		return nil, errors.New("no DNS in tests: " + host)
+	}
 	dir, err := os.MkdirTemp("", "stackr-seed")
 	if err != nil {
 		panic(err)

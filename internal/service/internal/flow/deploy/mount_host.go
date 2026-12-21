@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,26 +69,24 @@ func HostSet(ts ...store.Tile) hostgrant.Set {
 	return s.Norm()
 }
 
-// DomainWant is a domain as WidenSet reads it: where it answers and how it
-// says it is reached (the stored through: "", direct or proxy).
-type DomainWant struct{ Host, Path, Through string }
+// DomainWant is a domain as FwdAuthSet reads it: where it answers and its
+// forward auth URL, if it has one.
+type DomainWant struct{ Host, Path, FwdURL string }
 
-// DomainWants reads the rows' hosts, paths and through; a row whose extras
-// do not parse is left out.
+// DomainWants reads the rows' hosts, paths and forward auth URL; a row whose
+// extras do not parse is left out.
 func DomainWants(ds []store.Domain) []DomainWant {
 	var out []DomainWant
 	for _, d := range ds {
 		if x, err := domain.ExtrasOf(d); err == nil {
-			out = append(out, DomainWant{Host: d.Host, Path: d.Path, Through: x.Through})
+			w := DomainWant{Host: d.Host, Path: d.Path}
+			if x.ForwardAuth != nil {
+				w.FwdURL = x.ForwardAuth.URL
+			}
+			out = append(out, w)
 		}
 	}
 	return out
-}
-
-// DirectLine is the grant line of a domain served direct under the proxy
-// setting: "<slug> direct:<host><path>".
-func DirectLine(slug, host, path string) string {
-	return hostgrant.Line(slug, hostgrant.Direct+strings.ToLower(host)+path)
 }
 
 // InternetAsk is whether t asks for internet:open: its effective value is
@@ -125,19 +125,11 @@ func NoInternet(t store.Tile, g hostgrant.Set, levels ...settings.Settings) bool
 
 // WidenSet is the lines t asks for when it loosens a server or org rule,
 // computed beside HostSet and not in it: no image binding, and a PR env
-// skips the ask (callers pass nothing for one). A domain asks for
-// direct:<host><path> when it is set to direct and the server sends sites
-// through the proxy; the tile asks for internet:open by InternetAsk. levels
-// are the server, org, stack and env rungs, in that order.
-func WidenSet(t store.Tile, ds []DomainWant, sitesThrough string, levels ...settings.Settings) hostgrant.Set {
+// skips the ask (callers pass nothing for one). The tile asks for
+// internet:open by InternetAsk. levels are the server, org, stack and env
+// rungs, in that order.
+func WidenSet(t store.Tile, levels ...settings.Settings) hostgrant.Set {
 	var s hostgrant.Set
-	if sitesThrough == domain.ThroughProxy {
-		for _, d := range ds {
-			if domain.ThroughOf(d.Through) == domain.ThroughDirect {
-				s.Lines = append(s.Lines, DirectLine(t.Slug, d.Host, d.Path))
-			}
-		}
-	}
 	if !t.HostNetwork && InternetAsk(t, levels...) { // a host-network tile asks network:host instead
 		s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.InternetOpen))
 	}
@@ -166,25 +158,173 @@ func (f *Flow) Levels(ctx context.Context, st store.Stack, stackBlob, envBlob st
 	return out, nil
 }
 
-// Widen is WidenSet for a stored tile of e: its rows, the live setting and the
-// stored rungs. A PR env asks for nothing.
+// Widen is WidenSet for a stored tile of e over the stored rungs. A PR env
+// asks for nothing. It asks nothing for forward auth either: that line needs a
+// lookup (FwdAuthSet), and grants and retains run without one.
 func (f *Flow) Widen(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (hostgrant.Set, error) {
 	if e.Type == environment.Ephemeral {
 		return hostgrant.Set{}, nil
-	}
-	ds, err := f.Domains.ListByTile(ctx, t.ID)
-	if err != nil {
-		return hostgrant.Set{}, err
 	}
 	lv, err := f.Levels(ctx, st, st.Settings, e.Settings)
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
-	through, err := f.Settings.Get(ctx, "sites_through")
-	if err != nil {
-		return hostgrant.Set{}, err
+	return WidenSet(t, lv...), nil
+}
+
+// FwdAuthSet is the lines t asks for when a domain's forward auth URL names a
+// private host: "<slug> fwdauth:<host>@<ip>:<port>", pinned to the address the
+// host resolves to now (an approved address still among the answers is the
+// pin, so a name with several addresses never asks again). Public hosts and
+// tiles of t's org ask for nothing. A store error is returned. have is the
+// stack's current grant. One lookup per distinct URL; the org's tile names are listed only for a host
+// that resolved to a private address. t needs its Slug and StackID, not its
+// ID, so a plan row works. A PR env gets no LAN access: callers skip it.
+func (f *Flow) FwdAuthSet(ctx context.Context, t store.Tile, ds []DomainWant, have hostgrant.Set) (hostgrant.Set, error) {
+	ctx = f.FwdCtx(ctx)
+	var s hostgrant.Set
+	var names []string
+	listed := false
+	for _, d := range ds {
+		if d.FwdURL == "" {
+			continue
+		}
+		host, port, err := domain.FwdHost(d.FwdURL)
+		if err != nil {
+			continue // the plan or the row's own check reports it
+		}
+		pin := domain.FwdAsk(ctx, d.FwdURL, nil, FwdApproved(have, t.Slug, host, port))
+		if pin == "" {
+			continue
+		}
+		if !listed {
+			var err error
+			if names, err = f.stackOrgNames(ctx, t.StackID); err != nil {
+				return hostgrant.Set{}, err
+			}
+			listed = true
+		}
+		if domain.OrgHas(names, host) {
+			continue
+		}
+		s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.FwdAuth+pin))
 	}
-	return WidenSet(t, DomainWants(ds), through, lv...), nil
+	return s.Norm(), nil
+}
+
+// FwdApproved are the IPs the grant holds for slug's forward auth to host:port.
+func FwdApproved(have hostgrant.Set, slug, host, port string) []netip.Addr {
+	var out []netip.Addr
+	for _, l := range have.ForTile(slug).Lines {
+		_, p := hostgrant.Split(l)
+		if fw, ok := hostgrant.ParseFwd(p); ok && fw.Host == host && fw.Port == port {
+			out = append(out, fw.IP)
+		}
+	}
+	return out
+}
+
+// FwdAuthKept are the existing forward auth lines of slug whose host and port
+// one of ds still names: what a grant cut keeps without any lookup. A line
+// whose host or port no domain names any more is dropped.
+func FwdAuthKept(have hostgrant.Set, slug string, ds []DomainWant) []string {
+	var out []string
+	for _, l := range have.ForTile(slug).Lines {
+		_, p := hostgrant.Split(l)
+		fw, ok := hostgrant.ParseFwd(p)
+		if ok && slices.ContainsFunc(ds, func(d DomainWant) bool {
+			h, port, err := domain.FwdHost(d.FwdURL)
+			return d.FwdURL != "" && err == nil && h == fw.Host && port == fw.Port
+		}) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// FwdCheck is a tile domain whose forward auth holds an approved pin.
+type FwdCheck struct {
+	TileID, StackID, Slug, Host, Port string
+	Plain                             bool // an http URL: no certificate says who answers
+	Approved                          []netip.Addr
+	Last                              netip.Addr // the approved address the last build dialled (FwdLast)
+}
+
+// FwdChecks lists every non-PR tile domain with forward auth that holds an
+// approved pin, one entry per tile and distinct host and port.
+func (f *Flow) FwdChecks(ctx context.Context) ([]FwdCheck, error) {
+	ds, err := f.Domains.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return f.fwdChecks(ctx, ds, true)
+}
+
+// TileFwdChecks is FwdChecks for one tile's domains, without the same-org
+// name check: it runs on every poll of an open Settings tab, and that check
+// lists the containers of every tile in the org. A deploy never asks for an
+// approval of a same-org name, so only a stale old line can differ.
+func (f *Flow) TileFwdChecks(ctx context.Context, tileID string) ([]FwdCheck, error) {
+	ds, err := f.Domains.ListByTile(ctx, tileID)
+	if err != nil {
+		return nil, err
+	}
+	return f.fwdChecks(ctx, ds, false)
+}
+
+func (f *Flow) fwdChecks(ctx context.Context, ds []store.Domain, sameOrg bool) ([]FwdCheck, error) {
+	var out []FwdCheck
+	grants := map[string]hostgrant.Set{}
+	orgNames := map[string][]string{} // per stack, listed once and only for a name
+	for _, d := range ds {
+		x, err := domain.ExtrasOf(d)
+		if err != nil || x.ForwardAuth == nil {
+			continue
+		}
+		host, port, err := domain.FwdHost(x.ForwardAuth.URL)
+		if err != nil {
+			continue
+		}
+		t, err := f.Tiles.Get(ctx, d.TileID)
+		if err != nil {
+			return nil, err
+		}
+		e, err := f.Envs.Get(ctx, t.EnvironmentID)
+		if err != nil {
+			return nil, err
+		}
+		if f.HostGrants == nil || e.Type == environment.Ephemeral {
+			continue
+		}
+		g, ok := grants[t.StackID]
+		if !ok {
+			if g, err = f.HostGrants.Of(ctx, t.StackID); err != nil {
+				return nil, err
+			}
+			grants[t.StackID] = g
+		}
+		ap := FwdApproved(g, t.Slug, host, port)
+		if len(ap) > 0 && sameOrg {
+			if _, notIP := netip.ParseAddr(host); notIP != nil { // a same-org name is dialled by name: nothing to watch
+				names, ok := orgNames[t.StackID]
+				if !ok {
+					if names, err = f.stackOrgNames(ctx, t.StackID); err != nil {
+						return nil, err
+					}
+					orgNames[t.StackID] = names
+				}
+				if domain.OrgHas(names, host) {
+					continue
+				}
+			}
+		}
+		if len(ap) == 0 || slices.ContainsFunc(out, func(c FwdCheck) bool { return c.TileID == t.ID && c.Host == host && c.Port == port }) {
+			continue
+		}
+		plain := strings.HasPrefix(strings.ToLower(x.ForwardAuth.URL), "http:")
+		out = append(out, FwdCheck{TileID: t.ID, StackID: t.StackID, Slug: t.Slug, Host: host, Port: port, Plain: plain, Approved: ap, Last: f.FwdLast(t.StackID, t.Slug, host, port)})
+	}
+	return out, nil
 }
 
 // tileSource fingerprints what the tile runs: its image (or git URL for
@@ -227,11 +367,26 @@ func (f *Flow) checkAccess(ctx context.Context, st store.Stack, e store.Environm
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
+	have, err := f.HostGrants.Of(ctx, st.ID)
+	if err != nil {
+		return hostgrant.Set{}, err
+	}
 	want = want.Union(w)
+	if e.Type != environment.Ephemeral {
+		ds, err := f.Domains.ListByTile(ctx, t.ID)
+		if err != nil {
+			return hostgrant.Set{}, err
+		}
+		ask, err := f.FwdAuthSet(ctx, t, DomainWants(ds), have)
+		if err != nil {
+			return hostgrant.Set{}, err
+		}
+		want = want.Union(ask)
+	}
 	if err := f.HostGrants.Check(ctx, st.ID, want); err != nil {
 		return hostgrant.Set{}, err
 	}
-	return f.HostGrants.Of(ctx, st.ID)
+	return have, nil
 }
 
 // hostBind is a "host:/a:/b[:ro]" line: a server path as a Docker bind, once

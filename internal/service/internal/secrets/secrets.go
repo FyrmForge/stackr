@@ -62,11 +62,27 @@ func (b *Box) Encrypt(s, label string) (string, error) {
 	if s == "" {
 		return "", nil
 	}
+	raw, err := b.EncryptBytes([]byte(s), label)
+	if err != nil {
+		return "", err
+	}
+	return prefix + base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// EncryptBytes returns the nonce followed by the authenticated ciphertext,
+// including an authentication tag when the input is empty. The caller
+// records the storage encoding separately from the bytes.
+func (b *Box) EncryptBytes(value []byte, label string) ([]byte, error) {
 	nonce := make([]byte, b.gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return "", fmt.Errorf("secrets: nonce: %w", err)
+		return nil, fmt.Errorf("secrets: nonce: %w", err)
 	}
-	return prefix + base64.StdEncoding.EncodeToString(b.gcm.Seal(nonce, nonce, []byte(s), []byte(label))), nil
+	return b.gcm.Seal(nonce, nonce, value, []byte(label)), nil
+}
+
+// DecryptBytes verifies and opens the binary encoding produced by EncryptBytes.
+func (b *Box) DecryptBytes(value []byte, label string) ([]byte, error) {
+	return b.openBytes(value, []byte(label))
 }
 
 // Decrypt reverses Encrypt under the same label. A value without the enc2
@@ -90,15 +106,23 @@ func (b *Box) open(s, pre string, aad []byte) (string, error) {
 		return "", fmt.Errorf("%w: not an %s value", ErrDecrypt, strings.TrimSuffix(pre, ":"))
 	}
 	raw, err := base64.StdEncoding.DecodeString(body)
-	if err != nil || len(raw) < b.gcm.NonceSize() {
+	if err != nil {
 		return "", fmt.Errorf("%w: corrupt value", ErrDecrypt)
 	}
+	pt, err := b.openBytes(raw, aad)
+	return string(pt), err
+}
+
+func (b *Box) openBytes(raw, aad []byte) ([]byte, error) {
 	n := b.gcm.NonceSize()
+	if len(raw) < n+b.gcm.Overhead() {
+		return nil, fmt.Errorf("%w: corrupt value", ErrDecrypt)
+	}
 	pt, err := b.gcm.Open(nil, raw[:n], raw[n:], aad)
 	if err != nil {
-		return "", fmt.Errorf("%w: wrong key, wrong place or tampered value", ErrDecrypt)
+		return nil, fmt.Errorf("%w: wrong key, wrong place or tampered value", ErrDecrypt)
 	}
-	return string(pt), nil
+	return pt, nil
 }
 
 // Sealed reports whether s looks like an Encrypt result (either version), so
