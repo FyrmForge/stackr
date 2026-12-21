@@ -406,6 +406,17 @@ func (a fakeAccount) Set(_ context.Context, zone string, rs []libdns.Record) ([]
 	return rs, nil
 }
 
+func (a fakeAccount) ReplaceChecked(ctx context.Context, zone string, del, put []libdns.Record, check func([]libdns.Record) bool) error {
+	live, err := a.Get(ctx, zone)
+	if err != nil {
+		return err
+	}
+	if !check(live) {
+		return errs.Conflictf("DNS changed")
+	}
+	return a.Replace(ctx, zone, del, put)
+}
+
 // Replace is one write: the del records (name, type, value) go, the put
 // ones are added, other records of the names stay.
 func (a fakeAccount) Replace(_ context.Context, zone string, del, put []libdns.Record) error {

@@ -473,6 +473,15 @@ type ReplaceDNS interface {
 	Replace(ctx context.Context, zone string, del, put []libdns.Record) error
 }
 
+// CheckedReplaceDNS validates the provider's final read before a zone rewrite.
+type CheckedReplaceDNS interface {
+	ReplaceChecked(context.Context, string, []libdns.Record, []libdns.Record, func([]libdns.Record) bool) error
+}
+
+func CheckedReplaceOf(v any) (CheckedReplaceDNS, bool) {
+	return capOf[CheckedReplaceDNS](v, CapReplace)
+}
+
 // GitSource is the Git source capability: a git host account.
 type GitSource interface {
 	// Host is the host its repositories are on; a repository URL on it

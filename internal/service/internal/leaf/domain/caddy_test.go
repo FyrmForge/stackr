@@ -603,3 +603,25 @@ func TestGuardsInRealCaddy(t *testing.T) {
 		t.Errorf("row direct: %d, want 200", got)
 	}
 }
+
+func TestIngressCertificateScope(t *testing.T) {
+	for _, tc := range []struct {
+		node, host    string
+		dns, automate bool
+	}{
+		{"worker", "app.example.com", false, false},
+		{"worker", "*.example.com", true, false},
+		{"controller", "app.example.com", true, true},
+	} {
+		in := install
+		in.Managed = []string{"example.com"}
+		in.ControllerID, in.DefaultIngress = "controller", tc.node
+		cfg, err := domain.BuildNode(tc.node, in, one(row(tc.host, domain.Extras{})), nil, nil)
+		must(t, err)
+		s := string(cfg)
+		if !strings.Contains(s, tc.host) || strings.Contains(s, `"dns":`) != tc.dns ||
+			strings.Contains(s, `"automate":["*.example.com"]`) != tc.automate {
+			t.Errorf("%s %s: unexpected certificate policy: %s", tc.node, tc.host, s)
+		}
+	}
+}

@@ -33,7 +33,7 @@ func handlersWithoutLog(t *testing.T, raw json.RawMessage) string {
 func TestClosedHostAnswersLikeAnUnknownHost(t *testing.T) {
 	in := privInstall()
 	in.Private = nil
-	in.Probe, in.ProbeID = "/.well-known/stackr-probe/x", "node1"
+	in.Probe, in.NodeID = "/.well-known/stackr-probe/x", "node1"
 	in.Custom = `[{"handle":[{"handler":"static_response","status_code":200,"body":"custom"}]}]`
 	tile := domain.TileRoute{TileID: "t1", Upstreams: []string{"web-r1"}, Domains: []store.Domain{
 		row("*.example.com", domain.Extras{}),

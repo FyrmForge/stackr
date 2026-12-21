@@ -294,3 +294,33 @@ func TestRescopeKeepsTheScopeWhenTheAdoptionFetchFails(t *testing.T) {
 		t.Errorf("the scope was committed: %q", d.Scope)
 	}
 }
+
+func TestForwardingBlocksWholeName(t *testing.T) {
+	ips := map[string]bool{"192.0.2.1": true, "2001:db8::1": true}
+	live := []libdns.RR{{Name: "app", Type: "A", Data: "192.0.2.1"}, {Name: "APP", Type: "AAAA", Data: "2001:db8::1"}}
+	if eligible, blocked := Classify(live, nil, "example.com", ips); len(eligible) != 2 || len(blocked) != 0 {
+		t.Fatal(eligible, blocked)
+	}
+	live = append(live, libdns.RR{Name: "app", Type: "url301", Data: "https://other.example/"})
+	if eligible, blocked := Classify(live, nil, "example.com", ips); len(eligible) != 0 || len(blocked) != 1 {
+		t.Fatal(eligible, blocked)
+	}
+}
+
+func TestParkingLastRead(t *testing.T) {
+	before := []libdns.Record{libdns.RR{Name: "APP", Type: "FRAME", Data: "https://example.com/One"}}
+	put := []libdns.Record{libdns.RR{Name: "app", Type: "A", Data: "192.0.2.1"}}
+	for _, typ := range []string{"A", "AAAA", "CNAME", "URL", "URL301", "FRAME"} {
+		changed := libdns.RR{Name: "app", Type: typ, Data: "other"}
+		if sameBlockers(before, append(before, changed), put, nil) {
+			t.Errorf("missed new %s", typ)
+		}
+		changed.Name = "elsewhere"
+		if !sameBlockers(before, append(before, changed), put, nil) {
+			t.Errorf("blocked unrelated %s", typ)
+		}
+	}
+	if sameBlockers(before, []libdns.Record{libdns.RR{Name: "app", Type: "FRAME", Data: "https://example.com/one"}}, put, nil) {
+		t.Fatal("missed edited redirect")
+	}
+}

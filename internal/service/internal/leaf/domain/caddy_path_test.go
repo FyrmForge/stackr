@@ -170,7 +170,7 @@ func TestAbsoluteHostAnswersLikeTheHost(t *testing.T) {
 		in := install
 		in.TrustedProxies = []string{"10.9.9.9"}
 		in.Custom = `[{"handle":[{"handler":"static_response","status_code":200,"body":"custom"}]}]`
-		in.Probe, in.ProbeID = "/.probe", "n"
+		in.Probe, in.NodeID = "/.probe", "n"
 		cfg, err := domain.Build(in, randTilesSeed(seed), nil, expand)
 		must(t, err)
 		for _, l := range []string{"http", "https"} {

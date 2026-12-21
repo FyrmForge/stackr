@@ -3,7 +3,6 @@ package dnscap
 import (
 	"cmp"
 	"context"
-
 	"errors"
 	"maps"
 	"net/url"
@@ -174,12 +173,11 @@ func DisplayValue(r libdns.RR) string {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "(forwarding target hidden)"
 	}
-	target := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}
+	origin := u.Scheme + "://" + u.Host + "/"
 	if u.Path != "" && u.Path != "/" {
-		target.Path = "/…"
-		return target.Scheme + "://" + target.Host + target.Path
+		return origin + "…"
 	}
-	return target.String()
+	return origin
 }
 
 func blocksAddress(typ string) bool {
@@ -189,8 +187,9 @@ func blocksAddress(typ string) bool {
 	}
 	return forwarding(typ)
 }
+
 func blocks(r libdns.RR, name string) bool {
-	return strings.EqualFold(r.Name, name) && (r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME")
+	return strings.EqualFold(r.Name, name) && blocksAddress(r.Type)
 }
 
 func ours(r libdns.RR, rows []store.DNSRecord, zone string) bool {
@@ -209,6 +208,40 @@ func foreign(live []libdns.Record, rows []store.DNSRecord, zone, name string) []
 		}
 	}
 	return out
+}
+
+// A whole-zone writer reads again before applying a change. Compare only
+// blockers at names getting an address so unrelated edits can proceed.
+func sameBlockers(before, after, put []libdns.Record, add []Want) bool {
+	names := map[string]bool{}
+	for _, r := range put {
+		if x := r.RR(); blocksAddress(x.Type) {
+			names[strings.ToLower(x.Name)] = true
+		}
+	}
+	// Panel moves replace only the owned address. Operators can add another
+	// address during the move, but a redirect or CNAME still blocks it.
+	panel := map[string]bool{}
+	for _, w := range add {
+		if w.kind() == store.RecordName {
+			panel[strings.ToLower(w.Name)] = true
+		}
+	}
+	snapshot := func(rs []libdns.Record) map[Ref]int {
+		counts := map[Ref]int{}
+		for _, r := range rs {
+			x := r.RR()
+			name := strings.ToLower(x.Name)
+			if panel[name] && (x.Type == "A" || x.Type == "AAAA") {
+				continue
+			}
+			if names[name] && blocksAddress(x.Type) {
+				counts[Ref{Name: name, Type: strings.ToUpper(x.Type), Value: x.Data}]++
+			}
+		}
+		return counts
+	}
+	return maps.Equal(snapshot(before), snapshot(after))
 }
 
 // OutsideScope refuses a zone write that would change or delete a record
@@ -245,12 +278,12 @@ func checkWrite(d store.DNSDomain, live, del, put []libdns.Record, mine func(lib
 	var bad []string
 	for _, r := range live {
 		if x := r.RR(); in(del, x) && (!InScope(d, x.Name) || !mine(x)) {
-			bad = append(bad, x.Type+" "+fqdn(d.Name, x.Name)+" "+x.Data)
+			bad = append(bad, x.Type+" "+fqdn(d.Name, x.Name)+" "+DisplayValue(x))
 		}
 	}
 	for _, r := range put {
 		if x := r.RR(); !in(live, x) && !InScope(d, x.Name) {
-			bad = append(bad, x.Type+" "+fqdn(d.Name, x.Name)+" "+x.Data)
+			bad = append(bad, x.Type+" "+fqdn(d.Name, x.Name)+" "+DisplayValue(x))
 		}
 	}
 	if len(bad) > 0 {
@@ -332,7 +365,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		move        []store.DNSRecord // rows whose value changes, the old value
 		drop        []store.DNSRecord
 		custom      []Want // every custom want: checked against the zone each time
-		fix         []Want // wants whose row has the right value: their options are checked against the zone
+		fix         []Want // existing records with options to verify
 	}
 	zones := map[string]*plan{}
 	at := func(zone, id string) *plan {
@@ -464,6 +497,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	}
 	if len(taken) > 0 {
 		slices.Sort(taken)
+		taken = slices.Compact(taken)
 		errsOut = append(errsOut, &RecordTaken{Hosts: taken})
 	}
 	return held, errors.Join(errsOut...)
@@ -565,6 +599,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				}
 			}
 		}
+		removed := map[string]bool{}
 		for _, w := range add {
 			f := foreign(live, others, zone, w.Name)
 			if len(f) > 0 && !replace[fqdn(zone, w.Name)] {
@@ -584,7 +619,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				}
 				// a move whose write landed but whose answer was lost: the
 				// live record is the new value already, so it is ours again
-				if slices.ContainsFunc(move, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }) &&
+				if len(f) == 1 && slices.ContainsFunc(move, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }) &&
 					slices.ContainsFunc(f, func(x libdns.Record) bool {
 						y := x.RR()
 						return y.Type == w.Type && sameData(y.Type, y.Data, w.Value)
@@ -596,7 +631,10 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				taken = append(taken, fqdn(zone, w.Name))
 				continue
 			}
-			del = append(del, f...)
+			if name := strings.ToLower(w.Name); len(f) > 0 && !removed[name] {
+				del = append(del, f...)
+				removed[name] = true
+			}
 			put = append(put, wantRR(w))
 			made = append(made, w)
 			if !slices.ContainsFunc(move, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }) {
@@ -628,7 +666,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		cw = customs(zone, live, del, zw.custom, rows, noMX)
 		del, put = append(del, cw.del...), append(put, cw.put...)
 		mine := func(x libdns.RR) bool {
-			return ours(x, rows, zone) || replace[fqdn(zone, x.Name)] || slices.ContainsFunc(cw.del, func(r libdns.Record) bool {
+			return ours(x, rows, zone) || replace[fqdn(zone, strings.ToLower(x.Name))] || slices.ContainsFunc(cw.del, func(r libdns.Record) bool {
 				y := r.RR()
 				return strings.EqualFold(y.Name, x.Name) && y.Type == x.Type && y.Data == x.Data
 			})
@@ -677,7 +715,18 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		// bare; a CNAME cannot share its name, so there the delete goes first.
 		if rp, ok := connectors.ReplaceOf(pv); ok {
 			if len(del)+len(put) > 0 {
-				if err := rp.Replace(ctx, zone, del, put); err != nil {
+				var err error
+				if checked, ok := connectors.CheckedReplaceOf(pv); ok && len(put) > 0 {
+					err = checked.ReplaceChecked(ctx, zone, del, put, func(fresh []libdns.Record) bool {
+						return sameBlockers(live, fresh, put, add)
+					})
+				} else {
+					err = rp.Replace(ctx, zone, del, put)
+				}
+				if err != nil {
+					if _, stale := errs.IsConflict(err); stale {
+						return writeError{err}
+					}
 					return fail(err)
 				}
 			}
@@ -905,6 +954,10 @@ func customs(zone string, live, del []libdns.Record, wants []Want, rows []store.
 			}
 			continue
 		case there: // the same record by hand: taken over, no duplicate
+			if err := clash(left, zone, w.Name, w.Type, w.Value); err != nil {
+				cw.clash = append(cw.clash, err)
+				continue
+			}
 			cw.made = append(cw.made, w)
 			continue
 		}
@@ -1034,7 +1087,7 @@ type Ref struct {
 	Value string `json:"value"`
 }
 
-// Existing is the A, AAAA and CNAME records live in zone, the ones that
+// Existing is the address and forwarding records live in zone, the ones that
 // can be adopted or that block a name.
 func (l *Leaf) Existing(ctx context.Context, id string, p Provider, zone string) ([]libdns.RR, error) {
 	live, err := l.Live(ctx, id, p, zone)
@@ -1051,33 +1104,39 @@ func (l *Leaf) Live(ctx context.Context, id string, p Provider, zone string) ([]
 	return out, err
 }
 
-// Addresses is the A, AAAA and CNAME records of rs.
+// Addresses is the address and forwarding records of rs.
 func Addresses(rs []libdns.RR) []libdns.RR {
 	var out []libdns.RR
 	for _, x := range rs {
-		if x.Type == "A" || x.Type == "AAAA" || x.Type == "CNAME" {
+		if blocksAddress(x.Type) {
 			out = append(out, x)
 		}
 	}
 	return out
 }
 
-// Adoptable is the records of live that point at one of ips, are not a
-// wildcard and are not stackr's already: the ones stackr may take over.
-func Adoptable(live []libdns.RR, rows []store.DNSRecord, zone string, ips map[string]bool) []Ref {
-	var out []Ref
+// Classify separates adoptable addresses from foreign blockers. A name
+// with even one blocker cannot be adopted, including its matching addresses.
+func Classify(live []libdns.RR, rows []store.DNSRecord, zone string, ips map[string]bool) (eligible []Ref, conflicts []libdns.RR) {
+	blocked := map[string]bool{}
 	for _, r := range live {
-		if (r.Type == "A" || r.Type == "AAAA") && ips[r.Data] && !strings.Contains(r.Name, "*") && !ours(r, rows, zone) {
-			out = append(out, Ref{Name: r.Name, Type: r.Type, Value: r.Data})
+		if !blocksAddress(r.Type) || ours(r, rows, zone) {
+			continue
 		}
+		if (r.Type == "A" || r.Type == "AAAA") && ips[r.Data] && !strings.Contains(r.Name, "*") {
+			eligible = append(eligible, Ref{Name: r.Name, Type: r.Type, Value: r.Data})
+			continue
+		}
+		conflicts = append(conflicts, r)
+		blocked[strings.ToLower(r.Name)] = true
 	}
-	return out
+	return slices.DeleteFunc(eligible, func(r Ref) bool { return blocked[strings.ToLower(r.Name)] }), conflicts
 }
 
 // Adopt records refs in zone of connector id as stackr's own, adopted: it
 // repoints them with their host's ingress and never deletes them. Records
 // already in the table are left as they are.
-func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provider) error {
+func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provider, eligible ...Ref) error {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -1089,7 +1148,7 @@ func (l *Leaf) Adopt(ctx context.Context, id, zone string, refs []Ref, p Provide
 	if err != nil {
 		return err
 	}
-	return l.adopt(ctx, d, refs, p)
+	return l.adopt(ctx, d, refs, p, eligible)
 }
 
 // byName is the managed domain zone of connector id.
@@ -1126,7 +1185,7 @@ func HandBack(d store.DNSDomain, rows []store.DNSRecord) []store.DNSRecord {
 // (customWants filters them) until a widening brings them back. One step under the
 // records lock, so a reconcile never sees the new scope without its rows.
 // Running it again is harmless.
-func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, p Provider) (store.DNSDomain, error) {
+func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, p Provider, eligible ...Ref) (store.DNSDomain, error) {
 	scope, err := Scope(zone, scope)
 	if err != nil {
 		return store.DNSDomain{}, err
@@ -1143,7 +1202,7 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 	// the zone is read for the adoption before anything is committed: a fetch
 	// that fails leaves the old scope, and the same change can be run again
 	refs = slices.DeleteFunc(slices.Clone(refs), func(f Ref) bool { return !InScope(d, f.Name) })
-	live, err := l.liveFor(ctx, d, refs, p)
+	live, err := l.liveFor(ctx, d, refs, p, eligible)
 	if err != nil {
 		return d, err
 	}
@@ -1178,8 +1237,8 @@ func (l *Leaf) Rescope(ctx context.Context, id, zone, scope string, refs []Ref, 
 // adopt is Adopt's write, the records lock held. A row keeps the options its
 // live record has (read from p), so the next reconcile sees a difference
 // from what the address wants and repairs the record.
-func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) error {
-	live, err := l.liveFor(ctx, d, refs, p)
+func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider, eligible []Ref) error {
+	live, err := l.liveFor(ctx, d, refs, p, eligible)
 	if err != nil {
 		return err
 	}
@@ -1188,11 +1247,44 @@ func (l *Leaf) adopt(ctx context.Context, d store.DNSDomain, refs []Ref, p Provi
 
 // liveFor is the zone as the provider has it now, read for refs to adopt;
 // nil when there are none or no provider.
-func (l *Leaf) liveFor(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider) ([]libdns.Record, error) {
+func (l *Leaf) liveFor(ctx context.Context, d store.DNSDomain, refs []Ref, p Provider, eligible []Ref) ([]libdns.Record, error) {
 	if p == nil || len(refs) == 0 {
 		return nil, nil
 	}
-	return l.Locked(d.ConnectorID, p).Get(ctx, d.Name)
+	live, err := l.Locked(d.ConnectorID, p).Get(ctx, d.Name)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := l.recs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Validate before Rescope commits any change. A new sibling or a missing
+	// address invalidates the approved set. A sibling explicitly left
+	// unticked in this plan stays with its owner.
+	if len(eligible) == 0 {
+		eligible = refs
+	}
+	for _, ref := range refs {
+		found := false
+		for _, record := range live {
+			x := record.RR()
+			if !blocks(x, ref.Name) {
+				continue
+			}
+			if x.Type == ref.Type && x.Data == ref.Value {
+				found = true
+				continue
+			}
+			if !ours(x, rows, d.Name) && !slices.ContainsFunc(eligible, func(f Ref) bool { return strings.EqualFold(f.Name, x.Name) && f.Type == x.Type && f.Value == x.Data }) {
+				return nil, errs.Conflictf("DNS changed for %s. Review the plan again.", fqdn(d.Name, ref.Name))
+			}
+		}
+		if !found {
+			return nil, errs.Conflictf("DNS changed for %s. Review the plan again.", fqdn(d.Name, ref.Name))
+		}
+	}
+	return live, nil
 }
 
 // adoptLive is adopt's write over live, the zone as liveFor read it.

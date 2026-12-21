@@ -111,6 +111,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	in.ControllerID = ctl
 	in.Probe = probePath(ctl)
 	in.IngressNodes = o.ingressNodes(ctx)
 	routes, err := o.externalRoutes(ctx)

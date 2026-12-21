@@ -85,3 +85,15 @@ func TestRender(t *testing.T) {
 		}
 	}
 }
+
+func TestParkedZone(t *testing.T) {
+	s, err := newServer(t.TempDir(), "", []string{"stackr.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.zones["stackr.test"].Hosts = []host{{Name: "@", Type: "URL", Address: "http://www.stackr.test/"}, {Name: "www", Type: "CNAME", Address: "parkingpage.namecheap.com."}}
+	out := post(t, s, "namecheap.domains.dns.getHosts", url.Values{"SLD": {"stackr"}, "TLD": {"test"}})
+	if !strings.Contains(out, `Name="@" Type="URL"`) || !strings.Contains(out, `Name="www" Type="CNAME"`) {
+		t.Fatal(out)
+	}
+}

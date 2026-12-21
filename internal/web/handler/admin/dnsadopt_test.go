@@ -15,7 +15,7 @@ import (
 )
 
 // Manage on a domain with records already pointing at our node opens a
-// confirm listing them; a domain with nothing to ask is managed at once.
+// confirm listing them. Other records are visible only as conflicts.
 // Posting the ticked ones adopts them.
 func TestAdminManageAsksToAdopt(t *testing.T) {
 	s := webtest.New(t)
@@ -40,7 +40,7 @@ func TestAdminManageAsksToAdopt(t *testing.T) {
 	rec := s.As(t, root, "POST", base+"/preview", url.Values{"domain": {"acme.dev"}})
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, "Manage acme.dev?") || !strings.Contains(body, `name="adopt" value="www|A|198.51.100.1"`) ||
-		strings.Contains(body, "old.acme.dev") || strings.Contains(body, `value="*|`) {
+		!strings.Contains(body, "DNS conflicts") || !strings.Contains(body, "old.acme.dev") || strings.Contains(body, `value="old|`) || strings.Contains(body, `value="*|`) {
 		t.Fatalf("preview = %d\n%s", rec.Code, body)
 	}
 	if ds, _ := s.Orch.DNSDomains(ctx, nil, c.Connector.ID); ds[0].State == service.DNSManaged {

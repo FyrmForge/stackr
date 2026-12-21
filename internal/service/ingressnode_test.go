@@ -36,15 +36,42 @@ func TestNodeProxyFollowsIngressTag(t *testing.T) {
 	if s.Name != installspec.ProxyName || s.Image != want.Image || !s.HostNetwork || s.Labels[installspec.LabelSpec] != want.Labels[installspec.LabelSpec] {
 		t.Fatalf("proxy spec: %+v", s)
 	}
-	n.wFake.Containers = []docker.Container{{ID: "p1", Name: s.Name, Labels: s.Labels}}
+	n.wFake.Containers = []docker.Container{{ID: "p1", Name: s.Name, Labels: s.Labels, State: "running"}}
 	must(t, n.orch.ensureNodeProxy(ctx, "w1"))
-	if len(n.wFake.Specs) != 1 || sawCall(n.wFake, "StopRemove") {
+	if len(n.wFake.Specs) != 1 || sawCall(n.wFake, "Start(") || sawCall(n.wFake, "StopRemove") {
 		t.Fatal("an up-to-date proxy was recreated")
 	}
 
+	for _, state := range []string{"created", "exited"} {
+		n.wFake.Containers[0].State = state
+		must(t, n.orch.ensureNodeProxy(ctx, "w1"))
+		if n.wFake.Containers[0].State != "running" || len(n.wFake.Specs) != 1 || sawCall(n.wFake, "StopRemove") {
+			t.Fatalf("proxy in %s was not started in place: %v", state, callNames(n.wFake))
+		}
+	}
+
+	for _, state := range []string{"paused", "restarting", "removing", ""} {
+		n.wFake.Containers[0].State = state
+		if err := n.orch.ensureNodeProxy(ctx, "w1"); err == nil || sawCall(n.wFake, "StopRemove") {
+			t.Fatalf("%q: %v", state, err)
+		}
+	}
+	startErr := errors.New("worker interrupted")
+	n.wFake.Containers[0].State = "created"
+	n.wFake.Err = map[string]error{"Start": startErr}
+	if err := n.orch.ensureNodeProxy(ctx, "w1"); !errors.Is(err, startErr) || sawCall(n.wFake, "StopRemove") {
+		t.Fatalf("start: %v", err)
+	}
+	n.wFake.Err = nil
+	n.wFake.Containers[0].State = "dead"
+	must(t, n.orch.ensureNodeProxy(ctx, "w1"))
+	if len(n.wFake.Specs) != 2 || !sawCall(n.wFake, "StopRemove(p1") {
+		t.Fatalf("dead proxy: %v", callNames(n.wFake))
+	}
+	n.wFake.Containers = []docker.Container{{ID: "p2", Name: s.Name, Labels: s.Labels, State: "running"}}
 	setTags(`[]`)
 	must(t, n.orch.ensureNodeProxy(ctx, "w1"))
-	if !sawCall(n.wFake, "StopRemove(p1") {
+	if !sawCall(n.wFake, "StopRemove(p2") {
 		t.Fatalf("untagged node kept its proxy: %v", callNames(n.wFake))
 	}
 	must(t, n.orch.ensureNodeProxy(ctx, n.ctl.ID))
@@ -73,5 +100,19 @@ func TestNodeProxyPullFailureKeepsOldProxy(t *testing.T) {
 	}
 	if sawCall(n.wFake, "StopRemove") {
 		t.Fatal("the old proxy was removed before the new image was there")
+	}
+}
+
+func TestWorkerProxyReady(t *testing.T) {
+	w := &fakeCaddy{status: 200}
+	must(t, waitForCaddy(context.Background(), w))
+	if w.path != "/config/" {
+		t.Fatal(w.path)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.status = 503
+	if err := waitForCaddy(ctx, w); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

@@ -63,6 +63,7 @@ type PlanView struct {
 	Manage     string
 	Busy       string // said while the manage runs, "" = nothing to say
 	Writes     []PlanWrite
+	Conflicts  []PlanWrite
 	Adopt      []PlanAdopt
 	LeftAlone  []PlanWrite
 	// Rescope: the confirm changes a managed domain's scope. HandBack is
@@ -110,8 +111,8 @@ type DomainRow struct {
 // and ingress, Cancel redraws the list with the editor shut.
 type IngressView struct {
 	Action, Cancel, Label, Picked string
-	Choices               []IngressChoice
-	Open                  bool
+	Choices                       []IngressChoice
+	Open                          bool
 }
 
 // IngressChoice is an ingress the connection offers.
@@ -461,6 +462,17 @@ templ plan(v DomainsView, p PlanView) {
 			<p class="mb-1.5 text-xs font-medium text-rw-muted">stackr writes these now.</p>
 			<ul class="modal-list">
 				for _, w := range p.Writes {
+					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
+				}
+			</ul>
+		</div>
+	}
+	if len(p.Conflicts) > 0 {
+		<div>
+			<p class="mb-1.5 text-xs font-medium text-rw-text">DNS conflicts</p>
+			<p class="text-xs text-rw-muted">These records stay in place. Choose Replace when attaching a name to take it over.</p>
+			<ul class="modal-list">
+				for _, w := range p.Conflicts {
 					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
 				}
 			</ul>
