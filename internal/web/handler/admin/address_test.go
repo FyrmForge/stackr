@@ -280,10 +280,12 @@ func TestAdminNodeAddressRefusalAndNote(t *testing.T) {
 	}
 	rec = s.As(t, root, "POST", base+"/public-ip", url.Values{"address_mode": {"fixed"}, "public_ip": {"198.51.100.8"}})
 	body = rec.Body.String()
-	// the save starts a records sync: the block says so and its buttons are off
-	addrHas(t, "busy", body, "Updating the DNS records.", `role="status"`, `disabled>Switch to Automatic`, `>Change</button>`)
-	addrLacks(t, "busy", body, "<details")
-	addrLacks(t, "busy", body, "Saved.") // the block already says what happens
+	// The sync may finish before the response renders. The saved value
+	// must appear in either state.
+	addrHas(t, "saved", body, "Fixed, 198.51.100.8")
+	if strings.Contains(body, "Updating the DNS records.") {
+		addrLacks(t, "busy", body, "Saved.")
+	}
 	// once the sync has ended the form is back, with Cancel on its opener
 	s.Orch.WaitDNS()
 	body = s.As(t, root, "GET", base+"?tab=network", nil).Body.String()

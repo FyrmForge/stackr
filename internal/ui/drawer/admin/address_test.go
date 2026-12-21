@@ -75,6 +75,18 @@ func TestNodeAddressNoteAndLabels(t *testing.T) {
 	}
 }
 
+func TestNodeAddressBusy(t *testing.T) {
+	body := render(t, nodeAddress(NodeAddress{Busy: true, Switch: true, Action: "/a", Line: "Updating"}))
+	for _, want := range []string{"Updating the DNS records.", `role="status"`, `disabled>Switch to Automatic`, ">Change</button>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("busy address lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<details") {
+		t.Error("busy address offers an edit form")
+	}
+}
+
 // A change the service says cannot be dismissed (it is being moved) has no
 // Dismiss button, whatever else the row says.
 func TestAddressChangeWithoutDismiss(t *testing.T) {

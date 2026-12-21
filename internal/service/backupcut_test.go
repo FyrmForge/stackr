@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -224,6 +225,11 @@ func TestCutRetryKeepsItsPlace(t *testing.T) {
 	w := quietWorld(t)
 	o := w.orch
 	backupSchedule(t, w, "a")
+	// Keep the next firing beyond the four-hour retry, even near 03:00 UTC.
+	s, err := o.backups.GetSchedule(t.Context(), "a")
+	must(t, err)
+	s.Cron = fmt.Sprintf("0 %d * * *", time.Now().UTC().Add(12*time.Hour).Hour())
+	must(t, w.st.BackupSchedules.Update(t.Context(), s))
 	schedFail(o, "a", errors.New("x"))                                // step 1
 	schedFail(o, "a", errors.New("x"), attempt{Retry: 1, Auto: true}) // step 2 failed: Tries 2
 	cut := cancelledCtx(errors.New("stackrd is shutting down"))
