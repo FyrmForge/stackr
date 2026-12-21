@@ -157,44 +157,18 @@ func TestDNSInventoryLostReplyThenRevert(t *testing.T) {
 	}
 }
 
-func TestDNSInventoryLegacyReadsAndMigration(t *testing.T) {
-	for _, key := range []string{keyHosts, keyPrivateInventory, keyDNSInventory} {
-		t.Run(key, func(t *testing.T) {
-			ctx := t.Context()
-			box := &delStack{memBox: newMemBox()}
-			const old = "old.example.com"
-			const fresh = "new.example.com"
-			must(t, saveJSON(ctx, box, keyHosts, []string{old}))
-			must(t, saveJSON(ctx, box, keyPrivateInventory, privateDNSCache{Held: []string{old}, Records: cachedSite(old, "legacy").PrivateRecords}))
-			b := &transientInventoryBox{Stackr: box, readFailure: key}
-			r := &Runtime{St: b, Log: quietLog}
-			partial := cachedSite(fresh, "current")
-			partial.Complete = false
-			got := r.updatePrivateInventory(ctx, partial)
-			if !slices.Contains(got.Hosts, fresh) || r.inventory.warning == "" || box.puts[keyDNSInventory] != 0 {
-				t.Fatalf("unsafe partial save: %+v", got)
-			}
-			b.readFailure = ""
-			got = r.privateInventory(ctx)
-			if len(got.Hosts) != 2 || len(got.Held) != 2 || len(got.Records) != 1 || got.Records[0].Value != "current" {
-				t.Fatalf("mixed legacy records: %+v", got)
-			}
-			b.fail = true
-			r.updatePrivateInventory(ctx, cachedSite(fresh, "current"))
-			if box.puts[keyDNSInventory] != 0 || r.inventory.warning == "" {
-				t.Fatal("interrupted migration appeared successful")
-			}
-			restarted := &Runtime{St: b, Log: quietLog}
-			if cached := restarted.privateInventory(ctx); len(cached.Records) != 0 || !slices.Equal(cached.Hosts, []string{old}) {
-				t.Fatalf("unsafe legacy restore: %+v", cached)
-			}
-			restarted.updatePrivateInventory(ctx, cachedSite(fresh, "current"))
-			b.readFailure = keyHosts
-			migrated := (&Runtime{St: b, Log: quietLog}).privateInventory(ctx)
-			if !slices.Equal(migrated.Hosts, []string{fresh}) || len(migrated.Records) != 1 {
-				t.Fatalf("bad migration: %+v", migrated)
-			}
-		})
+func TestDNSInventoryIgnoresUnscopedSnapshot(t *testing.T) {
+	p := newPartialRig(t)
+	const host = "old.example.com"
+	must(t, saveJSON(t.Context(), p.box, keyDNSInventory, privateDNSCache{Version: 1, Hosts: []string{host}}))
+	r := p.start()
+	p.pass(r, Inventory{Complete: false})
+	if p.served(r, host) {
+		t.Fatal("restored an unscoped hostname")
+	}
+	p.pass(r, cachedSite(host, "fresh"))
+	if !p.served(r, host) {
+		t.Fatal("fresh inventory did not replace the old snapshot")
 	}
 }
 
@@ -258,5 +232,117 @@ func TestDNSInventorySizeLimit(t *testing.T) {
 	r.updatePrivateInventory(ctx, cachedSite(host, "small"))
 	if r.inventory.warning != "" || box.puts[keyDNSInventory] != 2 {
 		t.Fatal("cache failed to recover after shrinking")
+	}
+}
+
+func TestOfflinePanelWaitsForProbe(t *testing.T) {
+	p := newPartialRig(t)
+	r := p.start()
+	const host = "panel.example.com"
+	inv := Inventory{Generation: "g", Complete: true, Addresses: []Address{priv("site.example.com")}}
+	inv.Panel = &struct {
+		Host       string `json:"host"`
+		PrivateDNS bool   `json:"private_dns"`
+	}{host, true}
+	p.pass(r, inv)
+	offline := p.start()
+	b := &transientInventoryBox{Stackr: p.box, offline: true}
+	offline.St = b
+	p.pass(offline, Inventory{})
+	addr := startDNS(t, offline.node.DNS)
+	result, _, err := (&dns.Client{}).Exchange(new(dns.Msg).SetQuestion(dns.Fqdn(host), dns.TypeA), addr)
+	must(t, err)
+	if result.Rcode != dns.RcodeSuccess || len(result.Answer) > 0 {
+		t.Fatalf("unprobed cached panel answered: %v", result.Answer)
+	}
+}
+
+func TestPartialRestartKeepsCacheWarning(t *testing.T) {
+	p := newPartialRig(t)
+	r := p.start()
+	b := &transientInventoryBox{Stackr: p.box}
+	r.St = b
+	const host = "wiki.example.com"
+	p.pass(r, cachedSite(host, "old"))
+	b.fail = true
+	p.pass(r, cachedSite(host, "new"))
+	if p.box.set[wDNSCache] == "" {
+		t.Fatal("missing initial warning")
+	}
+	reboot := p.start()
+	p.pass(reboot, Inventory{Complete: false, PrivateRecordsGeneration: "g2"})
+	if p.box.set[wDNSCache] == "" {
+		t.Fatalf("unsaved change unverified, warning cleared, cached records %v", reboot.inventory.current.Records)
+	}
+	p.pass(reboot, cachedSite(host, "new"))
+	if p.box.set[wDNSCache] != "" {
+		t.Fatal("full refresh did not clear warning")
+	}
+}
+
+func TestOfflineInventoryIsBoundToClient(t *testing.T) {
+	p := newPartialRig(t)
+	r := p.start()
+	const host = "old.example.com"
+	p.pass(r, cachedSite(host, "old"))
+	next := p.start()
+	next.node.S.OAuthClientID = "second"
+	var err error
+	p.raw, err = json.Marshal(next.node.S)
+	must(t, err)
+	next.St = &transientInventoryBox{Stackr: p.box, offline: true}
+	p.pass(next, Inventory{})
+	if p.served(next, host) || len(next.inventory.current.Records) > 0 {
+		t.Fatalf("new client reused old snapshot: %+v", next.inventory.current)
+	}
+}
+
+func TestColdWithdrawalPreservesUnreadSnapshot(t *testing.T) {
+	p := newPartialRig(t)
+	const host = "wiki.example.com"
+	p.pass(p.start(), cachedSite(host, "before"))
+	r := p.start()
+	r.St = &transientInventoryBox{Stackr: p.box, readFailure: keyDNSInventory}
+	p.ts.patchCode = 503
+	inv := Inventory{Complete: true, Generation: "g2", Addresses: []Address{{Host: host}}}
+	writes := p.box.puts[keyDNSInventory]
+	p.pass(r, inv)
+	if !p.served(r, host) {
+		t.Error("lost the live answer during the cache read failure")
+	}
+	if p.box.puts[keyDNSInventory] != writes {
+		t.Error("overwrote the unread snapshot after a failed withdrawal")
+	}
+	p.ts.patchCode = 0
+	r = p.start()
+	p.pass(r, inv)
+	if !p.served(r, host) || !slices.Equal(p.box.last.DNSWithdrawals, []string{host}) {
+		t.Fatalf("lost answer while withdrawal unresolved: %v", p.box.last.DNSWithdrawals)
+	}
+}
+
+func TestPartialRecordsFollowNamedOwners(t *testing.T) {
+	p := newPartialRig(t)
+	const host = "wiki.example.com"
+	r := p.start()
+	p.pass(r, cachedSite(host, "before"))
+	writes := p.box.puts[keyDNSInventory]
+	for _, value := range []string{"before", "changed", "changed"} {
+		inv := cachedSite(host, value)
+		inv.Complete = false
+		inv.Addresses = nil
+		p.pass(r, inv)
+		if records := r.node.DNS.state.Load().records[host]; len(records) != 1 || records[0].Value != "before" {
+			t.Fatalf("omitted owner changed: %v", records)
+		}
+	}
+	if p.box.puts[keyDNSInventory] != writes {
+		t.Fatal("unchanged cache was rewritten")
+	}
+	inv := cachedSite(host, "changed")
+	inv.Complete = false
+	p.pass(r, inv)
+	if records := r.node.DNS.state.Load().records[host]; len(records) != 1 || records[0].Value != "changed" {
+		t.Fatalf("named owner did not change: %v", records)
 	}
 }

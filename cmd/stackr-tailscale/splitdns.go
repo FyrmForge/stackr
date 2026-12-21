@@ -81,8 +81,9 @@ type SplitAPI interface {
 // SplitResult is what one sync did.
 type SplitResult struct {
 	Foreign     []string // names held by someone else, left alone
-	Withdrawals []string // interrupted deletes that need review
+	Withdrawals []string // unresolved rules that need review
 	Wrote       bool
+	unowned     map[string][]string // live rules outside the desired set and our ledger
 }
 
 func eqSet(a, b []string) bool {
@@ -183,8 +184,8 @@ func patchSplit(ctx context.Context, api SplitAPI, tok string, box Box, left Pen
 	}
 	if err := api.PatchSplit(ctx, tok, set, del); err != nil {
 		var ae *APIError
-		// Only an explicit authorization refusal proves this request did not run.
-		if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
+		// A denied or rate-limited request can be retried. Keep ambiguous outcomes journaled.
+		if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403 || ae.Status == 429) {
 			if restoreErr := savePending(ctx, box, left, true); restoreErr != nil {
 				return false, errors.Join(err, restoreErr)
 			}
@@ -210,7 +211,21 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 		return res, err
 	}
 	left := unresolvedSplit(read, written, pend)
-	res.Withdrawals = left.Del
+	res.Withdrawals = slices.Clone(left.Del)
+	// A lost create or an edited rule can still direct queries here.
+	// Neither grants permission to change the live rule.
+	res.unowned = map[string][]string{}
+	for name, live := range read {
+		if _, wanted := want[name]; wanted || written[name] != nil || (known != nil && !known[name]) {
+			continue
+		}
+		if left.Set[name] != nil {
+			res.Withdrawals = append(res.Withdrawals, name)
+		} else {
+			res.unowned[name] = live
+		}
+	}
+	slices.Sort(res.Withdrawals)
 	set := map[string][]string{}
 	var del []string
 	next := map[string][]string{}
@@ -257,6 +272,12 @@ func SyncSplit(ctx context.Context, api SplitAPI, tok string, box Box, want map[
 	maps.Copy(next, set)
 	res.Wrote, err = patchSplit(ctx, api, tok, box, left, set, del, next)
 	if err != nil {
+		// Even without a readable cache, the ledger and live rule showed
+		// which answers to keep until deletion succeeds.
+		if !res.Wrote {
+			res.Withdrawals = append(res.Withdrawals, del...)
+			slices.Sort(res.Withdrawals)
+		}
 		return res, err
 	}
 	return res, savePending(ctx, box, left, true)

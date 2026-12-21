@@ -745,7 +745,7 @@ func TestCutoverDNSFailureAcrossRestart(t *testing.T) {
 // On the way back to public, a local row alone cannot prove that the
 // address is still available before the connector withdraws split DNS.
 func TestCutoverPublicReturnChecksLiveAddress(t *testing.T) {
-	for _, tc := range []string{"missing", "wrong address", "read failure", "IPv6"} {
+	for _, tc := range []string{"missing", "wrong address", "read failure", "IPv6", "A", "AAAA", "CNAME", "URL", "URL301", "FRAME"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			r := newCutRig(t)
@@ -766,7 +766,10 @@ func TestCutoverPublicReturnChecksLiveAddress(t *testing.T) {
 				t.Fatal("expected one public record before provider drift")
 			}
 			original := r.env.DNS.Zone("acme.dev")
-			if tc == "read failure" {
+			extra := map[string]string{"A": "192.0.2.99", "AAAA": "2001:db8::9", "CNAME": "other.example.com.", "URL": "https://example.com/", "URL301": "https://example.com/", "FRAME": "https://example.com/"}
+			if value, ok := extra[tc]; ok {
+				r.env.DNS.Put("acme.dev", libdns.RR{Name: "shop", Type: tc, Data: value})
+			} else if tc == "read failure" {
 				r.env.DNS.FailReads(errors.New("provider unavailable"))
 			} else {
 				r.env.DNS.Records["acme.dev"] = slices.DeleteFunc(slices.Clone(original), func(rr libdns.RR) bool { return rr.Name == "shop" && (rr.Type == "A" || rr.Type == "AAAA") })
@@ -785,8 +788,14 @@ func TestCutoverPublicReturnChecksLiveAddress(t *testing.T) {
 				}
 				moves, err := r.env.Orch.HostMoves(ctx)
 				must(t, err)
-				if text := moves[host].Text; !strings.Contains(text, "DNS provider") || !strings.Contains(text, "Private access stays active") || !strings.Contains(text, "retries") {
-					t.Errorf("missing DNS retry explanation: %q", text)
+				action := "Restore"
+				if tc == "read failure" {
+					action = "retries"
+				} else if tc == "wrong address" || extra[tc] != "" {
+					action = "Review"
+				}
+				if text := moves[host].Text; !strings.Contains(text, "DNS provider") || !strings.Contains(text, "Private access stays active") || !strings.Contains(text, action) {
+					t.Errorf("missing DNS recovery explanation: %q", text)
 				}
 				if !r.inventoryDNS(t, host) {
 					t.Fatal("withdrew split DNS before confirming public DNS")

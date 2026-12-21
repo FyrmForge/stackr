@@ -50,12 +50,12 @@ func (c *clearRec) ClearWarning(_ context.Context, n string) error {
 func TestWarnerFirstApplyClearsStaleWarnings(t *testing.T) {
 	c := &clearRec{}
 	w := newWarner(c)
-	w.apply(context.Background(), map[string]string{wOAuth: "x"})
+	w.applyRun(context.Background(), map[string]string{wOAuth: "x"}, true)
 	if len(c.cleared) != len(allWarnings)-1 {
 		t.Fatalf("cleared %v", c.cleared)
 	}
 	c.cleared = nil
-	w.apply(context.Background(), map[string]string{wOAuth: "x"})
+	w.applyRun(context.Background(), map[string]string{wOAuth: "x"}, true)
 	if len(c.cleared) != 0 {
 		t.Fatalf("cleared again: %v", c.cleared)
 	}
@@ -77,68 +77,23 @@ func stubNode(t *testing.T, s Settings, id string, logouts *int) *Node {
 	return n
 }
 
-// Joining again replaces the node: the old device is only logged out and deleted once retire runs, and the removal facts start clean.
+// Joining again replaces the node: the old device is only logged out and deleted once retire runs.
 func TestRuntimeAdoptRetiresOldDevice(t *testing.T) {
 	r, ts, s, _ := tsRuntime(t)
 	logouts := 0
 	old := stubNode(t, s, "nOLD", &logouts)
 	pend := stubNode(t, s, "nNEW", new(int))
 	r.node, r.pending = old, pend
-	r.loggedOut, r.devDeleted, r.devID, r.devName = true, true, "nOLD", "d"
+
 	if err := r.adopt(context.Background(), testKey, s); err != nil {
 		t.Fatal(err)
 	}
 	if logouts != 0 || len(ts.delPaths) != 0 || r.retiring != old || r.node != pend {
 		t.Fatalf("old touched too early: logouts=%d del=%v", logouts, ts.delPaths)
 	}
-	if r.loggedOut || r.devDeleted || r.devID != "" || r.devName != "" {
-		t.Fatal("removal facts of the old node were kept")
-	}
 	r.retire(context.Background())
 	if logouts != 1 || len(ts.delPaths) != 1 || ts.delPaths[0] != "DELETE /api/v2/device/nOLD Bearer tok" || r.retiring != nil {
 		t.Fatalf("logouts=%d del=%v", logouts, ts.delPaths)
-	}
-}
-
-// After a restart there is no node: cleanup loads the saved state, brings it up and removes the real device.
-func TestRuntimeCleanupWithoutNodeLoadsSavedState(t *testing.T) {
-	r, ts, s, raw := tsRuntime(t)
-	box := newMemBox()
-	r.St = &delStack{memBox: box}
-	seed := NewSealedStore(box, time.Hour)
-	_ = seed.WriteState("a", []byte("one"))
-	if err := seed.Adopt(context.Background(), testKey, aadFor(s)); err != nil {
-		t.Fatal(err)
-	}
-	logouts := 0
-	built := 0
-	r.NewNode = func(s Settings, st *SealedStore) *Node {
-		built++
-		n := stubNode(t, s, "nREAL", &logouts)
-		n.Store = st
-		n.upFn = func(context.Context) error { return nil }
-		n.selfFn = func(context.Context) (string, string) { return "nREAL", "d-2" }
-		return n
-	}
-	h := &Handoff{State: "cleanup", Settings: raw, StateKey: base64.StdEncoding.EncodeToString(testKey)}
-	r.cleanup(context.Background(), h)
-	got := r.St.(*delStack).last
-	if built != 1 || logouts != 1 || !got.LoggedOut || !got.DeviceDeleted || got.DeviceName != "d-2" || len(ts.delPaths) != 1 {
-		t.Fatalf("built=%d logouts=%d status=%+v del=%v", built, logouts, got, ts.delPaths)
-	}
-	// a node that cannot come up falls back to "not deleted", tried once
-	r2, _, _, _ := tsRuntime(t)
-	r2.St = &delStack{memBox: box}
-	r2.NewNode = func(s Settings, st *SealedStore) *Node {
-		n := stubNode(t, s, "", new(int))
-		n.Store = st
-		n.upFn = func(context.Context) error { return errors.New("needs login") }
-		return n
-	}
-	r2.cleanup(context.Background(), h)
-	r2.cleanup(context.Background(), h)
-	if g := r2.St.(*delStack).last; g.Cleanup != "done" || g.LoggedOut || g.DeviceDeleted {
-		t.Fatalf("status=%+v", g)
 	}
 }
 

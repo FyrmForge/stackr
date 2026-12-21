@@ -73,6 +73,8 @@ func TestTailscaleLifecycleRemovalClosesAndCleansOnlyReviewedInstall(t *testing.
 		plan.Steps[2].ID != "retire_device" || plan.Steps[2].RetrySafe {
 		t.Fatalf("cleanup step order or retry safety: %+v", plan.Steps)
 	}
+	w.orch.ts.holdJoin(in.ID)
+	w.orch.openProblem(ctx, panelTSAlert, SevWarning, "Tailscale is being removed.")
 	run, err := removeLifecycleForTest(ctx, w.connWorld, in.ID)
 	must(t, err)
 	b, _, err := w.orch.tsBindingOf(ctx)
@@ -81,6 +83,10 @@ func TestTailscaleLifecycleRemovalClosesAndCleansOnlyReviewedInstall(t *testing.
 		t.Fatalf("private serving was not closed: %+v", b)
 	}
 	done := waitConnectorLifecycle(t, w.connWorld, run.ID, connectorlifecycle.Done)
+	waitFor(t, "cleared Tailscale removal state", func() bool {
+		raw, _, err := w.orch.store.Settings.Get(ctx, problemKey(panelTSAlert))
+		return err == nil && !strings.Contains(raw, "being removed") && !w.orch.ts.joinHeld(in.ID)
+	})
 	if len(done.Attempts) != 4 {
 		t.Fatalf("removal attempts = %+v", done.Attempts)
 	}
@@ -169,7 +175,7 @@ func TestTailscaleLifecycleUpgradeKeepsInstallationAndAccount(t *testing.T) {
 }
 
 func TestTailscaleLifecycleForcePreservesTailnetOnlyPanel(t *testing.T) {
-	w := newTSWorld(t)
+	w := newTSWorld(t, tsImage("ghcr.io/acme/ts:1@"+dg("b")))
 	w.connect(t)
 	ctx := t.Context()
 	m := tailscaleLifecycleManifest(t, w.connWorld)
@@ -188,12 +194,24 @@ func TestTailscaleLifecycleForcePreservesTailnetOnlyPanel(t *testing.T) {
 		t.Fatalf("provider cleanup did not pause as expected: %+v", run.Attempts)
 	}
 	w.wait(t, Job{ID: run.Attempts[1].JobID})
+	if st, err := w.orch.TailscaleUpdateState(ctx); err != nil || !st.Blocked {
+		t.Fatalf("update during removal: %+v %v", st, err)
+	}
+	if err := w.orch.StartUpdateTailscale(ctx, adminP()); !isConflict(err) {
+		t.Fatalf("async update during removal: %v", err)
+	}
+	if _, err := w.orch.UpdateTailscale(ctx, adminP()); !isConflict(err) {
+		t.Fatalf("update during removal: %v", err)
+	}
+	w.orch.ts.holdJoin(in.ID)
+
 	w.ctlFake.Locked(func() { delete(w.ctlFake.Err, "Wait") })
 	_, err = w.orch.forceConnectorRemoval(ctx, adminP(), nil, in.ID, connectorRecoveryRequest{
 		RunID: run.ID, JobID: run.Attempts[1].JobID, Generation: run.Generation, Evidence: "tailnet cleanup ticket",
 	})
 	must(t, err)
 	done := waitConnectorLifecycle(t, w.connWorld, run.ID, connectorlifecycle.Abandoned)
+	waitFor(t, "join hold cleared after force removal", func() bool { return !w.orch.ts.joinHeld(in.ID) })
 	if len(done.Attempts) != 3 || done.Attempts[2].StepID != connectorlifecycle.ForceRemoveStepID {
 		t.Fatalf("force attempted a provider action: %+v", done.Attempts)
 	}

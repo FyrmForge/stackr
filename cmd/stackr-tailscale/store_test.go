@@ -333,60 +333,12 @@ type statusRec struct {
 
 func (s *statusRec) PostStatus(_ context.Context, st Status) error { s.last = st; return nil }
 
-// Cleanup logs the device out; a failed logout still ends the cleanup, with the reason.
-func TestRuntimeCleanupLogsOut(t *testing.T) {
-	r, _, raw := headscaleTagRuntime(t, "Running", nil)
-	rec := &statusRec{}
-	r.St = rec
-	calls := 0
-	r.node.logoutFn = func(context.Context) error { calls++; return errors.New("boom") }
-	h := &Handoff{State: "cleanup", Settings: raw}
-	r.cleanup(context.Background(), h)
-	if calls != 1 || rec.last.Cleanup != "done" || rec.last.LoggedOut || !strings.Contains(rec.last.Error, "boom") {
-		t.Fatalf("calls=%d status=%+v", calls, rec.last)
-	}
-	r.node.logoutFn = func(context.Context) error { calls++; return nil }
-	r.cleanup(context.Background(), h)
-	if calls != 2 || !rec.last.LoggedOut || rec.last.Error != "" {
-		t.Fatalf("calls=%d status=%+v", calls, rec.last)
-	}
-}
-
 type delStack struct {
 	*memBox
 	statusRec
 }
 
 func (d *delStack) Handoff(context.Context) (*Handoff, error) { return nil, nil }
-
-// Tailscale cleanup deletes the machine by its stable ID and reports the name the tailnet gave.
-func TestRuntimeCleanupDeletesDevice(t *testing.T) {
-	for _, c := range []struct {
-		code    int
-		deleted bool
-	}{{0, true}, {403, false}, {404, false}} {
-		ts := newFakeTS(t)
-		ts.delCode = c.code
-		r, _, _ := headscaleTagRuntime(t, "Running", nil)
-		rec := &delStack{memBox: newMemBox()}
-		r.St = rec
-		r.API = NewTSAPI()
-		r.API.Base = ts.URL
-		s := Settings{Mode: modeTailscale, Tag: "tag:stackr", DeviceName: "d", OAuthClientID: "id", OAuthSecret: "s3cret"}
-		raw, _ := json.Marshal(s)
-		r.node.S = s
-		r.node.logoutFn = func(context.Context) error { return nil }
-		r.node.selfFn = func(context.Context) (string, string) { return "nSTABLE1", "d-1" }
-		r.cleanup(context.Background(), &Handoff{State: "cleanup", Settings: raw})
-		got := rec.last
-		if got.Cleanup != "done" || !got.LoggedOut || got.DeviceDeleted != c.deleted || got.DeviceName != "d-1" || got.Error != "" {
-			t.Fatalf("%d: status %+v", c.code, got)
-		}
-		if len(ts.delPaths) != 1 || ts.delPaths[0] != "DELETE /api/v2/device/nSTABLE1 Bearer tok" {
-			t.Fatalf("%d: delete calls %v", c.code, ts.delPaths)
-		}
-	}
-}
 
 // State sealed for one OAuth client never opens under another client's settings (a restart in the middle of a tailnet switch),
 // while a rotated secret of the same client still does.

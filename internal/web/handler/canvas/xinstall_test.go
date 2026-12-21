@@ -97,7 +97,7 @@ func TestXInstallStatusTab(t *testing.T) {
 		t.Fatalf("status = %d\n%s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	has(t, body, `id="tab-status"`, "Acme DNS", ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status")+`"`,
+	has(t, body, `id="tab-status"`, "Acme DNS", `sse-swap="gone" hx-swap="delete"`, ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status")+`"`,
 		`sse-swap="status"`, "tab=logs", "tab=settings")
 	lacks(t, body, "tab=limits", "tab=remove")
 
@@ -621,7 +621,7 @@ func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stream stayed open after the role went")
 	}
-	has(t, rec.Body.String(), "event: status")
+	has(t, rec.Body.String(), "event: status", "event: gone", "event: end")
 }
 
 // The log stream reads the right again on its heartbeat and ends.

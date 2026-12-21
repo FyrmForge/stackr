@@ -219,26 +219,28 @@ func TestUncertainDeleteSurvivesMixedBatch(t *testing.T) {
 }
 
 func TestSplitDeleteRefusalRollsBackOnlyNewIntent(t *testing.T) {
-	ctx := t.Context()
-	const a, b = "a.example.com", "b.example.com"
-	value := ips("100.1.1.1")
-	box, api := newMemBox(), &fakeSplit{dns: map[string][]string{a: value, b: value}}
-	must(t, saveJSON(ctx, box, keyWritten, api.dns))
-	must(t, saveJSON(ctx, box, keyPending, Pending{Del: []string{a}}))
-	api.patchFn = func() error { return &APIError{Status: 403} }
-	if _, err := SyncSplit(ctx, api, "t", box, nil, nil); err == nil {
-		t.Fatal("missing refusal")
-	}
-	written, p, _, err := readSplitLedger(ctx, box)
-	must(t, err)
-	if len(written) != 2 || !slices.Equal(p.Del, []string{a}) {
-		t.Fatalf("written=%v pending=%v", written, p)
-	}
-	api.patchFn = nil
-	_, err = SyncSplit(ctx, api, "t", box, nil, nil)
-	must(t, err)
-	if len(api.dns) != 1 || !eqSet(api.dns[a], value) {
-		t.Fatalf("retry: %v", api.dns)
+	for _, code := range []int{403, 429} {
+		ctx := t.Context()
+		const a, b = "a.example.com", "b.example.com"
+		value := ips("100.1.1.1")
+		box, api := newMemBox(), &fakeSplit{dns: map[string][]string{a: value, b: value}}
+		must(t, saveJSON(ctx, box, keyWritten, api.dns))
+		must(t, saveJSON(ctx, box, keyPending, Pending{Del: []string{a}}))
+		api.patchFn = func() error { return &APIError{Status: code} }
+		if _, err := SyncSplit(ctx, api, "t", box, nil, nil); err == nil {
+			t.Fatal("missing refusal")
+		}
+		written, p, _, err := readSplitLedger(ctx, box)
+		must(t, err)
+		if len(written) != 2 || !slices.Equal(p.Del, []string{a}) {
+			t.Fatalf("written=%v pending=%v", written, p)
+		}
+		api.patchFn = nil
+		_, err = SyncSplit(ctx, api, "t", box, nil, nil)
+		must(t, err)
+		if len(api.dns) != 1 || !eqSet(api.dns[a], value) {
+			t.Fatalf("retry: %v", api.dns)
+		}
 	}
 }
 
@@ -297,7 +299,7 @@ func TestSplitWithdrawalStatusAndUninstall(t *testing.T) {
 	must(t, saveJSON(ctx, box, keyPending, Pending{Del: []string{host}}))
 	var st Status
 	warn := map[string]string{}
-	r.syncSplit(ctx, s, nil, nil, nil, Inventory{Generation: "g1", Complete: true}, warn, &st)
+	r.syncSplit(ctx, s, nil, &privateDNSCache{}, Inventory{Generation: "g1", Complete: true}, warn, &st)
 	if st.DNSGeneration != "g1" || !slices.Equal(st.DNSWithdrawals, []string{host}) || len(st.DNSForeign) != 0 || !strings.Contains(warn[wWithdrawal], host) {
 		t.Fatalf("status %+v warnings %v", st, warn)
 	}
@@ -379,5 +381,22 @@ func TestSplitOrphanEmptyLedgerDoesNotBlockUninstall(t *testing.T) {
 	must(t, err)
 	if len(ids) != 0 || r.retired.note != "" {
 		t.Fatalf("empty ledger left %v, note %q", ids, r.retired.note)
+	}
+}
+
+func TestLostCreateThenWithdrawalRequiresReview(t *testing.T) {
+	const host = "wiki.example.com"
+	api := &fakeSplit{dns: map[string][]string{}}
+	box := newMemBox()
+	api.patchFn = func() error { api.dns[host] = ips(swIP); return context.DeadlineExceeded }
+	_, err := SyncSplit(t.Context(), api, "t", box, map[string][]string{host: ips(swIP)}, nil)
+	if err == nil {
+		t.Fatal("expected lost response")
+	}
+	api.patchFn = nil
+	res, err := SyncSplit(t.Context(), api, "t", box, nil, nil)
+	must(t, err)
+	if len(api.dns[host]) == 0 || !slices.Equal(res.Withdrawals, []string{host}) {
+		t.Fatalf("still live with no unresolved withdrawal: %+v", res)
 	}
 }

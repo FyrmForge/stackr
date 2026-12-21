@@ -122,7 +122,7 @@ Declare TXT and MX records on a private application hostname, or declare records
 
 A hostname with private custom records cannot switch to public until the records are removed. Existing values at the public provider need a separate ownership review. Headscale supports private addresses here. Adding custom records to Headscale private names is refused.
 
-The connector saves private hostnames and records together. If a save fails, it keeps serving the latest answers and retries on the next inventory update. Until the warning clears, a restart during an outage can restore only the last saved snapshot. On upgrade from separate caches, the connector keeps the saved hostnames and waits for fresh record values.
+The connector saves private hostnames and records together. If a save fails, it keeps serving the latest answers and retries on the next inventory update. Until the warning clears, a restart during an outage can restore only the last saved snapshot. The connector ignores snapshots from a different connection or client. After upgrading from an older cache without a connection ID, it needs a fresh inventory before it can serve those names offline. The panel hostname always requires a fresh probe after restart.
 
 A snapshot can be up to 1 MiB and shares the connector’s 10 MiB storage allowance. If the snapshot is too large, reduce the private DNS inventory. The previous snapshot stays intact.
 
@@ -155,7 +155,7 @@ Ordinary certificate renewal stays configured for the panel hostname while publi
 Each switch is a short, ordered change, so a name is never open on both sides by mistake.
 
 - To private: the public listeners start answering 404, as for an unknown name, first. Then stackr's A and AAAA records go. Then the private path is checked, and last the split DNS entry is published.
-- To public: the public record and route come up while the private path still works. Then the split DNS entry goes, then the private route.
+- To public: the public record and route come up while the private path still works. Stackr checks for missing and conflicting public addresses before withdrawing split DNS. If the check reports a conflict, review the records at your DNS provider. Restore missing addresses and resolve unexpected answers. Stackr checks again automatically and keeps the private route until the split DNS withdrawal is confirmed.
 
 The private path counts as ready when the app answers, or the proxy answers on purpose (a login, a refusal, a 404). A 502, 503 or 504 does not: it is what the proxy says when the app is down. The switch then waits and says so. Fix the app, or change the address back to its old ingress to end the wait.
 

@@ -3,86 +3,18 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-const (
-	pwHost   = "panel.example.com"
-	pwClient = "client-id-abc123"
-	pwSecret = "tskey-client-SECRETvalue1234567890"
-	pwTok    = "tok-TOKENvalue-1234567890abcdefghij"
-)
-
-// fakeTS is Tailscale's API: the token call and split DNS.
-type fakeTS struct {
-	mu      sync.Mutex
-	split   map[string][]string
-	failGet bool
-	failPat bool
-	echo    bool // errors carry the client id, secret and token
-	calls   int
-}
-
-func (f *fakeTS) handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.calls++
-		bad := func(code int) {
-			msg := "boom"
-			if f.echo {
-				msg = "refused " + pwClient + " " + pwSecret + " " + pwTok
-			}
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
-		}
-		switch {
-		case r.URL.Path == "/api/v2/oauth/token":
-			if f.failGet && f.echo {
-				bad(http.StatusUnauthorized)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": pwTok, "expires_in": 3600})
-		case r.Method == http.MethodGet:
-			if f.failGet {
-				bad(http.StatusInternalServerError)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(f.split)
-		case r.Method == http.MethodPatch:
-			b, _ := io.ReadAll(r.Body)
-			if f.failPat {
-				bad(http.StatusForbidden)
-				return
-			}
-			var in map[string][]string
-			_ = json.Unmarshal(b, &in)
-			for k, v := range in {
-				if v == nil {
-					delete(f.split, k)
-				} else {
-					f.split[k] = v
-				}
-			}
-			_ = json.NewEncoder(w).Encode(f.split)
-		default:
-			bad(http.StatusMethodNotAllowed)
-		}
-	})
-}
+const pwHost = "panel.example.com"
 
 type pauseWorld struct {
 	*tsWorld
-	api *fakeTS
-	t0  time.Time
+	t0 time.Time
 }
 
 func (r *tsRuntime) setBorn(t time.Time) {
@@ -101,36 +33,21 @@ func (r *tsRuntime) ageHold(id string, by time.Duration) {
 
 func newPauseWorld(t *testing.T, mode string) *pauseWorld {
 	t.Helper()
-	f := &fakeTS{split: map[string][]string{pwHost: {"100.64.0.5"}, "wiki.example.com": {"100.64.0.5"}}}
-	srv := httptest.NewServer(f.handler())
-	t.Cleanup(srv.Close)
-	w := newTSWorld(t, withSetup(func(o *Orchestrator) { o.cfg.TailscaleAPI = srv.URL }))
+	w := newTSWorld(t)
 	ctx := context.Background()
 	kind := connectorKindPrefix + w.in.ID
 	must(t, w.orch.tsGuardAdd(ctx, kind))
 	w.cn = "conn1"
-	settings := map[string]any{"name": "Tailscale", "settings": map[string]string{"mode": mode, "tag": "tag:stackr", "oauth_client_id": pwClient, "oauth_secret": pwSecret}}
+	settings := map[string]any{"name": "Tailscale", "settings": map[string]string{"mode": mode, "tag": "tag:stackr"}}
 	raw, _ := json.Marshal(settings)
 	must(t, w.orch.store.Connectors.Create(ctx, store.Connector{ID: w.cn, Kind: kind, Name: "t", Host: kind, Settings: string(raw), CreatedAt: time.Now()}))
 	must(t, w.orch.tsBindAdded(ctx, kind, w.cn))
 	must(t, w.orch.store.Settings.Set(ctx, "panel_tailscale", "true"))
 	must(t, w.orch.store.Settings.Set(ctx, "panel_domain", pwHost))
-	pw := &pauseWorld{tsWorld: w, api: f, t0: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
-	pw.written(map[string][]string{pwHost: {"100.64.0.5"}, "wiki.example.com": {"100.64.0.5"}})
+	pw := &pauseWorld{tsWorld: w, t0: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
 	w.orch.ts.setBorn(pw.t0.Add(-time.Hour))
 	pw.status(pw.t0, nil, time.Time{})
 	return pw
-}
-
-func (p *pauseWorld) written(m map[string][]string) {
-	b, _ := json.Marshal(m)
-	must1(p.orch.extconn.KVPut(context.Background(), p.in.ID, tsLedgerKey(pwClient, "written"), b))
-}
-
-func must1(err error) {
-	if err != nil {
-		panic(err)
-	}
 }
 
 // status is the connector's last post at at, with the hosts it probed at probedAt.
@@ -145,30 +62,7 @@ func (p *pauseWorld) status(at time.Time, probed []string, probedAt time.Time) {
 	p.orch.ts.set(p.in.ID, s)
 }
 
-func TestForceHeadscaleUnchanged(t *testing.T) {
-	t.Parallel()
-	p := newPauseWorld(t, "headscale")
-	note, err := p.disconnect(context.Background(), true)
-	must(t, err)
-	if !strings.HasPrefix(note, "Removed without cleanup. Delete node ") || !strings.Contains(note, "in Headscale") || p.api.calls != 0 {
-		t.Fatalf("%q %d", note, p.api.calls)
-	}
-}
-
-// An unreadable or unreadable-list state is a failure for the pause and "check by hand" for force.
-func TestUnreadableSplitListIsNotNothing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	p := newPauseWorld(t, "tailscale")
-	must(t, p.orch.extconn.KVPut(ctx, p.in.ID, tsLedgerKey(pwClient, "written"), []byte("{not json")))
-	note, err := p.disconnect(ctx, true)
-	must(t, err)
-	if !strings.Contains(note, "Check the split DNS entries in Tailscale by hand") || strings.Contains(note, pwHost) {
-		t.Fatalf("force note %q", note)
-	}
-}
-
-// An update and a join, rejoin, removal or move exclude each other, on both
+// An update and a join, rejoin or move exclude each other, on both
 // update paths; a rejoin that never ends is ended by the beat.
 func TestUpdateAndJobsExcludeEachOther(t *testing.T) {
 	t.Parallel()
@@ -184,10 +78,9 @@ func TestUpdateAndJobsExcludeEachOther(t *testing.T) {
 		end   func()
 		want  string
 	}{
-		"join":    {func() { w.orch.ts.startJoin(id) }, func() { w.orch.ts.endJoin(id, "") }, "still joining"},
-		"rejoin":  {func() { w.orch.ts.startRejoin(id, "d1") }, func() { w.orch.ts.endRejoin(id, ""); w.orch.ts.seenRejoin(id) }, "still joining"},
-		"removal": {func() { w.orch.ts.startRemoval(id) }, func() { w.orch.ts.endRemoval(id, "") }, "being removed"},
-		"move":    {func() { w.orch.ts.start(&w.orch.ts.mv, id) }, func() { w.orch.ts.end(&w.orch.ts.mv, id, "") }, "still moving"},
+		"join":   {func() { w.orch.ts.startJoin(id) }, func() { w.orch.ts.endJoin(id, "") }, "still joining"},
+		"rejoin": {func() { w.orch.ts.startRejoin(id, "d1") }, func() { w.orch.ts.endRejoin(id, ""); w.orch.ts.seenRejoin(id) }, "still joining"},
+		"move":   {func() { w.orch.ts.start(&w.orch.ts.mv, id) }, func() { w.orch.ts.end(&w.orch.ts.mv, id, "") }, "still moving"},
 	} {
 		c.start()
 		if st, _ := w.orch.TailscaleUpdateState(ctx); !st.Blocked {
@@ -236,9 +129,7 @@ func TestUpdateAndJobsExcludeEachOther(t *testing.T) {
 	}
 }
 
-// After a first join is saved the connector adopts the enrolment on its next
-// poll: until its first joined or failed report newer than the save, no
-// update, the panel pause waits, and removing the connection ends the hold.
+// A saved join blocks updates until the connector reports its result or the hold expires.
 func TestFirstJoinHoldBlocksUpdate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -280,13 +171,6 @@ func TestFirstJoinHoldBlocksUpdate(t *testing.T) {
 	if st, _ := w.orch.TailscaleUpdateState(ctx); st.Blocked {
 		t.Fatal("the hold outlives tsRejoinMax")
 	}
-	// removing the connection ends it at once
-	w.orch.ts.holdJoin(id)
-	_, err := w.disconnect(ctx, true)
-	must(t, err)
-	if w.orch.ts.joinHeld(id) {
-		t.Fatal("the hold survived the removal")
-	}
 }
 
 // A connector that posts nothing for tsSilence shows "Not answering" on its row chip and in the
@@ -327,21 +211,6 @@ func TestSilentConnectorChip(t *testing.T) {
 	}
 }
 
-// Once the removal is over a problem about a closed Tailscale site or the panel does not
-// keep saying "Tailscale is being removed."
-func TestBlockedTextRefreshedAfterRemoval(t *testing.T) {
-	t.Parallel()
-	p := newPauseWorld(t, "tailscale")
-	ctx := context.Background()
-	p.orch.openProblem(ctx, panelTSAlert, SevWarning, "The panel is not served on the tailnet: Tailscale is being removed.")
-	_, err := p.disconnect(ctx, true)
-	must(t, err)
-	raw, _, _ := p.orch.store.Settings.Get(ctx, problemKey(panelTSAlert))
-	if strings.Contains(raw, "being removed") {
-		t.Fatalf("stale text: %s", raw)
-	}
-}
-
 // What a replaced connection left (split DNS entries, record lines) becomes one leftover note, with or without a device note.
 func TestTailscaleRetiredNoteFromStatus(t *testing.T) {
 	t.Parallel()
@@ -372,12 +241,5 @@ func TestListenerProblemWaitsForASecondFailedReport(t *testing.T) {
 	w.status(t, `{"phase":"joined","tailnet_ip":"100.64.0.7","listener_ok":false}`)
 	if !w.orch.hasProblem(ctx, key) {
 		t.Fatal("two failed reports raised nothing")
-	}
-}
-
-// The connector keeps its ledger under this key (cmd/stackr-tailscale ledgerID): pinned in both places.
-func TestLedgerKeyIsPinned(t *testing.T) {
-	if got := tsLedgerKey("client-1", "written"); got != "splitdns/5704de18fc6045e4/written" {
-		t.Fatalf("tsLedgerKey = %s", got)
 	}
 }

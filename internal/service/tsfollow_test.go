@@ -166,22 +166,11 @@ func TestTSMoveRefusesAConnectionBeingRemoved(t *testing.T) {
 	}
 }
 
-// A plain disconnect leaves the install; and a connection added meanwhile is never removed with an old uninstall.
-func TestTSPlainDisconnectAndNewConnectionAreNotUninstalled(t *testing.T) {
+func TestTSNewConnectionIsNotUninstalled(t *testing.T) {
 	t.Parallel()
 	w := newTSWorld(t)
-	w.connect(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	b, _, _ := w.orch.tsBindingOf(ctx)
-	b.State = tsRemoving
-	must(t, w.orch.saveTSBinding(ctx, b))
-	must(t, w.orch.tsFinishRemoval(ctx, nil, b, ""))
-	w.orch.reconcileConnectors(ctx)
-	if _, err := w.orch.extconn.Get(ctx, w.in.ID); err != nil {
-		t.Fatalf("a plain disconnect removed the install: %v", err)
-	}
-	// an uninstall intent, then a new connection: refused while it stands, and a binding that gained a connection drops it
-	b, _, _ = w.orch.tsBindingOf(ctx)
 	b.Uninstalling = true
 	must(t, w.orch.saveTSBinding(ctx, b))
 	if err := w.orch.tsGuardAdd(ctx, connectorKindPrefix+w.in.ID); err == nil {

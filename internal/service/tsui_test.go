@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/authz"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
+	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
 // The hash must equal the connector's RecordsHash (cmd/stackr-tailscale):
@@ -320,9 +322,9 @@ func TestTailscaleSetupRowRemovingHeld(t *testing.T) {
 	if r, ok, _ := w.orch.TailscaleSetupRow(ctx, adminP()); !ok || r.Removing {
 		t.Fatalf("before = %+v %v", r, ok)
 	}
-	if !w.orch.ts.startRemoval(w.in.ID) {
-		t.Fatal("removal did not start")
-	}
+	in := w.in
+	_, err := w.orch.connectorLifecycle.Create(ctx, store.ConnectorLifecycleRun{InstallID: in.ID, Stage: connectorlifecycle.Remove, Image: in.Image, ImageDigest: in.Digest, Manifest: in.Manifest})
+	must(t, err)
 	if r, ok, _ := w.orch.TailscaleSetupRow(ctx, adminP()); !ok || !r.Removing {
 		t.Fatalf("while removing = %+v %v", r, ok)
 	}

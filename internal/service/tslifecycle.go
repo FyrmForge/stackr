@@ -119,18 +119,18 @@ func prepareTSRemoval(ctx context.Context, tx store.Tx, id string, reviewedPanel
 	return setTSBindingIn(ctx, tx, b)
 }
 
-func finishTSRemoval(ctx context.Context, tx store.Tx, id string) error {
+func finishTSRemoval(ctx context.Context, tx store.Tx, id string) (bool, error) {
 	b, bound, err := tsBindingIn(ctx, tx.Tables)
 	if err != nil || !bound || b.InstallID != id {
-		return err
+		return false, err
 	}
 	if err := tx.Settings.Delete(ctx, tsBindingKey); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.Settings.Delete(ctx, tsStateKeyPrefix+id); err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func (o *Orchestrator) lifecycleTSIdentity(ctx context.Context, in store.ConnectorInstall) (string, error) {

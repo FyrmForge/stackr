@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 )
 
@@ -61,7 +62,7 @@ type TailscaleView struct {
 	Removing     bool   `json:"removing"`
 	CleanupError string `json:"cleanup_error,omitempty"`
 	// Joining: the connection is being joined now (held by the server);
-	// JoinError is why the last try failed. Working: a removal's retry or force runs now.
+	// JoinError is why the last try failed. Working reports a running removal.
 	Joining   bool   `json:"joining"`
 	JoinError string `json:"join_error,omitempty"`
 	Working   bool   `json:"working"`
@@ -229,8 +230,15 @@ func (o *Orchestrator) TailscaleStatus(ctx context.Context, by *Principal) (Tail
 	}
 	v := TailscaleView{Installed: true, InstallID: b.InstallID, Connected: b.ConnectorID != "",
 		Removing: b.State == tsRemoving, CleanupError: b.CleanupError}
-	j, r := o.ts.joinOf(b.InstallID), o.ts.removalOf(b.InstallID)
-	v.Joining, v.JoinError, v.Working = j.Running, j.Err, r.Running
+	j := o.ts.joinOf(b.InstallID)
+	v.Joining, v.JoinError = j.Running, j.Err
+	if v.Removing {
+		run, err := o.connectorLifecycle.Active(ctx, b.InstallID)
+		if err != nil && !errors.Is(err, errs.ErrNotFound) {
+			return TailscaleView{}, err
+		}
+		v.Working = run.Stage == connectorlifecycle.Remove && run.Status != connectorlifecycle.Attention
+	}
 	v.Mode, v.Tag = o.tsConnSettings(ctx, b)
 	v.Waiting = v.Connected && o.TailscaleBusyChip(ctx, b.ConnectorID) != ""
 	if v.Connected {
@@ -240,7 +248,7 @@ func (o *Orchestrator) TailscaleStatus(ctx context.Context, by *Principal) (Tail
 		v.Phase, v.Joined, v.TailnetIP, v.ListenerOK = s.Phase, s.Phase == "joined", s.TailnetIP, s.ListenerOK
 		v.LastReport = s.At.UTC().Format(time.RFC3339)
 		if plan, err := o.ingressPlan(ctx); err == nil {
-			v.DNSInSync = s.DNSGen != "" && s.DNSGen == plan.Generation && len(s.DNSForeign) == 0 && len(s.DNSWithdrawals) == 0
+			v.DNSInSync = s.DNSChecked == nil && s.DNSGen != "" && s.DNSGen == plan.Generation && len(s.DNSForeign) == 0 && len(s.DNSWithdrawals) == 0
 		}
 	}
 	if in, err := o.extconn.Get(ctx, b.InstallID); err == nil {
@@ -467,17 +475,18 @@ func (o *Orchestrator) TailscaleSetupRow(ctx context.Context, by *Principal) (Ta
 	if err != nil || !t.Installed || t.Connected {
 		return TailscaleSetupRow{}, false, err
 	}
-	row := TailscaleSetupRow{InstallID: t.InstallID, Joining: t.Joining, Removing: t.Working, Error: t.JoinError}
+	row := TailscaleSetupRow{InstallID: t.InstallID, Joining: t.Joining, Error: t.JoinError}
 	run, err := o.connectorLifecycle.Active(ctx, t.InstallID)
 	if err == nil {
 		view := o.connectorLifecycleView(ctx, run)
 		row.Lifecycle = &view
+		row.Removing = run.Stage == connectorlifecycle.Remove
 		return row, true, nil
 	}
 	if !errors.Is(err, errs.ErrNotFound) {
 		return TailscaleSetupRow{}, false, err
 	}
-	return row, !t.Removing || t.Working, nil
+	return row, !t.Removing, nil
 }
 
 const PanelRemovalWarning = "Removing this cuts off panel access. Continue?"
@@ -554,7 +563,7 @@ func (o *Orchestrator) TailscaleUpdateState(ctx context.Context) (TailscaleUpdat
 		return TailscaleUpdateState{}, err
 	}
 	u := o.ts.updateOf(b.InstallID)
-	return TailscaleUpdateState{Available: in.Digest != want, Updating: o.ts.updating(b.InstallID), Blocked: o.ts.updateBlock(b.InstallID) != "", Err: u.Err}, nil
+	return TailscaleUpdateState{Available: in.Digest != want, Updating: o.ts.updating(b.InstallID), Blocked: b.State == tsRemoving || o.ts.updateBlock(b.InstallID) != "", Err: u.Err}, nil
 }
 
 // TailscaleUpdate says an update can be started now: another digest, none running.
@@ -593,6 +602,9 @@ func (o *Orchestrator) UpdateTailscale(ctx context.Context, by *Principal) (Conn
 	if err != nil {
 		return ConnectorInstallView{}, err
 	}
+	if b.State == tsRemoving {
+		return ConnectorInstallView{}, errs.Conflictf("Tailscale is being removed.")
+	}
 	if !o.ts.startUpdate(b.InstallID) {
 		return ConnectorInstallView{}, o.updateRefusal(b.InstallID)
 	}
@@ -620,6 +632,9 @@ func (o *Orchestrator) StartUpdateTailscale(ctx context.Context, by *Principal) 
 	b, _, err := o.tsBindingOf(ctx)
 	if err != nil {
 		return err
+	}
+	if b.State == tsRemoving {
+		return errs.Conflictf("Tailscale is being removed.")
 	}
 	if !o.ts.startUpdate(b.InstallID) {
 		return o.updateRefusal(b.InstallID)
@@ -735,48 +750,6 @@ func (o *Orchestrator) TailscaleRemoving(ctx context.Context, id string) bool {
 	return err == nil && bound && b.ConnectorID != "" && b.ConnectorID == id && b.State == tsRemoving
 }
 
-// TailscaleRemoval is how the disconnect of connection id stands: Error is
-// why its cleanup failed ("" while it runs or waits), Working that a retry or
-// a force runs now (held by the server).
-type TailscaleRemoval struct {
-	Removing, Working bool
-	CutsOffPanel      bool
-	Error             string
-	Mode              string // tailscale | headscale
-}
-
-// TailscaleForceWarning is what a force uninstall does and leaves, as true as the code: it
-// takes off the split DNS entries it can reach at Tailscale, and nothing at Headscale.
-func TailscaleForceWarning(mode string) string {
-	if mode == "headscale" {
-		return "stackr does not clean up Headscale. Delete the node (headscale nodes delete) and the panel's line in the records file yourself."
-	}
-	return "stackr removes the split DNS entries it can reach. Delete the device in Tailscale yourself."
-}
-
-// Chip is the row's state word: "Not removed" once the cleanup failed and nothing runs.
-func (r TailscaleRemoval) Chip() string {
-	if r.Error != "" && !r.Working {
-		return "Not removed"
-	}
-	return "Removing"
-}
-
-// TailscaleRemovalOf reads it; Removing is false for any other connection.
-func (o *Orchestrator) TailscaleRemovalOf(ctx context.Context, id string) TailscaleRemoval {
-	b, bound, err := o.tsBindingOf(ctx)
-	if err != nil || !bound || b.ConnectorID == "" || b.ConnectorID != id {
-		return TailscaleRemoval{}
-	}
-	// a removal that is running counts from the click, before the binding says removing
-	running := o.ts.removalOf(b.InstallID).Running
-	if b.State != tsRemoving && !running {
-		return TailscaleRemoval{}
-	}
-	mode, _ := o.tsConnSettings(ctx, b)
-	return TailscaleRemoval{Removing: true, Working: running, Error: b.CleanupError, Mode: mode, CutsOffPanel: o.TailscaleRemovalCutsOffPanel(ctx, b.InstallID)}
-}
-
 // TailscaleRowSub is the list subtitle of connector id when it is the bound
 // Tailscale connection: "<device name>, <tailnet IP>" once joined, "Not
 // joined yet" after a report that says otherwise, "Waiting for the
@@ -868,17 +841,6 @@ func (o *Orchestrator) tsDeviceName(ctx context.Context, b tsBinding, s tsRun) s
 		_ = json.Unmarshal([]byte(c.Settings), &st)
 	}
 	return cmp.Or(strings.TrimSpace(st.Settings.DeviceName), "stackr")
-}
-
-// tsLeftoverNote is what the owner still deletes by hand after the cleanup of
-// binding b: "" when the connector deleted the machine, or no cleanup ran.
-func (o *Orchestrator) tsLeftoverNote(ctx context.Context, b tsBinding) string {
-	s, ok := o.ts.get(b.InstallID)
-	if !ok || s.Cleanup != tsCleanupDone || s.DeviceDeleted {
-		return ""
-	}
-	mode, _ := o.tsConnSettings(ctx, b)
-	return tsLeftoverText(mode, o.tsDeviceName(ctx, b, s), s.LoggedOut)
 }
 
 // tsLeftoverText is the note for device name, which the connector logged out

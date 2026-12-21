@@ -419,7 +419,6 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 		return true, nil
 	}
 	for {
-		eff := applyCutovers(raw, *f) // the plan as this step has it
 		switch r.Direction + "/" + r.Step {
 		case cutToPrivate + "/" + stepRoutes:
 			if ok, why, err := o.cutoverRoutesAcked(ctx, p.Host, &r); err != nil || !ok {
@@ -466,10 +465,7 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 				if err != nil {
 					return false, err
 				}
-				gen := passGen
-				if advanced {
-					gen = eff.Generation
-				}
+				gen := genOf()
 				if ok, why, err := o.cutoverPushAcked(ctx, p.Host+"/private", []string{dn}, o.cutoverProbeFailed(ctx, p.Host, gen)); err != nil || !ok {
 					return o.cutoverWaitSave(ctx, f, &r, why, err)
 				}
@@ -765,7 +761,7 @@ func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen, host string
 		return true, ""
 	}
 	s, ok := o.tsRuntimeOf(b.InstallID)
-	if !ok || s.DNSGen != gen {
+	if !ok || gen == "" || s.DNSGen != gen || (s.DNSChecked != nil && !s.DNSChecked[canonHost(host)]) {
 		return false, "Waiting for the Tailscale connector to apply the DNS change."
 	}
 	if s.DNSWithdrawals[canonHost(host)] {
@@ -833,7 +829,7 @@ func (o *Orchestrator) cutoverRecordsGone(ctx context.Context, host string) (rep
 
 // cutoverRecordsWritten runs the records sync and checks that host has the
 // records stackr wants for it, with those values (a host outside every
-// managed domain has none to check). Any other A or AAAA does not count.
+// managed domain has none to check). A conflicting live answer blocks the switch.
 func (o *Orchestrator) cutoverRecordsWritten(ctx context.Context, host string) (why string, err error) {
 	rerr := o.reconcileDNS(ctx, nil)
 	zones, err := o.dns.All(ctx)
@@ -891,11 +887,26 @@ func (o *Orchestrator) cutoverRecordsWritten(ctx context.Context, host string) (
 	if err != nil {
 		return "Waiting for the DNS provider to respond. Private access stays active while Stackr retries.", nil
 	}
+	// An expected address alongside another public answer can still send
+	// visitors elsewhere. Leave provider changes to the zone owner.
+	for _, rr := range live {
+		if !strings.EqualFold(rr.Name, name) {
+			continue
+		}
+		if _, ok := dnscap.PublicAnswer(rr); !ok {
+			continue
+		}
+		if !slices.ContainsFunc(need, func(w dnscap.Want) bool {
+			return strings.EqualFold(rr.Type, w.Type) && dnscap.SameValue(w.Type, rr.Data, w.Value)
+		}) {
+			return fmt.Sprintf("Waiting for public DNS. Review the unexpected %s record for %s at your DNS provider. Private access stays active while Stackr rechecks the records.", rr.Type, host), nil
+		}
+	}
 	for _, w := range need {
 		if !slices.ContainsFunc(live, func(rr libdns.RR) bool {
 			return strings.EqualFold(rr.Name, name) && strings.EqualFold(rr.Type, w.Type) && dnscap.SameValue(w.Type, rr.Data, w.Value)
 		}) {
-			return fmt.Sprintf("Waiting for the DNS provider to confirm %s %s for %s. Private access stays active while Stackr retries.", w.Type, w.Value, host), nil
+			return fmt.Sprintf("Waiting for public DNS. Restore the %s record for %s to %s at your DNS provider. Private access stays active while Stackr rechecks the records.", w.Type, host, w.Value), nil
 		}
 	}
 	return "", nil

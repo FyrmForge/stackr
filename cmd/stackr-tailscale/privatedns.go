@@ -10,15 +10,14 @@ import (
 )
 
 const (
-	keyHosts            = "inventory/hosts"       // legacy
-	keyPrivateInventory = "inventory/private-dns" // legacy
-	keyDNSInventory     = "inventory/dns"
-	maxDNSInventory     = 1 << 20 // connector storage request limit
+	keyDNSInventory = "inventory/dns"
+	maxDNSInventory = 1 << 20 // connector storage request limit
 )
 
 // The versioned value holds one atomic snapshot. Separate legacy keys could
 // have been written on different passes and cannot prove record ownership.
 type privateDNSCache struct {
+	Scope   string          `json:"scope,omitempty"`
 	Version int             `json:"version"`
 	Hosts   []string        `json:"hosts"`
 	Held    []string        `json:"held"`
@@ -26,6 +25,7 @@ type privateDNSCache struct {
 }
 
 type dnsInventoryState struct {
+	scope          string
 	current, saved privateDNSCache
 	loaded, dirty  bool
 	warning        string
@@ -61,32 +61,11 @@ func (c *privateDNSCache) retain(old privateDNSCache, named map[string]bool, rec
 
 func (c *privateDNSCache) order() {
 	slices.Sort(c.Hosts)
+	c.Hosts = slices.Compact(c.Hosts)
 	slices.Sort(c.Held)
 	slices.SortFunc(c.Records, func(a, b PrivateRecord) int {
 		return cmp.Or(strings.Compare(a.Owner, b.Owner), strings.Compare(a.Name, b.Name), strings.Compare(a.Type, b.Type), strings.Compare(a.Value, b.Value))
 	})
-}
-
-func (r *Runtime) loadDNSInventory(ctx context.Context) (privateDNSCache, bool, error) {
-	saved, found, err := loadJSON[privateDNSCache](ctx, r.St, keyDNSInventory)
-	if err != nil {
-		return privateDNSCache{}, false, err
-	}
-	if found {
-		if saved.Version != 1 {
-			return privateDNSCache{}, false, errors.New("invalid DNS snapshot version")
-		}
-		return saved, false, nil
-	}
-	hosts, hasHosts, err := loadJSON[[]string](ctx, r.St, keyHosts)
-	if err != nil {
-		return privateDNSCache{}, false, err
-	}
-	old, hasPrivate, err := loadJSON[privateDNSCache](ctx, r.St, keyPrivateInventory)
-	if err != nil {
-		return privateDNSCache{}, false, err
-	}
-	return privateDNSCache{Hosts: hosts, Held: old.Held}, hasHosts || hasPrivate, nil
 }
 
 func (r *Runtime) privateInventory(ctx context.Context) privateDNSCache {
@@ -94,7 +73,14 @@ func (r *Runtime) privateInventory(ctx context.Context) privateDNSCache {
 	if state.loaded {
 		return state.current
 	}
-	saved, legacy, err := r.loadDNSInventory(ctx)
+	saved, found, err := loadJSON[privateDNSCache](ctx, r.St, keyDNSInventory)
+	if err == nil && found && saved.Version != 1 {
+		err = errors.New("invalid DNS snapshot version")
+	}
+	// An unscoped snapshot cannot prove which connection supplied the answers.
+	if saved.Scope != state.scope {
+		saved = privateDNSCache{}
+	}
 	if err != nil {
 		state.warning = "The saved private DNS inventory could not be read. Stackr will retry."
 		r.Log.Warn("could not read the private DNS inventory", "err", errText(err))
@@ -110,28 +96,28 @@ func (r *Runtime) privateInventory(ctx context.Context) privateDNSCache {
 		state.withheld = false
 	}
 	state.loaded = true
-	if legacy {
-		state.dirty = true
-		state.warning = "Waiting for fresh private DNS records before upgrading the saved inventory."
-	}
 	return state.current
 }
 
 func (r *Runtime) updatePrivateInventory(ctx context.Context, inv Inventory) privateDNSCache {
+	return r.saveDNSInventory(ctx, r.prepareDNSInventory(ctx, inv), inv.Complete)
+}
+
+func (r *Runtime) prepareDNSInventory(ctx context.Context, inv Inventory) privateDNSCache {
 	state := &r.inventory
 	old := r.privateInventory(ctx)
-	next := privateDNSCache{Version: 1, Hosts: inv.Hosts(), Held: inv.ProbeHosts()}
+	// The panel is always gated by SetPanel and a fresh probe, including after restart.
+	next := privateDNSCache{Scope: state.scope, Version: 1, Held: inv.ProbeHosts()}
+	sites := inv
+	sites.Panel = nil
+	next.Hosts = sites.Hosts()
 	if inv.PrivateRecordsGeneration != "" {
 		next.Records = slices.Clone(inv.PrivateRecords)
 	}
-	if inv.Complete {
-		if !state.loaded {
-			state.loaded, state.dirty = true, true
-		}
-		state.decided = nil
-		state.withheld = false
-	} else {
+	if !inv.Complete {
 		named := inv.Named()
+		// An omitted owner keeps its cached records until the inventory names it.
+		next.Records = slices.DeleteFunc(next.Records, func(rec PrivateRecord) bool { return !named[normHost(rec.Owner)] })
 		next.retain(old, named, inv.PrivateRecordsGeneration != "")
 		if !state.loaded {
 			if state.decided == nil {
@@ -142,6 +128,16 @@ func (r *Runtime) updatePrivateInventory(ctx context.Context, inv Inventory) pri
 			}
 			state.withheld = state.withheld || inv.PrivateRecordsGeneration == ""
 		}
+	}
+	return next
+}
+
+func (r *Runtime) saveDNSInventory(ctx context.Context, next privateDNSCache, complete bool) privateDNSCache {
+	state := &r.inventory
+	// Only a complete, successful sync can replace an unread baseline.
+	if complete && !state.loaded {
+		state.loaded, state.dirty = true, true
+		state.decided, state.withheld = nil, false
 	}
 	next.order()
 	state.current = next
