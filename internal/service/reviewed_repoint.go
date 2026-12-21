@@ -167,7 +167,7 @@ func (o *Orchestrator) dispatchReviewedRepointLocked(ctx context.Context, id str
 	if err != nil {
 		return Job{}, false, err
 	}
-	if retry && pm.State != pmFailed {
+	if retry && pm.State != pmFailed && pm.State != pmRunning {
 		return Job{}, false, errs.Conflictf("The placement move is %s. Use its current step to recover any paused environment.", pm.State)
 	}
 	if !retry && pm.State != pmRunning {
@@ -186,6 +186,9 @@ func (o *Orchestrator) dispatchReviewedRepointLocked(ctx context.Context, id str
 			return Job{}, false, err
 		}
 		if latest.ID != "" && latest.FinishedAt == nil {
+			if retry {
+				return Job{}, false, errs.Conflictf("An environment move is still open. Check its current step before retrying.")
+			}
 			return Job{}, false, nil
 		}
 	}
@@ -490,9 +493,6 @@ func (o *Orchestrator) retryReviewedPin(ctx context.Context, by *Principal, pp p
 		if ok, err := o.mayPlace(ctx, by, p.EnvID); err != nil || !ok {
 			return nil, errors.Join(err, errs.ErrRefused)
 		}
-	}
-	if pm.State != pmFailed {
-		return nil, errs.Conflictf("The approved pin move is still running. Check the environment's current move to continue.")
 	}
 	j, err := o.dispatchReviewedRepoint(ctx, pm.ID, true)
 	if err != nil || j.ID == "" {

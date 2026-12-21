@@ -69,6 +69,9 @@ func TestReviewedRepointDoesNotSettleBeforeCleanup(t *testing.T) {
 	must(t, err)
 	row, state, err := loadBackupMove(ctx, n.st.Moves, j.OperationID)
 	must(t, err)
+	if _, err := n.orch.RetryPlacementMove(ctx, n.admin, "eu"); err == nil {
+		t.Fatal("retry accepted while a child still holds the nodes")
+	}
 	must(t, n.st.Environments.SetNode(ctx, row.EnvID, "w1"))
 	status, err := n.orch.PlacementMove(ctx, "eu")
 	must(t, err)
@@ -216,6 +219,8 @@ func TestReviewedDispatchRecordsCancelledPreflight(t *testing.T) {
 	if failed.State != pmFailed || failed.Error == "" {
 		t.Fatalf("cancelled dispatch did not record failure: %+v", failed)
 	}
+	// A transient read failure can also leave a running parent without a child.
+	must(t, n.st.PlacementMoves.SetState(ctx, pm.ID, pmRunning, "", nil))
 	_, err = n.orch.RetryPlacementMove(ctx, n.admin, "eu")
 	must(t, err)
 	waitRepoint(t, n, pmDone)

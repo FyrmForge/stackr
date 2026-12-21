@@ -826,7 +826,7 @@ func TestPinFollowsBatch(t *testing.T) {
 			case "failed":
 				want = 2
 			}
-			if code != tc.code || reads != want || tc.state == "done" && !strings.Contains(out, "parent") {
+			if code != tc.code || reads != want || tc.code == 0 && !strings.Contains(out, "parent") {
 				t.Fatalf("code %d, reads %d, out %s, err %s", code, reads, out, msg)
 			}
 		})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -145,19 +146,25 @@ func (a *app) pin() *cobra.Command {
 				jobs = []any{j}
 			}
 			nw, _ := c.Flags().GetBool("no-wait")
-			if nw && len(jobs) > 0 {
+			id, _ := m["move_id"].(string)
+			if nw && (id != "" || len(jobs) > 0) {
+				if id != "" {
+					if a.json {
+						return a.show(v)
+					}
+					a.say("Move %s", id)
+				}
 				return a.show(jobs, "id", "kind", "state")
 			}
-			if id, _ := m["move_id"].(string); id != "" {
+			var batchErr error
+			if id != "" {
 				if strings.Contains(p, "/envs/") {
 					return a.followEnvBackupMove(p+"/backup-move", id, "")
 				}
-				if err := a.followPin(p, id); err != nil {
-					return err
-				}
+				batchErr = a.followPin(p, id)
 				// The first job starts the batch. Other jobs restore forgotten nodes.
 				if len(jobs) <= 1 {
-					return nil
+					return batchErr
 				}
 				jobs = jobs[1:]
 			}
@@ -167,11 +174,9 @@ func (a *app) pin() *cobra.Command {
 					return err
 				}
 				for _, j := range jobs {
-					if err := a.follow(base, j, "move"); err != nil {
-						return err
-					}
+					batchErr = errors.Join(batchErr, a.follow(base, j, "move"))
 				}
-				return nil
+				return batchErr
 			}
 			if a.json {
 				return a.show(v)
@@ -184,7 +189,7 @@ func (a *app) pin() *cobra.Command {
 			return nil
 		}))
 	c.Long = "Pin an org, stack or env to a placement; stkr placements lists the ones open to the org.\n" +
-		"An empty environment can take its first placement without a move. Use stkr env move for an environment that already ran or holds data."
+		"An empty environment can take its first placement without a move. Review and confirm the move for environments that already ran or hold data."
 	c.Example = "  stkr pin eu-prod --org acme\n  stkr pin eu-prod --stack shop\n  stkr pin --clear --stack shop"
 	c.Flags().BoolVar(&clear, "clear", false, "remove the pin")
 	scopeFlags(c, false)
