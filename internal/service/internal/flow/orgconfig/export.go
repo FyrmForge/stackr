@@ -111,7 +111,7 @@ func exportParams(f *File, live Live) {
 		read(All, live.Params)
 	}
 	for _, t := range live.Tiers {
-		f.Tiers = append(f.Tiers, Tier{Slug: t.Slug, Locked: t.Locked})
+		f.Tiers = append(f.Tiers, Tier{Slug: t.Slug, Locked: t.Locked, TileIngress: t.TileIngress, Pin: live.TierPins[t.Slug]})
 		read(t.Slug, live.TierParams[t.Slug])
 	}
 	read(planfile.PR, live.PRParams)
@@ -121,5 +121,8 @@ func exportParams(f *File, live Live) {
 	}
 	if g := planfile.Collapse(blocks, order); len(g) > 0 {
 		f.Params.Tiered = g
+	}
+	if pr := live.Org.PRTileIngress; pr != "" {
+		f.Tiers = append(f.Tiers, Tier{Slug: planfile.PR, PR: true, TileIngress: pr})
 	}
 }

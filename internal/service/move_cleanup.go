@@ -99,6 +99,13 @@ func (o *Orchestrator) verifyMoveCleanupTarget(ctx context.Context, m EnvMove, s
 }
 
 func (o *Orchestrator) verifyMoveCurrentTarget(ctx context.Context, m EnvMove, state *backupMoveOperation) error {
+	if a := state.Promote; a != nil && a.Applied != nil && len(o.leftOutLines(a.Applied.Running)) != 0 {
+		return errs.Conflictf("The promoted release no longer has verified routes.")
+	}
+	return o.verifyMoveTarget(ctx, m, state, o.verifyBackupMoveTarget)
+}
+
+func (o *Orchestrator) verifyMoveTarget(ctx context.Context, m EnvMove, state *backupMoveOperation, verify func(context.Context, plannedBackupMove, []store.Tile) error) error {
 	p := state.targetPlan()
 	fresh, err := o.store.Tiles.ListByEnv(ctx, state.Plan.EnvID)
 	if err != nil {
@@ -107,11 +114,19 @@ func (o *Orchestrator) verifyMoveCurrentTarget(ctx context.Context, m EnvMove, s
 	if !slices.Equal(job.LockSet(ids(fresh)...), p.Tiles) {
 		return errs.Conflictf("The target tile inventory changed after the move.")
 	}
-	if err := o.verifyBackupMoveTarget(ctx, p, fresh); err != nil {
+	if err := verify(ctx, p, fresh); err != nil {
 		return err
 	}
-	if state.Promote != nil && state.Promote.Applied != nil && len(o.leftOutLines(ctx, p.Running)) != 0 {
-		return errs.Conflictf("The promoted release no longer has verified routes.")
+	if a := state.Promote; a != nil && a.Applied != nil {
+		if a.Applied.Replicas != nil {
+			replicas, err := o.movePromotionReplicas(ctx, p.To, p.Tiles)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(a.Applied.Replicas, replicas) {
+				return errs.Conflictf("The promoted release replicas changed after applying the release.")
+			}
+		}
 	}
 	revision, err := o.backupMoveConfigRevision(ctx, nil, p, state.ActorID, state.KeyID)
 	if err != nil || state.TargetRevision == "" || revision != state.TargetRevision {

@@ -71,20 +71,20 @@ func TestParkOnApprovalGrantsFirewallKinds(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
-	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon direct:ops.acme.dev/x, mon internet:open"}
+	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon internet:open, mon network:host"}
 	r := &jobs.Run{Job: store.Job{ActorID: "adm", Payload: "{}"}}
 	if err := w.orch.parkOnApproval(ctx, r, n); err == nil || !strings.Contains(err.Error(), "approved by you") {
 		t.Fatalf("err = %v", err)
 	}
 	g, err := w.orch.HostGrant(ctx, w.stack)
 	must(t, err)
-	if !slices.Equal(g.Lines, []string{"mon direct:ops.acme.dev/x", "mon internet:open"}) {
+	if !slices.Equal(g.Lines, []string{"mon internet:open", "mon network:host"}) {
 		t.Fatalf("lines = %v", g.Lines)
 	}
 }
 
-// A cascade deploy (a side effect of an admin's setting) leaves internet:open
-// and direct: asks pending; other asks of it are still approved.
+// A cascade deploy (a side effect of an admin's setting) leaves an internet:open
+// ask pending; other asks of it are still approved.
 func TestParkOnApprovalCascadeLeavesWideningsPending(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -92,7 +92,7 @@ func TestParkOnApprovalCascadeLeavesWideningsPending(t *testing.T) {
 	now := time.Now()
 	must(t, w.st.Users.Create(ctx, store.User{ID: "adm", Email: "a@b.c", Name: "A", Role: "admin", Active: true, CreatedAt: now, UpdatedAt: now}))
 	cascade := `{"tile_id":"t","cascade":true}`
-	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon direct:ops.acme.dev/x, mon internet:open"}
+	n := errs.NeedsApproval{Stack: w.stack, What: "elevated access: mon internet:open"}
 	r := &jobs.Run{Job: store.Job{ActorID: "adm", Payload: cascade}}
 	if err := w.orch.parkOnApproval(ctx, r, n); err == nil || !strings.Contains(err.Error(), "waiting:") {
 		t.Fatalf("a cascade approved a widening: %v", err)

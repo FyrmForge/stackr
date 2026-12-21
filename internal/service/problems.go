@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -268,7 +269,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/" + o.scopePath(ctx, ScopeEnv, t.EnvironmentID) + "?drawer=" + t.ID + "&tab=database", "Open database", true
 	case "node", "disk", "diskmissing", "diskfull", "clock", "mem", "oomkill", "proxy":
-		return onNode(rest)
+		return onNode(strings.TrimPrefix(rest, "private.")) // proxy.private.<node>: its Tailscale listener
 	case "certfail": // certfail.<node>.<host>
 		id, _, _ := strings.Cut(rest, ".")
 		return onNode(id)
@@ -288,7 +289,7 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "xconn": // xconn.<install id>.run (run loop) and xconn.<install id>.<name> (set by the connector)
-		id, _, _ := strings.Cut(rest, ".")
+		id, name, _ := strings.Cut(rest, ".")
 		in, err := o.extconn.Get(ctx, id)
 		if err != nil {
 			return "", "", false
@@ -296,10 +297,28 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 		if in.OrgID != nil {
 			return "/" + o.scopePath(ctx, ScopeOrg, *in.OrgID), "Open org", true
 		}
+		if name == "headscale_dns" { // the records file and its Applied button are in the connection's dialog
+			if href := o.TailscaleDialogHref(ctx); href != "" {
+				return href, "Open Tailscale", true
+			}
+		}
 		return "/-/admin/connectors", "Open connectors", true
 	case "dns", "mail": // dns.records, mail.failed
 		return "/-/admin/connectors", "Open connectors", true
-	case "panel": // panel.address, panel.resolve, panel.reach
+	case "ingress": // ingress.blocked.<host>
+		// a host closed because Tailscale has no connection: connecting it fixes that
+		if b, bound, err := o.tsBindingOf(ctx); err == nil && (!bound || b.State == tsActive && b.ConnectorID == "") {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
+		return "/-/admin/domains", "Open domains", true
+	case "cutover": // cutover.<host>: public answers that survive a move to private
+		return "/-/admin/domains", "Open domains", true
+	case "upgrade": // upgrade.direct_open: one-off, dismissed by hand
+		return "/-/admin/domains", "Open domains", true
+	case "panel": // panel.address, panel.resolve, panel.reach, panel.tailscale
+		if rest == "tailscale" {
+			return "/-/admin/connectors", "Connect Tailscale", true
+		}
 		return "/-/admin/domains", "Open domains", true
 	case "config": // config.invalid.server, config.drift.server, ....<org id>
 		if strings.HasSuffix(rest, ".server") {
@@ -378,35 +397,71 @@ func (o *Orchestrator) downAfterFailedDeploy(ctx context.Context, tileID string,
 	o.openProblem(ctx, downAlertKey(tileID), SevCritical, t.Name+env+" is down: its deploy failed.")
 }
 
-// routeAlertKey is the problem of a tile whose domain is left out of the
-// proxy config.
+// routeAlertKey is the problem of a tile with a domain the proxy holds.
 func routeAlertKey(tileID string) string { return "alert.route." + tileID }
 
-// leftOutBuilt keeps the left-out record and the route problems to what a
-// build judged: a bad tile opens its problem, a tile that built clears it.
-// whole says the build finished, so a tile it did not judge is gone and its
-// problem goes too.
-func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string]error, whole bool) {
-	verdict := make(map[string]leftOut, len(judged))
-	for id, err := range judged {
-		if err == nil {
-			verdict[id] = leftOut{}
-			o.clearProblem(ctx, routeAlertKey(id))
+// leftOutBuilt keeps the held record and the route problems to what a build
+// judged: a tile with held rows opens its problem, a tile that built clears
+// it. whole says the build finished, so a tile it did not judge is gone and
+// its problem goes too.
+func (o *Orchestrator) leftOutBuilt(ctx context.Context, judged map[string][]domain.Held, whole bool) {
+	verdict := make(map[string][]domain.Held, len(judged))
+	freed := o.freedBy(ctx, judged, whole)
+	for id, hs := range judged {
+		if len(hs) == 0 {
+			verdict[id] = nil
+			// the problem ends when the proxy has taken the change (HeldCount, pruneFreed)
+			if len(freed[id]) == 0 && len(o.domApply.freedOf(id)) == 0 {
+				o.clearProblem(ctx, routeAlertKey(id))
+			}
 			continue
 		}
-		why := sentence(domain.LeftOutWhy(err))
-		host := domain.LeftOutHost(err)
-		verdict[id] = leftOut{why: why, host: host, err: err}
-		who := ""
-		if ds, derr := o.domains.ListByTile(ctx, id); host != "" && derr == nil && len(ds) > 1 {
-			who = "Domain " + host + ": " // the tile has others: say which one
+		hs = slices.SortedFunc(slices.Values(hs), func(a, b domain.Held) int { return cmp.Compare(a.Addr, b.Addr) })
+		for i := range hs {
+			hs[i].Why = whySentence(hs[i].Addr, hs[i].Why)
 		}
-		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+who+why)
+		verdict[id] = hs
+		many := len(hs) > 1
+		if ds, derr := o.domains.ListByTile(ctx, id); derr == nil && len(ds) > 1 {
+			many = true // the tile has others: say which one
+		}
+		o.openProblem(ctx, routeAlertKey(id), SevWarning, o.tileLabel(ctx, id)+heldText(hs, many))
 	}
-	o.domApply.judged(verdict, whole)
+	o.domApply.judged(verdict, whole, freed)
+	o.settleFreed(ctx) // rows the proxy has taken already end their problem now
 	if whole {
-		o.sweep(ctx, "route.", func(rest string) bool { return judged[rest] != nil })
+		o.sweep(ctx, "route.", func(rest string) bool { return len(judged[rest]) > 0 || len(o.domApply.freedOf(rest)) > 0 })
 	}
+}
+
+// freedBy is, per tile, the rows verdict stops holding that the last verdict
+// held, with the run that frees them and the nodes that must apply it. A
+// finished build (whole) also frees the rows of a tile it did not judge: it
+// has no route for them any more. The build runs inside the Syncer's current
+// run, so Runs is that run's number.
+func (o *Orchestrator) freedBy(ctx context.Context, verdict map[string][]domain.Held, whole bool) map[string][]freedHeld {
+	out := map[string][]freedHeld{}
+	gen := o.sync.Runs()
+	ids := slices.Collect(maps.Keys(verdict))
+	if whole {
+		o.domApply.mu.Lock()
+		ids = slices.AppendSeq(ids, maps.Keys(o.domApply.left))
+		o.domApply.mu.Unlock()
+	}
+	for _, id := range ids {
+		hs := verdict[id]
+		var nodes []string
+		for _, old := range o.domApply.leftHeld(id) {
+			if slices.ContainsFunc(hs, func(h domain.Held) bool { return h.Addr == old.Addr }) || slices.ContainsFunc(out[id], func(f freedHeld) bool { return f.addr == old.Addr }) {
+				continue
+			}
+			if nodes == nil {
+				nodes, _ = o.servingNodes(ctx, id)
+			}
+			out[id] = append(out[id], freedHeld{addr: old.Addr, gen: gen, nodes: nodes})
+		}
+	}
+	return out
 }
 
 // tileLabel starts a tile problem's text: "web in dev: " as the down problem
@@ -420,6 +475,35 @@ func (o *Orchestrator) tileLabel(ctx context.Context, tileID string) string {
 		return t.Name + " in " + e.Name + ": "
 	}
 	return t.Name + ": "
+}
+
+// heldText is the problem of a tile's held rows: each one's reason, with its
+// address in front when the tile has several rows, unless the reason names it.
+func heldText(hs []domain.Held, many bool) string {
+	var text []string
+	for _, h := range hs {
+		switch {
+		case strings.HasPrefix(h.Why, h.Addr+": "):
+			text = append(text, h.Why) // names its address already: once is enough
+		case many:
+			text = append(text, "Domain "+h.Addr+": "+h.Why)
+		default:
+			text = append(text, h.Why)
+		}
+	}
+	return strings.Join(text, " ")
+}
+
+// whySentence is sentence for the reason a row is held, which may start with
+// the row's address: a host never gets a capital letter.
+func whySentence(addr, why string) string {
+	if strings.HasPrefix(why, addr+": ") {
+		if !strings.HasSuffix(why, ".") {
+			why += "."
+		}
+		return why
+	}
+	return sentence(why)
 }
 
 // sentence is s as one capitalised sentence with a full stop.

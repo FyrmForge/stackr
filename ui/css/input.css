@@ -447,7 +447,7 @@ html.light {
     @apply text-base font-semibold text-rw-text;
   }
   .modal-body {
-    @apply px-5 py-4 space-y-4 text-sm text-rw-muted;
+    @apply px-5 py-4 space-y-4 overflow-x-hidden text-sm text-rw-muted;
   }
   .modal-foot {
     @apply flex items-center justify-end gap-2 border-t border-rw-border px-5 py-3;
@@ -546,6 +546,20 @@ form.htmx-request button[type="submit"]::after,
   border-top-color: transparent;
   opacity: 0;
   animation: btn-spin 0.7s linear infinite, btn-spin-in 0s linear 200ms forwards;
+}
+/* A submit that names its busy text (data-busy) shows that instead of a ring. */
+form.htmx-request button[type="submit"][data-busy] {
+  color: inherit;
+  opacity: 0.7;
+}
+form.htmx-request button[type="submit"][data-busy] > * {
+  display: none;
+}
+form.htmx-request button[type="submit"][data-busy]::before {
+  content: attr(data-busy);
+}
+form.htmx-request button[type="submit"][data-busy]::after {
+  display: none;
 }
 form.htmx-request .btn-ghost[type="submit"]::after {
   --btn-spin: theme(colors.rw.muted);

@@ -8,12 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/FyrmForge/hamr/pkg/htmx"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/FyrmForge/hamr/pkg/htmx"
 	"github.com/FyrmForge/hamr/pkg/respond"
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
@@ -65,6 +65,7 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 	g.POST(e+"/move/review", h.ReviewBackupMove, a.Require(write))
 	g.POST(e+"/move/start", h.StartBackupMove, a.Require(write))
 	g.POST(e+"/move/cancel", h.CancelBackupMove, a.Require(write))
+	g.GET(e+"/move/repair-review", h.ReviewBackupMoveRepair, a.Require("env.move.recover"))
 	g.POST(e+"/move/recover", h.RecoverBackupMove, a.Require("env.move.recover"))
 	g.GET(e+"/move/status", h.Status, a.Require("org.read"))
 	g.GET(e+"/move/events", h.MoveEvents, a.Require("org.read"))

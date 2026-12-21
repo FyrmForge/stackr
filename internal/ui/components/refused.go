@@ -24,6 +24,8 @@ type Refused struct {
 	// More is every field the save was refused on, by name, Field's too:
 	// each field shows its own reason at once.
 	More map[string]string
+	// Ask is set when the change waits for a yes: AskRefused draws it.
+	Ask  *AskView
 	used bool // a field drew Msg
 }
 
@@ -43,6 +45,16 @@ func refusedOf(ctx context.Context) *Refused {
 // stored.
 func Kept(ctx context.Context, name, stored string) string {
 	if r := refusedOf(ctx); r != nil && r.Vals.Has(name) {
+		return r.Vals.Get(name)
+	}
+	return stored
+}
+
+// KeptAsk is a field's value in a form that has no refusal row of its own and
+// waits behind the ask the request answered: what was typed when action is
+// the request that asked, else stored.
+func KeptAsk(ctx context.Context, action, name, stored string) string {
+	if r := refusedOf(ctx); r != nil && r.Ask != nil && askPath(action) == r.Ask.Action && r.Vals.Has(name) {
 		return r.Vals.Get(name)
 	}
 	return stored
@@ -386,5 +398,3 @@ func noted(note string, body templ.Component) templ.Component {
 		return err
 	})
 }
-
-

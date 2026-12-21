@@ -43,6 +43,8 @@ type MoveStatus struct {
 	Cleanup        []MoveCleanupStatus
 	MoveStep       string
 	RecoveryAction BackupMoveRecoveryAction
+	RecoveryReason string
+	Repairing      bool
 	Recovering     bool
 	SourceRetained bool
 	Promotion      *MovePromotionStatus

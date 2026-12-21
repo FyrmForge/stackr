@@ -272,6 +272,7 @@ func envCard(u *ui.Node, n service.GraphNode, base string, g service.HostGrant) 
 	f.Consumers = n.Consumers
 	f.ExtUpdates = n.ExtUpdates
 	f.NewVersion = n.NewVersion
+	f.Held = n.Held
 	cv.Footer = f
 	cv.Aside.Text, cv.Aside.Title = n.PortsText()
 	if n.Kind == "server" {

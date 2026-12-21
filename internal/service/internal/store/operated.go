@@ -45,8 +45,8 @@ type OperatedInstance struct {
 	// pg_stat_statements (shared_preload_libraries); Extensions is what its
 	// slices may list. Both are written by their own column write (SetExt),
 	// never by a whole-row update from an earlier read.
-	Preload    NameList  `db:"preload" json:"preload"`
-	Extensions NameList  `db:"extensions" json:"extensions"`
+	Preload    NameList `db:"preload" json:"preload"`
+	Extensions NameList `db:"extensions" json:"extensions"`
 	// ExtBuild is the recipe build record, JSON ("{}" = not recipe-built);
 	// flow/operated.ExtBuild parses it. Written with the lists in one column
 	// write (SetExt), never from a stale whole row.

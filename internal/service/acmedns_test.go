@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -100,6 +102,31 @@ func TestACMEDNSSocket(t *testing.T) {
 	}
 	if a, d, _ := env.DNS.Log(); len(a) != 6 || len(d) != 1 {
 		t.Errorf("a refused call reached the provider: %v %v", a, d)
+	}
+	// DNS-01 only owns this challenge value, even with a public forwarding rule.
+	env.DNS.Put("acme.dev", libdns.RR{Name: "shop", Type: "A", Data: "192.0.2.9"},
+		libdns.RR{Name: "shop", Type: "URL", Data: "http://parking.example/"}, txt("_acme-challenge.shop", "other"))
+	before := env.DNS.Zone("acme.dev")
+	rows, err := env.Store.DNSRecords.List(ctx)
+	must(t, err)
+	challenge := txt("_acme-challenge.shop", "ours")
+	for _, path := range []string{worker.DNSAppendPath, worker.DNSDeletePath} {
+		if code, body := post(path, "acme.dev", challenge); code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, code, body)
+		}
+		zone := env.DNS.Zone("acme.dev")
+		want := before
+		if path == worker.DNSAppendPath {
+			want = append(slices.Clone(before), challenge)
+		}
+		if !slices.Equal(zone, want) {
+			t.Fatalf("unexpected records during %s: %v, want %v", path, zone, want)
+		}
+		after, err := env.Store.DNSRecords.List(ctx)
+		must(t, err)
+		if !reflect.DeepEqual(rows, after) {
+			t.Fatalf("address ownership changed during %s", path)
+		}
 	}
 	// the provider's own failure is a 502 the proxy retries, even when the
 	// kind explains it as a refusal

@@ -56,7 +56,8 @@ document.addEventListener('htmx:sendError', function(evt) {
 // would need 'unsafe-eval', so the check lives here. Token "dirty" waits
 // while any field under the parent differs from the value it arrived with
 // (half-typed, however focus left); "dirty-drawer" says the same of the whole
-// drawer. data-poll-retry names an event to fire again in 3s, for a refresh no
+// drawer. Token "outside" lets a dialog that is not inside the element's own
+// parent stay open (a list that refreshes behind its add dialog). data-poll-retry names an event to fire again in 3s, for a refresh no
 // timer repeats; one retry is pending per element.
 function pollDirty(root) {
     if (!root) return false;
@@ -75,11 +76,19 @@ function pollDirty(root) {
     });
 }
 window.pollDirty = pollDirty;
+function openDialog(g, box) {
+    if (g.indexOf('outside') < 0) return document.querySelector('dialog[open]');
+    return Array.prototype.some.call(document.querySelectorAll('dialog[open]'), function (d) { return box && box.contains(d); });
+}
+function focusedField(drawer, g) {
+    var f = drawer.querySelector('input:focus,textarea:focus,select:focus');
+    return f && !(g.indexOf('outside') >= 0 && f.closest('dialog'));
+}
 function pollBusy(el) {
     var g = el.getAttribute('data-poll-guard');
     var drawer = el.closest('#drawer-view'), box = el.parentElement;
-    return document.querySelector('dialog[open]') ||
-        (g.indexOf('fields') >= 0 && drawer && drawer.querySelector('input:focus,textarea:focus,select:focus')) ||
+    return openDialog(g, box) ||
+        (g.indexOf('fields') >= 0 && drawer && focusedField(drawer, g)) ||
         (g.indexOf('rows') >= 0 && box && box.querySelector('details[open]')) ||
         (g.indexOf('region') >= 0 && box && box.matches(':focus-within')) ||
         (g.indexOf('hold') >= 0 && box && box.querySelector('[data-hold]')) ||
@@ -116,6 +125,24 @@ document.addEventListener('htmx:beforeSwap', function (evt) {
     if (!el || !pollBusy(el)) return;
     evt.detail.shouldSwap = false;
     pollRetry(el);
+});
+
+// A stream that dropped and opened again (a proxy reload, a lost network)
+// may have missed changes, and a state that went and came back sends nothing
+// on its own. So the first open after a drop fires the stream's refresh once,
+// through the poll guard: the event named by data-poll-retry on the element or
+// under it. Only a drop arms it, so a morph, a close or a replaced element
+// starts no cycle. A stream with sse-close (a job) resumes by Last-Event-ID
+// and is left alone; a canvas (#graph) fetches its page through graph-stale.
+document.addEventListener('htmx:sseError', function (evt) { evt.target._sseDropped = true; });
+document.addEventListener('htmx:sseOpen', function (evt) {
+    var el = evt.target;
+    if (!el._sseDropped) return;
+    el._sseDropped = false;
+    if (el.hasAttribute('sse-close')) return;
+    if (el.id === 'graph') { document.dispatchEvent(new Event('graph-stale')); return; }
+    var r = el.hasAttribute('data-poll-retry') ? el : el.querySelector('[data-poll-retry]');
+    if (r) htmx.trigger(r, r.getAttribute('data-poll-retry'));
 });
 
 // Live regions that hold one stream each ([data-stream]: the header's problem
@@ -205,6 +232,16 @@ document.addEventListener('change', function (evt) {
     form.querySelectorAll('input[name^="add_value."]').forEach(function (v) {
         v.type = el.checked ? 'password' : 'text';
     });
+});
+
+// A link with data-focus (the form's error summary) moves focus to the field it names.
+document.addEventListener('click', function (evt) {
+    var a = evt.target.closest('[data-focus]');
+    if (!a) return;
+    var el = document.getElementById(a.dataset.focus) || document.querySelector('[name="' + a.dataset.focus + '"]');
+    if (!el) return;
+    evt.preventDefault();
+    el.focus();
 });
 
 // Copy-to-clipboard buttons: any element with data-copy copies its value and

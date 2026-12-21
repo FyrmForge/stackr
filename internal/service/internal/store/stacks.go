@@ -71,6 +71,9 @@ type Environment struct {
 	// actually runs (they differ mid move, or "" while the placement has no
 	// node).
 	PlacementID string `db:"placement_id" json:"placement_id"`
+	// PinPlacementID pins this env to a placement over its stack, org and
+	// tier; nil = no pin.
+	PinPlacementID *string `db:"pin_placement_id" json:"pin_placement_id"`
 }
 
 type EnvironmentStore interface {

@@ -644,7 +644,8 @@ type ProgressView struct {
 	Active, BackupMove, SourceTouched, TargetMayWrite bool
 	Cancel, MoveID, JobID                             string
 	Recover, MoveStep, RecoveryAction, RecoveryLabel  string
-	Recovering, SourceRetained                       bool
+	Repair, RecoveryReason                           string
+	Recovering, Repairing, SourceRetained             bool
 	Cancelled                                         bool
 	Promotion                                         bool
 	PromotionStatus, PromotionJobURL, CancelLabel      string
@@ -700,7 +701,9 @@ templ ProgressBody(v ProgressView) {
 			}
 		</div>
 	}
-	if v.Recovering {
+	if v.Repairing {
+		<p class="text-sm text-rw-muted" role="status">Repairing the approved release. Deployment jobs remain paused.</p>
+	} else if v.Recovering {
 		<p class="text-sm text-rw-muted" role="status">Checking recovery on both nodes. The environment remains paused.</p>
 	}
 	switch v.State {
@@ -709,6 +712,9 @@ templ ProgressBody(v ProgressView) {
 		case "needs_attention":
 			<div class="banner banner-danger space-y-1" role="alert">
 				<p>Move needs attention. { v.Error }</p>
+				if v.RecoveryReason != "" {
+					<p>{ v.RecoveryReason }</p>
+				}
 				if v.TargetMayWrite {
 					<p>The destination may contain newer data. The source copy stays stopped.</p>
 				} else if v.SourceTouched {
@@ -745,11 +751,14 @@ templ ProgressBody(v ProgressView) {
 		<form hx-post={ v.Cancel } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group">
 			<input type="hidden" name="move_id" value={ v.MoveID }/>
 			<input type="hidden" name="job_id" value={ v.JobID }/>
-			<button type="submit" class="btn btn-ghost btn-sm">
+			<button type="submit" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0">
 				<span class="group-[.htmx-request]:hidden">{ v.CancelLabel }</span>
 				<span class="hidden group-[.htmx-request]:inline" role="status">Cancelling…</span>
 			</button>
 		</form>
+	}
+	if v.Repair != "" {
+		@moveRepairControl(v.Repair)
 	}
 	if v.Recover != "" {
 		<form hx-post={ v.Recover } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group space-y-2">
@@ -762,7 +771,7 @@ templ ProgressBody(v ProgressView) {
 				I have inspected both nodes and the last move job.
 			</label>
 			<p class="text-sm text-rw-muted">Recovery keeps the remaining source data and backups.</p>
-			<button type="submit" class="btn btn-ghost btn-sm">
+			<button type="submit" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0">
 				<span class="group-[.htmx-request]:hidden">{ v.RecoveryLabel }</span>
 				<span class="hidden group-[.htmx-request]:inline" role="status">Checking recovery…</span>
 			</button>

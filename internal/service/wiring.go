@@ -74,20 +74,21 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	}
 	seen := seenRanges(trusted, ranges, uses)
 	in := domain.Install{
-		AdminListen:    ProxyAdmin,
-		ACMEEmail:      get("acme_email"),
-		ACMECA:         o.cfg.ACMECA,
-		ACMECARoot:     o.cfg.ACMECARoot,
-		Managed:        o.managedDomains(ctx),
-		TLSOff:         o.cfg.TLSOff,
-		IPv4Only:       !o.ipv6On(ctx),
-		PanelHost:      get("panel_domain"),
-		PanelUpstream:  o.cfg.PanelUpstream,
-		TrustedProxies: trustedList(splitList(trusted), ranges),
-		AdminProxies:   splitList(trusted),
-		HostRanges:     hostRanges(uses),
-		SitesThrough:   through,
-		Custom:         custom,
+		AdminListen:       ProxyAdmin,
+		ACMEEmail:         get("acme_email"),
+		ACMECA:            o.cfg.ACMECA,
+		ACMECARoot:        o.cfg.ACMECARoot,
+		Managed:           o.managedDomains(ctx),
+		TLSOff:            o.cfg.TLSOff,
+		IPv4Only:          !o.ipv6On(ctx),
+		PanelHost:         get("panel_domain"),
+		PanelUpstream:     o.cfg.PanelUpstream,
+		PanelIngressToken: o.panelIngressToken,
+		TrustedProxies:    trustedList(splitList(trusted), ranges),
+		AdminProxies:      splitList(trusted),
+		HostRanges:        hostRanges(uses),
+		SitesThrough:      through,
+		Custom:            custom,
 	}
 	on := func(k string) bool { b, _ := strconv.ParseBool(get(k)); return b }
 	in.AccessLog = on("observe_enabled") && on("observe_logs_enabled")
@@ -128,19 +129,45 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 			return nil, err
 		}
 	}
-	// A tile whose route will not build is left out with a problem on it; it
-	// never fails the push or a promote of the others. The problems follow
+	if err := o.applyPrivate(ctx, &in); err != nil {
+		return nil, fmt.Errorf("proxy config: private hosts: %w", err)
+	}
+	// A row whose route will not build is held (503) with a problem on its
+	// tile; it never fails the push or a promote of the others, and the
+	// tile's other rows are served. The problems follow
 	// what the build judged even when it also returned another error (a bad
 	// proxy_custom): only the sweep of tiles it did not judge needs a build
 	// that finished. A build that failed before judging anything changes
 	// nothing.
-	judged := map[string]error{}
-	in.OnTile = func(id string, err error) {
-		if judged[id] == nil {
-			judged[id] = err
+	// A tile is judged by every node build and by the private listener: its
+	// held rows are the union, one per address.
+	judged := map[string][]domain.Held{}
+	in.Refused, in.RefusedWhy = o.refused.snapshot(), o.refused.whys()
+	var traceMu sync.Mutex
+	trace := map[string]map[string][]domain.RouteRow{}
+	in.Routes = func(node, server string, rows []domain.RouteRow) {
+		traceMu.Lock()
+		defer traceMu.Unlock()
+		if trace[node] == nil {
+			trace[node] = map[string][]domain.RouteRow{}
 		}
+		trace[node][server] = rows
+	}
+	in.OnTile = func(id string, err error) {
+		hs := judged[id]
+		for _, h := range domain.HeldRows(err) {
+			if !slices.ContainsFunc(hs, func(x domain.Held) bool { return x.Addr == h.Addr }) {
+				hs = append(hs, h)
+			}
+		}
+		judged[id] = hs
 	}
 	cfgs, err := o.deploy.ProxyConfigs(ctx, in, ext, o.placement(ctx, di))
+	traceMu.Lock()
+	for node, cfg := range cfgs {
+		o.refused.remember(cfg, trace[node])
+	}
+	traceMu.Unlock()
 	if len(judged) > 0 || err == nil {
 		o.leftOutBuilt(ctx, judged, err == nil)
 	}
@@ -186,6 +213,9 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 			// from what is kept: a context that is already over
 			cctx := ctx
 			for i := range group {
+				if group[i].Private { // a private way in has no proxy ranges to ask for
+					continue
+				}
 				ps, err := group[i].ti.Trusted(cctx, group[i].Ingress)
 				if err != nil {
 					mu.Lock()
@@ -218,6 +248,9 @@ func (o *Orchestrator) ingressRanges(ctx context.Context) ([]netip.Prefix, []ing
 func hostRanges(uses []ingressUse) map[string][]string {
 	out := map[string][]string{}
 	for _, u := range uses {
+		if u.Private { // served on the private listener only: no through guard
+			continue
+		}
 		for _, h := range u.Hosts {
 			out[h] = trustedList(out[h], u.ranges)
 		}
@@ -283,23 +316,39 @@ func (o *Orchestrator) trustedWatch(ctx context.Context) {
 // address on the env network) so another node's Caddy can reach it. A tile
 // whose VIP cannot be read keeps "" and is served by container name, as before.
 func (o *Orchestrator) placement(ctx context.Context, defIngress string) deploy.Placement {
-	return func(tileID string) (ingress, node, vip string) {
+	return func(tileID string) (ingress, node, vip, privateVIP string) {
 		t, err := o.store.Tiles.Get(ctx, tileID)
 		if err != nil {
-			return "", "", ""
+			return "", "", "", ""
 		}
 		node, err = o.envNode(ctx, t.EnvironmentID)
 		if err != nil {
-			return "", "", ""
+			return "", "", "", ""
 		}
 		ingress, _ = o.IngressFor(ctx, tileID)
-		if ctl, err := o.controllerID(ctx); err != nil || !needsVIP(node, ctl, cmp.Or(ingress, defIngress)) {
-			return ingress, node, ""
+		ctl, err := o.controllerID(ctx)
+		if err != nil {
+			return ingress, node, "", ""
 		}
-		if v, ok := o.tileVIP(ctx, node, t.ID); ok {
-			vip = v.String()
+		lookup := func() string {
+			if v, ok := o.tileVIP(ctx, node, t.ID); ok {
+				return v.String()
+			}
+			return ""
 		}
-		return ingress, node, vip
+		if needsVIP(node, ctl, cmp.Or(ingress, defIngress)) {
+			vip = lookup()
+		}
+		// The private rows are served by the default ingress node, which may
+		// not be the one the tile's public rows pick.
+		switch {
+		case !needsVIP(node, ctl, defIngress):
+		case vip != "" && cmp.Or(ingress, defIngress) == defIngress:
+			privateVIP = vip
+		default:
+			privateVIP = lookup()
+		}
+		return ingress, node, vip, privateVIP
 	}
 }
 
@@ -391,9 +440,18 @@ func (o *Orchestrator) publicBase(ctx context.Context, t store.Tile) string {
 // visible to its stack, and that resource: what an auto domain attaches and
 // what publicBase looks for.
 func (o *Orchestrator) autoHost(ctx context.Context, t store.Tile) (string, DomainResource, error) {
+	return o.autoHostAs(ctx, t, "")
+}
+
+// autoHostAs is autoHost for the env under slug (""  = its own): the name
+// the tile gets once the env is renamed.
+func (o *Orchestrator) autoHostAs(ctx context.Context, t store.Tile, slug string) (string, DomainResource, error) {
 	e, err := o.envs.Get(ctx, t.EnvironmentID)
 	if err != nil {
 		return "", DomainResource{}, err
+	}
+	if slug != "" {
+		e.Slug = slug
 	}
 	st, err := o.stacks.Get(ctx, t.StackID)
 	if err != nil {

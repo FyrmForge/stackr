@@ -8,7 +8,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
+
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
@@ -159,6 +159,11 @@ func (o *Orchestrator) executeConnectorForceRemoval(ctx context.Context, in stor
 	if reachable, err := o.nodeAskable(ctx, in.NodeID); err != nil || !reachable {
 		return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "The connector node is unavailable. Local cleanup is still required."}
 	}
+	if o.IsTailscaleInstall(ctx, in.ID) {
+		if err := o.detachProxyPrivate(ctx, in.ID); err != nil {
+			return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "Could not confirm private serving was closed."}
+		}
+	}
 	if err := o.stopConnectorServing(ctx, in.ID, in.NodeID); err != nil {
 		return connectorStepResult{Status: connectorlifecycle.Unknown, Reason: "Could not confirm that connector processes stopped. Local cleanup is still required."}
 	}
@@ -166,32 +171,4 @@ func (o *Orchestrator) executeConnectorForceRemoval(ctx context.Context, in stor
 		return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "Could not remove the connector runtime network. Local cleanup is still required."}
 	}
 	return connectorStepResult{Status: connectorlifecycle.Succeeded}
-}
-
-func (o *Orchestrator) finishConnectorForceRemoval(ctx context.Context, run store.ConnectorLifecycleRun, jobID string) error {
-	err := o.jobs.ResolveWith(ctx, run.ID, jobID, func(ctx context.Context, tx store.Tx) error {
-		previous, err := tx.Jobs.Get(ctx, jobID)
-		if err != nil {
-			return err
-		}
-		if _, err := connectorlifecycle.New(tx.ConnectorLifecycleRuns).Complete(ctx, run.ID, run.Generation,
-			connectorlifecycle.Abandoned, "Local cleanup completed. Unfinished provider work was abandoned by the operator."); err != nil {
-			return err
-		}
-		if err := audit(tx).Append(ctx, securitylog.Event{
-			Action: connectorForceDoneAction, ActorID: previous.ActorID, KeyID: previous.ActorKeyID,
-			TargetKind: "connector_install", TargetID: run.InstallID,
-			Detail: fmt.Sprintf("operation=%s job=%s provider_cleanup=abandoned", run.ID, previous.ID),
-		}); err != nil {
-			return err
-		}
-		if err := deleteConnectorRemovalAccounts(ctx, tx, run); err != nil {
-			return err
-		}
-		return extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV).Delete(ctx, run.InstallID)
-	})
-	if err == nil {
-		o.clearInstallProblems(ctx, run.InstallID)
-	}
-	return err
 }

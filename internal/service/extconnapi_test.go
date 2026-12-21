@@ -655,23 +655,36 @@ func TestConnectorStorageWriteAllowance(t *testing.T) {
 		r := newAPIRig(t)
 		a := r.install(t, "ext1", nil)
 		b := r.install(t, "ext2", nil)
-		val := strings.Repeat("x", 1_000_000)
-		// Space calls below the request limit. The 20 MiB burst plus 2.2s
-		// of refill covers 21 writes. The next write exceeds the allowance.
-		for i := 1; i <= 21; i++ {
-			if w := r.call(a, "PUT", "/v1/storage?key=big", val); w.Code != http.StatusOK {
-				t.Fatalf("write %d: %d %s", i, w.Code, w.Body)
+		val := strings.Repeat("x", 1<<20)
+		const path = "/v1/storage?key=big"
+
+		// Pace the writes at the call limit. The byte bucket needs three
+		// seconds to refill one MiB, so all 20 writes spend its initial credit.
+		for i := range 20 {
+			if w := r.call(a, http.MethodPut, path, val); w.Code != http.StatusOK {
+				t.Fatalf("write %d: %d %s", i+1, w.Code, w.Body)
 			}
-			time.Sleep(110 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 		}
-		if w := r.call(a, "PUT", "/v1/storage?key=big", val); w.Code != http.StatusTooManyRequests || errOf(t, w) != "Too much written. Try again shortly." {
-			t.Fatalf("write 22: %d %s", w.Code, w.Body)
+		w := r.call(a, http.MethodPut, path, val)
+		if w.Code != http.StatusTooManyRequests || errOf(t, w) != "Too much written. Try again shortly." {
+			t.Fatalf("write after 20 MiB: %d %s", w.Code, w.Body)
 		}
-		if w := r.call(a, "GET", "/v1/storage?key=big", ""); w.Code != 200 {
-			t.Errorf("a read after the allowance: %d", w.Code)
+		if w := r.call(a, http.MethodGet, path, ""); w.Code != http.StatusOK {
+			t.Errorf("read after the allowance: %d", w.Code)
 		}
-		if w := r.call(b, "PUT", "/v1/storage?key=k", val); w.Code != 200 {
+		if w := r.call(b, http.MethodPut, path, val); w.Code != http.StatusOK {
 			t.Errorf("another install: %d", w.Code)
+		}
+
+		time.Sleep(999 * time.Millisecond)
+		w = r.call(a, http.MethodPut, path, val)
+		if w.Code != http.StatusTooManyRequests || errOf(t, w) != "Too much written. Try again shortly." {
+			t.Fatalf("write before refill: %d %s", w.Code, w.Body)
+		}
+		time.Sleep(2 * time.Millisecond)
+		if w := r.call(a, http.MethodPut, path, val); w.Code != http.StatusOK {
+			t.Errorf("write after refill: %d %s", w.Code, w.Body)
 		}
 	})
 }
@@ -736,5 +749,71 @@ func TestConnectorAPIAddressesSkipAnotherOrgsTileWithTwoDomains(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "connector api: ingress") {
 		t.Errorf("an ingress lookup failed for another org's tile:\n%s", buf.String())
+	}
+}
+
+// The inventory carries a generation, says whether it is complete, and leaves
+// out a host it could not resolve instead of calling it direct.
+func TestConnectorAPIAddressesInventory(t *testing.T) {
+	t.Parallel()
+	pr := newPlanRig(t)
+	ctx := context.Background()
+	pr.env.Domain(t, pr.dev.ID, "shop.acme.dev")
+	pr.env.Domain(t, pr.dev.ID, "away.example.org")
+	leaf := extconn.New(pr.env.Store.ConnectorInstalls, pr.env.Store.ConnectorGrants, pr.env.Store.ConnectorKV)
+	in, err := leaf.Create(ctx, store.ConnectorInstall{ID: "srvx", Name: "srvx", Label: "Demo", Image: "reg/x", Digest: "sha256:aa",
+		Manifest: "{}", NodeID: "n1", Port: 8080, MemoryMB: 64, CPULimit: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.SetGrants(ctx, in.ID, []store.ConnectorGrant{{Permission: "addresses.read", Reason: "test"}}); err != nil {
+		t.Fatal(err)
+	}
+	type inv struct {
+		Generation     string
+		Complete       bool
+		Addresses      []map[string]any
+		Panel          *struct{ Host string }
+		PanelPreflight *service.ConnectorPanelProbe `json:"panel_preflight"`
+	}
+	get := func() inv {
+		req := httptest.NewRequest("GET", "/v1/addresses", nil)
+		req.RemoteAddr = "172.20.0.5:4000"
+		req.Header.Set("Authorization", "Bearer "+in.Token)
+		req = req.WithContext(service.WithConnectorNetwork(service.WithConnectorNode(req.Context(), "n1"), in.ID))
+		w := httptest.NewRecorder()
+		pr.env.Orch.ConnectorAPI().ServeHTTP(w, req)
+		var i inv
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &i) != nil {
+			t.Fatalf("addresses: %d %s", w.Code, w.Body)
+		}
+		return i
+	}
+	i := get()
+	if i.Generation == "" || !i.Complete || i.Panel != nil || i.PanelPreflight != nil || len(i.Addresses) != 2 ||
+		i.Addresses[0]["private"] != false || i.Addresses[0]["private_dns"] != false || i.Addresses[0]["tile_ingress"] != "direct" {
+		t.Fatalf("inventory = %+v", i)
+	}
+	// a host whose connection cannot be opened is absent and the snapshot is incomplete
+	c, err := pr.env.Store.Connectors.Get(ctx, pr.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Kind = "gone"
+	if err := pr.env.Store.Connectors.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	j := get()
+	if j.Complete || len(j.Addresses) != 1 || j.Addresses[0]["host"] != "away.example.org" {
+		t.Fatalf("incomplete inventory = %+v", j)
+	}
+	// A persisted Tailnet-only panel remains in inventory while its connector is unavailable.
+	if err := pr.env.Store.Settings.Set(ctx, "tailscale.binding", `{"install_id":"i1","connector_id":"c1","state":"active"}`); err != nil {
+		t.Fatal(err)
+	}
+	must(t, pr.env.Orch.SetSetting(ctx, "panel_domain", "stkr.acme.dev"))
+	must(t, pr.env.Store.Settings.Set(ctx, "panel_tailscale", "true"))
+	if p := get(); p.Panel == nil || p.Panel.Host != "stkr.acme.dev" || p.PanelPreflight != nil || p.Generation == j.Generation {
+		t.Fatalf("panel inventory = %+v", p)
 	}
 }

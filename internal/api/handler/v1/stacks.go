@@ -208,14 +208,16 @@ func (h *H) PlanPromote() Endpoint {
 // (Change.Key) to apply; unticked ones stay.
 type PromoteIn struct {
 	Ticked []string `json:"ticked"`
+	// Confirm is the opens_code of the plan, when it turns private sites public.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 func (PromoteIn) BodyOptional() {}
 
 func (h *H) Promote() Endpoint {
-	return Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
-		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked)
-	})
+	return h.asks(Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
+		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), in.Ticked, in.Confirm)
+	}))
 }
 
 func (h *H) PlanPromoteMove() Endpoint {
@@ -245,9 +247,9 @@ func (h *H) StartPromoteMove() Endpoint {
 }
 
 func (h *H) Rollback() Endpoint {
-	return Job(func(c *echo.Context, _ None) (service.Job, error) {
-		return h.Orch.Rollback(rc(c), middleware.Principal(c), envID(c), c.Param("release"))
-	})
+	return h.asks(Job(func(c *echo.Context, in PromoteIn) (service.Job, error) {
+		return h.Orch.PromoteTicked(rc(c), middleware.Principal(c), envID(c), c.Param("release"), nil, in.Confirm) // Rollback is Promote
+	}))
 }
 
 // PlanEnvSync is the dry run of syncing the env from :from (a slug in the
@@ -385,10 +387,12 @@ type EnvPatch struct {
 	Name   *string `json:"name,omitempty"`
 	Color  *string `json:"color,omitempty"`
 	Locked *bool   `json:"locked,omitempty"`
+	// Confirm is the code of the 409 that listed what a rename flips or moves.
+	Confirm string `json:"confirm,omitempty"`
 }
 
 func (h *H) UpdateEnv() Endpoint {
-	return JSON(200, func(c *echo.Context, in EnvPatch) (EnvOut, error) {
+	return h.asks(JSON(200, func(c *echo.Context, in EnvPatch) (EnvOut, error) {
 		e := *scope(c).Env
 		var err error
 		if in.Name != nil {
@@ -397,7 +401,7 @@ func (h *H) UpdateEnv() Endpoint {
 					return h.envOut(c)(e, err)
 				}
 			}
-			if e, _, err = h.Orch.RenameEnv(rc(c), envID(c), *in.Name); err != nil { // the panel shows stack file warnings
+			if e, _, _, err = h.Orch.RenameEnvMove(rc(c), middleware.Principal(c), envID(c), *in.Name, in.Confirm); err != nil { // the panel shows stack file warnings
 				return h.envOut(c)(e, err)
 			}
 		}
@@ -410,7 +414,7 @@ func (h *H) UpdateEnv() Endpoint {
 			e, err = h.Orch.SetEnvLock(rc(c), envID(c), *in.Locked)
 		}
 		return h.envOut(c)(e, err)
-	})
+	}))
 }
 
 func (h *H) SetEnvFrom() Endpoint {

@@ -601,3 +601,46 @@ func (e *Env) Stack(t *testing.T, orgID, slug string) Tile {
 	must(t, err)
 	return Tile{Stack: st.ID, Env: en.ID, ID: tl.ID}
 }
+
+// Cutover stores a host's move between the public and the private ingress, at
+// step and waiting for why ("" = none), as the cutover driver leaves it.
+func (e *Env) Cutover(t *testing.T, host, direction, step, why string) {
+	t.Helper()
+	now := time.Now()
+	if err := e.Store.IngressCutovers.Upsert(context.Background(), store.IngressCutover{
+		Host: host, Direction: direction, Step: step, Acks: "[]", Error: why, StartedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ConfigRelease seeds a release of the stack that pins the stack file at sha
+// of repo's branch, and returns its id.
+func (e *Env) ConfigRelease(t *testing.T, stackID, repo, branch, sha string) string {
+	t.Helper()
+	ctx := context.Background()
+	id := e.Release(t, stackID, 1)
+	must(t, e.Store.ReleaseTiles.Create(ctx, store.ReleaseTile{
+		ID: uuid.NewString(), ReleaseID: id, Slug: "_config", Repo: repo, Branch: branch, CommitSHA: sha,
+	}))
+	return id
+}
+
+// IngressDomain seeds a domain row on the tile naming tileIngress, and
+// returns its id.
+func (e *Env) IngressDomain(t *testing.T, tileID, host, path, tileIngress string) string {
+	t.Helper()
+	id := uuid.NewString()
+	must(t, e.Store.Domains.Create(context.Background(), store.Domain{
+		ID: id, TileID: tileID, Host: host, Path: path, HTTPS: true, ProxyJSON: "{}", TileIngress: tileIngress, CreatedAt: now,
+	}))
+	return id
+}
+
+// DomainIngress is the tile ingress the domain row names now.
+func (e *Env) DomainIngress(t *testing.T, id string) string {
+	t.Helper()
+	d, err := e.Store.Domains.Get(context.Background(), id)
+	must(t, err)
+	return d.TileIngress
+}

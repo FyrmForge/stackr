@@ -169,6 +169,10 @@ stkr org domains example.com
 
 Without a domain it lists the domains; with one it prints the domain and its records.
 
+## Private sites
+
+An address can skip public DNS and answer only over your tailnet. See [Tailscale](tailscale.md). Such a host gets no A or AAAA record from stackr.
+
 ## Certificates
 
 On a worker, an exact public hostname gets its own certificate. Make sure the public hostname reaches that worker for ACME validation. An explicit wildcard route on a managed domain still uses DNS validation through the controller.
@@ -179,6 +183,13 @@ On the controller, stackr gets wildcard certificates through DNS for managed dom
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.
 
 The domain itself and anything else gets its own certificate. The panel's domain always keeps its own certificate, even under a managed domain. Hosts you point yourself keep per-host certificates too.
+
+## Paths and logins
+
+- A path is cleaned when you save it (`/admin/` becomes `/admin`) and compared without case. `/Admin` and `/admin` are one address, and a row with a login wins over an open one.
+- A row served over plain HTTP only keeps its login on port 443 as well, and there it comes before a `proxy_custom` route, unless it would sit before a stronger login of another row. A row with no login or a redirect stays off port 443.
+- A request that writes the path with `;` or `\` (`/admin;x=1`, `/\admin`) gets the same login as the row, since some apps read it as `/admin`.
+- A row Caddy cannot load (a bad host name, an unknown handler in raw Caddy config) is held and shows a problem; the other rows still apply.
 
 ## Node public IP
 

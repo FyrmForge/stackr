@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -52,26 +53,65 @@ func createDetails(tc TileConf, row store.Tile, node string, vol func(spec strin
 // publicImpact is the impact line of a domain that leaves a proxied ingress.
 const publicImpact = "the node's address becomes public"
 
+// opensImpact is the impact line of a private address that becomes public.
+const opensImpact = "this private site becomes public"
+
 // goesPublic says the change takes an address off a tile ingress, judged by
 // the ingress it uses before and after.
 func goesPublic(before, after string) bool {
 	return before != "" && before != "direct" && (after == "" || after == "direct")
 }
 
+// IngressEnv is the env an address sits in, for the tier default of its
+// ingress.
+type IngressEnv struct {
+	Slug string
+	PR   bool
+}
+
+type ingressEnvKey struct{}
+
+// WithIngressEnv is ctx carrying the env an EffectiveIngress question is
+// about, so a host new in that env gets that env's tier default, not that of
+// whichever env holds the host's first row.
+func WithIngressEnv(ctx context.Context, e IngressEnv) context.Context {
+	return context.WithValue(ctx, ingressEnvKey{}, e)
+}
+
+// IngressEnvFrom is the env WithIngressEnv put in ctx.
+func IngressEnvFrom(ctx context.Context) (IngressEnv, bool) {
+	e, ok := ctx.Value(ingressEnvKey{}).(IngressEnv)
+	return e, ok
+}
+
 // isPublic is goesPublic for a row and its new spec, the managed domain's
-// default counted when a side names none.
-func (f *Flow) isPublic(ctx context.Context, orgID, host string, row store.Domain, sp domain.Spec) (bool, error) {
+// default counted when a side names none, and the default of the row's own
+// env's tier.
+func (f *Flow) isPublic(ctx context.Context, orgID, host string, row store.Domain, sp domain.Spec) (bool, string, error) {
 	before, after := row.TileIngress, sp.TileIngress
 	if f.EffectiveIngress != nil {
-		var err error
+		t, err := f.D.Tiles.Get(ctx, row.TileID)
+		if err != nil {
+			return false, "", err
+		}
+		e, err := f.D.Envs.Get(ctx, t.EnvironmentID)
+		if err != nil {
+			return false, "", err
+		}
+		ctx = WithIngressEnv(ctx, IngressEnv{Slug: e.Slug, PR: e.Type == environment.Ephemeral})
 		if before, err = f.EffectiveIngress(ctx, orgID, host, before); err != nil {
-			return false, err
+			return false, "", err
 		}
 		if after, err = f.EffectiveIngress(ctx, orgID, host, after); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
-	return goesPublic(before, after), nil
+	// a private address that moves to any public way in is opened, whatever
+	// the new way is called
+	if f.PrivateIngress != nil && f.PrivateIngress(ctx, orgID, before) && !f.PrivateIngress(ctx, orgID, after) {
+		return true, opensImpact, nil
+	}
+	return goesPublic(before, after), publicImpact, nil
 }
 
 // domainDiff compares a stored domain row with the spec the file now asks

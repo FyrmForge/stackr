@@ -264,3 +264,57 @@ func TestEntryCard(t *testing.T) {
 		}
 	}
 }
+
+// An online tile with closed addresses says so beside its state, amber;
+// every other state keeps its own word, and a closed address changes no
+// other tile's card.
+func TestFooterHeld(t *testing.T) {
+	for _, c := range []struct {
+		held   int
+		status string
+		want   string
+		amber  bool
+	}{
+		{0, "running", ">Online<", false},
+		{1, "running", ">Online, 1 address closed<", true},
+		{2, "running", ">Online, 2 addresses closed<", true},
+		{2, "error", ">Crashed<", false},
+		{1, "waiting", ">Waiting for a value<", true},
+	} {
+		out := render(t, Footer("t1", FooterView{Kind: "service", Status: c.status, Held: c.held, Domain: "a.dev"}))
+		if !strings.Contains(out, c.want) {
+			t.Errorf("held %d %s: want %q in\n%s", c.held, c.status, c.want, out)
+		}
+		if c.amber != strings.Contains(out, "text-rw-warn") {
+			t.Errorf("held %d %s: amber = %v, want %v", c.held, c.status, !c.amber, c.amber)
+		}
+		if c.held > 0 && c.status == "running" && strings.Contains(out, "a.dev") {
+			t.Error("the domain chip must yield to the closed-address words")
+		}
+	}
+}
+
+// Replica and waiting-release cards say it too: amber, in the line or in the
+// dot's words.
+func TestFooterHeldReplicasAndWaiting(t *testing.T) {
+	out := render(t, Footer("t1", FooterView{Kind: "service", Status: "running", Held: 1, Up: 2, Want: 2}))
+	if !strings.Contains(out, ">running · 2/2, 1 closed<") || !strings.Contains(out, "text-rw-warn") {
+		t.Errorf("replicas:\n%s", out)
+	}
+	if out := render(t, Footer("t1", FooterView{Kind: "service", Status: "running", Up: 2, Want: 2})); !strings.Contains(out, "text-rw-success") || strings.Contains(out, "closed") {
+		t.Errorf("no hold, replicas:\n%s", out)
+	}
+	out = render(t, Footer("t1", FooterView{Kind: "service", Status: "running", Held: 2, Wait: 3}))
+	if !strings.Contains(out, `title="Online, 2 addresses closed"`) || !strings.Contains(out, "bg-rw-warn") || strings.Contains(out, "bg-rw-success") {
+		t.Errorf("waiting release:\n%s", out)
+	}
+}
+
+// A card with closed addresses gives its line the whole width: the New
+// version chip waits (the drawer still shows the update strip).
+func TestFooterHeldYieldsChips(t *testing.T) {
+	out := render(t, Footer("t1", FooterView{Kind: "service", Status: "running", Held: 2, NewVersion: true, ExtUpdates: 1}))
+	if !strings.Contains(out, ">Online, 2 addresses closed<") || strings.Contains(out, "New version") || strings.Contains(out, "Extension updates") {
+		t.Errorf("chips beside the line:\n%s", out)
+	}
+}

@@ -28,7 +28,7 @@ func (h *H) JobEvents() Endpoint {
 	return Streamed(eventStream, func(c *echo.Context) error {
 		id := c.Param("job")
 		return stream.Poll(c, func(ctx context.Context, offset int64) (any, int64, bool, error) {
-			j, l, err := h.Orch.PollJob(ctx, id, max(offset, 0))
+			j, l, err := h.Orch.PollJobEvents(ctx, id, max(offset, 0))
 			return JobLogOut{j, string(l.Chunk), l.Next, l.End}, l.Next, l.End, err
 		})
 	})

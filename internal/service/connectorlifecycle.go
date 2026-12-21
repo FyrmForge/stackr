@@ -112,7 +112,12 @@ func (o *Orchestrator) startConnectorRemoval(ctx context.Context, by *Principal,
 	// set. Concurrent account writes either precede the freeze or fail it.
 	entry, registered := o.kinds.Entry(kind)
 	o.RemoveConnectorKind(kind)
-	queued, err := o.queueConnectorLifecycle(ctx, run, run.Steps[0], "", connectorLifecycleStart{replace: prior})
+	queued, err := o.queueConnectorLifecycle(ctx, run, run.Steps[0], "", connectorLifecycleStart{replace: prior, prepare: func(ctx context.Context, tx store.Tx) error {
+		if plan.tailscale {
+			return prepareTSRemoval(ctx, tx, in.ID, plan.CutsOffPanel)
+		}
+		return nil
+	}})
 	if err != nil && registered {
 		if restoreErr := o.AddConnectorKind(entry.Kind, entry.Owner); restoreErr != nil {
 			return store.ConnectorLifecycleRun{}, errors.Join(err, restoreErr)
@@ -294,6 +299,11 @@ func (o *Orchestrator) executeConnectorLifecycle(ctx context.Context, run store.
 	}
 	switch step {
 	case connectorStopServing:
+		if o.IsTailscaleInstall(ctx, in.ID) {
+			if err := o.detachProxyPrivate(ctx, in.ID); err != nil {
+				return fail("Could not confirm private serving was closed.")
+			}
+		}
 		err = o.stopConnectorServing(ctx, in.ID, in.NodeID)
 	case connectorRemoveRuntime:
 		err = o.RemoveConnectorRuntime(ctx, in.ID, in.NodeID)
@@ -401,10 +411,8 @@ func (o *Orchestrator) advanceConnectorLifecycleStep(ctx context.Context, runID 
 	case connectorlifecycle.Ready:
 		if a.Status == connectorlifecycle.Succeeded {
 			switch a.StepID {
-			case connectorRemoveRuntime:
-				return o.finishConnectorRemoval(ctx, run, j.ID)
-			case connectorlifecycle.ForceRemoveStepID:
-				return o.finishConnectorForceRemoval(ctx, run, j.ID)
+			case connectorRemoveRuntime, connectorlifecycle.ForceRemoveStepID:
+				return o.finishConnectorRemoval(ctx, run, j.ID, a.StepID == connectorlifecycle.ForceRemoveStepID)
 			case connectorActivateRuntime:
 				if run.Stage == connectorlifecycle.Upgrade {
 					return o.finishConnectorUpgrade(ctx, run, j.ID, false)
@@ -424,26 +432,47 @@ func (o *Orchestrator) advanceConnectorLifecycleStep(ctx context.Context, runID 
 	return jobs.ErrPauseChanged
 }
 
-func (o *Orchestrator) finishConnectorRemoval(ctx context.Context, run store.ConnectorLifecycleRun, jobID string) error {
+func (o *Orchestrator) finishConnectorRemoval(ctx context.Context, run store.ConnectorLifecycleRun, jobID string, force bool) error {
+	var removedTS bool
 	err := o.jobs.ResolveWith(ctx, run.ID, jobID, func(ctx context.Context, tx store.Tx) error {
-		leaf := connectorlifecycle.New(tx.ConnectorLifecycleRuns)
-		if _, err := leaf.Complete(ctx, run.ID, run.Generation, connectorlifecycle.Done, ""); err != nil {
-			return err
-		}
-		if err := audit(tx).Append(ctx, securitylog.Event{
+		status, reason := connectorlifecycle.Done, ""
+		event := securitylog.Event{
 			Action: securitylog.ConnectorRemove, ActorID: run.ActorID, KeyID: run.ActorKeyID,
 			TargetKind: "connector_install", TargetID: run.InstallID,
 			Detail: fmt.Sprintf("operation=%s digest=%s", run.ID, run.ImageDigest),
-		}); err != nil {
+		}
+		if force {
+			previous, err := tx.Jobs.Get(ctx, jobID)
+			if err != nil {
+				return err
+			}
+			status, reason = connectorlifecycle.Abandoned, "Local cleanup completed. Unfinished provider work was abandoned by the operator."
+			event.Action, event.ActorID, event.KeyID = connectorForceDoneAction, previous.ActorID, previous.ActorKeyID
+			event.Detail = fmt.Sprintf("operation=%s job=%s provider_cleanup=abandoned", run.ID, previous.ID)
+		}
+		leaf := connectorlifecycle.New(tx.ConnectorLifecycleRuns)
+		if _, err := leaf.Complete(ctx, run.ID, run.Generation, status, reason); err != nil {
+			return err
+		}
+		if err := audit(tx).Append(ctx, event); err != nil {
 			return err
 		}
 		if err := deleteConnectorRemovalAccounts(ctx, tx, run); err != nil {
+			return err
+		}
+		var err error
+		removedTS, err = finishTSRemoval(ctx, tx, run.InstallID)
+		if err != nil {
 			return err
 		}
 		return extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV).Delete(ctx, run.InstallID)
 	})
 	if err == nil {
 		o.clearInstallProblems(ctx, run.InstallID)
+		if removedTS {
+			o.ts.forget(run.InstallID)
+			o.refreshBlocked(ctx)
+		}
 	}
 	return err
 }

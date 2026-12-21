@@ -627,6 +627,9 @@
           "move_id": {
             "type": "string"
           },
+          "review": {
+            "type": "string"
+          },
           "step": {
             "type": "string"
           }
@@ -637,6 +640,70 @@
           "step",
           "action",
           "confirmed"
+        ],
+        "type": "object"
+      },
+      "BackupMoveRepairPlan": {
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "release_number": {
+            "type": "integer"
+          },
+          "review": {
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/BackupMoveRepairSlot"
+            },
+            "type": "array"
+          },
+          "step": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "move_id",
+          "job_id",
+          "step",
+          "target",
+          "release_id",
+          "release_number",
+          "review",
+          "slots"
+        ],
+        "type": "object"
+      },
+      "BackupMoveRepairSlot": {
+        "properties": {
+          "ordinals": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "replicas": {
+            "type": "integer"
+          },
+          "tile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile",
+          "replicas",
+          "ordinals"
         ],
         "type": "object"
       },
@@ -929,6 +996,9 @@
           "kind": {
             "type": "string"
           },
+          "moves": {
+            "type": "string"
+          },
           "new": {
             "type": "string"
           },
@@ -936,6 +1006,9 @@
             "type": "string"
           },
           "old": {
+            "type": "string"
+          },
+          "opens": {
             "type": "string"
           },
           "optional": {
@@ -1597,6 +1670,9 @@
           "source": {
             "type": "string"
           },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -1623,6 +1699,7 @@
           "jobs",
           "permissions",
           "hosts",
+          "stackr_proxy",
           "running",
           "status",
           "restarts",
@@ -2022,6 +2099,9 @@
           "settings_revision": {
             "type": "string"
           },
+          "stackr_proxy": {
+            "type": "boolean"
+          },
           "version": {
             "type": "string"
           }
@@ -2043,7 +2123,8 @@
           "cpu",
           "port",
           "nodes",
-          "sees_provider_logins"
+          "sees_provider_logins",
+          "stackr_proxy"
         ],
         "type": "object"
       },
@@ -2133,6 +2214,9 @@
         "properties": {
           "accounts": {
             "type": "integer"
+          },
+          "cuts_off_panel": {
+            "type": "boolean"
           },
           "digest": {
             "type": "string"
@@ -2652,9 +2736,18 @@
             },
             "type": "array"
           },
+          "code": {
+            "type": "string"
+          },
           "conflicts": {
             "items": {
               "$ref": "#/components/schemas/DNSConflict"
+            },
+            "type": "array"
+          },
+          "flips": {
+            "items": {
+              "$ref": "#/components/schemas/IngressFlip"
             },
             "type": "array"
           },
@@ -3102,6 +3195,9 @@
           "auto": {
             "type": "boolean"
           },
+          "confirm": {
+            "type": "string"
+          },
           "domain": {
             "type": "string"
           },
@@ -3253,6 +3349,9 @@
               }
             ]
           },
+          "confirm": {
+            "type": "string"
+          },
           "host": {
             "oneOf": [
               {
@@ -3298,6 +3397,9 @@
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "move": {
             "type": "string"
           },
           "path": {
@@ -3450,6 +3552,12 @@
           "recovery_action": {
             "type": "string"
           },
+          "recovery_reason": {
+            "type": "string"
+          },
+          "repairing": {
+            "type": "boolean"
+          },
           "source_retained": {
             "type": "boolean"
           },
@@ -3489,6 +3597,7 @@
           "can_cancel",
           "step",
           "recovering",
+          "repairing",
           "source_retained",
           "steps",
           "cleanup"
@@ -3651,6 +3760,16 @@
           "node_id": {
             "type": "string"
           },
+          "pin_placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "placement": {
             "type": "string"
           },
@@ -3732,6 +3851,9 @@
                 "type": "null"
               }
             ]
+          },
+          "confirm": {
+            "type": "string"
           },
           "locked": {
             "oneOf": [
@@ -4315,6 +4437,51 @@
         ],
         "type": "object"
       },
+      "HeadscaleAppliedIn": {
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash"
+        ],
+        "type": "object"
+      },
+      "HeadscaleRecords": {
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "check": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "none": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "file",
+          "hash",
+          "hosts",
+          "applied",
+          "none",
+          "check"
+        ],
+        "type": "object"
+      },
       "HostGrant": {
         "properties": {
           "approved_by": {
@@ -4518,6 +4685,29 @@
           "last_version",
           "version_err",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "IngressFlip": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "to_private": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "from",
+          "to",
+          "to_private"
         ],
         "type": "object"
       },
@@ -5249,6 +5439,9 @@
               "$ref": "#/components/schemas/Ref"
             },
             "type": "array"
+          },
+          "confirm": {
+            "type": "string"
           },
           "org_ids": {
             "items": {
@@ -7225,6 +7418,9 @@
               }
             ]
           },
+          "pr_tile_ingress": {
+            "type": "string"
+          },
           "settings": {
             "type": "string"
           },
@@ -7259,7 +7455,8 @@
           "config_repo",
           "config_branch",
           "config_path",
-          "config_auto"
+          "config_auto",
+          "pr_tile_ingress"
         ],
         "type": "object"
       },
@@ -8275,6 +8472,20 @@
         ],
         "type": "object"
       },
+      "PRIngressIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tile_ingress"
+        ],
+        "type": "object"
+      },
       "PanelBackupIn": {
         "properties": {
           "dest": {
@@ -8818,6 +9029,9 @@
       },
       "PromoteIn": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "ticked": {
             "items": {
               "type": "string"
@@ -9284,6 +9498,9 @@
               "$ref": "#/components/schemas/Ref"
             },
             "type": "array"
+          },
+          "confirm": {
+            "type": "string"
           },
           "from": {
             "type": "string"
@@ -10001,6 +10218,20 @@
         },
         "type": "object"
       },
+      "SettingIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
       "Settings": {
         "properties": {
           "cpu_limit": {
@@ -10680,6 +10911,9 @@
           "name": {
             "type": "string"
           },
+          "private_only": {
+            "type": "boolean"
+          },
           "type": {
             "type": "string"
           },
@@ -10827,6 +11061,15 @@
               "$ref": "#/components/schemas/Gap"
             },
             "type": "array"
+          },
+          "opens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "opens_code": {
+            "type": "string"
           },
           "release": {
             "type": "integer"
@@ -10992,6 +11235,119 @@
         ],
         "type": "object"
       },
+      "TailscaleRemoveIn": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "install_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "install_id",
+          "force"
+        ],
+        "type": "object"
+      },
+      "TailscaleRemoveOut": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "TailscaleView": {
+        "properties": {
+          "cleanup_error": {
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "dns_in_sync": {
+            "type": "boolean"
+          },
+          "headscale": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HeadscaleRecords"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "installable": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "join_error": {
+            "type": "string"
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "joining": {
+            "type": "boolean"
+          },
+          "last_report": {
+            "type": "string"
+          },
+          "listener": {
+            "type": "string"
+          },
+          "listener_ok": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "removing": {
+            "type": "boolean"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tailnet_ip": {
+            "type": "string"
+          },
+          "waiting": {
+            "type": "boolean"
+          },
+          "working": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "installable",
+          "installed",
+          "connected",
+          "joined",
+          "listener_ok",
+          "dns_in_sync",
+          "removing",
+          "joining",
+          "working",
+          "waiting"
+        ],
+        "type": "object"
+      },
       "TakeOverIn": {
         "properties": {
           "confirm": {
@@ -11014,7 +11370,15 @@
         ],
         "type": "object"
       },
-      "Tier": {
+      "TierDeleteIn": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TierOut": {
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -11023,35 +11387,72 @@
           "id": {
             "type": "string"
           },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            },
+            "type": "array"
+          },
           "locked": {
             "type": "boolean"
           },
           "org_id": {
             "type": "string"
           },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "position": {
             "type": "integer"
           },
           "slug": {
             "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
           }
         },
         "required": [
+          "pin",
           "id",
           "org_id",
           "slug",
           "position",
           "locked",
+          "tile_ingress",
           "created_at"
         ],
         "type": "object"
       },
       "TierPatch": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "locked": {
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pin": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -11067,8 +11468,68 @@
                 "type": "null"
               }
             ]
+          },
+          "tile_ingress": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
+        "type": "object"
+      },
+      "TierView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "placement_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "tile_ingress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "id",
+          "org_id",
+          "slug",
+          "position",
+          "locked",
+          "tile_ingress",
+          "created_at"
+        ],
         "type": "object"
       },
       "TileIn": {
@@ -11528,6 +11989,9 @@
       },
       "TileIngressIn": {
         "properties": {
+          "confirm": {
+            "type": "string"
+          },
           "tile_ingress": {
             "type": "string"
           }
@@ -13623,7 +14087,7 @@
         "x-verb": "connector.admin"
       },
       "post": {
-        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress.",
+        "description": "Send the reviewed image digest and approved permissions. For contract 1 the request waits for the connector to start and undoes the installation on failure. For contract 2 the response includes the lifecycle operation. Read the installation to follow progress. The image \"tailscale\" is this server's own Tailscale connector.",
         "operationId": "admin.xconn-install",
         "parameters": [
           {
@@ -13713,7 +14177,7 @@
     },
     "/api/v1/admin/connector-installs/plan": {
       "post": {
-        "description": "Stores nothing. The login, if any, is used for this read only.",
+        "description": "Stores nothing. The login, if any, is used for this read only. The image \"tailscale\" is this server's own Tailscale connector.",
         "operationId": "admin.xconn-plan",
         "parameters": [],
         "requestBody": {
@@ -18834,7 +19298,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ValueIn"
+                "$ref": "#/components/schemas/SettingIn"
               }
             }
           },
@@ -18856,6 +19320,108 @@
           }
         },
         "x-verb": "serverdefaults.set"
+      }
+    },
+    "/api/v1/admin/tailscale": {
+      "get": {
+        "operationId": "admin.tailscale",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/headscale-applied": {
+      "post": {
+        "description": "Send the hash shown with the records file. It is kept only while it is the current file's: a changed list answers 409.",
+        "operationId": "admin.tailscale-applied",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeadscaleAppliedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
+      }
+    },
+    "/api/v1/admin/tailscale/uninstall": {
+      "post": {
+        "description": "Retired. Review and start removal using the connector installation lifecycle endpoints. Legacy Tailscale installations need an approved upgrade first.",
+        "operationId": "admin.tailscale-uninstall",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TailscaleRemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleRemoveOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "connector.admin"
       }
     },
     "/api/v1/admin/upgrade": {
@@ -25623,7 +26189,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/recover": {
       "post": {
-        "description": "Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. Recovery keeps the remaining source data.",
+        "description": "Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.",
         "operationId": "env.backup-move-recover",
         "parameters": [
           {
@@ -25680,6 +26246,68 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "env.move.recover"
+      }
+    },
+    "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/repair-plan": {
+      "get": {
+        "description": "Reviews the exact missing replicas of the approved release on the destination. Only a server administrator can review this repair.",
+        "operationId": "env.backup-move-repair-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stack",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupMoveRepairPlan"
+                }
+              }
+            },
+            "description": "OK"
           },
           "default": {
             "content": {
@@ -27378,6 +28006,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {
@@ -34711,7 +35349,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/Tier"
+                    "$ref": "#/components/schemas/TierView"
                   },
                   "type": "array"
                 }
@@ -34759,7 +35397,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierView"
                 }
               }
             },
@@ -34820,6 +35458,54 @@
         "x-verb": "tier.write"
       }
     },
+    "/api/v1/orgs/{org}/tiers/pr": {
+      "put": {
+        "operationId": "tier.pr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PRIngressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRIngressIn"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "tier.write"
+      }
+    },
     "/api/v1/orgs/{org}/tiers/{tier}": {
       "delete": {
         "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
@@ -34842,6 +35528,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TierDeleteIn"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "204": {
             "description": "No Content"
@@ -34894,7 +35590,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tier"
+                  "$ref": "#/components/schemas/TierOut"
                 }
               }
             },

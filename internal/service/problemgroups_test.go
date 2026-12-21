@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -625,7 +626,10 @@ func TestWeeklyScheduleKeepsRetrying(t *testing.T) {
 	backupSchedule(t, w, "w")
 	s, err := o.backups.GetSchedule(ctx, "w")
 	must(t, err)
-	s.Cron, s.Method = "@weekly", "base"
+	// Keep the weekly firing at least a day away so all retry delays fit,
+	// including when the test runs just before midnight UTC.
+	weekday := time.Now().UTC().AddDate(0, 0, 2).Weekday()
+	s.Cron, s.Timezone, s.Method = fmt.Sprintf("0 0 * * %d", weekday), "UTC", "base"
 	must(t, w.st.BackupSchedules.Update(ctx, s))
 	schedFail(o, "w", errors.New("x"))
 	if r := readRow(t, o, "backup.schedule.w"); !r.Due || r.Tries != 1 || time.Until(r.NextAt) > 15*time.Minute {

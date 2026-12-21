@@ -15,6 +15,7 @@ import (
 type resIngress struct {
 	Have  string
 	Check func(name string) error
+	Flips func(name string) (string, []string, error)
 }
 
 func foldDirect(s string) string {
@@ -55,13 +56,25 @@ func (o *Orchestrator) resourceIngress(ctx context.Context, res []store.DomainRe
 				continue
 			}
 			out[r.Host] = resIngress{
+				Flips: func(name string) (string, []string, error) {
+					c := hostChange{Zones: map[string]string{z.ID: foldDirect(name)}}
+					if z.OrgID != nil {
+						c.OrgID = *z.OrgID
+					}
+					flips, err := o.planFlips(ctx, c)
+					return impactText(flips, nil), openedHosts(flips), err
+				},
 				Have: foldDirect(z.TileIngress),
 				Check: func(name string) error {
+					if err := refuseManagedPrivate(name); err != nil {
+						return err
+					}
 					v, err := o.zoneIngress(ctx, z, ingressMemo{})
 					if err != nil {
 						return err
 					}
-					return tileingress.Check(name, z.Name, tileingress.Zone{Name: z.Name}, v.offered())
+					offers, _ := o.serverOffers(ctx, ingressMemo{})
+					return tileingress.Check(name, z.Name, tileingress.Zone{Name: z.Name}, withOffers(v.offered(), offers))
 				},
 			}
 		}

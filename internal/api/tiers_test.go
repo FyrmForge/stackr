@@ -74,5 +74,5 @@ func TestTierRoutes(t *testing.T) {
 	call(member, "PATCH", dev, `{"locked":false}`, 409) // now dev is a tier's env
 
 	call(w.owner, "DELETE", "/tiers/prod", "", 204)
-	call(w.owner, "DELETE", "/tiers/dev", "", 409) // shop/dev is in it
+	call(w.owner, "DELETE", "/tiers/dev", "", 204) // shop/dev leaves it
 }

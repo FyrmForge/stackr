@@ -158,8 +158,14 @@ class SettingsRead extends HTMLElement {
     };
     onChange = (e) => {
         const row = e.target.closest("[data-row]");
-        if (row && e.target.closest("[data-editor]"))
-            this.commit(row);
+        if (!row || !e.target.closest("[data-editor]"))
+            return;
+        if (!document.querySelector("button:active"))
+            return this.commit(row);
+        const stop = new AbortController();
+        const end = () => (stop.abort(), void setTimeout(() => this.commit(row), 0));
+        for (const t of ["pointerup", "pointercancel"])
+            document.addEventListener(t, end, { capture: true, signal: stop.signal });
     };
     connectedCallback() {
         this.addEventListener("click", this.onClick);
@@ -169,12 +175,6 @@ class SettingsRead extends HTMLElement {
         for (const r of this.rows())
             this.paint(r);
         this.refresh();
-    }
-    disconnectedCallback() {
-        this.removeEventListener("click", this.onClick);
-        this.removeEventListener("dblclick", this.onDblClick);
-        this.removeEventListener("change", this.onChange);
-        this.removeEventListener("keydown", this.onKeyDown);
     }
 }
 customElements.define("settings-read", SettingsRead);

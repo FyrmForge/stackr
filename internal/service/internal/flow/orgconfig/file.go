@@ -45,6 +45,9 @@ type File struct {
 	Pin     string   `yaml:"pin,omitempty"`
 	Ingress string   `yaml:"ingress,omitempty"`
 	Exits   []string `yaml:"exits,omitempty"`
+	// PRTileIngress is tiers.pr.tile_ingress, the default of the org's PR
+	// envs: "" = none. pr is no tier; Parse moves it out of Tiers.
+	PRTileIngress string `yaml:"-"`
 }
 
 // Placing is the three keys as the planfile helper reads them.
@@ -56,27 +59,35 @@ func (f *File) Placing() planfile.Placing {
 type Tier struct {
 	Slug   string
 	Locked bool
+	// TileIngress is the ingress the tier's addresses start on, Pin the
+	// placement its envs are pinned to; "" = none.
+	TileIngress, Pin string
+	// PR marks the tiers: pr entry (only TileIngress is set): no tier row,
+	// no lock, no pin.
+	PR bool
 }
 
 // Tiers is the tiers: map in file order, bottom first.
 type Tiers []Tier
 
 type tierBody struct {
-	Locked *bool `yaml:"locked"`
+	Locked      *bool   `yaml:"locked"`
+	TileIngress *string `yaml:"tile_ingress"`
+	Pin         *string `yaml:"pin"`
 }
 
 func (ts *Tiers) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
-		return planfile.LineError(n.Line, "tiers is a map of slug to {locked: bool}, bottom first")
+		return planfile.LineError(n.Line, "tiers is a map of slug to {locked, tile_ingress, pin}, bottom first")
 	}
 	*ts = nil
 	for i := 0; i < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
-		t := Tier{Slug: k.Value, Locked: true}
+		t := Tier{Slug: k.Value, Locked: true, PR: k.Value == tier.PR}
 		switch {
 		case v.Kind == yaml.ScalarNode && v.Tag == "!!null": // `dev:` alone
 		case v.Kind != yaml.MappingNode:
-			return planfile.LineError(v.Line, "tiers.%s is {locked: bool}", k.Value)
+			return planfile.LineError(v.Line, "tiers.%s is {locked, tile_ingress, pin}", k.Value)
 		default:
 			var body tierBody
 			if err := strictNode(v, &body); err != nil {
@@ -84,6 +95,11 @@ func (ts *Tiers) UnmarshalYAML(n *yaml.Node) error {
 			}
 			if body.Locked != nil {
 				t.Locked = *body.Locked
+			}
+			t.TileIngress = strings.ToLower(strings.TrimSpace(deref(body.TileIngress)))
+			t.Pin = strings.TrimSpace(deref(body.Pin))
+			if k.Value == tier.PR && (body.Locked != nil || body.Pin != nil) {
+				return planfile.LineError(v.Line, "tiers.pr takes only tile_ingress: PR envs have no lock and no pin")
 			}
 		}
 		*ts = append(*ts, t)
@@ -98,14 +114,43 @@ func (ts Tiers) MarshalYAML() (any, error) {
 		if err := k.Encode(t.Slug); err != nil {
 			return nil, err
 		}
-		if err := v.Encode(struct {
-			Locked bool `yaml:"locked"`
-		}{t.Locked}); err != nil {
+		var body any = struct {
+			Locked      bool   `yaml:"locked"`
+			TileIngress string `yaml:"tile_ingress,omitempty"`
+			Pin         string `yaml:"pin,omitempty"`
+		}{t.Locked, t.TileIngress, t.Pin}
+		if t.PR {
+			body = struct {
+				TileIngress string `yaml:"tile_ingress"`
+			}{t.TileIngress}
+		}
+		if err := v.Encode(body); err != nil {
 			return nil, err
 		}
 		n.Content = append(n.Content, &k, &v)
 	}
 	return n, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// splitPR takes the pr entry out: the PR default and the real tiers.
+func (ts Tiers) splitPR() (string, Tiers) {
+	var pr string
+	var out Tiers
+	for _, t := range ts {
+		if t.PR {
+			pr = t.TileIngress
+		} else {
+			out = append(out, t)
+		}
+	}
+	return pr, out
 }
 
 // Slugs are the tier slugs, bottom first.
@@ -343,6 +388,7 @@ func Parse(data []byte) (*File, error) {
 	if slug.Make(f.Org) == "" {
 		return nil, fmt.Errorf("org: %q needs at least one letter or digit", f.Org)
 	}
+	f.PRTileIngress, f.Tiers = f.Tiers.splitPR()
 	if err := checkTiers(f.Tiers); err != nil {
 		return nil, err
 	}

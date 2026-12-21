@@ -66,6 +66,8 @@ type Flow struct {
 	// ExtUpdates is how many extension packages of an operated instance have
 	// an update (the daily check); nil = none asked.
 	ExtUpdates func(ctx context.Context, m store.OperatedInstance) int
+	// Held is how many of a tile's addresses the proxy holds closed; nil = none.
+	Held func(tileID string) int
 	// RestartPending says a saved change waits for the tile's next restart;
 	// nil = none.
 	RestartPending func(tileID string) bool
@@ -212,6 +214,7 @@ type Node struct {
 	NewVersion     bool       // image watch saw a newer digest
 	RestartPending bool       // a saved change waits for the next restart
 	ExtUpdates     int        // operated postgres: packages with an update; 0 = none
+	Held           int        // addresses of the tile the proxy holds closed
 	Waiting        string     // the param a parked job waits for
 	Under          string     // building/queued over a running tile: the word beneath, "running"
 	Job            string     // the kind of that live job ("deploy", "start", "stop"): the card names it
@@ -1505,6 +1508,9 @@ func (f *Flow) tileCard(ctx context.Context, t store.Tile, vols map[string]strin
 	n.Slug, n.Replicas = t.Slug, max(t.Replicas, 1)
 	n.Host = t.Privileged || strings.TrimSpace(t.Devices) != ""
 	n.RestartPending = f.RestartPending != nil && f.RestartPending(t.ID)
+	if f.Held != nil {
+		n.Held = f.Held(t.ID)
+	}
 	switch {
 	case t.Kind == tile.Cron:
 		n.Detail = t.Schedule

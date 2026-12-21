@@ -20,10 +20,11 @@ type ConfirmView struct {
 	Cancel  string // the no button's words; "" = Cancel
 	Label   string // aria-label of the opener when its text is not enough
 
-	Open    bool            // asked on arrival, no opener (the promote question)
-	Primary bool            // the yes is not destructive: primary, not danger
-	Body    templ.Component // more than Warning (a plan), under it
-	Busy    string          // said beside the opener while the answer comes; "" = nothing
+	Open        bool            // asked on arrival, no opener (the promote question)
+	Primary     bool            // the yes is not destructive: primary, not danger
+	TouchTarget bool            // keep the dialog controls at least 44px on phones
+	Body        templ.Component // more than Warning (a plan), under it
+	Busy        string          // said beside the opener while the answer comes; "" = nothing
 }
 
 // Confirm wraps <confirm-dialog>. The element fires "confirmed" (bubbling)
@@ -83,7 +84,7 @@ templ confirm(v ConfirmView, swap string) {
 					<div class="min-w-0">
 						<h2 class="modal-title">{ v.Title }</h2>
 					</div>
-					<button type="button" class="ml-auto text-rw-faint hover:text-rw-text transition-colors" data-cancel aria-label="Close">
+					<button type="button" class={ "ml-auto text-rw-faint hover:text-rw-text transition-colors", templ.KV("flex min-h-11 min-w-11 items-center justify-center sm:min-h-0 sm:min-w-0", v.TouchTarget) } data-cancel aria-label="Close">
 						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 							<line x1="18" y1="6" x2="6" y2="18"></line>
 							<line x1="6" y1="6" x2="18" y2="18"></line>
@@ -119,9 +120,9 @@ templ confirm(v ConfirmView, swap string) {
 					}
 				</div>
 				<div class="modal-foot">
-					<button type="button" class="btn btn-ghost btn-sm" data-cancel>{ or(v.Cancel, "Cancel") }</button>
+					<button type="button" class={ "btn btn-ghost btn-sm", templ.KV("min-h-11 min-w-11 sm:min-h-0 sm:min-w-0", v.TouchTarget) } data-cancel>{ or(v.Cancel, "Cancel") }</button>
 					if v.Action != "" {
-						<button type="button" class={ "btn btn-sm", templ.KV("btn-primary", v.Primary), templ.KV("btn-danger", !v.Primary) } data-confirm>{ or(v.Yes, v.Button) }</button>
+						<button type="button" class={ "btn btn-sm", templ.KV("btn-primary", v.Primary), templ.KV("btn-danger", !v.Primary), templ.KV("min-h-11 min-w-11 sm:min-h-0 sm:min-w-0", v.TouchTarget) } data-confirm>{ or(v.Yes, v.Button) }</button>
 					}
 				</div>
 			</dialog>

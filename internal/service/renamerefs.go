@@ -22,9 +22,10 @@ func (o *Orchestrator) renameCarrying(
 	above []string,
 	old string,
 	rename func(store.Tx) (string, error),
+	firstPlacements ...envMove,
 ) ([]string, error) {
 	var warn []string
-	err := o.store.Tx(ctx, func(tx store.Tx) error {
+	err := o.writeFirstPlacementMoves(ctx, firstPlacements, func(tx store.Tx) error {
 		nu, err := rename(tx)
 		if err != nil {
 			return err

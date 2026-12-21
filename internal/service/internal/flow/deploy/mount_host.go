@@ -69,17 +69,17 @@ func HostSet(ts ...store.Tile) hostgrant.Set {
 	return s.Norm()
 }
 
-// DomainWant is a domain as WidenSet reads it: where it answers and how it
-// says it is reached (the stored through: "", direct or proxy).
-type DomainWant struct{ Host, Path, Through, FwdURL string }
+// DomainWant is a domain as FwdAuthSet reads it: where it answers and its
+// forward auth URL, if it has one.
+type DomainWant struct{ Host, Path, FwdURL string }
 
-// DomainWants reads the rows' hosts, paths, through and forward auth URL; a row whose extras
-// do not parse is left out.
+// DomainWants reads the rows' hosts, paths and forward auth URL; a row whose
+// extras do not parse is left out.
 func DomainWants(ds []store.Domain) []DomainWant {
 	var out []DomainWant
 	for _, d := range ds {
 		if x, err := domain.ExtrasOf(d); err == nil {
-			w := DomainWant{Host: d.Host, Path: d.Path, Through: x.Through}
+			w := DomainWant{Host: d.Host, Path: d.Path}
 			if x.ForwardAuth != nil {
 				w.FwdURL = x.ForwardAuth.URL
 			}
@@ -87,12 +87,6 @@ func DomainWants(ds []store.Domain) []DomainWant {
 		}
 	}
 	return out
-}
-
-// DirectLine is the grant line of a domain served direct under the proxy
-// setting: "<slug> direct:<host><path>".
-func DirectLine(slug, host, path string) string {
-	return hostgrant.Line(slug, hostgrant.Direct+strings.ToLower(host)+path)
 }
 
 // InternetAsk is whether t asks for internet:open: its effective value is
@@ -131,19 +125,11 @@ func NoInternet(t store.Tile, g hostgrant.Set, levels ...settings.Settings) bool
 
 // WidenSet is the lines t asks for when it loosens a server or org rule,
 // computed beside HostSet and not in it: no image binding, and a PR env
-// skips the ask (callers pass nothing for one). A domain asks for
-// direct:<host><path> when it is set to direct and the server sends sites
-// through the proxy; the tile asks for internet:open by InternetAsk. levels
-// are the server, org, stack and env rungs, in that order.
-func WidenSet(t store.Tile, ds []DomainWant, sitesThrough string, levels ...settings.Settings) hostgrant.Set {
+// skips the ask (callers pass nothing for one). The tile asks for
+// internet:open by InternetAsk. levels are the server, org, stack and env
+// rungs, in that order.
+func WidenSet(t store.Tile, levels ...settings.Settings) hostgrant.Set {
 	var s hostgrant.Set
-	if sitesThrough == domain.ThroughProxy {
-		for _, d := range ds {
-			if domain.ThroughOf(d.Through) == domain.ThroughDirect {
-				s.Lines = append(s.Lines, DirectLine(t.Slug, d.Host, d.Path))
-			}
-		}
-	}
 	if !t.HostNetwork && InternetAsk(t, levels...) { // a host-network tile asks network:host instead
 		s.Lines = append(s.Lines, hostgrant.Line(t.Slug, hostgrant.InternetOpen))
 	}
@@ -172,27 +158,18 @@ func (f *Flow) Levels(ctx context.Context, st store.Stack, stackBlob, envBlob st
 	return out, nil
 }
 
-// Widen is WidenSet for a stored tile of e: its rows, the live setting and the
-// stored rungs. A PR env asks for nothing. It asks nothing for forward auth
-// either: that line needs a lookup (FwdAuthSet), and grants and retains run
-// without one.
+// Widen is WidenSet for a stored tile of e over the stored rungs. A PR env
+// asks for nothing. It asks nothing for forward auth either: that line needs a
+// lookup (FwdAuthSet), and grants and retains run without one.
 func (f *Flow) Widen(ctx context.Context, st store.Stack, e store.Environment, t store.Tile) (hostgrant.Set, error) {
 	if e.Type == environment.Ephemeral {
 		return hostgrant.Set{}, nil
-	}
-	ds, err := f.Domains.ListByTile(ctx, t.ID)
-	if err != nil {
-		return hostgrant.Set{}, err
 	}
 	lv, err := f.Levels(ctx, st, st.Settings, e.Settings)
 	if err != nil {
 		return hostgrant.Set{}, err
 	}
-	through, err := f.Settings.Get(ctx, "sites_through")
-	if err != nil {
-		return hostgrant.Set{}, err
-	}
-	return WidenSet(t, DomainWants(ds), through, lv...), nil
+	return WidenSet(t, lv...), nil
 }
 
 // FwdAuthSet is the lines t asks for when a domain's forward auth URL names a

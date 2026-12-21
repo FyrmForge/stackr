@@ -258,6 +258,9 @@ func (o *Orchestrator) runBackupMoveStep(ctx context.Context, r *jobs.Run, m Env
 func (o *Orchestrator) executeBackupMoveStep(ctx context.Context, m EnvMove, state *backupMoveOperation, r *jobs.Run) error {
 	p := state.Plan
 	out := r.Log
+	if state.Recovery == BackupMoveRepair {
+		return o.runBackupMoveRepair(ctx, r, m, state)
+	}
 	if state.Recovery == BackupMoveKeepTarget {
 		return o.verifyBackupMoveKeepTarget(ctx, m, state)
 	}
@@ -557,6 +560,15 @@ func (o *Orchestrator) startBackupMoveTarget(ctx context.Context, m EnvMove, sta
 }
 
 func (o *Orchestrator) verifyBackupMoveTarget(ctx context.Context, p plannedBackupMove, tiles []store.Tile) error {
+	for _, s := range o.sync.Nodes() {
+		if s.Applied < s.Wanted {
+			return errs.Conflictf("The move's proxy configuration is still waiting for a node.")
+		}
+	}
+	return o.verifyBackupMoveWorkloads(ctx, p, tiles)
+}
+
+func (o *Orchestrator) verifyBackupMoveWorkloads(ctx context.Context, p plannedBackupMove, tiles []store.Tile) error {
 	if err := o.nodeUp(ctx, p.To); err != nil {
 		return err
 	}
@@ -567,11 +579,6 @@ func (o *Orchestrator) verifyBackupMoveTarget(ctx context.Context, p plannedBack
 	placement, err := o.store.Placements.Get(ctx, p.Placement)
 	if err != nil || placement.NodeID != p.To {
 		return errs.Conflictf("The reviewed placement no longer points to the move's target.")
-	}
-	for _, s := range o.sync.Nodes() {
-		if s.Applied < s.Wanted {
-			return errs.Conflictf("The move's proxy configuration is still waiting for a node.")
-		}
 	}
 	nctx := docker.WithNode(ctx, p.To)
 	for _, t := range tiles {

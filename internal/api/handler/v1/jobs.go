@@ -15,6 +15,9 @@ type JobLogOut struct {
 	End  bool        `json:"end"`
 }
 
+// PollState lets job events report a pause even before the log grows.
+func (out JobLogOut) PollState() string { return out.Job.Waits }
+
 func (h *H) GetJob() Endpoint {
 	return Get(func(c *echo.Context) (service.Job, error) { return h.Orch.GetJob(rc(c), c.Param("job")) })
 }

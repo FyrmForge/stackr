@@ -122,3 +122,66 @@ func TestStartProxyOverridesAutosaveAdmin(t *testing.T) {
 		t.Fatal("old listen address came back")
 	}
 }
+
+// An autosave whose private server cannot bind yet (the connector network is
+// not on a recreated proxy) must not take the public sites down or lose the
+// good autosave: the rest loads, the private server waits for the next push.
+func TestStartProxyDropsUnbindablePrivateServer(t *testing.T) {
+	dir, err := os.MkdirTemp("", "stackr-proxy")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	caddy.ConfigAutosavePath = dir + "/autosave.json"
+	caddy.DefaultStorage.Path = dir
+	t.Setenv("XDG_DATA_HOME", dir)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	sock := dir + "/a.sock"
+	route := func(body string) string {
+		return `[{"handle":[{"handler":"static_response","status_code":404,"body":"` + body + `"}]}]`
+	}
+	good := `{"admin":{"listen":"unix/` + sock + `"},"apps":{"http":{"servers":{` +
+		`"https":{"listen":["127.0.0.1:` + port + `"],"automatic_https":{"disable":true},"routes":` + route("public") + `},` +
+		`"private":{"listen":["tcp/192.0.2.77:9"],"automatic_https":{"disable":true},"routes":` + route("private") + `}}}}}`
+	must(t, os.WriteFile(caddy.ConfigAutosavePath, []byte(good), 0o600))
+	t.Cleanup(func() { _ = caddy.Stop() })
+
+	for i := range 2 { // the second start finds the same autosave and comes up the same way
+		must(t, startProxy("unix/"+sock))
+		res, err := http.Get("http://127.0.0.1:" + port + "/")
+		if err != nil {
+			t.Fatalf("start %d: the public server is down: %v", i+1, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNotFound || string(b) != "public" {
+			t.Fatalf("start %d: public answer %d %q", i+1, res.StatusCode, b)
+		}
+		if got, _ := os.ReadFile(caddy.ConfigAutosavePath); string(got) != good {
+			t.Fatalf("start %d: the good autosave was overwritten: %s", i+1, got)
+		}
+		must(t, caddy.Stop())
+	}
+}
+
+// A broken autosave comes up bare and leaves the file alone.
+func TestStartProxyBareKeepsAutosave(t *testing.T) {
+	dir, err := os.MkdirTemp("", "stackr-proxy")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	caddy.ConfigAutosavePath = dir + "/autosave.json"
+	caddy.DefaultStorage.Path = dir
+	t.Setenv("XDG_DATA_HOME", dir)
+	bad := `{"apps":{"http":{"servers":{"s":{"listen":["tcp/192.0.2.77:9"],"nope":1}}}}}`
+	must(t, os.WriteFile(caddy.ConfigAutosavePath, []byte(bad), 0o600))
+	sock := dir + "/a.sock"
+	must(t, startProxy("unix/"+sock))
+	t.Cleanup(func() { _ = caddy.Stop() })
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("admin socket not served: %v", err)
+	}
+	if got, _ := os.ReadFile(caddy.ConfigAutosavePath); string(got) != bad {
+		t.Fatalf("the autosave was overwritten: %s", got)
+	}
+}

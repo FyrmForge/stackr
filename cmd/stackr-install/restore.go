@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path"
@@ -301,7 +300,7 @@ func (r runner) relogCLI(ctx context.Context, in installspec.Input, image string
 	if err != nil || installspec.Image(own) != image {
 		return fmt.Errorf("the panel runs %s, not this installer's build", image)
 	}
-	if err := waitHealthy(ctx, "http://"+net.JoinHostPort(in.Bind, installspec.PanelPort)+"/api/health"); err != nil {
+	if err := waitHealthy(ctx, in); err != nil {
 		return err
 	}
 	panel, err := read(ctx, "docker", "ps", "-q", "--filter", "label="+installspec.LabelRole+"=panel")

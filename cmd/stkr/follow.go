@@ -53,6 +53,7 @@ type jobOut struct {
 		ID    string `json:"id"`
 		State string `json:"state"`
 		Error string `json:"error"`
+		Waits string `json:"waits"`
 	} `json:"job"`
 	Log string `json:"log"`
 }
@@ -91,6 +92,10 @@ func (f *planFilter) flush() {
 // --json), then the finished job. The exit reflects the job, not the
 // request. Ctrl-C stops watching, and says the work goes on.
 func (a *app) follow(base string, job any, what string) error {
+	return a.followJob(base, job, what, false)
+}
+
+func (a *app) followJob(base string, job any, what string, stopOnPause bool) error {
 	m, _ := job.(map[string]any)
 	id, _ := m["id"].(string)
 	if id == "" {
@@ -127,6 +132,9 @@ func (a *app) follow(base string, job any, what string) error {
 		}
 		_, _ = io.WriteString(logw, ev.Log)
 		seen.WriteString(ev.Log)
+		if stopOnPause && ev.Job.State == "queued" && ev.Job.Waits != "" {
+			return true, fmt.Errorf("worker upgrade job %s is queued behind a pause (%s). Inspect it with stkr job get --admin %s. To cancel while it is still queued, run stkr job cancel --admin %s", id, ev.Job.Waits, id, id)
+		}
 		if name == "end" {
 			end, raw = ev, data
 			return true, nil

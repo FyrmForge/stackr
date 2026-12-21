@@ -1,6 +1,7 @@
 package org
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -43,5 +44,42 @@ func TestLastOrgSaysItCannotBeDeleted(t *testing.T) {
 	}
 	if out := b.String(); !strings.Contains(out, "The last organization cannot be deleted.") || strings.Contains(out, "<confirm-dialog") {
 		t.Errorf("last org delete\n%s", out)
+	}
+}
+
+// A domain rename that asks keeps the host typed in the row it came from,
+// and only there: Cancel does not empty it.
+func TestDomainRenameAskKeepsTheTypedHost(t *testing.T) {
+	ask := &c.AskView{Action: "/o/d/1/rename", Lines: []string{"x.dev becomes public"}, Act: "Make public", Code: "abc"}
+	ctx := c.WithRefused(t.Context(), &c.Refused{Msg: "x", Vals: url.Values{"host": {"new.dev"}}, Ask: ask})
+	var b strings.Builder
+	err := Domains(DomainsView{Rows: []DomainRow{
+		{Host: "a.dev", Level: "org", Rename: "/o/d/1/rename"},
+		{Host: "b.dev", Level: "org", Rename: "/o/d/2/rename"},
+	}}).Render(ctx, &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(b.String(), `value="new.dev"`); n != 1 || !strings.Contains(b.String(), `id="rename-a.dev" name="host" type="text" required placeholder="new host" value="new.dev"`) {
+		t.Errorf("typed host kept %d times, want once in the first row:\n%s", n, b.String())
+	}
+}
+
+// A tier rename that asks redraws the tier's Defaults form with the stored
+// picks: saving it after Cancel must not empty them.
+func TestTierRenameAskKeepsTheStoredDefaults(t *testing.T) {
+	var b strings.Builder
+	err := Tiers(TiersView{Base: "/o/tiers", CanPin: true, Places: []PlaceOpt{{Value: "eu", Label: "eu"}}, Rows: []TierRow{{
+		Slug: "live", Set: "tailscale", Pin: "eu", Locked: true,
+		Choices: []Opt{{Value: "tailscale", Label: "Tailscale"}},
+		Typed:   &TierTyped{Name: "prod"},
+	}}}).Render(t.Context(), &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`value="tailscale" selected`, `value="eu" selected`, `name="locked" value="1" checked`, `value="prod"`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %s in\n%s", want, b.String())
+		}
 	}
 }

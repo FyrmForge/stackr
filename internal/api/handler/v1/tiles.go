@@ -150,6 +150,9 @@ type (
 		// Replace takes over a DNS record stackr did not create on the
 		// host's name (a 409 says when one is there).
 		Replace bool `json:"replace,omitempty"`
+		// Confirm is the code of the 409 that listed the addresses this row
+		// flips between public and private.
+		Confirm string `json:"confirm,omitempty"`
 	}
 	RawCaddyIn struct {
 		RawCaddy string `json:"raw_caddy"`
@@ -216,6 +219,7 @@ func (in DomainIn) spec() service.DomainSpec {
 		Auto:       in.Auto,
 
 		TileIngress: deref(in.TileIngress),
+		Confirm:     in.Confirm,
 	}
 }
 
@@ -457,17 +461,17 @@ func (h *H) TileDNSDomains() Endpoint {
 }
 
 func (h *H) AttachDomain() Endpoint {
-	return JSON(201, func(c *echo.Context, in DomainIn) (service.DomainView, error) {
+	return h.asks(JSON(201, func(c *echo.Context, in DomainIn) (service.DomainView, error) {
 		return h.Orch.AttachDomainView(waited(c), tileID(c), in.spec(), in.Replace)
-	}).Q("wait")
+	}).Q("wait"))
 }
 
 func (h *H) UpdateDomain() Endpoint {
-	return JSON(200, func(c *echo.Context, in DomainIn) (service.Domain, error) {
+	return h.asks(JSON(200, func(c *echo.Context, in DomainIn) (service.Domain, error) {
 		spec := in.spec()
 		spec.KeepTileIngress = in.TileIngress == nil
 		return h.Orch.UpdateDomainReplace(rc(c), c.Param("domain"), spec, in.Replace)
-	})
+	}))
 }
 
 func (h *H) SetRawCaddy() Endpoint {

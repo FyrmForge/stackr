@@ -95,6 +95,7 @@ func TestDiffPlacing(t *testing.T) {
 			changes: []planfile.Change{{
 				Kind: "pin", Field: "org", New: "eu-prod",
 				Impact: "moves 1 env (shop/prod) to eu-prod; each stops for about 20 s",
+				Moves:  "shop/prod",
 			}},
 		},
 		{

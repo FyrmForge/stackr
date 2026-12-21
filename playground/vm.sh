@@ -6,6 +6,7 @@
 #   playground/vm.sh deploy                push the bundle and upgrade the running cluster to it
 #   playground/vm.sh sync                  push playground/ to the VM and nixos-rebuild switch
 #   playground/vm.sh connector-example     build the example connector images (1.0.0, 1.1.0), put them in the VM's registry
+#   playground/vm.sh connector-tailscale  build the dev Tailscale connector (fake API, playground Headscale, Pebble CA baked in), put it in the VM's registry
 #   playground/vm.sh nodes [args]          run nodes.sh on the VM (default: up --local /root/out)
 #   playground/vm.sh ssh [cmd]             a shell (or one command) on the VM
 #   playground/vm.sh start | stop          boot it, or shut it down cleanly
@@ -18,7 +19,7 @@
 #   playground/vm.sh hold WHO [why] | release   keep the VM for a whole run; others get exit 75
 #
 # On pve, create = template (if there is none) + refresh. The other commands work through the VM's address.
-# Commands that change the VM (create template refresh deploy sync start stop delete connector-example, nodes up|upgrade|reset|trust|disk|dns)
+# Commands that change the VM (create template refresh deploy sync start stop delete connector-example connector-tailscale, nodes up|upgrade|reset|trust|disk|dns)
 # take a lock; a second one exits 75 and prints the holder. bundle, ssh, status and the read-only nodes stay free.
 # Env: PLAYGROUND_OUT (bundle dir, default <checkout>-playground-out next to the checkout),
 # PLAYGROUND_ENV (.env holding UNIVERSAL_STACKR_PASSWORD, default the repo's .env, else the main checkout's),
@@ -26,6 +27,7 @@
 # PLAYGROUND_TARGET (local|pve, default local), pve only: PLAYGROUND_PVE_ENV (file with PVE_HOST and PVE_TOKEN,
 # default ~/.config/proxmox/stackr-agent.env), the template alternates between ids 9000 and 9002.
 # PLAYGROUND_VM (default playground) names the VM: on pve it is found by that name in the pool, new ones get a free id in 9100-9199.
+# PLAYGROUND_IP, when set, is the VM address to ssh to; no Proxmox lookup (e.g. its tailnet IP).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -97,7 +99,7 @@ pve_rm() {
 tpl() { vms | jq -r '[.data[] | select(.template == 1 and .name == "playground-template") | .vmid][0] // empty'; }
 # The rig VM is found by name among the qemu VMs in 9100-9199; empty when there is none. Set again after a clone.
 pve_find() { vms | jq -r --arg n "$NAME" '[.data[] | select((.template // 0) != 1 and .vmid >= 9100 and .vmid <= 9199 and .name == $n) | .vmid][0] // empty'; }
-if [[ $TARGET == pve ]]; then VMID="$(pve_find)"; fi
+if [[ $TARGET == pve && -z ${PLAYGROUND_IP:-} ]]; then VMID="$(pve_find)"; fi
 # The template is shared by every VM name: take this for anything that replaces or reads it.
 tlock() {
 	mkdir -p "$CACHE"
@@ -126,6 +128,8 @@ pve_clone() {
 pve_status() { pve_has "$VMID" && api GET "$Q/$VMID/status/current" | jq -r .data.status || echo absent; }
 
 ip() {
+	# PLAYGROUND_IP skips the lookup, e.g. a tailnet address when the Proxmox API is out of reach
+	[[ -n ${PLAYGROUND_IP:-} ]] && { echo "$PLAYGROUND_IP"; return 0; }
 	if [[ $TARGET == pve ]]; then
 		local mac
 		mac="$(api GET "$Q/$VMID/config" 2>/dev/null | jq -r '.data.net0' | grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' || true)"
@@ -318,6 +322,41 @@ connector_example() {
 	nodes connector-example
 }
 
+# The Tailscale connector of this checkout on top of the release Dockerfile: the fake Tailscale API,
+# the playground Headscale as control server, and the Pebble API CA (headscale.stackr.test is signed by it).
+# The label with the manifest comes from the base image. nodes.sh connector-tailscale pushes it and prints the digest ref.
+connector_tailscale() {
+	local dir=cmd/stackr-tailscale tag=203.0.113.1:5002/stackr-tailscale:dev ctx
+	mkdir -p "$CACHE"
+	ctx="$(mktemp -d "$CACHE/ctx.XXXXXX")"
+	cp -r "$ROOT/$dir" "$ctx/src"
+	# debug logs: tsnet's own output goes through the connector's logger at debug level
+	sed -i 's/slog.NewTextHandler(os.Stderr, nil)/slog.NewTextHandler(os.Stderr, \&slog.HandlerOptions{Level: slog.LevelDebug})/' "$ctx/src/main.go"
+	grep -q LevelDebug "$ctx/src/main.go" || { echo "main.go changed: fix connector_tailscale in $0" >&2; exit 1; }
+	docker build -q -f "$ctx/src/Dockerfile" --build-arg "MANIFEST=$(cat "$ROOT/$dir/manifest.yml")" -t stackr-tailscale-base "$ctx/src"
+	# api root (headscale.stackr.test) plus every ACME issuing root Pebble has had (the private listener's chain)
+	vssh 'cat /var/lib/playground/pebble/api-root.pem /var/lib/playground/pebble/roots.pem' >"$ctx/api-root.pem"
+	cat >"$ctx/Dockerfile" <<'DOCKER'
+FROM stackr-tailscale-base
+USER root
+COPY api-root.pem /tmp/api-root.pem
+RUN cat /tmp/api-root.pem >>/etc/ssl/certs/ca-certificates.crt && rm /tmp/api-root.pem
+USER connector
+DOCKER
+	# PLAYGROUND_REAL_TAILNET=1: keep the real Tailscale API and control server, only add the CAs
+	# a fresh digest per build, so the panel always has a real update to offer
+	echo "LABEL dev.stackr.build=$(date +%s)" >>"$ctx/Dockerfile"
+	[[ -n ${PLAYGROUND_REAL_TAILNET:-} ]] || echo 'ENV TS_API_BASE=http://203.0.113.1:8082 TS_CONTROL_URL=https://headscale.stackr.test' >>"$ctx/Dockerfile"
+	docker build -q -t "$tag" "$ctx"
+	rm -rf "$ctx"
+	mkdir -p "$OUT"
+	docker save "$tag" -o "$OUT/connector-tailscale.tar"
+	docker rmi "$tag" stackr-tailscale-base >/dev/null
+	wait_ssh
+	vssh 'cat >/root/connector-tailscale.tar' <"$OUT/connector-tailscale.tar"
+	nodes connector-tailscale
+}
+
 push_bundle() {
 	[[ -f $OUT/images.tar && -f $OUT/stackr-install-linux-amd64 ]] || { echo "bundle missing in $OUT; run: $0 bundle" >&2; exit 1; }
 	tar -C "$OUT" -c . | vssh 'rm -rf /root/out && mkdir -p /root/out && tar -x -C /root/out'
@@ -328,14 +367,14 @@ push_bundle() {
 nodes() {
 	[[ $# -gt 0 ]] || set -- up
 	case $1 in up | upgrade | reset | trust | disk | dns) lock "nodes $*" ;; esac
-	local pw args rc=0 load=""
+	local pw args rc=0 load="${PLAYGROUND_REAL_TAILNET:+export PLAYGROUND_REAL_TAILNET=1; }" # nodes.sh points the panel at the fake Tailscale API unless this is set
 	args="$(printf '%q ' "$@")"
 	case $1 in
 	up | reset)
 		pw="$(grep -m1 '^UNIVERSAL_STACKR_PASSWORD=' "$ENVFILE" | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//' || true)"
 		[[ -n $pw ]] || { echo "UNIVERSAL_STACKR_PASSWORD not found in $ENVFILE" >&2; exit 1; }
 		printf 'PLAYGROUND_ADMIN_PASSWORD=%q\n' "$pw" | vssh 'umask 077; cat >/root/.playground.env'
-		load='set -a; . /root/.playground.env; set +a; '
+		load+='set -a; . /root/.playground.env; set +a; '
 		;;
 	esac
 	vssh "${load}/etc/playground/nodes.sh $args" || rc=$?
@@ -344,7 +383,7 @@ nodes() {
 }
 
 case "${1:-}" in
-create | template | refresh | bake | deploy | sync | start | stop | delete | connector-example) lock "$@" ;;
+create | template | refresh | bake | deploy | sync | start | stop | delete | connector-example | connector-tailscale) lock "$@" ;;
 esac
 case "${1:-}" in
 create)
@@ -372,7 +411,9 @@ refresh) pve_only refresh; pve_refresh ;;
 bake) pve_only bake; pve_bake ;;
 bundle) bundle ;;
 connector-example) connector_example ;;
-deploy) wait_ssh; push_bundle; nodes upgrade --local /root/out ;;
+connector-tailscale) connector_tailscale ;;
+# the VM runs its own copy of nodes.sh (dev.env is written there): push the scripts too, or a deploy keeps writing the old dev.env
+deploy) stage; wait_ssh; push_config; push_bundle; nodes upgrade --local /root/out ;;
 ssh) shift; vssh "$@" ;;
 sync)
 	stage
@@ -425,5 +466,5 @@ delete)
 	virsh destroy "$NAME" 2>/dev/null || true
 	virsh undefine "$NAME" --nvram --remove-all-storage
 	;;
-*) sed -n '2,27p' "$0"; exit 1 ;;
+*) sed -n '2,28p' "$0"; exit 1 ;;
 esac

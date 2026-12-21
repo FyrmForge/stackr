@@ -105,32 +105,176 @@ type ConnectionView struct {
 	AccountMail     string // "On" or "Off" for a mail connection; "" = not one
 	Fields          []Field
 	Error, Note     string
+	RenameAnswer    bool // the Rename form's own answer: its note and error sit in it
+	CredsOpen       bool // the credentials form's own answer: its section stays open
+	TS              *TailscaleView // the Tailscale connection's own lines; nil = not one
+}
+
+// TailscaleView is the Tailscale connection's lines on the Connection tab: its
+// device, an update, and the panel over Tailscale switch. Section is the GET
+// that answers them again, Live the stream that says when to ask.
+type TailscaleView struct {
+	ID, Name      string // Name: the connection's, the dialog's title
+	Device        string
+	Joining       bool // a join with new credentials runs: the Device line is the old one
+	Saved         bool // it ended well
+	Headscale     bool // Headscale mode: the records block shows
+	Records       string // the file; "" until the device has an address
+	Hash, Check   string
+	Applied       bool
+	NoRecords     bool // no host wants records yet: nothing to put in place
+	AppliedURL    string
+	Update        bool // an update can start
+	Updating      bool // one runs now
+	PanelOn, Held bool
+	Switch        bool // the switch shows: Tailscale is connected
+	HeldNote      string
+	Hint          string // under the panel switch
+	Error         string
+	Section, Live string
+	Status, Tone  string // the connection's chip, drawn again out of band with the lines
+	UpdateURL     string
+	PanelURL      string
+}
+
+func chipID(id string) string { return "connector-chip-" + id }
+
+func tsID(id string) string { return "connector-ts-" + id }
+
+templ tsLive(v TailscaleView) {
+	<span hidden hx-ext="sse" sse-connect={ v.Live } data-poll-retry="sse:tsmodal" hx-get={ v.Section } hx-trigger="sse:tsmodal" hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML"></span>
+}
+
+// TailscaleAnswer is the lines and, out of band, the dialog's title: a rename
+// shows at once.
+templ TailscaleAnswer(v TailscaleView) {
+	@Tailscale(v)
+	if v.Status != "" {
+		<span id={ chipID(v.ID) } hx-swap-oob="outerHTML">@c.Chip(v.Status, v.Tone)</span>
+	}
+	@ModalTitle(v.Name)
+}
+
+// ModalTitle swaps the open dialog's title.
+templ ModalTitle(title string) {
+	<h2 id={ dialogID + "-title" } class="modal-title" hx-swap-oob="true">{ title }</h2>
+}
+
+// Tailscale is the lines themselves, flat, in the Connection tab's card.
+templ Tailscale(v TailscaleView) {
+	<div id={ tsID(v.ID) } class="space-y-4">
+		if v.Error != "" {
+			<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
+		}
+		<div class="space-y-1">
+			<p class="label">Device</p>
+			if v.Joining {
+				<p class="flex items-center text-sm text-rw-muted" role="status">Joining again. This can take a minute.</p>
+			} else {
+				<p class="text-rw-text">{ v.Device }</p>
+				if v.Saved {
+					<p class="text-sm text-rw-success" role="status">Saved.</p>
+				}
+			}
+		</div>
+		if v.Updating {
+			<p class="flex items-center gap-2 text-xs text-rw-muted" role="status">Updating. This can take a few minutes.</p>
+		}
+		if v.Update {
+			<form hx-post={ v.UpdateURL } hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML" class="group flex flex-wrap items-center gap-2">
+				<span class="text-sm text-rw-text group-[.htmx-request]:hidden">Update available</span>
+				<button type="submit" class="btn btn-primary btn-sm group-[.htmx-request]:hidden">Update</button>
+				<span class="hidden items-center text-xs text-rw-muted group-[.htmx-request]:inline-flex" role="status">Updating. This can take a few minutes.</span>
+			</form>
+		}
+		if v.Headscale {
+			@headscaleRecords(v)
+		}
+		if v.Switch {
+			<form hx-post={ v.PanelURL } hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML" hx-disabled-elt="find button" class="group space-y-1">
+				<label class="flex items-center gap-2 text-sm text-rw-text">
+					Panel access
+					<select name="panel_tailscale" class="input">
+						<option value="false" selected?={ !v.PanelOn }>Public</option>
+						<option value="true" selected?={ v.PanelOn }>Tailnet only</option>
+					</select>
+				</label>
+				<p class="text-xs text-rw-faint">{ v.Hint }</p>
+				if v.Held {
+					<p class="text-xs text-rw-faint">{ v.HeldNote }</p>
+				}
+				<button type="submit" class="btn btn-ghost btn-sm">
+					<span class="group-[.htmx-request]:hidden">Save access</span>
+					<span class="hidden group-[.htmx-request]:inline" role="status">Checking access…</span>
+				</button>
+			</form>
+		}
+	</div>
+}
+
+// headscaleRecords is the file Headscale reads its extra DNS records from, with
+// Copy, and the owner's ack that it is in place.
+templ headscaleRecords(v TailscaleView) {
+	<div class="space-y-1">
+		<p class="label">Headscale DNS records</p>
+		if v.Records == "" {
+			<p class="text-xs text-rw-faint">Shown once the device has joined.</p>
+		} else if v.NoRecords {
+			<p class="text-xs text-rw-faint">No records needed yet.</p>
+		} else {
+			<p class="text-xs text-rw-faint">Put it at dns.extra_records_path. Headscale reloads it.</p>
+			<div data-code class="flex items-start gap-2">
+				<pre class="min-w-0 flex-1 overflow-x-auto rounded bg-rw-inset px-3 py-2 font-mono text-xs text-rw-text">{ v.Records }</pre>
+				<button type="button" data-copy={ v.Records } class="btn btn-ghost btn-sm">Copy</button>
+			</div>
+			if v.Check != "" {
+				<p class="text-xs text-rw-faint">Check from a client: <span class="font-mono">{ v.Check }</span></p>
+			}
+			if v.Applied {
+				<p class="text-sm text-rw-success" role="status">Applied.</p>
+			} else if v.AppliedURL != "" {
+				<form hx-post={ v.AppliedURL } hx-target={ "#" + tsID(v.ID) } hx-swap="outerHTML" novalidate class="pt-1">
+					<input type="hidden" name="hash" value={ v.Hash }/>
+					<button type="submit" class="btn btn-primary btn-sm" data-busy="Applying"><span>Applied</span></button>
+				</form>
+			}
+		}
+	</div>
 }
 
 func connID(id string) string { return "connector-conn-" + id }
 
 templ Connection(v ConnectionView) {
 	<div id={ connID(v.ID) } class="space-y-4">
-		if v.Error != "" {
+		if v.Error != "" && !v.CredsOpen && !v.RenameAnswer {
 			<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
 		}
-		if v.Note != "" {
+		if v.Note != "" && !v.CredsOpen && !v.RenameAnswer {
 			<p class="text-sm text-rw-success" role="status">{ v.Note }</p>
 		}
 		<div class="space-y-1">
 			<p class="label">Account</p>
-			<p class="text-rw-text">{ v.Name } <span class="text-xs text-rw-faint">{ v.Kind }</span></p>
+			<p class="flex flex-wrap items-baseline gap-x-2 text-rw-text">
+				<span>{ v.Name }</span>
+				if v.Name != v.Kind {
+					<span class="text-xs text-rw-faint">{ v.Kind }</span>
+				}
+			</p>
 			if v.Pending != "" {
 				<p class="text-xs text-rw-warn">{ v.Pending }</p>
 			} else {
 				<p class="flex flex-wrap items-center gap-2">
-					@c.Chip(v.Status, v.Tone)
+					<span id={ chipID(v.ID) }>@c.Chip(v.Status, v.Tone)</span>
 					if v.Check != "" {
 						<button type="button" class="btn btn-ghost btn-sm" hx-post={ v.Check } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML">Check now</button>
 					}
 				</p>
 			}
 		</div>
+		if v.TS != nil {
+			@tsLive(*v.TS)
+			@Tailscale(*v.TS)
+		}
 		if v.AccountMail != "" {
 			<p class="text-sm text-rw-muted">Account mail: { v.AccountMail }</p>
 		}
@@ -152,16 +296,28 @@ templ Connection(v ConnectionView) {
 				</div>
 				<button type="submit" class="btn btn-ghost btn-sm mb-0.5">Rename</button>
 			</form>
+			if v.RenameAnswer && v.Error != "" {
+				<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
+			}
+			if v.RenameAnswer && v.Note != "" {
+				<p class="text-sm text-rw-success" role="status">{ v.Note }</p>
+			}
 		}
 		if len(v.Fields) > 0 && v.Update != "" {
-			<details class="border-t border-rw-border pt-3">
+			<details open?={ v.CredsOpen } class="border-t border-rw-border pt-3">
 				<summary class="cursor-pointer text-xs text-rw-muted">Update credentials</summary>
 				<form hx-post={ v.Update } hx-target={ "#" + connID(v.ID) } hx-swap="outerHTML" class="mt-3 space-y-3" novalidate>
 					for _, f := range v.Fields {
-						@field(f)
+						@whenField(f)
 					}
 					<p class="text-xs text-rw-faint">A secret left empty keeps the one stored. stackr checks the new ones first.</p>
-					<button type="submit" class="btn btn-primary btn-sm">Save</button>
+					if v.CredsOpen && v.Error != "" {
+						<p class="text-sm text-rw-danger" role="alert">{ v.Error }</p>
+					}
+					if v.CredsOpen && v.Note != "" {
+						<p class="text-sm text-rw-success" role="status">{ v.Note }</p>
+					}
+					<button type="submit" id={ connID(v.ID) + "-save" } class="btn btn-primary btn-sm" data-busy="Saving"><span>Save</span></button>
 				</form>
 			</details>
 		}
@@ -180,6 +336,7 @@ type ShareView struct {
 	Hidden map[string]string
 	All    bool
 	Orgs   []ShareOrg
+	Error  string // why a save was refused, under the boxes
 }
 
 // ShareOrg is an org and whether it is ticked.
@@ -206,6 +363,7 @@ templ Share(v ShareView) {
 				}
 			</div>
 		</fieldset>
+		@c.FieldError(v.ID+"-orgs", v.Error)
 		<div class="flex items-center gap-2 pt-2">
 			<button type="submit" class="btn btn-primary btn-sm">Save</button>
 		</div>

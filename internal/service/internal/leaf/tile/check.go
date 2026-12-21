@@ -346,6 +346,8 @@ func Validate(t *store.Tile) error {
 	}
 	if p := t.HealthHTTPPath; p != "" && !strings.HasPrefix(p, "/") {
 		add(errs.Invalidf("health.http.path", "Start the path with /, like /healthz."))
+	} else if _, err := url.Parse(p); err != nil {
+		add(errs.Invalidf("health.http.path", "That is not a valid path, check any %% sign."))
 	}
 	if st := t.HealthHTTPStatus; st != 0 && (st < 1 || st > 5) && (st < 200 || st > 599) {
 		add(errs.Invalidf("health.http.status", "use a status code like 200 or a class like 2xx"))

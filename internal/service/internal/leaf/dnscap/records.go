@@ -19,6 +19,9 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+// readBack is how long the read after a failed write may take.
+const readBack = 10 * time.Second
+
 // TTL is every record stackr makes: short, so a repoint lands in minutes.
 const TTL = 300
 
@@ -385,9 +388,14 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	fixAt := map[string]*fixes{}
 	want := map[string]Want{}
 	heldAt := map[string]bool{}
+	customHeldAt := map[string]bool{}
 	custom := map[string]bool{}
 	for _, w := range wants {
 		if w.kind() == store.RecordCustom {
+			if w.Hold {
+				customHeldAt[w.Zone+"|"+strings.ToLower(w.Name)] = true
+				continue
+			}
 			if !custom[w.ckey()] {
 				custom[w.ckey()] = true
 				p := at(w.Zone, w.DNSDomainID)
@@ -420,7 +428,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 	have := map[string]store.DNSRecord{}
 	for _, r := range rows {
 		if r.Kind == store.RecordCustom {
-			if !custom[rowCKey(r)] {
+			if !custom[rowCKey(r)] && !customHeldAt[r.Zone+"|"+strings.ToLower(r.Name)] {
 				p := at(r.Zone, deref(r.DNSDomainID))
 				p.drop = append(p.drop, r)
 			}
@@ -526,7 +534,8 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		return nil, err
 	}
 	var taken []string
-	var made []Want
+	var made, putWants []Want
+	confirmed := map[string]map[string]string{} // key -> live options: a failed write whose record is read back, so it is ours
 	var cw customWork
 	// the names whose delete or put did not land (a provider without
 	// connectors.ReplaceDNS fails step by step); ran: the writes began
@@ -628,6 +637,9 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			}
 			put = append(put, wantRR(w))
 			made = append(made, w)
+			if !slices.ContainsFunc(move, func(r store.DNSRecord) bool { return rowKey(r) == w.key() }) {
+				putWants = append(putWants, w) // a move has its own check below
+			}
 		}
 		for _, w := range zw.fix {
 			i := slices.IndexFunc(live, func(x libdns.Record) bool {
@@ -660,8 +672,42 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			})
 		}
 		if err := checkWrite(d, live, del, put, mine); err != nil {
-			made, taken, cw = nil, nil, customWork{}
+			made, taken, cw, putWants = nil, nil, customWork{}, nil
 			return err
+		}
+		// A failed write may still have run (the answer was an error, or lost).
+		// Read the zone back at once, under the same lock: a put of ours that
+		// is there now, and was not before, is ours (its row is made below).
+		// Nothing read back, or no such record: nothing is claimed, so a record
+		// someone else makes after the error is never mistaken for ours.
+		fail := func(werr error) error {
+			if strings.Contains(strings.ToLower(werr.Error()), "already exist") {
+				return writeError{werr}
+			}
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readBack)
+			defer cancel()
+			now, _, rerr := readZone(rctx, pv, zone)
+			if rerr != nil {
+				return writeError{werr}
+			}
+			has := func(set []libdns.Record, w Want) (libdns.Record, bool) {
+				i := slices.IndexFunc(set, func(x libdns.Record) bool {
+					y := x.RR()
+					return strings.EqualFold(y.Name, w.Name) && y.Type == w.Type && sameData(w.Type, y.Data, w.Value)
+				})
+				if i < 0 {
+					return nil, false
+				}
+				return set[i], true
+			}
+			for _, w := range putWants {
+				if r, ok := has(now, w); ok {
+					if _, was := has(live, w); !was {
+						confirmed[w.key()] = optsOf(r)
+					}
+				}
+			}
+			return writeError{werr}
 		}
 		// One provider step when it can (a fresh read, the exact deletes and
 		// the puts in one write): nothing is half done. Else per name, the
@@ -678,7 +724,10 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 					err = rp.Replace(ctx, zone, del, put)
 				}
 				if err != nil {
-					return writeError{err}
+					if _, stale := errs.IsConflict(err); stale {
+						return writeError{err}
+					}
+					return fail(err)
 				}
 			}
 			return nil
@@ -709,6 +758,7 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			at(r).put = append(at(r).put, r)
 			putPending[strings.ToLower(r.RR().Name)] = true
 		}
+		var soft error // a put that landed with an error: its delete ran, the error is still reported
 		for _, n := range slices.Sorted(maps.Keys(steps)) {
 			s := steps[n]
 			delFirst := setAgain[n] || slices.ContainsFunc(append(slices.Clone(s.del), s.put...), func(r libdns.Record) bool { return r.RR().Type == "CNAME" })
@@ -732,27 +782,59 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 				delete(putPending, n)
 				return nil
 			}
+			// a put that answered an error but is read back as written is done:
+			// the delete paired with it still has to run, or the name keeps both
+			landed := func() bool {
+				return len(s.put) > 0 && !slices.ContainsFunc(s.put, func(r libdns.Record) bool {
+					_, ok := confirmed[Want{Zone: zone, Name: r.RR().Name, Type: r.RR().Type}.key()]
+					return !ok
+				})
+			}
 			first, second := doPut, doDel
 			if delFirst {
 				first, second = doDel, doPut
 			}
 			if err := first(); err != nil {
-				return writeError{err}
+				ferr := fail(err)
+				if delFirst || !landed() || len(s.del) == 0 {
+					return ferr
+				}
+				delete(putPending, n)
+				soft = ferr
 			}
 			if err := second(); err != nil {
-				return writeError{err}
+				return fail(err)
 			}
 		}
-		return nil
+		return soft
 	})
 	werr := err
+	for i, w := range made { // a record read back keeps only the options it really has
+		if o, ok := confirmed[w.key()]; ok {
+			made[i].Options = o
+		}
+	}
 	if werr != nil && !ran {
+		for _, w := range made { // a replace that failed: only a record read back has a row
+			if _, ok := confirmed[w.key()]; !ok {
+				continue
+			}
+			if err := l.recs.Create(ctx, store.DNSRecord{
+				ID: uuid.NewString(), DNSDomainID: &d.ID, Zone: zone, Name: w.Name, Type: w.Type,
+				Value: w.Value, TTL: TTL, DomainID: optID(w.DomainID), Kind: w.kind(), Options: w.Options, CreatedAt: time.Now().UTC(),
+			}); err != nil {
+				return taken, errors.Join(werr, err)
+			}
+		}
 		return taken, werr
 	}
 	// After a step failed, the rows still follow what landed: a record
 	// written is adopted (its row), so the next sync heals and never takes
 	// it for someone else's.
-	made = slices.DeleteFunc(made, func(w Want) bool { return putPending[strings.ToLower(w.Name)] })
+	made = slices.DeleteFunc(made, func(w Want) bool {
+		_, ok := confirmed[w.key()]
+		return putPending[strings.ToLower(w.Name)] && !ok
+	})
 	drop = slices.DeleteFunc(drop, func(r store.DNSRecord) bool { return delPending[strings.ToLower(r.Name)] })
 	for _, r := range drop {
 		if err := l.recs.Delete(ctx, r.ID); err != nil {
@@ -987,6 +1069,15 @@ func sameOpts(live, want, row map[string]string) bool {
 
 func rr(name, typ, value string) libdns.Record {
 	return libdns.RR{Name: name, Type: typ, Data: value, TTL: TTL * time.Second}
+}
+
+// PublicAnswer returns a display-safe reference for a record that can
+// direct public traffic. Never use its redacted value for provider writes.
+func PublicAnswer(r libdns.RR) (Ref, bool) {
+	if !blocksAddress(r.Type) {
+		return Ref{}, false
+	}
+	return Ref{Name: r.Name, Type: r.Type, Value: DisplayValue(r)}, true
 }
 
 // Ref names one record in a zone: Name relative, "@" the apex.

@@ -66,12 +66,12 @@ func lifecycleActiveSpec(in store.ConnectorInstall, gw netip.Addr, stage *extman
 
 func (o *Orchestrator) activateConnectorRuntime(ctx context.Context, in store.ConnectorInstall) connectorStepResult {
 	stage, err := o.connectorActiveStage(in)
-	if err != nil || stage == nil {
+	if err != nil || stage == nil && !o.IsTailscaleInstall(ctx, in.ID) {
 		return connectorStepResult{Status: connectorlifecycle.Failed, Reason: "Could not read the connector's active-stage command."}
 	}
 	activate, cancel := context.WithCancel(context.WithValue(ctx, connectorActivationKey{}, in.ID))
 	defer cancel()
-	if slices.Contains(stage.Permissions, extmanifest.LifecycleStorage) {
+	if stage != nil && slices.Contains(stage.Permissions, extmanifest.LifecycleStorage) {
 		o.xconn.activating.Store(in.ID, activate)
 		defer o.xconn.activating.Delete(in.ID)
 	}

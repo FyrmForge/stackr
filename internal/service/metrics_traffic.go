@@ -82,6 +82,7 @@ func parseCaddy(r io.Reader) (map[string]hostCount, error) {
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
+		host = strings.TrimSuffix(host, ".") // app.example.com. is app.example.com
 		if host == "" || host == "_other" {
 			continue
 		}

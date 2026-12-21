@@ -557,7 +557,7 @@ func View(f ViewFrame, body templ.Component) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "<tab-strip class=\"block\"><nav data-row class=\"settings-nav scrollbar-none\" aria-label=\"Server settings\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "<tab-strip class=\"block\"><nav id=\"admin-nav\" data-row class=\"settings-nav scrollbar-none\" aria-label=\"Server settings\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

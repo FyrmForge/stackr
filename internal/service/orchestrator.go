@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/credential"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/cutover"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/disk"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -141,6 +143,15 @@ type Config struct {
 	TLSOff        bool   // STACKR_TLS=off: plain HTTP only
 	PanelUpstream string // the panel's dial address for its own route; "" = stackr:8080
 	ProxyAdmin    string // Caddy's admin API as the panel reaches it; "" = http://stackr-proxy:2019
+
+	// TailscaleImage is the digest-pinned connector ref "install Tailscale"
+	// uses; "" hides the install.
+	TailscaleImage string
+
+	// TailscaleAPI is the Tailscale API the panel's own calls go to (the
+	// panel pause); "" is Tailscale's. Set from dev.env only, never from the UI.
+	TailscaleAPI string
+
 	// PanelSpec is the panel's container spec for an image, the installer's
 	// one spec; nil refuses self-upgrade.
 	PanelSpec func(image string) ContainerSpec
@@ -290,7 +301,18 @@ func WithProxy(push func(context.Context, json.RawMessage) error) Option {
 // Orchestrator is the single door into the service tree: the only thing
 // main, the API and the web handlers see. One method per user-facing verb.
 type Orchestrator struct {
-	cfg Config
+	cfg                Config
+	panelIngressToken  string
+	panelPreflightPath string
+	// ingressMu is "ingress changes one at a time": every road that can
+	// change which hosts are public holds it from its guard to its commit
+	// (lockIngress), so two admins cannot each pass the guard and together
+	// open a private host.
+	ingressMu sync.Mutex
+	// afterGuard is called when a guard let a change through; only tests set it.
+	afterGuard atomic.Pointer[func()]
+	// afterCompare runs after a file apply compared its plan, before its first step; only tests set it.
+	afterCompare atomic.Pointer[func()]
 	// pgFns replaces the recipe engine's functions; only tests set it.
 	pgFns *pgRecipeFns
 	// recMu guards the recovery key's public half and generation, which a
@@ -321,6 +343,7 @@ type Orchestrator struct {
 	stacks      *stack.Leaf
 	envs        *environment.Leaf
 	tiers       *tier.Leaf
+	cutovers    *cutover.Leaf
 	tiles       *tile.Leaf
 	images      *image.Leaf
 	params      *params.Leaf
@@ -351,6 +374,7 @@ type Orchestrator struct {
 	// block allocator (one instance: it remembers what it handed out).
 	xconn    xconnRun
 	xinst    xinstall
+	ts       tsRuntime // the Tailscale connector's reported status and its disconnect
 	nodePool *node.Leaf
 
 	dns      *dnscap.Leaf
@@ -386,6 +410,7 @@ type Orchestrator struct {
 	jobs      *jobs.Runner
 	sched     *schedule.Runner
 	sync      *domain.Syncer
+	refused   refusedRows // rows Caddy would not load (proxyrefuse.go)
 
 	hostIfaces      func() []worker.Iface // this host's interfaces (WithHostInterfaces)
 	domApply        domainApply           // which domains wait on a proxy push (domainapply.go)
@@ -671,18 +696,21 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.ifaces = worker.Interfaces
 	}
 	orch = &Orchestrator{
-		recPub:     recPub,
-		recGen:     recGen,
-		hostIfaces: o.ifaces,
-		domApply:   domainApply{inline: o.domainInline},
-		dnsKick:    &coalesce{},
-		alertMem:   &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
-		cfg:        cfg,
-		db:         db,
-		store:      st,
-		docker:     d,
-		vip:        o.vip,
-		gitEnv:     o.gitEnv,
+		panelIngressToken:  rand.Text(),
+		panelPreflightPath: "/.well-known/stackr-panel-preflight/" + rand.Text(),
+		recPub:             recPub,
+		recGen:             recGen,
+		hostIfaces:         o.ifaces,
+		domApply:           domainApply{inline: o.domainInline},
+		dnsKick:            &coalesce{},
+		alertMem:           &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
+		cfg:                cfg,
+		ts:                 tsRuntime{born: time.Now()},
+		db:                 db,
+		store:              st,
+		docker:             d,
+		vip:                o.vip,
+		gitEnv:             o.gitEnv,
 
 		caddyMetrics: o.caddyMetrics,
 
@@ -765,6 +793,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		return environment.New(st.Environments, d).WithSubnets(nodes).WithPlacement(orch.envPins).WithController(orch.controllerID)
 	})
 	orch.tiers = build("leaf/tier", func() *tier.Leaf { return tier.New(st.Tiers) })
+	orch.cutovers = build("leaf/cutover", func() *cutover.Leaf { return cutover.New(st.IngressCutovers) })
 	orch.tiles = build("leaf/tile", func() *tile.Leaf { return tile.New(st.Tiles, d, o.vip) })
 	orch.images = build("leaf/image", func() *image.Leaf { return image.New(st.Images, d).WithSubnets(nodes).WithFilter(orch.filterBuildNode) })
 	orch.params = build("leaf/params", func() *params.Leaf { return params.New(st.Params) })
@@ -787,8 +816,11 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 					return "", err
 				}
 				return orch.tileOrg(ctx, t)
-			})
+			}).
+			WithTileName(orch.tileNameOf)
 	})
+	// An edit that clears a host's pick is judged by what is left of it.
+	orch.domains.SetPostClear(orch.checkClearedHost)
 	orch.domainres = build("leaf/domainres", func() *domainres.Leaf { return domainres.New(st.DomainResources) })
 	orch.routes = build("leaf/route", func() *route.Leaf { return route.New(st.Routes) })
 	orch.hostgrant = build("leaf/hostgrant", func() *hostgrant.Leaf { return hostgrant.New(st.HostGrants) })
@@ -880,7 +912,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		}
 	})
 	orch.sync = build("leaf/domain.Syncer", func() *domain.Syncer {
-		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) })), Soft: orch.isWorker, After: orch.dnsKick.Kick}
+		return &domain.Syncer{BuildAll: orch.proxyConfigs, PushNode: orch.pushNodeProxy(orch.repairPush(proxyPush(orch.controllerID, o.push, orch.caddyFor, func(ctx context.Context, id string) error { return orch.nodeDown(ctx, id) }))), Soft: orch.isWorker, After: func() { orch.dnsKick.Kick(); orch.settleFreed(context.Background()) }}
 	})
 	orch.deploy = build("flow/deploy", func() *deploy.Flow {
 		return &deploy.Flow{
@@ -942,7 +974,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			DNS01:           orch.dns01,
 			RouteHeld:       orch.routes.Covers,
 			Reroute:         orch.rerouteVIPsAsync,
-			CheckDNS:        orch.CheckFileRecords,
+			CheckDNS:        orch.checkFileRecordsForIngress,
 			WriteParams:     orch.writeParams,
 			Placements:      orch.stackPlacements,
 			NodeOf:          orch.nodeAndDisk,
@@ -961,6 +993,10 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			StandbyNames:    orch.standbyExport,
 
 			CheckTileIngress:  orch.CheckTileIngress,
+			CheckHostRow:      orch.CheckHostRow,
+			IngressLock:       orch.lockIngress,
+			RowFlips:          orch.rowFlips,
+			PrivateIngress:    orch.privateIngress,
 			CheckIngressLock:  orch.CheckIngressLock,
 			EffectiveIngress:  orch.EffectiveIngress,
 			CheckOtherOrgHost: orch.checkOtherOrgHost,
@@ -1071,6 +1107,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 			Target:         orch.deploy.Target,
 			Slice:          orch.engines.SliceWord,
 			ExtUpdates:     orch.pgExtUpdateCount,
+			Held:           orch.HeldCount,
 			RestartPending: orch.RestartPending,
 			Phase:          orch.jobPhase,
 			PausedFor:      orch.PausedFor,
@@ -1220,6 +1257,7 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 	orch.vipLegacy(rctx) // runs up to a minute whatever rctx says
 	rcancel()
 	rctx, rcancel = bootRemote() // its own: vipLegacy may have spent the first
+	orch.bootDirectRetired(rctx) // one-off, before the queue starts
 	orch.bootUpgradeHold(rctx)   // before the queue starts (jobs.Start below): it holds while a helper runs
 	rcancel()
 	// The wait and those steps may have spent the budget; the local steps get a
@@ -1400,6 +1438,10 @@ func (o *Orchestrator) Close() error {
 			o.stopMesh()
 		}
 	})
+	// a records sync in flight must not outlive the database, and none starts
+	// after; it ends first because its cutover pass starts a detached task, and
+	// that must not begin while the wait below runs
+	o.dnsKick.Close()
 	o.trustAsync.Wait()
 	o.loops.Wait()
 	if o.sync != nil {
@@ -1408,7 +1450,6 @@ func (o *Orchestrator) Close() error {
 	o.alertsDone.Wait()
 	o.sched.Stop()
 	o.jobs.Close()
-	o.dnsKick.Close() // a records sync in flight must not outlive the database, and none starts after
 	return o.db.Close()
 }
 

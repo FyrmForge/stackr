@@ -407,6 +407,9 @@ func TestRenameDoesNotReclaimAnotherOrgsRedirect(t *testing.T) {
 	if _, ok := errs.IsConflict(err); !ok {
 		t.Fatalf("rename onto another org's redirect = %v, want a conflict", err)
 	}
+	if !strings.Contains(err.Error(), "another organization") || strings.Contains(err.Error(), "tile") || strings.Contains(err.Error(), "exists on") {
+		t.Errorf("the refusal names what is another org's: %v", err)
+	}
 	red := w.redirect(t, "api.shop.bcorp.io")
 	if red.TileID != bt.ID {
 		t.Errorf("redirect = %+v, want it still on beta's tile", red)

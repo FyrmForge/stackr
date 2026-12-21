@@ -427,3 +427,34 @@ func TestConfigRepoConnectorIsOrgs(t *testing.T) {
 		t.Errorf("own connector = %d %s", code, b)
 	}
 }
+
+func TestUpgradeWorkersConflictLocationIdentifiesTheExistingRollout(t *testing.T) {
+	w := newWorld(t)
+	id := w.env.JobWith(t, "worker-rollout", "running", "{}")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/upgrade/workers", nil)
+	req.Header.Set("Authorization", "Bearer "+w.admin)
+	rec := httptest.NewRecorder()
+	w.h.ServeHTTP(rec, req)
+	location := rec.Header().Get("Location")
+	var body middleware.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil ||
+		rec.Code != http.StatusConflict || body.Code != "conflict" ||
+		body.Error != "A worker rollout is already running." || location != "/api/v1/admin/jobs/"+id {
+		t.Fatalf("response = %d %s, location %q (decode: %v)", rec.Code, rec.Body.String(), location, err)
+	}
+	ctx := context.Background()
+	j, err := w.env.Store.Jobs.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	j.State, j.FinishedAt = "done", &now
+	if err := w.env.Store.Jobs.Update(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	w.env.JobWith(t, "worker-rollout", "running", "{}")
+	status, out := w.do(t, w.admin, http.MethodGet, strings.TrimPrefix(location, "/api/v1"), "")
+	if err := json.Unmarshal([]byte(out), &j); err != nil || status != http.StatusOK || j.ID != id || j.State != "done" {
+		t.Fatalf("job from conflict = %d %s (decode: %v)", status, out, err)
+	}
+}
