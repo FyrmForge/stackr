@@ -707,8 +707,28 @@ func (o *Orchestrator) ClusterStatus(ctx context.Context) (ClusterOut, error) {
 
 // PinOut is where new envs of a scope go; Placement is "" with no pin.
 type PinOut struct {
+	MoveID    string `json:"move_id,omitempty"`
+	State     string `json:"state,omitempty"`
 	Scope     string `json:"scope"`
 	Placement string `json:"placement"`
+}
+
+// PinStatus follows the exact batch returned by SetPin, even if another
+// pin was submitted while the client was waiting.
+func (o *Orchestrator) PinStatus(ctx context.Context, kind, id, moveID string) (PinOut, error) {
+	out, err := o.PinOf(ctx, kind, id)
+	if err != nil || moveID == "" {
+		return out, err
+	}
+	pm, err := o.store.PlacementMoves.Get(ctx, moveID)
+	if err != nil {
+		return PinOut{}, err
+	}
+	if pm.PinScope != kind+":"+id {
+		return PinOut{}, errs.ErrNotFound
+	}
+	out.MoveID, out.State = pm.ID, pinMoveState(pm)
+	return out, nil
 }
 
 // PinOf answers where new envs of an org or stack go (its own pin, else the

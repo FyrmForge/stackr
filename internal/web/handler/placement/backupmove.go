@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,7 +24,7 @@ func backupMoveForm(c *echo.Context) service.BackupEnvMoveReview {
 	return service.BackupEnvMoveReview{
 		EnvID: middleware.ScopeOf(c).Env.ID, Placement: c.FormValue("placement"),
 		DestinationID: c.FormValue("destination_id"), KeepDNS: c.FormValue("keep_dns") == "true",
-		Review: c.FormValue("review"),
+		Review: c.FormValue("review"), Pin: c.FormValue("pin") == "true",
 	}
 }
 
@@ -53,6 +54,9 @@ func (h *handler) reviewBackupMove(c *echo.Context, req service.BackupEnvMoveRev
 	vals := map[string]string{
 		"placement": plan.Placement, "destination_id": plan.DestinationID,
 		"keep_dns": strconv.FormatBool(plan.KeepDNS), "review": plan.Review,
+	}
+	if plan.Pin {
+		vals["pin"] = "true" // the pin's start and option changes keep its intent
 	}
 	w := ui.BackupMoveReview{
 		Env: middleware.ScopeOf(c).Env.Name, From: plan.FromPlacement, To: plan.ToPlacement,
@@ -170,6 +174,10 @@ func (h *handler) showProgress(c *echo.Context, status int, refusal string) erro
 	if id == "" && c.Request().Method == http.MethodPost {
 		id = c.FormValue("move_id")
 	}
+	return h.showMoveProgress(c, status, refusal, id)
+}
+
+func (h *handler) showMoveProgress(c *echo.Context, status int, refusal, id string) error {
 	ms, err := h.moveStatus(c.Request().Context(), middleware.ScopeOf(c).Env.ID, id)
 	if err != nil {
 		return middleware.HTTPError(err)
@@ -249,6 +257,14 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	canRecover := authz.Can(viewer.Access, "env.move.recover", r) == nil
 	if canRecover {
 		v.RecoveryReason = ms.RecoveryReason
+		for _, row := range ms.ArchiveHistory {
+			v.Archives = append(v.Archives, moveArchiveLine(row))
+		}
+		if ms.Archive != nil && !slices.ContainsFunc(ms.ArchiveHistory, func(row service.MoveArchiveStatus) bool {
+			return row.MoveID == ms.Archive.MoveID
+		}) {
+			v.Archives = append([]ui.MoveArchiveLine{moveArchiveLine(*ms.Archive)}, v.Archives...)
+		}
 	}
 	if ms.RecoveryAction == service.BackupMoveRepair && canRecover {
 		v.Repair = moveRepairURL(c, ms.Move.ID)
@@ -280,11 +296,53 @@ func moveProgress(c *echo.Context, ms *service.MoveStatus, viewer *service.Princ
 	return v
 }
 
+func moveArchiveLine(row service.MoveArchiveStatus) ui.MoveArchiveLine {
+	v := ui.MoveArchiveLine{Started: row.StartedAt}
+	switch {
+	case row.State == "deleted" && row.DeletedAt != nil:
+		v.Status, v.StatusTime = "Move backups deleted", *row.DeletedAt
+	case row.State == "expiring":
+		v.Status = "Backup deletion in progress"
+	case row.State == "completed" && row.DeleteAfter != nil:
+		v.Status, v.StatusTime = "Move backups eligible for deletion after", *row.DeleteAfter
+	case row.State == "completed" && row.ReleasedAt != nil:
+		v.Status, v.StatusTime = "Legacy archive protection released", *row.ReleasedAt
+	case row.State == "completed":
+		v.Status = "Backup uploads completed"
+	case row.State == "partial":
+		v.Status = "Partial backup history"
+	case row.State == "pending":
+		v.Status = "Backup upload pending"
+	case row.State == "failed":
+		v.Status = "Backup upload failed"
+	default:
+		v.Status = "Backup status unknown"
+	}
+	if row.State == "partial" || row.State == "unknown" || row.Failed > 0 && row.State != "failed" {
+		var counts []string
+		for _, item := range []struct {
+			count int
+			label string
+		}{{row.Saved, "uploaded"}, {row.Pending, "pending"}, {row.Failed, "failed"},
+			{row.Expiring, "expiring"}, {row.Deleted, "deleted"}, {row.Unknown, "unknown"}} {
+			if item.count > 0 {
+				counts = append(counts, strconv.Itoa(item.count)+" "+item.label)
+			}
+		}
+		v.Detail = strings.Join(counts, " · ")
+	}
+	return v
+}
+
 // GET <base>/move/events follows the environment's current move.
 func (h *handler) MoveEvents(c *echo.Context) error {
 	s := middleware.ScopeOf(c)
 	p := middleware.Principal(c)
-	resource := authz.Resource{OrgID: s.Org.ID, StackID: s.Stack.ID}
+	resource := authz.Resource{OrgID: s.Org.ID}
+	if s.Stack != nil {
+		resource.StackID = s.Stack.ID
+	}
+	kind, id := scopeOf(c)
 	cookie, _ := c.Cookie(h.orch.Sessions().CookieName())
 	mode, seen := c.QueryParam("view"), c.QueryParam("seen")
 	moveID, releaseID := c.QueryParam("move_id"), c.QueryParam("release")
@@ -300,6 +358,14 @@ func (h *handler) MoveEvents(c *echo.Context) error {
 		viewer, err := h.orch.SessionPrincipal(ctx, p.User.ID)
 		if err != nil || authz.Can(viewer.Access, "org.read", resource) != nil {
 			return nil, stream.ErrEnd
+		}
+		if s.Env == nil {
+			progress, err := h.orch.PinProgress(ctx, kind, id)
+			if err != nil || progress.Revision == seen {
+				return nil, err
+			}
+			seen = progress.Revision
+			return []stream.Msg{{Name: "placement", Body: "changed"}}, nil
 		}
 		if mode == "promotion" {
 			ms, err := h.orch.ReleaseMoveStatus(ctx, s.Env.ID, releaseID)

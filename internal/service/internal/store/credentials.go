@@ -40,14 +40,15 @@ func (s credentials) ListByOrg(ctx context.Context, orgID string) ([]Credential,
 // sealed blob. Host is the host a git connection serves (its Git source
 // says); any other kind holds its kind there.
 type Connector struct {
-	ID        string    `db:"id" json:"id"`
-	OrgID     *string   `db:"org_id" json:"org_id"`
-	Kind      string    `db:"kind" json:"kind"`
-	Name      string    `db:"name" json:"name"`
-	Host      string    `db:"host" json:"host"`
-	Settings  string    `db:"settings" json:"-"`
-	CreatedAt time.Time `db:"created_at" json:"created_at"`
-	ShareAll  bool      `db:"share_all" json:"share_all"`
+	ID           string    `db:"id" json:"id"`
+	OrgID        *string   `db:"org_id" json:"org_id"`
+	Kind         string    `db:"kind" json:"kind"`
+	Name         string    `db:"name" json:"name"`
+	Host         string    `db:"host" json:"host"`
+	Settings     string    `db:"settings" json:"-"`
+	RemovalState string    `db:"removal_state" json:"-"`
+	CreatedAt    time.Time `db:"created_at" json:"created_at"`
+	ShareAll     bool      `db:"share_all" json:"share_all"`
 	// Capabilities is what the connector does: "git", "dns".
 	Capabilities StringList `db:"capabilities" json:"capabilities"`
 	// CheckedAt is when the core last asked the provider (nil = never),

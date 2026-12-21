@@ -75,7 +75,7 @@ templ lifecycleActions(base string, s LifecycleStatus) {
 			@reviewRemovalButton(base + "/remove-plan")
 		}
 		if s.CanForceRemove {
-			@lifecycleAction(base+"/lifecycle/force-remove", "Force removal", "This removes the local runtime and stored data. Any unfinished provider cleanup is left for you to complete.", s, true)
+			@lifecycleAction(base+"/lifecycle/force-remove", "Force removal", "This removes the local runtime and erases saved credentials. Dependent settings are kept. Complete any unfinished provider cleanup separately.", s, true)
 		}
 	</div>
 }
@@ -127,8 +127,8 @@ templ RemovalReview(v RemovalReviewView) {
 			}
 			if v.Revision != "" {
 				<input type="hidden" name="revision" value={ v.Revision }/>
-				<p class="text-sm">Cleanup disables this connector. When cleanup finishes, stackr removes the runtime and stored data.</p>
-				<p class="text-sm">Accounts to remove: { strconv.Itoa(v.Accounts) }</p>
+				<p class="text-sm">Cleanup disables this connector. When cleanup finishes, stackr removes the runtime and erases the saved credentials.</p>
+				<p class="text-sm">Accounts affected: { strconv.Itoa(v.Accounts) }</p>
 				@connectors.LifecycleWarnings(v.Warnings)
 				@connectors.LifecycleSteps(v.Steps)
 				for _, p := range v.Permissions {

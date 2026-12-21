@@ -68,6 +68,8 @@ type Dest struct {
 // EnsureLocal returns the install's local destination (dir), creating it on
 // first boot. Global and shared: it is every org's default.
 func (l *Leaf) EnsureLocal(ctx context.Context, dir string) (store.BackupDest, error) {
+	l.moveMu.Lock()
+	defer l.moveMu.Unlock()
 	all, err := l.dests.ListByOrg(ctx, nil)
 	if err != nil {
 		return store.BackupDest{}, err
@@ -210,7 +212,7 @@ func (l *Leaf) Delete(ctx context.Context, d store.BackupDest, usedByPanel bool)
 	if err != nil {
 		return err
 	}
-	if len(runs) > 0 {
+	if slices.ContainsFunc(runs, func(run store.BackupRun) bool { return run.MoveDeletedAt == nil }) {
 		return errs.Conflictf("%s still holds backups. Delete them first.", d.Name)
 	}
 	return l.dests.Delete(ctx, d.ID)
@@ -678,6 +680,10 @@ func (l *Leaf) Runs(ctx context.Context, volumeID string) ([]store.BackupRun, er
 	if err != nil {
 		return nil, err
 	}
+	// Temporary archives being removed are reflected in the move history.
+	rs = slices.DeleteFunc(rs, func(run store.BackupRun) bool {
+		return run.MoveDeletedAt != nil || run.MoveDeleteAfter != nil && run.Status == MoveArchiveExpiring
+	})
 	return l.newest(ctx, rs)
 }
 

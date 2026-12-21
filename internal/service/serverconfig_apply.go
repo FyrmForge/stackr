@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/operated"
@@ -325,18 +326,25 @@ func (o *Orchestrator) applyServerPlan(ctx context.Context, job serverApplyJob, 
 	}
 	plan := o.limitBlock(ctx, f, serverconfig.Diff(f, live))
 	if plan.Blocked() {
-		return fmt.Errorf("blocked: %s", strings.Join(plan.Blockers, "; "))
+		return fmt.Errorf("plan again: %s", strings.Join(plan.Blockers, "; "))
 	}
 	// a removal row applies only when the approver ticked it
 	plan.Plan = plan.OnlyTicked(pl.Ticked)
-	if err := newRisk(pl.Plan, pl.Confirmed, plan.Plan); err != nil {
+	if err := newRisk(selectedPlanJSON(pl.Plan, pl.Ticked), pl.Confirmed, plan.Plan); err != nil {
 		return err
+	}
+	by, err := o.configMoveApprover(ctx, job.ApproverID, job.ApproverKeyID, plan.Plan)
+	if err != nil {
+		return err
+	}
+	if by != nil && authz.Can(by.Access, "serverplan.approve", authz.Resource{}) != nil {
+		return errs.ErrRefused
 	}
 	if f := o.afterCompare.Load(); f != nil {
 		(*f)()
 	}
 	ctx = trustedApply(ctx, plan.Plan) // the approver saw exactly these changes
-	w := &serverWalk{o: o, ctx: ctx, f: f, live: live, plan: plan, approver: job.ApproverID, log: log, orgIDs: map[string]string{}}
+	w := &serverWalk{o: o, ctx: ctx, f: f, live: live, plan: plan, approver: job.ApproverID, approverKey: job.ApproverKeyID, log: log, orgIDs: map[string]string{}}
 	for _, og := range live.Orgs {
 		w.orgIDs[og.Slug] = og.ID
 	}
@@ -354,26 +362,35 @@ func (o *Orchestrator) applyServerPlan(ctx context.Context, job serverApplyJob, 
 func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 	var was planfile.Plan
 	_ = json.Unmarshal([]byte(stored), &was) // an unreadable stored plan knows nothing: every row is new
-	shown, risky, impact := map[string]bool{}, map[string]bool{}, map[string]string{}
-	opens, moves := map[string]string{}, map[string]string{}
-	for _, c := range was.Changes {
-		k := c.Kind + "|" + c.Tile + "|" + c.Field
-		shown[k] = true
-		impact[k], opens[k], moves[k] = c.Impact, c.Opens, c.Moves
-		if confirmed && c.Impact != "" {
-			risky[k] = true
+	shown := map[string]planfile.Change{}
+	key := func(c planfile.Change) string {
+		if c.Kind == "tier-rename" {
+			return c.Kind + "|" + c.Old
 		}
+		return c.Kind + "|" + c.Tile + "|" + c.Field
+	}
+	matched := map[string]bool{}
+	for _, c := range was.Changes {
+		shown[key(c)] = c
 	}
 	for _, c := range now.Changes {
-		k := c.Kind + "|" + c.Tile + "|" + c.Field
+		k := key(c)
+		old, ok := shown[k]
 		switch {
-		case !shown[k]:
+		case !ok:
 			return fmt.Errorf("the server changed since the plan (%s %s); plan again", c.Kind, c.Tile)
-		case c.Impact != "" && !risky[k]:
+		case c.Impact != "" && (!confirmed || old.Impact == ""):
 			return fmt.Errorf("the server changed since the approve (%s); plan again", c.Impact)
-		case c.Impact != impact[k] || c.Opens != opens[k] || c.Moves != moves[k]:
-			// the hosts and envs it touches grew or changed since the approver saw them
+		case c.MoveReview != old.MoveReview || c.MoveReview != "" && (c.Old != old.Old || c.New != old.New):
+			return fmt.Errorf("the reviewed move changed (%s %s); plan again", c.Kind, c.Tile)
+		case c.Impact != old.Impact || c.Opens != old.Opens || c.Moves != old.Moves:
 			return fmt.Errorf("what %s %s touches changed since the plan (%s); plan again", c.Kind, c.Tile, cmp.Or(c.Impact, "the hosts and envs it opens or moves"))
+		}
+		matched[k] = true
+	}
+	for k, c := range shown {
+		if c.MoveReview != "" && !matched[k] {
+			return fmt.Errorf("the reviewed move changed (%s %s); plan again", c.Kind, c.Tile)
 		}
 	}
 	return nil
@@ -385,14 +402,15 @@ func newRisk(stored string, confirmed bool, now planfile.Plan) error {
 // backup destination, which may name one just made), domains, routes, orgs,
 // nodes and placements, then the removals that were ticked.
 type serverWalk struct {
-	o        *Orchestrator
-	ctx      context.Context
-	f        *serverconfig.File
-	live     serverconfig.Live
-	plan     serverconfig.Plan
-	approver string
-	log      io.Writer
-	orgIDs   map[string]string // org slug -> id; grows as the walk creates orgs
+	o           *Orchestrator
+	ctx         context.Context
+	f           *serverconfig.File
+	live        serverconfig.Live
+	plan        serverconfig.Plan
+	approver    string
+	approverKey string
+	log         io.Writer
+	orgIDs      map[string]string // org slug -> id; grows as the walk creates orgs
 }
 
 func (w *serverWalk) run() error {

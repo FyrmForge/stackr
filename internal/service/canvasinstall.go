@@ -118,7 +118,7 @@ func (o *Orchestrator) installLine(ctx context.Context, in store.ConnectorInstal
 // installWord is the card's word of a row: see wordOf.
 func (o *Orchestrator) installWord(ctx context.Context, in store.ConnectorInstall) string {
 	if run, err := o.connectorLifecycle.Active(ctx, in.ID); err == nil {
-		return lifecycleWord(run.Status)
+		return lifecycleWord(run.Stage, run.Status)
 	}
 	n := 0
 	if rows, err := o.store.Settings.ListPrefix(ctx, "problem.xconn."+in.ID+"."); err == nil {
@@ -142,17 +142,25 @@ func wordOf(problems int, running bool, created time.Time) string {
 	return "stopped"
 }
 
-// Word is the install's one word: running, starting, stopped or warning.
+// Word describes the install's runtime or active lifecycle operation.
 func (v ConnectorInstallView) Word() string {
 	if v.Lifecycle != nil {
-		return lifecycleWord(v.Lifecycle.Status)
+		return lifecycleWord(v.Lifecycle.Stage, v.Lifecycle.Status)
 	}
 	return wordOf(len(v.Problems), v.Running, v.CreatedAt)
 }
 
-func lifecycleWord(status string) string {
+func lifecycleWord(stage, status string) string {
 	if status == connectorlifecycle.Attention {
 		return "warning"
+	}
+	switch stage {
+	case connectorlifecycle.Install:
+		return "installing"
+	case connectorlifecycle.Upgrade:
+		return "updating"
+	case connectorlifecycle.Remove:
+		return "removing"
 	}
 	return "starting"
 }

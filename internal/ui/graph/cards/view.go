@@ -285,8 +285,12 @@ func word(status, waiting string) (tone, text string) {
 		return "warn", "Building"
 	case "queued":
 		return "warn", "Queued"
+	case "installing":
+		return "warn", "Installing"
+	case "updating":
+		return "warn", "Updating"
 	case "removing":
-		return "warn", status
+		return "warn", "Removing"
 	case "":
 		return "faint", "idle"
 	case "none": // never deployed, as its drawer says

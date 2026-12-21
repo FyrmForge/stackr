@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
@@ -607,8 +608,25 @@ func (o *Orchestrator) setTierDefaults(ctx context.Context, by *Principal, orgID
 	if err != nil {
 		return d.t, nil, err
 	}
+	ctx = bindPinReview(ctx, by, d.pp.plans)
+	d.pp.scope, d.pp.pinName = scopeTier+":"+d.t.ID, pin
+	if !d.pinSet && !d.ingress {
+		jobs, err := o.retryReviewedPin(ctx, by, d.pp)
+		if err != nil || len(jobs) > 0 {
+			return d.t, jobs, err
+		}
+	}
 	t := d.t
+	pm, err := o.prepareReviewedPinBatch(ctx, d.pp)
+	if err != nil {
+		return t, nil, err
+	}
 	err = o.writeFirstPlacementMoves(ctx, d.pp.first, func(tx store.Tx) error {
+		if d.pinSet {
+			if err := o.recordReviewedPinBatch(ctx, tx, pm, d.pp); err != nil {
+				return err
+			}
+		}
 		if d.ingress {
 			t.TileIngress = d.name
 		}
@@ -631,6 +649,7 @@ func (o *Orchestrator) setTierDefaults(ctx context.Context, by *Principal, orgID
 	if err != nil {
 		return t, nil, err
 	}
+	d.pp.parentID = pm.ID
 	jobs, err := o.runMoves(ctx, by, d.pp)
 	if err == nil {
 		err = o.followPin(ctx, d.pp)
@@ -689,6 +708,10 @@ func (o *Orchestrator) planTierDefaults(ctx context.Context, by *Principal, orgI
 		if d.pp, err = o.planChange(ctx, og, d.ch, nil, true); err != nil {
 			return d, err
 		}
+		if d.ingress && slices.ContainsFunc(d.pp.plans, func(p PlacementMovePlan) bool { return p.backup != nil }) {
+			return d, errs.Conflictf("Save the ingress and the environment move in separate changes so the move can verify its reviewed routes.")
+		}
+		o.markPinReview(d.pp.plans, by, scopeTier, t.ID, pin)
 	}
 	d.flips, err = o.guard(ctx, c, d.pp, confirm)
 	return d, err

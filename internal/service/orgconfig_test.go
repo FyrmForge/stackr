@@ -703,3 +703,69 @@ func TestApproveRemovalOnlyPlan(t *testing.T) {
 		t.Errorf("list after tick = %+v, want 1 removed", ps[0].Summary)
 	}
 }
+
+func TestOrgFileBlocksOccupiedOrgAndTierPinsBeforeApply(t *testing.T) {
+	for _, tc := range []struct{ name, placing, blocker string }{
+		{name: "org pin", placing: "pin: far\n", blocker: "backup move"},
+		{name: "tier pin", placing: "tiers:\n  dev: {pin: far}\n", blocker: "backup move"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newOrgRig(t)
+			source := r.env.Worker(t, "near-node", "root")
+			target := secondWorker(t, r.env.Store, "far-node")
+			near := seedPlacement(t, r.env.Store, "near", source, true)
+			seedPlacement(t, r.env.Store, "far", target, true)
+			if tc.name == "tier pin" {
+				if _, err := r.env.Orch.CreateTier(ctx, r.org, "dev"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.orgFile(t, "version: 1\norg: acme\n"+tc.placing+"env_colors:\n  dev: green\n")
+			r.bind(t, false)
+			old := r.plans(t)[0]
+			if old.Status != "pending" || strings.Contains(old.Plan, "blockers") {
+				t.Fatalf("empty placement plan = %s %s %s", old.Status, old.Plan, old.Error)
+			}
+			for _, slug := range []string{"shop", "billing"} {
+				seeded := r.env.Stack(t, r.org, slug)
+				rid := r.env.Release(t, seeded.Stack, 1)
+				row, err := r.env.Store.Environments.Get(ctx, seeded.Env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row.NodeID, row.PlacementID, row.ReleaseID = source, near, &rid
+				if err := r.env.Store.Environments.Update(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.env.Orch.ApproveOrgPlan(ctx, old.ID, service.ApproveOpts{Confirm: true}); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "stale plan refused", func() bool {
+				for _, plan := range r.plans(t) {
+					if plan.ID == old.ID && plan.Status == "error" {
+						if !strings.Contains(plan.Error, tc.blocker) {
+							t.Fatalf("apply refused for wrong reason: %s", plan.Error)
+						}
+						return true
+					}
+				}
+				return false
+			})
+			plan, err := r.env.Orch.PlanOrgConfig(ctx, r.org)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.Plan, tc.blocker) || !strings.Contains(plan.Plan, "shop/dev") || !strings.Contains(plan.Plan, "billing/dev") {
+				t.Fatalf("plan does not identify both live moves: %s", plan.Plan)
+			}
+			if _, err := r.env.Orch.ApproveOrgPlan(ctx, plan.ID, service.ApproveOpts{Confirm: true}); !isConflict(err) {
+				t.Fatalf("approve = %v, want conflict", err)
+			}
+			if row, err := r.env.Store.Orgs.Get(ctx, r.org); err != nil || row.EnvColors != "{}" {
+				t.Fatalf("blocked plan wrote the unrelated color change: %+v, %v", row, err)
+			}
+		})
+	}
+}

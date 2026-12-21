@@ -137,7 +137,7 @@ func envPath(st store.Stack, e store.Environment) string { return st.Slug + "/" 
 // the envs whose node would change (PlanEnvPin). Nothing is computed for a
 // placement that is not declared or has no node; the plan reports those.
 func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFacts, placement string, envs map[string]store.Environment) (map[string]planfile.MoveFact, error) {
-	if f, ok := facts.Known[placement]; !ok || !f.HasNode {
+	if f, ok := facts.Known[placement]; !ok || !f.HasNode || !f.Open {
 		return nil, nil
 	}
 	target, err := o.store.Placements.GetByName(ctx, placement)
@@ -161,7 +161,12 @@ func (o *Orchestrator) pinMoves(ctx context.Context, facts planfile.PlacementFac
 		if len(pl.Envs) == 0 { // same node: the env is re-homed, nothing moves
 			continue
 		}
-		out[path] = planfile.MoveFact{From: pl.From, To: placement, Checks: pl.Checks, Downtime: pl.Envs[0].Downtime}
+		fact := planfile.MoveFact{From: pl.From, To: placement, Checks: pl.Checks, Downtime: pl.Envs[0].Downtime,
+			BackupReview: e.NodeID != "" && !pl.Restore}
+		if pl.backup != nil {
+			fact.EnvID, fact.Revision, fact.Detail = e.ID, pl.revision, describeMove(pl.Envs[0], pl.From, pl.To)
+		}
+		out[path] = fact
 	}
 	return out, nil
 }
@@ -307,7 +312,11 @@ func (o *Orchestrator) orgPinMoves(ctx context.Context, live *orgconfig.Live, f 
 		return nil
 	}
 	live.Moves, err = o.pinMoves(ctx, live.Placements, f.Pin, envs)
-	return err
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // orgFileNeeds adds to live.EnvNeeds what the stack files of the stacks the

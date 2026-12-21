@@ -12,12 +12,11 @@ import (
 	"github.com/FyrmForge/stackr/internal/service"
 )
 
-func TestReviewedEnvMoveAPI(t *testing.T) {
+func reviewedMoveWorld(t *testing.T) (*world, string) {
+	t.Helper()
 	router := service.NewRouter(nil)
 	w := newWorld(t, service.WithDocker(router))
 	const stack = "/orgs/acme/stacks/shop"
-	const env = stack + "/envs/reviewed"
-	const path = env + "/backup-move"
 	controller, err := w.env.Store.Nodes.GetByRole(context.Background(), "controller")
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +54,70 @@ func TestReviewedEnvMoveAPI(t *testing.T) {
 	if err := w.env.Store.Environments.Update(t.Context(), deployed); err != nil {
 		t.Fatal(err)
 	}
+	return w, deployed.ID
+}
+
+func moveJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestReviewedPinBatchAPI(t *testing.T) {
+	w, _ := reviewedMoveWorld(t)
+	const stack = "/orgs/acme/stacks/shop"
+	code, body := w.do(t, w.owner, "GET", stack+"/pin-plan?to=far", "")
+	var plans []v1.MovePlanOut
+	if code != 200 || json.Unmarshal([]byte(body), &plans) != nil || len(plans) == 0 || plans[0].Review == "" {
+		t.Fatalf("plan = %d %s", code, body)
+	}
+	code, body = w.do(t, w.owner, "PUT", stack+"/pin", moveJSON(t, v1.PinIn{Placement: "far", Confirm: "shop", Review: plans[0].Review}))
+	var queued v1.PinSetOut
+	if code != 200 || json.Unmarshal([]byte(body), &queued) != nil || queued.MoveID == "" || len(queued.Jobs) == 0 || queued.MoveID == queued.Jobs[0].ID {
+		t.Fatalf("pin = %d %s", code, body)
+	}
+	query := "/pin?move_id=" + url.QueryEscape(queued.MoveID)
+	if code, body = w.do(t, w.owner, "GET", "/orgs/acme"+query, ""); code != 404 {
+		t.Fatalf("wrong scope = %d %s", code, body)
+	}
+	code, body = w.do(t, w.owner, "GET", stack+query, "")
+	var status service.PinOut
+	if code != 200 || json.Unmarshal([]byte(body), &status) != nil || status.MoveID != queued.MoveID || (status.State != "running" && status.State != "done") {
+		t.Fatalf("status = %d %s", code, body)
+	}
+}
+
+// An env pin reviewed through the API moves the env and saves the pin. The
+// DNS choice is part of the review: the pin must send the one it reviewed.
+func TestReviewedEnvPinAPI(t *testing.T) {
+	w, envID := reviewedMoveWorld(t)
+	const env = "/orgs/acme/stacks/shop/envs/reviewed"
+	code, body := w.do(t, w.owner, "GET", env+"/pin-plan?to=far&keep_dns=true", "")
+	var plan v1.MovePlanOut
+	if code != 200 || json.Unmarshal([]byte(body), &plan) != nil || plan.Review == "" {
+		t.Fatalf("plan = %d %s", code, body)
+	}
+	in := v1.EnvPinIn{Placement: "far", Confirm: "reviewed", Review: plan.Review}
+	if code, body = w.do(t, w.owner, "PUT", env+"/pin", moveJSON(t, in)); code != 409 {
+		t.Fatalf("pin with another DNS choice = %d %s", code, body)
+	}
+	in.KeepDNS = true
+	code, body = w.do(t, w.owner, "PUT", env+"/pin", moveJSON(t, in))
+	var out v1.EnvPinOut
+	if code != 200 || json.Unmarshal([]byte(body), &out) != nil || out.MoveID == "" {
+		t.Fatalf("pin = %d %s", code, body)
+	}
+	w.env.WaitForEnvPin(t, envID, "far")
+}
+
+func TestReviewedEnvMoveAPI(t *testing.T) {
+	w, _ := reviewedMoveWorld(t)
+	const stack = "/orgs/acme/stacks/shop"
+	const env = stack + "/envs/reviewed"
+	const path = env + "/backup-move"
 	if code, body := w.do(t, w.owner, "PUT", env+"/pin", `{"placement":"default"}`); code != 200 {
 		t.Fatalf("same-node pin = %d %s", code, body)
 	}
@@ -75,21 +138,30 @@ func TestReviewedEnvMoveAPI(t *testing.T) {
 	if code, body := w.do(t, w.owner, "POST", path, `{"placement":"far"}`); code != 409 {
 		t.Fatalf("missing fingerprint = %d %s", code, body)
 	}
-	start := v1.EnvMoveStartIn{EnvMovePlanIn: v1.EnvMovePlanIn{Placement: plan.Placement, DestinationID: plan.DestinationID}, Review: plan.Review}
+	code, body = w.do(t, w.owner, "GET", env+"/pin-plan?to=far", "")
+	var pin v1.MovePlanOut
+	// A pin also saves the placement, so its review is not a plain move's.
+	if code != 200 || json.Unmarshal([]byte(body), &pin) != nil || pin.Review == "" || pin.Review == plan.Review {
+		t.Fatalf("pin and move share a review: %d %s", code, body)
+	}
+	if code, body = w.do(t, w.owner, "PUT", env+"/pin", `{"placement":"far","confirm":"reviewed","review":"stale"}`); code != 409 {
+		t.Fatalf("stale pin = %d %s", code, body)
+	}
+	swapPin := v1.EnvPinIn{Placement: "far", Confirm: "reviewed", Review: plan.Review}
+	if code, body = w.do(t, w.owner, "PUT", env+"/pin", moveJSON(t, swapPin)); code != 409 {
+		t.Fatalf("a plain move's review pinned the env = %d %s", code, body)
+	}
+	start := v1.EnvMoveStartIn{EnvMovePlanIn: v1.EnvMovePlanIn{Placement: plan.Placement, DestinationID: plan.DestinationID}, Review: pin.Review}
+	if code, body = w.do(t, w.owner, "POST", path, moveJSON(t, start)); code != 409 {
+		t.Fatalf("a pin's review started a plain move = %d %s", code, body)
+	}
+	start.Review = plan.Review
 	stale := start
 	stale.KeepDNS = true
-	data, err := json.Marshal(stale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, body := w.do(t, w.owner, "POST", path, string(data)); code != 409 {
+	if code, body := w.do(t, w.owner, "POST", path, moveJSON(t, stale)); code != 409 {
 		t.Fatalf("changed DNS choice = %d %s", code, body)
 	}
-	data, err = json.Marshal(start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, body = w.do(t, w.owner, "POST", path, string(data))
+	code, body = w.do(t, w.owner, "POST", path, moveJSON(t, start))
 	var queued v1.EnvMoveStartOut
 	if code != 202 || json.Unmarshal([]byte(body), &queued) != nil || queued.MoveID == "" || queued.JobID == "" {
 		t.Fatalf("start = %d %s", code, body)
@@ -115,29 +187,23 @@ func TestReviewedEnvMoveAPI(t *testing.T) {
 	if code, body := w.do(t, w.admin, "GET", stack+"/envs/dev/backup-move/repair-plan"+q, ""); code != 404 {
 		t.Fatalf("repair review escaped its environment = %d %s", code, body)
 	}
-	wrongJob, err := json.Marshal(v1.EnvMoveCancelIn{MoveID: queued.MoveID, JobID: "stale-job"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, body := w.do(t, w.owner, "POST", path+"/cancel", string(wrongJob)); code != 409 {
+	wrongJob := moveJSON(t, v1.EnvMoveCancelIn{MoveID: queued.MoveID, JobID: "stale-job"})
+	if code, body := w.do(t, w.owner, "POST", path+"/cancel", wrongJob); code != 409 {
 		t.Fatalf("cancellation accepted a stale step = %d %s", code, body)
 	}
-	if code, body := w.do(t, w.owner, "POST", stack+"/envs/dev/backup-move/cancel", string(wrongJob)); code != 404 {
+	if code, body := w.do(t, w.owner, "POST", stack+"/envs/dev/backup-move/cancel", wrongJob); code != 404 {
 		t.Fatalf("cancellation escaped its environment = %d %s", code, body)
 	}
-	recovery, err := json.Marshal(service.BackupMoveRecovery{
+	recovery := moveJSON(t, service.BackupMoveRecovery{
 		MoveID: queued.MoveID, JobID: queued.JobID, Step: "stop-source", Action: service.BackupMoveResume, Confirmed: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, body := w.do(t, w.owner, "POST", path+"/recover", string(recovery)); code != 403 {
+	if code, body := w.do(t, w.owner, "POST", path+"/recover", recovery); code != 403 {
 		t.Fatalf("owner recovered an environment move = %d %s", code, body)
 	}
-	if code, body := w.do(t, w.admin, "POST", stack+"/envs/dev/backup-move/recover", string(recovery)); code != 404 {
+	if code, body := w.do(t, w.admin, "POST", stack+"/envs/dev/backup-move/recover", recovery); code != 404 {
 		t.Fatalf("recovery escaped its environment = %d %s", code, body)
 	}
-	if code, body := w.do(t, w.admin, "POST", path+"/recover", string(recovery)); code != 409 {
+	if code, body := w.do(t, w.admin, "POST", path+"/recover", recovery); code != 409 {
 		t.Fatalf("recovery accepted an untouched, queued or completed step = %d %s", code, body)
 	}
 }

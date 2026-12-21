@@ -81,7 +81,7 @@ func (a *app) connectorLifecycleVerbs(base func(*cobra.Command) (string, error),
 				return a.show(v)
 			}
 			a.say("Removal review for %s", plainText(args[0]))
-			a.say("  accounts to remove: %v", cell(plan["accounts"]))
+			a.say("  accounts affected: %v", cell(plan["accounts"]))
 			for _, item := range asList(plan["permissions"]) {
 				p := asMap(item)
 				a.say("  asks for %s: %s", cell(p["name"]), plainText(cell(p["words"])))
@@ -98,7 +98,7 @@ func (a *app) connectorLifecycleVerbs(base func(*cobra.Command) (string, error),
 			if err != nil {
 				return err
 			}
-			if err := a.confirm("Start removal? Cleanup disables the connector and then deletes its local runtime and stored data."); err != nil {
+			if err := a.confirm("Start removal? Cleanup disables the connector, removes its local runtime, and erases its saved credentials."); err != nil {
 				return err
 			}
 			v, err = a.call(POST, path+"/remove", map[string]any{"revision": revision, "approved": approved})
@@ -115,7 +115,7 @@ func (a *app) connectorLifecycleVerbs(base func(*cobra.Command) (string, error),
 		a.connectorRecoveryVerb(base, op, "retry", "Retry the reviewed connector lifecycle step", "Retry this lifecycle step?", false),
 		a.connectorRecoveryVerb(base, op, "confirm-step", "Record a verified connector lifecycle step as complete", "Record this step as completed without running it again?", true),
 		a.connectorRecoveryVerb(base, op, "resume", "Run another readiness check after verifying external effects", "Run another readiness check after verifying the previous attempt?", true),
-		a.connectorRecoveryVerb(base, op, "force-remove", "Remove the local connector and abandon unfinished provider cleanup", "Remove the local runtime and stored data? You are responsible for any unfinished provider cleanup.", true),
+		a.connectorRecoveryVerb(base, op, "force-remove", "Remove the local connector and abandon unfinished provider cleanup", "Remove the local runtime and erase saved credentials? Dependent settings are kept. Complete any unfinished provider cleanup separately.", true),
 	}
 }
 

@@ -119,7 +119,7 @@ func TestFirstPlacementPinAPI(t *testing.T) {
 	}
 }
 
-// A stack pin over an occupied environment requires its own backup review.
+// The same offline destination must block both preview and apply.
 func TestScopePinMoves(t *testing.T) {
 	w := newWorld(t)
 	w.env.StoppedTile(w.tile.ID)
@@ -128,7 +128,7 @@ func TestScopePinMoves(t *testing.T) {
 		t.Fatalf("create = %d %s", code, body)
 	}
 	code, body := w.do(t, w.owner, "GET", "/orgs/acme/stacks/shop/pin-plan?to=far", "")
-	if code != 200 || !strings.Contains(body, `"placement":"acme/shop/dev"`) || !strings.Contains(body, `"checks"`) {
+	if code != 200 || !strings.Contains(body, `"placement":"acme/shop/dev"`) || !strings.Contains(body, `"ok":false`) || !strings.Contains(body, "node is offline") {
 		t.Fatalf("pin plan = %d %s", code, body)
 	}
 	if code, body = w.do(t, w.owner, "PUT", "/orgs/acme/stacks/shop/pin", `{"placement":"far"}`); code != 409 || !strings.Contains(body, "acme/shop/dev") {
@@ -138,7 +138,7 @@ func TestScopePinMoves(t *testing.T) {
 		t.Errorf("wrong confirm = %d %s", code, body)
 	}
 	code, body = w.do(t, w.owner, "PUT", "/orgs/acme/stacks/shop/pin", `{"placement":"far","confirm":"shop"}`)
-	if code != 409 || !strings.Contains(body, "Review each environment") {
+	if code != 409 || !strings.Contains(body, "node is offline") {
 		t.Fatalf("confirmed = %d %s", code, body)
 	}
 }

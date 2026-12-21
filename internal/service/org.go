@@ -576,7 +576,12 @@ func (o *Orchestrator) SetOrgConnector(ctx context.Context, orgID, connectorID s
 	if connectorID != "" {
 		o.clearProblem(ctx, "alert.config.connector."+og.ID) // the upgrade's "no connector" problem
 	}
-	return o.orgs.SetConnector(ctx, og, connectorID)
+	err = o.connectorBindingWrite(ctx, connectorID, func(tx store.Tx) error {
+		var err error
+		og, err = org.New(tx.Orgs, tx.OrgMembers, tx.Invites).SetConnector(ctx, og, connectorID)
+		return err
+	})
+	return og, err
 }
 
 // OrgRepos is every repo the org's connected git connections can read, for

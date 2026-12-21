@@ -2,8 +2,9 @@
 // self-backup. Archives are gzip, then age. A pause or stop backup spools to
 // a local scratch file and uploads after: the frozen container waits only for
 // the local tar. A live backup and a database dump stream straight into the
-// upload (nothing waits on them), so they need no scratch space and no size
-// limit. A restore has a whole file to verify before anything is wiped.
+// upload without scratch space. A restore downloads a file to verify and
+// replay. A safety backup verifies its stored copy before the caller can
+// delete or overwrite the source.
 package backup
 
 import (
@@ -12,8 +13,10 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
@@ -105,6 +108,8 @@ type Spec struct {
 	// Held: the caller already stopped every holder (a node backup or
 	// remove), so a live copy is not torn and the log says so.
 	Held bool
+	// VerifyStored gates destructive callers on reading the archive back.
+	VerifyStored bool
 	// GroupID ties the run to a node backup group. A group run may name a
 	// volume with no row (empty ID); its archive is named by the Docker volume.
 	GroupID   string
@@ -163,6 +168,10 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	var key string
 	var size int64
 	var stuck error
+	var digest hash.Hash
+	if sp.VerifyStored {
+		digest = sha256.New()
+	}
 	if s.Base && s.Image != nil {
 		// Before the base, but never in its way: a base without its image
 		// still restores, the image is then rebuilt from its pins.
@@ -173,12 +182,19 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 		}
 	}
 	if err == nil {
-		key, size, err = f.write(ctx, s, sp, r.ID, walStart, log, &stuck)
+		key, size, err = f.write(ctx, s, sp, r.ID, walStart, log, &stuck, digest)
 	}
 	if err == nil && s.Base && len(s.WalStop) > 0 {
 		var stop string
 		if stop, err = f.walSegment(ctx, s.Engine, s.WalStop); err == nil {
 			r.WalStop = &stop // Finish writes the row
+		}
+	}
+	if err == nil && digest != nil {
+		logf(log, "checking stored archive %s\n", key)
+		if verr := verifyStoredArchive(ctx, open(sp.Dest), key, sp.Dest.ArchiveKey, size, digest.Sum(nil), !s.dumps() || s.Base); verr != nil {
+			where := cmp.Or(sp.Dest.Name, sp.Dest.ID)
+			err = &storedVerificationError{fmt.Errorf("verify backup of %s at %s: %w", s.Volume.Slug, where, verr)}
 		}
 	}
 	// The advisory is never the run's error when the archive is good: the run
@@ -216,7 +232,11 @@ func (f *Flow) backup(ctx context.Context, s Subject, sp Spec, log io.Writer) (s
 	if sp.Trigger != bk.PreRestore && f.pruneHeld(ctx, sp.Prefix, r.ID) {
 		logf(log, "not pruning yet: the panel was restored and this is the first backup since\n")
 	} else if sp.Trigger != bk.PreRestore {
-		if gone := f.Backups.Prune(ctx, open(sp.Dest), sp.Prefix, sp.Keep); len(gone) > 0 {
+		var protect []string
+		if digest != nil {
+			protect = []string{key}
+		}
+		if gone := f.Backups.Prune(ctx, open(sp.Dest), sp.Prefix, sp.Keep, protect...); len(gone) > 0 {
 			logf(log, "pruned %d old archive(s)\n", len(gone))
 		}
 	}
@@ -285,7 +305,7 @@ func (f *Flow) pruneHeld(ctx context.Context, prefix, runID string) bool {
 // write produces the archive and uploads it: streamed for a live copy or a
 // dump, spooled first otherwise (see the package comment).
 // stuck gets the error of an unpause that failed: the archive is still good.
-func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart string, log io.Writer, stuck *error) (string, int64, error) {
+func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart string, log io.Writer, stuck *error, digest io.Writer) (string, int64, error) {
 	name, ext := s.Volume.Slug, ".tar.gz.age"
 	if sp.GroupID != "" {
 		name = s.Volume.Name // unique on the node; slugs repeat across envs
@@ -304,11 +324,18 @@ func (f *Flow) write(ctx context.Context, s Subject, sp Spec, runID, walStart st
 	if s.Base && walStart != "" {
 		name = walStart + "-" + name // the archive says where its WAL starts, run rows or not
 	}
+	now := time.Now()
 	if sp.moveID != "" {
 		name += "-" + runID // two attempts in a second must keep distinct archives
+	} else if digest != nil {
+		// Keep attempts distinct and in retention order within the same second.
+		name += fmt.Sprintf("-%09d-%s", now.Nanosecond(), runID)
 	}
-	key := bk.ObjectKey(sp.Prefix, name+ext, time.Now())
+	key := bk.ObjectKey(sp.Prefix, name+ext, now)
 	produce := func(ctx context.Context, w io.Writer) error {
+		if digest != nil {
+			w = io.MultiWriter(w, digest)
+		}
 		enc, err := encrypt(w, sp.Dest.ArchiveKey, keyWorkFactor)
 		if err != nil {
 			return err
@@ -529,6 +556,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	}
 	pre := in.Pre
 	pre.Trigger, pre.ScheduleID = bk.PreRestore, nil
+	pre.VerifyStored = true
 	logf(log, "backing up %s before the restore\n", t.Volume.Slug)
 	preRun, err := f.backup(ctx, t, pre, log)
 	if err != nil {
@@ -538,7 +566,7 @@ func (f *Flow) Restore(ctx context.Context, in Restore, log io.Writer) (err erro
 	// the same prefix, and pre-restore runs never prune themselves.
 	defer func() {
 		if err == nil && pre.Keep > 0 {
-			f.Backups.Prune(ctx, open(pre.Dest), pre.Prefix, pre.Keep)
+			f.Backups.Prune(ctx, open(pre.Dest), pre.Prefix, pre.Keep, preRun.ObjectKey)
 		}
 	}()
 	if _, err := plain.Seek(0, io.SeekStart); err != nil {
@@ -577,6 +605,9 @@ func (f *Flow) rollback(ctx context.Context, t Subject, d store.BackupDest, pre 
 		return err
 	}
 	defer drop(plain)
+	if err := verify(plain, false); err != nil {
+		return fmt.Errorf("pre-restore archive check: %w", err)
+	}
 	if _, err := plain.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -630,18 +661,17 @@ func (f *Flow) fetch(ctx context.Context, d store.BackupDest, key, id string) (*
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = obj.Close() }()
-	dec, err := decrypt(obj, d.ArchiveKey)
+	plain, err := decrypt(archiveReader{ctx, obj}, d.ArchiveKey)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, obj.Close())
 	}
 	spool, err := f.spool(id + "-restore")
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, obj.Close())
 	}
 	room := f.scratchRoom()
-	n, err := io.Copy(spool, io.LimitReader(dec, room+1))
-	if err != nil {
+	n, err := io.Copy(spool, io.LimitReader(plain, room+1))
+	if err := errors.Join(err, obj.Close(), ctx.Err()); err != nil {
 		drop(spool)
 		return nil, fmt.Errorf("download: %w", err)
 	}
@@ -668,34 +698,13 @@ func (f *Flow) scratchRoom() int64 {
 	return max(free-scratchReserve, 0)
 }
 
-// maxVerify caps what verify decompresses (1 TiB): a bomb costs bounded time.
-const maxVerify = 1 << 40
-
 // verify reads the archive end to end: a gzip stream, and for a volume a
 // tar whose headers all parse. A truncated download fails here.
 func verify(f *os.File, isTar bool) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return fmt.Errorf("not a gzip archive: %w", err)
-	}
-	if !isTar {
-		n, err := io.Copy(io.Discard, io.LimitReader(gz, maxVerify))
-		if err == nil && n == maxVerify {
-			err = errors.New("archive expands past the verify limit")
-		}
-		return err
-	}
-	tr := tar.NewReader(gz)
-	for {
-		if _, err := tr.Next(); errors.Is(err, io.EOF) {
-			return nil
-		} else if err != nil {
-			return fmt.Errorf("corrupt archive: %w", err)
-		}
-	}
+	return verifyArchive(f, isTar, maxDumpVerify)
 }
 
 // offBox is the destination the volume's scheduled backups last went to when
@@ -712,9 +721,10 @@ func (f *Flow) offBox(ctx context.Context, v store.Volume) (store.BackupDest, bo
 	return store.BackupDest{}, false
 }
 
-// Orphans backs every expired orphan up, then deletes it: to the destination
-// its schedule used when that was off-box (dest if that fails), else to
-// dest. A volume whose backup fails is kept for the next run.
+// Orphans deletes an expired orphan with data only after its final archive
+// is verified. Use its former scheduled destination if off-box, with dest
+// as a fallback for upload failure. A volume whose backup fails stays for
+// the next run.
 func (f *Flow) Orphans(ctx context.Context, retention time.Duration, dest store.BackupDest, log io.Writer) error {
 	vs, err := f.Volumes.Expired(ctx, retention, time.Now())
 	if err != nil {
@@ -729,8 +739,9 @@ func (f *Flow) Orphans(ctx context.Context, retention time.Duration, dest store.
 			}
 			var err error
 			for _, d := range dests {
-				sp := Spec{Dest: d, Prefix: bk.OrphanPrefix(v.ID), Trigger: "orphan", Mode: bk.Live, Keep: 1}
-				if _, err = f.Backup(ctx, Subject{Volume: v}, sp, log); err == nil {
+				sp := Spec{Dest: d, Prefix: bk.OrphanPrefix(v.ID), Trigger: "orphan", Mode: bk.Live, Keep: 1, VerifyStored: true}
+				var verification *storedVerificationError
+				if _, err = f.Backup(ctx, Subject{Volume: v}, sp, log); err == nil || errors.As(err, &verification) || ctx.Err() != nil {
 					break
 				}
 			}
@@ -742,6 +753,9 @@ func (f *Flow) Orphans(ctx context.Context, retention time.Duration, dest store.
 		// The backup can take long: a Restore meanwhile makes the volume
 		// live again, so the row delete is conditional on it still being
 		// the orphan this loop saw.
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failed, err)...)
+		}
 		ok, err := f.Volumes.DeleteOrphan(ctx, v)
 		if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", v.Slug, err))
@@ -1207,6 +1221,13 @@ func (f *Flow) ProbeDest(ctx context.Context, d store.BackupDest) error {
 		return &DestError{DestID: d.ID, Class: s3.ClassUnreachable, Text: "cannot reach " + s3.Host(d.Endpoint), Err: err}
 	}
 	return destErr(ctx, d, err)
+}
+
+// RemoveMoveArchiveObject removes one verified archive from its recorded destination.
+func (f *Flow) RemoveMoveArchiveObject(ctx context.Context, id string, now time.Time) (bool, error) {
+	return f.Backups.RemoveMoveArchiveObject(ctx, id, now, func(d store.BackupDest, key string) error {
+		return open(d).Delete(ctx, key)
+	})
 }
 
 // open is the destination's object store; local and S3 share every path.

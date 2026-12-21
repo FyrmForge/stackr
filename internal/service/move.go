@@ -215,8 +215,12 @@ func moveLocks(m EnvMove, ts []Tile) []string {
 	return lock
 }
 
-// resumeMoves preserves the old recovery path for pre-backup move rows.
+// An unrelated legacy failure must not strand a reviewed batch at startup.
 func (o *Orchestrator) resumeMoves(ctx context.Context) error {
+	return errors.Join(o.resumeLegacyMoves(ctx), o.resumeReviewedRepoints(ctx))
+}
+
+func (o *Orchestrator) resumeLegacyMoves(ctx context.Context) error {
 	ms, err := o.moveFlow().Unfinished(ctx)
 	if err != nil {
 		return err

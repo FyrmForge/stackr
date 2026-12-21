@@ -369,7 +369,7 @@ func TestPinEnv(t *testing.T) {
 // A stack or org pin that moves envs prints one plan per env and needs --yes,
 // typing the scope's slug; the moves it starts are followed.
 func TestPinStackMoves(t *testing.T) {
-	const plans = `[{"placement":"acme/shop/dev","from":"default","to":"eu-prod","envs":[{"path":"acme/shop/dev","volumes":0,"bytes":0,"downtime":"about 5 s"}],"checks":[{"name":"tags","ok":true}],"ok":true},` +
+	const plans = `[{"review":"batch","placement":"acme/shop/dev","from":"default","to":"eu-prod","envs":[{"path":"acme/shop/dev","volumes":0,"bytes":0,"downtime":"about 5 s"}],"checks":[{"name":"tags","ok":true}],"ok":true},` +
 		`{"placement":"acme/shop/prod","from":"default","to":"eu-prod","envs":[{"path":"acme/shop/prod","volumes":1,"bytes":10,"downtime":"about 20 s"}],"checks":[{"name":"tags","ok":true}],"ok":true}]`
 	args := []string{"pin", "eu-prod", "--stack", "shop"}
 	r := fake(t, map[string]string{"/pin-plan": plans, "/pin": `{"scope":"acme/shop","placement":"eu-prod","jobs":[{},{}]}`})
@@ -381,7 +381,7 @@ func TestPinStackMoves(t *testing.T) {
 	if code, _, errw = cli(t, append([]string{"-y"}, args...)...); code != 0 {
 		t.Fatalf("-y = %d %q", code, errw)
 	}
-	if w := writes(r); len(w) != 1 || w[0] != `PUT /api/v1/orgs/acme/stacks/shop/pin {"confirm":"shop","placement":"eu-prod"}` {
+	if w := writes(r); len(w) != 1 || w[0] != `PUT /api/v1/orgs/acme/stacks/shop/pin {"confirm":"shop","placement":"eu-prod","review":"batch"}` {
 		t.Errorf("writes = %v", w)
 	}
 }
@@ -515,11 +515,11 @@ func TestAdminPlacement(t *testing.T) {
 // move prints the checks; it exits 3 until --yes, which sends the placement's
 // name as the confirm. A failing check stops it with no write.
 func TestAdminPlacementMove(t *testing.T) {
-	const plan = `{"placement":"eu-prod","from":"h4","to":"h5","restore":false,"envs":[{"path":"acme/shop/prod","volumes":2,"bytes":2147483648,"downtime":"about 25 s"}],` +
+	const plan = `{"review":"approved","placement":"eu-prod","from":"h4","to":"h5","restore":false,"envs":[{"path":"acme/shop/prod","volumes":2,"bytes":2147483648,"storage":"2 volumes through bucket","dns":{"managed":[{"host":"shop.example.org"}]},"downtime":"about 25 s"}],` +
 		`"checks":[{"name":"target online","ok":true},{"name":"disk","ok":true,"detail":"h5 free 40 GB, needs 2.0 GB + 10%"}],"ok":true}`
 	r := fake(t, map[string]string{"/move-plan": plan, "/move": `{}`})
 	code, out, errw := cli(t, "admin", "placement", "move", "eu-prod", "h5")
-	if code != 3 || !strings.Contains(out, "Move eu-prod: h4 to h5") || !strings.Contains(out, "ok    target online") ||
+	if code != 3 || !strings.Contains(out, "2 volumes through bucket") || !strings.Contains(out, "Managed DNS for shop.example.org") || !strings.Contains(out, "Move eu-prod: h4 to h5") || !strings.Contains(out, "ok    target online") ||
 		!strings.Contains(out, "h5 free 40 GB") || !strings.Contains(errw, "Move placement eu-prod from h4 to h5? Its env stops while it moves.") || len(writes(r)) != 0 {
 		t.Errorf("no -y = %d %q %q, writes %v", code, out, errw, writes(r))
 	}
@@ -530,7 +530,7 @@ func TestAdminPlacementMove(t *testing.T) {
 		!strings.Contains(out, "acme/shop/prod\tmoved") || !strings.Contains(out, "acme/shop/dev\tfailed: h5 disk full") {
 		t.Fatalf("-y = %d %q %q", code, out, errw)
 	}
-	if w := writes(r); len(w) != 1 || w[0] != `POST /api/v1/admin/placements/eu-prod/move {"confirm":"eu-prod","to":"h5"}` {
+	if w := writes(r); len(w) != 1 || w[0] != `POST /api/v1/admin/placements/eu-prod/move {"confirm":"eu-prod","review":"approved","to":"h5"}` {
 		t.Errorf("writes = %v", w)
 	}
 	bad := strings.Replace(strings.Replace(plan, `],"ok":true}`, `],"ok":false}`, 1), `"name":"disk","ok":true`, `"name":"disk","ok":false`, 1)
@@ -778,5 +778,57 @@ func TestJobLogFindsServerJob(t *testing.T) {
 	}
 	if code, _, errw := cli(t, "job", "log", "nope"); code == 0 || !strings.Contains(errw, "no job") {
 		t.Errorf("missing = %d %q", code, errw)
+	}
+}
+
+func TestPinFollowsBatch(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		code  int
+	}{
+		{"done", 0}, {"failed", 1}, {"needs_attention", 1}, {"different", 1}, {"unknown", 1}, {"no-wait", 0},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			reads := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/pin-plan"):
+					_, _ = io.WriteString(w, `[{"placement":"acme/shop/dev","ok":true,"review":"token"}]`)
+				case r.Method == "PUT":
+					_, _ = io.WriteString(w, `{"move_id":"parent","jobs":[{"id":"first","state":"done"}]}`)
+				case strings.HasSuffix(r.URL.Path, "/pin") && r.URL.Query().Get("move_id") == "parent":
+					reads++
+					if tc.state == "failed" && reads == 1 {
+						_, _ = io.WriteString(w, `{"move_id":"parent","state":"running"}`)
+						return
+					}
+					if tc.state == "different" {
+						_, _ = io.WriteString(w, `{"move_id":"another","state":"done"}`)
+						return
+					}
+					_, _ = io.WriteString(w, `{"move_id":"parent","state":"`+tc.state+`"}`)
+				default:
+					t.Errorf("unexpected %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			useServer(t, srv.URL)
+			args := []string{"pin", "east", "--stack", "shop", "--yes", "--json"}
+			if tc.state == "no-wait" {
+				args = append(args, "--no-wait")
+			}
+			code, out, msg := cli(t, args...)
+			srv.Close()
+			want := 1
+			switch tc.state {
+			case "no-wait":
+				want = 0
+			case "failed":
+				want = 2
+			}
+			if code != tc.code || reads != want || tc.code == 0 && !strings.Contains(out, "parent") {
+				t.Fatalf("code %d, reads %d, out %s, err %s", code, reads, out, msg)
+			}
+		})
 	}
 }

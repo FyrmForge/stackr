@@ -220,6 +220,10 @@ func (a *app) sayPlan(m map[string]any) {
 			data += ", " + gb(b)
 		}
 		a.say("  env   %s\t%s\tdown %s", cell(em["path"]), data, cell(em["downtime"]))
+		if storage, _ := em["storage"].(string); storage != "" {
+			a.say("    %s", storage)
+		}
+		a.sayMoveDNS(em)
 	}
 	for _, ck := range asList(m["checks"]) {
 		cm := asMap(ck)
@@ -263,8 +267,11 @@ func planAcks(m map[string]any, startEmpty bool, fail string) ([]string, error) 
 }
 
 // moveBody is a repoint's body: --yes is the typed name, so confirm is it.
-func moveBody(to, confirm string, startEmpty bool) map[string]any {
+func moveBody(to, confirm string, startEmpty bool, plan map[string]any) map[string]any {
 	b := map[string]any{"to": to, "confirm": confirm}
+	if review, _ := plan["review"].(string); review != "" {
+		b["review"] = review
+	}
 	if startEmpty {
 		b["start_empty"] = true
 	}
@@ -305,7 +312,7 @@ func (a *app) placementMove() *cobra.Command {
 				return err
 			}
 			// --yes is the typed name: the server wants it back as confirm.
-			return a.followMove(c, name, placementPath(name)+"/move", moveBody(to, name, startEmpty))
+			return a.followMove(c, name, placementPath(name)+"/move", moveBody(to, name, startEmpty, pm))
 		}))
 	c.Example = "  stkr admin placement move eu-prod h5\n  stkr admin placement move eu-prod h5 --yes\n  stkr admin placement move lab h5 --start-empty --yes"
 	c.Flags().BoolVar(&startEmpty, "start-empty", false, "restore even though some volumes have no backup: they start empty")

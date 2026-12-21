@@ -990,6 +990,17 @@
           "master_gen": {
             "type": "integer"
           },
+          "move_released_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "object_key": {
             "type": "string"
           },
@@ -1229,6 +1240,9 @@
             "type": "string"
           },
           "kind": {
+            "type": "string"
+          },
+          "move_review": {
             "type": "string"
           },
           "moves": {
@@ -3787,6 +3801,22 @@
           "active": {
             "type": "boolean"
           },
+          "archive": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoveArchiveStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "archive_history": {
+            "items": {
+              "$ref": "#/components/schemas/MoveArchiveStatus"
+            },
+            "type": "array"
+          },
           "can_cancel": {
             "type": "boolean"
           },
@@ -4172,6 +4202,9 @@
           },
           "placement": {
             "type": "string"
+          },
+          "review": {
+            "type": "string"
           }
         },
         "required": [
@@ -4190,6 +4223,9 @@
                 "type": "null"
               }
             ]
+          },
+          "move_id": {
+            "type": "string"
           },
           "placement": {
             "type": "string"
@@ -6113,6 +6149,87 @@
         ],
         "type": "object"
       },
+      "MoveArchiveStatus": {
+        "properties": {
+          "delete_after": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted": {
+            "type": "integer"
+          },
+          "deleted_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_volumes": {
+            "type": "integer"
+          },
+          "expiring": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "move_id": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "released_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved": {
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "move_id",
+          "started_at",
+          "state",
+          "expected_volumes",
+          "saved",
+          "pending",
+          "failed",
+          "expiring",
+          "deleted",
+          "unknown"
+        ],
+        "type": "object"
+      },
       "MoveCleanupStatus": {
         "properties": {
           "kind": {
@@ -6137,10 +6254,16 @@
           "bytes": {
             "type": "integer"
           },
+          "dns": {
+            "$ref": "#/components/schemas/DNSMove"
+          },
           "downtime": {
             "type": "string"
           },
           "path": {
+            "type": "string"
+          },
+          "storage": {
             "type": "string"
           },
           "volumes": {
@@ -6148,6 +6271,7 @@
           }
         },
         "required": [
+          "dns",
           "path",
           "volumes",
           "bytes",
@@ -6278,6 +6402,9 @@
           },
           "restore": {
             "type": "boolean"
+          },
+          "review": {
+            "type": "string"
           },
           "to": {
             "type": "string"
@@ -9160,6 +9287,9 @@
           },
           "placement": {
             "type": "string"
+          },
+          "review": {
+            "type": "string"
           }
         },
         "required": [
@@ -9169,10 +9299,16 @@
       },
       "PinOut": {
         "properties": {
+          "move_id": {
+            "type": "string"
+          },
           "placement": {
             "type": "string"
           },
           "scope": {
+            "type": "string"
+          },
+          "state": {
             "type": "string"
           }
         },
@@ -9189,6 +9325,9 @@
               "$ref": "#/components/schemas/Job"
             },
             "type": "array"
+          },
+          "move_id": {
+            "type": "string"
           },
           "placement": {
             "type": "string"
@@ -9232,6 +9371,9 @@
       "PlacementMoveIn": {
         "properties": {
           "confirm": {
+            "type": "string"
+          },
+          "review": {
             "type": "string"
           },
           "start_empty": {
@@ -24973,6 +25115,13 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -26480,7 +26629,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move": {
       "get": {
-        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names.",
+        "description": "Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup history. Saved counts recorded completed uploads. Verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.",
         "operationId": "env.backup-move-status",
         "parameters": [
           {
@@ -26746,7 +26895,7 @@
     },
     "/api/v1/orgs/{org}/stacks/{stack}/envs/{env}/backup-move/recover": {
       "post": {
-        "description": "Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.",
+        "description": "Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery preserves any remaining source data and backups.",
         "operationId": "env.backup-move-recover",
         "parameters": [
           {
@@ -28065,6 +28214,13 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -28185,6 +28341,13 @@
           {
             "in": "query",
             "name": "to",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keep_dns",
             "schema": {
               "type": "string"
             }
@@ -35172,6 +35335,13 @@
             "in": "path",
             "name": "stack",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "move_id",
             "schema": {
               "type": "string"
             }

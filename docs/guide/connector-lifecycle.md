@@ -158,7 +158,7 @@ flowchart TD
 
 If a command fails or has an unknown outcome, inspect that attempt and any provider state it could have changed. For example, a timed-out removal may already have deleted the remote resource. A retry-safe delete should check ownership when the resource exists and succeed when the same resource is already absent. The backend can retry a declared retry-safe step when an operator requests it. It can also retry a job cancelled before the command ran. Earlier completed steps stay complete.
 
-An interrupted run keeps the installation and its storage so the outcome can be checked. Unsafe steps stay paused. The public operator controls for confirming an unsafe result or forcing removal are still planned. While removal is incomplete, normal capabilities remain disabled.
+An interrupted run keeps the installation and its storage so the outcome can be checked. Unsafe steps stay paused. An authorized operator can record a verified result or request force removal after reviewing the failed attempt. While removal is incomplete, normal capabilities remain disabled.
 
 ## Upgrade declarations
 

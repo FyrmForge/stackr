@@ -238,6 +238,7 @@ func (o *Orchestrator) backupSubjects(
 	ctx context.Context, log io.Writer, n store.Node, g store.BackupGroup, dest store.BackupDest, subs []fbackup.Subject,
 ) error {
 	sp := o.groupSpec(n, g, dest)
+	sp.VerifyStored = true
 	for _, s := range subs {
 		_, _ = fmt.Fprintf(log, "backing up %s\n", s.Volume.Name)
 		if _, err := o.backup.Backup(ctx, s, sp, log); err != nil {

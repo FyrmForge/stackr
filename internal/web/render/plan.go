@@ -12,6 +12,16 @@ import (
 // ServerPlanView is the server file's plan as the plan component draws it,
 // the way OrgPlanView draws the org's: a row that adds something is a
 // create naming its noun and the name it makes. The admin drawer's Config tab shows it.
+func movePlanDetails(details string) []components.DetailView {
+	var rows []components.DetailView
+	for _, line := range strings.Split(details, "\n") {
+		if label, value, ok := strings.Cut(line, ": "); ok {
+			rows = append(rows, components.DetailView{Label: label, Value: value})
+		}
+	}
+	return rows
+}
+
 func ServerPlanView(p service.ServerConfigPlan) components.PlanView {
 	pv := components.PlanView{
 		Title:     "What changes",
@@ -30,6 +40,7 @@ func ServerPlanView(p service.ServerConfigPlan) components.PlanView {
 			Impact:   ch.Impact,
 			Key:      ch.Key,
 			Optional: ch.Optional,
+			Details:  movePlanDetails(ch.Details),
 		}
 		switch ch.Kind {
 		case "org-create", "route", "dest", "domain", "param", "connector-share":

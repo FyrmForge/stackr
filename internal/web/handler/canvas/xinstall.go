@@ -261,7 +261,7 @@ func (h *handler) xbody(c *echo.Context, x xinst, f comp.DrawerView) templ.Compo
 func (h *handler) xshow(c *echo.Context, status int, x xinst, tab, note, msg string) error {
 	f := x.frame(tab)
 	f.Note, f.Error = note, msg
-	return respond.HTML(c, status, comp.Drawer(f, h.xbody(c, x, f)))
+	return respond.HTML(c, status, comp.Drawer(f, xui.LiveBody(h.xbody(c, x, f))))
 }
 
 // GET <base>?tab=status|logs|settings
@@ -455,8 +455,8 @@ func xLogLine(l string) comp.LogLineView {
 // GET <base>/live[?tab=status]: the open drawer's stream. "word" when what
 // the header or the Settings tab shows moves (the drawer is drawn again
 // while no field is dirty), and with tab=status the "status" region, sent at
-// connect and whenever its markup changes. An install removed meanwhile ends
-// the stream with a line in that region.
+// connect and whenever its markup changes. If the install becomes
+// unavailable, the final event replaces its drawer.
 func (h *handler) xLive(c *echo.Context) error {
 	x, err := h.xinst(c)
 	if err != nil {
@@ -479,8 +479,12 @@ func (h *handler) xLive(c *echo.Context) error {
 		switch {
 		case lostAccess(err):
 			over = true
-			body, rerr := render.Event(ctx, xui.Gone(x.list))
-			return []stream.Msg{{Name: "status", Body: body}, {Name: "gone", Body: body}, {Name: "end", Body: ""}}, rerr
+			terminal := comp.DrawerView{Title: x.v.Label, Icon: "connector"}
+			body, rerr := render.Event(ctx, comp.Drawer(terminal, xui.Gone(x.list)))
+			if rerr != nil {
+				return nil, rerr
+			}
+			return []stream.Msg{{Name: "gone", Body: body}, {Name: "end", Body: ""}}, nil
 		case err != nil:
 			if ctx.Err() != nil {
 				return nil, err

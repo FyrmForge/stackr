@@ -118,11 +118,11 @@ CLI: `stkr server connectors update <install> <image>`
 
 ## Remove
 
-In Settings, use Remove at the bottom. It is refused while a connection of that kind exists: "Remove its N connections first." Remove the connections, then remove the connector.
+For a contract 2 installation, use **Review removal** in Settings or run `stkr server connectors uninstall <install> --plan`. Clear the listed dependencies first. These include managed DNS zones, connection shares and server, organization or stack configuration bindings. Review provider cleanup steps and permissions before confirming.
 
-Removing stops the container and deletes its network and its stored data.
+If a step fails, inspect the attempt and the provider before retrying. Stackr keeps the credentials needed for recovery. Force removal skips unfinished provider cleanup and still requires local shutdown and dependency checks. Removing a Tailscale connector can cut off private access. It does not reopen public access.
 
-CLI: `stkr server connectors uninstall <install>`
+For contract 1, remove its connections first. Use **Remove** in Settings or run `stkr server connectors uninstall <install>`.
 
 ## Trust
 

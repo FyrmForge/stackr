@@ -1,6 +1,7 @@
 package planfile
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -131,6 +132,19 @@ func PlacingPlan(in PlacingIn) (cs []Change, blockers, warnings []string) {
 				if len(fails) == 0 {
 					c.Impact = moveImpact(w.Pin, in.Moves)
 					c.Moves = Lines(slices.Collect(maps.Keys(in.Moves)))
+					review := map[string]string{}
+					var detail []string
+					for _, path := range slices.Sorted(maps.Keys(in.Moves)) {
+						m := in.Moves[path]
+						if m.Revision != "" {
+							review[m.EnvID] = m.Revision
+							detail = append(detail, m.Detail)
+						}
+					}
+					if len(review) > 0 {
+						data, _ := json.Marshal(review)
+						c.MoveReview, c.Details = string(data), strings.Join(detail, "\n")
+					}
 				}
 			}
 			cs = append(cs, c)

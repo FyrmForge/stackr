@@ -303,7 +303,7 @@ func (d *differ) placementNode(name string, fp Placement, cur PlacementLive, joi
 		d.block("placements.%s: moving to %s fails: %s", name, fp.Node, strings.Join(failed, "; "))
 		return
 	}
-	c := Change{Kind: "placement-move", Tile: name, Field: "node", Old: cur.Node, New: fp.Node}
+	c := Change{Kind: "placement-move", Tile: name, Field: "node", Old: cur.Node, New: fp.Node, MoveReview: d.live.MoveReviews[key], Details: d.live.MoveDetails[key]}
 	if envs := d.live.MoveEnvs[key]; len(envs) > 0 {
 		verb := "moves"
 		if d.forgotten(cur.Node) {

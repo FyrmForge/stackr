@@ -228,3 +228,27 @@ func TestRegistryCleanEntry(t *testing.T) {
 		t.Error("no driver, still an entry")
 	}
 }
+
+func TestMoveArchiveExpiryScheduleIndependentOfOrphans(t *testing.T) {
+	var called bool
+	entries := Entries(Drivers{MoveArchiveExpiry: func(context.Context) error {
+		called = true
+		return nil
+	}}, nil, nil, map[string]string{"orphans_enabled": "false"})
+	for _, entry := range entries {
+		switch entry.Name {
+		case "orphans":
+			t.Fatal("disabled orphan cleanup was scheduled")
+		case "move-archive-expiry":
+			if entry.Spec != "*/15 * * * *" {
+				t.Fatalf("archive expiry schedule = %q", entry.Spec)
+			}
+			if err := entry.Fire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !called {
+		t.Fatal("archive expiry was not scheduled")
+	}
+}

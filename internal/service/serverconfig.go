@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/orgplan"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/settings"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -50,7 +53,8 @@ type (
 		PlanID string `json:"plan_id"`
 		// ApproverID owns the orgs the apply creates; "" for an auto-apply,
 		// which never creates one (creating an org is an impact line).
-		ApproverID string `json:"approver_id,omitempty"`
+		ApproverID    string `json:"approver_id,omitempty"`
+		ApproverKeyID string `json:"approver_key_id,omitempty"`
 	}
 )
 
@@ -96,12 +100,21 @@ func (o *Orchestrator) BindServerConfig(
 	} else if _, err := o.conns.Server(ctx, connectorID); err != nil {
 		return ServerBinding{}, err // an org's connector, or none, is not there
 	}
-	err := o.SetSettings(ctx, map[string]string{
+	values := map[string]string{
 		"server_config_connector": connectorID,
 		"server_config_repo":      repo,
 		"server_config_branch":    branch,
 		"server_config_path":      path,
 		"server_config_auto":      strconv.FormatBool(auto),
+	}
+	err := o.connectorBindingWrite(ctx, connectorID, func(tx store.Tx) error {
+		flat := settings.New(tx.Settings, nil)
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if err := flat.Set(ctx, key, values[key]); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return ServerBinding{}, err
@@ -189,6 +202,10 @@ func (o *Orchestrator) approveServerPlan(ctx context.Context, pl ServerPlan, opt
 			return Job{}, err
 		}
 	}
+	actor, key := store.ActorFrom(ctx)
+	if actor != "" {
+		opts.ApproverID, opts.ApproverKeyID = actor, key
+	}
 	locks, err := o.serverApplyLocks(ctx, pl)
 	if err != nil {
 		return Job{}, err
@@ -201,7 +218,7 @@ func (o *Orchestrator) approveServerPlan(ctx context.Context, pl ServerPlan, opt
 	}); err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindServerApply, serverApplyJob{PlanID: pl.ID, ApproverID: opts.ApproverID}, locks...)
+	return o.enqueue(ctx, kindServerApply, serverApplyJob{PlanID: pl.ID, ApproverID: opts.ApproverID, ApproverKeyID: opts.ApproverKeyID}, locks...)
 }
 
 // serverApplyLocks is the apply's lock set. A repo plan stores no file, so

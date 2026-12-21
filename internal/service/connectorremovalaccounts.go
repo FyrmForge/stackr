@@ -121,6 +121,7 @@ func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables,
 	if len(rows) == 0 {
 		return nil
 	}
+	var blockers []string
 	ids := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		ids[row.ID] = true
@@ -128,8 +129,21 @@ func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables,
 		if err != nil {
 			return err
 		}
-		if len(zones) != 0 {
-			return errs.Conflictf("Unmanage this connector's DNS domains before removing the installation.")
+		for _, zone := range zones {
+			blockers = append(blockers, "DNS zone "+zone.Name)
+		}
+		if row.OrgID == nil {
+			account, err := tables.Connectors.Get(ctx, row.ID)
+			if err != nil {
+				return err
+			}
+			shares, err := tables.Connectors.ShareOrgs(ctx, row.ID)
+			if err != nil {
+				return err
+			}
+			if account.ShareAll || len(shares) > 0 {
+				blockers = append(blockers, "shares for "+account.Name)
+			}
 		}
 	}
 	serverID, _, err := tables.Settings.Get(ctx, "server_config_connector")
@@ -137,7 +151,7 @@ func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables,
 		return err
 	}
 	if ids[serverID] {
-		return errs.Conflictf("Unbind the server configuration before removing this connector.")
+		blockers = append(blockers, "server configuration")
 	}
 	orgs, err := tables.Orgs.List(ctx)
 	if err != nil {
@@ -145,7 +159,7 @@ func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables,
 	}
 	for _, org := range orgs {
 		if ids[org.ConfigConnectorID] {
-			return errs.Conflictf("Unbind organization configurations before removing this connector.")
+			blockers = append(blockers, "organization "+org.Slug)
 		}
 		stacks, err := tables.Stacks.ListByOrg(ctx, org.ID)
 		if err != nil {
@@ -153,9 +167,13 @@ func checkConnectorRemovalDependencies(ctx context.Context, tables store.Tables,
 		}
 		for _, stack := range stacks {
 			if ids[stack.ConfigConnectorID] {
-				return errs.Conflictf("Unbind stack configurations before removing this connector.")
+				blockers = append(blockers, "stack "+org.Slug+"/"+stack.Slug)
 			}
 		}
+	}
+	if len(blockers) > 0 {
+		slices.Sort(blockers)
+		return errs.Conflictf("Clear these dependencies before removing the connector: %s.", strings.Join(blockers, ", "))
 	}
 	return nil
 }

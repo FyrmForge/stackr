@@ -36,7 +36,7 @@ func (w *world) dataVol(t *testing.T) Volume {
 	_, err = w.orch.volumes.Ensure(ctx, v)
 	must(t, err)
 	w.fake.Volumes = append(w.fake.Volumes, docker.VolumeInfo{Name: v.Name, SizeBytes: 10})
-	w.fake.TarOut = []byte("tar bytes")
+	w.fake.TarOut = testVolumeArchive(t)
 	return v
 }
 
@@ -364,6 +364,39 @@ func TestDeleteVolumeBackupFirst(t *testing.T) {
 	must(t, err)
 	if len(rs) != 1 || rs[0].Trigger != "manual" || rs[0].VolumeID != nil || len(s3.keys(rs[0].ObjectKey)) != 1 {
 		t.Errorf("runs = %+v", rs)
+	}
+}
+
+func TestVolumeSafetyBackupRejectsCorruptArchive(t *testing.T) {
+	for _, op := range []string{"wipe", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			w := newWorld(t)
+			ctx := context.Background()
+			v := w.dataVol(t)
+			// Docker reports success, but the archive has no gzip trailer.
+			w.fake.TarOut = w.fake.TarOut[:len(w.fake.TarOut)-5]
+			var j Job
+			var err error
+			if op == "wipe" {
+				j, err = w.orch.WipeVolume(ctx, v.ID, false, true)
+			} else {
+				j, err = w.orch.DeleteVolume(ctx, v.ID, true)
+			}
+			must(t, err)
+			if got := w.wait(t, j.ID); got.State != "failed" || !strings.Contains(got.Error, "verify backup of data at local") {
+				t.Fatalf("job = %s %q", got.State, got.Error)
+			}
+			_, err = w.orch.Volume(ctx, v.ID)
+			must(t, err)
+			if got := w.callsFrom(0, "UntarVolume", "RemoveVolume"); len(got) != 0 {
+				t.Fatalf("%s modified the volume: %v", op, got)
+			}
+			runs, err := w.st.BackupRuns.ListByVolume(ctx, v.ID)
+			must(t, err)
+			if len(runs) != 1 || runs[0].Status != backup.Failed {
+				t.Fatalf("runs = %+v", runs)
+			}
+		})
 	}
 }
 

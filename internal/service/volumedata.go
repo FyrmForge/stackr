@@ -253,7 +253,7 @@ func (o *Orchestrator) runVolumeWipe(ctx context.Context, r *jobs.Run, p volumeD
 	}
 	if p.BackupFirst {
 		_, _ = fmt.Fprintln(r.Log, "backing up first")
-		if err := o.runBackup(ctx, r, backupJob{VolumeID: v.ID, DestID: p.DestID}); err != nil {
+		if err := o.runSafetyBackup(ctx, r, backupJob{VolumeID: v.ID, DestID: p.DestID}); err != nil {
 			_, _ = fmt.Fprintln(r.Log, "the backup failed, nothing was wiped")
 			return fmt.Errorf("backup before the wipe failed, nothing was wiped: %w", err)
 		}
@@ -276,7 +276,7 @@ func (o *Orchestrator) runVolumeDelete(ctx context.Context, r *jobs.Run, p volum
 	}
 	if p.BackupFirst {
 		_, _ = fmt.Fprintln(r.Log, "backing up first")
-		if err := o.runBackup(ctx, r, backupJob{VolumeID: v.ID, DestID: p.DestID}); err != nil {
+		if err := o.runSafetyBackup(ctx, r, backupJob{VolumeID: v.ID, DestID: p.DestID}); err != nil {
 			_, _ = fmt.Fprintln(r.Log, "the backup failed, nothing was deleted")
 			return fmt.Errorf(deleteBackupFailed+": %w", err)
 		}

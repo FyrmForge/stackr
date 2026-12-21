@@ -14,6 +14,7 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/imagewatch"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/backup"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/hostgrant"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/params"
 	lrun "github.com/FyrmForge/stackr/internal/service/internal/leaf/run"
@@ -44,6 +45,7 @@ func (o *Orchestrator) cancelReviewedJobRun(ctx context.Context, tx store.Tx, j 
 }
 
 type queuedJobTarget struct {
+	ScopePinMove   bool        `json:"scope_pin_move,omitempty"`
 	TileID         string      `json:"tile_id"`
 	EnvID          string      `json:"env_id"`
 	FromID         string      `json:"from_id"`
@@ -101,6 +103,27 @@ func (o *Orchestrator) jobDispatchRevision(ctx context.Context, tx *store.Tx, j 
 	}
 	if jobs.Kind(j.Kind) == kindWorkerRollout {
 		if err := o.reviewWorkerRollout(&facts); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(mac.Sum(nil)), nil
+	}
+	if jobs.Kind(j.Kind) == kindMoveArchiveExpiry {
+		var expiry moveArchiveExpiryJob
+		if err := json.Unmarshal([]byte(j.Payload), &expiry); err != nil || expiry.RunID == "" {
+			return "", errs.ErrNotFound
+		}
+		run, err := tables.BackupRuns.Get(ctx, expiry.RunID)
+		if err != nil {
+			return "", err
+		}
+		if run.MoveDeleteAfter == nil || run.MoveDeletedAt != nil ||
+			!backup.IsExactMoveArchive(run, run.MoveExpiryPrefix) {
+			return "", errs.ErrRefused
+		}
+		// Bind the exact archive and original environment scope. The worker
+		// rechecks the deadline before removing the object.
+		if err := facts.data.Encode([]string{run.ID, run.DestID, run.Trigger, run.ObjectKey,
+			run.MoveExpiryEnv, run.MoveExpiryScope, run.MoveExpiryPrefix, run.MoveExpiryLocation}); err != nil {
 			return "", err
 		}
 		return hex.EncodeToString(mac.Sum(nil)), nil
@@ -176,6 +199,9 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		if err == nil {
 			e.NodeID, e.Subnet, e.Network = "", "", ""
 			e.Position, e.Color = 0, ""
+			if f.target.ScopePinMove {
+				e.PinPlacementID = nil
+			}
 			switch jobs.Kind(f.job.Kind) {
 			case kindPromote, kindEnvSync, kindStackTeardown, kindMoveEnv:
 				if err := f.environmentTiles(id); err != nil {
@@ -196,6 +222,9 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		var s store.Stack
 		s, err = f.Stacks.Get(f.ctx, id)
 		if err == nil {
+			if f.target.ScopePinMove {
+				s.PlacementID = nil
+			}
 			if jobs.Kind(f.job.Kind) == kindStackTeardown {
 				envs, err := f.Environments.ListByStack(f.ctx, id)
 				if err != nil {
@@ -221,6 +250,11 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		if err == nil {
 			if err := f.params(kind, id); err != nil {
 				return err
+			}
+			if f.target.ScopePinMove {
+				org := row.(store.Org)
+				org.PlacementID, org.EnvColors = nil, ""
+				row = org
 			}
 			if err := f.orgTierConfig(id); err != nil {
 				return err
@@ -277,6 +311,11 @@ func (f *dispatchFacts) orgTierConfig(orgID string) error {
 	tiers, err := f.Tiers.ListByOrg(f.ctx, orgID)
 	if err != nil {
 		return err
+	}
+	if f.target.ScopePinMove {
+		for i := range tiers {
+			tiers[i].PlacementID = nil
+		}
 	}
 	if err := f.data.Encode(tiers); err != nil {
 		return err

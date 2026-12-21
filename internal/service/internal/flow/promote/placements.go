@@ -149,7 +149,15 @@ func (f *Flow) planScope(
 				p.SingleMove = &PlacementWrite{Scope: scope, ScopeID: scopeID, Field: c.Kind, Refs: []string{c.New}}
 				p.moveBlocker = len(p.Blockers)
 			}
-			p.block("pin %s %s; confirm that move on the Placement tab or with %s, then promote again", c.New, c.Impact, cmd)
+			review := false
+			for _, fact := range in.Moves {
+				review = review || fact.BackupReview
+			}
+			if scope == "stack" && review {
+				p.block("pin %s %s; review each environment's backup move separately on its Placement tab or with stkr env move, then promote again", c.New, c.Impact)
+			} else {
+				p.block("pin %s %s; confirm that move on the Placement tab or with %s, then promote again", c.New, c.Impact, cmd)
+			}
 		}
 		if c.Kind == "pin" && in.Moves[w.st.Slug+"/"+w.e.Slug].Empty {
 			w.firstPin = c.New

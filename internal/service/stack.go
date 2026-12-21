@@ -240,7 +240,16 @@ func (o *Orchestrator) SetConfigRepo(ctx context.Context, id, connectorID, repo,
 			return st, err // another org's connector is not there
 		}
 	}
-	return o.stacks.SetConfigRepo(ctx, st, connectorID, o.repoURL(ctx, repo), branch, path)
+	repo = o.repoURL(ctx, repo)
+	if repo == "" {
+		connectorID = ""
+	}
+	err = o.connectorBindingWrite(ctx, connectorID, func(tx store.Tx) error {
+		var err error
+		st, err = stack.New(tx.Stacks).SetConfigRepo(ctx, st, connectorID, repo, branch, path)
+		return err
+	})
+	return st, err
 }
 
 // SetStackSettings writes the stack's settings blob and redeploys its

@@ -60,6 +60,9 @@ func (h *handler) Mount(g *echo.Group, a *middleware.Access) {
 		g.POST(l.path+"/exits/remove", h.act("Saved.", h.remove), write)
 		g.POST(l.path+"/dnscheck", h.DNSCheck, write)
 	}
+	for _, l := range levels[:2] {
+		g.GET(l.path+"/move/events", h.MoveEvents, a.Require(l.read))
+	}
 	e := levels[2].path
 	g.POST(e+"/move", h.Move, a.Require(write))
 	g.POST(e+"/move/review", h.ReviewBackupMove, a.Require(write))
@@ -205,6 +208,14 @@ func (h *handler) build(c *echo.Context) (ui.View, error) {
 	for _, r := range pv.Rungs {
 		v.Rungs = append(v.Rungs, ui.Rung{NodeID: r.NodeID, Name: r.Name, State: r.State, Detail: r.Detail, Own: r.Own, Up: r.Up, Down: r.Down})
 	}
+	if kind == service.ScopeOrg || kind == service.ScopeStack {
+		progress, err := h.orch.PinProgress(ctx, kind, id)
+		if err != nil {
+			return v, err
+		}
+		v.PinStream = base(c) + "/move/events?seen=" + progress.Revision
+		v.PinMoving, v.PinAttention, v.PinFailed = progress.Moving, progress.Attention, progress.Failed
+	}
 	if kind == service.ScopeEnv {
 		ms, err := h.orch.EnvMoveStatus(ctx, s.Env.ID)
 		if err != nil {
@@ -230,6 +241,9 @@ func (h *handler) showWith(c *echo.Context, status int, note, errMsg string, dia
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
+	if v.PinMoving {
+		note = ""
+	}
 	v.Note, v.Error = note, errMsg
 	if dialog != nil {
 		v.Move = ui.Move(*dialog)
@@ -250,7 +264,7 @@ func (h *handler) showIngressAsk(c *echo.Context, d templ.Component) error {
 // moveView is the plans of a pin change as the dialog shows them, one per
 // env it moves. Confirm posts the target placement and word, the scope's
 // slug, to action; the service checks it.
-func moveView(action, word string, ps []service.PlacementMovePlan, dns ui.DNSView) ui.MoveView {
+func moveView(action, word, target string, ps []service.PlacementMovePlan, dns ui.DNSView) ui.MoveView {
 	v := ui.MoveView{Action: action, Env: word, OK: true, DNS: dns, Idle: service.MovesIdle(ps)}
 	for i, p := range ps {
 		if i == 0 {
@@ -261,14 +275,22 @@ func moveView(action, word string, ps []service.PlacementMovePlan, dns ui.DNSVie
 		v.OK = v.OK && p.OK
 		v.Restore = v.Restore || p.Restore
 		for _, e := range p.Envs {
-			d := count(e.Volumes, "volume")
+			d := e.Storage
+			if d == "" {
+				d = count(e.Volumes, "volume")
+			}
+			if len(ps) > 1 {
+				d = p.From + " → " + p.To + ", " + d
+			}
 			if e.Bytes >= 0 {
 				d += ", " + service.HumanBytes(e.Bytes)
 			}
-			v.Envs = append(v.Envs, ui.MoveLine{Path: e.Path, Detail: d})
-			if v.Downtime == "" {
+			if len(ps) == 1 {
 				v.Downtime = strings.TrimPrefix(e.Downtime, "about ")
+			} else if e.Downtime != "" {
+				d += ", " + e.Downtime
 			}
+			v.Envs = append(v.Envs, ui.MoveLine{Path: e.Path, Detail: d})
 		}
 		for _, k := range p.Checks {
 			name := k.Name
@@ -278,7 +300,11 @@ func moveView(action, word string, ps []service.PlacementMovePlan, dns ui.DNSVie
 			v.Checks = append(v.Checks, ui.CheckLine{Name: name, Detail: k.Detail, OK: k.OK})
 		}
 	}
-	v.Vals = confirmVals(map[string]string{"placement": v.To, "confirm": word}, dns)
+	vals := map[string]string{"placement": target, "confirm": word}
+	if len(ps) > 0 && ps[0].Review != "" {
+		vals["review"] = ps[0].Review
+	}
+	v.Vals = confirmVals(vals, dns)
 	return v
 }
 
@@ -393,7 +419,7 @@ func (h *handler) act(note string, do func(*echo.Context, string, string) error)
 		if err := do(c, kind, id); err != nil {
 			var backup *service.BackupEnvMoveNeeded
 			if errors.As(err, &backup) {
-				return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: id, Placement: backup.Placement})
+				return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: id, Placement: backup.Placement, Pin: true})
 			}
 			var mv *service.MoveNeeded
 			if errors.As(err, &mv) {
@@ -419,7 +445,7 @@ func (h *handler) act(note string, do func(*echo.Context, string, string) error)
 // pin sets the scope's pin; with confirm (the scope's slug, from the move
 // dialog) a pin that moves envs starts their moves.
 func (h *handler) pin(c *echo.Context, kind, id string) error {
-	_, err := h.orch.PinScope(keepCtx(c), middleware.Principal(c), kind, id, c.FormValue("placement"), c.FormValue("confirm"))
+	_, err := h.orch.PinScope(service.WithPinMoveReview(keepCtx(c), c.FormValue("review")), middleware.Principal(c), kind, id, c.FormValue("placement"), c.FormValue("confirm"))
 	return err
 }
 
@@ -458,7 +484,7 @@ func (h *handler) moved(c *echo.Context, kind string, mv *service.MoveNeeded) er
 	for _, p := range mv.Plans {
 		dns.Hand, dns.Managed = append(dns.Hand, p.DNS.Hand...), append(dns.Managed, p.DNS.Managed...)
 	}
-	v := moveView(action, word, mv.Plans, h.dnsView(c, dns))
+	v := moveView(action, word, c.FormValue("placement"), mv.Plans, h.dnsView(c, dns))
 	return h.showWith(c, http.StatusOK, "", "", &v)
 }
 
@@ -470,7 +496,7 @@ func (h *handler) Move(c *echo.Context) error {
 	if err != nil {
 		var backup *service.BackupEnvMoveNeeded
 		if errors.As(err, &backup) {
-			return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: s.Env.ID, Placement: backup.Placement})
+			return h.reviewBackupMove(c, service.BackupEnvMoveReview{EnvID: s.Env.ID, Placement: backup.Placement, Pin: true})
 		}
 		msg, ok := refused(err)
 		if !ok {

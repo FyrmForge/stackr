@@ -278,12 +278,12 @@ func (o *Orchestrator) executeConnectorLifecycle(ctx context.Context, run store.
 	if run.Stage == connectorlifecycle.Upgrade && step == connectorlifecycle.RollbackStepID {
 		return o.rollbackConnectorUpgrade(ctx, in, run)
 	}
-	if step == connectorlifecycle.ForceRemoveStepID {
-		return o.executeConnectorForceRemoval(ctx, in, run)
-	}
 	if run.Stage == connectorlifecycle.Remove {
 		if err := o.checkConnectorRemovalRuntime(ctx, in, run); err != nil {
 			return fail("The connector's account settings or removal dependencies changed.")
+		}
+		if step == connectorlifecycle.ForceRemoveStepID {
+			return o.executeConnectorForceRemoval(ctx, in, run)
 		}
 		ctx = withConnectorRemovalRun(ctx, run)
 	} else if in.Image != run.Image || in.Digest != run.ImageDigest || in.Manifest != run.Manifest ||

@@ -924,7 +924,7 @@ stkr env move-recover [move-id] [flags]
 
 ### `stkr env move-status`
 
-Show an environment's backup move
+Show an environment move and its backup retention
 
 ```
 stkr env move-status [move-id] [flags]

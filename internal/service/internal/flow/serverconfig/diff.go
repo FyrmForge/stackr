@@ -66,10 +66,12 @@ type Live struct {
 	// orchestrator runs operated.CheckRecipe (a flow does not import a flow).
 	RecipeErrors map[string]string
 
-	Nodes      []NodeLive
-	Placements []PlacementLive
-	Moves      map[string][]planfile.Check // "placement->node": checks for each repoint the file asks for
-	MoveEnvs   map[string][]string         // "placement->node": env paths it moves
+	Nodes       []NodeLive
+	Placements  []PlacementLive
+	Moves       map[string][]planfile.Check // "placement->node": checks for each repoint the file asks for
+	MoveReviews map[string]string
+	MoveDetails map[string]string
+	MoveEnvs    map[string][]string // "placement->node": env paths it moves
 }
 
 // IngressLive is the tile ingress default of a managed DNS domain. Have is ""

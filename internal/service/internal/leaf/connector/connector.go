@@ -85,7 +85,10 @@ func mark(c store.Connector) store.Connector {
 }
 
 // Connected says whether a connection's setup finished.
-func Connected(c store.Connector) bool { p, _ := pendingOf(c); return p == nil && !c.Pending }
+func Connected(c store.Connector) bool {
+	p, _ := pendingOf(c)
+	return p == nil && !c.Pending && c.RemovalState != "removed"
+}
 
 // open is c's kind and its connection, decoded from the settings.
 func (l *Leaf) open(c store.Connector) (connectors.Kind, connectors.Conn, error) {
@@ -94,7 +97,7 @@ func (l *Leaf) open(c store.Connector) (connectors.Kind, connectors.Conn, error)
 		return nil, nil, errs.ErrNotFound
 	}
 	conn := k.New()
-	if p, _ := pendingOf(c); p != nil {
+	if p, _ := pendingOf(c); p != nil || c.RemovalState == "removed" {
 		return nil, nil, NoConnector{Host: c.Host}
 	}
 	if err := json.Unmarshal([]byte(c.Settings), conn); err != nil {
@@ -199,7 +202,7 @@ func (l *Leaf) list(ctx context.Context, orgID string, connected bool) ([]store.
 	}
 	cs := gitOnly(slices.Concat(own, shared))
 	if connected {
-		cs = slices.DeleteFunc(cs, func(c store.Connector) bool { return c.Pending })
+		cs = slices.DeleteFunc(cs, func(c store.Connector) bool { return c.Pending || c.RemovalState == "removed" })
 	}
 	for i := range cs {
 		cs[i].Settings = ""
@@ -493,7 +496,7 @@ func (l *Leaf) RepoURL(cs []store.Connector, raw string) string {
 // spelling is asked of.
 func (l *Leaf) Gits(ctx context.Context) ([]store.Connector, error) {
 	cs, err := l.conns.ListAll(ctx)
-	return slices.DeleteFunc(gitOnly(cs), func(c store.Connector) bool { return c.Pending }), err
+	return slices.DeleteFunc(gitOnly(cs), func(c store.Connector) bool { return c.Pending || c.RemovalState == "removed" }), err
 }
 
 // OrgOf is who owns connector id: its org, or nil for a server connector.

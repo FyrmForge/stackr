@@ -24,6 +24,7 @@ func TestDeleteEnvOrphansVolumeOnItsNode(t *testing.T) {
 	v, _, err := n.orch.volumes.Declare(ctx, volume.Scope{Kind: "env", ID: e.ID}, "data", nil)
 	must(t, err)
 	n.wFake.Volumes = []docker.VolumeInfo{{Name: v.Name, SizeBytes: 10}}
+	n.wFake.TarOut = testVolumeArchive(t)
 
 	must(t, n.orch.DeleteEnv(ctx, e.ID))
 

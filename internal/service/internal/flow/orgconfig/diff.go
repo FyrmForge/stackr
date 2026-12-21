@@ -72,10 +72,11 @@ type Live struct {
 	// IngressOpens is IngressFlips' hosts that turn public; OpensOf and MovesOf
 	// are the hosts a tier rename or delete (or a pin) makes public and the
 	// envs it moves, keyed like Impact.
-	IngressOpens map[string][]string
-	OpensOf      map[string][]string
-	MovesOf      map[string][]string
-	PinMoves     map[string]int
+	IngressOpens             map[string][]string
+	OpensOf                  map[string][]string
+	MovesOf                  map[string][]string
+	MoveReviews, MoveDetails map[string]string
+	PinMoves                 map[string]int
 	// DropsPrivate: the tier (or pr) has a private default that the file
 	// clears or replaces by a public one, with or without addresses on it:
 	// new sites would start public.
@@ -250,7 +251,8 @@ func (p *Plan) movedTiers(moves []Move, live Live) ([]store.Tier, map[string]map
 				p.block("moved: %s is still the tier of %s; rename those envs first", m.From, strings.Join(users, ", "))
 			}
 			p.add(Change{Kind: "tier-rename", Old: from, New: to, Impact: joinImpact("envs named "+from+" leave the tier", live.Impact["tier-rename:"+from]),
-				Opens: planfile.Lines(live.OpensOf["tier-rename:"+from]), Moves: planfile.Lines(live.MovesOf["tier-rename:"+from])})
+				Opens: planfile.Lines(live.OpensOf["tier-rename:"+from]), Moves: planfile.Lines(live.MovesOf["tier-rename:"+from]),
+				MoveReview: live.MoveReviews["tier-rename:"+from], Details: live.MoveDetails["tier-rename:"+from]})
 			tiers[i].Slug = to
 			vals[to] = vals[from]
 			delete(vals, from)
@@ -343,14 +345,16 @@ func (p *Plan) tiers(want Tiers, have []store.Tier, live Live) {
 			p.block("tiers: %s is still the tier of %s; rename those envs or keep the tier", t.Slug, strings.Join(users, ", "))
 		}
 		p.add(Change{
-			Kind:     "tier-delete",
-			Tile:     t.Slug,
-			Note:     "the tier and its params go; its envs keep running",
-			Impact:   live.Impact["tier-delete:"+t.Slug],
-			Opens:    planfile.Lines(live.OpensOf["tier-delete:"+t.Slug]),
-			Moves:    planfile.Lines(live.MovesOf["tier-delete:"+t.Slug]),
-			Optional: true,
-			Key:      "tier:" + t.Slug,
+			Kind:       "tier-delete",
+			Tile:       t.Slug,
+			Note:       "the tier and its params go; its envs keep running",
+			Impact:     live.Impact["tier-delete:"+t.Slug],
+			Opens:      planfile.Lines(live.OpensOf["tier-delete:"+t.Slug]),
+			Moves:      planfile.Lines(live.MovesOf["tier-delete:"+t.Slug]),
+			MoveReview: live.MoveReviews["tier-delete:"+t.Slug],
+			Details:    live.MoveDetails["tier-delete:"+t.Slug],
+			Optional:   true,
+			Key:        "tier:" + t.Slug,
 		})
 	}
 	if !slices.Equal(order, want.Slugs()) {
@@ -409,6 +413,7 @@ func (p *Plan) tierPin(w Tier, have string, live Live) {
 	if n := live.PinMoves[w.Slug]; n > 0 {
 		c.Impact = joinImpact(fmt.Sprintf("%d env(s) of %s move to another node", n, w.Slug), live.Impact["tier-pin:"+w.Slug])
 		c.Moves = planfile.Lines(live.MovesOf["tier-pin:"+w.Slug])
+		c.MoveReview, c.Details = live.MoveReviews["tier-pin:"+w.Slug], live.MoveDetails["tier-pin:"+w.Slug]
 	}
 	p.add(c)
 }

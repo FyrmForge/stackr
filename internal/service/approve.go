@@ -25,8 +25,18 @@ type ApproveOpts struct {
 	// Keep is the explicit "keep it and close the plan" of a plan whose rows
 	// are all removals with none ticked; without it that approve is refused
 	// with ErrNothingWillChange.
-	Keep       bool   `json:"keep"`
-	ApproverID string `json:"-"`
+	Keep          bool   `json:"keep"`
+	ApproverID    string `json:"-"`
+	ApproverKeyID string `json:"-"`
+}
+
+func selectedPlanJSON(data string, ticked []string) string {
+	var p planfile.Plan
+	if err := json.Unmarshal([]byte(data), &p); err != nil {
+		return data
+	}
+	selected, _ := json.Marshal(p.OnlyTicked(ticked))
+	return string(selected)
 }
 
 // checkApprove is the approve contract over a stored plan's JSON (either

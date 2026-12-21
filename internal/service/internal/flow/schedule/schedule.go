@@ -24,9 +24,10 @@ import (
 // Drivers are what a tick calls; each enqueues a job and returns.
 type Drivers struct {
 	// Schedules lists every backup schedule (the rows).
-	Schedules func(ctx context.Context) ([]store.BackupSchedule, error)
-	Backup    func(ctx context.Context, s store.BackupSchedule) error
-	Orphans   func(ctx context.Context) error
+	Schedules         func(ctx context.Context) ([]store.BackupSchedule, error)
+	Backup            func(ctx context.Context, s store.BackupSchedule) error
+	Orphans           func(ctx context.Context) error
+	MoveArchiveExpiry func(ctx context.Context) error
 	// PanelBackup and Cleanup enqueue their job; nil = no entry. Cleanup
 	// is only scheduled while cleanup_enabled is on.
 	PanelBackup func(ctx context.Context) error
@@ -96,6 +97,9 @@ func Entries(d Drivers, scheds []store.BackupSchedule, crons []store.Tile, set m
 	var out []Entry
 	if spec, ok := knobSpec(set, "orphans_schedule"); ok && knobOn(set, "orphans_enabled") {
 		out = append(out, Entry{Name: "orphans", Spec: spec, Fire: d.Orphans})
+	}
+	if d.MoveArchiveExpiry != nil {
+		out = append(out, Entry{Name: "move-archive-expiry", Spec: "*/15 * * * *", Fire: d.MoveArchiveExpiry})
 	}
 	out = append(out, Entry{Name: "image-watch", Spec: "@every 1m", Fire: d.Watch})
 	if spec, ok := knobSpec(set, "panel_backup_schedule"); ok && knobOn(set, "panel_backup_enabled") && d.PanelBackup != nil {
