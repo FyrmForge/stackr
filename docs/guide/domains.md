@@ -167,7 +167,9 @@ Without a domain it lists the domains; with one it prints the domain and its rec
 
 ## Certificates
 
-For a managed domain stackr gets wildcard certificates through DNS. A wildcard covers one level only, so stackr gets one per level in use:
+On a worker, an exact public hostname gets its own certificate. Make sure the public hostname reaches that worker for ACME validation. An explicit wildcard route on a managed domain still uses DNS validation through the controller.
+
+On the controller, stackr gets wildcard certificates through DNS for managed domains. A wildcard covers one level only, so stackr gets one per level in use:
 
 - Typed one-level names like `shop.example.com` share `*.example.com`.
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.

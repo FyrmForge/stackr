@@ -79,27 +79,31 @@ func TestBuildAllTrustedProxiesOnEveryIngress(t *testing.T) {
 	}
 }
 
-// Every ingress node solves DNS-01 the same way, through stackrd (a worker's
-// stackrd worker passes the call to the controller), with no token anywhere,
-// and issues only the wildcards of the hosts it serves.
-func TestBuildAllDNSChallengeOnEveryIngress(t *testing.T) {
+// A worker may issue an explicit wildcard, but cannot prove the parent
+// of an exact route. The controller still shares its managed certificates.
+func TestBuildAllDNSChallengeByIngress(t *testing.T) {
 	in := install
-	in.DefaultIngress, in.Managed = "ctl", []string{"example.com"}
+	in.ControllerID, in.DefaultIngress, in.Managed = "ctl", "w1", []string{"example.com"}
+	in.Accounts = []domain.Account{{Host: "b.example.com", Email: "ops@example.com"}}
 	ctl := one(row("api.a.example.com", domain.Extras{}))[0]
 	ctl.IngressNode = "ctl"
-	w := one(row("web.b.example.com", domain.Extras{}))[0]
-	w.IngressNode = "w1"
-	all, err := domain.BuildAll(in, []domain.TileRoute{ctl, w}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for n, wild := range map[string]string{"ctl": "*.a.example.com", "w1": "*.b.example.com"} {
-		cfg := string(all[n])
-		if !strings.Contains(cfg, `"provider":{"name":"stackr"}`) || !strings.Contains(cfg, `"automate":["`+wild+`"]`) {
-			t.Errorf("%s: want its own wildcard %s alone on DNS-01: %s", n, wild, cfg)
+	exact := one(row("web.b.example.com", domain.Extras{}))[0]
+	wild := one(row("*.c.example.com", domain.Extras{}))[0]
+	for range 2 {
+		all, err := domain.BuildAll(in, []domain.TileRoute{ctl, exact, wild}, nil, nil)
+		must(t, err)
+		for n, cfg := range all {
+			s := string(cfg)
+			if strings.Contains(s, "{env.") || strings.Contains(s, "token") {
+				t.Errorf("%s: secret in config", n)
+			}
 		}
-		if strings.Contains(cfg, "{env.") || strings.Contains(cfg, "token") {
-			t.Errorf("%s: a secret in the config", n)
+		if !strings.Contains(string(all["ctl"]), `"automate":["*.a.example.com"]`) {
+			t.Errorf("controller: %s", all["ctl"])
+		}
+		cfg := string(all["w1"])
+		if strings.Contains(cfg, "*.b.example.com") || !strings.Contains(cfg, `"subjects":["*.c.example.com"]`) || !strings.Contains(cfg, `"provider":{"name":"stackr"}`) || !strings.Contains(cfg, `"email":"ops@example.com"`) || !strings.Contains(cfg, `"subjects":["web.b.example.com"]`) {
+			t.Errorf("worker: %s", cfg)
 		}
 	}
 }

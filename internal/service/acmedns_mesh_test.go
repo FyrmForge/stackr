@@ -13,6 +13,7 @@ import (
 
 	"github.com/libdns/libdns"
 
+	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 	"github.com/FyrmForge/stackr/internal/worker"
 )
@@ -64,6 +65,19 @@ func TestACMEHostsServed(t *testing.T) {
 	must(t, o.store.Settings.Set(ctx, settingDefaultIngress, "w1"))
 	must(t, o.store.Routes.Create(ctx, store.Route{ID: "r1", Host: "app.acme.dev", Mode: "https", Target: "http://x", CreatedAt: time.Now()}))
 	must(t, o.store.Routes.Create(ctx, store.Route{ID: "r2", Host: "*.wild.dev", Mode: "https", Target: "http://x", CreatedAt: time.Now()}))
+	// Check generated issuer subjects against the same worker route set
+	// used by acmeHostsServed below.
+	routes, err := o.externalRoutes(ctx)
+	must(t, err)
+	var rs []domain.NodeRoute
+	for _, r := range routes {
+		rs = append(rs, domain.NodeRoute{Route: r})
+	}
+	cfg, err := domain.BuildNode("w1", domain.Install{AdminListen: ProxyAdmin, DefaultIngress: "w1", ControllerID: "ctl", Managed: []string{"acme.dev", "wild.dev"}}, nil, rs, nil)
+	must(t, err)
+	if strings.Contains(string(cfg), "*.acme.dev") || !strings.Contains(string(cfg), `"subjects":["*.wild.dev"]`) || !strings.Contains(string(cfg), "app.acme.dev") {
+		t.Fatalf("worker: %s", cfg)
+	}
 	rr := func(name string) []libdns.RR { return []libdns.RR{{Name: name, Type: "TXT", Data: "x"}} }
 	for _, c := range []struct {
 		zone, name string

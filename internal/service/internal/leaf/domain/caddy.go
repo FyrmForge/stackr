@@ -51,13 +51,14 @@ type Install struct {
 	// DefaultIngress is the node the panel route and any route without an
 	// ingress node of its own follow. Only BuildNode and BuildAll read it.
 	DefaultIngress string
+	ControllerID   string // only the controller may request implicit wildcard certificates
 	// IngressNodes are the nodes tagged ingress: BuildAll makes each one a
 	// config even with nothing routed to it, so its probe answers.
 	IngressNodes []string
 	// Probe is the port-forward probe's path: on every host, over HTTP and
-	// HTTPS, it answers ProbeID (BuildNode sets it to the node's id), so a
+	// HTTPS, it answers NodeID (BuildNode sets it to the node's id), so a
 	// request from outside tells which node a NAT forwards to. "" = none.
-	Probe, ProbeID string
+	Probe, NodeID string
 	// AccessLog turns on JSON access logs to stdout (logger http.log.access)
 	// for the tile-serving servers. By default the line carries no query
 	// string, no headers but User-Agent, and the client address; the three
@@ -157,9 +158,9 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		}
 	}
 
-	if in.Probe != "" && in.ProbeID != "" {
+	if in.Probe != "" && in.NodeID != "" {
 		r := route{"match": []route{{"path": []string{in.Probe}}}, "terminal": true,
-			"handle": []route{{"handler": "static_response", "status_code": 200, "body": in.ProbeID}}}
+			"handle": []route{{"handler": "static_response", "status_code": 200, "body": in.NodeID}}}
 		plain, secure = append(plain, placed{"", in.Probe, r}), append(secure, placed{"", in.Probe, r})
 	}
 
@@ -257,7 +258,12 @@ func Build(in Install, tiles []TileRoute, routes []Route, expand Expand) (json.R
 		// failing DNS-01 must not take its certificate down. Beside a
 		// wildcard it is automated on its own certificate.
 		panel := func(h string) bool { return in.PanelHost != "" && (h == in.PanelHost || h == "registry."+in.PanelHost) }
-		wild := WildcardSubjects(in.Managed, slices.DeleteFunc(slices.Clone(hosts), panel))
+		// Workers can prove only routed names. Keep explicit wildcard
+		// routes on DNS-01 via policies, but never widen an exact host.
+		var wild []Wildcard
+		if in.NodeID == in.ControllerID {
+			wild = WildcardSubjects(in.Managed, slices.DeleteFunc(slices.Clone(hosts), panel))
+		}
 		tlsApp := route{"automation": route{"policies": policies(in, hosts, wild)}}
 		if len(wild) > 0 {
 			// Managed, so hosts a wildcard covers get no certificate of their own.
@@ -292,7 +298,7 @@ func BuildNode(node string, in Install, tiles []TileRoute, routes []NodeRoute, e
 	if in.DefaultIngress != node {
 		in.PanelHost = ""
 	}
-	in.ProbeID = node
+	in.NodeID = node
 	var ts []TileRoute
 	for _, t := range tiles {
 		if at(t.IngressNode) {
@@ -632,7 +638,7 @@ type Wildcard struct{ Subject, Domain string }
 // names (tile.stack.org.<root>) share *.stack.org.<root>; typed one-level
 // names share *.<domain>. An apex, a host in no managed domain and a
 // wildcard host get none (the apex keeps its own certificate). hosts are
-// one node's, so each ingress node issues only the wildcards it serves.
+// filtered to the controller. Workers only request explicit wildcards.
 func WildcardSubjects(managed, hosts []string) []Wildcard {
 	var out []Wildcard
 	for _, h := range hosts {
