@@ -1,52 +1,178 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"reflect"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
 )
 
-const keyPrivateInventory = "inventory/private-dns"
+const (
+	keyHosts            = "inventory/hosts"       // legacy
+	keyPrivateInventory = "inventory/private-dns" // legacy
+	keyDNSInventory     = "inventory/dns"
+	maxDNSInventory     = 1 << 20 // connector storage request limit
+)
 
+// The versioned value holds one atomic snapshot. Separate legacy keys could
+// have been written on different passes and cannot prove record ownership.
 type privateDNSCache struct {
+	Version int             `json:"version"`
+	Hosts   []string        `json:"hosts"`
 	Held    []string        `json:"held"`
 	Records []PrivateRecord `json:"records"`
 }
 
-func (r *Runtime) privateInventory(ctx context.Context) privateDNSCache {
-	if !r.privateKnown {
-		saved, _, err := loadJSON[privateDNSCache](ctx, r.St, keyPrivateInventory)
-		if err == nil {
-			r.lastPrivateInventory, r.privateKnown = saved, true
+type dnsInventoryState struct {
+	current, saved privateDNSCache
+	loaded, dirty  bool
+	warning        string
+	// Names decided by partial inventories while the baseline was unreadable.
+	decided  map[string]bool
+	withheld bool
+}
+
+func (c privateDNSCache) equal(other privateDNSCache) bool {
+	return c.Version == other.Version && slices.Equal(c.Hosts, other.Hosts) && slices.Equal(c.Held, other.Held) && slices.Equal(c.Records, other.Records)
+}
+
+// retain carries forward only owners omitted from a partial inventory.
+func (c *privateDNSCache) retain(old privateDNSCache, named map[string]bool, records bool) {
+	for _, host := range old.Hosts {
+		if !named[host] {
+			c.Hosts = append(c.Hosts, host)
 		}
 	}
-	return r.lastPrivateInventory
+	for _, host := range old.Held {
+		if !named[host] {
+			c.Held = append(c.Held, host)
+		}
+	}
+	if records {
+		for _, rec := range old.Records {
+			if !named[normHost(rec.Owner)] {
+				c.Records = append(c.Records, rec)
+			}
+		}
+	}
+}
+
+func (c *privateDNSCache) order() {
+	slices.Sort(c.Hosts)
+	slices.Sort(c.Held)
+	slices.SortFunc(c.Records, func(a, b PrivateRecord) int {
+		return cmp.Or(strings.Compare(a.Owner, b.Owner), strings.Compare(a.Name, b.Name), strings.Compare(a.Type, b.Type), strings.Compare(a.Value, b.Value))
+	})
+}
+
+func (r *Runtime) loadDNSInventory(ctx context.Context) (privateDNSCache, bool, error) {
+	saved, found, err := loadJSON[privateDNSCache](ctx, r.St, keyDNSInventory)
+	if err != nil {
+		return privateDNSCache{}, false, err
+	}
+	if found {
+		if saved.Version != 1 {
+			return privateDNSCache{}, false, errors.New("invalid DNS snapshot version")
+		}
+		return saved, false, nil
+	}
+	hosts, hasHosts, err := loadJSON[[]string](ctx, r.St, keyHosts)
+	if err != nil {
+		return privateDNSCache{}, false, err
+	}
+	old, hasPrivate, err := loadJSON[privateDNSCache](ctx, r.St, keyPrivateInventory)
+	if err != nil {
+		return privateDNSCache{}, false, err
+	}
+	return privateDNSCache{Hosts: hosts, Held: old.Held}, hasHosts || hasPrivate, nil
+}
+
+func (r *Runtime) privateInventory(ctx context.Context) privateDNSCache {
+	state := &r.inventory
+	if state.loaded {
+		return state.current
+	}
+	saved, legacy, err := r.loadDNSInventory(ctx)
+	if err != nil {
+		state.warning = "The saved private DNS inventory could not be read. Stackr will retry."
+		r.Log.Warn("could not read the private DNS inventory", "err", errText(err))
+		return state.current
+	}
+	state.saved = saved
+	if state.decided == nil {
+		state.current = saved
+	} else {
+		state.current.retain(saved, state.decided, !state.withheld)
+		state.current.order()
+		state.decided = nil
+		state.withheld = false
+	}
+	state.loaded = true
+	if legacy {
+		state.dirty = true
+		state.warning = "Waiting for fresh private DNS records before upgrading the saved inventory."
+	}
+	return state.current
 }
 
 func (r *Runtime) updatePrivateInventory(ctx context.Context, inv Inventory) privateDNSCache {
+	state := &r.inventory
 	old := r.privateInventory(ctx)
-	next := privateDNSCache{Held: inv.ProbeHosts(), Records: inv.PrivateRecords}
-	if !inv.Complete {
+	next := privateDNSCache{Version: 1, Hosts: inv.Hosts(), Held: inv.ProbeHosts()}
+	if inv.PrivateRecordsGeneration != "" {
+		next.Records = slices.Clone(inv.PrivateRecords)
+	}
+	if inv.Complete {
+		if !state.loaded {
+			state.loaded, state.dirty = true, true
+		}
+		state.decided = nil
+		state.withheld = false
+	} else {
 		named := inv.Named()
-		for _, name := range old.Held {
-			if !named[name] {
-				next.Held = append(next.Held, name)
+		next.retain(old, named, inv.PrivateRecordsGeneration != "")
+		if !state.loaded {
+			if state.decided == nil {
+				state.decided = map[string]bool{}
 			}
-		}
-		// Without a records generation, this inventory no longer grants
-		// access to record values. Keep the name holds without their data.
-		if inv.PrivateRecordsGeneration != "" {
-			for _, rec := range old.Records {
-				if !named[normHost(rec.Owner)] {
-					next.Records = append(next.Records, rec)
-				}
+			for host := range named {
+				state.decided[host] = true
 			}
+			state.withheld = state.withheld || inv.PrivateRecordsGeneration == ""
 		}
 	}
-	if !reflect.DeepEqual(old, next) {
-		if err := saveJSON(ctx, r.St, keyPrivateInventory, next); err != nil {
-			r.Log.Warn("private DNS records were not saved")
-		}
-		r.lastPrivateInventory, r.privateKnown = next, true
+	next.order()
+	state.current = next
+	// DNS must serve the new answer even while storage is slow or unavailable.
+	if r.node != nil && r.node.DNS != nil {
+		r.node.DNS.SetInventory(next.Hosts, next.Held, next.Records)
 	}
+	if !state.loaded {
+		return next
+	}
+	if !state.dirty && next.equal(state.saved) {
+		state.warning = ""
+		return next
+	}
+	// Even a write that returned an error may have landed. Retry the latest
+	// snapshot on the next usable pass, including a return to the old values.
+	state.dirty = true
+	raw, err := json.Marshal(next)
+	if len(raw) > maxDNSInventory {
+		state.warning = "The private DNS inventory exceeds 1 MiB. A restart will use the last saved inventory."
+		r.Log.Warn("private DNS inventory too large", "bytes", len(raw))
+		return next
+	}
+	if err == nil {
+		err = r.St.Put(ctx, keyDNSInventory, raw)
+	}
+	if err != nil {
+		state.warning = "Private DNS changes could not be saved. Stackr will retry. A restart may restore older data."
+		r.Log.Warn("private DNS inventory was not saved", "err", errText(err))
+		return next
+	}
+	state.saved, state.dirty, state.warning = next, false, ""
 	return next
 }

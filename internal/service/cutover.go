@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/libdns/libdns"
+
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
@@ -433,7 +435,11 @@ func (o *Orchestrator) cutoverHost(ctx context.Context, raw HostPlan, passGen st
 			}
 			if report != "" {
 				r.Report = report
-				o.openProblem(ctx, "alert.cutover."+p.Host, SevWarning, cutoverReportLine(p.Host, report))
+				msg := cutoverReportLine(p.Host, report)
+				o.updateProblem(ctx, "alert.cutover."+p.Host, SevWarning, msg, func(row *problemRow) {
+					// The normal 300-character summary could hide whole records.
+					row.Message = strings.Join(strings.Fields(msg), " ")
+				})
 			} else {
 				r.Report = ""
 				o.clearProblem(ctx, "alert.cutover."+p.Host)
@@ -762,6 +768,9 @@ func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen, host string
 	if !ok || s.DNSGen != gen {
 		return false, "Waiting for the Tailscale connector to apply the DNS change."
 	}
+	if s.DNSWithdrawals[canonHost(host)] {
+		return false, "Waiting for review of the interrupted split DNS removal for " + host + ". Check the rule in the Tailscale admin console."
+	}
 	if toPrivate && s.DNSForeign[canonHost(host)] {
 		return false, "Waiting for you to delete the split DNS entry for " + host + " in the Tailscale admin console, under DNS. stackr did not write it."
 	}
@@ -770,9 +779,17 @@ func (o *Orchestrator) cutoverSplitApplied(ctx context.Context, gen, host string
 
 // ---- public DNS ----
 
+func (o *Orchestrator) cutoverLiveDNS(ctx context.Context, z store.DNSDomain) ([]libdns.RR, error) {
+	a, err := o.dnsAccounts(ctx, z.ConnectorID, z.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	return o.dns.Live(ctx, z.ConnectorID, a, z.Name)
+}
+
 // cutoverRecordsGone runs the records sync and checks that no record stackr
 // made is left for host. report is a JSON list of the answers that survive
-// (adopted records, ones stackr did not make, CNAMEs, wildcards): reported,
+// (adopted or foreign addresses, CNAMEs, redirects and wildcards): reported,
 // never deleted. why is set while stackr's own are still there.
 func (o *Orchestrator) cutoverRecordsGone(ctx context.Context, host string) (report, why string, err error) {
 	_ = o.reconcileDNS(ctx, nil) // its error is about the zones as a whole; the check below is about this host
@@ -794,18 +811,17 @@ func (o *Orchestrator) cutoverRecordsGone(ctx context.Context, host string) (rep
 			return "", "Waiting for the public DNS records to be removed.", nil
 		}
 	}
-	a, err := o.dnsAccounts(ctx, z.ConnectorID, z.OrgID)
+	live, err := o.cutoverLiveDNS(ctx, z)
 	if err != nil {
 		return "", "", err
 	}
-	live, err := o.dns.Live(ctx, z.ConnectorID, a, z.Name)
-	if err != nil {
-		return "", "", err
-	}
-	var left []cutoverAnswer
+	var left []dnscap.Ref
 	for _, rr := range live {
-		if (rr.Type == "A" || rr.Type == "AAAA" || rr.Type == "CNAME") && answers(rr.Name, name) {
-			left = append(left, cutoverAnswer{Name: rr.Name, Type: rr.Type, Value: rr.Data})
+		if !answers(rr.Name, name) {
+			continue
+		}
+		if answer, ok := dnscap.PublicAnswer(rr); ok {
+			left = append(left, answer)
 		}
 	}
 	if len(left) == 0 {
@@ -833,7 +849,8 @@ func (o *Orchestrator) cutoverRecordsWritten(ctx context.Context, host string) (
 	if wants == nil && werr != nil {
 		return "", werr // nothing could be worked out: never ready
 	}
-	held, need := false, 0
+	held := false
+	var need []dnscap.Want
 	rows, err := o.dns.Records(ctx)
 	if err != nil {
 		return "", err
@@ -849,9 +866,9 @@ func (o *Orchestrator) cutoverRecordsWritten(ctx context.Context, host string) (
 		if w.Type != "A" && w.Type != "AAAA" {
 			continue
 		}
-		need++
+		need = append(need, w)
 		if !slices.ContainsFunc(rows, func(r store.DNSRecord) bool {
-			return r.Zone == z.Name && strings.EqualFold(r.Name, name) && r.Type == w.Type && r.Value == w.Value
+			return r.Zone == z.Name && strings.EqualFold(r.Name, name) && r.Type == w.Type && dnscap.SameValue(w.Type, r.Value, w.Value)
 		}) {
 			if rerr != nil {
 				return "", rerr
@@ -859,11 +876,27 @@ func (o *Orchestrator) cutoverRecordsWritten(ctx context.Context, host string) (
 			return "Waiting for the public DNS records to be written.", nil
 		}
 	}
-	if need == 0 && held {
+	if len(need) == 0 {
+		if !held {
+			return "", nil
+		}
 		if rerr != nil {
 			return "", rerr
 		}
 		return "Waiting for the public DNS records to be written.", nil
+	}
+	// Reconciliation may skip unchanged rows. Read the zone once for all
+	// addresses of this host before telling the connector to withdraw split DNS.
+	live, err := o.cutoverLiveDNS(ctx, z)
+	if err != nil {
+		return "Waiting for the DNS provider to respond. Private access stays active while Stackr retries.", nil
+	}
+	for _, w := range need {
+		if !slices.ContainsFunc(live, func(rr libdns.RR) bool {
+			return strings.EqualFold(rr.Name, name) && strings.EqualFold(rr.Type, w.Type) && dnscap.SameValue(w.Type, rr.Data, w.Value)
+		}) {
+			return fmt.Sprintf("Waiting for the DNS provider to confirm %s %s for %s. Private access stays active while Stackr retries.", w.Type, w.Value, host), nil
+		}
 	}
 	return "", nil
 }
@@ -883,20 +916,14 @@ func answers(rname, name string) bool {
 	return false
 }
 
-type cutoverAnswer struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
-}
-
 func cutoverReportLine(host, report string) string {
-	var as []cutoverAnswer
+	var as []dnscap.Ref
 	_ = json.Unmarshal([]byte(report), &as)
 	parts := make([]string, len(as))
 	for i, a := range as {
 		parts[i] = a.Type + " " + a.Name + " " + a.Value
 	}
-	return host + " is private, but public DNS still has records stackr did not make: " + strings.Join(parts, ", ") + ". Remove them where they live."
+	return "Review the public DNS records left in place for " + host + " (" + strings.Join(parts, ", ") + ")."
 }
 
 // ---- verbs ----

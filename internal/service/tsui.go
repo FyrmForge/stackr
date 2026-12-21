@@ -240,7 +240,7 @@ func (o *Orchestrator) TailscaleStatus(ctx context.Context, by *Principal) (Tail
 		v.Phase, v.Joined, v.TailnetIP, v.ListenerOK = s.Phase, s.Phase == "joined", s.TailnetIP, s.ListenerOK
 		v.LastReport = s.At.UTC().Format(time.RFC3339)
 		if plan, err := o.ingressPlan(ctx); err == nil {
-			v.DNSInSync = s.DNSGen != "" && s.DNSGen == plan.Generation
+			v.DNSInSync = s.DNSGen != "" && s.DNSGen == plan.Generation && len(s.DNSForeign) == 0 && len(s.DNSWithdrawals) == 0
 		}
 	}
 	if in, err := o.extconn.Get(ctx, b.InstallID); err == nil {

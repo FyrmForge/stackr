@@ -24,9 +24,11 @@ const (
 	wApproval      = "approval"
 	wTraffic       = "traffic"
 	wSplitDNS      = "split_dns"
+	wWithdrawal    = "dns_withdrawal"
 	wForeign       = "foreign_entry"
 	wListener      = "listener"
 	wClientTooOld  = "client_too_old"
+	wDNSCache      = "dns_cache"
 	wState         = "state"
 	wControl       = "control"
 	maxStackrReply = 4 << 20
@@ -150,7 +152,8 @@ type Status struct {
 	DNSGeneration string `json:"dns_generation"`
 	// DNSForeign are hosts whose split DNS entry is someone else's, left alone: DNSGeneration
 	// still says every other host of that generation is applied.
-	DNSForeign []string `json:"dns_foreign,omitempty"`
+	DNSForeign     []string `json:"dns_foreign,omitempty"`
+	DNSWithdrawals []string `json:"dns_withdrawals,omitempty"`
 	// Probed are the hosts whose visitor-path probe passed on the last tick,
 	// against the inventory generation ProbedGeneration. Panel DNS publication gates on them.
 	Probed           []string `json:"probed"`
@@ -347,17 +350,25 @@ type warner struct {
 	synced map[string]bool
 }
 
-var allWarnings = []string{wOAuth, wJoin, wApproval, wTraffic, wSplitDNS, wForeign, wListener, wClientTooOld, wState, wControl}
+var allWarnings = []string{wOAuth, wJoin, wApproval, wTraffic, wSplitDNS, wWithdrawal, wForeign, wListener, wClientTooOld, wState, wDNSCache, wControl}
 
 func newWarner(st Stackr) *warner {
 	return &warner{st: st, have: map[string]string{}, synced: map[string]bool{}}
 }
 
 func (w *warner) apply(ctx context.Context, want map[string]string) {
+	w.applyRun(ctx, want, true)
+}
+
+// Only a usable inventory can confirm that a previous cache failure is resolved.
+func (w *warner) applyRun(ctx context.Context, want map[string]string, cacheKnown bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, n := range allWarnings {
 		msg, on := want[n]
+		if n == wDNSCache && !cacheKnown && !on {
+			continue
+		}
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}

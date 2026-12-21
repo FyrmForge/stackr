@@ -56,8 +56,10 @@ type tsRun struct {
 	DNSGen     string // the plan generation its split DNS applied
 	// DNSForeign are the hosts of that generation whose split DNS entry is someone else's: left alone, not applied.
 	DNSForeign map[string]bool
-	Cleanup    string // none | done | failed
-	LoggedOut  bool   // the cleanup logged the device out of the tailnet
+	// DNSWithdrawals are unconfirmed removals, including names no longer requested.
+	DNSWithdrawals map[string]bool
+	Cleanup        string // none | done | failed
+	LoggedOut      bool   // the cleanup logged the device out of the tailnet
 	// DeviceDeleted: the connector deleted the machine through the API.
 	// DeviceName is the name the tailnet gave the device.
 	DeviceDeleted bool
@@ -497,6 +499,7 @@ type tsStatusBody struct {
 	ListenerOK       bool     `json:"listener_ok"`
 	DNSGeneration    string   `json:"dns_generation"`
 	DNSForeign       []string `json:"dns_foreign"`
+	DNSWithdrawals   []string `json:"dns_withdrawals"`
 	Cleanup          string   `json:"cleanup"`
 	LoggedOut        bool     `json:"logged_out"`
 	DeviceDeleted    bool     `json:"device_deleted"`
@@ -568,9 +571,15 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 			s.DNSForeign[canonHost(h)] = true
 		}
 	}
+	if len(body.DNSWithdrawals) > 0 {
+		s.DNSWithdrawals = make(map[string]bool, len(body.DNSWithdrawals))
+		for _, h := range body.DNSWithdrawals {
+			s.DNSWithdrawals[canonHost(h)] = true
+		}
+	}
 	prev, _ := o.ts.get(in.ID)
 	o.ts.set(in.ID, s)
-	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) || !maps.Equal(prev.ProbeFailed, s.ProbeFailed) {
+	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) || !maps.Equal(prev.DNSWithdrawals, s.DNSWithdrawals) || !maps.Equal(prev.ProbeFailed, s.ProbeFailed) {
 		o.cutoverKick(ctx) // a waiting cutover need not sit out its timer
 	}
 	o.tsListenerProblem(ctx, in, s, prev)

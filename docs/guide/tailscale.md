@@ -122,6 +122,10 @@ Declare TXT and MX records on a private application hostname, or declare records
 
 A hostname with private custom records cannot switch to public until the records are removed. Existing values at the public provider need a separate ownership review. Headscale supports private addresses here. Adding custom records to Headscale private names is refused.
 
+The connector saves private hostnames and records together. If a save fails, it keeps serving the latest answers and retries on the next inventory update. Until the warning clears, a restart during an outage can restore only the last saved snapshot. On upgrade from separate caches, the connector keeps the saved hostnames and waits for fresh record values.
+
+A snapshot can be up to 1 MiB and shares the connector’s 10 MiB storage allowance. If the snapshot is too large, reduce the private DNS inventory. The previous snapshot stays intact.
+
 ## Panel access
 
 In Admin → Domains and proxy, set **Panel access** to **Public** or **Tailnet only**. The setting appears after a Tailscale install and stays visible when the panel is tailnet-only.

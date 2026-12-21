@@ -6,6 +6,7 @@ import (
 
 	"errors"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -155,8 +156,39 @@ func (l *Leaf) WithZone(ctx context.Context, id string, p Provider, zone string,
 	return fn(p)
 }
 
-// blocks is a live record that stops stackr putting an address on its
-// name: an address of its own, or a CNAME, which no other record shares.
+// Namecheap forwarding records also publish an address at their name.
+func forwarding(typ string) bool {
+	switch strings.ToUpper(typ) {
+	case "URL", "URL301", "FRAME":
+		return true
+	}
+	return false
+}
+
+// DisplayValue hides credentials, path, query and fragment in forwarding URLs.
+func DisplayValue(r libdns.RR) string {
+	if !forwarding(r.Type) {
+		return r.Data
+	}
+	u, err := url.Parse(r.Data)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "(forwarding target hidden)"
+	}
+	target := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}
+	if u.Path != "" && u.Path != "/" {
+		target.Path = "/…"
+		return target.Scheme + "://" + target.Host + target.Path
+	}
+	return target.String()
+}
+
+func blocksAddress(typ string) bool {
+	switch strings.ToUpper(typ) {
+	case "A", "AAAA", "CNAME":
+		return true
+	}
+	return forwarding(typ)
+}
 func blocks(r libdns.RR, name string) bool {
 	return strings.EqualFold(r.Name, name) && (r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME")
 }
@@ -984,6 +1016,15 @@ func sameOpts(live, want, row map[string]string) bool {
 
 func rr(name, typ, value string) libdns.Record {
 	return libdns.RR{Name: name, Type: typ, Data: value, TTL: TTL * time.Second}
+}
+
+// PublicAnswer returns a display-safe reference for a record that can
+// direct public traffic. Never use its redacted value for provider writes.
+func PublicAnswer(r libdns.RR) (Ref, bool) {
+	if !blocksAddress(r.Type) {
+		return Ref{}, false
+	}
+	return Ref{Name: r.Name, Type: r.Type, Value: DisplayValue(r)}, true
 }
 
 // Ref names one record in a zone: Name relative, "@" the apex.

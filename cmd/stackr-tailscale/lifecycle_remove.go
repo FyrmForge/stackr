@@ -168,34 +168,11 @@ func (r *Runtime) removeKnownDevices(ctx context.Context, s Settings, keys []str
 // cleanupVerifiedSplit leaves a matching unfinished write for an operator to
 // reconcile. A pending intent alone does not prove that we created a live entry.
 func cleanupVerifiedSplit(ctx context.Context, api SplitAPI, token string, box Box) int {
-	written, _, err := loadJSON[map[string][]string](ctx, box, keyWritten)
-	if err != nil {
+	err := cleanupSplitLedger(ctx, api, token, box, true)
+	if errors.Is(err, errUnverifiedSplit) {
 		return removeUnverified
 	}
-	pending, _, err := loadJSON[Pending](ctx, box, keyPending)
 	if err != nil {
-		return removeUnverified
-	}
-	live, err := api.GetSplit(ctx, token)
-	if err != nil {
-		return removeFailed
-	}
-	if len(unresolvedSplit(live, written, pending)) != 0 {
-		return removeUnverified
-	}
-	var remove []string
-	for host, value := range live {
-		if ownsSplit(written, host, value) {
-			remove = append(remove, host)
-		}
-	}
-	slices.Sort(remove)
-	if len(remove) != 0 {
-		if err := api.PatchSplit(ctx, token, nil, remove); err != nil {
-			return removeFailed
-		}
-	}
-	if box.Delete(ctx, keyWritten) != nil || box.Delete(ctx, keyPending) != nil {
 		return removeFailed
 	}
 	return 0

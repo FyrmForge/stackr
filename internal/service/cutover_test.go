@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -666,4 +667,194 @@ func rowCode(r cutRig, id, name string) string {
 		return cn.Code
 	}
 	return ""
+}
+
+func TestCutoverPublicWarningSurvivesPrivateSuccess(t *testing.T) {
+	for _, rr := range []libdns.RR{
+		{Name: "shop", Type: "A", Data: "192.0.2.77"},
+		{Name: "shop", Type: "AAAA", Data: "2001:db8::42"},
+		{Name: "shop", Type: "CNAME", Data: "parking.example."},
+		{Name: "*", Type: "A", Data: "192.0.2.9"},
+		{Name: "shop", Type: "URL", Data: "http://parking.example/"},
+		{Name: "shop", Type: "URL301", Data: "https://redirect.example/"},
+		{Name: "shop", Type: "FRAME", Data: "https://frame.example/"},
+	} {
+		t.Run(rr.Type+"-"+rr.Name, func(t *testing.T) {
+			t.Parallel()
+			r := newCutRig(t)
+			ctx := t.Context()
+			const host = "shop.acme.dev"
+			d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+			must(t, err)
+			if len(r.records(host)) != 1 {
+				t.Fatal("missing managed public record")
+			}
+			txt := libdns.RR{Name: "shop", Type: "TXT", Data: "unrelated"}
+			r.env.DNS.Put("acme.dev", rr, txt)
+			_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+			must(t, err)
+			r.settle(t)
+			mustFlags(t, r.want(t, host), false, false, true, true)
+			zone := r.env.DNS.Zone("acme.dev")
+			if !slices.Contains(zone, rr) || !slices.Contains(zone, txt) {
+				t.Fatalf("lost foreign records: %v", zone)
+			}
+			for _, record := range zone {
+				if record.Name == "shop" && record.Type == "A" && record != rr {
+					t.Errorf("owned address remains: %v", record)
+				}
+			}
+			ps, err := r.env.Orch.Problems(ctx)
+			must(t, err)
+			if !slices.ContainsFunc(ps, func(p service.Problem) bool {
+				return p.Key == "cutover."+host && strings.Contains(p.Message, rr.Data) && !strings.Contains(p.Message, txt.Data)
+			}) {
+				t.Errorf("missing warning for %v after private DNS succeeded: %+v", rr, ps)
+			}
+		})
+	}
+}
+
+func TestCutoverDNSFailureAcrossRestart(t *testing.T) {
+	t.Parallel()
+	r := newCutRig(t)
+	ctx := t.Context()
+	const host = "shop.acme.dev"
+	d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+	must(t, err)
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+	must(t, err)
+	r.env.DNS.Fail(errors.New("public DNS unavailable"))
+	r.status(true, "")
+	for range 2 {
+		r.pass(t)
+		if p := r.want(t, host); p.PublicRoute || p.SplitDNS || len(r.records(host)) != 1 {
+			t.Fatalf("advanced while public DNS unavailable: %+v", p)
+		}
+		r.env.Orch.RestartCutoverForTest()
+	}
+	r.env.DNS.Fail(nil)
+	r.env.Orch.CutoverPauseOverForTest()
+	r.settle(t)
+	mustFlags(t, r.want(t, host), false, false, true, true)
+	if len(r.records(host)) != 0 {
+		t.Fatal("owned public record survived recovery")
+	}
+}
+
+// On the way back to public, a local row alone cannot prove that the
+// address is still available before the connector withdraws split DNS.
+func TestCutoverPublicReturnChecksLiveAddress(t *testing.T) {
+	for _, tc := range []string{"missing", "wrong address", "read failure", "IPv6"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			r := newCutRig(t)
+			ctx := t.Context()
+			const host = "shop.acme.dev"
+			if tc == "IPv6" {
+				must(t, r.env.Orch.SetSettings(ctx, map[string]string{"ipv6": "true"}))
+				setIP(t, r.env, "2001:db8::1")
+			}
+			d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "tailscale"})
+			must(t, err)
+			r.settle(t)
+			_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "direct", rowCode(r, d.ID, "direct"))
+			must(t, err)
+			must(t, r.env.Orch.ReconcileDNSForTest(ctx))
+			r.env.Orch.WaitDNS()
+			if len(r.records(host)) != 1 {
+				t.Fatal("expected one public record before provider drift")
+			}
+			original := r.env.DNS.Zone("acme.dev")
+			if tc == "read failure" {
+				r.env.DNS.FailReads(errors.New("provider unavailable"))
+			} else {
+				r.env.DNS.Records["acme.dev"] = slices.DeleteFunc(slices.Clone(original), func(rr libdns.RR) bool { return rr.Name == "shop" && (rr.Type == "A" || rr.Type == "AAAA") })
+				if tc == "wrong address" {
+					r.env.DNS.Put("acme.dev", a("shop", "192.0.2.99"))
+				}
+			}
+			r.status(true, "stale")
+			for range 2 {
+				if !r.pass(t) {
+					t.Fatal("finished without verifying public DNS")
+				}
+				mustFlags(t, r.want(t, host), true, true, true, true)
+				if c, ok := r.row(t, host); !ok || c.Step != "routes" || c.Error == "" {
+					t.Fatalf("expected a reason to wait for DNS: %+v", c)
+				}
+				moves, err := r.env.Orch.HostMoves(ctx)
+				must(t, err)
+				if text := moves[host].Text; !strings.Contains(text, "DNS provider") || !strings.Contains(text, "Private access stays active") || !strings.Contains(text, "retries") {
+					t.Errorf("missing DNS retry explanation: %q", text)
+				}
+				if !r.inventoryDNS(t, host) {
+					t.Fatal("withdrew split DNS before confirming public DNS")
+				}
+				r.env.Orch.RestartCutoverForTest()
+			}
+			r.env.DNS.FailReads(nil)
+			if tc == "IPv6" {
+				for i, rr := range original {
+					if rr.Name == "shop" && rr.Type == "AAAA" {
+						original[i].Data = "2001:0db8:0:0:0:0:0:1"
+					}
+				}
+			}
+			r.env.DNS.Records["acme.dev"] = original
+			r.pass(t)
+			mustFlags(t, r.want(t, host), true, true, true, false)
+			r.settle(t)
+			mustFlags(t, r.want(t, host), true, true, false, false)
+		})
+	}
+}
+
+func TestCutoverReportsAllPublicAnswersWithoutURLSecrets(t *testing.T) {
+	t.Parallel()
+	r := newCutRig(t)
+	ctx := t.Context()
+	const host = "shop.acme.dev"
+	d, err := r.env.Orch.AttachDomain(ctx, r.dev.ID, service.DomainSpec{Host: host, TileIngress: "direct"})
+	must(t, err)
+	records := []libdns.RR{
+		{Name: "*", Type: "URL301", Data: "https://private-user:private-pass@redirect.example/private-path?private-query#private-fragment"},
+		{Name: "shop", Type: "FRAME", Data: "private-invalid-url"},
+		{Name: "elsewhere", Type: "URL", Data: "https://unrelated.example/"},
+	}
+	want := []string{"URL301 * https://redirect.example/…", "FRAME shop (forwarding target hidden)"}
+	for i := 1; i <= 24; i++ {
+		ip := fmt.Sprintf("192.0.2.%d", i)
+		records = append(records, libdns.RR{Name: "shop", Type: "A", Data: ip})
+		want = append(want, "A shop "+ip)
+	}
+	r.env.DNS.Put("acme.dev", records...)
+	_, err = r.env.Orch.SetDomainTileIngress(ctx, d.ID, "tailscale")
+	must(t, err)
+	r.status(true, "")
+	r.pass(t)
+	row, ok := r.row(t, host)
+	if !ok || !strings.Contains(row.Report, "redirect.example") || strings.Contains(row.Report, "private-") || strings.Contains(row.Report, "unrelated.example") {
+		t.Fatalf("unexpected saved report %q", row.Report)
+	}
+	r.env.Orch.RestartCutoverForTest()
+	r.settle(t)
+	mustFlags(t, r.want(t, host), false, false, true, true)
+	ps, err := r.env.Orch.Problems(ctx)
+	must(t, err)
+	for _, p := range ps {
+		if p.Key != "cutover."+host {
+			continue
+		}
+		if strings.Contains(p.Message, "private-") || strings.Contains(p.Message, "unrelated.example") {
+			t.Fatalf("unexpected details in warning %q", p.Message)
+		}
+		for _, answer := range want {
+			if !strings.Contains(p.Message, answer) {
+				t.Errorf("missing %q in %q", answer, p.Message)
+			}
+		}
+		return
+	}
+	t.Fatal("no warning after private DNS succeeded")
 }
