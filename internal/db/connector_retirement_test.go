@@ -46,9 +46,6 @@ func TestConnectorRetirementMigrationKeepsExistingRemovalAndDNS(t *testing.T) {
 	if err := db.Get(&state, `SELECT removal_state FROM connectors WHERE id = 'live'`); err != nil || state != "" {
 		t.Fatalf("live account state = %q, %v", state, err)
 	}
-	if _, err := db.Exec(`UPDATE connectors SET removal_state = '' WHERE id = 'removing'`); err != nil {
-		t.Fatal(err)
-	}
 	if err := sqlite.MigrateSteps(db, cfg, -1); err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +55,15 @@ func TestConnectorRetirementMigrationKeepsExistingRemovalAndDNS(t *testing.T) {
 	if err := sqlite.MigrateSteps(db, cfg, 1); err != nil {
 		t.Fatal(err)
 	}
+	// The lifecycle row still owns an in-flight removal. Only a disconnected
+	// account would be mistaken for a usable one after downgrade.
+	if _, err := db.Exec(`UPDATE connectors SET removal_state = 'removed' WHERE id = 'removing'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := sqlite.MigrateSteps(db, cfg, -1); err == nil {
 		t.Fatal("downgrade accepted an account with a retained removal state")
 	}
-	if err := db.Get(&state, `SELECT removal_state FROM connectors WHERE id = 'removing'`); err != nil || state != "removing" {
+	if err := db.Get(&state, `SELECT removal_state FROM connectors WHERE id = 'removing'`); err != nil || state != "removed" {
 		t.Fatalf("refused downgrade changed removal state: %q, %v", state, err)
 	}
 }

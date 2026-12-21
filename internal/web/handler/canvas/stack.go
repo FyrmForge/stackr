@@ -35,7 +35,7 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 		return h.releasesTab(c, cd, f)
 	}
 	// the org's own connectors and the server ones shared with it
-	cs, err := h.orch.StackBindingConnectors(ctx, st.ID)
+	cs, err := h.orch.ConnectedConnectors(ctx, cd.s.Org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func (h *handler) stackTab(c *echo.Context, cd card, f *comp.DrawerView) (templ.
 		}
 	}
 	for _, k := range cs {
-		label := service.ConnectorBindingLabel(k)
+		label := k.Name + " (" + k.Host + ")"
 		if k.OrgID == nil {
 			label += ", server"
 		}

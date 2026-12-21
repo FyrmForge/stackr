@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,8 +16,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/jobs"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/extconn"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/job"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/securitylog"
@@ -116,9 +113,6 @@ func (o *Orchestrator) startConnectorRemoval(ctx context.Context, by *Principal,
 	entry, registered := o.kinds.Entry(kind)
 	o.RemoveConnectorKind(kind)
 	queued, err := o.queueConnectorLifecycle(ctx, run, run.Steps[0], "", connectorLifecycleStart{replace: prior, prepare: func(ctx context.Context, tx store.Tx) error {
-		if err := prepareConnectorRemovalAccounts(ctx, tx, run, plan.dependencies); err != nil {
-			return err
-		}
 		if plan.tailscale {
 			return prepareTSRemoval(ctx, tx, in.ID, plan.CutsOffPanel)
 		}
@@ -284,12 +278,12 @@ func (o *Orchestrator) executeConnectorLifecycle(ctx context.Context, run store.
 	if run.Stage == connectorlifecycle.Upgrade && step == connectorlifecycle.RollbackStepID {
 		return o.rollbackConnectorUpgrade(ctx, in, run)
 	}
-	if step == connectorlifecycle.ForceRemoveStepID {
-		return o.executeConnectorForceRemoval(ctx, in, run)
-	}
 	if run.Stage == connectorlifecycle.Remove {
 		if err := o.checkConnectorRemovalRuntime(ctx, in, run); err != nil {
 			return fail("The connector's account settings or removal dependencies changed.")
+		}
+		if step == connectorlifecycle.ForceRemoveStepID {
+			return o.executeConnectorForceRemoval(ctx, in, run)
 		}
 		ctx = withConnectorRemovalRun(ctx, run)
 	} else if in.Image != run.Image || in.Digest != run.ImageDigest || in.Manifest != run.Manifest ||
@@ -305,8 +299,10 @@ func (o *Orchestrator) executeConnectorLifecycle(ctx context.Context, run store.
 	}
 	switch step {
 	case connectorStopServing:
-		if err := o.closeConnectorRoutes(ctx, in); err != nil {
-			return fail("Could not confirm connector serving was closed.")
+		if o.IsTailscaleInstall(ctx, in.ID) {
+			if err := o.detachProxyPrivate(ctx, in.ID); err != nil {
+				return fail("Could not confirm private serving was closed.")
+			}
 		}
 		err = o.stopConnectorServing(ctx, in.ID, in.NodeID)
 	case connectorRemoveRuntime:
@@ -415,10 +411,8 @@ func (o *Orchestrator) advanceConnectorLifecycleStep(ctx context.Context, runID 
 	case connectorlifecycle.Ready:
 		if a.Status == connectorlifecycle.Succeeded {
 			switch a.StepID {
-			case connectorRemoveRuntime:
-				return o.finishConnectorRemoval(ctx, run, j.ID)
-			case connectorlifecycle.ForceRemoveStepID:
-				return o.finishConnectorForceRemoval(ctx, run, j.ID)
+			case connectorRemoveRuntime, connectorlifecycle.ForceRemoveStepID:
+				return o.finishConnectorRemoval(ctx, run, j.ID, a.StepID == connectorlifecycle.ForceRemoveStepID)
 			case connectorActivateRuntime:
 				if run.Stage == connectorlifecycle.Upgrade {
 					return o.finishConnectorUpgrade(ctx, run, j.ID, false)
@@ -438,106 +432,47 @@ func (o *Orchestrator) advanceConnectorLifecycleStep(ctx context.Context, runID 
 	return jobs.ErrPauseChanged
 }
 
-func (o *Orchestrator) closeConnectorRoutes(ctx context.Context, in store.ConnectorInstall) error {
-	rows, err := removalAccountRows(ctx, o.store.Tables, in)
-	if err != nil {
-		return err
-	}
-	accounts := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		accounts[row.ID] = true
-	}
-	tailscale := o.IsTailscaleInstall(ctx, in.ID)
-	if len(accounts) == 0 && !tailscale {
-		return nil
-	}
-	plan, err := o.ingressPlan(ctx)
-	if err != nil {
-		return err
-	}
-	affected := map[string]bool{}
-	for _, p := range plan.Hosts {
-		if tailscale && p.Private {
-			affected[p.Host] = true
-		}
-	}
-	zones, err := o.dns.All(ctx)
-	if err != nil {
-		return err
-	}
-	if (tailscale && len(plan.Unknown) != 0) || slices.ContainsFunc(zones, func(z store.DNSDomain) bool { return accounts[z.ConnectorID] }) {
-		domains, err := o.domains.List(ctx)
-		if err != nil {
-			return err
-		}
-		for _, d := range domains {
-			if z, ok := dnscap.ZoneOf(d.Host, zones); ok && accounts[z.ConnectorID] {
-				affected[canonHost(d.Host)] = true
-			}
-		}
-		if tailscale {
-			picks, memo := domain.HostIngresses(domains), map[string]rowFacts{}
-			for host := range plan.Unknown {
-				if o.couldBeTailscale(ctx, host, domains, picks, memo) {
-					affected[host] = true
-				}
-			}
-		}
-	}
-	for host := range affected {
-		p, known := plan.Hosts[host]
-		if !known || p.PublicRoute || p.PublicRecords || p.PrivateRoute || p.SplitDNS {
-			return errs.Conflictf("Could not confirm that the route for %s is closed.", host)
-		}
-	}
-	if tailscale && plan.Panel != nil && (plan.Panel.PrivateRoute || plan.Panel.SplitDNS) {
-		return errs.Conflictf("The panel's private route is still open.")
-	}
-	if len(affected) == 0 {
-		if tailscale {
-			return o.detachProxyPrivate(ctx, in.ID)
-		}
-		return nil
-	}
-	need, err := o.proxyNodes(ctx, nil)
-	if err != nil {
-		return err
-	}
-	// The build gives every public proxy the closed-host deny routes, even
-	// where no exact app route was placed. They carry no app-row ID, so the
-	// route repair path cannot substitute a held route for a deny route.
-	if err := o.proxyConfigApplied(ctx, need); err != nil {
-		return err
-	}
-	if tailscale {
-		return o.disconnectProxyPrivate(ctx, in.ID)
-	}
-	return nil
-}
-
-func (o *Orchestrator) finishConnectorRemoval(ctx context.Context, run store.ConnectorLifecycleRun, jobID string) error {
+func (o *Orchestrator) finishConnectorRemoval(ctx context.Context, run store.ConnectorLifecycleRun, jobID string, force bool) error {
+	var removedTS bool
 	err := o.jobs.ResolveWith(ctx, run.ID, jobID, func(ctx context.Context, tx store.Tx) error {
-		leaf := connectorlifecycle.New(tx.ConnectorLifecycleRuns)
-		if _, err := leaf.Complete(ctx, run.ID, run.Generation, connectorlifecycle.Done, ""); err != nil {
-			return err
-		}
-		if err := audit(tx).Append(ctx, securitylog.Event{
+		status, reason := connectorlifecycle.Done, ""
+		event := securitylog.Event{
 			Action: securitylog.ConnectorRemove, ActorID: run.ActorID, KeyID: run.ActorKeyID,
 			TargetKind: "connector_install", TargetID: run.InstallID,
 			Detail: fmt.Sprintf("operation=%s digest=%s", run.ID, run.ImageDigest),
-		}); err != nil {
+		}
+		if force {
+			previous, err := tx.Jobs.Get(ctx, jobID)
+			if err != nil {
+				return err
+			}
+			status, reason = connectorlifecycle.Abandoned, "Local cleanup completed. Unfinished provider work was abandoned by the operator."
+			event.Action, event.ActorID, event.KeyID = connectorForceDoneAction, previous.ActorID, previous.ActorKeyID
+			event.Detail = fmt.Sprintf("operation=%s job=%s provider_cleanup=abandoned", run.ID, previous.ID)
+		}
+		leaf := connectorlifecycle.New(tx.ConnectorLifecycleRuns)
+		if _, err := leaf.Complete(ctx, run.ID, run.Generation, status, reason); err != nil {
 			return err
 		}
-		if err := finishConnectorRemovalAccounts(ctx, tx, run); err != nil {
+		if err := audit(tx).Append(ctx, event); err != nil {
 			return err
 		}
-		if err := finishTSRemoval(ctx, tx, run.InstallID); err != nil {
+		if err := deleteConnectorRemovalAccounts(ctx, tx, run); err != nil {
+			return err
+		}
+		var err error
+		removedTS, err = finishTSRemoval(ctx, tx, run.InstallID)
+		if err != nil {
 			return err
 		}
 		return extconn.New(tx.ConnectorInstalls, tx.ConnectorGrants, tx.ConnectorKV).Delete(ctx, run.InstallID)
 	})
 	if err == nil {
 		o.clearInstallProblems(ctx, run.InstallID)
+		if removedTS {
+			o.ts.forget(run.InstallID)
+			o.refreshBlocked(ctx)
+		}
 	}
 	return err
 }

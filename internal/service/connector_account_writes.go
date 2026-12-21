@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -92,14 +91,11 @@ func (s connectorAccountWrites) write(ctx context.Context, id, nextKind string, 
 	}
 	return s.tx(ctx, func(tx store.Tx) error {
 		if id != "" {
-			current, err := tx.Connectors.Get(ctx, id)
+			var err error
+			currentKind, err = tx.Connectors.Kind(ctx, id)
 			if err != nil {
 				return err
 			}
-			if err := connector.Available(current); err != nil {
-				return err
-			}
-			currentKind = current.Kind
 		}
 		for _, kind := range []string{currentKind, nextKind} {
 			if err := checkConnectorAccountWrite(ctx, tx, kind); err != nil {

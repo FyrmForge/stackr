@@ -656,7 +656,7 @@ func (o *Orchestrator) zoneWants(ctx context.Context, z store.DNSDomain) (hosts 
 		if name == "" || !dnscap.InScope(z, name) || strings.HasPrefix(d.Host, "*.") {
 			continue
 		}
-		if pol, known := plan.Hosts[canonHost(d.Host)]; known && (pol.Private || pol.Unavailable) {
+		if pol, known := plan.Hosts[canonHost(d.Host)]; known && pol.Private {
 			continue // private or closed: no record to adopt or write
 		}
 		t, err := o.tiles.Get(ctx, d.TileID)

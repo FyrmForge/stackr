@@ -109,3 +109,41 @@ func TestLifecycleRetiresAnAdoptedDeviceWaitingForApproval(t *testing.T) {
 		t.Fatal("retirement left a recorded machine in the tailnet")
 	}
 }
+
+func TestLifecycleRecordedDevicesAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	fake := newSwitchTS(t, map[string]string{"admin": "own"}, map[string]map[string][]string{"own": {}})
+	fake.devs["current"], fake.devs["pending"] = "own", "own"
+	r := NewRuntime(&delStack{memBox: newMemBox()}, NewTSAPI(), quietLog)
+	r.API.Base = fake.url
+	s := devSettings("admin")
+	raw, err := json.Marshal(map[string]any{"settings": s})
+	must(t, err)
+	accounts := []removalAccount{{ID: "reviewed", Settings: raw}}
+	must(t, r.St.Put(ctx, statePrefix+"saved", []byte("sealed")))
+	if code := r.removeLifecycle(ctx, removeDevice, accounts); code != removeUnverified {
+		t.Fatalf("missing identity exit = %d", code)
+	}
+	must(t, r.saveDevice(ctx, keyDevCurrent, s, "current", "d"))
+	must(t, r.saveDevice(ctx, keyDevAdopted+"old", s, "current", "d"))
+	must(t, r.saveDevice(ctx, keyDevPending, devSettings("other"), "pending", "d-1"))
+	if code := r.removeLifecycle(ctx, removeDevice, accounts); code != removeUnverified || !fake.hasDev("current") {
+		t.Fatalf("mixed clients exit = %d", code)
+	}
+	must(t, r.saveDevice(ctx, keyDevPending, s, "pending", "d-1"))
+	if code := r.removeLifecycle(ctx, removeDevice, accounts); code != 0 || fake.hasDev("current") || fake.hasDev("pending") {
+		t.Fatalf("retirement exit = %d", code)
+	}
+}
+
+func TestLifecycleHeadscaleRequiresManualCleanup(t *testing.T) {
+	r, _, _, _ := tsRuntime(t)
+	s := Settings{Mode: modeHeadscale, Tag: "tag:stackr", DeviceName: "d", ControlURL: "https://hs.example.com"}
+	raw, err := json.Marshal(map[string]any{"settings": s})
+	must(t, err)
+	for _, step := range []string{removeDNS, removeDevice} {
+		if code := r.removeLifecycle(t.Context(), step, []removalAccount{{ID: "reviewed", Settings: raw}}); code != removeManual {
+			t.Fatalf("%s exit = %d", step, code)
+		}
+	}
+}

@@ -682,7 +682,7 @@ func (l *Leaf) Runs(ctx context.Context, volumeID string) ([]store.BackupRun, er
 	}
 	// Temporary archives being removed are reflected in the move history.
 	rs = slices.DeleteFunc(rs, func(run store.BackupRun) bool {
-		return run.MoveDeletedAt != nil || run.MoveDeleteAfter != nil && run.Status == moveArchiveExpiring
+		return run.MoveDeletedAt != nil || run.MoveDeleteAfter != nil && run.Status == MoveArchiveExpiring
 	})
 	return l.newest(ctx, rs)
 }

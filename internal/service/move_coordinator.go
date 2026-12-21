@@ -45,6 +45,11 @@ type BackupEnvMoveReview struct {
 	DestinationID string `json:"destination_id,omitempty"`
 	KeepDNS       bool   `json:"keep_dns,omitempty"`
 	Review        string `json:"review,omitempty"`
+	// Pin also records Placement as the env's explicit pin when the target
+	// starts. It is part of the review, so a plain move's review cannot pin.
+	Pin      bool `json:"-"`
+	scopePin bool
+	sizes    map[string]int64
 }
 
 type BackupEnvMovePlan struct {
@@ -65,6 +70,11 @@ func (e *BackupEnvMoveNeeded) Error() string {
 func (e *BackupEnvMoveNeeded) Unwrap() error { return errs.Conflictf("%s", e.Error()) }
 
 type plannedBackupMove struct {
+	PlacementFrom, ParentID  string
+	StableRevision           bool
+	ScopePin                 bool
+	ExplicitPin              bool `json:",omitempty"` // omitted when false so earlier reviews keep their digests
+	SourceContainers         []string
 	EnvID, OrgID, StackID    string
 	From, To                 string
 	FromPlacement, Placement string
@@ -154,6 +164,9 @@ func (o *Orchestrator) StartBackupEnvMove(ctx context.Context, by *Principal, re
 func (o *Orchestrator) beginBackupMove(ctx context.Context, by *Principal, p plannedBackupMove, promotion *backupMovePromotion) (Job, error) {
 	m := EnvMove{ID: uuid.NewString(), EnvID: p.EnvID, FromNode: p.From, ToNode: p.To,
 		Phase: move.Queued, Format: store.EnvMoveBackup, StartedAt: time.Now().UTC()}
+	if p.ParentID != "" {
+		m.PlacementMoveID = &p.ParentID
+	}
 	state := backupMoveOperation{Plan: p, ActorID: by.User.ID, KeyID: by.KeyID, Promote: promotion,
 		Backups: map[string]string{}, Restored: map[string]bool{}}
 	return o.queueBackupMoveStep(ctx, m, state, backupMoveStop, "")
@@ -185,12 +198,20 @@ func (o *Orchestrator) CancelBackupEnvMove(ctx context.Context, by *Principal, e
 	if state.SourceTouched || state.Step != backupMoveStop {
 		return errs.Conflictf("The move may have changed the source. Inspect the current step before recovery.")
 	}
-	return o.jobs.ResolveIdleWith(store.WithActor(ctx, by.User.ID, by.KeyID), m.ID, jobID, o.completeBackupMove(m.ID, jobID, move.RolledBack, true))
+	err = o.jobs.ResolveIdleWith(store.WithActor(ctx, by.User.ID, by.KeyID), m.ID, jobID, o.completeBackupMove(m.ID, jobID, move.RolledBack, true))
+	if err == nil {
+		o.dispatchRepointAfterStep(ctx, m.ID)
+	}
+	return err
 }
 
 func (o *Orchestrator) backupMoveRevision(p plannedBackupMove, actor, key string) string {
+	return o.moveReviewDigest("env-backup-move-2", p, actor, key)
+}
+
+func (o *Orchestrator) moveReviewDigest(version string, data any, actor, key string) string {
 	mac := hmac.New(sha256.New, []byte(o.cfg.SecretsKey))
-	_ = json.NewEncoder(mac).Encode([]any{"env-backup-move-2", p, actor, key})
+	_ = json.NewEncoder(mac).Encode([]any{version, data, actor, key})
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -251,6 +272,11 @@ func (o *Orchestrator) enqueueBackupMoveStep(ctx context.Context, m EnvMove, sta
 				if row.FinishedAt != nil || current.JobID != prior {
 					return jobs.ErrPauseChanged
 				}
+				if current.Plan.ParentID != "" {
+					if err := verifyBackupMoveMapping(ctx, tx.Tables, current.Plan); err != nil {
+						return err
+					}
+				}
 				if recovery == "" {
 					if current.State != moveStepSucceeded || !current.canAdvanceTo(step, prior) {
 						return jobs.ErrPauseChanged
@@ -260,6 +286,12 @@ func (o *Orchestrator) enqueueBackupMoveStep(ctx context.Context, m EnvMove, sta
 						return jobs.ErrPauseChanged
 					}
 					current.PreserveSource = true
+					if current.Plan.ParentID != "" && current.Plan.StableRevision {
+						// The recovering administrator authorizes the rest of
+						// this child only. The parent keeps its original
+						// approver for any sibling or settlement.
+						current.ActorID, current.KeyID = actor, key
+					}
 					if err := audit(tx).Append(ctx, securitylog.Event{Action: securitylog.MoveStart,
 						ActorID: actor, KeyID: key, TargetKind: "env", TargetID: m.EnvID,
 						Detail: fmt.Sprintf("recover backup move %s step %s after job %s (%s)", m.ID, step, prior, recovery)}); err != nil {
@@ -278,6 +310,11 @@ func (o *Orchestrator) enqueueBackupMoveStep(ctx context.Context, m EnvMove, sta
 				state.StartReady = step == backupMoveStart
 			} else {
 				m.Error = ""
+				if m.PlacementMoveID != nil {
+					if err := tx.PlacementMoves.SetRunningError(ctx, *m.PlacementMoveID, ""); err != nil {
+						return err
+					}
+				}
 			}
 			state.Jobs = append(state.Jobs, j.ID)
 			if err := setBackupMoveState(&m, state); err != nil {
@@ -320,7 +357,8 @@ func loadBackupMove(ctx context.Context, moves store.MoveStore, id string) (EnvM
 func decodeBackupMove(m EnvMove) (backupMoveOperation, error) {
 	var state backupMoveOperation
 	if m.Format != store.EnvMoveBackup || json.Unmarshal([]byte(m.Operation), &state) != nil ||
-		state.Plan.EnvID != m.EnvID || state.Plan.From != m.FromNode || state.Plan.To != m.ToNode {
+		state.Plan.EnvID != m.EnvID || state.Plan.From != m.FromNode || state.Plan.To != m.ToNode ||
+		(state.Plan.ParentID != "" && (m.PlacementMoveID == nil || *m.PlacementMoveID != state.Plan.ParentID)) {
 		return state, jobs.ErrPauseChanged
 	}
 	return state, nil
@@ -357,6 +395,7 @@ func (o *Orchestrator) backupMoveEnded(j store.Job) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	defer o.dispatchRepointAfterStep(ctx, j.OperationID)
 	if err := o.advanceBackupMove(ctx, j); err != nil && !errors.Is(err, jobs.ErrPauseChanged) {
 		slog.Warn("move step could not advance", "move", j.OperationID, "job", j.ID, "err", err)
 		if err := o.markBackupMoveAttention(ctx, j.OperationID, j.ID); err != nil && !errors.Is(err, jobs.ErrPauseChanged) {
@@ -431,6 +470,11 @@ func (o *Orchestrator) completeBackupMove(moveID, currentJob, phase string, canc
 			(phase == move.RolledBack && (state.Step != backupMoveStop || state.SourceTouched)) {
 			return jobs.ErrPauseChanged
 		}
+		if phase == move.Done {
+			if err := verifyBackupMoveMapping(ctx, tx.Tables, state.Plan); err != nil {
+				return err
+			}
+		}
 		if phase == move.Done && (state.TargetVerified == "" || (!retainSource && slices.ContainsFunc(state.Cleanup, func(item backupMoveCleanupItem) bool {
 			return item.Status != moveCleanupRemoved && item.Status != moveCleanupRetained
 		}))) {
@@ -501,6 +545,9 @@ func (o *Orchestrator) markBackupMoveAttention(ctx context.Context, moveID, jobI
 			if !ok {
 				return jobs.ErrPauseChanged
 			}
+		}
+		if row.PlacementMoveID != nil {
+			return tx.PlacementMoves.SetRunningError(ctx, *row.PlacementMoveID, row.Error)
 		}
 		return nil
 	})

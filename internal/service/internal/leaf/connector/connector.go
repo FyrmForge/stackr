@@ -79,12 +79,6 @@ func pendingOf(c store.Connector) (*Pending, json.RawMessage) {
 
 // mark sets c.Pending from its settings, before a list strips them.
 func mark(c store.Connector) store.Connector {
-	if err := Available(c); err != nil {
-		c.Settings = ""
-		c.Pending = false
-		c.CheckError = err.Error()
-		return c
-	}
 	p, _ := pendingOf(c)
 	c.Pending = p != nil
 	return c
@@ -93,32 +87,17 @@ func mark(c store.Connector) store.Connector {
 // Connected says whether a connection's setup finished.
 func Connected(c store.Connector) bool {
 	p, _ := pendingOf(c)
-	return p == nil && !c.Pending && c.RemovalState == ""
-}
-
-// Available refuses use of an account once its lifecycle stops serving.
-func Available(c store.Connector) error {
-	switch c.RemovalState {
-	case store.ConnectorRemoving:
-		return errs.Conflictf("This connection is being removed.")
-	case store.ConnectorRemoved:
-		return errs.Conflictf("This connection was removed. Choose another connection explicitly.")
-	default:
-		return nil
-	}
+	return p == nil && !c.Pending && c.RemovalState != "removed"
 }
 
 // open is c's kind and its connection, decoded from the settings.
 func (l *Leaf) open(c store.Connector) (connectors.Kind, connectors.Conn, error) {
-	if err := Available(c); err != nil {
-		return nil, nil, err
-	}
 	k, ok := l.kinds.Get(c.Kind)
 	if !ok {
 		return nil, nil, errs.ErrNotFound
 	}
 	conn := k.New()
-	if p, _ := pendingOf(c); p != nil {
+	if p, _ := pendingOf(c); p != nil || c.RemovalState == "removed" {
 		return nil, nil, NoConnector{Host: c.Host}
 	}
 	if err := json.Unmarshal([]byte(c.Settings), conn); err != nil {
@@ -209,13 +188,6 @@ func (l *Leaf) List(ctx context.Context, orgID string) ([]store.Connector, error
 
 // ListConnected is List less the connectors whose setup has not finished.
 func (l *Leaf) ListConnected(ctx context.Context, orgID string) ([]store.Connector, error) {
-	cs, err := l.ListForBinding(ctx, orgID)
-	return slices.DeleteFunc(cs, func(c store.Connector) bool { return c.RemovalState != "" }), err
-}
-
-// ListForBinding includes the identities behind existing bindings. Pick
-// treats an unavailable same-host identity as a stop, including for inheritance.
-func (l *Leaf) ListForBinding(ctx context.Context, orgID string) ([]store.Connector, error) {
 	return l.list(ctx, orgID, true)
 }
 
@@ -230,7 +202,7 @@ func (l *Leaf) list(ctx context.Context, orgID string, connected bool) ([]store.
 	}
 	cs := gitOnly(slices.Concat(own, shared))
 	if connected {
-		cs = slices.DeleteFunc(cs, func(c store.Connector) bool { return c.Pending })
+		cs = slices.DeleteFunc(cs, func(c store.Connector) bool { return c.Pending || c.RemovalState == "removed" })
 	}
 	for i := range cs {
 		cs[i].Settings = ""
@@ -259,7 +231,7 @@ func (l *Leaf) Usable(ctx context.Context, orgID, id string) (store.Connector, e
 		return store.Connector{}, errs.ErrNotFound
 	}
 	if c.OrgID != nil && *c.OrgID == orgID {
-		return mark(c), Available(c)
+		return mark(c), nil
 	}
 	if c.OrgID == nil {
 		shared, err := l.conns.ListSharedWith(ctx, orgID)
@@ -267,7 +239,7 @@ func (l *Leaf) Usable(ctx context.Context, orgID, id string) (store.Connector, e
 			return store.Connector{}, err
 		}
 		if slices.ContainsFunc(shared, func(s store.Connector) bool { return s.ID == id }) {
-			return mark(c), Available(c)
+			return mark(c), nil
 		}
 	}
 	slog.Error("connector requested by another org", "connector", id, "org", orgID)
@@ -404,7 +376,7 @@ func (l *Leaf) SweepPending(ctx context.Context, cutoff time.Time) (int, error) 
 	}
 	n := 0
 	for _, c := range cs {
-		if p, _ := pendingOf(c); c.RemovalState != "" || p == nil || !c.CreatedAt.Before(cutoff) {
+		if p, _ := pendingOf(c); p == nil || !c.CreatedAt.Before(cutoff) {
 			continue
 		}
 		if err := l.conns.Delete(ctx, c.ID); err != nil {
@@ -465,16 +437,13 @@ func Pick(conns []store.Connector, host, named string, inherit ...string) (store
 		return slices.IndexFunc(conns, func(c store.Connector) bool { return c.ID == id })
 	}
 	if named != "" {
-		if i := find(named); i >= 0 && serves(conns[i], host) && conns[i].RemovalState == "" {
+		if i := find(named); i >= 0 && serves(conns[i], host) {
 			return conns[i], nil
 		}
 		return store.Connector{}, NoConnector{Host: host}
 	}
 	for _, id := range inherit {
 		if i := find(id); id != "" && i >= 0 && serves(conns[i], host) {
-			if conns[i].RemovalState != "" {
-				return store.Connector{}, NoConnector{Host: host}
-			}
 			return conns[i], nil
 		}
 	}
@@ -527,7 +496,7 @@ func (l *Leaf) RepoURL(cs []store.Connector, raw string) string {
 // spelling is asked of.
 func (l *Leaf) Gits(ctx context.Context) ([]store.Connector, error) {
 	cs, err := l.conns.ListAll(ctx)
-	return slices.DeleteFunc(gitOnly(cs), func(c store.Connector) bool { return c.Pending || c.RemovalState != "" }), err
+	return slices.DeleteFunc(gitOnly(cs), func(c store.Connector) bool { return c.Pending || c.RemovalState == "removed" }), err
 }
 
 // OrgOf is who owns connector id: its org, or nil for a server connector.

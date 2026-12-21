@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connectorlifecycle"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -21,21 +20,14 @@ func checkConnectorBinding(ctx context.Context, tx store.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := connector.Available(c); err != nil {
-		return err
-	}
-	return checkConnectorNotRemoving(ctx, tx, c)
-}
-
-func checkConnectorNotRemoving(ctx context.Context, tx store.Tx, c store.Connector) error {
-	if c.RemovalState == store.ConnectorRemoving {
-		return connector.Available(c)
+	// A previous build could leave a disconnected account with no credentials.
+	if c.RemovalState == "removed" {
+		return errs.ErrNotFound
 	}
 	installID, installed := strings.CutPrefix(c.Kind, connectorKindPrefix)
 	if !installed {
 		return nil
 	}
-	// Removals that began before the state column also close the account.
 	run, err := tx.ConnectorLifecycleRuns.GetOpen(ctx, installID)
 	if errors.Is(err, errs.ErrNotFound) {
 		return nil

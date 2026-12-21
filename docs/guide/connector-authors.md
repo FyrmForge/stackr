@@ -4,7 +4,7 @@ A connector is a small program that stackr runs for you. It talks to a provider 
 
 This page is for the person who writes the connector. For installing one, see [Install a connector](connector-installs.md).
 
-This page covers manifest contract 1 and the HTTP API shared by both contracts. For image-based installs that run lifecycle commands, see the [contract 2 lifecycle guide](connector-lifecycle.md).
+The public install flow uses manifest contract 1. The [connector lifecycle author guide](connector-lifecycle.md) covers the contract 2 backend and its current limits.
 
 A worked example is in the repo at `internal/service/internal/connectors/example/`. It is a DNS provider that keeps its zones in memory. Read it for the shape of the calls. Its Go helper package cannot be imported from outside stackr, so do not try to depend on it. The contract is the HTTP wire below.
 
@@ -417,4 +417,4 @@ The playground VM (`playground/README.md`) has a registry for the example and on
 
 When you update, a new version that asks for more permissions keeps the old version running until a person approves them. The token is replaced at every update. Your container gets the new one in its environment, so never cache the token on disk.
 
-For a contract 1 install, remove its connections before uninstalling it. A [contract 2 removal review](connector-lifecycle.md) shows the DNS and configuration dependencies that will stay saved after the connector is removed.
+An install cannot be removed while a connection of its kind exists. Remove the connections first.

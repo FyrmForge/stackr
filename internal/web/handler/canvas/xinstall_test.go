@@ -97,7 +97,7 @@ func TestXInstallStatusTab(t *testing.T) {
 		t.Fatalf("status = %d\n%s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	has(t, body, `id="tab-status"`, "Acme DNS", ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status")+`"`,
+	has(t, body, `id="tab-status"`, "Acme DNS", `sse-swap="gone" hx-swap="delete"`, ">running<", "04-12 13:40", "No warnings.", `sse-connect="`+r.orgPath("/live?tab=status")+`"`,
 		`sse-swap="status"`, "tab=logs", "tab=settings")
 	lacks(t, body, "tab=limits", "tab=remove")
 
@@ -289,7 +289,6 @@ func TestXInstallRemove(t *testing.T) {
 func TestXInstallLifecycleRemovalReviewAndRecovery(t *testing.T) {
 	r := newXRig(t)
 	ctx := context.Background()
-	account := r.env.SharedConnection(t, r.srvInst, r.org)
 	in, err := r.env.Store.ConnectorInstalls.Get(ctx, r.srvInst)
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +318,7 @@ lifecycle:
 	body := r.admin.do(t, "GET", r.srvPath("?tab=settings"), nil, true).Body.String()
 	has(t, body, "Review removal", r.srvPath("/remove-plan"))
 	body = r.admin.do(t, "GET", r.srvPath("/remove-plan"), nil, true).Body.String()
-	has(t, body, "This clears provider data.", "will be kept", "Accounts affected: 1", "Clear provider data", "Stop serving", "Remove local runtime", "Start removal")
+	has(t, body, "This clears provider data.", "Clear provider data", "Stop serving", "Remove local runtime", "Start removal")
 	lacks(t, body, "command-must-stay-private")
 	hidden := func(body, field string) string {
 		t.Helper()
@@ -395,10 +394,6 @@ lifecycle:
 	has(t, terminal, `id="drawer-view"`, "This connector was removed.", "Go to Connectors")
 	lacks(t, terminal, ">removing<", "Force removal", "Review removal", "tab-strip", "<select", "sse-connect=", "hx-post=")
 	lacks(t, events.Body.String(), recovery.Get("evidence"))
-	c, err := r.env.Store.Connectors.Get(ctx, account)
-	if err != nil || c.RemovalState != "removed" || c.Settings != "" {
-		t.Fatal("forced removal did not keep the credential-free connected identity")
-	}
 }
 
 func TestXInstallLifecycleOutcomeFollowsLatestRun(t *testing.T) {
@@ -645,7 +640,7 @@ func TestXInstallLiveStreamEndsWhenAccessGoes(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stream stayed open after the role went")
 	}
-	has(t, rec.Body.String(), "event: status")
+	has(t, rec.Body.String(), "event: status", "event: gone", "event: end")
 }
 
 // The log stream reads the right again on its heartbeat and ends.

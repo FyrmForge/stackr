@@ -2,43 +2,37 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 )
 
-// Removal keeps answering DNS until our split DNS entries are gone: a failed removal leaves the node serving
-// (the panel's name returns an empty answer), a finished one stops it.
-func TestCleanupServesUntilEntriesAreGone(t *testing.T) {
-	r, ts, s, raw := tsRuntime(t)
-	ctx := context.Background()
-	must(t, saveJSON(ctx, ledger(r.St, s.OAuthClientID), keyWritten, map[string][]string{swPanel: {swIP}}))
+func TestLifecycleDNSFailureBlocksDeviceRetirement(t *testing.T) {
+	r, ts, s, _ := tsRuntime(t)
+	ctx := t.Context()
+	raw, err := json.Marshal(map[string]any{"settings": s})
+	must(t, err)
+	accounts := []removalAccount{{ID: "reviewed", Settings: raw}}
+	box := ledger(r.St, s.OAuthClientID)
 	ts.split[swPanel] = []string{swIP}
-	n := stubNode(t, s, "n1", new(int))
-	n.served = true
-	n.DNS = NewDNSHandler(netip.MustParseAddr(swIP), netip.Addr{})
-	n.DNS.SetPanel(swPanel, true)
-	r.node = n
-	h := &Handoff{State: "cleanup", Settings: raw, StateKey: ""}
-
-	ts.patchCode = 403
-	r.cleanup(ctx, h)
-	if got := r.St.(*delStack).last; got.Cleanup != "failed" || !n.served {
-		t.Fatalf("a failed removal stopped the node: served=%v status=%+v", n.served, got)
+	must(t, box.Put(ctx, keyWritten, []byte("{")))
+	if code := r.removeLifecycle(ctx, removeDNS, accounts); code != removeUnverified {
+		t.Fatalf("unreadable ledger exit = %d", code)
 	}
-	if n.DNS.state.Load().ready {
-		t.Fatal("the panel's name is still answered with the private address")
+	must(t, saveJSON(ctx, box, keyWritten, map[string][]string{swPanel: {swIP}}))
+	ts.patchCode = 403
+	if code := r.removeLifecycle(ctx, removeDNS, accounts); code != removeFailed {
+		t.Fatalf("denied cleanup exit = %d", code)
+	}
+	if code := r.removeLifecycle(ctx, removeDevice, accounts); code != removeUnverified || len(ts.split[swPanel]) != 1 {
+		t.Fatalf("device exit = %d, DNS = %v", code, ts.split)
 	}
 	ts.patchCode = 0
-	r.cleanup(ctx, h)
-	if got := r.St.(*delStack).last; got.Cleanup != "done" || n.served {
-		t.Fatalf("after the entries were removed: served=%v status=%+v", n.served, got)
-	}
-	if _, ok := ts.split[swPanel]; ok {
-		t.Fatal("entry left")
+	if code := r.removeLifecycle(ctx, removeDNS, accounts); code != 0 || len(ts.split[swPanel]) != 0 {
+		t.Fatalf("retry exit = %d, DNS = %v", code, ts.split)
 	}
 }
 
@@ -62,5 +56,19 @@ func TestAPIKeepsNoConnections(t *testing.T) {
 	}
 	if conns.Load() != 3 {
 		t.Fatalf("%d connections for 3 calls", conns.Load())
+	}
+}
+
+func TestLegacyCleanupHandoffOnlyStopsServing(t *testing.T) {
+	r, ts, s, raw := tsRuntime(t)
+	r.St = &postRec{delStack: delStack{memBox: newMemBox()}, h: &Handoff{State: "cleanup", Settings: raw}}
+	var logouts int
+	n := stubNode(t, s, "current", &logouts)
+	r.node = n
+	ts.split[swPanel] = []string{swIP}
+	must(t, saveJSON(t.Context(), ledger(r.St, s.OAuthClientID), keyWritten, map[string][]string{swPanel: {swIP}}))
+	r.Tick(t.Context())
+	if r.node != nil || !n.closed || logouts != 0 || len(ts.delPaths) != 0 || len(ts.split[swPanel]) != 1 {
+		t.Fatal("legacy cleanup must stop the node and leave provider changes to the removal job")
 	}
 }

@@ -26,12 +26,13 @@ import (
 // resource generated names hang under when it moves ("" = it stays). From
 // is the scope it was planned from, which the confirm sends back.
 type DNSRescopePlan struct {
-	From     string     `json:"from"`
-	Scope    string     `json:"scope,omitempty"`
-	HandBack []DNSWrite `json:"hand_back"`
-	Writes   []DNSWrite `json:"writes"`
-	Adopt    []DNSAdopt `json:"adopt"`
-	Resource string     `json:"resource,omitempty"`
+	From      string        `json:"from"`
+	Scope     string        `json:"scope,omitempty"`
+	HandBack  []DNSWrite    `json:"hand_back"`
+	Writes    []DNSWrite    `json:"writes"`
+	Conflicts []DNSConflict `json:"conflicts"`
+	Adopt     []DNSAdopt    `json:"adopt"`
+	Resource  string        `json:"resource,omitempty"`
 	// Flips are the hosts that would turn public or private, Code what
 	// confirms exactly them (RescopeDNSDomain's confirm).
 	Flips []IngressFlip `json:"flips,omitempty"`
@@ -106,13 +107,14 @@ func (o *Orchestrator) RescopeDNSDomain(ctx context.Context, orgID *string, id, 
 	if _, err := o.guard(ctx, rescopeChange(c, row, scope), pinChange{}, strings.Join(confirm, "")); err != nil {
 		return DNSDomain{}, err
 	}
-	var take []DNSRef
+	var take, eligible []DNSRef
 	for _, a := range plan.Adopt {
+		eligible = append(eligible, a.DNSRef)
 		if slices.Contains(adopt, a.DNSRef) {
 			take = append(take, a.DNSRef)
 		}
 	}
-	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take, p)
+	d, err := o.dns.Rescope(ctx, c.ID, row.Name, scope, take, p, eligible...)
 	if err != nil {
 		return DNSDomain{}, err
 	}
@@ -210,7 +212,7 @@ func (o *Orchestrator) rescopePlan(ctx context.Context, c Connector, p dnscap.Pr
 	if err != nil {
 		return DNSRescopePlan{}, rescopeRes{}, err
 	}
-	plan := DNSRescopePlan{From: row.Scope, Scope: scope, HandBack: []DNSWrite{}, Writes: mp.Writes, Adopt: mp.Adopt}
+	plan := DNSRescopePlan{From: row.Scope, Scope: scope, HandBack: []DNSWrite{}, Writes: mp.Writes, Adopt: mp.Adopt, Conflicts: mp.Conflicts}
 	switch _, err := o.guard(ctx, rescopeChange(c, row, scope), pinChange{}, ""); {
 	case err == nil:
 	case errors.As(err, new(*ConfirmNeeded)):

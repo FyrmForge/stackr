@@ -208,6 +208,9 @@ func TestBackupMoveRestoresItsArchiveBeforeSwitchingNode(t *testing.T) {
 	})
 	env, err := n.st.Environments.Get(ctx, req.EnvID)
 	must(t, err)
+	if env.PinPlacementID != nil || env.PlacementID != state.Plan.Placement {
+		t.Fatalf("plain move: placement=%s pin=%v", env.PlacementID, env.PinPlacementID)
+	}
 	if m.Phase != move.Done || env.NodeID != "w1" || !state.Restored[vol.ID] || state.Backups[vol.ID] == "" || len(state.Jobs) != 5 {
 		t.Fatalf("backup move did not finish: %+v, %+v, environment %+v", m, state, env)
 	}
@@ -229,6 +232,19 @@ func TestBackupMoveRestoresItsArchiveBeforeSwitchingNode(t *testing.T) {
 	}
 }
 
+func pinDevRelease(t *testing.T, n *twoNodes) {
+	t.Helper()
+	ctx := t.Context()
+	release := store.Release{ID: "reviewed-release", StackID: n.dev.StackID, Number: 90, CreatedAt: time.Now()}
+	must(t, n.st.Releases.Create(ctx, release))
+	must(t, n.st.ReleaseTiles.Create(ctx, store.ReleaseTile{ID: "tile-pin", ReleaseID: release.ID,
+		Slug: n.devT.Slug, Repo: n.devT.ImageRef, Digest: "sha256:" + strings.Repeat("a", 64)}))
+	env, err := n.st.Environments.Get(ctx, n.dev.ID)
+	must(t, err)
+	env.ReleaseID = &release.ID
+	must(t, n.st.Environments.Update(ctx, env))
+}
+
 func backupMoveFixture(t *testing.T, withTile bool, opts ...Option) (*pmFix, BackupEnvMoveReview) {
 	t.Helper()
 	ctx := context.Background()
@@ -242,14 +258,7 @@ func backupMoveFixture(t *testing.T, withTile bool, opts ...Option) (*pmFix, Bac
 	}
 	target := n.placement(t, "backup-move-target", "w1")
 	if withTile {
-		release := store.Release{ID: "reviewed-release", StackID: n.dev.StackID, Number: 90, CreatedAt: time.Now()}
-		must(t, n.st.Releases.Create(ctx, release))
-		must(t, n.st.ReleaseTiles.Create(ctx, store.ReleaseTile{ID: "tile-pin", ReleaseID: release.ID,
-			Slug: n.devT.Slug, Repo: n.devT.ImageRef, Digest: "sha256:" + strings.Repeat("a", 64)}))
-		env, err := n.st.Environments.Get(ctx, n.dev.ID)
-		must(t, err)
-		env.ReleaseID = &release.ID
-		must(t, n.st.Environments.Update(ctx, env))
+		pinDevRelease(t, n.twoNodes)
 	} else {
 		must(t, n.st.Tiles.Delete(ctx, n.devT.ID))
 	}

@@ -130,7 +130,7 @@ func (e *Env) CompletedMoveArchive(t *testing.T, orgID, envID string) (moveID, r
 	moveID, runID = uuid.NewString(), uuid.NewString()
 	run := store.BackupRun{ID: runID, VolumeID: &volumeID, DestID: dest, Trigger: backup.MoveTrigger(moveID),
 		Kind: backup.KindVolume, Status: backup.Done, CreatedAt: now.Add(-time.Second), FinishedAt: &now,
-		ObjectKey: backup.MovePrefix(orgID, volumeID, moveID) + "/test-archive.tar.gz.age", SizeBytes: 100}
+		ObjectKey: backup.ObjectKey(backup.MovePrefix(orgID, volumeID, moveID), "test-archive-"+runID+".tar.gz.age", now), SizeBytes: 100}
 	must(t, e.Store.BackupRuns.Create(ctx, run))
 	op := map[string]any{
 		"Plan": map[string]any{"EnvID": envID, "OrgID": orgID, "Destination": dest,
@@ -146,4 +146,23 @@ func (e *Env) CompletedMoveArchive(t *testing.T, orgID, envID string) (moveID, r
 	must(t, e.Store.Moves.Create(ctx, store.EnvMove{ID: moveID, EnvID: envID, Format: store.EnvMoveBackup,
 		Phase: "done", StartedAt: now.Add(-time.Minute), FinishedAt: &now, Operation: string(data)}))
 	return moveID, runID
+}
+
+// WaitForEnvPin checks the stored override as well as the effective placement.
+func (e *Env) WaitForEnvPin(t *testing.T, envID, placement string) {
+	t.Helper()
+	target, err := e.Store.Placements.GetByName(t.Context(), placement)
+	must(t, err)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		env, err := e.Store.Environments.Get(t.Context(), envID)
+		must(t, err)
+		if env.PinPlacementID != nil && *env.PinPlacementID == target.ID && env.PlacementID == target.ID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for %s pin on %s: placement=%s pin=%v", placement, envID, env.PlacementID, env.PinPlacementID)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/installspec"
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
@@ -42,8 +43,10 @@ type orgPlanJob struct {
 }
 
 type orgApplyJob struct {
-	OrgID  string `json:"org_id"`
-	PlanID string `json:"plan_id"`
+	OrgID         string `json:"org_id"`
+	PlanID        string `json:"plan_id"`
+	ApproverID    string `json:"approver_id,omitempty"`
+	ApproverKeyID string `json:"approver_key_id,omitempty"`
 }
 
 // SetOrgConfigRepo binds the org to its stackr-org.yml and plans it at
@@ -270,6 +273,10 @@ func (o *Orchestrator) approveOrgPlan(ctx context.Context, pl OrgPlan, opts Appr
 			return Job{}, err
 		}
 	}
+	actor, key := store.ActorFrom(ctx)
+	if actor != "" {
+		opts.ApproverID, opts.ApproverKeyID = actor, key
+	}
 	ctx = context.WithoutCancel(ctx)
 	// In a transaction: the connection is one, so a second approve of the
 	// same plan waits and then reads it approved (a Conflict).
@@ -283,8 +290,10 @@ func (o *Orchestrator) approveOrgPlan(ctx context.Context, pl OrgPlan, opts Appr
 		ctx,
 		kindOrgApply,
 		orgApplyJob{
-			OrgID:  pl.OrgID,
-			PlanID: pl.ID,
+			OrgID:         pl.OrgID,
+			PlanID:        pl.ID,
+			ApproverID:    opts.ApproverID,
+			ApproverKeyID: opts.ApproverKeyID,
 		},
 		"orgconfig:"+pl.OrgID,
 		"orgplan:"+pl.ID,
@@ -323,7 +332,7 @@ func (o *Orchestrator) orgLive(ctx context.Context, og store.Org) (orgconfig.Liv
 	if live.Routes, err = o.routes.List(ctx); err != nil {
 		return live, err
 	}
-	if live.Connectors, err = o.conns.ListForBinding(ctx, og.ID); err != nil {
+	if live.Connectors, err = o.conns.ListConnected(ctx, og.ID); err != nil {
 		return live, err
 	}
 	if live.Shares, err = o.volumes.Shares(ctx, og.ID); err != nil {
@@ -391,7 +400,7 @@ func (o *Orchestrator) tierLive(ctx context.Context, live *orgconfig.Live) error
 // runOrgApply is the apply job: the plan ends applied, or error with what
 // failed. What applied before a failure stays; the next plan shows the rest.
 func (o *Orchestrator) runOrgApply(ctx context.Context, r *jobs.Run, p orgApplyJob) error {
-	err := o.applyOrgPlan(ctx, p.PlanID, r.Log)
+	err := o.applyOrgPlan(ctx, p, r.Log)
 	done := context.WithoutCancel(ctx)
 	if err != nil {
 		_, serr := o.orgPlans.SetError(done, p.PlanID, err.Error())
@@ -407,9 +416,9 @@ func (o *Orchestrator) runOrgApply(ctx context.Context, r *jobs.Run, p orgApplyJ
 // applyOrgPlan refetches the file at the plan's commit, diffs it again
 // (the org may have moved since the plan), walks the changes, then queues
 // a push of each stack it created or rebound so its file makes its envs.
-func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.Writer) error {
+func (o *Orchestrator) applyOrgPlan(ctx context.Context, job orgApplyJob, log io.Writer) error {
 	ctx, queued := withRedeploys(ctx)
-	pl, err := o.orgPlans.Get(ctx, planID)
+	pl, err := o.orgPlans.Get(ctx, job.PlanID)
 	if err != nil {
 		return err
 	}
@@ -434,19 +443,26 @@ func (o *Orchestrator) applyOrgPlan(ctx context.Context, planID string, log io.W
 	}
 	plan := o.orgLimitBlock(ctx, f, orgconfig.Diff(f, live))
 	if plan.Blocked() {
-		return fmt.Errorf("blocked: %s", strings.Join(plan.Blockers, "; "))
+		return fmt.Errorf("plan again: %s", strings.Join(plan.Blockers, "; "))
 	}
 	// a removal row applies only when the approver ticked it
 	plan.Plan = plan.OnlyTicked(pl.Ticked)
-	if err := newRisk(pl.Plan, pl.Confirmed, plan.Plan); err != nil {
+	if err := newRisk(selectedPlanJSON(pl.Plan, pl.Ticked), pl.Confirmed, plan.Plan); err != nil {
 		return err
+	}
+	by, err := o.configMoveApprover(ctx, job.ApproverID, job.ApproverKeyID, plan.Plan)
+	if err != nil {
+		return err
+	}
+	if by != nil && authz.Can(by.Access, "orgplan.approve", authz.Resource{OrgID: og.ID}) != nil {
+		return errs.ErrRefused
 	}
 	// the approver saw exactly these hosts and envs: the guard does not ask again
 	ctx = trustedApply(ctx, plan.Plan)
 	if f := o.afterCompare.Load(); f != nil {
 		(*f)()
 	}
-	bound, err := o.walkOrgPlan(ctx, og, f, live, plan, log)
+	bound, err := o.walkOrgPlan(ctx, og, f, live, plan, log, by)
 	if err != nil {
 		return err
 	}
@@ -476,6 +492,7 @@ func (o *Orchestrator) walkOrgPlan(
 	live orgconfig.Live,
 	plan orgconfig.Plan,
 	log io.Writer,
+	by *Principal,
 ) ([]store.Stack, error) {
 	stackIDs := map[string]string{}
 	for _, s := range live.Stacks {
@@ -484,6 +501,7 @@ func (o *Orchestrator) walkOrgPlan(
 	var bound []store.Stack
 	done := map[string]bool{}
 	for _, c := range plan.Changes {
+		ctx := withConfigMoves(ctx, by, c, "")
 		key := ""
 		switch c.Kind {
 		case "param", "param-update":
@@ -800,6 +818,7 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 	}
 	live.IngressFlips, live.PinMoves = map[string][]string{}, map[string]int{}
 	live.IngressOpens, live.OpensOf, live.MovesOf = map[string][]string{}, map[string][]string{}, map[string][]string{}
+	live.MoveReviews, live.MoveDetails = map[string]string{}, map[string]string{}
 	live.DropsPrivate, live.Impact = map[string]bool{}, map[string]string{}
 	fail := func(key, field string, err error) error {
 		_, conflict := errs.IsConflict(err)
@@ -901,6 +920,13 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 				}
 				continue
 			}
+			for _, plan := range plans {
+				if !plan.OK {
+					live.FileErrors = append(live.FileErrors, fmt.Sprintf("tiers.%s.pin: %s", w.Slug, pmFailedChecks(plan.Checks)))
+				}
+			}
+			key := "tier-pin:" + w.Slug
+			live.MoveReviews[key], live.MoveDetails[key] = pinMoveReview(plans)
 			live.PinMoves[w.Slug] = len(plans)
 			live.Impact["tier-pin:"+w.Slug] = impactText(nil, plans)
 			live.MovesOf["tier-pin:"+w.Slug] = movedNames(plans)
@@ -966,7 +992,9 @@ func (o *Orchestrator) orgMovesAll(ctx context.Context, live *orgconfig.Live, f 
 		if err != nil {
 			return fail(slug, kind, err)
 		}
-		live.Impact[kind+":"+slug] = impactText(flips, pp.plans)
+		key := kind + ":" + slug
+		live.MoveReviews[key], live.MoveDetails[key] = pinMoveReview(pp.plans)
+		live.Impact[key] = impactText(flips, pp.plans)
 		live.OpensOf[kind+":"+slug] = openedHosts(flips)
 		names := movedNames(pp.plans)
 		for _, first := range pp.first {

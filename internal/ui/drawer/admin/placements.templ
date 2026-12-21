@@ -77,8 +77,9 @@ type CheckRow struct {
 
 // MoveEnvRow is an env the move takes along. Size is "" when unknown.
 type MoveEnvRow struct {
-	Path, Size, Downtime string
-	Volumes              int
+	Path, Size, Downtime, Storage string
+	DNS                           []string
+	Volumes                       int
 }
 
 // MoveProgressView is a repoint's progress. Poll is a GET while it runs;
@@ -268,12 +269,14 @@ templ MoveWizard(v MoveWizardView) {
 					for _, e := range v.Envs {
 						<li class="flex flex-wrap items-center gap-2">
 							<span class="text-rw-text">{ e.Path }</span>
-							<span class="text-xs text-rw-faint">{ plural(e.Volumes, "volume") }
+							<span class="text-xs text-rw-faint">
+								{ plural(e.Volumes, "volume") }
 								if e.Size != "" {
 									· { e.Size }
 								}
 							</span>
 							<span class="ml-auto text-xs text-rw-muted">{ e.Downtime }</span>
+							@moveDetails(e)
 						</li>
 					}
 				</ul>
@@ -359,6 +362,15 @@ func moveStateTone(s string) string {
 	return "warn"
 }
 
+templ moveDetails(e MoveEnvRow) {
+	if e.Storage != "" {
+		<span class="block w-full text-xs text-rw-muted">{ e.Storage }</span>
+	}
+	for _, line := range e.DNS {
+		<span class="block w-full text-xs text-rw-muted">{ line }</span>
+	}
+}
+
 // ConfirmBody is the confirm dialog's body: where, what moves and how long
 // each env is down. It reads as a list inside the dialog.
 templ ConfirmBody(from, to string, envs []MoveEnvRow, restore bool) {
@@ -372,7 +384,12 @@ templ ConfirmBody(from, to string, envs []MoveEnvRow, restore bool) {
 	if len(envs) > 0 {
 		<ul class="modal-list">
 			for _, e := range envs {
-				<li class="modal-list-row text-rw-text">{ e.Path } <span class="text-rw-muted">{ e.Downtime }</span></li>
+				<li class="modal-list-row text-rw-text">
+					<div>
+						{ e.Path } <span class="text-rw-muted">{ e.Downtime }</span>
+						@moveDetails(e)
+					</div>
+				</li>
 			}
 		</ul>
 	}

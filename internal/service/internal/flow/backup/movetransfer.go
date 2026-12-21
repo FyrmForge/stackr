@@ -28,12 +28,13 @@ func (f *Flow) BackupForMove(ctx context.Context, in MoveBackup, log io.Writer) 
 		return store.BackupRun{}, errs.Refusedf("This move cannot back up the data in volume %s", in.Source.Slug)
 	}
 	return f.Backup(ctx, Subject{Volume: in.Source}, Spec{
-		Dest:      in.Destination,
-		Prefix:    bk.MovePrefix(in.OrgID, in.Source.ID, in.MoveID),
-		Mode:      bk.Stop,
-		Held:      true,
-		moveID:    in.MoveID,
-		beforeTar: in.CheckStopped,
+		Dest:         in.Destination,
+		Prefix:       bk.MovePrefix(in.OrgID, in.Source.ID, in.MoveID),
+		Mode:         bk.Stop,
+		Held:         true,
+		VerifyStored: true,
+		moveID:       in.MoveID,
+		beforeTar:    in.CheckStopped,
 	}, log)
 }
 

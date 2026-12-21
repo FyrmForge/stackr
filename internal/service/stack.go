@@ -226,19 +226,6 @@ func noRepoCreds(repo string) error {
 	return nil
 }
 
-// StackBindingConnectors preserves the current option on the binding form.
-func (o *Orchestrator) StackBindingConnectors(ctx context.Context, id string) ([]Connector, error) {
-	st, err := o.stacks.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	cs, err := o.conns.ListConnected(ctx, st.OrgID)
-	if err != nil {
-		return nil, err
-	}
-	return o.includeSavedConnector(ctx, st.OrgID, st.ConfigConnectorID, cs)
-}
-
 // SetConfigRepo points the stack at its stackr-compose.yml (config-as-code).
 func (o *Orchestrator) SetConfigRepo(ctx context.Context, id, connectorID, repo, branch, path string) (Stack, error) {
 	st, err := o.stacks.Get(ctx, id)

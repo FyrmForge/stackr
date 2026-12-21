@@ -209,3 +209,11 @@ func TestUnmanagePrintsTheNoteOnlyWhenThereIsOne(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSParkingPlan(t *testing.T) {
+	fake(t, map[string]string{"/plan": `{"writes":[],"adopt":[],"conflicts":[{"host":"acme.dev","type":"URL","value":"http://www.acme.dev/","serves":false}]}`})
+	code, out, errw := cli(t, "server", "connectors", "plan", "c1", "acme.dev")
+	if code != 0 || strings.Contains(out, "(none)") || !strings.Contains(out, "DNS conflicts") || !strings.Contains(out, "http://www.acme.dev/") {
+		t.Fatalf("%d %q %q", code, out, errw)
+	}
+}

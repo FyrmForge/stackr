@@ -139,6 +139,7 @@ func TestMoveBackupRetentionStatusRequiresServerAdmin(t *testing.T) {
 	for _, endpoint := range []string{path, path + "?move_id=" + moveID} {
 		got, body := w.do(t, w.admin, http.MethodGet, endpoint, "")
 		if got != http.StatusOK || !strings.Contains(body, `"archive":`) ||
+			!strings.Contains(body, `"state":"completed","expected_volumes":1,"saved":1`) ||
 			!strings.Contains(body, `"delete_after":"`+due.Format(time.RFC3339)+`"`) || strings.Contains(body, `"deleted_at"`) ||
 			strings.Contains(body, `"archive_history"`) != (endpoint == path) {
 			t.Fatalf("admin retention %s = %d %s", endpoint, got, body)

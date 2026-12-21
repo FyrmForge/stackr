@@ -89,9 +89,6 @@ func (l *Leaf) Pending(ctx context.Context, id string) (store.Connector, Pending
 	if err != nil {
 		return c, Pending{}, "", err
 	}
-	if err := Available(c); err != nil {
-		return mark(c), Pending{}, "", err
-	}
 	p, blob := pendingOf(c)
 	if p == nil {
 		return c, Pending{}, "", errs.ErrNotFound
@@ -166,9 +163,6 @@ func (l *Leaf) Reshape(ctx context.Context) error {
 		return err
 	}
 	for _, c := range cs {
-		if c.RemovalState != "" {
-			continue
-		}
 		var env map[string]json.RawMessage
 		if json.Unmarshal([]byte(c.Settings), &env) != nil {
 			continue

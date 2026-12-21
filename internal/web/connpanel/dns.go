@@ -90,7 +90,10 @@ func (p Panel) preview(c *echo.Context) error {
 	}
 	v.Scope = plan.Scope
 	v.Writes, v.LeftAlone, v.Adopt = planWrites(plan.Writes), planWrites(plan.LeftAlone), planAdopts(plan.Adopt)
-	v.Nothing = len(plan.Writes) == 0 && len(plan.Adopt) == 0 && len(plan.LeftAlone) == 0
+	for _, r := range plan.Conflicts {
+		v.Conflicts = append(v.Conflicts, ui.PlanWrite{Host: r.Host, Type: r.Type, Value: r.Value})
+	}
+	v.Nothing = len(v.Conflicts) == 0 && len(plan.Writes) == 0 && len(plan.Adopt) == 0 && len(plan.LeftAlone) == 0
 	return p.list(c, "", nil, v, nil, false)
 }
 
@@ -112,7 +115,10 @@ func (p Panel) rescopePreview(c *echo.Context) error {
 	}
 	v.Scope, v.Resource, v.From = plan.Scope, plan.Resource, plan.From
 	v.HandBack, v.Writes, v.Adopt = planWrites(plan.HandBack), planWrites(plan.Writes), planAdopts(plan.Adopt)
-	v.Nothing = len(plan.HandBack) == 0 && len(plan.Writes) == 0 && len(plan.Adopt) == 0 && plan.Resource == ""
+	for _, r := range plan.Conflicts {
+		v.Conflicts = append(v.Conflicts, ui.PlanWrite{Host: r.Host, Type: r.Type, Value: r.Value})
+	}
+	v.Nothing = len(v.Conflicts) == 0 && len(plan.HandBack) == 0 && len(plan.Writes) == 0 && len(plan.Adopt) == 0 && plan.Resource == ""
 	return p.list(c, "", nil, v, nil, false)
 }
 

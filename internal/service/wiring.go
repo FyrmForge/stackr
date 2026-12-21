@@ -111,6 +111,7 @@ func (o *Orchestrator) proxyConfigs(ctx context.Context) (map[string]json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	in.ControllerID = ctl
 	in.Probe = probePath(ctl)
 	in.IngressNodes = o.ingressNodes(ctx)
 	routes, err := o.externalRoutes(ctx)
@@ -599,7 +600,7 @@ func (o *Orchestrator) connectorsOf(ctx context.Context, orgID string) (store.Or
 	if err != nil {
 		return og, nil, false
 	}
-	cs, err := o.conns.ListForBinding(ctx, orgID)
+	cs, err := o.conns.ListConnected(ctx, orgID)
 	return og, cs, err == nil
 }
 

@@ -2,9 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"strings"
 	"time"
 )
 
@@ -14,7 +11,7 @@ const (
 )
 
 // tsBusyNow is whether a server-held job runs for install id: an update (with
-// the join hold after it), a join or rejoin, a removal, or the move of the
+// the join hold after it), a join or rejoin, or the move of the
 // connector to another node.
 func (o *Orchestrator) tsBusyNow(id string) bool {
 	o.ts.mu.Lock()
@@ -26,7 +23,7 @@ func (o *Orchestrator) tsBusyNow(id string) bool {
 func (o *Orchestrator) tsBusyLocked(id string) bool {
 	t := &o.ts
 	u := t.upd[id]
-	return u.Running || (u.Again && time.Since(u.Ended) < tsRejoinMax) || t.join[id].Running || t.rm[id].Running || t.mv[id].Running || t.joinHeldLocked(id)
+	return u.Running || (u.Again && time.Since(u.Ended) < tsRejoinMax) || t.join[id].Running || t.mv[id].Running || t.joinHeldLocked(id)
 }
 
 // tsSilent reports loss of contact. It changes the UI status only.
@@ -88,27 +85,4 @@ func (o *Orchestrator) TailscalePanelLine(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return PanelHeldNote, nil
-}
-
-// tsLedgerKey is the connector's key of one list (written, pending) of the
-// OAuth client's ledger: splitdns/<first 8 bytes of sha256(client) in hex>/<list>.
-// The connector keeps one ledger per client, as a client is one tailnet.
-func tsLedgerKey(client, list string) string {
-	sum := sha256.Sum256([]byte(client))
-	return "splitdns/" + hex.EncodeToString(sum[:8]) + "/" + list
-}
-
-// tsForceText is the note of a removal without cleanup: the split DNS entries
-// that are really left, and the device by name.
-func tsForceText(mode, name string, left []string, unknown bool) string {
-	if mode != "tailscale" {
-		return "Removed without cleanup. Delete node " + name + " in Headscale (headscale nodes delete)."
-	}
-	if unknown {
-		return "Removed without cleanup. Check the split DNS entries in Tailscale by hand, and delete the device " + name + "."
-	}
-	if len(left) == 0 {
-		return "Removed without cleanup. Delete the device " + name + " in Tailscale by hand."
-	}
-	return "Removed without cleanup. Delete the split DNS entries " + strings.Join(left, ", ") + ", and the device " + name + " in Tailscale, by hand."
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -49,6 +50,8 @@ type MoveEnvLine struct {
 	Tiles    int
 	Bytes    int64  // -1 = unknown
 	Downtime string // "about 20 s"
+	Storage  string
+	DNS      DNSMove
 }
 
 // PlacementMovePlan is the checks and impact of a move before it runs.
@@ -58,7 +61,10 @@ type PlacementMovePlan struct {
 	Envs                []MoveEnvLine
 	Checks              []planfile.Check
 	OK                  bool
-	needsBackupMove     bool
+	review              repointReview
+	Review              string
+	backup              *plannedBackupMove
+	revision            string
 	// DNS is the hosts the move sends to another ingress node (not looked up;
 	// see CheckDNS).
 	DNS DNSMove
@@ -593,24 +599,12 @@ func (o *Orchestrator) PlanPlacementMove(ctx context.Context, placement, toNode 
 		plan.From = nm.label(p.NodeID)
 	}
 	movers := pmMovers(es, to.ID)
-	plan.needsBackupMove = p.NodeID != "" && !forgotten && hasAssignedMover(movers)
-	if forgotten {
-		// A partial repoint may have left an environment on a different
-		// source. Only environments on forgotten nodes can be restored.
-		for _, e := range movers {
-			if e.NodeID == p.NodeID {
-				continue
-			}
-			review, err := o.pinNeedsBackupReview(ctx, e.NodeID)
-			if err != nil {
-				return plan, err
-			}
-			if review {
-				plan.needsBackupMove = true
-				break
-			}
-		}
+	plan.review = repointReview{Placement: p.ID, From: p.NodeID, To: to.ID}
+	for _, e := range es {
+		plan.review.Envs = append(plan.review.Envs, e.ID)
 	}
+	slices.Sort(plan.review.Envs)
+	slices.SortFunc(movers, func(a, b store.Environment) int { return strings.Compare(a.ID, b.ID) })
 	restoreNode := ""
 	if forgotten {
 		restoreNode = p.NodeID
@@ -619,21 +613,44 @@ func (o *Orchestrator) PlanPlacementMove(ctx context.Context, placement, toNode 
 	if err != nil {
 		return plan, err
 	}
-	var ids []string
+	ids := make([]string, 0, len(movers))
 	for _, e := range movers {
-		l, err := o.pmLine(ctx, e, forgotten && e.NodeID == p.NodeID, sizes)
-		if err != nil {
-			return plan, err
-		}
-		plan.Envs = append(plan.Envs, l)
 		ids = append(ids, e.ID)
 	}
 	extra, err := o.pmOverrideNeeds(ctx, p.ID)
 	if err != nil {
 		return plan, err
 	}
-	if plan.Checks, err = o.pmChecks(ctx, ids, p.NodeID, to.ID, extra, nm, sizes); err != nil {
+	plan.Checks, err = o.pmChecks(ctx, ids, p.NodeID, to.ID, extra, nm, sizes)
+	if err != nil {
 		return plan, err
+	}
+	live := p.NodeID != "" && !forgotten && hasAssignedMover(movers)
+	// Live copies travel through backup storage, independently of mesh.
+	if live {
+		plan.Checks = slices.DeleteFunc(plan.Checks, func(c planfile.Check) bool { return c.Name == "mesh link" })
+	}
+	fits := pmOK(plan.Checks)
+	for _, e := range movers {
+		l, err := o.pmLine(ctx, e, forgotten && e.NodeID == p.NodeID, sizes)
+		if err != nil {
+			return plan, err
+		}
+		switch {
+		case e.NodeID == "":
+			// A waiting environment has no data on the source.
+		case forgotten && e.NodeID != p.NodeID:
+			plan.Checks = append(plan.Checks, planfile.Check{Name: l.Path, Detail: "A repoint cannot mix forgotten-node restores with live backup moves."})
+		case live && fits:
+			move, err := o.planRepointEnv(ctx, p, to.ID, e.ID, sizes)
+			if err != nil {
+				plan.Checks = append(plan.Checks, planfile.Check{Name: l.Path, Detail: err.Error()})
+			} else {
+				plan.review.Moves = append(plan.review.Moves, move)
+				l.Storage, l.DNS, l.Downtime = o.moveStorageLabel(ctx, move), move.DNS, backupMoveDowntime
+			}
+		}
+		plan.Envs = append(plan.Envs, l)
 	}
 	plan.OK = pmOK(plan.Checks)
 	return plan, nil
@@ -663,7 +680,7 @@ func (o *Orchestrator) pmOverrideNeeds(ctx context.Context, placementID string) 
 // backups, one with no envs repoints at once; those return no job.
 // startEmpty acknowledges a restore's volumes that have no backup: they
 // start empty. Without it such a restore is refused.
-func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placement, toNode, confirm string, startEmpty bool) (Job, error) {
+func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placement, toNode, confirm string, startEmpty bool, review ...string) (Job, error) {
 	if by == nil {
 		return Job{}, errs.ErrRefused
 	}
@@ -674,6 +691,9 @@ func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placeme
 	if err != nil {
 		return Job{}, err
 	}
+	if len(plan.review.Moves) == 0 && len(review) > 0 && review[0] != "" {
+		return Job{}, errs.Conflictf("The reviewed environments changed. Review the placement again.")
+	}
 	acks := pmAcks(plan.Checks)
 	switch {
 	case plan.OK:
@@ -682,36 +702,31 @@ func (o *Orchestrator) MovePlacement(ctx context.Context, by *Principal, placeme
 	case !startEmpty:
 		return Job{}, errs.Invalidf("start_empty", "%s; acknowledge it to restore anyway", strings.Join(acks, "; "))
 	}
-	p, err := o.store.Placements.GetByName(ctx, placement)
-	if err != nil {
-		return Job{}, err
+	r := plan.review
+	if r.From == "" {
+		return Job{}, o.placementNodeSet(ctx, by, r.Placement, r.To)
 	}
-	to, err := o.nodeByRef(ctx, toNode)
-	if err != nil {
-		return Job{}, err
-	}
-	if p.NodeID == "" {
-		return Job{}, o.placementNodeSet(ctx, by, p.ID, to.ID)
-	}
-	if last, err := o.store.PlacementMoves.Latest(ctx, p.ID); err == nil && last.State == pmRunning {
-		return Job{}, errs.Conflictf("a move of %s is already running", p.Name)
-	} else if err != nil && !errors.Is(err, errs.ErrNotFound) {
-		return Job{}, err
-	}
-	if plan.needsBackupMove {
-		return Job{}, errs.Conflictf("Review each environment's backup move before repointing this placement.")
+	if len(r.Moves) > 0 {
+		if err := o.acceptRepoint(ctx, by, r, review); err != nil {
+			return Job{}, err
+		}
+		return o.beginReviewedRepoint(ctx, by, plan)
 	}
 	if plan.Restore {
-		return o.restorePlacement(ctx, by, p.ID, to.ID, acks)
+		return o.restorePlacement(ctx, by, r.Placement, r.To, acks)
+	}
+	p, err := o.store.Placements.Get(ctx, r.Placement)
+	if err != nil {
+		return Job{}, err
 	}
 	envs, err := o.store.Environments.ListByPlacement(ctx, p.ID)
 	if err != nil {
 		return Job{}, err
 	}
-	if hasAssignedMover(pmMovers(envs, to.ID)) {
-		return Job{}, errs.Conflictf("Review each environment's backup move before repointing this placement.")
+	if p.NodeID != r.From || hasAssignedMover(pmMovers(envs, r.To)) {
+		return Job{}, errs.Conflictf("The placement move changed. Review it again.")
 	}
-	pm, err := o.pmBegin(ctx, by, p, to.ID, false)
+	pm, err := o.pmBegin(ctx, by, p, r.To, false)
 	if err != nil {
 		return Job{}, err
 	}
@@ -724,7 +739,12 @@ func (o *Orchestrator) pmBegin(ctx context.Context, by *Principal, p store.Place
 		ID: uuid.NewString(), PlacementID: p.ID, FromNode: p.NodeID, ToNode: toNode, Restore: restore,
 		State: pmRunning, By: by.User.ID, KeyID: by.KeyID, StartedAt: time.Now().UTC(),
 	}
-	return pm, o.store.PlacementMoves.Create(ctx, pm)
+	return pm, o.store.Tx(ctx, func(tx store.Tx) error {
+		if err := noConcurrentPlacementMove(ctx, tx.Tables, pm.ID, []string{p.ID}); err != nil {
+			return err
+		}
+		return tx.PlacementMoves.Create(ctx, pm)
+	})
 }
 
 // restorePlacement is a repoint off a forgotten node (D8): MovePlacement
@@ -1071,6 +1091,12 @@ func (o *Orchestrator) RetryPlacementMove(ctx context.Context, by *Principal, pl
 	if err != nil {
 		return Job{}, err
 	}
+	if pm.Review != "" {
+		if !by.Access.Admin || !o.adminActor(ctx, by.User.ID, by.KeyID) {
+			return Job{}, errs.ErrRefused
+		}
+		return o.dispatchReviewedRepoint(ctx, pm.ID, true)
+	}
 	if pm.State != pmFailed {
 		return Job{}, errs.Conflictf("the last move of %s is %s; nothing to retry", p.Name, pm.State)
 	}
@@ -1121,22 +1147,33 @@ func (o *Orchestrator) PlacementMove(ctx context.Context, placement string) (*Pl
 	if err != nil {
 		return nil, err
 	}
+	var reviewed repointReview
+	if pm.Review != "" {
+		if err := json.Unmarshal([]byte(pm.Review), &reviewed); err != nil {
+			return nil, err
+		}
+	}
 	for _, e := range es {
-		if e.NodeID == "" {
+		if e.NodeID == "" || pm.Review != "" && !slices.Contains(reviewed.Envs, e.ID) {
 			continue
 		}
 		s.All++
-		if e.NodeID == pm.ToNode {
-			s.Done++
-		}
-		ms, err := o.EnvMoveStatus(ctx, e.ID)
+		child, err := latestRepointChild(ctx, o.store.Moves, pm.ID, e.ID)
 		if err != nil {
 			return nil, err
 		}
-		if ms == nil || ms.Move.PlacementMoveID == nil || *ms.Move.PlacementMoveID != pm.ID {
-			// restored from backups, or not started: no move row of this repoint
-			ms = &MoveStatus{Active: e.NodeID != pm.ToNode}
-			ms.Path, _ = o.pmEnvPath(ctx, e)
+		expectsChild := slices.ContainsFunc(reviewed.Moves, func(p plannedBackupMove) bool { return p.EnvID == e.ID })
+		if e.NodeID == pm.ToNode && (child.Phase == move.Done || child.ID == "" && !expectsChild) {
+			s.Done++
+		}
+		if child.ID == "" {
+			path, _ := o.pmEnvPath(ctx, e)
+			s.Envs = append(s.Envs, MoveStatus{Path: path, Active: expectsChild || e.NodeID != pm.ToNode})
+			continue
+		}
+		ms, err := o.envMoveStatus(ctx, child)
+		if err != nil {
+			return nil, err
 		}
 		s.Envs = append(s.Envs, *ms)
 	}
@@ -1161,7 +1198,33 @@ func pmPlacementNames(fromID, fromName, toID, toName string) pmNames {
 // PlanEnvPin is the move pinning an env to placement would cause; ""
 // is the pin the env inherits. A pin that leaves the env on its node comes
 // back with no Envs. Member-facing: it names placements, never nodes.
+func (o *Orchestrator) ReviewEnvPin(ctx context.Context, by *Principal, envID, placement string) (PlacementMovePlan, error) {
+	if placement != "" {
+		_, og, err := o.chain(ctx, ScopeEnv, envID)
+		if err != nil {
+			return PlacementMovePlan{}, err
+		}
+		if _, err := o.offers(ctx, by, og.ID, placement); err != nil {
+			return PlacementMovePlan{}, err
+		}
+	}
+	plan, err := o.planEnvPin(ctx, envID, placement, false)
+	if err == nil && plan.backup != nil {
+		if placement == "" {
+			plan.OK = false
+			plan.Checks = append(plan.Checks, planfile.Check{Name: "backup move", Detail: "Choose an explicit placement to review this backup move."})
+		} else if by != nil {
+			plan.Review = o.backupMoveRevision(*plan.backup, by.User.ID, by.KeyID)
+		}
+	}
+	return plan, err
+}
+
 func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) (PlacementMovePlan, error) {
+	return o.planEnvPin(ctx, envID, placement, true)
+}
+
+func (o *Orchestrator) planEnvPin(ctx context.Context, envID, placement string, scopePin bool) (PlacementMovePlan, error) {
 	e, err := o.store.Environments.Get(ctx, envID)
 	if err != nil {
 		return PlacementMovePlan{}, err
@@ -1198,6 +1261,27 @@ func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) 
 	if plan.Restore, err = o.pmForgotten(ctx, e.NodeID); err != nil {
 		return plan, err
 	}
+	if !plan.Restore && e.NodeID != "" {
+		st, err := o.store.Stacks.Get(ctx, e.StackID)
+		if err != nil {
+			return plan, err
+		}
+		move, err := o.planBackupMoveTo(ctx, e, st, p, BackupEnvMoveReview{KeepDNS: keepsDNS(ctx), Pin: !scopePin && placement != "", scopePin: scopePin}, "")
+		l, lineErr := o.pmLine(ctx, e, false, nil)
+		if lineErr != nil {
+			return plan, lineErr
+		}
+		plan.Envs = []MoveEnvLine{l}
+		if err != nil {
+			plan.Checks = []planfile.Check{{Name: "backup move", Detail: err.Error()}}
+			plan.OK = false
+			return plan, nil
+		}
+		plan.Envs[0].Storage, plan.Envs[0].Downtime = o.moveStorageLabel(ctx, move), backupMoveDowntime
+		plan.DNS, plan.Envs[0].DNS = move.DNS, move.DNS
+		plan.backup, plan.revision = &move, o.backupMoveRevision(move, "", "")
+		return plan, nil
+	}
 	restoreNode := ""
 	if plan.Restore {
 		restoreNode = e.NodeID
@@ -1223,13 +1307,21 @@ func (o *Orchestrator) PlanEnvPin(ctx context.Context, envID, placement string) 
 // envMoveDNS are the env's hosts whose ingress node changes when the env
 // runs on node toNode.
 func (o *Orchestrator) envMoveDNS(ctx context.Context, envID, toNode string) (DNSMove, error) {
+	return o.envMoveDNSWith(ctx, envID, toNode, "", false)
+}
+
+func (o *Orchestrator) envMoveDNSWith(ctx context.Context, envID, toNode, placementID string, repoint bool) (DNSMove, error) {
+	over := &ingressOver{envNode: toNode}
+	if repoint {
+		over.repoint = placementID
+	}
 	ts, err := o.store.Tiles.ListByEnv(ctx, envID)
 	if err != nil {
 		return DNSMove{}, err
 	}
 	to := map[string]string{}
 	for _, t := range ts {
-		if to[t.ID], err = o.ingressWith(ctx, t.ID, &ingressOver{envNode: toNode}); err != nil {
+		if to[t.ID], err = o.ingressWith(ctx, t.ID, over); err != nil {
 			return DNSMove{}, err
 		}
 	}
@@ -1288,21 +1380,15 @@ func (o *Orchestrator) MoveEnvToPlacement(ctx context.Context, by *Principal, en
 		return Job{}, err
 	}
 	o.pmAudit(ctx, by, auditPlacementMove, "env", e.ID, fmt.Sprintf("pin %s: %s -> %s restore=%t", plan.Placement, plan.From, plan.To, plan.Restore))
-	switch {
-	case e.NodeID == "":
-		if err := o.store.Environments.SetPlacement(ctx, e.ID, p.ID); err != nil {
-			return Job{}, err
-		}
-		return o.pmEnvNodeSet(ctx, e.ID, p.NodeID)
-	case plan.Restore:
-		if err := o.store.Environments.SetPlacement(ctx, e.ID, p.ID); err != nil {
-			return Job{}, err
-		}
-		var warn []error
-		j, err := o.pmRestoreEnv(ctx, by, e, p.NodeID, &warn)
-		return j, errors.Join(append([]error{err}, warn...)...)
+	if err := o.store.Environments.SetPlacement(ctx, e.ID, p.ID); err != nil {
+		return Job{}, err
 	}
-	return Job{}, errs.Conflictf("Review this environment's backup move before moving it.")
+	if e.NodeID == "" {
+		return o.pmEnvNodeSet(ctx, e.ID, p.NodeID)
+	}
+	var warn []error
+	j, err := o.pmRestoreEnv(ctx, by, e, p.NodeID, &warn)
+	return j, errors.Join(append([]error{err}, warn...)...)
 }
 
 // ---- nodeless placements (D6) ----

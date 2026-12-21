@@ -32,6 +32,7 @@ type DNS struct {
 	Deleted   []string
 	Overlap   bool
 	inZone    map[string]int
+	readErr   error                        // set by FailReads
 	fail      error                        // set by Fail: what every record write returns
 	failIn    int                          // set by FailAfter: writes left before every one fails
 	failWith  error                        // what FailAfter then returns
@@ -262,10 +263,21 @@ func (a fakeAccount) Zones(context.Context) ([]service.DNSZone, error) {
 	return append([]service.DNSZone(nil), a.d.Zones...), nil
 }
 
+// FailReads makes zone reads fail until called with nil.
+func (d *DNS) FailReads(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.readErr = err
+}
+
 // Get is the zone's records as set by the test (Records) and the writes.
 func (a fakeAccount) Get(_ context.Context, zone string) ([]libdns.Record, error) {
 	a.d.mu.Lock()
 	a.d.Calls++
+	if err := a.d.readErr; err != nil {
+		a.d.mu.Unlock()
+		return nil, err
+	}
 	var out []libdns.Record
 	for _, r := range a.d.Records[zone] {
 		if o := a.d.recOpts[optKey(zone, r.Name, r.Type, r.Data)]; len(o) > 0 {
@@ -392,6 +404,17 @@ func (a fakeAccount) Set(_ context.Context, zone string, rs []libdns.Record) ([]
 	}
 	a.d.putOpts(zone, rs)
 	return rs, nil
+}
+
+func (a fakeAccount) ReplaceChecked(ctx context.Context, zone string, del, put []libdns.Record, check func([]libdns.Record) bool) error {
+	live, err := a.Get(ctx, zone)
+	if err != nil {
+		return err
+	}
+	if !check(live) {
+		return errs.Conflictf("DNS changed")
+	}
+	return a.Replace(ctx, zone, del, put)
 }
 
 // Replace is one write: the del records (name, type, value) go, the put

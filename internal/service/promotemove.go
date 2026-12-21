@@ -276,7 +276,7 @@ func (o *Orchestrator) runBackupMovePromotion(ctx context.Context, r *jobs.Run, 
 	if err != nil {
 		return err
 	}
-	target := plannedBackupMove{EnvID: p.EnvID, To: p.To, Placement: p.Placement, Release: &a.ReleaseID, Volumes: p.Volumes, Images: map[string]string{}}
+	target := plannedBackupMove{StableRevision: p.StableRevision, ScopePin: p.ScopePin, EnvID: p.EnvID, To: p.To, Placement: p.Placement, Release: &a.ReleaseID, Volumes: p.Volumes, Images: map[string]string{}}
 	revision, err := o.backupMoveConfigRevision(ctx, nil, target, state.ActorID, state.KeyID)
 	if err != nil {
 		return err

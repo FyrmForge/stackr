@@ -63,6 +63,7 @@ func privInstall() domain.Install {
 	in := install
 	in.Managed = []string{"example.com"}
 	in.DefaultIngress = "ctl"
+	in.ControllerID = "ctl"
 	in.Private = &domain.PrivateServer{Listen: netip.MustParseAddrPort("10.200.0.254:8443"), Allow: netip.MustParsePrefix("10.200.0.0/24")}
 	in.PrivateHosts = []string{"wiki.example.com"}
 	in.ClosedHosts = []string{"wiki.example.com", "blocked.example.com"}

@@ -85,7 +85,7 @@ func TestRefusedWriteIsNotOwnership(t *testing.T) {
 	}
 }
 
-// The panel reads the same keys (internal/service tsLedgerKey): this value is pinned in both places.
+// Keep the stored ledger accessible across upgrades.
 func TestLedgerKeyIsPinned(t *testing.T) {
 	if got := ledgerID("client-1"); got != "5704de18fc6045e4" {
 		t.Fatalf("ledgerID = %s", got)
@@ -96,12 +96,10 @@ func TestLedgerKeyIsPinned(t *testing.T) {
 func TestForeignNameDoesNotWithholdTheGeneration(t *testing.T) {
 	r, ts, s, _ := tsRuntime(t)
 	ts.split["wiki.example.com"] = []string{"9.9.9.9"}
-	nd := stubNode(t, s, "n1", new(int))
-	nd.IP4 = netip.MustParseAddr(swIP)
 	st := Status{}
 	warn := map[string]string{}
 	inv := Inventory{Generation: "g1", Complete: true}
-	r.syncSplit(context.Background(), s, nd, map[string][]string{"wiki.example.com": {swIP}, "app.example.com": {swIP}}, nil, inv, warn, &st)
+	r.syncSplit(context.Background(), s, map[string][]string{"wiki.example.com": {swIP}, "app.example.com": {swIP}}, &privateDNSCache{}, inv, warn, &st)
 	if st.DNSGeneration != "g1" || len(st.DNSForeign) != 1 || st.DNSForeign[0] != "wiki.example.com" || warn[wForeign] == "" {
 		t.Fatalf("status %+v warn %v", st, warn)
 	}

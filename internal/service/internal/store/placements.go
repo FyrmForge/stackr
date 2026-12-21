@@ -100,6 +100,8 @@ type PlacementMove struct {
 	StartedAt   time.Time  `db:"started_at" json:"started_at"`
 	FinishedAt  *time.Time `db:"finished_at" json:"finished_at"`
 	Error       string     `db:"error" json:"error"`
+	Review      string     `db:"review" json:"-"`
+	PinScope    string     `db:"pin_scope" json:"-"`
 }
 
 type PlacementMoveStore interface {
@@ -107,6 +109,9 @@ type PlacementMoveStore interface {
 	Get(ctx context.Context, id string) (PlacementMove, error)
 	// Latest is the placement's newest move; ErrNotFound when it has none.
 	Latest(ctx context.Context, placementID string) (PlacementMove, error)
+	LatestPin(ctx context.Context, scope string) (PlacementMove, error)
+	SetRunningError(ctx context.Context, id, message string) error
+	ListRunning(ctx context.Context) ([]PlacementMove, error)
 	// SetState writes the state, the error and the finish time only.
 	SetState(ctx context.Context, id, state, errMsg string, finishedAt *time.Time) error
 }
@@ -116,7 +121,20 @@ var placementMovesT = newTable[PlacementMove]("placement_moves", nil)
 type placementMoves struct{ crud[PlacementMove] }
 
 func (s placementMoves) Latest(ctx context.Context, placementID string) (PlacementMove, error) {
-	return s.one(ctx, "placement_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", placementID)
+	return s.one(ctx, "placement_id = ? AND pin_scope = '' ORDER BY started_at DESC, rowid DESC LIMIT 1", placementID)
+}
+
+func (s placementMoves) LatestPin(ctx context.Context, scope string) (PlacementMove, error) {
+	return s.one(ctx, "pin_scope = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", scope)
+}
+
+func (s placementMoves) ListRunning(ctx context.Context) ([]PlacementMove, error) {
+	return s.many(ctx, "state = 'running'")
+}
+
+func (s placementMoves) SetRunningError(ctx context.Context, id, message string) error {
+	_, err := s.q.ExecContext(ctx, "UPDATE placement_moves SET error = ? WHERE id = ? AND state = 'running'", message, id)
+	return err
 }
 
 func (s placementMoves) SetState(ctx context.Context, id, state, errMsg string, finishedAt *time.Time) error {

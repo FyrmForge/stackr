@@ -287,13 +287,6 @@ func ConnectorID(conns []store.Connector, name string) string {
 	if name == "" {
 		return ""
 	}
-	// A saved unavailable name remains reserved in files. A visible active
-	// account with the same name must be chosen under a distinct name.
-	for _, c := range conns {
-		if c.Name == name && c.RemovalState != "" {
-			return c.ID
-		}
-	}
 	for _, own := range []bool{true, false} {
 		for _, c := range conns {
 			if c.Name == name && (c.OrgID != nil) == own {

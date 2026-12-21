@@ -52,14 +52,17 @@ type CheckOut struct {
 
 // MoveEnvOut is one env a move takes along.
 type MoveEnvOut struct {
-	Path     string `json:"path"`
-	Volumes  int    `json:"volumes"`
-	Bytes    int64  `json:"bytes"` // -1 = unknown
-	Downtime string `json:"downtime"`
+	Storage  string          `json:"storage,omitempty"`
+	DNS      service.DNSMove `json:"dns"`
+	Path     string          `json:"path"`
+	Volumes  int             `json:"volumes"`
+	Bytes    int64           `json:"bytes"` // -1 = unknown
+	Downtime string          `json:"downtime"`
 }
 
 // MovePlanOut is the checks and the envs of a move before it runs.
 type MovePlanOut struct {
+	Review    string       `json:"review,omitempty"`
 	Placement string       `json:"placement"`
 	From      string       `json:"from"`
 	To        string       `json:"to"`
@@ -121,12 +124,12 @@ func placementOut(p service.Placement) PlacementOut {
 }
 
 func movePlanOut(p service.PlacementMovePlan) MovePlanOut {
-	out := MovePlanOut{Placement: p.Placement, From: p.From, To: p.To, Restore: p.Restore, OK: p.OK, Envs: []MoveEnvOut{}, Checks: []CheckOut{}, DNS: p.DNS}
+	out := MovePlanOut{Review: p.Review, Placement: p.Placement, From: p.From, To: p.To, Restore: p.Restore, OK: p.OK, Envs: []MoveEnvOut{}, Checks: []CheckOut{}, DNS: p.DNS}
 	if out.DNS.Hand == nil {
 		out.DNS = service.DNSMove{Hand: []service.DNSHost{}, Managed: []service.DNSHost{}}
 	}
 	for _, e := range p.Envs {
-		out.Envs = append(out.Envs, MoveEnvOut{Path: e.Path, Volumes: e.Volumes, Bytes: e.Bytes, Downtime: e.Downtime})
+		out.Envs = append(out.Envs, MoveEnvOut{Storage: e.Storage, DNS: e.DNS, Path: e.Path, Volumes: e.Volumes, Bytes: e.Bytes, Downtime: e.Downtime})
 	}
 	for _, ck := range p.Checks {
 		out.Checks = append(out.Checks, CheckOut{Name: ck.Name, OK: ck.OK, Detail: ck.Detail, Overridable: ck.Overridable})
@@ -235,7 +238,7 @@ func (h *H) DeletePlacement() Endpoint {
 // the placement to ?to=<node>.
 func (h *H) PlacementMovePlan() Endpoint {
 	return Get(func(c *echo.Context) (MovePlanOut, error) {
-		p, err := h.Orch.PlanPlacementMove(rc(c), c.Param("placement"), c.QueryParam("to"))
+		p, err := h.Orch.ReviewPlacementMove(rc(c), middleware.Principal(c), c.Param("placement"), c.QueryParam("to"))
 		return movePlanOut(p), err
 	}).Q("to")
 }
@@ -243,6 +246,7 @@ func (h *H) PlacementMovePlan() Endpoint {
 // PlacementMoveIn is a repoint: Confirm is the placement's name. StartEmpty
 // acknowledges a restore's volumes with no backup: they start empty.
 type PlacementMoveIn struct {
+	Review     string `json:"review,omitempty"`
 	To         string `json:"to"`
 	Confirm    string `json:"confirm"`
 	StartEmpty bool   `json:"start_empty,omitempty"`
@@ -252,7 +256,7 @@ type PlacementMoveIn struct {
 // moves; the job is not awaited.
 func (h *H) MovePlacement() Endpoint {
 	return Job(func(c *echo.Context, in PlacementMoveIn) (service.Job, error) {
-		return h.Orch.MovePlacement(rc(c), middleware.Principal(c), c.Param("placement"), in.To, in.Confirm, in.StartEmpty)
+		return h.Orch.MovePlacement(rc(c), middleware.Principal(c), c.Param("placement"), in.To, in.Confirm, in.StartEmpty, in.Review)
 	})
 }
 
@@ -280,6 +284,7 @@ func (h *H) PlacementMove() Endpoint {
 // EnvPinIn pins an env to a placement ("" clears it). When that moves the
 // env, Confirm must be the env's slug.
 type EnvPinIn struct {
+	Review    string `json:"review,omitempty"`
 	Placement string `json:"placement"`
 	Confirm   string `json:"confirm,omitempty"`
 	// KeepDNS leaves managed domains' records untouched for the move.
@@ -289,6 +294,7 @@ type EnvPinIn struct {
 // EnvPinOut is the env's pin after the call; Job is set when the pin moved
 // the env.
 type EnvPinOut struct {
+	MoveID    string       `json:"move_id,omitempty"`
 	Scope     string       `json:"scope"`
 	Placement string       `json:"placement"`
 	Job       *service.Job `json:"job,omitempty"`
@@ -296,11 +302,17 @@ type EnvPinOut struct {
 
 // EnvPinPlan is the move that pinning the env to ?to=<placement> would cause:
 // the checks and the env's line. No envs in it means the pin moves nothing.
+// ?keep_dns=true reviews the move with managed DNS left unchanged; send the
+// same choice to the pin.
 func (h *H) EnvPinPlan() Endpoint {
 	return Get(func(c *echo.Context) (MovePlanOut, error) {
-		p, err := h.Orch.PlanEnvPin(rc(c), envID(c), c.QueryParam("to"))
+		ctx := rc(c)
+		if c.QueryParam("keep_dns") == "true" {
+			ctx = service.KeepDNS(ctx)
+		}
+		p, err := h.Orch.ReviewEnvPin(ctx, middleware.Principal(c), envID(c), c.QueryParam("to"))
 		return movePlanOut(h.looked(c, p)[0]), err
-	}).Q("to")
+	}).Q("to", "keep_dns")
 }
 
 // SetEnvPin pins an env. A pin that moves the env answers 409 with the move
@@ -316,7 +328,7 @@ func (h *H) SetEnvPin() Endpoint {
 		if in.KeepDNS {
 			ctx = service.KeepDNS(ctx)
 		}
-		jobs, err := h.Orch.PinScope(ctx, by, "env", env.ID, in.Placement, in.Confirm)
+		jobs, err := h.Orch.PinScope(service.WithPinMoveReview(ctx, in.Review), by, "env", env.ID, in.Placement, in.Confirm)
 		var mn *service.MoveNeeded
 		if errors.As(err, &mn) {
 			return c.JSON(http.StatusConflict, movePlanOut(h.looked(c, mn.Plans...)[0]))
@@ -331,6 +343,7 @@ func (h *H) SetEnvPin() Endpoint {
 		out := EnvPinOut{Scope: pin.Scope, Placement: pin.Placement}
 		if len(jobs) > 0 {
 			out.Job = &jobs[0]
+			out.MoveID = jobs[0].OperationID
 		}
 		return c.JSON(http.StatusOK, out)
 	}

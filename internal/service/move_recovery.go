@@ -50,6 +50,9 @@ func (o *Orchestrator) RecoverBackupEnvMove(ctx context.Context, by *Principal, 
 	if m.FinishedAt != nil || state.JobID != in.JobID || state.Step != in.Step {
 		return Job{}, jobs.ErrPauseChanged
 	}
+	if err := verifyBackupMoveMapping(ctx, o.store.Tables, state.Plan); err != nil {
+		return Job{}, err
+	}
 	action, reason := o.availableBackupMoveRecovery(ctx, m, state)
 	if in.Action == "" || action != in.Action {
 		if reason != "" {
@@ -305,9 +308,8 @@ func (o *Orchestrator) verifyBackupMoveRetained(ctx context.Context, tx store.Tx
 	if err != nil || env.NodeID != p.To || env.PlacementID != p.Placement || !sameMoveRelease(env.ReleaseID, p.Release) {
 		return errs.Conflictf("The environment no longer belongs to the verified target.")
 	}
-	placement, err := tx.Placements.Get(ctx, p.Placement)
-	if err != nil || placement.NodeID != p.To {
-		return errs.Conflictf("The reviewed placement no longer points to the target.")
+	if err := verifyBackupMoveMapping(ctx, tx.Tables, p); err != nil {
+		return err
 	}
 	revision, err := o.backupMoveConfigRevision(ctx, &tx, p, state.ActorID, state.KeyID)
 	if err != nil || state.TargetRevision == "" || revision != state.TargetRevision {

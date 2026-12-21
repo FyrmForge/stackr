@@ -713,10 +713,12 @@ table placement_moves
   col started_at DATETIME notnull=1 default=- pk=0
   col finished_at DATETIME notnull=0 default=- pk=0
   col error TEXT notnull=1 default=- pk=0
+  col review TEXT notnull=1 default='' pk=0
+  col pin_scope TEXT notnull=1 default='' pk=0
   fk placement_id -> placements(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index placement_moves_placement unique=0 origin=c partial=0 (placement_id,started_at)
-  sql CREATE TABLE placement_moves ( id TEXT PRIMARY KEY, placement_id TEXT NOT NULL REFERENCES placements (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, restore BOOLEAN NOT NULL, state TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')), by TEXT NOT NULL, key_id TEXT NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL )
+  sql CREATE TABLE placement_moves ( id TEXT PRIMARY KEY, placement_id TEXT NOT NULL REFERENCES placements (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, restore BOOLEAN NOT NULL, state TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')), by TEXT NOT NULL, key_id TEXT NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL , review TEXT NOT NULL DEFAULT '', pin_scope TEXT NOT NULL DEFAULT '')
 table placement_orgs
   col placement_id TEXT notnull=1 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=2

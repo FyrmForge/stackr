@@ -296,6 +296,13 @@ func (a *app) review(pl map[string]any) {
 		if s != "" && !said {
 			_, _ = fmt.Fprintf(a.errw, "impact: %s\n", s)
 		}
+		if review, _ := ch["move_review"].(string); review != "" {
+			if details, _ := ch["details"].(string); details != "" {
+				for _, line := range strings.Split(details, "\n") {
+					_, _ = fmt.Fprintln(a.errw, "  "+line)
+				}
+			}
+		}
 		if k, _ := ch["key"].(string); k != "" && ch["optional"] == true {
 			_, _ = fmt.Fprintf(a.errw, "remove?: %s (stays unless you pass --remove %s)\n", k, k)
 		}

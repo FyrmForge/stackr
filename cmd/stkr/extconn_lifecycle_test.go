@@ -26,7 +26,7 @@ func lifecycleServer(t *testing.T) *recorder {
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/remove-plan"):
 			_, _ = io.WriteString(w, `{"revision":"review-1","accounts":2,"permissions":[{"name":"lifecycle.remove.public_internet"}],`+
-				`"warnings":["Saved bindings will be kept."],"steps":[{"name":"Clean provider state","warnings":["Account data removed"]}]}`)
+				`"warnings":["Check provider cleanup."],"steps":[{"name":"Clean provider state","warnings":["Account data removed"]}]}`)
 		case strings.HasSuffix(req.URL.Path, "/plan"), strings.HasSuffix(req.URL.Path, "/update-plan"):
 			_, _ = io.WriteString(w, plan)
 		case strings.Contains(req.URL.Path, "/lifecycle/"), strings.HasSuffix(req.URL.Path, "/remove"):
@@ -82,7 +82,7 @@ func TestConnectorLifecycleRemovalCLI(t *testing.T) {
 			}
 			r.reqs = nil
 			code, out, errw = cli(t, append(args, "--plan")...)
-			if code != 0 || len(r.reqs) != 1 || !strings.Contains(out, "Saved bindings will be kept.") || !strings.Contains(out, "accounts affected: 2") {
+			if code != 0 || len(r.reqs) != 1 || !strings.Contains(out, "Check provider cleanup.") || !strings.Contains(out, "accounts affected: 2") {
 				t.Fatalf("text review = %d, %s %s, %q", code, out, errw, r.reqs)
 			}
 			r.reqs = nil

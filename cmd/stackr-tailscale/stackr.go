@@ -24,9 +24,11 @@ const (
 	wApproval      = "approval"
 	wTraffic       = "traffic"
 	wSplitDNS      = "split_dns"
+	wWithdrawal    = "dns_withdrawal"
 	wForeign       = "foreign_entry"
 	wListener      = "listener"
 	wClientTooOld  = "client_too_old"
+	wDNSCache      = "dns_cache"
 	wState         = "state"
 	wControl       = "control"
 	maxStackrReply = 4 << 20
@@ -78,57 +80,43 @@ type Inventory struct {
 func (i Inventory) Named() map[string]bool {
 	out := map[string]bool{}
 	for _, a := range i.Addresses {
-		out[strings.ToLower(strings.TrimSuffix(a.Host, "."))] = true
+		out[normHost(a.Host)] = true
 	}
 	if i.Panel != nil {
-		out[strings.ToLower(strings.TrimSuffix(i.Panel.Host, "."))] = true
+		out[normHost(i.Panel.Host)] = true
 	}
 	return out
 }
 
-// Hosts are the hosts the connector holds in DNS: private_dns addresses and the panel when it asks.
+// Hosts are the names published in split DNS.
 func (i Inventory) Hosts() []string {
+	return i.hosts(func(a Address) bool { return a.PrivateDNS }, i.Panel != nil && i.Panel.PrivateDNS)
+}
+
+// ProbeHosts includes private sites and the panel before DNS publication.
+func (i Inventory) ProbeHosts() []string {
+	hosts := i.hosts(func(a Address) bool { return a.Private }, i.Panel != nil)
+	sort.Strings(hosts)
+	return hosts
+}
+
+func (i Inventory) hosts(include func(Address) bool, panel bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(h string) {
-		h = strings.ToLower(strings.TrimSuffix(h, "."))
-		if h != "" && !seen[h] {
+		if h = normHost(h); h != "" && !seen[h] {
 			seen[h] = true
 			out = append(out, h)
 		}
 	}
 	for _, a := range i.Addresses {
-		if a.PrivateDNS {
+		if include(a) {
 			add(a.Host)
 		}
 	}
-	if i.Panel != nil && i.Panel.PrivateDNS {
+	if panel {
 		add(i.Panel.Host)
 	}
-	return out
-}
-
-// ProbeHosts are the hosts the connector verifies end to end: every private
-// address, and the panel host when the panel is in the inventory.
-func (i Inventory) ProbeHosts() []string {
-	seen := map[string]bool{}
-	out := []string{}
-	add := func(h string) {
-		h = strings.ToLower(strings.TrimSuffix(h, "."))
-		if h != "" && !seen[h] {
-			seen[h] = true
-			out = append(out, h)
-		}
-	}
-	for _, a := range i.Addresses {
-		if a.Private {
-			add(a.Host)
-		}
-	}
-	if i.Panel != nil {
-		add(i.Panel.Host)
-	}
-	sort.Strings(out)
 	return out
 }
 
@@ -148,9 +136,12 @@ type Status struct {
 	TailnetIP     string `json:"tailnet_ip"`
 	ListenerOK    bool   `json:"listener_ok"`
 	DNSGeneration string `json:"dns_generation"`
-	// DNSForeign are hosts whose split DNS entry is someone else's, left alone: DNSGeneration
-	// still says every other host of that generation is applied.
-	DNSForeign []string `json:"dns_foreign,omitempty"`
+	// A partial generation confirms only named hosts. Older panels wait for a full pass.
+	DNSPartialGeneration string   `json:"dns_partial_generation,omitempty"`
+	DNSChecked           []string `json:"dns_checked,omitempty"`
+	// DNSForeign lists rules owned by someone else.
+	DNSForeign     []string `json:"dns_foreign,omitempty"`
+	DNSWithdrawals []string `json:"dns_withdrawals,omitempty"`
 	// Probed are the hosts whose visitor-path probe passed on the last tick,
 	// against the inventory generation ProbedGeneration. Panel DNS publication gates on them.
 	Probed           []string `json:"probed"`
@@ -347,17 +338,21 @@ type warner struct {
 	synced map[string]bool
 }
 
-var allWarnings = []string{wOAuth, wJoin, wApproval, wTraffic, wSplitDNS, wForeign, wListener, wClientTooOld, wState, wControl}
+var allWarnings = []string{wOAuth, wJoin, wApproval, wTraffic, wSplitDNS, wWithdrawal, wForeign, wListener, wClientTooOld, wState, wDNSCache, wControl}
 
 func newWarner(st Stackr) *warner {
 	return &warner{st: st, have: map[string]string{}, synced: map[string]bool{}}
 }
 
-func (w *warner) apply(ctx context.Context, want map[string]string) {
+// A partial or failed sync cannot clear warnings about omitted names.
+func (w *warner) applyRun(ctx context.Context, want map[string]string, dnsChecked bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, n := range allWarnings {
 		msg, on := want[n]
+		if !dnsChecked && !on && (n == wDNSCache || n == wForeign || n == wWithdrawal) {
+			continue
+		}
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}

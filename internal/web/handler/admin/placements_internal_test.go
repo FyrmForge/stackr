@@ -61,7 +61,7 @@ func TestMoveProgressViewDoneRow(t *testing.T) {
 
 // Apply is offered only when the service and every line agree.
 func TestMoveChecksViewGatesApply(t *testing.T) {
-	const ok = `{"Placement":"eu-prod","From":"h3","To":"h4","OK":true,"Envs":[{"Path":"acme/shop/prod","Volumes":2,"Bytes":-1,"Downtime":"about 20 s"}],
+	const ok = `{"Review":"approved","Placement":"eu-prod","From":"h3","To":"h4","OK":true,"Envs":[{"Path":"acme/shop/prod","Volumes":2,"Bytes":-1,"Downtime":"about 20 s"}],
 		"Checks":[{"name":"target online","ok":true},{"name":"disk","ok":true,"detail":"h4 free 12 GB"}]}`
 	w := moveChecksView(&ui.MoveWizardView{}, plan(t, ok))
 	if !w.OK || w.Confirm.Action != "/-/admin/placements/eu-prod/move" || w.Confirm.Word != "eu-prod" ||
@@ -71,11 +71,13 @@ func TestMoveChecksViewGatesApply(t *testing.T) {
 	if w.Envs[0].Size != "" {
 		t.Errorf("unknown size shown as %q", w.Envs[0].Size)
 	}
-	// the old volumes stay on the source; a restore's source is gone
-	if k := w.Confirm.Kept; len(k) != 1 || k[0] != "the backups, and the data on h3 until you remove it" {
+	if !strings.Contains(w.Confirm.Vals, `"review":"approved"`) {
+		t.Fatal("missing review")
+	}
+	if k := w.Confirm.Kept; len(k) != 1 || !strings.Contains(k[0], "seven days") {
 		t.Errorf("kept = %q", k)
 	}
-	restore := strings.Replace(ok, `"OK":true`, `"OK":true,"Restore":true`, 1)
+	restore := strings.Replace(strings.Replace(ok, `"Review":"approved",`, "", 1), `"OK":true`, `"OK":true,"Restore":true`, 1)
 	if k := moveChecksView(&ui.MoveWizardView{}, plan(t, restore)).Confirm.Kept; len(k) != 1 || k[0] != "the backups" {
 		t.Errorf("restore kept = %q", k)
 	}

@@ -53,7 +53,8 @@ type (
 		PlanID string `json:"plan_id"`
 		// ApproverID owns the orgs the apply creates; "" for an auto-apply,
 		// which never creates one (creating an org is an impact line).
-		ApproverID string `json:"approver_id,omitempty"`
+		ApproverID    string `json:"approver_id,omitempty"`
+		ApproverKeyID string `json:"approver_key_id,omitempty"`
 	}
 )
 
@@ -78,12 +79,6 @@ func (o *Orchestrator) ServerConfigBinding(ctx context.Context) (ServerBinding, 
 	v, err := o.settings.Get(ctx, "server_config_auto")
 	b.Auto = v == "true"
 	return b, err
-}
-
-// ServerBindingConnectors offers active accounts and the saved account.
-func (o *Orchestrator) ServerBindingConnectors(ctx context.Context, saved string) ([]ServerConnector, error) {
-	cs, err := o.ServerConnectors(ctx)
-	return slices.DeleteFunc(cs, func(c ServerConnector) bool { return c.RemovalState != "" && c.ID != saved }), err
 }
 
 // BindServerConfig binds the server to its stackr-server.yml and plans it at
@@ -207,6 +202,10 @@ func (o *Orchestrator) approveServerPlan(ctx context.Context, pl ServerPlan, opt
 			return Job{}, err
 		}
 	}
+	actor, key := store.ActorFrom(ctx)
+	if actor != "" {
+		opts.ApproverID, opts.ApproverKeyID = actor, key
+	}
 	locks, err := o.serverApplyLocks(ctx, pl)
 	if err != nil {
 		return Job{}, err
@@ -219,7 +218,7 @@ func (o *Orchestrator) approveServerPlan(ctx context.Context, pl ServerPlan, opt
 	}); err != nil {
 		return Job{}, err
 	}
-	return o.enqueue(ctx, kindServerApply, serverApplyJob{PlanID: pl.ID, ApproverID: opts.ApproverID}, locks...)
+	return o.enqueue(ctx, kindServerApply, serverApplyJob{PlanID: pl.ID, ApproverID: opts.ApproverID, ApproverKeyID: opts.ApproverKeyID}, locks...)
 }
 
 // serverApplyLocks is the apply's lock set. A repo plan stores no file, so

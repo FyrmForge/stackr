@@ -13,7 +13,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/promote"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/environment"
@@ -75,7 +74,7 @@ func (o *Orchestrator) zoneIngress(ctx context.Context, z store.DNSDomain, m ing
 	}
 	c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID)
 	var v zoneIngress
-	if _, ok := o.kinds.Get(c.Kind); err == nil && (c.RemovalState != "" || !ok) {
+	if _, ok := o.kinds.Get(c.Kind); err == nil && !ok {
 		v.kindGone, v.conn = true, c
 		v.conn.Settings = ""
 		m[z.ConnectorID] = v
@@ -295,8 +294,6 @@ func (o *Orchestrator) tsPick(ctx context.Context, z *store.DNSDomain, host stri
 
 // tsSynthetic is the tailscale entry every pick knows about, so a name that
 // asks for it is never read as "not offered, so direct".
-const unavailableIngress = "unavailable"
-
 var tsSynthetic = connectors.Ingress{Name: tailscaleIngress, Label: "Tailscale", Private: true}
 
 // pickIngress is the ingress host uses in managed domain z: explicit is
@@ -326,14 +323,6 @@ func (o *Orchestrator) pickIngress(ctx context.Context, z store.DNSDomain, host,
 		all = append(all, tsSynthetic)
 	}
 	pk := tileingress.Pick(explicit, host, tileingress.Zone{Name: z.Name, Default: z.TileIngress}, td, all)
-	if v.conn.RemovalState != "" {
-		v.private = pk.Name == tailscaleIngress
-		v.blocked = connector.Available(v.conn).Error()
-		if !v.private {
-			pk.Name = unavailableIngress
-		}
-		return ingressPick{Picked: pk, zoneIngress: v}, nil
-	}
 	if pk.Name == tailscaleIngress {
 		return o.tsPick(ctx, &z, host, pk, offers)
 	}
@@ -440,8 +429,6 @@ func (o *Orchestrator) TileIngressOf(ctx context.Context, envID string, ds []Dom
 				v.Label = cmp.Or(offered[i].Label, pk.Name)
 			} else if pk.private {
 				v.Label = tsSynthetic.Label
-			} else if pk.Name == unavailableIngress {
-				v.Label, v.Why = "Connector unavailable", pk.blocked
 			}
 			if pk.Name != tileingress.Direct {
 				v.ConnectorID, v.Connector = pk.conn.ID, pk.conn.Name

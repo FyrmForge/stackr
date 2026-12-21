@@ -17,10 +17,19 @@ import (
 
 const moveArchiveLifetime = 7 * 24 * time.Hour
 
-// MoveArchiveStatus reports the verified temporary archives for one move.
+// MoveArchiveStatus summarizes recorded attempts. Saved counts completed
+// uploads. It does not attest to the continued availability of the objects.
 type MoveArchiveStatus struct {
 	MoveID      string     `json:"move_id"`
 	StartedAt   time.Time  `json:"started_at"`
+	State       string     `json:"state"`
+	Expected    int        `json:"expected_volumes"`
+	Saved       int        `json:"saved"`
+	Pending     int        `json:"pending"`
+	Failed      int        `json:"failed"`
+	Expiring    int        `json:"expiring"`
+	Deleted     int        `json:"deleted"`
+	Unknown     int        `json:"unknown"`
 	ReleasedAt  *time.Time `json:"released_at,omitempty"`
 	DeleteAfter *time.Time `json:"delete_after,omitempty"`
 	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
@@ -108,49 +117,159 @@ func (o *Orchestrator) moveArchiveStatus(ctx context.Context, m EnvMove, state b
 	if len(state.Plan.Volumes) == 0 {
 		return nil
 	}
-	status := &MoveArchiveStatus{MoveID: m.ID, StartedAt: m.StartedAt, ReleasedAt: state.ArchivesReleasedAt}
-	if state.ArchiveExpiryDeletedAt != nil && state.ArchiveExpiryDeleteAfter != nil {
+	runs, err := o.store.BackupRuns.ListByTriggers(ctx, []string{backup.MoveTrigger(m.ID)})
+	return summarizeMoveArchive(m, state, runs, err)
+}
+
+func summarizeMoveArchive(m EnvMove, state backupMoveOperation, runs []store.BackupRun, err error) *MoveArchiveStatus {
+	status := &MoveArchiveStatus{MoveID: m.ID, StartedAt: m.StartedAt, Expected: len(state.Plan.Volumes)}
+	if len(runs) == 0 && state.ArchiveExpiryDeletedAt != nil && state.ArchiveExpiryDeleteAfter != nil {
+		// Destination removal can discard the run rows. The last expiry
+		// recorded completion of the whole verified set on the move.
+		status.State, status.Deleted = "deleted", status.Expected
 		status.DeleteAfter, status.DeletedAt = state.ArchiveExpiryDeleteAfter, state.ArchiveExpiryDeletedAt
 		return status
 	}
-	if !archiveCleanupVerified(m, state) {
+	if err != nil {
+		status.State = "unknown"
 		return status
 	}
+	if len(runs) == 0 {
+		return nil
+	}
+
+	// Count attempts for display, and track distinct volumes separately so
+	// two uploads of one volume cannot stand in for a missing volume.
+	covered := make(map[string]bool, len(state.Plan.Volumes))
 	var deadline, deleted *time.Time
-	allDeleted := true
-	for _, id := range state.Backups {
-		row, err := o.store.BackupRuns.Get(ctx, id)
-		if err != nil || row.MoveExpiryEnv != m.EnvID || row.Trigger != backup.MoveTrigger(m.ID) || row.MoveDeleteAfter == nil {
-			return status
+	allScheduled := true
+	for _, run := range runs {
+		volumeID := moveArchiveVolume(m, state, run)
+		scheduled := run.MoveDeleteAfter != nil && run.MoveExpiryEnv == m.EnvID
+		switch {
+		case run.Kind != backup.KindVolume:
+			status.Unknown++
+		case volumeID != "" && scheduled && run.MoveDeletedAt != nil:
+			status.Deleted++
+			covered[volumeID] = true
+			deleted = laterArchiveTime(deleted, run.MoveDeletedAt)
+		case run.MoveDeletedAt != nil:
+			status.Unknown++
+		case volumeID != "" && run.Status == backup.MoveArchiveExpiring && scheduled:
+			status.Expiring++
+			covered[volumeID] = true
+		case volumeID != "" && run.Status == backup.Done:
+			status.Saved++
+			covered[volumeID] = true
+			status.ReleasedAt = laterArchiveTime(status.ReleasedAt, run.MoveReleasedAt)
+		case run.Status == backup.Running:
+			if m.FinishedAt != nil || state.State != moveStepRunning || state.Step != backupMoveArchive {
+				status.Unknown++
+			} else {
+				status.Pending++
+			}
+		case run.Status == backup.Failed:
+			status.Failed++
+			continue // a failed attempt has no verified archive to expire
+		default:
+			status.Unknown++
 		}
-		if deadline == nil || row.MoveDeleteAfter.After(*deadline) {
-			deadline = row.MoveDeleteAfter
-		}
-		if row.MoveDeletedAt == nil {
-			allDeleted = false
-		} else if deleted == nil || row.MoveDeletedAt.After(*deleted) {
-			deleted = row.MoveDeletedAt
+		if !scheduled {
+			allScheduled = false
+		} else {
+			deadline = laterArchiveTime(deadline, run.MoveDeleteAfter)
 		}
 	}
-	status.DeleteAfter = deadline
-	if allDeleted {
-		status.DeletedAt = deleted
+	complete := len(covered) == status.Expected
+	attempts := len(runs) - status.Failed
+	switch {
+	case complete && status.Deleted == attempts:
+		status.State, status.DeletedAt = "deleted", deleted
+	case complete && status.Expiring > 0 && status.Saved+status.Expiring+status.Deleted == attempts:
+		status.State = "expiring"
+	case complete && status.Saved == attempts:
+		status.State = "completed"
+	case status.Saved+status.Expiring+status.Deleted > 0:
+		status.State = "partial"
+	case status.Unknown > 0:
+		status.State = "unknown"
+	case status.Pending > 0:
+		status.State = "pending"
+	default:
+		status.State = "failed"
+	}
+	if complete && allScheduled {
+		status.DeleteAfter = deadline
 	}
 	return status
 }
 
-func (o *Orchestrator) moveBackupArchiveHistory(ctx context.Context, rows []EnvMove) []MoveArchiveStatus {
+func laterArchiveTime(a, b *time.Time) *time.Time {
+	if a == nil || b != nil && b.After(*a) {
+		return b
+	}
+	return a
+}
+
+func moveArchiveVolume(m EnvMove, state backupMoveOperation, run store.BackupRun) string {
+	if run.DestID != state.Plan.Destination {
+		return ""
+	}
+	// A manual release predating automatic expiry still records an upload.
+	run.MoveReleasedAt = nil
+	for _, v := range state.Plan.Volumes {
+		if run.VolumeID != nil && *run.VolumeID != v.ID {
+			continue
+		}
+		prefix := backup.MovePrefix(state.Plan.OrgID, v.ID, m.ID)
+		if run.MoveDeletedAt != nil {
+			if run.MoveExpiryPrefix == prefix {
+				return v.ID
+			}
+		} else if backup.IsExactMoveArchive(run, prefix) {
+			return v.ID
+		}
+	}
+	return ""
+}
+
+func (o *Orchestrator) moveBackupArchiveHistory(ctx context.Context, rows []EnvMove, currentID string, current *MoveArchiveStatus) []MoveArchiveStatus {
+	type archivedMove struct {
+		move    EnvMove
+		state   backupMoveOperation
+		trigger string
+	}
+	var historical []archivedMove
+	var triggers []string
 	var out []MoveArchiveStatus
 	for _, m := range rows {
 		if m.FinishedAt == nil || m.Format != store.EnvMoveBackup {
 			continue
 		}
-		state, err := decodeBackupMove(m)
-		if err != nil {
+		if m.ID == currentID {
+			if current != nil {
+				out = append(out, *current)
+			}
 			continue
 		}
-		if st := o.moveArchiveStatus(ctx, m, state); st != nil {
-			out = append(out, *st)
+		state, err := decodeBackupMove(m)
+		if err != nil || len(state.Plan.Volumes) == 0 {
+			continue
+		}
+		trigger := backup.MoveTrigger(m.ID)
+		historical = append(historical, archivedMove{m, state, trigger})
+		triggers = append(triggers, trigger)
+	}
+	if len(triggers) > 0 {
+		runs, err := o.store.BackupRuns.ListByTriggers(ctx, triggers)
+		byTrigger := make(map[string][]store.BackupRun, len(triggers))
+		for _, run := range runs {
+			byTrigger[run.Trigger] = append(byTrigger[run.Trigger], run)
+		}
+		for _, m := range historical {
+			if st := summarizeMoveArchive(m.move, m.state, byTrigger[m.trigger], err); st != nil {
+				out = append(out, *st)
+			}
 		}
 	}
 	slices.SortFunc(out, func(a, b MoveArchiveStatus) int { return b.StartedAt.Compare(a.StartedAt) })
@@ -172,19 +291,15 @@ func moveArchiveDue(row store.BackupRun, now time.Time) bool {
 		row.MoveExpiryEnv != "" && !now.Before(*row.MoveDeleteAfter)
 }
 
-// queueMoveArchiveExpiry is called by the dedicated schedule and after an
-// explicit environment deletion. The normal job runner applies pause and
-// overlap rules using the original, durable environment ancestry.
-func (o *Orchestrator) queueMoveArchiveExpiry(ctx context.Context, onlyEnv string) error {
+// The dedicated schedule uses the original environment ancestry to honor
+// pauses and overlapping jobs, even after the environment is deleted.
+func (o *Orchestrator) queueMoveArchiveExpiry(ctx context.Context) error {
 	rows, err := o.store.BackupRuns.ListPendingMoveExpiry(ctx)
 	if err != nil {
 		return err
 	}
 	var failures []error
 	for _, row := range rows {
-		if onlyEnv != "" && row.MoveExpiryEnv != onlyEnv {
-			continue
-		}
 		if !moveArchiveDue(row, time.Now().UTC()) {
 			continue
 		}
@@ -195,15 +310,6 @@ func (o *Orchestrator) queueMoveArchiveExpiry(ctx context.Context, onlyEnv strin
 		}
 	}
 	return errors.Join(failures...)
-}
-
-// expediteMoveArchiveExpiry is called only after an explicit environment
-// deletion succeeded. The ordinary deadline still applies if this write fails.
-func (o *Orchestrator) expediteMoveArchiveExpiry(ctx context.Context, envID string) error {
-	if err := o.store.BackupRuns.ExpediteMoveExpiry(ctx, envID, time.Now().UTC()); err != nil {
-		return err
-	}
-	return o.queueMoveArchiveExpiry(ctx, envID)
 }
 
 type moveArchiveExpiryJob struct{ RunID string }

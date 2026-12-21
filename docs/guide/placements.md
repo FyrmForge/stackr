@@ -47,12 +47,16 @@ The same key goes in the org file: `tiers: prod: {pin: eu-prod}`. Setting or cle
 
 Renaming a tier onto a slug that envs use, or renaming an env into a pinned tier, shows the same plan or is refused. A placement that only a tier or env pin uses cannot be deleted or unshared.
 
-A pin that puts existing envs on another node moves them, one job per env. The command prints each env's plan and needs `--yes`, which types the org, stack or env slug:
+Before moving occupied environments, Stackr checks the source, destination, storage and release images. Review the affected environments, backup destination, downtime and DNS changes. One approval covers the listed moves. A material change requires a fresh plan.
+
+The CLI prints the plan before asking for confirmation. Use `--yes` to approve it without a prompt.
 
 ```bash
 stkr pin eu-prod --stack shop --env prod
 stkr pin eu-prod --stack shop --yes
 ```
+
+For an org or stack pin, `stkr pin` waits for every reviewed environment to finish moving. It exits with an error if the batch fails or needs attention. Use `--no-wait` to return after dispatch. For individual progress, run `stkr env move-status --stack shop --env prod`.
 
 The same pins go in `stackr-org.yml` and the stack files as `pin: eu-prod`. A pin to a placement the org cannot use, or one whose node lacks a tag the envs need, is refused, from the CLI, the panel or a file. Volumes and operated tiles a stack file declares count before their first deploy: they need a node tagged `storage`.
 
@@ -116,7 +120,9 @@ If an env fails, the placement keeps its old node and the envs already moved sta
 stkr admin placement retry eu-prod
 ```
 
-The same flow runs when a server file repoints a placement, and when a pin change moves an env.
+Approving an organization or server file authorizes the moves shown in its plan. A saved pin or a finished config job alone does not mean every environment has moved. Follow each environment with `stkr env move-status --stack shop --env prod`. Stackr updates the placement’s node after the reviewed moves finish source cleanup.
+
+If a move pauses, check the environment’s move status before taking recovery action. After a failed batch, submitting the same pin retries eligible unfinished moves. Stackr rechecks placement, permissions and the approved data before resuming.
 
 ## Repair a release after a move
 

@@ -57,7 +57,6 @@ const (
 	CertIssue            = "cert.issue"       // the cluster CA signed a certificate
 	MoveStart            = "move.start"
 	MoveFinish           = "move.finish"
-	MoveArchivesRelease  = "move.archives_release"
 	NodeRecover          = "node.recover"           // a worker fetched its mesh through the panel, or was refused
 	NodeKeyRotate        = "node.key_rotate"        // a node's mesh and exit keys were replaced
 	NodeCertRenew        = "node.cert_renew"        // a worker renewed its node cert (over the tunnel or the panel)

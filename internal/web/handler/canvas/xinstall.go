@@ -115,7 +115,7 @@ func (x xinst) frame(tab string) comp.DrawerView {
 		Base:      x.base,
 		Tabs:      xui.Tabs,
 		Tab:       tab,
-		Status:    x.v.Word(),
+		Notice:    xui.Badge(x.v.Word()),
 		Stream:    x.base + "/live?tab=" + tab,
 		StreamEnd: "end",
 		Actions:   comp.LiveHead(x.base, tab, templ.NopComponent),

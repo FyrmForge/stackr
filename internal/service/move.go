@@ -229,7 +229,7 @@ func (o *Orchestrator) resumeMoves(ctx context.Context) error {
 			return fmt.Errorf("resume move %s: %w", m.ID, err)
 		}
 	}
-	return nil
+	return o.resumeReviewedRepoints(ctx)
 }
 
 // runMove is the "move-env" job. A live move admits the source node to the

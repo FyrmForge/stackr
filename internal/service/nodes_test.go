@@ -118,6 +118,15 @@ func sawCall(f *dockerfake.Fake, prefix string) bool {
 	return slices.ContainsFunc(f.Calls(), func(c dockerfake.Call) bool { return strings.HasPrefix(c.String(), prefix) })
 }
 
+func testVolumeArchive(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	must(t, tar.NewWriter(gz).Close())
+	must(t, gz.Close())
+	return buf.Bytes()
+}
+
 // A tar backup of a volume runs on the volume's node, through the router:
 // the tool pull and the tar reach that node's daemon, the other's is never
 // asked. A pull without the node is refused by the router with ErrNoNode.
@@ -125,11 +134,8 @@ func TestTarBackupRunsOnVolumeNode(t *testing.T) {
 	t.Parallel()
 	n := newTwoNodes(t)
 	ctx := context.Background()
-	var buf bytes.Buffer // an empty tar, gzipped: what the helper would stream
-	gz := gzip.NewWriter(&buf)
-	must(t, tar.NewWriter(gz).Close())
-	must(t, gz.Close())
-	n.ctlFake.TarOut, n.wFake.TarOut = buf.Bytes(), buf.Bytes()
+	archive := testVolumeArchive(t)
+	n.ctlFake.TarOut, n.wFake.TarOut = archive, archive
 	for _, c := range []struct {
 		env         Environment
 		mine, other *dockerfake.Fake

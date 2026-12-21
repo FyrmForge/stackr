@@ -36,12 +36,9 @@ func (o *Orchestrator) listIngressNodes(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// ensureNodeProxy brings a worker's proxy container to its tags: tagged
-// ingress = installspec.NodeProxy from the controller's own proxy image as
-// stackr.system/stackr in the cluster registry,
-// recreated when its spec stamp differs; untagged = none. The DNS-01 token
-// never leaves the controller: workers get certificates by HTTP-01. The
-// controller's proxy is the installer's, never touched here.
+// ensureNodeProxy starts a tagged worker's proxy from the cluster registry,
+// reuses a matching container and replaces one with a stale spec. Untagging
+// removes the proxy. The installer owns the controller's proxy.
 func (o *Orchestrator) ensureNodeProxy(ctx context.Context, nodeID string) error {
 	ctl, err := o.controllerID(ctx)
 	if err != nil || nodeID == ctl {
@@ -85,7 +82,20 @@ func (o *Orchestrator) ensureNodeProxy(ctx context.Context, nodeID string) error
 	}
 	for _, c := range cs {
 		if want && c.Labels[installspec.LabelSpec] == spec.Labels[installspec.LabelSpec] {
-			return nil
+			// A worker restart can interrupt Docker between create and start.
+			switch c.State {
+			case "running":
+				return nil
+			case "created", "exited":
+				if err := o.docker.Start(nctx, c.ID); err != nil {
+					return fmt.Errorf("start existing proxy on %s: %w", n.Name, err)
+				}
+				return o.waitNodeProxy(ctx, nodeID)
+			case "dead":
+				// Docker cannot start it again. Replace it below.
+			default:
+				return fmt.Errorf("proxy on %s is %s", n.Name, c.State)
+			}
 		}
 		if err := o.docker.StopRemove(nctx, c.ID); err != nil {
 			return fmt.Errorf("remove old proxy on %s: %w", n.Name, err)
@@ -108,18 +118,35 @@ func (o *Orchestrator) ensureNodeProxy(ctx context.Context, nodeID string) error
 	}); err != nil {
 		return fmt.Errorf("start proxy on %s: %w", n.Name, err)
 	}
-	// The first push must find the admin socket the new Caddy makes.
+	return o.waitNodeProxy(ctx, nodeID)
+}
+
+func (o *Orchestrator) waitNodeProxy(ctx context.Context, nodeID string) error {
 	w := o.caddyFor(nodeID)
-	for i := 0; w != nil && i < 30; i++ {
+	if w == nil {
+		return nil
+	} // pushNodeProxy reports a disconnected worker
+	return waitForCaddy(ctx, w)
+}
+
+// Bound both the admin requests and the delay between them. A failed
+// readiness check leaves the existing sync lane responsible for retry.
+func waitForCaddy(ctx context.Context, w caddyNode) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
 		if resp, err := w.Caddy(ctx, http.MethodGet, "/config/", nil); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				break
+				return nil
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for worker proxy admin socket: %w", ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	return nil
 }
 
 // pushNodeProxy is the Syncer's PushNode: a worker's proxy is made (or

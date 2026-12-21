@@ -1,0 +1,2 @@
+ALTER TABLE placement_moves ADD COLUMN review TEXT NOT NULL DEFAULT '';
+ALTER TABLE placement_moves ADD COLUMN pin_scope TEXT NOT NULL DEFAULT '';

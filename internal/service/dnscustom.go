@@ -11,7 +11,6 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -99,11 +98,7 @@ func (o *Orchestrator) recordZone(ctx context.Context, orgID, host string) (stor
 		}
 		return z, errs.Conflictf("%s is managed but not available to org %s", z.Name, slug)
 	}
-	c, err := o.conns.Of(ctx, z.OrgID, z.ConnectorID)
-	if err != nil {
-		return z, err
-	}
-	return z, connector.Available(c)
+	return z, nil
 }
 
 // recordSource is where z's records are written, as the drawer and the
@@ -118,9 +113,6 @@ func (o *Orchestrator) viaOf(ctx context.Context, connectorID string) string {
 	level, via := "org", "a DNS connector"
 	if c, err := o.store.Connectors.Get(ctx, connectorID); err == nil {
 		via = o.label(c.Kind)
-		if c.RemovalState != "" {
-			via = c.Name + " (unavailable)"
-		}
 		if c.OrgID == nil {
 			level = "server"
 		}
@@ -606,12 +598,9 @@ func (o *Orchestrator) managedZones(ctx context.Context) []store.DNSDomain {
 
 // managedRow is connector id's managed domain.
 func (o *Orchestrator) managedRow(ctx context.Context, orgID *string, id, domain string) (store.DNSDomain, error) {
-	c, err := o.conns.Of(ctx, orgID, id)
+	c, _, err := o.dnsAccount(ctx, orgID, id)
 	if err != nil {
 		return store.DNSDomain{}, err
-	}
-	if !connector.Has(c, CapDNS) {
-		return store.DNSDomain{}, errs.ErrNotFound
 	}
 	rows, err := o.dns.ByConnector(ctx, c.ID)
 	if err != nil {
@@ -632,10 +621,6 @@ func (o *Orchestrator) lockedRow(ctx context.Context, orgID *string, id, domain 
 		return z, nil, err
 	}
 	unlock := o.rowLock(z.ID)
-	if _, _, err := o.dnsAccount(ctx, orgID, id); err != nil {
-		unlock()
-		return z, nil, err
-	}
 	if z, err = o.managedRow(ctx, orgID, id, domain); err != nil {
 		unlock()
 		return z, nil, err

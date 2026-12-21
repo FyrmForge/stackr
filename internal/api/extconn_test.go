@@ -86,7 +86,6 @@ func TestConnectorLifecycleRemovalReview(t *testing.T) {
 	ctx := context.Background()
 	id := w.env.Install(t, servicetest.InstallSpec{Perms: []string{"lifecycle.remove.account_settings"}})
 	path := "/admin/connector-installs/" + id
-	w.env.SharedConnection(t, id, w.acme)
 	install, err := w.env.Store.ConnectorInstalls.Get(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +117,7 @@ lifecycle:
 		t.Fatalf("removal plan = %d %s, error = %v", code, body, err)
 	}
 	if plan.Revision == "" || !strings.Contains(body, "lifecycle.remove.account_settings") ||
-		!strings.Contains(body, "will be kept") || !strings.Contains(body, "This removes provider state.") || !strings.Contains(body, "Clean up provider state") {
+		!strings.Contains(body, "This removes provider state.") || !strings.Contains(body, "Clean up provider state") {
 		t.Errorf("missing removal review details in %s", body)
 	}
 	for _, private := range []string{install.Token, "private-command-marker"} {

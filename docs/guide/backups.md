@@ -101,11 +101,13 @@ stkr backup restore <volume-id> --run <run-id>
 
 `stkr backup ls <volume-id>` lists its schedules.
 
+Before removing an orphaned volume or overwriting a volume during restore, Stackr reads back the safety copy from storage and checks its contents and archive structure. If verification fails, the original stays in place and the job reports the failure. This checks archive integrity. Test application recovery separately.
+
 ### Temporary backups from environment moves
 
-Stackr keeps the verified temporary backups used by a successful environment move for seven days after it verifies the destination and finishes cleaning up the source. An independent cleanup check runs every 15 minutes and deletes eligible backups. Deleting the environment may clean up those verified temporary backups before the seven days are up. The policy applies to new moves. Previously completed moves keep their recorded protection or legacy release status. They receive no deletion schedule retroactively. Failed or uncertain move backups and archives still needed for move recovery remain protected. Scheduled and manual volume backups follow their own retention settings.
+Stackr keeps the verified temporary backups used by a successful environment move for seven days after it verifies the destination and finishes cleaning up the source. The same deadline applies after environment deletion. A cleanup check runs every 15 minutes and deletes eligible backups. Previously completed moves follow their recorded retention decisions. Failed or uncertain move backups and archives still needed for move recovery remain protected. Scheduled and manual volume backups follow their own retention settings.
 
-Server administrators can see which verified move backups are protected, eligible for deletion after a specific time, or already deleted in the environment's move status. The same status is available with `stkr env move-status [move-id]`.
+Server administrators can see recorded backup attempts, completed uploads and deletion history in the environment's move status. The same history is available with `stkr env move-status [move-id]` and the backup-move status API. Check the destination before relying on a recorded upload.
 
 ### When a backup fails
 

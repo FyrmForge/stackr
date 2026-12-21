@@ -47,7 +47,7 @@ func (o *Orchestrator) CutoverPauseOverForTest() {
 // the plan as it stands, when the listener answers.
 func (o *Orchestrator) SetTSRunForTest(id, phase string, listenerOK bool, dnsGen string) {
 	ctx := context.Background()
-	s := tsRun{Phase: phase, TailnetIP: "100.64.0.9", ListenerOK: listenerOK, DNSGen: dnsGen, Cleanup: "none", At: time.Now()}
+	s := tsRun{Phase: phase, TailnetIP: "100.64.0.9", ListenerOK: listenerOK, DNSGen: dnsGen, At: time.Now()}
 	if listenerOK {
 		s.Probed, s.ProbedAt = map[string]bool{}, s.At
 		if ds, err := o.domains.List(ctx); err == nil {

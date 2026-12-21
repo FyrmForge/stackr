@@ -203,8 +203,8 @@ func TestServerFilePlacementRemoval(t *testing.T) {
 	}
 }
 
-// A repoint without movers is a placement-move change. A live-source move
-// must be reviewed separately before any changes from the file are applied.
+// A repoint without movers is safe to apply. A new member with unavailable
+// data or runtime facts blocks the file before independent settings change.
 func TestServerFileRepointPlan(t *testing.T) {
 	ctx := context.Background()
 	r := newFileRig(t)
@@ -221,7 +221,7 @@ func TestServerFileRepointPlan(t *testing.T) {
 		t.Fatalf("plan = %+v, want an unblocked placement-move", p)
 	}
 
-	// A healthy-source environment cannot move on the authority of a file.
+	// The former review included no environments.
 	tl := r.env.Tile(t, r.env.Org(t, "acme"))
 	pid, _ := r.env.Store.Placements.GetByName(ctx, "eu-prod")
 	if err := r.env.Store.Environments.SetPlacement(ctx, tl.Env, pid.ID); err != nil {
@@ -241,7 +241,7 @@ func TestServerFileRepointPlan(t *testing.T) {
 		if finished.Status != "error" {
 			return false
 		}
-		if !strings.Contains(finished.Error, "backup move review") {
+		if !strings.Contains(finished.Error, "plan again") {
 			t.Fatalf("apply refused for wrong reason: %s", finished.Error)
 		}
 		return true
@@ -254,8 +254,8 @@ func TestServerFileRepointPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := planOf(t, pl)
-	if !p.Blocked() || !strings.Contains(strings.Join(p.Blockers, " "), "backup move review") {
-		t.Fatalf("plan = %+v, want a backup move review blocker", p)
+	if !p.Blocked() || !strings.Contains(strings.Join(p.Blockers, " "), "moving to h4 fails") {
+		t.Fatalf("plan = %+v, want the new environment to block the repoint", p)
 	}
 	if _, err := r.env.Orch.ApproveServerPlan(ctx, pl.ID, service.ApproveOpts{Confirm: true}); !isConflict(err) {
 		t.Errorf("approve with confirm = %v, want a conflict", err)
@@ -345,7 +345,7 @@ func TestServerFileRepointBlocksLiveMemberOfForgottenPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := planOf(t, plan); !strings.Contains(strings.Join(got.Blockers, " "), "backup move review") {
+	if got := planOf(t, plan); !strings.Contains(strings.Join(got.Blockers, " "), "cannot mix forgotten-node restores") {
 		t.Fatalf("forgotten placement hid a living source: %+v", got)
 	}
 }

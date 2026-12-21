@@ -22,24 +22,14 @@ func (w *tsWorld) defaultIngressTo(t *testing.T, id string) {
 	must(t, w.st.Settings.Set(ctx, settingDefaultIngress, id))
 }
 
-// The provider cleanup is authorized only after private serving is confirmed
-// closed: a failed detach keeps the handoff at "run", and the retry loop// A disconnect that waited on another one for the same connection ends
-// there: it must not write its stale binding over the freed one.
-func TestTSDisconnectStaleBinding(t *testing.T) {
+func TestTSRemovalPreservesAnotherInstallBinding(t *testing.T) {
 	t.Parallel()
 	w := newTSWorld(t)
 	w.connect(t)
 	ctx := context.Background()
-	stale, _, _ := w.orch.tsBindingOf(ctx)
-	if _, err := w.disconnect(ctx, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.orch.tsDisconnect(ctx, nil, stale, false); err != nil {
-		t.Fatal(err)
-	}
-	b, _, _ := w.orch.tsBindingOf(ctx)
-	if b.State != tsActive || b.ConnectorID != "" {
-		t.Fatalf("stale disconnect rewrote the binding: %+v", b)
+	must(t, w.orch.store.Tx(ctx, func(tx store.Tx) error { _, err := finishTSRemoval(ctx, tx, "previous-install"); return err }))
+	if b, _, _ := w.orch.tsBindingOf(ctx); b.InstallID != w.in.ID || b.ConnectorID != w.cn || b.State != tsActive {
+		t.Fatalf("stale removal changed binding: %+v", b)
 	}
 }
 

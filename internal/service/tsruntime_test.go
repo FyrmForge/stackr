@@ -18,14 +18,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
-// tsWorld is a world with the Tailscale install and its one connection bound.
-// disconnect is the disconnect alone, which leaves the install (the Remove
-// button's path goes on to remove it).
-func (w *tsWorld) disconnect(ctx context.Context, force bool) (string, error) {
-	b, _, _ := w.orch.tsBindingOf(ctx)
-	return w.orch.tsDisconnect(ctx, nil, b, force)
-}
-
 type tsWorld struct {
 	*connWorld
 	in store.ConnectorInstall
@@ -34,7 +26,7 @@ type tsWorld struct {
 
 func newTSWorld(t *testing.T, opts ...Option) *tsWorld {
 	t.Helper()
-	w := newConnWorld(t, append([]Option{withSetup(func(o *Orchestrator) { o.ts.wait, o.ts.poll = 150*time.Millisecond, 10*time.Millisecond })}, opts...)...)
+	w := newConnWorld(t, opts...)
 	x := xsetup(t, w)
 	ctx := context.Background()
 	x.release("ghcr.io/acme/ts:1", dg("a"), ingressOnlyManifest("tailscale", "tailscale", true))
@@ -260,9 +252,6 @@ func TestTSUnboundInstallFollowsDefaultIngress(t *testing.T) {
 	w := newTSWorld(t)
 	ctx := context.Background()
 	adm := adminP()
-	w.connect(t)
-	_, err := w.disconnect(ctx, true)
-	must(t, err)
 	must(t, w.orch.SetNodeTags(ctx, adm, "w1", []string{"ingress"}))
 	if _, err := w.orch.SetDefaultIngress(ctx, adm, "w1", "w1"); err != nil {
 		t.Fatal(err)
@@ -273,7 +262,7 @@ func TestTSUnboundInstallFollowsDefaultIngress(t *testing.T) {
 	// left behind (as before the fix): binding a connection moves it first
 	cur, _ := w.orch.extconn.Get(ctx, w.in.ID)
 	cur.NodeID = w.in.NodeID
-	_, err = w.orch.extconn.Update(ctx, cur)
+	_, err := w.orch.extconn.Update(ctx, cur)
 	must(t, err)
 	w.connect(t)
 	if cur, _ := w.orch.extconn.Get(ctx, w.in.ID); cur.NodeID != "w1" {

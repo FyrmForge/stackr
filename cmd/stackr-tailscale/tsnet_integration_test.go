@@ -130,7 +130,7 @@ func TestRuntimeTickLifecycle(t *testing.T) {
 	s := Settings{Mode: modeTailscale, OAuthClientID: "id", OAuthSecret: "s3cret", Tag: "tag:stackr", DeviceName: "stackr-rt", ControlURL: startControl(t)}
 	raw, _ := json.Marshal(s)
 	fs := &fakeStackr{memBox: newMemBox(), warns: map[string]string{}}
-	fs.handoff = &Handoff{State: "run", Settings: raw, Listener: "127.0.0.1:1", StateKey: base64.StdEncoding.EncodeToString(testKey)}
+	fs.handoff = &Handoff{State: "run", ConnectionID: "reviewed", Settings: raw, Listener: "127.0.0.1:1", StateKey: base64.StdEncoding.EncodeToString(testKey)}
 	fs.inv = Inventory{Generation: "g1", Complete: true, Addresses: []Address{{Host: "wiki.example.com", PrivateDNS: true}}}
 	rt := NewRuntime(fs, api, log)
 	rt.Joiner = func(c context.Context, s Settings, k string) (*Node, error) {
@@ -158,9 +158,15 @@ func TestRuntimeTickLifecycle(t *testing.T) {
 	if len(fs.m) == 0 {
 		t.Fatal("state not sealed into the box")
 	}
-	fs.handoff = &Handoff{State: "cleanup", Settings: raw}
-	rt.Tick(ctx)
-	if last = fs.statuses[len(fs.statuses)-1]; last.Cleanup != "done" || len(ts.split) != 0 {
-		t.Fatalf("cleanup: %+v %v", last, ts.split)
+	// Removal runs in a separate lifecycle process with the saved ledger.
+	rt.shutdown()
+	saved, err := json.Marshal(map[string]any{"settings": s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup := NewRuntime(fs, api, log)
+	accounts := []removalAccount{{ID: "reviewed", Settings: saved}}
+	if code := cleanup.removeLifecycle(ctx, removeDNS, accounts); code != 0 || len(ts.split) != 0 {
+		t.Fatalf("DNS cleanup exit %d, split rules %v", code, ts.split)
 	}
 }

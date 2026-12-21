@@ -137,20 +137,25 @@ func TestFirstPlacementPinDoesNotOpenMoveDialog(t *testing.T) {
 }
 
 func TestStackPinMoveDialog(t *testing.T) {
-	b := newBrowser(t, "owner")
+	b, router := moveBrowser(t)
 	og, err := b.env.Store.Orgs.GetBySlug(t.Context(), "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.env.StoppedTile(b.env.Tile(t, og.ID).ID)
-	b.env.Worker(t, "w9", "iss")
+	controller, err := b.env.Store.Nodes.GetByRole(t.Context(), "controller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.Set(controller.ID, b.env.InterruptedMoveSource(t, b.env.Tile(t, og.ID), nil))
+	router.Set(b.env.Worker(t, "w9", "iss"), servicetest.New(t).Docker)
 	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
 	if _, err := b.env.Orch.CreatePlacement(t.Context(), adm, service.PlacementSpec{Name: "far", Node: "w9", OpenToAll: true}); err != nil {
 		t.Fatal(err)
 	}
 	rec := b.do(t, "POST", "/acme/shop/-/placement/pin", url.Values{"placement": {"far"}})
 	body := rec.Body.String()
-	for _, want := range []string{"acme/shop/dev", "Moves from default to far", "/acme/shop/-/placement/pin", `word="shop"`, "Move shop to far?"} {
+	body = html.UnescapeString(body)
+	for _, want := range []string{`"review":"`, "acme/shop/dev", "Moves from default to far", "/acme/shop/-/placement/pin", `word="shop"`, "Move shop to far?"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dialog lacks %q (%d)\n%s", want, rec.Code, body)
 		}
@@ -184,7 +189,7 @@ func TestMemberCannotPin(t *testing.T) {
 	}
 }
 
-func TestBackupEnvironmentMoveReview(t *testing.T) {
+func moveBrowser(t *testing.T) (browser, *service.DockerRouter) {
 	seed := servicetest.New(t)
 	router := service.NewRouter(nil)
 	ctx := t.Context()
@@ -201,7 +206,13 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	env := servicetest.NewWith(t, []service.Option{service.WithDocker(router)}, func(cfg *service.Config) {
 		cfg.DBPath, cfg.DataDir = seed.Config.DBPath, seed.Config.DataDir
 	})
-	b := browserFor(t, env, "owner")
+	return browserFor(t, env, "owner"), router
+}
+
+func occupiedMoveBrowser(t *testing.T) (browser, string) {
+	t.Helper()
+	b, router := moveBrowser(t)
+	ctx := t.Context()
 	og, err := b.env.Store.Orgs.GetBySlug(ctx, "acme")
 	if err != nil {
 		t.Fatal(err)
@@ -213,11 +224,40 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	if err := b.env.Store.Tiles.Delete(ctx, tile.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A deployed release makes the env occupied, so the pin must review a move.
+	deployed, err := b.env.Store.Environments.Get(ctx, tile.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := b.env.Release(t, tile.Stack, 1)
+	deployed.ReleaseID = &release
+	if err := b.env.Store.Environments.Update(ctx, deployed); err != nil {
+		t.Fatal(err)
+	}
 	router.Set(b.env.Worker(t, "internal-worker-id", "issuer"), b.env.Docker)
 	adm := &service.Principal{Access: authz.User{ID: "a", Active: true, Admin: true}}
 	if _, err := b.env.Orch.CreatePlacement(ctx, adm, service.PlacementSpec{Name: "far", Node: "internal-worker-id", OpenToAll: true}); err != nil {
 		t.Fatal(err)
 	}
+	return b, tile.Env
+}
+
+func moveReviewForm(t *testing.T, rec *httptest.ResponseRecorder) url.Values {
+	t.Helper()
+	match := regexp.MustCompile(`hx-vals="([^"]*review[^"]*)"`).FindStringSubmatch(rec.Body.String())
+	var vals map[string]string
+	if rec.Code != http.StatusOK || len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &vals) != nil || vals["review"] == "" {
+		t.Fatalf("missing move review: %d %s", rec.Code, rec.Body)
+	}
+	form := url.Values{}
+	for k, v := range vals {
+		form.Set(k, v)
+	}
+	return form
+}
+
+func TestBackupEnvironmentMoveReview(t *testing.T) {
+	b, _ := occupiedMoveBrowser(t)
 	const route = "/acme/shop/dev/-/placement"
 	rec := b.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}})
 	body := rec.Body.String()
@@ -229,14 +269,9 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	if strings.Contains(body, "internal-worker-id") {
 		t.Fatal("review disclosed the destination node")
 	}
-	match := regexp.MustCompile(`hx-vals="([^"]*review[^"]*)"`).FindStringSubmatch(body)
-	var vals map[string]string
-	if len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &vals) != nil || vals["review"] == "" {
-		t.Fatal("review was missing its approval token")
-	}
-	form := url.Values{}
-	for key, value := range vals {
-		form.Set(key, value)
+	form := moveReviewForm(t, rec)
+	if form.Get("pin") != "" {
+		t.Fatal("a plain move review carried pin intent")
 	}
 	form.Set("keep_dns", "true")
 	rec = b.do(t, "POST", route+"/move/start", form)
@@ -250,10 +285,13 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	}
 	rec = b.do(t, "GET", route+"/move/status", nil)
 	body = rec.Body.String()
-	for _, want := range []string{"Move to far", "Back up source volumes", "Restore on the destination", `sse-swap="move"`, "Job log"} {
+	for _, want := range []string{"Move to far", "Start and verify the destination", `sse-swap="move"`, "Job log"} {
 		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
 			t.Fatalf("progress lacks %q (%d)\n%s", want, rec.Code, body)
 		}
+	}
+	if strings.Contains(body, "Back up source volumes") || strings.Contains(body, "Restore on the destination") {
+		t.Fatal("a move without volumes displayed backup or restore steps")
 	}
 	if strings.Contains(body, "internal-worker-id") || strings.Contains(body, "every 2s") {
 		t.Fatal("progress used a node name or browser polling")
@@ -266,7 +304,7 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 		t.Fatalf("move job log = %d", res.Code)
 	}
 	// The same view is streamed from durable state for other open panels.
-	sctx, cancel := context.WithCancel(ctx)
+	sctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	timer := time.AfterFunc(200*time.Millisecond, cancel)
 	defer timer.Stop()
@@ -277,6 +315,38 @@ func TestBackupEnvironmentMoveReview(t *testing.T) {
 	if !strings.Contains(stream.Body.String(), "event: move") || !strings.Contains(stream.Body.String(), "Move to far") {
 		t.Fatalf("move stream = %d\n%s", stream.Code, stream.Body)
 	}
+}
+
+// Pinning an env that holds data opens the backup move review. Its start
+// keeps the pin intent, so the move saves the pin; without it the review fails.
+func TestBackupEnvironmentPinMoveSavesPin(t *testing.T) {
+	b, envID := occupiedMoveBrowser(t)
+	const route = "/acme/shop/dev/-/placement"
+	review := func(rec *httptest.ResponseRecorder) url.Values {
+		t.Helper()
+		form := moveReviewForm(t, rec)
+		if form.Get("pin") != "true" || !strings.Contains(rec.Body.String(), route+"/move/start") {
+			t.Fatalf("missing pin confirmation: %s", rec.Body)
+		}
+		return form
+	}
+	// Both pin routes open the same pin review.
+	first := review(b.do(t, "POST", route+"/move", url.Values{"placement": {"far"}, "confirm": {"dev"}}))
+	review(b.do(t, "POST", route+"/pin", url.Values{"placement": {"far"}}))
+	// Changing an option reviews again and keeps the pin intent.
+	form := review(b.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}, "pin": {"true"}, "keep_dns": {"true"}}))
+	if form.Get("keep_dns") != "true" || form.Get("review") == first.Get("review") {
+		t.Fatalf("option change kept the old review: %v", form)
+	}
+	form.Del("pin")
+	if rec := b.do(t, "POST", route+"/move/start", form); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a pin review started a plain move = %d\n%s", rec.Code, rec.Body)
+	}
+	form.Set("pin", "true")
+	if rec := b.do(t, "POST", route+"/move/start", form); rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Redirect"), "tab=moving") {
+		t.Fatalf("start = %d %s\n%s", rec.Code, rec.Header().Get("HX-Redirect"), rec.Body)
+	}
+	b.env.WaitForEnvPin(t, envID, "far")
 }
 
 func TestBackupEnvironmentMoveRecoveryReloadAndSSE(t *testing.T) {
@@ -329,15 +399,7 @@ func TestBackupEnvironmentMoveRecoveryReloadAndSSE(t *testing.T) {
 	}
 	const route = "/acme/shop/dev/-/placement"
 	plan := admin.do(t, "POST", route+"/move/review", url.Values{"placement": {"far"}})
-	match := regexp.MustCompile(`hx-vals="([^"]*review[^"]*)"`).FindStringSubmatch(plan.Body.String())
-	var vals map[string]string
-	if plan.Code != http.StatusOK || len(match) != 2 || json.Unmarshal([]byte(html.UnescapeString(match[1])), &vals) != nil {
-		t.Fatalf("review = %d %s", plan.Code, plan.Body)
-	}
-	form := url.Values{}
-	for key, value := range vals {
-		form.Set(key, value)
-	}
+	form := moveReviewForm(t, plan)
 	start := admin.do(t, "POST", route+"/move/start", form)
 	if start.Code != http.StatusOK || !strings.Contains(start.Header().Get("HX-Redirect"), "tab=moving") {
 		t.Fatalf("start = %d %s", start.Code, start.Body)
@@ -525,9 +587,10 @@ func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
 	_, runID := b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
 	b.env.CompletedMoveArchive(t, org.ID, seeded.Env)
 	const base = "/acme/shop/dev/-/placement"
-	const protected = "Protected for recovery"
-	const scheduled = "Verified move backups eligible for deletion after"
-	const deleted = "Verified move backups deleted"
+	const completed = "Backup uploads completed"
+	const scheduled = "Move backups eligible for deletion after"
+	const expiring = "Backup deletion in progress"
+	const deleted = "Move backups deleted"
 	const statusURL = base + "/move/status"
 
 	sse := httptest.NewRequestWithContext(ctx, http.MethodGet, base+"/move/events?view=progress", nil)
@@ -555,8 +618,8 @@ func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Count(waitFrame(protected), protected); got != 2 {
-		t.Fatalf("initial stream shows %d protected moves, want 2", got)
+	if got := strings.Count(waitFrame(completed), completed); got != 2 {
+		t.Fatalf("initial stream shows %d moves with completed uploads, want 2", got)
 	}
 
 	run, err := b.env.Store.BackupRuns.Get(ctx, runID)
@@ -576,6 +639,7 @@ func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
 	if err := b.env.Store.BackupRuns.SetMoveArchiveExpiring(ctx, runID); err != nil {
 		t.Fatal(err)
 	}
+	waitFrame(expiring)
 	removedAt := due.Add(time.Hour)
 	if err := b.env.Store.BackupRuns.SetMoveArchiveDeleted(ctx, runID, removedAt); err != nil {
 		t.Fatal(err)
@@ -585,7 +649,7 @@ func TestMoveBackupRetentionHistoryAndSSE(t *testing.T) {
 		t.Fatalf("deleted status did not separate the label and deletion time: %s", frame)
 	}
 	if rec := b.do(t, http.MethodGet, statusURL, nil); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), deleted) || !strings.Contains(rec.Body.String(), protected) ||
+		!strings.Contains(rec.Body.String(), deleted) || !strings.Contains(rec.Body.String(), completed) ||
 		strings.Contains(rec.Body.String(), "/archive-release") || strings.Contains(rec.Body.String(), scheduled) {
 		t.Fatalf("reloaded status lost retention history or exposed the old action: %d %s", rec.Code, rec.Body)
 	}

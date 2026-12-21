@@ -36,6 +36,7 @@ func TestMovePlanListsHandManagedHostsAndRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := newTwoNodes(t)
+	pinDevRelease(t, n)
 	stopPlacementTile(n.ctlFake, n.devT.ID)
 	adm := adminP()
 	publicIPs(t, n, "198.51.100.1", "198.51.100.2")
@@ -46,7 +47,7 @@ func TestMovePlanListsHandManagedHostsAndRecords(t *testing.T) {
 	plan, err := n.orch.PlanEnvPin(ctx, n.dev.ID, "w1")
 	must(t, err)
 	if len(plan.DNS.Hand) != 1 || len(plan.DNS.Managed) != 0 {
-		t.Fatalf("env move dns = %+v", plan.DNS)
+		t.Fatalf("env move dns = %+v, checks %+v", plan.DNS, plan.Checks)
 	}
 	if got := recordsOf(plan.DNS.Hand[0]); !slices.Equal(got, []string{"A shop.example.com 198.51.100.2"}) {
 		t.Errorf("records = %v", got)
@@ -84,6 +85,7 @@ func TestMovePlanListsManagedHostsAndUntickHolds(t *testing.T) {
 	ctx := context.Background()
 	f := &zoneFake{}
 	n := newTwoNodes(t, WithDNS(func(string, DNSCreds) (DNSProvider, error) { return f, nil }))
+	pinDevRelease(t, n)
 	stopPlacementTile(n.ctlFake, n.devT.ID)
 	adm := adminP()
 	publicIPs(t, n, "198.51.100.1", "198.51.100.2")
@@ -99,7 +101,7 @@ func TestMovePlanListsManagedHostsAndUntickHolds(t *testing.T) {
 	plan, err := n.orch.PlanEnvPin(ctx, n.dev.ID, "w1")
 	must(t, err)
 	if len(plan.DNS.Hand) != 0 || len(plan.DNS.Managed) != 1 {
-		t.Fatalf("dns = %+v", plan.DNS)
+		t.Fatalf("dns = %+v, checks %+v", plan.DNS, plan.Checks)
 	}
 	m := plan.DNS.Managed[0]
 	if m.Host != "app.acme.dev" || !slices.Equal(m.Old, []string{"198.51.100.1"}) || !slices.Equal(m.New, []string{"198.51.100.2"}) || m.Connector != c.Connector.Name {

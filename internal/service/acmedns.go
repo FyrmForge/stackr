@@ -18,7 +18,6 @@ import (
 
 	"github.com/FyrmForge/stackr/internal/clusterca"
 	"github.com/FyrmForge/stackr/internal/service/errs"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/dnscap"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/domain"
 	"github.com/FyrmForge/stackr/internal/service/internal/leaf/node"
 	"github.com/FyrmForge/stackr/internal/worker"
@@ -36,25 +35,6 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 	row, err := o.dns.Challenge(ctx, zone, rs)
 	if err != nil {
 		return nil, err
-	}
-	zones, err := o.dns.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rs {
-		host := row.Name
-		if sub, ok := strings.CutPrefix(r.Name, "_acme-challenge."); ok {
-			host = sub + "." + row.Name
-		}
-		if selected, ok := dnscap.ZoneOf(host, zones); ok && selected.ID != row.ID {
-			c, err := o.conns.Of(ctx, selected.OrgID, selected.ConnectorID)
-			if err != nil {
-				return nil, err
-			}
-			if c.RemovalState != "" {
-				return nil, errs.Refusedf("The managed DNS connection for %s is unavailable.", host)
-			}
-		}
 	}
 	if nodeID, ok := ctx.Value(acmeNode{}).(string); ok {
 		if err := o.acmeHostsServed(ctx, nodeID, row.Name, rs); err != nil {

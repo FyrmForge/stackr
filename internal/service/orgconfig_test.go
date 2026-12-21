@@ -706,7 +706,7 @@ func TestApproveRemovalOnlyPlan(t *testing.T) {
 
 func TestOrgFileBlocksOccupiedOrgAndTierPinsBeforeApply(t *testing.T) {
 	for _, tc := range []struct{ name, placing, blocker string }{
-		{name: "org pin", placing: "pin: far\n", blocker: "review and move"},
+		{name: "org pin", placing: "pin: far\n", blocker: "backup move"},
 		{name: "tier pin", placing: "tiers:\n  dev: {pin: far}\n", blocker: "backup move"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

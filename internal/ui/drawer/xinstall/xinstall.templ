@@ -518,6 +518,13 @@ func plural(n int) string {
 	return strconv.Itoa(n) + " connections"
 }
 
+// Badge disappears with the install, even when the drawer stays open.
+templ Badge(word string) {
+	<span sse-swap="gone" hx-swap="delete">
+		@c.TileBadge(word)
+	</span>
+}
+
 // Gone is the Status region of an install that was removed meanwhile.
 templ Gone(list string) {
 	<div class="banner" role="status">

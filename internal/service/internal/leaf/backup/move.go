@@ -23,13 +23,14 @@ func MovePinned(r store.BackupRun) bool {
 	return r.Kind == KindVolume && strings.HasPrefix(r.Trigger, "move:") && r.MoveReleasedAt == nil && r.MoveDeletedAt == nil
 }
 
-const moveArchiveExpiring = "expiring"
+// MoveArchiveExpiring marks a run whose object deletion has started.
+const MoveArchiveExpiring = "expiring"
 
 // IsExactMoveArchive recognizes a single run key from the move backup writer.
 func IsExactMoveArchive(r store.BackupRun, prefix string) bool {
 	parts := strings.Split(prefix, "/")
 	if len(parts) != 5 || parts[0] != "stackr" || parts[3] != "moves" ||
-		r.Trigger != MoveTrigger(parts[4]) || !MovePinned(r) || (r.Status != Done && r.Status != moveArchiveExpiring) ||
+		r.Trigger != MoveTrigger(parts[4]) || !MovePinned(r) || (r.Status != Done && r.Status != MoveArchiveExpiring) ||
 		r.FinishedAt == nil || r.SizeBytes <= 0 {
 		return false
 	}

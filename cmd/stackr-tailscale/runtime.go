@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -40,18 +41,12 @@ type Runtime struct {
 	pendID, pendName string
 	adoptingKey      string
 	node             *Node
-	loggedOut        bool
-	// the device's identity, read before logout (the node forgets it after) and kept for the retries
-	devID, devName string
-	devDeleted     bool
-	lastPost       Status
-	lastAt         time.Time
+	lastPost         Status
+	lastAt           time.Time
 	// a node replaced by a new join waits here, off the air, until the new one is confirmed joined
 	retiring *Node
 	// the handoff failed since the last good answer: the next report goes out at once
 	gap bool
-	// cleanup already tried to bring the saved node up
-	cleanTried bool
 	// the last tailnet-only panel host, held during incomplete inventory and cleanup
 	panelHost string
 	// the device retire last settled, so reapDevices leaves it alone
@@ -61,12 +56,8 @@ type Runtime struct {
 	// the replaced device, reported until a status post lands
 	retired retiredDevice
 	// the Headscale hosts last published (records file), for the note when the connection moves to Tailscale
-	hsHosts []string
-	// the last complete host list (rememberHosts); hostsKnown says it was read or written
-	lastHosts            []string
-	hostsKnown           bool
-	privateKnown         bool
-	lastPrivateInventory privateDNSCache
+	hsHosts   []string
+	inventory dnsInventoryState
 	// failed private listener probes in a row
 	probeFails int
 	// a replaced client's ledger is still in the box although its tailnet is clean (ledgerID)
@@ -318,12 +309,6 @@ func (r *Runtime) stopNode() {
 		r.node.Close()
 		r.node = nil
 	}
-	r.forgetDevice()
-}
-
-// forgetDevice drops what was learned about the replaced node, so the next one is removed on its own facts.
-func (r *Runtime) forgetDevice() {
-	r.loggedOut, r.devDeleted, r.devID, r.devName, r.cleanTried = false, false, "", "", false
 }
 
 func (r *Runtime) post(ctx context.Context, st Status) {
@@ -340,7 +325,7 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 	r.lastPost, r.lastAt = st, time.Now()
 	if (st.RetiredName != "" || st.RetiredNote != "") && st.RetiredName == r.retired.name && st.RetiredNote == r.retired.note {
 		for _, id := range r.retired.dropLedgers {
-			dropLedger(ctx, r.St, id)
+			dropLedger(ctx, r.St, id, false)
 		}
 		for key, expected := range r.retired.dropDevices {
 			if rec, found, err := loadJSON[deviceRec](ctx, r.St, key); err == nil && found && rec == expected {
@@ -349,102 +334,6 @@ func (r *Runtime) post(ctx context.Context, st Status) {
 		}
 		r.retired = retiredDevice{}
 	}
-}
-
-func (r *Runtime) cleanup(ctx context.Context, h *Handoff) {
-	st := Status{Phase: "joined", Cleanup: "done"}
-	s, ok := parseSettings(h.Settings)
-	// Keep answering DNS until our split entries are removed. The panel
-	// returns an empty answer while its private ingress is being removed.
-	if r.node != nil {
-		r.node.DNS.PanelNotReady()
-	}
-	if ok && s.Mode == modeTailscale {
-		err := r.cleanupSplit(ctx, s)
-		if err != nil {
-			st.Cleanup, st.Error = "failed", errText(err)
-			if r.node == nil { // no device answers DNS after a restart
-				st.Phase = "failed"
-			}
-		}
-	} else if !ok && r.node != nil && r.node.S.Mode == modeTailscale {
-		st.Cleanup, st.Error = "failed", "no credentials to remove the split DNS entries"
-	}
-	if st.Cleanup == "done" {
-		if r.node != nil {
-			r.node.StopServing()
-		}
-		// a device that joined and was never adopted, or a replaced one not settled yet, is on the tailnet too:
-		// each is taken off, and one that stays is named in the note, never the settings' name for it
-		if p := r.pending; p != nil {
-			r.pending = nil
-			r.discardNamed(ctx, p)
-			_ = r.St.Delete(ctx, keyDevPending)
-		}
-		// one an earlier process left (its record is all that is known)
-		if rec, found, err := loadJSON[deviceRec](ctx, r.St, keyDevPending); err == nil && found && ok {
-			if !r.removeStranded(ctx, s, rec) {
-				r.leftNote(rec.Mode, rec.Name)
-			}
-			_ = r.St.Delete(ctx, keyDevPending)
-		}
-		r.retire(ctx)
-		if r.node == nil && ok && !r.cleanTried {
-			r.cleanTried = true
-			r.node = r.loadForCleanup(ctx, h, s)
-		}
-		if r.node != nil && r.devID == "" {
-			r.devID, r.devName = r.node.Self(ctx)
-		}
-		if r.devID == "" { // no node to ask (a restart): the device written down when it was adopted
-			if rec, found, err := loadJSON[deviceRec](ctx, r.St, keyDevCurrent); err == nil && found {
-				r.devID, r.devName = rec.ID, rec.Name
-			}
-		}
-		st.LoggedOut, st.Error = r.logout(ctx)
-		if ok {
-			st.DeviceDeleted = r.deleteDevice(ctx, s)
-		}
-		if st.DeviceDeleted {
-			st.Error = ""
-			_ = r.St.Delete(ctx, keyDevCurrent)
-		}
-		st.DeviceName, st.DeviceID = r.devName, r.devID
-	}
-	r.post(ctx, st)
-}
-
-// loadForCleanup brings the saved node up for a moment (after a connector
-// restart there is none), so it can be logged out and deleted. nil on any failure.
-func (r *Runtime) loadForCleanup(ctx context.Context, h *Handoff, s Settings) *Node {
-	key, err := base64.StdEncoding.DecodeString(h.StateKey)
-	if err != nil || len(key) != 32 {
-		return nil
-	}
-	store := NewSealedStore(r.St, time.Second)
-	if n, err := store.Load(ctx, key, aadFor(s)); err != nil || n == 0 {
-		return nil
-	}
-	nd := r.NewNode(s, store)
-	upCtx, cancel := context.WithTimeout(ctx, joinWait)
-	defer cancel()
-	if err := nd.Up(upCtx); err != nil {
-		r.Log.Warn("cleanup could not bring the device up", "err", errText(err))
-		nd.Close()
-		return nil
-	}
-	return nd
-}
-
-// deleteDevice removes the machine through the API, best effort: logout only
-// expires the node key. Without the devices:core scope, or in Headscale mode,
-// or on any failure it is false and the owner deletes the machine by hand.
-func (r *Runtime) deleteDevice(ctx context.Context, s Settings) bool {
-	if r.devDeleted {
-		return true
-	}
-	r.devDeleted = r.apiDelete(ctx, s, r.devID)
-	return r.devDeleted
 }
 
 func (r *Runtime) apiDelete(ctx context.Context, s Settings, id string) bool {
@@ -513,41 +402,69 @@ func (r *Runtime) cleanOldSplit(ctx context.Context, old Settings, cur *Node, ol
 		return "", nil
 	}
 	id := ledgerID(old.OAuthClientID)
-	written, _, err := loadJSON[map[string][]string](ctx, ledger(r.St, old.OAuthClientID), keyWritten)
-	pend, _, err2 := loadJSON[Pending](ctx, ledger(r.St, old.OAuthClientID), keyPending)
-	if err != nil || err2 != nil {
+	l := ledgerBox{r.St, id}
+	written, pend, _, err := readSplitLedger(ctx, l)
+	if err != nil {
+		return splitMaybe(nil), nil
+	}
+	if len(written) == 0 && pend.empty() {
+		// A previous active sync may have withdrawn the last name. Empty
+		// keys from another client would still block a later uninstall.
+		dropLedger(ctx, r.St, id, true)
+		return "", nil
+	}
+	err = r.cleanupSplit(ctx, old)
+	if err == nil {
+		return "", nil
+	}
+	// An attempt can settle some names, or leave new intents even on timeout.
+	written, pend, _, readErr := readSplitLedger(ctx, l)
+	if readErr != nil {
+		return splitMaybe(nil), nil
+	}
+	var be *bookErr
+	if errors.As(err, &be) && len(written) == 0 && len(pend.Set) == 0 {
+		r.staleLedger = id
+		return "", nil
+	}
+	if errors.Is(err, errUnverifiedSplit) {
+		return splitMaybe(splitLedgerNames(written, pend)), nil
+	}
+	r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
+	if r.cleanLedgerAsCurrent(ctx, cur.S, id, oldDevID) {
+		return "", nil
+	}
+	written, pend, _, readErr = readSplitLedger(ctx, l)
+	if readErr != nil {
 		return splitMaybe(nil), nil
 	}
 	names := splitLedgerNames(written, pend)
 	if len(names) == 0 {
 		return "", nil
 	}
-	var be *bookErr
-	if err := r.cleanupSplit(ctx, old); errors.As(err, &be) {
-		// the tailnet is clean, only our lists stay: forget them on a later pass, with no note
-		r.Log.Warn("the replaced connection's split DNS lists were not forgotten, retried", "err", errText(err))
-		r.staleLedger = id
-		return "", nil
-	} else if errors.Is(err, errUnverifiedSplit) {
-		return splitMaybe(names), nil
-	} else if err != nil {
-		r.Log.Warn("the replaced connection's split DNS entries were not removed", "err", errText(err))
-		if r.cleanLedgerAsCurrent(ctx, cur.S, id, oldDevID) {
-			return "", nil
-		}
-		note := "Split DNS entries " + nameList(names) + " could not be removed. Check them in the Tailscale admin console, under DNS." + scopeHint
-		if len(pend.Set) != 0 {
-			return note, nil // an unresolved attempt still needs ownership review
-		}
-		return note, []string{id}
+	note = "Split DNS entries " + nameList(names) + " could not be removed. Check them in the Tailscale admin console, under DNS." + scopeHint
+	if !pend.empty() {
+		return note, nil
 	}
-	return "", nil
+	return note, []string{id}
 }
 
-// dropLedger forgets one ledger's lists.
-func dropLedger(ctx context.Context, b Box, id string) bool {
+// dropLedger rechecks delayed cleanup. A stale bookkeeping retry may discard
+// obsolete delete intents only after all ownership has been retired.
+func dropLedger(ctx context.Context, b Box, id string, bookkeeping bool) bool {
 	l := ledgerBox{b, id}
-	return l.Delete(ctx, keyWritten) == nil && l.Delete(ctx, keyPending) == nil
+	written, p, _, err := readSplitLedger(ctx, l)
+	if err != nil || len(p.Set) > 0 {
+		return false
+	}
+	if bookkeeping {
+		if len(written) > 0 {
+			return false
+		}
+	} else if len(p.Del) > 0 {
+		return false
+	}
+	return l.Delete(ctx, keyPending) == nil && l.Delete(ctx, keyWritten) == nil
 }
 
 // keepActiveLedger cancels local deletions queued before a client was reactivated.
@@ -570,7 +487,7 @@ func (r *Runtime) keepActiveLedger(s Settings) {
 func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 	r.keepActiveLedger(cur)
 	if r.staleLedger != "" {
-		if dropLedger(ctx, r.St, r.staleLedger) {
+		if dropLedger(ctx, r.St, r.staleLedger, true) {
 			r.staleLedger = ""
 		}
 		return
@@ -588,19 +505,26 @@ func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 			continue
 		}
 		l := ledgerBox{r.St, id}
-		written, _, err := loadJSON[map[string][]string](ctx, l, keyWritten)
-		pend, _, err2 := loadJSON[Pending](ctx, l, keyPending)
-		if err != nil || err2 != nil {
+		written, pend, _, err := readSplitLedger(ctx, l)
+		if err != nil {
 			return
 		}
-		if n := splitLedgerNames(written, pend); len(n) > 0 {
-			if r.cleanLedgerAsCurrent(ctx, cur, id, r.deviceOfLedger(ctx, id)) {
-				continue // the old client is dead but its device is in this tailnet: the entries went
+		if len(written) == 0 && pend.empty() {
+			if !dropLedger(ctx, r.St, id, true) {
+				return
 			}
-			names = append(names, n...)
-			if len(pend.Set) == 0 {
-				drop = append(drop, id)
-			}
+			continue
+		}
+		if r.cleanLedgerAsCurrent(ctx, cur, id, r.deviceOfLedger(ctx, id)) {
+			continue
+		}
+		written, pend, _, err = readSplitLedger(ctx, l)
+		if err != nil {
+			return
+		}
+		names = append(names, splitLedgerNames(written, pend)...)
+		if len(written) > 0 && pend.empty() {
+			drop = append(drop, id)
 		}
 	}
 	r.orphanDone = true
@@ -611,18 +535,15 @@ func (r *Runtime) orphanSplit(ctx context.Context, cur Settings) {
 }
 
 func splitLedgerNames(written map[string][]string, pend Pending) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, m := range []map[string][]string{written, pend.Set} {
-		for n := range m {
-			if !seen[n] {
-				seen[n] = true
-				out = append(out, n)
-			}
-		}
+	out := slices.Clone(pend.Del)
+	for name := range written {
+		out = append(out, name)
 	}
-	sort.Strings(out)
-	return out
+	for name := range pend.Set {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func splitMaybe(names []string) string {
@@ -658,21 +579,6 @@ func (r *Runtime) replace() {
 		r.retiring.Close()
 	}
 	r.retiring = old
-}
-
-// logout takes the device off the tailnet, best effort: a failure is the
-// returned text and the removal goes on. Once done it is not asked again.
-func (r *Runtime) logout(ctx context.Context) (bool, string) {
-	if r.node == nil || r.loggedOut {
-		return r.loggedOut, ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := r.node.Logout(ctx); err != nil {
-		return false, "The device could not be logged out: " + errText(err)
-	}
-	r.loggedOut = true
-	return true, ""
 }
 
 func (r *Runtime) cleanupSplit(ctx context.Context, s Settings) error {
@@ -739,13 +645,18 @@ func (r *Runtime) adopt(ctx context.Context, key []byte, s Settings) error {
 	r.replace()
 	r.node, r.pending = r.pending, nil
 	r.adoptingKey, r.pendID, r.pendName = "", "", ""
-	r.forgetDevice()
 	return nil
 }
 
 func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	warn := map[string]string{}
-	defer func() { r.Warn.apply(ctx, warn) }()
+	dnsChecked := false
+	defer func() {
+		if r.inventory.warning != "" {
+			warn[wDNSCache] = r.inventory.warning
+		}
+		r.Warn.applyRun(ctx, warn, dnsChecked)
+	}()
 	// a pass that ends before it looks at the control server has no verdict on it: the warning
 	// is cleared above, so the stale text must not keep refusing checks, nor the old outage's clock run on
 	watched := false
@@ -794,7 +705,6 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 			r.node.Close()
 			r.node = nil
 		}
-		r.forgetDevice()
 		store := NewSealedStore(r.St, time.Second)
 		n, err := store.Load(ctx, key, aadFor(s))
 		switch {
@@ -822,6 +732,13 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 		r.node = nd
 	}
 	nd := r.node
+	scope := ledgerID(h.ConnectionID + "\x00" + s.identity())
+	if r.inventory.scope != scope {
+		r.inventory = dnsInventoryState{scope: scope}
+		r.panelHost = ""
+		nd.DNS.SetPanel("", false)
+		nd.DNS.SetInventory(nil, nil, nil)
+	}
 	nd.S = s // the same device with a rotated secret: every later cleanup uses the current one
 	nd.Fwd.SetTarget(h.Listener)
 	bs := nd.Settle(ctx)
@@ -884,38 +801,27 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 			st.PanelPreflight = inv.PanelPreflight
 		}
 		r.setPanel(nd, inv, st.Probed)
-	}
-	var named map[string]bool // nil: the list is complete
-	if err != nil {
-		// stackr unreachable: the last good list keeps answering, also after a restart,
-		// so names that were private are not refused meanwhile
-		cached := r.privateInventory(ctx)
-		nd.DNS.SetInventory(r.knownHosts(ctx), cached.Held, cached.Records)
-	}
-	if err == nil {
 		hosts = inv.Hosts()
-		served := hosts
-		if !inv.Complete {
-			// a broken org: hosts the list names are decided by it (a host gone public leaves), a host it
-			// does not name keeps its last state, and a name never served stays refused
-			named = inv.Named()
-			for _, h := range r.knownHosts(ctx) {
-				if !named[h] {
-					served = append(served, h)
-				}
-			}
-		}
-		cached := r.updatePrivateInventory(ctx, inv)
-		nd.DNS.SetInventory(served, cached.Held, cached.Records)
-		r.rememberHosts(ctx, served)
-		want := map[string][]string{}
-		for _, x := range hosts {
-			want[x] = []string{nd.IP4.String()}
-		}
 		switch s.Mode {
 		case modeTailscale:
-			r.syncSplit(ctx, s, nd, want, named, inv, warn, &st)
+			want := map[string][]string{}
+			for _, host := range hosts {
+				want[host] = []string{st.TailnetIP}
+			}
+			// Publish new local answers before the provider can direct traffic here.
+			// Keep previous answers until their withdrawal is confirmed.
+			next := r.prepareDNSInventory(ctx, inv)
+			old := r.inventory.current.Hosts
+			nd.DNS.SetInventory(append(slices.Clone(next.Hosts), old...), next.Held, next.Records)
+			ok := r.syncSplit(ctx, s, want, &next, inv, warn, &st)
+			dnsChecked = ok && inv.Complete
+			if !ok {
+				next.Hosts = append(next.Hosts, old...)
+			}
+			r.saveDNSInventory(ctx, next, dnsChecked)
 		case modeHeadscale:
+			dnsChecked = inv.Complete
+			r.updatePrivateInventory(ctx, inv)
 			if !inv.Complete {
 				break // the file is replaced whole: a partial list is not confirmed
 			}
@@ -927,9 +833,10 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 				st.DNSGeneration = inv.Generation
 			}
 		}
-	}
-	if len(hosts) == 0 && err == nil {
-		hosts = nil
+	} else {
+		// Serve the last good snapshot when the inventory is unavailable.
+		cached := r.privateInventory(ctx)
+		nd.DNS.SetInventory(cached.Hosts, cached.Held, cached.Records)
 	}
 	sni := ""
 	if len(hosts) > 0 {
@@ -954,38 +861,6 @@ func (r *Runtime) run(ctx context.Context, h *Handoff) {
 	}
 }
 
-// keyHosts is the box key of the last complete host list.
-const keyHosts = "inventory/hosts"
-
-// rememberHosts keeps hosts as the last good list, in the box (plain: the names
-// are no secret from stackr, who holds the box) and in memory; unchanged lists write nothing.
-func (r *Runtime) rememberHosts(ctx context.Context, hosts []string) {
-	h := slices.Sorted(slices.Values(hosts))
-	if r.hostsKnown && slices.Equal(h, r.lastHosts) {
-		return
-	}
-	if err := saveJSON(ctx, r.St, keyHosts, h); err != nil {
-		r.Log.Warn("the host list was not kept", "err", errText(err))
-		return
-	}
-	r.lastHosts, r.hostsKnown = h, true
-}
-
-// knownHosts is the last good list: from memory, else from the box once.
-func (r *Runtime) knownHosts(ctx context.Context) []string {
-	if !r.hostsKnown {
-		h, ok, err := loadJSON[[]string](ctx, r.St, keyHosts)
-		if err != nil {
-			return nil
-		}
-		if ok {
-			r.lastHosts = h
-		}
-		r.hostsKnown = true
-	}
-	return r.lastHosts
-}
-
 // setPanel tells the node's DNS whether the panel's private path is ready: the
 // panel asks for private DNS and this pass probed its host. A panel that left
 // the inventory stays held until the old split DNS entry is removed.
@@ -998,28 +873,61 @@ func (r *Runtime) setPanel(nd *Node, inv Inventory, probed []string) {
 	nd.DNS.SetPanel(r.panelHost, ready)
 }
 
-func (r *Runtime) syncSplit(ctx context.Context, s Settings, nd *Node, want map[string][]string, named map[string]bool, inv Inventory, warn map[string]string, st *Status) {
+func (r *Runtime) syncSplit(ctx context.Context, s Settings, want map[string][]string, next *privateDNSCache, inv Inventory, warn map[string]string, st *Status) bool {
 	r.keepActiveLedger(s)
 	tok, err := r.API.Token(ctx, s.OAuthClientID, s.OAuthSecret)
 	if err != nil {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
-		return
+		return false
+	}
+	sites := inv.Named()
+	var named map[string]bool
+	if !inv.Complete {
+		named = sites
 	}
 	res, err := SyncSplit(ctx, r.API, tok, ledger(r.St, s.OAuthClientID), want, named)
+	// Ledger evidence can restore a missing site answer. A foreign reference
+	// can only prolong an existing answer, never publish a new one.
+	old := r.inventory.current.Hosts
+	for _, host := range res.Withdrawals {
+		if _, served := slices.BinarySearch(old, host); (sites[host] || served) && want[host] == nil && host != r.panelHost {
+			next.Hosts = append(next.Hosts, host)
+		}
+	}
+	for host, live := range res.unowned {
+		_, served := slices.BinarySearch(old, host)
+		if (sites[host] || served) && slices.Contains(live, st.TailnetIP) {
+			res.Withdrawals = append(res.Withdrawals, host)
+			if served {
+				next.Hosts = append(next.Hosts, host)
+			}
+		}
+	}
+	slices.Sort(res.Withdrawals)
+	st.DNSWithdrawals = res.Withdrawals
 	var ae *APIError
 	if errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403) {
 		warn[wOAuth] = "The OAuth client was refused: " + errText(err)
-		return
+		return false
 	}
 	if err != nil {
 		warn[wSplitDNS] = "Split DNS could not be written: " + errText(err)
-		return
+		return false
+	}
+	if len(res.Withdrawals) > 0 {
+		warn[wWithdrawal] = "These split DNS removals need review before Stackr can proceed: " + nameList(res.Withdrawals)
 	}
 	if len(res.Foreign) > 0 {
 		warn[wForeign] = "These names already have split DNS that stackr did not write, so they are left alone: " + strings.Join(res.Foreign, ", ")
 		st.DNSForeign = res.Foreign // reported per name: the others are applied
 	}
+	if !inv.Complete {
+		st.DNSChecked = slices.Sorted(maps.Keys(named))
+		st.DNSPartialGeneration = inv.Generation
+		return true
+	}
 	st.DNSGeneration = inv.Generation
+	return true
 }
 
 func notRunningMsg(s Settings, bs string) string {
@@ -1130,15 +1038,7 @@ func (r *Runtime) reapDevices(ctx context.Context, s Settings, curID, curName st
 			}
 			continue
 		}
-		var text string
-		if rec.Mode == modeHeadscale {
-			text = "The node " + rec.Name + " may still be in Headscale. Delete it there (headscale nodes delete)."
-		} else {
-			text = "The device " + rec.Name + " may still be in your tailnet. Delete it in the Tailscale admin console, under Machines."
-		}
-		if !strings.Contains(r.retired.note, text) {
-			r.retired.note = strings.TrimSpace(r.retired.note + " " + text)
-		}
+		r.leftNote(rec.Mode, rec.Name)
 		if key != keyDevCurrent {
 			if r.retired.dropDevices == nil {
 				r.retired.dropDevices = map[string]deviceRec{}
@@ -1214,6 +1114,10 @@ func (r *Runtime) cleanLedgerAsCurrent(ctx context.Context, s Settings, ledgerHa
 		return false
 	}
 	if be != nil {
+		written, p, _, readErr := readSplitLedger(ctx, ledgerBox{r.St, ledgerHash})
+		if readErr != nil || len(written) > 0 || len(p.Set) > 0 {
+			return false
+		}
 		r.staleLedger = ledgerHash // the tailnet is clean, the lists go on a later pass
 	}
 	return true

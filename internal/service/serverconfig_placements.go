@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/FyrmForge/stackr/internal/authz"
 	"github.com/FyrmForge/stackr/internal/service/internal/flow/serverconfig"
@@ -114,6 +115,7 @@ func (o *Orchestrator) placementPins(ctx context.Context) (map[string]int, error
 func (o *Orchestrator) repointsLive(ctx context.Context, f *serverconfig.File, live *serverconfig.Live) error {
 	live.Moves = map[string][]planfile.Check{}
 	live.MoveEnvs = map[string][]string{}
+	live.MoveReviews, live.MoveDetails = map[string]string{}, map[string]string{}
 	for name, fp := range f.Placements {
 		i := slices.IndexFunc(live.Placements, func(p serverconfig.PlacementLive) bool { return p.Name == name })
 		if i < 0 || fp.Node == "" || live.Placements[i].Node == "" || live.Placements[i].Node == fp.Node {
@@ -129,14 +131,15 @@ func (o *Orchestrator) repointsLive(ctx context.Context, f *serverconfig.File, l
 			continue
 		}
 		live.Moves[key] = plan.Checks
-		if plan.needsBackupMove {
-			live.Moves[key] = append(live.Moves[key], planfile.Check{
-				Name: "backup move review", Detail: "Review each environment's backup move on its Placement tab or with stkr env move before repointing this placement.",
-			})
-		}
+		live.MoveReviews[key] = o.repointRevision(plan.review, "", "")
+		var details []string
 		for _, e := range plan.Envs {
 			live.MoveEnvs[key] = append(live.MoveEnvs[key], e.Path)
+			if e.Storage != "" {
+				details = append(details, describeMove(e, plan.From, plan.To))
+			}
 		}
+		live.MoveDetails[key] = strings.Join(details, "\n")
 	}
 	return nil
 }
@@ -145,7 +148,7 @@ func (o *Orchestrator) repointsLive(ctx context.Context, f *serverconfig.File, l
 // admin (the plan was already cleared to apply itself).
 func (w *serverWalk) by() (*Principal, error) {
 	if w.approver != "" {
-		return w.o.SessionPrincipal(w.ctx, w.approver)
+		return w.o.movePromotePrincipal(w.ctx, backupMoveOperation{ActorID: w.approver, KeyID: w.approverKey})
 	}
 	// The security log reads the actor as "serverconfig".
 	const actor = "serverconfig"
@@ -234,7 +237,12 @@ func (w *serverWalk) placementRow(by *Principal, c serverconfig.Change) error {
 	default: // placement-move
 		// The move job is not awaited: a context with no redeploy list keeps it
 		// out of the wait at the end of the apply.
-		_, err := w.o.MovePlacement(context.WithValue(w.ctx, redeploysKey{}, nil), by, c.Tile, c.New, c.Tile, false)
+		pid, err := w.placementID(c.Tile)
+		if err != nil {
+			return err
+		}
+		ctx := withConfigMoves(context.WithValue(w.ctx, redeploysKey{}, nil), by, c, pid)
+		_, err = w.o.MovePlacement(ctx, by, c.Tile, c.New, c.Tile, false)
 		return err
 	}
 }

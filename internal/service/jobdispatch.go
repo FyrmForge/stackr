@@ -45,6 +45,7 @@ func (o *Orchestrator) cancelReviewedJobRun(ctx context.Context, tx store.Tx, j 
 }
 
 type queuedJobTarget struct {
+	ScopePinMove   bool        `json:"scope_pin_move,omitempty"`
 	TileID         string      `json:"tile_id"`
 	EnvID          string      `json:"env_id"`
 	FromID         string      `json:"from_id"`
@@ -119,8 +120,8 @@ func (o *Orchestrator) jobDispatchRevision(ctx context.Context, tx *store.Tx, j 
 			!backup.IsExactMoveArchive(run, run.MoveExpiryPrefix) {
 			return "", errs.ErrRefused
 		}
-		// The explicit deletion of the environment may advance the deadline
-		// while this job waits. Its exact archive and scope must not change.
+		// Bind the exact archive and original environment scope. The worker
+		// rechecks the deadline before removing the object.
 		if err := facts.data.Encode([]string{run.ID, run.DestID, run.Trigger, run.ObjectKey,
 			run.MoveExpiryEnv, run.MoveExpiryScope, run.MoveExpiryPrefix, run.MoveExpiryLocation}); err != nil {
 			return "", err
@@ -198,6 +199,9 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		if err == nil {
 			e.NodeID, e.Subnet, e.Network = "", "", ""
 			e.Position, e.Color = 0, ""
+			if f.target.ScopePinMove {
+				e.PinPlacementID = nil
+			}
 			switch jobs.Kind(f.job.Kind) {
 			case kindPromote, kindEnvSync, kindStackTeardown, kindMoveEnv:
 				if err := f.environmentTiles(id); err != nil {
@@ -218,6 +222,9 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		var s store.Stack
 		s, err = f.Stacks.Get(f.ctx, id)
 		if err == nil {
+			if f.target.ScopePinMove {
+				s.PlacementID = nil
+			}
 			if jobs.Kind(f.job.Kind) == kindStackTeardown {
 				envs, err := f.Environments.ListByStack(f.ctx, id)
 				if err != nil {
@@ -243,6 +250,11 @@ func (f *dispatchFacts) resource(kind, id string) error {
 		if err == nil {
 			if err := f.params(kind, id); err != nil {
 				return err
+			}
+			if f.target.ScopePinMove {
+				org := row.(store.Org)
+				org.PlacementID, org.EnvColors = nil, ""
+				row = org
 			}
 			if err := f.orgTierConfig(id); err != nil {
 				return err
@@ -299,6 +311,11 @@ func (f *dispatchFacts) orgTierConfig(orgID string) error {
 	tiers, err := f.Tiers.ListByOrg(f.ctx, orgID)
 	if err != nil {
 		return err
+	}
+	if f.target.ScopePinMove {
+		for i := range tiers {
+			tiers[i].PlacementID = nil
+		}
 	}
 	if err := f.data.Encode(tiers); err != nil {
 		return err

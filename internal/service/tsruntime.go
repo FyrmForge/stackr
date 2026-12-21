@@ -20,7 +20,6 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/connectors"
 	"github.com/FyrmForge/stackr/internal/service/internal/docker"
 	"github.com/FyrmForge/stackr/internal/service/internal/extmanifest"
-	"github.com/FyrmForge/stackr/internal/service/internal/leaf/connector"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
@@ -36,13 +35,6 @@ const (
 	tsCleanupFailed = "failed"
 )
 
-// How long a disconnect waits for the connector's cleanup, and the pause
-// between looks (tsRuntime.wait and .poll override them, for tests).
-const (
-	tsCleanupWait = 60 * time.Second
-	tsCleanupPoll = 250 * time.Millisecond
-)
-
 // tsFollow is the last try of the connector to follow the default ingress, and why it failed.
 type tsFollow struct {
 	Tried time.Time
@@ -54,18 +46,17 @@ type tsRun struct {
 	Phase      string // joining | joined | failed
 	TailnetIP  string
 	ListenerOK bool
-	DNSGen     string // the plan generation its split DNS applied
+	DNSGen     string          // the plan generation its split DNS applied
+	DNSChecked map[string]bool // nil for a complete generation
 	// DNSForeign are the hosts of that generation whose split DNS entry is someone else's: left alone, not applied.
 	DNSForeign map[string]bool
-	Cleanup    string // none | done | failed
-	LoggedOut  bool   // the cleanup logged the device out of the tailnet
-	// DeviceDeleted: the connector deleted the machine through the API.
+	// DNSWithdrawals are unconfirmed removals, including names no longer requested.
+	DNSWithdrawals map[string]bool
 	// DeviceName is the name the tailnet gave the device.
-	DeviceDeleted bool
-	DeviceName    string
-	DeviceID      string // the device's stable id: another one means a new join took over
-	Error         string
-	At            time.Time
+	DeviceName string
+	DeviceID   string // the device's stable id: another one means a new join took over
+	Error      string
+	At         time.Time
 	// Probed are the hosts that passed the connector's last probe (verified
 	// TLS and an HTTP answer through the private listener); ProbedGen is the
 	// addresses generation it ran against, ProbedAt when it was posted. A
@@ -93,18 +84,15 @@ func (s tsRun) ProbedOK(host string, now time.Time) bool {
 // tsRuntime is the in-memory status per install.
 // ponytail: in memory, per process; the connector posts again within a minute after a panel restart.
 type tsRuntime struct {
-	mu         sync.Mutex
-	by         map[string]tsRun
-	contact    map[string]time.Time // install: its last authenticated connector API call
-	upd        map[string]tsUpd     // the update of an install: running now, or why the last one failed
-	join       map[string]tsUpd     // its connection's join
-	rm         map[string]tsUpd     // its removal's retry or force
-	inst       map[string]tsUpd     // the pick's install, under the one key ""
-	addMu      sync.Mutex           // one connection is added at a time (guard, save, bind)
-	remMu      sync.Mutex           // one disconnect at a time
-	keyMu      sync.Mutex           // one state key is made at a time
-	wait, poll time.Duration
-	hosts      func(context.Context) ([]string, bool, error) // a test's fixed host list
+	mu      sync.Mutex
+	by      map[string]tsRun
+	contact map[string]time.Time                          // install: its last authenticated connector API call
+	upd     map[string]tsUpd                              // the update of an install: running now, or why the last one failed
+	join    map[string]tsUpd                              // its connection's join
+	inst    map[string]tsUpd                              // the pick's install, under the one key ""
+	addMu   sync.Mutex                                    // one connection is added at a time (guard, save, bind)
+	keyMu   sync.Mutex                                    // one state key is made at a time
+	hosts   func(context.Context) ([]string, bool, error) // a test's fixed host list
 
 	mv       map[string]tsUpd    // the install's move to another node
 	jh       map[string]tsUpd    // the hold after a first join: until the connector's first report newer than the save
@@ -137,19 +125,6 @@ func (r *tsRuntime) get(id string) (tsRun, bool) {
 	defer r.mu.Unlock()
 	s, ok := r.by[id]
 	return s, ok
-}
-
-// resetCleanup drops what the connector last said of its cleanup, so the next
-// answer is the one a removal waits for.
-func (r *tsRuntime) resetCleanup(id string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.by == nil {
-		r.by = map[string]tsRun{}
-	}
-	s := r.by[id]
-	s.Cleanup, s.Error = "none", ""
-	r.by[id] = s
 }
 
 func (r *tsRuntime) forget(id string) {
@@ -188,9 +163,7 @@ func (r *tsRuntime) finishJoinHold(id string, at time.Time) {
 	}
 }
 
-// tsUpd is the server-held state of a job on an install (its update, a join,
-// a removal): running, or the refusal of the last try (cleared when the next
-// one starts).
+// tsUpd tracks a local job and the reason its last attempt failed.
 type tsUpd struct {
 	Running bool
 	Err     string
@@ -246,7 +219,7 @@ func (r *tsRuntime) jobOf(m map[string]tsUpd, id string) tsUpd {
 }
 
 // startUpdate marks install id updating; false when one already runs.
-// It refuses while a join, rejoin, removal or move runs; the check and the
+// It refuses while a join, rejoin or move runs; the check and the
 // start are one step under the lock. updateBlock says why.
 func (r *tsRuntime) startUpdate(id string) bool {
 	r.mu.Lock()
@@ -267,8 +240,6 @@ func (r *tsRuntime) updateBlockLocked(id string) string {
 	switch {
 	case r.join[id].Running, r.joinHeldLocked(id):
 		return "Tailscale is still joining. Update it after that."
-	case r.rm[id].Running:
-		return "Tailscale is being removed."
 	case r.mv[id].Running:
 		return "Tailscale is still moving. Update it after that."
 	}
@@ -322,16 +293,13 @@ func (r *tsRuntime) finishUpdateJoin(id string, at time.Time) {
 }
 
 // The join of the connection (set before the device joins, cleared when the
-// connection is saved or refused) and the removal's retry or force.
-func (r *tsRuntime) startJoin(id string) bool    { return r.start(&r.join, id) }
-func (r *tsRuntime) endJoin(id, why string)      { r.end(&r.join, id, why) }
-func (r *tsRuntime) joinOf(id string) tsUpd      { return r.jobOf(r.join, id) }
-func (r *tsRuntime) startInstall() bool          { return r.start(&r.inst, "") }
-func (r *tsRuntime) endInstall()                 { r.end(&r.inst, "", "") }
-func (r *tsRuntime) installing() bool            { return r.jobOf(r.inst, "").Running }
-func (r *tsRuntime) startRemoval(id string) bool { return r.start(&r.rm, id) }
-func (r *tsRuntime) endRemoval(id, why string)   { r.end(&r.rm, id, why) }
-func (r *tsRuntime) removalOf(id string) tsUpd   { return r.jobOf(r.rm, id) }
+// connection is saved or refused).
+func (r *tsRuntime) startJoin(id string) bool { return r.start(&r.join, id) }
+func (r *tsRuntime) endJoin(id, why string)   { r.end(&r.join, id, why) }
+func (r *tsRuntime) joinOf(id string) tsUpd   { return r.jobOf(r.join, id) }
+func (r *tsRuntime) startInstall() bool       { return r.start(&r.inst, "") }
+func (r *tsRuntime) endInstall()              { r.end(&r.inst, "", "") }
+func (r *tsRuntime) installing() bool         { return r.jobOf(r.inst, "").Running }
 
 // startRejoin marks the connection of install id joining again, from the
 // device was; false when a join already runs.
@@ -488,21 +456,24 @@ func (a *connAPI) handoff(w http.ResponseWriter, r *http.Request, in store.Conne
 type tsStatusBody struct {
 	DeviceID string `json:"device_id"`
 	// Retired*: a replaced device was taken off the tailnet (see tsRetiredNote).
-	RetiredName      string   `json:"retired_name"`
-	RetiredMode      string   `json:"retired_mode"`
-	RetiredLoggedOut bool     `json:"retired_logged_out"`
-	RetiredDeleted   bool     `json:"retired_deleted"`
-	RetiredNote      string   `json:"retired_note"` // what the replaced connection left beyond the device
-	Phase            string   `json:"phase"`
-	TailnetIP        string   `json:"tailnet_ip"`
-	ListenerOK       bool     `json:"listener_ok"`
-	DNSGeneration    string   `json:"dns_generation"`
-	DNSForeign       []string `json:"dns_foreign"`
-	Cleanup          string   `json:"cleanup"`
-	LoggedOut        bool     `json:"logged_out"`
-	DeviceDeleted    bool     `json:"device_deleted"`
-	DeviceName       string   `json:"device_name"`
-	Error            string   `json:"error"`
+	RetiredName          string   `json:"retired_name"`
+	RetiredMode          string   `json:"retired_mode"`
+	RetiredLoggedOut     bool     `json:"retired_logged_out"`
+	RetiredDeleted       bool     `json:"retired_deleted"`
+	RetiredNote          string   `json:"retired_note"` // what the replaced connection left beyond the device
+	Phase                string   `json:"phase"`
+	TailnetIP            string   `json:"tailnet_ip"`
+	ListenerOK           bool     `json:"listener_ok"`
+	DNSGeneration        string   `json:"dns_generation"`
+	DNSPartialGeneration string   `json:"dns_partial_generation"`
+	DNSChecked           []string `json:"dns_checked"`
+	DNSForeign           []string `json:"dns_foreign"`
+	DNSWithdrawals       []string `json:"dns_withdrawals"`
+	Cleanup              string   `json:"cleanup"`
+	LoggedOut            bool     `json:"logged_out"`
+	DeviceDeleted        bool     `json:"device_deleted"`
+	DeviceName           string   `json:"device_name"`
+	Error                string   `json:"error"`
 	// Probed and ProbedGeneration: see tsRun.
 	Probed           []string `json:"probed"`
 	ProbedGeneration string   `json:"probed_generation"`
@@ -539,20 +510,13 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 		apiFail(w, err)
 		return
 	}
-	if body.Cleanup == "" {
-		body.Cleanup = "none"
-	}
 	s := tsRun{Phase: body.Phase, TailnetIP: body.TailnetIP, ListenerOK: body.ListenerOK, DNSGen: body.DNSGeneration,
-		Cleanup: body.Cleanup, LoggedOut: body.LoggedOut,
-		DeviceDeleted: body.DeviceDeleted, DeviceName: connectors.PlainText(connectorsTrunc(body.DeviceName)), DeviceID: connectors.PlainText(connectorsTrunc(body.DeviceID)), Error: connectors.PlainText(connectorsTrunc(body.Error)), At: time.Now()}
+		DeviceName: connectors.PlainText(connectorsTrunc(body.DeviceName)), DeviceID: connectors.PlainText(connectorsTrunc(body.DeviceID)), Error: connectors.PlainText(connectorsTrunc(body.Error)), At: time.Now()}
 	if probe, installID, err := o.panelListenerProbe(ctx); err == nil && installID == in.ID && probe != nil && *probe == body.PanelPreflight {
 		s.PanelPreflight = body.PanelPreflight
 	}
 	if len(body.Probed) > 0 || body.ProbedGeneration != "" { // a probe where nothing passed still ran against its generation
-		s.Probed, s.ProbedGen, s.ProbedAt = make(map[string]bool, len(body.Probed)), body.ProbedGeneration, s.At
-		for _, h := range body.Probed {
-			s.Probed[canonHost(h)] = true
-		}
+		s.Probed, s.ProbedGen, s.ProbedAt = tsHostSet(body.Probed), body.ProbedGeneration, s.At
 	}
 	if len(body.ProbeFailed) > 0 && len(body.ProbeFailed) <= 1000 {
 		s.ProbeFailed = make(map[string]string, len(body.ProbeFailed))
@@ -563,15 +527,17 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 			s.ProbeFailed[canonHost(h)] = strings.TrimRight(why, ".")
 		}
 	}
-	if len(body.DNSForeign) > 0 {
-		s.DNSForeign = make(map[string]bool, len(body.DNSForeign))
-		for _, h := range body.DNSForeign {
-			s.DNSForeign[canonHost(h)] = true
-		}
+	if body.DNSPartialGeneration != "" {
+		s.DNSGen = body.DNSPartialGeneration
+		s.DNSChecked = tsHostSet(body.DNSChecked)
 	}
+	s.DNSForeign = tsHostSet(body.DNSForeign)
+	s.DNSWithdrawals = tsHostSet(body.DNSWithdrawals)
 	prev, _ := o.ts.get(in.ID)
 	o.ts.set(in.ID, s)
-	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen || !maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) || !maps.Equal(prev.ProbeFailed, s.ProbeFailed) {
+	if prev.ProbedGen != s.ProbedGen || prev.DNSGen != s.DNSGen ||
+		(prev.DNSChecked == nil) != (s.DNSChecked == nil) || !maps.Equal(prev.DNSChecked, s.DNSChecked) ||
+		!maps.Equal(prev.Probed, s.Probed) || !maps.Equal(prev.DNSForeign, s.DNSForeign) || !maps.Equal(prev.DNSWithdrawals, s.DNSWithdrawals) || !maps.Equal(prev.ProbeFailed, s.ProbeFailed) {
 		o.cutoverKick(ctx) // a waiting cutover need not sit out its timer
 	}
 	o.tsListenerProblem(ctx, in, s, prev)
@@ -585,9 +551,6 @@ func (a *connAPI) status(w http.ResponseWriter, r *http.Request, in store.Connec
 		apiFail(w, err)
 		return
 	}
-	if b.State == tsRemoving && b.ConnectorID != "" && s.Cleanup == tsCleanupFailed && b.CleanupError != s.Error {
-		_, _ = o.updateRemovingTSBinding(ctx, b.InstallID, b.ConnectorID, func(cur *tsBinding) { cur.CleanupError = s.Error })
-	}
 	apiOK(w)
 }
 
@@ -598,7 +561,18 @@ func connectorsTrunc(s string) string {
 	return s
 }
 
+func tsHostSet(hosts []string) map[string]bool {
+	out := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		out[canonHost(host)] = true
+	}
+	return out
+}
+
 func (b tsStatusBody) check() error {
+	if b.DNSGeneration != "" && (b.DNSPartialGeneration != "" || len(b.DNSChecked) > 0) {
+		return errs.Invalidf("dns_generation", "A partial DNS report cannot confirm a full generation.")
+	}
 	switch b.Phase {
 	case "joining", "joined", "failed":
 	default:
@@ -800,7 +774,7 @@ func (o *Orchestrator) tsFollowWatchAt(ctx context.Context, now time.Time) {
 		return
 	}
 	if o.tsBusyNow(in.ID) {
-		return // an update, join, removal or move runs: not fought
+		return // an update, join or move runs: not fought
 	}
 	o.ts.mu.Lock()
 	f, tried := o.ts.follow[in.ID]
@@ -845,109 +819,6 @@ func (o *Orchestrator) RemoveConnectorNote(ctx context.Context, orgID *string, i
 	return o.removeConnector(ctx, orgID, id, force)
 }
 
-// tsDisconnect removes the bound connection: private serving closes (the
-// binding is "removing", so the plan blocks every private host), the
-// connector cleans up at the provider while its credentials still exist, and
-// only then does the connection go. A failure keeps the row for a retry.
-func (o *Orchestrator) tsDisconnect(ctx context.Context, orgID *string, b tsBinding, force bool) (string, error) {
-	o.ts.remMu.Lock()
-	defer o.ts.remMu.Unlock()
-	// another disconnect may have finished while this waited
-	id := b.ConnectorID
-	cur, bound, err := o.tsBindingOf(ctx)
-	if err != nil {
-		return "", err
-	}
-	if !bound || cur.ConnectorID != id {
-		return "", nil
-	}
-	b = cur
-	if b.State != tsRemoving {
-		b.State, b.CleanupError = tsRemoving, ""
-		if err := o.saveTSBinding(ctx, b); err != nil {
-			return "", err
-		}
-		o.ts.resetCleanup(b.InstallID)
-	}
-	// private serving closes first: the proxy renders without the listener, then leaves the
-	// network. The connector's provider cleanup is authorized only once that is confirmed.
-	if err := o.detachProxyPrivate(ctx, b.InstallID); err != nil && !force {
-		return "", errs.Conflictf("Private serving could not be closed: %s The connection is kept and the removal can be retried.", oneLine(err.Error()))
-	} else if err == nil && !b.Detached {
-		b.Detached = true
-		if err := o.saveTSBinding(ctx, b); err != nil {
-			return "", err
-		}
-	}
-	if !force {
-		if err := o.tsWaitCleanup(ctx, b.InstallID); err != nil {
-			b.CleanupError = err.Error()
-			_ = o.saveTSBinding(context.WithoutCancel(ctx), b)
-			o.openProblem(ctx, warnKey(b.InstallID, "cleanup"), SevWarning, "Tailscale could not be cleaned up: "+err.Error()+" It is retried.")
-			return "", errs.Conflictf("Tailscale could not be cleaned up: %s The connection is kept and the removal is retried.", err.Error())
-		}
-	}
-	note := o.tsLeftoverNote(ctx, b) // before the finish forgets the connector's report
-	if force {
-		mode, _ := o.tsConnSettings(ctx, b)
-		if s, _ := o.ts.get(b.InstallID); s.Cleanup != tsCleanupDone {
-			note = tsForceText(mode, o.tsDeviceName(ctx, b, s), nil, true)
-		}
-	}
-	if err := o.tsFinishRemoval(ctx, orgID, b, note); err != nil {
-		return "", err
-	}
-	return note, nil
-}
-
-// tsWaitCleanup waits for the connector to report its cleanup done.
-func (o *Orchestrator) tsWaitCleanup(ctx context.Context, installID string) error {
-	deadline := time.NewTimer(cmp.Or(o.ts.wait, tsCleanupWait))
-	defer deadline.Stop()
-	tick := time.NewTicker(cmp.Or(o.ts.poll, tsCleanupPoll))
-	defer tick.Stop()
-	for {
-		if s, ok := o.ts.get(installID); ok {
-			if s.Cleanup == tsCleanupDone {
-				return nil
-			}
-			if s.Cleanup == tsCleanupFailed {
-				// the connector goes on retrying and the retry loop finishes the removal when it
-				// lands; waiting out the minute for a failure only hides it
-				return errors.New(strings.TrimRight(s.Error, ".") + ".")
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("The connector did not confirm the cleanup in time.") //nolint:staticcheck // shown as is
-		case <-tick.C:
-		}
-	}
-}
-
-// tsFinishRemoval deletes the connection and frees the binding of it; note is what is left to delete by hand.
-func (o *Orchestrator) tsFinishRemoval(ctx context.Context, orgID *string, b tsBinding, note string) error {
-	ctx = context.WithoutCancel(ctx)
-	if err := o.conns.Remove(ctx, orgID, b.ConnectorID); err != nil && !errors.Is(err, errs.ErrNotFound) {
-		return err
-	}
-	if note != "" {
-		if err := o.addTSLeftover(ctx, note); err != nil {
-			return err
-		}
-	}
-	if err := o.saveTSBinding(ctx, tsBinding{InstallID: b.InstallID, State: tsActive, HeadscaleApplied: b.HeadscaleApplied, Uninstalling: b.Uninstalling}); err != nil {
-		return err
-	}
-	o.clearProblem(ctx, warnKey(b.InstallID, "cleanup"))
-	o.clearProblem(ctx, warnKey(b.InstallID, "listener"))
-	o.ts.forget(b.InstallID)
-	o.refreshBlocked(ctx)
-	return nil
-}
-
 // RetryTailscaleCleanup guides cached legacy forms to the lifecycle job.
 func (o *Orchestrator) RetryTailscaleCleanup(_ context.Context, by *Principal) (string, error) {
 	if err := o.connAuth(by, nil); err != nil {
@@ -960,12 +831,6 @@ func (o *Orchestrator) RetryTailscaleCleanup(_ context.Context, by *Principal) (
 func (o *Orchestrator) removeConnector(ctx context.Context, orgID *string, id string, force bool) (string, error) {
 	c, err := o.conns.Of(ctx, orgID, id)
 	if err != nil {
-		return "", err
-	}
-	if c.RemovalState == store.ConnectorRemoved {
-		return "", o.deleteRemovedConnector(ctx, id)
-	}
-	if err := connector.Available(c); err != nil {
 		return "", err
 	}
 	ctx, err = o.connectorAccountWriteContext(ctx, c.Kind)

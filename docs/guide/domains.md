@@ -48,7 +48,11 @@ stkr server connectors unmanage <connector> example.com
 stkr server connectors takeover <connector> example.com --confirm example.com
 ```
 
-`manage` takes over the existing records a tile already serves, as the panel ticks them. `--adopt=false` leaves them alone.
+The plan shows DNS conflicts even before a tile uses a name. Namecheap URL, URL301 and FRAME records can send visitors to a forwarding server. They block a tile address just like a parking CNAME. Managing a zone leaves these records alone. At attach, review the name before choosing Replace.
+
+By default, `manage` adopts eligible node addresses for served names. A conflicting record on the same name prevents adoption. Use `--adopt=false` to skip adoption.
+
+If a tile already has both an address and a redirect, check the address against the ingress IP. In Namecheap, remove only the unwanted forwarding record. Verify DNS and HTTPS afterward.
 
 To manage only part of a domain, give the name below it. stackr then writes only at and under `stackr.example.com` and never touches the rest. The plan lists the records it leaves alone. The domain list shows `managed under stackr.example.com`.
 
@@ -171,7 +175,9 @@ An address can skip public DNS and answer only over your tailnet. See [Tailscale
 
 ## Certificates
 
-For a managed domain stackr gets wildcard certificates through DNS. A wildcard covers one level only, so stackr gets one per level in use:
+On a worker, an exact public hostname gets its own certificate. Make sure the public hostname reaches that worker for ACME validation. An explicit wildcard route on a managed domain still uses DNS validation through the controller.
+
+On the controller, stackr gets wildcard certificates through DNS for managed domains. A wildcard covers one level only, so stackr gets one per level in use:
 
 - Typed one-level names like `shop.example.com` share `*.example.com`.
 - Generated names like `api.shop.acme.example.com` share `*.shop.acme.example.com`, issued when a tile there first needs it.

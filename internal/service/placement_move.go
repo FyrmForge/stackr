@@ -123,7 +123,7 @@ func (o *Orchestrator) BackupEnvMoveStatus(ctx context.Context, envID, moveID st
 func (o *Orchestrator) envMoveStatusWithArchiveHistory(ctx context.Context, m EnvMove, rows []EnvMove) (*MoveStatus, error) {
 	status, err := o.envMoveStatus(ctx, m)
 	if err == nil {
-		status.ArchiveHistory = o.moveBackupArchiveHistory(ctx, rows)
+		status.ArchiveHistory = o.moveBackupArchiveHistory(ctx, rows, m.ID, status.Archive)
 	}
 	return status, err
 }
@@ -217,7 +217,7 @@ func safeBackupMoveFailure(state backupMoveOperation) string {
 		return "The destination may have accepted writes. Both copies need inspection."
 	}
 	if state.Step == backupMoveRestore && !state.RestoreReady && !state.Restored[state.VolumeID] {
-		return "The restore may have written to the destination. Stackr has kept the source, destination and backups for manual inspection."
+		return "The restore may have written to the destination. Inspect both nodes and the last job."
 	}
 	if state.Step == backupMoveStart && !state.StartReady {
 		return "Stackr could not confirm the destination start. Inspect both nodes and the last job."
@@ -228,15 +228,17 @@ func safeBackupMoveFailure(state backupMoveOperation) string {
 func (s *MoveStatus) backupProgress(state backupMoveOperation) {
 	s.JobID, s.TargetMayWrite = state.JobID, state.TargetMayWrite
 	s.NeedsAttention = s.Active && state.State == moveNeedsAttention
-	stages := []struct{ id, label string }{
-		{backupMoveStop, "Stop the source"}, {backupMoveArchive, "Back up source volumes"},
-		{backupMoveRestore, "Restore on the destination"}, {backupMoveStart, "Start and verify the destination"},
+	type stageDef struct{ id, label string }
+	stages := []stageDef{{backupMoveStop, "Stop the source"}}
+	if len(state.Plan.Volumes) > 0 {
+		stages = append(stages, stageDef{backupMoveArchive, "Back up source volumes"}, stageDef{backupMoveRestore, "Restore on the destination"})
 	}
+	stages = append(stages, stageDef{backupMoveStart, "Start and verify the destination"})
 	if state.Promote != nil {
-		stages = append(stages, struct{ id, label string }{backupMovePromote, "Promote the approved release"})
+		stages = append(stages, stageDef{backupMovePromote, "Promote the approved release"})
 	}
-	stages = append(stages, struct{ id, label string }{backupMoveClean, "Clean up the source"})
-	current := slices.IndexFunc(stages, func(stage struct{ id, label string }) bool { return stage.id == state.Step })
+	stages = append(stages, stageDef{backupMoveClean, "Clean up the source"})
+	current := slices.IndexFunc(stages, func(stage stageDef) bool { return stage.id == state.Step })
 	for i, stage := range stages {
 		step := MoveStep{Label: stage.label, State: "waiting"}
 		switch {

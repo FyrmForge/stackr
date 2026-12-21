@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -137,12 +138,12 @@ type BackupRunStore interface {
 	ListByKind(ctx context.Context, kind string) ([]BackupRun, error)
 	ListByGroup(ctx context.Context, groupID string) ([]BackupRun, error)
 	ListByDest(ctx context.Context, destID string) ([]BackupRun, error)
+	ListByTriggers(ctx context.Context, triggers []string) ([]BackupRun, error)
 	// ListByPrefix lists the runs whose object key sits under prefix.
 	ListByPrefix(ctx context.Context, prefix string) ([]BackupRun, error)
 	Update(ctx context.Context, b BackupRun) error
 	ScheduleMoveExpiry(ctx context.Context, id, envID, scope, prefix, location string, at time.Time) error
 	ListPendingMoveExpiry(ctx context.Context) ([]BackupRun, error)
-	ExpediteMoveExpiry(ctx context.Context, envID string, at time.Time) error
 	SetMoveArchiveExpiring(ctx context.Context, id string) error
 	SetMoveArchiveDeleted(ctx context.Context, id string, at time.Time) error
 	Delete(ctx context.Context, id string) error
@@ -160,12 +161,6 @@ func (s backupRuns) ScheduleMoveExpiry(ctx context.Context, id, envID, scope, pr
 
 func (s backupRuns) ListPendingMoveExpiry(ctx context.Context) ([]BackupRun, error) {
 	return s.many(ctx, "move_delete_after IS NOT NULL AND move_deleted_at IS NULL")
-}
-
-func (s backupRuns) ExpediteMoveExpiry(ctx context.Context, envID string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE backup_runs SET move_delete_after = ?
-		WHERE move_expiry_env = ? AND move_delete_after > ? AND move_deleted_at IS NULL`, at, envID, at)
-	return mapErr(err)
 }
 
 func (s backupRuns) SetMoveArchiveExpiring(ctx context.Context, id string) error {
@@ -192,6 +187,14 @@ func (s backupRuns) ListByPrefix(ctx context.Context, prefix string) ([]BackupRu
 
 func (s backupRuns) ListByDest(ctx context.Context, destID string) ([]BackupRun, error) {
 	return s.many(ctx, "dest_id = ?", destID)
+}
+
+func (s backupRuns) ListByTriggers(ctx context.Context, triggers []string) ([]BackupRun, error) {
+	values, err := json.Marshal(triggers)
+	if err != nil {
+		return nil, err
+	}
+	return s.many(ctx, "trigger IN (SELECT value FROM json_each(?))", string(values))
 }
 
 func (s backupRuns) ListByGroup(ctx context.Context, groupID string) ([]BackupRun, error) {
