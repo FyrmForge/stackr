@@ -51,8 +51,7 @@ func (o *Orchestrator) runnableChanges(ctx context.Context) []AddressChange {
 }
 
 // withAddressMoves is the background sync's part: the typed values first,
-// then the moves handed to the zone writes. SetNodePublicIP carries them
-// too (its change would otherwise be counted after its own records moved).
+// then the moves handed to the zone writes. SetNodePublicIP kicks this sync.
 // Other user driven syncs (attach a domain) carry none: they read the wants
 // as the typed rewrite left them, and the next background sync, kicked by
 // every proxy push and by retryDNS, finishes the moves. Two syncs carrying

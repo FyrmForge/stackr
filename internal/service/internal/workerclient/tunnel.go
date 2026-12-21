@@ -34,54 +34,7 @@ func (c *Client) DialThrough(ctx context.Context, network, addr string) (net.Con
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
 		return nil, fmt.Errorf("workerclient: tunnel network %q", network)
 	}
-	tc := c.hc.Transport.(*http.Transport).TLSClientConfig
-	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}, Config: tc}
-	raw, err := d.DialContext(ctx, "tcp", c.addr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
-	}
-	conn := raw.(*tls.Conn)
-	if c.Seen != nil {
-		if pc := conn.ConnectionState().PeerCertificates; len(pc) > 0 {
-			c.Seen(pc[0])
-		}
-	}
-	// ctx ends the setup: its cancel or deadline breaks the blocked I/O. No
-	// conn deadline of its own, so a timeout is always ctx's error.
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
-	br, err := c.connectOutbound(conn, addr)
-	if !stop() || err != nil { // the AfterFunc ran: ctx ended first
-		_ = conn.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
-	}
-	return &bufConn{Conn: conn, r: br}, nil
-}
-
-// connectOutbound is connect for a provider host. An agent with only the
-// container tunnel refuses any host with 403, so only worker.OutboundHeader
-// proves it can make outbound calls.
-func (c *Client) connectOutbound(conn net.Conn, addr string) (*bufio.Reader, error) {
-	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: addr}, Host: addr, Header: http.Header{}}
-	if err := req.Write(conn); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
-	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
-	}
-	switch {
-	case resp.Header.Get(worker.TunnelHeader) == "", resp.Header.Get(worker.OutboundHeader) == "":
-		return nil, ErrAgentTooOld
-	case resp.StatusCode == http.StatusOK:
-		return br, nil
-	case resp.StatusCode == http.StatusForbidden:
-		return nil, ErrTunnelRefused
-	}
-	return nil, fmt.Errorf("%w: the node answered %d", ErrNodeUnreachable, resp.StatusCode)
+	return c.dialTunnel(ctx, addr, true)
 }
 
 // Tunnel's refusals. An agent without the route would pass the CONNECT to
@@ -106,6 +59,10 @@ var (
 // ctx bounds and cancels only the setup; once the conn is returned it no
 // longer touches it. The conn has CloseWrite.
 func (c *Client) DialContainer(ctx context.Context, container string, port int) (net.Conn, error) {
+	return c.dialTunnel(ctx, net.JoinHostPort(container, strconv.Itoa(port)), false)
+}
+
+func (c *Client) dialTunnel(ctx context.Context, addr string, outbound bool) (net.Conn, error) {
 	tc := c.hc.Transport.(*http.Transport).TLSClientConfig
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}, Config: tc}
 	raw, err := d.DialContext(ctx, "tcp", c.addr)
@@ -120,7 +77,7 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 			c.Seen(pc[0])
 		}
 	}
-	br, err := c.connect(conn, net.JoinHostPort(container, strconv.Itoa(port)))
+	br, err := connect(conn, addr, outbound)
 	if !stop() || err != nil { // the AfterFunc ran: ctx ended first
 		_ = conn.Close()
 		if ctx.Err() != nil {
@@ -131,7 +88,7 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 	return &bufConn{Conn: conn, r: br}, nil
 }
 
-func (c *Client) connect(conn net.Conn, addr string) (*bufio.Reader, error) {
+func connect(conn net.Conn, addr string, outbound bool) (*bufio.Reader, error) {
 	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: addr}, Host: addr, Header: http.Header{}}
 	if err := req.Write(conn); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
@@ -142,12 +99,16 @@ func (c *Client) connect(conn net.Conn, addr string) (*bufio.Reader, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
 	}
 	switch {
-	case resp.Header.Get(worker.TunnelHeader) == "":
+	// Container-only agents also answer CONNECT. Only the outbound
+	// header proves that the agent can carry provider calls.
+	case resp.Header.Get(worker.TunnelHeader) == "", outbound && resp.Header.Get(worker.OutboundHeader) == "":
 		return nil, ErrAgentTooOld
 	case resp.StatusCode == http.StatusOK:
 		return br, nil
 	case resp.StatusCode == http.StatusForbidden:
 		return nil, ErrTunnelRefused
+	case outbound:
+		return nil, fmt.Errorf("%w: the node answered %d", ErrNodeUnreachable, resp.StatusCode)
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrContainerNotRunning
 	case resp.StatusCode == http.StatusBadGateway:

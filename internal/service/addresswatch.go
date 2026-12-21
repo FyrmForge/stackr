@@ -459,7 +459,9 @@ func (o *Orchestrator) applyAddresses(ctx context.Context, moved []addrNode, now
 			}
 			// Keep the previous address for ordinary DNS sync too. One
 			// observer without a lookup cannot authorise a new target.
-			if !g.why.ok || len(g.trust.Observers) == 1 && !trustedChange(g.trust) {
+			meshOnly := len(g.trust.Observers) == 1 && !trustedChange(g.trust) &&
+				slices.ContainsFunc(nodes, func(n addrNode) bool { return n.src == "mesh" })
+			if !g.why.ok || meshOnly {
 				i := addChange(r, g.old, k.new, ids, g.trust, false, true, now)
 				if i >= 0 {
 					r.Changes[i].Reason, r.Changes[i].Inside = g.why.reason, g.why.inside

@@ -577,6 +577,20 @@ func TestAddressTypedToAutomaticWaitsForTheFirstFind(t *testing.T) {
 	}
 }
 
+func TestAddressWorkerOwnIPWithOneObserver(t *testing.T) {
+	t.Parallel()
+	r := newAddrRig(t)
+	r.zone(t)
+	r.seed(t, "w1", ipX)
+	n, err := r.o.store.Nodes.Get(t.Context(), "w1")
+	must(t, err)
+	r.o.applyAddresses(t.Context(), []addrNode{{n: n, cand: ipY, src: "own", trust: AddressTrust{Observers: []string{"w2"}}}}, r.now)
+	r.o.judgeAddressChanges(t.Context())
+	if c := r.only(t); c.Unsaved || c.Hold != HoldOneSource || r.found(t, "w1") != ipY {
+		t.Fatalf("direct worker address: %+v", c)
+	}
+}
+
 func TestAddressOwnInterfaceChangeRaisesTheSameEvent(t *testing.T) {
 	t.Parallel()
 	iface := []worker.Iface{{Name: "eth0", Public: true, Prefixes: []string{ipX + "/24"}}}
