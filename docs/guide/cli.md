@@ -3130,7 +3130,7 @@ stkr pin [placement] [flags]
 ```
 
 Pin an org, stack or env to a placement; stkr placements lists the ones open to the org.
-An empty environment can take its first placement without a move. Use stkr env move for an environment that already ran or holds data.
+An empty environment can take its first placement without a move. Review and confirm the move for environments that already ran or hold data.
 
 ```
       --clear[=true|false]     remove the pin
