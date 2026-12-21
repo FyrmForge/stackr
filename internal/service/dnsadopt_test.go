@@ -39,7 +39,7 @@ func adoptRig(t *testing.T) (env *servicetest.Env, connector string) {
 
 // The confirm lists the records stackr writes for hosts tiles use, and the
 // existing ones at our nodes: ticked when a tile serves the name. Wildcards
-// and records pointing elsewhere are never listed.
+// and records pointing elsewhere are never offered for adoption.
 func TestManagePlanListsWritesAndAdoptable(t *testing.T) {
 	t.Parallel()
 	env, id := adoptRig(t)
@@ -83,7 +83,7 @@ func TestManagePlanEmptyListsAreArrays(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(plan)
-	if string(b) != `{"writes":[],"adopt":[],"left_alone":[]}` {
+	if string(b) != `{"writes":[],"conflicts":[],"adopt":[],"left_alone":[]}` {
 		t.Errorf("plan = %s", b)
 	}
 }

@@ -47,3 +47,13 @@ func TestFactsOf(t *testing.T) {
 		t.Errorf("rendered:\n%s", out)
 	}
 }
+
+func TestDNSForwardingView(t *testing.T) {
+	var b strings.Builder
+	if err := ui.Domains(ui.DomainsView{ID: "c", Plan: &ui.PlanView{Domain: "acme.dev", Conflicts: []ui.PlanWrite{{Host: "acme.dev", Type: "URL", Value: "https://www.acme.dev/"}}}}).Render(context.Background(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "DNS conflicts") || !strings.Contains(b.String(), "https://www.acme.dev/") {
+		t.Fatal(b.String())
+	}
+}

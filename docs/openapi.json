@@ -2436,6 +2436,29 @@
         ],
         "type": "object"
       },
+      "DNSConflict": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "serves": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "serves",
+          "host",
+          "type",
+          "value"
+        ],
+        "type": "object"
+      },
       "DNSDomainOut": {
         "properties": {
           "facts": {
@@ -2551,6 +2574,12 @@
             },
             "type": "array"
           },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/DNSConflict"
+            },
+            "type": "array"
+          },
           "left_alone": {
             "items": {
               "$ref": "#/components/schemas/DNSWrite"
@@ -2569,6 +2598,7 @@
         },
         "required": [
           "writes",
+          "conflicts",
           "adopt",
           "left_alone"
         ],
@@ -2622,6 +2652,12 @@
             },
             "type": "array"
           },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/DNSConflict"
+            },
+            "type": "array"
+          },
           "from": {
             "type": "string"
           },
@@ -2648,6 +2684,7 @@
           "from",
           "hand_back",
           "writes",
+          "conflicts",
           "adopt"
         ],
         "type": "object"

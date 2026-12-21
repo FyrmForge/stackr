@@ -2550,7 +2550,7 @@ stkr org connectors move <install> <node> [flags]
 
 #### `stkr org connectors plan`
 
-Show the records managing a domain would write, and the existing ones stackr may adopt
+Show DNS writes, conflicts and records stackr may adopt
 
 ```
 stkr org connectors plan <connector> <domain> [flags]
@@ -3503,7 +3503,7 @@ stkr server connectors move <install> <node>
 
 #### `stkr server connectors plan`
 
-Show the records managing a domain would write, and the existing ones stackr may adopt
+Show DNS writes, conflicts and records stackr may adopt
 
 ```
 stkr server connectors plan <connector> <domain> [flags]
