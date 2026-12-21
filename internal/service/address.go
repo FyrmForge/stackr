@@ -87,7 +87,7 @@ func (o *Orchestrator) nodeAddress(ctx context.Context, n store.Node) nodeAddres
 	}
 	for _, a := range as {
 		switch {
-		case a.Is4() && !out.V4.IsValid():
+		case a.Is4() && (!out.V4.IsValid() || !n.AddressOff && a.String() == n.FoundIP):
 			out.V4 = a
 		case a.Is6() && !a.Is4In6() && !out.V6.IsValid():
 			out.V6 = a
@@ -532,6 +532,9 @@ func (o *Orchestrator) judgeAddressRow(ctx context.Context, r *addressRow, now t
 		// test (Probed) or Move now, also when evidence arrives later.
 		if c.Hold == "" && !c.Approved && (c.Unsaved || c.First && !c.Trust.Probed) {
 			c.Hold = HoldUnverified
+			if !c.First && c.Reason == "" && len(c.Trust.Observers) == 1 && !c.Trust.Lookup {
+				c.Hold = HoldOneSource
+			}
 		}
 		if c.Hold == "" && !c.Approved && !trustedChange(c.Trust) {
 			c.Hold = HoldOneSource

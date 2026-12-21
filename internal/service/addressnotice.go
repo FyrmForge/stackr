@@ -615,12 +615,12 @@ func (o *Orchestrator) PlanAutomaticAddress(ctx context.Context, by *Principal, 
 	if err != nil {
 		return p, err
 	}
-	plan, err := o.ingressPlan(ctx)
+	plan, err := o.addressPolicy(ctx)
 	if err != nil {
 		return p, err
 	}
-	excluded := excludedAddressHosts(plan, o.DNSHeld(ctx))
-	if p.Files, err = o.planFiles(ctx, plan, zones, p.Typed, excluded); err != nil {
+	excluded := plan.excluded
+	if p.Files, err = o.planFiles(ctx, plan, zones, p.Typed); err != nil {
 		return p, err
 	}
 	for _, z := range zones {
@@ -693,7 +693,7 @@ func ownedRow(rows []store.DNSRecord, z store.DNSDomain, r libdns.RR) bool {
 
 // planFiles names the custom A records at addr that a stack file declares:
 // a move would be fought by the next apply of the file, so it leaves them.
-func (o *Orchestrator) planFiles(ctx context.Context, plan HostPlan, zones []store.DNSDomain, addr string, excluded map[string]bool) ([]string, error) {
+func (o *Orchestrator) planFiles(ctx context.Context, plan addressPolicy, zones []store.DNSDomain, addr string) ([]string, error) {
 	ds, err := o.domains.List(ctx)
 	if err != nil {
 		return nil, err
@@ -718,12 +718,12 @@ func (o *Orchestrator) planFiles(ctx context.Context, plan HostPlan, zones []sto
 			if !ok || !dnscap.MayUse(z, src.org) {
 				continue
 			}
-			if holdCustomRecord(plan, d.Host, host, r) {
-				excluded[canonHost(host)] = true
+			if plan.excluded[canonHost(d.Host)] || holdCustomRecord(plan.HostPlan, d.Host, host, r) {
+				plan.excluded[canonHost(host)] = true
 				continue
 			}
 			if _, ok := movedTo(plan, probe, z, host, r); ok && src.file != "" {
-				excluded[canonHost(host)] = true
+				plan.excluded[canonHost(host)] = true
 				out = append(out, fmt.Sprintf("%s A (%s)", host, src.file))
 			}
 		}

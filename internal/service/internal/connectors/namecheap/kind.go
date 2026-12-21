@@ -57,7 +57,7 @@ func (Kind) Steps() []connectors.Step {
 					Name: "address_mode", Label: "Your server's address", Type: connectors.FieldChoice, Optional: true,
 					Choices:      []string{ModeFixed, ModeChange},
 					ChoiceLabels: map[string]string{ModeFixed: "Fixed", ModeChange: "Can change"},
-					Help:         "If it can change, turn on \"Allow API access from any IP\" in Namecheap.",
+					Help:         "Check the IP restrictions on your Namecheap account before choosing how to send calls.",
 				},
 				{
 					Name: "client_ip", Label: "Calls come from", Prefill: connectors.ServerIPv4,

@@ -242,10 +242,23 @@ func (o *Orchestrator) tileSource(ctx context.Context, tileID string) (tileSrc, 
 	return s, nil
 }
 
+type addressPolicy struct {
+	HostPlan
+	excluded map[string]bool
+}
+
+func (o *Orchestrator) addressPolicy(ctx context.Context) (addressPolicy, error) {
+	plan, err := o.ingressPlan(ctx)
+	if err != nil {
+		return addressPolicy{}, err
+	}
+	return addressPolicy{plan, excludedAddressHosts(plan, o.DNSHeld(ctx))}, nil
+}
+
 // movedTo is the change that repoints custom record r at host, if one
 // does: an A in zone z, a name inside the connector's scope, z still to do.
-func movedTo(plan HostPlan, cs []AddressChange, z store.DNSDomain, host string, r store.CustomRecord) (AddressChange, bool) {
-	if r.PrivateOnly || privateRecordName(plan, host) || r.Type != "A" || !dnscap.InScope(z, dnscap.Name(host, z.Name)) {
+func movedTo(plan addressPolicy, cs []AddressChange, z store.DNSDomain, host string, r store.CustomRecord) (AddressChange, bool) {
+	if r.PrivateOnly || plan.excluded[canonHost(host)] || r.Type != "A" || !dnscap.InScope(z, dnscap.Name(host, z.Name)) {
 		return AddressChange{}, false
 	}
 	i := slices.IndexFunc(cs, func(c AddressChange) bool {
@@ -264,7 +277,7 @@ func (o *Orchestrator) typedLeft(ctx context.Context, z dnscap.ZoneMoved) bool {
 	if err != nil {
 		return false
 	}
-	plan, err := o.ingressPlan(ctx)
+	plan, err := o.addressPolicy(ctx)
 	if err != nil {
 		return true
 	}
@@ -298,8 +311,8 @@ func (o *Orchestrator) typedLeft(ctx context.Context, z dnscap.ZoneMoved) bool {
 // that repoints it, and the stack file that declares it ("" = made in the
 // panel). ok is false for a wildcard host, a zone the tile's org may not
 // use (the sync writes no record there) and a record no change covers.
-func (o *Orchestrator) tileMove(ctx context.Context, plan HostPlan, cs []AddressChange, zones []store.DNSDomain, d store.Domain, r store.CustomRecord, srcs map[string]tileSrc) (c AddressChange, file string, ok bool, err error) {
-	if strings.HasPrefix(d.Host, "*.") || holdCustomRecord(plan, d.Host, dnscap.CustomFQDN(r.Name, d.Host), r) {
+func (o *Orchestrator) tileMove(ctx context.Context, plan addressPolicy, cs []AddressChange, zones []store.DNSDomain, d store.Domain, r store.CustomRecord, srcs map[string]tileSrc) (c AddressChange, file string, ok bool, err error) {
+	if strings.HasPrefix(d.Host, "*.") || plan.excluded[canonHost(d.Host)] || holdCustomRecord(plan.HostPlan, d.Host, dnscap.CustomFQDN(r.Name, d.Host), r) {
 		return c, "", false, nil
 	}
 	src, seen := srcs[d.TileID]
@@ -346,7 +359,7 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 			}
 		}
 	}
-	plan, err := o.ingressPlan(ctx)
+	plan, err := o.addressPolicy(ctx)
 	if err != nil {
 		failAll("the ingress plan could not be read: " + err.Error())
 		return fails
@@ -419,7 +432,7 @@ func (o *Orchestrator) rewriteTyped(ctx context.Context, cs []AddressChange, zon
 // rewriteTileRow rewrites tile domain id's typed A records. It reads the
 // row again right before the write (dns01 is worked out first), so a user's
 // edit since the list is kept; a row that is gone is skipped.
-func (o *Orchestrator) rewriteTileRow(ctx context.Context, plan HostPlan, cs []AddressChange, zones []store.DNSDomain, id string, srcs map[string]tileSrc, note func(AddressChange, string)) error {
+func (o *Orchestrator) rewriteTileRow(ctx context.Context, plan addressPolicy, cs []AddressChange, zones []store.DNSDomain, id string, srcs map[string]tileSrc, note func(AddressChange, string)) error {
 	list, err := o.domains.List(ctx)
 	if err != nil {
 		return err
@@ -464,7 +477,7 @@ func (o *Orchestrator) rewriteTileRow(ctx context.Context, plan HostPlan, cs []A
 
 // rewriteZoneRecords reads managed domain id again under its row mutex, so
 // a write of its records never lands on a row another verb changed meanwhile.
-func (o *Orchestrator) rewriteZoneRecords(ctx context.Context, plan HostPlan, cs []AddressChange, id string) error {
+func (o *Orchestrator) rewriteZoneRecords(ctx context.Context, plan addressPolicy, cs []AddressChange, id string) error {
 	unlock := o.rowLock(id)
 	defer unlock()
 	rows, err := o.dns.All(ctx)

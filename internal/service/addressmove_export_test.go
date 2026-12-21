@@ -41,7 +41,7 @@ func (o *Orchestrator) RewriteTileRowForTest(ctx context.Context, id, old, new, 
 	if err != nil {
 		return err
 	}
-	plan, err := o.ingressPlan(ctx)
+	plan, err := o.addressPolicy(ctx)
 	if err != nil {
 		return err
 	}

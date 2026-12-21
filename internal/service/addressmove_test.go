@@ -896,7 +896,7 @@ func TestAddressMoveTypedToAutomaticCountsOwn(t *testing.T) {
 	noBadProblems(t, r.env)
 }
 
-func TestAddressMoveKeepsPrivateRecord(t *testing.T) {
+func TestAddressMoveKeepsPrivateAndHeldRecords(t *testing.T) {
 	t.Parallel()
 	r := newMvRig(t)
 	ctx := t.Context()
@@ -905,6 +905,10 @@ func TestAddressMoveKeepsPrivateRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Records = append(d.Records, store.CustomRecord{Name: "private", Type: "A", Value: mvX, PrivateOnly: true})
+	d.Records = append(d.Records, store.CustomRecord{Name: "held", Type: "A", Value: mvX})
+	if err := r.env.Store.Settings.Set(ctx, "dns_hold", "held.shop.acme.dev"); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.env.Store.Domains.Update(ctx, d); err != nil {
 		t.Fatal(err)
 	}

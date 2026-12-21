@@ -266,7 +266,7 @@ stkr server address move-now 7c1e0c1a
 stkr server address dismiss 7c1e0c1a
 ```
 
-Namecheap only accepts calls from addresses on its allow list. When your address can change, set the connector's address to Can change, then either send its calls through a node with a fixed address or switch on "Allow API access from any IP" at Namecheap.
+Check your Namecheap account’s API address restrictions first. If the server address can change, select **Can change**. For an account with an allow list, route calls through a node with a fixed, allowed address. If your account permits calls from any address, test the connection from this server before relying on automatic updates.
 
 ## The panel's own name
 

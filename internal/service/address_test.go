@@ -238,6 +238,9 @@ func TestAddressSingleSourceHoldsUntilMoveNow(t *testing.T) {
 	if len(cs) != 1 || cs[0].Hold != HoldOneSource || cs[0].Old != ipX || cs[0].New != ipY || len(cs[0].Zones) != 0 {
 		t.Fatalf("changes = %+v", cs)
 	}
+	if r.found(t, "w1") != ipX {
+		t.Fatal("one observer changed the DNS target")
+	}
 	if r.lookups != 0 {
 		t.Fatalf("lookup asked %d times with the setting off", r.lookups)
 	}
@@ -397,13 +400,19 @@ func TestAddressRetargetDropsTheOldTrust(t *testing.T) {
 	must(t, r.o.MoveAddressNow(ctx, r.admin, cs[0].ID)) // admin approves X to Y
 	r.see("w1", ipZ, "w2")
 	r.passes(2)
+	cs = r.changes(t)
+	if len(cs) != 2 || cs[1].New != ipZ || !cs[1].Unsaved || cs[1].Approved || cs[1].Hold != HoldOneSource || r.found(t, "w1") != ipY {
+		t.Fatalf("approval for Y leaked to Z: %+v", cs)
+	}
+	r.see("w1", ipZ, "w2", "w3")
+	r.passes(2)
 	var xz *AddressChange
 	for _, c := range r.changes(t) {
 		if c.Old == ipX {
 			xz = &c
 		}
 	}
-	if xz == nil || xz.New != ipZ || xz.Approved || xz.Hold != HoldOneSource || len(xz.Zones) != 1 {
+	if xz == nil || xz.New != ipZ || xz.Approved || xz.Hold != "" || !trustedChange(xz.Trust) || len(xz.Zones) != 1 {
 		t.Fatalf("X to Z = %+v", xz)
 	}
 }
