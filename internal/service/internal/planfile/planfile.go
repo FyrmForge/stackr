@@ -38,10 +38,11 @@ type Change struct {
 	// Opens are the hosts the change makes public and Moves the envs it moves,
 	// one per line: the data a file apply holds its steps to. A plan stored
 	// without them may open and move nothing.
-	Opens    string `json:"opens,omitempty"`
-	Moves    string `json:"moves,omitempty"`
-	Optional bool   `json:"optional,omitempty"`
-	Key      string `json:"key,omitempty"`
+	Opens      string `json:"opens,omitempty"`
+	Moves      string `json:"moves,omitempty"`
+	Optional   bool   `json:"optional,omitempty"`
+	MoveReview string `json:"move_review,omitempty"`
+	Key        string `json:"key,omitempty"`
 	// Details are what a create row will make, one "Label: value" per line,
 	// for the review to open. A string, so a Change stays comparable.
 	Details string `json:"details,omitempty"`
@@ -461,10 +462,12 @@ type PlacementFact struct {
 
 // MoveFact is the move a pin change would cause for one existing env.
 type MoveFact struct {
-	From, To string // placement names
-	Checks   []Check
-	Downtime string
-	Empty    bool // a first placement, with no runtime or data to move
+	From, To                string // placement names
+	Checks                  []Check
+	Downtime                string
+	Empty                   bool // a first placement, with no runtime or data to move
+	BackupReview            bool // a live-source move for a release promotion
+	EnvID, Revision, Detail string
 }
 
 // Fits is why a node with tags does not fit n; nil = it fits. This is the

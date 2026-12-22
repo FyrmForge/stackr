@@ -202,7 +202,7 @@ func (h *handler) moveWizard(c *echo.Context) error {
 	if to == "" {
 		return h.plAnswer(c, "", plOpen{wizard: w}, nil)
 	}
-	plan, err := h.orch.PlanPlacementMove(ctx, name, to)
+	plan, err := h.orch.ReviewPlacementMove(ctx, middleware.Principal(c), name, to)
 	if err != nil {
 		msg, ok := render.Refused(err)
 		if !ok {
@@ -235,7 +235,13 @@ func moveChecksView(w *ui.MoveWizardView, plan service.PlacementMovePlan) *ui.Mo
 	// lines failed) and no other line failed
 	w.OK = (plan.OK || len(acks) > 0) && ok
 	for _, e := range plan.Envs {
-		r := ui.MoveEnvRow{Path: e.Path, Volumes: e.Volumes, Downtime: e.Downtime}
+		r := ui.MoveEnvRow{Path: e.Path, Volumes: e.Volumes, Downtime: e.Downtime, Storage: e.Storage}
+		for _, host := range e.DNS.Hand {
+			r.DNS = append(r.DNS, "Manual DNS for "+host.Host)
+		}
+		for _, host := range e.DNS.Managed {
+			r.DNS = append(r.DNS, "Managed DNS for "+host.Host)
+		}
 		if e.Bytes >= 0 {
 			r.Size = service.HumanBytes(e.Bytes)
 		}
@@ -245,23 +251,33 @@ func moveChecksView(w *ui.MoveWizardView, plan service.PlacementMovePlan) *ui.Mo
 		return w
 	}
 	in := map[string]string{"to": plan.To, "confirm": plan.Placement}
+	if plan.Review != "" {
+		in["review"] = plan.Review
+	}
 	warning := "Envs stop while they move. Apps come back on " + plan.To + "."
 	if len(acks) > 0 {
 		in["start_empty"] = "1"
 		warning = strings.Join(acks, "; ") + ". Typing the name accepts that. " + warning
 	}
 	vals, _ := json.Marshal(in)
-	// a move leaves the old volumes on the source; a restore (the source was
-	// forgotten) or a placement with no node yet has none to keep
-	kept := "the backups"
-	if !plan.Restore && plan.From != "" {
-		kept += ", and the data on " + plan.From + " until you remove it"
+	kept := []string{"the placement and environment configuration"}
+	if plan.Restore {
+		kept = []string{"the backups"}
+	}
+	if plan.Review != "" {
+		warning += " Stackr cleans up the original data after verifying the destination."
+		for _, e := range plan.Envs {
+			if e.Volumes > 0 {
+				kept = []string{"verified temporary move backups for seven days after successful cleanup"}
+				break
+			}
+		}
 	}
 	w.Confirm = comp.ConfirmView{
 		Button:  "Move",
 		Title:   "Move " + plan.Placement + " to " + plan.To + "?",
 		Warning: warning,
-		Kept:    []string{kept},
+		Kept:    kept,
 		Word:    plan.Placement,
 		Action:  plBase + "/" + plan.Placement + "/move",
 		Target:  target(),
@@ -276,7 +292,7 @@ func moveChecksView(w *ui.MoveWizardView, plan service.PlacementMovePlan) *ui.Mo
 // and answers its progress; the job is not awaited.
 func (h *handler) startMove(c *echo.Context) error {
 	ctx, name := c.Request().Context(), c.Param("placement")
-	_, err := h.orch.MovePlacement(ctx, middleware.Principal(c), name, c.FormValue("to"), c.FormValue("confirm"), c.FormValue("start_empty") == "1")
+	_, err := h.orch.MovePlacement(ctx, middleware.Principal(c), name, c.FormValue("to"), c.FormValue("confirm"), c.FormValue("start_empty") == "1", c.FormValue("review"))
 	if err != nil {
 		return h.plAnswer(c, "", plOpen{}, err)
 	}
@@ -342,10 +358,12 @@ func moveProgressView(name string, st service.PlacementMoveStatus) *ui.MoveProgr
 	for _, m := range st.Envs {
 		e := ui.MoveProgressEnv{Path: m.Path, State: "moved", Error: m.Move.Error}
 		switch {
+		case m.NeedsAttention:
+			e.State, e.Step = "failed", "needs attention"
 		case m.Active:
 			e.State, e.Step = "moving", ""
 		case m.Move.Error != "":
-			e.State, e.Step = "failed", "rolled back"
+			e.State = "failed"
 		}
 		for _, s := range m.Steps {
 			if s.State == "running" {

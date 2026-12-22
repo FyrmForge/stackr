@@ -421,7 +421,7 @@ func TestOrphanJobBacksUpThenRemovesFolder(t *testing.T) {
 	e, v := d.scratch(t, "data")
 	d.ensure(t, v)
 	must(t, os.WriteFile(filepath.Join(d.folder(row, v.Name), "x"), []byte("data"), 0o644))
-	d.wFake.TarOut = []byte("tar")
+	d.wFake.TarOut = testVolumeArchive(t)
 	d.orphanOf(t, e, v)
 	d.orphans(t)
 	if !sawCall(d.wFake, "TarVolume("+v.Name+")") || !sawCall(d.wFake, "RemoveVolume("+v.Name+")") {
@@ -545,7 +545,6 @@ func (d *diskTest) removable(t *testing.T) (*dockerfake.Fake, store.NodeDisk) {
 	d.mount(t, "/disk")
 	row, err := d.orch.diskLeaf.AddPath(context.Background(), "w2", "/disk", "inst")
 	must(t, err)
-	f.TarOut = []byte("tar")
 	fakeUninstall(t, nil)
 	return f, row
 }

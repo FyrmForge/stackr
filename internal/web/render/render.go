@@ -717,6 +717,7 @@ func OrgPlanView(p service.OrgConfigPlan) components.PlanView {
 			Impact:   ch.Impact,
 			Key:      ch.Key,
 			Optional: ch.Optional,
+			Details:  movePlanDetails(ch.Details),
 		}
 		switch ch.Kind {
 		case "domain", "param", "share":

@@ -95,12 +95,12 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 		arrange    func(t *testing.T, n *pmFix)
 	}{
 		{"all pass", "", func(*testing.T, *pmFix) {}},
-		{"target online", "target online,mesh link", func(t *testing.T, n *pmFix) {
+		{"target online", "target online", func(t *testing.T, n *pmFix) {
 			w1, _ := n.st.Nodes.Get(ctx, "w1")
 			w1.Status = node.StatusOffline
 			must(t, n.st.Nodes.Update(ctx, w1))
 		}},
-		{"mesh link", "mesh link", func(_ *testing.T, n *pmFix) {
+		{"mesh link", "", func(_ *testing.T, n *pmFix) {
 			n.m.up = map[[2]string]bool{mesh.PairKey(n.ctl.ID, "w1"): false}
 		}},
 		{"tags", "tags", func(t *testing.T, n *pmFix) {
@@ -122,7 +122,7 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			n := newPMFix(t)
+			n, _ := backupMoveFixture(t, true)
 			c.arrange(t, n)
 			plan, err := n.orch.PlanPlacementMove(ctx, "eu", "w1")
 			must(t, err)
@@ -133,7 +133,7 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 			if plan.OK != (c.want == "") {
 				t.Errorf("OK = %t", plan.OK)
 			}
-			if len(plan.Envs) != 1 || plan.From != n.ctl.Name || plan.To != "w1" || plan.Envs[0].Downtime != "about 10 s" {
+			if len(plan.Envs) != 1 || plan.From != n.ctl.Name || plan.To != "w1" || plan.OK && plan.Envs[0].Downtime != backupMoveDowntime {
 				t.Errorf("plan = %+v", plan)
 			}
 		})
@@ -148,7 +148,7 @@ func TestPlacementMoveChecksFailAlone(t *testing.T) {
 		must(t, n.st.Nodes.Update(ctx, w1))
 		plan, err := n.orch.PlanPlacementMove(ctx, "edge-pl", n.ctl.Name)
 		must(t, err)
-		if got := failed(plan.Checks); !slices.Equal(got, []string{"mesh link", "source online"}) {
+		if got := failed(plan.Checks); !slices.Equal(got, []string{"source online"}) {
 			t.Fatalf("failed = %v\n%+v", got, plan.Checks)
 		}
 		if _, err := n.orch.MovePlacement(ctx, n.admin, "edge-pl", n.ctl.Name, "edge-pl", false); !pmConflict(err) {
@@ -423,7 +423,7 @@ func TestForgottenNodeEditsAreRecordOnly(t *testing.T) {
 func TestEnvPinMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	n := newPMFix(t)
+	n, _ := backupMoveFixture(t, true)
 	stopPlacementTile(n.ctlFake, n.devT.ID)
 	n.placement(t, "pw", "w1")
 

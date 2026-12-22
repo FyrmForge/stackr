@@ -138,6 +138,15 @@ func (o *Orchestrator) resolveJobClaim(ctx context.Context, key string, rows job
 	}
 	kind, id := jobClaimKey(key)
 	switch kind {
+	case "move-archive":
+		run, err := o.store.BackupRuns.Get(ctx, id)
+		if err != nil {
+			return job.Resource{}, err
+		}
+		if run.MoveDeleteAfter == nil {
+			return job.Resource{}, nil
+		}
+		return moveArchiveResource(run)
 	case "org":
 		if id == "" {
 			return job.Resource{}, errs.ErrNotFound

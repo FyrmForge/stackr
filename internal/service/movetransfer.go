@@ -43,44 +43,36 @@ func (o *Orchestrator) moveSourceInventory(ctx context.Context, nodeID string) (
 // preflightMoveStorage verifies the current source, the target's storage and
 // the selected backup destination before the move stops its source. Persist
 // the resolved destination ID and exact returned volumes with the plan.
-func (o *Orchestrator) preflightMoveStorage(ctx context.Context, envID, sourceNodeID, targetNodeID, destID string) ([]store.Volume, string, error) {
+func (o *Orchestrator) preflightMoveStorage(ctx context.Context, envID, sourceNodeID, targetNodeID, destID string, tiles []store.Tile, volumes []store.Volume, source move.SourceInventory) (string, error) {
 	current, err := o.envNode(ctx, envID)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	if targetNodeID == "" || sourceNodeID == "" || current != sourceNodeID || sourceNodeID == targetNodeID {
-		return nil, "", errs.Conflictf("The environment's move source or destination changed")
-	}
-	tiles, volumes, err := o.moveBackupInventory(ctx, envID)
-	if err != nil {
-		return nil, "", err
-	}
-	source, err := o.moveSourceInventory(ctx, sourceNodeID)
-	if err != nil {
-		return nil, "", err
+		return "", errs.Conflictf("The environment's move source or destination changed")
 	}
 	target, err := o.docker.ListVolumes(docker.WithNode(ctx, targetNodeID), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("read destination volumes: %w", err)
+		return "", fmt.Errorf("read destination volumes: %w", err)
 	}
 	var free uint64
 	if len(volumes) > 0 {
 		available, total, err := o.dataDiskOf(ctx, targetNodeID)
 		if err != nil {
-			return nil, "", err
+			return "", err
 		}
 		if total == 0 {
-			return nil, "", errs.Refusedf("Cannot verify free data space on the move destination")
+			return "", errs.Refusedf("Cannot verify free data space on the move destination")
 		}
 		free = available
 	}
 	bytes, err := move.CheckBackupStorage(tiles, volumes, source, target, free)
 	if err != nil || len(volumes) == 0 {
-		return volumes, "", err
+		return "", err
 	}
 	orgID, err := o.volumeOrg(ctx, volumes[0])
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	var dest store.BackupDest
 	if destID == "" {
@@ -89,12 +81,12 @@ func (o *Orchestrator) preflightMoveStorage(ctx context.Context, envID, sourceNo
 		dest, err = o.backups.For(ctx, orgID, destID)
 	}
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	if err := o.backup.CheckMoveDestination(ctx, dest, bytes); err != nil {
-		return nil, "", err
+		return "", err
 	}
-	return volumes, dest.ID, nil
+	return dest.ID, nil
 }
 
 func (o *Orchestrator) backupMoveVolume(ctx context.Context, moveID, envID, sourceNodeID, volumeID, destID string, log io.Writer) (store.BackupRun, error) {
@@ -137,13 +129,9 @@ func (o *Orchestrator) backupMoveVolume(ctx context.Context, moveID, envID, sour
 		return move.CheckSourceStopped(tiles, fresh, inv)
 	}
 	v.NodeID = sourceNodeID // pin the volume copy, never the stored scope
-	run, err := o.backup.BackupForMove(ctx, fbackup.MoveBackup{
+	return o.backup.BackupForMove(ctx, fbackup.MoveBackup{
 		MoveID: moveID, OrgID: orgID, Source: v, Destination: dest, CheckStopped: checkStopped,
 	}, log)
-	if err != nil {
-		return run, err
-	}
-	return run, o.verifyMoveBackup(ctx, moveID, volumeID, run.ID, destID)
 }
 
 func (o *Orchestrator) verifyMoveBackup(ctx context.Context, moveID, volumeID, runID, destID string) error {

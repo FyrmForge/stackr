@@ -82,6 +82,13 @@ table backup_runs
   col wal_start TEXT notnull=0 default=- pk=0
   col wal_stop TEXT notnull=0 default=- pk=0
   col image_key TEXT notnull=1 default='' pk=0
+  col move_released_at DATETIME notnull=0 default=- pk=0
+  col move_expiry_env TEXT notnull=1 default='' pk=0
+  col move_expiry_scope TEXT notnull=1 default='' pk=0
+  col move_expiry_prefix TEXT notnull=1 default='' pk=0
+  col move_expiry_location TEXT notnull=1 default='' pk=0
+  col move_delete_after DATETIME notnull=0 default=- pk=0
+  col move_deleted_at DATETIME notnull=0 default=- pk=0
   fk dest_id -> backup_destinations(id) on_update=NO ACTION on_delete=CASCADE
   fk group_id -> backup_groups(id) on_update=NO ACTION on_delete=SET NULL
   fk schedule_id -> backup_schedules(id) on_update=NO ACTION on_delete=SET NULL
@@ -90,8 +97,9 @@ table backup_runs
   index backup_runs_dest unique=0 origin=c partial=0 (dest_id)
   index backup_runs_group unique=0 origin=c partial=0 (group_id)
   index backup_runs_kind unique=0 origin=c partial=0 (kind)
+  index backup_runs_move_expiry unique=0 origin=c partial=1 (move_delete_after) where move_delete_after IS NOT NULL AND move_deleted_at IS NULL
   index backup_runs_volume unique=0 origin=c partial=0 (volume_id)
-  sql CREATE TABLE backup_runs ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('volume', 'panel')), volume_id TEXT REFERENCES volumes (id) ON DELETE SET NULL, schedule_id TEXT REFERENCES backup_schedules (id) ON DELETE SET NULL, dest_id TEXT NOT NULL REFERENCES backup_destinations (id) ON DELETE CASCADE, trigger TEXT NOT NULL, status TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, finished_at DATETIME , group_id TEXT REFERENCES backup_groups (id) ON DELETE SET NULL, recovery_gen INTEGER NOT NULL DEFAULT 0, master_gen INTEGER NOT NULL DEFAULT 0, wal_start TEXT, wal_stop TEXT, image_key TEXT NOT NULL DEFAULT '')
+  sql CREATE TABLE backup_runs ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('volume', 'panel')), volume_id TEXT REFERENCES volumes (id) ON DELETE SET NULL, schedule_id TEXT REFERENCES backup_schedules (id) ON DELETE SET NULL, dest_id TEXT NOT NULL REFERENCES backup_destinations (id) ON DELETE CASCADE, trigger TEXT NOT NULL, status TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, error TEXT NOT NULL, created_at DATETIME NOT NULL, finished_at DATETIME , group_id TEXT REFERENCES backup_groups (id) ON DELETE SET NULL, recovery_gen INTEGER NOT NULL DEFAULT 0, master_gen INTEGER NOT NULL DEFAULT 0, wal_start TEXT, wal_stop TEXT, image_key TEXT NOT NULL DEFAULT '', move_released_at DATETIME, move_expiry_env TEXT NOT NULL DEFAULT '', move_expiry_scope TEXT NOT NULL DEFAULT '', move_expiry_prefix TEXT NOT NULL DEFAULT '', move_expiry_location TEXT NOT NULL DEFAULT '', move_delete_after DATETIME, move_deleted_at DATETIME)
 table backup_schedules
   col id TEXT notnull=0 default=- pk=1
   col volume_id TEXT notnull=1 default=- pk=0
@@ -223,13 +231,14 @@ table connectors
   col capabilities TEXT notnull=1 default='["git"]' pk=0
   col checked_at DATETIME notnull=0 default=- pk=0
   col check_error TEXT notnull=1 default='' pk=0
+  col removal_state TEXT notnull=1 default='' pk=0
   fk org_id -> orgs(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index (auto) unique=1 origin=u partial=0 (org_id,host)
   index connectors_org_kind unique=1 origin=c partial=0 (org_id,kind)
   index connectors_server_name unique=1 origin=c partial=1 (name) where org_id IS NULL
   index connectors_server_smtp unique=1 origin=c partial=1 (kind) where org_id IS NULL AND kind = 'smtp'
-  sql CREATE TABLE "connectors" ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, kind TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, settings TEXT NOT NULL, -- encrypted: holds the App private key created_at DATETIME NOT NULL, share_all INTEGER NOT NULL DEFAULT 0, capabilities TEXT NOT NULL DEFAULT '["git"]', checked_at DATETIME, check_error TEXT NOT NULL DEFAULT '', -- server connector: every org may use it UNIQUE (org_id, host) )
+  sql CREATE TABLE "connectors" ( id TEXT PRIMARY KEY, org_id TEXT REFERENCES orgs (id) ON DELETE CASCADE, kind TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, settings TEXT NOT NULL, -- encrypted: holds the App private key created_at DATETIME NOT NULL, share_all INTEGER NOT NULL DEFAULT 0, capabilities TEXT NOT NULL DEFAULT '["git"]', checked_at DATETIME, check_error TEXT NOT NULL DEFAULT '', removal_state TEXT NOT NULL DEFAULT '' CHECK (removal_state IN ('', 'removing', 'removed')), -- server connector: every org may use it UNIQUE (org_id, host) )
 table credentials
   col id TEXT notnull=0 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=0
@@ -704,10 +713,12 @@ table placement_moves
   col started_at DATETIME notnull=1 default=- pk=0
   col finished_at DATETIME notnull=0 default=- pk=0
   col error TEXT notnull=1 default=- pk=0
+  col review TEXT notnull=1 default='' pk=0
+  col pin_scope TEXT notnull=1 default='' pk=0
   fk placement_id -> placements(id) on_update=NO ACTION on_delete=CASCADE
   index (auto) unique=1 origin=pk partial=0 (id)
   index placement_moves_placement unique=0 origin=c partial=0 (placement_id,started_at)
-  sql CREATE TABLE placement_moves ( id TEXT PRIMARY KEY, placement_id TEXT NOT NULL REFERENCES placements (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, restore BOOLEAN NOT NULL, state TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')), by TEXT NOT NULL, key_id TEXT NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL )
+  sql CREATE TABLE placement_moves ( id TEXT PRIMARY KEY, placement_id TEXT NOT NULL REFERENCES placements (id) ON DELETE CASCADE, from_node TEXT NOT NULL, to_node TEXT NOT NULL, restore BOOLEAN NOT NULL, state TEXT NOT NULL CHECK (state IN ('running', 'failed', 'done')), by TEXT NOT NULL, key_id TEXT NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME, error TEXT NOT NULL , review TEXT NOT NULL DEFAULT '', pin_scope TEXT NOT NULL DEFAULT '')
 table placement_orgs
   col placement_id TEXT notnull=1 default=- pk=1
   col org_id TEXT notnull=1 default=- pk=2

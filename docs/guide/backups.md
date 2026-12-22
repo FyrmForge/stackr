@@ -101,6 +101,14 @@ stkr backup restore <volume-id> --run <run-id>
 
 `stkr backup ls <volume-id>` lists its schedules.
 
+Before removing an orphaned volume or overwriting a volume during restore, Stackr reads back the safety copy from storage and checks its contents and archive structure. If verification fails, the original stays in place and the job reports the failure. This checks archive integrity. Test application recovery separately.
+
+### Temporary backups from environment moves
+
+Stackr keeps the verified temporary backups used by a successful environment move for seven days after it verifies the destination and finishes cleaning up the source. The same deadline applies after environment deletion. A cleanup check runs every 15 minutes and deletes eligible backups. Previously completed moves follow their recorded retention decisions. Failed or uncertain move backups and archives still needed for move recovery remain protected. Scheduled and manual volume backups follow their own retention settings.
+
+Server administrators can see recorded backup attempts, completed uploads and deletion history in the environment's move status. The same history is available with `stkr env move-status [move-id]` and the backup-move status API. Check the destination before relying on a recorded upload.
+
 ### When a backup fails
 
 A failing schedule, or the panel backup, opens a problem in the admin banner. The panel retries it by itself 15 minutes after the failure, then 1 hour later, then every 4 hours, until the schedule's own next firing would come first. Then the next firing is the next try. A firing always starts the chain again. Before every backup to an S3 destination, volume or panel, the panel writes a small test object there (a minute at most). If that fails, nothing is paused or dumped, the run fails with the cause, and the retries start. A host that dies in the middle of an upload is not covered. A skipped run (node offline) keeps the pending retry, and a retry that finds the node offline moves to its next try. A firing that never ran is picked up two minutes after its time while a problem of that schedule is open; without one, at the next panel start or daily check. Backups of one volume run one after the other. A running backup is never cancelled by the next firing or an identical press, which wait behind it; only a waiting one of the same schedule, or the same manual press, is replaced. A run cut off by the 12 hour limit or a panel restart is a failure like any other, and one a hard kill left half done is reported at the next start. A backup that is saved but leaves an app paused opens a problem that says so, with no retry, since the archive is good; the next good run clears it. A disabled panel backup schedule is not retried.

@@ -830,14 +830,29 @@ func (o *Orchestrator) pinScope(ctx context.Context, by *Principal, og store.Org
 		ch.Pin = &p.ID
 	}
 	pp, err := o.planChange(ctx, og, ch, except, confirm == o.scopeSlug(ctx, kind, id))
+	pp.pinName = name
+	token := o.markPinReview(pp.plans, by, kind, id, name)
 	if err != nil {
 		return nil, err
 	}
-	jobs, err := o.runMoves(ctx, by, pp)
+	ctx, err = acceptPinReview(ctx, pp.plans, by, token)
 	if err != nil {
-		return jobs, err
+		return nil, err
+	}
+	if len(pp.moves) == 0 {
+		resumed, err := o.retryReviewedPin(ctx, by, pp)
+		if err != nil || len(resumed) > 0 {
+			return resumed, err
+		}
+	}
+	pm, err := o.prepareReviewedPinBatch(ctx, pp)
+	if err != nil {
+		return nil, err
 	}
 	err = o.writeFirstPlacementMoves(ctx, pp.first, func(tx store.Tx) error {
+		if err := o.recordReviewedPinBatch(ctx, tx, pm, pp); err != nil {
+			return err
+		}
 		pin := ch.Pin
 		switch kind {
 		case ScopeOrg:
@@ -866,6 +881,11 @@ func (o *Orchestrator) pinScope(ctx context.Context, by *Principal, og store.Org
 		}
 		return o.auditPlacement(ctx, tx, by, "placement.pin", kind, id, "placement "+name)
 	})
+	if err != nil {
+		return nil, err
+	}
+	pp.parentID = pm.ID
+	jobs, err := o.runMoves(ctx, by, pp)
 	if err != nil {
 		return jobs, err
 	}
@@ -957,6 +977,7 @@ func (o *Orchestrator) planPinOf(ctx context.Context, by *Principal, og store.Or
 	if err != nil {
 		return nil, err
 	}
+	o.markPinReview(plans, by, ch.Kind, ch.ID, name)
 	for _, move := range first {
 		plans = append(plans, PlacementMovePlan{
 			Placement: move.New.Name, From: move.Old.Name, To: move.New.Name, OK: true,
@@ -969,17 +990,20 @@ func (o *Orchestrator) planPinOf(ctx context.Context, by *Principal, og store.Or
 // pinChange is a bulk change worked out: what moves and what the moves look
 // like.
 type pinChange struct {
-	moves  []envMove
-	moving []envMove // the ones that change node
-	plans  []PlacementMovePlan
-	first  []envMove
+	parentID string
+	pinName  string
+	scope    string
+	moves    []envMove
+	moving   []envMove // the ones that change node
+	plans    []PlacementMovePlan
+	first    []envMove
 }
 
 // planChange computes ch's delta, refuses what does not fit or cannot move,
 // and asks for confirmation (confirmed = the caller typed the scope's slug)
 // when a move would touch running things. Nothing is written.
 func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeChange, except []string, confirmed bool) (pinChange, error) {
-	var pp pinChange
+	pp := pinChange{scope: ch.Kind + ":" + ch.ID}
 	moves, s, err := o.pinDelta(ctx, og, ch, except)
 	if err != nil {
 		return pp, err
@@ -993,6 +1017,9 @@ func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeCha
 		return pp, err
 	}
 	if len(pp.plans) > 0 {
+		if !ch.SetPin && slices.ContainsFunc(pp.plans, func(p PlacementMovePlan) bool { return p.backup != nil }) {
+			return pp, errs.Conflictf("Change placement before renaming or deleting this scope. The environment move must verify the reviewed configuration.")
+		}
 		if !confirmed && pmAsks(pp.plans) {
 			return pp, &MoveNeeded{Plans: pp.plans}
 		}
@@ -1002,16 +1029,9 @@ func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeCha
 			}
 		}
 	}
-	for _, m := range pp.moving {
-		if m.Env.NodeID == "" {
-			continue
-		}
-		forgotten, err := o.pmForgotten(ctx, m.Env.NodeID)
-		if err != nil {
+	if approved, ok := ctx.Value(configMovesKey{}).(configMoves); ok {
+		if err := checkConfigPinMoves(approved, pp.plans); err != nil {
 			return pp, err
-		}
-		if !forgotten {
-			return pp, errs.Conflictf("Review each environment's backup move before changing its placement.")
 		}
 	}
 	return pp, nil
@@ -1020,7 +1040,17 @@ func (o *Orchestrator) planChange(ctx context.Context, og store.Org, ch scopeCha
 // runMoves queues the moves a planChange found, one job per env.
 func (o *Orchestrator) runMoves(ctx context.Context, by *Principal, pp pinChange) ([]Job, error) {
 	var jobs []Job
-	for _, m := range pp.moving {
+	if pp.parentID != "" {
+		j, err := o.dispatchReviewedRepoint(ctx, pp.parentID, false)
+		if err != nil {
+			return jobs, err
+		}
+		jobs = append(jobs, j)
+	}
+	for i, m := range pp.moving {
+		if pp.plans[i].backup != nil {
+			continue
+		}
 		e, err := o.store.Environments.Get(ctx, m.Env.ID) // a rename may have changed the slug
 		if err != nil {
 			return jobs, err
@@ -1148,6 +1178,10 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 	if err != nil {
 		return nil, err
 	}
+	token, _ := ctx.Value(pinMoveReviewKey{}).(string)
+	if token != "" && (inherit || e.NodeID == p.NodeID || o.firstPlacementEmpty(ctx, e)) {
+		return nil, errs.Conflictf("The reviewed move changed. Review the pin again.")
+	}
 	var pin *string
 	if inherit {
 		if p, err = o.resolveWith(ctx, envLikeOf(e), &scopeChange{Kind: ScopeEnv, ID: e.ID, SetPin: true}); err != nil {
@@ -1208,6 +1242,13 @@ func (o *Orchestrator) pinEnv(ctx context.Context, by *Principal, envID string, 
 			if !forgotten {
 				if inherit {
 					return nil, errs.Conflictf("Choose an explicit placement to review this backup move.")
+				}
+				if token != "" && confirm == e.Slug {
+					j, err := o.StartBackupEnvMove(ctx, by, BackupEnvMoveReview{EnvID: e.ID, Placement: p.Name, KeepDNS: keepsDNS(ctx), Review: token, Pin: true})
+					if err != nil {
+						return nil, err
+					}
+					return []Job{j}, nil
 				}
 				return nil, &BackupEnvMoveNeeded{Placement: p.Name}
 			}
@@ -1393,7 +1434,7 @@ func (o *Orchestrator) ResolveExits(ctx context.Context, tileID string) (exits.R
 
 // ingressOver is a scope's ingress pick as it would be.
 // envNode, when set, stands in for the env's own node (an env move's target).
-type ingressOver struct{ kind, id, pick, envNode string }
+type ingressOver struct{ kind, id, pick, envNode, repoint string }
 
 // ingressMoveDNS are the hosts of the scope's tiles whose ingress node
 // changes when the scope's pick becomes pick.
@@ -1476,6 +1517,9 @@ func (o *Orchestrator) ingressWith(ctx context.Context, tileID string, over *ing
 		}
 		if pick == "" {
 			continue
+		}
+		if over != nil && over.repoint != "" && over.repoint == pick {
+			return over.envNode, nil
 		}
 		if nid, err := placementNode(ctx, o.store.Placements, pick); err != nil {
 			return "", err

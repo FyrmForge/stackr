@@ -169,6 +169,7 @@ func (o *Orchestrator) limitBlock(ctx context.Context, f *serverconfig.File, p s
 
 // orgLimitBlock is limitBlock for an org file.
 func (o *Orchestrator) orgLimitBlock(ctx context.Context, f *orgconfig.File, p orgconfig.Plan) orgconfig.Plan {
+	blockConflictingOrgMoves(&p.Plan)
 	if f != nil && f.Defaults != nil {
 		if b := o.limitBlocker(ctx, f.Defaults.CPULimit, f.Defaults.MemLimitMB); b != "" {
 			p.Blockers = append(p.Blockers, b)

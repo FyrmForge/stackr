@@ -209,7 +209,7 @@ func (o *Orchestrator) privateConfigGone(ctx context.Context, withDefault bool) 
 	serr := o.sync.Sync(ctx)
 	behind := func() string {
 		if o.sync.BuildAll == nil { // one config for one proxy: a finished run is applied
-			if o.sync.Runs() > base {
+			if serr == nil && o.sync.Runs() > base {
 				return ""
 			}
 			return "the proxy"

@@ -50,6 +50,9 @@ func confirmCode(flips []IngressFlip, plans []PlacementMovePlan) string {
 		lines = append(lines, fmt.Sprintf("flip|%s|%s|%s", canonHost(f.Host), f.From, f.To))
 	}
 	for _, p := range plans {
+		if p.Review != "" {
+			lines = append(lines, p.Review+"|"+p.revision)
+		}
 		if len(p.Envs) == 0 {
 			lines = append(lines, fmt.Sprintf("move|%s|%s|%s", p.Placement, p.From, p.To))
 		}

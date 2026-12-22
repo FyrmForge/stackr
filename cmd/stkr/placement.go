@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -130,6 +132,9 @@ func (a *app) pin() *cobra.Command {
 					return err
 				}
 				body["confirm"] = last(p)
+				if review, _ := asMap(plans[0])["review"].(string); review != "" {
+					body["review"] = review
+				}
 			}
 			v, err := a.call(PUT, p+"/pin", body)
 			if err != nil {
@@ -140,20 +145,38 @@ func (a *app) pin() *cobra.Command {
 			if j := m["job"]; j != nil { // an env pin moved the env
 				jobs = []any{j}
 			}
-			if len(jobs) > 0 {
-				if nw, _ := c.Flags().GetBool("no-wait"); nw {
-					return a.show(jobs, "id", "kind", "state")
+			nw, _ := c.Flags().GetBool("no-wait")
+			id, _ := m["move_id"].(string)
+			if nw && (id != "" || len(jobs) > 0) {
+				if id != "" {
+					if a.json {
+						return a.show(v)
+					}
+					a.say("Move %s", id)
 				}
+				return a.show(jobs, "id", "kind", "state")
+			}
+			var batchErr error
+			if id != "" {
+				if strings.Contains(p, "/envs/") {
+					return a.followEnvBackupMove(p+"/backup-move", id, "")
+				}
+				batchErr = a.followPin(p, id)
+				// The first job starts the batch. Other jobs restore forgotten nodes.
+				if len(jobs) <= 1 {
+					return batchErr
+				}
+				jobs = jobs[1:]
+			}
+			if len(jobs) > 0 {
 				base, err := a.orgPath()
 				if err != nil {
 					return err
 				}
 				for _, j := range jobs {
-					if err := a.follow(base, j, "move"); err != nil {
-						return err
-					}
+					batchErr = errors.Join(batchErr, a.follow(base, j, "move"))
 				}
-				return nil
+				return batchErr
 			}
 			if a.json {
 				return a.show(v)
@@ -166,11 +189,42 @@ func (a *app) pin() *cobra.Command {
 			return nil
 		}))
 	c.Long = "Pin an org, stack or env to a placement; stkr placements lists the ones open to the org.\n" +
-		"An empty environment can take its first placement without a move. Use stkr env move for an environment that already ran or holds data."
+		"An empty environment can take its first placement without a move. Review and confirm the move for environments that already ran or hold data."
 	c.Example = "  stkr pin eu-prod --org acme\n  stkr pin eu-prod --stack shop\n  stkr pin --clear --stack shop"
 	c.Flags().BoolVar(&clear, "clear", false, "remove the pin")
 	scopeFlags(c, false)
 	return c
+}
+
+func (a *app) followPin(path, id string) error {
+	a.say("Following placement move %s for %s", id, scopeName(path))
+	for {
+		v, err := a.call(GET, path+"/pin?move_id="+url.QueryEscape(id), nil)
+		if err != nil {
+			return err
+		}
+		m := asMap(v)
+		if m["move_id"] != id {
+			return fmt.Errorf("the panel did not return placement move %s", id)
+		}
+		if m["state"] != "running" {
+			if a.json {
+				if err := a.show(v); err != nil {
+					return err
+				}
+			}
+			if m["state"] != "done" {
+				return fmt.Errorf("placement move %s is %s. Check the affected environments with stkr env move-status", id, cell(m["state"]))
+			}
+			a.say("Placement move %s completed", id)
+			return nil
+		}
+		select {
+		case <-a.ctx.Done():
+			return a.ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // pinPlans is the move plans pinning the scope at p to name would cause:
@@ -496,7 +550,7 @@ func (a *app) envRestore() *cobra.Command {
 			if err := a.confirm(fmt.Sprintf("%sRestore placement %s on %s? Each env is brought back from its last backup; data written since is lost.", ackNote(acks), placement, to)); err != nil {
 				return err
 			}
-			return a.followMove(c, placement, placementPath(placement)+"/move", moveBody(to, placement, startEmpty))
+			return a.followMove(c, placement, placementPath(placement)+"/move", moveBody(to, placement, startEmpty, pm))
 		}))
 	c.Example = "  stkr env restore --placement eu-db --to h5\n  stkr env restore --placement eu-db --to h5 --start-empty"
 	c.Flags().BoolVar(&startEmpty, "start-empty", false, "restore even though some volumes have no backup: they start empty")

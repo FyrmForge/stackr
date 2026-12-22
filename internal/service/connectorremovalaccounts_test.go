@@ -193,3 +193,105 @@ func TestConnectorLifecycleRemovalProtectsManagedDNS(t *testing.T) {
 		t.Fatalf("managed DNS deleted despite refusal: %v", err)
 	}
 }
+
+func TestConnectorRemovalCancelledBeforeDispatchStaysDisabled(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newConnWorld(t)
+	w.orch.jobs.Close()
+	in := removalInstall(t, w, nil, "")
+	removalAccount(t, w, in, "pending-removal-account", `{"pending":{"nonce":"private","user":"member"},"conn":{}}`)
+	started, err := removeLifecycleForTest(ctx, w, in.ID)
+	must(t, err)
+	must(t, w.orch.CancelJob(ctx, started.Attempts[0].JobID))
+	cancelled := waitConnectorLifecycle(t, w, started.ID, connectorlifecycle.Attention)
+	if a := cancelled.Attempts[0]; a.Status != connectorlifecycle.Cancelled || a.StartedAt != nil {
+		t.Fatalf("the removal had dispatched: %+v", a)
+	}
+	swept, err := w.orch.SweepPendingConnectors(ctx, time.Now().Add(2*time.Hour))
+	if err != nil && !errors.Is(err, errConnectorLifecycleActive) {
+		t.Fatal(err)
+	}
+	if swept != 0 {
+		t.Fatal("the setup sweep removed the connection held for recovery")
+	}
+	c, err := w.st.Connectors.Get(ctx, "pending-removal-account")
+	must(t, err)
+	if c.Settings == "" {
+		t.Fatal("cancelled removal reopened the account or discarded its recovery settings")
+	}
+	if err := w.orch.connectorBindingWrite(ctx, c.ID, func(store.Tx) error { t.Fatal("new binding during removal"); return nil }); !errors.Is(err, errConnectorLifecycleActive) {
+		t.Fatalf("binding during removal: %v", err)
+	}
+}
+
+func TestConnectorRemovalReportsAllBlockersAndRechecksReview(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newConnWorld(t)
+	in := removalInstall(t, w, nil, "")
+	removalAccount(t, w, in, "account", `{"token":"never-include-this"}`)
+	plan, err := w.orch.PlanConnectorRemoval(ctx, adminP(), nil, in.ID)
+	must(t, err)
+	st, err := w.st.Stacks.Get(ctx, w.stack)
+	must(t, err)
+	org, err := w.st.Orgs.Get(ctx, st.OrgID)
+	must(t, err)
+	must(t, w.st.Connectors.SetShares(ctx, "account", []string{org.ID}))
+	org.ConfigConnectorID = "account"
+	must(t, w.st.Orgs.Update(ctx, org))
+	st.ConfigConnectorID = "account"
+	must(t, w.st.Stacks.Update(ctx, st))
+	must(t, w.st.Settings.Set(ctx, "server_config_connector", "account"))
+	must(t, w.st.DNSDomains.Create(ctx, store.DNSDomain{ID: "zone", ConnectorID: "account", Name: "site.example.org", CreatedAt: time.Now()}))
+	_, err = w.orch.StartConnectorRemoval(ctx, adminP(), nil, in.ID, ConnectorRemovalIn{Revision: plan.Revision})
+	var conflict errs.Conflict
+	if !errors.As(err, &conflict) {
+		t.Fatalf("expected dependencies conflict, got %v", err)
+	}
+	for _, want := range []string{"site.example.org", "shares for account", "organization " + org.Slug, "stack " + org.Slug + "/" + st.Slug, "server configuration"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "never-include-this") {
+		t.Fatal("settings leaked into removal blockers")
+	}
+	if _, err := w.st.ConnectorLifecycleRuns.GetOpen(ctx, in.ID); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("unexpected open removal: %v", err)
+	}
+}
+
+func TestConnectorUpgradeWithManagedDNS(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newConnWorld(t)
+	old, req, _ := lifecycleUpgradeInput(t, w, false)
+	removalAccount(t, w, old, "dns-account", `{}`)
+	now := time.Now().UTC()
+	must(t, w.st.DNSDomains.Create(ctx, store.DNSDomain{ID: "zone", ConnectorID: "dns-account", Name: "example.org", ShareAll: true, CreatedAt: now}))
+	must(t, w.st.Domains.Create(ctx, store.Domain{ID: "public", TileID: w.edgeT.ID, Host: "public.example.org", Path: "/", HTTPS: true, ProxyJSON: "{}", CreatedAt: now}))
+	plan, err := w.orch.PlanConnectorUpdate(ctx, adminP(), nil, old.ID, ConnectorPlanIn{Image: req.Image, SupportsLifecycle: true})
+	must(t, err)
+	req.SettingsRevision = plan.SettingsRevision
+	view, err := w.orch.UpdateConnectorInstall(ctx, adminP(), nil, old.ID, req)
+	must(t, err)
+	waitConnectorLifecycle(t, w, view.Lifecycle.RunID, connectorlifecycle.Done)
+}
+
+func TestConnectorForceRemovalRechecksDependenciesBeforeStopping(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newConnWorld(t)
+	in, run, req := needsConnectorRemovalRecovery(t, w, true)
+	must(t, w.st.DNSDomains.Create(ctx, store.DNSDomain{ID: "late-zone", ConnectorID: "managed-account", Name: "late.example.org", CreatedAt: time.Now()}))
+	forced, err := w.orch.forceConnectorRemoval(ctx, adminP(), nil, in.ID, req)
+	must(t, err)
+	w.wait(t, Job{ID: forced.Attempts[len(forced.Attempts)-1].JobID})
+	after := waitConnectorLifecycle(t, w, run.ID, connectorlifecycle.Attention)
+	if a := after.Attempts[len(after.Attempts)-1]; a.Status != connectorlifecycle.Failed {
+		t.Fatalf("force result: %+v", a)
+	}
+	_, err = w.st.DNSDomains.Get(ctx, "late-zone")
+	must(t, err)
+}

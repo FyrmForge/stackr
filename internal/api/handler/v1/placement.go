@@ -33,22 +33,24 @@ type PlacementsIn struct {
 func (h *H) Pin(at At) Endpoint {
 	return Get(func(c *echo.Context) (service.PinOut, error) {
 		k, id := at(c)
-		return h.Orch.PinOf(rc(c), k, id)
-	})
+		return h.Orch.PinStatus(rc(c), k, id, c.QueryParam("move_id"))
+	}).Q("move_id")
 }
 
 // PinIn pins an org or stack to a placement ("" clears it). When that moves
 // envs to another node, Confirm must be the org's or stack's slug.
 type PinIn struct {
+	Review    string `json:"review,omitempty"`
 	Placement string `json:"placement"`
 	Confirm   string `json:"confirm,omitempty"`
 	// KeepDNS leaves managed domains' records untouched for the moves.
 	KeepDNS bool `json:"keep_dns,omitempty"`
 }
 
-// PinSetOut is the scope's pin after the call; Jobs are the env moves the
-// pin started, one per env.
+// PinSetOut includes the first job of a reviewed batch, followed by any
+// independent restore jobs. Use MoveID to track the whole batch.
 type PinSetOut struct {
+	MoveID    string        `json:"move_id,omitempty"`
 	Scope     string        `json:"scope"`
 	Placement string        `json:"placement"`
 	Jobs      []service.Job `json:"jobs,omitempty"`
@@ -57,7 +59,7 @@ type PinSetOut struct {
 // SetPin pins an org or stack to a placement (open to the org); an empty
 // placement clears it. A pin that moves existing envs to another node (D4)
 // answers 409 with one move plan per env, until the body's confirm is the
-// scope's slug; then the moves start.
+// scope's slug and review matches the current move plans.
 func (h *H) SetPin(at At) Endpoint {
 	e := JSON(http.StatusOK, func(*echo.Context, PinIn) (PinSetOut, error) { return PinSetOut{}, nil })
 	e.Handle = func(c *echo.Context) error {
@@ -66,7 +68,7 @@ func (h *H) SetPin(at At) Endpoint {
 			return err
 		}
 		k, id := at(c)
-		ctx := rc(c)
+		ctx := service.WithPinMoveReview(rc(c), in.Review)
 		if in.KeepDNS {
 			ctx = service.KeepDNS(ctx)
 		}
@@ -82,7 +84,11 @@ func (h *H) SetPin(at At) Endpoint {
 		if err != nil {
 			return err
 		}
-		return c.JSON(http.StatusOK, PinSetOut{Scope: pin.Scope, Placement: pin.Placement, Jobs: jobs})
+		out := PinSetOut{Scope: pin.Scope, Placement: pin.Placement, Jobs: jobs}
+		if len(jobs) > 0 {
+			out.MoveID = jobs[0].PinMoveID
+		}
+		return c.JSON(http.StatusOK, out)
 	}
 	return e
 }

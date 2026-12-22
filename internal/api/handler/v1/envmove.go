@@ -62,6 +62,8 @@ type EnvBackupMoveOut struct {
 	Error          string                           `json:"error,omitempty"`
 	Steps          []MoveStepOut                    `json:"steps"`
 	Cleanup        []service.MoveCleanupStatus      `json:"cleanup"`
+	Archive        *service.MoveArchiveStatus       `json:"archive,omitempty"`
+	ArchiveHistory []service.MoveArchiveStatus      `json:"archive_history,omitempty"`
 }
 
 func (h *H) PlanBackupEnvMove() Endpoint {
@@ -98,9 +100,10 @@ func (h *H) BackupEnvMoveStatus() Endpoint {
 		if canRecover {
 			out.RecoveryAction = s.RecoveryAction
 			out.RecoveryReason = s.RecoveryReason
+			out.Archive, out.ArchiveHistory = s.Archive, s.ArchiveHistory
 		}
 		return out, nil
-	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names.")
+	}).Q("move_id").Describe("Shows the latest backup move or the specified move in this environment. Only server administrators see node names and move backup history. Saved counts recorded completed uploads. Verified temporary backups become eligible for automatic deletion seven days after successful source cleanup.")
 }
 
 func (h *H) PlanBackupMoveRepair() Endpoint {
@@ -120,7 +123,7 @@ func (h *H) RecoverBackupEnvMove() Endpoint {
 	return JSON(http.StatusAccepted, func(c *echo.Context, in service.BackupMoveRecovery) (EnvMoveStartOut, error) {
 		j, err := h.Orch.RecoverBackupEnvMove(rc(c), middleware.Principal(c), envID(c), in)
 		return EnvMoveStartOut{MoveID: j.OperationID, JobID: j.ID}, err
-	}).Idempotent().Describe("Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery keeps the remaining source data and backups.")
+	}).Idempotent().Describe("Server administrators can confirm the recovery action from move status after inspecting both nodes and the last job. Provide the current move ID, job ID, step and action. A promotion repair also requires the current repair review fingerprint. Recovery preserves any remaining source data and backups.")
 }
 
 func envBackupMoveOut(s *service.MoveStatus, admin bool) EnvBackupMoveOut {

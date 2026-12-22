@@ -74,3 +74,19 @@ func TestVerifyMoveArchiveUsesOnlyRecordedRun(t *testing.T) {
 		t.Error("a damaged exact archive was accepted even though a later archive still exists")
 	}
 }
+
+func TestBackupForMoveFailsBeforeRecordingCorruptArchiveAsDone(t *testing.T) {
+	w := setup(t)
+	w.fake.TarOut = damagedArchive("truncated gzip trailer", w.fake.TarOut)
+	w.vol.NodeID = "node-a"
+	run, err := w.f.BackupForMove(ctx, MoveBackup{
+		MoveID: "move-one", OrgID: "o1", Source: w.vol, Destination: w.dest,
+		CheckStopped: func(context.Context) error { return nil },
+	}, io.Discard)
+	requireVerificationError(t, err, w.vol.Slug, w.dest.Name)
+	saved, err := w.f.Backups.GetRun(ctx, run.ID)
+	must(t, err)
+	if saved.Status != bk.Failed || saved.Trigger != bk.MoveTrigger("move-one") {
+		t.Fatalf("run = %+v", saved)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -15,6 +16,15 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
 
+// Keep the next scheduled backup beyond even the four-hour retry.
+func leaveRetryWindow(t *testing.T, w *world, id string) {
+	t.Helper()
+	s, err := w.orch.backups.GetSchedule(t.Context(), id)
+	must(t, err)
+	s.Cron, s.Timezone = fmt.Sprintf("0 %d * * *", time.Now().UTC().Add(12*time.Hour).Hour()), "UTC"
+	must(t, w.st.BackupSchedules.Update(t.Context(), s))
+}
+
 // A user's cancel, a replacement and a skip are no failure; the 12 hour cap and
 // a panel restart are, and are reported although the job's context is dead.
 func TestCutOffRunsAreReportedOthersAreNot(t *testing.T) {
@@ -24,6 +34,7 @@ func TestCutOffRunsAreReportedOthersAreNot(t *testing.T) {
 	o := w.orch
 	for _, id := range []string{"a", "b", "c", "d"} {
 		backupSchedule(t, w, id)
+		leaveRetryWindow(t, w, id)
 	}
 	boom := errors.New("context canceled")
 	o.backupResult(cancelledCtx(jobs.ErrCancelled), "schedule.a", "", "volume data-a", boom)
@@ -103,6 +114,7 @@ func TestBootReportsInterruptedRuns(t *testing.T) {
 	o := w.orch
 	for _, id := range []string{"a", "b", "c"} {
 		backupSchedule(t, w, id)
+		leaveRetryWindow(t, w, id)
 	}
 	local, err := o.localDest(ctx)
 	must(t, err)
@@ -171,6 +183,7 @@ func TestSavedButPausedProblem(t *testing.T) {
 	ss, err := o.backups.Schedules(ctx, v.ID)
 	must(t, err)
 	sid := ss[0].ID
+	leaveRetryWindow(t, w, sid)
 	key := "backup.schedule." + sid
 	schedFail(o, sid, destFail("d1", "unreachable", "cannot reach s3", "x")) // an older failure, armed
 	if !readRow(t, o, key).Due {
@@ -224,6 +237,7 @@ func TestCutRetryKeepsItsPlace(t *testing.T) {
 	w := quietWorld(t)
 	o := w.orch
 	backupSchedule(t, w, "a")
+	leaveRetryWindow(t, w, "a")
 	schedFail(o, "a", errors.New("x"))                                // step 1
 	schedFail(o, "a", errors.New("x"), attempt{Retry: 1, Auto: true}) // step 2 failed: Tries 2
 	cut := cancelledCtx(errors.New("stackrd is shutting down"))

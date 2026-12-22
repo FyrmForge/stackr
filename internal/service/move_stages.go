@@ -42,6 +42,12 @@ func (o *Orchestrator) backupMovePlan(ctx context.Context, by *Principal, in Bac
 	if err != nil {
 		return plannedBackupMove{}, err
 	}
+	return o.planBackupMoveTo(ctx, env, stack, placement, in, "")
+}
+
+// mapping is the original placement node for a repoint. The target comes
+// from the reviewed request, while the shared placement still points back.
+func (o *Orchestrator) planBackupMoveTo(ctx context.Context, env store.Environment, stack store.Stack, placement store.Placement, in BackupEnvMoveReview, mapping string) (plannedBackupMove, error) {
 	if env.NodeID == "" || placement.NodeID == "" || env.NodeID == placement.NodeID {
 		return plannedBackupMove{}, errs.Invalidf("placement", "Choose a placement on a different available node.")
 	}
@@ -49,7 +55,7 @@ func (o *Orchestrator) backupMovePlan(ctx context.Context, by *Principal, in Bac
 		return plannedBackupMove{}, errs.Conflictf("The source must be available for a planned backup move.")
 	}
 	checks, err := o.pmChecks(ctx, []string{env.ID}, env.NodeID, placement.NodeID, Needs{},
-		pmPlacementNames(env.NodeID, "Source", placement.NodeID, placement.Name), nil)
+		pmPlacementNames(env.NodeID, "Source", placement.NodeID, placement.Name), in.sizes)
 	if err != nil {
 		return plannedBackupMove{}, err
 	}
@@ -64,17 +70,22 @@ func (o *Orchestrator) backupMovePlan(ctx context.Context, by *Principal, in Bac
 			return plannedBackupMove{}, err
 		}
 	}
-	volumes, dest, err := o.preflightMoveStorage(ctx, env.ID, env.NodeID, placement.NodeID, in.DestinationID)
+	tiles, volumes, err := o.moveBackupInventory(ctx, env.ID)
 	if err != nil {
 		return plannedBackupMove{}, err
 	}
-	tiles, err := o.store.Tiles.ListByEnv(ctx, env.ID)
+	source, err := o.moveSourceInventory(ctx, env.NodeID)
+	if err != nil {
+		return plannedBackupMove{}, err
+	}
+	dest, err := o.preflightMoveStorage(ctx, env.ID, env.NodeID, placement.NodeID, in.DestinationID, tiles, volumes, source)
 	if err != nil {
 		return plannedBackupMove{}, err
 	}
 	plan := plannedBackupMove{EnvID: env.ID, OrgID: stack.OrgID, StackID: stack.ID, From: env.NodeID,
 		FromPlacement: env.PlacementID, To: placement.NodeID, Placement: placement.ID,
 		FromName: o.backupPlacementName(ctx, env.PlacementID), ToName: placement.Name,
+		PlacementFrom: mapping, StableRevision: true, ScopePin: in.scopePin, ExplicitPin: in.Pin,
 		Destination: dest, Release: env.ReleaseID, Volumes: volumes, KeepDNS: in.KeepDNS, Images: map[string]string{},
 		SourceStorage: map[string]string{}}
 	plan.DestinationRevision, err = o.moveDestinationRevision(ctx, plan)
@@ -93,10 +104,12 @@ func (o *Orchestrator) backupMovePlan(ctx context.Context, by *Principal, in Bac
 		plan.Tiles = append(plan.Tiles, t.ID)
 		plan.Images[t.ID] = ref
 	}
-	source, err := o.moveSourceInventory(ctx, env.NodeID)
-	if err != nil {
-		return plannedBackupMove{}, err
+	for _, c := range source.Containers {
+		if slices.Contains(plan.Tiles, c.Labels[tile.LabelTile]) {
+			plan.SourceContainers = append(plan.SourceContainers, c.ID)
+		}
 	}
+	slices.Sort(plan.SourceContainers)
 	for _, t := range tiles {
 		if tile.RunToCompletion(t.Kind) {
 			continue
@@ -131,11 +144,11 @@ func (o *Orchestrator) backupMovePlan(ctx context.Context, by *Principal, in Bac
 	if slices.ContainsFunc(target, func(c docker.Container) bool { return slices.Contains(plan.Tiles, c.Labels[tile.LabelTile]) }) {
 		return plannedBackupMove{}, errs.Conflictf("The destination already has containers for this environment.")
 	}
-	plan.DNS, err = o.envMoveDNS(ctx, env.ID, placement.NodeID)
+	plan.DNS, err = o.envMoveDNSWith(ctx, env.ID, placement.NodeID, placement.ID, mapping != "")
 	if err != nil {
 		return plannedBackupMove{}, err
 	}
-	plan.Revision, err = o.backupMoveConfigRevision(ctx, nil, plan, by.User.ID, by.KeyID)
+	plan.Revision, err = o.backupMoveConfigRevision(ctx, nil, plan, "", "")
 	return plan, err
 }
 
@@ -157,7 +170,10 @@ func (o *Orchestrator) backupDestinationFingerprint(dest store.BackupDest) strin
 }
 
 func (o *Orchestrator) backupMoveConfigRevision(ctx context.Context, tx *store.Tx, p plannedBackupMove, actor, key string) (string, error) {
-	payload, err := json.Marshal(queuedJobTarget{EnvID: p.EnvID})
+	if p.StableRevision {
+		actor, key = "", ""
+	}
+	payload, err := json.Marshal(queuedJobTarget{EnvID: p.EnvID, ScopePinMove: p.ScopePin})
 	if err != nil {
 		return "", err
 	}
@@ -174,14 +190,39 @@ func verifyBackupMovePlacement(ctx context.Context, tables store.Tables, p plann
 	if err != nil {
 		return err
 	}
+	if e.NodeID != p.From || e.PlacementID != p.FromPlacement {
+		return errs.Conflictf("The source changed. Review the move again.")
+	}
+	return verifyBackupMoveMapping(ctx, tables, p)
+}
+
+func verifyBackupMoveMapping(ctx context.Context, tables store.Tables, p plannedBackupMove) error {
 	placement, err := tables.Placements.Get(ctx, p.Placement)
 	if err != nil {
 		return err
 	}
-	if e.NodeID != p.From || e.PlacementID != p.FromPlacement || placement.NodeID != p.To {
-		return errs.Conflictf("The source or destination changed. Review the move again.")
+	if p.ParentID == "" {
+		if p.PlacementFrom == "" && placement.NodeID == p.To {
+			return nil
+		}
+	} else {
+		pm, err := tables.PlacementMoves.Get(ctx, p.ParentID)
+		if err != nil {
+			return err
+		}
+		if pm.State == pmRunning && pm.PinScope != "" && p.ScopePin && placement.NodeID == p.To {
+			return nil
+		}
+		if pm.State == pmRunning && pm.PinScope == "" && pm.PlacementID == p.Placement && p.FromPlacement == p.Placement &&
+			pm.FromNode == p.PlacementFrom && placement.NodeID == pm.FromNode && pm.ToNode == p.To {
+			var r repointReview
+			if err := json.Unmarshal([]byte(pm.Review), &r); err != nil {
+				return err
+			}
+			return verifyRepointInventory(ctx, tables, pm, r)
+		}
 	}
-	return nil
+	return errs.Conflictf("The reviewed placement changed. Review the move again.")
 }
 
 func (o *Orchestrator) runBackupMoveStep(ctx context.Context, r *jobs.Run, m EnvMove) error {
@@ -257,6 +298,32 @@ func (o *Orchestrator) runBackupMoveStep(ctx context.Context, r *jobs.Run, m Env
 
 func (o *Orchestrator) executeBackupMoveStep(ctx context.Context, m EnvMove, state *backupMoveOperation, r *jobs.Run) error {
 	p := state.Plan
+	if err := verifyBackupMoveMapping(ctx, o.store.Tables, p); err != nil {
+		return err
+	}
+	if p.ParentID != "" && state.Recovery == "" && state.Step != backupMoveStop {
+		by, err := o.movePromotePrincipal(ctx, *state)
+		if err != nil {
+			return err
+		}
+		if p.ScopePin {
+			if ok, err := o.mayPlace(ctx, by, p.EnvID); err != nil || !ok {
+				return errors.Join(err, errs.ErrRefused)
+			}
+		} else if authz.Can(by.Access, "node.manage", authz.Resource{}) != nil {
+			return errs.ErrRefused
+		}
+	}
+	if p.ScopePin {
+		e, err := o.store.Environments.Get(ctx, p.EnvID)
+		if err != nil {
+			return err
+		}
+		placement, err := o.resolveWith(ctx, envLikeOf(e), nil)
+		if err != nil || placement.ID != p.Placement {
+			return errors.Join(err, errs.Conflictf("The environment no longer inherits the approved pin. Review a fresh plan."))
+		}
+	}
 	out := r.Log
 	if state.Recovery == BackupMoveRepair {
 		return o.runBackupMoveRepair(ctx, r, m, state)
@@ -266,6 +333,12 @@ func (o *Orchestrator) executeBackupMoveStep(ctx context.Context, m EnvMove, sta
 	}
 	if state.Step == backupMoveStop && state.Recovery == "" {
 		return o.stopBackupMoveSource(ctx, m, state)
+	}
+	if state.Step == backupMoveArchive || state.Step == backupMoveRestore {
+		revision, err := o.backupMoveConfigRevision(ctx, nil, p, state.ActorID, state.KeyID)
+		if err != nil || revision != p.Revision {
+			return errors.Join(err, errs.Conflictf("The approved configuration changed. Review a fresh plan."))
+		}
 	}
 	destRevision, err := o.moveDestinationRevision(ctx, p)
 	if err != nil {
@@ -374,8 +447,32 @@ func (o *Orchestrator) stopBackupMoveSource(ctx context.Context, m EnvMove, stat
 	if err != nil {
 		return err
 	}
-	by := &Principal{User: User{ID: state.ActorID}, KeyID: state.KeyID, Access: authz.User{Admin: o.adminActor(ctx, state.ActorID, state.KeyID)}}
-	live, err := o.backupMovePlan(ctx, by, BackupEnvMoveReview{EnvID: p.EnvID, Placement: placement.Name, DestinationID: p.Destination, KeepDNS: p.KeepDNS})
+	by, err := o.movePromotePrincipal(ctx, *state)
+	if err != nil {
+		return err
+	}
+	in := BackupEnvMoveReview{EnvID: p.EnvID, Placement: placement.Name, DestinationID: p.Destination, KeepDNS: p.KeepDNS, Pin: p.ExplicitPin, scopePin: p.ScopePin}
+	var live plannedBackupMove
+	if p.ParentID != "" && !p.ScopePin {
+		if authz.Can(by.Access, "node.manage", authz.Resource{}) != nil {
+			return errs.ErrRefused
+		}
+		live, err = o.planRepointEnv(ctx, placement, p.To, p.EnvID, nil)
+		live.ParentID = p.ParentID
+	} else {
+		// The dispatch revision also binds the accepted actor's authority.
+		if ok, err := o.mayPlace(ctx, by, p.EnvID); err != nil || !ok {
+			return errors.Join(err, errs.ErrRefused)
+		}
+		live, err = o.backupMovePlan(ctx, by, in)
+		live.ParentID = p.ParentID
+	}
+	if err == nil && !p.StableRevision {
+		// A job queued before this revision format used an actor-bound
+		// configuration digest and did not record container identities.
+		live.StableRevision, live.SourceContainers = false, nil
+		live.Revision, err = o.backupMoveConfigRevision(ctx, nil, live, state.ActorID, state.KeyID)
+	}
 	if err != nil {
 		return err
 	}
@@ -403,6 +500,10 @@ func (o *Orchestrator) stopBackupMoveSource(ctx context.Context, m EnvMove, stat
 				state.SourceImages = append(state.SourceImages, c.ImageID)
 			}
 		}
+	}
+	slices.Sort(state.SourceContainers)
+	if p.StableRevision && !slices.Equal(p.SourceContainers, state.SourceContainers) {
+		return errs.Conflictf("The source containers changed before stopping the source. Review the move again.")
 	}
 	slices.Sort(state.SourceImages)
 	state.SourceImages = slices.Compact(state.SourceImages)
@@ -515,6 +616,11 @@ func (o *Orchestrator) startBackupMoveTarget(ctx context.Context, m EnvMove, sta
 		if err := tx.Environments.SetNode(ctx, m.EnvID, p.To); err != nil {
 			return err
 		}
+		if p.ExplicitPin {
+			if err := o.setEnvPin(ctx, tx, m.EnvID, &p.Placement); err != nil {
+				return err
+			}
+		}
 		state.TargetRevision, err = o.backupMoveConfigRevision(ctx, &tx, p, state.ActorID, state.KeyID)
 		if err != nil {
 			return err
@@ -576,9 +682,8 @@ func (o *Orchestrator) verifyBackupMoveWorkloads(ctx context.Context, p plannedB
 	if err != nil || env.NodeID != p.To || env.PlacementID != p.Placement || !sameMoveRelease(env.ReleaseID, p.Release) {
 		return errs.Conflictf("The environment no longer belongs to the move's target.")
 	}
-	placement, err := o.store.Placements.Get(ctx, p.Placement)
-	if err != nil || placement.NodeID != p.To {
-		return errs.Conflictf("The reviewed placement no longer points to the move's target.")
+	if err := verifyBackupMoveMapping(ctx, o.store.Tables, p); err != nil {
+		return err
 	}
 	nctx := docker.WithNode(ctx, p.To)
 	for _, t := range tiles {

@@ -334,6 +334,13 @@ func (o *Orchestrator) pitrVolumeRestoreOK(ctx context.Context, runID string, ds
 // held too, so jobs on them queued later wait for the restore.
 func (o *Orchestrator) queueRestore(ctx context.Context, runID string, src, dst store.Volume, extra ...string) (Job, error) {
 	lock := append([]string{"volume:" + dst.ID}, extra...)
+	run, err := o.backups.GetRun(ctx, runID)
+	if err != nil && !errors.Is(err, errs.ErrNotFound) {
+		return Job{}, err
+	}
+	if err == nil && strings.HasPrefix(run.Trigger, "move:") {
+		lock = append(lock, "move-archive:"+run.ID)
+	}
 	// No Provision or Bind while the dump loads: a deploy locks its own
 	// tile only, so the instance, its slices and their consumers are all
 	// held.
@@ -393,19 +400,23 @@ func (o *Orchestrator) panelLock(scheduled bool) []string {
 	return []string{"panel", "panel-backup:manual"}
 }
 
-func (o *Orchestrator) runBackup(ctx context.Context, r *jobs.Run, p backupJob) error {
-	_, err := o.backupTo(ctx, r, p)
+func (o *Orchestrator) runSafetyBackup(ctx context.Context, r *jobs.Run, p backupJob) error {
+	_, err := o.backupVolumeTo(ctx, r, p, true)
 	return err
 }
 
-// backupTo is runBackup that also says where the archive went: the
-// destination's id, "" for the local one.
+// backupTo also says where the archive went: the destination's id, "" for
+// the local one.
 func (o *Orchestrator) backupTo(ctx context.Context, r *jobs.Run, p backupJob) (string, error) {
+	return o.backupVolumeTo(ctx, r, p, false)
+}
+
+func (o *Orchestrator) backupVolumeTo(ctx context.Context, r *jobs.Run, p backupJob, verifyStored bool) (string, error) {
 	v, org, _, err := o.volumeFacts(ctx, p.VolumeID)
 	if err != nil {
 		return "", err
 	}
-	sp := fbackup.Spec{Trigger: "manual", Mode: p.Mode, Keep: panelFixedKeep}
+	sp := fbackup.Spec{Trigger: "manual", Mode: p.Mode, Keep: panelFixedKeep, VerifyStored: verifyStored}
 	destID, method := p.DestID, p.Method
 	if p.ScheduleID != "" {
 		if err := o.skipUnreachable(ctx, o.volumeNode(ctx, v.ID)); err != nil {
@@ -453,7 +464,7 @@ func (o *Orchestrator) backupTo(ctx context.Context, r *jobs.Run, p backupJob) (
 		if mflow.RecipeBuilt(m.ExtBuild) && sub.Engine.ImageRef != "" {
 			ref := sub.Engine.ImageRef
 			sub.Image = &fbackup.Image{
-				Key:  backup.ImageKey(org, v.ID, imageTag(ref)),
+				Key: backup.ImageKey(org, v.ID, imageTag(ref)),
 				Save: func(w io.Writer) error {
 					nctx, err := o.withTileNode(ctx, sub.Engine.ID) // the image is on the engine's node
 					if err != nil {
@@ -493,6 +504,9 @@ func (o *Orchestrator) runRestore(ctx context.Context, r *jobs.Run, p restoreJob
 	run, err := o.backups.GetRun(ctx, p.RunID)
 	if err != nil {
 		return err
+	}
+	if run.MoveDeletedAt != nil {
+		return errs.Refusedf("The temporary move archive has expired")
 	}
 	method := backup.KindVolume
 	if strings.HasSuffix(run.ObjectKey, ".sql.gz.age") {
@@ -702,7 +716,7 @@ func (o *Orchestrator) dumpBeforeDrop(ctx context.Context, _ string, p store.Pro
 	if err != nil {
 		return err
 	}
-	_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: backup.Live}, log)
+	_, err = o.backup.Backup(ctx, sub, fbackup.Spec{Dest: local, Prefix: backup.Prefix(org, v.ID, ""), Trigger: "manual", Mode: backup.Live, VerifyStored: true}, log)
 	return err
 }
 

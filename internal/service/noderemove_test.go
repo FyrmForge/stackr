@@ -85,6 +85,7 @@ func seedRemovable(t *testing.T, n *twoNodes, id string) (*dockerfake.Fake, stor
 	ctx := context.Background()
 	seedNode(t, n, id, `[]`, "10.220.0.0/16")
 	f := nodeFake(t, n, id)
+	f.TarOut = testVolumeArchive(t)
 	now := time.Now().UTC()
 	orphan := store.Volume{
 		ID: "vol-orphan", ScopeKind: "env", ScopeID: "gone-env", Slug: "pgdata", Name: "stackr-vol-orphan",

@@ -41,6 +41,8 @@ type Offer struct {
 // View is the tab. Base is the placement route all actions hang off; ""
 // means the viewer may not change anything.
 type View struct {
+	PinStream string
+	PinMoving, PinAttention, PinFailed bool
 	Base  string
 	Scope string // org | stack | env | tile
 	Error string // a refused action
@@ -127,6 +129,20 @@ templ runsOn(v View) {
 	@part(v, "Runs on") {
 		if v.EnvRun != nil {
 			@environmentRuns(v, *v.EnvRun)
+		} else if v.PinStream != "" {
+			<div id="scope-pin" hx-ext="sse" sse-connect={ v.PinStream }>
+				<span hidden data-poll-guard="region fields dirty hold" data-poll-retry="sse:placement" hx-get={ v.Live } hx-trigger="sse:placement" hx-select="#scope-pin" hx-target="#scope-pin" hx-swap="outerHTML"></span>
+				if v.PinAttention {
+					<p role="alert">Move paused. Check the environment’s move progress before continuing.</p>
+				} else if v.PinMoving {
+					<p role="status">Moving environments. Check each environment for progress.</p>
+				} else {
+					if v.PinFailed {
+						<p role="alert">Move stopped. Check the affected environments before retrying the pin.</p>
+					}
+					@pinPicker(v)
+				}
+			</div>
 		} else {
 			@pinPicker(v)
 		}
@@ -172,7 +188,8 @@ templ pinPicker(v View) {
 						<span class="group-[.htmx-request]:hidden">Continue</span>
 						<span class="hidden group-[.htmx-request]:inline" role="status">Checking…</span>
 					} else {
-						Save
+						<span class="group-[.htmx-request]:hidden">Save</span>
+						<span class="hidden group-[.htmx-request]:inline" role="status">Checking…</span>
 					}
 				</button>
 			}
@@ -576,7 +593,7 @@ templ Move(v MoveView) {
 			Action:  v.Action,
 			Target:  target(),
 			Word:    v.word(),
-			Kept:    []string{"The data stays on " + v.From + " until you remove it."},
+			Kept:    []string{"Environment configuration. Any verified temporary move backups stay for seven days after successful cleanup."},
 			Vals:    v.Vals,
 			Include: v.DNS.Include(),
 			Body:    moveBody(v),
@@ -649,6 +666,7 @@ type ProgressView struct {
 	Cancelled                                         bool
 	Promotion                                         bool
 	PromotionStatus, PromotionJobURL, CancelLabel      string
+	Archives                                           []MoveArchiveLine
 }
 
 templ Progress(v ProgressView) {
@@ -740,12 +758,15 @@ templ ProgressBody(v ProgressView) {
 			<p class="banner" role="status">
 				{ v.Env } moved.
 				if v.SourceRetained {
-					The remaining source data and backups were kept.
+					The remaining source data was kept.
 				}
 			</p>
 	}
 	if len(v.Cleanup) > 0 {
 		@moveCleanup(v.Cleanup, v.State == "needs_attention")
+	}
+	if len(v.Archives) > 0 {
+		@moveArchiveHistory(v.Archives)
 	}
 	if v.Cancel != "" {
 		<form hx-post={ v.Cancel } hx-target={ target() } hx-swap="outerHTML" hx-disabled-elt="find button" class="group">
@@ -770,13 +791,39 @@ templ ProgressBody(v ProgressView) {
 				<input type="checkbox" name="confirmed" value="true" required/>
 				I have inspected both nodes and the last move job.
 			</label>
-			<p class="text-sm text-rw-muted">Recovery keeps the remaining source data and backups.</p>
+			<p class="text-sm text-rw-muted">Recovery preserves any remaining source data and backups.</p>
 			<button type="submit" class="btn btn-ghost btn-sm min-h-11 sm:min-h-0">
 				<span class="group-[.htmx-request]:hidden">{ v.RecoveryLabel }</span>
 				<span class="hidden group-[.htmx-request]:inline" role="status">Checking recovery…</span>
 			</button>
 		</form>
 	}
+}
+
+type MoveArchiveLine struct {
+	Status, Detail      string
+	Started, StatusTime time.Time
+}
+
+templ moveArchiveHistory(rows []MoveArchiveLine) {
+	<section class="space-y-3" aria-label="Move recovery backups">
+		<h4 class="text-sm font-semibold text-rw-text">Move recovery backups</h4>
+		<p class="text-sm text-rw-muted">Verified move backups become eligible for automatic deletion seven days after successful source cleanup. Upload history records past results. Check the destination before relying on a backup.</p>
+		<ul class="divide-y divide-rw-border">
+			for _, row := range rows {
+				<li class="py-2 text-sm">
+					<div>@c.Time(row.Started, "Jan 2, 2006 15:04")</div>
+					<div class="text-rw-muted">
+						{ row.Status + " " }
+						@c.Time(row.StatusTime, "Jan 2, 2006 15:04")
+					</div>
+					if row.Detail != "" {
+						<div class="text-rw-muted">{ row.Detail }</div>
+					}
+				</li>
+			}
+		</ul>
+	</section>
 }
 
 func stepTone(s string) string {
