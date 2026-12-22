@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"slices"
 	"strconv"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
@@ -270,7 +271,7 @@ templ field(f Field) {
 			<select id={ f.Name } name={ f.Name } class="input" required?={ f.Required } { c.Invalid(f.Name, f.Error)... }>
 				if f.Value == "" && f.Required {
 					<option value="" selected disabled>Choose</option>
-				} else if !f.Required {
+				} else if !f.Required && !slices.Contains(f.Choices, "") {
 					<option value="" selected?={ f.Value == "" }></option>
 				}
 				for _, o := range f.Choices {
@@ -413,7 +414,8 @@ templ Setup(v SetupView) {
 									<a href={ templ.SafeURL(s.LinkURL) } target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">{ s.LinkLabel }</a>
 								}
 								if i == 0 && v.Alt != "" {
-									<p class="border-t border-rw-border pt-3"><button type="button" class="link text-xs" hx-get={ v.Alt } hx-target={ "#" + BodyID } hx-swap="outerHTML">{ v.AltLabel }</button>
+									<p class="border-t border-rw-border pt-3">
+										<button type="button" class="link text-xs" hx-get={ v.Alt } hx-target={ "#" + BodyID } hx-swap="outerHTML">{ v.AltLabel }</button>
 										if v.AltHint != "" {
 											<span class="block mt-1 text-xs text-rw-faint">{ v.AltHint }</span>
 										}

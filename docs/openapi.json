@@ -119,6 +119,241 @@
         "properties": {},
         "type": "object"
       },
+      "AddressChangeOut": {
+        "properties": {
+          "abandons": {
+            "type": "boolean"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "can_dismiss": {
+            "type": "boolean"
+          },
+          "can_move": {
+            "type": "boolean"
+          },
+          "dismissed": {
+            "type": "boolean"
+          },
+          "done": {
+            "items": {
+              "$ref": "#/components/schemas/AddressZoneOut"
+            },
+            "type": "array"
+          },
+          "done_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hold": {
+            "type": "string"
+          },
+          "hold_node": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "move_warn": {
+            "type": "string"
+          },
+          "moved": {
+            "type": "integer"
+          },
+          "new": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_moved": {
+            "type": "integer"
+          },
+          "old": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "zones": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "old",
+          "new",
+          "at",
+          "nodes",
+          "hold",
+          "zones",
+          "moved",
+          "not_moved",
+          "done",
+          "files",
+          "dismissed",
+          "summary",
+          "state",
+          "can_move",
+          "can_dismiss",
+          "abandons"
+        ],
+        "type": "object"
+      },
+      "AddressPlan": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "found": {
+            "type": "string"
+          },
+          "left": {
+            "items": {
+              "$ref": "#/components/schemas/AddressPlanRecord"
+            },
+            "type": "array"
+          },
+          "node": {
+            "type": "string"
+          },
+          "off": {
+            "type": "boolean"
+          },
+          "others": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "typed": {
+            "type": "string"
+          },
+          "unread": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "watched": {
+            "type": "boolean"
+          },
+          "zones": {
+            "items": {
+              "$ref": "#/components/schemas/AddressPlanZone"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node",
+          "typed",
+          "found",
+          "off",
+          "watched",
+          "zones",
+          "left",
+          "files",
+          "unread",
+          "others"
+        ],
+        "type": "object"
+      },
+      "AddressPlanRecord": {
+        "properties": {
+          "foreign": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "type",
+          "foreign"
+        ],
+        "type": "object"
+      },
+      "AddressPlanZone": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/AddressPlanRecord"
+            },
+            "type": "array"
+          },
+          "zone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "records"
+        ],
+        "type": "object"
+      },
+      "AddressZoneOut": {
+        "properties": {
+          "left": {
+            "items": {
+              "$ref": "#/components/schemas/AddressPlanRecord"
+            },
+            "type": "array"
+          },
+          "moved": {
+            "items": {
+              "$ref": "#/components/schemas/AddressPlanRecord"
+            },
+            "type": "array"
+          },
+          "zone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "moved",
+          "left"
+        ],
+        "type": "object"
+      },
       "AdminIn": {
         "properties": {
           "admin": {
@@ -1139,6 +1374,24 @@
       },
       "ClusterStatusNode": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
+          "address_mode": {
+            "type": "string"
+          },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
+          "address_records": {
+            "type": "string"
+          },
+          "address_waiting": {
+            "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
+          },
           "arch": {
             "type": "string"
           },
@@ -1163,8 +1416,25 @@
           "docker": {
             "type": "string"
           },
+          "effective_ip": {
+            "type": "string"
+          },
           "envs": {
             "type": "integer"
+          },
+          "found_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "found_ip": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -1202,6 +1472,12 @@
           },
           "range": {
             "type": "string"
+          },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "role": {
             "type": "string"
@@ -1243,6 +1519,14 @@
           "range",
           "wg_address",
           "public_ip",
+          "address_mode",
+          "address_watched",
+          "address_no_ipv4",
+          "found_ip",
+          "effective_ip",
+          "records_at",
+          "address_waiting",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",
@@ -4195,11 +4479,17 @@
               }
             ]
           },
+          "outbound": {
+            "type": "boolean"
+          },
           "ping": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PeerPing"
             },
             "type": "object"
+          },
+          "probe_at": {
+            "type": "boolean"
           },
           "resolvers": {
             "items": {
@@ -4221,6 +4511,9 @@
           },
           "time_ms": {
             "type": "integer"
+          },
+          "tunnel": {
+            "type": "boolean"
           },
           "tx": {
             "additionalProperties": {
@@ -6403,6 +6696,24 @@
       },
       "NodeInfo": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
+          "address_mode": {
+            "type": "string"
+          },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
+          "address_records": {
+            "type": "string"
+          },
+          "address_waiting": {
+            "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
+          },
           "arch": {
             "type": "string"
           },
@@ -6437,6 +6748,9 @@
           "docker": {
             "type": "string"
           },
+          "effective_ip": {
+            "type": "string"
+          },
           "env_list": {
             "items": {
               "$ref": "#/components/schemas/NodeEnvOut"
@@ -6461,6 +6775,20 @@
                 "type": "null"
               }
             ]
+          },
+          "found_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "found_ip": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -6498,6 +6826,12 @@
           },
           "range": {
             "type": "string"
+          },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "role": {
             "type": "string"
@@ -6541,6 +6875,14 @@
           "range",
           "wg_address",
           "public_ip",
+          "address_mode",
+          "address_watched",
+          "address_no_ipv4",
+          "found_ip",
+          "effective_ip",
+          "records_at",
+          "address_waiting",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",
@@ -6557,6 +6899,24 @@
       },
       "NodeOut": {
         "properties": {
+          "address_failed": {
+            "type": "string"
+          },
+          "address_mode": {
+            "type": "string"
+          },
+          "address_no_ipv4": {
+            "type": "boolean"
+          },
+          "address_records": {
+            "type": "string"
+          },
+          "address_waiting": {
+            "type": "string"
+          },
+          "address_watched": {
+            "type": "boolean"
+          },
           "arch": {
             "type": "string"
           },
@@ -6581,8 +6941,25 @@
           "docker": {
             "type": "string"
           },
+          "effective_ip": {
+            "type": "string"
+          },
           "envs": {
             "type": "integer"
+          },
+          "found_at": {
+            "oneOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "found_ip": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -6614,6 +6991,12 @@
           },
           "range": {
             "type": "string"
+          },
+          "records_at": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "role": {
             "type": "string"
@@ -6654,6 +7037,14 @@
           "range",
           "wg_address",
           "public_ip",
+          "address_mode",
+          "address_watched",
+          "address_no_ipv4",
+          "found_ip",
+          "effective_ip",
+          "records_at",
+          "address_waiting",
+          "address_records",
           "cpu",
           "mem_total",
           "disk_free",
@@ -6693,6 +7084,9 @@
       },
       "NodePublicIPIn": {
         "properties": {
+          "address_mode": {
+            "type": "string"
+          },
           "public_ip": {
             "type": "string"
           }
@@ -13468,6 +13862,100 @@
         "summary": "Liveness: 200 while the panel serves."
       }
     },
+    "/api/v1/admin/address-changes": {
+      "get": {
+        "operationId": "admin.address-changes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AddressChangeOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/address-changes/{change}/dismiss": {
+      "post": {
+        "operationId": "admin.address-dismiss",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/address-changes/{change}/move-now": {
+      "post": {
+        "operationId": "admin.address-move-now",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
     "/api/v1/admin/alerts": {
       "delete": {
         "description": "Removal rule: a delete that touches containers answers 202 with a Job (or a list of them) to poll; a delete of a plain record answers 204 and is done when it returns.",
@@ -17109,6 +17597,44 @@
         "x-verb": "node.manage"
       }
     },
+    "/api/v1/admin/nodes/{node}/address-plan": {
+      "get": {
+        "operationId": "admin.node-address-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
     "/api/v1/admin/nodes/{node}/backup": {
       "post": {
         "operationId": "admin.node-backup",
@@ -18075,6 +18601,37 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "error"
+          }
+        },
+        "x-verb": "node.manage"
+      }
+    },
+    "/api/v1/admin/nodes/{node}/keep-address": {
+      "post": {
+        "operationId": "admin.node-address-keep",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
           },
           "default": {
             "content": {

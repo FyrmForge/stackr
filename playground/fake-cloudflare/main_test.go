@@ -197,3 +197,59 @@ func TestEdgeForwards(t *testing.T) {
 		t.Fatalf("X-Forwarded-For %q", gotXFF)
 	}
 }
+
+func TestAddressEndpoints(t *testing.T) {
+	s, err := newServer(t.TempDir(), "", []string{"cf.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(s.handler())
+	defer api.Close()
+	get := func(path string) (int, string) {
+		resp, err := http.Get(api.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	set := func(q string) int {
+		resp, err := http.Post(api.URL+"/test/address?"+q, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c, b := get("/ip"); c != 200 || b != defaultIP+"\n" {
+		t.Fatalf("default /ip: %d %q", c, b)
+	}
+	if c, b := get("/cdn-cgi/trace"); c != 200 || !strings.Contains(b, "\nip="+defaultIP+"\n") {
+		t.Fatalf("default trace: %d %q", c, b)
+	}
+	if set("ip=185.88.10.2&second=185.88.10.3") != 200 {
+		t.Fatal("set")
+	}
+	if _, b := get("/cdn-cgi/trace"); !strings.Contains(b, "ip=185.88.10.2\n") {
+		t.Errorf("trace: %q", b)
+	}
+	if _, b := get("/ip"); b != "185.88.10.3\n" {
+		t.Errorf("ip: %q", b)
+	}
+	if set("ip=185.88.10.4") != 200 {
+		t.Fatal("set one")
+	}
+	if _, b := get("/ip"); b != "185.88.10.4\n" {
+		t.Errorf("second defaults to ip: %q", b)
+	}
+	if set("ip=nope") != http.StatusBadRequest {
+		t.Error("bad address accepted")
+	}
+	set("ip=")
+	for _, p := range []string{"/ip", "/cdn-cgi/trace"} {
+		if c, _ := get(p); c != http.StatusServiceUnavailable {
+			t.Errorf("%s with no address: %d", p, c)
+		}
+	}
+}

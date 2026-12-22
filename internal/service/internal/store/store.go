@@ -261,7 +261,7 @@ func newTable[T any](name string, secret func(*T) []*string) table[T] {
 		}
 		cols = append(cols, c)
 		named = append(named, ":"+c)
-		if c != "id" {
+		if c != "id" && rt.Field(i).Tag.Get("upd") != "no" { // upd:"no": only a method of its own writes it
 			sets = append(sets, c+" = :"+c)
 		}
 	}

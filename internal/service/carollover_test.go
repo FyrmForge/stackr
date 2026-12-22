@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,4 +307,49 @@ func TestRolloverCrossFailureRotatesNothing(t *testing.T) {
 	if clusterca.Fingerprint(ca.Cert) != old {
 		t.Fatal("the CA on disk moved although the rollover failed")
 	}
+}
+
+// A detached job may start from zero the moment Close's Wait is released: a
+// sync.WaitGroup panics there ("reused before previous Wait has returned").
+func TestAsyncGroupStartsWhileWaited(t *testing.T) {
+	t.Parallel()
+	var g asyncGroup
+	stop := make(chan struct{})
+	var waiters sync.WaitGroup
+	for range 4 {
+		waiters.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					g.Wait()
+				}
+			}
+		})
+	}
+	for range 200_000 {
+		g.Add(1)
+		runtime.Gosched()
+		g.Done()
+	}
+	close(stop)
+	waiters.Wait()
+	g.Wait()
+}
+
+func TestAsyncGroupWaitBlocks(t *testing.T) {
+	t.Parallel()
+	var g asyncGroup
+	g.Add(2)
+	done := make(chan struct{})
+	go func() { g.Wait(); close(done) }()
+	g.Done()
+	select {
+	case <-done:
+		t.Fatal("Wait returned with a job running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	g.Done()
+	<-done
 }

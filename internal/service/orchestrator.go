@@ -196,6 +196,12 @@ type Config struct {
 	SelfMountinfo string
 	// Metrics is the metrics store; nil = in memory.
 	Metrics metrics.Store
+	// AddressEvery is how often the address watch runs; 0 = 5 minutes. A
+	// non zero value also starts it on a fake host (the dev playground).
+	AddressEvery time.Duration
+	// AddressLookup replaces the two outside lookup URLs of the controller's
+	// lookup (the dev playground); "" = the real endpoint.
+	AddressLookup [2]string
 }
 
 // Option changes how New builds the tree; tests use it.
@@ -214,6 +220,8 @@ type options struct {
 	ifaces       func() []worker.Iface
 	registryBase string
 	panelSeam    panelSeams
+	addrSeam     addressSeams
+	dnsHold      bool      // tests: the records syncs wait from the start (HoldDNSKicks)
 	diskHost     disk.Host // nil = the helper runner (diskhost.go)
 	settingsWrap func(store.SettingStore) store.SettingStore
 	setup        func(*Orchestrator) // tests: runs once every field exists, before any loop or boot step
@@ -335,6 +343,7 @@ type Orchestrator struct {
 	dnsKick        *coalesce   // the records sync after a proxy push (dnssync.go)
 	dnsOptsDue     atomic.Bool // the next records sync also reads record options back (the daily chores set it)
 	dnsSync        dnsState
+	dnsBanner      sync.Mutex // one refreshDNSProblem at a time
 
 	users       *user.Leaf
 	orgs        *org.Leaf
@@ -425,7 +434,7 @@ type Orchestrator struct {
 	upgradeStep     atomic.Int32          // the running upgrade's step (UpgradePull..), 0 = none
 	vipAsync        sync.WaitGroup        // rerouteVIPsAsync runs in flight; tests wait on it
 	waitCounts      waitCountCache        // per user: the shell badge's count, a few seconds old
-	trustAsync      sync.WaitGroup        // detached rollover / controller cert steps (detach); Close waits
+	trustAsync      asyncGroup            // detached rollover / controller cert steps (detach); Close waits
 	vipLocks        sync.Map              // node ID -> *sync.Mutex: one VIP rebuild per node at a time
 	earlyAdopted    sync.Map              // node ID -> true: its running containers' early rules were re-declared after this start
 	moveAllLocks    sync.Map              // node ID -> *sync.Mutex: one Move all batch per node at a time
@@ -437,6 +446,7 @@ type Orchestrator struct {
 	buildErr  atomic.Pointer[func() error] // tests only: makes proxyConfigs fail late
 	fwdw      fwdWatcher                   // the forward auth watch (fwdwatch.go)
 	panelSeam atomic.Pointer[panelSeams]   // the outside world, for tests (panelname.go)
+	addr      addrState                    // the address watch (address.go)
 	// downSince is when each instance's primary was first seen down (the
 	// primary-down problem waits for it to last); lease and leasePush: lease.go.
 	downSince sync.Map
@@ -702,7 +712,8 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		recGen:             recGen,
 		hostIfaces:         o.ifaces,
 		domApply:           domainApply{inline: o.domainInline},
-		dnsKick:            &coalesce{},
+		dnsKick:            &coalesce{busy: o.dnsHold},
+		addr:               addrState{seam: o.addrSeam, pend: map[string]addrPend{}, src: map[string]string{}, silent: map[string]time.Time{}, seen: map[string]time.Time{}},
 		alertMem:           &alertState{restarts: map[string][]restartSample{}, memLowSince: map[string]time.Time{}, diskBad: map[string]int{}, diskAt: map[string]time.Time{}},
 		cfg:                cfg,
 		ts:                 tsRuntime{born: time.Now()},
@@ -1214,6 +1225,9 @@ func New(cfg Config, opts ...Option) (*Orchestrator, error) {
 		o.setup(orch)
 	}
 	orch.track(orch.watchNodeClients)
+	if cfg.AddressEvery > 0 || (orch.localWorker != nil && !o.noHostBoot) {
+		orch.detach(context.Background(), orch.runAddressCheck) // a moved address is seen at boot
+	}
 	orch.track(func() { orch.rotateSchedule(orch.meshCtx) })
 	if _, err := orch.localDest(ctx); err != nil {
 		_ = db.Close()

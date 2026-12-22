@@ -316,8 +316,7 @@ func (o *Orchestrator) customWants(ctx context.Context, zones []store.DNSDomain,
 				continue
 			}
 			w := dnscap.Want{Zone: z.Name, Name: dnscap.Name(host, z.Name), Kind: store.RecordCustom}
-			p, known := plan.Hosts[canonHost(d.Host)]
-			if r.PrivateOnly || !known || p.Private || privateRecordName(plan, host) {
+			if holdCustomRecord(plan, d.Host, host, r) {
 				// Existing public records need an ownership audit and explicit migration.
 				w.Hold = true
 			} else {
@@ -370,6 +369,12 @@ func checkPrivateRecordClash(owner string, rs []store.CustomRecord, name string,
 		}
 	}
 	return nil
+}
+
+// A public address change must leave the same records alone as DNS sync.
+func holdCustomRecord(plan HostPlan, owner, host string, r store.CustomRecord) bool {
+	p, known := plan.Hosts[canonHost(owner)]
+	return r.PrivateOnly || !known || p.Private || privateRecordName(plan, host)
 }
 
 func privateRecordName(plan HostPlan, host string) bool {

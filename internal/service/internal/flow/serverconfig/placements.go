@@ -1,8 +1,10 @@
 package serverconfig
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,11 +14,21 @@ import (
 	"github.com/FyrmForge/stackr/internal/service/internal/slug"
 )
 
+// The words of public_ip besides an address.
+const (
+	AddressAutomatic = "automatic"
+	AddressOff       = "off"
+)
+
 // Node is a node the file declares: its tags. A node is joined with the
 // installer, never created by a file; a declared node that has not joined is
 // a gap ("Add this node"), a joined node the file leaves out is unmanaged.
 type Node struct {
 	Tags []string `yaml:"tags,omitempty"`
+	// PublicIP is the typed public address, or the word automatic (stackr
+	// follows the address it finds) or off (it does not). Absent = the file
+	// does not manage it.
+	PublicIP *string `yaml:"public_ip,omitempty"`
 }
 
 // Placement is a named place envs belong to. Node is the node's name, absent
@@ -44,7 +56,22 @@ func (f *File) checkNodes() error {
 				return fmt.Errorf("nodes.%s: %q is not a tag; use %s", name, t, strings.Join(knownTags, ", "))
 			}
 		}
-		f.Nodes[name] = Node{Tags: slices.Compact(slices.Sorted(slices.Values(n.Tags)))}
+		if n.PublicIP != nil {
+			v := strings.ToLower(strings.TrimSpace(*n.PublicIP))
+			if v != AddressAutomatic && v != AddressOff {
+				a, err := netip.ParseAddr(v)
+				if v == "" {
+					return fmt.Errorf("nodes.%s: public_ip is empty; use an address, %s or %s", name, AddressAutomatic, AddressOff)
+				}
+				if err != nil || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() {
+					return fmt.Errorf("nodes.%s: public_ip %q is not a public IPv4 or IPv6 address; use %s or %s instead", name, *n.PublicIP, AddressAutomatic, AddressOff)
+				}
+				v = a.Unmap().String()
+			}
+			n.PublicIP = &v
+		}
+		n.Tags = slices.Compact(slices.Sorted(slices.Values(n.Tags)))
+		f.Nodes[name] = n
 	}
 	return nil
 }
@@ -155,6 +182,7 @@ func (d *differ) nodes() {
 			}
 			continue
 		}
+		d.nodeAddress(name, fn, n)
 		if tagText(n.Tags) == tagText(fn.Tags) {
 			continue
 		}
@@ -172,6 +200,29 @@ func (d *differ) nodes() {
 			d.note("%s is not in the file (unmanaged)", n.Name)
 		}
 	}
+}
+
+// nodeAddress compares a declared public address (an address, automatic or
+// off) with the node's. Going from a typed address, or from Off, to Automatic
+// moves the records that point there once the new address answers from
+// outside or an admin presses Move now, so that row carries an impact line.
+func (d *differ) nodeAddress(name string, fn Node, n NodeLive) {
+	cur := cmp.Or(n.PublicIP, AddressAutomatic)
+	if fn.PublicIP == nil || *fn.PublicIP == cur {
+		return
+	}
+	c := Change{Kind: "node-address", Tile: name, Field: "public_ip", Old: cur, New: *fn.PublicIP}
+	if *fn.PublicIP == AddressAutomatic {
+		switch a, _ := netip.ParseAddr(n.PublicIP); {
+		case cur == AddressOff:
+			c.Impact = fmt.Sprintf("any records %s holds stay where they are until the address stackr finds for it answers from outside, or an admin presses Move now", name)
+		case a.Is6(): // only IPv4 records wait for the test
+			c.Impact = fmt.Sprintf("the records that point at %s follow the address stackr finds for %s", n.PublicIP, name)
+		default:
+			c.Impact = fmt.Sprintf("the records that point at %s move to the address stackr finds for %s once it answers from outside, or when an admin presses Move now", n.PublicIP, name)
+		}
+	}
+	d.add(c)
 }
 
 // placements compares the declared placements with the live ones: new ones,

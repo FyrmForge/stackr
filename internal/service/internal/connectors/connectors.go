@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -148,6 +149,9 @@ type Field struct {
 	// When shows the field only while another field of the step holds a
 	// value; nil = always. A hidden field's value is dropped on submit.
 	When *When `json:"when,omitempty"`
+	// Options is a list the core fills in as the field's choices: value
+	// the id, label the name. "" = none.
+	Options string `json:"options,omitempty"`
 }
 
 // When is true while the choice field Field holds Equals.
@@ -336,6 +340,48 @@ const (
 	// sees stackr's calls come from.
 	ServerIPv4 = "server_ipv4"
 )
+
+// Options a Field may ask for.
+const (
+	// FixedNodes is the nodes with a fixed public address: value the node
+	// id, label the node's name.
+	FixedNodes = "fixed_nodes"
+)
+
+// Outbound is a connection whose calls can leave through a node.
+type Outbound interface {
+	Through() string // node id, "" = this server
+	CanChange() bool // the server's address can change: send the found address
+	// UseDial makes the connection's calls dial with dial; nil = direct.
+	UseDial(dial func(ctx context.Context, network, addr string) (net.Conn, error))
+	UseSource(ip string) // the address the calls come from, "" = unknown
+}
+
+// OutboundOf is v as an Outbound, when it is one.
+func OutboundOf(v any) (Outbound, bool) { o, ok := v.(Outbound); return o, ok }
+
+// CallerRefused is a provider refusing calls from the address they came
+// from (an API allow list). It is errs.ErrRefused.
+type CallerRefused struct{ Provider string }
+
+func (e CallerRefused) Error() string {
+	return e.Provider + " does not take calls from this address. Send calls through a node with a fixed address, or turn on \"Allow API access from any IP\" in " + e.Provider + "."
+}
+
+// Is makes errors.Is(err, errs.ErrRefused) true.
+func (e CallerRefused) Is(target error) bool { return target == errs.ErrRefused }
+
+// DialRefusal is the dial's own refusal inside err: an errs.ErrRefused the
+// HTTP client wrapped in a *url.Error (a node that is offline or refused
+// the call). It comes back as it is, without the URL, for the caller to
+// return unchanged; false when err holds none.
+func DialRefusal(err error) (error, bool) {
+	var ue *url.Error
+	if errors.As(err, &ue) && errors.Is(ue.Err, errs.ErrRefused) {
+		return ue.Err, true
+	}
+	return nil, false
+}
 
 // Alter is a kind with a second way to set up, a plain form (GitHub: an
 // App made outside stackr). Its values go to the same Setup.

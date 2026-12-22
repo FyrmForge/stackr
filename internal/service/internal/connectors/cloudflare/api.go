@@ -83,7 +83,7 @@ func (a *Account) call(ctx context.Context, method, path string, q url.Values, b
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client.Do(req)
+	resp, err := a.hc().Do(req)
 	if err != nil {
 		return env, fmt.Errorf("cloudflare: %w", err)
 	}

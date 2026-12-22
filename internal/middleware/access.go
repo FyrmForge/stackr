@@ -258,6 +258,7 @@ var byVerb = map[string]bool{
 	"record":     true, // a custom DNS record's id inside the domain or zone the route names
 	"install":    true, // an installed connector's id; the verb takes the route's level and refuses an install of another
 	"standby":    true, // a standby member id; the service checks it belongs to the route's instance tile
+	"change":     true, // an address change id; org-less, the verb is admin-level
 	"field":      true, // a form field's name, for the blur check; nothing org-owned
 }
 

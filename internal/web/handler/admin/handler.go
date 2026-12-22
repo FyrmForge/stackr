@@ -385,6 +385,9 @@ func badges(ps []service.Problem) map[string]ui.Badge {
 		out[key] = b
 	}
 	for _, p := range ps {
+		if p.Info() {
+			continue // a notice is not something wrong
+		}
 		add("overview", p.Severity == service.SevCritical)
 		for _, m := range append([]service.Problem{p}, p.Members...) { // a group counts where its members are fixed
 			if s := problemSection(m); s != "" && s != "overview" {
@@ -444,7 +447,11 @@ func (h *handler) section(c *echo.Context, section string, x extra, ps []service
 		if f := refill(c, ui.Base+"/caddy"); f != nil {
 			val = f.Get("proxy_custom")
 		}
-		return ui.Domains(ui.DomainsView{Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
+		ac, aerr := h.addressChanges(c)
+		if err == nil {
+			err = aerr
+		}
+		return ui.Domains(ui.DomainsView{Address: ac, Settings: s, Was: stream.Mark(heldOf(s)), Caddy: ui.CaddyView{Action: ui.Base + "/caddy", Sync: ui.Base + "/caddy/sync", Value: val}}), err
 	case "connectors":
 		return h.connectorsTab(c)
 	case "managed-dns":
@@ -494,6 +501,10 @@ func (h *handler) overviewView(c *echo.Context, ps []service.Problem) (ui.Overvi
 	ctx := c.Request().Context()
 	v := ui.OverviewView{Version: h.orch.Version(), Guide: "/-/setup/server/ui/domains", Events: ui.Base + "/overview/events"}
 	for _, p := range ps {
+		if p.Info() { // a notice: its own list, on the same stream
+			v.Notices = append(v.Notices, notice(p))
+			continue
+		}
 		r := render.Problem(p)
 		r.Swap = strings.HasPrefix(r.Href, ui.Base+"/")
 		if it, ok := ui.Find(problemSection(p)); ok {
@@ -550,7 +561,7 @@ func (h *handler) ProblemEvents(c *echo.Context) error {
 }
 
 // OverviewEvents (GET /-/admin/overview/events) keeps Overview's tab current
-// the same way: version, nodes, update and problems, no poll.
+// the same way: version, nodes, update, problems and notices, no poll.
 func (h *handler) OverviewEvents(c *echo.Context) error {
 	last := stream.HTML("\x00")
 	return stream.Watch(c, func(ctx context.Context) ([]stream.Msg, error) {
@@ -751,7 +762,7 @@ func boolWord(b bool) string {
 // shows them. Every other server knob has an editor of its own (ownEditor),
 // so each knob is edited in exactly one place.
 var knobForms = map[string][]string{
-	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "panel_tailscale"},
+	"domains":      {"panel_domain", "panel_address", "root_domain", "acme_email", "trusted_proxies", "sites_through", "ipv6", "address_lookup", "panel_tailscale"},
 	"registry":     {"registry_cleanup_schedule", "registry_keep"},
 	"cleanup":      {"image_check_interval", "cleanup_enabled", "cleanup_schedule", "orphans_enabled", "orphans_schedule", "orphan_retention_days"},
 	"org-defaults": {"cpu_limit", "mem_limit_mb", "protect", "protect_user", "protect_password", "pids_limit", "internet"},

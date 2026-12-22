@@ -113,6 +113,40 @@ func (o *Orchestrator) detach(ctx context.Context, f func(context.Context)) {
 	}()
 }
 
+// asyncGroup counts detached jobs. A sync.WaitGroup panics when a job starts
+// from zero while Close is in Wait, and the loops Close has yet to stop do
+// start some. Wait returns once none runs.
+type asyncGroup struct {
+	mu   sync.Mutex
+	n    int
+	idle chan struct{} // closed when n is back at zero
+}
+
+func (g *asyncGroup) Add(d int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.n == 0 {
+		g.idle = make(chan struct{})
+	}
+	switch g.n += d; {
+	case g.n < 0:
+		panic("asyncGroup: Done without Add")
+	case g.n == 0:
+		close(g.idle)
+	}
+}
+
+func (g *asyncGroup) Done() { g.Add(-1) }
+
+func (g *asyncGroup) Wait() {
+	g.mu.Lock()
+	n, idle := g.n, g.idle
+	g.mu.Unlock()
+	if n > 0 {
+		<-idle
+	}
+}
+
 // track runs a loop on a goroutine Close waits for (loops, apart from
 // trustAsync: tests wait for the boot chores, and a loop never ends before Close). f must end when its own
 // context (stopNodes or the mesh context) is cancelled, which Close does

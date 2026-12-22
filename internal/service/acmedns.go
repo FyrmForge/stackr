@@ -41,7 +41,7 @@ func (o *Orchestrator) ACMEChallenge(ctx context.Context, del bool, zone string,
 			return nil, err
 		}
 	}
-	_, raw, err := o.dnsAccount(ctx, row.OrgID, row.ConnectorID)
+	_, raw, err := o.dnsAccountAs(ctx, row.OrgID, row.ConnectorID, false) // an org reads its certificate errors: never names a node
 	if err != nil {
 		return nil, err
 	}

@@ -81,10 +81,14 @@ func Banners(c *echo.Context) error {
 	return respond.HTML(c, http.StatusOK, components.Banners(s))
 }
 
-// Problems is the banner's lines for service problems.
+// Problems is the banner's lines for service problems. A notice (info) is
+// left out: it never reddens the banner.
 func Problems(ps []service.Problem) []components.Problem {
 	var out []components.Problem
 	for _, p := range ps {
+		if p.Info() {
+			continue
+		}
 		out = append(out, Problem(p))
 	}
 	return out

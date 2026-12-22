@@ -1,0 +1,431 @@
+package admin
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	c "github.com/FyrmForge/stackr/internal/ui/components"
+)
+
+// AddressRecord is one A record in a plan or a finished move; Foreign marks
+// one made outside stackr.
+type AddressRecord struct {
+	Host    string
+	Foreign bool
+}
+
+// AddressZone is one domain's records.
+type AddressZone struct {
+	Zone    string
+	Records []AddressRecord
+}
+
+// AddressPlanView is what switching a node to Automatic would do. Found ""
+// = nothing found yet.
+type AddressPlanView struct {
+	Typed, Found string
+	Zones        []AddressZone
+	Left         []AddressRecord
+	Files        []string // "host TYPE (file)"
+	Unread       []string
+	Others       []string // other addresses the records hold: they move too
+	Refused      string // why the plan could not be made
+	Confirm      string // POST: switch
+	Cancel       string // GET: the drawer's network tab as it was
+}
+
+// Moves is how many records the plan moves.
+func (p AddressPlanView) Moves() int {
+	n := 0
+	for _, z := range p.Zones {
+		n += len(z.Records)
+	}
+	return n
+}
+
+// AddressNote is a problem about one node's address, shown under its row.
+// Tone is "danger", "warn" or "info".
+type AddressNote struct {
+	Message, Tone  string
+	Switch, Keep   bool
+	Link, LinkText string // the page that has more
+}
+
+// NodeAddress is the Network tab's "Public address" block.
+type NodeAddress struct {
+	Value, Note string // "Automatic, 1.2.3.4" and "found, since 12-12"
+	Mode        string // "automatic" (or ""), "fixed" or "off": the stored one, for the form
+	Records     string // what the records hold or new ones get, under the value ("" = none)
+	Line        string // one short line under the value ("" = none)
+	Switch      bool   // Switch to Automatic is offered under the line
+	Typed       string // the typed address, for the form
+	Action      string // POST: the change
+	Keep        string // POST: keep the typed address
+	Events      string // GET: the block's own stream ("" = static)
+	Refetch     string // GET: the drawer, fetched once a held update may land
+	Busy        bool   // the records are being updated: buttons off
+	Failed      string // why the last update failed
+	PlanLoad    string // GET: the plan; set = show the loading state
+	Plan        *AddressPlanView
+	Notes       []AddressNote
+	Open        bool   // the form stays open after a refused save
+	Err         string // the refusal of the address field
+}
+
+// AddressChangeRow is one change on the domains page.
+type AddressChangeRow struct {
+	ID, Summary, State, Tone string // Tone: "warn", "danger" or ""
+	Why, Error, MoveWarn     string
+	Busy                     bool // moving: the records are being updated
+	At                       time.Time
+	Zones                    []AddressZone // moved
+	Pending                  []string      // zones still to do
+	Left                     []AddressZone // not moved: outside what stackr manages
+	Files                    []string
+	Move, Dismiss            string // POST; Move "" = no Move now
+	Old                      string
+	Open                     bool // not finished: Dismiss abandons it
+	MoveOpen                 bool // Move now asks on arrival (the mail's link)
+}
+
+// Moved is how many records the change moved.
+func (r AddressChangeRow) Moved() int {
+	n := 0
+	for _, z := range r.Zones {
+		n += len(z.Records)
+	}
+	return n
+}
+
+// AddressChangesView is the domains page's "Address changes": nothing
+// when there are none.
+type AddressChangesView struct {
+	Rows    []AddressChangeRow
+	Gone    string // a press found its change finished or gone
+	Events  string // GET: this region's stream
+	Refetch string // GET: the page, fetched once a held update may land
+}
+
+func joinAddrs(xs []string) string {
+	if len(xs) < 2 {
+		return strings.Join(xs, "")
+	}
+	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
+}
+
+func moveWord(n int) string {
+	if n == 1 {
+		return "moves"
+	}
+	return "move"
+}
+
+func stayWord(n int) string {
+	if n == 1 {
+		return "stays"
+	}
+	return "stay"
+}
+
+templ recordList(zs []AddressZone, note string) {
+	for _, z := range zs {
+		<p class="mt-2 text-xs text-rw-muted break-all">{ z.Zone }</p>
+		<ul class="mt-1 space-y-0.5">
+			for _, r := range z.Records {
+				<li class="text-xs font-mono text-rw-text break-all" title={ r.Host }>
+					{ r.Host }
+					if r.Foreign {
+						<span class="font-sans text-rw-faint">{ " made outside stackr" }</span>
+					}
+					if note != "" {
+						<span class="font-sans text-rw-faint">{ " " + note }</span>
+					}
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ addrSpinner() {
+	<span class="inline-block size-3.5 rounded-full border-2 border-rw-muted border-t-transparent animate-spin shrink-0" aria-hidden="true"></span>
+}
+
+// actBtn is a button for one quick write: off while the request runs, and
+// saying what it does.
+templ actBtn(label, busy, class string, attrs templ.Attributes) {
+	<button type="button" class={ "group disabled:opacity-50 disabled:cursor-not-allowed", class } hx-disabled-elt="this" { attrs... }>
+		<span class="group-[.htmx-request]:hidden">{ label }</span>
+		<span class="hidden group-[.htmx-request]:inline">{ busy }</span>
+	</button>
+}
+
+// AddressPlan is the answer of the plan GET: it replaces the loading state.
+templ AddressPlan(p AddressPlanView) {
+	<div id="node-address" data-hold class="space-y-3 text-sm" aria-live="polite">
+		if p.Refused != "" {
+			<p class="text-rw-danger">{ p.Refused }</p>
+		} else {
+			<p class="text-rw-text">
+				switch  {
+					case p.Moves() == 0 && len(p.Unread) > 0:
+						{ "Records at " + p.Typed + " are not all known." }
+					case p.Typed == "" || p.Moves() == 0 && len(p.Left)+len(p.Files) > 0:
+						{ "No record moves." }
+					case p.Moves() == 0:
+						{ "No records point at " + p.Typed + "." }
+					case p.Found == "":
+						{ fmt.Sprintf("Nothing is found yet. %s %s at %s until a new address is found and answers, or you confirm it.", plural(p.Moves(), "record"), stayWord(p.Moves()), p.Typed) }
+					default:
+						{ fmt.Sprintf("%s %s from %s to %s once %s answers, or when you press Move now.", plural(p.Moves(), "record"), moveWord(p.Moves()), p.Typed, p.Found, p.Found) }
+				}
+			</p>
+			if p.Moves() > 0 {
+				<details class="text-sm">
+					<summary class="cursor-pointer text-rw-muted hover:text-rw-text">Show the records</summary>
+					@recordList(p.Zones, "")
+				</details>
+			}
+			if len(p.Left) > 0 {
+				<p class="text-xs text-rw-muted">{ plural(len(p.Left), "record") + " " + stayWord(len(p.Left)) + " at " + p.Typed + ", outside what stackr manages." }</p>
+			}
+			if len(p.Others) > 0 {
+				<p class="text-xs text-rw-muted break-words">{ "Records at " + joinAddrs(p.Others) + " move too." }</p>
+			}
+			for _, f := range p.Files {
+				<p class="text-xs text-rw-muted break-words">{ f + " stays: edit the stack file." }</p>
+			}
+			if len(p.Unread) > 0 {
+				<p class="text-xs text-rw-warn break-words">{ "Could not read " + strings.Join(p.Unread, ", ") + ". Its records are not in this list." }</p>
+			}
+		}
+		<div class="flex flex-wrap gap-2">
+			if p.Refused == "" {
+				<form hx-post={ p.Confirm } hx-target={ drawerTarget() } hx-swap="outerHTML" hx-disabled-elt="find button">
+					<input type="hidden" name="address_mode" value="automatic"/>
+					<input type="hidden" name="confirm" value="1"/>
+					<button type="submit" class="btn btn-primary btn-sm group"><span class="group-[.htmx-request]:hidden">Switch to Automatic</span><span class="hidden group-[.htmx-request]:inline">Switching</span></button>
+				</form>
+			}
+			<button type="button" class="btn btn-ghost btn-sm" hx-get={ p.Cancel } hx-target={ drawerTarget() } hx-swap="outerHTML">Cancel</button>
+		</div>
+	</div>
+}
+
+// switchAuto is the Switch to Automatic button. It is not a form: a note must
+// land by the Change form, the first form posting here. The service decides
+// whether a plan comes first.
+templ switchAuto(a NodeAddress) {
+	<button type="button" class="btn btn-primary btn-sm disabled:opacity-50 disabled:cursor-not-allowed" hx-post={ a.Action } hx-vals='{"address_mode":"automatic"}' hx-target={ drawerTarget() } hx-swap="outerHTML" hx-disabled-elt="this" disabled?={ a.Busy }>Switch to Automatic</button>
+}
+
+func noteTone(t string) string {
+	switch t {
+	case "danger":
+		return "text-rw-danger"
+	case "warn":
+		return "text-rw-warn"
+	}
+	return "text-rw-muted"
+}
+
+// nodeAddress is the Public address block with its own stream: the inner
+// part swaps on "address", never over an open form, plan or dialog.
+templ nodeAddress(a NodeAddress) {
+	<div
+		id="node-address-box"
+		if a.Events != "" {
+			hx-ext="sse"
+			sse-connect={ a.Events }
+			sse-swap="address"
+			hx-swap="morph:innerHTML"
+			data-sse-guard
+			data-sse-refetch={ a.Refetch }
+		}
+	>
+		@NodeAddressInner(a)
+	</div>
+}
+
+// NodeAddressInner is what the stream swaps in: one row at rest, Change opens
+// the form, the plan takes its place while a switch to Automatic is asked.
+templ NodeAddressInner(a NodeAddress) {
+	@c.Section("Public address", "", "DNS records of managed domains point here.") {
+		if a.PlanLoad != "" {
+			<div id="node-address" data-hold hx-get={ a.PlanLoad } hx-trigger="load" hx-swap="outerHTML" aria-busy="true" class="text-sm text-rw-muted">
+				<p role="status">Checking which records move.</p>
+			</div>
+		} else if a.Plan != nil {
+			@AddressPlan(*a.Plan)
+		} else {
+			<div id="node-address" class="space-y-3">
+				<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+					<span class="text-rw-text font-mono break-words min-w-0">{ a.Value }</span>
+					if a.Note != "" {
+						<span class="text-xs text-rw-faint">{ a.Note }</span>
+					}
+				</div>
+				if a.Records != "" {
+					<p class="text-sm text-rw-muted break-words">{ a.Records }</p>
+				}
+				if a.Line != "" {
+					<p class="text-sm text-rw-muted">{ a.Line }</p>
+					if a.Switch {
+						<div>
+							@switchAuto(a)
+						</div>
+					}
+				}
+				if a.Busy {
+					<p class="flex items-center gap-2 text-sm text-rw-muted" role="status">
+						@addrSpinner()
+						<span>Updating the DNS records.</span>
+					</p>
+				} else if a.Failed != "" {
+					<div class="text-sm" role="alert">
+						<p class="text-rw-danger">Could not update the DNS records. stackr tries again every 5 minutes.</p>
+						<p class="mt-1 font-mono text-xs text-rw-muted break-words">{ a.Failed }</p>
+					</div>
+				}
+				for _, n := range a.Notes {
+					<div class="text-sm">
+						<p class={ noteTone(n.Tone) }>
+							{ n.Message }
+							if n.Link != "" {
+								{ " " }
+								<a href={ templ.SafeURL(n.Link) } class="link">{ n.LinkText }</a>
+							}
+						</p>
+						if n.Switch || n.Keep {
+							<div class="mt-2 flex flex-wrap gap-2">
+								if n.Switch {
+									@switchAuto(a)
+								}
+								if n.Keep {
+									@actBtn("Keep typed address", "Keeping", "btn btn-ghost btn-sm", templ.Attributes{"hx-post": a.Keep, "hx-target": drawerTarget(), "hx-swap": "outerHTML", "disabled": a.Busy})
+								}
+							</div>
+						}
+					</div>
+				}
+				if a.Busy {
+					<button type="button" class="btn btn-ghost btn-sm opacity-50 cursor-not-allowed" disabled>Change</button>
+				} else {
+					<details class="group text-sm" open?={ a.Open } data-form>
+						<summary class="btn btn-ghost btn-sm inline-flex"><span class="group-open:hidden">Change</span><span class="hidden group-open:inline">Cancel</span></summary>
+						<form hx-post={ a.Action } hx-target={ drawerTarget() } hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]" class="mt-3 space-y-3">
+							<fieldset>
+								<legend class="sr-only">Public address</legend>
+								<div class="flex flex-wrap gap-x-5 gap-y-1">
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="automatic" checked?={ a.Mode != "fixed" && a.Mode != "off" } class="accent-rw-accent"/> <span>Automatic</span></label>
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="fixed" checked?={ a.Mode == "fixed" } class="accent-rw-accent"/> <span>Fixed</span></label>
+									<label class="flex items-center gap-2 text-rw-text"><input type="radio" name="address_mode" value="off" checked?={ a.Mode == "off" } class="accent-rw-accent"/> <span>Off</span></label>
+								</div>
+							</fieldset>
+							<show-when field="address_mode" equals="off" hidden?={ a.Mode != "off" } class="[&:not([hidden])]:block">
+								<p class="text-xs text-rw-muted">Records for your sites use the node's own public address. If it has none, they stay as they are. The panel's own name still follows its address.</p>
+							</show-when>
+							<show-when field="address_mode" equals="fixed" hidden?={ a.Mode != "fixed" } class="space-y-1 [&:not([hidden])]:block">
+								<label for="public_ip" class="label">Address</label>
+								<input type="text" id="public_ip" name="public_ip" value={ a.Typed } autocomplete="off" inputmode="decimal" class="input !w-48 max-w-full font-mono" { c.Invalid("public_ip", a.Err)... }/>
+								@c.FieldError("public_ip", a.Err)
+							</show-when>
+							<button type="submit" class="btn btn-primary btn-sm">Save</button>
+						</form>
+					</details>
+				}
+			</div>
+		}
+	}
+}
+
+// AddressChanges is the domains page's Address changes section. The box is
+// always there so the poll finds it when the first change appears.
+templ AddressChanges(v AddressChangesView) {
+	<div
+		id="address-changes"
+		if v.Events != "" {
+			hx-ext="sse"
+			sse-connect={ v.Events }
+			sse-swap="changes"
+			hx-swap="morph:innerHTML"
+			data-sse-guard
+			data-sse-refetch={ v.Refetch }
+		}
+	>
+		@AddressChangesInner(v)
+	</div>
+}
+
+// AddressChangesInner is what the stream swaps in; nothing without changes.
+templ AddressChangesInner(v AddressChangesView) {
+	if len(v.Rows) > 0 || v.Gone != "" {
+		@c.Section("Address changes", "instance", "Records follow a server whose address changed.") {
+			if v.Gone != "" {
+				<p class="banner mb-3" role="status" hx-history="false">{ v.Gone }</p>
+			}
+			<ul class="divide-y divide-rw-border">
+				for _, r := range v.Rows {
+					<li id={ "change-" + r.ID } class="py-3 space-y-2 text-sm">
+						<div class="flex flex-col sm:flex-row sm:items-start gap-x-3 gap-y-1">
+							<span class="flex-1 min-w-0 break-words text-rw-text">{ r.Summary }</span>
+							<span class="text-xs text-rw-faint sm:w-12 shrink-0">
+								@c.Time(r.At, "02-01")
+							</span>
+							<span class={ "text-xs sm:w-36 shrink-0", templ.KV("text-rw-warn", r.Tone == "warn"), templ.KV("text-rw-danger", r.Tone == "danger"), templ.KV("text-rw-muted", r.Tone == "") }>{ r.State }</span>
+						</div>
+						if r.Busy {
+							<p class="flex items-center gap-2 text-xs text-rw-muted" role="status">
+								@addrSpinner()
+								<span>{ r.Why }</span>
+							</p>
+						} else if r.Why != "" {
+							<p class={ "text-xs break-words", templ.KV("text-rw-danger", r.Tone == "danger"), templ.KV("text-rw-muted", r.Tone != "danger") }>{ r.Why }</p>
+						}
+						if r.Error != "" {
+							<p class="font-mono text-xs text-rw-muted break-words">{ r.Error }</p>
+						}
+						if r.Moved() > 0 {
+							<details>
+								<summary class="cursor-pointer text-xs text-rw-muted hover:text-rw-text">Show records</summary>
+								@recordList(r.Zones, "")
+							</details>
+						}
+						if len(r.Pending) > 0 {
+							<p class="text-xs text-rw-muted break-words">{ "Domains still to do: " + strings.Join(r.Pending, ", ") }</p>
+						}
+						if len(r.Left) > 0 {
+							<details>
+								<summary class="cursor-pointer text-xs text-rw-muted hover:text-rw-text">Not moved, outside what stackr manages</summary>
+								@recordList(r.Left, "")
+							</details>
+						}
+						for _, f := range r.Files {
+							<p class="text-xs text-rw-muted break-words">{ f + " is in a stack file: edit the stack file." }</p>
+						}
+						<div class="flex flex-wrap gap-2">
+							if r.Move != "" {
+								@c.Confirm(c.ConfirmView{
+									Button: "Move now", Title: "Move the records now?",
+									Warning: r.MoveWarn,
+									Action:  r.Move, Target: target(), Primary: true, Open: r.MoveOpen, Yes: "Move now", Busy: "Moving the records.",
+								})
+							}
+							if r.Dismiss == "" {
+								// being moved: nothing to dismiss
+							} else if r.Open {
+								@c.Confirm(c.ConfirmView{
+									Button: "Dismiss", Title: "Dismiss this change?", Quiet: true,
+									Warning: "Records that have not moved stay at " + r.Old + ".",
+									Action:  r.Dismiss, Target: target(), Yes: "Dismiss", Label: "Dismiss: " + r.Summary, Busy: "Dismissing.",
+								})
+							} else {
+								@actBtn("Dismiss", "Dismissing", "btn btn-ghost btn-sm", templ.Attributes{"hx-post": r.Dismiss, "hx-target": target(), "hx-swap": "outerHTML", "aria-label": "Dismiss: " + r.Summary})
+							}
+						</div>
+					</li>
+				}
+			</ul>
+		}
+	}
+}

@@ -1824,13 +1824,15 @@ stkr node set <name> [flags]
 ```
 
 ```
-      --public-ip string   a floating IP or load balancer address; empty goes back to the detected one
+      --public-ip string   a floating IP or load balancer address, automatic (stackr follows the address; asks first when one is typed) or off (stackr does not follow it); empty clears the typed address
 ```
 
 Example:
 
 ```
   stkr node set vps-fsn1 --public-ip 203.0.113.10
+  stkr node set vps-fsn1 --public-ip automatic
+  stkr node set vps-fsn1 --public-ip off
 ```
 
 ### `stkr node show`
@@ -3335,6 +3337,49 @@ stkr rollback [flags]
 ## `stkr server`
 
 The server's config file, stackr-server.yml (admin)
+
+### `stkr server address`
+
+List the server's public address changes (admin)
+
+```
+stkr server address
+```
+
+When a node's public address changes, stackr moves the DNS records that pointed at the old one.
+A change waits for you when only one source found the new address or the new address does not answer; the why column says which.
+The state is moving, partly (some domains moved, one could not be updated), failed (nothing could be done), waits_you, waits_node, done or dismissed. A failed update is tried again every 5 minutes. A change cannot be dismissed while it is moving.
+
+Example:
+
+```
+  stkr server address
+  stkr server address move-now 7c1e0c1a
+```
+
+#### `stkr server address dismiss`
+
+Drop a change; its records stay where they are
+
+```
+stkr server address dismiss <id>
+```
+
+#### `stkr server address keep-typed`
+
+Say a node's typed address is meant (also when the internet sees another, e.g. a load balancer)
+
+```
+stkr server address keep-typed <node>
+```
+
+#### `stkr server address move-now`
+
+Let a change that waits for you go
+
+```
+stkr server address move-now <id>
+```
 
 ### `stkr server apply`
 

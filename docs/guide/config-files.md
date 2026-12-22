@@ -49,15 +49,15 @@ An export writes a secret by name only. A stored literal `protect_password` is l
 | `routes` | External routes: `host`, `mode` (passthrough, http, https), `target`, `insecure`. |
 | `backup_dests` | Global S3 destinations: `name`, `endpoint`, `region`, `bucket`, `access_key`, `secret_key`, `archive_key` (refs), `shared`. |
 | `domains` | Instance domain resources: `host`, `from` (rename), `include_env_on_default`, `acme_email`. |
-| `connectors` | Server connectors by `name` and `share` (`all` or a list of org slugs). It never creates one; connect it in the panel. |
+| `connectors` | Server connectors by `name` and `share` (`all` or a list of org slugs). It never creates one; connect it in the panel. A DNS connector takes `through_node` only: the node its calls leave through, `''` for this server. Left out, the file does not manage it; a kind without the setting refuses it. |
 | `orgs` | Orgs to create and bind: `slug`, `name`, `repo`, `branch`, `path`, `connector` (a server connector name), `auto`. |
 | `pg_extensions` | Postgres extension recipes by name. An own recipe: `majors`, `packages` or `package_url` with `version` and `sha256` (keys like `17-amd64`), `extensions`, `preload`, `requires`, `share` (`all` or org slugs), `enabled`. A built-in (`pgvector`, `postgis`, `vchord`) takes only `enabled: false` to switch it off. A recipe the block no longer names is an unticked removal row. |
-| `nodes`, `placements` | By name. The file declares, never creates a node. |
+| `nodes`, `placements` | By name. The file declares, never creates a node. A node has `tags` and `public_ip`: an address you type, `automatic` or `off`. An empty value is refused. Nodes from before the upgrade are `off` (or their typed address, not watched) until the file or the panel says `automatic`. Left out, the file does not manage the node's address. A typed address on a node from before the upgrade is Fixed and not watched: the file has no field for watched, so `public_ip: 203.0.113.5` keeps it that way. `public_ip: automatic` (or Switch to Automatic on the node's Network tab) turns watching on. Switching a typed node, or an Off node, to `automatic` carries an impact line: its records stay where they are until the new address answers from outside or an admin presses Move now, then they move. An export always writes the address, `automatic` or `off`. |
 
 Settings keys:
 
 - Cascade and limits: `workers`, `image_check_interval`, `orphan_retention_days`.
-- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `trusted_proxies`, `sites_through` (`direct` or `proxy`), `proxy_custom`.
+- Domains and proxy: `panel_domain`, `panel_address` (`auto`, an IP address or `self`), `root_domain`, `acme_email`, `ipv6`, `address_lookup`, `trusted_proxies`, `sites_through` (`direct` or `proxy`), `proxy_custom`.
 - Updates: `update_check` (`off`, `1h`, `6h`, `daily` or `weekly`).
 - Cleanup: `cleanup_enabled`, `cleanup_schedule`, `registry_cleanup_schedule`, `registry_keep`, `orphans_enabled`, `orphans_schedule`.
 - Panel backup: `panel_backup_enabled`, `panel_backup_schedule`, `panel_backup_keep`, `panel_backup_dest` (a destination name).

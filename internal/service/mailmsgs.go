@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/FyrmForge/hamr/pkg/email"
@@ -144,6 +145,22 @@ func (o *Orchestrator) testMail(ctx context.Context) mailtmpl.Mail {
 			by + " sent it from the connector settings.",
 		},
 		Why: "You got this because someone sent a test email to this address from the connector settings.",
+	}
+}
+
+// addressMail is the one mail about the server's public address; the
+// subject and the paragraphs differ (an empty one is left out).
+// The button opens path on the panel.
+func (o *Orchestrator) addressMail(ctx context.Context, path, button, subject string, paras ...string) mailtmpl.Mail {
+	paras = slices.DeleteFunc(paras, func(p string) bool { return p == "" })
+	return mailtmpl.Mail{
+		Subject:   subject,
+		Preheader: paras[0],
+		Heading:   subject,
+		Paras:     paras,
+		Button:    button,
+		URL:       o.panelLink(ctx, path),
+		Why:       "You got this because you are a server admin on " + o.panelHost(ctx) + ".",
 	}
 }
 

@@ -286,6 +286,19 @@ The exits are tried in order, up to three. A node without `egress` always needs 
 
 Change tags with `stkr node tag` and `stkr node untag`. The default ingress and exit and `stkr node exit` name nodes; they are admin settings.
 
+## Public address
+
+A node's public address is Automatic, Fixed or Off. Automatic follows the address stackr finds for a node behind a router; Fixed is one you type; Off means stackr does not follow the node's address and the records for your sites use the node's own public address, or stay as they are when it has none. The panel's own name still follows its address. New nodes start on Automatic. Nodes that existed when you upgraded start on Off (or Fixed and not watched, if an address was typed) and change nothing until you switch them. The node's Network tab shows the mode, the address its records hold now (or the one new records get) and when stackr found it.
+
+```bash
+stkr node show vps-home
+stkr node set vps-home --public-ip automatic
+stkr node set vps-home --public-ip 203.0.113.10
+stkr node set vps-home --public-ip off
+```
+
+Switching a typed node to Automatic lists the DNS records that would move and asks first. They move once the new address answers from outside or you press Move now (`stkr server address move-now`); until then they stay at the typed address. The same goes for an Off node whose records are held. `--public-ip ''` clears the typed address: the node ends on Automatic, or stays Off if it was. See [Domains and DNS](domains.md) for how the address is found and what moves when it changes.
+
 ## Rejoin a broken worker
 
 For a worker that broke, was reinstalled, or shows `certificate expired` or `not rejoined`:

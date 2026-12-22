@@ -109,6 +109,10 @@ type Domain struct {
 type Connector struct {
 	Name  string `yaml:"name"`
 	Share *Share `yaml:"share,omitempty"`
+	// ThroughNode is the node the connector's calls leave through: a node
+	// name, "" = this server. Absent = the file does not manage it; only a
+	// kind that has the setting accepts it.
+	ThroughNode *string `yaml:"through_node,omitempty"`
 }
 
 // Share is `all` or a list of org slugs; an empty list is shared with none.

@@ -13,8 +13,16 @@ import (
 // stays for good: "did not answer" and "not installed" post recheck again
 // every 60s (never with the list's 3s poll).
 templ InstallStatus(id string, repos int, failed bool, recheck string) {
-	<span id={ CheckID(id) } hx-preserve if failed || repos == 0 { hx-post={ recheck } hx-trigger="every 60s" hx-swap="outerHTML" }>
-		switch {
+	<span
+		id={ CheckID(id) }
+		hx-preserve
+		if failed || repos == 0 {
+			hx-post={ recheck }
+			hx-trigger="every 60s"
+			hx-swap="outerHTML"
+		}
+	>
+		switch  {
 			case failed:
 				@c.Chip("did not answer", "danger")
 			case repos == 0:

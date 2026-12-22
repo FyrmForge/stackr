@@ -283,6 +283,7 @@ func choiceDefaults(fs []service.ConnectorField, vals map[string]string) map[str
 			eff[f.Name] = f.Choices[0]
 		}
 	}
+	service.DefaultControls(fs, eff)
 	return eff
 }
 
@@ -438,13 +439,16 @@ func (p Panel) cancel(c *echo.Context) error {
 
 // Open is the add dialog opened straight on kind (a wizard's, the canvas's).
 func (p Panel) Open(c *echo.Context, k service.ConnectorKind) templ.Component {
+	if d, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), k.Name); err == nil {
+		k = d // with the node pick filled in
+	}
 	return connectors.Modal("Add a "+k.Label+" connector", p.Refresh(c), connectors.Setup(p.view(c, k, false, nil, nil)))
 }
 
 // GET <base>/new/<kind> (?alt=1 its second way, ?modal=1 a whole dialog,
 // ?return= where a redirect setup comes back to): the kind's screens.
 func (p Panel) form(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	k, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}
@@ -460,7 +464,7 @@ func (p Panel) form(c *echo.Context) error {
 // that sends the browser to the provider. A refusal shows the screens
 // again on the step with the first error, every value kept but a secret's.
 func (p Panel) add(c *echo.Context) error {
-	k, err := p.Orch.ConnectorKindFor(p.Org(c), c.Param("kind"))
+	k, err := p.Orch.ConnectorFormFor(c.Request().Context(), p.Org(c), c.Param("kind"))
 	if err != nil {
 		return middleware.HTTPError(err)
 	}

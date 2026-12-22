@@ -121,6 +121,9 @@ func (o *Orchestrator) serverLive(ctx context.Context, f *serverconfig.File) (se
 	if live.Connectors, err = o.connectorsLive(ctx); err != nil {
 		return live, err
 	}
+	if live.DNSConnectors, err = o.dnsConnectorsLive(ctx); err != nil {
+		return live, err
+	}
 	if err = o.recipesLive(ctx, f, &live); err != nil {
 		return live, err
 	}
@@ -417,6 +420,7 @@ func (w *serverWalk) run() error {
 	}{
 		{"params", w.params},
 		{"connector shares", w.shares},
+		{"connector routes", w.through},
 		{"settings", w.settings},
 		{"defaults", w.defaults},
 		{"backup destinations", w.dests},

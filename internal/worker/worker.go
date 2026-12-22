@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,6 +76,8 @@ type Config struct {
 	// connector API forward.
 	MeshClient *http.Client
 	MeshURL    string
+	// PublicIP is the outside lookup of /v1/public-ip; nil = pubip.Lookup.
+	PublicIP func(context.Context) (netip.Addr, error)
 	// Tunnel is the CONNECT route's test seam; zero = the real route.
 	Tunnel TunnelConfig
 }
@@ -176,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/probe", s.probe)
 	mux.HandleFunc("GET /v1/traffic", s.traffic)
 	mux.HandleFunc("GET /v1/metrics", s.metrics)
+	mux.HandleFunc("POST "+PublicIPRoute, s.publicIP)
 	if s.cfg.CaddySock != "" {
 		mux.Handle("/v1/caddy/", http.StripPrefix("/v1/caddy", unixProxy(s.cfg.CaddySock)))
 	}

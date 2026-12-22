@@ -352,18 +352,18 @@ templ crumb(s Shell, i int, l Link) {
 			<span class="truncate">{ l.Label }</span>
 		</h1>
 	} else {
-	<a
-		href={ templ.SafeURL(l.Href) }
-		hx-get={ l.Href }
-		hx-target="#main"
-		hx-push-url="true"
-		class="flex items-center gap-1.5 min-w-0 transition-colors text-rw-muted hover:text-rw-text"
-	>
-		if dot := envClass(s.EnvColor); i == 2 && dot != "" {
-			<span class={ "env-dot", dot }></span>
-		}
-		<span class="truncate">{ l.Label }</span>
-	</a>
+		<a
+			href={ templ.SafeURL(l.Href) }
+			hx-get={ l.Href }
+			hx-target="#main"
+			hx-push-url="true"
+			class="flex items-center gap-1.5 min-w-0 transition-colors text-rw-muted hover:text-rw-text"
+		>
+			if dot := envClass(s.EnvColor); i == 2 && dot != "" {
+				<span class={ "env-dot", dot }></span>
+			}
+			<span class="truncate">{ l.Label }</span>
+		</a>
 	}
 }
 

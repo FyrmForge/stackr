@@ -208,7 +208,7 @@ func (o *Orchestrator) checkIngressIP(ctx context.Context, t Tile, host string) 
 		return err
 	}
 	if !v4.IsValid() && !v6.IsValid() {
-		return &NoPublicIP{NodeID: node, Node: name, Hosts: []string{host}}
+		return o.noPublicIP(ctx, node, name, host)
 	}
 	return nil
 }
@@ -245,7 +245,7 @@ func dnsErrFor(err error, zone, host string) error {
 		case e == nil:
 		case errors.As(e, &np):
 			if slices.Contains(np.Hosts, host) {
-				out = append(out, &NoPublicIP{NodeID: np.NodeID, Node: np.Node, Hosts: []string{host}})
+				out = append(out, &NoPublicIP{NodeID: np.NodeID, Node: np.Node, Hosts: []string{host}, Automatic: np.Automatic})
 			}
 		case errors.As(e, &rt):
 			if slices.Contains(rt.Hosts, host) {

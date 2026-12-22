@@ -681,6 +681,8 @@ func (o *Orchestrator) watchNodeClients() {
 	defer conn.Stop()
 	hour := time.NewTicker(time.Hour)
 	defer hour.Stop()
+	addr := time.NewTicker(o.addressTick())
+	defer addr.Stop()
 	lease := time.NewTicker(leaseEvery)
 	defer lease.Stop()
 	for {
@@ -689,6 +691,8 @@ func (o *Orchestrator) watchNodeClients() {
 			return
 		case <-lease.C:
 			o.detach(ctx, o.pushLeases)
+		case <-addr.C:
+			o.detach(ctx, o.runAddressCheck)
 		case <-hour.C:
 			o.detach(ctx, o.sweepExpired)
 			o.detach(ctx, o.sweepCandidates)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/FyrmForge/stackr/internal/service"
 )
@@ -58,5 +59,29 @@ func TestDevConnectorKeysOnlyFromDevEnv(t *testing.T) {
 	devSettings(slog.Default(), dir, &cfg)
 	if cfg.DevConnector != (service.DevConnector{Manifest: "/m.yml", URL: "http://x:8080"}) {
 		t.Fatalf("got %+v", cfg.DevConnector)
+	}
+}
+
+func TestDevAddressKeys(t *testing.T) {
+	dir := t.TempDir()
+	var cfg service.Config
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.AddressEvery != 0 || cfg.AddressLookup != [2]string{} {
+		t.Fatalf("missing file changed config: %+v", cfg)
+	}
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(dir, "dev.env"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ADDRESS_LOOKUP=http://a/trace\nADDRESS_EVERY=soon\n")
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.AddressEvery != 0 || cfg.AddressLookup != [2]string{} {
+		t.Fatalf("bad values applied: %+v", cfg)
+	}
+	write("ADDRESS_LOOKUP=http://a/trace http://a/ip\nADDRESS_EVERY=20s\n")
+	devSettings(slog.Default(), dir, &cfg)
+	if cfg.AddressEvery != 20*time.Second || cfg.AddressLookup != [2]string{"http://a/trace", "http://a/ip"} {
+		t.Errorf("got %+v", cfg)
 	}
 }

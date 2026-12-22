@@ -15,6 +15,28 @@ import (
 	"github.com/FyrmForge/stackr/internal/worker"
 )
 
+// PublicIP asks the node to run the outside lookup (POST /v1/public-ip) and
+// returns the address, "" when its providers disagree or do not answer. A
+// 404 (IsNotFound) is an agent too old to have the route.
+func (c *Client) PublicIP(ctx context.Context) (string, error) {
+	var out worker.PublicIP
+	err := c.call(ctx, "POST", worker.PublicIPRoute, "", nil, &out)
+	return out.IP, err
+}
+
+// DialThrough opens a TCP connection to addr ("host:port") out of the node:
+// its own mTLS connection to the agent, then CONNECT. The returned conn is
+// the raw stream to addr; the caller does TLS with the target on top, so the
+// node sees only ciphertext. ctx cancels and bounds the whole setup. Errors:
+// ErrAgentTooOld, ErrTunnelRefused (the node's allow list), else
+// ErrNodeUnreachable (the node or the target did not answer).
+func (c *Client) DialThrough(ctx context.Context, network, addr string) (net.Conn, error) {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, fmt.Errorf("workerclient: tunnel network %q", network)
+	}
+	return c.dialTunnel(ctx, addr, true)
+}
+
 // Tunnel's refusals. An agent without the route would pass the CONNECT to
 // the Docker socket, so only the tunnel header proves the route is there.
 var (
@@ -37,6 +59,10 @@ var (
 // ctx bounds and cancels only the setup; once the conn is returned it no
 // longer touches it. The conn has CloseWrite.
 func (c *Client) DialContainer(ctx context.Context, container string, port int) (net.Conn, error) {
+	return c.dialTunnel(ctx, net.JoinHostPort(container, strconv.Itoa(port)), false)
+}
+
+func (c *Client) dialTunnel(ctx context.Context, addr string, outbound bool) (net.Conn, error) {
 	tc := c.hc.Transport.(*http.Transport).TLSClientConfig
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}, Config: tc}
 	raw, err := d.DialContext(ctx, "tcp", c.addr)
@@ -51,7 +77,7 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 			c.Seen(pc[0])
 		}
 	}
-	br, err := c.connect(conn, net.JoinHostPort(container, strconv.Itoa(port)))
+	br, err := connect(conn, addr, outbound)
 	if !stop() || err != nil { // the AfterFunc ran: ctx ended first
 		_ = conn.Close()
 		if ctx.Err() != nil {
@@ -62,7 +88,7 @@ func (c *Client) DialContainer(ctx context.Context, container string, port int) 
 	return &bufConn{Conn: conn, r: br}, nil
 }
 
-func (c *Client) connect(conn net.Conn, addr string) (*bufio.Reader, error) {
+func connect(conn net.Conn, addr string, outbound bool) (*bufio.Reader, error) {
 	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: addr}, Host: addr, Header: http.Header{}}
 	if err := req.Write(conn); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
@@ -73,12 +99,16 @@ func (c *Client) connect(conn net.Conn, addr string) (*bufio.Reader, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNodeUnreachable, err)
 	}
 	switch {
-	case resp.Header.Get(worker.TunnelHeader) == "":
+	// Container-only agents also answer CONNECT. Only the outbound
+	// header proves that the agent can carry provider calls.
+	case resp.Header.Get(worker.TunnelHeader) == "", outbound && resp.Header.Get(worker.OutboundHeader) == "":
 		return nil, ErrAgentTooOld
 	case resp.StatusCode == http.StatusOK:
 		return br, nil
 	case resp.StatusCode == http.StatusForbidden:
 		return nil, ErrTunnelRefused
+	case outbound:
+		return nil, fmt.Errorf("%w: the node answered %d", ErrNodeUnreachable, resp.StatusCode)
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, ErrContainerNotRunning
 	case resp.StatusCode == http.StatusBadGateway:

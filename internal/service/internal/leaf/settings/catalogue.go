@@ -215,6 +215,14 @@ var Catalogue = []Knob{
 		Desc:    "serve and publish AAAA records over IPv6",
 	},
 	{
+		Key:     "address_lookup",
+		Label:   "Address lookup",
+		Type:    TBool,
+		Default: "true",
+		Scopes:  Flat,
+		Desc:    "ask outside services for a server's address",
+	},
+	{
 		Key:    "trusted_proxies",
 		Label:  "Trusted proxies",
 		Type:   TStr,

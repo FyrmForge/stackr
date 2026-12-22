@@ -39,6 +39,18 @@ The node shows offline in Admin, Nodes, and the alerts webhook fires `node.offli
 
 Apps on an offline worker keep running. Deploys to it wait.
 
+## Names point at an old address
+
+Your home address changed and sites are gone. On a node behind a router, stackr follows the address on its own: wait 5 to 10 minutes, then the record TTL (300 seconds for records stackr made).
+
+1. `stkr node show <node>` says Automatic, Fixed or Off. A Fixed node keeps its typed address. A node that existed before the upgrade is Off (or "not watched") and stackr does not follow its address until you switch it: `stkr node set <node> --public-ip automatic`.
+2. `stkr server address` lists the changes. One that waits for you needs `stkr server address move-now <id>`. A node just switched from a typed address to Automatic always waits there until its new address answers from outside, or until you press it.
+3. The notice says "N not moved" when records are outside what stackr manages, or declared in a stack file. Change those where they live.
+4. A zone that failed raises a red problem. Open Admin, Connectors: a Namecheap connector refuses calls from an address that is not on its allow list.
+5. A warning "nothing answers there from outside" means the router forwards nowhere, or your provider shares the address (CGNAT). Forward 80 and 443 to the node.
+
+See [Domains and DNS](domains.md).
+
 ## The panel does not start and the database is on a node disk
 
 `docker logs stackr` says `panel database: disk missing: the database is on node disk <id> and it is not mounted. Not starting, so no empty database is made`. The panel exits on purpose and Docker restarts it in a loop. The empty folder under the mount is immutable, so nothing can make a database there. Attach the disk, then run `stackr-install disk-check` on the node. The restart loop brings the panel up, no reboot needed.

@@ -376,6 +376,10 @@ func (a *app) nodeShow() *cobra.Command {
 			if r := cell(n["range"]); r != "(none)" {
 				rows = append(rows, []string{"range", r})
 			}
+			rows = append(rows, []string{"public address", publicAddressRow(n)})
+			if r := recordsRow(n); r != "" {
+				rows = append(rows, []string{"dns records", r})
+			}
 			if ps := strs(n["placements"]); len(ps) > 0 {
 				rows = append(rows, []string{"placements", strings.Join(ps, ", ")})
 			}
@@ -484,31 +488,36 @@ func (a *app) nodeExit() *cobra.Command {
 	return c
 }
 
-// nodeSet sets a node's public IP override: the address the DNS records
-// of the managed domains it serves point at.
+// nodeSet sets how a node's public address is known: an address the DNS
+// records of the managed domains it serves point at, automatic or off.
 func (a *app) nodeSet() *cobra.Command {
 	var ip string
-	c := leaf("set <name>", "admin.node-public-ip", "Set a node's public IP (server admin)", exact(1),
+	c := leaf("set <name>", "admin.node-public-ip,admin.node-address-plan", "Set a node's public IP (server admin)", exact(1),
 		func(c *cobra.Command, args []string) error {
 			if !c.Flags().Changed("public-ip") {
 				return usage("nothing to set; pass --public-ip")
 			}
-			v, err := a.call(PUT, "/admin/nodes/"+url.PathEscape(args[0])+"/public-ip", map[string]string{"public_ip": ip})
+			body := map[string]string{"public_ip": ip}
+			if ip == "automatic" || ip == "off" {
+				body = map[string]string{"public_ip": "", "address_mode": ip}
+			}
+			if body["public_ip"] == "" && ip != "off" { // clearing or Automatic: the plan is asked when the node ends on Automatic
+				if err := a.confirmAutomatic(args[0], ip == "automatic"); err != nil {
+					return err
+				}
+			}
+			v, err := a.call(PUT, "/admin/nodes/"+url.PathEscape(args[0])+"/public-ip", body)
 			if err != nil {
 				return err
 			}
 			if a.json {
 				return a.show(v)
 			}
-			if ip == "" {
-				a.say("%s: DNS records point at its detected address", args[0])
-			} else {
-				a.say("%s: DNS records point at %s", args[0], ip)
-			}
+			a.say("%s", savedLine(args[0], ip, asMap(v)))
 			return nil
 		})
-	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address; empty goes back to the detected one")
-	c.Example = "  stkr node set vps-fsn1 --public-ip 203.0.113.10"
+	c.Flags().StringVar(&ip, "public-ip", "", "a floating IP or load balancer address, automatic (stackr follows the address; asks first when one is typed) or off (stackr does not follow it); empty clears the typed address")
+	c.Example = "  stkr node set vps-fsn1 --public-ip 203.0.113.10\n  stkr node set vps-fsn1 --public-ip automatic\n  stkr node set vps-fsn1 --public-ip off"
 	return c
 }
 
@@ -923,4 +932,119 @@ func globMatch(pat, s string) bool {
 		s = s[i+len(p):]
 	}
 	return strings.HasSuffix(s, parts[len(parts)-1])
+}
+
+// savedLine is the one line after a saved address: the address is saved at
+// once, the records follow, and where to watch them.
+func savedLine(node, ip string, out map[string]any) string {
+	watch := " see: stkr node show " + node
+	if out["address_mode"] == "off" && out["address_records"] != "failed" { // busy or not, nothing is followed
+		return node + ": Saved. Off, stackr does not follow this node's address, site records use its own public address if it has one"
+	}
+	switch recordsRow(out) {
+	case "":
+		if out["address_mode"] == "automatic" {
+			return node + ": Saved. Automatic, DNS records follow the address stackr finds"
+		}
+		return node + ": Saved. DNS records point at " + ip
+	default:
+		if out["address_records"] == "failed" {
+			return node + ": Saved. The DNS records could not be updated, stackr tries again every 5 minutes," + watch
+		}
+		if out["address_mode"] == "automatic" { // nothing moves until an address is found and proven
+			return node + ": Saved. Automatic, stackr is looking for the address," + watch
+		}
+		return node + ": Saved. DNS records are being updated," + watch
+	}
+}
+
+// recordsRow is what the DNS records are doing after a saved address, as
+// `node show` says it; "" = up to date.
+func recordsRow(n map[string]any) string {
+	switch n["address_records"] {
+	case "updating":
+		return "being updated"
+	case "waiting":
+		switch {
+		case cell(n["address_waiting"]) != "(none)":
+			return "left as they are until you confirm the new address, see: stkr server address"
+		case n["address_mode"] == "off":
+			return "left as they are, this node has no public address to write"
+		}
+		if at, _ := n["records_at"].([]any); len(at) > 0 {
+			return "left as they are, no new address in use"
+		}
+		return "waiting for an address"
+	case "failed":
+		return "update failed: " + cell(n["address_failed"]) + " (stackr tries again every 5 minutes)"
+	}
+	return ""
+}
+
+// heldRow is word with what the node's DNS records hold (records_at), else
+// what new ones get (effective_ip); none says it when there is neither. An
+// older server sends no records_at: then effective_ip is all it can say.
+func heldRow(word, none string, n map[string]any) string {
+	at, ok := n["records_at"].([]any)
+	e := cell(n["effective_ip"])
+	switch {
+	case !ok:
+		if e != "(none)" {
+			return word + ", " + e
+		}
+	case len(at) == 1:
+		return word + ", " + cell(at[0])
+	case len(at) > 1:
+		var vs []string
+		for _, v := range at {
+			vs = append(vs, cell(v))
+		}
+		return word + ", records differ: " + strings.Join(vs, ", ")
+	case e != "(none)":
+		return word + ", no records yet (new ones get " + e + ")"
+	}
+	if none == "" {
+		return word
+	}
+	return word + ", " + none
+}
+
+// publicAddressRow is the node's public address as `node show` says it:
+// Fixed with the typed value (not watched for a node from before the
+// upgrade), Off or Automatic with what its records hold, or would get, and
+// for Automatic what the watch found.
+func publicAddressRow(n map[string]any) string {
+	if n["address_mode"] == "off" {
+		return heldRow("off", "no public address", n)
+	}
+	if n["address_mode"] == "fixed" {
+		s := "fixed, " + cell(n["public_ip"])
+		if n["address_watched"] == false {
+			return s + ", not watched"
+		}
+		if f := cell(n["found_ip"]); f != "(none)" && f != cell(n["public_ip"]) {
+			s += " (the internet sees " + f + ")"
+		}
+		return s
+	}
+	s := heldRow("automatic", "", n)
+	w := cell(n["address_waiting"])
+	if w != "(none)" {
+		s += " (new address " + w + " is waiting, see: stkr server address)"
+	}
+	if n["address_no_ipv4"] == true {
+		if at, _ := n["records_at"].([]any); len(at) > 0 {
+			s += " (no new IPv4 address in use)"
+		} else {
+			s += " (no IPv4 address found yet)"
+		}
+	}
+	if f := cell(n["found_ip"]); f != "(none)" && f != w {
+		s += " (found " + f
+		if at := cell(n["found_at"]); at != "(none)" && len(at) >= 10 {
+			s += " on " + at[8:10] + "-" + at[5:7]
+		}
+		s += ")"
+	}
+	return s
 }

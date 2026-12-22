@@ -47,14 +47,38 @@ type NodeOut struct {
 	Placements []string `json:"placements"`
 	Range      string   `json:"range"`
 	WGAddress  string   `json:"wg_address"`
-	// PublicIP is the address DNS records point at, "" = the detected one.
-	PublicIP  string `json:"public_ip"`
-	CPU       int    `json:"cpu"`
-	MemTotal  uint64 `json:"mem_total"`
-	DiskFree  uint64 `json:"disk_free"`
-	DiskTotal uint64 `json:"disk_total"`
-	Docker    string `json:"docker"`
-	Arch      string `json:"arch"`
+	// PublicIP is the typed address DNS records point at, "" = Automatic.
+	PublicIP string `json:"public_ip"`
+	// AddressMode is "fixed" (PublicIP is typed), "automatic" or "off"
+	// (nothing typed, stackr does not follow the address). AddressWatched is
+	// false for a node that is Off, and for a Fixed one from before the
+	// upgrade. FoundIP and FoundAt are what the address watch found for a
+	// node behind a router; EffectiveIP is the address stackr writes to records.
+	AddressMode    string `json:"address_mode"`
+	AddressWatched bool   `json:"address_watched"`
+	// AddressNoIPv4: Automatic, and only an IPv6 address is known so far.
+	AddressNoIPv4 bool       `json:"address_no_ipv4"`
+	FoundIP       string     `json:"found_ip"`
+	FoundAt       *time.Time `json:"found_at"`
+	EffectiveIP   string     `json:"effective_ip"`
+	// RecordsAt is the addresses the node's DNS records hold now (A, else
+	// AAAA; sorted, never null).
+	RecordsAt []string `json:"records_at"`
+	// AddressWaiting is the new address of a change that waits for the admin
+	// (see `stkr server address`), "" = none.
+	AddressWaiting string `json:"address_waiting"`
+	// AddressRecords is what the DNS records are doing after a saved
+	// address: "updating", "failed" (AddressFailed says why), "waiting" (left
+	// as they are: no address to write yet, or AddressWaiting needs the admin) or "" (up to
+	// date). Watch it with GET /admin/nodes/<name>.
+	AddressRecords string `json:"address_records"`
+	AddressFailed  string `json:"address_failed,omitempty"`
+	CPU            int    `json:"cpu"`
+	MemTotal       uint64 `json:"mem_total"`
+	DiskFree       uint64 `json:"disk_free"`
+	DiskTotal      uint64 `json:"disk_total"`
+	Docker         string `json:"docker"`
+	Arch           string `json:"arch"`
 	// Version is the stackr build the node reported; Behind is a worker
 	// whose build is not the panel's, TooOld one the panel refuses to drive.
 	Version string `json:"version"`
@@ -274,6 +298,16 @@ func (o *Orchestrator) reportedFacts(ctx context.Context, n store.Node) *worker.
 }
 
 func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, error) {
+	rf, err := o.recordFacts(ctx)
+	if err != nil {
+		return NodeOut{}, err
+	}
+	return o.nodeOutWith(ctx, n, rf)
+}
+
+// nodeOutWith is nodeOut with the record facts read by the caller, so a list
+// reads them once.
+func (o *Orchestrator) nodeOutWith(ctx context.Context, n store.Node, rf recordFacts) (NodeOut, error) {
 	es, err := o.store.Environments.ListByNode(ctx, n.ID)
 	if err != nil {
 		return NodeOut{}, err
@@ -301,6 +335,15 @@ func (o *Orchestrator) nodeOut(ctx context.Context, n store.Node) (NodeOut, erro
 				out.DefaultExit = append(out.DefaultExit, x.Name)
 			}
 		}
+	}
+	out.AddressMode, out.FoundIP, out.FoundAt, out.EffectiveIP = o.addressFields(ctx, n)
+	out.AddressWatched = !n.AddressOff
+	out.RecordsAt = rf.recordsAt(n.ID)
+	af := o.addressFacts(ctx, n, out.FoundIP, out.FoundAt, out.EffectiveIP)
+	out.AddressNoIPv4, out.AddressWaiting = af.NoIPv4, af.Waiting
+	out.AddressRecords = addressRecordsState(af)
+	if !af.NoAddress { // no address to write is no failure
+		out.AddressFailed = af.Failed
 	}
 	out.Proxy = o.nodeProxy(n.ID)
 	f := o.reportedFacts(ctx, n)
@@ -332,6 +375,10 @@ func (o *Orchestrator) ListNodes(ctx context.Context) ([]NodeOut, error) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	rf, err := o.recordFacts(ctx) // once for all nodes
+	if err != nil {
+		return nil, err
+	}
 	out := make([]NodeOut, len(ns))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -340,7 +387,7 @@ func (o *Orchestrator) ListNodes(ctx context.Context) ([]NodeOut, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			v, err := o.nodeOut(ctx, n)
+			v, err := o.nodeOutWith(ctx, n, rf)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

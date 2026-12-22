@@ -36,11 +36,15 @@ const ProblemsHref = "/-/admin/overview"
 // Problem is one open problem. Link and LinkText are where it is fixed.
 type Problem struct {
 	Key      string
-	Severity string // SevCritical or SevWarning
+	Severity string // SevCritical, SevWarning or SevInfo
 	Message  string // one line
 	Since    time.Time
 	Link     string
 	LinkText string
+	// Do is what the admin can do about it in place: "dismiss" (a change's
+	// notice, On is the change id) or "keep" (a typed address, On is the
+	// node id); "" = nothing.
+	Do, On string
 
 	Name       string    // member label inside a group; "" for a plain problem
 	Members    []Problem // a group's problems, sorted by Name
@@ -187,6 +191,7 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 			continue
 		}
 		p := Problem{Key: strings.TrimPrefix(k, problemPrefix), Severity: r.Severity, Message: r.Message, Since: r.Since}
+		p.Do, p.On = addressDo(p.Key)
 		var ok bool
 		if p.Link, p.LinkText, ok = o.problemLink(ctx, p.Key, nodes); ok {
 			stored = append(stored, storedProblem{Problem: p, row: r})
@@ -211,12 +216,20 @@ func (o *Orchestrator) Problems(ctx context.Context) ([]Problem, error) {
 	return out, nil
 }
 
+// sevRank orders critical over warning over info (and anything else).
 func sevRank(s string) int {
-	if s == SevCritical {
+	switch s {
+	case SevCritical:
+		return 2
+	case SevWarning:
 		return 1
 	}
 	return 0
 }
+
+// Info says the problem is a notice: it never counts as something wrong
+// (badges, the banner's count), it only sits in the list.
+func (p Problem) Info() bool { return p.Severity == SevInfo }
 
 // problemLink is the one place a problem's key becomes where it is fixed.
 // ok is false when the node, app or schedule it is about is gone.
@@ -329,6 +342,8 @@ func (o *Orchestrator) problemLink(ctx context.Context, key string, nodes map[st
 			return "", "", false
 		}
 		return "/" + o.scopePath(ctx, ScopeOrg, id) + "?drawer=org:" + id + "&tab=config", "Open config", true
+	case "address": // address.<kind>[.<node id or change id>]
+		return o.addressLink(ctx, rest, nodes)
 	case "observe":
 		return "/-/admin/metrics", "Open metrics and logs", true
 	case "crash", "down", "allow", "oomapp", "route", "fwdaddr": // allow.<tile id>: port sources that do not resolve

@@ -26,6 +26,7 @@ type ListView struct {
 	AddLabel           string // "" = "+ Add connector"
 	Rows               []Row
 	Synced             string          // the last DNS records sync's failure, "" = fine
+	Moved              []string        // one line per address change that moved this org's records
 	Leftovers          []string        // what the owner still deletes by hand after a Tailscale removal, one note each
 	DismissURL         string          // POST (note) that clears one of Leftovers
 	Foot               templ.Component // under the list, refreshed with it (the wizard's Continue)
@@ -127,6 +128,7 @@ templ List(v ListView) {
 			}
 			@c.Section(v.Title, v.Scope, v.Help) {
 				@synced(v.Synced)
+				@movedLines(v.Moved)
 				@leftover(v)
 				if v.Pick != nil {
 					@pick(*v.Pick)
@@ -148,6 +150,7 @@ templ List(v ListView) {
 // with none the page's own choices (Empty), else an Add button.
 templ bare(v ListView) {
 	@synced(v.Synced)
+	@movedLines(v.Moved)
 	if len(v.Rows) > 0 {
 		if v.Help != "" {
 			<p class="text-xs text-rw-faint mb-3">{ v.Help }</p>
@@ -189,6 +192,16 @@ templ synced(msg string) {
 			<p>DNS records are out of date. stackr tries again on the next change.</p>
 			<p class="mt-1 font-mono text-xs break-all">{ msg }</p>
 		</div>
+	}
+}
+
+templ movedLines(ls []string) {
+	if len(ls) > 0 {
+		<ul class="mb-3 space-y-1 text-sm text-rw-muted">
+			for _, l := range ls {
+				<li>{ l }</li>
+			}
+		</ul>
 	}
 }
 

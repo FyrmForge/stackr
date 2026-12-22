@@ -3,6 +3,7 @@ package admin
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	c "github.com/FyrmForge/stackr/internal/ui/components"
 )
@@ -10,6 +11,7 @@ import (
 // OverviewView is what needs the admin and how the server is set up.
 type OverviewView struct {
 	Problems []c.Problem
+	Notices  []Notice // info: nothing is wrong, no count anywhere
 	Version  string
 	Update   string // "up to date", "v0.9.0 available", "" = never checked
 	Panel    string // the panel domain; "" = not set
@@ -17,6 +19,15 @@ type OverviewView struct {
 	Webhook  bool   // an alert webhook is set
 	Guide    string // the setup guide's first step
 	Events   string // the stream that keeps it current
+}
+
+// Notice is one info line: where it leads (Swap = a section on this page) and
+// the POST that answers it (Dismiss, Keep); "" = none.
+type Notice struct {
+	Message, Href, LinkText         string
+	Swap                            bool
+	Since                           time.Time // zero = unknown
+	Action, ActionLabel, ActionBusy string
 }
 
 // Overview is kept current by its stream (no poll): the tab is the stream's
@@ -40,6 +51,7 @@ templ OverviewBody(v OverviewView) {
 				</ul>
 			}
 		}
+		@OverviewNotices(v)
 		@c.Section("This server", "instance", "") {
 			<dl class="grid grid-cols-[9rem_minmax(0,1fr)] [&>dd]:[overflow-wrap:anywhere] gap-x-3 gap-y-1.5 text-sm">
 				<dt class="text-rw-faint">Version</dt>
@@ -75,9 +87,45 @@ templ OverviewBody(v OverviewView) {
 		}
 }
 
+// OverviewNotices is the notices, part of what the tab's stream sends:
+// nothing without one.
+templ OverviewNotices(v OverviewView) {
+	if len(v.Notices) > 0 {
+		@c.Section("Notices", "instance", "For your information. Nothing is wrong.") {
+			<ul class="divide-y divide-rw-border">
+				for _, p := range v.Notices {
+					<li class="flex flex-wrap items-start gap-3 py-3 text-sm">
+						<span class="mt-0.5 shrink-0 font-semibold text-rw-muted" aria-hidden="true">i</span>
+						<span class="min-w-0 flex-1 basis-[calc(100%-1.5rem)] sm:basis-0 break-words text-rw-text">
+							{ p.Message }
+							if !p.Since.IsZero() {
+								<span class="text-rw-muted">
+									{ " Since " }
+									@c.When(p.Since)
+								</span>
+							}
+						</span>
+						<div class="flex flex-wrap items-center gap-3 w-full sm:w-auto pl-6 sm:pl-0">
+							if p.Href != "" && p.Swap {
+								<a href={ templ.SafeURL(p.Href) } hx-get={ p.Href } hx-target="#main" hx-push-url="true" class="btn btn-sm btn-ghost shrink-0">{ p.LinkText }</a>
+							} else if p.Href != "" {
+								<a href={ templ.SafeURL(p.Href) } class="btn btn-sm btn-ghost shrink-0">{ p.LinkText }</a>
+							}
+							if p.Action != "" {
+								@actBtn(p.ActionLabel, p.ActionBusy, "btn btn-sm btn-ghost shrink-0", templ.Attributes{"hx-post": p.Action, "hx-target": target(), "hx-swap": "outerHTML", "aria-label": p.ActionLabel + ": " + p.Message})
+							}
+						</div>
+					</li>
+				}
+			</ul>
+		}
+	}
+}
+
 // DomainsView is Domains and proxy: the panel's and the proxy's knobs, then
 // the custom Caddy config, which is a textarea only.
 type DomainsView struct {
+	Address  AddressChangesView
 	Settings c.SettingsFormView
 	Caddy    CaddyView
 	// Was is the mark of the panel switch's line as drawn (stream.Mark), so the stream starts from
@@ -95,6 +143,7 @@ templ DomainsLive(was string, oob bool) {
 templ Domains(v DomainsView) {
 	<div id="tab-domains">
 		@DomainsLive(v.Was, false)
+		@AddressChanges(v.Address)
 		@c.Section("Panel and proxy", "instance", "") {
 			{{ v.Settings.Flush = true }}
 			@c.SettingsForm(v.Settings)
