@@ -160,12 +160,13 @@ func TestAdminNodeTypedHint(t *testing.T) {
 	addrHas(t, "red", body, "is wrong: the internet sees 203.0.113.9", "text-rw-danger", "Switch to Automatic", "Keep typed address")
 }
 
+// Keep c2 inside the 24-hour notice window even if background DNS sync runs.
 func twoChanges(id string) []map[string]any {
 	now := time.Now().UTC()
 	return []map[string]any{
-		{"ID": "c1", "Old": "198.51.100.7", "New": "203.0.113.9", "At": now.Add(-48 * time.Hour), "Nodes": []string{id}, "Hold": "one_source",
+		{"ID": "c1", "Old": "198.51.100.7", "New": "203.0.113.9", "At": now.Add(-1 * time.Hour), "Nodes": []string{id}, "Hold": "one_source",
 			"Zones": []string{"acme.dev"}},
-		{"ID": "c2", "Old": "192.0.2.1", "New": "198.51.100.7", "At": now.Add(-72 * time.Hour), "Nodes": []string{id}, "DoneAt": now.Add(-71 * time.Hour),
+		{"ID": "c2", "Old": "192.0.2.1", "New": "198.51.100.7", "At": now.Add(-3 * time.Hour), "Nodes": []string{id}, "DoneAt": now.Add(-2 * time.Hour),
 			"Done": []map[string]any{{"Zone": "acme.dev", "Old": "192.0.2.1", "New": "198.51.100.7",
 				"Moved": []map[string]any{{"Name": "shop", "Type": "A"}, {"Name": "blog", "Type": "A", "Foreign": true}},
 				"Left":  []map[string]any{{"Name": "old", "Type": "A"}}}},
