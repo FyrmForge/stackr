@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [master, main]
+    # Release runs after CI. Empty pushes and changes limited to the paths
+    # below cannot trigger a release, even with a feat: or fix: subject.
     paths-ignore:
       - "*.md"
       - LICENSE

@@ -1,5 +1,7 @@
 # stackr — Claude Guidelines
 
+Follow the release rules in [AGENTS.md](AGENTS.md#release-commits). Use `feat:` or `fix:` on the final merge or squash subject for user-facing changes.
+
 ## Build & Test
 
 ```bash

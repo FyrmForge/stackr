@@ -1,5 +1,11 @@
 # stackr — Project Conventions
 
+## Release commits
+
+- For user-facing changes, start the commit subject that lands on `master` with `feat:` for features or `fix:` for fixes. Both bump the patch version on 0.8.x. Check the final merge or squash subject before merging. A prefix on a branch commit alone can be missed.
+- Keep test, docs and maintenance changes accurately labelled. Empty commits and docs-only pushes skip CI.
+- When shipping, verify the Release run published the expected GitHub release. A green run can report `no change` and publish nothing.
+
 ## Build & Test
 
 ```bash
