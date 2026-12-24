@@ -70,14 +70,14 @@ func under(c *echo.Context, domain string) string {
 }
 
 // POST <dns>/:connector/preview (domain, part, under): the confirm before
-// managing it, listing the records stackr writes, the existing ones it may
-// adopt and the ones it leaves alone outside the scope. With none of them,
-// there is nothing to ask: it manages the domain.
+// managing it or repairing a managed zone. Only this review can authorise
+// replacement of the conflicting records shown in the confirmation.
 func (p Panel) preview(c *echo.Context) error {
 	domain := c.FormValue("domain")
 	base := p.DNSBase(c) + "/" + c.Param("connector")
 	v := planView(c, domain, base+"/preview", base+"/manage")
-	plan, err := p.Orch.PlanManageDNSDomain(c.Request().Context(), p.Org(c), c.Param("connector"), domain, under(c, domain), nil)
+	v.Existing = c.FormValue("existing") == "1"
+	plan, err := p.Orch.ReviewDNS(c.Request().Context(), p.Org(c), c.Param("connector"), domain, under(c, domain), v.Existing)
 	if bad, ok := errs.IsInvalid(err); ok && bad.Field == "under" {
 		v.UnderError, v.Manage = bad.Msg, ""
 		return p.list(c, "", nil, v, nil, false)
@@ -89,6 +89,13 @@ func (p Panel) preview(c *echo.Context) error {
 		v.Busy = "Checking that " + domain + " is yours. This can take a minute."
 	}
 	v.Scope = plan.Scope
+	v.Replace, v.Code = planWrites(plan.Replace), plan.Code
+	if v.Code != "" && v.Busy == "" {
+		v.Busy = "Checking and updating DNS records…"
+	}
+	if v.Existing && v.Code == "" {
+		v.Manage = ""
+	}
 	v.Writes, v.LeftAlone, v.Adopt = planWrites(plan.Writes), planWrites(plan.LeftAlone), planAdopts(plan.Adopt)
 	for _, r := range plan.Conflicts {
 		v.Conflicts = append(v.Conflicts, ui.PlanWrite{Host: r.Host, Type: r.Type, Value: r.Value})
@@ -186,7 +193,11 @@ func (p Panel) manage(c *echo.Context) error {
 		c.SetRequest(c.Request().WithContext(rest))
 		ctx = work
 	}
-	_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form), form.Get("confirm"))
+	if code := form.Get("review"); code != "" || form.Get("existing") == "1" {
+		err = p.Orch.ApplyDNSReview(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), code, form.Get("existing") == "1", adoptOf(form))
+	} else {
+		_, err = p.Orch.ManageDNSDomainAdopting(ctx, p.Org(c), c.Param("connector"), form.Get("domain"), under(c, form.Get("domain")), orgs, adoptOf(form), form.Get("confirm"))
+	}
 	return p.done(c, "Saved.", err)
 }
 

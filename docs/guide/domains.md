@@ -48,11 +48,11 @@ stkr server connectors unmanage <connector> example.com
 stkr server connectors takeover <connector> example.com --confirm example.com
 ```
 
-The plan shows DNS conflicts even before a tile uses a name. Namecheap URL, URL301 and FRAME records can send visitors to a forwarding server. They block a tile address just like a parking CNAME. Managing a zone leaves these records alone. At attach, review the name before choosing Replace.
+The plan shows DNS conflicts even before a tile uses a name. Namecheap URL, URL301 and FRAME records can send visitors to a forwarding server. They block a tile address just like a parking CNAME. In the panel, **Manage** shows the current records and the addresses that will replace them for public tile names in scope. **Manage and replace records** approves those changes together. Unused names, unrelated records and names outside the selected scope stay untouched. If a reviewed address or forwarding target changes, review the plan again.
 
-By default, `manage` adopts eligible node addresses for served names. A conflicting record on the same name prevents adoption. Use `--adopt=false` to skip adoption.
+The CLI leaves conflicting records alone. By default, `manage` adopts eligible node addresses for served names. A conflicting record on the same name prevents adoption. Use `--adopt=false` to skip adoption.
 
-If a tile already has both an address and a redirect, check the address against the ingress IP. In Namecheap, remove only the unwanted forwarding record. Verify DNS and HTTPS afterward.
+For an already managed zone, choose **Review DNS** on the connector and check the proposed changes. **Replace records** resolves the listed conflicts without detaching the tile or changing who can use the zone. Verify DNS and HTTPS afterward.
 
 To manage only part of a domain, give the name below it. stackr then writes only at and under `stackr.example.com` and never touches the rest. The plan lists the records it leaves alone. The domain list shows `managed under stackr.example.com`.
 

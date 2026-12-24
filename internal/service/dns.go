@@ -163,6 +163,10 @@ func (o *Orchestrator) ManageDNSDomain(ctx context.Context, orgID *string, id, d
 // manages at and under ("" = the whole domain); a managed domain keeps the
 // one it was managed with.
 func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef, confirm ...string) (out DNSDomain, err error) {
+	return o.manageDNSDomain(ctx, orgID, id, domain, under, orgIDs, adopt, false, confirm...)
+}
+
+func (o *Orchestrator) manageDNSDomain(ctx context.Context, orgID *string, id, domain, under string, orgIDs []string, adopt []DNSRef, newOnly bool, confirm ...string) (out DNSDomain, err error) {
 	domain, under, err = plainNames(domain, under)
 	if err != nil {
 		return DNSDomain{}, err
@@ -187,6 +191,9 @@ func (o *Orchestrator) ManageDNSDomainAdopting(ctx context.Context, orgID *strin
 	}
 	exists := false
 	if i := slices.IndexFunc(rows, func(r store.DNSDomain) bool { return r.Name == domain }); i >= 0 {
+		if newOnly {
+			return DNSDomain{}, errs.Conflictf("%s is already managed. Review DNS again.", domain)
+		}
 		defer o.rowLock(rows[i].ID)() // managed already: who may use it changes, not under a rescope
 		// an unmanage holds this lock too: read again, since the row may have
 		// gone while this waited, and it must never come back without a proof
@@ -484,6 +491,7 @@ type DNSConflict struct {
 // those it may adopt, in-scope conflicts, and those outside the scope it never
 // touches. Scope is the name managed ("" = the whole domain).
 type DNSManagePlan struct {
+	review    dnscap.Review
 	Scope     string        `json:"scope,omitempty"`
 	Writes    []DNSWrite    `json:"writes"`
 	Conflicts []DNSConflict `json:"conflicts"`
@@ -577,6 +585,24 @@ func (o *Orchestrator) planZone(ctx context.Context, p dnscap.Provider, z store.
 	adoptable, conflicts := dnscap.Classify(live, rows, zone, ips)
 	for _, r := range conflicts {
 		plan.Conflicts = append(plan.Conflicts, DNSConflict{DNSWrite: DNSWrite{Host: zoneHost(r.Name, zone), Type: r.Type, Value: dnscap.DisplayValue(r)}, Serves: hosts[strings.ToLower(r.Name)]})
+	}
+	// A takeover requires a concrete public tile target. Include every
+	// address at a mixed name, even one already pointing at our node.
+	replacing := map[string]bool{}
+	for _, w := range wants {
+		if w.Kind == store.RecordName || !slices.ContainsFunc(conflicts, func(r libdns.RR) bool { return strings.EqualFold(r.Name, w.Name) }) {
+			continue
+		}
+		replacing[strings.ToLower(w.Name)] = true
+		ref := DNSRef{Name: w.Name, Type: w.Type, Value: w.Value}
+		if !slices.Contains(plan.review.After, ref) {
+			plan.review.After = append(plan.review.After, ref)
+		}
+	}
+	for _, r := range live {
+		if replacing[strings.ToLower(r.Name)] {
+			plan.review.Before = append(plan.review.Before, r)
+		}
 	}
 	for _, a := range adoptable {
 		plan.Adopt = append(plan.Adopt, DNSAdopt{DNSRef: a, Host: zoneHost(a.Name, zone), Serves: hosts[strings.ToLower(a.Name)]})

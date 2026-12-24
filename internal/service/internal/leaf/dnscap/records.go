@@ -529,7 +529,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 		if dl, ok := ctx.Deadline(); ok {
 			slot = time.Until(dl) / time.Duration(len(names)-i)
 		}
-		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{p.add, p.move, p.drop, p.custom, p.fix, p.moves, wantedKeys, pinned}, rows, replace, acct)
+		t, err := l.apply(ctx, slot, zone, p.dnsDomainID, zoneWork{add: p.add, move: p.move, drop: p.drop, custom: p.custom, fix: p.fix, moves: p.moves, wanted: wantedKeys, pinned: pinned}, rows, replace, acct)
 		taken = append(taken, t...)
 		if err != nil {
 			we := writeError{}
@@ -546,6 +546,7 @@ func (l *Leaf) reconcile(ctx context.Context, wants []Want, replace map[string]b
 
 // zoneWork is one zone's part of a reconcile.
 type zoneWork struct {
+	review     *Review
 	add        []Want
 	move, drop []store.DNSRecord
 	custom     []Want
@@ -562,6 +563,9 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 	add, move, drop := zw.add, zw.move, zw.drop
 	d, err := l.rows.Get(ctx, dnsDomainID)
 	if dnsDomainID == "" || errors.Is(err, errs.ErrNotFound) {
+		if zw.review != nil {
+			return nil, errs.ErrNotFound
+		}
 		// the zone is no longer managed: nothing to call, forget the rows
 		for _, r := range drop {
 			if err := l.recs.Delete(ctx, r.ID); err != nil {
@@ -602,6 +606,15 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		live, noMX, err := readZone(ctx, pv, zone)
 		if err != nil {
 			return err
+		}
+		var targets []libdns.Record
+		if zw.review != nil {
+			for _, w := range add {
+				targets = append(targets, wantRR(w))
+			}
+			if !sameBlockers(zw.review.Before, live, targets, nil) {
+				return errs.Conflictf("DNS changed for %s. Review DNS again.", zone)
+			}
 		}
 		l.noMX.Store(Normal(zone), noMX)
 		isLive := func(r store.DNSRecord) bool {
@@ -680,6 +693,11 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 			if name := strings.ToLower(w.Name); len(f) > 0 && !removed[name] {
 				del = append(del, f...)
 				removed[name] = true
+			}
+			// A correct owned address alongside a redirect stays in place.
+			if zw.review != nil && slices.ContainsFunc(liveOld, func(r store.DNSRecord) bool { return rowKey(r) == w.key() && sameData(w.Type, r.Value, w.Value) }) {
+				keepOld(w)
+				continue
 			}
 			put = append(put, wantRR(w))
 			made = append(made, w)
@@ -779,9 +797,12 @@ func (l *Leaf) apply(ctx context.Context, slot time.Duration, zone, dnsDomainID 
 		if rp, ok := connectors.ReplaceOf(pv); ok {
 			if len(del)+len(put) > 0 {
 				var err error
-				if checked, ok := connectors.CheckedReplaceOf(pv); ok && len(put) > 0 {
+				if zw.review == nil {
+					targets = put
+				}
+				if checked, ok := connectors.CheckedReplaceOf(pv); ok && len(targets) > 0 {
 					err = checked.ReplaceChecked(ctx, zone, del, put, func(fresh []libdns.Record) bool {
-						return sameBlockers(live, fresh, put, add)
+						return sameBlockers(live, fresh, targets, add)
 					})
 				} else {
 					err = rp.Replace(ctx, zone, del, put)

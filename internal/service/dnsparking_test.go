@@ -93,3 +93,48 @@ func TestParkingConcurrentAddress(t *testing.T) {
 		t.Fatal(z)
 	}
 }
+
+func TestManageReviewedParking(t *testing.T) {
+	ctx := context.Background()
+	env, id := adoptRig(t)
+	const zone = "acme.dev"
+	env.DNS.Put(zone, libdns.RR{Name: "shop", Type: "URL", Data: "http://www.acme.dev/private"}, libdns.RR{Name: "dev", Type: "CNAME", Data: "parkingpage.namecheap.com."})
+	review := func(existing bool) service.DNSReview {
+		t.Helper()
+		plan, err := env.Orch.ReviewDNS(ctx, nil, id, zone, "", existing)
+		if err != nil || plan.Code == "" {
+			t.Fatalf("review: %+v %v", plan, err)
+		}
+		return plan
+	}
+	plan := review(false)
+	if len(plan.Replace) != 3 || len(plan.Writes) != 2 || len(plan.Conflicts) != 2 {
+		t.Fatalf("mixed preview: %+v", plan)
+	}
+	env.DNS.Put(zone, libdns.RR{Name: "dev", Type: "A", Data: "192.0.2.21"})
+	if err := env.Orch.ApplyDNSReview(ctx, nil, id, zone, "", plan.Code, false, nil); err == nil {
+		t.Fatal("accepted a stale review")
+	}
+	if err := env.Orch.ApplyDNSReview(ctx, nil, id, zone, "", review(false).Code, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	z := env.DNS.Zone(zone)
+	if len(z) != 6 || !has(z, "shop", "TXT", "keep") || !has(z, "shop", "A", "198.51.100.1") || !has(z, "dev", "A", "198.51.100.1") || !has(z, "old", "A", "203.0.113.9") || !has(z, "*", "A", "198.51.100.1") {
+		t.Fatal(z)
+	}
+	env.DNS.Put(zone, libdns.RR{Name: "dev", Type: "FRAME", Data: "http://old.example/"})
+	code := review(true).Code
+	// A change after the confirmation read must also stop the writer.
+	env.DNS.AfterNextGet(func() { env.DNS.Put(zone, libdns.RR{Name: "dev", Type: "URL", Data: "https://other.example/"}) })
+	if err := env.Orch.ApplyDNSReview(ctx, nil, id, zone, "", code, true, nil); err == nil || len(env.DNS.Zone(zone)) != 8 {
+		t.Fatalf("concurrent change: %v %v", err, env.DNS.Zone(zone))
+	}
+	if err := env.Orch.ApplyDNSReview(ctx, nil, id, zone, "", review(true).Code, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	env.Orch.WaitDNS()
+	if z := env.DNS.Zone(zone); len(z) != 6 || !has(z, "dev", "A", "198.51.100.1") {
+		t.Fatal(z)
+	}
+}

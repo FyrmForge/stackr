@@ -64,6 +64,9 @@ type PlanView struct {
 	Busy       string // said while the manage runs, "" = nothing to say
 	Writes     []PlanWrite
 	Conflicts  []PlanWrite
+	Replace    []PlanWrite
+	Code       string
+	Existing   bool
 	Adopt      []PlanAdopt
 	LeftAlone  []PlanWrite
 	// Rescope: the confirm changes a managed domain's scope. HandBack is
@@ -161,6 +164,12 @@ func planVals(p PlanView) string {
 	if p.Rescope {
 		m["from"] = p.From
 	}
+	if p.Existing {
+		m["existing"] = "1"
+	}
+	if p.Code != "" {
+		m["review"] = p.Code
+	}
 	return vals(m)
 }
 
@@ -173,6 +182,12 @@ func rescopeVals(d DomainRow) string {
 }
 
 func planButton(p PlanView) string {
+	if p.Existing {
+		return "Replace records"
+	}
+	if p.Code != "" {
+		return "Manage and replace records"
+	}
 	if p.Rescope {
 		return "Change scope"
 	}
@@ -180,6 +195,9 @@ func planButton(p PlanView) string {
 }
 
 func planTitle(p PlanView) string {
+	if p.Existing {
+		return "Review DNS for " + p.Domain
+	}
 	if p.Rescope {
 		return "Change what stackr manages on " + p.Domain + "?"
 	}
@@ -274,11 +292,12 @@ templ Domains(v DomainsView) {
 						if d.State == "managed" && d.Scope != "" {
 							<span class="text-xs text-rw-muted">under <span class="font-mono">{ d.Scope }</span></span>
 						}
-						<span class="ml-auto flex gap-2">
+						<span class="ml-auto flex flex-wrap gap-2">
 							if d.Manage != "" && d.State == "not_managed" {
 								<button type="button" class="btn btn-ghost btn-sm" hx-post={ cmp.Or(d.Preview, d.Manage) } hx-vals={ vals(map[string]string{"domain": d.Name}) } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">Manage</button>
 							}
 							if d.Rescope != "" {
+								<button type="button" class="btn btn-ghost btn-sm" hx-post={ d.Preview } hx-vals={ vals(map[string]string{"domain": d.Name, "existing": "1"}) } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">Review DNS</button>
 								<button type="button" class="btn btn-ghost btn-sm" hx-post={ d.Rescope } hx-vals={ rescopeVals(d) } hx-target={ "#" + listID(v.ID) } hx-swap="outerHTML">Change scope</button>
 							}
 							if d.Records != "" && d.Open == nil {
@@ -443,7 +462,19 @@ templ scopeForm(v DomainsView, p PlanView) {
 // plan is the confirm's body: what to manage, what stackr writes, what it
 // may adopt, then what it leaves alone.
 templ plan(v DomainsView, p PlanView) {
-	@scopeForm(v, p)
+	if !p.Existing {
+		@scopeForm(v, p)
+	}
+	if len(p.Replace) > 0 {
+		<div>
+			<p class="mb-1.5 text-xs font-medium text-rw-danger">Current records at the names Stackr will take over</p>
+			<ul class="modal-list">
+				for _, w := range p.Replace {
+					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
+				}
+			</ul>
+		</div>
+	}
 	if len(p.HandBack) > 0 {
 		<div>
 			<p class="mb-1.5 text-xs font-medium text-rw-muted">These become yours.</p>
@@ -459,7 +490,7 @@ templ plan(v DomainsView, p PlanView) {
 	}
 	if len(p.Writes) > 0 {
 		<div>
-			<p class="mb-1.5 text-xs font-medium text-rw-muted">stackr writes these now.</p>
+			<p class="mb-1.5 text-xs font-medium text-rw-muted">Records Stackr will manage after confirmation</p>
 			<ul class="modal-list">
 				for _, w := range p.Writes {
 					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
@@ -470,7 +501,7 @@ templ plan(v DomainsView, p PlanView) {
 	if len(p.Conflicts) > 0 {
 		<div>
 			<p class="mb-1.5 text-xs font-medium text-rw-text">DNS conflicts</p>
-			<p class="text-xs text-rw-muted">These records stay in place. Choose Replace when attaching a name to take it over.</p>
+			<p class="text-xs text-rw-muted">These records stay in place. Only conflicts with a public tile address are eligible for replacement through Review DNS.</p>
 			<ul class="modal-list">
 				for _, w := range p.Conflicts {
 					<li class="modal-list-row font-mono text-xs text-rw-text">{ w.Type } { w.Host } { w.Value }</li>
