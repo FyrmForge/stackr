@@ -447,6 +447,14 @@ func TestBuilderCannotReachOtherContainers(t *testing.T) {
 	if strings.Contains(log.String(), "REACHED-TARGET") || !strings.Contains(log.String(), "BLOCKED-TARGET") {
 		t.Fatalf("a build step reached a container on the default bridge:\n%s", log.String())
 	}
+	// Build stops the builder. Cleanup must wake it and stop it again.
+	if _, _, err := d.BuildCachePrune(ctx, name, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	info, err = d.cli.ContainerInspect(ctx, "buildx_buildkit_"+name+"0")
+	if err != nil || info.State.Running {
+		t.Fatalf("expected a stopped builder after pruning, inspect error %v", err)
+	}
 }
 
 // A builder made before the network existed is replaced on the next ensure.

@@ -351,7 +351,26 @@ func (d *Client) PruneDangling(ctx context.Context, labels map[string]string) (i
 // Returns how many entries went and the "Total" line buildx prints. Shells
 // out: buildx has no API.
 func (d *Client) BuildCachePrune(ctx context.Context, builder string, olderThan time.Duration) (int, string, error) {
-	cmd, done, err := d.command(ctx, "buildx", "prune", "--builder", d.builderName(builder), "--force",
+	name := d.builderName(builder)
+	// Bootstrap can create a container. Never provision a builder on a
+	// node that hasn't used it just because the nightly sweep ran.
+	if _, err := d.cli.ContainerInspect(ctx, "buildx_buildkit_"+name+"0"); err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return 0, "", nil
+		}
+		return 0, "", wrap(err)
+	}
+	defer d.useBuilder(ctx, name)()
+	// Unlike build, prune does not start a stopped BuildKit daemon.
+	boot, closeBoot, err := d.command(ctx, "buildx", "inspect", "--bootstrap", name)
+	if err != nil {
+		return 0, "", err
+	}
+	defer closeBoot()
+	if out, err := boot.CombinedOutput(); err != nil {
+		return 0, "", fmt.Errorf("buildx inspect --bootstrap: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	cmd, done, err := d.command(ctx, "buildx", "prune", "--builder", name, "--force",
 		"--filter", "until="+olderThan.String())
 	if err != nil {
 		return 0, "", err
@@ -375,16 +394,19 @@ func buildCacheResult(out, errOut string, runErr error) (int, string, error) {
 	return parsePrune(out)
 }
 
-// parsePrune reads buildx's prune stdout: a header, one id per line, then
-// "Total:\t<size>". Only a lone token that is not the header is an id.
+// Buildx prints either bare IDs or a table with a RECLAIMABLE column.
 func parsePrune(out string) (int, string, error) {
 	n, total := 0, ""
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		switch l = strings.TrimSpace(l); {
+		l = strings.TrimSpace(l)
+		fields := strings.Fields(l)
+		switch {
 		case l == "":
 		case strings.HasPrefix(l, "Total:"):
 			total = strings.TrimSpace(strings.TrimPrefix(l, "Total:"))
-		case len(strings.Fields(l)) == 1 && !strings.HasSuffix(l, ":"):
+		case len(fields) == 1 && !strings.HasSuffix(l, ":"):
+			n++
+		case len(fields) >= 3 && (fields[1] == "true" || fields[1] == "false"):
 			n++
 		}
 	}
@@ -422,7 +444,7 @@ const BuilderPrefix = "stackr-builder"
 
 var (
 	buildsMu     sync.Mutex
-	buildsActive = map[string]int{} // builder name -> builds running in it
+	buildsActive = map[string]int{} // builder name -> active builds and prunes
 	legacyGone   sync.Map           // builder name of the old shared builder -> removed
 )
 
@@ -544,15 +566,9 @@ func (r *replaceLines) flush() {
 	}
 }
 
-// Build builds dir into tag with buildx, streaming plain progress to log, and
-// returns the image id. --load puts the result in the daemon.
-func (d *Client) Build(
-	ctx context.Context,
-	builder, dir, dockerfile, tag string,
-	buildArgs, labels map[string]string,
-	log io.Writer,
-) (string, error) {
-	name := d.builderName(builder)
+// useBuilder keeps the builder alive until the last build or prune finishes.
+// The name is already mapped to the target Docker daemon.
+func (d *Client) useBuilder(ctx context.Context, name string) func() {
 	buildsMu.Lock()
 	buildsActive[name]++
 	buildsMu.Unlock()
@@ -561,7 +577,7 @@ func (d *Client) Build(
 	// build starting meanwhile waits for it instead of losing its builder.
 	// ponytail: one lock for every builder, so a stop delays other orgs'
 	// build starts by a second; per-builder locks if that ever shows.
-	defer func() {
+	return func() {
 		buildsMu.Lock()
 		defer buildsMu.Unlock()
 		buildsActive[name]--
@@ -576,7 +592,19 @@ func (d *Client) Build(
 			defer done()
 			_ = cmd.Run()
 		}
-	}()
+	}
+}
+
+// Build builds dir into tag with buildx, streaming plain progress to log, and
+// returns the image id. --load puts the result in the daemon.
+func (d *Client) Build(
+	ctx context.Context,
+	builder, dir, dockerfile, tag string,
+	buildArgs, labels map[string]string,
+	log io.Writer,
+) (string, error) {
+	name := d.builderName(builder)
+	defer d.useBuilder(ctx, name)()
 	args := []string{"buildx", "build", "--builder", name, "--load", "-f", dockerfile, "-t", tag, "--progress=plain"}
 	if noCache(ctx) {
 		args = append(args, "--no-cache", "--pull") // a rebuild picks up a moved base tag too

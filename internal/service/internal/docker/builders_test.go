@@ -98,3 +98,33 @@ func TestBuildNetworkNoneOnlyWhenSet(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneSharesBuilderWithBuild(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("COMMANDS", log)
+	stubDocker(t, `echo "$@" >> "$COMMANDS"
+case "$2" in
+  inspect) test "$3" = --bootstrap ;;
+  prune) printf 'ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\nabc* \ttrue \t7MB\t8 days ago\nTotal: 7MB\n' ;;
+esac`)
+	d := daemonAt(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "missing") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"State":{"Status":"exited"}}`))
+	})
+	ctx := t.Context()
+	if _, _, err := d.BuildCachePrune(ctx, "missing", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	finish := d.useBuilder(ctx, "busy")
+	n, size, err := d.BuildCachePrune(ctx, "busy", time.Hour)
+	before, _ := os.ReadFile(log)
+	finish()
+	after, _ := os.ReadFile(log)
+	want := "buildx inspect --bootstrap busy\nbuildx prune --builder busy --force --filter until=1h0m0s\n"
+	if err != nil || n != 1 || size != "7MB" || string(before) != want || string(after) != want+"buildx stop busy\n" {
+		t.Fatalf("prune = %d, %q, %v, before = %q, after = %q", n, size, err, before, after)
+	}
+}
