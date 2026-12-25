@@ -3,7 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -12,6 +15,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/FyrmForge/stackr/internal/api/stream"
+	"github.com/FyrmForge/stackr/internal/service/errs"
 	"github.com/FyrmForge/stackr/internal/service/internal/dockerfake"
 	"github.com/FyrmForge/stackr/internal/service/internal/store"
 )
@@ -68,6 +72,106 @@ func TestAccessChecksRunWhileMainConnHeld(t *testing.T) {
 	time.Sleep(21 * time.Second) // past the 20 s a stream lives without a good check
 	if !g.Live() || good.Load() < 3 || bad.Load() != 0 {
 		t.Fatalf("live %v, good %d, failed %d", g.Live(), good.Load(), bad.Load())
+	}
+}
+
+// A real panel backup copy (VACUUM INTO) on the main connection: checks keep
+// answering, a revoke waits for it, and the check after the commit refuses.
+func TestAccessChecksAndRevokeDuringVacuum(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes a few hundred MB")
+	}
+	o := accessPanel(t) // not parallel: the copy is timed
+	ctx := context.Background()
+	u := store.User{ID: "u1", Email: "u@x", Name: "u", Role: "user", Active: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	must(t, o.store.Users.Create(ctx, u))
+	sess, err := o.sessions.CreateSession(ctx, u.ID, nil)
+	must(t, err)
+	p, err := o.SessionPrincipal(ctx, u.ID)
+	must(t, err)
+	_, read := o.AccessRead(p, sess.Token)
+	check := func() error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := read(ctx)
+		return err
+	}
+
+	// many small indexed rows: the copy rebuilds them, which is slow per byte.
+	// The index comes after the rows, which fills much faster.
+	fill := time.Now()
+	for _, q := range []string{
+		"CREATE TABLE ballast (b BLOB)",
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 600000)
+			INSERT INTO ballast SELECT randomblob(200) FROM n`,
+		"CREATE INDEX ballast_b ON ballast (b)",
+	} {
+		_, err = o.db.ExecContext(ctx, q)
+		must(t, err)
+	}
+	t.Logf("fill took %v", time.Since(fill))
+
+	path := filepath.Join(t.TempDir(), "copy.db")
+	var vacErr error
+	vacuumed := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(vacuumed)
+		_, vacErr = o.db.ExecContext(ctx, "VACUUM INTO ?", path)
+	}()
+	running := func() bool {
+		select {
+		case <-vacuumed:
+			return false
+		default:
+			return true
+		}
+	}
+	for _, err := os.Stat(path); err != nil; _, err = os.Stat(path) {
+		if !running() {
+			t.Fatalf("vacuum ended without a copy: %v", vacErr)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	waits := o.db.Stats().WaitCount
+	var disableErr error
+	disabled := make(chan struct{})
+	go func() {
+		defer close(disabled)
+		disableErr = o.DisableUser(ctx, u.ID)
+	}()
+	for o.db.Stats().WaitCount == waits { // until the revoke queues for the connection
+		if !running() {
+			t.Fatal("vacuum ended before the revoke queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	for i := range 3 {
+		must(t, check())
+		if !running() { // so the check did not wait for it
+			t.Fatalf("vacuum ended before check %d, make the database bigger", i)
+		}
+		select {
+		case <-disabled:
+			t.Fatal("the revoke committed during the vacuum")
+		default:
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	<-vacuumed
+	must(t, vacErr)
+	t.Logf("vacuum took %v", time.Since(start))
+	<-disabled
+	committed := time.Now()
+	must(t, disableErr)
+	if err := check(); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("check after the revoke: %v", err)
+	}
+	if d := time.Since(committed); d > 5*time.Second {
+		t.Fatalf("refused %v after the commit", d)
 	}
 }
 
